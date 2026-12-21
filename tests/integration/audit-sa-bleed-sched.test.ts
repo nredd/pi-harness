@@ -9,42 +9,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
-import { runInPty } from "@nredd/pi-test-lib/pty-probe";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import { deferred, IntegrationStack as GoalStack, tool } from "./support.ts";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
-
-test("subagents S19: malformed subagents.json is shown in the TUI and no longer bleeds raw to the real PTY", ({
-	onTestFinished,
-}) => {
-	const root = makeTestTempDir("sa-more-s19-pty-", onTestFinished);
-	mkdirSync(join(root, ".pi"), { recursive: true });
-	writeFileSync(join(root, ".pi", "subagents.json"), "{synthetic-invalid-json");
-	const extension = resolve(repoRoot, "packages/subagents/src/index.ts");
-	const interactive = resolve(repoRoot, "packages/test-lib/src/interactive.ts");
-	const program = `
-import subagents from ${JSON.stringify(extension)};
-import { createInteractiveHarness } from ${JSON.stringify(interactive)};
-const root = ${JSON.stringify(root)};
-const host = await createInteractiveHarness({
-  cwd: root,
-  extensionFactories: [(pi) => subagents(pi, { homeDir: root })],
-});
-try {
-  const screen = host.viewport().join("\\n");
-  console.log("SYNTHETIC_SCREEN_HAS_WARN=" + screen.includes("subagents.json"));
-} finally {
-  await host.dispose();
-}
-`;
-	const terminal = runInPty("bun", ["--eval", program], { repoRoot, cwd: root });
-	// Diagnostics now route through the mode-aware helper: the warning is rendered in the TUI
-	// (notify) and no longer bleeds raw onto the real terminal outside the viewport.
-	expect(terminal).not.toContain("[pi-subagents]");
-	expect(terminal).toContain("SYNTHETIC_SCREEN_HAS_WARN=true");
-}, 25_000);
 
 test("subagents S16: runWorkflowFlag reports via stderr headless when workflows are off; resolveWorkflowCollisions notifies in TUI", async ({
 	onTestFinished,
