@@ -5,6 +5,7 @@ import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { expect, test, vi } from "vitest";
 import { createExpandedFooter } from "../../preset/src/index.ts";
 import { UsageBus } from "../../preset/tests/fixtures/usage.ts";
+import { deferred } from "../src/deferred.ts";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
@@ -47,6 +48,43 @@ test("preset repeated TUI turns persist markers without presenting or sending th
 		await host.harness.session.reload();
 		expect(JSON.stringify(manager.getBranch())).toContain(marker);
 	} finally {
+		await host.dispose();
+	}
+}, 20_000);
+
+test("preset marker stays hidden while a real TUI turn is in flight", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("audit-r3-stream-", onTestFinished);
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	const host = await createInteractiveHarness({
+		cwd: root,
+		sessionManager: manager,
+		extensionFactories: [createExpandedFooter()],
+	});
+	const started = deferred();
+	const release = deferred();
+	let outgoing = "";
+	host.harness.setResponses([
+		async (context) => {
+			outgoing = JSON.stringify(context);
+			started.resolve();
+			await release.promise;
+			return fauxAssistantMessage("synthetic-stream-answer");
+		},
+	]);
+	try {
+		const turn = host.submit("synthetic-stream-question");
+		await started.promise;
+		await host.settle();
+		expect(host.viewport().join("\n")).not.toContain(marker);
+		expect(outgoing).not.toContain(marker);
+		const file = manager.getSessionFile();
+		if (!file) throw new Error("Missing session file");
+		expect(readFileSync(file, "utf8")).toContain(marker);
+		release.resolve();
+		await turn;
+		expect(host.viewport().join("\n")).toContain("synthetic-stream-answer");
+	} finally {
+		release.resolve();
 		await host.dispose();
 	}
 }, 20_000);
