@@ -231,7 +231,16 @@ describe("completion presentation entry", () => {
 			completionId: "c1",
 			agentId: "a1",
 			summary: "work: completed",
-			details: { id: "a1", description: "work", status: "completed" } as unknown as NotificationDetails,
+			details: {
+				id: "a1",
+				description: "work",
+				status: "completed",
+				toolUses: 0,
+				turnCount: 1,
+				totalTokens: 0,
+				durationMs: 0,
+				resultPreview: "",
+			},
 			order: 0,
 		};
 		expect(router.hasRow("a1")).toBe(false);
@@ -338,5 +347,94 @@ describe("completion presentation entry", () => {
 		expect(visibleCheck!(first)).toBe(false);
 		await handlers.get("session_shutdown")?.({ reason: "switch" });
 		expect(visibleCheck!(first)).toBe(true);
+	});
+
+	it("rejects malformed details shapes (including details: {}) and ignores them safely during expanded replay", async () => {
+		const validDetails: NotificationDetails = {
+			id: "a1",
+			description: "work",
+			status: "completed",
+			toolUses: 1,
+			turnCount: 1,
+			totalTokens: 100,
+			durationMs: 500,
+			resultPreview: "line 1\nline 2",
+		};
+		const validEntry = (details: unknown = validDetails) => ({
+			completionId: "c1",
+			agentId: "a1",
+			summary: "work: completed",
+			order: 0,
+			details,
+		});
+
+		expect(isCompletionEntryData(null)).toBe(false);
+		expect(isCompletionEntryData(validEntry({}))).toBe(false);
+		expect(isCompletionEntryData({ ...validEntry(), order: Number.NaN })).toBe(false);
+		expect(isCompletionEntryData(validEntry(null))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, resultPreview: undefined }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, toolUses: Number.POSITIVE_INFINITY }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, stoppedBy: "other" }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, maxTurns: "3" }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, totalCost: Number.NaN }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, outputFile: 123 }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, error: 123 }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, resumeHint: 123 }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, modelNote: 123 }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, modelTier: "bad" }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, modelTier: { kind: "bogus", tier: "fast" } }))).toBe(
+			false,
+		);
+		expect(
+			isCompletionEntryData(validEntry({ ...validDetails, modelTier: { kind: "routed", tier: "fast", admitted: 1 } })),
+		).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, modelTier: { kind: "static", tier: "fast" } }))).toBe(
+			false,
+		);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, deferredTodos: "bad" }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, deferredTodos: [null] }))).toBe(false);
+		expect(
+			isCompletionEntryData(validEntry({ ...validDetails, deferredTodos: [{ id: 1, subject: "x", reason: 2 }] })),
+		).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, others: "bad" }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, others: [{}] }))).toBe(false);
+		expect(
+			isCompletionEntryData(validEntry({ ...validDetails, others: [{ ...validDetails, others: [validDetails] }] })),
+		).toBe(false);
+
+		// Valid optional shapes are accepted.
+		expect(
+			isCompletionEntryData(
+				validEntry({
+					...validDetails,
+					stoppedBy: "parent",
+					maxTurns: 10,
+					totalCost: 0.01,
+					outputFile: "/tmp/out.jsonl",
+					error: "err",
+					resumeHint: "resume",
+					modelNote: "note",
+					modelTier: { kind: "routed", tier: "fast", admitted: "a", answered: "b" },
+					deferredTodos: [{ id: 1, subject: "follow up", reason: "later" }],
+					others: [validDetails],
+				}),
+			),
+		).toBe(true);
+		expect(
+			isCompletionEntryData(
+				validEntry({ ...validDetails, modelTier: { kind: "static", tier: "fast", member: "m", answered: "m" } }),
+			),
+		).toBe(true);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, modelTier: { kind: "unmapped", tier: "fast" } }))).toBe(
+			true,
+		);
+
+		// Entry renderer ignores malformed details: {} on expanded replay without throwing.
+		const { entryRenderers, handlers } = await boot(true, 1);
+		const renderer = entryRenderers.get(COMPLETION_ENTRY_TYPE)!;
+		const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
+		expect(() => renderer({ data: validEntry({}) }, { expanded: true }, theme)).not.toThrow();
+		expect(renderer({ data: validEntry({}) }, { expanded: true }, theme)).toBeUndefined();
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
 	});
 });

@@ -249,7 +249,7 @@ On a crowded row, the description (and `Interacted with` where a row shows it) y
 Every subagent row renderer (`Agent` rows, the widget, [FleetView](#fleetview), workflow cards, and the workflow dialog) shares the same narrow-width flag and truncation rules via `withLeadingFlag`:
 
 - **Warning/fallback flags are never cut:** a fallback or degraded-tier flag leads the row; if it no longer fits beside the prefix and body, the prefix and body yield first, then the flag degrades whole to `[fb]` and finally `!` (nothing at width 0).
-- **Healthy tier flags drop whole, never shorten:** a healthy `[@tier]` identity flag is dropped completely whenever keeping it would crowd out the row's minimum label or state — it never degrades to `[fb]` or `!`.
+- **Healthy tier flags drop whole, never shorten:** a healthy `[@tier]` identity flag is dropped completely whenever keeping it would crowd out the row's minimum label or state -- it never degrades to `[fb]` or `!`.
 - **Whole-field stat dropping:** secondary columns and stats drop as whole fields before primary text is truncated.
 
 ### FleetView

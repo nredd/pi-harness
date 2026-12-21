@@ -37,6 +37,73 @@ export function completionEntries(completionId: string, details: NotificationDet
 	}));
 }
 
+function isFiniteNumber(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value);
+}
+
+function isOptionalString(value: unknown): value is string | undefined {
+	return value === undefined || typeof value === "string";
+}
+
+function isOptionalFiniteNumber(value: unknown): value is number | undefined {
+	return value === undefined || isFiniteNumber(value);
+}
+
+function isDeferredTodo(value: unknown): boolean {
+	if (typeof value !== "object" || value === null) return false;
+	const t = value as Record<string, unknown>;
+	return isFiniteNumber(t.id) && typeof t.subject === "string" && isOptionalString(t.reason);
+}
+
+const TIER_KINDS = new Set(["routed", "static", "unmapped", "unavailable", "exhausted"]);
+
+function isTierDisclosureShape(value: unknown): boolean {
+	if (typeof value !== "object" || value === null) return false;
+	const t = value as Record<string, unknown>;
+	if (typeof t.kind !== "string" || !TIER_KINDS.has(t.kind) || typeof t.tier !== "string") return false;
+	if (t.kind === "routed") return isOptionalString(t.admitted) && isOptionalString(t.answered);
+	if (t.kind === "static") return typeof t.member === "string" && isOptionalString(t.answered);
+	return true;
+}
+
+function isNotificationDetails(value: unknown, allowOthers = true): value is NotificationDetails {
+	if (typeof value !== "object" || value === null) return false;
+	const d = value as Partial<Record<keyof NotificationDetails, unknown>>;
+	if (
+		typeof d.id !== "string" ||
+		typeof d.description !== "string" ||
+		typeof d.status !== "string" ||
+		!isFiniteNumber(d.toolUses) ||
+		!isFiniteNumber(d.turnCount) ||
+		!isFiniteNumber(d.totalTokens) ||
+		!isFiniteNumber(d.durationMs) ||
+		typeof d.resultPreview !== "string"
+	) {
+		return false;
+	}
+	if (d.stoppedBy !== undefined && d.stoppedBy !== "parent") return false;
+	if (
+		!isOptionalFiniteNumber(d.maxTurns) ||
+		!isOptionalFiniteNumber(d.totalCost) ||
+		!isOptionalString(d.outputFile) ||
+		!isOptionalString(d.error) ||
+		!isOptionalString(d.resumeHint) ||
+		!isOptionalString(d.modelNote)
+	) {
+		return false;
+	}
+	if (d.modelTier !== undefined && !isTierDisclosureShape(d.modelTier)) return false;
+	if (d.deferredTodos !== undefined && (!Array.isArray(d.deferredTodos) || !d.deferredTodos.every(isDeferredTodo))) {
+		return false;
+	}
+	if (d.others !== undefined) {
+		if (!allowOthers || !Array.isArray(d.others) || !d.others.every((other) => isNotificationDetails(other, false))) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /** Narrow persisted entry data; a malformed entry is ignored rather than thrown on. */
 export function isCompletionEntryData(value: unknown): value is CompletionEntryData {
 	if (typeof value !== "object" || value === null) return false;
@@ -45,9 +112,8 @@ export function isCompletionEntryData(value: unknown): value is CompletionEntryD
 		typeof d.completionId === "string" &&
 		typeof d.agentId === "string" &&
 		typeof d.summary === "string" &&
-		typeof d.order === "number" &&
-		typeof d.details === "object" &&
-		d.details !== null
+		isFiniteNumber(d.order) &&
+		isNotificationDetails(d.details)
 	);
 }
 
