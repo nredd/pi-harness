@@ -417,6 +417,14 @@ describe("completion presentation entry", () => {
 		expect(isCompletionEntryData(validEntry({ ...validDetails, error: 123 }))).toBe(false);
 		expect(isCompletionEntryData(validEntry({ ...validDetails, resumeHint: 123 }))).toBe(false);
 		expect(isCompletionEntryData(validEntry({ ...validDetails, modelNote: 123 }))).toBe(false);
+		for (const modelTier of [123, {}, { kind: "unavailable", tier: "fast" }]) {
+			expect(isCompletionEntryData(validEntry({ ...validDetails, modelTier }))).toBe(false);
+		}
+		for (const field of ["toolUses", "turnCount", "totalTokens", "durationMs", "totalCost", "maxTurns"]) {
+			for (const value of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+				expect(isCompletionEntryData(validEntry({ ...validDetails, [field]: value }))).toBe(false);
+			}
+		}
 		expect(isCompletionEntryData(validEntry({ ...validDetails, modelTier: "bad" }))).toBe(false);
 		expect(isCompletionEntryData(validEntry({ ...validDetails, modelTier: { kind: "bogus", tier: "fast" } }))).toBe(
 			false,
@@ -814,6 +822,13 @@ describe("completion presentation entry", () => {
 			{ status: "completed", durationMs: "bad" },
 			{ status: "completed", durationMs: Number.NaN },
 		];
+		const valid = { status: "completed", displayName: "agent", description: "work", subagentType: "test", toolUses: 1, tokens: "1", durationMs: 1 };
+		malformedDetails.push(
+			{ ...valid, displayName: undefined },
+			...["bad", 1, {}, { kind: "unavailable", tier: "fast" }].map((modelTier) => ({ ...valid, modelTier })),
+			{ ...valid, tags: 42 },
+			...[-1, Number.NaN, Number.POSITIVE_INFINITY].map((durationMs) => ({ ...valid, durationMs })),
+		);
 		for (const details of malformedDetails) {
 			const component = agentTool?.renderResult?.(
 				{ content: [{ type: "text", text: "fallback text" }], details },
