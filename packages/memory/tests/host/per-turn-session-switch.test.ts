@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, onTestFinished, test, vi } from "vitest";
@@ -11,6 +11,78 @@ import registerMemory, {
 	_setBaseDir,
 	_setExecFileForTest,
 } from "../../src/index.ts";
+
+test("disk resume from stable to per-turn retains the old snapshot alongside fresh notes", async ({
+	onTestFinished,
+}) => {
+	const temp = makeOwnedTempDir("memory-mode-switch-");
+	_setBaseDir(temp.dir);
+	vi.stubEnv("PI_MEMORY_NO_SEARCH", "1");
+	vi.stubEnv("PI_MEMORY_SNAPSHOT", "stable");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+		_clearUpdateTimer();
+		_resetBaseDir();
+		temp.remove();
+	});
+	writeFileSync(join(temp.dir, "MEMORY.md"), "OLD_STABLE_SNAPSHOT_MARKER", "utf-8");
+	const manager = SessionManager.create(temp.dir, temp.dir);
+	const first = await createHarness({ cwd: temp.dir, sessionManager: manager, extensionFactories: [registerMemory] });
+	first.setResponses([fauxAssistantMessage("first reply")]);
+	await first.session.prompt("first turn");
+	const file = manager.getSessionFile();
+	if (!file) throw new Error("Disk session file was not created");
+	first.cleanup();
+	vi.stubEnv("PI_MEMORY_SNAPSHOT", "per-turn");
+	writeFileSync(join(temp.dir, "MEMORY.md"), "FRESH_PER_TURN_MARKER", "utf-8");
+	const resumed = await createHarness({
+		cwd: temp.dir,
+		sessionManager: SessionManager.open(file),
+		sessionStartEvent: { type: "session_start", reason: "resume" },
+		extensionFactories: [registerMemory],
+	});
+	onTestFinished(() => resumed.cleanup());
+	let system = "";
+	let messages = "";
+	resumed.setResponses([
+		(ctx) => {
+			system = JSON.stringify(ctx.messages.filter((message) => message.role === "system"));
+			messages = JSON.stringify(ctx.messages.filter((message) => message.role === "user"));
+			return fauxAssistantMessage("second reply");
+		},
+	]);
+	await resumed.session.prompt("second turn");
+	expect(messages).toContain("FRESH_PER_TURN_MARKER");
+	expect(system).toContain("OLD_STABLE_SNAPSHOT_MARKER");
+});
+
+test("continuing without a new trigger does not reuse the previous request block", async ({ onTestFinished }) => {
+	const temp = makeOwnedTempDir("memory-direct-continue-");
+	_setBaseDir(temp.dir);
+	vi.stubEnv("PI_MEMORY_NO_SEARCH", "1");
+	vi.stubEnv("PI_MEMORY_SNAPSHOT", "per-turn");
+	writeFileSync(join(temp.dir, "MEMORY.md"), "STALE_DIRECT_CONTINUE_MARKER", "utf-8");
+	const harness = await createHarness({ extensionFactories: [registerMemory] });
+	onTestFinished(() => {
+		harness.cleanup();
+		vi.unstubAllEnvs();
+		_clearUpdateTimer();
+		_resetBaseDir();
+		temp.remove();
+	});
+	harness.setResponses([fauxAssistantMessage("first")]);
+	await harness.session.prompt("same trigger");
+	let request = "";
+	harness.setResponses([
+		(ctx) => {
+			request = JSON.stringify(ctx.messages);
+			return fauxAssistantMessage("continued");
+		},
+	]);
+	harness.session.agent.state.messages = [{ role: "user", content: "same trigger", timestamp: Date.now() }];
+	await harness.session.agent.continue();
+	expect(request).not.toContain("STALE_DIRECT_CONTINUE_MARKER");
+});
 
 test.each([true, false])("reminder registered before memory: %s", async (before) => {
 	const temp = makeOwnedTempDir("memory-reminder-order-");

@@ -1765,6 +1765,10 @@ export default function (pi: ExtensionAPI) {
 		role: "user",
 	};
 
+	pi.on("agent_end", () => {
+		perTurnBlock = null;
+	});
+
 	// --- session_start: sync journals, detect qmd, auto-setup collection ---
 	pi.on("session_start", async (event, ctx) => {
 		perTurnBlock = null;
