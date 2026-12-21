@@ -91,7 +91,7 @@ qmd context add / "Curated long-term memory: decisions, preferences, facts, less
 qmd embed
 ```
 
-Without qmd, the core tools still work fully — only `memory_search` and selective injection require it.
+Without qmd, the core tools still work fully — only `memory_search` and selective injection require it. The install advisory appears on session start, but is not repeated on reload. Memory warnings use UI notifications when available and stderr in headless sessions.
 
 ## Tools
 

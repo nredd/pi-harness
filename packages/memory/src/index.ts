@@ -436,12 +436,14 @@ function resolveExitSummaryModel(ctx: ExtensionContext): ExtensionContext["model
 	}
 	if (found) return found;
 
-	if (ctx.hasUI) {
-		try {
-			ctx.ui.notify(`pi-memory: PI_MEMORY_EXIT_SUMMARY_MODEL "${spec}" not resolved; using session model`, "warning");
-		} catch {
-			/* UI may already be tearing down during shutdown */
-		}
+	try {
+		notifyCommand(
+			ctx,
+			`pi-memory: PI_MEMORY_EXIT_SUMMARY_MODEL "${spec}" not resolved; using session model`,
+			"warning",
+		);
+	} catch {
+		/* UI may already be tearing down during shutdown */
 	}
 	return ctx.model;
 }
@@ -1584,6 +1586,8 @@ function syncCurrentMemory(): MaterializeResult {
 function notifyCommand(ctx: ExtensionContext, message: string, level: "info" | "warning" = "info"): void {
 	if (ctx.hasUI) {
 		ctx.ui.notify(message, level);
+	} else if (level === "warning") {
+		process.stderr.write(`${message}\n`);
 	}
 }
 
@@ -1754,7 +1758,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// --- session_start: sync journals, detect qmd, auto-setup collection ---
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		exitSummaryReason = null;
 		if (terminalInputUnsubscribe) {
 			terminalInputUnsubscribe();
@@ -1774,9 +1778,7 @@ export default function (pi: ExtensionAPI) {
 
 		qmdAvailable = await detectQmd();
 		if (!qmdAvailable) {
-			if (ctx.hasUI) {
-				ctx.ui.notify(qmdInstallInstructions(), "info");
-			}
+			if (event.reason !== "reload") notifyCommand(ctx, qmdInstallInstructions());
 			refreshMemorySnapshot("session_start");
 			return;
 		}

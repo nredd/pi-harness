@@ -158,6 +158,20 @@ describe("exit summary generation", () => {
 		expect((complete.mock.calls[0] as Loose[])[0]).toEqual({ provider: "openai", id: "gpt-test" });
 	});
 
+	test("an unresolvable summary model warns on stderr without a UI", async () => {
+		vi.stubEnv("PI_MEMORY_EXIT_SUMMARY_MODEL", "provider/missing");
+		complete.mockResolvedValue(summaryReply("### Notes\n- fallback"));
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			await hooks.session_shutdown({ reason: "quit" }, summaryCtx());
+			expect(stderr).toHaveBeenCalledWith(
+				expect.stringContaining('"provider/missing" not resolved; using session model'),
+			);
+		} finally {
+			stderr.mockRestore();
+		}
+	});
+
 	test("a UI that is tearing down cannot break the fallback, nor can a registry without find", async () => {
 		vi.stubEnv("PI_MEMORY_EXIT_SUMMARY_MODEL", "provider/missing");
 		complete.mockResolvedValue(summaryReply("### Notes\n- still works"));
@@ -302,6 +316,11 @@ describe("session_start", () => {
 		const notify = vi.fn();
 		await hooks.session_start({}, createCtx({ hasUI: true, ui: { notify, onTerminalInput: () => vi.fn() } }));
 		expect(notify).toHaveBeenCalledWith(expect.stringContaining("memory_search requires qmd"), "info");
+		await hooks.session_start(
+			{ reason: "reload" },
+			createCtx({ hasUI: true, ui: { notify, onTerminalInput: () => vi.fn() } }),
+		);
+		expect(notify).toHaveBeenCalledOnce();
 		await hooks.session_start({}, createCtx());
 	});
 
