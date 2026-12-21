@@ -806,10 +806,13 @@ describe("quiet Agent rows", () => {
 		for (const status of ["stopped", "aborted", "error"]) {
 			const failedView: AgentRowLive = {
 				...replayView,
-				getCompletion: () => ({ ...completion, status, resultPreview: "partial output" }),
+				getCompletion: () => ({ ...completion, status, error: "full failure detail", resultPreview: "partial output" }),
 			};
 			expect(new AgentResultView(details, "", true, failedView, theme).render(100).join("\n")).toContain(
 				"partial output",
+			);
+			expect(new AgentResultView(details, "", true, failedView, theme).render(100).join("\n")).toContain(
+				"full failure detail",
 			);
 		}
 
