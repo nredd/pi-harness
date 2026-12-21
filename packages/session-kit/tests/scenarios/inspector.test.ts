@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { type InspectorHandle, type InspectorReport, openInspector } from "../../src/inspector-client.ts";
 import { configFor, heldResponse } from "../fixtures/session.ts";
 import { CONTEXT_FOOTER, TerminalFixture } from "../fixtures/terminal.ts";
@@ -220,4 +220,19 @@ it("synchronous reopen after close() keeps the new overlay open", async () => {
 	await second.closed;
 	await fixture.requireHost().settle();
 	expectClean("SECOND-BODY");
+});
+
+it("/stats load error opens in the inspector overlay in the interactive TUI", async () => {
+	fixture = new TerminalFixture();
+	await fixture.startTerminal(configFor("inspector", "stats"), { columns: 100, rows: 20 });
+	vi.spyOn(fixture.clock, "now").mockImplementation(() => {
+		throw new Error("clock unavailable");
+	});
+	await fixture.open("/stats");
+	expect(screen()).toContain("/stats");
+	expect(screen()).toContain("/stats: clock unavailable");
+	await fixture.key("q");
+	await fixture.requireHost().settle();
+	expectClean("clock unavailable");
+	vi.restoreAllMocks();
 });
