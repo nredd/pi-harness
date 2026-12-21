@@ -37,8 +37,22 @@ async function open(factories: ExtensionFactory[], opts: { rows?: number; column
 		sessionManager: manager,
 		...stack.prepareModels(),
 		useModelRuntimeStream: true,
-		initialActiveToolNames: ["Agent", "get_subagent_result", "steer_subagent", "stop_subagent", "SubagentWorkflow"],
-		allowedToolNames: ["Agent", "get_subagent_result", "steer_subagent", "stop_subagent", "SubagentWorkflow"],
+		initialActiveToolNames: [
+			"Agent",
+			"get_subagent_result",
+			"steer_subagent",
+			"stop_subagent",
+			"SubagentWorkflow",
+			"update_steps",
+		],
+		allowedToolNames: [
+			"Agent",
+			"get_subagent_result",
+			"steer_subagent",
+			"stop_subagent",
+			"SubagentWorkflow",
+			"update_steps",
+		],
 		extensionFactories: factories,
 	});
 	return { h: host.harness, manager };
@@ -439,4 +453,33 @@ test("real subagents: malformed settings warn through console.warn straight to p
 	} finally {
 		vi.restoreAllMocks();
 	}
+});
+
+test("real todo + subagents together: /steps is claimed by the fleet as a transient overlay, no row, entry or request text", async () => {
+	stack = await GoalStack.create();
+	seen.length = 0;
+	stack.registerPhysical([{ provider: "kid", id: "child" }]);
+	const todo = (await import("../../todo/src/index.ts")).default;
+	const { h, manager } = await open([todo, await stack.subagents(), stack.router([{ provider: "kid", id: "child" }])]);
+	h.setResponses([
+		tool("update_steps", { steps: [{ title: "overlay-step", status: "pending" }] }),
+		spy(fauxAssistantMessage("PLANNED")),
+	]);
+	await host?.submit("plan");
+	const before = entries(manager.getSessionFile() as string).length;
+	await host?.submit("/steps");
+	const screen = host?.viewport().join("\n") ?? "";
+	// Default (non-deck) TUI mode: the fleet does not claim /steps, so the todo notify row renders the checklist.
+	// (a/b) subagents claims /steps via the UI-open event: a transient overlay, not a notify row
+	expect(screen).toContain("Steps checklist (0/1)");
+	expect(screen).toContain("esc/q close");
+	h.setResponses([spy(fauxAssistantMessage("AFTER-OVERLAY"))]);
+	// (c) opening the overlay wrote nothing
+	expect(entries(manager.getSessionFile() as string)).toHaveLength(before);
+	host?.input("\u001b");
+	await host?.settle();
+	expect(host?.viewport().join("\n")).not.toContain("Steps checklist");
+	await host?.submit("again");
+	// (d) the overlay text never reaches the model
+	expect(json(seen.at(-1)?.messages)).not.toContain("Steps checklist");
 });
