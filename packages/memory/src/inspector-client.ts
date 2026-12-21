@@ -37,7 +37,11 @@ export interface InspectorOpenPayload extends InspectorReport {
  * Open `report` in the transient inspector. Returns the live handle when an interactive inspector claimed it,
  * or `undefined` when none did (no UI, RPC mode, session-kit absent): the caller then runs its own fallback.
  */
-export function openInspector(pi: ExtensionAPI, ctx: ExtensionContext, report: InspectorReport): InspectorHandle | undefined {
+export function openInspector(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	report: InspectorReport,
+): InspectorHandle | undefined {
 	if (!ctx.hasUI || (ctx as { mode?: string }).mode === "rpc") return undefined;
 	let handle: InspectorHandle | undefined;
 	const payload: InspectorOpenPayload = {
