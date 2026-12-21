@@ -1,0 +1,36 @@
+import assert from "node:assert/strict";
+import { createRecordingPi } from "@nredd/pi-test-lib/pi";
+import { test, vi } from "vitest";
+import extension from "../src/index.ts";
+import { INSPECTOR_OPEN_EVENT, type InspectorOpenPayload } from "../src/inspector-client.ts";
+
+test("computer-use inspection claims the report or preserves the host fallback", async () => {
+	const recording = createRecordingPi();
+	extension(recording.pi);
+	const handler = recording.commands.get("computer-use")?.handler;
+	assert.ok(handler);
+	const notify = vi.fn();
+	const ctx = {
+		cwd: process.cwd(),
+		hasUI: true,
+		mode: "tui",
+		ui: { notify },
+		sessionManager: { getSessionId: () => "test" },
+	};
+	let report: InspectorOpenPayload | undefined;
+	const unsubscribe = recording.bus.on(INSPECTOR_OPEN_EVENT, (value) => {
+		report = value as InspectorOpenPayload;
+		report.claim({ update() {}, close() {}, closed: Promise.resolve() });
+	});
+	await handler("", ctx as never);
+	assert.equal(report?.title, "Computer use configuration");
+	assert.ok(report?.body);
+	assert.equal(report?.sessionId, "test");
+	assert.equal(notify.mock.calls.length, 0);
+	unsubscribe();
+	await handler("", ctx as never);
+	assert.deepEqual(notify.mock.calls[0], [report.body, "info"]);
+	notify.mockClear();
+	await handler("", { ...ctx, mode: "rpc" } as never);
+	assert.deepEqual(notify.mock.calls[0], [report.body, "info"]);
+});

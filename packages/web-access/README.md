@@ -491,7 +491,7 @@ Persists to `~/.pi/agent/web-search.json` and takes effect on the next `web_sear
 
 ### /search
 
-Browse stored search results interactively. Lists all results from the current session with their response IDs for easy retrieval.
+Browse stored search results interactively. Lists all results from the current session with their response IDs for easy retrieval. Empty-list and detail reports use the transient inspector when available, with the existing notification fallback. Deletion confirmations, curator status, errors and search handoffs remain visible because they report actions, failures or ongoing work.
 
 ### /google-account
 

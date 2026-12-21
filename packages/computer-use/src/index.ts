@@ -19,6 +19,7 @@ import {
 } from "./bridge.ts";
 import { getComputerUseConfig, getLoadedComputerUseConfig, hostPlatform, loadComputerUseConfig } from "./config.ts";
 import { executeDesktopInput, executeDesktopScreenshot } from "./desktop.ts";
+import { openInspector } from "./inspector-client.ts";
 import { platformNameForRuntime, wslHostConfigStatusForRuntime } from "./platform/index.ts";
 import { macosHelper, STALE_HELPER_REPAIR } from "./platform/macos/helper.ts";
 
@@ -433,7 +434,8 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
 		description: "Show pi-computer-use configuration",
 		handler: async (_args, ctx) => {
 			loadComputerUseConfig(ctx.cwd, platformNameForRuntime());
-			ctx.ui.notify(formatConfigStatus(), "info");
+			const body = formatConfigStatus();
+			if (!openInspector(pi, ctx, { title: "Computer use configuration", body })) ctx.ui.notify(body, "info");
 		},
 	});
 

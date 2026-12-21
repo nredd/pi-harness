@@ -366,6 +366,24 @@ const metaEntry = (id: string, urlMetadata: any[], timestamp = iso()) => ({
 	data: { id, type: "fetch", timestamp, urlMetadata },
 });
 
+test("/search opens a claimed inspector for an empty report", async () => {
+	const { fake } = await setup();
+	const cmd = fake.commands.get("search");
+	assert.ok(cmd);
+	let report: any;
+	fake.pi.events = {
+		emit: (_event: string, value: any) => {
+			report = value;
+			value.claim({ update() {}, close() {}, closed: Promise.resolve() });
+		},
+	};
+	const ctx = makeCtx({ mode: "tui", sessionManager: { getBranch: () => [], getSessionId: () => "test" } });
+	await cmd.handler("", ctx);
+	expect(report.title).toBe("Stored Search Results");
+	expect(report.body).toBe("No stored search results");
+	expect(ctx.ui.notify).not.toHaveBeenCalled();
+});
+
 test("/search lists, views and deletes the results this session owns", async () => {
 	const { fake } = await setup({});
 	const command = fake.commands.get("search");

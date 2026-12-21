@@ -17,6 +17,7 @@ import {
 	search,
 } from "./gemini-search.ts";
 import { clearCloneCache, releaseClonesUnusedSince, touchClones } from "./github-extract.ts";
+import { openInspector } from "./inspector-client.ts";
 import { answerFromPage } from "./page-query.ts";
 import { rewriteSearchQuery } from "./query-rewrite.ts";
 
@@ -2796,7 +2797,8 @@ export default function (pi: ExtensionAPI) {
 				const results = getAllResults().filter((r) => ownedResults.has(r.id));
 
 				if (results.length === 0) {
-					ctx.ui.notify("No stored search results", "info");
+					const body = "No stored search results";
+					if (!openInspector(pi, ctx, { title: "Stored Search Results", body })) ctx.ui.notify(body, "info");
 					return;
 				}
 
@@ -2856,7 +2858,7 @@ export default function (pi: ExtensionAPI) {
 							info += `... and ${urlItems.length - 10} more\n`;
 						}
 					}
-					ctx.ui.notify(info, "info");
+					if (!openInspector(pi, ctx, { title: "Search result details", body: info })) ctx.ui.notify(info, "info");
 				}
 			},
 		});

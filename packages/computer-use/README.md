@@ -92,7 +92,9 @@ precedence; setting `PI_COMPUTER_USE_WSL_HOST=0` disables WSL host control for t
 User-global `wsl_host` enforces the same interactive-WSL/non-CI gate, canonical path checks,
 per-request SHA-256 verification, diagnostics capability checks, effect-time blocklist
 forwarding, and shared input-lease safety. `/computer-use` reports `wsl_host: enabled (<path>)`
-when active. Run `node scripts/setup-helper.mjs --platform wsl-windows --verify --agent-dir ~/.pi/agent --json`
+when active. Configuration inspection uses the transient inspector when available and the existing
+host notification otherwise. Configuration warnings, setup confirmations and permission notices
+remain visible because they report actions or require attention. Run `node scripts/setup-helper.mjs --platform wsl-windows --verify --agent-dir ~/.pi/agent --json`
 (or `--descriptor <file>`) for read-only verification of the pinned binary, PE header, SHA-256
 digest, and lease directory.
 
