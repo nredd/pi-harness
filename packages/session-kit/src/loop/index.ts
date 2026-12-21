@@ -104,7 +104,8 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 				if (command.kind === "error") return ctx.ui.notify(command.message, "error");
 				if (command.kind === "list") {
 					const lines = [...loops.values()].map(({ entry }) => describeLoop(entry));
-					return report(pi, ctx, "Loops", lines.length > 0 ? lines.join("\n") : "no loops");
+					report(pi, ctx, "Loops", lines.length > 0 ? lines.join("\n") : "no loops");
+					return;
 				}
 				if (command.kind !== "start") {
 					// Fails typecheck when a new command kind reaches this stop/resume path.

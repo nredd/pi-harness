@@ -6,8 +6,7 @@
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { KitConfig } from "../config.ts";
-import { report } from "../inspector/report.ts";
-import { say } from "../output.ts";
+import { report } from "../report.ts";
 import { DiffView } from "./component.ts";
 import { loadDiff, loadStat } from "./git.ts";
 
@@ -27,8 +26,8 @@ export function register(pi: ExtensionAPI, _config: KitConfig): void {
 
 			if (ctx.mode !== "tui") {
 				const stat = await loadStat(ctx.cwd, ref);
-				if (!stat.ok) say(pi, ctx, MESSAGE_TYPE, `/diff: ${stat.error}`, "error");
-				else say(pi, ctx, MESSAGE_TYPE, stat.text || "/diff: no changes", "info");
+				if (!stat.ok) report(pi, ctx, "/diff", `/diff: ${stat.error}`, "error", undefined, MESSAGE_TYPE);
+				else report(pi, ctx, "/diff", stat.text || "/diff: no changes", "info", undefined, MESSAGE_TYPE);
 				return;
 			}
 
