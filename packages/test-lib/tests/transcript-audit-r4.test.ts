@@ -12,6 +12,7 @@ import { FakeClock } from "../src/clock.ts";
 import { createHarness, fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
+import { runStockRpc } from "./stock-rpc-support.ts";
 
 class Clock extends FakeClock {
 	constructor() {
@@ -459,6 +460,43 @@ for (const mode of ["text", "json"] as const) {
 		}
 	});
 }
+
+test("router status: shared stock RPC reports a transient notice only", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("transcript-r4-rpc-shared-", onTestFinished);
+	onTestFinished(registerCollector({ provider: "spike-a", kind: "custom", read: async () => ({ windows: [] }) }));
+	const { faux, factory } = setup();
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	const harness = await createHarness({
+		cwd: root,
+		sessionManager: manager,
+		fauxProvider: faux,
+		extensionFactories: [factory],
+	});
+	let request = "";
+	harness.setResponses([
+		(context) => {
+			request = JSON.stringify(context);
+			return fauxAssistantMessage("after-router");
+		},
+	]);
+	try {
+		const output = await runStockRpc(harness, [
+			{
+				message: "/router status",
+				settled: (o) =>
+					o.lines.some((line) => line.method === "notify" && String(line.message).includes("router/spike")),
+			},
+			{ message: "next", settled: (o) => o.lines.some((line) => line.type === "agent_end") },
+		]);
+		expect(output.lines.some((line) => line.method === "notify" && String(line.message).includes("router/spike"))).toBe(
+			true,
+		);
+		expect(readFileSync(manager.getSessionFile() as string, "utf8")).not.toContain("router/spike");
+		expect(request).not.toContain("router/spike");
+	} finally {
+		harness.cleanup();
+	}
+});
 
 test("stock RPC mode: router notify is an extension_ui_request notify frame, never a message or session entry", async ({
 	onTestFinished,
