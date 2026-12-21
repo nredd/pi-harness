@@ -109,7 +109,7 @@ Compatible with stock Pi `1.10.0`. The `tasks` module registers a unified per-se
 
 - `bash`: extends stock `bash` with optional `waitMsBeforeAsync` (`500..60000` ms), `isDaemon`, `notificationTimeoutSeconds`, `wakePattern`, `pty` (stdin pipe), `toolSummary`, live foreground `onUpdate` progress streaming (last 5 lines), `ctrl+b` foreground-to-background promotion, and Plan Mode enforcement via `pi-plan-mode:state-query` (refusing `isDaemon: true` and `pty: true` when active).
 - `manage_task`: `list`, `status`, `send_input`, and `kill` across commands, bridged monitors, and schedules (read-only `list`/`status` admitted in Plan Mode).
-- `/tasks [id | stop <id>]`: emits `pi-harness:ui:v1:open` in interactive TUI sessions (falling back to `ctx.ui.notify` when unclaimed or headless) and stops tasks via `/tasks stop <id>`.
+- `/tasks [id | stop <id>]`: offers `pi-harness:ui:v1:open` when the host has UI. If unclaimed, a nonempty task list or existing task detail uses the inspector when available, then `ctx.ui.notify`; empty lists, unknown IDs and stop results use notifications directly. `/tasks stop <id>` stops a task.
 - `schedule`: pure TypeScript one-shot timers (`durationSeconds`, optional `timerCondition` early cancellation on `"any"` or `<senderId>`) and recurring 5-field cron jobs (`cronExpression`, optional `maxIterations`). Active schedules persist to `session-kit:schedules:v1` entries and recover across `session_start` and `session_tree` (overdue one-shot timers fire once immediately; overdue cron schedules emit at most one catch-up wakeup and re-arm for the next strictly future slot).
 - Unified reactive wakeup outbox (`pi-harness:wakeup:v1:enqueue`): acknowledges `handled?.()` synchronously when bound, cancels matching `schedule` timers, and coalesces burst wakeups at turn boundaries into one structured `[Message]` follow-up (`session-kit:wakeup`), rendered via `src/tasks/wakeup-view.ts` as a compact 1-line collapsible pill (`⚡ Wakeup · <sender> (<kind>)` / `⚡ N wakeups · ...`) that expands to the full `[Message]` details and output. The pill lists each sender and kind once, with a repeat count (`×N`) for a source that recurs in a mixed batch. When the list does not fit, it shortens to the first sender and the number of other sources (`⚡ 5 wakeups · cmd-5 +1`), then to the total alone. Expanded headers and output wrap under the notice body, indented below the summary.
 - If the session closes or is replaced with notices still queued, the session is unavailable at flush, or `pi.sendMessage` throws synchronously, the outbox writes the full batch and a reason to stderr. It does not retry a synchronous failure because delivery may already have occurred. Stderr may be outside the TUI and is not durable storage.
@@ -128,8 +128,10 @@ The `compaction` module adds three layers on top of stock Pi `1.10.0` compaction
 
 `inspector` claims `pi-harness:inspector:v1:open` in the interactive TUI and shows the report in a scrollable overlay
 (arrows, PgUp/PgDn, Home/End, `y` copies the unwrapped text, Esc/`q` closes). Reports are never transcript rows, session
-entries or model context. Interactive `/diff` and `/stats` usage, error and empty-state messages use it; headless modes
-are unchanged.
+entries or model context. Interactive reports include `/diff` and `/stats` usage, error and empty-state messages,
+`/stats` load errors, `/goal` status, `/loop list`, `/monitor list`, task lists and details when the task UI does not
+claim them, and `/orchestrator-watchdog` status. Other command notifications continue to use their existing surfaces.
+Unclaimed reports retain their per-command notification or headless fallback; headless modes are unchanged.
 
 ## Session ergonomics
 
