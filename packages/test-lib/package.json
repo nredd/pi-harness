@@ -6,6 +6,10 @@
   "type": "module",
   "license": "MIT",
   "exports": {
+    "./capture": {
+      "types": "./dist/capture.d.ts",
+      "default": "./dist/capture.js"
+    },
     "./clock": {
       "types": "./dist/clock.d.ts",
       "default": "./dist/clock.js"

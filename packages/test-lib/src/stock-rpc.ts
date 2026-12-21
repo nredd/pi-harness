@@ -8,6 +8,7 @@ import {
 	runRpcMode,
 } from "@earendil-works/pi-coding-agent";
 import { vi } from "vitest";
+import { captureStream } from "./capture.js";
 import type { Harness } from "./harness.js";
 
 /** One `extension_ui_request` frame observed on stock RPC stdout. */
@@ -101,19 +102,6 @@ const dispatchStderr: typeof process.stderr.write = ((
 		encodingOrCallback as never,
 		callback as never,
 	)) as typeof process.stdout.write;
-
-function captureStream(sink: (text: string) => void): typeof process.stdout.write {
-	return ((
-		chunk: string | Uint8Array,
-		encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
-		callback?: (error?: Error | null) => void,
-	) => {
-		sink(String(chunk));
-		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-		if (typeof done === "function") done();
-		return true;
-	}) as typeof process.stdout.write;
-}
 
 /** Captured stdout, stderr, and exit code from an in-process stock print-mode run. */
 export interface StockPrintOutput {
