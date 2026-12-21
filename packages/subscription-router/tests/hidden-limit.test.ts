@@ -4,8 +4,8 @@
  *
  * Assumed, and untested against any real provider: only the refusal wording `parseAllowanceExhaustion` already
  * matches is recognised (the synthetic `429: <period> quota exceeded, resets in <wait>` here); a refusal arrives at
- * request start, so the refused request adds no usage; every learned period is read as rolling, also against a
- * fixed-reset limit; and with requests in flight together the overshoot is at most the in-flight count.
+ * request start, so the refused request adds no usage; a fixed reset that falls inside a ledger minute is learned
+ * low (never above the real limit) and a learned period is otherwise read as rolling; and with requests in flight together the overshoot is at most the in-flight count.
  */
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { describe, expect, it } from "vitest";

@@ -25,6 +25,7 @@ const DAY_MS = 24 * HOUR_MS;
 const UNOBSERVED_SPAN_MS = 30 * DAY_MS;
 /** A learned level blocks for the longer of this and its own period after the refusal that last confirmed it. */
 const BLOCK_FLOOR_MS = 7 * DAY_MS;
+/** How long a reading the ledger synthesises itself stays fresh: the local counts are exact, so a minute is enough. */
 export const VIRTUAL_SNAPSHOT_TTL_MS = 60_000;
 
 const WEEKDAY_INDEX: Readonly<Record<DayOfWeek, number>> = {

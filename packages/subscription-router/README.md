@@ -1154,8 +1154,8 @@ profile can set it: the legacy choices and bytes stay where they are.
 
 `simulate` ([`tests/fixtures/policy-simulator.ts`](tests/fixtures/policy-simulator.ts), described
 under [evidence](#evidence)) runs one rule through one synthetic world. This section is the only
-place in this README that states its figures, and `tests/policy-simulator.test.ts` pins every one
-of them. Each cell is least / median / most over 21 seeds (`0x1873` and the 20 after it). A seed
+place in this README that states its figures, and `tests/policy-simulator.test.ts` pins every cell
+of the tables below (the single-seed paragraph after them is explanatory and not pinned). Each cell is least / median / most over 21 seeds (`0x1873` and the 20 after it). A seed
 changes what each prompt costs, when sessions pause and each reading's refresh offset, and nothing
 else.
 
@@ -1264,7 +1264,7 @@ rolling allowance the last answer alone has more limit hits in 20 of 21 seeds at
 of 21 at factor 1.2, and the ranges overlap. With the fixed allowance the ranges are the same.
 
 Why the rolling `diversity-balanced` row read 59 warm switches (16 forced) before the refused-turn
-rule and 68 (20) after it, seed `0x1873` only: the old column counted a move only within 5 minutes
+rule and 68 (20) after it, seed `0x1873` only (an explanation, not pinned by a test): the old column counted a move only within 5 minutes
 of the last answer, and it could not see a move after a refused turn. Under the new rule the same
 run makes 85 warm moves by `isWarm` (32 forced), 17 of them of a session refused since its last
 answer, and 85 less 17 is the old 68. Under the old rule it made 59 moves, none after a refusal,
