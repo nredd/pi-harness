@@ -1,7 +1,7 @@
 /** Bundle workspace probes with esbuild and execute commands inside a real PTY via the root Python project. */
 import { execFileSync } from "node:child_process";
 import { existsSync, symlinkSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { build } from "esbuild";
 
 const PTY_RELAY_PY = `
@@ -26,15 +26,16 @@ export interface WorkspaceProbeOptions {
 	source: string;
 	outFile: string;
 	repoRoot: string;
+	aliases: Record<string, string>;
 	resolveDir?: string;
 }
 
 /**
  * Bundle an ESM Node probe from `source` to `outFile`, linking `node_modules` alongside `outFile`
- * and resolving workspace `@nredd/pi-resource-sampler` from source so unbuilt checkouts run cleanly.
+ * and resolving caller-provided workspace aliases from source.
  */
 export async function bundleWorkspaceProbe(options: WorkspaceProbeOptions): Promise<string> {
-	const { source, outFile, repoRoot, resolveDir = repoRoot } = options;
+	const { source, outFile, repoRoot, aliases, resolveDir = repoRoot } = options;
 	const linkPath = join(dirname(outFile), "node_modules");
 	if (!existsSync(linkPath)) {
 		symlinkSync(join(repoRoot, "node_modules"), linkPath, "dir");
@@ -46,16 +47,7 @@ export async function bundleWorkspaceProbe(options: WorkspaceProbeOptions): Prom
 		platform: "node",
 		format: "esm",
 		packages: "external",
-		plugins: [
-			{
-				name: "workspace-src",
-				setup(b) {
-					b.onResolve({ filter: /^@nredd\/pi-resource-sampler$/ }, () => ({
-						path: resolve(repoRoot, "packages/resource-sampler/src/index.ts"),
-					}));
-				},
-			},
-		],
+		alias: aliases,
 		logLevel: "silent",
 	});
 	return outFile;

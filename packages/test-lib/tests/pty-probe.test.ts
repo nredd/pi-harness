@@ -14,9 +14,10 @@ test("bundleWorkspaceProbe bundles workspace sources and runInPty captures termi
 import * as sampler from "@nredd/pi-resource-sampler";
 console.log("PTY_PROBE_OK=" + (typeof sampler === "object"));
 `;
-	await bundleWorkspaceProbe({ source, outFile: probeFile, repoRoot });
+	const aliases = { "@nredd/pi-resource-sampler": resolve(repoRoot, "packages/resource-sampler/src/index.ts") };
+	await bundleWorkspaceProbe({ source, outFile: probeFile, repoRoot, aliases });
 	// Re-bundling into the same directory reuses the existing node_modules symlink.
-	await bundleWorkspaceProbe({ source, outFile: probeFile, repoRoot });
+	await bundleWorkspaceProbe({ source, outFile: probeFile, repoRoot, aliases });
 
 	const output = runInPty(process.execPath, [probeFile], { repoRoot });
 	expect(output).toContain("PTY_PROBE_OK=true");

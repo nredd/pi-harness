@@ -32,6 +32,7 @@ await runRpcMode({ session: harness.session, setRebindSession() {}, takeUnreport
 		source: program,
 		outFile: join(root, "rpc-probe.mjs"),
 		repoRoot,
+		aliases: { "@nredd/pi-resource-sampler": resolve(repoRoot, "packages/resource-sampler/src/index.ts") },
 	});
 	const child = spawn(process.execPath, [probe], { cwd: repoRoot, stdio: ["pipe", "pipe", "pipe"] });
 	let stdout = "";
