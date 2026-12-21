@@ -1,0 +1,109 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { expect, test, vi } from "vitest";
+import { defaultConfig, FEATURES } from "../../session-kit/src/config.ts";
+import { createSessionKit } from "../../session-kit/src/index.ts";
+import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
+import { createInteractiveHarness } from "../src/interactive.ts";
+import { makeTestTempDir } from "../src/temp-dir.ts";
+
+for (const mode of ["text", "json"] as const) {
+	test(`real session-kit diff error in stock ${mode} mode`, async ({ onTestFinished }) => {
+		const root = makeTestTempDir("transcript-sk-headless-", onTestFinished);
+		const config = defaultConfig();
+		for (const feature of FEATURES) config.features[feature] = feature === "diff";
+		const manager = SessionManager.create(root, join(root, "sessions"));
+		const harness = await createHarness({
+			cwd: root,
+			sessionManager: manager,
+			extensionFactories: [createSessionKit({ config, agentDir: root })],
+		});
+		let outgoing = "";
+		harness.setResponses([
+			(context) => {
+				outgoing = JSON.stringify(context);
+				return fauxAssistantMessage("synthetic-answer");
+			},
+		]);
+		let stdout = "";
+		let stderr = "";
+		const capture = (append: (text: string) => void) =>
+			((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
+				append(String(chunk));
+				const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
+				if (typeof done === "function") done();
+				return true;
+			}) as typeof process.stdout.write;
+		const out = vi.spyOn(process.stdout, "write").mockImplementation(
+			capture((text) => {
+				stdout += text;
+			}),
+		);
+		const err = vi.spyOn(process.stderr, "write").mockImplementation(
+			capture((text) => {
+				stderr += text;
+			}),
+		);
+		const runtime = {
+			session: harness.session,
+			setRebindSession() {},
+			takeUnreportedDiagnostics: () => [],
+			dispose: async () => {},
+		} as unknown as AgentSessionRuntime;
+		try {
+			expect(await runPrintMode(runtime, { mode, initialMessage: "/diff", messages: ["synthetic-question"] })).toBe(0);
+			const file = manager.getSessionFile();
+			if (!file) throw new Error("session file missing");
+			const persisted = readFileSync(file, "utf8");
+			if (mode === "json") {
+				expect(stdout).toContain("session-kit:diff");
+				expect(persisted).toContain("session-kit:diff");
+				expect(outgoing).toContain("/diff: not a git repository");
+			} else {
+				expect(stderr).toContain("/diff:");
+				expect(persisted).not.toContain("/diff:");
+				expect(outgoing).not.toContain("/diff:");
+			}
+		} finally {
+			out.mockRestore();
+			err.mockRestore();
+			harness.cleanup();
+		}
+	});
+}
+
+test("real session-kit diff usage warnings do not enter the session or next request", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("transcript-sk-", onTestFinished);
+	const config = defaultConfig();
+	for (const feature of FEATURES) config.features[feature] = feature === "diff";
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	const host = await createInteractiveHarness({
+		cwd: root,
+		sessionManager: manager,
+		extensionFactories: [createSessionKit({ config, agentDir: root })],
+	});
+	try {
+		await host.submit("/diff synthetic-one synthetic-two");
+		await host.submit("/diff synthetic-one synthetic-two");
+		expect(host.viewport().join("\n")).toContain("usage: /diff [ref]");
+		host.resize(100, 30);
+		await host.settle();
+		let outgoing = "";
+		host.harness.setResponses([
+			(context) => {
+				outgoing = JSON.stringify(context);
+				return fauxAssistantMessage("synthetic-answer");
+			},
+		]);
+		await host.submit("synthetic-question");
+		expect(outgoing).not.toContain("usage: /diff [ref]");
+		const file = manager.getSessionFile();
+		if (!file) throw new Error("session file missing");
+		expect(readFileSync(file, "utf8")).not.toContain("usage: /diff [ref]");
+		await host.harness.session.reload();
+		expect(JSON.stringify(host.harness.session.messages)).not.toContain("usage: /diff [ref]");
+	} finally {
+		await host.dispose();
+	}
+});
