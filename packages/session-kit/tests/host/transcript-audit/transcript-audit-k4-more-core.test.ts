@@ -1,14 +1,14 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DefaultResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { FakeClock } from "@nredd/pi-test-lib/clock";
+import { toolCall } from "@nredd/pi-test-lib/faux";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { createSessionKit } from "../../session-kit/src/index.ts";
-import { FakeClock } from "../src/clock.ts";
-import { toolCall } from "../src/faux.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
-import { onlyFeatures, runPrintCapture } from "./transcript-audit-k4-more-support.ts";
+import { onlyFeatures, runPrintCapture } from "../../../../test-lib/tests/transcript-audit-k4-more-support.ts";
+import { createSessionKit } from "../../../src/index.ts";
 
 test("titles/logic.ts and titles/aliases.ts sanitize generated title in TUI and skip headless print/JSON modes", async ({
 	onTestFinished,

@@ -1,13 +1,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { nextEvent } from "@nredd/pi-test-lib/faux";
+import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { defaultConfig, FEATURES } from "../../session-kit/src/config.ts";
-import { createSessionKit } from "../../session-kit/src/index.ts";
-import { nextEvent } from "../src/faux.ts";
-import { fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
+import { defaultConfig, FEATURES } from "../../../src/config.ts";
+import { createSessionKit } from "../../../src/index.ts";
 
 test("title generation persists session metadata but not a conversation message", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-k4-title-", onTestFinished);

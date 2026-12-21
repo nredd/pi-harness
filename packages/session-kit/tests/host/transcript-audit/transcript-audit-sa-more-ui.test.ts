@@ -6,10 +6,10 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { expect, test } from "vitest";
-import { deferred, GoalStack, tool } from "../../session-kit/tests/host/goal-support.ts";
-import { fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
+import { deferred, GoalStack, tool } from "../goal-support.ts";
 
 async function waitForScreen(
 	host: Awaited<ReturnType<typeof createInteractiveHarness>>,

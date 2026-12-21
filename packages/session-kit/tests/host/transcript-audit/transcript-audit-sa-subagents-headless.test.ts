@@ -3,9 +3,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, test, vi } from "vitest";
-import { GoalStack, tool } from "../../session-kit/tests/host/goal-support.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
+import { GoalStack, tool } from "../goal-support.ts";
 
 let stack: GoalStack;
 afterEach(async () => {

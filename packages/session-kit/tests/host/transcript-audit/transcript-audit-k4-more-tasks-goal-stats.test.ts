@@ -1,15 +1,15 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { FakeClock } from "@nredd/pi-test-lib/clock";
+import { toolCall } from "@nredd/pi-test-lib/faux";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { createSessionKit } from "../../session-kit/src/index.ts";
-import { FakeClock } from "../src/clock.ts";
-import { toolCall } from "../src/faux.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
-import { runStockRpc } from "./stock-rpc-support.ts";
-import { onlyFeatures } from "./transcript-audit-k4-more-support.ts";
+import { runStockRpc } from "../../../../test-lib/tests/stock-rpc-support.ts";
+import { onlyFeatures } from "../../../../test-lib/tests/transcript-audit-k4-more-support.ts";
+import { createSessionKit } from "../../../src/index.ts";
 
 test("tasks schedule/manage_task tools, /tasks list/inspect/stop/errors, and wakeup outbox persistence and replay", async ({
 	onTestFinished,

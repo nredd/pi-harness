@@ -1,18 +1,18 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { FakeClock } from "@nredd/pi-test-lib/clock";
+import { toolCall } from "@nredd/pi-test-lib/faux";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { createSessionKit } from "../../session-kit/src/index.ts";
-import { registerMon } from "../../session-kit/src/mon/index.ts";
-import type { MonSnapshot } from "../../session-kit/src/mon/model.ts";
-import type { MonSource } from "../../session-kit/src/mon/poll.ts";
-import { FakeClock } from "../src/clock.ts";
-import { toolCall } from "../src/faux.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
-import { runStockRpc } from "./stock-rpc-support.ts";
-import { onlyFeatures } from "./transcript-audit-k4-more-support.ts";
+import { runStockRpc } from "../../../../test-lib/tests/stock-rpc-support.ts";
+import { onlyFeatures } from "../../../../test-lib/tests/transcript-audit-k4-more-support.ts";
+import { createSessionKit } from "../../../src/index.ts";
+import { registerMon } from "../../../src/mon/index.ts";
+import type { MonSnapshot } from "../../../src/mon/model.ts";
+import type { MonSource } from "../../../src/mon/poll.ts";
 
 test("mon TUI overlay renders synthetic samples, handles resize/close, disposes sampler, and RPC emits non-TUI warning", async ({
 	onTestFinished,
