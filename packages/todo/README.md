@@ -34,7 +34,7 @@ update_steps({
 
 ## Commands
 
-- `/steps` (alias `/todos`): in interactive mode, emits `pi-harness:ui:v1:open` (`{ version: 1, sessionId, target: "steps", handled }`) so an attached UI can open its Steps view; falls back to printing the current session's checklist via `ctx.ui.notify` when unclaimed.
+- `/steps` (alias `/todos`): in interactive mode, emits `pi-harness:ui:v1:open` (`{ version: 1, sessionId, target: "steps", handled }`) so an attached UI can open its Steps view; tries the transient inspector if unclaimed, then falls back to printing the current session's checklist via `ctx.ui.notify` if no inspector claims it.
 
 ## Persistence & Replay
 
@@ -47,7 +47,7 @@ update_steps({
 - Answer `pi-harness:steps:v1:query` (`{ version: 1, sessionId?, reply }`) synchronously.
 - Listen to `pi-plan-mode:plan-approved` (`{ version: 1, planId, plan, sessionId }`): extracts up to 12 concise step titles (skipping context sections such as Summary, Risks, Assumptions, and Re-plan if), deduplicates by `planId`, seeds as `pending`, persists `pi-steps-state`, and emits `pi-harness:steps:v1:changed`.
 - Query `pi-harness:tasks:v1:query` (`{ version: 1, sessionId?, reply }`) before emitting a settle reminder; safe when zero listeners reply.
-- Emit `pi-harness:ui:v1:open` (`{ version: 1, sessionId, target: "steps", handled }`) from `/steps` and `/todos` in interactive mode before falling back to `ctx.ui.notify`.
+- Emit `pi-harness:ui:v1:open` (`{ version: 1, sessionId, target: "steps", handled }`) from `/steps` and `/todos` in interactive mode before trying `pi-harness:inspector:v1:open` and falling back to `ctx.ui.notify`.
 
 ## Compaction & Settle Reminders
 

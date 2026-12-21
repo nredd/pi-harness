@@ -2,6 +2,7 @@ import type {
 	AgentBeforeSettleEvent,
 	AgentBeforeSettleEventResult,
 	ExtensionAPI,
+	ExtensionCommandContext,
 	SessionBoundaryDraft,
 } from "@earendil-works/pi-coding-agent";
 import {
@@ -11,6 +12,7 @@ import {
 	renderStepsCall,
 	renderStepsResult,
 } from "./format.ts";
+import { openInspector } from "./inspector-client.ts";
 import { extractPlanSteps } from "./plan.ts";
 import { hasCompactionStepsSpine, isPlanModeActive, replayStepsFromBranch } from "./replay.ts";
 import { evictStepsSession, getStepsSnapshot, getStepsState, setStepsState, sid } from "./store.ts";
@@ -191,14 +193,7 @@ export default function registerSteps(pi: ExtensionAPI): void {
 		},
 	});
 
-	const showStepsCommand = async (
-		_args: string,
-		ctx: {
-			hasUI: boolean;
-			sessionManager: { getSessionId(): string };
-			ui: { notify(message: string, type?: "info" | "warning" | "error"): void };
-		},
-	): Promise<void> => {
+	const showStepsCommand = async (_args: string, ctx: ExtensionCommandContext): Promise<void> => {
 		if (!ctx.hasUI) {
 			ctx.ui.notify("Steps command requires an interactive session.", "error");
 			return;
@@ -215,7 +210,8 @@ export default function registerSteps(pi: ExtensionAPI): void {
 		});
 		if (!claimed) {
 			const state = getStepsState(sessionId);
-			ctx.ui.notify(formatStepsChecklist(state.steps), "info");
+			const body = formatStepsChecklist(state.steps);
+			if (!openInspector(pi, ctx, { title: "Steps checklist", body })) ctx.ui.notify(body, "info");
 		}
 	};
 
