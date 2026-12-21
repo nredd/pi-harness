@@ -116,6 +116,16 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		else if (!want && has) pi.setActiveTools(active.filter((name) => name !== GOAL_TOOL));
 	};
 
+	/** Respect the session's tool allowlist, but warn if `goal_update` cannot be activated. */
+	const warnMissingTool = (ctx: ExtensionContext): void => {
+		if (pi.getActiveTools().includes(GOAL_TOOL)) return;
+		const message =
+			"goal_update is excluded by the session tool allowlist; the model cannot call it to mark this goal complete or blocked";
+		const mode = (ctx as { mode?: string }).mode;
+		if (mode === "print" || mode === "json") process.stderr.write(`${message}\n`);
+		else ctx.ui.notify(message, "warning");
+	};
+
 	const syncUi = (ctx: ExtensionContext): void => {
 		shared.goalActive = goal?.status === "active";
 		ctx.ui.setStatus(STATUS_KEY, goal ? chipText(goal, tracker.runningCount()) : undefined);
@@ -353,11 +363,13 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 					const result = resumeGoal(goal);
 					if (!result.ok) return ctx.ui.notify(result.error, "error");
 					commit(ctx, result.goal);
+					warnMissingTool(ctx);
 					kickoff(ctx, kickoffPrompt(result.goal, true));
 					return;
 				}
 				const started = newGoal(command.objective, command.maxTurns, command.maxTokens);
 				commit(ctx, started);
+				warnMissingTool(ctx);
 				kickoff(ctx, kickoffPrompt(started, false));
 			},
 		});
