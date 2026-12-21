@@ -54,6 +54,49 @@ test("preset repeated TUI turns persist markers without presenting or sending th
 	}
 }, 20_000);
 
+test("preset handles empty and error turns without leaking its marker", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("audit-r3-error-", onTestFinished);
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	const host = await createInteractiveHarness({
+		cwd: root,
+		sessionManager: manager,
+		extensionFactories: [createExpandedFooter()],
+	});
+	const outgoing: string[] = [];
+	host.harness.setResponses([
+		(context) => {
+			outgoing.push(JSON.stringify(context));
+			return fauxAssistantMessage([]);
+		},
+		(context) => {
+			outgoing.push(JSON.stringify(context));
+			return fauxAssistantMessage([], { stopReason: "error", errorMessage: "synthetic-provider-error" });
+		},
+		(context) => {
+			outgoing.push(JSON.stringify(context));
+			return fauxAssistantMessage("synthetic-recovery");
+		},
+	]);
+	try {
+		await host.submit("synthetic-empty-question");
+		await host.submit("synthetic-error-question");
+		expect(host.viewport().join("\n")).not.toContain(marker);
+		await host.submit("synthetic-recovery-question");
+		expect(host.viewport().join("\n")).toContain("synthetic-recovery");
+		for (const request of outgoing) expect(request).not.toContain(marker);
+		expect(outgoing).toHaveLength(3);
+		const file = manager.getSessionFile();
+		if (!file) throw new Error("Missing session file");
+		const entries = readFileSync(file, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line));
+		expect(entries.filter((entry) => entry.type === "custom" && entry.customType === marker)).toHaveLength(3);
+	} finally {
+		await host.dispose();
+	}
+}, 20_000);
+
 test("preset marker stays hidden while a real TUI turn is in flight", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("audit-r3-stream-", onTestFinished);
 	const manager = SessionManager.create(root, join(root, "sessions"));
