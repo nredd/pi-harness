@@ -1,10 +1,16 @@
 /** r2 transcript audit: computer-use slash command typed while a turn streams in the stock TUI. */
+import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { openProbe, splitContext } from "@nredd/pi-test-lib/probe";
 import { expect, test, vi } from "vitest";
-import registerComputerUse from "../../src/index.ts";
-import { installFakeDesktop } from "../support/fake-desktop.mjs";
+
+const { default: registerComputerUse } = (await import(new URL("../../src/index.ts", import.meta.url).href)) as {
+	default: ExtensionFactory;
+};
+const { installFakeDesktop } = (await import(new URL("../support/fake-desktop.mjs", import.meta.url).href)) as {
+	installFakeDesktop: (onTestFinished: (fn: () => void | Promise<void>) => void) => Promise<unknown>;
+};
 
 vi.setConfig({ testTimeout: 60_000 });
 

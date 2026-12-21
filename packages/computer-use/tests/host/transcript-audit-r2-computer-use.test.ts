@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	type AgentSessionRuntime,
+	type ExtensionContext,
 	type ExtensionFactory,
 	runPrintMode,
 	SessionManager,
@@ -13,10 +14,71 @@ import { openProbe, splitContext } from "@nredd/pi-test-lib/probe";
 import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import registerComputerUse, { shutdownWarner } from "../../src/index.ts";
-import { ensurePermissions } from "../../src/permissions.ts";
-import { currentPlatformBackend } from "../../src/platform/index.ts";
-import { desktopRoot, installFakeDesktop, wireButton } from "../support/fake-desktop.mjs";
+
+interface FakeDesktopHandle {
+	tree: unknown[];
+	readyCalls: number;
+	looks: unknown[];
+}
+
+interface FakeDesktopModule {
+	desktopRoot: (fields?: { pid?: number }) => unknown;
+	wireButton: (ref: string, title: string) => unknown;
+	installFakeDesktop: (
+		onTestFinished: (fn: () => void | Promise<void>) => void,
+		options?: { roots?: unknown[] },
+	) => Promise<FakeDesktopHandle>;
+}
+
+interface ComputerUseIndexModule {
+	default: ExtensionFactory;
+	shutdownWarner: (
+		reason: string | undefined,
+		ctx: { hasUI: boolean; ui: { notify: (message: string, level?: "info" | "warning" | "error") => void } },
+		writeStderr?: (text: string) => void,
+	) => (message: string) => void;
+}
+
+interface PermissionsModule {
+	ensurePermissions: (
+		ctx: ExtensionContext,
+		bridge: {
+			kinds: readonly { kind: string; openOption: string }[];
+			copy: {
+				prompt: (missing: readonly string[]) => string;
+				readyMessage: string;
+				stillMissing: (missing: readonly string[]) => string;
+				incompleteError: (missing: readonly string[]) => string;
+				nonInteractiveError: (missing: readonly string[]) => string;
+			};
+			permissionHint: string;
+			checkPermissions: () => Promise<{ accessibility: boolean; screenRecording: boolean }>;
+			registerPermissions: () => Promise<void>;
+			openPermissionPane: (kind: string) => Promise<void>;
+			restartHelper: () => Promise<void>;
+		},
+		helperPath: string,
+	) => Promise<void>;
+}
+
+interface PlatformIndexModule {
+	currentPlatformBackend: {
+		ensureReady: () => Promise<unknown>;
+	};
+}
+
+const { default: registerComputerUse, shutdownWarner } = (await import(
+	new URL("../../src/index.ts", import.meta.url).href
+)) as ComputerUseIndexModule;
+const { ensurePermissions } = (await import(
+	new URL("../../src/permissions.ts", import.meta.url).href
+)) as PermissionsModule;
+const { currentPlatformBackend } = (await import(
+	new URL("../../src/platform/index.ts", import.meta.url).href
+)) as PlatformIndexModule;
+const { desktopRoot, installFakeDesktop, wireButton } = (await import(
+	new URL("../support/fake-desktop.mjs", import.meta.url).href
+)) as FakeDesktopModule;
 
 vi.setConfig({ testTimeout: 60_000 });
 

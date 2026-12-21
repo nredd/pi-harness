@@ -283,10 +283,18 @@ export class IntegrationStack {
 			cwd,
 			extensionFactories: factories,
 			...this.prepareModels(),
-			ui: createTestUiContext({ notify: (text) => this.notifications.push(text) }),
 			settings: { retry: { enabled: false }, compaction: { enabled: false } },
 			...options,
 		});
+		try {
+			await h.session.bindExtensions({
+				mode: "print",
+				uiContext: createTestUiContext({ notify: (text) => this.notifications.push(text) }),
+			});
+		} catch (error) {
+			h.cleanup();
+			throw error;
+		}
 		this.live.push(h);
 		return h;
 	}
