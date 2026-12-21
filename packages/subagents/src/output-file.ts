@@ -26,6 +26,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { emitDiagnostic } from "./diagnostics.ts";
 import { type ModelFallback, modelFallbackNote } from "./model-resolver.ts";
 import { type TierDisclosure, tierDisclosure, tierNote } from "./model-tiers.ts";
 
@@ -541,7 +542,7 @@ export function streamToOutputFile(
 		if (mode !== "unknown") return;
 		mode = "legacy";
 		if (process.env.PI_SUBAGENTS_DEBUG === "1") {
-			console.warn("[pi-subagents] No message_end before legacy transcript streaming was selected.");
+			emitDiagnostic("No message_end before legacy transcript streaming was selected.");
 		}
 	};
 

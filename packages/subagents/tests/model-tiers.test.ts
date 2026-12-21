@@ -739,7 +739,7 @@ describe("tier configuration boundary", () => {
 
 	it("ignores project tiers and policy, permits enterprise overrides and warns on invalid bindings", () => {
 		vi.stubEnv("PI_CODING_AGENT_DIR", dir);
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		writeFileSync(
 			join(dir, "subagents.json"),
 			JSON.stringify({

@@ -1133,7 +1133,7 @@ describe("AgentManager — retention override (PI_SUBAGENTS_*_TTL_MIN)", () => {
 	});
 
 	it("warns and keeps the default for a value that is not minutes >= 0", async () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		vi.stubEnv("PI_SUBAGENTS_CONSUMED_TTL_MIN", "-1");
 		const id = await finishedAndRead();
 
@@ -1141,6 +1141,7 @@ describe("AgentManager — retention override (PI_SUBAGENTS_*_TTL_MIN)", () => {
 
 		expect(manager!.getRecord(id)).toBeDefined();
 		expect(warn).toHaveBeenCalledWith(expect.stringContaining('ignoring PI_SUBAGENTS_CONSUMED_TTL_MIN="-1"'));
+		warn.mockRestore();
 	});
 
 	it("follows reopen links to the newest id and keeps them for the session (#330, #372)", () => {

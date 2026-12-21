@@ -62,6 +62,26 @@ it("offers roster, audit, and error reports to a claiming inspector", async () =
 	await claimed.recording.dispatch("session_shutdown", { type: "session_shutdown", reason: "quit" }, context);
 });
 
+it("leaves inspector unclaimed in RPC mode (hasUI true + mode 'rpc') and falls back to notify", async () => {
+	const claimed = bootPi({}, { deliverEvents: true });
+	createSubagentsExtension()(claimed.pi);
+	const opened: unknown[] = [];
+	claimed.pi.events.on("pi-harness:inspector:v1:open", (raw: unknown) => {
+		opened.push(raw);
+		(raw as { claim: (handle: unknown) => void }).claim({
+			update() {},
+			close() {},
+			closed: Promise.resolve(),
+		});
+	});
+	const handler = claimed.commands.get("agents").handler;
+	const context = ctx({ hasUI: true, mode: "rpc" });
+	await handler("roster", context);
+	expect(opened).toHaveLength(0);
+	expect(context.ui.notify).toHaveBeenCalledWith(expect.stringContaining('"root:s1"'), "info");
+	await claimed.recording.dispatch("session_shutdown", { type: "session_shutdown", reason: "quit" }, context);
+});
+
 it("emits explicit headless inspection output without requesting inference", async () => {
 	const context = ctx();
 	await boot.commands.get("agents").handler("roster", context);

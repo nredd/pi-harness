@@ -106,6 +106,12 @@ import {
 	unregisterRunningDetached,
 	watchDetached,
 } from "./detached-results.ts";
+import {
+	attachDiagnosticContext,
+	beginDiagnosticBuffering,
+	detachDiagnosticContext,
+	emitDiagnostic,
+} from "./diagnostics.ts";
 import { readEnabledModels, resolveEnabledModels } from "./enabled-models.ts";
 import { errorMessage } from "./error-message.ts";
 import {
@@ -685,6 +691,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// injected as scoped custom tools by the existing manager instead.
 	if (inChildSessionContext()) return;
 
+	const diagnosticOwner = Symbol("subagents-activation");
+	beginDiagnosticBuffering();
+
 	// A factory throw is only a load warning, but it is raised before anything is
 	// registered: an incompatible reload must not load half an extension (or continue
 	// without the process-wide budget).
@@ -1041,6 +1050,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	 * orphaned) instance; their results are spooled for that session to pick up.
 	 */
 	let detachedSessionFile: string | undefined;
+	/** Set once this activation's `session_shutdown` finished disposing: late completions must not touch its stale `pi`. */
+	let tornDown = false;
 
 	/**
 	 * Every lifecycle event's identity fields, then `fallbackFields`. `handle` (`explore-2`)
@@ -1287,6 +1298,11 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			// and dialog. Keep them out of top-level lifecycle, transcript,
 			// notification, and UI channels.
 			if (!isTopLevelAgent(record)) return;
+
+			// Aborted by this activation's own teardown: its `pi` is stale once the
+			// host disposes, and nobody is left to announce to. The child's transcript
+			// keeps the result.
+			if (tornDown) return;
 
 			// Orphaned by a session switch: this closure's `pi` is stale, so hand the
 			// result to the session it belongs to instead of announcing it here.
@@ -1587,9 +1603,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			scheduler.start(pi, ctx, manager, store);
 			pi.events.emit("subagents:scheduler_ready", { sessionId, jobCount: store.list().length });
 		} catch (err) {
-			// Scheduling is non-essential — log and move on so the rest of the
+			// Scheduling is non-essential — report and move on so the rest of the
 			// extension keeps working if e.g. .pi/ is unwritable.
-			console.warn("[pi-subagents] Failed to start scheduler:", err);
+			emitDiagnostic(`Failed to start scheduler: ${errorMessage(err)}`, { ctx });
 		}
 	}
 
@@ -1643,6 +1659,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// bound session_start, so a filtered-out activation never advertises (#142).
 	pi.on("session_start", async (_event, ctx) => {
 		currentCtx = ctx;
+		attachDiagnosticContext(diagnosticOwner, ctx);
 		warnedScopeMessages.clear();
 		restoreFleetDisclosure(ctx);
 		// Pi resolves project trust before the first session starts, so this is the
@@ -2140,6 +2157,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		// pi awaits this handler, and the process exits right after — unawaited, those
 		// handlers would never run. Internally bounded, so a hung one can't strand quit.
 		await manager.dispose(pi);
+		tornDown = true;
+		detachDiagnosticContext(diagnosticOwner);
 		// This manager's agents and child sessions have shut down. Other detached
 		// activations may still emit usage; this is not a process-global barrier.
 		// A ledger's `session_shutdown` may have run before this handler aborted the agents
@@ -2534,7 +2553,13 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		// reported would repeat it word for word. An agent that was not pending then is news.
 		const news = pending.ids.some((id) => !reportedPending.has(id));
 		reportedPending = new Set(pending.ids);
-		if (news) currentCtx?.ui.notify(formatOwnedPendingNotice(pending), pending.notifying > 0 ? "info" : "warning");
+		if (news) {
+			emitDiagnostic(formatOwnedPendingNotice(pending), {
+				level: pending.notifying > 0 ? "info" : "warning",
+				ctx: currentCtx,
+				dedupe: false,
+			});
+		}
 	});
 
 	/** Build the full type list text dynamically from available agents only. */
@@ -2762,7 +2787,7 @@ Terse command-style prompts produce shallow, generic work.
 		// Replacement callback (not a string) — agent descriptions may contain `$&` etc.
 		return template.replace(/\{\{(\w+)\}\}/g, (raw, name: string) => {
 			if (vars[name]) return vars[name]();
-			console.warn(`[pi-subagents] agent-tool-description.md: unknown placeholder ${raw} left as-is`);
+			emitDiagnostic(`agent-tool-description.md: unknown placeholder ${raw} left as-is`);
 			return raw;
 		});
 	};
@@ -2777,9 +2802,9 @@ Terse command-style prompts produce shallow, generic work.
 				if (!existsSync(path)) continue;
 				const text = readFileSync(path, "utf-8").trim();
 				if (text) return renderToolDescriptionTemplate(text);
-				console.warn(`[pi-subagents] ${path} is empty — ignoring`);
+				emitDiagnostic(`${path} is empty — ignoring`);
 			} catch (err) {
-				console.warn(`[pi-subagents] failed to read ${path}: ${errorMessage(err)}`);
+				emitDiagnostic(`failed to read ${path}: ${errorMessage(err)}`);
 			}
 		}
 		return undefined;
@@ -2792,9 +2817,7 @@ Terse command-style prompts produce shallow, generic work.
 		if (descriptionMode === "custom") {
 			const custom = loadCustomToolDescription();
 			if (custom) return custom;
-			console.warn(
-				'[pi-subagents] toolDescriptionMode is "custom" but no agent-tool-description.md found — using "full"',
-			);
+			emitDiagnostic('toolDescriptionMode is "custom" but no agent-tool-description.md found — using "full"');
 		}
 		return fullAgentToolDescription();
 	};
@@ -4177,7 +4200,7 @@ Terse command-style prompts produce shallow, generic work.
 			} catch (err) {
 				savedPath = undefined;
 				journalPath = undefined;
-				console.warn(`[pi-subagents] could not persist workflow script: ${errorMessage(err)}`);
+				emitDiagnostic(`could not persist workflow script: ${errorMessage(err)}`, { ctx });
 			}
 
 			const replay = resumeFrom !== undefined ? readJournal(resumeFrom.journalPath) : undefined;
@@ -4257,8 +4280,7 @@ Terse command-style prompts produce shallow, generic work.
 		collisionsChecked = true;
 
 		const warn = (message: string) => {
-			if (ctx.hasUI) ctx.ui.notify(message, "warning");
-			else console.warn(`[pi-subagents] ${message}`);
+			emitDiagnostic(message, { ctx, dedupe: false });
 		};
 
 		try {
@@ -4311,8 +4333,7 @@ Terse command-style prompts produce shallow, generic work.
 		workflowFlagHandled = true;
 
 		const report = (message: string, level: "info" | "warning") => {
-			if (ctx.hasUI) ctx.ui.notify(message, level);
-			else console.warn(`[pi-subagents] ${message}`);
+			emitDiagnostic(message, { level, ctx, dedupe: false });
 		};
 
 		if (workflowsClosing) {
@@ -5632,8 +5653,11 @@ Write the file using the write tool. Only write the file, nothing else.`;
 	 * looking persisted when the next session will not have it.
 	 */
 	function persistSettings(ctx: ExtensionCommandContext | undefined, changeMsg: string): void {
-		const { message, level } = saveAndEmitChanged(snapshotSettings(), changeMsg, (event, payload) =>
-			pi.events.emit(event, payload),
+		const { message, level } = saveAndEmitChanged(
+			snapshotSettings(),
+			changeMsg,
+			(event, payload) => pi.events.emit(event, payload),
+			ctx?.cwd,
 		);
 		// `ctx` is absent only on the fleet path between sessions, where
 		// `currentCtx` has been cleared and there is no UI to carry the warning to.
@@ -5642,8 +5666,11 @@ Write the file using the write tool. Only write the file, nothing else.`;
 	}
 
 	function notifyApplied(ctx: ExtensionCommandContext, successMsg: string) {
-		const { message, level } = saveAndEmitChanged(snapshotSettings(), successMsg, (event, payload) =>
-			pi.events.emit(event, payload),
+		const { message, level } = saveAndEmitChanged(
+			snapshotSettings(),
+			successMsg,
+			(event, payload) => pi.events.emit(event, payload),
+			ctx.cwd,
 		);
 		ctx.ui.notify(message, level);
 	}

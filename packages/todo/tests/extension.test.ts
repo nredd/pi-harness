@@ -224,10 +224,14 @@ describe("registerSteps extension", () => {
 		registerSteps(mock.pi);
 
 		const headless = makeCtx("s-headless", { hasUI: false });
-		await mock.commands.get(COMMAND_NAME)!.handler("", headless);
-		expect(headless.notifications).toEqual([
-			{ message: "Steps command requires an interactive session.", type: "error" },
-		]);
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			await mock.commands.get(COMMAND_NAME)!.handler("", headless);
+			expect(stderr).toHaveBeenCalledWith("Steps command requires an interactive session.\n");
+			expect(headless.notifications).toEqual([]);
+		} finally {
+			stderr.mockRestore();
+		}
 
 		const ctx = makeCtx("s1");
 		mock.fireHook("session_start", { reason: "startup" }, ctx);

@@ -195,7 +195,7 @@ export default function registerSteps(pi: ExtensionAPI): void {
 
 	const showStepsCommand = async (_args: string, ctx: ExtensionCommandContext): Promise<void> => {
 		if (!ctx.hasUI) {
-			ctx.ui.notify("Steps command requires an interactive session.", "error");
+			process.stderr.write("Steps command requires an interactive session.\n");
 			return;
 		}
 		const sessionId = sid(ctx);

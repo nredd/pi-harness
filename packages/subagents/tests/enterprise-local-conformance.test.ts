@@ -19,7 +19,7 @@ describe.skipIf(process.platform === "win32")("enterprise.local.json conformance
 		mkdirSync(agentDir, { recursive: true });
 		materializeEnterpriseCase(entry, agentDir);
 		vi.stubEnv("PI_CODING_AGENT_DIR", "");
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			const manifest = readEnterpriseLocalManifest(homeDir);
 			if (entry.verdict === "valid") {
@@ -32,7 +32,7 @@ describe.skipIf(process.platform === "win32")("enterprise.local.json conformance
 				expect(manifest).toBeUndefined();
 				// Exact text: a fixed reason, never a parser excerpt, errno text or manifest contents.
 				expect(warn.mock.calls).toEqual([
-					[`[pi-subagents] Ignoring invalid ${join(agentDir, MANIFEST_NAME)}: ${entry.reason}`],
+					[`[pi-subagents] Ignoring invalid ${join(agentDir, MANIFEST_NAME)}: ${entry.reason}\n`],
 				]);
 			}
 		} finally {
@@ -45,11 +45,11 @@ describe.skipIf(process.platform === "win32")("enterprise.local.json conformance
 		const homeDir = makeTestTempDir("subagents-enterprise-corpus-", onTestFinished);
 		writeFileSync(join(homeDir, ".pi"), "not a directory");
 		vi.stubEnv("PI_CODING_AGENT_DIR", "");
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			expect(readEnterpriseLocalManifest(homeDir)).toBeUndefined();
 			expect(warn.mock.calls).toEqual([
-				[`[pi-subagents] Ignoring invalid ${join(homeDir, ".pi", "agent", MANIFEST_NAME)}: cannot be read`],
+				[`[pi-subagents] Ignoring invalid ${join(homeDir, ".pi", "agent", MANIFEST_NAME)}: cannot be read\n`],
 			]);
 		} finally {
 			warn.mockRestore();
@@ -73,7 +73,7 @@ describe.skipIf(process.platform === "win32")("enterprise.local.json conformance
 			writeFileSync(file, document);
 			chmodSync(file, 0o600);
 			vi.stubEnv("PI_CODING_AGENT_DIR", "");
-			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 			try {
 				expect(readEnterpriseLocalManifest(homeDir)).toBeUndefined();
 				expect(warn).toHaveBeenCalledOnce();
