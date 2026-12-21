@@ -99,4 +99,21 @@ describe("report fallback routing", () => {
 		expect(reportDiagnostic(brokenPi, brokenCtx, "Loops", "loops stopped: boom")).toBeUndefined();
 		expect(stderr).toHaveBeenCalledWith("loops stopped: boom\n");
 	});
+
+	it("reportDiagnostic falls back to stderr when reading ctx.mode throws on a stale context", () => {
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		const pi = { events: { emit: vi.fn() }, sendMessage: vi.fn() } as unknown as ExtensionAPI;
+		const staleCtx = Object.defineProperty(
+			{ hasUI: true, ui: { notify: vi.fn() } },
+			"mode",
+			{
+				get() {
+					throw new Error("session disposed");
+				},
+			},
+		) as unknown as ExtensionContext;
+		expect(reportDiagnostic(pi, staleCtx, "Loops", "loops stopped: stale")).toBeUndefined();
+		expect(stderr).toHaveBeenCalledExactlyOnceWith("loops stopped: stale\n");
+		expect(pi.sendMessage).not.toHaveBeenCalled();
+	});
 });

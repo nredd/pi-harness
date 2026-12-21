@@ -83,12 +83,12 @@ export function reportDiagnostic(
 	body: string,
 	level: Level = "error",
 ): InspectorHandle | undefined {
-	const mode = (ctx as { mode?: string }).mode;
-	if (mode === "print" || mode === "json") {
-		process.stderr.write(`${body}\n`);
-		return undefined;
-	}
 	try {
+		const mode = (ctx as { mode?: string }).mode;
+		if (mode === "print" || mode === "json") {
+			process.stderr.write(`${body}\n`);
+			return undefined;
+		}
 		const handle = openInspector(pi, ctx, { title, body });
 		if (handle) {
 			onInspectorFailure(handle, () => deliverDiagnosticFallback(ctx, body, level));
