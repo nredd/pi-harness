@@ -1,6 +1,6 @@
-import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeOwnedTempDir, makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { openProbe } from "../../../test-lib/tests/transcript-audit-r2-support.ts";
 import registerMemory, {
 	_clearUpdateTimer,
 	_resetBaseDir,
@@ -21,10 +21,17 @@ test("missing qmd advisory is not repeated on stock host reload", async ({ onTes
 		(callback as (error: Error, stdout: string, stderr: string) => void)(new Error("missing qmd"), "", "");
 	}) as never);
 	onTestFinished(_resetExecFileForTest);
-	const probe = await openProbe(onTestFinished, [registerMemory]);
-	await probe.host.settle();
-	expect((probe.flat().match(/memory_search requires qmd/g) ?? []).length).toBe(1);
-	await probe.host.harness.session.reload();
-	await probe.host.settle();
-	expect((probe.flat().match(/memory_search requires qmd/g) ?? []).length).toBe(1);
+	const host = await createInteractiveHarness({
+		cwd: makeTestTempDir("memory-reload-host-", onTestFinished),
+		extensionFactories: [registerMemory],
+		columns: 120,
+		rows: 36,
+	});
+	onTestFinished(() => host.dispose());
+	const flat = () => host.viewport().join(" ").replace(/\s+/g, " ");
+	await host.settle();
+	expect((flat().match(/memory_search requires qmd/g) ?? []).length).toBe(1);
+	await host.harness.session.reload();
+	await host.settle();
+	expect((flat().match(/memory_search requires qmd/g) ?? []).length).toBe(1);
 });

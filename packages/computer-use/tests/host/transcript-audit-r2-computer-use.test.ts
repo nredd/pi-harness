@@ -7,11 +7,11 @@ import {
 	runPrintMode,
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
+import { toolCall } from "@nredd/pi-test-lib/faux";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { toolCall } from "../src/faux.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
 import {
 	type ComputerUsePermissionBridge,
 	loadComputerUseIndex,
@@ -20,7 +20,7 @@ import {
 	loadFakeDesktop,
 	openProbe,
 	splitContext,
-} from "./transcript-audit-r2-support.ts";
+} from "./r2-support.ts";
 
 const { default: registerComputerUse, shutdownWarner } = await loadComputerUseIndex();
 const { ensurePermissions } = await loadComputerUsePermissions();

@@ -1,4 +1,5 @@
-import { expect, test } from "vitest";
+import { type AgentSessionRuntime, runPrintMode } from "@earendil-works/pi-coding-agent";
+import { expect, test, vi } from "vitest";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
 import { runStockRpc } from "../src/stock-rpc.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
@@ -74,4 +75,36 @@ test("runStockRpc captures RPC frames, redirects stdout writes to stderr, and su
 
 	expect(out2.stdout).toContain("SECOND_RPC_REPLY");
 	expect(out2.stderr).toContain("second-run-stdout");
+
+	// After runStockRpc returns, later spies on process.stdout/stderr still observe writes routed through Pi's primed stdout guard.
+	const third = await createHarness({ cwd: dir });
+	onTestFinished(() => third.session.dispose());
+	third.setResponses([() => fauxAssistantMessage("PRINT_AFTER_RPC")]);
+	let printed = "";
+	const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(((
+		chunk: string | Uint8Array,
+		encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
+		callback?: (error?: Error | null) => void,
+	) => {
+		printed += String(chunk);
+		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
+		if (typeof done === "function") done();
+		return true;
+	}) as typeof process.stdout.write);
+	try {
+		await runPrintMode(
+			{
+				session: third.session,
+				setRebindSession() {},
+				dispose: async () => {},
+			} as unknown as AgentSessionRuntime,
+			{
+				mode: "text",
+				initialMessage: "print after rpc",
+			},
+		);
+	} finally {
+		outSpy.mockRestore();
+	}
+	expect(printed).toContain("PRINT_AFTER_RPC");
 });

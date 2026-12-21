@@ -1,7 +1,7 @@
 import { type AgentSessionRuntime, runPrintMode } from "@earendil-works/pi-coding-agent";
+import type { Harness } from "@nredd/pi-test-lib/harness";
 import { vi } from "vitest";
-import { defaultConfig, FEATURES, type Feature, type KitConfig } from "../../session-kit/src/config.ts";
-import type { Harness } from "../src/harness.ts";
+import { defaultConfig, FEATURES, type Feature, type KitConfig } from "../../../src/config.ts";
 
 /** Build a KitConfig with only the listed features enabled. */
 export function onlyFeatures(...enabled: Feature[]): KitConfig {

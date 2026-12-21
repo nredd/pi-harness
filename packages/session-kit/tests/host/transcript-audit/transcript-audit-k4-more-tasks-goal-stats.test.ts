@@ -8,8 +8,8 @@ import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { onlyFeatures } from "../../../../test-lib/tests/transcript-audit-k4-more-support.ts";
 import { createSessionKit } from "../../../src/index.ts";
+import { onlyFeatures } from "./transcript-audit-k4-more-support.ts";
 
 test("tasks schedule/manage_task tools, /tasks list/inspect/stop/errors, and wakeup outbox persistence and replay", async ({
 	onTestFinished,

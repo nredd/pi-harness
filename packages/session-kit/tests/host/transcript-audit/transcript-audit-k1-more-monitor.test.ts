@@ -6,6 +6,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
+import { TASKS_QUERY_EVENT } from "../../../src/contracts.ts";
 import {
 	kit,
 	QUESTION,
@@ -15,8 +16,7 @@ import {
 	runHeadless,
 	runRpc,
 	spyStderr,
-} from "../../../../test-lib/tests/transcript-audit-k1-support.ts";
-import { TASKS_QUERY_EVENT } from "../../../src/contracts.ts";
+} from "./transcript-audit-k1-support.ts";
 
 test("monitor root creation failure warns in root, suppresses in child, and stays out of session/request", async ({
 	onTestFinished,

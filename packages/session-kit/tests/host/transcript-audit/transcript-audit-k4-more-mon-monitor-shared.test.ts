@@ -8,11 +8,11 @@ import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { onlyFeatures } from "../../../../test-lib/tests/transcript-audit-k4-more-support.ts";
 import { createSessionKit } from "../../../src/index.ts";
 import { registerMon } from "../../../src/mon/index.ts";
 import type { MonSnapshot } from "../../../src/mon/model.ts";
 import type { MonSource } from "../../../src/mon/poll.ts";
+import { onlyFeatures } from "./transcript-audit-k4-more-support.ts";
 
 test("mon TUI overlay renders synthetic samples, handles resize/close, disposes sampler, and RPC emits non-TUI warning", async ({
 	onTestFinished,

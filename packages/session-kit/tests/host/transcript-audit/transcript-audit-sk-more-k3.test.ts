@@ -7,10 +7,10 @@ import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { kit, QUESTION, repo, seedUsage, tui } from "../../../../test-lib/tests/transcript-audit-k3-support.ts";
 import { type Clock, realClock } from "../../../src/clock.ts";
 import { defaultConfig, FEATURES } from "../../../src/config.ts";
 import { createSessionKit } from "../../../src/index.ts";
+import { kit, QUESTION, repo, seedUsage, tui } from "./transcript-audit-k3-support.ts";
 
 function capture(append: (text: string) => void) {
 	return ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {

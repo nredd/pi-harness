@@ -7,8 +7,8 @@ import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness"
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { onlyFeatures, runPrintCapture } from "../../../../test-lib/tests/transcript-audit-k4-more-support.ts";
 import { createSessionKit } from "../../../src/index.ts";
+import { onlyFeatures, runPrintCapture } from "./transcript-audit-k4-more-support.ts";
 
 test("titles/logic.ts and titles/aliases.ts sanitize generated title in TUI and skip headless print/JSON modes", async ({
 	onTestFinished,

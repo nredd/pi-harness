@@ -2,10 +2,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionContext, type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { vi } from "vitest";
-import { fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness, type InteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
 
 /** One probe host: stock TUI plus independent observers of screen, session and requests. */
 export interface R2Probe {
@@ -190,19 +190,19 @@ async function loadTypedModule<T>(relativePath: string): Promise<T> {
 }
 
 export const loadComputerUseIndex = (): Promise<ComputerUseIndexModule> =>
-	loadTypedModule<ComputerUseIndexModule>("../../computer-use/src/index.ts");
+	loadTypedModule<ComputerUseIndexModule>("../../src/index.ts");
 
 export const loadComputerUsePermissions = (): Promise<ComputerUsePermissionsModule> =>
-	loadTypedModule<ComputerUsePermissionsModule>("../../computer-use/src/permissions.ts");
+	loadTypedModule<ComputerUsePermissionsModule>("../../src/permissions.ts");
 
 export const loadComputerUsePlatform = (): Promise<ComputerUsePlatformModule> =>
-	loadTypedModule<ComputerUsePlatformModule>("../../computer-use/src/platform/index.ts");
+	loadTypedModule<ComputerUsePlatformModule>("../../src/platform/index.ts");
 
 export const loadComputerUseBridge = (): Promise<ComputerUseBridgeModule> =>
-	loadTypedModule<ComputerUseBridgeModule>("../../computer-use/src/bridge.ts");
+	loadTypedModule<ComputerUseBridgeModule>("../../src/bridge.ts");
 
 export const loadComputerUseOutline = (): Promise<ComputerUseOutlineModule> =>
-	loadTypedModule<ComputerUseOutlineModule>("../../computer-use/src/outline.ts");
+	loadTypedModule<ComputerUseOutlineModule>("../../src/outline.ts");
 
 export const loadFakeDesktop = (): Promise<FakeDesktopModule> =>
-	loadTypedModule<FakeDesktopModule>("../../computer-use/tests/support/fake-desktop.mjs");
+	loadTypedModule<FakeDesktopModule>("../support/fake-desktop.mjs");

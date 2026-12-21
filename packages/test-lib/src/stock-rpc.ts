@@ -31,8 +31,25 @@ export interface StockRpcCommand {
  */
 const realStdoutWrite = process.stdout.write;
 const realStderrWrite = process.stderr.write;
-let stdoutTarget: typeof process.stdout.write = realStdoutWrite;
-let stderrTarget: typeof process.stderr.write = realStderrWrite;
+
+function createPassthrough(stream: NodeJS.WriteStream): typeof process.stdout.write {
+	return ((
+		chunk: string | Uint8Array,
+		encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
+		callback?: (error?: Error | null) => void,
+	) =>
+		stream.write.call(
+			stream,
+			chunk as never,
+			encodingOrCallback as never,
+			callback as never,
+		)) as typeof process.stdout.write;
+}
+
+const passthroughStdout = createPassthrough(process.stdout);
+const passthroughStderr = createPassthrough(process.stderr);
+let stdoutTarget: typeof process.stdout.write = passthroughStdout;
+let stderrTarget: typeof process.stdout.write = passthroughStderr;
 let stdoutGuardPrimed = false;
 
 const dispatchStdout: typeof process.stdout.write = ((
@@ -135,8 +152,8 @@ export async function runStockRpc(harness: Harness, commands: StockRpcCommand[])
 			}
 			Object.defineProperty(process, "stdin", savedStdin as PropertyDescriptor);
 			exit.mockRestore();
-			stdoutTarget = realStdoutWrite;
-			stderrTarget = realStderrWrite;
+			stdoutTarget = passthroughStdout;
+			stderrTarget = passthroughStderr;
 			process.stdout.write = realStdoutWrite;
 			process.stderr.write = realStderrWrite;
 		}
