@@ -78,7 +78,7 @@ function isDeferredTodo(value: unknown): boolean {
 
 function isNotificationDetails(value: unknown, allowOthers = true): value is NotificationDetails {
 	if (typeof value !== "object" || value === null) return false;
-	const d = value as Partial<Record<keyof NotificationDetails, unknown>>;
+	const d = value as Record<string, unknown>;
 	if (
 		typeof d.id !== "string" ||
 		typeof d.description !== "string" ||
@@ -101,6 +101,7 @@ function isNotificationDetails(value: unknown, allowOthers = true): value is Not
 	) {
 		return false;
 	}
+	if (d.tags !== undefined && (!Array.isArray(d.tags) || !d.tags.every((tag) => typeof tag === "string"))) return false;
 	if (d.modelTier !== undefined && !isTierDisclosure(d.modelTier)) return false;
 	if (d.deferredTodos !== undefined && (!Array.isArray(d.deferredTodos) || !d.deferredTodos.every(isDeferredTodo))) {
 		return false;

@@ -438,6 +438,9 @@ describe("completion presentation entry", () => {
 		expect(isCompletionEntryData(validEntry({ ...validDetails, error: 123 }))).toBe(false);
 		expect(isCompletionEntryData(validEntry({ ...validDetails, resumeHint: 123 }))).toBe(false);
 		expect(isCompletionEntryData(validEntry({ ...validDetails, modelNote: 123 }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, tags: 42 }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, tags: [42] }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, tags: ["ok"] }))).toBe(true);
 		for (const modelTier of [123, {}, { kind: "unavailable", tier: "fast" }]) {
 			expect(isCompletionEntryData(validEntry({ ...validDetails, modelTier }))).toBe(false);
 		}
