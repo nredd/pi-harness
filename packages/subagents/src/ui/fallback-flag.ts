@@ -94,6 +94,14 @@ export function boundedWrappedRows(text: string, width: number, maxRows: number,
 	return [...rows.slice(0, firstCount), omission, ...rows.slice(-lastCount)];
 }
 
+/** Policy for a leading flag in {@link withLeadingFlag}. */
+export interface LeadingFlagPolicy {
+	/** Carrier whose fallback status decides whether the flag warns or is a healthy tier identity. Defaults to warning. */
+	carrier?: FallbackCarrier;
+	/** Minimum columns `rest` must keep beside a non-warning flag; if fewer remain, the flag is dropped. Default 0. */
+	minRest?: number;
+}
+
 /**
  * `prefix + flag + rest`, never wider than `width`, and the flag is never cut.
  *
@@ -106,25 +114,30 @@ export function boundedWrappedRows(text: string, width: number, maxRows: number,
  * nothing. An empty string `rest` renders no separator after the flag, so a
  * caller sizing the flag alone gets just the flag.
  *
- * Only a warning degrades. `warning: false` is a flag that names a healthy
- * route (see {@link hasFallback}): when it does not fit whole it is dropped and
- * the row is laid out without it, because `[fb]` would report a fallback that
- * never happened.
+ * Only a warning degrades. When `policy.carrier` is a healthy route (see
+ * {@link hasFallback}), the flag is dropped whole whenever it does not leave at
+ * least `policy.minRest` columns (default 0), and the row is laid out without
+ * it, because `[fb]` would report a fallback that never happened.
  */
 export function withLeadingFlag(
 	prefix: string,
 	flag: string,
 	rest: string | ((inner: number) => string),
 	width: number,
-	warning = true,
+	policy?: LeadingFlagPolicy,
 ): string {
+	const warning = policy?.carrier ? hasFallback(policy.carrier) : true;
+	const minRest = policy?.minRest ?? 0;
 	const lead = flag ? `${prefix}${flag}${rest === "" ? "" : " "}` : prefix;
-	if (!flag || visibleWidth(lead) <= width) {
-		const inner = Math.max(0, width - visibleWidth(lead));
+	const leadWidth = visibleWidth(lead);
+	if (flag && !warning && leadWidth + minRest > width) {
+		return withLeadingFlag(prefix, "", rest, width);
+	}
+	if (!flag || leadWidth <= width) {
+		const inner = Math.max(0, width - leadWidth);
 		const body = typeof rest === "function" ? rest(inner) : truncateToWidth(rest, inner);
 		return truncateToWidth(lead + body, width);
 	}
-	if (!warning) return withLeadingFlag(prefix, "", rest, width);
 	const flagWidth = visibleWidth(flag);
 	if (flagWidth <= width) {
 		const inner = width - flagWidth - 1;

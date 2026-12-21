@@ -654,7 +654,10 @@ function agentRow(options: {
 	// Either pane sizes the flag first, through the shared helper. One that warns is never cut:
 	// it degrades whole. A healthy tier's is dropped unless the whole label fits after it, so
 	// it never costs the row its label.
-	const flag = withLeadingFlag("", tag, "", warning ? room : room - 1 - visibleWidth(entry.label), warning);
+	const flag = withLeadingFlag("", tag, "", room, {
+		carrier: entry,
+		minRest: 1 + visibleWidth(entry.label),
+	});
 	const labelColor = selected ? ("accent" as const) : undefined;
 	const head: WorkflowCardLine = [...prefix];
 	if (flag) {

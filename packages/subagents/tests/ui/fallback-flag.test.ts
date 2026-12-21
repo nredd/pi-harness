@@ -58,19 +58,40 @@ describe("withLeadingFlag", () => {
 		expect(withLeadingFlag("  >>> ", FLAG, rest, 15)).toBe(`${FLAG} RRRR`);
 	});
 
-	it("drops a flag that is not a warning when it does not fit, never shortening it", () => {
+	it("drops a healthy tier flag when it does not fit or leaves less than minRest, never shortening it", () => {
 		const TIER = "[@cheap]"; // identity of a healthy route, 8 columns
-		expect(withLeadingFlag("> ", TIER, REST, 30, false).startsWith("> [@cheap] R")).toBe(true);
+		const healthy = {
+			modelTier: {
+				kind: "static",
+				tier: "cheap",
+				model: { provider: "p", id: "m", name: "m", api: "openai-responses" },
+				member: "p/m",
+				answered: "p/m",
+				skipped: [],
+				quotaSignal: false,
+			} satisfies TierDisclosure,
+		};
+		const warning = {
+			modelTier: { kind: "unavailable", tier: "cheap", tried: [] } satisfies TierDisclosure,
+		};
+		expect(withLeadingFlag("> ", TIER, REST, 30, { carrier: healthy }).startsWith("> [@cheap] R")).toBe(true);
 		for (let width = 0; width <= 10; width++) {
 			// "> [@cheap] " needs 11 columns: below that the row is laid out as if it had no flag.
-			expect(withLeadingFlag("> ", TIER, REST, width, false), `width ${width}`).toBe(
+			expect(withLeadingFlag("> ", TIER, REST, width, { carrier: healthy }), `width ${width}`).toBe(
 				withLeadingFlag("> ", "", REST, width),
 			);
 		}
-		expect(withLeadingFlag("", TIER, "", 7, false)).toBe("");
-		expect(withLeadingFlag("", TIER, "", 8, false)).toBe(TIER);
-		// The same flag as a warning still degrades whole.
-		expect(withLeadingFlag("", TIER, "", 7, true)).toBe("[fb]");
+		// With minRest: drops whole unless `minRest` columns remain after the flag.
+		expect(withLeadingFlag("> ", TIER, REST, 16, { carrier: healthy, minRest: 6 })).toBe(
+			withLeadingFlag("> ", "", REST, 16),
+		);
+		expect(withLeadingFlag("> ", TIER, REST, 17, { carrier: healthy, minRest: 6 }).startsWith("> [@cheap] R")).toBe(
+			true,
+		);
+		expect(withLeadingFlag("", TIER, "", 7, { carrier: healthy })).toBe("");
+		expect(withLeadingFlag("", TIER, "", 8, { carrier: healthy })).toBe(TIER);
+		// The same flag on a fallback carrier still degrades whole, even with minRest.
+		expect(withLeadingFlag("", TIER, "", 7, { carrier: warning, minRest: 20 })).toBe("[fb]");
 	});
 
 	it("is plain truncation when there is no flag", () => {

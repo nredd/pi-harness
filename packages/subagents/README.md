@@ -242,7 +242,15 @@ The status, elapsed time and tokens are read from the agent record on every rend
 
 Replay uses the terminal record for that launch id, for the outcome and for the route the run ended on: a tier whose model switched after launch keeps its warning flag and its note after a reload, as on the live row. After `/reload`, the row of an agent that is still running reads that agent's record and activity from the previous instance, so it keeps its live state. A launch without a live record or a known outcome reads `launched in background` without a spinner or timer.
 
-On a crowded row, the description (and `Interacted with` where a row shows it) yields to the agent and its state. The agent's name shortens to leave room for the state: a fallback flag, which is never cut, and at least the first six columns of the status text after it. A clipped row that keeps its block stays shaded through its ellipsis to the right edge.
+On a crowded row, the description (and `Interacted with` where a row shows it) yields to the agent and its state. The agent's name shortens to leave room for the state: a fallback flag, which is never cut, and at least the first six columns of the status text after it (see [Narrow-width row rules](#narrow-width-row-rules)). A clipped row that keeps its block stays shaded through its ellipsis to the right edge.
+
+#### Narrow-width row rules
+
+Every subagent row renderer (`Agent` rows, the widget, [FleetView](#fleetview), workflow cards, and the workflow dialog) shares the same narrow-width flag and truncation rules via `withLeadingFlag`:
+
+- **Warning/fallback flags are never cut:** a fallback or degraded-tier flag leads the row; if it no longer fits beside the prefix and body, the prefix and body yield first, then the flag degrades whole to `[fb]` and finally `!` (nothing at width 0).
+- **Healthy tier flags drop whole, never shorten:** a healthy `[@tier]` identity flag is dropped completely whenever keeping it would crowd out the row's minimum label or state — it never degrades to `[fb]` or `!`.
+- **Whole-field stat dropping:** secondary columns and stats drop as whole fields before primary text is truncated.
 
 ### FleetView
 
@@ -271,7 +279,7 @@ Interactive `/agents roster` and `/agents audit` reports, menu reports and confi
 
 The checklist shows the arrow-key scroll hint only when it overflows. While the checklist has focus, the fleet hides its selection hint; closing the checklist restores it.
 
-Failed/parked/paused-workflow/fallback counts lead in a shared, uncut flag; at narrow widths these compact to `[E1 P2 B1 F1]` (failed, parked, blocked/paused, fallback). Compact counts above 99 read `99+`; spaces yield before alerts, so all four still fit at 20 columns (`[E99+P99+B99+F99+]`). Below 20 columns alerts yield in reverse priority (fallback, paused, parked), never ahead of the failure flag; if even its count cannot fit, the marker is `!`, never the misleading `[fb]`. Cost uses record-borne estimates only when `showCost` is on; it is the sum for the agents currently summarized, not a session ledger, and excludes workflow-container spend. Narrow lines drop trailing detail and the hint before leading alerts. An empty fleet still hides entirely; the standalone summary renderer has a one-line zero-count form.
+Failed/parked/paused-workflow/fallback counts lead in a shared, uncut flag (see [Narrow-width row rules](#narrow-width-row-rules)); at narrow widths these compact to `[E1 P2 B1 F1]` (failed, parked, blocked/paused, fallback). Compact counts above 99 read `99+`; spaces yield before alerts, so all four still fit at 20 columns (`[E99+P99+B99+F99+]`). Below 20 columns alerts yield in reverse priority (fallback, paused, parked), never ahead of the failure flag; if even its count cannot fit, the marker is `!`, never the misleading `[fb]`. Cost uses record-borne estimates only when `showCost` is on; it is the sum for the agents currently summarized, not a session ledger, and excludes workflow-container spend. Narrow lines drop trailing detail and the hint before leading alerts. An empty fleet still hides entirely; the standalone summary renderer has a one-line zero-count form.
 
 At an empty prompt, `↓` or `←` temporarily reveals the list and starts navigation. `Esc`, selecting `main`, or typing returns to the explicit disclosure choice; dialogs and conversation overlays keep their keys. `ctrl+shift+a` while navigating collapses and returns to the editor. The separate above-editor activity widget (`widgetMode`) and transcript/result/notice renderers are unchanged.
 
@@ -1163,7 +1171,7 @@ Precedence, highest first: the `Agent` tool's `model` parameter, `agentModels[ty
 
 - **Intentional blank-input change:** empty and whitespace-only model strings mean unset at every precedence level and on every entry path, falling through to the next default without recording a `param` or `definition` request. Previously RPC/workflow explicit blanks and runner-based configured blanks reached fuzzy resolution (and could select an available model); Agent/nested/scheduled paths skipped `""` but resolved whitespace. Nonblank inputs retain their original spelling and matching.
 
-At narrow terminal widths, the workflow dialog reserves its agent-list fallback disclosure in both panes, ahead of the label and the right-aligned duration: `[fallback]` compacts to `[fb]`, then `!`, rather than showing a clipped fragment. A healthy tier flag is drawn only beside the whole label; otherwise it is dropped and the label takes its place. The detail pane middle-elides unusually long fallback notes so both the configured input and final diagnosis stay visible. The full note remains available in the result text, the record, the run log and `get_subagent_result`.
+At narrow terminal widths, the workflow dialog follows the shared [Narrow-width row rules](#narrow-width-row-rules) in both panes ahead of the label and right-aligned duration. The detail pane middle-elides unusually long fallback notes so both the configured input and final diagnosis stay visible. The full note remains available in the result text, the record, the run log and `get_subagent_result`.
 
 ## Model Scope
 

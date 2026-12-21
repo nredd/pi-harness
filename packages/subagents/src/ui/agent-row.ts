@@ -320,13 +320,13 @@ export function agentRowSummary(
 	const room = width ?? Number.POSITIVE_INFINITY;
 	// A healthy tier's flag never costs the row its state: it goes unless the wording that
 	// `agentRowStateWidth` keeps still fits after it. One that warns is never cut.
-	const stated = visibleWidth(`${lead}${flag} `) + Math.min(MIN_STATE_WIDTH, visibleWidth(text)) <= room;
 	return withLeadingFlag(
 		lead,
-		hasFallback(carrier) || stated ? flag : "",
+		flag,
 		// Cut here, so the stats follow on the row background instead of after a full reset.
 		(space) => appendAgentStats(clipRow(head, space), stats, theme, space),
 		room,
+		{ carrier, minRest: Math.min(MIN_STATE_WIDTH, visibleWidth(text)) },
 	);
 }
 
