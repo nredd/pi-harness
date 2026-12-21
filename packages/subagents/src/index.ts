@@ -295,6 +295,7 @@ import {
 	toReportedUsage,
 } from "./usage.ts";
 import { decideWorkflowCollision, FOREIGN_WORKFLOW_TOOL_NAMES } from "./workflow/collisions.ts";
+import { COMPLETION_ENTRY_TYPE, type CompletionEntryData, completionEntries } from "./completion-entry.ts";
 import { WORKFLOW_ENTRY_TYPE, type WorkflowEntryData, workflowEntryData } from "./workflow/entry.ts";
 import { createWorkflowHost } from "./workflow/host.ts";
 import { appendJournal, readJournal, type WorkflowJournalEntry } from "./workflow/journal.ts";
@@ -712,12 +713,20 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// result uses, not a second one. Custom entries with no registered renderer
 	// are silently dropped by the host, which is why this is registered at
 	// activation rather than lazily.
+	/** Set once compact-tools asked which entries draw rows; completions then present through entries. */
+	let groupingAvailable = false;
+	let completionSeq = 0;
 	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, renderOptions, theme) =>
 		renderWorkflowEntryCard(entry.data, theme, renderOptions.expanded),
 	);
 	// Asked by compact-tools at session start.
 	const unwatchEntryRenderers = pi.events.on(ENTRY_RENDERERS_QUERY_EVENT, (query) => {
-		if (isEntryRenderersQuery(query)) query.register(WORKFLOW_ENTRY_TYPE, hasWorkflowCard);
+		if (!isEntryRenderersQuery(query)) return;
+		query.register(WORKFLOW_ENTRY_TYPE, hasWorkflowCard);
+		// The completion entry draws no row of its own, so it never splits a group. The
+		// asker is compact-tools: its answering means grouping is available.
+		query.register(COMPLETION_ENTRY_TYPE, () => false);
+		groupingAvailable = true;
 	});
 
 	// Registered at activation; READ from session_start. The host applies CLI
@@ -837,11 +846,17 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				currentCtx?.sessionManager?.getSessionId?.() ?? "",
 				clock.now(),
 			);
+			if (groupingAvailable) {
+				const completionId = `${clock.now()}-${++completionSeq}`;
+				for (const data of completionEntries(completionId, message.details)) {
+					pi.appendEntry<CompletionEntryData>(COMPLETION_ENTRY_TYPE, data);
+				}
+			}
 			pi.sendMessage<NotificationDetails>(
 				{
 					customType: "subagent-notification",
 					content: message.content,
-					display: true,
+					display: !groupingAvailable,
 					details: message.details,
 				},
 				{ deliverAs: "steer", triggerTurn: true },
