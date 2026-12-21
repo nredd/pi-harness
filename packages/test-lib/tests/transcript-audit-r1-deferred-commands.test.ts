@@ -103,12 +103,7 @@ test("deferred-context-engine session_start cautions and all /deferred subcomman
 		const file = manager.getSessionFile();
 		if (!file) throw new Error("Missing session file");
 		const persisted = readFileSync(file, "utf8");
-		for (const marker of [
-			"persist removed from blockedTools",
-			"deferred error:",
-			"schemas=",
-			"session unblock",
-		]) {
+		for (const marker of ["persist removed from blockedTools", "deferred error:", "schemas=", "session unblock"]) {
 			expect(persisted).not.toContain(marker);
 			expect(outgoing[0]).not.toContain(marker);
 		}

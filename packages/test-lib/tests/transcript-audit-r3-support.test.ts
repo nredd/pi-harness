@@ -7,6 +7,7 @@ import { deferred } from "../src/deferred.ts";
 import { git, makeGitFixture } from "../src/git.ts";
 import { createRecordingContext, createRecordingPi } from "../src/pi.ts";
 import { runTree } from "../src/run-tree.ts";
+// @ts-expect-error runtime-builder.mjs is an untyped ESM build helper
 import { createRuntimeBuilder } from "../src/runtime-builder.mjs";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 
@@ -59,12 +60,17 @@ test("recording pi and recording context record in-memory without direct stdout/
 		rec.pi.sendUserMessage("hello");
 		rec.pi.appendEntry("synth:entry", { ok: true });
 		rec.pi.appendUsage({
-			input: 1,
-			output: 1,
-			cacheRead: 0,
-			cacheWrite: 0,
-			totalTokens: 2,
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			kind: "synthetic",
+			provider: "synthetic",
+			model: "synthetic-1",
+			usage: {
+				input: 1,
+				output: 1,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 2,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
 		});
 		const execRes = await rec.pi.exec("true", []);
 		expect(execRes.code).toBe(0);
@@ -78,7 +84,7 @@ test("recording pi and recording context record in-memory without direct stdout/
 		recCtx.ctx.ui.setStatus("k", "v");
 		recCtx.ctx.ui.setWidget("w", ["line"]);
 		recCtx.ctx.ui.setFooter(() => ({ render: () => [], invalidate: () => undefined }));
-		const customResult = await recCtx.ctx.ui.custom(async () => "unused");
+		const customResult = await recCtx.ctx.ui.custom(async () => ({ render: () => [], invalidate: () => undefined }));
 		expect(customResult).toBeUndefined();
 		expect(recCtx.notifications).toEqual([{ message: "synthetic-note", level: "info" }]);
 		expect(recCtx.statuses.get("k")).toBe("v");
@@ -206,11 +212,10 @@ test("non-package Python scripts emit expected CLI stdout/stderr and file output
 	// scripts/doctor.py on empty temp agent dir: JSON mode and plain text mode
 	const agentDir = join(root, "agent");
 	mkdirSync(agentDir);
-	const docJson = await runTree(
-		"python3",
-		[join(REPO_ROOT, "scripts/doctor.py"), "--agent-dir", agentDir, "--json"],
-		{ cwd: REPO_ROOT, timeoutMs: 15_000 },
-	);
+	const docJson = await runTree("python3", [join(REPO_ROOT, "scripts/doctor.py"), "--agent-dir", agentDir, "--json"], {
+		cwd: REPO_ROOT,
+		timeoutMs: 15_000,
+	});
 	expect(docJson.status).toBe(1);
 	const parsed = JSON.parse(docJson.stdout) as { ok: boolean; checks: unknown[] };
 	expect(parsed.ok).toBe(false);
@@ -228,15 +233,7 @@ test("non-package Python scripts emit expected CLI stdout/stderr and file output
 	// scripts/installer.py configure with missing plan-access file: logs error to stderr, empty stdout
 	const inst = await runTree(
 		"python3",
-		[
-			"-m",
-			"scripts.installer",
-			"configure",
-			"--agent-dir",
-			agentDir,
-			"--plan-access",
-			join(root, "missing-plan.json"),
-		],
+		["-m", "scripts.installer", "configure", "--agent-dir", agentDir, "--plan-access", join(root, "missing-plan.json")],
 		{ cwd: REPO_ROOT, timeoutMs: 15_000 },
 	);
 	expect(inst.status).toBe(1);
@@ -253,11 +250,10 @@ test("non-package Python scripts emit expected CLI stdout/stderr and file output
 	expect(pkgsHelp.stderr).toBe("");
 	const emptyArchives = join(root, "archives");
 	mkdirSync(emptyArchives);
-	const pkgsErr = await runTree(
-		"python3",
-		[join(REPO_ROOT, "scripts/packages.py"), "archive", emptyArchives],
-		{ cwd: REPO_ROOT, timeoutMs: 15_000 },
-	);
+	const pkgsErr = await runTree("python3", [join(REPO_ROOT, "scripts/packages.py"), "archive", emptyArchives], {
+		cwd: REPO_ROOT,
+		timeoutMs: 15_000,
+	});
 	expect(pkgsErr.status).not.toBe(0);
 	expect(pkgsErr.stdout).toBe("");
 	expect(pkgsErr.stderr).toContain("unexpected or incomplete archive set");

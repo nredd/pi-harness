@@ -189,7 +189,7 @@ test("compact-tools session_start warns on malformed config in TUI and config-pa
 			ui: {
 				...headless.session.extensionRunner.createCommandContext().ui,
 				notify: (msg: string) => notifications.push(msg),
-				custom: async () => undefined,
+				custom: (async () => undefined) as never,
 			},
 		});
 		expect(notifications.some((n) => n.includes("settings page is unsupported in this mode"))).toBe(true);

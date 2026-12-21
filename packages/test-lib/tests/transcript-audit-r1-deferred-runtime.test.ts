@@ -82,11 +82,11 @@ test("deferred-context-engine hooks, blocked tool_call, all 4 deferred tools and
 		if (typeof done === "function") done();
 		return true;
 	}) as typeof process.stderr.write);
-	const outgoing: Array<{ systemPrompt?: string; toolNames: string[]; raw: string }> = [];
-	const capture = (context: { systemPrompt?: string; tools?: Array<{ name: string }> }) => {
+	const outgoing: Array<{ toolNames: string[]; raw: string }> = [];
+	const capture = (context: unknown) => {
+		const rec = context as { tools?: Array<{ name: string }> };
 		outgoing.push({
-			systemPrompt: context.systemPrompt,
-			toolNames: (context.tools ?? []).map((t) => t.name),
+			toolNames: (rec.tools ?? []).map((t) => t.name),
 			raw: JSON.stringify(context),
 		});
 	};

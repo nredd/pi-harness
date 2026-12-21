@@ -459,7 +459,7 @@ test("real subscription-router answers preset footer router:rpc:usage without tr
 					label: { full: "SynthQuota", compact: "SQ" },
 				},
 			},
-			auto: false,
+			auto: true,
 		},
 	});
 	const settings: NonNullable<Parameters<typeof createInteractiveHarness>[0]["settings"]> & {

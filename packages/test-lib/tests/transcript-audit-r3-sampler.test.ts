@@ -163,9 +163,7 @@ test("dev-tools resource_snapshot tool and before_agent_start work in stock TUI 
 	host.harness.setResponses([
 		(context) => {
 			outgoing.push(JSON.stringify(context));
-			return fauxAssistantMessage([
-				fauxToolCall("resource_snapshot", { interval_ms: 100, process_limit: 3 }),
-			]);
+			return fauxAssistantMessage([fauxToolCall("resource_snapshot", { interval_ms: 100, process_limit: 3 })]);
 		},
 		(context) => {
 			outgoing.push(JSON.stringify(context));
