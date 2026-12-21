@@ -5,9 +5,9 @@ import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { toolCall } from "@nredd/pi-test-lib/faux";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { runStockRpc } from "../../../../test-lib/tests/stock-rpc-support.ts";
 import { onlyFeatures } from "../../../../test-lib/tests/transcript-audit-k4-more-support.ts";
 import { createSessionKit } from "../../../src/index.ts";
 

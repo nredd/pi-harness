@@ -3,9 +3,9 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { runStockRpc } from "../../../../test-lib/tests/stock-rpc-support.ts";
 import { registerMon } from "../../../src/mon/index.ts";
 import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-k2-more-support.ts";
 

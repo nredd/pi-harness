@@ -1,7 +1,9 @@
+/** In-process stock RPC runner over fake stdin with stdout-guard capture. */
+
 import { PassThrough } from "node:stream";
 import { type AgentSessionRuntime, runRpcMode } from "@earendil-works/pi-coding-agent";
 import { vi } from "vitest";
-import type { Harness } from "../src/harness.ts";
+import type { Harness } from "./harness.js";
 
 /** Captured stock RPC protocol and writes redirected by the stock stdout guard. */
 export interface StockRpcOutput {
@@ -16,8 +18,6 @@ export interface StockRpcCommand {
 	settled: (output: Readonly<StockRpcOutput>) => boolean;
 }
 
-type StreamSink = (text: string) => void;
-
 /**
  * In-process stream dispatcher for `runStockRpc`.
  *
@@ -29,55 +29,58 @@ type StreamSink = (text: string) => void;
  * each run cleanly and restore the real streams after every call without importing Pi's
  * private `core/output-guard.js` module.
  */
-let activeStdout: StreamSink | undefined;
-let activeStderr: StreamSink | undefined;
+const realStdoutWrite = process.stdout.write;
+const realStderrWrite = process.stderr.write;
+let stdoutTarget: typeof process.stdout.write = realStdoutWrite;
+let stderrTarget: typeof process.stderr.write = realStderrWrite;
 let stdoutGuardPrimed = false;
-let realStdoutWrite: typeof process.stdout.write | undefined;
-let realStderrWrite: typeof process.stderr.write | undefined;
 
 const dispatchStdout: typeof process.stdout.write = ((
 	chunk: string | Uint8Array,
 	encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
 	callback?: (error?: Error | null) => void,
-) => {
-	if (activeStdout) {
-		activeStdout(String(chunk));
-		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-		if (typeof done === "function") done();
-		return true;
-	}
-	const target = process.stdout.write !== dispatchStdout ? process.stdout.write : realStdoutWrite;
-	if (!target) return false;
-	return target.call(process.stdout, chunk as never, encodingOrCallback as never, callback as never);
-}) as typeof process.stdout.write;
+) =>
+	stdoutTarget.call(
+		process.stdout,
+		chunk as never,
+		encodingOrCallback as never,
+		callback as never,
+	)) as typeof process.stdout.write;
 
 const dispatchStderr: typeof process.stderr.write = ((
 	chunk: string | Uint8Array,
 	encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
 	callback?: (error?: Error | null) => void,
-) => {
-	if (activeStderr) {
-		activeStderr(String(chunk));
+) =>
+	stderrTarget.call(
+		process.stderr,
+		chunk as never,
+		encodingOrCallback as never,
+		callback as never,
+	)) as typeof process.stdout.write;
+
+function captureStream(sink: (text: string) => void): typeof process.stdout.write {
+	return ((
+		chunk: string | Uint8Array,
+		encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
+		callback?: (error?: Error | null) => void,
+	) => {
+		sink(String(chunk));
 		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
 		if (typeof done === "function") done();
 		return true;
-	}
-	const target = process.stderr.write !== dispatchStderr ? process.stderr.write : realStderrWrite;
-	if (!target) return false;
-	return target.call(process.stderr, chunk as never, encodingOrCallback as never, callback as never);
-}) as typeof process.stderr.write;
+	}) as typeof process.stdout.write;
+}
 
 /** Run stock RPC over fake stdin. This owns process streams and cannot run concurrently in one process. */
 export async function runStockRpc(harness: Harness, commands: StockRpcCommand[]): Promise<StockRpcOutput> {
 	const output: StockRpcOutput = { stdout: "", stderr: "", lines: [] };
-	if (!realStdoutWrite) realStdoutWrite = process.stdout.write;
-	if (!realStderrWrite) realStderrWrite = process.stderr.write;
-	activeStdout = (text) => {
+	stdoutTarget = captureStream((text) => {
 		output.stdout += text;
-	};
-	activeStderr = (text) => {
+	});
+	stderrTarget = captureStream((text) => {
 		output.stderr += text;
-	};
+	});
 	// On the first call, `runRpcMode` binds `dispatchStdout` as the raw RPC frame writer and
 	// replaces `process.stdout.write` with a redirect to `dispatchStderr`. On subsequent calls
 	// the guard is already primed, so redirect `process.stdout.write` to `dispatchStderr`
@@ -92,7 +95,6 @@ export async function runStockRpc(harness: Harness, commands: StockRpcCommand[])
 	const runtime = {
 		session: harness.session,
 		setRebindSession() {},
-		takeUnreportedDiagnostics: () => [],
 		dispose: async () => {},
 	} as unknown as AgentSessionRuntime;
 	const refresh = () => {
@@ -127,13 +129,14 @@ export async function runStockRpc(harness: Harness, commands: StockRpcCommand[])
 			);
 		} finally {
 			for (const [name, before] of listeners) {
-				for (const listener of process.listeners(name))
+				for (const listener of process.listeners(name)) {
 					if (!before.has(listener)) process.removeListener(name, listener);
+				}
 			}
-			if (savedStdin) Object.defineProperty(process, "stdin", savedStdin);
+			Object.defineProperty(process, "stdin", savedStdin as PropertyDescriptor);
 			exit.mockRestore();
-			activeStdout = undefined;
-			activeStderr = undefined;
+			stdoutTarget = realStdoutWrite;
+			stderrTarget = realStderrWrite;
 			process.stdout.write = realStdoutWrite;
 			process.stderr.write = realStderrWrite;
 		}

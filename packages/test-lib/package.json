@@ -50,6 +50,10 @@
       "types": "./dist/sandbox.d.ts",
       "default": "./dist/sandbox.js"
     },
+    "./stock-rpc": {
+      "types": "./dist/stock-rpc.d.ts",
+      "default": "./dist/stock-rpc.js"
+    },
     "./temp-dir": {
       "types": "./dist/temp-dir.d.ts",
       "default": "./dist/temp-dir.js"

@@ -20,6 +20,7 @@
     "src/resources.ts",
     "src/run-tree.ts",
     "src/sandbox.ts",
+    "src/stock-rpc.ts",
     "src/temp-dir.ts",
     "src/terminal.ts"
   ]

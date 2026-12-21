@@ -7,11 +7,11 @@ import {
 	runPrintMode,
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
+import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { expect, test, vi } from "vitest";
 import { toolCall } from "../src/faux.ts";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
-import { runStockRpc } from "./stock-rpc-support.ts";
 import {
 	type ComputerUsePermissionBridge,
 	loadComputerUseIndex,

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createDevTools } from "../../dev-tools/src/index.ts";
 import registerMemory, {
@@ -21,7 +22,6 @@ import registerMemory, {
 import { toolCall } from "../src/faux.ts";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
 import { makeOwnedTempDir, makeTestTempDir } from "../src/temp-dir.ts";
-import { runStockRpc } from "./stock-rpc-support.ts";
 import {
 	loadComputerUseBridge,
 	loadComputerUseIndex,

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
+import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { afterEach, expect, test, vi } from "vitest";
 import memory from "../../memory/src/index.ts";
 import planMode from "../../plan-mode/src/plan-mode.ts";
@@ -10,7 +11,6 @@ import { GoalStack } from "../../session-kit/tests/host/goal-support.ts";
 import { toolCall } from "../src/faux.ts";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
-import { runStockRpc } from "./stock-rpc-support.ts";
 
 afterEach(() => {
 	vi.unstubAllEnvs();

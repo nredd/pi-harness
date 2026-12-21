@@ -6,11 +6,11 @@ import {
 	runPrintMode,
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
+import { runStockRpc, type StockRpcCommand, type StockRpcOutput } from "@nredd/pi-test-lib/stock-rpc";
 import { vi } from "vitest";
 import { defaultConfig, FEATURES, type Feature } from "../../session-kit/src/config.ts";
 import { createSessionKit, type SessionKitOptions } from "../../session-kit/src/index.ts";
 import { createHarness, fauxAssistantMessage, type Harness } from "../src/harness.ts";
-import { runStockRpc, type StockRpcCommand, type StockRpcOutput } from "./stock-rpc-support.ts";
 
 export const QUESTION = "synthetic-question";
 

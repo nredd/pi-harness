@@ -6,9 +6,9 @@ import { type AgentSessionRuntime, runPrintMode, runRpcMode, SessionManager } fr
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { createHarness, fauxAssistantMessage, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, expect, test, vi } from "vitest";
-import { runStockRpc } from "../../../test-lib/tests/stock-rpc-support.ts";
 import { registerCollector } from "../../src/collectors.ts";
 import type { ConfigResult, Profile } from "../../src/config.ts";
 import { createSubscriptionRouter } from "../../src/index.ts";

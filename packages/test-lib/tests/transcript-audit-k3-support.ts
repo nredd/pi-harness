@@ -2,13 +2,13 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { vi } from "vitest";
 import { defaultConfig, FEATURES } from "../../session-kit/src/config.ts";
 import { createSessionKit } from "../../session-kit/src/index.ts";
 import { assistantLine, at, sessionFile } from "../../session-kit/tests/fixtures/stats/fixtures.ts";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
-import { runStockRpc } from "./stock-rpc-support.ts";
 
 export const QUESTION = "synthetic-question";
 
