@@ -1,0 +1,202 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { afterEach, expect, it } from "vitest";
+import { type InspectorHandle, type InspectorReport, openInspector } from "../../src/inspector-client.ts";
+import { configFor, heldResponse } from "../fixtures/session.ts";
+import { CONTEXT_FOOTER, TerminalFixture } from "../fixtures/terminal.ts";
+
+let fixture: TerminalFixture;
+afterEach(async () => fixture?.dispose());
+
+const BODY = Array.from(
+	{ length: 80 },
+	(_, i) => `row ${String(i + 1).padStart(2, "0")} ${"x".repeat(i % 7 === 0 ? 150 : 5)}`,
+);
+const UP = "\x1b[A";
+const DOWN = "\x1b[B";
+const PGDN = "\x1b[6~";
+const HOME = "\x1b[H";
+const END = "\x1b[F";
+
+interface Rig {
+	pi: ExtensionAPI;
+	ctx: () => ExtensionContext;
+	copied: string[];
+}
+
+/** Real kit + stock interactive host; the emitter side is a plain extension on the same event bus. */
+async function start(columns = 100, rows = 20, copy?: (text: string) => Promise<void>): Promise<Rig> {
+	fixture = new TerminalFixture();
+	let pi!: ExtensionAPI;
+	let ctx: ExtensionContext | undefined;
+	const copied: string[] = [];
+	await fixture.startTerminal(
+		configFor("inspector"),
+		{
+			columns,
+			rows,
+			extensionFactories: [
+				(api) => {
+					pi = api;
+					api.on("session_start", (_e, c) => {
+						ctx = c;
+					});
+				},
+			],
+		},
+		{
+			copy:
+				copy ??
+				(async (text) => {
+					copied.push(text);
+				}),
+		},
+	);
+	return {
+		pi,
+		ctx: () => {
+			if (!ctx) throw new Error("no ctx");
+			return ctx;
+		},
+		copied,
+	};
+}
+
+const screen = () => fixture.requireHost().viewport().join("\n");
+
+async function open(
+	rig: Rig,
+	report: InspectorReport = { title: "Report", body: BODY.join("\n") },
+): Promise<InspectorHandle> {
+	const handle = openInspector(rig.pi, rig.ctx(), report);
+	if (!handle) throw new Error("not claimed");
+	await fixture.requireHost().settle();
+	return handle;
+}
+
+/** Nothing of the inspector may leak into the transcript, the session file or a provider request. */
+function expectClean(marker: string): void {
+	expect(screen()).not.toContain(marker);
+	const harness = fixture.requireHost().harness;
+	expect(JSON.stringify(harness.session.messages)).not.toContain(marker);
+	const file = harness.session.sessionManager.getSessionFile();
+	if (file && existsSync(join(file, ".."))) {
+		for (const name of readdirSync(join(file, ".."))) {
+			expect(readFileSync(join(file, "..", name), "utf8")).not.toContain(marker);
+		}
+	}
+}
+
+it("idle: open, scroll to the last row, copy, close, reopen, focus returns", async () => {
+	const rig = await start();
+	const handle = await open(rig);
+	expect(screen()).toContain("Report");
+	expect(screen()).toContain("row 01");
+	await fixture.key(DOWN);
+	expect(screen()).not.toContain("row 01");
+	await fixture.key(UP);
+	expect(screen()).toContain("row 01");
+	await fixture.key(PGDN);
+	await fixture.key(END);
+	expect(screen()).toContain("row 80");
+	await fixture.key(HOME);
+	expect(screen()).toContain("row 01");
+	await fixture.key("y");
+	expect(rig.copied).toEqual([BODY.join("\n")]);
+	expect(screen()).toContain("Copied");
+	await fixture.key("\x1b");
+	await handle.closed;
+	await fixture.requireHost().settle();
+	expectClean("row 01");
+	// Focus is back on the editor: typed text reaches it.
+	await fixture.key("hello");
+	expect(screen()).toContain("hello");
+	expect(screen()).toMatch(CONTEXT_FOOTER);
+	const second = await open(rig, { title: "Again", body: "short" });
+	expect(screen()).toContain("Again");
+	await fixture.key("q");
+	await second.closed;
+});
+
+it("repeated open replaces the report and retires the earlier handle", async () => {
+	const rig = await start();
+	const first = await open(rig, { title: "One", body: "first", copyText: "raw-one" });
+	const second = await open(rig, { title: "Two", body: "second" });
+	expect(screen()).toContain("Two");
+	await first.closed;
+	first.update({ body: "stale" });
+	first.close();
+	await fixture.requireHost().settle();
+	expect(screen()).toContain("second");
+	expect(screen()).not.toContain("stale");
+	second.update({ body: "progress 50%" });
+	await fixture.requireHost().settle();
+	expect(screen()).toContain("progress 50%");
+	await fixture.key("y");
+	expect(rig.copied).toEqual(["progress 50%"]);
+	second.close();
+	await second.closed;
+	await fixture.requireHost().settle();
+	second.update({ body: "after close" });
+	await fixture.requireHost().settle();
+	expectClean("after close");
+	expectClean("progress");
+});
+
+it("copies the unwrapped text, reports copy failure and survives narrow width and resize", async () => {
+	const long = "w".repeat(300);
+	const rig = await start(30, 12, async () => {
+		throw new Error("no clipboard");
+	});
+	const handle = await open(rig, { title: "Wide", body: long, copyText: long });
+	for (const row of fixture.requireHost().viewport()) expect(row.length).toBeLessThanOrEqual(30);
+	await fixture.key("y");
+	expect(screen()).toContain("Copy failed");
+	const host = fixture.requireHost();
+	for (const [c, r] of [
+		[20, 8],
+		[120, 30],
+		[40, 10],
+	] as const) {
+		host.resize(c, r);
+		await host.settle();
+		expect(screen()).toContain("Wide");
+	}
+	await fixture.key("q");
+	await handle.closed;
+});
+
+it("streaming: open during a turn, update, close; transcript and next request stay clean", async () => {
+	const rig = await start();
+	const host = fixture.requireHost();
+	const held = heldResponse("streamed");
+	host.harness.setResponses([held.response, fauxAssistantMessage("second")]);
+	const turn = host.harness.session.prompt("go");
+	await held.entered;
+	const handle = await open(rig, { title: "Live", body: "MARKER-ONE" });
+	expect(screen()).toContain("MARKER-ONE");
+	handle.update({ body: "MARKER-TWO" });
+	await host.settle();
+	expect(screen()).toContain("MARKER-TWO");
+	held.release();
+	await turn;
+	await fixture.key("q");
+	await handle.closed;
+	await host.settle();
+	expectClean("MARKER");
+	await host.harness.session.prompt("again");
+	await host.settle();
+	expectClean("MARKER");
+	expect(screen()).toContain("second");
+});
+
+it("close() from the emitter unmounts and returns focus", async () => {
+	const rig = await start();
+	const handle = await open(rig, { title: "Quiet", body: "MARKER" });
+	handle.close();
+	await handle.closed;
+	await fixture.requireHost().settle();
+	expectClean("MARKER");
+});

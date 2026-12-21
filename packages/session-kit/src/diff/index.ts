@@ -6,6 +6,7 @@
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { KitConfig } from "../config.ts";
+import { report } from "../inspector/report.ts";
 import { say } from "../output.ts";
 import { DiffView } from "./component.ts";
 import { loadDiff, loadStat } from "./git.ts";
@@ -19,7 +20,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig): void {
 		async handler(args: string, ctx: ExtensionCommandContext) {
 			const words = args.trim().split(/\s+/).filter(Boolean);
 			if (words.length > 1) {
-				ctx.ui.notify("usage: /diff [ref]", "warning");
+				report(pi, ctx, "/diff", "usage: /diff [ref]", "warning");
 				return;
 			}
 			const ref = words[0];
@@ -39,11 +40,11 @@ export function register(pi: ExtensionAPI, _config: KitConfig): void {
 				ctx.ui.setStatus(STATUS_KEY, undefined);
 			}
 			if (!loaded.ok) {
-				ctx.ui.notify(`/diff: ${loaded.error}`, "error");
+				report(pi, ctx, "/diff", `/diff: ${loaded.error}`, "error");
 				return;
 			}
 			if (loaded.files.length === 0) {
-				ctx.ui.notify(`/diff: no changes vs ${loaded.label}`, "info");
+				report(pi, ctx, "/diff", `/diff: no changes vs ${loaded.label}`, "info");
 				return;
 			}
 			const { files, label, notices } = loaded;

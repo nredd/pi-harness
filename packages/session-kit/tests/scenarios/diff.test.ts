@@ -91,7 +91,11 @@ function footer(): void {
 
 it.each(WIDTHS)("diff overlay width matrix navigates and restores footer at %i", async (width) => {
 	fixture = new TerminalFixture();
-	await fixture.startTerminal(configFor("diff"), { cwd: makeRepo(), columns: width, rows: width === 320 ? 60 : 40 });
+	await fixture.startTerminal(configFor("diff", "inspector"), {
+		cwd: makeRepo(),
+		columns: width,
+		rows: width === 320 ? 60 : 40,
+	});
 	await fixture.open("/diff");
 	layout();
 	expect(position().slice(0, 2)).toEqual([1, 5]);
@@ -132,7 +136,7 @@ it.each(WIDTHS)("diff overlay width matrix navigates and restores footer at %i",
 
 it("diff relayout follows virtual terminal resize", async () => {
 	fixture = new TerminalFixture();
-	const host = await fixture.startTerminal(configFor("diff"), { cwd: makeRepo() });
+	const host = await fixture.startTerminal(configFor("diff", "inspector"), { cwd: makeRepo() });
 	await fixture.open("/diff");
 	for (const [width, height] of RESIZES) {
 		host.resize(width, height);
@@ -145,7 +149,7 @@ it("diff relayout follows virtual terminal resize", async () => {
 
 it("diff lists all statuses and shortens paths", async () => {
 	fixture = new TerminalFixture();
-	await fixture.startTerminal(configFor("diff"), { cwd: makeRepo(), columns: 80 });
+	await fixture.startTerminal(configFor("diff", "inspector"), { cwd: makeRepo(), columns: 80 });
 	await fixture.open("/diff");
 	const shown = layout().join("\n");
 	for (const label of ["M app.py", "A staged.py", "D gone.txt", "? untracked.md"]) expect(shown).toContain(label);
@@ -159,10 +163,13 @@ it("diff lists all statuses and shortens paths", async () => {
 
 it("bad ref leaves overlay closed and next open works", async () => {
 	fixture = new TerminalFixture();
-	const host = await fixture.startTerminal(configFor("diff"), { cwd: makeRepo() });
+	const host = await fixture.startTerminal(configFor("diff", "inspector"), { cwd: makeRepo() });
 	await host.harness.session.prompt("/diff no-such-ref-xyz");
 	await host.settle();
 	expect(host.viewport().join("\n")).toContain("/diff: ");
+	await fixture.key("\x1b");
+	await host.settle();
+	expect(host.viewport().join("\n")).not.toContain("/diff: ");
 	footer();
 	await fixture.open("/diff HEAD");
 	layout();
@@ -170,17 +177,23 @@ it("bad ref leaves overlay closed and next open works", async () => {
 	footer();
 });
 
-it.each(["arguments", "clean", "outside"] as const)("diff %s notifies without overlay", async (kind) => {
-	fixture = new TerminalFixture();
-	const cwd = kind === "outside" ? fixture.root : makeRepo(kind !== "clean");
-	const host = await fixture.startTerminal(configFor("diff"), { cwd });
-	await host.harness.session.prompt(kind === "arguments" ? "/diff HEAD HEAD~1" : "/diff");
-	await host.settle();
-	expect(host.viewport().join("\n")).toContain(
-		kind === "arguments" ? "usage: /diff [ref]" : kind === "clean" ? "no changes vs" : "/diff: ",
-	);
-	footer();
-});
+it.each(["arguments", "clean", "outside"] as const)(
+	"diff %s reports in the inspector, not the transcript",
+	async (kind) => {
+		fixture = new TerminalFixture();
+		const cwd = kind === "outside" ? fixture.root : makeRepo(kind !== "clean");
+		const host = await fixture.startTerminal(configFor("diff", "inspector"), { cwd });
+		await host.harness.session.prompt(kind === "arguments" ? "/diff HEAD HEAD~1" : "/diff");
+		await host.settle();
+		expect(host.viewport().join("\n")).toContain(
+			kind === "arguments" ? "usage: /diff [ref]" : kind === "clean" ? "no changes vs" : "/diff: ",
+		);
+		await fixture.key("\x1b");
+		await host.settle();
+		expect(host.viewport().join("\n")).not.toMatch(/usage: \/diff|no changes vs|\/diff: /);
+		footer();
+	},
+);
 
 it("diff browsing never mutates tree or index", async () => {
 	fixture = new TerminalFixture();
@@ -188,7 +201,7 @@ it("diff browsing never mutates tree or index", async () => {
 	const before = git(repo, "status", "--porcelain=v1");
 	const patch = git(repo, "diff", "HEAD");
 	const untracked = readFileSync(join(repo, "untracked.md"), "utf8");
-	await fixture.startTerminal(configFor("diff"), { cwd: repo });
+	await fixture.startTerminal(configFor("diff", "inspector"), { cwd: repo });
 	await fixture.open("/diff");
 	for (const key of ["n", "n", "G", "g", "p", "j", "x", "d", "u"]) await fixture.key(key);
 	await fixture.close();

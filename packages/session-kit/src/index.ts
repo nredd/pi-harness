@@ -11,6 +11,7 @@ import { configPath, type Feature, type KitConfig, loadConfig } from "./config.t
 import { register as registerDiff } from "./diff/index.ts";
 import { register as registerErgonomics } from "./ergonomics/index.ts";
 import { register as registerGoal } from "./goal/index.ts";
+import { register as registerInspector } from "./inspector/index.ts";
 import { register as registerLoop } from "./loop/index.ts";
 import { registerMon } from "./mon/index.ts";
 import { createSamplerSource } from "./mon/source.ts";
@@ -35,6 +36,8 @@ export interface SessionKitOptions {
 	 * Child boundary only; validation, matching, ring buffering and message delivery stay in the manager.
 	 * Must honor the `SpawnOptions.onSpawn` contract.
 	 */
+	/** Clipboard boundary for the inspector's `y` key. Defaults to the host clipboard. */
+	copy?: (text: string) => Promise<void>;
 	spawnMonitor?: (argv: readonly string[], options: SpawnOptions) => Promise<MonitorProcess>;
 }
 
@@ -51,6 +54,7 @@ const MODULES: Record<Feature, Register> = {
 		registerTasks(pi, { monitorRoot: options.monitorRoot, clock: options.clock, spawnProcess: options.spawnMonitor }),
 	compaction: (pi, config, options) => registerCompaction(pi, { compaction: config.compaction, clock: options.clock }),
 	ergonomics: (pi) => registerErgonomics(pi),
+	inspector: (pi, _config, options) => registerInspector(pi, options.copy),
 	diff: registerDiff,
 	stats: (pi, config, options) => registerStats(pi, config, options),
 	mon: (pi, _config, options) => registerMon(pi, { createSource: () => createSamplerSource(), clock: options.clock }),

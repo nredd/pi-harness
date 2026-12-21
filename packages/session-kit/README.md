@@ -77,6 +77,7 @@ Optional `~/.pi/agent/pi-session-kit.json` (respects `PI_CODING_AGENT_DIR`):
     "minNetSavingsTokens": 4000
   },
   "ergonomics": { "enabled": true },
+  "inspector": { "enabled": true },
   "diff": { "enabled": true },
   "stats": { "enabled": true },
   "mon": { "enabled": true },
@@ -120,6 +121,13 @@ The `compaction` module adds three layers on top of stock Pi `1.10.0` compaction
 - KV-cache-aligned stale tool-output micro-compaction (`context` hook): counts both `user` and `assistant` turns (so long autonomous single-prompt tool loops compact stale outputs) and advances a stepped checkpoint boundary only every 4 turns or 32 KiB of eligible bulky tool results (`> 2000` chars, older than the 8 most recent turns) when newly aged net savings reach `MIN_MICRO_SAVINGS_CHARS` (`4000` chars), keeping the compacted prefix byte-identical between checkpoints and resetting on `session_compact` / `session_tree`.
 - Zero-stall background and pre-TTL idle pre-compaction (`turn_end` / `agent_end` -> `session_before_compact`): starts asynchronous compaction when context usage reaches 75% of `contextWindow - reserveTokens` (or after `compaction.idlePrecompactMs`, default 25m, when `agent_end` usage is at least `compaction.idleThresholdPercent`, default 50%, cancelled on `agent_start`), guards against tiny folds via `compaction.minNetSavingsTokens` (default `4000`), resolves `compaction.model` (`provider/id` or `@<tier>`, including `pi-virtual` models via `modelRegistry.streamSimple`), preflights cached `router:rpc:admit` (fail-open 100ms), emits `router:outcome` with the reported usage for physical responses, serves exact or anchored cached results within `1.5 * keepRecentTokens`, and records `pi.appendUsage({ kind: "precompact_discarded", ... })` only when a cached pre-compaction is discarded unconsumed.
 - Deterministic Orchestration Spine: collects live state from `/goal`, `/orchestrator` watchdog, `pi-plan-mode:state-snapshot`, `pi-harness:steps:v1:query`, `pi-harness:tasks:v1:query`, and `fileOps`, prepending a bounded `<orchestration_state>` block to `CompactionResult.summary` and attaching structured metadata in `CompactionResult.details`.
+
+## Inspector
+
+`inspector` claims `pi-harness:inspector:v1:open` in the interactive TUI and shows the report in a scrollable overlay
+(arrows, PgUp/PgDn, Home/End, `y` copies the unwrapped text, Esc/`q` closes). Reports are never transcript rows, session
+entries or model context. Interactive `/diff` and `/stats` usage, error and empty-state messages use it; headless modes
+are unchanged.
 
 ## Session ergonomics
 

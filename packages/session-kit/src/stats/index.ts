@@ -7,6 +7,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import { type AgentDirOptions, resolveAgentDir } from "../agent-dir.ts";
 import { type Clock, realClock } from "../clock.ts";
 import type { KitConfig } from "../config.ts";
+import { report } from "../inspector/report.ts";
 import { say } from "../output.ts";
 import { StatsView, summary } from "./component.ts";
 import { freshnessLines } from "./freshness.ts";
@@ -42,7 +43,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, options: AgentDir
 			"Usage stats: activity heatmap, tokens per day, per-model breakdown and local quota across pi, Claude Code, Codex and OpenCode",
 		async handler(args: string, ctx: ExtensionCommandContext) {
 			if (args.trim()) {
-				ctx.ui.notify("usage: /stats", "warning");
+				report(pi, ctx, "/stats", "usage: /stats", "warning");
 				return;
 			}
 			const tui = ctx.mode === "tui";
@@ -100,10 +101,26 @@ export function register(pi: ExtensionAPI, _config: KitConfig, options: AgentDir
 				);
 				return;
 			}
-			for (const line of damage) ctx.ui.notify(line, "warning");
-			if (loaded.calls.length === 0 && loaded.quota.length === 0 && routerQuota.length === 0) {
-				ctx.ui.notify(`/stats: no usage recorded yet\n${coverage}\n${freshness.join("\n")}`, "info");
+			const nothing = loaded.calls.length === 0 && loaded.quota.length === 0 && routerQuota.length === 0;
+			if (nothing) {
+				const empty = `/stats: no usage recorded yet\n${coverage}\n${freshness.join("\n")}`;
+				report(pi, ctx, "/stats", [...damage, empty].join("\n"), damage.length > 0 ? "warning" : "info", [
+					...damage.map((line) => [line, "warning"] as const),
+					[empty, "info"],
+				]);
 				return;
+			}
+			if (damage.length > 0) {
+				// Read the warnings first; the overlay opens once the inspector closes.
+				const handle = report(
+					pi,
+					ctx,
+					"/stats warnings",
+					damage.join("\n"),
+					"warning",
+					damage.map((line) => [line, "warning"] as const),
+				);
+				await handle?.closed;
 			}
 			const { calls, sessions, badLines, quota } = loaded;
 			await ctx.ui.custom<void>(
