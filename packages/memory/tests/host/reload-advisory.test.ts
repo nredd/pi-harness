@@ -1,6 +1,6 @@
+import { openProbe } from "@nredd/pi-test-lib/probe";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { openProbe } from "../../../test-lib/tests/transcript-audit-r2-support.ts";
 import registerMemory, {
 	_clearUpdateTimer,
 	_resetBaseDir,

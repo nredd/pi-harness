@@ -1,0 +1,196 @@
+/** In-process stock RPC runner over fake stdin with stdout-guard capture and UI frame handling. */
+
+import { PassThrough } from "node:stream";
+import { type AgentSessionRuntime, runRpcMode } from "@earendil-works/pi-coding-agent";
+import { vi } from "vitest";
+import type { Harness } from "./harness.js";
+
+/** One `extension_ui_request` frame observed on stock RPC stdout. */
+export interface StockRpcUiRequest {
+	type: "extension_ui_request";
+	id: string;
+	method: string;
+	title?: string;
+	message?: string;
+	options?: string[];
+	prefill?: string;
+	placeholder?: string;
+	notifyType?: string;
+}
+
+/** Captured stock RPC protocol, UI request frames, and writes redirected by the stock stdout guard. */
+export interface StockRpcOutput {
+	stdout: string;
+	stderr: string;
+	lines: Record<string, unknown>[];
+	uiRequests: StockRpcUiRequest[];
+}
+
+/** One RPC input and a predicate identifying its completion in the accumulated output. */
+export interface StockRpcCommand {
+	message: string;
+	settled: (output: Readonly<StockRpcOutput>) => boolean;
+}
+
+/** Optional UI response handler for interactive `extension_ui_request` frames. */
+export interface StockRpcOptions {
+	onUiRequest?: (req: StockRpcUiRequest) => Record<string, unknown> | undefined;
+}
+
+const FIRE_AND_FORGET_UI_METHODS = new Set(["notify", "setStatus", "setWidget", "setTitle", "setEditorText"]);
+
+/**
+ * In-process stream dispatcher for `runStockRpc`.
+ *
+ * Callers pass an already-constructed in-process `Harness` with faux provider callbacks,
+ * fake clocks, or `vi.spyOn` assertions that cannot cross a process boundary. Stock
+ * `runRpcMode` calls Pi's internal stdout guard once per process and binds the current
+ * `process.stdout.write` / `process.stderr.write` as raw protocol/diagnostic writers.
+ * Installing a module-level dispatcher before the first `runRpcMode` call lets us capture
+ * each run cleanly and restore the real streams after every call without importing Pi's
+ * private `core/output-guard.js` module.
+ */
+const realStdoutWrite = process.stdout.write;
+const realStderrWrite = process.stderr.write;
+
+function createPassthrough(stream: NodeJS.WriteStream): typeof process.stdout.write {
+	return ((
+		chunk: string | Uint8Array,
+		encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
+		callback?: (error?: Error | null) => void,
+	) =>
+		stream.write.call(
+			stream,
+			chunk as never,
+			encodingOrCallback as never,
+			callback as never,
+		)) as typeof process.stdout.write;
+}
+
+const passthroughStdout = createPassthrough(process.stdout);
+const passthroughStderr = createPassthrough(process.stderr);
+let stdoutTarget: typeof process.stdout.write = passthroughStdout;
+let stderrTarget: typeof process.stdout.write = passthroughStderr;
+let stdoutGuardPrimed = false;
+
+const dispatchStdout: typeof process.stdout.write = ((
+	chunk: string | Uint8Array,
+	encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
+	callback?: (error?: Error | null) => void,
+) =>
+	stdoutTarget.call(
+		process.stdout,
+		chunk as never,
+		encodingOrCallback as never,
+		callback as never,
+	)) as typeof process.stdout.write;
+
+const dispatchStderr: typeof process.stderr.write = ((
+	chunk: string | Uint8Array,
+	encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
+	callback?: (error?: Error | null) => void,
+) =>
+	stderrTarget.call(
+		process.stderr,
+		chunk as never,
+		encodingOrCallback as never,
+		callback as never,
+	)) as typeof process.stdout.write;
+
+function captureStream(sink: (text: string) => void): typeof process.stdout.write {
+	return ((
+		chunk: string | Uint8Array,
+		encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
+		callback?: (error?: Error | null) => void,
+	) => {
+		sink(String(chunk));
+		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
+		if (typeof done === "function") done();
+		return true;
+	}) as typeof process.stdout.write;
+}
+
+/** Run stock RPC over fake stdin. This owns process streams and cannot run concurrently in one process. */
+export async function runStockRpc(
+	harness: Harness,
+	commands: StockRpcCommand[],
+	options: StockRpcOptions = {},
+): Promise<StockRpcOutput> {
+	const output: StockRpcOutput = { stdout: "", stderr: "", lines: [], uiRequests: [] };
+	const responded = new Set<string>();
+	stdoutTarget = captureStream((text) => {
+		output.stdout += text;
+	});
+	stderrTarget = captureStream((text) => {
+		output.stderr += text;
+	});
+	// On the first call, `runRpcMode` binds `dispatchStdout` as the raw RPC frame writer and
+	// replaces `process.stdout.write` with a redirect to `dispatchStderr`. On subsequent calls
+	// the guard is already primed, so redirect `process.stdout.write` to `dispatchStderr`
+	// explicitly to preserve the same stdout-guard semantics during the run.
+	process.stdout.write = stdoutGuardPrimed ? dispatchStderr : dispatchStdout;
+	process.stderr.write = dispatchStderr;
+	const stdin = new PassThrough();
+	const savedStdin = Object.getOwnPropertyDescriptor(process, "stdin");
+	Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
+	const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+	const listeners = new Map(["SIGTERM", "SIGHUP"].map((name) => [name, new Set(process.listeners(name))]));
+	const runtime = {
+		session: harness.session,
+		setRebindSession() {},
+		dispose: async () => {},
+	} as unknown as AgentSessionRuntime;
+	const refresh = () => {
+		output.lines = output.stdout
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => JSON.parse(line) as Record<string, unknown>);
+		for (const line of output.lines) {
+			if (line.type !== "extension_ui_request" || typeof line.id !== "string" || responded.has(line.id)) continue;
+			const req = line as unknown as StockRpcUiRequest;
+			output.uiRequests.push(req);
+			responded.add(req.id);
+			if (FIRE_AND_FORGET_UI_METHODS.has(req.method)) continue;
+			const reply = options.onUiRequest?.(req) ?? { cancelled: true };
+			stdin.write(`${JSON.stringify({ type: "extension_ui_response", id: req.id, ...reply })}\n`);
+		}
+	};
+	try {
+		void runRpcMode(runtime);
+		stdoutGuardPrimed = true;
+		for (const [index, command] of commands.entries()) {
+			stdin.write(`${JSON.stringify({ id: `c${index}`, type: "prompt", message: command.message })}\n`);
+			await vi.waitFor(
+				() => {
+					refresh();
+					if (!command.settled(output)) throw new Error(`Waiting for RPC output of '${command.message}'`);
+				},
+				{ timeout: 15000, interval: 10 },
+			);
+		}
+		refresh();
+		return { ...output, lines: [...output.lines], uiRequests: [...output.uiRequests] };
+	} finally {
+		stdin.end();
+		try {
+			await vi.waitFor(
+				() => {
+					if (!exit.mock.calls.length) throw new Error("Waiting for RPC shutdown");
+				},
+				{ timeout: 5000, interval: 10 },
+			);
+		} finally {
+			for (const [name, before] of listeners) {
+				for (const listener of process.listeners(name)) {
+					if (!before.has(listener)) process.removeListener(name, listener);
+				}
+			}
+			Object.defineProperty(process, "stdin", savedStdin as PropertyDescriptor);
+			exit.mockRestore();
+			stdoutTarget = passthroughStdout;
+			stderrTarget = passthroughStderr;
+			process.stdout.write = realStdoutWrite;
+			process.stderr.write = realStderrWrite;
+		}
+	}
+}

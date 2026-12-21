@@ -5,11 +5,11 @@ import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { toolCall } from "@nredd/pi-test-lib/faux";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { runStockRpc } from "../../../../test-lib/tests/stock-rpc-support.ts";
-import { onlyFeatures } from "../../../../test-lib/tests/transcript-audit-k4-more-support.ts";
 import { createSessionKit } from "../../../src/index.ts";
+import { onlyFeatures } from "./transcript-audit-k4-more-support.ts";
 
 test("tasks schedule/manage_task tools, /tasks list/inspect/stop/errors, and wakeup outbox persistence and replay", async ({
 	onTestFinished,

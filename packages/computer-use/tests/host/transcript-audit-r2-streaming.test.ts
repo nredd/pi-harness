@@ -1,69 +1,12 @@
 /** r2 transcript audit: computer-use slash command typed while a turn streams in the stock TUI. */
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
-import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
-import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { openProbe, splitContext } from "@nredd/pi-test-lib/probe";
 import { expect, test, vi } from "vitest";
 import registerComputerUse from "../../src/index.ts";
 import { installFakeDesktop } from "../support/fake-desktop.mjs";
 
 vi.setConfig({ testTimeout: 60_000 });
-
-function splitContext(context: { messages: unknown[] }): { system: string; convo: string } {
-	const [first, ...rest] = context.messages as Array<{ role?: string }>;
-	if (first?.role === "system") return { system: JSON.stringify(first), convo: JSON.stringify(rest) };
-	return { system: "", convo: JSON.stringify(context.messages) };
-}
-
-async function openProbe(
-	onTestFinished: (fn: () => void | Promise<void>) => void,
-	extensionFactories: ExtensionFactory[],
-	options: { cwd?: string } = {},
-) {
-	const root = options.cwd ?? makeTestTempDir("transcript-r2-", onTestFinished);
-	const manager = SessionManager.create(root, join(root, "sessions"));
-	const stderr: string[] = [];
-	const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(((
-		chunk: string | Uint8Array,
-		encodingOrCallback?: unknown,
-		callback?: unknown,
-	) => {
-		stderr.push(String(chunk));
-		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-		if (typeof done === "function") done();
-		return true;
-	}) as typeof process.stderr.write);
-	let host: InteractiveHarness;
-	try {
-		host = await createInteractiveHarness({
-			cwd: root,
-			sessionManager: manager,
-			extensionFactories,
-			columns: 140,
-			rows: 60,
-		});
-	} catch (error) {
-		errSpy.mockRestore();
-		throw error;
-	}
-	onTestFinished(async () => {
-		await host.dispose();
-		errSpy.mockRestore();
-	});
-	return {
-		host,
-		stderr,
-		flat: () => host.viewport().join(" ").replace(/\s+/g, " "),
-		session() {
-			const file = manager.getSessionFile();
-			const disk = file && existsSync(file) ? readFileSync(file, "utf8") : "";
-			return `${disk}\n${JSON.stringify(manager.getEntries())}`;
-		},
-	};
-}
 
 test("computer-use: /computer-use typed mid-stream notifies without joining the running turn, session or next request", async ({
 	onTestFinished,

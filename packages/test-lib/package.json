@@ -38,6 +38,10 @@
       "types": "./dist/pi.d.ts",
       "default": "./dist/pi.js"
     },
+    "./probe": {
+      "types": "./dist/probe.d.ts",
+      "default": "./dist/probe.js"
+    },
     "./resources": {
       "types": "./dist/resources.d.ts",
       "default": "./dist/resources.js"
@@ -49,6 +53,10 @@
     "./sandbox": {
       "types": "./dist/sandbox.d.ts",
       "default": "./dist/sandbox.js"
+    },
+    "./stock-rpc": {
+      "types": "./dist/stock-rpc.d.ts",
+      "default": "./dist/stock-rpc.js"
     },
     "./temp-dir": {
       "types": "./dist/temp-dir.d.ts",
