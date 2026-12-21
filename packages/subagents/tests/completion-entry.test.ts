@@ -101,7 +101,10 @@ async function boot(
 		const theme = { fg: (_c: string, text: string) => text, bold: (text: string) => text };
 		spawned.forEach((result: { details?: { agentId?: string } }, i: number) => {
 			(tool as { renderResult: (...a: unknown[]) => unknown }).renderResult(
-				{ content: [{ type: "text", text: "" }], details: { agentId: result.details?.agentId, status: "background" } },
+				{
+					content: [{ type: "text", text: "" }],
+					details: { agentId: result.details?.agentId, status: "background", displayName: "agent" },
+				},
 				{ expanded: false, isPartial: false },
 				theme,
 				{ invalidate: vi.fn(), state: {}, toolCallId: `c${i}` },
@@ -189,13 +192,19 @@ describe("completion presentation entry", () => {
 		// Probe and export renders do not register a visible row.
 		const probeInvalidate = vi.fn();
 		agentTool.renderResult(
-			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
+			{
+				content: [{ type: "text", text: "" }],
+				details: { agentId: first.agentId, status: "background", displayName: "agent" },
+			},
 			{ expanded: false, isPartial: false },
 			theme,
 			{ invalidate: probeInvalidate, probe: true, state: {}, toolCallId: "c0" },
 		);
 		agentTool.renderResult(
-			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
+			{
+				content: [{ type: "text", text: "" }],
+				details: { agentId: first.agentId, status: "background", displayName: "agent" },
+			},
 			{ expanded: false, isPartial: false },
 			theme,
 			{ invalidate: probeInvalidate, state: { exportSnapshot: true }, toolCallId: "c0" },
@@ -205,7 +214,10 @@ describe("completion presentation entry", () => {
 		// Register a real visible Agent row only for the first agent.
 		const rowInvalidate = vi.fn();
 		agentTool.renderResult(
-			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
+			{
+				content: [{ type: "text", text: "" }],
+				details: { agentId: first.agentId, status: "background", displayName: "agent" },
+			},
 			{ expanded: false, isPartial: false },
 			theme,
 			{ invalidate: rowInvalidate, state: {}, toolCallId: "c0" },
@@ -229,7 +241,10 @@ describe("completion presentation entry", () => {
 
 		// Session switch also clears tracked rows.
 		agentTool.renderResult(
-			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
+			{
+				content: [{ type: "text", text: "" }],
+				details: { agentId: first.agentId, status: "background", displayName: "agent" },
+			},
 			{ expanded: false, isPartial: false },
 			theme,
 			{ invalidate: rowInvalidate, state: {}, toolCallId: "c0" },
@@ -352,7 +367,10 @@ describe("completion presentation entry", () => {
 		// Register a live visible Agent row.
 		const liveInvalidate = vi.fn();
 		agentTool.renderResult(
-			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
+			{
+				content: [{ type: "text", text: "" }],
+				details: { agentId: first.agentId, status: "background", displayName: "agent" },
+			},
 			{ expanded: false, isPartial: false },
 			theme,
 			{ invalidate: liveInvalidate, state: {}, toolCallId: "c0" },
@@ -375,7 +393,10 @@ describe("completion presentation entry", () => {
 		// Re-register a row, then commit shutdown -> clears router.
 		const afterNavInvalidate = vi.fn();
 		agentTool.renderResult(
-			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
+			{
+				content: [{ type: "text", text: "" }],
+				details: { agentId: first.agentId, status: "background", displayName: "agent" },
+			},
 			{ expanded: false, isPartial: false },
 			theme,
 			{ invalidate: afterNavInvalidate, state: {}, toolCallId: "c0" },
@@ -457,7 +478,14 @@ describe("completion presentation entry", () => {
 					error: "err",
 					resumeHint: "resume",
 					modelNote: "note",
-					modelTier: { kind: "routed", tier: "fast", admitted: "a", answered: "b" },
+					modelTier: {
+						kind: "routed",
+						tier: "fast",
+						profile: "router/fast",
+						model: { provider: "p", id: "m", name: "m", api: "a" },
+						admitted: "a",
+						answered: "b",
+					},
 					deferredTodos: [{ id: 1, subject: "follow up", reason: "later" }],
 					others: [validDetails],
 				}),
@@ -466,7 +494,18 @@ describe("completion presentation entry", () => {
 		).toBe(true);
 		expect(
 			isCompletionEntryData(
-				validEntry({ ...validDetails, modelTier: { kind: "static", tier: "fast", member: "m", answered: "m" } }),
+				validEntry({
+					...validDetails,
+					modelTier: {
+						kind: "static",
+						tier: "fast",
+						member: "m",
+						model: { provider: "p", id: "m", name: "m", api: "a" },
+						skipped: [],
+						quotaSignal: false,
+						answered: "m",
+					},
+				}),
 			),
 		).toBe(true);
 		expect(isCompletionEntryData(validEntry({ ...validDetails, modelTier: { kind: "unmapped", tier: "fast" } }))).toBe(
@@ -562,7 +601,10 @@ describe("completion presentation entry", () => {
 		const droppedInvalidate = vi.fn();
 		const keptInvalidate = vi.fn();
 		agentTool.renderResult(
-			{ content: [{ type: "text", text: "" }], details: { agentId: completion.agentId, status: "background" } },
+			{
+				content: [{ type: "text", text: "" }],
+				details: { agentId: completion.agentId, status: "background", displayName: "agent" },
+			},
 			{ expanded: false, isPartial: false },
 			theme,
 			{ invalidate: droppedInvalidate, toolCallId: "call-dropped", state: {} },
@@ -600,7 +642,10 @@ describe("completion presentation entry", () => {
 		);
 		// Re-register row after session_start (which clears router) to simulate live row registered before boundary compaction.
 		agentTool.renderResult(
-			{ content: [{ type: "text", text: "" }], details: { agentId: completion.agentId, status: "background" } },
+			{
+				content: [{ type: "text", text: "" }],
+				details: { agentId: completion.agentId, status: "background", displayName: "agent" },
+			},
 			{ expanded: false, isPartial: false },
 			theme,
 			{ invalidate: droppedInvalidate, toolCallId: "call-dropped", state: {} },
@@ -620,7 +665,10 @@ describe("completion presentation entry", () => {
 			{ id: "e4", type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "call-kept" }] } },
 		];
 		agentTool.renderResult(
-			{ content: [{ type: "text", text: "" }], details: { agentId: completion.agentId, status: "background" } },
+			{
+				content: [{ type: "text", text: "" }],
+				details: { agentId: completion.agentId, status: "background", displayName: "agent" },
+			},
 			{ expanded: false, isPartial: false },
 			theme,
 			{ invalidate: keptInvalidate, toolCallId: "call-kept", state: {} },
@@ -656,7 +704,10 @@ describe("completion presentation entry", () => {
 		// The stale row was dropped above; a re-registered row on a branch without compaction is retained.
 		branch = [{ id: "e1", type: "message", message: { role: "user", content: "no compaction yet" } }];
 		agentTool.renderResult(
-			{ content: [{ type: "text", text: "" }], details: { agentId: completion.agentId, status: "background" } },
+			{
+				content: [{ type: "text", text: "" }],
+				details: { agentId: completion.agentId, status: "background", displayName: "agent" },
+			},
 			{ expanded: false, isPartial: false },
 			theme,
 			{ invalidate: keptInvalidate, toolCallId: "call-kept", state: {} },
@@ -790,17 +841,36 @@ describe("completion presentation entry", () => {
 		expect(joinable?.({ toolName: "Agent", isError: false, expanded: true })).toBe(false);
 		expect(joinable?.({ toolName: "Agent", isError: true })).toBe(false);
 		expect(joinable?.({ toolName: "Agent", isError: false, state: { exportSnapshot: true } })).toBe(false);
-		expect(joinable?.({ toolName: "Agent", isError: false, result: { details: { status: "completed" } } })).toBe(true);
-		expect(
-			joinable?.({ toolName: "Agent", isError: false, expanded: true, result: { details: { status: "completed" } } }),
-		).toBe(false);
-		expect(joinable?.({ toolName: "Agent", isError: false, result: { details: { status: "error" } } })).toBe(false);
-		expect(joinable?.({ toolName: "Agent", isError: false, result: { details: { status: "aborted" } } })).toBe(false);
 		expect(
 			joinable?.({
 				toolName: "Agent",
 				isError: false,
-				state: { agentRowDetails: { status: "error" } },
+				result: { details: { status: "completed", displayName: "agent" } },
+			}),
+		).toBe(true);
+		expect(
+			joinable?.({
+				toolName: "Agent",
+				isError: false,
+				expanded: true,
+				result: { details: { status: "completed", displayName: "agent" } },
+			}),
+		).toBe(false);
+		expect(
+			joinable?.({ toolName: "Agent", isError: false, result: { details: { status: "error", displayName: "agent" } } }),
+		).toBe(false);
+		expect(
+			joinable?.({
+				toolName: "Agent",
+				isError: false,
+				result: { details: { status: "aborted", displayName: "agent" } },
+			}),
+		).toBe(false);
+		expect(
+			joinable?.({
+				toolName: "Agent",
+				isError: false,
+				state: { agentRowDetails: { status: "error", displayName: "agent" } },
 			}),
 		).toBe(false);
 
@@ -822,7 +892,15 @@ describe("completion presentation entry", () => {
 			{ status: "completed", durationMs: "bad" },
 			{ status: "completed", durationMs: Number.NaN },
 		];
-		const valid = { status: "completed", displayName: "agent", description: "work", subagentType: "test", toolUses: 1, tokens: "1", durationMs: 1 };
+		const valid = {
+			status: "completed",
+			displayName: "agent",
+			description: "work",
+			subagentType: "test",
+			toolUses: 1,
+			tokens: "1",
+			durationMs: 1,
+		};
 		malformedDetails.push(
 			{ ...valid, displayName: undefined },
 			...["bad", 1, {}, { kind: "unavailable", tier: "fast" }].map((modelTier) => ({ ...valid, modelTier })),
@@ -892,7 +970,7 @@ describe("completion presentation entry", () => {
 			const row = (agentId: string, toolCallId: string, expanded = true) => {
 				const invalidate = vi.fn();
 				const view = tool.renderResult(
-					{ content: [{ type: "text", text: "" }], details: { agentId, status: "background" } },
+					{ content: [{ type: "text", text: "" }], details: { agentId, status: "background", displayName: "agent" } },
 					{ expanded, isPartial: false },
 					theme,
 					{ invalidate, state: {}, toolCallId },

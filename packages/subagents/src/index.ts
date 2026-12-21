@@ -177,7 +177,13 @@ import {
 	proposeModelTiers,
 	selectModel,
 } from "./model-selection.ts";
-import { configuredTierNames, setRouterTiers, THINKING_LEVELS, tierDisclosure } from "./model-tiers.ts";
+import {
+	configuredTierNames,
+	isTierDisclosure,
+	setRouterTiers,
+	THINKING_LEVELS,
+	tierDisclosure,
+} from "./model-tiers.ts";
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.ts";
 import {
 	clipNotice,
@@ -686,6 +692,8 @@ function narrowAgentDetails(given: unknown): AgentDetails | undefined {
 	if (typeof given !== "object" || given === null || Array.isArray(given)) return undefined;
 	const raw = given as Record<string, unknown>;
 	if (typeof raw.status !== "string" || !AGENT_ROW_STATUSES.has(raw.status)) return undefined;
+	if (typeof raw.displayName !== "string") return undefined;
+	if (raw.modelTier !== undefined && !isTierDisclosure(raw.modelTier)) return undefined;
 	if (raw.tags !== undefined && (!Array.isArray(raw.tags) || !raw.tags.every((tag) => typeof tag === "string"))) {
 		return undefined;
 	}
@@ -695,7 +703,7 @@ function narrowAgentDetails(given: unknown): AgentDetails | undefined {
 	}
 	for (const key of AGENT_DETAIL_NUMBER_FIELDS) {
 		const value = raw[key];
-		if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value))) return undefined;
+		if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value) || value < 0)) return undefined;
 	}
 	return raw as unknown as AgentDetails;
 }

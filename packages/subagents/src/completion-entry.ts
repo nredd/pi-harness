@@ -8,6 +8,7 @@
  * Delivery never depends on this entry or its renderer.
  */
 
+import { isTierDisclosure } from "./model-tiers.ts";
 import type { AgentRecord, NotificationDetails, NotificationViewDetails } from "./types.ts";
 
 /** `customType` of the presentation entry. */
@@ -58,7 +59,7 @@ export function completionEntries(
 }
 
 function isFiniteNumber(value: unknown): value is number {
-	return typeof value === "number" && Number.isFinite(value);
+	return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
 function isOptionalString(value: unknown): value is string | undefined {
@@ -73,17 +74,6 @@ function isDeferredTodo(value: unknown): boolean {
 	if (typeof value !== "object" || value === null) return false;
 	const t = value as Record<string, unknown>;
 	return isFiniteNumber(t.id) && typeof t.subject === "string" && isOptionalString(t.reason);
-}
-
-const TIER_KINDS = new Set(["routed", "static", "unmapped", "unavailable", "exhausted"]);
-
-function isTierDisclosureShape(value: unknown): boolean {
-	if (typeof value !== "object" || value === null) return false;
-	const t = value as Record<string, unknown>;
-	if (typeof t.kind !== "string" || !TIER_KINDS.has(t.kind) || typeof t.tier !== "string") return false;
-	if (t.kind === "routed") return isOptionalString(t.admitted) && isOptionalString(t.answered);
-	if (t.kind === "static") return typeof t.member === "string" && isOptionalString(t.answered);
-	return true;
 }
 
 function isNotificationDetails(value: unknown, allowOthers = true): value is NotificationDetails {
@@ -111,7 +101,7 @@ function isNotificationDetails(value: unknown, allowOthers = true): value is Not
 	) {
 		return false;
 	}
-	if (d.modelTier !== undefined && !isTierDisclosureShape(d.modelTier)) return false;
+	if (d.modelTier !== undefined && !isTierDisclosure(d.modelTier)) return false;
 	if (d.deferredTodos !== undefined && (!Array.isArray(d.deferredTodos) || !d.deferredTodos.every(isDeferredTodo))) {
 		return false;
 	}
