@@ -27,13 +27,13 @@ test("computer-use inspection claims the report or preserves the host fallback",
 	assert.ok(report?.body);
 	assert.equal(report?.sessionId, "test");
 	assert.equal(notify.mock.calls.length, 0);
-	unsubscribe();
-	await handler("", ctx as never);
-	assert.deepEqual(notify.mock.calls[0], [report.body, "info"]);
-	notify.mockClear();
 	await handler("", { ...ctx, mode: "rpc" } as never);
 	assert.deepEqual(notify.mock.calls[0], [report.body, "info"]);
 	notify.mockClear();
 	await handler("", { ...ctx, hasUI: false, mode: "print" } as never);
+	assert.deepEqual(notify.mock.calls[0], [report.body, "info"]);
+	notify.mockClear();
+	unsubscribe();
+	await handler("", ctx as never);
 	assert.deepEqual(notify.mock.calls[0], [report.body, "info"]);
 });
