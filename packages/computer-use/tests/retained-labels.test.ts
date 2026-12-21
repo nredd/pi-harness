@@ -17,8 +17,8 @@ import {
 } from "../src/outline.ts";
 import { loadStoredOutline, saveStoredOutline } from "../src/outline-store.ts";
 import { changesBetween, renderChanges, stabilizeRefs } from "../src/view.ts";
-import { desktopRoot, installFakeDesktop, lookPayload, wireButton, wireNode } from "../test/support/fake-desktop.mjs";
-import { outlineNode, outlineOf } from "../test/support/outline-nodes.mjs";
+import { desktopRoot, installFakeDesktop, lookPayload, wireButton, wireNode } from "./support/fake-desktop.mjs";
+import { outlineNode, outlineOf } from "./support/outline-nodes.mjs";
 
 vi.mock("../src/cdp.ts", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../src/cdp.ts")>()),

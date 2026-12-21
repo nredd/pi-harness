@@ -10,7 +10,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, onTestFinished, test, vi } from "vitest";
 import { shutdownComputerUseSession, testing } from "../src/bridge.ts";
 import { loadComputerUseConfig } from "../src/config.ts";
-import { browserSnapshot } from "../test/support/fake-browser.mjs";
+import { browserSnapshot } from "./support/fake-browser.mjs";
 
 const gate = vi.hoisted(() => ({
 	statTarget: "",
@@ -66,7 +66,7 @@ vi.mock("node:fs", async (importOriginal) => {
 
 // Only disposable homes and fake browser processes are used for persistent-profile acceptance.
 describe("persistent profile opt-in", () => {
-	const executable = fileURLToPath(new URL("../test/fixtures/fake-browser.mjs", import.meta.url));
+	const executable = fileURLToPath(new URL("fixtures/fake-browser.mjs", import.meta.url));
 	const secureTemp = fs.realpathSync(os.tmpdir());
 	let root: string;
 	let profile: string;

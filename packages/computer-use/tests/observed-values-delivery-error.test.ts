@@ -2,7 +2,7 @@
 import { expect, test } from "vitest";
 import { outcomeAfterObservedValues } from "../src/actions.ts";
 import { HelperCommandError } from "../src/platform/macos/helper.ts";
-import { installFakeDesktop, wireNode } from "../test/support/fake-desktop.mjs";
+import { installFakeDesktop, wireNode } from "./support/fake-desktop.mjs";
 
 const setText = { action: "setText" as const, ref: "@e2", text: "saved" };
 

@@ -6,7 +6,7 @@ import { executeFind, executeObserve, executeReadText, executeSearchUi, executeW
 import { currentPlatformBackend, platformBackendForRuntime } from "../src/platform/index.ts";
 import { linuxBackend } from "../src/platform/linux/backend.ts";
 import { linuxHelper } from "../src/platform/linux/helper.ts";
-import { effect, silent } from "../test/support/fake-helper.mjs";
+import { effect, silent } from "./support/fake-helper.mjs";
 import { linuxHelperClient } from "./fixtures/linux-helper.mjs";
 
 type Root = Record<string, unknown> & { pid: number; metadata: { busName: string; objectPath: string } };

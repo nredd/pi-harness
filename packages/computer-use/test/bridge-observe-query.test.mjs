@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test, vi } from "vitest";
-import { observeBrowser } from "./support/fake-browser.mjs";
-import { desktopRoot, installFakeDesktop, wireButton, wireNode } from "./support/fake-desktop.mjs";
+import { observeBrowser } from "../tests/support/fake-browser.mjs";
+import { desktopRoot, installFakeDesktop, wireButton, wireNode } from "../tests/support/fake-desktop.mjs";
 
 vi.mock("../src/cdp.ts", async (importOriginal) => ({
 	...(await importOriginal()),

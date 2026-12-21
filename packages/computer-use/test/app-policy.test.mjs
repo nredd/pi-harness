@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, test, vi } from "vitest";
-import { wireButton, wireNode } from "./support/fake-desktop.mjs";
+import { wireButton, wireNode } from "../tests/support/fake-desktop.mjs";
 
 const ENV = "PI_COMPUTER_USE_BLOCKED_APPS";
 const SYSTEM_AGENTS = [

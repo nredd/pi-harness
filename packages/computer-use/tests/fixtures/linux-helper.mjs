@@ -2,7 +2,7 @@
 // children served by one Linux protocol engine. Callers reset the mock in their own `afterEach`
 // (`vi.doUnmock("node:child_process")`, `vi.resetModules()`). No helper binary or X server runs.
 import { vi } from "vitest";
-import { createFakeChild, createFakeSpawn, createHelperEngine } from "../../test/support/fake-helper.mjs";
+import { createFakeChild, createFakeSpawn, createHelperEngine } from "../support/fake-helper.mjs";
 
 /** Start fake children without installation for tests of disconnect handling. */
 export function mockInstalled(client) {

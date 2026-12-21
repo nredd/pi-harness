@@ -18,7 +18,7 @@ import {
 	silent,
 	slow,
 	startFakeHelper,
-} from "../test/support/fake-helper.mjs";
+} from "./support/fake-helper.mjs";
 
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
 assert.ok(platformDescriptor);

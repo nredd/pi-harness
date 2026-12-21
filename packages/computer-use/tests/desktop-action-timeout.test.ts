@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { installFakeDesktop, wireButton, wireNode } from "../test/support/fake-desktop.mjs";
+import { installFakeDesktop, wireButton, wireNode } from "./support/fake-desktop.mjs";
 
 const ref = "@e2";
 

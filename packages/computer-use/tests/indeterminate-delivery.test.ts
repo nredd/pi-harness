@@ -2,7 +2,7 @@
 // stops the transaction and is never settled by later observation (nredd/pi-harness#1240, #1241).
 import assert from "node:assert/strict";
 import { afterEach, test, vi } from "vitest";
-import { installFakeDesktop, wireButton, wireNode } from "../test/support/fake-desktop.mjs";
+import { installFakeDesktop, wireButton, wireNode } from "./support/fake-desktop.mjs";
 
 afterEach(() => {
 	vi.unstubAllEnvs();

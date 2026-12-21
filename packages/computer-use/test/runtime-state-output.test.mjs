@@ -12,7 +12,7 @@ import {
 import { assertPlatformArchitecture, REQUIRED_PLATFORM_INVARIANTS } from "../src/platform/architecture.ts";
 import { ResourceScheduler, StaleResourceStateError, StateStore } from "../src/runtime.ts";
 import { SavedStates } from "../src/state.ts";
-import { outlineNode as n, outlineOf } from "./support/outline-nodes.mjs";
+import { outlineNode as n, outlineOf } from "../tests/support/outline-nodes.mjs";
 
 describe("StateStore", () => {
 	test("keeps the newest records up to the limit and refreshes re-set ones", () => {

@@ -4,7 +4,7 @@ import { macosBackend } from "../src/platform/macos/backend.ts";
 import { macosHelper } from "../src/platform/macos/helper.ts";
 import type { PlatformRoot } from "../src/platform/types.ts";
 import { scoreWindow, shouldPreferForegroundModalWindow } from "../src/root-selection.ts";
-import { installFakeDesktop } from "../test/support/fake-desktop.mjs";
+import { installFakeDesktop } from "./support/fake-desktop.mjs";
 
 const FLAGS = ["isFocused", "isMain", "isMinimized", "isOnscreen"] as const;
 type Flag = (typeof FLAGS)[number];

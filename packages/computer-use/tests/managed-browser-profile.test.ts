@@ -63,7 +63,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const PACKAGE_DIR = fileURLToPath(new URL("..", import.meta.url));
-const FAKE_BROWSER = fileURLToPath(new URL("../test/fixtures/fake-browser.mjs", import.meta.url));
+const FAKE_BROWSER = fileURLToPath(new URL("fixtures/fake-browser.mjs", import.meta.url));
 const BRIDGE_URL = pathToFileURL(path.join(PACKAGE_DIR, "src/bridge.ts")).href;
 const CHILD_TIMEOUT_MS = 15_000;
 
@@ -163,7 +163,7 @@ async function waitUntil(check, message, timeoutMs) {
 }
 
 describe("temporary profile cleanup race", () => {
-	const executable = fileURLToPath(new URL("../test/fixtures/fake-browser.mjs", import.meta.url));
+	const executable = fileURLToPath(new URL("fixtures/fake-browser.mjs", import.meta.url));
 	let scratch: string;
 	let shutdown: Promise<void> | undefined;
 	afterEach(async () => {

@@ -2,7 +2,7 @@
 // physical input only when that helper itself received a physical write, and concurrent resets overlap their bounded
 // exit waits instead of stacking them. Fake children only; no helper binary or X server runs.
 import { afterEach, expect, test, vi } from "vitest";
-import { effect, ok, silent } from "../test/support/fake-helper.mjs";
+import { effect, ok, silent } from "./support/fake-helper.mjs";
 import { linuxHelperClient, mockInstalled } from "./fixtures/linux-helper.mjs";
 
 type Fixture = Awaited<ReturnType<typeof linuxHelperClient>>;

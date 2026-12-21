@@ -3,7 +3,7 @@ import { onTestFinished, test, vi } from "vitest";
 import { currentPlatformBackend } from "../src/platform/index.ts";
 import { macosBackend } from "../src/platform/macos/backend.ts";
 import { macosHelper } from "../src/platform/macos/helper.ts";
-import { installFakeDesktop } from "../test/support/fake-desktop.mjs";
+import { installFakeDesktop } from "./support/fake-desktop.mjs";
 
 test("macOS find_roots rejects PID overflow before discovery", async () => {
 	const fake = await installFakeDesktop(onTestFinished, { platform: "macos" });

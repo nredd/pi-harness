@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test, vi } from "vitest";
 import { currentPlatformBackend } from "../src/platform/index.ts";
-import { installFakeDesktop, wireButton, wireNode } from "../test/support/fake-desktop.mjs";
+import { installFakeDesktop, wireButton, wireNode } from "./support/fake-desktop.mjs";
 
 afterEach(() => {
 	vi.unstubAllEnvs();

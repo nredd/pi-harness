@@ -11,8 +11,8 @@ import {
 } from "../src/cdp.ts";
 import { parseLookResponse } from "../src/outline.ts";
 import { currentPlatformBackend } from "../src/platform/index.ts";
-import { browserSnapshot } from "./support/fake-browser.mjs";
-import { desktopRoot, installFakeDesktop, lookPayload, wireButton, wireNode } from "./support/fake-desktop.mjs";
+import { browserSnapshot } from "../tests/support/fake-browser.mjs";
+import { desktopRoot, installFakeDesktop, lookPayload, wireButton, wireNode } from "../tests/support/fake-desktop.mjs";
 
 vi.mock("../src/cdp.ts", async (importOriginal) => ({
 	...(await importOriginal()),

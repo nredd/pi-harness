@@ -25,7 +25,7 @@ import {
 	slow,
 	split,
 	withProtocol,
-} from "./support/fake-helper.mjs";
+} from "../tests/support/fake-helper.mjs";
 
 const REQUIRED_INVARIANTS = [
 	"state-scoped-observations",

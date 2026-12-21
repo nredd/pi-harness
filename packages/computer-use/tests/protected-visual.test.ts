@@ -1,5 +1,5 @@
 import { expect, onTestFinished, test } from "vitest";
-import { installFakeDesktop, lookPayload } from "../test/support/fake-desktop.mjs";
+import { installFakeDesktop, lookPayload } from "./support/fake-desktop.mjs";
 
 test.each(["protected_ax_identity_changed", "protected_ax_unconfirmed"])(
 	"macOS visual observation reports %s without an image",

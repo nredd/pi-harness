@@ -2,7 +2,7 @@
 // accepted macOS `AXValue` write with a stale readback is one unknown step, never resent (nredd/pi-harness#1290).
 import assert from "node:assert/strict";
 import { afterEach, test, vi } from "vitest";
-import { desktopRoot, installFakeDesktop, wireNode } from "../test/support/fake-desktop.mjs";
+import { desktopRoot, installFakeDesktop, wireNode } from "./support/fake-desktop.mjs";
 
 afterEach(() => {
 	vi.unstubAllEnvs();

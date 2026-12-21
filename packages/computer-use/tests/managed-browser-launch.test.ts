@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, test, vi } from "vitest";
 import { shutdownComputerUseSession, testing } from "../src/bridge.ts";
 import { loadComputerUseConfig } from "../src/config.ts";
 
-const FAKE_BROWSER = fileURLToPath(new URL("../test/fixtures/fake-browser.mjs", import.meta.url));
+const FAKE_BROWSER = fileURLToPath(new URL("fixtures/fake-browser.mjs", import.meta.url));
 const ENV = [
 	"PI_COMPUTER_USE_CHROME_EXECUTABLE",
 	"PI_COMPUTER_USE_HELIUM_EXECUTABLE",
