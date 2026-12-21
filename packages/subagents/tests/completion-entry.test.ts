@@ -456,9 +456,14 @@ describe("completion presentation entry", () => {
 		const joinable = registered.get("Agent");
 		expect(joinable).toBeDefined();
 		expect(joinable?.({ toolName: "Agent", isError: false })).toBe(true);
+		expect(joinable?.({ toolName: "Agent", isError: false, expanded: false })).toBe(true);
+		expect(joinable?.({ toolName: "Agent", isError: false, expanded: true })).toBe(false);
 		expect(joinable?.({ toolName: "Agent", isError: true })).toBe(false);
 		expect(joinable?.({ toolName: "Agent", isError: false, state: { exportSnapshot: true } })).toBe(false);
 		expect(joinable?.({ toolName: "Agent", isError: false, result: { details: { status: "completed" } } })).toBe(true);
+		expect(
+			joinable?.({ toolName: "Agent", isError: false, expanded: true, result: { details: { status: "completed" } } }),
+		).toBe(false);
 		expect(joinable?.({ toolName: "Agent", isError: false, result: { details: { status: "error" } } })).toBe(false);
 		expect(joinable?.({ toolName: "Agent", isError: false, result: { details: { status: "aborted" } } })).toBe(false);
 		expect(
@@ -469,6 +474,34 @@ describe("completion presentation entry", () => {
 			}),
 		).toBe(false);
 
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
+	});
+
+	it("rejects malformed replay AgentDetails so expanded renderResult never throws", async () => {
+		const { handlers, tools } = await boot(true, 1);
+		const agentTool = tools.get("Agent");
+		expect(agentTool?.renderResult).toBeDefined();
+		const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s, bg: (_c: string, s: string) => s };
+		const malformedDetails: unknown[] = [
+			null,
+			["not", "an", "object"],
+			{ status: "completed", tags: 42 },
+			{ status: "completed", tags: [123] },
+			{ status: "completed", backgroundHint: "yes" },
+			{ status: "completed", displayName: 99 },
+			{ status: "completed", durationMs: "bad" },
+			{ status: "completed", durationMs: Number.NaN },
+		];
+		for (const details of malformedDetails) {
+			const component = agentTool?.renderResult?.(
+				{ content: [{ type: "text", text: "fallback text" }], details },
+				{ expanded: true, isPartial: false },
+				theme,
+				{ expanded: true, isError: false, isPartial: false, state: {}, invalidate() {} },
+			);
+			expect(() => component?.render(80)).not.toThrow();
+			expect(component?.render(80).join("\n")).toContain("fallback text");
+		}
 		await handlers.get("session_shutdown")?.({ reason: "quit" });
 	});
 });

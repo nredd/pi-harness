@@ -665,17 +665,55 @@ export { FOREIGN_WORKFLOW_TOOL_NAMES, WORKFLOW_ENTRY_TYPE, type WorkflowEntryDat
 /** Statuses the Agent row has a rendering for. */
 const AGENT_ROW_STATUSES = new Set(["running", "background", "completed", "steered", "aborted", "stopped", "error"]);
 
+const AGENT_DETAIL_STRING_FIELDS = [
+	"displayName",
+	"description",
+	"subagentType",
+	"tokens",
+	"activity",
+	"modelName",
+	"modelNote",
+	"agentId",
+	"agentHandle",
+	"error",
+	"outputFile",
+] as const;
+
+const AGENT_DETAIL_NUMBER_FIELDS = [
+	"toolUses",
+	"durationMs",
+	"turnCount",
+	"maxTurns",
+	"cost",
+	"spinnerFrame",
+] as const;
+
+/** Validate untrusted persisted/replay tool details before handing them to Agent row renderers. */
+function narrowAgentDetails(given: unknown): AgentDetails | undefined {
+	if (typeof given !== "object" || given === null || Array.isArray(given)) return undefined;
+	const raw = given as Record<string, unknown>;
+	if (typeof raw.status !== "string" || !AGENT_ROW_STATUSES.has(raw.status)) return undefined;
+	if (raw.tags !== undefined && (!Array.isArray(raw.tags) || !raw.tags.every((tag) => typeof tag === "string"))) {
+		return undefined;
+	}
+	if (raw.backgroundHint !== undefined && typeof raw.backgroundHint !== "boolean") return undefined;
+	for (const key of AGENT_DETAIL_STRING_FIELDS) {
+		if (raw[key] !== undefined && typeof raw[key] !== "string") return undefined;
+	}
+	for (const key of AGENT_DETAIL_NUMBER_FIELDS) {
+		const value = raw[key];
+		if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value))) return undefined;
+	}
+	return raw as unknown as AgentDetails;
+}
+
 /** Narrow untrusted tool details and compute whether the Agent row is in a failed state. */
 function resolveAgentRowState(
 	given: unknown,
 	isError: boolean,
 	live: AgentRowLive,
 ): { details: AgentDetails | undefined; failed: boolean } {
-	const candidate = given as Partial<AgentDetails> | undefined;
-	const details =
-		!isError && candidate?.status !== undefined && AGENT_ROW_STATUSES.has(candidate.status)
-			? (candidate as AgentDetails)
-			: undefined;
+	const details = isError ? undefined : narrowAgentDetails(given);
 	return { details, failed: isError || isFailedAgentStatus(details, live) };
 }
 
@@ -774,8 +812,12 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		query.register("Agent", (context) => {
 			const state = context.state as AgentRowState | undefined;
 			if (state?.exportSnapshot) return false;
-			return !resolveAgentRowState(context.result?.details ?? state?.agentRowDetails, context.isError, agentRowLive)
-				.failed;
+			const { failed } = resolveAgentRowState(
+				context.result?.details ?? state?.agentRowDetails,
+				context.isError,
+				agentRowLive,
+			);
+			return isQuietAgentRow({ expanded: context.expanded, isError: failed });
 		});
 	});
 
