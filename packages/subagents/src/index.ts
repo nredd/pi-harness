@@ -2074,8 +2074,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 
 	pi.on("session_before_switch", () => {
 		// Keep unread records until shutdown can transfer their held notices.
+		// Do not clear completionRouter here: a vetoed switch keeps the live transcript.
 		manager.clearCompleted(true);
-		completionRouter.clear();
 		scheduler.stop();
 	});
 
@@ -2371,6 +2371,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		);
 	}
 	pi.on("session_tree", (_event, ctx) => {
+		// Committed branch navigation runs before Pi clears and replays the target branch.
+		completionRouter.clear();
 		restoreFleetDisclosure(ctx);
 		syncExternalDeck(ctx);
 		fleet.update();

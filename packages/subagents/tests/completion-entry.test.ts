@@ -218,8 +218,9 @@ describe("completion presentation entry", () => {
 		);
 		expect(visibleCheck!(first)).toBe(false);
 		await handlers.get("session_before_switch")?.({}, {});
-		expect(visibleCheck!(first)).toBe(true);
+		expect(visibleCheck!(first)).toBe(false);
 		await handlers.get("session_shutdown")?.({}, {});
+		expect(visibleCheck!(first)).toBe(true);
 	});
 
 	it("CompletionPresentationRouter tracks multiple rows per agentId and clears cleanly", () => {
@@ -291,5 +292,51 @@ describe("completion presentation entry", () => {
 		expect(message).toMatchObject({ customType: "subagent-notification", display: true });
 		expect(notify).toHaveBeenCalledWith(expect.stringContaining("transient write failure"), "warning");
 		await handlers.get("session_shutdown")?.({ reason: "quit" });
+	});
+
+	it("clears tracked rows on committed session_tree navigation, but preserves live rows across a vetoed session_before_switch", async () => {
+		const { pi, handlers, tools, entryRenderers, visibleCheck } = await boot(true, 1);
+		const entryCalls = pi.appendEntry.mock.calls.filter(([t]: unknown[]) => t === COMPLETION_ENTRY_TYPE);
+		const first = entryCalls[0]![1] as CompletionEntryData;
+		const agentTool = tools.get("Agent") as {
+			renderResult: (result: unknown, opts: unknown, theme: unknown, ctx: unknown) => unknown;
+		};
+		const renderer = entryRenderers.get(COMPLETION_ENTRY_TYPE)!;
+		const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
+
+		// Register a live visible Agent row.
+		const liveInvalidate = vi.fn();
+		agentTool.renderResult(
+			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
+			{ expanded: false, isPartial: false },
+			theme,
+			{ invalidate: liveInvalidate, state: {} },
+		);
+		expect(visibleCheck!(first)).toBe(false);
+
+		// A vetoed session_before_switch must NOT discard live rows.
+		await handlers.get("session_before_switch")?.({});
+		expect(visibleCheck!(first)).toBe(false);
+		expect(renderer({ data: first }, { expanded: false }, theme)).toBeUndefined();
+		expect(liveInvalidate).toHaveBeenCalledTimes(1);
+
+		// Committed branch navigation (session_tree) runs before Pi replays the target branch
+		// and must drop stale row callbacks from the previous branch.
+		await handlers.get("session_tree")?.({}, { hasUI: false, sessionManager: { getBranch: () => [] } });
+		expect(visibleCheck!(first)).toBe(true);
+		expect(renderer({ data: first }, { expanded: false }, theme)).toBeDefined();
+		expect(liveInvalidate).toHaveBeenCalledTimes(1);
+
+		// Re-register a row, then commit shutdown -> clears router.
+		const afterNavInvalidate = vi.fn();
+		agentTool.renderResult(
+			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
+			{ expanded: false, isPartial: false },
+			theme,
+			{ invalidate: afterNavInvalidate, state: {} },
+		);
+		expect(visibleCheck!(first)).toBe(false);
+		await handlers.get("session_shutdown")?.({ reason: "switch" });
+		expect(visibleCheck!(first)).toBe(true);
 	});
 });
