@@ -195,7 +195,9 @@ test("stats TUI empty, populated overlay with resize/dismiss, and RPC notify; ab
 			},
 		]);
 		await emptyHost.submit("after-empty-stats-q");
-		expect(readFileSync(emptyManager.getSessionFile() as string, "utf8")).not.toContain("/stats: no usage recorded yet");
+		expect(readFileSync(emptyManager.getSessionFile() as string, "utf8")).not.toContain(
+			"/stats: no usage recorded yet",
+		);
 		expect(req).not.toContain("/stats: no usage recorded yet");
 	} finally {
 		await emptyHost.dispose();
@@ -208,7 +210,7 @@ test("stats TUI empty, populated overlay with resize/dismiss, and RPC notify; ab
 	const nowIso = new Date().toISOString();
 	writeFileSync(
 		join(sessDir, "2026-12-20_synthetic.jsonl"),
-		[
+		`${[
 			JSON.stringify({ type: "session", version: 3, id: "synth-1", timestamp: nowIso, cwd: popRoot }),
 			JSON.stringify({
 				type: "message",
@@ -239,7 +241,7 @@ test("stats TUI empty, populated overlay with resize/dismiss, and RPC notify; ab
 					timestamp: Date.now(),
 				},
 			}),
-		].join("\n") + "\n",
+		].join("\n")}\n`,
 	);
 
 	const popManager = SessionManager.create(popRoot, join(popRoot, "sessions"));
