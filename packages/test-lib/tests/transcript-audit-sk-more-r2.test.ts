@@ -22,17 +22,18 @@ import { toolCall } from "../src/faux.ts";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
 import { makeOwnedTempDir, makeTestTempDir } from "../src/temp-dir.ts";
 import { runStockRpc } from "./stock-rpc-support.ts";
-import { openProbe } from "./transcript-audit-r2-support.ts";
+import {
+	loadComputerUseBridge,
+	loadComputerUseIndex,
+	loadComputerUseOutline,
+	loadComputerUsePlatform,
+	openProbe,
+} from "./transcript-audit-r2-support.ts";
 
-// biome-ignore lint/suspicious/noExplicitAny: computer-use is loaded untyped like transcript-audit-r2-computer-use.test.ts
-const load = (path: string) => import(/* @vite-ignore */ new URL(path, import.meta.url).href) as Promise<any>;
-const cuIndex = await load("../../computer-use/src/index.ts");
-const cuPlatform = await load("../../computer-use/src/platform/index.ts");
-const cuBridge = await load("../../computer-use/src/bridge.ts");
-const cuOutline = await load("../../computer-use/src/outline.ts");
-const registerComputerUse = cuIndex.default as (pi: never) => void;
-const { currentPlatformBackend } = cuPlatform;
-const { parseLookResponse } = cuOutline;
+const { default: registerComputerUse } = await loadComputerUseIndex();
+const { currentPlatformBackend } = await loadComputerUsePlatform();
+const cuBridge = await loadComputerUseBridge();
+const { parseLookResponse } = await loadComputerUseOutline();
 
 function installMiniBackend(
 	onTestFinished: (fn: () => void | Promise<void>) => void,
@@ -192,7 +193,7 @@ test("r2 C5: Linux blocked_apps whitespace warning notifies in TUI and writes st
 
 	await withPlatform("linux", async () => {
 		// TUI (hasUI=true): warning notify, empty stderr, absent from session and next request.
-		const probe = await openProbe(onTestFinished, [registerComputerUse as never], { cwd: root });
+		const probe = await openProbe(onTestFinished, [registerComputerUse], { cwd: root });
 		await probe.host.settle();
 		expect(probe.flat()).toContain("blocked_apps warning:");
 		expect(probe.flat()).toContain("Linux preserves whitespace");
@@ -207,7 +208,7 @@ test("r2 C5: Linux blocked_apps whitespace warning notifies in TUI and writes st
 		const harness = await createHarness({
 			cwd: root,
 			sessionManager: manager,
-			extensionFactories: [registerComputerUse as never],
+			extensionFactories: [registerComputerUse],
 		});
 		let outgoing = "";
 		harness.setResponses([
@@ -255,7 +256,7 @@ test("r2 C11: computer-use bounded/truncated tool result emits output_ref throug
 }) => {
 	// Build a single button with >48 KiB title (MODEL_TEXT_MAX_BYTES) so observe_ui triggers applyOutputEnvelope.
 	installMiniBackend(onTestFinished, [{ ref: "b0", title: `Synthetic large button ${"x".repeat(52_000)}` }]);
-	const probe = await openProbe(onTestFinished, [registerComputerUse as never], {
+	const probe = await openProbe(onTestFinished, [registerComputerUse], {
 		toolNames: ["find_roots", "observe_ui"],
 	});
 	await probe.host.settle();

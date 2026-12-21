@@ -15,14 +15,12 @@ import registerMemory, {
 import { deferred } from "../src/deferred.ts";
 import { fauxAssistantMessage } from "../src/harness.ts";
 import { makeOwnedTempDir } from "../src/temp-dir.ts";
-import { openProbe, splitContext } from "./transcript-audit-r2-support.ts";
+import { loadComputerUseIndex, loadFakeDesktop, openProbe, splitContext } from "./transcript-audit-r2-support.ts";
 
 vi.setConfig({ testTimeout: 60_000 });
 
-// biome-ignore lint/suspicious/noExplicitAny: computer-use sources are checked under their own tsconfig
-const load = (path: string) => import(/* @vite-ignore */ new URL(path, import.meta.url).href) as Promise<any>;
-const index = await load("../../computer-use/src/index.ts");
-const support = await load("../../computer-use/tests/support/fake-desktop.mjs");
+const { default: registerComputerUse } = await loadComputerUseIndex();
+const { installFakeDesktop } = await loadFakeDesktop();
 
 for (const [label, line, expected] of [
 	["memory", "/memory entries", /MEMORY\.md has no active entries/],
@@ -46,8 +44,8 @@ for (const [label, line, expected] of [
 			_resetBaseDir();
 			remove();
 		});
-		await support.installFakeDesktop(onTestFinished);
-		const probe = await openProbe(onTestFinished, [registerMemory, index.default], { cwd: join(dir, "..") });
+		await installFakeDesktop(onTestFinished);
+		const probe = await openProbe(onTestFinished, [registerMemory, registerComputerUse], { cwd: join(dir, "..") });
 		await probe.host.settle();
 		const started = deferred();
 		const release = deferred();

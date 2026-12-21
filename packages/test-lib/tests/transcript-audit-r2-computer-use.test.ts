@@ -1,28 +1,31 @@
 /** r2 transcript audit: pi-computer-use in the stock TUI and print hosts, real extension, scripted platform backend, faux model. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import {
+	type AgentSessionRuntime,
+	type ExtensionFactory,
+	runPrintMode,
+	SessionManager,
+} from "@earendil-works/pi-coding-agent";
 import { expect, test, vi } from "vitest";
 import { toolCall } from "../src/faux.ts";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 import { runStockRpc } from "./stock-rpc-support.ts";
-import { openProbe, splitContext } from "./transcript-audit-r2-support.ts";
+import {
+	type ComputerUsePermissionBridge,
+	loadComputerUseIndex,
+	loadComputerUsePermissions,
+	loadComputerUsePlatform,
+	loadFakeDesktop,
+	openProbe,
+	splitContext,
+} from "./transcript-audit-r2-support.ts";
 
-// computer-use sources type-check under their own relaxed tsconfig, so they are loaded untyped here.
-// biome-ignore lint/suspicious/noExplicitAny: untyped by design
-const load = (path: string) => import(/* @vite-ignore */ new URL(path, import.meta.url).href) as Promise<any>;
-const index = await load("../../computer-use/src/index.ts");
-const permissions = await load("../../computer-use/src/permissions.ts");
-const platform = await load("../../computer-use/src/platform/index.ts");
-const support = await load("../../computer-use/tests/support/fake-desktop.mjs");
-const registerComputerUse = index.default as (pi: never) => void;
-const { shutdownWarner } = index;
-const { ensurePermissions } = permissions;
-const { currentPlatformBackend } = platform;
-const { desktopRoot, installFakeDesktop, wireButton } = support;
-// biome-ignore lint/suspicious/noExplicitAny: the permission bridge is a structural stand-in
-type PermissionBridge = any;
+const { default: registerComputerUse, shutdownWarner } = await loadComputerUseIndex();
+const { ensurePermissions } = await loadComputerUsePermissions();
+const { currentPlatformBackend } = await loadComputerUsePlatform();
+const { desktopRoot, installFakeDesktop, wireButton } = await loadFakeDesktop();
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -42,12 +45,12 @@ const TOOLS = [
 	"desktop_input",
 ];
 
-async function cuProbe(onTestFinished: Parameters<typeof openProbe>[0], extra: Array<(pi: never) => void> = []) {
+async function cuProbe(onTestFinished: Parameters<typeof openProbe>[0], extra: ExtensionFactory[] = []) {
 	const fake = await installFakeDesktop(onTestFinished, {
 		roots: [desktopRoot({ pid: 1 }), desktopRoot({ pid: 2 })],
 	});
 	fake.tree = [wireButton("b1", "Go"), wireButton("b2", "Stop")];
-	const probe = await openProbe(onTestFinished, [registerComputerUse as never, ...(extra as never[])], {
+	const probe = await openProbe(onTestFinished, [registerComputerUse, ...extra], {
 		toolNames: TOOLS,
 	});
 	await probe.host.settle();
@@ -77,7 +80,7 @@ test("session_start readiness failure notifies a transient warning only", async 
 	currentPlatformBackend.ensureReady = async () => {
 		throw new Error("synthetic-permission-failure-r2");
 	};
-	const probe = await openProbe(onTestFinished, [registerComputerUse as never], { toolNames: TOOLS });
+	const probe = await openProbe(onTestFinished, [registerComputerUse], { toolNames: TOOLS });
 	await probe.host.settle();
 	void fake;
 	expect(probe.flat()).toContain("synthetic-permission-failure-r2");
@@ -108,7 +111,7 @@ test("/computer-use RPC report stays out of the session and next request", async
 	const harness = await createHarness({
 		cwd: root,
 		sessionManager: manager,
-		extensionFactories: [registerComputerUse as never],
+		extensionFactories: [registerComputerUse],
 	});
 	let request = "";
 	harness.setResponses([
@@ -168,7 +171,7 @@ test("/computer-use with a malformed project config surfaces the error in the no
 	const root = makeTestTempDir("transcript-r2-cu-cfg-", onTestFinished);
 	mkdirSync(join(root, ".pi"));
 	writeFileSync(join(root, ".pi", "computer-use.json"), "{not json");
-	const probe = await openProbe(onTestFinished, [registerComputerUse as never], { cwd: root, toolNames: TOOLS });
+	const probe = await openProbe(onTestFinished, [registerComputerUse], { cwd: root, toolNames: TOOLS });
 	void fake;
 	await probe.host.submit("/computer-use");
 	expect(probe.flat()).toContain("error:");
@@ -181,7 +184,7 @@ test("blocked_apps warning is Linux-only: on this host session_start prints none
 	const root = makeTestTempDir("transcript-r2-cu-pad-", onTestFinished);
 	mkdirSync(join(root, ".pi"));
 	writeFileSync(join(root, ".pi", "computer-use.json"), JSON.stringify({ blocked_apps: [" padded "] }));
-	const probe = await openProbe(onTestFinished, [registerComputerUse as never], { cwd: root, toolNames: TOOLS });
+	const probe = await openProbe(onTestFinished, [registerComputerUse], { cwd: root, toolNames: TOOLS });
 	void fake;
 	await probe.host.settle();
 	expect(probe.flat()).not.toContain("blocked_apps warning");
@@ -314,7 +317,7 @@ test("ensurePermissions in the TUI: select prompt is transient; Escape fails the
 	onTestFinished,
 }) => {
 	let granted = false;
-	const bridge: PermissionBridge = {
+	const bridge: ComputerUsePermissionBridge = {
 		kinds: [{ kind: "accessibility", openOption: "Open Accessibility settings" }],
 		copy: {
 			prompt: () => "synthetic-permission-prompt-r2",
@@ -324,13 +327,13 @@ test("ensurePermissions in the TUI: select prompt is transient; Escape fails the
 			nonInteractiveError: () => "synthetic-noninteractive-r2",
 		},
 		permissionHint: "",
-		checkPermissions: async () => ({ accessibility: granted, screenRecording: true }) as never,
+		checkPermissions: async () => ({ accessibility: granted, screenRecording: true }),
 		registerPermissions: async () => undefined,
 		openPermissionPane: async () => undefined,
 		restartHelper: async () => {
 			granted = true;
 		},
-	} as never;
+	};
 	const probe = await openProbe(
 		onTestFinished,
 		[
@@ -395,7 +398,7 @@ for (const mode of ["text", "json"] as const) {
 		const harness = await createHarness({
 			cwd: root,
 			sessionManager: manager,
-			extensionFactories: [registerComputerUse as never],
+			extensionFactories: [registerComputerUse],
 			initialActiveToolNames: TOOLS,
 			allowedToolNames: TOOLS,
 		});

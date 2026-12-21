@@ -1,7 +1,7 @@
 /** Shared observation helpers for the r2 transcript-audit probes: live screen, session entries and next request, read independently. */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
+import { type ExtensionContext, type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { vi } from "vitest";
 import { fauxAssistantMessage } from "../src/harness.ts";
 import { createInteractiveHarness, type InteractiveHarness } from "../src/interactive.ts";
@@ -110,3 +110,99 @@ export function splitContext(context: { messages: unknown[] }): { system: string
 	if (first?.role === "system") return { system: JSON.stringify(first), convo: JSON.stringify(rest) };
 	return { system: "", convo: JSON.stringify(context.messages) };
 }
+
+export type ComputerUsePermissionKind = "accessibility" | "screenRecording";
+
+export interface ComputerUsePermissionStatus {
+	accessibility: boolean;
+	screenRecording: boolean;
+	screenRecordingPreflight?: boolean;
+}
+
+export interface ComputerUsePermissionBridge {
+	kinds: Array<{ kind: ComputerUsePermissionKind; openOption: string }>;
+	copy: {
+		nonInteractiveError(helperPath: string): string;
+		prompt(status: ComputerUsePermissionStatus, helperPath: string, hint?: string): string;
+		incompleteError(helperPath: string): string;
+		readyMessage: string;
+		stillMissing(kinds: ComputerUsePermissionKind[]): string;
+	};
+	checkPermissions(signal?: AbortSignal): Promise<ComputerUsePermissionStatus>;
+	registerPermissions(signal?: AbortSignal): Promise<void>;
+	openPermissionPane(kind: ComputerUsePermissionKind, signal?: AbortSignal): Promise<void>;
+	restartHelper?(signal?: AbortSignal): Promise<void>;
+	permissionHint?: string;
+}
+
+export interface ComputerUseIndexModule {
+	default: ExtensionFactory;
+	shutdownWarner(
+		reason: string | undefined,
+		ctx: { hasUI?: boolean; ui: { notify(message: string, level: "warning"): void } },
+		writeStderr?: (text: string) => void,
+	): (message: string) => void;
+}
+
+export interface ComputerUsePermissionsModule {
+	ensurePermissions(
+		ctx: ExtensionContext,
+		bridge: ComputerUsePermissionBridge,
+		helperPath: string,
+		signal?: AbortSignal,
+	): Promise<ComputerUsePermissionStatus>;
+}
+
+export interface ComputerUsePlatformBackend extends Record<string, unknown> {
+	ensureReady?: () => Promise<unknown>;
+}
+
+export interface ComputerUsePlatformModule {
+	currentPlatformBackend: ComputerUsePlatformBackend;
+}
+
+export interface ComputerUseBridgeModule {
+	shutdownComputerUseSession(warn?: (message: string) => void): Promise<void>;
+}
+
+export interface ComputerUseOutlineModule {
+	parseLookResponse(raw: unknown, options?: Record<string, unknown>): unknown;
+}
+
+export interface FakeDesktop {
+	tree: Record<string, unknown>[];
+	readyCalls: number;
+	looks: unknown[];
+}
+
+export interface FakeDesktopModule {
+	desktopRoot(fields?: { pid?: number } & Record<string, unknown>): Record<string, unknown>;
+	wireButton(ref: string, title: string, extra?: Record<string, unknown>): Record<string, unknown>;
+	installFakeDesktop(
+		onTestFinished: (fn: () => void | Promise<void>) => void,
+		options?: { roots?: Record<string, unknown>[] },
+	): Promise<FakeDesktop>;
+}
+
+/** Dynamically load a sibling module with an explicit contract so computer-use stays under its own tsconfig. */
+async function loadTypedModule<T>(relativePath: string): Promise<T> {
+	return (await import(/* @vite-ignore */ new URL(relativePath, import.meta.url).href)) as T;
+}
+
+export const loadComputerUseIndex = (): Promise<ComputerUseIndexModule> =>
+	loadTypedModule<ComputerUseIndexModule>("../../computer-use/src/index.ts");
+
+export const loadComputerUsePermissions = (): Promise<ComputerUsePermissionsModule> =>
+	loadTypedModule<ComputerUsePermissionsModule>("../../computer-use/src/permissions.ts");
+
+export const loadComputerUsePlatform = (): Promise<ComputerUsePlatformModule> =>
+	loadTypedModule<ComputerUsePlatformModule>("../../computer-use/src/platform/index.ts");
+
+export const loadComputerUseBridge = (): Promise<ComputerUseBridgeModule> =>
+	loadTypedModule<ComputerUseBridgeModule>("../../computer-use/src/bridge.ts");
+
+export const loadComputerUseOutline = (): Promise<ComputerUseOutlineModule> =>
+	loadTypedModule<ComputerUseOutlineModule>("../../computer-use/src/outline.ts");
+
+export const loadFakeDesktop = (): Promise<FakeDesktopModule> =>
+	loadTypedModule<FakeDesktopModule>("../../computer-use/tests/support/fake-desktop.mjs");
