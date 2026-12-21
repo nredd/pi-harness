@@ -872,6 +872,7 @@ it("names who stopped an agent (user vs parent via stop_subagent) in the complet
 		},
 		async () => {
 			holdA.resolve();
+			await vi.waitFor(() => expect(failedIds).toContain(firstId), { timeout: 5_000 });
 			return fauxAssistantMessage("PARENT STOPPED FIRST");
 		},
 		fauxAssistantMessage("AFTER PARENT NOTICE"),
@@ -961,4 +962,4 @@ it("names who stopped an agent (user vs parent via stop_subagent) in the complet
 	await host.settle();
 	expect(host.viewport()[rowOf(host, /■ parent halted/)]!.trim()).toBe("■ parent halted");
 	expect(host.viewport()[rowOf(host, /■ user halted/)]!.trim()).toBe("■ user halted");
-});
+}, 20_000);
