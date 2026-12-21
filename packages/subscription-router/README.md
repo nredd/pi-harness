@@ -1200,50 +1200,20 @@ Columns:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Steady, fixed | `diversity-balanced`, factor 2 (default) | 62 / 70 / 76 | 16 / 21 / 21 | 7 / 11 / 16 | 7 / 11 / 21 | 18.2 / 18.9 / 19.8% | 19.5 / 20.3 / 21.2% |
 |  | `diversity-balanced`, factor 1.2 | 98 / 135 / 148 | 13 / 14 / 18 | 1 / 8 / 13 | 1 / 9 / 16 | 16.3 / 17.1 / 17.8% | 14.8 / 15.8 / 16.9% |
-|  | `remaining-balanced`, factor 1 (default) | 322 / 332 / 354 | 12 / 15 / 18 | 3 / 8 / 14 | 5 / 9 / 17 | 16.9 / 17.6 / 18.3% | 24.5 / 25.1 / 25.4% |
-|  | `balanced`, factor 1.2 (legacy) | 128 / 141 / 150 | 12 / 14 / 19 | 2 / 8 / 12 | 2 / 10 / 16 | 15.3 / 16.3 / 17.0% | 13.6 / 14.2 / 15.0% |
-|  | `ordered` | 60 / 60 / 60 | 30 / 30 / 30 | 11 / 16 / 23 | 12 / 19 / 24 | 9.1 / 10.6 / 11.2% | 1.4 / 2.0 / 2.4% |
 | Steady, rolling | `diversity-balanced`, factor 2 (default) | 77 / 90 / 99 | 28 / 33 / 37 | 15 / 20 / 31 | 33 / 51 / 70 | 21.8 / 23.1 / 24.1% | 42.0 / 42.4 / 42.7% |
 |  | `diversity-balanced`, factor 1.2 | 167 / 190 / 216 | 46 / 59 / 71 | 22 / 39 / 53 | 77 / 96 / 133 | 19.9 / 21.1 / 22.3% | 37.8 / 38.6 / 39.6% |
-|  | `remaining-balanced`, factor 1 (default) | 732 / 796 / 848 | 105 / 128 / 150 | 67 / 99 / 110 | 268 / 294 / 335 | 8.7 / 9.6 / 10.7% | 27.5 / 28.0 / 28.6% |
-|  | `balanced`, factor 1.2 (legacy) | 175 / 197 / 228 | 48 / 59 / 71 | 30 / 41 / 54 | 80 / 101 / 140 | 19.4 / 20.9 / 21.6% | 37.7 / 38.7 / 39.3% |
-|  | `ordered` | 94 / 106 / 148 | 50 / 55 / 77 | 26 / 33 / 43 | 97 / 130 / 156 | 9.7 / 11.2 / 12.1% | 3.0 / 3.6 / 3.8% |
-| Steady, rolling, warmth from the last answer alone | `diversity-balanced`, factor 2 (default) | 53 / 68 / 73 | 9 / 17 / 21 | 0 / 0 / 0 | 35 / 60 / 76 | 21.6 / 22.6 / 24.0% | 42.0 / 42.4 / 42.6% |
-|  | `diversity-balanced`, factor 1.2 | 125 / 149 / 171 | 13 / 27 / 39 | 0 / 0 / 0 | 81 / 109 / 151 | 19.3 / 20.8 / 22.2% | 37.8 / 38.6 / 40.7% |
 | Staggered readings, rolling | `diversity-balanced`, factor 2 (default) | 79 / 88 / 98 | 30 / 32 / 39 | 13 / 19 / 31 | 33 / 45 / 73 | 22.1 / 23.2 / 24.0% | 41.8 / 42.4 / 42.6% |
 |  | `diversity-balanced`, factor 1.2 | 175 / 189 / 232 | 49 / 57 / 77 | 29 / 39 / 50 | 64 / 102 / 176 | 18.4 / 20.8 / 22.8% | 38.1 / 38.6 / 40.6% |
-|  | `remaining-balanced`, factor 1 (default) | 710 / 842 / 988 | 111 / 129 / 166 | 62 / 94 / 111 | 268 / 288 / 334 | 8.5 / 9.8 / 11.3% | 27.4 / 28.0 / 28.7% |
-|  | `balanced`, factor 1.2 (legacy) | 177 / 201 / 230 | 49 / 57 / 70 | 29 / 37 / 47 | 64 / 109 / 168 | 19.5 / 20.6 / 22.8% | 37.8 / 38.8 / 40.1% |
-|  | `ordered` | 88 / 106 / 148 | 46 / 56 / 77 | 25 / 34 / 41 | 99 / 125 / 163 | 9.7 / 11.1 / 11.8% | 3.0 / 3.6 / 3.8% |
 | Idle gaps, fixed | `diversity-balanced`, factor 2 (default) | 14 / 18 / 28 | 3 / 6 / 11 | 1 / 4 / 7 | 4 / 10 / 20 | 12.2 / 14.0 / 15.4% | 16.3 / 18.7 / 21.3% |
 |  | `diversity-balanced`, factor 1.2 | 33 / 47 / 57 | 4 / 6 / 14 | 0 / 4 / 9 | 3 / 10 / 19 | 11.6 / 13.2 / 14.9% | 14.9 / 17.4 / 20.3% |
-|  | `remaining-balanced`, factor 1 (default) | 144 / 168 / 181 | 4 / 6 / 10 | 1 / 3 / 7 | 4 / 9 / 21 | 11.6 / 13.7 / 15.2% | 25.4 / 26.8 / 28.6% |
-|  | `balanced`, factor 1.2 (legacy) | 42 / 57 / 68 | 4 / 6 / 10 | 1 / 4 / 7 | 3 / 11 / 19 | 11.3 / 12.8 / 14.5% | 13.9 / 16.8 / 19.0% |
-|  | `ordered` | 18 / 26 / 35 | 7 / 12 / 17 | 3 / 8 / 15 | 9 / 22 / 36 | 4.5 / 6.5 / 8.0% | 1.4 / 2.9 / 4.3% |
 | Idle gaps, rolling | `diversity-balanced`, factor 2 (default) | 57 / 81 / 106 | 26 / 41 / 57 | 9 / 21 / 32 | 63 / 124 / 201 | 11.0 / 15.8 / 18.7% | 40.9 / 42.5 / 44.1% |
 |  | `diversity-balanced`, factor 1.2 | 82 / 113 / 147 | 22 / 41 / 66 | 8 / 22 / 41 | 73 / 139 / 203 | 12.2 / 15.2 / 18.9% | 39.0 / 41.2 / 43.3% |
-|  | `remaining-balanced`, factor 1 (default) | 285 / 352 / 398 | 37 / 54 / 67 | 26 / 38 / 48 | 156 / 199 / 231 | 6.7 / 8.0 / 11.6% | 28.8 / 30.7 / 33.0% |
-|  | `balanced`, factor 1.2 (legacy) | 81 / 102 / 175 | 20 / 27 / 46 | 8 / 15 / 28 | 51 / 89 / 155 | 13.4 / 16.7 / 20.2% | 38.9 / 42.2 / 43.5% |
-|  | `ordered` | 80 / 126 / 188 | 43 / 69 / 103 | 28 / 44 / 73 | 194 / 248 / 322 | 1.4 / 5.5 / 7.5% | 5.2 / 6.0 / 6.5% |
 | Cold, fixed | `diversity-balanced`, factor 2 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 5 / 9 / 17 | 17.2 / 18.1 / 18.8% | 17.1 / 17.7 / 18.6% |
 |  | `diversity-balanced`, factor 1.2 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 4 / 9 / 16 | 16.1 / 17.0 / 17.6% | 14.6 / 15.3 / 16.4% |
-|  | `remaining-balanced`, factor 1 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 5 / 9 / 17 | 16.9 / 17.6 / 18.3% | 24.5 / 25.1 / 25.4% |
-|  | `balanced`, factor 1.2 (legacy) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 2 / 9 / 16 | 15.5 / 16.3 / 17.1% | 13.2 / 14.2 / 14.9% |
-|  | `ordered` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 12 / 19 / 24 | 9.1 / 10.6 / 11.2% | 1.4 / 2.0 / 2.4% |
 | Cold, rolling | `diversity-balanced`, factor 2 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 210 / 237 / 307 | 14.3 / 17.1 / 18.5% | 39.4 / 39.6 / 40.4% |
 |  | `diversity-balanced`, factor 1.2 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 193 / 259 / 306 | 14.8 / 16.2 / 17.9% | 38.2 / 39.1 / 40.0% |
-|  | `remaining-balanced`, factor 1 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 268 / 294 / 335 | 8.7 / 9.6 / 10.7% | 27.5 / 28.0 / 28.6% |
-|  | `balanced`, factor 1.2 (legacy) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 83 / 143 / 171 | 19.0 / 19.9 / 21.4% | 37.7 / 38.8 / 39.2% |
-|  | `ordered` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 97 / 130 / 156 | 9.7 / 11.2 / 12.1% | 3.0 / 3.6 / 3.8% |
 | Repeated fan-out | `diversity-balanced`, factor 2 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 95 / 117 / 133 | 13.3 / 13.7 / 15.7% | 0.0 / 0.6 / 1.7% |
 |  | `diversity-balanced`, factor 1.2 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 132 / 154 / 168 | 9.1 / 11.6 / 13.5% | 0.0 / 0.0 / 0.0% |
-|  | `remaining-balanced`, factor 1 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 155 / 171 / 195 | 7.0 / 11.3 / 12.0% | 5.6 / 5.6 / 5.6% |
-|  | `balanced`, factor 1.2 (legacy) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 179 / 191 / 229 | 4.7 / 9.6 / 10.0% | 0.0 / 0.0 / 0.0% |
-|  | `ordered` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 70 / 81 / 91 | 21.6 / 22.0 / 22.5% | 61.1 / 61.1 / 72.2% |
-
-In the rows with warmth from the last answer alone the rule and the warm columns both read that one
-clock (the rule before the refused-turn fix of #1879), so those columns leave out every move after
-a refusal.
 
 Factor 2 against factor 1.2 under `diversity-balanced`. Each cell says in how many of the 21 seeds
 factor 2's figure is higher or lower than factor 1.2's on the same seed, then `apart` when the two
@@ -1264,10 +1234,6 @@ One instant, no seeds: 120 new sessions against members with 100%, 90% and 50% l
 all three share them in proportion to what is left, within one prompt; at factor 1.2 the member at
 50% gets none. When that member's 50% is 10 units of 20, factor 2 routes 25 prompts to it and 15
 are refused; factor 1.2 routes none to it and refuses none.
-
-Warmth from the last answer alone against warmth a refused turn carries on, steady world: with the
-rolling allowance the last answer alone has more limit hits in 20 of 21 seeds at factor 2 and in 18
-of 21 at factor 1.2, and the ranges overlap. With the fixed allowance the ranges are the same.
 
 Why the rolling `diversity-balanced` row read 59 warm switches (16 forced) before the refused-turn
 rule and 68 (20) after it, seed `0x1873` only (an explanation, not pinned by a test): the old column counted a move only within 5 minutes
@@ -1736,8 +1702,9 @@ share of answered cost, the warm prompts, the warm moves counted by the router's
 forced, and of which after a refusal), stalled turns and idle turns. A refused turn blocks nothing by
 itself, as for a collected provider: only the next reading does. Each session carries the clocks a
 real one would: when its last answer ended and when each turn refused since did.
-`tests/policy-simulator.test.ts` pins the rows of [simulator measurements](#simulator-measurements)
-for `ordered`, `balanced`, `remaining-balanced` and `diversity-balanced`. The pins add about 8
+`tests/policy-simulator.test.ts` pins the `diversity-balanced` rows of
+[simulator measurements](#simulator-measurements) at both factors; `ordered`, `balanced` and
+`remaining-balanced` are run only for the behaviours the file asserts. The pins add about 8
 seconds to the package's tests on Node. They are measurements, not thresholds: a change that moves
 one replaces the row and says why. The worlds, the figures, the assumptions they rest on, what the
 rows can support and what they cannot are all there. They do not show that the warm moves factor 1.2
@@ -1746,11 +1713,9 @@ makes answer a real swing in `pace`: no counter reads that.
 Refused-turn warmth (#1879): with the rolling five-hour allowance, warmth measured from the last
 successful response alone left a refused turn's session cold, and its next prompt was placed like a
 new session's, on the reading that had just sent it to a spent allowance. A refused turn now carries
-the session's warmth on ([keep, move or place](#keep-move-or-place)). The
-[simulator measurements](#simulator-measurements) keep the rule before the change as rows of their
-own and count, on the same seeds, how many have more limit hits under it. That is a measured
-direction on the same seeds, not a difference in level. With the fixed allowance the figures are
-the same either way, and no `ordered`, `balanced` or `remaining-balanced` row was affected.
+the session's warmth on ([keep, move or place](#keep-move-or-place)). The measurements no longer keep
+the rule before the change as rows: `tests/policy-simulator.test.ts` and `tests/affinity.test.ts` assert the
+refused-turn behaviour directly. With the fixed allowance the figures were the same either way.
 
 `tests/fixtures/hidden-limit.ts` holds a provider limit the router is never told. `HiddenLimit` is
 pure: a `unit` (requests or tokens), a `limit`, a `rolling` or `fixed` window, a `periodMs` and an

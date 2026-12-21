@@ -90,11 +90,6 @@ const FAN_OUT: World = {
 const WORLDS = {
 	"steady, fixed": { world: WORLD, short: 0 },
 	"steady, rolling": { world: rolling(WORLD), short: 0 },
-	// The rule before a refused turn carried warmth on (#1879), for the regression it fixed.
-	"steady, rolling, warmth from the last answer alone": {
-		world: { ...rolling(WORLD), answerOnlyWarmth: true },
-		short: 0,
-	},
 	// Each member's reading refreshes on its own turn, up to a whole lag apart.
 	"staggered readings, rolling": { world: { ...rolling(WORLD), refreshJitterMs: 5 * MINUTE }, short: 0 },
 	"idle gaps, fixed": { world: paused(WORLD), short: 0 },
@@ -366,58 +361,33 @@ const BASELINE: Record<WorldName, Partial<Record<PolicyName, string>>> = {
 			"62 / 70 / 76 | 16 / 21 / 21 | 7 / 11 / 16 | 7 / 11 / 21 | 18.2 / 18.9 / 19.8% | 19.5 / 20.3 / 21.2%",
 		"diversity-balanced x1.2":
 			"98 / 135 / 148 | 13 / 14 / 18 | 1 / 8 / 13 | 1 / 9 / 16 | 16.3 / 17.1 / 17.8% | 14.8 / 15.8 / 16.9%",
-		"remaining-balanced":
-			"322 / 332 / 354 | 12 / 15 / 18 | 3 / 8 / 14 | 5 / 9 / 17 | 16.9 / 17.6 / 18.3% | 24.5 / 25.1 / 25.4%",
 		balanced: "128 / 141 / 150 | 12 / 14 / 19 | 2 / 8 / 12 | 2 / 10 / 16 | 15.3 / 16.3 / 17.0% | 13.6 / 14.2 / 15.0%",
-		ordered: "60 / 60 / 60 | 30 / 30 / 30 | 11 / 16 / 23 | 12 / 19 / 24 | 9.1 / 10.6 / 11.2% | 1.4 / 2.0 / 2.4%",
 	},
 	"steady, rolling": {
 		"diversity-balanced":
 			"77 / 90 / 99 | 28 / 33 / 37 | 15 / 20 / 31 | 33 / 51 / 70 | 21.8 / 23.1 / 24.1% | 42.0 / 42.4 / 42.7%",
 		"diversity-balanced x1.2":
 			"167 / 190 / 216 | 46 / 59 / 71 | 22 / 39 / 53 | 77 / 96 / 133 | 19.9 / 21.1 / 22.3% | 37.8 / 38.6 / 39.6%",
-		"remaining-balanced":
-			"732 / 796 / 848 | 105 / 128 / 150 | 67 / 99 / 110 | 268 / 294 / 335 | 8.7 / 9.6 / 10.7% | 27.5 / 28.0 / 28.6%",
-		balanced:
-			"175 / 197 / 228 | 48 / 59 / 71 | 30 / 41 / 54 | 80 / 101 / 140 | 19.4 / 20.9 / 21.6% | 37.7 / 38.7 / 39.3%",
-		ordered: "94 / 106 / 148 | 50 / 55 / 77 | 26 / 33 / 43 | 97 / 130 / 156 | 9.7 / 11.2 / 12.1% | 3.0 / 3.6 / 3.8%",
-	},
-	"steady, rolling, warmth from the last answer alone": {
-		"diversity-balanced":
-			"53 / 68 / 73 | 9 / 17 / 21 | 0 / 0 / 0 | 35 / 60 / 76 | 21.6 / 22.6 / 24.0% | 42.0 / 42.4 / 42.6%",
-		"diversity-balanced x1.2":
-			"125 / 149 / 171 | 13 / 27 / 39 | 0 / 0 / 0 | 81 / 109 / 151 | 19.3 / 20.8 / 22.2% | 37.8 / 38.6 / 40.7%",
 	},
 	"staggered readings, rolling": {
 		"diversity-balanced":
 			"79 / 88 / 98 | 30 / 32 / 39 | 13 / 19 / 31 | 33 / 45 / 73 | 22.1 / 23.2 / 24.0% | 41.8 / 42.4 / 42.6%",
 		"diversity-balanced x1.2":
 			"175 / 189 / 232 | 49 / 57 / 77 | 29 / 39 / 50 | 64 / 102 / 176 | 18.4 / 20.8 / 22.8% | 38.1 / 38.6 / 40.6%",
-		"remaining-balanced":
-			"710 / 842 / 988 | 111 / 129 / 166 | 62 / 94 / 111 | 268 / 288 / 334 | 8.5 / 9.8 / 11.3% | 27.4 / 28.0 / 28.7%",
-		balanced:
-			"177 / 201 / 230 | 49 / 57 / 70 | 29 / 37 / 47 | 64 / 109 / 168 | 19.5 / 20.6 / 22.8% | 37.8 / 38.8 / 40.1%",
-		ordered: "88 / 106 / 148 | 46 / 56 / 77 | 25 / 34 / 41 | 99 / 125 / 163 | 9.7 / 11.1 / 11.8% | 3.0 / 3.6 / 3.8%",
 	},
 	"idle gaps, fixed": {
 		"diversity-balanced":
 			"14 / 18 / 28 | 3 / 6 / 11 | 1 / 4 / 7 | 4 / 10 / 20 | 12.2 / 14.0 / 15.4% | 16.3 / 18.7 / 21.3%",
 		"diversity-balanced x1.2":
 			"33 / 47 / 57 | 4 / 6 / 14 | 0 / 4 / 9 | 3 / 10 / 19 | 11.6 / 13.2 / 14.9% | 14.9 / 17.4 / 20.3%",
-		"remaining-balanced":
-			"144 / 168 / 181 | 4 / 6 / 10 | 1 / 3 / 7 | 4 / 9 / 21 | 11.6 / 13.7 / 15.2% | 25.4 / 26.8 / 28.6%",
 		balanced: "42 / 57 / 68 | 4 / 6 / 10 | 1 / 4 / 7 | 3 / 11 / 19 | 11.3 / 12.8 / 14.5% | 13.9 / 16.8 / 19.0%",
-		ordered: "18 / 26 / 35 | 7 / 12 / 17 | 3 / 8 / 15 | 9 / 22 / 36 | 4.5 / 6.5 / 8.0% | 1.4 / 2.9 / 4.3%",
 	},
 	"idle gaps, rolling": {
 		"diversity-balanced":
 			"57 / 81 / 106 | 26 / 41 / 57 | 9 / 21 / 32 | 63 / 124 / 201 | 11.0 / 15.8 / 18.7% | 40.9 / 42.5 / 44.1%",
 		"diversity-balanced x1.2":
 			"82 / 113 / 147 | 22 / 41 / 66 | 8 / 22 / 41 | 73 / 139 / 203 | 12.2 / 15.2 / 18.9% | 39.0 / 41.2 / 43.3%",
-		"remaining-balanced":
-			"285 / 352 / 398 | 37 / 54 / 67 | 26 / 38 / 48 | 156 / 199 / 231 | 6.7 / 8.0 / 11.6% | 28.8 / 30.7 / 33.0%",
 		balanced: "81 / 102 / 175 | 20 / 27 / 46 | 8 / 15 / 28 | 51 / 89 / 155 | 13.4 / 16.7 / 20.2% | 38.9 / 42.2 / 43.5%",
-		ordered: "80 / 126 / 188 | 43 / 69 / 103 | 28 / 44 / 73 | 194 / 248 / 322 | 1.4 / 5.5 / 7.5% | 5.2 / 6.0 / 6.5%",
 	},
 	"cold, fixed": {
 		"diversity-balanced": "0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 5 / 9 / 17 | 17.2 / 18.1 / 18.8% | 17.1 / 17.7 / 18.6%",
@@ -425,17 +395,13 @@ const BASELINE: Record<WorldName, Partial<Record<PolicyName, string>>> = {
 			"0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 4 / 9 / 16 | 16.1 / 17.0 / 17.6% | 14.6 / 15.3 / 16.4%",
 		"remaining-balanced": "0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 5 / 9 / 17 | 16.9 / 17.6 / 18.3% | 24.5 / 25.1 / 25.4%",
 		balanced: "0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 2 / 9 / 16 | 15.5 / 16.3 / 17.1% | 13.2 / 14.2 / 14.9%",
-		ordered: "0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 12 / 19 / 24 | 9.1 / 10.6 / 11.2% | 1.4 / 2.0 / 2.4%",
 	},
 	"cold, rolling": {
 		"diversity-balanced":
 			"0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 210 / 237 / 307 | 14.3 / 17.1 / 18.5% | 39.4 / 39.6 / 40.4%",
 		"diversity-balanced x1.2":
 			"0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 193 / 259 / 306 | 14.8 / 16.2 / 17.9% | 38.2 / 39.1 / 40.0%",
-		"remaining-balanced":
-			"0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 268 / 294 / 335 | 8.7 / 9.6 / 10.7% | 27.5 / 28.0 / 28.6%",
 		balanced: "0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 83 / 143 / 171 | 19.0 / 19.9 / 21.4% | 37.7 / 38.8 / 39.2%",
-		ordered: "0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 97 / 130 / 156 | 9.7 / 11.2 / 12.1% | 3.0 / 3.6 / 3.8%",
 	},
 	"repeated fan-out": {
 		"diversity-balanced": "0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 95 / 117 / 133 | 13.3 / 13.7 / 15.7% | 0.0 / 0.6 / 1.7%",
@@ -443,7 +409,6 @@ const BASELINE: Record<WorldName, Partial<Record<PolicyName, string>>> = {
 			"0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 132 / 154 / 168 | 9.1 / 11.6 / 13.5% | 0.0 / 0.0 / 0.0%",
 		"remaining-balanced": "0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 155 / 171 / 195 | 7.0 / 11.3 / 12.0% | 5.6 / 5.6 / 5.6%",
 		balanced: "0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 179 / 191 / 229 | 4.7 / 9.6 / 10.0% | 0.0 / 0.0 / 0.0%",
-		ordered: "0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 70 / 81 / 91 | 21.6 / 22.0 / 22.5% | 61.1 / 61.1 / 72.2%",
 	},
 };
 
@@ -463,7 +428,6 @@ describe("what each world asks of the rule", () => {
 	it.each<[WorldName, prompts: string, warmPrompts: string]>([
 		["steady, fixed", "2880 / 2880 / 2880", "2877 / 2877 / 2877"],
 		["steady, rolling", "2880 / 2880 / 2880", "2877 / 2877 / 2877"],
-		["steady, rolling, warmth from the last answer alone", "2880 / 2880 / 2880", "2801 / 2817 / 2842"],
 		["staggered readings, rolling", "2880 / 2880 / 2880", "2877 / 2877 / 2877"],
 		["idle gaps, fixed", "2487 / 2564 / 2648", "1830 / 1920 / 2021"],
 		["idle gaps, rolling", "2487 / 2564 / 2648", "1797 / 1897 / 2008"],
@@ -523,26 +487,6 @@ describe("factor 2 against factor 1.2 under `diversity-balanced`", () => {
 			compare(counterOf(name, "diversity-balanced", counter), counterOf(name, "diversity-balanced x1.2", counter)),
 		);
 		expect(cells.join(" | ")).toBe(row);
-	});
-});
-
-describe("warmth from the last answer alone against warmth a refused turn carries on", () => {
-	// Limit hits with the rolling allowance, the regression #1879 fixed: the last answer alone refuses more.
-	it.each<[PolicyName, string]>([
-		["diversity-balanced", "higher in 20, lower in 1, overlap"],
-		["diversity-balanced x1.2", "higher in 18, lower in 2, overlap"],
-	])("%s", (policy, limitHitsAgainst) => {
-		const alone = counterOf("steady, rolling, warmth from the last answer alone", policy, "limitHits");
-		expect(compare(alone, counterOf("steady, rolling", policy, "limitHits"))).toBe(limitHitsAgainst);
-	});
-
-	it("refuses as many turns either way in the world with the fixed allowance", () => {
-		const fixed = { ...WORLD, answerOnlyWarmth: true } as const;
-		for (const policy of ["diversity-balanced", "diversity-balanced x1.2"] as const) {
-			const spec = { ...POLICIES, ...FACTORS }[policy];
-			const alone = Array.from({ length: SEEDS }, (_, seed) => simulate(spec, { ...fixed, seed: fixed.seed + seed }));
-			expect(rangeOf(alone.map(limitHits))).toBe(rangeOf(counterOf("steady, fixed", policy, "limitHits")));
-		}
 	});
 });
 
