@@ -27,8 +27,10 @@ import {
 
 import { type DayOfWeek, findCollectorPeer, type ProviderConfig } from "./config.ts";
 import { PROVIDER_BLOCKED } from "./failure.ts";
+import { observeWindows } from "./observation.ts";
 
 export { parseAnthropic, parseCodex } from "./builtin-collectors.ts";
+export { modelMatchesFamily } from "./observation.ts";
 
 import { type ModelRef, refKey } from "./model-ref.ts";
 import { anchorElapsed, anchorReset, type ResetDeadline } from "./reset-deadline.ts";
@@ -36,7 +38,7 @@ import { anchorElapsed, anchorReset, type ResetDeadline } from "./reset-deadline
 export { COLLECTED_PROVIDERS } from "./collectors.ts";
 
 /** How long a successful read is served from cache to plain `get` calls. */
-const CACHE_TTL_MS = 5 * 60_000;
+export const CACHE_TTL_MS = 5 * 60_000;
 /** Minimum spacing between user-initiated (`force`) refreshes per provider. */
 const MANUAL_REFRESH_INTERVAL_MS = 60_000;
 /** A `fresh` read reuses a snapshot retrieved this recently, so concurrent confirmations share one read. */
@@ -72,8 +74,14 @@ export type UsageSpanSource = CollectedSpanSource | "inferred";
 export interface UsageWindow<SpanSource extends UsageSpanSource = CollectedSpanSource> {
 	/** Provider-native window name, e.g. `five_hour`, `seven_day_opus`, `5h`. */
 	name: string;
-	/** 0-100; values over 100 are clamped so over-limit still blocks. */
+	/** 0-100; values over 100 are clamped so over-limit still blocks. `quantity` carries the real count. */
 	usedPercent: number;
+	/**
+	 * Whether the window makes its models ineligible at 100%. Absent means it does. `false` is a window that is
+	 * full as a fact and still ranks on its percentage: a limit that was observed, not confirmed. The ledger says
+	 * it of a learned limit no refusal has confirmed for the longer of seven days and the window.
+	 */
+	blocks?: boolean;
 	/** Epoch milliseconds, when known. */
 	resetAt?: number;
 	/** Full quota-window duration in milliseconds, when known. */
@@ -97,6 +105,11 @@ export interface UsageWindow<SpanSource extends UsageSpanSource = CollectedSpanS
 	quantity?: Quantity;
 	/** Absent means reported. */
 	basis?: "reported" | "observed" | "inferred";
+	/**
+	 * Epoch milliseconds of the quota refusal that last set or confirmed this window's limit. Present only on a
+	 * window the local ledger learned for a provider that states no limit; `quantity.limit` is the learned level.
+	 */
+	learnedAt?: number;
 }
 
 /** A bucket without a truthful percentage. An absent limit is unknown. */
@@ -131,6 +144,11 @@ export interface UsageSnapshot<SpanSource extends UsageSpanSource = CollectedSpa
 	credits?: { available: boolean; unlimited: boolean; balance?: string };
 	retrievedAt: number;
 	expiresAt: number;
+	/**
+	 * How long the source of this reading serves it before reading again, stated by whoever produced the snapshot.
+	 * Absent means the collector cache's `CACHE_TTL_MS`. Diagnostic only: freshness is `isFreshReading`'s call.
+	 */
+	ttlMs?: number;
 	message?: string;
 }
 
@@ -173,16 +191,6 @@ export interface UsageDecision {
 	/** Scope of the exhausted window: which models the block also covers. */
 	scope?: "provider" | "model";
 	families?: string[];
-}
-
-/**
- * True when `family` appears in `modelId` as a whole token: bounded on each side
- * by the string edge or one of `-./:`, case-insensitive. `opus` matches
- * `claude-opus-4-1` and `us.anthropic.claude-opus-4-1-v1:0`, not `claude-magnopus`.
- */
-export function modelMatchesFamily(modelId: string, family: string): boolean {
-	const escaped = family.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	return new RegExp(`(?:^|[-./:])${escaped}(?:$|[-./:])`, "i").test(modelId);
 }
 
 function errorSnapshot(provider: string, status: "error" | "unavailable", now: number, message: string): UsageSnapshot {
@@ -495,14 +503,17 @@ export class UsageService {
 		for (const listener of this.listeners) listener();
 	}
 
-	/** Cached snapshot without any network read; expired data is reported `stale`. */
-	peek(provider: string): UsageSnapshot | undefined {
+	/**
+	 * Cached snapshot without any network read; expired data is reported `stale`. `now` is the instant to judge it
+	 * at: a routing decision passes the one it captured, any other caller reads the clock here.
+	 */
+	peek(provider: string, now?: number): UsageSnapshot | undefined {
 		const target = this.collectorPeer(provider);
-		if (target !== provider) return this.peek(target);
+		if (target !== provider) return this.peek(target, now);
 		this.currentCollector(provider);
 		const cached = this.cache.get(provider);
 		if (!cached) return undefined;
-		const now = this.transport.now();
+		now ??= this.transport.now();
 		return (cached[READING_FRESHNESS] as ResetDeadline)(now) > now
 			? cached
 			: this.withStale(cached, provider, now, "Cached usage data is stale.");
@@ -511,27 +522,31 @@ export class UsageService {
 	/**
 	 * Whether `model` is blocked on included quota, from cached data only. Blocks
 	 * when a matching window is exhausted in fresh data, or in stale data whose
-	 * known reset is still ahead (staleness cannot refill a window early). Stale
+	 * known reset is still ahead (staleness cannot refill a window early). A window
+	 * that says `blocks: false` never blocks, however full. Stale
 	 * data with an unknown or past reset, missing data, and failed reads fail open.
-	 * Credits are display-only and never bypass a quota window.
+	 * Credits are display-only and never bypass a quota window. `now` is the instant every reset and the reading's
+	 * freshness are judged at, for the cached snapshot too when none is passed: a routing decision passes the one
+	 * instant it captured, so the windows it ranks are the windows judged here.
 	 */
-	decisionFor(model: ModelRef, snapshot = this.peek(model.provider)): UsageDecision {
+	decisionFor(model: ModelRef, snapshot?: UsageSnapshot, now?: number): UsageDecision {
+		if (!snapshot) {
+			now ??= this.transport.now();
+			snapshot = this.peek(model.provider, now);
+		}
 		if (!snapshot || (snapshot.status !== "available" && snapshot.status !== "stale")) return { block: false };
 		const registration = this.evidence.get(snapshot);
 		if (registration?.signal.aborted) return { block: false };
-		const now = this.transport.now();
+		now ??= this.transport.now();
 		const freshUntil = snapshot[READING_FRESHNESS]?.(now) ?? Infinity;
 		// Record forward steps for every reset before choosing the first blocker.
 		const projected = snapshot.windows.map((window) => {
 			const deadline = this.resets.get(window);
 			return { window, resetAt: deadline?.(now) ?? window.resetAt };
 		});
-		for (const { window, resetAt } of projected) {
-			if (
-				!(window.usedPercent >= 100) ||
-				(window.scope !== "provider" && !window.families?.some((family) => modelMatchesFamily(model.id, family)))
-			)
-				continue;
+		for (const { index, blocks } of observeWindows(snapshot, model.id, now)) {
+			if (!blocks) continue;
+			const { window, resetAt } = projected[index] as (typeof projected)[number];
 			if (resetAt === undefined ? snapshot.status !== "available" || freshUntil <= now : resetAt <= now) continue;
 			const reset = resetAt === undefined ? "an unknown time" : new Date(resetAt).toISOString();
 			const decision: UsageDecision = {
@@ -562,7 +577,8 @@ export class UsageService {
 	/**
 	 * System-prompt rendering with coarse 25% buckets and UTC minute resets only for
 	 * exhausted windows, so the text (and the prompt-cache prefix) stays stable
-	 * across ordinary turns. Stale snapshots keep their last-known windows.
+	 * across ordinary turns. Stale snapshots keep their last-known windows. A full
+	 * window that says `blocks: false` is not exhausted: it reads `full, re-checking`.
 	 */
 	formatForPrompt(snapshot: UsageSnapshot | undefined): string {
 		if (!snapshot) return "usage unavailable";
@@ -572,9 +588,11 @@ export class UsageService {
 				const used = window.usedPercent;
 				const bucket =
 					used >= 100
-						? window.resetAt
-							? `exhausted until ${isoMinute(window.resetAt)}`
-							: "exhausted, reset unknown"
+						? window.blocks === false
+							? "full, re-checking"
+							: window.resetAt
+								? `exhausted until ${isoMinute(window.resetAt)}`
+								: "exhausted, reset unknown"
 						: used < 25
 							? "<25%"
 							: used < 50

@@ -9,15 +9,23 @@ import { collectedProviders, collectorFor } from "../src/collectors.ts";
 import { type ConfigResult, type Profile, parseConfigDocument, type WindowConfig } from "../src/config.ts";
 import { DiversityQueue } from "../src/diversity.ts";
 import { AllowanceCooldown, DEFAULT_ALLOWANCE_COOLDOWN_MS, ProviderDenialLatch } from "../src/exhaustion.ts";
+import { formatScore } from "../src/explain.ts";
 import { parseAllowanceExhaustion } from "../src/failure.ts";
 import { automaticProfiles, resolveFamilies } from "../src/families.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
 import { refKey } from "../src/model-ref.ts";
-import { compilePolicy, evaluatePolicy, metricScore, type PolicyMember, remainingMetric } from "../src/policy.ts";
+import { compilePolicy, metricScore } from "../src/policy.ts";
 import { type RouteEnv, Router } from "../src/router.ts";
-import { formatScore, type QuotaScore, scoreQuota, selectCandidate } from "../src/selection.ts";
+import type { QuotaScore } from "../src/selection.ts";
 import { UsageService, type UsageSnapshot } from "../src/usage.ts";
 import { VirtualUsageLedger } from "../src/virtual-usage.ts";
+import {
+	evaluatePolicy,
+	type PolicyMember,
+	remainingMetric,
+	scoreQuota,
+	selectCandidate,
+} from "./fixtures/hand-stated.ts";
 
 const T0 = 1_800_000_000_000;
 const MINUTE = 60_000;
@@ -205,32 +213,34 @@ describe("google-ai-ultra automatic tiers and selection preference", () => {
 });
 
 describe("parseAllowanceExhaustion and AllowanceCooldown", () => {
+	// Each wording's whole result: the reset it states, if a valid one, and the length of the period it names.
 	it.each([
-		[ULTRA_MONTHLY_LIMIT, T0 + 12 * DAY + 4 * HOUR],
+		[ULTRA_MONTHLY_LIMIT, { resetAt: T0 + 12 * DAY + 4 * HOUR, periodMs: 30 * DAY }],
 		[
 			"429 Monthly Google AI Ultra allowance reached (resets in 5h 18m). Use a Gemini API key.",
-			T0 + 5 * HOUR + 18 * MINUTE,
+			{ resetAt: T0 + 5 * HOUR + 18 * MINUTE, periodMs: 30 * DAY },
 		],
 		[
 			"429 Monthly Google AI Ultra allowance reached (resets in 7m). Learn more: https://ai.dev/connect",
-			T0 + 7 * MINUTE,
+			{ resetAt: T0 + 7 * MINUTE, periodMs: 30 * DAY },
 		],
-		["429 You've reached your monthly allowance. Resets in 2d.", T0 + 2 * DAY],
-		["429 You've reached today's allowance. Resets in 6h.", T0 + 6 * HOUR],
-		["429 Daily quota exceeded. Resets in 6h.", T0 + 6 * HOUR],
-		["429 Weekly usage limit reached. Resets in 3d.", T0 + 3 * DAY],
-		["429 You've reached your 5-hour limit. Resets in 2h.", T0 + 2 * HOUR],
-		["429 Session limit exceeded. Resets in 45m.", T0 + 45 * MINUTE],
+		["429 You've reached your monthly allowance. Resets in 2d.", { resetAt: T0 + 2 * DAY, periodMs: 30 * DAY }],
+		["429 You've reached today's allowance. Resets in 6h.", { resetAt: T0 + 6 * HOUR, periodMs: DAY }],
+		["429 Daily quota exceeded. Resets in 6h.", { resetAt: T0 + 6 * HOUR, periodMs: DAY }],
+		["429 Weekly usage limit reached. Resets in 3d.", { resetAt: T0 + 3 * DAY, periodMs: 7 * DAY }],
+		["429 You've reached your 5-hour limit. Resets in 2h.", { resetAt: T0 + 2 * HOUR, periodMs: 5 * HOUR }],
+		// A session names no length: the reset alone.
+		["429 Session limit exceeded. Resets in 45m.", { resetAt: T0 + 45 * MINUTE }],
 		[
 			'Google Interactions API error (429): {"error":{"code":429,"message":"Monthly quota exceeded. Resets in 30m."}}',
-			T0 + 30 * MINUTE,
+			{ resetAt: T0 + 30 * MINUTE, periodMs: 30 * DAY },
 		],
-		["429 Monthly Google AI Ultra allowance reached. Use a Gemini API key until then.", undefined],
-		["429 Monthly Google AI Ultra allowance reached (resets in 0m).", undefined],
-		["429 Monthly Google AI Ultra allowance reached (resets in 99d).", undefined],
-	])("classifies allowance exhaustion %j", (message, expectedResetAt) => {
-		const parsed = parseAllowanceExhaustion(message, T0);
-		expect(parsed).toEqual(expectedResetAt === undefined ? {} : { resetAt: expectedResetAt });
+		// No reset, or one that cannot be right: the period alone.
+		["429 Monthly Google AI Ultra allowance reached. Use a Gemini API key until then.", { periodMs: 30 * DAY }],
+		["429 Monthly Google AI Ultra allowance reached (resets in 0m).", { periodMs: 30 * DAY }],
+		["429 Monthly Google AI Ultra allowance reached (resets in 99d).", { periodMs: 30 * DAY }],
+	])("classifies allowance exhaustion %j", (message, expected) => {
+		expect(parseAllowanceExhaustion(message, T0)).toEqual(expected);
 	});
 
 	it.each([
@@ -287,6 +297,38 @@ describe("parseAllowanceExhaustion and AllowanceCooldown", () => {
 		const defaultClockCooldown = new AllowanceCooldown();
 		defaultClockCooldown.record("google-ai-ultra", Date.now());
 		expect(defaultClockCooldown.blocking("google-ai-ultra", Date.now())).toEqual({});
+	});
+
+	// The rule of the ledger's clamp (`tests/virtual-usage-merge.test.ts`), so status and the ledger name one time.
+	it("keeps the later end of a running cooldown, lets a stated reset win a tie, and follows an ended one", () => {
+		let monotonic = 0;
+		const cooldown = new AllowanceCooldown(() => monotonic);
+		const end = T0 + DEFAULT_ALLOWANCE_COOLDOWN_MS;
+		const blocking = () => cooldown.blocking("provider-a", T0 + monotonic);
+
+		cooldown.record("provider-a", T0);
+		expect(blocking()).toEqual({});
+		// A stated reset at the same instant replaces the default; a default at that instant does not replace it.
+		cooldown.record("provider-a", T0, end);
+		expect(blocking()).toEqual({ resetAt: end });
+		cooldown.record("provider-a", T0);
+		expect(blocking()).toEqual({ resetAt: end });
+		// An earlier reset never shortens it, in either order; a later one extends it.
+		cooldown.record("provider-a", T0, T0 + MINUTE);
+		expect(blocking()).toEqual({ resetAt: end });
+		cooldown.record("provider-a", T0, T0 + 2 * HOUR);
+		cooldown.record("provider-a", T0, T0 + HOUR);
+		expect(blocking()).toEqual({ resetAt: T0 + 2 * HOUR });
+		// A default cooldown that would outlast a stated reset replaces it: the group is blocked until the later end.
+		monotonic = 2 * HOUR - MINUTE;
+		cooldown.record("provider-a", T0 + monotonic);
+		expect(blocking()).toEqual({});
+		monotonic += DEFAULT_ALLOWANCE_COOLDOWN_MS - 1;
+		expect(blocking()).toEqual({});
+		// Once it has ended, a new one starts from nothing, however short.
+		monotonic += 1;
+		cooldown.record("provider-a", T0 + monotonic, T0 + monotonic + MINUTE);
+		expect(blocking()).toEqual({ resetAt: T0 + monotonic + MINUTE });
 	});
 
 	it("lists active cooldowns in sorted provider order and prunes expired entries", () => {
@@ -459,7 +501,8 @@ describe("router integration with google-ai-ultra", () => {
 			now: () => now,
 			getAccessToken: async () => "synthetic",
 			fetch: async () =>
-				Response.json({ seven_day: { utilization: 20, resets_at: new Date(now + 7 * DAY).toISOString() } }),
+				// 40% left: outside the band of an untouched google-ai-ultra, so heat cannot place a prompt on it.
+				Response.json({ seven_day: { utilization: 60, resets_at: new Date(now + 7 * DAY).toISOString() } }),
 		});
 		const tiers = vi.fn();
 		const harness = await createHarness({
@@ -570,7 +613,7 @@ describe("router integration with google-ai-ultra", () => {
 		await commands.get("router")?.handler("reset", commandCtx);
 		expect(cooldowns.blocking("google-ai-ultra", now)).toBeUndefined();
 		expect(notifications).toEqual([
-			"subscription-router: cleared LOCAL provider denials and cooldowns; provider state unchanged",
+			"subscription-router: cleared LOCAL provider denials, cooldowns and learned limits; provider state unchanged",
 		]);
 
 		// Portable `router:rpc:admit` here has no declared windows for google-ai-ultra, so it has no usage reading

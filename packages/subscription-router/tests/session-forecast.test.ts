@@ -1,6 +1,7 @@
 /** `/router status` names the route a continuing session uses, so it agrees with what dispatches (#1861). */
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, Message, Model } from "@earendil-works/pi-ai";
 import {
+	buildSessionContext,
 	type ExtensionCommandContext,
 	type ModelRoute,
 	type ModelRouteRequest,
@@ -10,8 +11,10 @@ import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { describe, expect, it, vi } from "vitest";
 import type { Profile } from "../src/config.ts";
+import { DEFAULTS } from "../src/defaults.ts";
 import { DiversityQueue } from "../src/diversity.ts";
 import { ProviderDenialLatch } from "../src/exhaustion.ts";
+import { forecastOf } from "../src/explain.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
 import { type RouteEnv, Router } from "../src/router.ts";
 import { CachedUsage, Clock } from "./fixtures/router.ts";
@@ -19,7 +22,8 @@ import { CachedUsage, Clock } from "./fixtures/router.ts";
 const NEW = { provider: "anthropic", id: "claude-sonnet-5-5" };
 const OLD = { provider: "openai-codex", id: "gpt-6-terra" };
 const STICKY = "kept: continuations stay on the model that last answered";
-const MARGIN = "kept: ranked first or within the switch margin";
+/** A session answered within the warm span holds inside the margin: 0.8 against the new model's 0.9. */
+const MARGIN = "kept: within the switch margin (0.800 against 0.900, moves above 0.970)";
 
 const modelOf = (entry: { provider: string; id: string }): Model<Api> =>
 	({ ...entry, api: "test" }) as unknown as Model<Api>;
@@ -75,7 +79,9 @@ async function continuingSession(record: (session: SessionManager) => void = (se
 				model: modelOf({ provider: "router", id: "default" }),
 				thinkingLevel: "medium",
 				reason,
-				messages: [],
+				// What the host routes with: the session's projected context (prompts and answers only here), the last
+				// response's time included.
+				messages: previous ? (buildSessionContext(sessionManager.getBranch()).messages as Message[]) : [],
 				...(previous ? { previous: { model: modelOf(previous) } } : {}),
 			},
 			ctx,
@@ -96,7 +102,7 @@ async function continuingSession(record: (session: SessionManager) => void = (se
 
 type Answer = Parameters<typeof fauxAssistantMessage>;
 
-/** Append a response from `entry` and return its entry id. */
+/** Append a response from `entry`, ended as the fixture clock starts, and return its entry id. */
 function respond(
 	session: SessionManager,
 	entry: { provider: string; id: string },
@@ -107,6 +113,8 @@ function respond(
 		...fauxAssistantMessage(content, options),
 		provider: entry.provider,
 		model: entry.id,
+		timestamp: new Clock().now() - 1_000,
+		durationMs: 1_000,
 	});
 }
 
@@ -139,7 +147,8 @@ describe("/router status for a continuing session", () => {
 		// A new session and a subagent admitted from this one carry no previous response: both rank afresh.
 		expect(await h.dispatch("user")).toBe("anthropic/claude-sonnet-5-5");
 
-		// `/router reset` clears local denials, cooldowns and heat, not the session's last response.
+		// `/router reset` clears local denials, cooldowns and heat, not the session's last response: warmth is the
+		// response's, so the session still holds.
 		await h.status("reset");
 		expect(h.session(await h.status()).slice(1)).toEqual([
 			`  next prompt -> openai-codex/gpt-6-terra (${MARGIN})`,
@@ -147,6 +156,50 @@ describe("/router status for a continuing session", () => {
 		]);
 		expect(await h.dispatch("continuation", OLD)).toBe("openai-codex/gpt-6-terra");
 		expect(await h.dispatch("user", OLD)).toBe("openai-codex/gpt-6-terra");
+
+		// Past the warm span of its last response the cache is gone: the next prompt is placed like a new session's.
+		h.clock.advance(DEFAULTS.warmSessionMs);
+		expect(h.session(await h.status()).slice(1)).toEqual([
+			"  next prompt -> anthropic/claude-sonnet-5-5 (switched: ranked first)",
+			`  next tool continuation -> openai-codex/gpt-6-terra (${STICKY})`,
+		]);
+		expect(await h.dispatch("user", OLD)).toBe("anthropic/claude-sonnet-5-5");
+	});
+
+	it("forecasts and routes a session refused since its last answer as warm, and a silent one as cold", async () => {
+		const MINUTE = 60_000;
+		/** A session answered as the clock starts, then refused at each of `refusedAfter`, now six minutes on. */
+		const refused = async (...refusedAfter: number[]) => {
+			const h = await continuingSession((session) => {
+				answeredBy(session, OLD);
+				for (const after of refusedAfter) {
+					prompt(session, "again");
+					session.appendMessage({
+						...fauxAssistantMessage([], { stopReason: "error", errorMessage: "429 quota exceeded" }),
+						provider: OLD.provider,
+						model: OLD.id,
+						timestamp: new Clock().now() + after,
+					});
+				}
+			});
+			h.signedIn.add(NEW.provider);
+			h.clock.advance(6 * MINUTE);
+			return { next: h.session(await h.status())[1], routed: await h.dispatch("user", OLD) };
+		};
+		// Six minutes after its answer the session is cold; a refusal three minutes in carried its warmth on.
+		expect(await refused()).toEqual({
+			next: "  next prompt -> anthropic/claude-sonnet-5-5 (switched: ranked first)",
+			routed: "anthropic/claude-sonnet-5-5",
+		});
+		expect(await refused(3 * MINUTE)).toEqual({
+			next: expect.stringContaining("  next prompt -> openai-codex/gpt-6-terra (kept: within the switch margin"),
+			routed: "openai-codex/gpt-6-terra",
+		});
+		// A refusal a whole span after the answer found the session cold, and leaves it cold.
+		expect(await refused(DEFAULTS.warmSessionMs)).toEqual({
+			next: "  next prompt -> anthropic/claude-sonnet-5-5 (switched: ranked first)",
+			routed: "anthropic/claude-sonnet-5-5",
+		});
 	});
 
 	it("moves the next prompt, not a running continuation, once the new model clears the switch margin", async () => {
@@ -154,7 +207,7 @@ describe("/router status for a continuing session", () => {
 		h.signedIn.add(NEW.provider);
 		h.usage.set(OLD.provider, 60);
 		expect(h.session(await h.status()).slice(1)).toEqual([
-			"  next prompt -> anthropic/claude-sonnet-5-5 (ranked first)",
+			"  next prompt -> anthropic/claude-sonnet-5-5 (switched: ranked first)",
 			`  next tool continuation -> openai-codex/gpt-6-terra (${STICKY})`,
 		]);
 		expect(await h.dispatch("continuation", OLD)).toBe("openai-codex/gpt-6-terra");
@@ -163,8 +216,8 @@ describe("/router status for a continuing session", () => {
 		// An exhausted previous model releases the continuation too.
 		h.usage.set(OLD.provider, 100);
 		expect(h.session(await h.status()).slice(1)).toEqual([
-			"  next prompt -> anthropic/claude-sonnet-5-5 (ranked first)",
-			"  next tool continuation -> anthropic/claude-sonnet-5-5 (ranked first)",
+			"  next prompt -> anthropic/claude-sonnet-5-5 (switched: ranked first)",
+			"  next tool continuation -> anthropic/claude-sonnet-5-5 (switched: ranked first)",
 		]);
 		expect(await h.dispatch("continuation", OLD)).toBe("anthropic/claude-sonnet-5-5");
 
@@ -236,7 +289,7 @@ describe("/router status after a compaction", () => {
 	});
 });
 
-describe("Router.forecast", () => {
+describe("forecastOf", () => {
 	const env: RouteEnv = { resolve: modelOf, quotaGroup: (model) => model.provider };
 	const routerFor = (usage: CachedUsage, clock: Clock) =>
 		new Router(usage, new ProviderDenialLatch(), clock.now, undefined, undefined, new DiversityQueue(clock.now));
@@ -251,26 +304,36 @@ describe("Router.forecast", () => {
 			...profile,
 			policy: { version: 1, kind: "diversity-balanced", stickiness: "session" },
 		};
-		expect(router.forecast(session, "user", OLD, env)).toEqual({
+		expect(forecastOf(router.decide(session, env, { reason: "user", previous: OLD }))).toEqual({
 			chosen: "openai-codex/gpt-6-terra",
 			why: "kept: this session stays on the model that last answered",
 		});
-		expect(router.forecast(session, "continuation", OLD, env).why).toBe(STICKY);
-		expect(router.forecast(session, "user", undefined, env)).toEqual({
+		expect(forecastOf(router.decide(session, env, { reason: "continuation", previous: OLD })).why).toBe(STICKY);
+		expect(forecastOf(router.decide(session, env, { reason: "user", previous: undefined }))).toEqual({
 			chosen: "anthropic/claude-sonnet-5-5",
 			why: "ranked first",
 		});
 
 		// Legacy profiles keep an eligible previous model on a continuation without scoring.
 		const ordered: Profile = { id: "ordered", name: "ordered", chain: [NEW, OLD] };
-		expect(router.forecast(ordered, "continuation", OLD, env)).toEqual({
+		expect(forecastOf(router.decide(ordered, env, { reason: "continuation", previous: OLD }))).toEqual({
 			chosen: "openai-codex/gpt-6-terra",
 			why: STICKY,
 		});
-		expect(router.forecast(ordered, "user", OLD, env)).toEqual({
+		expect(forecastOf(router.decide(ordered, env, { reason: "user", previous: OLD }))).toEqual({
 			chosen: "anthropic/claude-sonnet-5-5",
-			why: "ranked first",
+			why: "switched: ranked first",
 		});
-		expect(router.forecast(ordered, "user", NEW, env).why).toBe(MARGIN);
+		// A previous model that simply ranks first is not "kept".
+		expect(forecastOf(router.decide(ordered, env, { reason: "user", previous: NEW })).why).toBe("ranked first");
+		const balanced: Profile = { ...ordered, strategy: "balanced" };
+		expect(forecastOf(router.decide(balanced, env, { reason: "direct", previous: OLD })).why).toBe(
+			"kept: direct requests stay on the model that last answered",
+		);
+		usage.set(NEW.provider, 100);
+		usage.set(OLD.provider, 100);
+		expect(forecastOf(router.decide(ordered, env, { reason: "user", previous: OLD }))).toEqual({
+			why: "every model is unavailable",
+		});
 	});
 });

@@ -30,12 +30,28 @@ import {
 } from "./config.ts";
 import { DiversityQueue } from "./diversity.ts";
 import { AllowanceCooldown, PROVIDER_DENIED, ProviderDenialLatch } from "./exhaustion.ts";
+import {
+	forecastOf,
+	formatCause,
+	formatDecision,
+	formatLearned,
+	formatProfile,
+	formatUnobserved,
+	isLearnedWindow,
+} from "./explain.ts";
 import { isProviderDenied, parseAllowanceExhaustion } from "./failure.ts";
 import { automaticProfiles, resolveFamilies, subscriptionOAuthProviders } from "./families.ts";
-import { type ModelRef, parseAdmitRef, refKey } from "./model-ref.ts";
+import { parseAdmitRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
-import { type Admission, formatDecision, isoSeconds, type RouteDecision, type RouteEnv, Router } from "./router.ts";
-import { formatScore } from "./selection.ts";
+import {
+	type Admission,
+	isoSeconds,
+	lastAnswer,
+	type PreviousResponse,
+	type RouteDecision,
+	type RouteEnv,
+	Router,
+} from "./router.ts";
 import {
 	collectorIdFor,
 	type RegistryContext,
@@ -46,7 +62,7 @@ import {
 } from "./usage.ts";
 import type { ProviderDisplay } from "./view.ts";
 import { bindViewStore, type ViewStore } from "./view-store.ts";
-import { billableTokens, FileVirtualUsageStore, VirtualUsageLedger } from "./virtual-usage.ts";
+import { billableTokens, FileVirtualUsageStore, VIRTUAL_SNAPSHOT_TTL_MS, VirtualUsageLedger } from "./virtual-usage.ts";
 
 export {
 	type Collector,
@@ -92,6 +108,12 @@ export interface SubscriptionRouterOptions {
 	cooldowns?: AllowanceCooldown;
 	virtualUsage?: VirtualUsageLedger;
 	diversity?: DiversityQueue;
+	/**
+	 * The responses already ledgered, by message object. Sessions that report one response twice (a child's own
+	 * `message_end` and its parent's forwarded `router:outcome`) must share one, as the sessions of a process do;
+	 * each session gets its own when omitted.
+	 */
+	observedUsage?: WeakMap<object, { tokens: number; usd: number }>;
 	now?: () => number;
 }
 
@@ -236,18 +258,15 @@ function usageGuidance(selectedTools: readonly string[]): string[] {
  * Physical model of the latest successful response in the session's projected context: what the host passes a
  * route as `previous`. The host reads the compaction-aware projection, not the raw branch, so a response a
  * compaction summarized away is no incumbent. Failed and aborted responses are skipped, and a model that is no
- * longer registered is no incumbent.
+ * longer registered is no incumbent. Its clocks are the ones a route reads (`lastAnswer`, `router.ts`).
  */
-function lastAnswered(ctx: ExtensionContext): ModelRef | undefined {
-	const { messages } = buildSessionContext(ctx.sessionManager.getBranch());
-	for (let index = messages.length - 1; index >= 0; index--) {
-		const message = messages[index] as (typeof messages)[number];
-		if (message.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") continue;
-		return ctx.modelRegistry.find(message.provider, message.model)
-			? { provider: message.provider, id: message.model }
-			: undefined;
-	}
-	return undefined;
+function lastAnswered(ctx: ExtensionContext): PreviousResponse | undefined {
+	const answer = lastAnswer(buildSessionContext(ctx.sessionManager.getBranch()).messages);
+	if (!answer) return undefined;
+	const { message, answeredAt, failedAt } = answer;
+	return ctx.modelRegistry.find(message.provider, message.model)
+		? { provider: message.provider, id: message.model, answeredAt, failedAt }
+		: undefined;
 }
 
 /** `router:rpc:admit` reply: the admission plus the relative wait the RPC derives from `resetAt`. */
@@ -311,7 +330,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					cooldowns: options.cooldowns ?? new AllowanceCooldown(),
 					virtualUsage: options.virtualUsage ?? new VirtualUsageLedger(undefined, now),
 					diversity: options.diversity ?? new DiversityQueue(now),
-					observedUsage: new WeakMap(),
+					observedUsage: options.observedUsage ?? new WeakMap(),
 				}
 			: shared();
 		const { usage: cache, tracker, cooldowns, virtualUsage, diversity } = state;
@@ -323,17 +342,32 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		const groupHasCollector = (provider: string, subOAuth: ReadonlySet<string>): boolean =>
 			resolveCollectorProvider(provider, declarations, subOAuth) !== undefined;
 
-		const virtualSnapshotFor = (provider: string): UsageSnapshot<UsageSpanSource> | undefined => {
+		/**
+		 * A subscription whose limit can only be learned from its refusals: ledgered (`auto`), measured by no
+		 * collector, and with no declared windows, which would be the user's own statement of the limit.
+		 */
+		const learnsLimit = (provider: string, subOAuth: ReadonlySet<string>): boolean =>
+			autoEnabled &&
+			subOAuth.has(provider) &&
+			declarations[provider]?.windows === undefined &&
+			!groupHasCollector(provider, subOAuth);
+
+		/** The ledger's reading of `provider` at `at`: a routing decision's instant, else a clock read. */
+		const virtualSnapshotFor = (provider: string, at = now()): UsageSnapshot<UsageSpanSource> | undefined => {
 			const subOAuth = subscriptionOAuthProviders(registry?.modelRegistry);
 			const declaredWindows = declarations[provider]?.windows;
 			if (declaredWindows === undefined && !subOAuth.has(provider)) return undefined;
 			const group = resolveQuotaGroup(provider, declarations, subOAuth);
-			return virtualUsage.snapshotFor({
+			const snapshot = virtualUsage.snapshotFor({
 				provider,
 				quotaGroup: group,
-				declaredWindows,
-				now: now(),
+				// A level stored before the provider got a collector, or before `auto` went off, is not its limit now:
+				// with no window declared the ledger then reports the clamp alone.
+				declaredWindows: declaredWindows ?? (learnsLimit(provider, subOAuth) ? undefined : []),
+				now: at,
 			});
+			// The ledger's reading lives for the ledger's TTL: stated on the snapshot, so a copy of it still says so.
+			return snapshot && { ...snapshot, ttlMs: VIRTUAL_SNAPSHOT_TTL_MS };
 		};
 
 		cache.setDenialGuard?.((provider) => tracker.isDenied(provider));
@@ -353,11 +387,12 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					expiresAt: at,
 				});
 			},
-			peek: (provider) => {
+			peek: (provider, at) => {
 				if (tracker.isDenied(provider)) return undefined;
-				return cache.peek(provider) ?? (virtualSnapshotFor(provider) as UsageSnapshot | undefined);
+				return cache.peek(provider, at) ?? (virtualSnapshotFor(provider, at) as UsageSnapshot | undefined);
 			},
-			decisionFor: (model, snapshot) => cache.decisionFor(model, snapshot ?? usage.peek(model.provider)),
+			// The reading and its verdict are judged at one instant: the decision's `at`.
+			decisionFor: (model, snapshot, at) => cache.decisionFor(model, snapshot ?? usage.peek(model.provider, at), at),
 			format: (snapshot) => cache.format(snapshot),
 			formatForPrompt: (snapshot) => cache.formatForPrompt(snapshot),
 			invalidate: cache.invalidate?.bind(cache),
@@ -425,8 +460,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					// Keep provider order for admission. A preview can go stale before dispatch.
 					portable.set(profile.id, { ...profile, chain: [...chain] });
 					if (chain.length > 1) {
-						const pick = router.pick({ ...profile, chain }, routeEnv({ modelRegistry }, declarations));
-						if (pick.ok) chain.unshift(...chain.splice(chain.indexOf(pick.entry), 1));
+						const { chosen } = router.decide({ ...profile, chain }, routeEnv({ modelRegistry }, declarations));
+						if (chosen) chain.unshift(...chain.splice(chain.indexOf(chosen.entry), 1));
 					}
 					return [profile.id, chain.map((entry) => ({ model: refKey(entry), thinking: entry.thinking }))];
 				}),
@@ -550,26 +585,26 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			const env = routeEnv(ctx, declarations);
 			const resolved = env.resolve({ provider: message.provider, id: message.model });
 			const subOAuth = resolved && env.isSubscriptionOAuth?.(resolved) === true;
-			const group = resolveQuotaGroup(
-				message.provider,
-				declarations,
-				subOAuth ? new Set([message.provider]) : undefined,
-			);
+			const oauth = new Set(subOAuth ? [message.provider] : []);
+			const group = resolveQuotaGroup(message.provider, declarations, subOAuth ? oauth : undefined);
 			const hasDeclaredWindows = declarations[message.provider]?.windows !== undefined;
+			const learns = learnsLimit(message.provider, oauth);
 			if (failed) {
-				if (!groupHasCollector(message.provider, subOAuth ? new Set([message.provider]) : new Set())) {
+				if (!groupHasCollector(message.provider, oauth)) {
 					const observedAt = now();
 					const exhaustion = parseAllowanceExhaustion(message.errorMessage, observedAt);
 					if (exhaustion && (subOAuth || hasDeclaredWindows)) {
 						cooldowns.record(group, observedAt, exhaustion.resetAt);
 						virtualUsage.clamp(group, observedAt, exhaustion.resetAt);
+						// A wording that names no period length teaches nothing: the clamp alone stands.
+						if (learns && exhaustion.periodMs !== undefined)
+							virtualUsage.learn(group, observedAt, exhaustion.periodMs, exhaustion.resetAt, exhaustion.unit);
 					}
 				}
 				return undefined;
 			}
 			const isVirtualTracked =
-				hasDeclaredWindows ||
-				(autoEnabled && subOAuth && !groupHasCollector(message.provider, new Set([message.provider])));
+				hasDeclaredWindows || (autoEnabled && subOAuth && !groupHasCollector(message.provider, oauth));
 			if (!aborted && (subOAuth || hasDeclaredWindows)) {
 				cooldowns.clear(group);
 				virtualUsage.clearClamp(group);
@@ -577,7 +612,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			if (isVirtualTracked) {
 				const at =
 					typeof message.timestamp === "number" && Number.isFinite(message.timestamp) ? message.timestamp : now();
-				virtualUsage.record({ quotaGroup: group, modelId: message.model, at, requests, tokens, usd });
+				virtualUsage.record({ quotaGroup: group, modelId: message.model, at, requests, tokens, usd, learns });
 			}
 			return undefined;
 		};
@@ -665,7 +700,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 
 		pi.registerCommand("router", {
 			description:
-				"Subscription router: status, explain <profile> [--json], refresh, or reset LOCAL provider denials and cooldowns",
+				"Subscription router: status, explain <profile> [--json], refresh, or reset LOCAL provider denials, cooldowns and learned limits",
 			getArgumentCompletions: (argumentPrefix) => {
 				const firstSpace = argumentPrefix.indexOf(" ");
 				if (firstSpace === -1) {
@@ -709,7 +744,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					ctx.ui.notify(
 						flags.length
 							? json
-							: `Cached fresh-dispatch forecast router/${id} -> ${evaluation.chosen ?? "exhausted"}\n${json}`,
+							: `Cached fresh-dispatch forecast router/${id} -> ${evaluation.chosen ?? "exhausted"} (${formatCause(evaluation.cause)})\n${json}`,
 						"info",
 					);
 					return;
@@ -718,9 +753,10 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					tracker.clear();
 					cooldowns.clear();
 					virtualUsage.clearClamp();
+					virtualUsage.forget();
 					diversity.clear();
 					ctx.ui.notify(
-						"subscription-router: cleared LOCAL provider denials and cooldowns; provider state unchanged",
+						"subscription-router: cleared LOCAL provider denials, cooldowns and learned limits; provider state unchanged",
 						"info",
 					);
 					return;
@@ -742,6 +778,19 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 							});
 				const env = routeEnv(ctx, declarations);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
+				// A subscription that states no limit: what the ledger learned from its refusals, or only what it was sent.
+				const subOAuth = subscriptionOAuthProviders(ctx.modelRegistry);
+				const learning = new Map<string, string>();
+				for (const provider of [...allSessionProviders(ctx, profiles)].sort()) {
+					const group = resolveQuotaGroup(provider, declarations, subOAuth);
+					if (learning.has(group) || tracker.isDenied(provider) || !learnsLimit(provider, subOAuth)) continue;
+					const learned = (virtualSnapshotFor(provider)?.windows ?? [])
+						.filter(isLearnedWindow)
+						.map((window) => formatLearned(window));
+					const text = learned.length > 0 ? learned.join("; ") : formatUnobserved(virtualUsage.sent(group, now()));
+					learning.set(group, `${provider}: ${text}`);
+				}
+				lines.push(...learning.values());
 				const deniedProviders = [...allSessionProviders(ctx, profiles)]
 					.sort()
 					.filter((provider) => tracker.isDenied(provider));
@@ -773,15 +822,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						lines.push(`router/${profile.id}: no available model matches this tier`);
 						continue;
 					}
-					const picked = router.pick(profile, env);
-					lines.push(
-						`router/${profile.id} (${profile.policy?.kind ?? profile.strategy ?? "ordered"}) -> ${picked.ok ? refKey(picked.entry) : "exhausted"}`,
-					);
-					if (picked.ok) {
-						for (const candidate of picked.candidates)
-							lines.push(`  ${refKey(candidate.entry)}: ${formatScore(candidate.score)}`);
-					}
-					for (const block of picked.blocked) lines.push(`  ${refKey(block.entry)}: ${block.reason}`);
+					lines.push(...formatProfile(router.decide(profile, env)));
 				}
 				// The profile lines above forecast a NEW session. A session that already has a response keeps its
 				// model across continuations and within the switch margin, so say where ITS next request goes (#1861).
@@ -791,7 +832,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					lines.push(
 						`this session (router/${active.id}, last answered by ${refKey(previous)}; lines above forecast a new session):`,
 						...(["user", "continuation"] as const).map((reason) => {
-							const { chosen, why } = router.forecast(active, reason, previous, env);
+							const { chosen, why } = forecastOf(router.decide(active, env, { reason, previous }));
 							return `  next ${reason === "user" ? "prompt" : "tool continuation"} -> ${chosen ?? "exhausted"} (${why})`;
 						}),
 					);
@@ -829,8 +870,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					const group = resolveQuotaGroup(resolved.provider, declarations, subOAuth);
 					const requested = parseAdmitRef(ref);
 					const admittedProfile = requested?.provider === ROUTER_PROVIDER ? pool.get(requested.id) : undefined;
-					const halfLifeMs = admittedProfile ? compilePolicy(admittedProfile).halfLifeMs : undefined;
-					diversity.record(group, now(), halfLifeMs);
+					router.commit(admittedProfile, group, now());
 				}
 				return admission;
 			}

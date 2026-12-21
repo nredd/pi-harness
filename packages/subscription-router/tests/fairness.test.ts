@@ -44,15 +44,18 @@ describe("normalized quota fairness (not request equality)", () => {
 					window.durationMs = week;
 				}
 			};
+			// A warm session moves only for more than twice its rate, so the figures are that far apart: 42% of a
+			// week with four days left paces 0.74 against 0.70 for 10% with one day left, then 0.97 against 2.00 an
+			// hour before that reset, and 0.98 against 0.40 once the other allowance has reset and been drawn on.
 			const reset = start + 24 * hour;
-			observe(70, 10, reset);
+			observe(42, 10, reset);
 			await sim.step({ fresh: false });
 			sim.clock.advance(23 * hour);
-			observe(70, 10, reset);
+			observe(42, 10, reset);
 			await sim.step({ fresh: false, reason: "continuation" });
 			await sim.step({ fresh: false });
 			sim.clock.advance(hour);
-			observe(70, 100, reset + week);
+			observe(42, 40, reset + week);
 			await sim.step({ fresh: false });
 			observe(0, 0, reset + week);
 			await sim.step({ fresh: false });

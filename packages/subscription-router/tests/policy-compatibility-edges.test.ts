@@ -9,8 +9,9 @@ import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { expect, it, vi } from "vitest";
 import { parseConfig } from "../src/config.ts";
 import { ProviderDenialLatch } from "../src/exhaustion.ts";
+import { formatDecision } from "../src/explain.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
-import { formatDecision, type RouteDecision, Router } from "../src/router.ts";
+import { type RouteDecision, Router } from "../src/router.ts";
 import { CachedUsage, Clock } from "./fixtures/router.ts";
 
 const STATES = [

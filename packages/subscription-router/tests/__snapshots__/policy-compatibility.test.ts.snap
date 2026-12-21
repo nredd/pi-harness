@@ -71,11 +71,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 0
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
+      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -152,11 +155,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 0
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
+      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -194,8 +200,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "ordered",
+        "reason": "continuation",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "continuation"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden continuation -> b/terra (ordered; kept: continuations stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -265,11 +287,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 0
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered)\\n    a/sonnet: fallback: usage unavailable, data 0m old\\n    b/terra: fallback: usage unavailable, data 0m old\\n    c/third: fallback: usage unavailable, data 0m old"
+      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: fallback: usage unavailable, data 0m old\\n    b/terra: fallback: usage unavailable, data 0m old\\n    c/third: fallback: usage unavailable, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -340,11 +365,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 0
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered)\\n    a/sonnet: fallback: usage unavailable, data 0m old\\n    b/terra: fallback: usage unavailable, data 0m old\\n    c/third: fallback: usage unavailable, data 0m old"
+      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: fallback: usage unavailable, data 0m old\\n    b/terra: fallback: usage unavailable, data 0m old\\n    c/third: fallback: usage unavailable, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -382,8 +410,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "ordered",
+        "reason": "continuation",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "continuation"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden continuation -> b/terra (ordered; kept: continuations stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -459,11 +503,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 0
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
+      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -540,11 +587,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 0
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
+      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -582,8 +632,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "ordered",
+        "reason": "continuation",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "continuation"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden continuation -> b/terra (ordered; kept: continuations stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -662,11 +728,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 900000
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered)\\n    a/sonnet: score 0.300, limiting weekly, stale 15m, data 15m old\\n    b/terra: score 0.800, limiting weekly, stale 15m, data 15m old\\n    c/third: score 0.700, limiting weekly, stale 15m, data 15m old"
+      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: score 0.300, limiting weekly, stale 15m, data 15m old\\n    b/terra: score 0.800, limiting weekly, stale 15m, data 15m old\\n    c/third: score 0.700, limiting weekly, stale 15m, data 15m old"
     ],
     "reads": [],
     "admission": {
@@ -746,11 +815,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 900000
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered)\\n    a/sonnet: score 0.300, limiting weekly, stale 15m, data 15m old\\n    b/terra: score 0.800, limiting weekly, stale 15m, data 15m old\\n    c/third: score 0.700, limiting weekly, stale 15m, data 15m old"
+      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: score 0.300, limiting weekly, stale 15m, data 15m old\\n    b/terra: score 0.800, limiting weekly, stale 15m, data 15m old\\n    c/third: score 0.700, limiting weekly, stale 15m, data 15m old"
     ],
     "reads": [],
     "admission": {
@@ -788,8 +860,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "ordered",
+        "reason": "continuation",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "continuation"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden continuation -> b/terra (ordered; kept: continuations stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -859,11 +947,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 900001
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered)\\n    a/sonnet: fallback: usage stale, data 15m old\\n    b/terra: fallback: usage stale, data 15m old\\n    c/third: fallback: usage stale, data 15m old"
+      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: fallback: usage stale, data 15m old\\n    b/terra: fallback: usage stale, data 15m old\\n    c/third: fallback: usage stale, data 15m old"
     ],
     "reads": [],
     "admission": {
@@ -934,11 +1025,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 900001
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered)\\n    a/sonnet: fallback: usage stale, data 15m old\\n    b/terra: fallback: usage stale, data 15m old\\n    c/third: fallback: usage stale, data 15m old"
+      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: fallback: usage stale, data 15m old\\n    b/terra: fallback: usage stale, data 15m old\\n    c/third: fallback: usage stale, data 15m old"
     ],
     "reads": [],
     "admission": {
@@ -976,8 +1070,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "ordered",
+        "reason": "continuation",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "continuation"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden continuation -> b/terra (ordered; kept: continuations stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -1151,11 +1261,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 0
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
+      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -1234,11 +1347,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 0
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
+      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -1278,8 +1394,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "ordered",
+        "reason": "continuation",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "continuation"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden continuation -> b/terra (ordered; kept: continuations stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -1351,11 +1483,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 0
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered)\\n    a/sonnet: fallback: usage unavailable, data 0m old\\n    b/terra: fallback: usage unavailable, data 0m old\\n    c/third: fallback: usage unavailable, data 0m old"
+      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: fallback: usage unavailable, data 0m old\\n    b/terra: fallback: usage unavailable, data 0m old\\n    c/third: fallback: usage unavailable, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -1428,11 +1563,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 0
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered)\\n    a/sonnet: fallback: usage unavailable, data 0m old\\n    b/terra: fallback: usage unavailable, data 0m old\\n    c/third: fallback: usage unavailable, data 0m old"
+      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: fallback: usage unavailable, data 0m old\\n    b/terra: fallback: usage unavailable, data 0m old\\n    c/third: fallback: usage unavailable, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -1472,8 +1610,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "ordered",
+        "reason": "continuation",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "continuation"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden continuation -> b/terra (ordered; kept: continuations stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -1551,11 +1705,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 0
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
+      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -1634,11 +1791,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 0
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
+      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -1678,8 +1838,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "ordered",
+        "reason": "continuation",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "continuation"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden continuation -> b/terra (ordered; kept: continuations stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -1760,11 +1936,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 900000
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered)\\n    a/sonnet: score 0.300, limiting weekly, stale 15m, data 15m old\\n    b/terra: score 0.800, limiting weekly, stale 15m, data 15m old\\n    c/third: score 0.700, limiting weekly, stale 15m, data 15m old"
+      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: score 0.300, limiting weekly, stale 15m, data 15m old\\n    b/terra: score 0.800, limiting weekly, stale 15m, data 15m old\\n    c/third: score 0.700, limiting weekly, stale 15m, data 15m old"
     ],
     "reads": [],
     "admission": {
@@ -1846,11 +2025,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 900000
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered)\\n    a/sonnet: score 0.300, limiting weekly, stale 15m, data 15m old\\n    b/terra: score 0.800, limiting weekly, stale 15m, data 15m old\\n    c/third: score 0.700, limiting weekly, stale 15m, data 15m old"
+      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: score 0.300, limiting weekly, stale 15m, data 15m old\\n    b/terra: score 0.800, limiting weekly, stale 15m, data 15m old\\n    c/third: score 0.700, limiting weekly, stale 15m, data 15m old"
     ],
     "reads": [],
     "admission": {
@@ -1890,8 +2072,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "ordered",
+        "reason": "continuation",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "continuation"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden continuation -> b/terra (ordered; kept: continuations stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -1963,11 +2161,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 900001
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered)\\n    a/sonnet: fallback: usage stale, data 15m old\\n    b/terra: fallback: usage stale, data 15m old\\n    c/third: fallback: usage stale, data 15m old"
+      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: fallback: usage stale, data 15m old\\n    b/terra: fallback: usage stale, data 15m old\\n    c/third: fallback: usage stale, data 15m old"
     ],
     "reads": [],
     "admission": {
@@ -2040,11 +2241,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 900001
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "switched"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered)\\n    a/sonnet: fallback: usage stale, data 15m old\\n    b/terra: fallback: usage stale, data 15m old\\n    c/third: fallback: usage stale, data 15m old"
+      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered; switched: ranked first)\\n    a/sonnet: fallback: usage stale, data 15m old\\n    b/terra: fallback: usage stale, data 15m old\\n    c/third: fallback: usage stale, data 15m old"
     ],
     "reads": [],
     "admission": {
@@ -2084,8 +2288,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "ordered",
+        "reason": "continuation",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "continuation"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden continuation -> b/terra (ordered; kept: continuations stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -2265,11 +2485,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 0
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "ranked-first"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden user -> b/terra (balanced)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
+      "2030-01-01T00:00:00Z router/golden user -> b/terra (balanced; ranked first)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -2309,8 +2532,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "balanced",
+        "reason": "direct",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "direct"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden direct -> b/terra (balanced; kept: direct requests stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -2349,8 +2588,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "balanced",
+        "reason": "continuation",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "continuation"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden continuation -> b/terra (balanced; kept: continuations stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -2422,11 +2677,23 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 0
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "margin",
+          "incumbent": {
+            "kind": "fallback",
+            "reason": "usage unavailable"
+          },
+          "best": {
+            "kind": "fallback",
+            "reason": "usage unavailable"
+          }
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden user -> b/terra (balanced)\\n    a/sonnet: fallback: usage unavailable, data 0m old\\n    b/terra: fallback: usage unavailable, data 0m old\\n    c/third: fallback: usage unavailable, data 0m old"
+      "2030-01-01T00:00:00Z router/golden user -> b/terra (balanced; kept: within the switch margin (fallback: usage unavailable against fallback: usage unavailable))\\n    a/sonnet: fallback: usage unavailable, data 0m old\\n    b/terra: fallback: usage unavailable, data 0m old\\n    c/third: fallback: usage unavailable, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -2466,8 +2733,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "balanced",
+        "reason": "direct",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "direct"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden direct -> b/terra (balanced; kept: direct requests stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -2506,8 +2789,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "balanced",
+        "reason": "continuation",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "continuation"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden continuation -> b/terra (balanced; kept: continuations stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -2585,11 +2884,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 0
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "ranked-first"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden user -> b/terra (balanced)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
+      "2030-01-01T00:00:00Z router/golden user -> b/terra (balanced; ranked first)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -2629,8 +2931,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "balanced",
+        "reason": "direct",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "direct"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden direct -> b/terra (balanced; kept: direct requests stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -2669,8 +2987,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "balanced",
+        "reason": "continuation",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "continuation"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden continuation -> b/terra (balanced; kept: continuations stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -2751,11 +3085,14 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 900000
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "ranked-first"
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden user -> b/terra (balanced)\\n    a/sonnet: score 0.300, limiting weekly, stale 15m, data 15m old\\n    b/terra: score 0.800, limiting weekly, stale 15m, data 15m old\\n    c/third: score 0.700, limiting weekly, stale 15m, data 15m old"
+      "2030-01-01T00:00:00Z router/golden user -> b/terra (balanced; ranked first)\\n    a/sonnet: score 0.300, limiting weekly, stale 15m, data 15m old\\n    b/terra: score 0.800, limiting weekly, stale 15m, data 15m old\\n    c/third: score 0.700, limiting weekly, stale 15m, data 15m old"
     ],
     "reads": [],
     "admission": {
@@ -2795,8 +3132,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "balanced",
+        "reason": "direct",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "direct"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden direct -> b/terra (balanced; kept: direct requests stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -2835,8 +3188,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "balanced",
+        "reason": "continuation",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "continuation"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden continuation -> b/terra (balanced; kept: continuations stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -2908,11 +3277,23 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
             "ageMs": 900001
           }
         ],
-        "blocked": []
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "margin",
+          "incumbent": {
+            "kind": "fallback",
+            "reason": "usage stale"
+          },
+          "best": {
+            "kind": "fallback",
+            "reason": "usage stale"
+          }
+        }
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden user -> b/terra (balanced)\\n    a/sonnet: fallback: usage stale, data 15m old\\n    b/terra: fallback: usage stale, data 15m old\\n    c/third: fallback: usage stale, data 15m old"
+      "2030-01-01T00:00:00Z router/golden user -> b/terra (balanced; kept: within the switch margin (fallback: usage stale against fallback: usage stale))\\n    a/sonnet: fallback: usage stale, data 15m old\\n    b/terra: fallback: usage stale, data 15m old\\n    c/third: fallback: usage stale, data 15m old"
     ],
     "reads": [],
     "admission": {
@@ -2952,8 +3333,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "balanced",
+        "reason": "direct",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "direct"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden direct -> b/terra (balanced; kept: direct requests stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,
@@ -2992,8 +3389,24 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       },
       "thinkingLevel": "low"
     },
-    "decisions": [],
-    "text": [],
+    "decisions": [
+      {
+        "at": 1893456000000,
+        "profile": "golden",
+        "strategy": "balanced",
+        "reason": "continuation",
+        "chosen": "b/terra",
+        "candidates": [],
+        "blocked": [],
+        "cause": {
+          "kind": "kept",
+          "by": "continuation"
+        }
+      }
+    ],
+    "text": [
+      "2030-01-01T00:00:00Z router/golden continuation -> b/terra (balanced; kept: continuations stay on the model that last answered)"
+    ],
     "reads": [],
     "admission": {
       "ok": true,

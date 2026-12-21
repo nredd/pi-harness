@@ -18,7 +18,529 @@
 				"expiresAt": 1893456300000,
 				"windows": [{ "name": "weekly", "scope": "provider", "usedPercent": 20, "resetAt": 1893459600000 }]
 			}
-		]
+		],
+		"decisions": {
+			"ordered": {
+				"at": 1893456000000,
+				"profile": "simulation",
+				"strategy": "ordered",
+				"reason": "user",
+				"chosen": "quota-0/sonnet-test",
+				"candidates": [
+					{
+						"model": "quota-0/sonnet-test",
+						"quota": { "kind": "measured", "score": 0.4, "window": "weekly", "roundoff": 8.881784197001252e-16 },
+						"ageMs": 0
+					},
+					{
+						"model": "quota-1/sonnet-test",
+						"quota": { "kind": "measured", "score": 0.8, "window": "weekly", "roundoff": 8.881784197001252e-16 },
+						"ageMs": 0
+					}
+				],
+				"blocked": [],
+				"cause": { "kind": "ranked-first" }
+			},
+			"balanced": {
+				"at": 1893456000000,
+				"profile": "simulation",
+				"strategy": "balanced",
+				"reason": "user",
+				"chosen": "quota-1/sonnet-test",
+				"candidates": [
+					{
+						"model": "quota-0/sonnet-test",
+						"quota": { "kind": "measured", "score": 0.4, "window": "weekly", "roundoff": 8.881784197001252e-16 },
+						"ageMs": 0
+					},
+					{
+						"model": "quota-1/sonnet-test",
+						"quota": { "kind": "measured", "score": 0.8, "window": "weekly", "roundoff": 8.881784197001252e-16 },
+						"ageMs": 0
+					}
+				],
+				"blocked": [],
+				"cause": { "kind": "ranked-first" }
+			},
+			"strict-priority": {
+				"at": 1893456000000,
+				"profile": "simulation",
+				"strategy": "strict-priority",
+				"reason": "user",
+				"chosen": "quota-0/sonnet-test",
+				"version": 1,
+				"evaluation": {
+					"version": 1,
+					"policy": {
+						"version": 1,
+						"by": [{ "metric": "chain-index", "direction": "asc" }],
+						"stickiness": "none",
+						"switchMargin": 0
+					},
+					"at": 1893456000000,
+					"reason": "user",
+					"caller": "unknown",
+					"forecast": false,
+					"previous": null,
+					"override": "none",
+					"tieBreak": "chain-index asc",
+					"members": [
+						{
+							"model": "quota-0/sonnet-test",
+							"index": 0,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "available",
+								"ageMs": 0,
+								"expiresAt": 1893456300000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 60,
+									"remaining": 0.4,
+									"resetAt": 1893456060000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": {
+								"kind": "measured",
+								"score": 0.4,
+								"window": "weekly",
+								"roundoff": 8.881784197001252e-16
+							},
+							"tuple": [0]
+						},
+						{
+							"model": "quota-1/sonnet-test",
+							"index": 1,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "available",
+								"ageMs": 0,
+								"expiresAt": 1893456300000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 20,
+									"remaining": 0.8,
+									"resetAt": 1893459600000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": {
+								"kind": "measured",
+								"score": 0.8,
+								"window": "weekly",
+								"roundoff": 8.881784197001252e-16
+							},
+							"tuple": [1]
+						}
+					],
+					"chosen": "quota-0/sonnet-test",
+					"emptyReason": null,
+					"recheckAt": null
+				},
+				"candidates": [
+					{
+						"model": "quota-0/sonnet-test",
+						"quota": { "kind": "measured", "score": 0.4, "window": "weekly", "roundoff": 8.881784197001252e-16 },
+						"ageMs": 0
+					},
+					{
+						"model": "quota-1/sonnet-test",
+						"quota": { "kind": "measured", "score": 0.8, "window": "weekly", "roundoff": 8.881784197001252e-16 },
+						"ageMs": 0
+					}
+				],
+				"blocked": [],
+				"cause": { "kind": "ranked-first" }
+			},
+			"remaining-balanced": {
+				"at": 1893456000000,
+				"profile": "simulation",
+				"strategy": "remaining-balanced",
+				"reason": "user",
+				"chosen": "quota-1/sonnet-test",
+				"version": 1,
+				"evaluation": {
+					"version": 1,
+					"policy": {
+						"version": 1,
+						"by": [
+							{ "metric": "remaining", "window": "binding", "direction": "desc" },
+							{ "metric": "chain-index", "direction": "asc" }
+						],
+						"stickiness": "continuation",
+						"switchMargin": 0
+					},
+					"at": 1893456000000,
+					"reason": "user",
+					"caller": "unknown",
+					"forecast": false,
+					"previous": null,
+					"override": "none",
+					"tieBreak": "chain-index asc",
+					"members": [
+						{
+							"model": "quota-0/sonnet-test",
+							"index": 0,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "available",
+								"ageMs": 0,
+								"expiresAt": 1893456300000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 60,
+									"remaining": 0.4,
+									"resetAt": 1893456060000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": {
+								"kind": "measured",
+								"score": 0.4,
+								"window": "weekly",
+								"roundoff": 8.881784197001252e-16
+							},
+							"tuple": [{ "kind": "measured", "value": 0.4, "limiters": ["weekly"] }, 0],
+							"metric": { "kind": "measured", "value": 0.4, "limiters": ["weekly"] }
+						},
+						{
+							"model": "quota-1/sonnet-test",
+							"index": 1,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "available",
+								"ageMs": 0,
+								"expiresAt": 1893456300000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 20,
+									"remaining": 0.8,
+									"resetAt": 1893459600000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": {
+								"kind": "measured",
+								"score": 0.8,
+								"window": "weekly",
+								"roundoff": 8.881784197001252e-16
+							},
+							"tuple": [{ "kind": "measured", "value": 0.8, "limiters": ["weekly"] }, 1],
+							"metric": { "kind": "measured", "value": 0.8, "limiters": ["weekly"] }
+						}
+					],
+					"chosen": "quota-1/sonnet-test",
+					"emptyReason": null,
+					"recheckAt": null
+				},
+				"candidates": [
+					{
+						"model": "quota-0/sonnet-test",
+						"quota": { "kind": "measured", "score": 0.4, "window": "weekly" },
+						"ageMs": 0
+					},
+					{
+						"model": "quota-1/sonnet-test",
+						"quota": { "kind": "measured", "score": 0.8, "window": "weekly" },
+						"ageMs": 0
+					}
+				],
+				"blocked": [],
+				"cause": { "kind": "ranked-first" }
+			},
+			"diversity-balanced": {
+				"at": 1893456000000,
+				"profile": "simulation",
+				"strategy": "diversity-balanced",
+				"reason": "user",
+				"chosen": "quota-1/sonnet-test",
+				"version": 1,
+				"evaluation": {
+					"version": 1,
+					"policy": {
+						"version": 1,
+						"by": [
+							{ "metric": "diversity-headroom", "direction": "desc" },
+							{ "metric": "chain-index", "direction": "asc" }
+						],
+						"stickiness": "continuation",
+						"switchMargin": 0.2,
+						"halfLifeMs": 300000
+					},
+					"at": 1893456000000,
+					"reason": "user",
+					"caller": "unknown",
+					"forecast": false,
+					"previous": null,
+					"override": "none",
+					"tieBreak": "chain-index asc",
+					"members": [
+						{
+							"model": "quota-0/sonnet-test",
+							"index": 0,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "available",
+								"ageMs": 0,
+								"expiresAt": 1893456300000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 60,
+									"remaining": 0.4,
+									"resetAt": 1893456060000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": {
+								"kind": "measured",
+								"score": 0.4,
+								"window": "weekly",
+								"roundoff": 8.881784197001252e-16
+							},
+							"tuple": [{ "kind": "measured", "value": 0.4, "limiters": ["weekly"] }, 0],
+							"metric": { "kind": "measured", "value": 0.4, "limiters": ["weekly"] }
+						},
+						{
+							"model": "quota-1/sonnet-test",
+							"index": 1,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "available",
+								"ageMs": 0,
+								"expiresAt": 1893456300000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 20,
+									"remaining": 0.8,
+									"resetAt": 1893459600000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": {
+								"kind": "measured",
+								"score": 0.8,
+								"window": "weekly",
+								"roundoff": 8.881784197001252e-16
+							},
+							"tuple": [{ "kind": "measured", "value": 0.8, "limiters": ["weekly"] }, 1],
+							"metric": { "kind": "measured", "value": 0.8, "limiters": ["weekly"] }
+						}
+					],
+					"chosen": "quota-1/sonnet-test",
+					"emptyReason": null,
+					"recheckAt": null
+				},
+				"candidates": [
+					{
+						"model": "quota-0/sonnet-test",
+						"quota": { "kind": "measured", "score": 0.4, "window": "weekly" },
+						"spread": { "value": 0.4, "base": 0.4, "factor": 1 },
+						"ageMs": 0
+					},
+					{
+						"model": "quota-1/sonnet-test",
+						"quota": { "kind": "measured", "score": 0.8, "window": "weekly" },
+						"spread": { "value": 0.8, "base": 0.8, "factor": 1 },
+						"ageMs": 0
+					}
+				],
+				"blocked": [],
+				"cause": { "kind": "ranked-first" }
+			},
+			"lexicographic": {
+				"at": 1893456000000,
+				"profile": "simulation",
+				"strategy": "lexicographic",
+				"reason": "user",
+				"chosen": "quota-1/sonnet-test",
+				"version": 1,
+				"evaluation": {
+					"version": 1,
+					"policy": {
+						"version": 1,
+						"by": [
+							{ "metric": "remaining", "window": { "name": "weekly" }, "direction": "desc" },
+							{ "metric": "chain-index", "direction": "asc" }
+						],
+						"stickiness": "continuation",
+						"switchMargin": 0.1
+					},
+					"at": 1893456000000,
+					"reason": "user",
+					"caller": "unknown",
+					"forecast": false,
+					"previous": null,
+					"override": "none",
+					"tieBreak": "chain-index asc",
+					"members": [
+						{
+							"model": "quota-0/sonnet-test",
+							"index": 0,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "available",
+								"ageMs": 0,
+								"expiresAt": 1893456300000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 60,
+									"remaining": 0.4,
+									"resetAt": 1893456060000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": {
+								"kind": "measured",
+								"score": 0.4,
+								"window": "weekly",
+								"roundoff": 8.881784197001252e-16
+							},
+							"tuple": [{ "kind": "measured", "value": 0.4, "limiters": ["weekly"] }, 0],
+							"metric": { "kind": "measured", "value": 0.4, "limiters": ["weekly"] }
+						},
+						{
+							"model": "quota-1/sonnet-test",
+							"index": 1,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "available",
+								"ageMs": 0,
+								"expiresAt": 1893456300000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 20,
+									"remaining": 0.8,
+									"resetAt": 1893459600000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": {
+								"kind": "measured",
+								"score": 0.8,
+								"window": "weekly",
+								"roundoff": 8.881784197001252e-16
+							},
+							"tuple": [{ "kind": "measured", "value": 0.8, "limiters": ["weekly"] }, 1],
+							"metric": { "kind": "measured", "value": 0.8, "limiters": ["weekly"] }
+						}
+					],
+					"chosen": "quota-1/sonnet-test",
+					"emptyReason": null,
+					"recheckAt": null
+				},
+				"candidates": [
+					{
+						"model": "quota-0/sonnet-test",
+						"quota": { "kind": "measured", "score": 0.4, "window": "weekly" },
+						"ageMs": 0
+					},
+					{
+						"model": "quota-1/sonnet-test",
+						"quota": { "kind": "measured", "score": 0.8, "window": "weekly" },
+						"ageMs": 0
+					}
+				],
+				"blocked": [],
+				"cause": { "kind": "ranked-first" }
+			}
+		}
 	},
 	{
 		"at": 1893456060000,
@@ -41,7 +563,492 @@
 				"expiresAt": 1893456360000,
 				"windows": [{ "name": "weekly", "scope": "provider", "usedPercent": 90, "resetAt": 1893459600000 }]
 			}
-		]
+		],
+		"decisions": {
+			"ordered": {
+				"at": 1893456060000,
+				"profile": "simulation",
+				"strategy": "ordered",
+				"reason": "continuation",
+				"chosen": "quota-1/sonnet-test",
+				"candidates": [],
+				"blocked": [],
+				"cause": { "kind": "kept", "by": "continuation" }
+			},
+			"balanced": {
+				"at": 1893456060000,
+				"profile": "simulation",
+				"strategy": "balanced",
+				"reason": "continuation",
+				"chosen": "quota-1/sonnet-test",
+				"candidates": [],
+				"blocked": [],
+				"cause": { "kind": "kept", "by": "continuation" }
+			},
+			"strict-priority": {
+				"at": 1893456060000,
+				"profile": "simulation",
+				"strategy": "strict-priority",
+				"reason": "continuation",
+				"chosen": "quota-0/sonnet-test",
+				"version": 1,
+				"evaluation": {
+					"version": 1,
+					"policy": {
+						"version": 1,
+						"by": [{ "metric": "chain-index", "direction": "asc" }],
+						"stickiness": "none",
+						"switchMargin": 0
+					},
+					"at": 1893456060000,
+					"reason": "continuation",
+					"caller": "unknown",
+					"forecast": false,
+					"previous": "quota-1/sonnet-test",
+					"override": "none",
+					"tieBreak": "chain-index asc",
+					"members": [
+						{
+							"model": "quota-0/sonnet-test",
+							"index": 0,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "available",
+								"ageMs": 0,
+								"expiresAt": 1893456360000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 0,
+									"remaining": 1,
+									"resetAt": 1893459660000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": { "kind": "measured", "score": 1, "window": "weekly", "roundoff": 8.881784197001252e-16 },
+							"tuple": [0]
+						},
+						{
+							"model": "quota-1/sonnet-test",
+							"index": 1,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "available",
+								"ageMs": 0,
+								"expiresAt": 1893456360000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 90,
+									"remaining": 0.09999999999999998,
+									"resetAt": 1893459600000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": {
+								"kind": "measured",
+								"score": 0.09999999999999998,
+								"window": "weekly",
+								"roundoff": 8.881784197001252e-16
+							},
+							"tuple": [1]
+						}
+					],
+					"chosen": "quota-0/sonnet-test",
+					"emptyReason": null,
+					"recheckAt": null
+				},
+				"candidates": [
+					{
+						"model": "quota-0/sonnet-test",
+						"quota": { "kind": "measured", "score": 1, "window": "weekly", "roundoff": 8.881784197001252e-16 },
+						"ageMs": 0
+					},
+					{
+						"model": "quota-1/sonnet-test",
+						"quota": {
+							"kind": "measured",
+							"score": 0.09999999999999998,
+							"window": "weekly",
+							"roundoff": 8.881784197001252e-16
+						},
+						"ageMs": 0
+					}
+				],
+				"blocked": [],
+				"cause": { "kind": "switched" }
+			},
+			"remaining-balanced": {
+				"at": 1893456060000,
+				"profile": "simulation",
+				"strategy": "remaining-balanced",
+				"reason": "continuation",
+				"chosen": "quota-1/sonnet-test",
+				"version": 1,
+				"evaluation": {
+					"version": 1,
+					"policy": {
+						"version": 1,
+						"by": [
+							{ "metric": "remaining", "window": "binding", "direction": "desc" },
+							{ "metric": "chain-index", "direction": "asc" }
+						],
+						"stickiness": "continuation",
+						"switchMargin": 0
+					},
+					"at": 1893456060000,
+					"reason": "continuation",
+					"caller": "unknown",
+					"forecast": false,
+					"previous": "quota-1/sonnet-test",
+					"override": "sticky",
+					"tieBreak": "chain-index asc",
+					"members": [
+						{
+							"model": "quota-0/sonnet-test",
+							"index": 0,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "available",
+								"ageMs": 0,
+								"expiresAt": 1893456360000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 0,
+									"remaining": 1,
+									"resetAt": 1893459660000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": { "kind": "measured", "score": 1, "window": "weekly", "roundoff": 8.881784197001252e-16 },
+							"tuple": [{ "kind": "measured", "value": 1, "limiters": ["weekly"] }, 0],
+							"metric": { "kind": "measured", "value": 1, "limiters": ["weekly"] }
+						},
+						{
+							"model": "quota-1/sonnet-test",
+							"index": 1,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "available",
+								"ageMs": 0,
+								"expiresAt": 1893456360000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 90,
+									"remaining": 0.09999999999999998,
+									"resetAt": 1893459600000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": {
+								"kind": "measured",
+								"score": 0.09999999999999998,
+								"window": "weekly",
+								"roundoff": 8.881784197001252e-16
+							},
+							"tuple": [{ "kind": "measured", "value": 0.09999999999999998, "limiters": ["weekly"] }, 1],
+							"metric": { "kind": "measured", "value": 0.09999999999999998, "limiters": ["weekly"] }
+						}
+					],
+					"chosen": "quota-1/sonnet-test",
+					"emptyReason": null,
+					"recheckAt": null
+				},
+				"candidates": [
+					{
+						"model": "quota-0/sonnet-test",
+						"quota": { "kind": "measured", "score": 1, "window": "weekly" },
+						"ageMs": 0
+					},
+					{
+						"model": "quota-1/sonnet-test",
+						"quota": { "kind": "measured", "score": 0.09999999999999998, "window": "weekly" },
+						"ageMs": 0
+					}
+				],
+				"blocked": [],
+				"cause": { "kind": "kept", "by": "continuation" }
+			},
+			"diversity-balanced": {
+				"at": 1893456060000,
+				"profile": "simulation",
+				"strategy": "diversity-balanced",
+				"reason": "continuation",
+				"chosen": "quota-1/sonnet-test",
+				"version": 1,
+				"evaluation": {
+					"version": 1,
+					"policy": {
+						"version": 1,
+						"by": [
+							{ "metric": "diversity-headroom", "direction": "desc" },
+							{ "metric": "chain-index", "direction": "asc" }
+						],
+						"stickiness": "continuation",
+						"switchMargin": 0.2,
+						"halfLifeMs": 300000
+					},
+					"at": 1893456060000,
+					"reason": "continuation",
+					"caller": "unknown",
+					"forecast": false,
+					"previous": "quota-1/sonnet-test",
+					"override": "sticky",
+					"tieBreak": "chain-index asc",
+					"members": [
+						{
+							"model": "quota-0/sonnet-test",
+							"index": 0,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "available",
+								"ageMs": 0,
+								"expiresAt": 1893456360000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 0,
+									"remaining": 1,
+									"resetAt": 1893459660000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": { "kind": "measured", "score": 1, "window": "weekly", "roundoff": 8.881784197001252e-16 },
+							"tuple": [{ "kind": "measured", "value": 1, "limiters": ["weekly"] }, 0],
+							"metric": { "kind": "measured", "value": 1, "limiters": ["weekly"] }
+						},
+						{
+							"model": "quota-1/sonnet-test",
+							"index": 1,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "available",
+								"ageMs": 0,
+								"expiresAt": 1893456360000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 90,
+									"remaining": 0.09999999999999998,
+									"resetAt": 1893459600000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": {
+								"kind": "measured",
+								"score": 0.09999999999999998,
+								"window": "weekly",
+								"roundoff": 8.881784197001252e-16
+							},
+							"tuple": [{ "kind": "measured", "value": 0.09999999999999998, "limiters": ["weekly"] }, 1],
+							"metric": { "kind": "measured", "value": 0.09999999999999998, "limiters": ["weekly"] }
+						}
+					],
+					"chosen": "quota-1/sonnet-test",
+					"emptyReason": null,
+					"recheckAt": null
+				},
+				"candidates": [
+					{
+						"model": "quota-0/sonnet-test",
+						"quota": { "kind": "measured", "score": 1, "window": "weekly" },
+						"spread": { "value": 1, "base": 1, "factor": 1 },
+						"ageMs": 0
+					},
+					{
+						"model": "quota-1/sonnet-test",
+						"quota": { "kind": "measured", "score": 0.09999999999999998, "window": "weekly" },
+						"spread": { "value": 0.09999999999999998, "base": 0.09999999999999998, "factor": 1 },
+						"ageMs": 0
+					}
+				],
+				"blocked": [],
+				"cause": { "kind": "kept", "by": "continuation" }
+			},
+			"lexicographic": {
+				"at": 1893456060000,
+				"profile": "simulation",
+				"strategy": "lexicographic",
+				"reason": "continuation",
+				"chosen": "quota-1/sonnet-test",
+				"version": 1,
+				"evaluation": {
+					"version": 1,
+					"policy": {
+						"version": 1,
+						"by": [
+							{ "metric": "remaining", "window": { "name": "weekly" }, "direction": "desc" },
+							{ "metric": "chain-index", "direction": "asc" }
+						],
+						"stickiness": "continuation",
+						"switchMargin": 0.1
+					},
+					"at": 1893456060000,
+					"reason": "continuation",
+					"caller": "unknown",
+					"forecast": false,
+					"previous": "quota-1/sonnet-test",
+					"override": "sticky",
+					"tieBreak": "chain-index asc",
+					"members": [
+						{
+							"model": "quota-0/sonnet-test",
+							"index": 0,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "available",
+								"ageMs": 0,
+								"expiresAt": 1893456360000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 0,
+									"remaining": 1,
+									"resetAt": 1893459660000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": { "kind": "measured", "score": 1, "window": "weekly", "roundoff": 8.881784197001252e-16 },
+							"tuple": [{ "kind": "measured", "value": 1, "limiters": ["weekly"] }, 0],
+							"metric": { "kind": "measured", "value": 1, "limiters": ["weekly"] }
+						},
+						{
+							"model": "quota-1/sonnet-test",
+							"index": 1,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "available",
+								"ageMs": 0,
+								"expiresAt": 1893456360000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 90,
+									"remaining": 0.09999999999999998,
+									"resetAt": 1893459600000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": {
+								"kind": "measured",
+								"score": 0.09999999999999998,
+								"window": "weekly",
+								"roundoff": 8.881784197001252e-16
+							},
+							"tuple": [{ "kind": "measured", "value": 0.09999999999999998, "limiters": ["weekly"] }, 1],
+							"metric": { "kind": "measured", "value": 0.09999999999999998, "limiters": ["weekly"] }
+						}
+					],
+					"chosen": "quota-1/sonnet-test",
+					"emptyReason": null,
+					"recheckAt": null
+				},
+				"candidates": [
+					{
+						"model": "quota-0/sonnet-test",
+						"quota": { "kind": "measured", "score": 1, "window": "weekly" },
+						"ageMs": 0
+					},
+					{
+						"model": "quota-1/sonnet-test",
+						"quota": { "kind": "measured", "score": 0.09999999999999998, "window": "weekly" },
+						"ageMs": 0
+					}
+				],
+				"blocked": [],
+				"cause": { "kind": "kept", "by": "continuation" }
+			}
+		}
 	},
 	{
 		"at": 1893456960001,
@@ -62,6 +1069,395 @@
 				"expiresAt": 1893457260001,
 				"windows": []
 			}
-		]
+		],
+		"decisions": {
+			"balanced": {
+				"at": 1893456960001,
+				"profile": "simulation",
+				"strategy": "balanced",
+				"reason": "direct",
+				"chosen": "quota-1/sonnet-test",
+				"candidates": [],
+				"blocked": [],
+				"cause": { "kind": "kept", "by": "direct" }
+			},
+			"ordered": {
+				"at": 1893456960001,
+				"profile": "simulation",
+				"strategy": "ordered",
+				"reason": "direct",
+				"chosen": "quota-0/sonnet-test",
+				"candidates": [
+					{ "model": "quota-0/sonnet-test", "quota": { "kind": "fallback", "reason": "usage stale" }, "ageMs": 900001 },
+					{ "model": "quota-1/sonnet-test", "quota": { "kind": "fallback", "reason": "usage unavailable" }, "ageMs": 0 }
+				],
+				"blocked": [],
+				"cause": { "kind": "switched" }
+			},
+			"strict-priority": {
+				"at": 1893456960001,
+				"profile": "simulation",
+				"strategy": "strict-priority",
+				"reason": "direct",
+				"chosen": "quota-0/sonnet-test",
+				"version": 1,
+				"evaluation": {
+					"version": 1,
+					"policy": {
+						"version": 1,
+						"by": [{ "metric": "chain-index", "direction": "asc" }],
+						"stickiness": "none",
+						"switchMargin": 0
+					},
+					"at": 1893456960001,
+					"reason": "direct",
+					"caller": "unknown",
+					"forecast": false,
+					"previous": "quota-1/sonnet-test",
+					"override": "none",
+					"tieBreak": "chain-index asc",
+					"members": [
+						{
+							"model": "quota-0/sonnet-test",
+							"index": 0,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "stale",
+								"ageMs": 900001,
+								"expiresAt": 1893456360000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 0,
+									"remaining": 1,
+									"resetAt": 1893459660000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": { "kind": "fallback", "reason": "usage stale" },
+							"tuple": [0]
+						},
+						{
+							"model": "quota-1/sonnet-test",
+							"index": 1,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "unavailable",
+								"ageMs": 0,
+								"expiresAt": 1893457260001,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [],
+							"legacyScore": { "kind": "fallback", "reason": "usage unavailable" },
+							"tuple": [1]
+						}
+					],
+					"chosen": "quota-0/sonnet-test",
+					"emptyReason": null,
+					"recheckAt": null
+				},
+				"candidates": [
+					{ "model": "quota-0/sonnet-test", "quota": { "kind": "fallback", "reason": "usage stale" }, "ageMs": 900001 },
+					{ "model": "quota-1/sonnet-test", "quota": { "kind": "fallback", "reason": "usage unavailable" }, "ageMs": 0 }
+				],
+				"blocked": [],
+				"cause": { "kind": "switched" }
+			},
+			"remaining-balanced": {
+				"at": 1893456960001,
+				"profile": "simulation",
+				"strategy": "remaining-balanced",
+				"reason": "direct",
+				"chosen": "quota-0/sonnet-test",
+				"version": 1,
+				"evaluation": {
+					"version": 1,
+					"policy": {
+						"version": 1,
+						"by": [
+							{ "metric": "remaining", "window": "binding", "direction": "desc" },
+							{ "metric": "chain-index", "direction": "asc" }
+						],
+						"stickiness": "continuation",
+						"switchMargin": 0
+					},
+					"at": 1893456960001,
+					"reason": "direct",
+					"caller": "unknown",
+					"forecast": false,
+					"previous": "quota-1/sonnet-test",
+					"override": "none",
+					"tieBreak": "chain-index asc",
+					"members": [
+						{
+							"model": "quota-0/sonnet-test",
+							"index": 0,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "stale",
+								"ageMs": 900001,
+								"expiresAt": 1893456360000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 0,
+									"remaining": 1,
+									"resetAt": 1893459660000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": { "kind": "fallback", "reason": "usage stale" },
+							"tuple": [{ "kind": "unknown", "reason": "usage stale" }, 0],
+							"metric": { "kind": "unknown", "reason": "usage stale" }
+						},
+						{
+							"model": "quota-1/sonnet-test",
+							"index": 1,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "unavailable",
+								"ageMs": 0,
+								"expiresAt": 1893457260001,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [],
+							"legacyScore": { "kind": "fallback", "reason": "usage unavailable" },
+							"tuple": [{ "kind": "unknown", "reason": "usage unavailable" }, 1],
+							"metric": { "kind": "unknown", "reason": "usage unavailable" }
+						}
+					],
+					"chosen": "quota-0/sonnet-test",
+					"emptyReason": null,
+					"recheckAt": null
+				},
+				"candidates": [
+					{ "model": "quota-0/sonnet-test", "quota": { "kind": "fallback", "reason": "usage stale" }, "ageMs": 900001 },
+					{ "model": "quota-1/sonnet-test", "quota": { "kind": "fallback", "reason": "usage unavailable" }, "ageMs": 0 }
+				],
+				"blocked": [],
+				"cause": { "kind": "switched" }
+			},
+			"diversity-balanced": {
+				"at": 1893456960001,
+				"profile": "simulation",
+				"strategy": "diversity-balanced",
+				"reason": "direct",
+				"chosen": "quota-0/sonnet-test",
+				"version": 1,
+				"evaluation": {
+					"version": 1,
+					"policy": {
+						"version": 1,
+						"by": [
+							{ "metric": "diversity-headroom", "direction": "desc" },
+							{ "metric": "chain-index", "direction": "asc" }
+						],
+						"stickiness": "continuation",
+						"switchMargin": 0.2,
+						"halfLifeMs": 300000
+					},
+					"at": 1893456960001,
+					"reason": "direct",
+					"caller": "unknown",
+					"forecast": false,
+					"previous": "quota-1/sonnet-test",
+					"override": "none",
+					"tieBreak": "chain-index asc",
+					"members": [
+						{
+							"model": "quota-0/sonnet-test",
+							"index": 0,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "stale",
+								"ageMs": 900001,
+								"expiresAt": 1893456360000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 0,
+									"remaining": 1,
+									"resetAt": 1893459660000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": { "kind": "fallback", "reason": "usage stale" },
+							"tuple": [{ "kind": "unknown", "reason": "usage stale" }, 0],
+							"metric": { "kind": "unknown", "reason": "usage stale" }
+						},
+						{
+							"model": "quota-1/sonnet-test",
+							"index": 1,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "unavailable",
+								"ageMs": 0,
+								"expiresAt": 1893457260001,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [],
+							"legacyScore": { "kind": "fallback", "reason": "usage unavailable" },
+							"tuple": [{ "kind": "unknown", "reason": "usage unavailable" }, 1],
+							"metric": { "kind": "unknown", "reason": "usage unavailable" }
+						}
+					],
+					"chosen": "quota-0/sonnet-test",
+					"emptyReason": null,
+					"recheckAt": null
+				},
+				"candidates": [
+					{ "model": "quota-0/sonnet-test", "quota": { "kind": "fallback", "reason": "usage stale" }, "ageMs": 900001 },
+					{ "model": "quota-1/sonnet-test", "quota": { "kind": "fallback", "reason": "usage unavailable" }, "ageMs": 0 }
+				],
+				"blocked": [],
+				"cause": { "kind": "switched" }
+			},
+			"lexicographic": {
+				"at": 1893456960001,
+				"profile": "simulation",
+				"strategy": "lexicographic",
+				"reason": "direct",
+				"chosen": "quota-0/sonnet-test",
+				"version": 1,
+				"evaluation": {
+					"version": 1,
+					"policy": {
+						"version": 1,
+						"by": [
+							{ "metric": "remaining", "window": { "name": "weekly" }, "direction": "desc" },
+							{ "metric": "chain-index", "direction": "asc" }
+						],
+						"stickiness": "continuation",
+						"switchMargin": 0.1
+					},
+					"at": 1893456960001,
+					"reason": "direct",
+					"caller": "unknown",
+					"forecast": false,
+					"previous": "quota-1/sonnet-test",
+					"override": "none",
+					"tieBreak": "chain-index asc",
+					"members": [
+						{
+							"model": "quota-0/sonnet-test",
+							"index": 0,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "stale",
+								"ageMs": 900001,
+								"expiresAt": 1893456360000,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [
+								{
+									"name": "weekly",
+									"scope": "provider",
+									"usedPercent": 0,
+									"remaining": 1,
+									"resetAt": 1893459660000,
+									"durationMs": null,
+									"active": true
+								}
+							],
+							"legacyScore": { "kind": "fallback", "reason": "usage stale" },
+							"tuple": [{ "kind": "unknown", "reason": "usage stale" }, 0],
+							"metric": { "kind": "unknown", "reason": "usage stale" }
+						},
+						{
+							"model": "quota-1/sonnet-test",
+							"index": 1,
+							"filters": [
+								{ "name": "registered-authenticated", "result": { "outcome": "pass" } },
+								{ "name": "confirmed-quota", "result": { "outcome": "pass" } },
+								{ "name": "cached-exhaustion", "result": { "outcome": "pass" } }
+							],
+							"eligible": true,
+							"snapshot": {
+								"status": "unavailable",
+								"ageMs": 0,
+								"expiresAt": 1893457260001,
+								"ttlMs": 300000,
+								"graceMs": 900000,
+								"futureRetrieval": false
+							},
+							"windows": [],
+							"legacyScore": { "kind": "fallback", "reason": "usage unavailable" },
+							"tuple": [{ "kind": "unknown", "reason": "usage unavailable" }, 1],
+							"metric": { "kind": "unknown", "reason": "usage unavailable" }
+						}
+					],
+					"chosen": "quota-0/sonnet-test",
+					"emptyReason": null,
+					"recheckAt": null
+				},
+				"candidates": [
+					{ "model": "quota-0/sonnet-test", "quota": { "kind": "fallback", "reason": "usage stale" }, "ageMs": 900001 },
+					{ "model": "quota-1/sonnet-test", "quota": { "kind": "fallback", "reason": "usage unavailable" }, "ageMs": 0 }
+				],
+				"blocked": [],
+				"cause": { "kind": "switched" }
+			}
+		}
 	}
 ]

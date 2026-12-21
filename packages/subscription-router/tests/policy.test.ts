@@ -1,18 +1,10 @@
 /** Deterministic exhaustive properties over small domains and focused numeric/trust boundaries. */
 import { describe, expect, it } from "vitest";
 import { type Profile, parseConfig } from "../src/config.ts";
-import {
-	compilePolicy,
-	evaluatePolicy,
-	metricScore,
-	remainingMetric as observedMetric,
-	type PolicyContext,
-	type PolicyMember,
-	type PolicyV1,
-	parsePolicy,
-} from "../src/policy.ts";
+import { compilePolicy, metricScore, type PolicyContext, type PolicyV1, parsePolicy } from "../src/policy.ts";
 import { STALE_GRACE_MS } from "../src/selection.ts";
 import { type UsageSnapshot, type UsageWindow, wallFresh } from "../src/usage.ts";
+import { evaluatePolicy, remainingMetric as observedMetric, type PolicyMember } from "./fixtures/hand-stated.ts";
 import { POLICY_CASES } from "./fixtures/policy-cases.ts";
 
 const NOW = 1_800_000_000_000;
@@ -254,17 +246,20 @@ it("remaining maximum, stable ties and zero margin ignore later incumbents on us
 
 it("sticky and positive prompt hysteresis never bypass safety filters and use declared boundaries", () => {
 	const policy: PolicyV1 = { version: 1, kind: "remaining-balanced", switchMargin: 0.2 };
+	// The incumbent's 0.5 holds up to 1.2 * 0.5 plus the 0.01 floor.
 	for (const [challenger, chosen] of [
-		[40.0000001, "p1/sonnet"],
-		[40, "p1/sonnet"],
-		[39.9999999, "p0/sonnet"],
+		[39.0000001, "p1/sonnet"],
+		[39, "p1/sonnet"],
+		[38.9999999, "p0/sonnet"],
 	] as const)
 		expect(
 			evaluate(policy, [member(0, challenger), member(1, 50)], { reason: "user", previous: "p1/sonnet" }).chosen,
 		).toBe(chosen);
 	for (const [a, b, chosen] of [
 		[100, 100, "p1/sonnet"],
-		[99.99999999999999, 100, "p0/sonnet"],
+		// An empty incumbent holds against a challenger under the floor, and yields above it.
+		[99.99999999999999, 100, "p1/sonnet"],
+		[98.9999999, 100, "p0/sonnet"],
 		[99.99999999999999, 99.99999999999999, "p1/sonnet"],
 	] as const)
 		expect(evaluate(policy, [member(0, a), member(1, b)], { reason: "user", previous: "p1/sonnet" }).chosen).toBe(

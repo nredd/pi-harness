@@ -163,6 +163,9 @@
 							"usedPercent": {
 								"type": "number"
 							},
+							"blocks": {
+								"type": "boolean"
+							},
 							"quantity": {
 								"$ref": "#/$defs/quantity"
 							}

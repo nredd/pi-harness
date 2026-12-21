@@ -3,7 +3,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import type { Profile } from "../../src/config.ts";
 import { ProviderDenialLatch } from "../../src/exhaustion.ts";
-import { type RouteEnv, Router } from "../../src/router.ts";
+import { type RouteDecision, type RouteEnv, Router } from "../../src/router.ts";
 import type { UsageSnapshot } from "../../src/usage.ts";
 import { CachedUsage, Clock } from "./router.ts";
 
@@ -15,6 +15,11 @@ export interface ReplayFrame {
 	previous?: number;
 	outsideDebits?: number[];
 	cost?: number;
+	/**
+	 * The `router:decision` entry this frame persisted under each named policy, as recorded when the entry was added.
+	 * `replay` ignores them; `tests/policy-replay.test.ts` recomputes each one.
+	 */
+	decisions?: Record<string, RouteDecision>;
 }
 
 /** One quota unit is a synthetic debit, not a token or a provider billing conversion. */
