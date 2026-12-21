@@ -18,7 +18,7 @@ export const { buildRuntime, validateEagerGraph, validateGeneratedFiles, publish
 		"// @ts-nocheck -- the generated entry uses a .ts extension for Pi's Jiti loader.",
 	].join("\n"),
 	// The quiet row look is owned by compact-tools and bundled, so the archive needs no workspace at runtime.
-	inline: { "@nredd/pi-compact-tools/row": "../compact-tools/src/row.ts" },
+	inline: ["@nredd/pi-compact-tools/row"],
 });
 
 const invokedPath = process.argv[1] ? pathToFileURL(resolve(process.argv[1])).href : undefined;

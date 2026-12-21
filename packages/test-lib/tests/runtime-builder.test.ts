@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, onTestFinished, test } from "vitest";
@@ -12,11 +12,11 @@ interface BuilderOptions {
 	packageRoot: string;
 	temporaryPrefix: string;
 	banner: string;
-	inline?: Record<string, string>;
+	inline?: readonly string[];
 }
 
 /** The builder is plain JavaScript without declarations, so its shape is stated here. */
-async function builderFor(packageRoot: string, inline?: Record<string, string>): Promise<RuntimeBuilder> {
+async function builderFor(packageRoot: string, inline?: readonly string[]): Promise<RuntimeBuilder> {
 	const module = (await import(pathToFileURL(join(import.meta.dirname, "..", "src", "runtime-builder.mjs")).href)) as {
 		createRuntimeBuilder(options: BuilderOptions): RuntimeBuilder;
 	};
@@ -28,16 +28,23 @@ async function builderFor(packageRoot: string, inline?: Record<string, string>):
 	});
 }
 
-test("bundles only the workspace modules named in `inline` and refuses any other file outside the package", async () => {
+test("bundles only the exported workspace specifiers named in `inline` and refuses any other file outside the package", async () => {
 	const workspace = makeTestTempDir("pi-test-lib-builder-", onTestFinished);
 	const root = join(workspace, "consumer");
+	const owner = join(workspace, "owner");
 	const entry = join(root, "src", "index.ts");
 	const built = () => readFileSync(join(root, "dist", "index.ts"), "utf8");
 	mkdirSync(join(root, "src"), { recursive: true });
-	mkdirSync(join(workspace, "owner", "src"), { recursive: true });
-	writeFileSync(join(workspace, "owner", "src", "row.ts"), 'export const row = "shared row";\n');
-	writeFileSync(join(workspace, "owner", "src", "other.ts"), 'export const other = "not shared";\n');
-	const inline = { "@fixture/owner/row": "../owner/src/row.ts" };
+	mkdirSync(join(root, "node_modules", "@fixture"), { recursive: true });
+	mkdirSync(join(owner, "src"), { recursive: true });
+	writeFileSync(
+		join(owner, "package.json"),
+		JSON.stringify({ name: "@fixture/owner", type: "module", exports: { "./row": "./src/row.ts" } }),
+	);
+	writeFileSync(join(owner, "src", "row.ts"), 'export const row = "shared row";\n');
+	writeFileSync(join(owner, "src", "other.ts"), 'export const other = "not shared";\n');
+	symlinkSync(owner, join(root, "node_modules", "@fixture", "owner"), "dir");
+	const inline = ["@fixture/owner/row"];
 
 	writeFileSync(
 		entry,
@@ -48,6 +55,10 @@ test("bundles only the workspace modules named in `inline` and refuses any other
 	expect(built()).not.toContain("@fixture/owner");
 	// A package that is not named stays external.
 	expect(built()).toContain('from "@fixture/peer"');
+
+	// A subpath missing from the owner's `exports` map is refused even if named in `inline`.
+	writeFileSync(entry, 'export { other } from "@fixture/owner/other";\n');
+	await expect((await builderFor(root, ["@fixture/owner/other"])).buildRuntime()).rejects.toThrow();
 
 	// A sibling file the option does not name is refused, and the earlier output stays in place.
 	writeFileSync(
