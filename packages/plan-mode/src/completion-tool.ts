@@ -121,6 +121,19 @@ function completionRowState(context?: ToolRenderContext): PlanCompletionRowState
 	return planRowState<PlanCompletionRowState>(COMPLETION_ROW_STATE, context);
 }
 
+/** True only when a Plan completion tool row is quiet (not expanded, error, or export snapshot). */
+export function isQuietPlanCompletionJoinable(context: {
+	isError: boolean;
+	expanded?: boolean;
+	state?: unknown;
+}): boolean {
+	const rowState =
+		typeof context.state === "object" && context.state !== null
+			? (context.state as Record<symbol, PlanCompletionRowState | undefined>)[COMPLETION_ROW_STATE]
+			: undefined;
+	return isQuietPlanRow(Boolean(context.expanded), Boolean(rowState?.exportSnapshot), context);
+}
+
 export function planModeCompletionMarkdown(result: PlanModeCompletionRenderResult) {
 	const content = result.content
 		.filter((block) => block.type === "text" && typeof block.text === "string")

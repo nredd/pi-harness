@@ -142,6 +142,24 @@ test("real compact-tools + subagents + plan-mode: quiet Agent with completion jo
 	if (!host) throw new Error("host");
 	const replaySlice = transcriptSlice(visibleLines(host), "go joined", "DONE-JOINED");
 	expect(replaySlice).toEqual(liveSlice);
+
+	// Under ctrl+o (expanded), Agent is no longer quiet and leaves the block, rendering standalone.
+	host.input("\x0f");
+	await host.settle();
+	const expandedSlice = transcriptSlice(visibleLines(host), "go joined", "DONE-JOINED");
+	const expandedAgentIdx = expandedSlice.findIndex((line) => line.includes("▾") && line.includes("scan-bg"));
+	expect(expandedAgentIdx).toBeGreaterThan(0);
+	expect(expandedSlice[expandedAgentIdx - 1]).toBe("");
+	const expandedReadBIdx = expandedSlice.findIndex(
+		(line, idx) => idx > expandedAgentIdx && line.toLowerCase().includes("read b.txt"),
+	);
+	expect(expandedReadBIdx).toBeGreaterThan(expandedAgentIdx);
+	expect(expandedSlice[expandedReadBIdx - 1]).toBe("");
+
+	// Collapsing back with ctrl+o restores the joined quiet block.
+	host.input("\x0f");
+	await host.settle();
+	expect(transcriptSlice(visibleLines(host), "go joined", "DONE-JOINED")).toEqual(liveSlice);
 });
 
 test("real compact-tools + subagents + plan-mode: failed Agent detaches with blank before it and matches reload", async () => {
@@ -244,6 +262,14 @@ test("real compact-tools + subagents + plan-mode: quiet Plan tool joins the comp
 	const run = h.session.prompt("go plan");
 	await questionStarted.promise;
 	await host.settle();
+
+	// While awaiting the user's answer, plan_mode_question is NOT a block member: a blank line separates it from Read a.txt.
+	const pendingLines = visibleLines(host);
+	const pendingReadAIdx = pendingLines.findIndex((line) => line.includes("Read a.txt"));
+	expect(pendingReadAIdx).toBeGreaterThan(0);
+	expect(pendingLines[pendingReadAIdx + 1]).toBe("");
+	expect(pendingLines[pendingReadAIdx + 2]).toContain("plan question");
+
 	host.input("\r");
 	await host.settle();
 	host.input("\r");

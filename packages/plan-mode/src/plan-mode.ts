@@ -26,6 +26,7 @@ import {
 	EXIT_PLAN_MODE_TOOL_NAME,
 	extractReplanTriggers,
 	formatPlanReviewPrompt,
+	isQuietPlanCompletionJoinable,
 	normalizePlanModeCompletion,
 	normalizePlanReviewRequest,
 	PLAN_MODE_COMPLETE_PARAMS,
@@ -93,6 +94,7 @@ import {
 } from "./presentation.ts";
 import {
 	answerPlanModeQuestions,
+	isQuietPlanQuestionJoinable,
 	isReproposalConfirmed,
 	normalizePlanModeQuestionParams,
 	PLAN_MODE_QUESTION_PARAMS,
@@ -129,6 +131,7 @@ import {
 } from "./state.ts";
 import { planModeToolAvailability } from "./tool-availability.ts";
 import { canSelectToolInPlanMode, classifyPlanModeTool } from "./tool-policy.ts";
+import { isQuietPlanRow } from "./tool-row.ts";
 import {
 	compareTools,
 	filterAvailableSelectedToolNames,
@@ -144,9 +147,9 @@ const STEPS_CHANGED_EVENT = "pi-harness:steps:v1:changed";
  * Channel queried by compact-tools to discover custom-rendered tools whose quiet rows can join a
  * painted activity block. Copied verbatim per package to preserve package independence.
  */
-const BLOCK_ROWS_QUERY_EVENT = "pi-harness:block-rows:v1:query";
+export const BLOCK_ROWS_QUERY_EVENT = "pi-harness:block-rows:v1:query";
 
-interface BlockRowJoinContext {
+export interface BlockRowJoinContext {
 	toolName: string;
 	toolCallId?: string;
 	args?: unknown;
@@ -157,7 +160,7 @@ interface BlockRowJoinContext {
 	state?: unknown;
 }
 
-type BlockRowJoinable = (context: BlockRowJoinContext) => boolean;
+export type BlockRowJoinable = (context: BlockRowJoinContext) => boolean;
 
 interface BlockRowsQuery {
 	version: 1;
@@ -396,11 +399,12 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 
 	const unwatchBlockRows = pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
 		if (!isBlockRowsQuery(query)) return;
-		const joinable = (context: { isError: boolean }) => !context.isError;
-		query.register(PLAN_MODE_QUESTION_TOOL_NAME, joinable);
-		query.register(PLAN_MODE_COMPLETE_TOOL_NAME, joinable);
-		query.register(EXIT_PLAN_MODE_TOOL_NAME, joinable);
-		query.register(REQUEST_PLAN_REVIEW_TOOL_NAME, joinable);
+		query.register(PLAN_MODE_QUESTION_TOOL_NAME, isQuietPlanQuestionJoinable);
+		query.register(PLAN_MODE_COMPLETE_TOOL_NAME, isQuietPlanCompletionJoinable);
+		query.register(EXIT_PLAN_MODE_TOOL_NAME, isQuietPlanCompletionJoinable);
+		query.register(REQUEST_PLAN_REVIEW_TOOL_NAME, (context) =>
+			isQuietPlanRow(Boolean(context.expanded), false, context),
+		);
 	});
 
 	pi.events.on(STEPS_CHANGED_EVENT, (payload: unknown) => {

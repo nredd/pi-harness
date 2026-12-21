@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { initTheme } from "@earendil-works/pi-coding-agent";
-import { BLOCK_ROWS_QUERY_EVENT, type BlockRowJoinable } from "@nredd/pi-compact-tools/row";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished, test } from "vitest";
 import { planModeCompleted } from "../src/completion-tool.ts";
 import { FINALIZE_PLAN_PROMPT, RETRY_FINALIZE_PLAN_PROMPT } from "../src/finalization-request.ts";
 import planMode, {
+	BLOCK_ROWS_QUERY_EVENT,
+	type BlockRowJoinable,
 	buildPlanModePrompt,
 	completePlanArguments,
 	extractProposedPlan,
@@ -48,12 +49,107 @@ test("plan-mode answers BLOCK_ROWS_QUERY_EVENT for its four plan tools", () => {
 		register: (toolName: string, joinable: BlockRowJoinable) => registered.set(toolName, joinable),
 	});
 
-	for (const toolName of ["plan_mode_question", "plan_mode_complete", "exit_plan_mode", "request_plan_review"]) {
+	const questionJoinable = registered.get("plan_mode_question");
+	assert.ok(questionJoinable, "expected plan_mode_question to register");
+	// Pending / awaiting user input is NOT quiet.
+	assert.equal(questionJoinable({ toolName: "plan_mode_question", isError: false }), false);
+	assert.equal(questionJoinable({ toolName: "plan_mode_question", isError: false, isPartial: true }), false);
+	assert.equal(
+		questionJoinable({
+			toolName: "plan_mode_question",
+			isError: false,
+			isPartial: true,
+			result: { details: {} },
+		}),
+		false,
+	);
+	// Answered / settled and collapsed without error IS quiet.
+	assert.equal(
+		questionJoinable({
+			toolName: "plan_mode_question",
+			isError: false,
+			isPartial: false,
+			expanded: false,
+			result: { details: { cancelled: false, answers: [] } },
+		}),
+		true,
+	);
+	// Expanded, errored, or export snapshot is NOT quiet.
+	assert.equal(
+		questionJoinable({
+			toolName: "plan_mode_question",
+			isError: false,
+			isPartial: false,
+			expanded: true,
+			result: { details: { cancelled: false, answers: [] } },
+		}),
+		false,
+	);
+	assert.equal(
+		questionJoinable({
+			toolName: "plan_mode_question",
+			isError: true,
+			isPartial: false,
+			result: { details: {} },
+		}),
+		false,
+	);
+	const questionTool = mock.tools.get("plan_mode_question");
+	const questionExportState: Record<symbol, unknown> = {};
+	questionTool?.renderCall?.(
+		{ questions: [{ header: "Scope" }] },
+		undefined as never,
+		{
+			state: questionExportState,
+			expanded: false,
+			isError: false,
+			isPartial: true,
+			executionStarted: true,
+			argsComplete: true,
+		} as never,
+	);
+	assert.equal(
+		questionJoinable({
+			toolName: "plan_mode_question",
+			isError: false,
+			isPartial: false,
+			result: { details: {} },
+			state: questionExportState,
+		}),
+		false,
+	);
+
+	for (const toolName of ["plan_mode_complete", "exit_plan_mode", "request_plan_review"]) {
 		const joinable = registered.get(toolName);
 		assert.ok(joinable, `expected ${toolName} to register`);
 		assert.equal(joinable({ toolName, isError: false }), true);
+		assert.equal(joinable({ toolName, isError: false, expanded: false }), true);
+		assert.equal(joinable({ toolName, isError: false, expanded: true }), false);
 		assert.equal(joinable({ toolName, isError: true }), false);
 	}
+
+	const completeTool = mock.tools.get("plan_mode_complete");
+	const completeExportState: Record<symbol, unknown> = {};
+	completeTool?.renderCall?.(
+		{ plan: "# Plan" },
+		undefined as never,
+		{
+			state: completeExportState,
+			expanded: false,
+			isError: false,
+			isPartial: true,
+			executionStarted: true,
+			argsComplete: true,
+		} as never,
+	);
+	assert.equal(
+		registered.get("plan_mode_complete")?.({
+			toolName: "plan_mode_complete",
+			isError: false,
+			state: completeExportState,
+		}),
+		false,
+	);
 });
 
 test("non-interactive Plan routes do not load interactive UI", async () => {
