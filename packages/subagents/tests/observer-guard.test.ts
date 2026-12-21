@@ -80,7 +80,7 @@ describe("observer isolation", () => {
 	});
 
 	it("logs a real observer defect once, and does not kill the run", async () => {
-		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		const log = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		const { thrown, record } = await run(
 			() => {},
 			() => {
@@ -99,7 +99,7 @@ describe("observer isolation", () => {
 	});
 
 	it("logs a compaction observer defect too", async () => {
-		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		const log = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		const { thrown } = await run(
 			() => {
 				throw new Error("boom");

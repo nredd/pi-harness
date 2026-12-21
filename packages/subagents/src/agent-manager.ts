@@ -703,7 +703,10 @@ function guardObserver<A extends unknown[]>(
 		} catch (error) {
 			if (isStaleCtxError(error) || logged) return;
 			logged = true;
-			console.error(`pi-subagents: ${name} observer failed; further failures are not logged`, error);
+			emitDiagnostic(`${name} observer failed; further failures are not logged: ${errorMessage(error)}`, {
+				level: "error",
+				dedupe: false,
+			});
 		}
 	};
 }

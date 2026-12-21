@@ -264,7 +264,6 @@ import {
 	agentRowSummary,
 	deferredRow,
 	formatInteractionIdentity,
-	isFailedAgentRow,
 	isFailedAgentStatus,
 	isQuietAgentRow,
 	isRejectedDispatch,
@@ -666,6 +665,20 @@ export { FOREIGN_WORKFLOW_TOOL_NAMES, WORKFLOW_ENTRY_TYPE, type WorkflowEntryDat
 /** Statuses the Agent row has a rendering for. */
 const AGENT_ROW_STATUSES = new Set(["running", "background", "completed", "steered", "aborted", "stopped", "error"]);
 
+/** Narrow untrusted tool details and compute whether the Agent row is in a failed state. */
+function resolveAgentRowState(
+	given: unknown,
+	isError: boolean,
+	live: AgentRowLive,
+): { details: AgentDetails | undefined; failed: boolean } {
+	const candidate = given as Partial<AgentDetails> | undefined;
+	const details =
+		!isError && candidate?.status !== undefined && AGENT_ROW_STATUSES.has(candidate.status)
+			? (candidate as AgentDetails)
+			: undefined;
+	return { details, failed: isError || isFailedAgentStatus(details, live) };
+}
+
 /** Shared render state passed between `Agent.renderCall` and `Agent.renderResult`. */
 interface AgentRowState {
 	agentRowDetails?: AgentDetails;
@@ -759,13 +772,10 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	const unwatchBlockRows = pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
 		if (!isBlockRowsQuery(query)) return;
 		query.register("Agent", (context) => {
-			if (context.isError) return false;
 			const state = context.state as AgentRowState | undefined;
 			if (state?.exportSnapshot) return false;
-			const given = (context.result?.details ?? state?.agentRowDetails) as Partial<AgentDetails> | undefined;
-			const details =
-				given?.status !== undefined && AGENT_ROW_STATUSES.has(given.status) ? (given as AgentDetails) : undefined;
-			return !isFailedAgentStatus(details, agentRowLive);
+			return !resolveAgentRowState(context.result?.details ?? state?.agentRowDetails, context.isError, agentRowLive)
+				.failed;
 		});
 	});
 
@@ -2167,7 +2177,10 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				try {
 					spoolDetached(sessionFile, { id: nanoid(8), ...spooled, evicted, tombstones });
 				} catch {
-					console.error("[pi-subagents] Could not spool held completion notices; results remain in their transcripts.");
+					emitDiagnostic("Could not spool held completion notices; results remain in their transcripts.", {
+						level: "error",
+						dedupe: false,
+					});
 				}
 			}
 		}
@@ -2997,7 +3010,7 @@ Terse command-style prompts produce shallow, generic work.
 			// run failed, and with it the whole look of the row, is read when the row is drawn.
 			return deferredRow(() => {
 				const details = state?.agentRowDetails;
-				const failed = context.isError || isFailedAgentRow(details, agentRowLive, theme);
+				const failed = context.isError || isFailedAgentStatus(details, agentRowLive);
 				const bgToken = agentRowBgToken({ isPartial: context.isPartial, isError: failed });
 				const quiet = !exportSnapshot && isQuietAgentRow({ expanded: context.expanded, isError: failed });
 				const tinted = !exportSnapshot && !quiet;
@@ -3051,17 +3064,13 @@ Terse command-style prompts produce shallow, generic work.
 			// details: {} }` with isError set, and a refused dispatch carries no run at all:
 			// those show the reason instead of an invented status (#199). So does anything else
 			// ("queued", or a status added later): raw text beats guessing at one.
-			const details =
-				!renderContext.isError && given?.status !== undefined && AGENT_ROW_STATUSES.has(given.status)
-					? (given as AgentDetails)
-					: undefined;
+			const { details, failed } = resolveAgentRowState(given, renderContext.isError, agentRowLive);
 			const state = renderContext.state as AgentRowState | undefined;
 			if (state) {
 				state.agentRowDetails = details;
 				state.rejected = !renderContext.isError && isRejectedDispatch(given);
 				state.summaryPainted = false;
 			}
-			const failed = renderContext.isError || isFailedAgentRow(details, agentRowLive, theme);
 			const wrapResult = (inner: Text | AgentResultView) =>
 				state?.exportSnapshot
 					? inner

@@ -1148,11 +1148,11 @@ describe("index retained lifecycle callbacks", () => {
 		const dir = detachedDir(sessionFile);
 		rmSync(dir, { recursive: true });
 		writeFileSync(dir, "private spool blocker");
-		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const error = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			await shutdown(bound, "reload");
 			expect(error).toHaveBeenCalledWith(
-				"[pi-subagents] Could not spool held completion notices; results remain in their transcripts.",
+				"[pi-subagents] Could not spool held completion notices; results remain in their transcripts.\n",
 			);
 			expect(readFileSync(output, "utf8")).toContain("private recoverable transcript");
 			expect(readFileSync(dir, "utf8")).toBe("private spool blocker");
