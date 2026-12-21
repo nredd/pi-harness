@@ -66,6 +66,8 @@ const ALL: Case[] = [
 	{ name: "git_worktree_add", args: { branch: "-bad" } },
 	{ name: "git_worktree_remove", args: { path: "/nonexistent-r2" } },
 	{ name: "gh_api", args: { path: "repos/synthetic/synthetic" } },
+	{ name: "gh_issue_list", args: { repo: "synthetic/synthetic" } },
+	{ name: "gh_pr_list", args: { repo: "synthetic/synthetic" } },
 	{ name: "gh_issue_view", args: { number: 1, repo: "synthetic/synthetic" } },
 	{ name: "gh_pr_view", args: { number: 1, repo: "synthetic/synthetic" } },
 	{ name: "gh_pr_diff", args: { number: 1, repo: "synthetic/synthetic" } },
