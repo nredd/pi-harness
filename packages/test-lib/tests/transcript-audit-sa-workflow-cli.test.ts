@@ -4,6 +4,8 @@ import { join, resolve } from "node:path";
 import { expect, test } from "vitest";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 
+const repoRoot = resolve(import.meta.dirname, "../../..");
+
 test("stock CLI accepts --subagents-workflow-file and records a detached no-agent workflow", {
 	timeout: 20_000,
 }, async ({ onTestFinished }) => {
@@ -21,7 +23,7 @@ test("stock CLI accepts --subagents-workflow-file and records a detached no-agen
 	const child = spawn(
 		process.execPath,
 		[
-			resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js"),
+			resolve(repoRoot, "node_modules/@earendil-works/pi-coding-agent/dist/cli.js"),
 			"--mode",
 			"rpc",
 			"--no-extensions",
@@ -39,7 +41,7 @@ test("stock CLI accepts --subagents-workflow-file and records a detached no-agen
 			"--api-key",
 			"synthetic",
 			"-e",
-			resolve("packages/subagents/src/index.ts"),
+			resolve(repoRoot, "packages/subagents/src/index.ts"),
 			"--subagents-workflow-file=flow.js",
 		],
 		{

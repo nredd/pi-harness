@@ -4,12 +4,14 @@ import { join, resolve } from "node:path";
 import { expect, test } from "vitest";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 
+const repoRoot = resolve(import.meta.dirname, "../../..");
+
 test("RPC delivers a goal error as a UI event but not in the next model request", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-k4-rpc-", onTestFinished);
 	const outgoing = join(root, "outgoing.json");
-	const extension = resolve("packages/session-kit/src/index.ts");
-	const config = resolve("packages/session-kit/src/config.ts");
-	const harness = resolve("packages/test-lib/src/harness.ts");
+	const extension = resolve(repoRoot, "packages/session-kit/src/index.ts");
+	const config = resolve(repoRoot, "packages/session-kit/src/config.ts");
+	const harness = resolve(repoRoot, "packages/test-lib/src/harness.ts");
 	const program = `
 import { writeFileSync } from "node:fs";
 import { SessionManager, runRpcMode } from "@earendil-works/pi-coding-agent";
