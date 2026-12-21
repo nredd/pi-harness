@@ -820,7 +820,7 @@ See [Planning and implementation](#-planning-and-implementation) for the first-r
 
 ### Ready-plan approval
 
-After a valid standalone `plan_mode_complete` call, or an accepted legacy completion, the ready-plan chooser opens once when the run is idle and has no queued messages. It does not open for incomplete prose, cancellation, session replacement, reload, supersession, or exit.
+After a valid standalone `plan_mode_complete` call, or an accepted legacy completion, the ready-plan chooser opens once when the run is idle and has no queued messages. It does not open for incomplete prose, cancellation, session replacement, reload, supersession, or exit. Opening a newer ready-plan chooser closes the previous presentation.
 
 The fullscreen chooser has no policy or reinjection copy. It lists `Show latest proposed plan`, `Implement here`, `Start fresh and implement`, `Export plan…`, `Edit plan…`, `Save for later`, `Stay in Plan mode`, and `Discard plan and exit` one per row at every width, numbered 1 to 8, with a blank row between the review, implement, keep and stay groups and another before `Discard plan and exit`, which stands alone. The first action shows the plan for review, and the selected row is marked `›` in the accent color. Use up, down or Tab to select and Enter or Space to confirm, or press a row's digit to run it. Escape runs `Stay in Plan mode` (the plan is kept and Plan mode stays active); Ctrl+G runs `Edit plan…`. The heading names those keys. Ctrl+C closes the chooser with no action, and you can click anywhere on a row. Only `Discard plan and exit` discards the plan: its row turns the error color when selected, and its digit selects it without running it, so discarding always takes a confirm or a click.
 
