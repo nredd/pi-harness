@@ -2553,7 +2553,13 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		// reported would repeat it word for word. An agent that was not pending then is news.
 		const news = pending.ids.some((id) => !reportedPending.has(id));
 		reportedPending = new Set(pending.ids);
-		if (news) currentCtx?.ui.notify(formatOwnedPendingNotice(pending), pending.notifying > 0 ? "info" : "warning");
+		if (news) {
+			emitDiagnostic(formatOwnedPendingNotice(pending), {
+				level: pending.notifying > 0 ? "info" : "warning",
+				ctx: currentCtx,
+				dedupe: false,
+			});
+		}
 	});
 
 	/** Build the full type list text dynamically from available agents only. */
