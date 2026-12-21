@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import realFs from "node:fs/promises";
 import path from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -50,7 +50,8 @@ function makeValidDiagnostics(overrides: Record<string, unknown> = {}) {
 	};
 }
 
-function makeMappedFs(realRoot: string, overrides: WslContractFsOps = {}): Required<WslContractFsOps> {
+function makeMappedFs(root: string, overrides: WslContractFsOps = {}): Required<WslContractFsOps> {
+	const realRoot = realpathSync(root);
 	const toReal = (target: string): string => {
 		if (target === HOST_BASE) return realRoot;
 		if (target.startsWith(`${HOST_BASE}/`)) return path.join(realRoot, target.slice(HOST_BASE.length + 1));
@@ -214,7 +215,7 @@ describe("helper-contract pure & fs checks", () => {
 	});
 
 	test("verifyWslHelperExecutable validates PE header, size, and chunk loop", async () => {
-		const dir = makeTestTempDir("verify-exe-", onTestFinished);
+		const dir = realpathSync(makeTestTempDir("verify-exe-", onTestFinished));
 		const good = path.join(dir, "good.exe");
 		writeFileSync(good, PE_BYTES);
 		chmodSync(good, 0o700);
@@ -257,7 +258,7 @@ describe("helper-contract pure & fs checks", () => {
 	});
 
 	test("assertNoSymlinkPath and inspectWslHostLock handle symlinks, missing parents, and errors", async () => {
-		const dir = makeTestTempDir("lock-check-", onTestFinished);
+		const dir = realpathSync(makeTestTempDir("lock-check-", onTestFinished));
 		const realSub = path.join(dir, "real");
 		mkdirSync(realSub);
 		const linkSub = path.join(dir, "link");
@@ -346,10 +347,12 @@ describe("helper-contract pure & fs checks", () => {
 
 describe("verifyWslHostAgentConfig", () => {
 	test("handles missing, linked, invalid, skipped, warned, and passed agent/descriptor configs", async () => {
-		const tmp = makeTestTempDir("verify-agent-", onTestFinished);
+		const tmp = realpathSync(makeTestTempDir("verify-agent-", onTestFinished));
 		const winRoot = path.join(tmp, "win");
 		mkdirSync(winRoot);
-		const mapped = makeMappedFs(winRoot);
+		const linkRoot = path.join(tmp, "win-link");
+		symlinkSync(winRoot, linkRoot, "dir");
+		const mapped = makeMappedFs(linkRoot);
 		const helperReal = path.join(winRoot, "helpers", PE_DIGEST.slice(0, 16), "windows-bridge.exe");
 		mkdirSync(path.dirname(helperReal), { recursive: true });
 		writeFileSync(helperReal, PE_BYTES);
