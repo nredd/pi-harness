@@ -9,6 +9,7 @@ import type {
 	InputEvent,
 	InputSource,
 } from "@earendil-works/pi-coding-agent";
+import { BLOCK_ROWS_QUERY_EVENT, isBlockRowsQuery } from "@nredd/pi-compact-tools/row";
 import { Type } from "typebox";
 import {
 	answerPlanModeStateQueries,
@@ -364,6 +365,15 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			return { active: true, mode: state.executionMode ?? "manual", phase: "executing", ...extras };
 		}
 		return { active: false, mode: "off", phase: "idle", ...extras };
+	});
+
+	const unwatchBlockRows = pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+		if (!isBlockRowsQuery(query)) return;
+		const joinable = (context: { isError: boolean }) => !context.isError;
+		query.register(PLAN_MODE_QUESTION_TOOL_NAME, joinable);
+		query.register(PLAN_MODE_COMPLETE_TOOL_NAME, joinable);
+		query.register(EXIT_PLAN_MODE_TOOL_NAME, joinable);
+		query.register(REQUEST_PLAN_REVIEW_TOOL_NAME, joinable);
 	});
 
 	pi.events.on(STEPS_CHANGED_EVENT, (payload: unknown) => {
@@ -929,6 +939,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			workflowMutex.unbindSession(shutdownSession);
 			return;
 		}
+		unwatchBlockRows();
 		shuttingDownSession = shutdownSession;
 		finalizationRequest.reset();
 		menuGeneration += 1;

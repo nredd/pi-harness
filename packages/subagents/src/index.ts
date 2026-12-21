@@ -33,7 +33,7 @@ import {
 	Spacer,
 	Text,
 } from "@earendil-works/pi-tui";
-import { indentedRow, isExportCall } from "@nredd/pi-compact-tools/row";
+import { BLOCK_ROWS_QUERY_EVENT, indentedRow, isBlockRowsQuery, isExportCall } from "@nredd/pi-compact-tools/row";
 import { nanoid } from "nanoid";
 import { Type } from "typebox";
 import { hasAgentBadge, renderAgentName } from "./agent-color.ts";
@@ -263,6 +263,7 @@ import {
 	deferredRow,
 	formatInteractionIdentity,
 	isFailedAgentRow,
+	isFailedAgentStatus,
 	isQuietAgentRow,
 	isRejectedDispatch,
 	keepRowTicking,
@@ -752,6 +753,18 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		query.register(COMPLETION_ENTRY_TYPE, (data) => completionRouter.isStandaloneEntry(data));
 		checkGroupingEnabled = query.isGroupingEnabled;
 		groupingAvailable = true;
+	});
+	const unwatchBlockRows = pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+		if (!isBlockRowsQuery(query)) return;
+		query.register("Agent", (context) => {
+			if (context.isError) return false;
+			const state = context.state as AgentRowState | undefined;
+			if (state?.exportSnapshot) return false;
+			const given = (context.result?.details ?? state?.agentRowDetails) as Partial<AgentDetails> | undefined;
+			const details =
+				given?.status !== undefined && AGENT_ROW_STATUSES.has(given.status) ? (given as AgentDetails) : undefined;
+			return !isFailedAgentStatus(details, agentRowLive);
+		});
 	});
 
 	// Registered at activation; READ from session_start. The host applies CLI
@@ -2097,6 +2110,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		unwatchDetached = undefined;
 		unwatchTiers();
 		unwatchEntryRenderers();
+		unwatchBlockRows();
 		isTuiMode = false;
 		groupingAvailable = false;
 		checkGroupingEnabled = undefined;

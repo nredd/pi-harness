@@ -1,3 +1,4 @@
+import { BLOCK_ROWS_QUERY_EVENT, type BlockRowJoinable } from "@nredd/pi-compact-tools/row";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as AgentRunnerModule from "../src/agent-runner.ts";
 import { runAgent } from "../src/agent-runner.ts";
@@ -435,6 +436,39 @@ describe("completion presentation entry", () => {
 		const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
 		expect(() => renderer({ data: validEntry({}) }, { expanded: true }, theme)).not.toThrow();
 		expect(renderer({ data: validEntry({}) }, { expanded: true }, theme)).toBeUndefined();
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
+	});
+
+	it("answers BLOCK_ROWS_QUERY_EVENT with a joinable predicate for Agent", async () => {
+		const { busHandlers, handlers } = await boot(true, 1);
+		const listener = busHandlers.get(BLOCK_ROWS_QUERY_EVENT);
+		expect(listener).toBeDefined();
+
+		// Invalid query payloads are ignored.
+		listener?.(null);
+		listener?.({ version: 2 });
+
+		const registered = new Map<string, BlockRowJoinable>();
+		listener?.({
+			version: 1,
+			register: (toolName: string, joinable: BlockRowJoinable) => registered.set(toolName, joinable),
+		});
+		const joinable = registered.get("Agent");
+		expect(joinable).toBeDefined();
+		expect(joinable?.({ toolName: "Agent", isError: false })).toBe(true);
+		expect(joinable?.({ toolName: "Agent", isError: true })).toBe(false);
+		expect(joinable?.({ toolName: "Agent", isError: false, state: { exportSnapshot: true } })).toBe(false);
+		expect(joinable?.({ toolName: "Agent", isError: false, result: { details: { status: "completed" } } })).toBe(true);
+		expect(joinable?.({ toolName: "Agent", isError: false, result: { details: { status: "error" } } })).toBe(false);
+		expect(joinable?.({ toolName: "Agent", isError: false, result: { details: { status: "aborted" } } })).toBe(false);
+		expect(
+			joinable?.({
+				toolName: "Agent",
+				isError: false,
+				state: { agentRowDetails: { status: "error" } },
+			}),
+		).toBe(false);
+
 		await handlers.get("session_shutdown")?.({ reason: "quit" });
 	});
 });
