@@ -39,6 +39,7 @@ export function makePi(options: { dynamic?: boolean } = {}): FakePi {
 	const exec = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
 	const state = { active: [] as string[] };
 	const pi: Record<string, any> = {
+		events: { emit() {} },
 		registerTool(tool: any) {
 			tools.set(tool.name, tool);
 			state.active.push(tool.name);

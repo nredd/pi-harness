@@ -17,6 +17,32 @@ const tool = (name: string) => ({ name, description: name, parameters: {} });
 const last = (h: FakeHost) => h.notices.at(-1);
 
 describe("/deferred", () => {
+	it("routes reports to a claimed inspector and retains RPC and headless fallback", async () => {
+		const reports: { title: string; body: string }[] = [];
+		const h = await host({}, [tool("a")], {
+			events: {
+				emit: (channel, value) => {
+					if (channel !== "pi-harness:inspector:v1:open") return;
+					const payload = value as { title: string; body: string; claim: (handle: unknown) => void };
+					reports.push(payload);
+					payload.claim({ update() {}, close() {}, closed: Promise.resolve() });
+				},
+			},
+		});
+		for (const name of ["blocked", "audit", "status", "config"]) await h.command(name, { hasUI: true, mode: "tui" });
+		expect(reports.map((report) => report.title)).toEqual([
+			"Deferred blocked tools",
+			"Deferred audit",
+			"Deferred status",
+			"Deferred config",
+		]);
+		expect(reports[0]?.body).toContain("no blocked tools");
+		expect(h.notices).toEqual([]);
+		await h.command("blocked", { hasUI: true, mode: "rpc" });
+		await h.command("blocked", { hasUI: false });
+		expect(h.notices).toHaveLength(2);
+		expect(reports).toHaveLength(4);
+	});
 	it("reports status, warning when pins are missing or tools are blocked", async () => {
 		const plain = await host({}, [tool("a")]);
 		await plain.command("status");

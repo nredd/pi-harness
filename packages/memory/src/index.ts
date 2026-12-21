@@ -37,6 +37,7 @@ import {
 	serializeConversation,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { openInspector } from "./inspector-client.ts";
 import { appendJournalOp, appendJournalOps, type MemorySource, type NewJournalOpInput } from "./journal.ts";
 import {
 	type MaterializeResult,
@@ -1587,7 +1588,10 @@ function notifyCommand(ctx: ExtensionContext, message: string, level: "info" | "
 }
 
 /** Handle the `/memory` slash command for local journal status, entry inspection, sync, consolidation, and quarantine management. */
-export async function handleMemoryCommand(args: string, ctx: ExtensionContext): Promise<string> {
+export async function handleMemoryCommand(args: string, ctx: ExtensionContext, pi?: ExtensionAPI): Promise<string> {
+	const report = (title: string, message: string) => {
+		if (!pi || !openInspector(pi, ctx, { title, body: message })) notifyCommand(ctx, message);
+	};
 	const trimmed = args.trim();
 	const spaceIdx = trimmed.indexOf(" ");
 	const sub = (spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx)).toLowerCase();
@@ -1602,14 +1606,14 @@ export async function handleMemoryCommand(args: string, ctx: ExtensionContext): 
 			`localOps=${mat.journal.localOpCount}, peerJournals=${mat.journal.peerJournalCount}, skippedLines=${mat.journal.skippedLines}`,
 			`activeLongTerm=${mat.state.longTermEntries.length}, materializer=${status}`,
 		].join(" | ");
-		notifyCommand(ctx, msg);
+		report("Memory status", msg);
 		return msg;
 	}
 
 	if (sub === "entries") {
 		if (mat.state.longTermEntries.length === 0) {
 			const msg = "MEMORY.md has no active entries.";
-			notifyCommand(ctx, msg);
+			report("Memory entries", msg);
 			return msg;
 		}
 		const lines = mat.state.longTermEntries.map((entry) => {
@@ -1621,7 +1625,7 @@ export async function handleMemoryCommand(args: string, ctx: ExtensionContext): 
 			return `- [${entry.entryId} | source=${entry.source}] ${(previewLine as string).trim().slice(0, 100)}`;
 		});
 		const msg = `Active MEMORY.md entries (${mat.state.longTermEntries.length}):\n${lines.join("\n")}`;
-		notifyCommand(ctx, msg);
+		report("Memory entries", msg);
 		return msg;
 	}
 
@@ -1637,14 +1641,14 @@ export async function handleMemoryCommand(args: string, ctx: ExtensionContext): 
 	if (sub === "consolidate") {
 		if (mat.state.longTermEntries.length === 0) {
 			const msg = "No active MEMORY.md entries to consolidate.";
-			notifyCommand(ctx, msg);
+			report("Memory consolidation", msg);
 			return msg;
 		}
 		const ids = mat.state.longTermEntries.map((e) => e.entryId).join(", ");
 		const msg =
 			`Ready to consolidate ${mat.state.longTermEntries.length} MEMORY.md entr${mat.state.longTermEntries.length === 1 ? "y" : "ies"}. ` +
 			`Call memory_consolidate({ supersededEntryIds, mergedEntries }) with IDs: ${ids}`;
-		notifyCommand(ctx, msg);
+		report("Memory consolidation", msg);
 		return msg;
 	}
 
@@ -1652,7 +1656,7 @@ export async function handleMemoryCommand(args: string, ctx: ExtensionContext): 
 		const records = listQuarantineRecords(MEMORY_DIR);
 		if (records.length === 0) {
 			const msg = "No quarantined memory entries.";
-			notifyCommand(ctx, msg);
+			report("Memory quarantine", msg);
 			return msg;
 		}
 		const lines = records.map((rec) => {
@@ -1661,7 +1665,7 @@ export async function handleMemoryCommand(args: string, ctx: ExtensionContext): 
 			return `- [${rec.id}] target=${targetLabel} | reasons=${rec.reasons.join(", ")} | ${preview}`;
 		});
 		const msg = `Quarantined memory entries (${records.length}):\n${lines.join("\n")}`;
-		notifyCommand(ctx, msg);
+		report("Memory quarantine", msg);
 		return msg;
 	}
 
@@ -1745,7 +1749,7 @@ export default function (pi: ExtensionAPI) {
 			return filtered.length > 0 ? filtered.map((value) => ({ value, label: value })) : null;
 		},
 		handler: async (args, ctx) => {
-			await handleMemoryCommand(args, ctx);
+			await handleMemoryCommand(args, ctx, pi);
 		},
 	});
 
