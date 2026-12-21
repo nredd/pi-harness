@@ -299,6 +299,14 @@ for (const mode of ["text", "json"] as const) {
 			return true;
 		}) as typeof process.stdout.write;
 		const spy = vi.spyOn(process.stdout, "write").mockImplementation(writer);
+		let stderr = "";
+		const stderrWriter = ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
+			stderr += String(chunk);
+			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
+			if (typeof done === "function") done();
+			return true;
+		}) as typeof process.stderr.write;
+		const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(stderrWriter);
 		const runtime = {
 			session: harness.session,
 			setRebindSession() {},
@@ -309,12 +317,14 @@ for (const mode of ["text", "json"] as const) {
 			expect(await runPrintMode(runtime, { mode, initialMessage: "synthetic-headless-question" })).toBe(0);
 			expect(stdout).toContain("synthetic-headless-answer");
 			expect(stdout).not.toContain(marker);
+			expect(stderr).not.toContain(marker);
 			expect(outgoing).not.toContain(marker);
 			const file = manager.getSessionFile();
 			if (!file) throw new Error("Missing session file");
 			expect(readFileSync(file, "utf8")).not.toContain(marker);
 		} finally {
 			spy.mockRestore();
+			stderrSpy.mockRestore();
 			harness.cleanup();
 		}
 	}, 20_000);
