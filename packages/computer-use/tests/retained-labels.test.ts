@@ -19,6 +19,7 @@ import { loadStoredOutline, saveStoredOutline } from "../src/outline-store.ts";
 import { changesBetween, renderChanges, stabilizeRefs } from "../src/view.ts";
 import { desktopRoot, installFakeDesktop, lookPayload, wireButton, wireNode } from "./support/fake-desktop.mjs";
 import { outlineNode, outlineOf } from "./support/outline-nodes.mjs";
+import { desktopDetails, observationDetails } from "./support/tool-details.ts";
 
 vi.mock("../src/cdp.ts", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../src/cdp.ts")>()),
@@ -109,7 +110,7 @@ async function desktop(shape: Shape) {
 				await vi.advanceTimersByTimeAsync(1_000);
 			assert.ok(settled, `act_ui did not settle within ${MAX_SETTLE_ADVANCES} simulated seconds`);
 			const acted = await acting;
-			return { acted, text: fake.text(acted), stateId: acted.details.capture.stateId as string };
+			return { acted, text: fake.text(acted), stateId: desktopDetails(acted).capture.stateId as string };
 		} finally {
 			vi.useRealTimers();
 		}
@@ -144,9 +145,9 @@ describe.each(Object.entries(PROTECTED_SHAPES))("a readable node that turns %s",
 		assert.match(text, new RegExp(SECRET), "precondition: the readable look shows the label");
 		live = { ...shape.fields, truncated: false, children: [] };
 		const expanded = await fake.call(fake.bridge.executeExpandUi, { stateId, ref: "@e2" });
-		assert.equal(fake.looks.at(-1).scopeRef, "c", "the truncated node took a scoped look");
+		assert.equal(fake.looks.at(-1)?.scopeRef, "c", "the truncated node took a scoped look");
 		assertNoSecret(expanded, fake.text(expanded), "expand_ui");
-		assert.match(renderNote(expanded.details.note), /keep +seen/, "readable regions keep their labels");
+		assert.match(renderNote(desktopDetails(expanded).note), /keep +seen/, "readable regions keep their labels");
 		await assertQueriesClean(stateId, "@e2");
 	});
 
@@ -159,7 +160,7 @@ describe.each(Object.entries(PROTECTED_SHAPES))("a readable node that turns %s",
 			wireNode("c", "AXGroup", "", { ...shape.fields }),
 			wireButton("b", "Keep"),
 		]);
-		assert.equal(second.acted.details.view, "diff");
+		assert.equal(second.observationDetails(acted).view, "diff");
 		assertNoSecret(second.acted, second.text, "act_ui");
 		assert.match(second.text, /\[redacted\] +changed +\(not matched in latest look\)/);
 		await assertQueriesClean(second.stateId, "@e2");
@@ -221,7 +222,7 @@ test("a scoped look that leaves a child unread never brings its cached text or r
 	assert.match(text, new RegExp(SECRET), "precondition: the full look shows the child");
 	assert.match(text, /@e4 AXStaticText/, "precondition: the child is @e4");
 	const expanded = await fake.call(fake.bridge.executeExpandUi, { stateId, ref: "@e2" });
-	assert.equal(fake.looks.at(-1).scopeRef, "g", "the truncated group took a scoped look");
+	assert.equal(fake.looks.at(-1)?.scopeRef, "g", "the truncated group took a scoped look");
 	assertNoSecret(expanded, fake.text(expanded), "expand_ui");
 	await assert.rejects(
 		fake.call(fake.bridge.executeInspectUi, { stateId, ref: "@e4" }),
@@ -248,7 +249,7 @@ test("a complete Linux scoped look that omits a moved child drops its cached tex
 	assert.match(text, new RegExp(SECRET), "precondition: the full look shows the child");
 	assert.match(text, /@e4 AXStaticText/, "precondition: the child is @e4");
 	const expanded = await fake.call(fake.bridge.executeExpandUi, { stateId, ref: "@e2" });
-	assert.equal(fake.looks.at(-1).scopeRef, "g", "the truncated group took a scoped look");
+	assert.equal(fake.looks.at(-1)?.scopeRef, "g", "the truncated group took a scoped look");
 	assertNoSecret(expanded, fake.text(expanded), "expand_ui");
 	await assert.rejects(
 		fake.call(fake.bridge.executeInspectUi, { stateId, ref: "@e4" }),
@@ -283,7 +284,7 @@ test("a restored session note from before the fix is redacted by every cached qu
 		await restore();
 		const result = await fake.call(tool, { stateId: observed.stateId, ...params });
 		assertNoSecret(result, fake.text(result), tool.name);
-		assert.deepEqual(result.details.note.regions[0], {
+		assert.deepEqual(desktopDetails(result).note?.regions[0], {
 			key: "redacted",
 			label: REDACTED_LABEL,
 			status: "seen",
@@ -308,19 +309,19 @@ for (const shape of ["windows missing role", "linux password"] as const)
 		};
 		const { stateId, result } = await fake.observe();
 		assert.ok(
-			result.details.note.regions.some(
+			desktopDetails(result).note?.regions.some(
 				(region: { ref?: string; label: string }) => region.ref === "@e2" && region.label === SECRET,
 			),
 			"precondition: the top-level field has its own note region",
 		);
 		turned = true;
 		const expanded = await fake.call(fake.bridge.executeExpandUi, { stateId, ref: "@e1" });
-		assert.equal(fake.looks.at(-1).scopeRef, "w", "the truncated root took a scoped look");
+		assert.equal(fake.looks.at(-1)?.scopeRef, "w", "the truncated root took a scoped look");
 		assertNoSecret(expanded, fake.text(expanded), "expand_ui");
 		const found = await fake.call(fake.bridge.executeSearchUi, { stateId, text: "Keep" });
 		assertNoSecret(found, fake.text(found), "search_ui");
 		assert.ok(
-			found.details.note.regions.some((region: { label: string }) => region.label === REDACTED_LABEL),
+			desktopDetails(found).note?.regions.some((region: { label: string }) => region.label === REDACTED_LABEL),
 			"the preserved field's region is redacted",
 		);
 		if (shape === "linux password") {

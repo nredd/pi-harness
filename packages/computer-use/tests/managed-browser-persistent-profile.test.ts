@@ -133,7 +133,7 @@ describe("persistent profile opt-in", () => {
 			for (let run = 0; run < 2; run++) {
 				const result = await testing.performLaunchBrowser({});
 				assert.equal(result.details.executable, executable);
-				assert.match(result.content.at(-1).text, /Managed browser executable/);
+				assert.match(result.content.at(-1)?.text, /Managed browser executable/);
 				assert.equal(JSON.parse(fs.readFileSync(process.env.FAKE_BROWSER_LOG)).profile, profile);
 				assert(fs.existsSync(path.join(profile, ".pi-computer-use.lock")));
 				await shutdownComputerUseSession();

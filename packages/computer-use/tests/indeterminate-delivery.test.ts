@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test, vi } from "vitest";
 import { installFakeDesktop, wireButton, wireNode } from "./support/fake-desktop.mjs";
+import { desktopDetails, terminalDetails } from "./support/tool-details.ts";
 
 afterEach(() => {
 	vi.unstubAllEnvs();
@@ -34,7 +35,7 @@ test("an indeterminate press stops the serial transaction and keeps its error", 
 		actions: pressBoth,
 		expect: { text: "Done", timeoutMs: 250 },
 	});
-	const { execution } = result.details;
+	const { execution } = desktopDetails(result);
 	assert.equal(fake.actCalls.length, 1, "the second press is never dispatched");
 	assert.equal(fake.waits.length, 0, "no postcondition settles an indeterminate press");
 	assert.equal(execution.outcome, "unknown");
@@ -43,12 +44,12 @@ test("an indeterminate press stops the serial transaction and keeps its error", 
 	assert.deepEqual(execution.error, AX_UNKNOWN.error);
 	assert.ok(fake.text(result).startsWith(`${PRESS_SENTENCE} Do not replay the transaction:`), fake.text(result));
 	assert.ok(
-		result.details.note.regions.some(
+		desktopDetails(result).note?.regions.some(
 			(region: { detail?: string }) =>
 				region.detail ===
 				"acted here; delivery unknown (action 1 failed with an AX error after the press may have landed)",
 		),
-		JSON.stringify(result.details.note),
+		JSON.stringify(desktopDetails(result).note),
 	);
 });
 
@@ -59,7 +60,7 @@ test("a generic unknown does not stop the serial transaction", async ({ onTestFi
 	fake.actResult = { outcome: "unknown", performed: { delivery: "ax" } };
 	const result = await fake.call(fake.bridge.executeAct, { stateId, actions: pressBoth });
 	assert.equal(fake.actCalls.length, 2);
-	assert.equal(result.details.execution.stoppedAt, undefined);
+	assert.equal(desktopDetails(result).execution.stoppedAt, undefined);
 	assert.ok(fake.text(result).startsWith("Executed 2 checked UI actions"), fake.text(result));
 });
 
@@ -84,7 +85,7 @@ test("posted text with an unconfirmed readback skips the postcondition and stays
 		],
 		expect: { text: "hi", timeoutMs: 250 },
 	});
-	const { execution } = result.details;
+	const { execution } = desktopDetails(result);
 	assert.equal(fake.actCalls.length, 1, "the keypress never runs after unconfirmed text");
 	assert.equal(fake.waits.length, 0, "a stale postcondition cannot turn unknown into didnt");
 	assert.equal(execution.outcome, "unknown");
@@ -100,8 +101,8 @@ test("a failed successor capture after an indeterminate press never claims deliv
 		throw new Error("capture failed");
 	};
 	const result = await fake.call(fake.bridge.executeAct, { stateId, actions: [{ action: "press", ref: "@e2" }] });
-	assert.equal(result.details.status, "post_action_observation_failed");
-	assert.equal(result.details.execution.outcome, "unknown");
+	assert.equal(terminalDetails(result).status, "post_action_observation_failed");
+	assert.equal(desktopDetails(result).execution.outcome, "unknown");
 	assert.match(
 		fake.text(result),
 		/^Action 1 failed with an AX error after the press may have landed \(ax_delivery_unknown\); whether it was delivered is unknown\.\nIts source root App1 \u2014 Main could not be observed afterward: capture failed\nNo successor state was created\. Do not replay the transaction: call find_roots, then observe_ui to check whether action 1 took effect\.$/,
@@ -122,9 +123,9 @@ test("a strict-headless batch stopped at an indeterminate press reports unknown 
 		steps: [AX_UNKNOWN],
 	};
 	const result = await fake.call(fake.bridge.executeAct, { stateId, actions: pressBoth });
-	const { execution } = result.details;
+	const { execution } = desktopDetails(result);
 	assert.equal(execution.outcome, "unknown");
 	assert.equal(execution.stoppedAt, 0);
-	assert.equal(execution.error.code, "ax_delivery_unknown");
+	assert.equal(execution.error?.code, "ax_delivery_unknown");
 	assert.ok(fake.text(result).startsWith(`${PRESS_SENTENCE} Do not replay the transaction:`), fake.text(result));
 });

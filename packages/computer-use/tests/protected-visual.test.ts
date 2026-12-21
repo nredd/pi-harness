@@ -1,5 +1,6 @@
 import { expect, onTestFinished, test } from "vitest";
 import { installFakeDesktop, lookPayload } from "./support/fake-desktop.mjs";
+import { desktopDetails } from "./support/tool-details.ts";
 
 test.each(["protected_ax_identity_changed", "protected_ax_unconfirmed"])(
 	"macOS visual observation reports %s without an image",
@@ -10,7 +11,7 @@ test.each(["protected_ax_identity_changed", "protected_ax_unconfirmed"])(
 		expect(result.content.map(({ type }: { type: string }) => type)).toEqual(["text"]);
 		expect(text).toContain(`Visual output withheld (${reason}).`);
 		expect(result.details.imageReason).toBe(reason);
-		expect(result.details.capture.width).toBe(0);
+		expect(desktopDetails(result).capture.width).toBe(0);
 	},
 );
 

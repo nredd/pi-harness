@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import { outcomeAfterObservedValues } from "../src/actions.ts";
 import { HelperCommandError } from "../src/platform/macos/helper.ts";
 import { installFakeDesktop, wireNode } from "./support/fake-desktop.mjs";
+import { desktopDetails } from "./support/tool-details.ts";
 
 const setText = { action: "setText" as const, ref: "@e2", text: "saved" };
 
@@ -39,9 +40,9 @@ test("a coded refusal after the cmd+a fallback stays didnt when the field alread
 		throw new HelperCommandError("app_blocked: 'Vault' is blocked", "app_blocked", { postedUnits: 1 });
 	};
 	const result = await fake.call(fake.bridge.executeAct, { stateId, actions: [setText] });
-	const { execution } = result.details;
+	const { execution } = desktopDetails(result);
 	expect(fake.actCalls).toHaveLength(1);
-	expect(execution.error.code).toBe("app_blocked");
+	expect(execution.error?.code).toBe("app_blocked");
 	expect(execution.outcome).toBe("didnt");
 	expect(fake.text(result)).toMatch(/^Stopped at action 1 \(app_blocked\)\. 1 key pair posted\. Do not replay/);
 });

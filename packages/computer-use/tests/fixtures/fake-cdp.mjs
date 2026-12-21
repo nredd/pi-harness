@@ -465,7 +465,10 @@ export async function startFakeCdp({
 				"",
 			].join("\r\n"),
 		);
-		const connection = new FakeConnection(socket, { kind: /** @type {"page" | "browser"} */ (match[1]), targetId: match[2] ?? "" });
+		const connection = new FakeConnection(socket, {
+			kind: /** @type {"page" | "browser"} */ (match[1]),
+			targetId: match[2] ?? "",
+		});
 		connections.push(connection);
 		serveWebsocket(connection);
 	});

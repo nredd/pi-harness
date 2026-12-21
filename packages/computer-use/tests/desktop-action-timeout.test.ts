@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { installFakeDesktop, wireButton, wireNode } from "./support/fake-desktop.mjs";
+import { desktopDetails } from "./support/tool-details.ts";
 
 const ref = "@e2";
 
@@ -21,6 +22,6 @@ test.for([
 		return { outcome: "unknown", error: { code: "timeout", message: "fixture timeout" } };
 	};
 	const result = await fake.call(fake.bridge.executeAct, { stateId, actions: [action] });
-	expect(result.details.execution.outcome).toBe("unknown");
+	expect(desktopDetails(result).execution.outcome).toBe("unknown");
 	expect(budgets).toEqual([timeoutMs]);
 });

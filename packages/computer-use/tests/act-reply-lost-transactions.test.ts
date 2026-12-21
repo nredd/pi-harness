@@ -19,6 +19,7 @@ import {
 	silent,
 	startFakeHelper,
 } from "./support/fake-helper.mjs";
+import { desktopDetails } from "./support/tool-details.ts";
 
 const matchingBuild = macosHelperBuild(fileURLToPath(new URL("../", import.meta.url)));
 const press = { action: "press", ref: "@e2" };
@@ -126,7 +127,7 @@ describe("macOS", () => {
 		const result = await act([press, press, press]);
 		assert.equal(fake.actCalls.length, 2, "nothing after the lost reply is dispatched");
 		assert.equal(helper.requests.filter(({ cmd }) => cmd === "act").length, 2);
-		assertUnknownStop(result.details.execution, fake.text(result), 1, /timed out after 100ms/);
+		assertUnknownStop(desktopDetails(result).execution, fake.text(result), 1, /timed out after 100ms/);
 	});
 
 	test("a helper that disconnects after the write stops as unknown", async ({ onTestFinished }) => {
@@ -136,7 +137,7 @@ describe("macOS", () => {
 			client.command("act", request, options),
 		);
 		const result = await act([press, press]);
-		assertUnknownStop(result.details.execution, fake.text(result), 1, /disconnected before replying/);
+		assertUnknownStop(desktopDetails(result).execution, fake.text(result), 1, /disconnected before replying/);
 	});
 
 	test("an abort after the write stops as unknown and keeps the stop text", async ({ onTestFinished }) => {
@@ -182,7 +183,7 @@ describe("Windows", () => {
 		);
 		const result = await act([press, press, press]);
 		assert.equal(fake.actCalls.length, 2, "nothing after the lost reply is dispatched");
-		assertUnknownStop(result.details.execution, fake.text(result), 1, /exited before replying/);
+		assertUnknownStop(desktopDetails(result).execution, fake.text(result), 1, /exited before replying/);
 	});
 
 	test("an abort after a written act keeps the unknown stop", async ({ onTestFinished }) => {

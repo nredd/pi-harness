@@ -12,6 +12,7 @@ import {
 } from "../src/bridge.ts";
 import { currentPlatformBackend, platformBackendForRuntime } from "../src/platform/index.ts";
 import { windowsHelper } from "../src/platform/windows/helper.ts";
+import { desktopDetails, terminalDetails } from "./support/tool-details.ts";
 
 const root = {
 	kind: "window",
@@ -78,9 +79,9 @@ test("Windows live observation commands carry the admitted PID and HWND", async 
 		undefined,
 		ctx,
 	);
-	const stateId = observed.details.capture.stateId;
+	const stateId = desktopDetails(observed).capture.stateId;
 	const search = await executeSearchUi("t", { stateId, text: "Save" }, undefined, undefined, ctx);
-	const ref = search.details.matches[0].ref;
+	const ref = search.details.matches?.[0].ref;
 	await executeReadText("t", { stateId, ref }, undefined, undefined, ctx);
 	const bound = { lookId: "notes-look", pid: root.pid, windowId: root.windowId };
 	expect(command.mock.calls.find(([name]) => name === "uiaReadText")?.[1]).toMatchObject({
@@ -263,8 +264,8 @@ test("Windows root identity is the instance native ref, never the HWND", async (
 			async () => await terminalDesktopActionResult(target, "s1", { strategy: "act", rootDelta: [] }, new Error("x")),
 		);
 	const replaced = await terminal();
-	expect(replaced.details.status).toBe("target_closed");
-	expect(replaced.details.execution.rootDelta).toContainEqual(
+	expect(terminalDetails(replaced).status).toBe("target_closed");
+	expect(desktopDetails(replaced).execution.rootDelta).toContainEqual(
 		expect.objectContaining({ change: "closed", ref: "@r1", metadata: { source: "post_action_identity_probe" } }),
 	);
 	listed = [{ ...root, rootRef: "@w1" }];

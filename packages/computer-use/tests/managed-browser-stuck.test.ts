@@ -41,9 +41,9 @@ describe.skipIf(process.platform === "win32")("managed browser that outlives SIG
 	test("shutdown gives up after SIGTERM and SIGKILL both go unanswered, and still removes the profile", async () => {
 		await testing.performLaunchBrowser({});
 		const child = spawned.children.at(-1);
-		const realKill = child.kill.bind(child);
+		const realKill = child?.kill.bind(child);
 		const signals = [];
-		child.kill = (signal) => {
+		child?.kill = (signal) => {
 			signals.push(signal);
 			return true;
 		};
@@ -70,8 +70,8 @@ describe.skipIf(process.platform === "win32")("managed browser that outlives SIG
 	test("a browser that already exited is not signalled again at shutdown", async () => {
 		await testing.performLaunchBrowser({});
 		const child = spawned.children.at(-1);
-		const exited = new Promise((resolve) => child.once("exit", resolve));
-		child.kill("SIGKILL");
+		const exited = new Promise((resolve) => child?.once("exit", resolve));
+		child?.kill("SIGKILL");
 		await exited;
 		const kill = vi.spyOn(child, "kill");
 		const { profile } = JSON.parse(fs.readFileSync(path.join(scratch, "launch.json"), "utf8"));
