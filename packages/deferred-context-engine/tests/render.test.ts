@@ -20,8 +20,10 @@ describe("deferredRenderer", () => {
 	const renderer: any = deferredRenderer("search_tools");
 
 	it("renders collapsed and expanded calls, with and without arguments", () => {
+		const bare = call(renderer, {}, { expanded: false }).render(80);
+		expect(bare).toHaveLength(1);
+		expect(bare[0]?.trim()).toBe("search_tools");
 		expect(lines(call(renderer, undefined, { expanded: false }))).toContain("search_tools");
-		expect(lines(call(renderer, {}, { expanded: false })).trim()).toBe("search_tools");
 		expect(lines(call(renderer, "bare", { expanded: false }))).toContain('args="bare"');
 		expect(lines(call(renderer, { query: "x", limit: 2, skip: undefined }, { expanded: false }))).toContain("query=");
 		const long = lines(call(renderer, { query: "q".repeat(400) }, { expanded: false }));

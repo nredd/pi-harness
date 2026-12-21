@@ -254,7 +254,8 @@ function requestGroupRender(group: ToolGroup | undefined): void {
  * instead of every member. Hidden members read as zero rows either way, which
  * keeps a long run at O(n) repaints instead of O(n²).
  */
-function requestHeadRender(group: ToolGroup | undefined): void {
+/** Schedule a repaint of `group`'s head component so it reflects updated member state. */
+export function requestHeadRender(group: ToolGroup | undefined): void {
 	if (!group || group.members.length < 2) return;
 	const runtime = currentRuntime();
 	const head = group.members[0];

@@ -221,10 +221,16 @@ function verdictOf(details: AgentDetails, live: AgentRowLive) {
  * own verdict or the record's. Such a row keeps the error block even when the host did not flag
  * the result: a child that fails still returns a normal tool result.
  */
-export function isFailedAgentRow(details: AgentDetails | undefined, live: AgentRowLive, theme: Theme): boolean {
-	return (
-		details !== undefined && statusOf(details, verdictOf(details, live).verdict, undefined, theme, 0).tone === "failed"
-	);
+export function isFailedAgentStatus(details: AgentDetails | undefined, live: AgentRowLive): boolean {
+	if (details === undefined) return false;
+	const { verdict } = verdictOf(details, live);
+	const status = TERMINAL.has(details.status) ? details.status : (verdict?.status ?? details.status);
+	return status === "error" || status === "aborted";
+}
+
+/** Theme-accepting wrapper around {@link isFailedAgentStatus}. */
+export function isFailedAgentRow(details: AgentDetails | undefined, live: AgentRowLive, _theme: Theme): boolean {
+	return isFailedAgentStatus(details, live);
 }
 
 /**

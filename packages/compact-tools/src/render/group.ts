@@ -3,16 +3,18 @@ import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
 import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { getConfig } from "../config.ts";
 import {
+	activeGroup,
 	type GroupMember,
 	isHistoricalCall,
 	type MemberViewCache,
+	requestHeadRender,
 	syncStreamingGroup,
 	type ToolGroup,
 } from "../grouping.ts";
 import { runSpan } from "../history.ts";
 import { groupKindOrder, matchKind, resolvePolicy } from "../policy.ts";
 import { clipRow, rowBullet } from "../row.ts";
-import { type CompactRuntime, currentRuntime, withRuntime } from "../runtime.ts";
+import { type CompactRuntime, currentRuntime, isBlockRowTool, withRuntime } from "../runtime.ts";
 import { isSettled } from "../state.ts";
 import { formatDuration, recordOf, textOf } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
@@ -446,7 +448,8 @@ function memberView(
 ): MemberViewCache {
 	const config = getConfig();
 	const cwd = memberCwd(member);
-	const cache = member.viewCache;
+	const live = !isSettled(member.state);
+	const cache = live ? undefined : member.viewCache;
 	if (
 		cache &&
 		cache.theme === theme &&
@@ -543,8 +546,77 @@ function memberView(
 		lines,
 		targets,
 	};
-	member.viewCache = view;
+	member.viewCache = live ? undefined : view;
 	return view;
+}
+
+type BlockSegment = { kind: "compact"; members: GroupMember[] } | { kind: "row"; member: GroupMember };
+
+function isBlockRowMember(member: GroupMember): boolean {
+	return isBlockRowTool(member.toolName) && Boolean(member.base?.renderCall || member.base?.renderResult);
+}
+
+function partitionMembers(members: readonly GroupMember[]): BlockSegment[] {
+	const segments: BlockSegment[] = [];
+	for (const member of members) {
+		if (isBlockRowMember(member)) {
+			segments.push({ kind: "row", member });
+			continue;
+		}
+		const previous = segments[segments.length - 1];
+		if (previous?.kind === "compact") {
+			previous.members.push(member);
+		} else {
+			segments.push({ kind: "compact", members: [member] });
+		}
+	}
+	return segments;
+}
+
+function renderBlockMemberLines(
+	member: GroupMember,
+	theme: Theme,
+	width: number,
+	expanded: boolean,
+	pad: number,
+	runtime: CompactRuntime,
+): string[] {
+	const base = member.base as ToolRenderers;
+	const baseCtx = member.context;
+	const memberInvalidate = () => {
+		withRuntime(runtime, () => {
+			const group = activeGroup(member);
+			if (group && group.members[0] !== member) requestHeadRender(group);
+		});
+		baseCtx?.invalidate?.();
+	};
+	const callCtx: ToolRenderContext = baseCtx
+		? { ...baseCtx, expanded, outputPad: pad, invalidate: memberInvalidate }
+		: {
+				cwd: process.cwd(),
+				isPartial: Boolean(member.state.isPartial),
+				isError: member.state.isError,
+				expanded,
+				outputPad: pad,
+				toolCallId: member.id,
+				state: {},
+				args: member.args,
+				invalidate: memberInvalidate,
+			};
+	const callComp = base.renderCall?.(member.args, theme, callCtx as never);
+	const resultComp =
+		member.state.hasResult && member.state.result !== undefined
+			? base.renderResult?.(
+					member.state.result,
+					{ expanded, isPartial: Boolean(member.state.isPartial) },
+					theme,
+					callCtx as never,
+				)
+			: undefined;
+	const lines: string[] = [];
+	if (callComp) lines.push(...callComp.render(width));
+	if (resultComp) lines.push(...resultComp.render(width));
+	return lines;
 }
 
 /** Collapsible activity card component rendered by the head member of a {@link ToolGroup}. */
@@ -575,34 +647,51 @@ export class GroupCard implements Component {
 			if (members.length < 2) return [];
 			const innerWidth = Math.max(1, width - this.pad * 2);
 			const prefix = " ".repeat(Math.max(0, this.pad));
-			const groupBg = groupBackground(members);
 			const painted = (line: string, background: ThemeBg) =>
 				paintRow(this.theme, background, line, prefix, innerWidth, width);
-			const transparent = () => clipRow(`${prefix}${" ".repeat(innerWidth)}`, width, "…", true);
+			const segments = partitionMembers(members);
 
 			if (!this.expanded) {
 				for (const member of members) member.bodyExpanded = false;
-				// A failed call leaves its run in the `renderResult` that reports it, so no row here is a failure.
-				const title = activityLine(innerWidth, (available) =>
-					groupTitle(this.theme, this.group, members, available, false),
-				);
-				return [clipRow(`${prefix}${title}`, width, "…", true)];
+				const lines: string[] = [];
+				for (const segment of segments) {
+					if (segment.kind === "row") {
+						lines.push(...renderBlockMemberLines(segment.member, this.theme, width, false, this.pad, this.runtime));
+						continue;
+					}
+					// A failed call leaves its run in the `renderResult` that reports it, so no row here is a failure.
+					const title = activityLine(innerWidth, (available) =>
+						groupTitle(this.theme, this.group, segment.members, available, false),
+					);
+					lines.push(clipRow(`${prefix}${title}`, width, "…", true));
+				}
+				return lines;
 			}
 
-			const lines: string[] = [painted(groupTitle(this.theme, this.group, members, innerWidth, true), groupBg)];
-			for (const member of members) {
-				const background = memberBackground(member);
-				// One member's rows are cached whole: a repaint caused by another member's
-				// result must not re-render, re-clip and re-trim every body in the run.
-				const view = memberView(member, this.theme, width, this.pad, background, Boolean(member.bodyExpanded));
-				const base = lines.length;
-				for (const line of view.lines) lines.push(line);
-				for (const offset of view.targets) this.rowTargets.set(base + offset, member);
+			const lines: string[] = [];
+			for (const segment of segments) {
+				if (segment.kind === "row") {
+					lines.push(...renderBlockMemberLines(segment.member, this.theme, width, true, this.pad, this.runtime));
+					continue;
+				}
+				if (segments.length === 1 || segment.members.length >= 2) {
+					lines.push(
+						painted(
+							groupTitle(this.theme, this.group, segment.members, innerWidth, true),
+							groupBackground(segment.members),
+						),
+					);
+				}
+				for (const member of segment.members) {
+					const background = memberBackground(member);
+					// One member's rows are cached whole: a repaint caused by another member's
+					// result must not re-render, re-clip and re-trim every body in the run.
+					const view = memberView(member, this.theme, width, this.pad, background, Boolean(member.bodyExpanded));
+					const base = lines.length;
+					for (const line of view.lines) lines.push(line);
+					for (const offset of view.targets) this.rowTargets.set(base + offset, member);
+				}
 			}
-			// Match the native expanded shell's bottom padding without adding a top blank:
-			// Pi already inserts one transparent spacer above every self-rendered row.
-			// Keep this spacer transparent; painting it with the group error color reads as an empty failed row.
-			lines.push(transparent());
 			return lines;
 		});
 	}

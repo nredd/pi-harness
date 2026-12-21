@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { initTheme } from "@earendil-works/pi-coding-agent";
+import { BLOCK_ROWS_QUERY_EVENT, type BlockRowJoinable } from "@nredd/pi-compact-tools/row";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished, test } from "vitest";
 import { planModeCompleted } from "../src/completion-tool.ts";
@@ -31,6 +32,28 @@ test("plan-mode registers question tools, command, and safety hooks without a CL
 	assert.equal(typeof mock.commands.get("plan")?.getArgumentCompletions, "function");
 	assert.ok(mock.handlers.has("tool_call"));
 	assert.ok(mock.handlers.has("before_agent_start"));
+});
+
+test("plan-mode answers BLOCK_ROWS_QUERY_EVENT for its four plan tools", () => {
+	const mock = createPlanPi({ activeTools: ["read", "bash"] });
+	planMode(mock.pi);
+
+	// Invalid payloads are ignored.
+	mock.pi.events.emit(BLOCK_ROWS_QUERY_EVENT, null);
+	mock.pi.events.emit(BLOCK_ROWS_QUERY_EVENT, { version: 2 });
+
+	const registered = new Map<string, BlockRowJoinable>();
+	mock.pi.events.emit(BLOCK_ROWS_QUERY_EVENT, {
+		version: 1,
+		register: (toolName: string, joinable: BlockRowJoinable) => registered.set(toolName, joinable),
+	});
+
+	for (const toolName of ["plan_mode_question", "plan_mode_complete", "exit_plan_mode", "request_plan_review"]) {
+		const joinable = registered.get(toolName);
+		assert.ok(joinable, `expected ${toolName} to register`);
+		assert.equal(joinable({ toolName, isError: false }), true);
+		assert.equal(joinable({ toolName, isError: true }), false);
+	}
 });
 
 test("non-interactive Plan routes do not load interactive UI", async () => {

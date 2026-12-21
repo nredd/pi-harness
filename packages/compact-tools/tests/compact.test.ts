@@ -177,25 +177,26 @@ test("broken custom call and result renderers fall back to readable output", () 
 	assert.ok(plain(lines).some((line) => line.includes("useful output")));
 });
 
-test("native plan and subagent tools preserve their custom renderer at medium verbosity", () => {
+test("native workflow tool preserves its custom renderer at medium verbosity while Agent and Plan tools wrap", () => {
 	const base: ToolRenderers = {
 		renderCall: () => new Text("custom call", 0, 0),
 		renderResult: () => new Text("custom result", 0, 0),
 	};
+	assert.equal(
+		resolver("SubagentWorkflow", () => base),
+		base,
+	);
 	for (const name of [
 		"Agent",
-		"SubagentWorkflow",
 		"plan_mode_question",
 		"plan_mode_complete",
 		"exit_plan_mode",
 		"request_plan_review",
+		"codemode",
+		"get_subagent_result",
+		"steer_subagent",
+		"stop_subagent",
 	]) {
-		assert.equal(
-			resolver(name, () => base),
-			base,
-		);
-	}
-	for (const name of ["codemode", "get_subagent_result", "steer_subagent", "stop_subagent"]) {
 		assert.notEqual(
 			resolver(name, () => base),
 			base,
@@ -803,7 +804,7 @@ test("native mode hands the tool back to its base renderer", () => {
 			asRenderers(base),
 		);
 		assert.equal(
-			resolver("Agent", () => undefined),
+			resolver("SubagentWorkflow", () => undefined),
 			undefined,
 		);
 	} finally {
@@ -1288,9 +1289,8 @@ test("a row that keeps its block is shaded through a clipped ellipsis and the ri
 	head.setExpanded(true);
 	const card = head.render(44);
 	assert.ok(clipped(card).some((line) => stripTerminalSequences(line).includes("✓ read")));
-	// Pi's spacer above the card and the card's own spacer below it stay transparent.
-	await check(card.slice(1, -1), card.length - 2);
-	assert.deepEqual(await backgrounds([card.at(-1) ?? ""], 44), [Array.from({ length: 44 }, () => undefined)]);
+	// Pi's spacer above the card stays transparent; the expanded GroupCard has no trailing blank row.
+	await check(card.slice(1), card.length - 1);
 
 	// An export snapshot draws the result row once, outside the live transcript.
 	const theme = stockTheme();

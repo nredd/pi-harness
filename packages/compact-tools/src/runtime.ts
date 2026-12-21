@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { CompactConfig } from "./config.ts";
 import type { GroupMember, ToolGroup, TranscriptSource } from "./grouping.ts";
 import type { ToolBlock, TranscriptVisibility } from "./history.ts";
+import type { BlockRowJoinable } from "./row.ts";
 
 /** Pi sends cloned updates and starts execution after the assistant message ends. */
 export interface AssistantStream {
@@ -28,6 +29,8 @@ export interface CompactRuntime extends TranscriptVisibility {
 	nextGroupId: number;
 	stream?: AssistantStream;
 	entryRenderers: Map<string, (data: unknown) => boolean>;
+	/** Custom-rendered tools registered via `BLOCK_ROWS_QUERY_EVENT` whose quiet rows join blocks. */
+	blockRows: Map<string, BlockRowJoinable>;
 	sessionManager: TranscriptSource | undefined;
 	compactionId: string | undefined;
 	/** Retained entries Pi drew above the summary of a compaction that arrived live. */
@@ -47,6 +50,7 @@ export function createRuntime(config?: CompactConfig): CompactRuntime {
 		members: new Map(),
 		historicalIds: new Set(),
 		entryRenderers: new Map(),
+		blockRows: new Map(),
 		scheduledGroups: new Set(),
 		scheduledMembers: new Set(),
 		headScheduled: new Set(),
@@ -74,4 +78,21 @@ export function currentRuntime(): CompactRuntime {
 /** Run `fn` synchronously with `runtime` bound as the active scoped store. */
 export function withRuntime<T>(runtime: CompactRuntime, fn: () => T): T {
 	return runtimeStorage.run(runtime, fn);
+}
+
+/** Return the registered block-row `joinable` predicate for `toolName`, if any. */
+export function getBlockRowJoinable(toolName: string): BlockRowJoinable | undefined {
+	return currentRuntime().blockRows.get(toolName);
+}
+
+/** Whether `toolName` is registered as a block-row tool on the active runtime. */
+export function isBlockRowTool(toolName: string): boolean {
+	return currentRuntime().blockRows.has(toolName);
+}
+
+/** Replace the active runtime's registered block-row predicates (primarily for tests). */
+export function setBlockRows(rows: ReadonlyMap<string, BlockRowJoinable>): void {
+	const map = currentRuntime().blockRows;
+	map.clear();
+	for (const [name, joinable] of rows) map.set(name, joinable);
 }
