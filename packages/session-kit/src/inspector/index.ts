@@ -150,7 +150,13 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 				},
 				{ overlay: true, overlayOptions: { anchor: "top-left", width: "100%", maxHeight: "100%", margin: 0 } },
 			)
-			.catch(() => undefined)
+			.catch(() => {
+				current.closeReason ??= "failed";
+				const { title, body } = current.state.report;
+				const text = body ? `${title}\n${body}` : title;
+				if (ctx?.hasUI) ctx.ui.notify(text, "info");
+				else process.stderr.write(`${text}\n`);
+			})
 			.finally(() => {
 				detach(current);
 				current.done = undefined;

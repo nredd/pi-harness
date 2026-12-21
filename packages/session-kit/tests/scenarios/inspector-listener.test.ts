@@ -58,10 +58,17 @@ it("updates an unmounted report and honors close requested before mount", async 
 	expect(host.bus.errors).toEqual([]);
 });
 
-it("releases the handle after the host rejects an overlay", async () => {
+it("falls back to ctx.ui.notify with the latest report when the host rejects an overlay", async () => {
 	const host = createRecordingPi();
-	const custom = vi.fn(() => Promise.reject(new Error("overlay failed")));
-	const ctx = { hasUI: true, mode: "tui", ui: { custom } } as unknown as ExtensionContext;
+	let rejectOverlay!: (error: Error) => void;
+	const custom = vi.fn(
+		() =>
+			new Promise<void>((_resolve, reject) => {
+				rejectOverlay = reject;
+			}),
+	);
+	const notify = vi.fn();
+	const ctx = { hasUI: true, mode: "tui", ui: { custom, notify } } as unknown as ExtensionContext;
 	register(host.pi, async () => {});
 	await host.dispatch("session_start", {}, ctx);
 	let handle: InspectorHandle | undefined;
@@ -74,9 +81,49 @@ it("releases the handle after the host rejects an overlay", async () => {
 		},
 	});
 	if (!handle) throw new Error("inspector was not claimed");
+	handle.update({ title: "latest title", body: "latest body" });
+	rejectOverlay(new Error("overlay failed"));
 	await handle.closed;
 	expect(custom).toHaveBeenCalledOnce();
+	expect(notify).toHaveBeenCalledExactlyOnceWith("latest title\nlatest body", "info");
+	expect(inspectorCloseReason(handle)).toBe("failed");
 	expect(host.bus.errors).toEqual([]);
+});
+
+it("falls back to stderr when the host rejects an overlay after UI is gone", async () => {
+	const host = createRecordingPi();
+	let rejectOverlay!: (error: Error) => void;
+	const custom = vi.fn(
+		() =>
+			new Promise<void>((_resolve, reject) => {
+				rejectOverlay = reject;
+			}),
+	);
+	const notify = vi.fn();
+	const ctx = { hasUI: true, mode: "tui", ui: { custom, notify } } as unknown as ExtensionContext;
+	register(host.pi, async () => {});
+	await host.dispatch("session_start", {}, ctx);
+	let handle: InspectorHandle | undefined;
+	host.pi.events.emit(INSPECTOR_OPEN_EVENT, {
+		version: 1,
+		title: "only title",
+		body: "",
+		claim: (value: InspectorHandle) => {
+			handle = value;
+		},
+	});
+	if (!handle) throw new Error("inspector was not claimed");
+	(ctx as { hasUI: boolean }).hasUI = false;
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+	try {
+		rejectOverlay(new Error("overlay failed"));
+		await handle.closed;
+		expect(notify).not.toHaveBeenCalled();
+		expect(stderr).toHaveBeenCalledExactlyOnceWith("only title\n");
+		expect(inspectorCloseReason(handle)).toBe("failed");
+	} finally {
+		stderr.mockRestore();
+	}
 });
 
 it("reopening after pre-mount close() opens a fresh overlay without closing it", async () => {
