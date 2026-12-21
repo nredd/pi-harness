@@ -1,7 +1,12 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { type ExtensionFactory, runRpcMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import {
+	type AgentSessionRuntime,
+	type ExtensionFactory,
+	runRpcMode,
+	SessionManager,
+} from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { sandboxAgentDir } from "@nredd/pi-test-lib/sandbox";
 import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";

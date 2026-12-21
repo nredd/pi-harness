@@ -91,7 +91,6 @@ for (const mode of ["text", "json"] as const) {
 			expect(stdout).not.toContain("LATE_NOTICE_TURN");
 			expect(stdout).not.toContain("REAL_CLOCK_BG_CHILD_DONE");
 		} finally {
-			process.stdout.write = origWrite;
 			harness.cleanup();
 			await stack.cleanup();
 		}

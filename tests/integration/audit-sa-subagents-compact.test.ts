@@ -18,7 +18,7 @@ import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { runStockPrint, runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import compactToolsExtension from "../../packages/compact-tools/src/index.ts";
 import { COMPLETION_ENTRY_TYPE, type CompletionEntryData } from "../../packages/subagents/src/completion-entry.ts";
 import { deferred, IntegrationStack as GoalStack, tool } from "./support.ts";

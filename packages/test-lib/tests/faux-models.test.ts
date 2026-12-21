@@ -94,7 +94,7 @@ test("configureFauxModels wires models.json, settings.json, and fauxTransportBri
 		const registered = getApiProvider(apiName);
 		expect(registered).toBeDefined();
 		const model = { ...faux.getModel(), api: apiName };
-		const ctx = { messages: [] };
+		const ctx = { messages: [] } as unknown as Parameters<ApiProvider["stream"]>[1];
 		registered?.stream(model, ctx, undefined);
 		registered?.streamSimple(model, ctx, undefined);
 		expect(stream).toHaveBeenCalledWith(model, ctx, undefined);
