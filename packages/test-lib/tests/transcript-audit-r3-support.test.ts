@@ -7,9 +7,26 @@ import { deferred } from "../src/deferred.ts";
 import { git, makeGitFixture } from "../src/git.ts";
 import { createRecordingContext, createRecordingPi } from "../src/pi.ts";
 import { runTree } from "../src/run-tree.ts";
-// @ts-expect-error runtime-builder.mjs is an untyped ESM build helper
-import { createRuntimeBuilder } from "../src/runtime-builder.mjs";
 import { makeTestTempDir } from "../src/temp-dir.ts";
+
+interface RuntimeBuilder {
+	buildRuntime(): Promise<unknown>;
+}
+
+interface RuntimeBuilderOptions {
+	packageRoot: string;
+	temporaryPrefix: string;
+	banner: string;
+	entries?: Record<string, string>;
+}
+
+interface RuntimeBuilderModule {
+	createRuntimeBuilder(options: RuntimeBuilderOptions): RuntimeBuilder;
+}
+
+const { createRuntimeBuilder } = (await import(
+	/* @vite-ignore */ new URL("../src/runtime-builder.mjs", import.meta.url).href
+)) as RuntimeBuilderModule;
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 
