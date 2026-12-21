@@ -6,6 +6,7 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
+/** Event name emitted on `pi.events` to request an interactive transient inspector overlay. */
 export const INSPECTOR_OPEN_EVENT = "pi-harness:inspector:v1:open";
 
 /** Live handle returned to the emitter by the claiming inspector. */
@@ -24,7 +25,9 @@ export interface InspectorHandle {
 	readonly closed: Promise<void>;
 }
 
+/** Content displayed in the transient inspector overlay. */
 export interface InspectorReport {
+	/** Short heading displayed in the inspector header. */
 	title: string;
 	/** Plain or ANSI text shown wrapped, scrollable. */
 	body: string;
@@ -32,7 +35,9 @@ export interface InspectorReport {
 	copyText?: string;
 }
 
+/** Versioned payload emitted on {@link INSPECTOR_OPEN_EVENT}. */
 export interface InspectorOpenPayload extends InspectorReport {
+	/** Wire contract version. */
 	version: 1;
 	/** Called synchronously by the claiming inspector, exactly once. */
 	claim(handle: InspectorHandle): void;
@@ -41,6 +46,11 @@ export interface InspectorOpenPayload extends InspectorReport {
 /**
  * Open `report` in the transient inspector. Returns the live handle when an interactive inspector claimed it,
  * or `undefined` when none did (no UI, RPC mode, session-kit absent): the caller then runs its own fallback.
+ *
+ * @param pi - Extension API whose event bus emits {@link INSPECTOR_OPEN_EVENT}.
+ * @param ctx - Active extension context checked for interactive UI availability.
+ * @param report - Report title, body, and optional copy text to display.
+ * @returns The claimed {@link InspectorHandle}, or `undefined` when unclaimed or non-interactive.
  */
 export function openInspector(
 	pi: ExtensionAPI,
