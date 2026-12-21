@@ -7,6 +7,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import { type AgentDirOptions, resolveAgentDir } from "../agent-dir.ts";
 import { type Clock, realClock } from "../clock.ts";
 import type { KitConfig } from "../config.ts";
+import { inspectorCloseReason } from "../inspector/index.ts";
 import { report } from "../report.ts";
 import { StatsView, summary } from "./component.ts";
 import { freshnessLines } from "./freshness.ts";
@@ -113,7 +114,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, options: AgentDir
 				return;
 			}
 			if (damage.length > 0) {
-				// Read the warnings first; the overlay opens once the inspector closes.
+				// Read the warnings first; open Stats only after the user dismisses the inspector.
 				const handle = report(
 					pi,
 					ctx,
@@ -122,7 +123,10 @@ export function register(pi: ExtensionAPI, _config: KitConfig, options: AgentDir
 					"warning",
 					damage.map((line) => [line, "warning"] as const),
 				);
-				await handle?.closed;
+				if (handle) {
+					await handle.closed;
+					if (inspectorCloseReason(handle) !== "dismissed") return;
+				}
 			}
 			const { calls, sessions, badLines, quota } = loaded;
 			await ctx.ui.custom<void>(

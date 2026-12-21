@@ -32,12 +32,22 @@ export interface WakeupOutboxOptions {
 	canDeliver?: (sessionId: string) => boolean;
 }
 
+const MAX_DATE_MS = 8.64e15;
+
+function isValidTimestamp(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= MAX_DATE_MS;
+}
+
+function formatTimestamp(timestamp: number): string {
+	return isValidTimestamp(timestamp) ? new Date(timestamp).toISOString() : `invalid(${String(timestamp)})`;
+}
+
 /** Format one or more coalesced wakeup notices into a structured `[Message]` block. */
 export function formatWakeupBatch(notices: readonly WakeupNotice[]): string {
 	return notices
 		.map((n) => {
 			const priority = n.priority ?? "normal";
-			const iso = new Date(n.timestamp).toISOString();
+			const iso = formatTimestamp(n.timestamp);
 			return `[Message] sender=${n.senderId} kind=${n.kind} priority=${priority} timestamp=${iso}\n${n.content}`;
 		})
 		.join("\n\n");
@@ -51,7 +61,7 @@ function isWakeupNotice(value: unknown): value is WakeupNotice {
 		typeof n.sessionId === "string" &&
 		typeof n.senderId === "string" &&
 		typeof n.content === "string" &&
-		typeof n.timestamp === "number" &&
+		isValidTimestamp(n.timestamp) &&
 		(n.kind === "command" || n.kind === "monitor" || n.kind === "schedule" || n.kind === "subagent")
 	);
 }

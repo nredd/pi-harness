@@ -3,11 +3,21 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type InspectorHandle, openInspector } from "./inspector-client.ts";
 
+/** Severity level used for notification and headless stream routing. */
 export type Level = "info" | "warning" | "error";
 
 /**
  * Open an inspector when claimed. Reports with a custom type retain the `say` print/JSON routing;
  * reports without one retain notify-only routing, including silent headless usage warnings.
+ *
+ * @param pi - Extension API used to emit inspector events or JSON-mode messages.
+ * @param ctx - Active extension context supplying the session mode and UI notification sink.
+ * @param title - Short heading displayed in the inspector header.
+ * @param body - Report body shown in the inspector or fallback sink.
+ * @param level - Severity level for fallback notifications and print-mode stdout/stderr selection.
+ * @param fallback - Optional per-line `[message, level]` overrides used when falling back to `ctx.ui.notify`.
+ * @param customType - Optional custom message type enabling `print`/`json` headless routing instead of notify-only fallback.
+ * @returns The claimed {@link InspectorHandle} when an interactive inspector opened, or `undefined` when routed via fallback.
  */
 export function report(
 	pi: ExtensionAPI,
@@ -34,7 +44,14 @@ export function report(
 /**
  * Deliver a diagnostic without ever sending a model/session message: write to stderr in headless
  * (`print`/`json`) modes, or open the inspector / notify in TUI and RPC (falling back to stderr
- * if a stale context rejects UI calls).
+ * if a stale context rejects UI calls). Never throws.
+ *
+ * @param pi - Extension API used to emit the inspector event.
+ * @param ctx - Active extension context supplying the session mode and UI notification sink.
+ * @param title - Short heading displayed in the inspector header.
+ * @param body - Diagnostic text shown in the inspector, notification or stderr.
+ * @param level - Severity level passed to `ctx.ui.notify` when the inspector is not claimed.
+ * @returns The claimed {@link InspectorHandle} when an interactive inspector opened, or `undefined` when routed via notify/stderr.
  */
 export function reportDiagnostic(
 	pi: ExtensionAPI,

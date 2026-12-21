@@ -1,4 +1,5 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { expect, it, vi } from "vitest";
 import { InspectorView } from "../../src/inspector/view.ts";
@@ -124,4 +125,60 @@ it("formats non-Error copy rejections without throwing", async () => {
 	await new Promise((resolve) => setTimeout(resolve, 0));
 	expect(requestRender).toHaveBeenCalledOnce();
 	expect(view.render(80).join("\n")).toContain("Copy failed: null");
+});
+
+it("wraps to width minus prefix, simplifies borders, and scrolls to last row at 16 columns", () => {
+	const view = new InspectorView({
+		state: {
+			report: {
+				title: "Narrow diagnostic report",
+				body: "0123456789ABCDEFGH\nsecond line with trailing marker END-TAIL",
+				copyText: "body",
+			},
+		},
+		theme: { fg: (_color: string, text: string) => text } as Theme,
+		rows: () => 5,
+		requestRender: vi.fn(),
+		onClose: vi.fn(),
+		onCopy: async () => {},
+	});
+	const top = view.render(16);
+	for (const row of top) expect(visibleWidth(row)).toBeLessThanOrEqual(16);
+	expect(top[0]).not.toContain("╭");
+	expect(top.at(-1)).not.toContain("╰");
+
+	view.handleInput("G");
+	const bottom = view.render(16);
+	for (const row of bottom) expect(visibleWidth(row)).toBeLessThanOrEqual(16);
+	expect(bottom.join("\n")).toContain("END-TAIL");
+
+	// Reassemble every wrapped body line across the full scroll range: nothing is clipped.
+	const allBody: string[] = [];
+	view.handleInput("g");
+	for (let step = 0; step < 20; step++) {
+		const lines = view.render(16).slice(1, -1);
+		for (const line of lines) {
+			const text = line.replace(/^│ /, "");
+			if (allBody.at(-1) !== text) allBody.push(text);
+		}
+		view.handleInput("j");
+	}
+	expect(allBody.join("")).toContain("0123456789ABCDEFGH");
+});
+
+it("keeps every row within ultra-narrow sub-4-column widths", () => {
+	const view = new InspectorView({
+		state: { report: { title: "Tiny", body: "ABCDEF", copyText: "ABCDEF" } },
+		theme: { fg: (_color: string, text: string) => text } as Theme,
+		rows: () => 4,
+		requestRender: vi.fn(),
+		onClose: vi.fn(),
+		onCopy: async () => {},
+	});
+	const top = view.render(3);
+	for (const row of top) expect(visibleWidth(row)).toBeLessThanOrEqual(3);
+	view.handleInput("G");
+	const bottom = view.render(3);
+	for (const row of bottom) expect(visibleWidth(row)).toBeLessThanOrEqual(3);
+	expect(bottom.join("\n")).toContain("DEF");
 });

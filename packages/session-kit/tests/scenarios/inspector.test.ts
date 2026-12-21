@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it, vi } from "vitest";
@@ -245,4 +245,66 @@ it("/stats load error opens in the inspector overlay in the interactive TUI", as
 	await fixture.requireHost().settle();
 	expectClean("clock unavailable");
 	vi.restoreAllMocks();
+});
+
+it("superseded /stats warnings inspector does not open Stats over the replacement diagnostic", async () => {
+	fixture = new TerminalFixture();
+	const now = fixture.clock.now() - 3_600_000;
+	const validPath = join(fixture.agentDir, "sessions", "--seed--", "valid.jsonl");
+	mkdirSync(dirname(validPath), { recursive: true });
+	writeFileSync(
+		validPath,
+		[
+			JSON.stringify({
+				type: "session",
+				version: 3,
+				id: "valid",
+				timestamp: new Date(now).toISOString(),
+				cwd: "/seed",
+			}),
+			JSON.stringify({
+				type: "message",
+				id: "m1",
+				timestamp: new Date(now).toISOString(),
+				message: {
+					role: "assistant",
+					content: [],
+					provider: "anthropic",
+					model: "claude-opus-5-5",
+					timestamp: now,
+					usage: { input: 20, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 30, cost: { total: 0.01 } },
+				},
+			}),
+		].join("\n"),
+	);
+	writeFileSync(
+		join(fixture.agentDir, "sessions", "--seed--", "broken.jsonl"),
+		'{"type":"message","message":{"role":"assistant"\n',
+	);
+	let pi!: ExtensionAPI;
+	let ctx: ExtensionContext | undefined;
+	await fixture.startTerminal(configFor("inspector", "stats"), {
+		columns: 100,
+		rows: 20,
+		extensionFactories: [
+			(api) => {
+				pi = api;
+				api.on("session_start", (_e, c) => {
+					ctx = c;
+				});
+			},
+		],
+	});
+	await fixture.open("/stats");
+	expect(screen()).toContain("/stats warnings");
+	expect(screen()).toContain("1 unreadable lines");
+	if (!ctx) throw new Error("no ctx");
+	const replacement = openInspector(pi, ctx, { title: "Async diagnostic", body: "LOOP STOPPED: rate limit" });
+	if (!replacement) throw new Error("replacement not claimed");
+	await fixture.requireHost().settle();
+	expect(screen()).toContain("Async diagnostic");
+	expect(screen()).toContain("LOOP STOPPED: rate limit");
+	expect(screen()).not.toContain("Overview");
+	await fixture.key("q");
+	await replacement.closed;
 });

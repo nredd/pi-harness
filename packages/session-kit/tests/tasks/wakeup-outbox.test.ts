@@ -174,4 +174,41 @@ describe("WakeupOutbox", () => {
 		expect(sendMessage.mock.calls[0]?.[0]?.content).toContain("idle-before-turn");
 		expect(sendMessage.mock.calls[0]?.[0]?.content).toContain("during-turn");
 	});
+
+	it("rejects NaN, non-finite and out-of-range timestamps on the event bus before acknowledging", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { coalesceMs: 0 });
+		outbox.bind("s1");
+
+		for (const timestamp of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 8.65e15]) {
+			const handled = vi.fn();
+			pi.events.emit(WAKEUP_ENQUEUE_EVENT, {
+				notice: makeNotice({ timestamp, content: `bad-${String(timestamp)}` }),
+				handled,
+			});
+			expect(handled).not.toHaveBeenCalled();
+		}
+		expect(sendMessage).not.toHaveBeenCalled();
+		expect(outbox.pendingCount).toBe(0);
+	});
+
+	it("formats invalid timestamps without throwing so unbind completes teardown", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { coalesceMs: 100 });
+		outbox.bind("s1");
+		outbox.setInTurn(true);
+		outbox.enqueue(makeNotice({ timestamp: Number.NaN, content: "nan-payload" }));
+
+		const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			expect(() => outbox.unbind()).not.toThrow();
+			expect(outbox.pendingCount).toBe(0);
+			expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("timestamp=invalid(NaN)"));
+			expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("nan-payload"));
+		} finally {
+			diagnostic.mockRestore();
+		}
+	});
 });

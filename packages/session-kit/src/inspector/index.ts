@@ -13,6 +13,22 @@ import {
 } from "../inspector-client.ts";
 import { type InspectorState, InspectorView } from "./view.ts";
 
+/** Why a claimed inspector handle closed. */
+export type InspectorCloseReason = "dismissed" | "closed" | "replaced" | "shutdown" | "failed";
+
+const closeReasons = new WeakMap<InspectorHandle, InspectorCloseReason>();
+
+/**
+ * Return why a handle created by {@link register} closed, or `undefined` while still open or for
+ * handles created by another listener.
+ *
+ * @param handle - Inspector handle returned from a claimed `pi-harness:inspector:v1:open` event.
+ * @returns The terminal close reason once `handle.closed` has settled, or `undefined` otherwise.
+ */
+export function inspectorCloseReason(handle: InspectorHandle): InspectorCloseReason | undefined {
+	return closeReasons.get(handle);
+}
+
 interface Live {
 	/** The handle of the open that currently owns the overlay; superseded handles go inert. */
 	owner: symbol;
@@ -21,7 +37,8 @@ interface Live {
 	requestRender?: () => void;
 	done?: () => void;
 	closeRequested: boolean;
-	finish: (owner: symbol) => void;
+	closeReason?: InspectorCloseReason;
+	finish: (owner: symbol, reason: InspectorCloseReason) => void;
 }
 
 const normalize = (report: InspectorReport): Required<InspectorReport> => ({
@@ -43,14 +60,24 @@ const isPayload = (value: unknown): value is InspectorOpenPayload => {
 	);
 };
 
+/**
+ * Register the transient inspector listener on `pi-harness:inspector:v1:open` and bind it to
+ * `session_start` / `session_shutdown`. Claims reports only when an interactive TUI session is
+ * active, replaces any mounted overlay in place on repeated opens, and falls back to
+ * `ctx.ui.notify` (or `process.stderr` if no UI is active) if `ui.custom` rejects.
+ *
+ * @param pi - Extension API whose event bus and session lifecycle hooks are subscribed.
+ * @param copy - Clipboard writer invoked when the user presses `y` in the overlay; defaults to Pi's `copyToClipboard`.
+ * @returns Nothing. Malformed payloads and non-TUI modes are ignored without throwing.
+ */
 export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void> = copyToClipboard): void {
 	let ctx: ExtensionContext | undefined;
 	let live: Live | undefined;
 	/** `closed` resolvers of every handle still waiting, keyed by owner. */
-	const waiting = new Map<symbol, () => void>();
+	const waiting = new Map<symbol, (reason: InspectorCloseReason) => void>();
 
-	const release = (owner: symbol): void => {
-		waiting.get(owner)?.();
+	const release = (owner: symbol, reason: InspectorCloseReason): void => {
+		waiting.get(owner)?.(reason);
 		waiting.delete(owner);
 	};
 
@@ -58,9 +85,10 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 		if (live === target) live = undefined;
 	};
 
-	const closeLive = (target: Live): void => {
+	const closeLive = (target: Live, reason: InspectorCloseReason): void => {
 		detach(target);
 		target.closeRequested = true;
+		target.closeReason ??= reason;
 		target.done?.();
 	};
 
@@ -69,7 +97,12 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 		if (!host?.hasUI || host.mode !== "tui") return;
 		const owner = Symbol("inspector");
 		const report = normalize(payload);
-		const closed = new Promise<void>((resolve) => waiting.set(owner, resolve));
+		const closed = new Promise<void>((resolve) => {
+			waiting.set(owner, (reason) => {
+				closeReasons.set(handle, reason);
+				resolve();
+			});
+		});
 		const handle: InspectorHandle = {
 			update(next) {
 				const current = live;
@@ -88,14 +121,14 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 			close() {
 				const current = live;
 				if (!current || current.owner !== owner) return;
-				closeLive(current);
+				closeLive(current, "closed");
 			},
 			closed,
 		};
 
 		if (live) {
 			// A repeated open replaces the report in the mounted overlay; the earlier handle goes inert.
-			release(live.owner);
+			release(live.owner, "replaced");
 			live.owner = owner;
 			live.state.report = report;
 			live.view?.reset();
@@ -122,7 +155,7 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 						theme,
 						rows: () => tui.terminal.rows,
 						requestRender: () => tui.requestRender(),
-						onClose: () => closeLive(current),
+						onClose: () => closeLive(current, "dismissed"),
 						onCopy: copy,
 					});
 					if (current.closeRequested) queueMicrotask(() => done());
@@ -130,11 +163,17 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 				},
 				{ overlay: true, overlayOptions: { anchor: "top-left", width: "100%", maxHeight: "100%", margin: 0 } },
 			)
-			.catch(() => undefined)
+			.catch(() => {
+				current.closeReason ??= "failed";
+				const { title, body } = current.state.report;
+				const text = body ? `${title}\n${body}` : title;
+				if (ctx?.hasUI) ctx.ui.notify(text, "info");
+				else process.stderr.write(`${text}\n`);
+			})
 			.finally(() => {
 				detach(current);
 				current.done = undefined;
-				current.finish(current.owner);
+				current.finish(current.owner, current.closeReason ?? "closed");
 			});
 	};
 
@@ -142,7 +181,7 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 		ctx = context;
 	});
 	pi.on("session_shutdown", () => {
-		if (live) closeLive(live);
+		if (live) closeLive(live, "shutdown");
 		ctx = undefined;
 	});
 	pi.events.on(INSPECTOR_OPEN_EVENT, (payload) => {
