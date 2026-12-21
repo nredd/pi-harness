@@ -76,6 +76,8 @@ test("real todo extension: tool row, state entry, settle reminder, /steps, reloa
 		expect(system).not.toContain("still marked");
 		expect(text(requests[1])).not.toContain("still marked");
 		expect(text(requests[2])).toContain("These steps are still marked");
+		// state entries are not messages: never in the request
+		expect(text(requests[2])).not.toContain("pi-steps-state");
 		expect(text(requests[2])).toContain("alpha-step");
 		// (c) session JSONL: state entry + hidden custom message (display:false) both persisted.
 		const file = manager.getSessionFile() as string;

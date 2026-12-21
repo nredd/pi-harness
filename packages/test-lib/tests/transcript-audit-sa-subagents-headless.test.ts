@@ -156,8 +156,9 @@ test("real subagents json mode: a notice landing after the parent settled is per
 		5000,
 	);
 	expect(out.code).toBe(0);
-	// FINDING: the parent settled before the child finished. The notice (and its triggered turn) land after
-	// runPrintMode has returned and unsubscribed: persisted to the session, never streamed on stdout.
+	// The outbox debounce rides the stack's fake clock, so this fixture lands the notice after runPrintMode has
+	// returned and unsubscribed: persisted to the session, never streamed on stdout. Whether the real-clock
+	// background hold keeps the run open long enough is NOT established here (see docs/transcript-audit/sa.md).
 	expect(out.stdout).not.toContain("subagent-notification");
 	expect(out.stdoutAfterGrace).not.toContain("subagent-notification");
 	expect(out.stdoutAfterGrace).not.toContain("PARENT-AFTER-NOTICE");

@@ -15,6 +15,7 @@ import { createInteractiveHarness, type InteractiveHarness } from "../src/intera
 let stack: GoalStack;
 let host: InteractiveHarness | undefined;
 afterEach(async () => {
+	vi.unstubAllEnvs();
 	try {
 		await host?.dispose();
 	} finally {
@@ -482,4 +483,48 @@ test("real todo + subagents together: /steps is claimed by the fleet as a transi
 	await host?.submit("again");
 	// (d) the overlay text never reaches the model
 	expect(json(seen.at(-1)?.messages)).not.toContain("Steps checklist");
+});
+
+test("real subagents: an unread, evicted result is announced by a display:true nextTurn message that reaches the model", async () => {
+	vi.stubEnv("PI_SUBAGENTS_UNREAD_TTL_MIN", "0.05");
+	stack = await GoalStack.create();
+	seen.length = 0;
+	const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
+	if (!child) throw new Error("child");
+	child.setResponses([fauxAssistantMessage("EVICT-CHILD-RESULT")]);
+	const completed = deferred<void>();
+	const observe: ExtensionFactory = (pi) => {
+		pi.events.on("subagents:completed", () => completed.resolve());
+	};
+	const { h, manager } = await open([
+		await stack.subagents(),
+		stack.router([{ provider: "kid", id: "child" }]),
+		observe,
+	]);
+	h.setResponses([
+		tool("Agent", {
+			subagent_type: "general-purpose",
+			description: "evict-child",
+			prompt: "p",
+			model: "kid/child",
+			run_in_background: true,
+		}),
+		async () => {
+			await completed.promise;
+			await sleep(100);
+			stack.clock.advance(10_000);
+			await sleep(300);
+			return fauxAssistantMessage("PARENT-WAITING");
+		},
+		spy(fauxAssistantMessage("PARENT-AFTER-EVICT")),
+		spy(fauxAssistantMessage("NEXT-TURN-REPLY")),
+	]);
+	await host?.submit("go");
+	await host?.submit("again");
+	const rows = entries(manager.getSessionFile() as string);
+	const reaped = rows.find((r) => r.customType === "subagent-reaped");
+	expect(reaped?.display).toBe(true);
+	// (d) display:true nextTurn content reached a model request
+	expect(seen.some((s) => json(s.messages).includes("never read"))).toBe(true);
+	expect(host?.viewport().join("\n")).toContain("never read");
 });
