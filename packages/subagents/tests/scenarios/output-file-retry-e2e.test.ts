@@ -13,7 +13,7 @@ import { streamToOutputFile, writeInitialEntry } from "../../src/output-file.ts"
 import { fauxModelBackend } from "../fixtures/faux-model-backend.ts";
 import { registerFauxProvider } from "../fixtures/pi-ai.ts";
 
-async function runScenario(tmp: string, recover: boolean) {
+async function runScenario(tmp: string, recover: boolean, resume = false) {
 	const faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
 	const model = faux.getModel();
 	const input = join(tmp, "input.txt");
@@ -22,6 +22,7 @@ async function runScenario(tmp: string, recover: boolean) {
 		fauxAssistantMessage(fauxToolCall("read", { path: input }, { id: "read-fixed" }), { stopReason: "toolUse" }),
 		fauxAssistantMessage("partial report", { stopReason: "error", errorMessage: "overloaded_error" }),
 		...(recover ? [fauxAssistantMessage("complete report")] : []),
+		...(resume ? [fauxAssistantMessage("resumed report")] : []),
 	]);
 	const loader = new DefaultResourceLoader({
 		cwd: tmp,
@@ -52,6 +53,14 @@ async function runScenario(tmp: string, recover: boolean) {
 	try {
 		await session.prompt("test");
 		cleanup();
+		if (resume) {
+			const resumeCleanup = streamToOutputFile(session, path, "agent", tmp, session.messages.length);
+			try {
+				await session.prompt("continue");
+			} finally {
+				resumeCleanup();
+			}
+		}
 		return {
 			history: manager.getEntries(),
 			output: readFileSync(path, "utf8")
@@ -81,6 +90,24 @@ it("keeps the successful retry after core omits the failed turn", async ({ onTes
 	expect(output[1].message.content[0].id).toBe("read-fixed");
 	expect(output[2].message.toolCallId).toBe("read-fixed");
 	expect(output.at(-1).message.stopReason).toBe("stop");
+}, 30_000);
+
+it("resumes after a retry without skipping or duplicating recorded turns", async ({ onTestFinished }) => {
+	const { history, output } = await runScenario(makeTestTempDir("retry-resume-output-", onTestFinished), true, true);
+	const native = history.filter(
+		(entry) => entry.type === "message" && ["user", "assistant", "toolResult"].includes(entry.message.role),
+	);
+	expect(output.map((entry: any) => entry.type)).toEqual([
+		"user",
+		"assistant",
+		"toolResult",
+		"assistant",
+		"assistant",
+		"user",
+		"assistant",
+	]);
+	expect(output.slice(1).map((entry: any) => entry.message)).toEqual(native.slice(1).map((entry) => entry.message));
+	expect(output.at(-1).message.content[0].text).toBe("resumed report");
 }, 30_000);
 
 it("keeps a terminal error as the last message", async ({ onTestFinished }) => {
