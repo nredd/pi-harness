@@ -97,3 +97,73 @@ test("finalize awaits its headless completion turn", async () => {
 		fixture.cleanup();
 	}
 });
+
+for (const mode of ["print", "json"] as const) {
+	test(`${mode} mode: /plan implement executes a ready plan and awaits its implementation turn`, async () => {
+		const fixture = new SessionFixture();
+		const release = deferred<void>();
+		try {
+			const harness = await fixture.create();
+			const unsupported = async (): Promise<never> => {
+				throw new Error("Unused host action");
+			};
+			const errors: string[] = [];
+			await harness.session.bindExtensions({
+				mode,
+				onError: (error) => {
+					errors.push(error.error);
+				},
+				commandContextActions: {
+					waitForIdle: () => harness.session.waitForIdle(),
+					newSession: unsupported,
+					fork: unsupported,
+					navigateTree: unsupported,
+					switchSession: unsupported,
+					reload: () => harness.session.reload(),
+				},
+			});
+			harness.setResponses([complete("First")]);
+			await harness.session.prompt("/plan start");
+			await harness.session.prompt("plan it");
+			expect(state(harness).enabled).toBe(true);
+			expect(state(harness).awaitingAction).toBe(true);
+			expect(harness.session.getActiveToolNames()).not.toContain("edit");
+
+			await harness.session.prompt("/plan");
+			expect(errors).toHaveLength(1);
+			expect(errors[0]).toMatch(/\/plan implement, \/plan save, \/plan export, or \/plan exit/);
+			expect(state(harness).enabled).toBe(true);
+			expect(state(harness).awaitingAction).toBe(true);
+
+			const entered = deferred<void>();
+			harness.setResponses([
+				async () => {
+					entered.resolve();
+					await release.promise;
+					return fauxAssistantMessage("Implemented First.");
+				},
+			]);
+			let returned = false;
+			const implement = harness.session.prompt("/plan implement").then(() => {
+				returned = true;
+			});
+			await entered.promise;
+			expect(returned).toBe(false);
+			release.resolve();
+			await implement;
+
+			expect(state(harness).enabled).toBe(false);
+			expect(state(harness).awaitingAction).toBe(false);
+			expect(harness.session.getActiveToolNames()).toContain("edit");
+			expect(harness.getPendingResponseCount()).toBe(0);
+			const lastAssistant = harness.session.agent.state.messages
+				.slice()
+				.reverse()
+				.find((message) => message.role === "assistant");
+			expect(getMessageText(lastAssistant)).toContain("Implemented First.");
+		} finally {
+			release.resolve();
+			fixture.cleanup();
+		}
+	});
+}
