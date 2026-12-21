@@ -1,10 +1,10 @@
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { toolCall } from "@nredd/pi-test-lib/faux";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import planMode from "../../plan-mode/src/plan-mode.ts";
-import { toolCall } from "../src/faux.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
+import planMode from "../../src/plan-mode.ts";
 
 test("real headless Plan show publishes the proposal into the next request", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-audit-plan-headless-", onTestFinished);

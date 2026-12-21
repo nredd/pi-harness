@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { deferred } from "@nredd/pi-test-lib/deferred";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import planMode from "../../plan-mode/src/plan-mode.ts";
-import { deferred } from "../src/deferred.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
+import planMode from "../../src/plan-mode.ts";
 
 test("/plan start, auto, exit, off, and /plan <prompt> notifications stay out of model while prompt reaches model", async ({
 	onTestFinished,

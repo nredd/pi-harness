@@ -2,8 +2,8 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { type AgentSessionRuntime, runRpcMode } from "@earendil-works/pi-coding-agent";
+import type { Harness } from "@nredd/pi-test-lib/harness";
 import { vi } from "vitest";
-import type { Harness } from "../src/harness.ts";
 
 export interface RpcUiRequest {
 	type: "extension_ui_request";
