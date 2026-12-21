@@ -80,7 +80,12 @@ export function createDeferredCommand(
 	setConfig: (next: Config) => void,
 ) {
 	function report(ctx: CommandContext, title: string, body: string, level: NotifyLevel = "info"): void {
-		if (!openInspector(pi as ExtensionAPI, ctx as ExtensionContext, { title, body })) ctx.ui.notify(body, level);
+		if (
+			!(pi as Partial<ExtensionAPI>).events?.emit ||
+			!openInspector(pi as ExtensionAPI, ctx as ExtensionContext, { title, body })
+		) {
+			ctx.ui.notify(body, level);
+		}
 	}
 
 	function notices(ctx: CommandContext, warnings: string[]): void {
