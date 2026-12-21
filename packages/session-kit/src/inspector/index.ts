@@ -17,6 +17,7 @@ import { type InspectorState, InspectorView } from "./view.ts";
 export type InspectorCloseReason = "dismissed" | "closed" | "replaced" | "shutdown" | "failed";
 
 const closeReasons = new WeakMap<InspectorHandle, InspectorCloseReason>();
+const failureHandlers = new WeakMap<InspectorHandle, () => void>();
 
 /**
  * Return why a handle created by {@link register} closed, or `undefined` while still open or for
@@ -29,9 +30,21 @@ export function inspectorCloseReason(handle: InspectorHandle): InspectorCloseRea
 	return closeReasons.get(handle);
 }
 
+/**
+ * Register a producer-owned fallback to run once if `handle` fails to mount during an active session.
+ * Replaces the listener's generic fallback notice for that handle; ignored on replacement or shutdown.
+ *
+ * @param handle - Inspector handle returned from a claimed `pi-harness:inspector:v1:open` event.
+ * @param handler - Callback that replays the caller's original fallback delivery.
+ */
+export function onInspectorFailure(handle: InspectorHandle, handler: () => void): void {
+	failureHandlers.set(handle, handler);
+}
+
 interface Live {
 	/** The handle of the open that currently owns the overlay; superseded handles go inert. */
 	owner: symbol;
+	handle: InspectorHandle;
 	state: InspectorState;
 	view?: InspectorView;
 	requestRender?: () => void;
@@ -128,8 +141,10 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 
 		if (live) {
 			// A repeated open replaces the report in the mounted overlay; the earlier handle goes inert.
+			failureHandlers.delete(live.handle);
 			release(live.owner, "replaced");
 			live.owner = owner;
+			live.handle = handle;
 			live.state.report = report;
 			live.view?.reset();
 			live.requestRender?.();
@@ -139,6 +154,7 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 
 		const current: Live = {
 			owner,
+			handle,
 			state: { report },
 			closeRequested: false,
 			finish: release,
@@ -164,13 +180,21 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 				{ overlay: true, overlayOptions: { anchor: "top-left", width: "100%", maxHeight: "100%", margin: 0 } },
 			)
 			.catch(() => {
-				current.closeReason ??= "failed";
+				if (current.closeReason !== undefined) return;
+				current.closeReason = "failed";
+				const onFailure = failureHandlers.get(current.handle);
+				if (onFailure) {
+					failureHandlers.delete(current.handle);
+					onFailure();
+					return;
+				}
 				const { title, body } = current.state.report;
 				const text = body ? `${title}\n${body}` : title;
 				if (ctx?.hasUI) ctx.ui.notify(text, "info");
 				else process.stderr.write(`${text}\n`);
 			})
 			.finally(() => {
+				failureHandlers.delete(current.handle);
 				detach(current);
 				current.done = undefined;
 				current.finish(current.owner, current.closeReason ?? "closed");
