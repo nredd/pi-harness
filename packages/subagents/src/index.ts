@@ -91,6 +91,12 @@ import {
 } from "./agent-types.ts";
 import { inChildSessionContext } from "./child-context.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
+import {
+	COMPLETION_ENTRY_TYPE,
+	type CompletionEntryData,
+	completionEntries,
+	isCompletionEntryData,
+} from "./completion-entry.ts";
 import { CompletionOutbox, tryForwardWakeup } from "./completion-outbox.ts";
 import { agentNotFound, createStopActions, isLiveWorkflow, registerControlTools } from "./control-tools.ts";
 import { type RpcHandle, registerRpcHandlers } from "./cross-extension-rpc.ts";
@@ -295,7 +301,6 @@ import {
 	toReportedUsage,
 } from "./usage.ts";
 import { decideWorkflowCollision, FOREIGN_WORKFLOW_TOOL_NAMES } from "./workflow/collisions.ts";
-import { COMPLETION_ENTRY_TYPE, type CompletionEntryData, completionEntries } from "./completion-entry.ts";
 import { WORKFLOW_ENTRY_TYPE, type WorkflowEntryData, workflowEntryData } from "./workflow/entry.ts";
 import { createWorkflowHost } from "./workflow/host.ts";
 import { appendJournal, readJournal, type WorkflowJournalEntry } from "./workflow/journal.ts";
@@ -719,13 +724,16 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, renderOptions, theme) =>
 		renderWorkflowEntryCard(entry.data, theme, renderOptions.expanded),
 	);
+	pi.registerEntryRenderer<CompletionEntryData>(COMPLETION_ENTRY_TYPE, (entry, renderOptions, theme) => {
+		if (!isCompletionEntryData(entry.data)) return undefined;
+		return renderNotification(entry.data.details, renderOptions.expanded, theme, showCost);
+	});
 	// Asked by compact-tools at session start.
 	const unwatchEntryRenderers = pi.events.on(ENTRY_RENDERERS_QUERY_EVENT, (query) => {
 		if (!isEntryRenderersQuery(query)) return;
 		query.register(WORKFLOW_ENTRY_TYPE, hasWorkflowCard);
-		// The completion entry draws no row of its own, so it never splits a group. The
-		// asker is compact-tools: its answering means grouping is available.
-		query.register(COMPLETION_ENTRY_TYPE, () => false);
+		// Until a completion is forwarded to a tool row it paints a standalone row.
+		query.register(COMPLETION_ENTRY_TYPE, isCompletionEntryData);
 		groupingAvailable = true;
 	});
 

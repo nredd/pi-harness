@@ -70,7 +70,7 @@ describe("completion presentation entry", () => {
 	});
 
 	it("hides the message and appends one entry per agent, delivery unchanged", async () => {
-		const { pi, handlers } = await boot(true, 2);
+		const { pi, handlers, entryRenderers } = await boot(true, 2);
 		expect(pi.sendMessage).toHaveBeenCalledTimes(1);
 		const [message, opts] = pi.sendMessage.mock.calls[0];
 		expect(opts).toEqual({ deliverAs: "steer", triggerTurn: true });
@@ -78,11 +78,16 @@ describe("completion presentation entry", () => {
 		expect(message.content).toContain("2 background tasks finished");
 		const entries = pi.appendEntry.mock.calls.filter(([t]: [string]) => t === COMPLETION_ENTRY_TYPE);
 		expect(entries).toHaveLength(2);
-		const data = entries.map(([, d]: [string, unknown]) => d as ReturnType<typeof completionEntries>[number]);
+		const data: ReturnType<typeof completionEntries> = entries.map(
+			([, d]: [string, unknown]) => d as ReturnType<typeof completionEntries>[number],
+		);
 		expect(data.map((d) => d.order)).toEqual([0, 1]);
 		expect(new Set(data.map((d) => d.completionId)).size).toBe(1);
 		expect(data.map((d) => d.summary).sort()).toEqual(["child 0: completed", "child 1: completed"]);
 		for (const d of data) expect(isCompletionEntryData(d)).toBe(true);
+		const renderer = entryRenderers.get(COMPLETION_ENTRY_TYPE)!;
+		expect(renderer({ data: data[0] }, { expanded: false }, {})).toBeDefined();
+		expect(renderer({ data: null }, { expanded: false }, {})).toBeUndefined();
 		await handlers.get("session_shutdown")?.();
 	});
 
@@ -97,13 +102,21 @@ describe("completion presentation entry", () => {
 	});
 
 	it("splits details and rejects malformed data", () => {
-		const d = { id: "a", description: "d", status: "completed", others: [{ id: "b", description: "e", status: "error" }] };
+		const d = {
+			id: "a",
+			description: "d",
+			status: "completed",
+			others: [{ id: "b", description: "e", status: "error" }],
+		};
 		const entries = completionEntries("x", d as unknown as NotificationDetails);
 		expect(entries.map((e) => [e.agentId, e.order, e.summary])).toEqual([
 			["a", 0, "d: completed"],
 			["b", 1, "e: error"],
 		]);
 		expect(entries[0]!.details).not.toHaveProperty("others");
+		expect(
+			completionEntries("y", { id: "c", description: "solo", status: "completed" } as unknown as NotificationDetails),
+		).toMatchObject([{ completionId: "y", agentId: "c", order: 0, summary: "solo: completed" }]);
 		for (const bad of [null, 1, {}, { ...entries[0], details: null }]) expect(isCompletionEntryData(bad)).toBe(false);
 	});
 });
