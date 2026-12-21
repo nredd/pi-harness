@@ -1,5 +1,5 @@
 /** r2 transcript audit: pi-computer-use in the stock TUI and print hosts, real extension, scripted platform backend, faux model. */
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	type AgentSessionRuntime,
@@ -9,23 +9,14 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { toolCall } from "@nredd/pi-test-lib/faux";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { openProbe, splitContext } from "@nredd/pi-test-lib/probe";
 import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import {
-	type ComputerUsePermissionBridge,
-	loadComputerUseIndex,
-	loadComputerUsePermissions,
-	loadComputerUsePlatform,
-	loadFakeDesktop,
-	openProbe,
-	splitContext,
-} from "./r2-support.ts";
-
-const { default: registerComputerUse, shutdownWarner } = await loadComputerUseIndex();
-const { ensurePermissions } = await loadComputerUsePermissions();
-const { currentPlatformBackend } = await loadComputerUsePlatform();
-const { desktopRoot, installFakeDesktop, wireButton } = await loadFakeDesktop();
+import registerComputerUse, { shutdownWarner } from "../../src/index.ts";
+import { ensurePermissions } from "../../src/permissions.ts";
+import { currentPlatformBackend } from "../../src/platform/index.ts";
+import { desktopRoot, installFakeDesktop, wireButton } from "../support/fake-desktop.mjs";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -317,7 +308,7 @@ test("ensurePermissions in the TUI: select prompt is transient; Escape fails the
 	onTestFinished,
 }) => {
 	let granted = false;
-	const bridge: ComputerUsePermissionBridge = {
+	const bridge: Parameters<typeof ensurePermissions>[1] = {
 		kinds: [{ kind: "accessibility", openOption: "Open Accessibility settings" }],
 		copy: {
 			prompt: () => "synthetic-permission-prompt-r2",
@@ -442,3 +433,114 @@ for (const mode of ["text", "json"] as const) {
 		}
 	});
 }
+
+function captureWrite(append: (text: string) => void) {
+	return ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
+		append(String(chunk));
+		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
+		if (typeof done === "function") done();
+		return true;
+	}) as typeof process.stdout.write;
+}
+
+function withPlatform<T>(platform: NodeJS.Platform, fn: () => Promise<T>): Promise<T> {
+	const original = Object.getOwnPropertyDescriptor(process, "platform");
+	Object.defineProperty(process, "platform", { value: platform, configurable: true });
+	return fn().finally(() => {
+		if (original) Object.defineProperty(process, "platform", original);
+	});
+}
+
+test("r2 C5: Linux blocked_apps whitespace warning notifies in TUI and writes stderr in print mode", async ({
+	onTestFinished,
+}) => {
+	const root = makeTestTempDir("transcript-r2-c5-", onTestFinished);
+	mkdirSync(join(root, ".pi"), { recursive: true });
+	writeFileSync(join(root, ".pi", "computer-use.json"), JSON.stringify({ blocked_apps: [" padded-app "] }));
+	const fake = await installFakeDesktop(onTestFinished, { roots: [desktopRoot({ pid: 1 })] });
+	fake.tree = [wireButton("b1", "Go")];
+
+	await withPlatform("linux", async () => {
+		const probe = await openProbe(onTestFinished, [registerComputerUse], { cwd: root });
+		await probe.host.settle();
+		expect(probe.flat()).toContain("blocked_apps warning:");
+		expect(probe.flat()).toContain("Linux preserves whitespace");
+		expect(probe.stderr.join("")).toBe("");
+		expect(probe.session()).not.toContain("blocked_apps warning");
+		probe.answer("ok");
+		await probe.host.submit("hello");
+		expect(probe.requests.join("")).not.toContain("blocked_apps warning");
+
+		const manager = SessionManager.create(root, join(root, "print-sessions"));
+		const harness = await createHarness({
+			cwd: root,
+			sessionManager: manager,
+			extensionFactories: [registerComputerUse],
+		});
+		let outgoing = "";
+		harness.setResponses([
+			(context) => {
+				outgoing = JSON.stringify(context);
+				return fauxAssistantMessage("ok-print");
+			},
+		]);
+		let stdout = "";
+		let stderr = "";
+		const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(
+			captureWrite((t) => {
+				stdout += t;
+			}),
+		);
+		const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(
+			captureWrite((t) => {
+				stderr += t;
+			}),
+		);
+		const runtime = {
+			session: harness.session,
+			setRebindSession() {},
+			takeUnreportedDiagnostics: () => [],
+			dispose: async () => {},
+		} as unknown as AgentSessionRuntime;
+		try {
+			expect(await runPrintMode(runtime, { mode: "text", initialMessage: "hello-print" })).toBe(0);
+			expect(stderr).toContain("pi-computer-use: blocked_apps warning:");
+			expect(stderr).toContain("Linux preserves whitespace");
+			expect(stdout).not.toContain("blocked_apps warning");
+			const file = manager.getSessionFile();
+			expect(file && existsSync(file) ? readFileSync(file, "utf8") : "").not.toContain("blocked_apps warning");
+			expect(outgoing).not.toContain("blocked_apps warning");
+		} finally {
+			outSpy.mockRestore();
+			errSpy.mockRestore();
+			harness.cleanup();
+		}
+	});
+});
+
+test("r2 C11: computer-use bounded/truncated tool result emits output_ref through standard toolResult", async ({
+	onTestFinished,
+}) => {
+	const fake = await installFakeDesktop(onTestFinished, { roots: [desktopRoot({ pid: 1 })] });
+	fake.tree = [wireButton("b0", `Synthetic large button ${"x".repeat(52_000)}`)];
+	const probe = await openProbe(onTestFinished, [registerComputerUse], {
+		toolNames: ["find_roots", "observe_ui"],
+	});
+	await probe.host.settle();
+	probe.host.harness.setResponses([
+		toolCall("find_roots", {}),
+		toolCall("observe_ui", { root_id: "root:1" }),
+		(context) => {
+			probe.record(context);
+			return fauxAssistantMessage("done-c11");
+		},
+	]);
+	await probe.host.submit("inspect large tree");
+	expect(probe.flat()).toContain("output truncated:");
+	expect(probe.stderr.join("")).toBe("");
+	const convo = probe.contexts[0]?.convo ?? "";
+	expect(convo).toContain("output truncated:");
+	expect(convo).toContain("@o1");
+	expect(probe.session()).toContain("output truncated:");
+	expect(probe.session()).toContain("@o1");
+});

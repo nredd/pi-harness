@@ -1,10 +1,12 @@
 /** r2 transcript audit: pi-dev-tools (39 tools, bash guard, resource guidance) in the stock TUI host with a faux model. */
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
 import { toolCall } from "@nredd/pi-test-lib/faux";
-import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { openProbe } from "@nredd/pi-test-lib/probe";
+import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
 import { createDevTools } from "../../src/index.ts";
@@ -235,4 +237,115 @@ test("resize and repeat: tool row survives resize and a second identical call", 
 	await probe.host.submit("second");
 	expect((probe.session().match(/"role":"toolResult"/g) ?? []).length).toBeGreaterThanOrEqual(2);
 	expect(probe.stderr.join("")).toBe("");
+});
+
+function captureWrite(append: (text: string) => void) {
+	return ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
+		append(String(chunk));
+		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
+		if (typeof done === "function") done();
+		return true;
+	}) as typeof process.stdout.write;
+}
+
+test("r2 D10: dev-tools git_status across print text, print JSON, and RPC", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("transcript-r2-d10-", onTestFinished);
+	const work = join(root, "work");
+	mkdirSync(work);
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: work, stdio: "ignore" });
+	git("init", "-q", "-b", "main");
+	git("config", "user.email", "synthetic@example.invalid");
+	git("config", "user.name", "Synthetic");
+	git("config", "commit.gpgsign", "false");
+	writeFileSync(join(work, "a.txt"), "synthetic-d10\n");
+	git("add", "a.txt");
+	git("commit", "-q", "-m", "init");
+
+	// Print text & JSON modes.
+	for (const mode of ["text", "json"] as const) {
+		const manager = SessionManager.create(work, join(root, `sessions-${mode}`));
+		const harness = await createHarness({
+			cwd: work,
+			sessionManager: manager,
+			extensionFactories: [createDevTools()],
+			initialActiveToolNames: ["git_status"],
+			allowedToolNames: ["git_status"],
+		});
+		let secondRequest = "";
+		harness.setResponses([
+			toolCall("git_status", {}),
+			(context) => {
+				secondRequest = JSON.stringify(context);
+				return fauxAssistantMessage(`dt-done-${mode}`);
+			},
+		]);
+		let stdout = "";
+		let stderr = "";
+		const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(
+			captureWrite((t) => {
+				stdout += t;
+			}),
+		);
+		const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(
+			captureWrite((t) => {
+				stderr += t;
+			}),
+		);
+		const runtime = {
+			session: harness.session,
+			setRebindSession() {},
+			takeUnreportedDiagnostics: () => [],
+			dispose: async () => {},
+		} as unknown as AgentSessionRuntime;
+		try {
+			expect(await runPrintMode(runtime, { mode, initialMessage: "check git" })).toBe(0);
+			expect(stderr).toBe("");
+			expect(stdout).toContain(`dt-done-${mode}`);
+			if (mode === "json") expect(stdout).toContain("git_status");
+			const file = manager.getSessionFile();
+			const persisted = file && existsSync(file) ? readFileSync(file, "utf8") : "";
+			expect(persisted).toContain('"toolResult"');
+			expect(persisted).toContain("git_status");
+			expect(secondRequest).toContain('"toolResult"');
+			expect(secondRequest).toContain("git_status");
+		} finally {
+			outSpy.mockRestore();
+			errSpy.mockRestore();
+			harness.cleanup();
+		}
+	}
+
+	// RPC mode.
+	const rpcManager = SessionManager.create(work, join(root, "sessions-rpc"));
+	const rpcHarness = await createHarness({
+		cwd: work,
+		sessionManager: rpcManager,
+		extensionFactories: [createDevTools()],
+		initialActiveToolNames: ["git_status"],
+		allowedToolNames: ["git_status"],
+	});
+	let rpcSecondRequest = "";
+	rpcHarness.setResponses([
+		toolCall("git_status", {}),
+		(context) => {
+			rpcSecondRequest = JSON.stringify(context);
+			return fauxAssistantMessage("dt-done-rpc");
+		},
+	]);
+	try {
+		const rpc = await runStockRpc(rpcHarness, [
+			{ message: "check git rpc", settled: (o) => o.lines.some((l) => l.type === "agent_end") },
+		]);
+		expect(rpc.stderr).toBe("");
+		expect(rpc.stdout).toContain("git_status");
+		expect(rpc.stdout).toContain("dt-done-rpc");
+		const file = rpcManager.getSessionFile();
+		const persisted = file && existsSync(file) ? readFileSync(file, "utf8") : "";
+		expect(persisted).toContain('"toolResult"');
+		expect(persisted).toContain("git_status");
+		expect(rpcSecondRequest).toContain('"toolResult"');
+		expect(rpcSecondRequest).toContain("git_status");
+	} finally {
+		rpcHarness.cleanup();
+	}
 });
