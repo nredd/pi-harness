@@ -1160,8 +1160,8 @@ profile can set it: the legacy choices and bytes stay where they are.
 
 `simulate` ([`tests/fixtures/policy-simulator.ts`](tests/fixtures/policy-simulator.ts), described
 under [evidence](#evidence)) runs one rule through one synthetic world. This section is the only
-place in this README that states its figures, and `tests/policy-simulator.test.ts` pins every cell
-of the tables below (the single-seed paragraph after them is explanatory and not pinned). Each cell is least / median / most over 21 seeds (`0x1873` and the 20 after it). A seed
+place in this README that states its figures. `tests/policy-simulator.test.ts` pins the current
+tables below; the historical rows and single-seed explanation are not pinned. Each cell is least / median / most over 21 seeds (`0x1873` and the 20 after it). A seed
 changes what each prompt costs, when sessions pause and each reading's refresh offset, and nothing
 else.
 
@@ -1710,11 +1710,26 @@ one replaces the row and says why. The worlds, the figures, the assumptions they
 rows can support and what they cannot are all there. They do not show that the warm moves factor 1.2
 makes answer a real swing in `pace`: no counter reads that.
 
+#### Historical simulator rows
+
+These figures were recorded before #1895 removed their executable pins in `06d53719e`
+and removed the last-answer-only simulator world in `255e1b2fd`. They are historical,
+not current test assertions. Columns, worlds and least / median / most seeds are as above;
+Last-answer-only warmth is the rule before
+#1879, and its warm columns exclude moves after a refusal.
+
+
+
+In the steady rolling world, last-answer-only warmth had more limit hits in 20 of 21
+seeds at factor 2 and 18 of 21 at factor 1.2; the ranges overlapped. With a fixed
+allowance the ranges were the same. This is a same-seed direction, not a difference
+in level.
+
 Refused-turn warmth (#1879): with the rolling five-hour allowance, warmth measured from the last
 successful response alone left a refused turn's session cold, and its next prompt was placed like a
 new session's, on the reading that had just sent it to a spent allowance. A refused turn now carries
-the session's warmth on ([keep, move or place](#keep-move-or-place)). The measurements no longer keep
-the rule before the change as rows: `tests/policy-simulator.test.ts` and `tests/affinity.test.ts` assert the
+the session's warmth on ([keep, move or place](#keep-move-or-place)). The [historical simulator rows](#historical-simulator-rows) record
+the old rule; `tests/policy-simulator.test.ts` and `tests/affinity.test.ts` assert the
 refused-turn behaviour directly. With the fixed allowance the figures were the same either way.
 
 `tests/fixtures/hidden-limit.ts` holds a provider limit the router is never told. `HiddenLimit` is
