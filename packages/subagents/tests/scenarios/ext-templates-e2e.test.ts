@@ -32,7 +32,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getAgentConfig, registerAgents } from "../../src/agent-types.ts";
 import { loadCustomAgents } from "../../src/custom-agents.ts";
 import { resolveAgentInvocationConfig } from "../../src/invocation-config.ts";
-import { writeFauxModels } from "../fixtures/faux-models-json.ts";
+import { writeFauxModels } from "@nredd/pi-test-lib/faux-models";
 import { registerFauxProvider } from "../fixtures/pi-ai.ts";
 import { runAgent } from "../fixtures/run-selected-agent.ts";
 

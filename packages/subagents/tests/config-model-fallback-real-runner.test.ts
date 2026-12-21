@@ -22,7 +22,7 @@ import { SubagentScheduler } from "../src/schedule.ts";
 import { ScheduleStore } from "../src/schedule-store.ts";
 import { bootPi, flush, startSession, textOf } from "./fixtures/boot-extension.ts";
 import { fauxModelBackend } from "./fixtures/faux-model-backend.ts";
-import { writeFauxModels } from "./fixtures/faux-models-json.ts";
+import { writeFauxModels } from "@nredd/pi-test-lib/faux-models";
 import subagentsExtension from "./fixtures/home-extension.ts";
 import { registerFauxProvider } from "./fixtures/pi-ai.ts";
 

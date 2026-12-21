@@ -21,7 +21,7 @@ import { sandboxAgentDir } from "@nredd/pi-test-lib/sandbox";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { createSubagentsExtension } from "../../src/index.ts";
 import type { AgentRecord } from "../../src/types.ts";
-import { fauxModelsJson } from "./faux-models-json.ts";
+import { fauxModelsJson } from "@nredd/pi-test-lib/faux-models";
 import type { InteractiveHarness } from "./scenario-terminal.ts";
 
 export { fauxAssistantMessage as answer } from "@nredd/pi-test-lib/harness";

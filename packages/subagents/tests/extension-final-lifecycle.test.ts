@@ -34,7 +34,7 @@ import {
 	hermeticDir,
 	startSession,
 } from "./fixtures/boot-extension.ts";
-import { fauxModelRegistry } from "./fixtures/faux-models-json.ts";
+import { fauxModelRegistry } from "@nredd/pi-test-lib/faux-models";
 import { answer } from "./fixtures/scenario-session.ts";
 
 interface Registry {

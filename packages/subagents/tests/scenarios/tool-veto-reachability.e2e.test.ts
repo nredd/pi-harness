@@ -45,7 +45,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerAgents } from "../../src/agent-types.ts";
 import type { AgentConfig } from "../../src/types.ts";
 import { bootPi } from "../fixtures/boot-extension.ts";
-import { writeFauxModels } from "../fixtures/faux-models-json.ts";
+import { writeFauxModels } from "@nredd/pi-test-lib/faux-models";
 import { registerFauxProvider } from "../fixtures/pi-ai.ts";
 import { runAgent } from "../fixtures/run-selected-agent.ts";
 

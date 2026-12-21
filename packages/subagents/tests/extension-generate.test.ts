@@ -15,7 +15,7 @@ import { createSubagentsExtension } from "../src/index.ts";
 import type { AgentRecord } from "../src/types.ts";
 import { isWorktreeIsolationEnabled, setWorktreeIsolationEnabled } from "../src/worktree.ts";
 import { type BootedPi, bootPi, ctx, type Hermetic, hermeticDir, startSession } from "./fixtures/boot-extension.ts";
-import { fauxModelRegistry } from "./fixtures/faux-models-json.ts";
+import { fauxModelRegistry } from "@nredd/pi-test-lib/faux-models";
 import { answer } from "./fixtures/scenario-session.ts";
 
 let env: Hermetic;
