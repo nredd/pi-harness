@@ -1,7 +1,12 @@
 /** In-process stock RPC runner over fake stdin with stdout-guard capture and UI frame handling. */
 
 import { PassThrough } from "node:stream";
-import { type AgentSessionRuntime, runRpcMode } from "@earendil-works/pi-coding-agent";
+import {
+	type AgentSessionRuntime,
+	type PrintModeOptions,
+	runPrintMode,
+	runRpcMode,
+} from "@earendil-works/pi-coding-agent";
 import { vi } from "vitest";
 import type { Harness } from "./harness.js";
 
@@ -108,6 +113,45 @@ function captureStream(sink: (text: string) => void): typeof process.stdout.writ
 		if (typeof done === "function") done();
 		return true;
 	}) as typeof process.stdout.write;
+}
+
+/** Captured stdout, stderr, and exit code from an in-process stock print-mode run. */
+export interface StockPrintOutput {
+	exitCode: number;
+	stdout: string;
+	stderr: string;
+}
+
+/** Run stock print mode (`text` or `json`) in-process while capturing stdout and stderr. */
+export async function runStockPrint(
+	harnessOrSession: Harness | Harness["session"],
+	options: PrintModeOptions,
+): Promise<StockPrintOutput> {
+	let stdout = "";
+	let stderr = "";
+	const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(
+		captureStream((text) => {
+			stdout += text;
+		}),
+	);
+	const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(
+		captureStream((text) => {
+			stderr += text;
+		}),
+	);
+	const session = "session" in harnessOrSession ? harnessOrSession.session : harnessOrSession;
+	const runtime = {
+		session,
+		setRebindSession() {},
+		dispose: async () => {},
+	} as unknown as AgentSessionRuntime;
+	try {
+		const exitCode = await runPrintMode(runtime, options);
+		return { exitCode, stdout, stderr };
+	} finally {
+		outSpy.mockRestore();
+		errSpy.mockRestore();
+	}
 }
 
 /** Run stock RPC over fake stdin. This owns process streams and cannot run concurrently in one process. */

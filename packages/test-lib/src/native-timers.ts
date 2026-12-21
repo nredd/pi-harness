@@ -1,3 +1,5 @@
+/** Suppress positive native timers during fake-clock scenarios while preserving zero-delay turns. */
+
 let nextId = -1;
 
 /** Node and Bun's Timeout surface, with no native resource and no way to arm one. */
@@ -38,7 +40,7 @@ class InertTimer {
 }
 
 /** Suppress real deadlines during fake-clock scenarios. Stock Pi still needs zero-delay retry turns. */
-export function freezeNativeTimers() {
+export function freezeNativeTimers(): () => void {
 	const { setTimeout, setInterval } = globalThis;
 	globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) =>
 		Number(args[1]) > 0 ? new InertTimer() : setTimeout(...args)) as typeof setTimeout;

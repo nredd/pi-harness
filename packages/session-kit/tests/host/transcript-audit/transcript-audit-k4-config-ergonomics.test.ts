@@ -1,18 +1,17 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { toolCall } from "@nredd/pi-test-lib/faux";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { bundleWorkspaceProbe, runInPty } from "@nredd/pi-test-lib/pty-probe";
 import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { build } from "esbuild";
 import { expect, test, vi } from "vitest";
-import { createSessionKit } from "../../packages/session-kit/src/index.ts";
-import { onlyFeatures, runPrintCapture } from "./support.ts";
+import { createSessionKit } from "../../../src/index.ts";
+import { onlyFeatures, runPrintCapture } from "./transcript-audit-k4-more-support.ts";
 
-const repoRoot = resolve(import.meta.dirname, "../..");
+const repoRoot = resolve(import.meta.dirname, "../../../../..");
 
 test("config non-ENOENT read failure (EISDIR) writes stderr out of band, absent from TUI, session, reload, and next request", async ({
 	onTestFinished,
@@ -59,47 +58,12 @@ try {
   console.log("SCREEN_HAS_CANNOT_READ=" + host.viewport().join("\\n").includes("cannot read"));
 } finally { await host.dispose(); }
 `;
-	const probe = join(root, "pty-probe.mjs");
-	symlinkSync(join(repoRoot, "node_modules"), join(root, "node_modules"), "dir");
-	await build({
-		stdin: { contents: program, resolveDir: repoRoot, loader: "ts" },
-		outfile: probe,
-		bundle: true,
-		platform: "node",
-		format: "esm",
-		packages: "external",
-		plugins: [
-			{
-				name: "workspace-src",
-				setup(b) {
-					b.onResolve({ filter: /^@nredd\/pi-resource-sampler$/ }, () => ({
-						path: resolve(repoRoot, "packages/resource-sampler/src/index.ts"),
-					}));
-				},
-			},
-		],
-		logLevel: "silent",
+	const probe = await bundleWorkspaceProbe({
+		source: program,
+		outFile: join(root, "pty-probe.mjs"),
+		repoRoot,
 	});
-	const ptyRunner = `
-import os, pty, sys
-pid, fd = pty.fork()
-if pid == 0:
-    os.execvp(sys.argv[1], [sys.argv[1], sys.argv[2]])
-try:
-    while True:
-        data = os.read(fd, 65536)
-        if not data: break
-        sys.stdout.buffer.write(data)
-except OSError:
-    pass
-_, status = os.waitpid(pid, 0)
-sys.exit(os.waitstatus_to_exitcode(status))
-`;
-	const terminal = execFileSync("python3", ["-c", ptyRunner, process.execPath, probe], {
-		cwd: repoRoot,
-		encoding: "utf8",
-		timeout: 20_000,
-	});
+	const terminal = runInPty(process.execPath, [probe], { repoRoot });
 	expect(terminal).toContain("cannot read");
 	expect(terminal).toContain("SCREEN_HAS_CANNOT_READ=false");
 });

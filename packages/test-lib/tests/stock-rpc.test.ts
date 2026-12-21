@@ -1,7 +1,6 @@
-import { type AgentSessionRuntime, runPrintMode } from "@earendil-works/pi-coding-agent";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { runStockRpc } from "../src/stock-rpc.ts";
+import { runStockPrint, runStockRpc } from "../src/stock-rpc.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 
 test("runStockRpc captures RPC frames, redirects stdout writes to stderr, and supports repeated runs", async ({
@@ -76,37 +75,35 @@ test("runStockRpc captures RPC frames, redirects stdout writes to stderr, and su
 	expect(out2.stdout).toContain("SECOND_RPC_REPLY");
 	expect(out2.stderr).toContain("second-run-stdout");
 
-	// After runStockRpc returns, later spies on process.stdout/stderr still observe writes routed through Pi's primed stdout guard.
-	const third = await createHarness({ cwd: dir });
+	// After runStockRpc returns, runStockPrint still captures stdout and stderr cleanly.
+	const third = await createHarness({
+		cwd: dir,
+		extensionFactories: [
+			(pi) => {
+				pi.registerCommand("err", {
+					description: "emit stderr during print mode",
+					handler: async () => {
+						process.stderr.write("print-stderr-line\n");
+					},
+				});
+			},
+		],
+	});
 	onTestFinished(() => third.session.dispose());
 	third.setResponses([() => fauxAssistantMessage("PRINT_AFTER_RPC")]);
-	let printed = "";
-	const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(((
-		chunk: string | Uint8Array,
-		encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
-		callback?: (error?: Error | null) => void,
-	) => {
-		printed += String(chunk);
-		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-		if (typeof done === "function") done();
-		return true;
-	}) as typeof process.stdout.write);
-	try {
-		await runPrintMode(
-			{
-				session: third.session,
-				setRebindSession() {},
-				dispose: async () => {},
-			} as unknown as AgentSessionRuntime,
-			{
-				mode: "text",
-				initialMessage: "print after rpc",
-			},
-		);
-	} finally {
-		outSpy.mockRestore();
-	}
-	expect(printed).toContain("PRINT_AFTER_RPC");
+	const printed = await runStockPrint(third, {
+		mode: "text",
+		initialMessage: "/err",
+		messages: ["print after rpc"],
+	});
+	expect(printed.exitCode).toBe(0);
+	expect(printed.stdout).toContain("PRINT_AFTER_RPC");
+	expect(printed.stderr).toContain("print-stderr-line");
+
+	third.setResponses([() => fauxAssistantMessage("PRINT_SESSION_DIRECT")]);
+	const direct = await runStockPrint(third.session, { mode: "json", initialMessage: "direct" });
+	expect(direct.exitCode).toBe(0);
+	expect(direct.stdout).toContain("PRINT_SESSION_DIRECT");
 });
 
 test("runStockRpc observes fire-and-forget UI frames and replies to interactive UI requests", async ({

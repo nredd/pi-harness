@@ -14,15 +14,10 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import {
-	type AgentSessionRuntime,
-	type ExtensionFactory,
-	runPrintMode,
-	SessionManager,
-} from "@earendil-works/pi-coding-agent";
+import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
-import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
+import { runStockPrint, runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import compactToolsExtension from "../../packages/compact-tools/src/index.ts";
 import { COMPLETION_ENTRY_TYPE, type CompletionEntryData } from "../../packages/subagents/src/completion-entry.ts";
@@ -325,24 +320,10 @@ for (const mode of ["text", "json"] as const) {
 			fauxAssistantMessage("HEADLESS-FINAL"),
 		]);
 
-		let stdout = "";
-		vi.spyOn(process.stdout, "write").mockImplementation(((chunk: string | Uint8Array, a?: unknown, b?: unknown) => {
-			stdout += String(chunk);
-			const cb = typeof a === "function" ? a : b;
-			if (typeof cb === "function") cb();
-			return true;
-		}) as typeof process.stdout.write);
-		const runtime = {
-			session: harness.session,
-			setRebindSession() {},
-			takeUnreportedDiagnostics: () => [],
-			dispose: async () => {},
-		} as unknown as AgentSessionRuntime;
-		const code = await runPrintMode(runtime, { mode, initialMessage: "go" });
+		const { exitCode: code, stdout } = await runStockPrint(harness, { mode, initialMessage: "go" });
 		await sleep(50);
 		stack.clock.advance(500);
 		await sleep(200);
-		vi.restoreAllMocks();
 
 		expect(code).toBe(0);
 		expect(stdout).toContain(mode === "text" ? "HEADLESS-FINAL" : "HEADLESS-WAIT");

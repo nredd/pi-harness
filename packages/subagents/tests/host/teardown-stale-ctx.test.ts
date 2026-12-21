@@ -1,18 +1,59 @@
 /** #1899: disposing the host with a background child still running must not throw a stale-ctx error from its completion. */
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { toolCall } from "@nredd/pi-test-lib/faux";
+import { configureFauxModels } from "@nredd/pi-test-lib/faux-models";
 import { fauxAssistantMessage, type Harness } from "@nredd/pi-test-lib/harness";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { agentStack, jsonFile } from "../../../preset/tests/host/agents-support.ts";
-import { isolateStackHome } from "./support.ts";
+import { isolateStackHome, loadExtension, startStack } from "./support.ts";
+
+function writeJson(path: string, data: unknown): void {
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, JSON.stringify(data));
+}
 
 let home: ReturnType<typeof isolateStackHome>;
 let h: Harness;
 beforeAll(async () => {
 	home = isolateStackHome();
-	jsonFile(join(home.root, "agent/deferred-tools.json"), { alwaysActive: ["Agent"], neverDefer: ["Agent"] });
-	h = await agentStack(home.root);
+	const agentDir = join(home.root, "agent");
+	const faux = registerFauxProvider();
+	const { modelsJson, clearBridge } = configureFauxModels([faux], agentDir);
+	writeJson(join(agentDir, "subagents.json"), {
+		rememberAgents: false,
+		outputTranscript: false,
+		maxSubagentDepth: 2,
+		fallbackSubagent: "none",
+	});
+	mkdirSync(join(agentDir, "agents"), { recursive: true });
+	writeFileSync(
+		join(agentDir, "agents/worker.md"),
+		"---\nname: worker\ndescription: Synthetic background worker\ntools: []\n---\nWork.\n",
+	);
+	try {
+		h = await startStack({
+			cwd: home.root,
+			fauxProvider: faux,
+			modelsJson,
+			withConfiguredAuth: false,
+			factories: [await loadExtension("subagents")],
+		});
+		const cleanup = h.cleanup.bind(h);
+		h.cleanup = () => {
+			try {
+				cleanup();
+			} finally {
+				clearBridge();
+				faux.unregister();
+			}
+		};
+	} catch (error) {
+		clearBridge();
+		faux.unregister();
+		throw error;
+	}
 });
 afterAll(() => home.cleanup());
 
@@ -26,7 +67,7 @@ it("quit with a running background child leaves no stale-ctx error behind", asyn
 	const release = deferred();
 	h.setResponses([
 		toolCall("Agent", {
-			subagent_type: "general-purpose",
+			subagent_type: "worker",
 			description: "slow child",
 			prompt: "work",
 			model: `${h.getModel().provider}/${h.getModel().id}`,

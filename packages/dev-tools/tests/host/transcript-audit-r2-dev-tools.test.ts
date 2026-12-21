@@ -2,11 +2,11 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { toolCall } from "@nredd/pi-test-lib/faux";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { openProbe } from "@nredd/pi-test-lib/probe";
-import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
+import { runStockPrint, runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
 import { createDevTools } from "../../src/index.ts";
@@ -239,15 +239,6 @@ test("resize and repeat: tool row survives resize and a second identical call", 
 	expect(probe.stderr.join("")).toBe("");
 });
 
-function captureWrite(append: (text: string) => void) {
-	return ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
-		append(String(chunk));
-		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-		if (typeof done === "function") done();
-		return true;
-	}) as typeof process.stdout.write;
-}
-
 test("r2 D10: dev-tools git_status across print text, print JSON, and RPC", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-r2-d10-", onTestFinished);
 	const work = join(root, "work");
@@ -279,26 +270,9 @@ test("r2 D10: dev-tools git_status across print text, print JSON, and RPC", asyn
 				return fauxAssistantMessage(`dt-done-${mode}`);
 			},
 		]);
-		let stdout = "";
-		let stderr = "";
-		const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(
-			captureWrite((t) => {
-				stdout += t;
-			}),
-		);
-		const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(
-			captureWrite((t) => {
-				stderr += t;
-			}),
-		);
-		const runtime = {
-			session: harness.session,
-			setRebindSession() {},
-			takeUnreportedDiagnostics: () => [],
-			dispose: async () => {},
-		} as unknown as AgentSessionRuntime;
 		try {
-			expect(await runPrintMode(runtime, { mode, initialMessage: "check git" })).toBe(0);
+			const { exitCode, stdout, stderr } = await runStockPrint(harness, { mode, initialMessage: "check git" });
+			expect(exitCode).toBe(0);
 			expect(stderr).toBe("");
 			expect(stdout).toContain(`dt-done-${mode}`);
 			if (mode === "json") expect(stdout).toContain("git_status");
@@ -309,8 +283,6 @@ test("r2 D10: dev-tools git_status across print text, print JSON, and RPC", asyn
 			expect(secondRequest).toContain('"toolResult"');
 			expect(secondRequest).toContain("git_status");
 		} finally {
-			outSpy.mockRestore();
-			errSpy.mockRestore();
 			harness.cleanup();
 		}
 	}

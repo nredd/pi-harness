@@ -70,7 +70,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
  *   signal?: AbortSignal,
  * ) => Promise<import("@earendil-works/pi-coding-agent").AgentToolResult<D>>} call Run a tool executor.
  * @property {(result: { content: { type: string; text?: string }[] }) => string} text Join the text content.
- * @property {(params?: Record<string, unknown>) => Promise<{ result: any; stateId: string; text: string }>} observe Observe the frontmost root.
+ * @property {(params?: Record<string, unknown>) => Promise<{ result: import("@earendil-works/pi-coding-agent").AgentToolResult<import("./tool-details.ts").DesktopDetails>; stateId: string; text: string }>} observe Observe the frontmost root.
  * @property {typeof import("../../src/bridge.ts")} bridge The bridge module.
  */
 
@@ -159,7 +159,7 @@ const BACKEND_KEYS = [
 /**
  * Build a complete wire look, independent of the fake's own tree.
  * @param {LookPayloadOptions} [opts] `lookId`, `children`, `image` (false for an outline-only root) and `window` overrides.
- * @returns {Record<string, any>} Wire look.
+ * @returns {{ lookId: string; capturedAt: number; window: Record<string, unknown>; image?: { jpegBase64: string; mimeType: string; width: number; height: number }; outline: WireNodeLike; timings: Record<string, unknown> }} Wire look.
  * @throws {never} Fixed construction cannot fail.
  */
 export const lookPayload = ({ lookId = "look1", children, image = true, window = {} } = {}) => ({
@@ -268,7 +268,7 @@ export async function installFakeDesktop(onTestFinished, options = {}) {
 	};
 	/**
 	 * @param {ObserveRequest} request Look request.
-	 * @returns {Record<string, any>} Wire look.
+	 * @returns {Record<string, unknown>} Wire look.
 	 */
 	const defaultLook = (request) => {
 		const root = fake.roots.find((candidate) => candidate.pid === fake.frontmostPid) ?? fake.roots[0];
@@ -381,10 +381,15 @@ export async function installFakeDesktop(onTestFinished, options = {}) {
 	fake.text = (result) => result.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
 	/** Observe the frontmost root and return `{ result, stateId, text }`. */
 	fake.observe = async (params = {}) => {
-		const result = await fake.call(bridge.executeObserve, { mode: "semantic", ...params });
-		/** @type {any} */
-		const details = result.details;
-		return { result, stateId: details.capture?.stateId ?? details.stateId, text: fake.text(result) };
+		const raw = await fake.call(bridge.executeObserve, { mode: "semantic", ...params });
+		const result =
+			/** @type {import("@earendil-works/pi-coding-agent").AgentToolResult<import("./tool-details.ts").DesktopDetails>} */ (
+				/** @type {unknown} */ (raw)
+			);
+		const details = /** @type {{ capture?: { stateId?: string }; stateId?: string } | undefined} */ (
+			/** @type {unknown} */ (raw.details)
+		);
+		return { result, stateId: details?.capture?.stateId ?? details?.stateId ?? "", text: fake.text(raw) };
 	};
 	fake.bridge = bridge;
 	return fake;

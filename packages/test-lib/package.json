@@ -18,6 +18,14 @@
       "types": "./dist/faux.d.ts",
       "default": "./dist/faux.js"
     },
+    "./faux-models": {
+      "types": "./dist/faux-models.d.ts",
+      "default": "./dist/faux-models.js"
+    },
+    "./faux-transport-bridge": {
+      "types": "./dist/faux-transport-bridge.d.ts",
+      "default": "./dist/faux-transport-bridge.js"
+    },
     "./git": {
       "types": "./dist/git.d.ts",
       "default": "./dist/git.js"
@@ -34,6 +42,10 @@
       "types": "./dist/isolated-home.d.ts",
       "default": "./dist/isolated-home.js"
     },
+    "./native-timers": {
+      "types": "./dist/native-timers.d.ts",
+      "default": "./dist/native-timers.js"
+    },
     "./pi": {
       "types": "./dist/pi.d.ts",
       "default": "./dist/pi.js"
@@ -41,6 +53,10 @@
     "./probe": {
       "types": "./dist/probe.d.ts",
       "default": "./dist/probe.js"
+    },
+    "./pty-probe": {
+      "types": "./dist/pty-probe.d.ts",
+      "default": "./dist/pty-probe.js"
     },
     "./resources": {
       "types": "./dist/resources.d.ts",

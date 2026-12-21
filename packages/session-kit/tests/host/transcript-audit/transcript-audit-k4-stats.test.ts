@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { defaultConfig, FEATURES } from "../../../src/config.ts";
 import { createSessionKit } from "../../../src/index.ts";
 
@@ -18,22 +19,9 @@ for (const mode of ["text", "json"] as const) {
 			sessionManager: manager,
 			extensionFactories: [createSessionKit({ config, agentDir: root })],
 		});
-		let output = "";
-		const writer = ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
-			output += String(chunk);
-			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-			if (typeof done === "function") done();
-			return true;
-		}) as typeof process.stdout.write;
-		const spy = vi.spyOn(process.stdout, "write").mockImplementation(writer);
-		const runtime = {
-			session: harness.session,
-			setRebindSession() {},
-			takeUnreportedDiagnostics: () => [],
-			dispose: async () => {},
-		} as unknown as AgentSessionRuntime;
 		try {
-			expect(await runPrintMode(runtime, { mode, initialMessage: "/stats" })).toBe(0);
+			const { exitCode, stdout: output } = await runStockPrint(harness, { mode, initialMessage: "/stats" });
+			expect(exitCode).toBe(0);
 			expect(output.length).toBeGreaterThan(0);
 			let request = "";
 			harness.setResponses([
@@ -55,7 +43,6 @@ for (const mode of ["text", "json"] as const) {
 				expect(request).not.toContain("/stats: no usage recorded yet");
 			}
 		} finally {
-			spy.mockRestore();
 			harness.cleanup();
 		}
 	});

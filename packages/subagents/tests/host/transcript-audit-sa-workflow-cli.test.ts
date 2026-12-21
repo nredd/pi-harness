@@ -22,9 +22,8 @@ test("stock CLI accepts --subagents-workflow-file and records a detached no-agen
 	);
 	const sessionDir = join(root, "sessions");
 	const child = spawn(
-		process.execPath,
+		resolve(repoRoot, "node_modules/.bin/pi"),
 		[
-			resolve(repoRoot, "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"),
 			"--mode",
 			"rpc",
 			"--no-extensions",

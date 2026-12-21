@@ -1,15 +1,9 @@
 /** Self-contained multi-package integration stack using only public test-lib helpers and package sources. */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { getApiProvider } from "@earendil-works/pi-ai/compat";
-import {
-	type AgentSessionRuntime,
-	type ExtensionContext,
-	type ExtensionFactory,
-	runPrintMode,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
+import { configureFauxModels } from "@nredd/pi-test-lib/faux-models";
 import {
 	createHarness,
 	createTestUiContext,
@@ -19,8 +13,8 @@ import {
 	registerFauxProvider,
 } from "@nredd/pi-test-lib/harness";
 import { isolatedHomeEnv } from "@nredd/pi-test-lib/isolated-home";
+import { freezeNativeTimers } from "@nredd/pi-test-lib/native-timers";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { vi } from "vitest";
 import { defaultConfig, FEATURES, type Feature, type KitConfig } from "../../packages/session-kit/src/config.ts";
 import { createSessionKit } from "../../packages/session-kit/src/index.ts";
 import type { Profile } from "../../packages/subscription-router/src/config.ts";
@@ -40,44 +34,6 @@ export function onlyFeatures(...enabled: Feature[]): KitConfig {
 	const config = defaultConfig();
 	for (const feature of FEATURES) config.features[feature] = set.has(feature);
 	return config;
-}
-
-export async function runPrintCapture(
-	harness: Harness,
-	mode: "text" | "json",
-	initialMessage: string,
-): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-	let stdout = "";
-	let stderr = "";
-	const makeWriter = (append: (chunk: string) => void) =>
-		((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
-			append(String(chunk));
-			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-			if (typeof done === "function") done();
-			return true;
-		}) as typeof process.stdout.write;
-	const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(
-		makeWriter((s) => {
-			stdout += s;
-		}),
-	);
-	const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(
-		makeWriter((s) => {
-			stderr += s;
-		}),
-	);
-	const runtime = {
-		session: harness.session,
-		setRebindSession() {},
-		dispose: async () => {},
-	} as unknown as AgentSessionRuntime;
-	try {
-		const exitCode = await runPrintMode(runtime, { mode, initialMessage });
-		return { exitCode, stdout, stderr };
-	} finally {
-		outSpy.mockRestore();
-		errSpy.mockRestore();
-	}
 }
 
 class StackUsage extends UsageService {
@@ -124,23 +80,6 @@ class StackUsage extends UsageService {
 	}
 }
 
-function fauxModelsJson(providers: readonly FauxProviderRegistration[]) {
-	const out: Record<
-		string,
-		{ baseUrl: string; apiKey: string; api: string; models: FauxProviderRegistration["models"] }
-	> = {};
-	for (const provider of providers) {
-		const model = provider.getModel();
-		out[model.provider] = {
-			baseUrl: model.baseUrl,
-			apiKey: "faux",
-			api: provider.api,
-			models: provider.models,
-		};
-	}
-	return { providers: out };
-}
-
 function isolateHome() {
 	const { dir: root, remove } = makeOwnedTempDir("pi-integration-");
 	const env = isolatedHomeEnv(root);
@@ -160,46 +99,6 @@ function isolateHome() {
 	};
 }
 
-let nextTimerId = -1;
-
-class InertTimer {
-	readonly id = nextTimerId--;
-	private referenced = true;
-	ref(): this {
-		this.referenced = true;
-		return this;
-	}
-	unref(): this {
-		this.referenced = false;
-		return this;
-	}
-	hasRef(): boolean {
-		return this.referenced;
-	}
-	refresh(): this {
-		return this;
-	}
-	close(): this {
-		this.unref();
-		return this;
-	}
-	[Symbol.toPrimitive](): number {
-		return this.id;
-	}
-	[Symbol.dispose](): void {
-		this.close();
-	}
-}
-
-function freezeNativeTimers() {
-	const { setTimeout, setInterval } = globalThis;
-	globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) =>
-		Number(args[1]) > 0 ? new InertTimer() : setTimeout(...args)) as typeof setTimeout;
-	globalThis.setInterval = ((...args: Parameters<typeof setInterval>) =>
-		Number(args[1]) > 0 ? new InertTimer() : setInterval(...args)) as typeof setInterval;
-	return () => Object.assign(globalThis, { setTimeout, setInterval });
-}
-
 export class IntegrationStack {
 	private readonly restoreTimers = freezeNativeTimers();
 	readonly clock = new FakeClock();
@@ -209,6 +108,7 @@ export class IntegrationStack {
 	private readonly live: Harness[] = [];
 	private readonly physical: FauxProviderRegistration[] = [];
 	private readonly main = registerFauxProvider();
+	private clearBridge: (() => void) | undefined;
 	private serial = 0;
 
 	private constructor(readonly home: ReturnType<typeof isolateHome>) {}
@@ -227,27 +127,9 @@ export class IntegrationStack {
 	}
 
 	prepareModels() {
-		const providers = [this.main, ...this.physical];
-		const transports = new Map(
-			providers.map((provider) => {
-				const transport = getApiProvider(provider.api);
-				if (!transport) throw new Error(`Missing faux transport '${provider.api}'`);
-				return [provider.api, transport] as const;
-			}),
-		);
-		Reflect.set(globalThis, Symbol.for("pi-subagents:test-faux-bridge"), transports);
-		const agentDir = join(this.home.root, "agent");
-		mkdirSync(agentDir, { recursive: true });
-		const modelsJson = fauxModelsJson(providers);
-		writeFileSync(join(agentDir, "models.json"), JSON.stringify(modelsJson));
-		const settingsPath = join(agentDir, "settings.json");
-		const settings = existsSync(settingsPath)
-			? (JSON.parse(readFileSync(settingsPath, "utf8")) as Record<string, unknown>)
-			: {};
-		const extensions = Array.isArray(settings.extensions) ? settings.extensions : [];
-		settings.extensions = [...extensions, fileURLToPath(new URL("./faux-transport-bridge.mjs", import.meta.url))];
-		writeFileSync(settingsPath, JSON.stringify(settings));
-		return { modelsJson, fauxProvider: this.main, withConfiguredAuth: false };
+		const configured = configureFauxModels([this.main, ...this.physical], join(this.home.root, "agent"));
+		this.clearBridge = configured.clearBridge;
+		return { modelsJson: configured.modelsJson, fauxProvider: this.main, withConfiguredAuth: false };
 	}
 
 	async subagents(): Promise<ExtensionFactory> {
@@ -310,7 +192,7 @@ export class IntegrationStack {
 			}
 		} finally {
 			try {
-				Reflect.deleteProperty(globalThis, Symbol.for("pi-subagents:test-faux-bridge"));
+				this.clearBridge?.();
 				this.main.unregister();
 				for (const p of this.physical.splice(0)) p.unregister();
 				this.home.cleanup();

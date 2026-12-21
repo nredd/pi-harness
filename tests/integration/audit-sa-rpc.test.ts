@@ -4,10 +4,10 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
-import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
+import { runStockPrint, runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import { createSubagentsExtension } from "../../packages/subagents/src/index.ts";
@@ -194,26 +194,14 @@ test("subagents S9 (/agents propose-tiers) headless print: silent, no session en
 		sessionManager: printManager,
 		extensionFactories: [createSubagentsExtension({ homeDir: join(printRoot, "home") })],
 	});
-	const chunks: string[] = [];
-	const origWrite = process.stdout.write.bind(process.stdout);
-	process.stdout.write = ((chunk: string | Uint8Array, a?: unknown, b?: unknown) => {
-		chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
-		const done = typeof a === "function" ? a : b;
-		if (typeof done === "function") done();
-		return true;
-	}) as typeof process.stdout.write;
 	try {
-		const runtime = {
-			session: printHarness.session,
-			setRebindSession() {},
-			takeUnreportedDiagnostics: () => [],
-			dispose: async () => {},
-		} as unknown as AgentSessionRuntime;
-		await runPrintMode(runtime, { mode: "text", initialMessage: "/agents propose-tiers" });
-		expect(chunks.join("")).toBe("");
+		const { stdout } = await runStockPrint(printHarness, {
+			mode: "text",
+			initialMessage: "/agents propose-tiers",
+		});
+		expect(stdout).toBe("");
 		expect(printManager.getEntries()).toHaveLength(0);
 	} finally {
-		process.stdout.write = origWrite;
 		printHarness.cleanup();
 	}
 });

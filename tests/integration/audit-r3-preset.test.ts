@@ -1,16 +1,12 @@
 import { spawn } from "node:child_process";
 import { readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import {
-	type AgentSessionRuntime,
-	type ExtensionFactory,
-	runPrintMode,
-	SessionManager,
-} from "@earendil-works/pi-coding-agent";
+import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { createHarness, fauxAssistantMessage, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { STATUS } from "@nredd/pi-test-lib/terminal";
 import { build } from "esbuild";
@@ -367,30 +363,12 @@ for (const mode of ["text", "json"] as const) {
 				return fauxAssistantMessage("synthetic-headless-answer");
 			},
 		]);
-		let stdout = "";
-		const writer = ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
-			stdout += String(chunk);
-			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-			if (typeof done === "function") done();
-			return true;
-		}) as typeof process.stdout.write;
-		const spy = vi.spyOn(process.stdout, "write").mockImplementation(writer);
-		let stderr = "";
-		const stderrWriter = ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
-			stderr += String(chunk);
-			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-			if (typeof done === "function") done();
-			return true;
-		}) as typeof process.stderr.write;
-		const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(stderrWriter);
-		const runtime = {
-			session: harness.session,
-			setRebindSession() {},
-			takeUnreportedDiagnostics: () => [],
-			dispose: async () => {},
-		} as unknown as AgentSessionRuntime;
 		try {
-			expect(await runPrintMode(runtime, { mode, initialMessage: "synthetic-headless-question" })).toBe(0);
+			const { exitCode, stdout, stderr } = await runStockPrint(harness, {
+				mode,
+				initialMessage: "synthetic-headless-question",
+			});
+			expect(exitCode).toBe(0);
 			expect(stdout).toContain("synthetic-headless-answer");
 			expect(stdout).not.toContain(marker);
 			expect(stderr).not.toContain(marker);
@@ -399,8 +377,6 @@ for (const mode of ["text", "json"] as const) {
 			if (!file) throw new Error("Missing session file");
 			expect(readFileSync(file, "utf8")).not.toContain(marker);
 		} finally {
-			spy.mockRestore();
-			stderrSpy.mockRestore();
 			harness.cleanup();
 		}
 	}, 20_000);
