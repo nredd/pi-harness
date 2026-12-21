@@ -14,7 +14,13 @@ export interface InspectorHandle {
 	update(next: { title?: string; body?: string; copyText?: string }): void;
 	/** Close the inspector programmatically. Idempotent. */
 	close(): void;
-	/** Resolves once the inspector is closed by the user or `close()`. Never rejects. */
+	/**
+	 * Register a producer-owned fallback to run once if this handle fails to mount during an active session.
+	 * Replaces the listener's generic fallback notice; never fires on user dismissal, `close()`, replacement,
+	 * or session shutdown. No-op once this handle is no longer active.
+	 */
+	onFailure?(handler: () => void): void;
+	/** Resolves once the inspector is closed by the user, `close()`, replacement, shutdown, or mount failure. Never rejects. */
 	readonly closed: Promise<void>;
 }
 
