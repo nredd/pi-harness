@@ -51,7 +51,9 @@ for (const settings of [null, [], "invalid"]) {
 		writeFileSync(join(dir, "settings.json"), JSON.stringify(settings));
 		const previous = new Map();
 		Reflect.set(globalThis, FAUX_BRIDGE_KEY, previous);
-		onTestFinished(() => Reflect.deleteProperty(globalThis, FAUX_BRIDGE_KEY));
+		onTestFinished(() => {
+			Reflect.deleteProperty(globalThis, FAUX_BRIDGE_KEY);
+		});
 		expect(() => configureFauxModels([faux], dir)).toThrow(/settings\.json.*object/);
 		expect(Reflect.get(globalThis, FAUX_BRIDGE_KEY)).toBe(previous);
 	});
