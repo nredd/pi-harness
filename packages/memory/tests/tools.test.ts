@@ -105,9 +105,9 @@ describe("before_agent_start", () => {
 		});
 		const user = await hooks.before_agent_start(userEvent("where is the db"), createCtx());
 		expect(user).toBeUndefined();
-		expect(JSON.stringify(hooks.context({ messages: [{ role: "user", content: "where is the db" }] }, {}))).toContain(
-			"remembered fact",
-		);
+		const userMsg = { role: "user", content: "where is the db", timestamp: 1 };
+		hooks.message_end({ message: userMsg }, createCtx());
+		expect(JSON.stringify(hooks.context({ messages: [userMsg] }, {}))).toContain("remembered fact");
 		const asString = { systemPrompt: "base", messageType: "custom", message: { content: "string payload" } };
 		await hooks.before_agent_start(asString, createCtx());
 		const blocks = [
@@ -130,9 +130,9 @@ describe("before_agent_start", () => {
 		_setQmdAvailable(true);
 		const result = await hooks.before_agent_start(userEvent(), createCtx());
 		expect(result).toBeUndefined();
-		expect(JSON.stringify(hooks.context({ messages: [{ role: "user", content: "hello" }] }, {}))).toContain(
-			"durable fact",
-		);
+		const helloMsg = { role: "user", content: "hello", timestamp: 2 };
+		hooks.message_end({ message: helloMsg }, createCtx());
+		expect(JSON.stringify(hooks.context({ messages: [helloMsg] }, {}))).toContain("durable fact");
 		expect(qmd.calls).toEqual([]);
 	});
 
