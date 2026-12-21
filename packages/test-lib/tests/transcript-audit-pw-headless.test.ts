@@ -42,6 +42,19 @@ test("real empty search in print and JSON modes does not enter the next request"
 			expect(output).not.toContain("No stored search results");
 			expect(outgoing).not.toContain("No stored search results");
 			expect(JSON.stringify(manager.getBranch())).not.toContain("No stored search results");
+			expect(await runPrintMode(runtime, { mode, initialMessage: "/curator off" })).toBe(0);
+			expect(JSON.stringify(manager.getBranch())).toContain("Curator disabled");
+			if (mode === "json") expect(output).toContain("Curator disabled");
+			else expect(output).not.toContain("Curator disabled");
+			let curatorRequest = "";
+			harness.setResponses([
+				(context) => {
+					curatorRequest = JSON.stringify(context);
+					return fauxAssistantMessage("synthetic curator answer");
+				},
+			]);
+			await harness.session.prompt("synthetic curator question");
+			expect(curatorRequest).toContain("Curator disabled");
 		} finally {
 			spy.mockRestore();
 			harness.cleanup();
