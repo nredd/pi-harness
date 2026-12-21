@@ -487,7 +487,7 @@ Toggle or configure the curator workflow at runtime.
 /curator summary-review     # explicit workflow
 ```
 
-Persists to `~/.pi/agent/web-search.json` and takes effect on the next `web_search` call. When disabled, `web_search` returns raw results without opening the curator window. The resulting settings report and command errors use the transient inspector when available and retain their existing message or error notification fallback otherwise.
+Persists to `~/.pi/agent/web-search.json` and takes effect on the next `web_search` call. When disabled, `web_search` returns raw results without opening the curator window. The resulting settings report and command errors use the transient inspector when available, with a notification fallback in interactive TUI and the existing message delivery in print, JSON, and RPC modes.
 
 ### /search
 

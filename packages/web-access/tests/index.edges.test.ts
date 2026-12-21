@@ -469,29 +469,29 @@ test("the curator command toggles, sets and rejects workflows and reports save f
 	const { fake, dir } = await setup({ workflow: "summary-review" });
 	const command = fake.commands.get("curator");
 	const ctx = makeCtx();
-	const last = () => fake.messages.at(-1)!.message;
+	const lastNotify = () => (ctx.ui.notify as ReturnType<typeof vi.fn>).mock.calls.at(-1);
 	const saved = () => JSON.parse(readFileSync(join(dir, "web-search.json"), "utf8")).workflow;
 
 	await command.handler("", ctx);
 	assert.equal(saved(), "none");
-	assert.match(last().content[0].text, /Curator disabled/);
+	expect(lastNotify()).toEqual([expect.stringMatching(/Curator disabled/), "info"]);
 	await command.handler("  ", ctx);
 	assert.equal(saved(), "summary-review");
 	await command.handler("off", ctx);
 	assert.equal(saved(), "none");
 	await command.handler("ON", ctx);
 	assert.equal(saved(), "summary-review");
-	assert.match(last().content[0].text, /Curator enabled/);
+	expect(lastNotify()).toEqual([expect.stringMatching(/Curator enabled/), "info"]);
 	await command.handler("auto-summary", ctx);
-	assert.match(last().content[0].text, /Auto-summary enabled/);
+	expect(lastNotify()).toEqual([expect.stringMatching(/Auto-summary enabled/), "info"]);
 	await command.handler("none", ctx);
 	assert.equal(saved(), "none");
 	await command.handler("summary-review", ctx);
 	assert.equal(saved(), "summary-review");
-	const before = fake.messages.length;
+	assert.equal(fake.messages.length, 0);
 	await command.handler("bogus", ctx);
 	expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Unknown option: bogus"), "error");
-	assert.equal(fake.messages.length, before);
+	assert.equal(fake.messages.length, 0);
 
 	// A config file that cannot be rewritten as JSON object reports the failure.
 	const { writeFileSync } = await import("node:fs");
