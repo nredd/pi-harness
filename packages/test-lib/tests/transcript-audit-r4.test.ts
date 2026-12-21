@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { type AgentSessionRuntime, runPrintMode, runRpcMode, SessionManager } from "@earendil-works/pi-coding-agent";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { registerCollector } from "../../subscription-router/src/collectors.ts";
 import type { ConfigResult, Profile } from "../../subscription-router/src/config.ts";
 import { ProviderDenialLatch } from "../../subscription-router/src/exhaustion.ts";
@@ -122,6 +122,78 @@ async function interactive(
 
 afterEach(() => {
 	vi.restoreAllMocks();
+});
+
+test("buffered denial-store diagnostics use stock TUI notifications, not session or prompt", async ({
+	onTestFinished,
+}) => {
+	const root = makeTestTempDir("transcript-r4-denial-", onTestFinished);
+	const tracker = new ProviderDenialLatch(join(root, "x".repeat(1024)));
+	const store = "subscription-router: denial store unavailable; routing blocked.";
+	const marker = "subscription-router: denial marker could not be saved; other processes may not be blocked.";
+	expect(tracker.isDenied("before-start")).toBe(true);
+	expect(tracker.deny("before-start")).toBe(true);
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+	const t = await interactive(onTestFinished, undefined, { tracker });
+	try {
+		expect(t.screen()).toContain(store);
+		expect(t.screen()).toContain(marker);
+		t.host.harness.setResponses([t.answer("synthetic-r4-answer")]);
+		await t.host.submit("synthetic-r4-question");
+		expect(t.file()).not.toContain(store);
+		expect(t.file()).not.toContain(marker);
+		expect(t.requests[0]?.all).not.toContain(store);
+		expect(t.requests[0]?.all).not.toContain(marker);
+		expect(stderr.mock.calls.map((call) => String(call[0])).join("")).not.toContain("subscription-router:");
+	} finally {
+		await t.host.dispose();
+		stderr.mockRestore();
+	}
+});
+
+test.each(["text", "json"] as const)("buffered denial diagnostics use stderr in stock print %s", async (mode) => {
+	const root = makeTestTempDir("transcript-r4-print-denial-", onTestFinished);
+	const tracker = new ProviderDenialLatch(join(root, "x".repeat(1024)));
+	const store = "subscription-router: denial store unavailable; routing blocked.";
+	const marker = "subscription-router: denial marker could not be saved; other processes may not be blocked.";
+	expect(tracker.isDenied("before-start")).toBe(true);
+	expect(tracker.deny("before-start")).toBe(true);
+	const faux = registerFauxProvider([{ name: `audit-r4-denial-${mode}` }]);
+	const harness = await createHarness({
+		model: faux.models[0],
+		faux,
+		extensionFactories: [setup(undefined, { tracker }).factory],
+	});
+	harness.setResponses([fauxAssistantMessage("synthetic-denial-answer")]);
+	let stdout = "";
+	const out = vi.spyOn(process.stdout, "write").mockImplementation(((
+		chunk: string | Uint8Array,
+		...rest: unknown[]
+	) => {
+		stdout += String(chunk);
+		for (const arg of rest) if (typeof arg === "function") (arg as () => void)();
+		return true;
+	}) as typeof process.stdout.write);
+	const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+	const runtime = {
+		session: harness.session,
+		setRebindSession() {},
+		takeUnreportedDiagnostics: () => [],
+		dispose: async () => {},
+	} as unknown as AgentSessionRuntime;
+	try {
+		expect(await runPrintMode(runtime, { mode, initialMessage: "hello" })).toBe(0);
+		expect(stdout).toContain("synthetic-denial-answer");
+		expect(err.mock.calls.map((call) => String(call[0]))).toEqual([`${store}\n`, `${marker}\n`]);
+		expect(stdout).not.toContain(store);
+		expect(stdout).not.toContain(marker);
+		expect(JSON.stringify(harness.sessionManager.getEntries())).not.toContain(store);
+	} finally {
+		out.mockRestore();
+		err.mockRestore();
+		harness.cleanup();
+		faux.unregister();
+	}
 });
 
 test("/router status: notify row is transient, survives resize, never persisted, never requested", async ({
@@ -282,9 +354,7 @@ test("empty usage: no collected providers emits no prompt section and the tool r
 	}
 });
 
-test("denial store failure: console.warn is the only output, once, and nothing reaches rows or session", async ({
-	onTestFinished,
-}) => {
+test("denial store failure: notifications are transient and routing stays fail-closed", async ({ onTestFinished }) => {
 	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 	const root = makeTestTempDir("transcript-r4-store-", onTestFinished);
 	mkdirSync(join(root, "blocker"), { mode: 0o000 });
@@ -294,16 +364,15 @@ test("denial store failure: console.warn is the only output, once, and nothing r
 	try {
 		expect(tracker.isDenied("spike-a")).toBe(true);
 		expect(tracker.isDenied("spike-a")).toBe(true);
-		expect(warn).toHaveBeenCalledTimes(1);
-		expect(warn).toHaveBeenCalledWith("subscription-router: denial store unavailable; routing blocked.");
+		expect(warn).not.toHaveBeenCalled();
+		expect(t.screen()).toContain("subscription-router: denial store unavailable; routing blocked.");
 		await t.host.submit("/router status");
 		expect(t.screen()).toContain("denied providers: spike-a");
-		expect(t.screen()).not.toContain("denial store unavailable");
 		expect(t.file()).not.toContain("denial store");
 		expect(tracker.deny("never-seen")).toBe(true);
-		expect(warn).toHaveBeenCalledWith(
-			"subscription-router: denial marker could not be saved; other processes may not be blocked.",
-		);
+		await t.host.settle();
+		expect(t.screen()).toContain("subscription-router: denial marker could not be saved");
+		expect(warn).not.toHaveBeenCalled();
 	} finally {
 		await t.host.dispose();
 	}
@@ -466,7 +535,12 @@ test("stock RPC mode: router notify is an extension_ui_request notify frame, nev
 	const root = makeTestTempDir("transcript-r4-rpc-", onTestFinished);
 	const manager = SessionManager.create(root, join(root, "sessions"));
 	onTestFinished(registerCollector({ provider: "spike-a", kind: "custom", read: async () => ({ windows: [] }) }));
-	const { faux, factory } = setup({ ok: false, error: "synthetic-bad-config" });
+	const tracker = new ProviderDenialLatch(join(root, "x".repeat(1024)));
+	const store = "subscription-router: denial store unavailable; routing blocked.";
+	const marker = "subscription-router: denial marker could not be saved; other processes may not be blocked.";
+	expect(tracker.isDenied("before-start")).toBe(true);
+	expect(tracker.deny("before-start")).toBe(true);
+	const { faux, factory } = setup({ ok: false, error: "synthetic-bad-config" }, { tracker });
 	const harness = await createHarness({
 		cwd: root,
 		sessionManager: manager,
@@ -514,11 +588,14 @@ test("stock RPC mode: router notify is an extension_ui_request notify frame, nev
 		const ui = parsed.filter((frame) => frame.type === "extension_ui_request");
 		expect(ui.map((frame) => [frame.method, frame.notifyType])).toContainEqual(["notify", "error"]);
 		expect(JSON.stringify(ui)).toContain("synthetic-bad-config");
-		expect(JSON.stringify(ui)).toContain("spike-a: weekly 30% used");
+		for (const message of [store, marker]) expect(ui.filter((frame) => frame.message === message)).toHaveLength(1);
+		expect(JSON.stringify(ui)).toContain("denied providers: spike-a");
 		expect(JSON.stringify(parsed.filter((frame) => frame.type !== "extension_ui_request"))).not.toContain(
 			"synthetic-bad-config",
 		);
 		expect(outgoing).not.toContain("synthetic-bad-config");
+		expect(outgoing).not.toContain(store);
+		expect(outgoing).not.toContain(marker);
 		expect(outgoing).not.toContain("weekly 30% used");
 		const file = manager.getSessionFile();
 		if (!file) throw new Error("session file missing");
