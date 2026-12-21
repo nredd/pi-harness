@@ -167,7 +167,7 @@ describe("router inspector", () => {
 	it("keeps refresh errors in the inspector and preserves unclaimed failures", async () => {
 		const profile: Profile = { id: "new", name: "New", chain: [{ provider: "anthropic", id: "sonnet" }] };
 		const h = await harness(false, [profile]);
-		vi.spyOn(h.usage, "get").mockRejectedValue(new Error("offline"));
+		const get = vi.spyOn(h.usage, "get").mockRejectedValue(new Error("offline"));
 		const update = vi.fn();
 		const listener = (report: { claim: (handle: unknown) => void }) =>
 			report.claim({ update, close: vi.fn(), closed: Promise.resolve() });
@@ -183,6 +183,25 @@ describe("router inspector", () => {
 			body: "subscription-router: refresh failed: offline",
 			copyText: "subscription-router: refresh failed: offline",
 		});
+		get.mockRejectedValueOnce("unavailable");
+		await h.status(ctx, "refresh");
+		expect(update).toHaveBeenLastCalledWith({
+			body: "subscription-router: refresh failed: unavailable",
+			copyText: "subscription-router: refresh failed: unavailable",
+		});
+		let reject: (error: Error) => void = () => {};
+		get.mockImplementationOnce(
+			() =>
+				new Promise((_resolve, fail) => {
+					reject = fail;
+				}),
+		);
+		const stale = h.status(ctx, "refresh");
+		await h.status(ctx, "status");
+		update.mockClear();
+		reject(new Error("late"));
+		await stale;
+		expect(update).not.toHaveBeenCalled();
 		h.events.off("pi-harness:inspector:v1:open", listener);
 		await expect(h.status(ctx, "refresh")).rejects.toThrow("offline");
 	});
