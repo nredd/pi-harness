@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { lstat, mkdtemp, readdir, readFile, realpath, rename, rm } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 
 /**
@@ -43,8 +43,8 @@ export function createRuntimeBuilder({
 	const inlineSpecifiers = new Set(inline);
 
 	function resolveInlineSpecifier(specifier) {
-		const requireFromPackage = createRequire(join(packageRoot, "package.json"));
-		return realpathSync(requireFromPackage.resolve(specifier));
+		const parentUrl = pathToFileURL(join(packageRoot, "package.json")).href;
+		return realpathSync(fileURLToPath(import.meta.resolve(specifier, parentUrl)));
 	}
 
 	function normalizePath(path) {
