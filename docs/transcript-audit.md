@@ -1,6 +1,10 @@
 # Transcript and context audit (incomplete)
 
-Baseline: pi-harness `39fc29280480d2b29f62968c7cc340c15b4369ee`, stock Pi 1.10.0. This is a partial source review, not the completed inventory required by #1933. No runtime probe was executed for this document. The issue descriptions report earlier offline probes, but those are not reproduced here. Unlisted paths and outcomes are unresolved, not evidence of no output. No production behavior or owner policy has been changed.
+Baseline: pi-harness `39fc29280480d2b29f62968c7cc340c15b4369ee`, stock Pi 1.10.0. This is a partial source review, not the completed inventory required by #1933. One synthetic idle-TUI probe has been executed, as described below. The issue descriptions report earlier offline probes, but those are not reproduced here. Unlisted paths and outcomes are unresolved, not evidence of no output. No production behavior or owner policy has been changed.
+
+## Synthetic idle-TUI runtime probe
+
+`packages/test-lib/tests/transcript-audit.test.ts` runs stock Pi with a synthetic extension and faux provider. After an idle command emits a notification plus visible and hidden custom messages, the live screen contains the notification and visible message, but not the hidden message. After a user turn, the session JSONL and next faux-provider request contain both custom messages and exclude the notification. The probe also resizes the terminal and reloads the session; the answer remains visible after resize and the hidden message remains in session messages after reload. Evidence class: **runtime-verified**, for this synthetic idle-TUI scenario only; owner #1933. It does not establish behavior for any particular production call site, streaming, headless modes, compaction, or queued delivery.
 
 ## Evidence and immediate dispositions
 
@@ -74,4 +78,4 @@ Stock host exceptions and extension stderr are separate from extension notificat
 
 ## Completion gap
 
-The complete #1933 matrix must enumerate every production package and relevant non-package path, every producer/trigger/mode including no-output paths, each output plane and owner/disposition. It must reproduce representative synthetic fixtures with the local faux provider across idle and streaming TUI, print, JSON and RPC, including empty/error, resize, repeat and reload. Inspect live render, session JSONL/replay, and the next request independently, including stdout, stderr, tools, compaction, hidden messages, queued and child delivery. None of those runtime checks has been performed here; #1933 is not complete.
+The complete #1933 matrix must enumerate every production package and relevant non-package path, every producer/trigger/mode including no-output paths, each output plane and owner/disposition. It must reproduce representative synthetic fixtures with the local faux provider across idle and streaming TUI, print, JSON and RPC, including empty/error, resize, repeat and reload. Inspect live render, session JSONL/replay, and the next request independently, including stdout, stderr, tools, compaction, hidden messages, queued and child delivery. Apart from the synthetic idle-TUI check above, those runtime checks have not been performed here; #1933 is not complete.
