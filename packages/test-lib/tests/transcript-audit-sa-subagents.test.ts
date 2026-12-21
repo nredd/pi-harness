@@ -160,10 +160,12 @@ test("real subagents: background notice arrives after the parent turn returns", 
 		stack.router([{ provider: "kid", id: "child" }]),
 		observe,
 	]);
-	child.setResponses([async () => {
-		await release.promise;
-		return fauxAssistantMessage("LATE-CHILD-RESULT");
-	}]);
+	child.setResponses([
+		async () => {
+			await release.promise;
+			return fauxAssistantMessage("LATE-CHILD-RESULT");
+		},
+	]);
 	h.setResponses([
 		tool("Agent", {
 			subagent_type: "general-purpose",

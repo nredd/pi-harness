@@ -167,7 +167,7 @@ test("memory_search carries output from a spawned qmd stub through the stock hos
 	const executable = join(bin, "qmd");
 	writeFileSync(
 		executable,
-		"#!/bin/sh\ncase \"$1\" in\n  collection) printf 'pi-memory\\n' ;;\n  search) printf '[{\"file\":\"synthetic.md\",\"snippet\":\"synthetic-qmd-result-r2\",\"score\":0.9}]\\n' ;;\nesac\n",
+		'#!/bin/sh\ncase "$1" in\n  collection) printf \'pi-memory\\n\' ;;\n  search) printf \'[{"file":"synthetic.md","snippet":"synthetic-qmd-result-r2","score":0.9}]\\n\' ;;\nesac\n',
 	);
 	chmodSync(executable, 0o755);
 	vi.stubEnv("PATH", `${bin}:${process.env.PATH ?? ""}`);
