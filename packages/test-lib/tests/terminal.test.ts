@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { paintRows, STATUS, WIDTHS } from "../src/terminal.ts";
+import { paintRows, STATUS, stockTheme, WIDTHS } from "../src/terminal.ts";
 
 test("exposes the status marker and ascending widths", () => {
 	expect(STATUS).toBe("STATUS-LINE-OK");
@@ -30,4 +30,12 @@ test("painted rows report each cell as the terminal shows it, whatever spelling 
 	}
 	expect(later?.map((cell) => cell.text)).toEqual(["x", "", ""]);
 	expect(await paintRows([], 2)).toEqual([]);
+});
+
+test("stockTheme returns the initialized stock Pi theme", () => {
+	const darkBg = stockTheme().getBgAnsi("toolPendingBg");
+	const lightBg = stockTheme("light").getBgAnsi("toolPendingBg");
+	expect(darkBg.startsWith("\u001b[")).toBe(true);
+	expect(lightBg.startsWith("\u001b[")).toBe(true);
+	expect(darkBg).not.toBe(lightBg);
 });

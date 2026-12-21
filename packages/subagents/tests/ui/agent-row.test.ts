@@ -1,7 +1,6 @@
-import { initTheme, type Theme as StockTheme, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, Text, type TUI, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, Text, visibleWidth } from "@earendil-works/pi-tui";
 import { indentedRow } from "@nredd/pi-compact-tools/row";
-import { paintRows } from "@nredd/pi-test-lib/terminal";
+import { paintRows, stockTheme } from "@nredd/pi-test-lib/terminal";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelCallState } from "../../src/model-call.ts";
 import type { AgentRecord } from "../../src/types.ts";
@@ -679,16 +678,7 @@ describe("quiet Agent rows", () => {
 	});
 
 	it("shades a failed or expanded row through every clipped ellipsis and the right edge", async () => {
-		initTheme("dark", false);
-		let stock: StockTheme | undefined;
-		const capture = (_args: unknown, given: StockTheme) => {
-			stock = given;
-			return new Text("", 0, 0);
-		};
-		const ui = { requestRender() {} } as unknown as TUI;
-		new ToolExecutionComponent("probe", "probe", {}, {}, { renderCall: capture } as never, ui, "/tmp").render(20);
-		if (!stock) throw new Error("Stock Pi did not render the probe row");
-		const real = stock;
+		const real = stockTheme();
 		const tint = real.getBgAnsi("toolErrorBg");
 		// A badge has its own background. A cut inside it returns to the row's.
 		const badge = `\u001b[48;5;21m Explore-the-whole-repository \u001b[39m${tint}`;

@@ -1,5 +1,7 @@
 /** Terminal constants shared by footer and status-line scenarios, and a painted view of rendered rows. */
 
+import { initTheme, type Theme, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
+import { Text, type TUI } from "@earendil-works/pi-tui";
 import xterm, { type IBufferCell, type IBufferLine } from "@xterm/headless";
 
 /** Marker the status-line fixtures render, asserted verbatim at every width. */
@@ -28,6 +30,19 @@ export function readCell(cell: IBufferCell): PaintedCell {
 		bold: cell.isBold() !== 0,
 		faint: cell.isDim() !== 0,
 	};
+}
+
+/** The theme stock Pi hands a tool renderer. Initializes `name` (default `"dark"`). */
+export function stockTheme(name = "dark"): Theme {
+	initTheme(name, false);
+	let theme: Theme | undefined;
+	const renderCall = (_args: unknown, given: Theme) => {
+		theme = given;
+		return new Text("", 0, 0);
+	};
+	const ui = {} as unknown as TUI;
+	new ToolExecutionComponent("probe", "probe", {}, {}, { renderCall } as never, ui, process.cwd()).render(20);
+	return theme as Theme;
 }
 
 /**
