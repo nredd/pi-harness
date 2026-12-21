@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import type { TierDisclosure } from "../../src/model-tiers.ts";
@@ -44,6 +45,12 @@ describe("withLeadingFlag", () => {
 			expect(visibleWidth(line), `width ${width}`).toBeLessThanOrEqual(width);
 			expect(line.includes("[fallback]") || line === "[fb]" || line === "!", `width ${width}: ${line}`).toBe(true);
 		}
+	});
+
+	it("ends a clipped rest after a warning flag with an ellipsis, never a lone dot", () => {
+		expect(stripVTControlCharacters(withLeadingFlag("  >>> ", FLAG, REST, 12))).toBe(`${FLAG} …`);
+		expect(stripVTControlCharacters(withLeadingFlag("  >>> ", FLAG, REST, 13))).toBe(`${FLAG} R…`);
+		expect(stripVTControlCharacters(withLeadingFlag("> ", FLAG, REST, 14))).toBe(`> ${FLAG} …`);
 	});
 
 	it("renders an empty rest as the bare flag with no trailing separator", () => {

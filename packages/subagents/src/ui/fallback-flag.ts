@@ -119,6 +119,11 @@ export interface LeadingFlagPolicy {
  * least `policy.minRest` columns (default 0), and the row is laid out without
  * it, because `[fb]` would report a fallback that never happened.
  */
+/** Clip `rest` to `inner` columns using `…` when fewer than 3 columns remain so a clip never ends in a lone dot. */
+function clipLeadingRest(rest: string, inner: number): string {
+	return truncateToWidth(rest, inner, inner >= 3 ? "..." : "…");
+}
+
 export function withLeadingFlag(
 	prefix: string,
 	flag: string,
@@ -135,15 +140,15 @@ export function withLeadingFlag(
 	}
 	if (!flag || leadWidth <= width) {
 		const inner = Math.max(0, width - leadWidth);
-		const body = typeof rest === "function" ? rest(inner) : truncateToWidth(rest, inner);
-		return truncateToWidth(lead + body, width);
+		const body = typeof rest === "function" ? rest(inner) : clipLeadingRest(rest, inner);
+		return truncateToWidth(lead + body, width, width >= 3 ? "..." : "…");
 	}
 	const flagWidth = visibleWidth(flag);
 	if (flagWidth <= width) {
 		const inner = width - flagWidth - 1;
 		if (inner < 1 || rest === "") return flag;
-		const body = typeof rest === "function" ? rest(inner) : truncateToWidth(rest, inner);
-		return truncateToWidth(`${flag} ${body}`, width);
+		const body = typeof rest === "function" ? rest(inner) : clipLeadingRest(rest, inner);
+		return truncateToWidth(`${flag} ${body}`, width, width >= 3 ? "..." : "…");
 	}
 	return MINIMAL_FLAGS.find((m) => visibleWidth(m) <= width) ?? "";
 }

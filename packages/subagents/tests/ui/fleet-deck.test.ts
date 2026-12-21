@@ -397,9 +397,10 @@ describe("renderFleetSummary unified deck", () => {
 			}
 		});
 
-		it("leaves a checklist with no skipped step as it was", () => {
+		it("drops the filler `steps` before counts when no step is skipped", () => {
 			const steps = settled.slice(0, 3);
-			expect(summary(steps, [command], 29)).toBe("[1 failed] [2/3] steps");
+			expect(summary(steps, [command], 29)).toBe("[1 failed] [2/3] · 1 cmd");
+			expect(summary(steps, [command], 24)).toBe("[1 failed] [2/3] · 1 cmd");
 			expect(summary(steps, [command], 30)).toBe("[1 failed] [2/3] steps · 1 cmd");
 			expect(summary(steps, [command], 17)).toBe("[1 failed] [2/3]");
 			expect(summary([{ title: "Later", status: "skipped" }], [], 7).trim()).toBe("[0/1]");

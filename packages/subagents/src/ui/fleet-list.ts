@@ -209,9 +209,9 @@ export function formatFleetTokens(count: number): string {
 function rightAlign(left: string, right: string, width: number): string {
 	const rightW = visibleWidth(right);
 	const maxLeft = Math.max(0, width - rightW - 1);
-	const leftClamped = truncateToWidth(left, maxLeft);
+	const leftClamped = truncateToWidth(left, maxLeft, maxLeft >= 3 ? "..." : "…");
 	const gap = Math.max(leftClamped ? 1 : 0, width - visibleWidth(leftClamped) - rightW);
-	return truncateToWidth(leftClamped + " ".repeat(gap) + right, width);
+	return truncateToWidth(leftClamped + " ".repeat(gap) + right, width, width >= 3 ? "..." : "…");
 }
 
 /** One agent-row tail column. */
@@ -442,9 +442,18 @@ function deckSummary(steps: readonly StepItem[], counts: string[], available: nu
 		skipped ? [`${skipped} skipped`, ...counts] : counts,
 		available,
 	);
-	const compact = `${progress} ⊘${skipped}`;
-	if (!skipped || labelled.kept > counts.length || visibleWidth(compact) > available) return labelled.text;
-	return deckLayout(compact, active, counts, available).text;
+	if (skipped) {
+		const compact = `${progress} ⊘${skipped}`;
+		if (labelled.kept <= counts.length && visibleWidth(compact) <= available) {
+			return deckLayout(compact, active, counts, available).text;
+		}
+		return labelled.text;
+	}
+	// When no step is active, the filler word `steps` yields before any count drops.
+	if (!active && labelled.kept < counts.length) {
+		return deckLayout(progress, undefined, counts, available).text;
+	}
+	return labelled.text;
 }
 
 /** Keep failures visible even when another step supplies the active title. */

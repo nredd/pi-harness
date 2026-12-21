@@ -33,7 +33,7 @@ import {
 	type Theme,
 	turnLimitMark,
 } from "./agent-widget.ts";
-import { fallbackFlag, hasFallback, withLeadingFlag } from "./fallback-flag.ts";
+import { type FallbackCarrier, fallbackFlag, hasFallback, withLeadingFlag } from "./fallback-flag.ts";
 
 /** Pi row background color token for a tool render state. */
 export type AgentRowBgToken = "toolPendingBg" | "toolErrorBg" | "toolSuccessBg";
@@ -247,12 +247,21 @@ export function agentRowBullet(
 }
 
 /** The run's state as its summary leads with it, and the carrier of its fallback flag. */
+/** The route the run ended on, live, saved, or forwarded, ahead of the one it launched with. */
+function carrierOf(
+	details: AgentDetails,
+	record: AgentRecord | undefined,
+	saved: Pick<AgentRecord, "status" | "error" | "modelFallback" | "modelTier"> | undefined,
+	completion: NotificationDetails | undefined,
+): FallbackCarrier {
+	const route: FallbackCarrier | undefined = record ?? saved ?? completion;
+	return route?.modelFallback || route?.modelTier ? route : details;
+}
+
 function leadOf(details: AgentDetails, live: AgentRowLive, theme: Theme, now: number) {
 	const activity = details.agentId ? live.getActivity(details.agentId) : undefined;
 	const { record, completion, saved, launch, verdict } = verdictOf(details, live);
-	// The route the run ended on, live or saved, ahead of the one it launched with.
-	const routeCarrier = record ?? saved;
-	const carrier = routeCarrier?.modelFallback || routeCarrier?.modelTier ? routeCarrier : details;
+	const carrier = carrierOf(details, record, saved, completion);
 	return { record, completion, launch, carrier, ...statusOf(details, verdict, activity, theme, now) };
 }
 
@@ -335,11 +344,15 @@ export function agentRowSummary(
  * tool already builds from the record's effective values once a session exists
  * (pi may have clamped the level) and which carry the `twin` label.
  */
-function tagsLine(details: AgentDetails, theme: Theme): string | undefined {
+function tagsLine(details: AgentDetails, carrier: FallbackCarrier, theme: Theme, width: number): string | undefined {
 	const parts = [...(details.modelName ? [details.modelName] : []), ...(details.tags ?? [])];
-	const flag = fallbackFlag(theme, details);
+	const flag = fallbackFlag(theme, carrier);
 	if (parts.length === 0 && !flag) return undefined;
-	return `${theme.fg("dim", "↳")} ${flag ? `${flag} ` : ""}${theme.fg("dim", parts.join(" · "))}`;
+	const rest =
+		parts.length > 0
+			? (inner: number) => clipRow(theme.fg("dim", parts.join(" · ")), inner, inner >= 3 ? "..." : "…")
+			: "";
+	return withLeadingFlag(`${theme.fg("dim", "↳")} `, flag, rest, width, { carrier });
 }
 
 /** The transcript as an OSC 8 hyperlink, so a click opens it. */
@@ -433,8 +446,9 @@ export class AgentResultView implements Component {
 		if (!this.expanded) return lines;
 
 		const { record, completion, saved } = verdictOf(this.details, this.live);
-		const tags = tagsLine(this.details, this.theme);
-		if (tags) lines.push(clipRow(tags, width, "..."));
+		const carrier = carrierOf(this.details, record, saved, completion);
+		const tags = tagsLine(this.details, carrier, this.theme, width);
+		if (tags) lines.push(tags);
 		const note = modelSelectionNote(record ?? saved) || completion?.modelNote || this.details.modelNote;
 		if (note) lines.push(...wrapTextWithAnsi(this.theme.fg("warning", note), width));
 		const transcript = record?.outputFile ?? completion?.outputFile ?? this.details.outputFile;

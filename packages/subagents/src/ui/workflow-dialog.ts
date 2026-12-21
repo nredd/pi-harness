@@ -662,7 +662,9 @@ function agentRow(options: {
 	const head: WorkflowCardLine = [...prefix];
 	if (flag) {
 		// Cut around the flag here, so no later clamp can reach it.
-		const label = stripTerminalSequences(truncateToWidth(entry.label, Math.max(0, room - visibleWidth(flag) - 1), ""));
+		const labelRoom = Math.max(0, room - visibleWidth(flag) - 1);
+		const ellipsis = labelRoom >= visibleWidth(glyphs.ellipsis) ? glyphs.ellipsis : "…";
+		const label = labelRoom > 0 ? stripTerminalSequences(truncateToWidth(entry.label, labelRoom, ellipsis)) : "";
 		head.push({ text: flag, color: warning ? "warning" : "dim" });
 		if (label) head.push({ text: ` ${label}`, color: labelColor });
 	} else {

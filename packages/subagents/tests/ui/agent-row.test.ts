@@ -814,4 +814,47 @@ describe("quiet Agent rows", () => {
 		const resumedExpanded = new AgentResultView(details, "", true, resumedView, theme).render(100).join("\n");
 		expect(resumedExpanded).not.toContain("first line");
 	});
+
+	it("colours the expanded flag line from the terminal record and never clips a warning flag below 12 columns (#1887)", () => {
+		const colored = {
+			fg: (color: string, text: string) => `<${color}>${text}</>`,
+			bold: (text: string) => `<b>${text}</b>`,
+		};
+		const details = makeDetails({
+			status: "background",
+			agentId: "a1",
+			modelName: "opus 4.6",
+			modelTier: {
+				kind: "static",
+				tier: "cheap",
+				model: { provider: "p", id: "m", name: "m", api: "openai-responses" },
+				member: "p/m",
+				answered: "p/m",
+				skipped: [],
+				quotaSignal: false,
+			},
+		});
+		const failedRecord = makeRecord({
+			status: "completed",
+			modelTier: {
+				kind: "unavailable",
+				tier: "cheap",
+				tried: [],
+			},
+		});
+		const view = new AgentResultView(details, "", true, live(failedRecord), colored);
+		// Terminal record fell back, so the expanded flag line is coloured warning (not dim from launch details).
+		expect(view.render(80)[1]).toContain("<warning>[@cheap unavailable]</>");
+
+		// Warning flag degrades whole below ~12 columns rather than clipping to a fragment.
+		const fallbackDetails = makeDetails({
+			status: "completed",
+			modelName: "opus 4.6",
+			modelFallback: { input: "ghost", used: "anthropic/x" },
+		});
+		const fallbackView = new AgentResultView(fallbackDetails, "", true, live(undefined), theme);
+		expect(fallbackView.render(11)[1]).toBe("[fallback]");
+		expect(fallbackView.render(9)[1]).toBe("[fb]");
+		expect(fallbackView.render(3)[1]).toBe("!");
+	});
 });
