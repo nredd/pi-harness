@@ -47,8 +47,8 @@ import { answer, ScenarioSession, spawn } from "../../../subagents/tests/fixture
 import { AllowanceCooldown, ProviderDenialLatch } from "../../src/exhaustion.ts";
 import { parseAllowanceExhaustion } from "../../src/failure.ts";
 import { createSubscriptionRouter, type SubscriptionRouterOptions } from "../../src/index.ts";
-import { VirtualUsageLedger, type VirtualUsagePersisted } from "../../src/virtual-usage.ts";
-import { HIDDEN, type HiddenAdmission, HiddenLimit, PAID } from "../fixtures/hidden-limit.ts";
+import { VirtualUsageLedger } from "../../src/virtual-usage.ts";
+import { HIDDEN, type HiddenAdmission, HiddenLimit, LedgerFile, PAID } from "../fixtures/hidden-limit.ts";
 import { CachedUsage, Clock, prompt, type RouterScenario, startRouter } from "../fixtures/router.ts";
 
 const MINUTE_MS = 60_000;
@@ -86,35 +86,42 @@ function serve(provider: FauxProviderRegistration, reply: FauxResponseFactory): 
 }
 
 /**
- * One daily request limit the router is not told, and what the sessions that `join` share: the clock, the ledger,
- * the allowance cooldowns and the cached usage, which stays empty.
+ * The backend both worlds share: one clock, one `HiddenLimit` (a daily request limit the router is not told), the
+ * ledger over one in-memory file, and what a test reads back from them.
  */
-function hiddenWorld(limit: number, wording = LASTING) {
+function hiddenBackend(limit: number) {
 	const clock = new Clock();
 	const hidden = new HiddenLimit({ unit: "requests", limit, window: "rolling", periodMs: DAY_MS, now: clock.now });
-	let saved: VirtualUsagePersisted | undefined;
-	const virtualUsage = new VirtualUsageLedger(
-		{
-			load: () => undefined,
-			save: (state) => {
-				saved = structuredClone(state);
-			},
-		},
-		clock.now,
-	);
-	const cooldowns = new AllowanceCooldown(clock.monotonicNow);
-	const usage = new CachedUsage(clock);
-	const world = {
+	const file = new LedgerFile();
+	const virtualUsage = new VirtualUsageLedger(file, clock.now);
+	const backend = {
 		clock,
+		hidden,
+		virtualUsage,
 		/** Every verdict the hidden limit gave, in the order requests reached it: no session's order. */
 		verdicts: [] as HiddenAdmission[],
 		/** How long a verdict takes to come back; nothing unless a test gates it. */
 		latency: async (_verdict: HiddenAdmission): Promise<void> => {},
 		/** What the ledger last persisted for the subscription. */
-		group: () => saved?.groups[HIDDEN.provider],
+		group: () => file.saved()?.groups[HIDDEN.provider],
 		/** Requests the ledger counts for the subscription. */
-		counted: (): number => (world.group()?.buckets ?? []).reduce((sum, bucket) => sum + bucket.r, 0),
-		refusals: (): number => world.verdicts.filter((verdict) => !verdict.ok).length,
+		counted: (): number => file.requests(HIDDEN.provider),
+		refusals: (): number => backend.verdicts.filter((verdict) => !verdict.ok).length,
+	};
+	return backend;
+}
+
+/**
+ * One daily request limit the router is not told, and what the sessions that `join` share: the clock, the ledger,
+ * the allowance cooldowns and the cached usage, which stays empty.
+ */
+function hiddenWorld(limit: number, wording = LASTING) {
+	const backend = hiddenBackend(limit);
+	const { clock, hidden, virtualUsage } = backend;
+	const cooldowns = new AllowanceCooldown(clock.monotonicNow);
+	const usage = new CachedUsage(clock);
+	const world = {
+		...backend,
 		/** Start one more session on the shared state. */
 		join: async (settings: Settings = {}): Promise<Actor> => {
 			const session = await startRouter(usage, "balanced", [], settings, {
@@ -318,18 +325,8 @@ const CHILD_OPTIONS = Symbol.for("pi-harness:tier-router");
 async function childWorld(limit: number, count: number) {
 	const numbers = Array.from({ length: count }, (_, index) => index + 1);
 	const fixture = new ScenarioSession();
-	const clock = new Clock();
-	const hidden = new HiddenLimit({ unit: "requests", limit, window: "rolling", periodMs: DAY_MS, now: clock.now });
-	let saved: VirtualUsagePersisted | undefined;
-	const virtualUsage = new VirtualUsageLedger(
-		{
-			load: () => undefined,
-			save: (state) => {
-				saved = structuredClone(state);
-			},
-		},
-		clock.now,
-	);
+	const backend = hiddenBackend(limit);
+	const { clock, hidden, virtualUsage } = backend;
 	const options: SubscriptionRouterOptions = {
 		config: {
 			ok: true,
@@ -359,15 +356,9 @@ async function childWorld(limit: number, count: number) {
 		JSON.stringify({ extensions: [CHILD_ROUTER], retry: { enabled: false } }),
 	);
 	const world = {
-		clock,
-		/** Every verdict the hidden limit gave, in the order requests reached it. */
-		verdicts: [] as HiddenAdmission[],
+		...backend,
 		/** The verdicts child `k`'s own requests were given. */
 		given: new Map(numbers.map((k) => [k, [] as HiddenAdmission[]])),
-		latency: async (_verdict: HiddenAdmission): Promise<void> => {},
-		group: () => saved?.groups[HIDDEN.provider],
-		counted: (): number => (world.group()?.buckets ?? []).reduce((sum, bucket) => sum + bucket.r, 0),
-		refusals: (): number => world.verdicts.filter((verdict) => !verdict.ok).length,
 	};
 	const paid = numbers.map((k) => {
 		const provider = fixture.physical(`paid-${k}`, PAID.id);
@@ -438,6 +429,51 @@ async function childWorld(limit: number, count: number) {
 		throw error;
 	}
 }
+
+describe("diversity-balanced behind real sessions", () => {
+	it("keeps a warm session on a member through its refusal, then moves it to the other subscription within five minutes", async () => {
+		const clock = new Clock();
+		const hidden = new HiddenLimit({ unit: "requests", limit: 1, window: "rolling", periodMs: DAY_MS, now: clock.now });
+		const virtualUsage = new VirtualUsageLedger(new LedgerFile(), clock.now);
+		const other = { provider: "provider-c", id: "model-x" };
+		const session = await startRouter(
+			new CachedUsage(clock),
+			{ version: 1, kind: "diversity-balanced" },
+			[],
+			{},
+			{
+				physical: [{ ...HIDDEN, subscription: true }, { ...other, subscription: true }, PAID],
+				auto: true,
+				virtualUsage,
+			},
+		);
+		sessions.push(session);
+		const [subscription, second, paid] = session.providers;
+		if (!subscription || !second || !paid) throw new Error("startRouter registered no physical providers");
+		serve(subscription, () => {
+			const verdict = hidden.admit();
+			return verdict.ok
+				? fauxAssistantMessage("answered", { timestamp: clock.now() })
+				: fauxAssistantMessage([], { stopReason: "error", errorMessage: verdict.refusal, timestamp: clock.now() });
+		});
+		serve(second, () => fauxAssistantMessage("second", { timestamp: clock.now() }));
+		serve(paid, () => fauxAssistantMessage("paid", { timestamp: clock.now() }));
+		const ask = async () => {
+			const replies = await prompt(session);
+			clock.advance(MINUTE_MS);
+			return replies.map((reply) => `${reply.provider}:${reply.stopReason}`);
+		};
+
+		expect(await ask()).toEqual([`${HIDDEN.provider}:stop`]);
+		// The second prompt of the warm session is the stock refusal, on the member that answered the first.
+		expect(await ask()).toEqual([`${HIDDEN.provider}:error`]);
+		// A minute later the learned level is full: the session leaves it though still warm, for the other
+		// subscription ahead of the paid key.
+		expect(await ask()).toEqual([`${other.provider}:stop`]);
+		expect(hidden.admit().ok).toBe(false);
+		expect([subscription, second, paid].map((provider) => provider.state.callCount)).toEqual([2, 1, 0]);
+	});
+});
 
 describe("a hidden request limit behind children dispatched in one parent turn", () => {
 	let world: Awaited<ReturnType<typeof childWorld>> | undefined;

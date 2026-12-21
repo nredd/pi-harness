@@ -27,6 +27,7 @@ import {
 	selectCandidate as legacySelectCandidate,
 } from "./fixtures/legacy-oracle/selection.ts";
 import { UsageService as LegacyUsage } from "./fixtures/legacy-oracle/usage.ts";
+import { Seeded } from "./fixtures/seeded.ts";
 
 const BASE = "1e93038cffd4d2ca92ffd7bc8edeeebce389890d";
 const SEED = 0x741c0de;
@@ -40,25 +41,6 @@ const ORACLE_BLOBS = {
 	selection: "5e6b82bce3d04f7634a961d0ab5b7449884d4246",
 	usage: "abfe3898a5be6125279f84c558953200d235980f",
 };
-
-/** Mulberry32's fixed integer operations make the seed reproducible across Node and Bun. */
-class Generator {
-	private state = SEED;
-	next(): number {
-		this.state += 0x6d2b79f5;
-		let value = this.state;
-		value = Math.imul(value ^ (value >>> 15), value | 1);
-		value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-		return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
-	}
-	integer(max: number): number {
-		return Math.floor(this.next() * max);
-	}
-	choose<T>(values: readonly T[]): T {
-		if (!values.length) throw new Error("empty generator domain");
-		return values[this.integer(values.length)] as T;
-	}
-}
 
 interface Input {
 	profile: Profile;
@@ -75,7 +57,7 @@ interface Input {
 }
 
 /** Mix continuous operands with exact timing, utilization, grace and floating-point boundaries. */
-function window(random: Generator, index: number): UsageWindow {
+function window(random: Seeded, index: number): UsageWindow {
 	return {
 		name: `window-${index}`,
 		scope: random.choose(["provider", "model"]),
@@ -102,7 +84,7 @@ function window(random: Generator, index: number): UsageWindow {
 }
 
 /** Unique physical refs include shared providers and overlapping family/provider windows. */
-function input(random: Generator): Input {
+function input(random: Seeded): Input {
 	const chain: ChainEntry[] = [
 		{ provider: "a", id: "sonnet" },
 		{ provider: "a", id: "opus" },
@@ -306,7 +288,7 @@ it("pins verbatim merge-base oracle Git blobs", () => {
 });
 
 it("legacy differential property: 4096 random states, fixed seed 0x741c0de", async () => {
-	const random = new Generator();
+	const random = new Seeded(SEED);
 	let mixedKnowledge = 0;
 	let nonBestIncumbents = 0;
 	const reasons = new Set<string>();
