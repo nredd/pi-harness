@@ -217,8 +217,7 @@ export async function runCheckCommand(
 ) {
 	/** @type {import("node:child_process").ChildProcess | undefined} */
 	let child;
-	/** @type {(() => void) | undefined} */
-	let onAbort;
+	let onAbort = /** @type {() => void} */ (/** @type {unknown} */ (undefined));
 	let didClose = false;
 	let markClosed = /** @type {(value?: unknown) => void} */ (/** @type {unknown} */ (undefined));
 	const closed = new Promise(
@@ -288,7 +287,7 @@ export async function runCheckCommand(
 	try {
 		return await within(result, `${label} (${command}) to complete`, timeoutMs);
 	} catch (caught) {
-		const error = caught instanceof Error ? caught : new Error(String(caught));
+		const error = /** @type {Error} */ (caught);
 		Object.assign(error, { stdout, stderr });
 		/** @type {Error | undefined} */
 		let cleanupFailure;
@@ -296,7 +295,7 @@ export async function runCheckCommand(
 			try {
 				await stopCheckChild(child, closed, label, group);
 			} catch (failure) {
-				cleanupFailure = failure instanceof Error ? failure : new Error(String(failure));
+				cleanupFailure = /** @type {Error} */ (failure);
 			}
 		}
 		const failure = Object.assign(
@@ -308,7 +307,7 @@ export async function runCheckCommand(
 		);
 		throw failure;
 	} finally {
-		if (onAbort) signal?.removeEventListener("abort", onAbort);
+		signal?.removeEventListener("abort", /** @type {() => void} */ (onAbort));
 	}
 }
 
