@@ -186,7 +186,7 @@ test("preset quiet keeps grouping and changes densities", async () => {
 	assert.equal(resolvePolicy("bash").density, "compact");
 	assert.equal(resolvePolicy("read").density, "compact");
 	assert.equal(resolvePolicy("edit").density, "compact");
-	assert.equal(resolvePolicy("Agent").density, "native");
+	assert.equal(resolvePolicy("SubagentWorkflow").density, "native");
 });
 
 test("preset verbose shows previews for known tools", async () => {
@@ -194,7 +194,7 @@ test("preset verbose shows previews for known tools", async () => {
 	await handleCompactCommand("preset verbose", ctx);
 	assert.equal(resolvePolicy("read").density, "preview");
 	assert.equal(resolvePolicy("bash").density, "preview");
-	assert.equal(resolvePolicy("Agent").density, "native");
+	assert.equal(resolvePolicy("SubagentWorkflow").density, "native");
 
 	await handleCompactCommand("verbosity high", ctx);
 	await handleCompactCommand("preset balanced", ctx);

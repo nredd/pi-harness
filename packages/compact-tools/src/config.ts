@@ -85,14 +85,7 @@ const THINKING_MODE_SET = new Set<ThinkingMode>(THINKING_MODES);
 export const DEFAULT_GROUP_KINDS = ["*"];
 
 /** Tools that always stay on their native renderer unless explicitly overridden in `tools`. */
-export const NATIVE_DEFAULT_TOOLS: readonly string[] = [
-	"Agent",
-	"SubagentWorkflow",
-	"plan_mode_question",
-	"plan_mode_complete",
-	"exit_plan_mode",
-	"request_plan_review",
-];
+export const NATIVE_DEFAULT_TOOLS: readonly string[] = ["SubagentWorkflow"];
 
 /** Return whether `value` is a canonical {@link DisplayMode}. */
 export function isDisplayMode(value: string): value is DisplayMode {
@@ -145,12 +138,12 @@ export const DEFAULT_TOOL_MODES = {
 	bash: "compact",
 	powershell: "compact",
 	codemode: "compact",
-	Agent: "native",
+	Agent: "compact",
 	SubagentWorkflow: "native",
-	plan_mode_question: "native",
-	plan_mode_complete: "native",
-	exit_plan_mode: "native",
-	request_plan_review: "native",
+	plan_mode_question: "compact",
+	plan_mode_complete: "compact",
+	exit_plan_mode: "compact",
+	request_plan_review: "compact",
 	get_subagent_result: "compact",
 	steer_subagent: "compact",
 	stop_subagent: "compact",

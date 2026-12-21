@@ -75,16 +75,11 @@ test("default medium verbosity uses AGY defaults and inter-message grouping", ()
 	assert.equal(resolvePolicy("web_search").density, "compact");
 	assert.equal(resolvePolicy("mystery").density, "compact");
 
-	for (const name of [
-		"Agent",
-		"SubagentWorkflow",
-		"plan_mode_question",
-		"plan_mode_complete",
-		"exit_plan_mode",
-		"request_plan_review",
-	]) {
-		assert.equal(resolvePolicy(name).density, "native", name);
-		assert.equal(isGroupKind(name), false, name);
+	assert.equal(resolvePolicy("SubagentWorkflow").density, "native", "SubagentWorkflow");
+	assert.equal(isGroupKind("SubagentWorkflow"), false, "SubagentWorkflow");
+	for (const name of ["Agent", "plan_mode_question", "plan_mode_complete", "exit_plan_mode", "request_plan_review"]) {
+		assert.equal(resolvePolicy(name).density, "compact", name);
+		assert.equal(isGroupKind(name), true, name);
 	}
 
 	assert.equal(isGroupKind("read"), true);
@@ -119,8 +114,9 @@ test("verbosity high and low adjust defaults while honoring explicit overrides",
 		assert.equal(resolvePolicy(helper).density, "compact", helper);
 		assert.equal(isGroupKind(helper), true, helper);
 	}
-	assert.equal(resolvePolicy("Agent").density, "native");
-	assert.equal(resolvePolicy("exit_plan_mode").density, "native");
+	assert.equal(resolvePolicy("SubagentWorkflow").density, "native");
+	assert.equal(resolvePolicy("Agent").density, "compact");
+	assert.equal(resolvePolicy("exit_plan_mode").density, "compact");
 });
 
 test("config path checks PI_COMPACT_TOOLS_CONFIG, then primary, then legacy fallback", () => {

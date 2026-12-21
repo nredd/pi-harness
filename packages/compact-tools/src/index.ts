@@ -12,6 +12,7 @@ import {
 } from "./grouping.ts";
 import { openInspector } from "./inspector-client.ts";
 import { compactToolsResolver } from "./render/compact.ts";
+import { BLOCK_ROWS_QUERY_EVENT, type BlockRowJoinable } from "./row.ts";
 import { createRuntime, withRuntime } from "./runtime.ts";
 import {
 	compactThinkingMarkdown,
@@ -25,6 +26,10 @@ import {
 const ENTRY_RENDERERS_QUERY_EVENT = "pi-harness:entry-renderers:v1:query";
 
 function isVisibilityTest(value: unknown): value is (data: unknown) => boolean {
+	return typeof value === "function";
+}
+
+function isJoinablePredicate(value: unknown): value is BlockRowJoinable {
 	return typeof value === "function";
 }
 
@@ -66,8 +71,24 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 		// makes the rebuilt rows use the real densities instead of the built-in default.
 		loadConfig();
 	});
+	let blockRowsQueried = false;
+	const queryBlockRows = (): void => {
+		blockRowsQueried = true;
+		runtime.blockRows.clear();
+		pi.events.emit(BLOCK_ROWS_QUERY_EVENT, {
+			version: 1,
+			register: (toolName: unknown, joinable: unknown) => {
+				if (typeof toolName === "string" && isJoinablePredicate(joinable)) {
+					runtime.blockRows.set(toolName, joinable);
+				}
+			},
+		});
+	};
 	const scopedResolver: ToolRendererResolver = (toolName, next) =>
-		withRuntime(runtime, () => compactToolsResolver(toolName, next));
+		withRuntime(runtime, () => {
+			if (!blockRowsQueried) queryBlockRows();
+			return compactToolsResolver(toolName, next);
+		});
 	pi.registerToolRenderer(scopedResolver);
 	const groupingHost: GroupingHost = {
 		on(event, handler) {
@@ -140,6 +161,7 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 				},
 				isGroupingEnabled: () => withRuntime(runtime, () => getConfig().grouping.enabled),
 			});
+			queryBlockRows();
 			const result = loadConfig();
 			if (result.warning) ctx.ui.notify(`pi-compact-tools config: ${result.warning}`, "warning");
 			syncThinkingUi(ctx.ui, result.config);

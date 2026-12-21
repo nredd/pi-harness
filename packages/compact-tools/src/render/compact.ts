@@ -12,16 +12,19 @@ import {
 	activeGroup,
 	attachMember,
 	beginTool,
+	detachFrom,
 	isGroupHead,
+	isHiddenMember,
 	isHistoricalCall,
 	memberOf,
 	noteResult,
+	requestHeadRender,
 	syncTranscriptBoundaries,
 	trackRenderedRow,
 } from "../grouping.ts";
 import { resolvePolicy } from "../policy.ts";
 import { isExportCall } from "../row.ts";
-import { currentRuntime, withRuntime } from "../runtime.ts";
+import { currentRuntime, getBlockRowJoinable, isBlockRowTool, withRuntime } from "../runtime.ts";
 import { isSettled, type RowState, rowState } from "../state.ts";
 import { recordOf, textOf } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
@@ -215,21 +218,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					);
 				}
 
-				if (!context.lastComponent) {
-					syncTranscriptBoundaries();
-				}
-				trackRenderedRow(context.toolCallId, context.invalidate);
-				// Only the first paint of a row may register a call. Pi re-runs renderCall on
-				// every repaint (settings toggles, group refresh), and a repaint of a restored
-				// row must never be adopted by the live run that happens to be open.
-				const member =
-					memberOf(context.toolCallId) ??
-					(context.lastComponent ? undefined : beginTool(context.toolCallId, toolName, args));
-				// A row can be created before its argument deltas finish streaming; keep the
-				// member's args current so group titles and stats reflect the final call.
-				if (member && args !== undefined && member.args !== args) member.args = args;
-				attachMember(member, base, state, context);
-				state.startedAt ??= Date.now();
+				const member = bindRowMember(toolName, args, state, context, base);
 
 				const group = activeGroup(member);
 				if (group) {
@@ -379,10 +368,122 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 	return renderers;
 }
 
+function bindRowMember(
+	toolName: string,
+	args: unknown,
+	state: RowState,
+	context: ToolRenderContext,
+	base: ToolRenderers | undefined,
+) {
+	if (!context.lastComponent) {
+		syncTranscriptBoundaries();
+	}
+	trackRenderedRow(context.toolCallId ?? "", context.invalidate);
+	const member =
+		(context.toolCallId ? memberOf(context.toolCallId) : undefined) ??
+		(context.lastComponent || !context.toolCallId ? undefined : beginTool(context.toolCallId, toolName, args));
+	if (member && args !== undefined && member.args !== args) member.args = args;
+	attachMember(member, base, state, context);
+	state.startedAt ??= Date.now();
+	return member;
+}
+
+function checkBlockRowJoinable(toolName: string, args: unknown, state: RowState, context: ToolRenderContext): boolean {
+	const joinable = getBlockRowJoinable(toolName);
+	if (!joinable) return true;
+	return joinable({
+		toolName,
+		toolCallId: context.toolCallId,
+		args,
+		isError: context.isError,
+		isPartial: context.isPartial,
+		expanded: context.expanded,
+		result: state.hasResult ? state.result : undefined,
+		state: context.state,
+	});
+}
+
+function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRenderers {
+	const runtime = currentRuntime();
+	const renderers: ToolRenderers = {
+		renderShell: base.renderShell ?? "self",
+		renderCall(args, theme, context) {
+			return withRuntime(runtime, () => {
+				const state = rowState(context);
+				const exportSnapshot = isExportCall(context);
+				if (exportSnapshot) state.exportSnapshot = true;
+				const member = exportSnapshot ? undefined : bindRowMember(toolName, args, state, context, base);
+				if (member && !checkBlockRowJoinable(toolName, args, state, context)) {
+					detachFrom(member);
+				}
+				const group = activeGroup(member);
+				if (group) {
+					if (isGroupHead(member)) {
+						return new GroupCard(group, theme, context.expanded, context.outputPad, () => context.invalidate?.());
+					}
+					if (isHiddenMember(member)) {
+						requestHeadRender(group);
+						return ZERO;
+					}
+				}
+				return base.renderCall ? base.renderCall(args, theme, context) : ZERO;
+			});
+		},
+		renderResult(result, options, theme, context) {
+			return withRuntime(runtime, () => {
+				const state = rowState(context);
+				const member = state.exportSnapshot ? undefined : memberOf(context.toolCallId);
+				attachMember(member, base, state, context);
+				const previous = state.result;
+				const partial = context.isPartial === true;
+				const changed =
+					!state.hasResult ||
+					!previous ||
+					previous.content !== result.content ||
+					previous.details !== result.details ||
+					state.isError !== context.isError ||
+					state.isPartial !== partial;
+				state.hasResult = true;
+				state.isError = context.isError;
+				state.isPartial = partial;
+				state.result = result;
+				state.renderedWithResult = false;
+
+				const hasImage = result.content.some((part) => part.type === "image");
+				const joinable = checkBlockRowJoinable(toolName, context.args ?? member?.args, state, context);
+				const blocked = hasImage || context.isError || !joinable;
+				if (changed || (blocked && member?.group)) {
+					noteResult(member, hasImage, context.isError || !joinable);
+				}
+
+				const group = activeGroup(member);
+				if (group) {
+					const memberInvalidate = () => {
+						withRuntime(runtime, () => {
+							const active = activeGroup(member);
+							if (active && active.members[0] !== member) requestHeadRender(active);
+						});
+						context.invalidate?.();
+					};
+					base.renderResult?.(result, options, theme, { ...context, invalidate: memberInvalidate });
+					return ZERO;
+				}
+
+				return base.renderResult ? base.renderResult(result, options, theme, context) : ZERO;
+			});
+		},
+	};
+	Object.defineProperty(renderers, COMPACT_MARK, { value: true });
+	return renderers;
+}
+
 /** Tool renderer resolver that wraps non-native tools with compact collapsed rows and grouping. */
 export const compactToolsResolver: ToolRendererResolver = (toolName, next) => {
 	const base = next();
 	if (resolvePolicy(toolName).density === "native") return base;
 	if (isCompactRenderer(base)) return base;
+	if (isBlockRowTool(toolName) && base && (base.renderCall || base.renderResult)) {
+		return createBlockRowRenderers(toolName, base);
+	}
 	return createCompactRenderers(toolName, base);
 };
