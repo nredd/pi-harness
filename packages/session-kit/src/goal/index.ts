@@ -14,7 +14,7 @@ import { isChildSession, registerChildIdentity, registerParentTool } from "../ch
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import type { KitConfig } from "../config.ts";
 import { WITHHELD_TOOLS_CHANNEL, type WithheldToolsQuery } from "../contracts.ts";
-import { report } from "../report.ts";
+import { report, reportDiagnostic } from "../report.ts";
 import { coordination, planModeActive, planModeEnteredSince, watchQuota, watchStops } from "../shared.ts";
 import { SubagentTracker } from "../subagent-tracker.ts";
 import {
@@ -119,11 +119,13 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 	/** Respect the session's tool allowlist, but warn if `goal_update` cannot be activated. */
 	const warnMissingTool = (ctx: ExtensionContext): void => {
 		if (pi.getActiveTools().includes(GOAL_TOOL)) return;
-		const message =
-			"goal_update is excluded by the session tool allowlist; the model cannot call it to mark this goal complete or blocked";
-		const mode = (ctx as { mode?: string }).mode;
-		if (mode === "print" || mode === "json") process.stderr.write(`${message}\n`);
-		else ctx.ui.notify(message, "warning");
+		reportDiagnostic(
+			pi,
+			ctx,
+			"Goal",
+			"goal_update is excluded by the session tool allowlist; the model cannot call it to mark this goal complete or blocked",
+			"warning",
+		);
 	};
 
 	const syncUi = (ctx: ExtensionContext): void => {
