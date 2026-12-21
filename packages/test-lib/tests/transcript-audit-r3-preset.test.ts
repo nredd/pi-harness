@@ -1,18 +1,87 @@
 import { spawn } from "node:child_process";
 import { readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
-import { FakeClock } from "@nredd/pi-test-lib/clock";
+import {
+	type AgentSessionRuntime,
+	type ExtensionFactory,
+	runPrintMode,
+	SessionManager,
+} from "@earendil-works/pi-coding-agent";
 import { build } from "esbuild";
 import { expect, test, vi } from "vitest";
+import { USAGE_CHANNEL } from "../../preset/src/footer-quota.ts";
 import { createExpandedFooter } from "../../preset/src/index.ts";
-import { UsageBus } from "../../preset/tests/fixtures/usage.ts";
 import { createSubscriptionRouter } from "../../subscription-router/src/index.ts";
 import { type UsageGetOptions, UsageService, type UsageSnapshot } from "../../subscription-router/src/usage.ts";
+import { FakeClock } from "../src/clock.ts";
 import { deferred } from "../src/deferred.ts";
 import { createHarness, fauxAssistantMessage, registerFauxProvider } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
+import { STATUS } from "../src/terminal.ts";
+
+function usageSnapshot(provider: "anthropic" | "openai-codex", used: readonly [number, number], now: number) {
+	const names = provider === "anthropic" ? ["five_hour", "seven_day"] : ["5h", "7d"];
+	return {
+		provider,
+		status: "available",
+		expiresAt: now + 3_600_000,
+		windows: names.map((name, i) => ({ name, scope: "provider", usedPercent: used[i] })),
+	};
+}
+
+class UsageBus {
+	anthropic: readonly [number, number] | undefined = [20, 40];
+	codex: readonly [number, number] | undefined = [30, 50];
+	mode: "ok" | "hang" | "error" = "ok";
+	ready = false;
+	requests: { at: number; ready: boolean; refresh: unknown; reply: (body?: unknown) => void }[] = [];
+	private readonly firstRequest = deferred<void>();
+	readonly clock: FakeClock;
+
+	constructor(clock: FakeClock) {
+		this.clock = clock;
+	}
+
+	private envelope(): unknown {
+		return {
+			success: true,
+			data: {
+				snapshots: [
+					...(this.anthropic ? [usageSnapshot("anthropic", this.anthropic, this.clock.now())] : []),
+					...(this.codex ? [usageSnapshot("openai-codex", this.codex, this.clock.now())] : []),
+				],
+				blocks: [],
+			},
+		};
+	}
+
+	private emit: ((channel: string, body: unknown) => void) | undefined;
+	readonly extension: ExtensionFactory = (pi) => {
+		this.emit = (channel, body) => pi.events.emit(channel, body);
+		const off = pi.events.on(USAGE_CHANNEL, (raw: unknown) => {
+			const request = raw as { requestId: string; refresh?: unknown };
+			const reply = (body: unknown = this.envelope()) =>
+				this.emit?.(`${USAGE_CHANNEL}:reply:${request.requestId}`, body);
+			this.requests.push({ at: this.clock.now(), ready: this.ready, refresh: request.refresh, reply });
+			this.firstRequest.resolve();
+			if (this.mode === "ok") reply();
+			else if (this.mode === "error") reply({ success: false, error: "fixture failure" });
+		});
+		pi.on("session_start", (_event, ctx) => {
+			this.ready = true;
+			ctx.ui.setStatus("fixture", STATUS);
+		});
+		pi.on("session_shutdown", () => {
+			this.ready = false;
+			off();
+		});
+	};
+
+	waitForFirstRequest(): Promise<void> {
+		return this.firstRequest.promise;
+	}
+}
 
 const marker = "preset:footer-request";
 
@@ -214,25 +283,16 @@ test("preset usage events stay outside transcript, session and requests", async 
 test("stock RPC mode does not mount the preset footer or persist its marker", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("audit-r3-rpc-", onTestFinished);
 	const repo = join(import.meta.dirname, "../../..");
-	const extension = join(root, "preset.mjs");
+	const probe = join(root, "rpc-probe.mjs");
 	symlinkSync(join(repo, "node_modules"), join(root, "node_modules"), "dir");
-	await build({
-		entryPoints: [join(repo, "packages/preset/src/index.ts")],
-		outfile: extension,
-		bundle: true,
-		platform: "node",
-		format: "esm",
-		packages: "external",
-		logLevel: "silent",
-	});
 	const requestFile = join(root, "request.json");
 	const sessionPathFile = join(root, "session-path");
 	const code = `
 		import { writeFileSync } from "node:fs";
 		import { join } from "node:path";
-		import { SessionManager, runRpcMode } from ${JSON.stringify(join(repo, "node_modules/@earendil-works/pi-coding-agent/dist/index.js"))};
-		import { createHarness, fauxAssistantMessage } from ${JSON.stringify(join(repo, "packages/test-lib/dist/harness.js"))};
-		import { createExpandedFooter } from ${JSON.stringify(extension)};
+		import { SessionManager, runRpcMode } from "@earendil-works/pi-coding-agent";
+		import { createHarness, fauxAssistantMessage } from ${JSON.stringify(join(repo, "packages/test-lib/src/harness.ts"))};
+		import { createExpandedFooter } from ${JSON.stringify(join(repo, "packages/preset/src/index.ts"))};
 		const root = ${JSON.stringify(root)};
 		const manager = SessionManager.create(root, join(root, "sessions"));
 		const harness = await createHarness({ cwd: root, sessionManager: manager, extensionFactories: [createExpandedFooter()] });
@@ -240,7 +300,16 @@ test("stock RPC mode does not mount the preset footer or persist its marker", as
 		writeFileSync(${JSON.stringify(sessionPathFile)}, manager.getSessionFile());
 		await runRpcMode({ session: harness.session, setRebindSession() {}, takeUnreportedDiagnostics: () => [], dispose: async () => harness.cleanup() });
 	`;
-	const child = spawn(process.execPath, ["--input-type=module", "-e", code], {
+	await build({
+		stdin: { contents: code, resolveDir: repo, loader: "ts" },
+		outfile: probe,
+		bundle: true,
+		platform: "node",
+		format: "esm",
+		packages: "external",
+		logLevel: "silent",
+	});
+	const child = spawn(process.execPath, [probe], {
 		cwd: repo,
 		stdio: ["pipe", "pipe", "pipe"],
 	});

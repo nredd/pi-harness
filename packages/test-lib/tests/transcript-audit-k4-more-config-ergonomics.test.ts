@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { build } from "esbuild";
 import { expect, test, vi } from "vitest";
 import { createSessionKit } from "../../session-kit/src/index.ts";
 import { toolCall } from "../src/faux.ts";
@@ -10,6 +11,8 @@ import { createInteractiveHarness } from "../src/interactive.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 import { runStockRpc } from "./stock-rpc-support.ts";
 import { onlyFeatures, runPrintCapture } from "./transcript-audit-k4-more-support.ts";
+
+const repoRoot = resolve(import.meta.dirname, "../../..");
 
 test("config non-ENOENT read failure (EISDIR) writes stderr out of band, absent from TUI, session, reload, and next request", async ({
 	onTestFinished,
@@ -45,8 +48,8 @@ test("config non-ENOENT read failure (EISDIR) writes stderr out of band, absent 
 	}
 
 	// Real PTY capture verifies out-of-band stderr emission outside the virtual TUI.
-	const extension = resolve("packages/session-kit/src/index.ts");
-	const interactive = resolve("packages/test-lib/src/interactive.ts");
+	const extension = resolve(repoRoot, "packages/session-kit/src/index.ts");
+	const interactive = resolve(repoRoot, "packages/test-lib/src/interactive.ts");
 	const program = `
 import { createSessionKit } from ${JSON.stringify(extension)};
 import { createInteractiveHarness } from ${JSON.stringify(interactive)};
@@ -56,11 +59,32 @@ try {
   console.log("SCREEN_HAS_CANNOT_READ=" + host.viewport().join("\\n").includes("cannot read"));
 } finally { await host.dispose(); }
 `;
+	const probe = join(root, "pty-probe.mjs");
+	symlinkSync(join(repoRoot, "node_modules"), join(root, "node_modules"), "dir");
+	await build({
+		stdin: { contents: program, resolveDir: repoRoot, loader: "ts" },
+		outfile: probe,
+		bundle: true,
+		platform: "node",
+		format: "esm",
+		packages: "external",
+		plugins: [
+			{
+				name: "workspace-src",
+				setup(b) {
+					b.onResolve({ filter: /^@nredd\/pi-resource-sampler$/ }, () => ({
+						path: resolve(repoRoot, "packages/resource-sampler/src/index.ts"),
+					}));
+				},
+			},
+		],
+		logLevel: "silent",
+	});
 	const ptyRunner = `
 import os, pty, sys
 pid, fd = pty.fork()
 if pid == 0:
-    os.execvp("bun", ["bun", "--eval", sys.argv[1]])
+    os.execvp(sys.argv[1], [sys.argv[1], sys.argv[2]])
 try:
     while True:
         data = os.read(fd, 65536)
@@ -71,7 +95,11 @@ except OSError:
 _, status = os.waitpid(pid, 0)
 sys.exit(os.waitstatus_to_exitcode(status))
 `;
-	const terminal = execFileSync("python3", ["-c", ptyRunner, program], { encoding: "utf8", timeout: 20_000 });
+	const terminal = execFileSync("python3", ["-c", ptyRunner, process.execPath, probe], {
+		cwd: repoRoot,
+		encoding: "utf8",
+		timeout: 20_000,
+	});
 	expect(terminal).toContain("cannot read");
 	expect(terminal).toContain("SCREEN_HAS_CANNOT_READ=false");
 });
@@ -369,7 +397,7 @@ test("child.ts hides parent-only tools from model schema and blocks child tool e
 		let afterToolResult = "";
 		host.harness.setResponses([
 			(ctx) => {
-				seenToolNames = (ctx.tools ?? []).map((t) => t.name);
+				seenToolNames = ((ctx as { tools?: Array<{ name: string }> }).tools ?? []).map((t) => t.name);
 				// Even if a model hallucinates a call to the hidden parent-only tool, child guard blocks it
 				return toolCall("goal_update", { status: "done" });
 			},

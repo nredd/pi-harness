@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, test, vi } from "vitest";
-import { deferred, GoalStack, tool } from "../../session-kit/tests/host/goal-support.ts";
+import { GoalStack, tool } from "../../session-kit/tests/host/goal-support.ts";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
 
 let stack: GoalStack;
@@ -12,8 +12,6 @@ afterEach(async () => {
 	vi.restoreAllMocks();
 	await stack?.cleanup();
 });
-
-const done = deferred<void>();
 
 async function run(
 	mode: "text" | "json",
@@ -36,56 +34,53 @@ async function run(
 		useModelRuntimeStream: true,
 		initialActiveToolNames: ["Agent", "get_subagent_result"],
 		allowedToolNames: ["Agent", "get_subagent_result"],
-		extensionFactories: [
-			await stack.subagents(),
-			stack.router([{ provider: "kid", id: "child" }]),
-			(pi) => {
-				pi.events.on("subagents:completed", () => done.resolve());
-			},
-		],
+		extensionFactories: [await stack.subagents(), stack.router([{ provider: "kid", id: "child" }])],
 	});
-	harness.setResponses(responses(harness) as never);
+	try {
+		harness.setResponses(responses(harness) as never);
 
-	let stdout = "";
-	let stderr = "";
-	vi.spyOn(process.stdout, "write").mockImplementation(((chunk: string | Uint8Array, a?: unknown, b?: unknown) => {
-		stdout += String(chunk);
-		const done = typeof a === "function" ? a : b;
-		if (typeof done === "function") done();
-		return true;
-	}) as typeof process.stdout.write);
-	vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
-		stderr += String(chunk);
-		return true;
-	}) as typeof process.stderr.write);
-	const runtime = {
-		session: harness.session,
-		setRebindSession() {},
-		takeUnreportedDiagnostics: () => [],
-		dispose: async () => {},
-	} as unknown as AgentSessionRuntime;
-	const code = await runPrintMode(runtime, { mode, initialMessage: prompt });
-	const stdoutAtReturn = stdout;
-	// The outbox timer rides the stack's fake clock: advance it, then let real I/O drain.
-	if (grace > 0) {
-		await sleep(50);
-		stack.clock.advance(grace);
-		await sleep(300);
+		let stdout = "";
+		let stderr = "";
+		vi.spyOn(process.stdout, "write").mockImplementation(((chunk: string | Uint8Array, a?: unknown, b?: unknown) => {
+			stdout += String(chunk);
+			const done = typeof a === "function" ? a : b;
+			if (typeof done === "function") done();
+			return true;
+		}) as typeof process.stdout.write);
+		vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
+			stderr += String(chunk);
+			return true;
+		}) as typeof process.stderr.write);
+		const runtime = {
+			session: harness.session,
+			setRebindSession() {},
+			takeUnreportedDiagnostics: () => [],
+			dispose: async () => {},
+		} as unknown as AgentSessionRuntime;
+		const code = await runPrintMode(runtime, { mode, initialMessage: prompt });
+		const stdoutAtReturn = stdout;
+		// The outbox timer rides the stack's fake clock: advance it, then let real I/O drain.
+		if (grace > 0) {
+			await sleep(50);
+			stack.clock.advance(grace);
+			await sleep(300);
+		}
+		vi.restoreAllMocks();
+		if (followUp) {
+			harness.setResponses([
+				(context: unknown) => {
+					nextRequest = JSON.stringify(context);
+					return fauxAssistantMessage("FOLLOW-UP-REPLY");
+				},
+			]);
+			await harness.session.prompt(followUp);
+		}
+		const file = manager.getSessionFile() as string;
+		const persisted = existsSync(file) ? readFileSync(file, "utf8") : "<no session file>";
+		return { code, stdout: stdoutAtReturn, stdoutAfterGrace: stdout, stderr, persisted, nextRequest };
+	} finally {
+		harness.cleanup();
 	}
-	vi.restoreAllMocks();
-	if (followUp) {
-		harness.setResponses([
-			(context: unknown) => {
-				nextRequest = JSON.stringify(context);
-				return fauxAssistantMessage("FOLLOW-UP-REPLY");
-			},
-		]);
-		await harness.session.prompt(followUp);
-	}
-	const file = manager.getSessionFile() as string;
-	const persisted = existsSync(file) ? readFileSync(file, "utf8") : "<no session file>";
-	harness.cleanup();
-	return { code, stdout: stdoutAtReturn, stdoutAfterGrace: stdout, stderr, persisted, nextRequest };
 }
 
 for (const mode of ["text", "json"] as const) {

@@ -39,19 +39,25 @@ test("bundles only the exported workspace specifiers named in `inline` and refus
 	mkdirSync(join(owner, "src"), { recursive: true });
 	writeFileSync(
 		join(owner, "package.json"),
-		JSON.stringify({ name: "@fixture/owner", type: "module", exports: { "./row": "./src/row.ts" } }),
+		JSON.stringify({
+			name: "@fixture/owner",
+			type: "module",
+			exports: { "./row": "./src/row.ts", "./esm": { import: "./src/esm.ts" } },
+		}),
 	);
 	writeFileSync(join(owner, "src", "row.ts"), 'export const row = "shared row";\n');
+	writeFileSync(join(owner, "src", "esm.ts"), 'export const esm = "esm only";\n');
 	writeFileSync(join(owner, "src", "other.ts"), 'export const other = "not shared";\n');
 	symlinkSync(owner, join(root, "node_modules", "@fixture", "owner"), "dir");
-	const inline = ["@fixture/owner/row"];
+	const inline = ["@fixture/owner/row", "@fixture/owner/esm"];
 
 	writeFileSync(
 		entry,
-		'import { row } from "@fixture/owner/row";\nimport { peer } from "@fixture/peer";\nexport const use = [row, peer];\n',
+		'import { row } from "@fixture/owner/row";\nimport { esm } from "@fixture/owner/esm";\nimport { peer } from "@fixture/peer";\nexport const use = [row, esm, peer];\n',
 	);
 	await (await builderFor(root, inline)).buildRuntime();
 	expect(built()).toContain('"shared row"');
+	expect(built()).toContain('"esm only"');
 	expect(built()).not.toContain("@fixture/owner");
 	// A package that is not named stays external.
 	expect(built()).toContain('from "@fixture/peer"');

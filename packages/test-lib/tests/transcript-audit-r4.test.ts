@@ -1,7 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
-import { type AgentSessionRuntime, runPrintMode, runRpcMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { registerCollector } from "../../subscription-router/src/collectors.ts";
 import type { ConfigResult, Profile } from "../../subscription-router/src/config.ts";
@@ -78,6 +77,7 @@ function setup(
 	const usage = new CachedUsage(clock);
 	usage.set("spike-a", 30);
 	const faux = registerFauxProvider({ provider: "spike-a", models: [{ id: "sonnet-a" }] });
+	onTestFinished(() => faux.unregister());
 	const factory = createSubscriptionRouter({
 		config: config ?? { ok: true, profiles: [PROFILE] },
 		usage,
@@ -592,43 +592,26 @@ test("stock RPC mode: router notify is an extension_ui_request notify frame, nev
 			return fauxAssistantMessage("synthetic-answer");
 		},
 	]);
-	const frames: string[] = [];
-	const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(((
-		chunk: string | Uint8Array,
-		cb?: unknown,
-	) => {
-		frames.push(String(chunk));
-		if (typeof cb === "function") cb();
-		return true;
-	}) as typeof process.stdout.write);
-	vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-	const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
-	const stdin = new PassThrough();
-	const original = Object.getOwnPropertyDescriptor(process, "stdin");
-	Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
-	const runtime = {
-		session: harness.session,
-		setRebindSession() {},
-		takeUnreportedDiagnostics: () => [],
-		dispose: async () => {},
-	} as unknown as AgentSessionRuntime;
 	try {
-		void runRpcMode(runtime);
-		await new Promise((resolve) => setTimeout(resolve, 100));
-		stdin.write(`${JSON.stringify({ id: "1", type: "prompt", message: "/router status" })}\n`);
-		stdin.write(`${JSON.stringify({ id: "2", type: "prompt", message: "synthetic-question" })}\n`);
-		await vi.waitFor(() => expect(frames.join("")).toContain('"agent_settled"'), { timeout: 5000 });
-		const all = frames.join("");
-		const parsed = all
-			.split("\n")
-			.filter(Boolean)
-			.map((line) => JSON.parse(line));
-		const ui = parsed.filter((frame) => frame.type === "extension_ui_request");
+		const output = await runStockRpc(harness, [
+			{
+				message: "/router status",
+				settled: (current) =>
+					current.lines.some(
+						(line) => line.method === "notify" && String(line.message).includes("denied providers: spike-a"),
+					),
+			},
+			{
+				message: "synthetic-question",
+				settled: (current) => current.lines.some((line) => line.type === "agent_settled"),
+			},
+		]);
+		const ui = output.lines.filter((frame) => frame.type === "extension_ui_request");
 		expect(ui.map((frame) => [frame.method, frame.notifyType])).toContainEqual(["notify", "error"]);
 		expect(JSON.stringify(ui)).toContain("synthetic-bad-config");
 		for (const message of [store, marker]) expect(ui.filter((frame) => frame.message === message)).toHaveLength(1);
 		expect(JSON.stringify(ui)).toContain("denied providers: spike-a");
-		expect(JSON.stringify(parsed.filter((frame) => frame.type !== "extension_ui_request"))).not.toContain(
+		expect(JSON.stringify(output.lines.filter((frame) => frame.type !== "extension_ui_request"))).not.toContain(
 			"synthetic-bad-config",
 		);
 		expect(outgoing).not.toContain("synthetic-bad-config");
@@ -639,11 +622,6 @@ test("stock RPC mode: router notify is an extension_ui_request notify frame, nev
 		if (!file) throw new Error("session file missing");
 		expect(readFileSync(file, "utf8")).not.toContain("synthetic-bad-config");
 	} finally {
-		stdin.end();
-		await vi.waitFor(() => expect(exit).toHaveBeenCalled(), { timeout: 2000 });
-		exit.mockRestore();
-		if (original) Object.defineProperty(process, "stdin", original);
-		stdoutSpy.mockRestore();
 		harness.cleanup();
 	}
 });

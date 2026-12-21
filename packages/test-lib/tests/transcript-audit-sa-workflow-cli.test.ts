@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expect, test } from "vitest";
@@ -23,7 +24,7 @@ test("stock CLI accepts --subagents-workflow-file and records a detached no-agen
 	const child = spawn(
 		process.execPath,
 		[
-			resolve(repoRoot, "node_modules/@earendil-works/pi-coding-agent/dist/cli.js"),
+			resolve(repoRoot, "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"),
 			"--mode",
 			"rpc",
 			"--no-extensions",
@@ -79,6 +80,10 @@ test("stock CLI accepts --subagents-workflow-file and records a detached no-agen
 		expect(existsSync(sessionDir)).toBe(false);
 	} finally {
 		child.stdin.end();
-		child.kill();
+		if (child.exitCode === null && child.signalCode === null) {
+			const closed = once(child, "close");
+			child.kill();
+			await closed;
+		}
 	}
 });
