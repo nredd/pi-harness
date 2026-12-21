@@ -302,6 +302,11 @@ describe("session_start", () => {
 		const notify = vi.fn();
 		await hooks.session_start({}, createCtx({ hasUI: true, ui: { notify, onTerminalInput: () => vi.fn() } }));
 		expect(notify).toHaveBeenCalledWith(expect.stringContaining("memory_search requires qmd"), "info");
+		await hooks.session_start(
+			{ reason: "reload" },
+			createCtx({ hasUI: true, ui: { notify, onTerminalInput: () => vi.fn() } }),
+		);
+		expect(notify).toHaveBeenCalledOnce();
 		await hooks.session_start({}, createCtx());
 	});
 

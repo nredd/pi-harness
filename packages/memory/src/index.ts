@@ -1754,7 +1754,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// --- session_start: sync journals, detect qmd, auto-setup collection ---
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		exitSummaryReason = null;
 		if (terminalInputUnsubscribe) {
 			terminalInputUnsubscribe();
@@ -1774,9 +1774,7 @@ export default function (pi: ExtensionAPI) {
 
 		qmdAvailable = await detectQmd();
 		if (!qmdAvailable) {
-			if (ctx.hasUI) {
-				ctx.ui.notify(qmdInstallInstructions(), "info");
-			}
+			if (event.reason !== "reload") notifyCommand(ctx, qmdInstallInstructions());
 			refreshMemorySnapshot("session_start");
 			return;
 		}
