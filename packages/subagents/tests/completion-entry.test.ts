@@ -905,6 +905,7 @@ describe("completion presentation entry", () => {
 			{ ...valid, displayName: undefined },
 			...["bad", 1, {}, { kind: "unavailable", tier: "fast" }].map((modelTier) => ({ ...valid, modelTier })),
 			{ ...valid, tags: 42 },
+			{ ...valid, backgroundHint: "bad" },
 			...["toolUses", "durationMs", "turnCount", "maxTurns", "cost", "spinnerFrame"].flatMap((field) =>
 				[-1, Number.NaN, Number.POSITIVE_INFINITY].map((value) => ({ ...valid, [field]: value })),
 			),
