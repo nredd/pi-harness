@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test, vi } from "vitest";
+import { toolCall } from "../src/faux.ts";
 import { fauxAssistantMessage } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
 import { sandboxAgentDir } from "../src/sandbox.ts";
@@ -19,7 +20,12 @@ test("real web empty search diagnostics stay out of the next request", async ({ 
 	const { default: webAccess } = await import("../../web-access/src/index.ts");
 	const root = makeTestTempDir("transcript-audit-pw-", onTestFinished);
 	const manager = SessionManager.create(root, join(root, "sessions"));
-	const host = await createInteractiveHarness({ cwd: root, sessionManager: manager, extensionFactories: [webAccess] });
+	const host = await createInteractiveHarness({
+		cwd: root,
+		sessionManager: manager,
+		allowedToolNames: ["get_search_content"],
+		extensionFactories: [webAccess],
+	});
 	try {
 		await host.submit("/search");
 		expect(host.viewport().join("\n")).toContain("No stored search results");
@@ -61,6 +67,18 @@ test("real web empty search diagnostics stay out of the next request", async ({ 
 		expect(host.viewport().join("\n")).toContain("browser cookie access is disabled");
 		expect(accountRequest).toContain("browser cookie access is disabled");
 		expect(readFileSync(file, "utf8")).toContain("google-account");
+		let retrievalRequest = "";
+		host.harness.setResponses([
+			toolCall("get_search_content", { responseId: "synthetic-missing-response" }),
+			(context) => {
+				retrievalRequest = JSON.stringify(context);
+				return fauxAssistantMessage("synthetic retrieval answer");
+			},
+		]);
+		await host.submit("retrieve the synthetic missing result");
+		expect(host.viewport().join("\n")).toContain("Not found");
+		expect(readFileSync(file, "utf8")).toContain("synthetic-missing-response");
+		expect(retrievalRequest).toContain("synthetic-missing-response");
 	} finally {
 		await host.dispose();
 	}
