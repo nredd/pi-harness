@@ -737,6 +737,9 @@ describe("observer input isolation in Pi's fullscreen renderer", () => {
 			expect(invocationAt(12)).toBe("[fallback]");
 			expect(invocationAt(11)).toBe("[fb]");
 			expect(invocationAt(5)).toBe("!");
+			// Flag-only invocation line (no modelId/modelName/tags) still renders cleanly.
+			record.invocation = undefined;
+			expect(invocationAt(20)).toBe("↳[fallback]");
 		} finally {
 			viewer.dispose();
 		}

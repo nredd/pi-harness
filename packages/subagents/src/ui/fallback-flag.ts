@@ -148,7 +148,7 @@ export function withLeadingFlag(
 		const inner = width - flagWidth - 1;
 		if (inner < 1 || rest === "") return flag;
 		const body = typeof rest === "function" ? rest(inner) : clipLeadingRest(rest, inner);
-		return truncateToWidth(`${flag} ${body}`, width, width >= 3 ? "..." : "…");
+		return truncateToWidth(`${flag} ${body}`, width);
 	}
 	return MINIMAL_FLAGS.find((m) => visibleWidth(m) <= width) ?? "";
 }

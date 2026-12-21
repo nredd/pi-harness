@@ -1830,12 +1830,11 @@ export class FleetList {
 		// A narrow row drops a healthy tier flag while keeping (and degrading if needed)
 		// a fallback warning; wide rows keep any flag whole.
 		const rawFlag = fallbackFlag(theme, record);
-		const flagBudget = Math.max(1, width - padding - tailWidth - 1);
 		const flag =
-			rawFlag && (plan.narrow || padding + visibleWidth(rawFlag) + 1 + tailWidth > width)
-				? withLeadingFlag("", rawFlag, "", flagBudget, {
+			rawFlag && plan.narrow
+				? withLeadingFlag("", rawFlag, "", Math.max(1, width - padding - tailWidth - 1), {
 						carrier: record,
-						minRest: plan.narrow ? Number.POSITIVE_INFINITY : 0,
+						minRest: Number.POSITIVE_INFINITY,
 					})
 				: rawFlag;
 		// Navigation padding goes last, once the tail no longer fits beside it.

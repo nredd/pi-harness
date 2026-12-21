@@ -853,8 +853,24 @@ describe("quiet Agent rows", () => {
 			modelFallback: { input: "ghost", used: "anthropic/x" },
 		});
 		const fallbackView = new AgentResultView(fallbackDetails, "", true, live(undefined), theme);
+		expect(stripTerminalSequences(fallbackView.render(14)[1]!)).toBe("↳ [fallback] …");
 		expect(fallbackView.render(11)[1]).toBe("[fallback]");
 		expect(fallbackView.render(9)[1]).toBe("[fb]");
 		expect(fallbackView.render(3)[1]).toBe("!");
+
+		// Flag-only expanded line (no modelName or tags) still renders cleanly.
+		const flagOnly = new AgentResultView(
+			makeDetails({
+				status: "completed",
+				modelName: undefined,
+				tags: undefined,
+				modelFallback: { input: "ghost", used: "anthropic/x" },
+			}),
+			"",
+			true,
+			live(undefined),
+			theme,
+		);
+		expect(flagOnly.render(40)[1]).toBe("↳ [fallback]");
 	});
 });
