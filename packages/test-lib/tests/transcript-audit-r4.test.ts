@@ -159,11 +159,11 @@ test.each(["text", "json"] as const)("buffered denial diagnostics use stderr in 
 	const marker = "subscription-router: denial marker could not be saved; other processes may not be blocked.";
 	expect(tracker.isDenied("before-start")).toBe(true);
 	expect(tracker.deny("before-start")).toBe(true);
-	const faux = registerFauxProvider([{ name: `audit-r4-denial-${mode}` }]);
+	const { faux, factory } = setup(undefined, { tracker });
 	const harness = await createHarness({
-		model: faux.models[0],
-		faux,
-		extensionFactories: [setup(undefined, { tracker }).factory],
+		cwd: root,
+		fauxProvider: faux,
+		extensionFactories: [factory],
 	});
 	harness.setResponses([fauxAssistantMessage("synthetic-denial-answer")]);
 	let stdout = "";
