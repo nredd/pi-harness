@@ -304,6 +304,40 @@ test("/websearch callbacks run before the handle is assigned", async () => {
 	await fake.commands.get("websearch").handler("", makeCtx());
 });
 
+test("curator and google reports use the inspector while retaining RPC and headless messages", async () => {
+	const { fake } = await setup({});
+	const reports: { title: string; body: string }[] = [];
+	fake.pi.events.emit = (
+		_event: string,
+		payload: { title: string; body: string; claim: (handle: unknown) => void },
+	) => {
+		reports.push(payload);
+		payload.claim({ update() {}, close() {}, closed: Promise.resolve() });
+	};
+	const tui = makeCtx({ mode: "tui" });
+	await fake.commands.get("curator").handler("on", tui);
+	expect(reports.at(-1)?.title).toBe("Curator settings");
+	expect(fake.messages).toHaveLength(0);
+	h.cookieAccess.mockReturnValue(false);
+	await fake.commands.get("google-account").handler("", tui);
+	expect(reports.at(-1)?.body).toContain("cookie access is disabled");
+	expect(sent(fake).display).toBe(false);
+	expect(fake.messages.at(-1)?.options.triggerTurn).toBe(true);
+	h.cookieAccess.mockReturnValue(true);
+	await fake.commands.get("google-account").handler("", tui);
+	expect(reports.at(-1)?.body).toContain("Gemini Web is unavailable");
+	h.isGeminiWebAvailable.mockResolvedValue({ cookie: "x" });
+	await fake.commands.get("google-account").handler("", tui);
+	expect(reports.at(-1)?.body).toContain("Google account");
+	for (const mode of ["rpc", "print"]) {
+		const ctx = makeCtx({ mode, hasUI: mode === "rpc" });
+		await fake.commands.get("google-account").handler("", ctx);
+		expect(sent(fake).display).toBe(true);
+		await fake.commands.get("curator").handler("off", ctx);
+		expect(sent(fake).display).toBe(true);
+	}
+});
+
 test("/google-account reports each Gemini Web state", async () => {
 	const { fake } = await setup({});
 	const command = fake.commands.get("google-account");
@@ -424,6 +458,18 @@ test("/search lists, views and deletes the results this session owns", async () 
 	let info = (ctx.ui.notify as any).mock.calls.at(-1)[0];
 	assert.match(info, /Queries:/);
 	assert.match(info, /and 2 more/);
+	let detail: { title: string; body: string } | undefined;
+	fake.pi.events.emit = (
+		_event: string,
+		payload: { title: string; body: string; claim: (handle: unknown) => void },
+	) => {
+		detail = payload;
+		payload.claim({ update() {}, close() {}, closed: Promise.resolve() });
+	};
+	await pick("sea111", "View details");
+	assert.equal(detail?.title, "Search result details");
+	assert.match(detail?.body ?? "", /Queries:/);
+	fake.pi.events.emit = () => {};
 	await pick("sea222", "View details");
 	info = (ctx.ui.notify as any).mock.calls.at(-1)[0];
 	assert.match(info, /Type: search/);
