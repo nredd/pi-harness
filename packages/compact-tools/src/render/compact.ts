@@ -17,6 +17,7 @@ import {
 	memberOf,
 	noteResult,
 	requestHeadRender,
+	requestMemberHeadRender,
 	setMemberSuspended,
 	syncTranscriptBoundaries,
 	trackRenderedRow,
@@ -459,8 +460,7 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 				if (group) {
 					const memberInvalidate = () => {
 						withRuntime(runtime, () => {
-							const active = activeGroup(member);
-							if (active && active.members[0] !== member) requestHeadRender(active);
+							requestMemberHeadRender(member);
 						});
 						context.invalidate();
 					};

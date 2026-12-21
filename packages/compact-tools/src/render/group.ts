@@ -3,12 +3,11 @@ import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
 import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { getConfig } from "../config.ts";
 import {
-	activeGroup,
 	activeRun,
 	type GroupMember,
 	isHistoricalCall,
 	type MemberViewCache,
-	requestHeadRender,
+	requestMemberHeadRender,
 	syncStreamingGroup,
 	type ToolGroup,
 } from "../grouping.ts";
@@ -586,8 +585,7 @@ function renderBlockMemberLines(
 	const baseCtx = member.context;
 	const memberInvalidate = () => {
 		withRuntime(runtime, () => {
-			const group = activeGroup(member);
-			if (group && group.members[0] !== member) requestHeadRender(group);
+			requestMemberHeadRender(member);
 		});
 		baseCtx?.invalidate?.();
 	};
