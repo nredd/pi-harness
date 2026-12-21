@@ -2020,6 +2020,33 @@ describe("KV cache stability: memory snapshot", () => {
 		];
 		const placed = hooks.context({ messages: loop }, {}).messages.map((m: { role: string }) => m.role);
 		expect(placed).toEqual(["user", "user", "assistant", "toolResult"]);
+		// multi-turn: block goes immediately before the latest user or custom trigger, not at index 0
+		const multiTurn = [
+			{ role: "user", content: "turn 1" },
+			{ role: "assistant", content: "reply 1" },
+			{ role: "user", content: "turn 2" },
+			{ role: "assistant", content: "call 2" },
+			{ role: "toolResult", content: "res 2" },
+		];
+		const outMulti = hooks.context({ messages: multiTurn }, {}).messages;
+		expect(outMulti).toHaveLength(6);
+		expect(outMulti[0]).toBe(multiTurn[0]);
+		expect(outMulti[1]).toBe(multiTurn[1]);
+		expect(outMulti[2].content).toContain("request-only content");
+		expect(outMulti[3]).toBe(multiTurn[2]);
+		const customTurn = [
+			{ role: "user", content: "turn 1" },
+			{ role: "assistant", content: "reply 1" },
+			{ role: "custom", customType: "trigger", content: "go" },
+			{ role: "assistant", content: "call" },
+			{ role: "toolResult", content: "res" },
+		];
+		const outCustom = hooks.context({ messages: customTurn }, {}).messages;
+		expect(outCustom).toHaveLength(6);
+		expect(outCustom[0]).toBe(customTurn[0]);
+		expect(outCustom[1]).toBe(customTurn[1]);
+		expect(outCustom[2].content).toContain("request-only content");
+		expect(outCustom[3]).toBe(customTurn[2]);
 		// no trigger at all: the block leads
 		expect(hooks.context({ messages: [] }, {}).messages).toHaveLength(1);
 		// without sections the per-turn block is still request-only, never persisted text
