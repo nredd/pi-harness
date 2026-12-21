@@ -8,6 +8,7 @@ import { linuxBackend } from "../src/platform/linux/backend.ts";
 import { linuxHelper } from "../src/platform/linux/helper.ts";
 import { linuxHelperClient } from "./fixtures/linux-helper.mjs";
 import { effect, silent } from "./support/fake-helper.mjs";
+import { desktopDetails } from "./support/tool-details.ts";
 
 type Root = Record<string, unknown> & { pid: number; metadata: { busName: string; objectPath: string } };
 
@@ -44,7 +45,7 @@ function useLinuxRoots(onTestFinished: (fn: () => void) => void, initial: Root[]
 	onTestFinished(() => {
 		// Drop the Linux backend's optional methods, e.g. `listRootsOfPids`, that the original backend lacks.
 		for (const key of Object.keys(currentPlatformBackend)) {
-			if (!(key in original)) delete (currentPlatformBackend as Record<string, unknown>)[key];
+			if (!(key in original)) delete (currentPlatformBackend as unknown as Record<string, unknown>)[key];
 		}
 		Object.assign(currentPlatformBackend, original);
 		vi.restoreAllMocks();
@@ -122,9 +123,12 @@ function useLinuxRoots(onTestFinished: (fn: () => void) => void, initial: Root[]
 	});
 	mkdirSync(path.join(cwd, "extensions"));
 	const userFile = path.join(cwd, "extensions", "pi-computer-use.json");
-	const ctx = { cwd, hasUI: false, ui: { notify() {} }, sessionManager: { getBranch: () => [] } } as Parameters<
-		typeof executeFind
-	>[4];
+	const ctx = {
+		cwd,
+		hasUI: false,
+		ui: { notify() {} },
+		sessionManager: { getBranch: () => [] },
+	} as unknown as Parameters<typeof executeFind>[4];
 	const find = async (params: Parameters<typeof executeFind>[1] = {}) =>
 		(await executeFind("t", params, undefined, undefined, ctx)).details.windows;
 	// Without `root`, observe the frontmost (focused) root.
@@ -229,7 +233,7 @@ test("Linux refuses a known blocked root before readiness or any helper command 
 		[102, true],
 		[103, true],
 	]);
-	const { stateId } = (await observe(refOf(101))).details.capture;
+	const { stateId } = desktopDetails(await observe(refOf(101))).capture;
 	const ref = await search(stateId);
 	// Block the observed app too: its saved state is refused without another listing.
 	writeFileSync(userFile, JSON.stringify({ blocked_apps: ["fixture-editor", "keepassxc"] }));
@@ -324,7 +328,9 @@ test("A saved Linux identity never stands in for a live lookup that failed", asy
 });
 
 test("The Linux backend reads appId only from the helper's executable field", async ({ onTestFinished }) => {
-	onTestFinished(() => vi.restoreAllMocks());
+	onTestFinished(() => {
+		vi.restoreAllMocks();
+	});
 	vi.spyOn(linuxHelper, "command").mockResolvedValue({
 		roots: [
 			{
@@ -388,7 +394,9 @@ test("A filtered Linux find_roots lists every matched app in one request while X
 	// Model the helper over a stuck X server: it serves 8 requests at a time, each waits the 2 s X11 deadline for the
 	// listing slot, and the client fails a request still unanswered 15 s after it was sent (`COMMAND_TIMEOUT_MS`).
 	vi.useFakeTimers();
-	onTestFinished(() => vi.useRealTimers());
+	onTestFinished(() => {
+		vi.useRealTimers();
+	});
 	let workers = 8;
 	const queued: Array<() => void> = [];
 	state.beforeList = async () => {
@@ -427,7 +435,9 @@ test("A filtered Linux find_roots lists every matched app in one request while X
 });
 
 test("The Linux backend lists a root without class evidence as unidentified", async ({ onTestFinished }) => {
-	onTestFinished(() => vi.restoreAllMocks());
+	onTestFinished(() => {
+		vi.restoreAllMocks();
+	});
 	const root = (x11Pairing: unknown) => ({
 		pid: 1,
 		appName: "Editor",
@@ -553,7 +563,7 @@ test("Linux read_text revalidates the exact root that owns the look before every
 	const editor = linuxRoot(101, "Editor", "fixture-editor");
 	const { state, find, observe, calls, search, readText } = useLinuxRoots(onTestFinished, [editor]);
 	const [{ windowRef }] = await find();
-	const { stateId } = (await observe(windowRef)).details.capture;
+	const { stateId } = desktopDetails(await observe(windowRef)).capture;
 	const ref = await search(stateId);
 	expect((await readText(stateId, ref)).details.text).toBe("private body");
 	expect(calls("atspiReadText")).toBe(1);
@@ -598,7 +608,7 @@ test("Linux read_text of one root survives observing another (#1300)", async ({ 
 	const { state, find, observe, calls, search, readText } = useLinuxRoots(onTestFinished, [editor, notes]);
 	const windows = await find();
 	const refOf = (pid: number) => windows.find((root) => root.pid === pid)!.windowRef;
-	const { stateId } = (await observe(refOf(101))).details.capture;
+	const { stateId } = desktopDetails(await observe(refOf(101))).capture;
 	const ref = await search(stateId);
 	// B's PID-scoped listing drops A's `@w` handle; a later listing of A would issue a new one.
 	await observe(refOf(102));
@@ -619,7 +629,7 @@ test("Linux read_text never reads an unfinished root lookup as absence", async (
 		linuxRoot(101, "Editor", "fixture-editor"),
 	]);
 	const [{ windowRef }] = await find();
-	const { stateId } = (await observe(windowRef)).details.capture;
+	const { stateId } = desktopDetails(await observe(windowRef)).capture;
 	const ref = await search(stateId);
 	state.lookRootError = Object.assign(new Error("AT-SPI2 GetChildren timed out"), { code: "timeout" });
 	await expect(readText(stateId, ref)).rejects.toMatchObject({
@@ -636,7 +646,7 @@ test("Linux read_text refuses a root whose X11 class evidence is missing, not ab
 		linuxRoot(101, "Editor", "fixture-editor"),
 	]);
 	const [{ windowRef }] = await find();
-	const { stateId } = (await observe(windowRef)).details.capture;
+	const { stateId } = desktopDetails(await observe(windowRef)).capture;
 	const ref = await search(stateId);
 	// A failed, timed-out or single-flight-refused X11 listing on an X display carries no class aliases, which
 	// is no clean policy check: the window's WM_CLASS might be blocked. So is a missing or unknown status.
@@ -668,7 +678,7 @@ test("Linux read_text reads only a client deadline on its root lookup as invento
 		linuxRoot(101, "Editor", "fixture-editor"),
 	]);
 	const [{ windowRef }] = await find();
-	const { stateId } = (await observe(windowRef)).details.capture;
+	const { stateId } = desktopDetails(await observe(windowRef)).capture;
 	const ref = await search(stateId);
 	// A real client over a helper that never answers the lookup, e.g. one stalled in X11 enrichment.
 	let sent = 0;
@@ -714,7 +724,7 @@ test("Linux read_text preflight refuses a root whose latest discovery lost its i
 		linuxRoot(101, "Editor", "fixture-editor"),
 	]);
 	const [{ windowRef }] = await find();
-	const { stateId } = (await observe(windowRef)).details.capture;
+	const { stateId } = desktopDetails(await observe(windowRef)).capture;
 	const ref = await search(stateId);
 	state.roots = [linuxRoot(101, "Editor")];
 	await find();
@@ -730,7 +740,9 @@ test("Linux read_text preflight refuses a root whose latest discovery lost its i
 });
 
 test("The Linux backend proves a look root absent only from an explicit null", async ({ onTestFinished }) => {
-	onTestFinished(() => vi.restoreAllMocks());
+	onTestFinished(() => {
+		vi.restoreAllMocks();
+	});
 	const command = vi.spyOn(linuxHelper, "command");
 	command.mockResolvedValueOnce({ root: null });
 	expect(await linuxBackend.lookRoot!("look_1")).toBeUndefined();
@@ -766,7 +778,9 @@ test("The Linux backend proves a look root absent only from an explicit null", a
 });
 
 test("The Linux backend collects block-only aliases from the helper and X11 WM_CLASS", async ({ onTestFinished }) => {
-	onTestFinished(() => vi.restoreAllMocks());
+	onTestFinished(() => {
+		vi.restoreAllMocks();
+	});
 	vi.spyOn(linuxHelper, "command").mockResolvedValue({
 		roots: [
 			{

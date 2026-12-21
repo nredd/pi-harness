@@ -4,12 +4,14 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, afterEach, beforeAll, describe, onTestFinished, test, vi } from "vitest";
 import { executeFind, executeLaunchBrowser, shutdownComputerUseSession, testing } from "../src/bridge.ts";
 import { currentPlatformBackend } from "../src/platform/index.ts";
 import { ResourceScheduler } from "../src/runtime.ts";
 import { deferred, within } from "./fixtures/check-async.mjs";
+import { firstText } from "./support/tool-details.ts";
 
 interface RemovalOutcome {
 	path: string;
@@ -321,7 +323,7 @@ describe("temporary profile cleanup race", () => {
 });
 
 describe.skipIf(process.platform === "win32")("managed browser profile", () => {
-	const saved = {};
+	const saved: Record<string, string | undefined> = {};
 	let scratch: string;
 	let tmp: string;
 	let log: string;
@@ -373,13 +375,13 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 		vi.spyOn(net, "createServer").mockImplementation((...args) => {
 			const server = createServer(...args);
 			server.once("listening", () =>
-				fs.mkdirSync(path.join(tmp, `pi-chrome-cdp-${server.address().port}`), { mode: 0o555 }),
+				fs.mkdirSync(path.join(tmp, `pi-chrome-cdp-${(server.address() as net.AddressInfo).port}`), { mode: 0o555 }),
 			);
 			return server;
 		});
 		const result = await testing.performLaunchBrowser({});
 		vi.restoreAllMocks();
-		assert.match(result.content[0].text, /Fake|about:blank/, "launch_browser did not observe the managed page");
+		assert.match(firstText(result), /Fake|about:blank/, "launch_browser did not observe the managed page");
 
 		const { port, profile } = JSON.parse(fs.readFileSync(log, "utf8"));
 		const legacy = path.join(tmp, `pi-chrome-cdp-${port}`);
@@ -392,7 +394,7 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 		assert.match(path.basename(profile), /^pi-chrome-cdp-[^/]+$/);
 		assert.notEqual(profile, legacy, "launch_browser reused the fixed shared-temp profile name");
 		assert.equal(fs.statSync(profile).mode & 0o777, 0o700, "profile dir is readable by other accounts");
-		assert.equal(fs.statSync(profile).uid, process.getuid(), "profile dir is not owned by this account");
+		assert.equal(fs.statSync(profile).uid, process.getuid?.(), "profile dir is not owned by this account");
 
 		await shutdownComputerUseSession();
 		assert(!fs.existsSync(profile), "session shutdown returned before removing the profile dir");
@@ -510,7 +512,7 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 		process.env.FAKE_BROWSER_IGNORE_SIGTERM = "1";
 		process.env.FAKE_BROWSER_NO_CDP = "1";
 		const controller = new AbortController();
-		let launch: ReturnType<typeof testing.performLaunchBrowser>;
+		let launch: ReturnType<typeof testing.performLaunchBrowser> | undefined;
 		try {
 			launch = testing.performLaunchBrowser({}, controller.signal);
 			await waitUntil(() => fs.existsSync(log), "fake browser never started", 5_000);
@@ -567,7 +569,7 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 	 * @param {string} launches Path of the launch log.
 	 * @returns {{ port: number, profile: string }[]} One entry per started browser.
 	 */
-	function launched(launches) {
+	function launched(launches: string): { port: number; profile: string }[] {
 		return fs.existsSync(launches)
 			? fs
 					.readFileSync(launches, "utf8")
@@ -588,7 +590,11 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 	 * @returns {Promise<void>} Resolves once every browser is checked.
 	 * @throws {import('node:assert').AssertionError} If a browser or a profile dir survived.
 	 */
-	async function assertAllGone(before, browsers, when) {
+	async function assertAllGone(
+		before: Set<string>,
+		browsers: { port: number; profile: string }[],
+		when: string,
+	): Promise<void> {
 		assert.deepEqual(
 			fs.readdirSync(tmp).filter((entry) => !before.has(entry)),
 			[],
@@ -640,8 +646,8 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 		process.env.FAKE_BROWSER_IGNORE_SIGTERM = "1";
 		const controller = new AbortController();
 		const stoppingController = new AbortController();
-		let stopping: ReturnType<typeof testing.performLaunchBrowser>;
-		let queued: ReturnType<typeof testing.performLaunchBrowser>;
+		let stopping: ReturnType<typeof testing.performLaunchBrowser> | undefined;
+		let queued: ReturnType<typeof testing.performLaunchBrowser> | undefined;
 		try {
 			await testing.performLaunchBrowser({});
 			delete process.env.FAKE_BROWSER_IGNORE_SIGTERM;
@@ -677,14 +683,14 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 		const read = ResourceScheduler.prototype.read;
 		const createServer = net.createServer.bind(net);
 		let portProbes = 0;
-		let shutdown: Promise<void>;
+		let shutdown: Promise<void> | undefined;
 		vi.spyOn(currentPlatformBackend, "ensureReady").mockResolvedValue({ lastPermissionCheckAt: 0 });
 		vi.spyOn(currentPlatformBackend, "shutdown").mockResolvedValue();
 		vi.spyOn(net, "createServer").mockImplementation((...args) => {
 			portProbes++;
 			return createServer(...args);
 		});
-		vi.spyOn(ResourceScheduler.prototype, "read").mockImplementation(function (key, work) {
+		vi.spyOn(ResourceScheduler.prototype, "read").mockImplementation(function (this: ResourceScheduler, key, work) {
 			const scheduled = read.call(this, key, work);
 			if (key !== "session-lifecycle") return scheduled;
 			return scheduled.then(async (result) => {
@@ -695,7 +701,9 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 				return result;
 			});
 		});
-		const launch = executeLaunchBrowser("queued", {}, controller.signal, undefined, { cwd: PACKAGE_DIR });
+		const launch = executeLaunchBrowser("queued", {}, controller.signal, undefined, {
+			cwd: PACKAGE_DIR,
+		} as ExtensionContext);
 		try {
 			await within(shutdownDone.promise, "shutdown after tool readiness", 10_000);
 			assert.equal(portProbes, 1, "shutdown overtook the admitted tool launch");
@@ -727,9 +735,9 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 			} else secondEntered.resolve();
 			return [];
 		});
-		const ctx = { cwd: PACKAGE_DIR };
+		const ctx = { cwd: PACKAGE_DIR } as ExtensionContext;
 		const first = executeFind("first", { app: "first" }, undefined, undefined, ctx);
-		let second: ReturnType<typeof executeFind>;
+		let second: ReturnType<typeof executeFind> | undefined;
 		try {
 			await within(firstEntered.promise, "first tool entering backend");
 			second = executeFind("second", { app: "second" }, undefined, undefined, ctx);
@@ -749,7 +757,7 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 		const controller = new AbortController();
 		const termLog = path.join(scratch, "relaunch-sigterm");
 		fs.rmSync(termLog, { force: true });
-		let relaunch: ReturnType<typeof testing.performLaunchBrowser>;
+		let relaunch: ReturnType<typeof testing.performLaunchBrowser> | undefined;
 		try {
 			process.env.FAKE_BROWSER_SIGTERM_LOG = termLog;
 			process.env.FAKE_BROWSER_IGNORE_SIGTERM = "1";
@@ -790,7 +798,7 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 		process.env.FAKE_BROWSER_LAUNCHES = launches;
 		const before = new Set(fs.readdirSync(tmp));
 		const controller = new AbortController();
-		let launch: ReturnType<typeof testing.performLaunchBrowser>;
+		let launch: ReturnType<typeof testing.performLaunchBrowser> | undefined;
 		const createServer = net.createServer.bind(net);
 		let portProbes = 0;
 		vi.spyOn(net, "createServer").mockImplementation((...args) => {

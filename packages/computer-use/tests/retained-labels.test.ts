@@ -1,5 +1,6 @@
 // Retained outline labels never outlive a node's readable classification (#1234): notes, grafts, searches, diffs.
 import assert from "node:assert/strict";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { describe, onTestFinished, test, vi } from "vitest";
 import { noteForOutline, noteFromLook, renderNote, type WindowNote } from "../src/note.ts";
 import {
@@ -7,17 +8,22 @@ import {
 	graftScopedOutline,
 	isProtectedNode,
 	OUTLINE_FORMAT_VERSION,
+	type OutlineRect,
 	type ParseLookOptions,
 	PROTECTED_LABEL,
 	parseLookResponse,
 	REDACTED_LABEL,
 	restoreOutline,
+	type SerializedOutlineNode,
 	searchOutlineRanked,
 	serializeOutline,
 } from "../src/outline.ts";
 import { loadStoredOutline, saveStoredOutline } from "../src/outline-store.ts";
 import { changesBetween, renderChanges, stabilizeRefs } from "../src/view.ts";
 import { desktopRoot, installFakeDesktop, lookPayload, wireButton, wireNode } from "./support/fake-desktop.mjs";
+
+type WireNodeLike = ReturnType<typeof wireNode>;
+
 import { outlineNode, outlineOf } from "./support/outline-nodes.mjs";
 import { desktopDetails, observationDetails } from "./support/tool-details.ts";
 
@@ -50,6 +56,9 @@ const PROTECTED_SHAPES = {
 
 type Shape = (typeof PROTECTED_SHAPES)[keyof typeof PROTECTED_SHAPES];
 
+/** A loose wire or stored record: tests build these by hand and override arbitrary fields. */
+type Wire = Record<string, any>;
+
 /** `value`, failing the test when it is missing. */
 function present<T>(value: T | undefined): T {
 	assert.ok(value !== undefined, "expected a value");
@@ -57,7 +66,7 @@ function present<T>(value: T | undefined): T {
 }
 
 /** Parse a wire look and return its outline. */
-const parsed = (raw: object) => present(parseLookResponse(raw).parsedOutline);
+const parsed = (raw: Wire) => present(parseLookResponse(raw).parsedOutline);
 
 // biome-ignore lint/suspicious/noExplicitAny: tool results are untyped JS objects in these fixtures.
 type Result = any;
@@ -76,8 +85,8 @@ async function desktop(shape: Shape) {
 		// Windows and Linux admit a root only by its executable identity.
 		const root = desktopRoot({ appId: shape.platform === "windows" ? "notes.exe" : "notes" });
 		fake.roots = [root];
-		fake.apps = [{ appName: root.appName, appId: root.appId, pid: root.pid, isFrontmost: true }];
-		fake.frontmost = { appName: root.appName, appId: root.appId, pid: root.pid, windowId: root.windowId };
+		fake.apps = [{ appName: root.appName ?? "", appId: root.appId, pid: root.pid ?? 0, isFrontmost: true }];
+		fake.frontmost = { appName: root.appName ?? "", appId: root.appId, pid: root.pid ?? 0, windowId: root.windowId };
 	}
 	const { executeExpandUi, executeInspectUi, executeSearchUi } = fake.bridge;
 	/** Every read-only query surface for `ref`, checked against the secret. */
@@ -92,7 +101,7 @@ async function desktop(shape: Shape) {
 		assertNoSecret(inspected, fake.text(inspected), "inspect_ui");
 	};
 	/** Press `Keep` (`@e3`) while the live tree turns into `next`; act_ui chains the note from `stateId`. */
-	const actWhile = async (stateId: string, next: object[]) => {
+	const actWhile = async (stateId: string, next: WireNodeLike[]) => {
 		fake.actHook = () => {
 			fake.tree = next;
 			return undefined;
@@ -127,7 +136,7 @@ async function desktop(shape: Shape) {
 						message: { role: "toolResult", toolName, details: JSON.parse(JSON.stringify(details)) },
 					})),
 			},
-		});
+		} as unknown as ExtensionContext);
 	};
 	return { fake, assertQueriesClean, actWhile, restart };
 }
@@ -136,7 +145,7 @@ describe.each(Object.entries(PROTECTED_SHAPES))("a readable node that turns %s",
 	test("expand_ui grafts the protection into the note, search, expand and inspect", async () => {
 		const { fake, assertQueriesClean } = await desktop(shape);
 		const readable = { title: SECRET, label: SECRET, value: SECRET_VALUE, truncated: true, children: [] };
-		let live: object = readable;
+		let live: Wire = readable;
 		fake.lookPayload = (request: { scopeRef?: string }) =>
 			request.scopeRef === "c"
 				? { ...lookPayload({ lookId: "scoped", image: false }), outline: wireNode("c", "AXGroup", "", live) }
@@ -185,7 +194,7 @@ test("a removed node's retained region is redacted: its classification is unknow
 for (const shape of ["windows missing role", "linux password"] as const)
 	test(`a scoped look with a protected node redacts or drops preserved, unconfirmed children (${shape})`, async () => {
 		const { fake, assertQueriesClean } = await desktop(PROTECTED_SHAPES[shape]);
-		const group = (children: object[], extra = {}) => wireNode("g", "AXGroup", "Group", { children, ...extra });
+		const group = (children: Wire[], extra = {}) => wireNode("g", "AXGroup", "Group", { children, ...extra });
 		let kid = wireNode("kid", "AXStaticText", SECRET);
 		fake.lookPayload = (request: { scopeRef?: string }) =>
 			request.scopeRef === "g"
@@ -210,7 +219,7 @@ for (const shape of ["windows missing role", "linux password"] as const)
 test("a scoped look that leaves a child unread never brings its cached text or ref back (#1349)", async () => {
 	const { fake, assertQueriesClean } = await desktop(PROTECTED_SHAPES["linux password"]);
 	const kid = wireNode("kid", "AXStaticText", SECRET, { value: SECRET_VALUE });
-	const group = (children: object[]) => wireNode("g", "AXGroup", "Group", { children, truncated: true });
+	const group = (children: Wire[]) => wireNode("g", "AXGroup", "Group", { children, truncated: true });
 	// The first look read the child; later looks refuse it, e.g. its live `Parent` edge is now unconfirmed.
 	let children = [kid];
 	fake.lookPayload = (request: { scopeRef?: string }) =>
@@ -273,7 +282,7 @@ test("a restored session note from before the fix is redacted by every cached qu
 			sessionManager: {
 				getBranch: () => [{ type: "message", message: { role: "toolResult", toolName: "observe_ui", details } }],
 			},
-		});
+		} as unknown as ExtensionContext);
 	};
 	// Each query is first on a freshly restored state, so none relies on another's reconciliation.
 	for (const [tool, params] of [
@@ -282,7 +291,13 @@ test("a restored session note from before the fix is redacted by every cached qu
 		[fake.bridge.executeExpandUi, { ref: "@e2" }],
 	] as const) {
 		await restore();
-		const result = await fake.call(tool, { stateId: observed.stateId, ...params });
+		const result = await fake.call(
+			tool as typeof fake.bridge.executeSearchUi,
+			{
+				stateId: observed.stateId,
+				...params,
+			} as Parameters<typeof fake.bridge.executeSearchUi>[1],
+		);
 		assertNoSecret(result, fake.text(result), tool.name);
 		assert.deepEqual(desktopDetails(result).note?.regions[0], {
 			key: "redacted",
@@ -451,11 +466,11 @@ describe("outline sanitizing", () => {
 	});
 
 	test("diffs between a readable and a protected look name only the new fields", () => {
-		const parse = (lookId: string, child: object) =>
+		const parse = (lookId: string, child: Wire) =>
 			parsed({ lookId, outline: { ref: "w", role: "AXWindow", children: [child] } });
 		const base = parse("a", { ref: "c", role: "AXTextField", title: SECRET, value: SECRET_VALUE });
 		for (const child of [
-			{ ref: "c", ...protectedWire },
+			{ ...protectedWire, ref: "c" },
 			{ ref: "c2", role: "password text", title: PROTECTED_LABEL, value: SECRET_VALUE },
 		]) {
 			const next = stabilizeRefs(base, parse("b", child));
@@ -493,7 +508,7 @@ describe("graftScopedOutline", () => {
 				],
 			}),
 		);
-	const scoped = (child: object) => outlineOf(outlineNode("g", { wireRef: "g", children: [outlineNode("n", child)] }));
+	const scoped = (child: Wire) => outlineOf(outlineNode("g", { wireRef: "g", children: [outlineNode("n", child)] }));
 
 	test("a fresh scoped look re-confirms a node an earlier graft left unconfirmed", () => {
 		const outline = base();
@@ -666,16 +681,16 @@ describe("note retention", () => {
 
 describe("OCR text over a protected node (#1263)", () => {
 	const field = { x: 100, y: 50, w: 80, h: 20 };
-	const box = (string: string, rect?: object) => ({ string, confidence: 0.9, ...(rect ? { rect } : {}) });
+	const box = (string: string, rect?: OutlineRect) => ({ string, confidence: 0.9, ...(rect ? { rect } : {}) });
 	const secure = (extra = {}) => ({ ref: "s", role: "AXSecureTextField", rect: field, ...extra });
-	const picture = (ref: string, title: string, rect: object) => ({
+	const picture = (ref: string, title: string, rect: OutlineRect) => ({
 		ref,
 		role: "AXImage",
 		title,
 		pictureOnly: true,
 		rect,
 	});
-	const window = (children: object[], extra = {}, options: ParseLookOptions = {}) =>
+	const window = (children: Wire[], extra = {}, options: ParseLookOptions = {}) =>
 		present(
 			parseLookResponse(
 				{
@@ -847,7 +862,7 @@ describe("OCR text over a protected node (#1263)", () => {
 	const far = { x: 10, y: 150, w: 30, h: 10 };
 	const farText = (extra = {}) => ({ ref: "t", role: "AXStaticText", rect: far, text: [box(SECRET, far)], ...extra });
 	/** A restored current-format outline: `children` under a readable window that holds a box at `far`. */
-	const restored = (children: object[]) =>
+	const restored = (children: Wire[]) =>
 		restoreOutline({
 			lookId: "l",
 			formatVersion: OUTLINE_FORMAT_VERSION,
@@ -856,7 +871,7 @@ describe("OCR text over a protected node (#1263)", () => {
 				children: children as never,
 			},
 		});
-	const restoredNode = (ref: string, over: object, children: object[] = []) => ({
+	const restoredNode = (ref: string, over: Wire, children: SerializedOutlineNode[] = []): SerializedOutlineNode => ({
 		...outlineNode(ref, over),
 		children,
 	});
@@ -889,7 +904,7 @@ describe("OCR text over a protected node (#1263)", () => {
 		"box rect with an infinite size": { x: 10, y: 150, w: Number.POSITIVE_INFINITY, h: 10 },
 	})) {
 		test(`parse and restore: a ${name} is unplaced and dropped beside a protected node`, () => {
-			const outline = window([secure(), farText({ text: [box(SECRET, rect as object), box("Shown", far)] })]);
+			const outline = window([secure(), farText({ text: [box(SECRET, rect as OutlineRect), box("Shown", far)] })]);
 			assert.deepEqual(texts(outline, "t"), ["Shown"]);
 			const legacy = restored([
 				restoredNode("@e2", { role: "AXSecureTextField", rect: field }),
@@ -911,7 +926,7 @@ describe("OCR text over a protected node (#1263)", () => {
 		assert.deepEqual(outline.root.text, [{ string: SECRET, confidence: 0.9, rect: far }]);
 	});
 
-	const underProtected = (child: object) => [
+	const underProtected = (child: Wire) => [
 		{ ref: "u", role: "unknown", title: PROTECTED_LABEL, rect: { x: 10, y: 10, w: 200, h: 100 }, children: [child] },
 	];
 	const childRect = { x: 20, y: 20, w: 50, h: 20 };
@@ -951,9 +966,9 @@ describe("OCR text over a protected node (#1263)", () => {
 	});
 
 	test("restore: a legacy box without provenance is OCR; a saved own-value box round-trips", () => {
-		const child = (text: object) =>
+		const child = (text: Wire) =>
 			restoredNode("@e3", { role: "text", value: "Readable", rect: childRect, text: [text] });
-		const legacy = (text: object) =>
+		const legacy = (text: Wire) =>
 			restoreOutline({
 				lookId: "l",
 				formatVersion: OUTLINE_FORMAT_VERSION,
@@ -1002,7 +1017,7 @@ describe("OCR text over a protected node (#1263)", () => {
 			},
 		});
 		onTestFinished(() => command.mockRestore());
-		const look = await linuxBackend.observe({ target: { pid: 1 } });
+		const look = await linuxBackend.observe({ target: { pid: 1 }, readText: "never" });
 		assert.deepEqual(present(look.parsedOutline).nodes[2].text, [
 			{ string: "Readable", confidence: 0.9, rect: childRect, source: "value" },
 		]);
@@ -1085,7 +1100,7 @@ describe("OCR text over a protected node (#1263)", () => {
 	});
 
 	/** A stored window holding a secure field at `fieldRect`, a box at x:110 and a picture-only title far away. */
-	const stored = (fieldRect: object, formatVersion?: number) =>
+	const stored = (fieldRect: OutlineRect, formatVersion?: number) =>
 		restoreOutline({
 			lookId: "l",
 			...(formatVersion === undefined ? {} : { formatVersion }),

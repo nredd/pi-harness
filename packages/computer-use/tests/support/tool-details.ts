@@ -57,3 +57,12 @@ export function firstText(result: AgentToolResult<unknown>): string {
 	assert.ok(block?.type === "text", "expected a text content block");
 	return block.text;
 }
+
+/**
+ * The text of a content block, or an empty string for an image or a missing block.
+ * @param block A content block.
+ * @returns The block's text.
+ */
+export function textOf(block: AgentToolResult<unknown>["content"][number] | undefined): string {
+	return block?.type === "text" ? block.text : "";
+}

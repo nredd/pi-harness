@@ -2,6 +2,8 @@
 // accepted macOS `AXValue` write with a stale readback is one unknown step, never resent (nredd/pi-harness#1290).
 import assert from "node:assert/strict";
 import { afterEach, test, vi } from "vitest";
+import type { UiAction } from "../src/contract.ts";
+import type { ActOutcome, HelperActResult } from "../src/platform/types.ts";
 import { desktopRoot, installFakeDesktop, wireNode } from "./support/fake-desktop.mjs";
 import { desktopDetails, terminalDetails } from "./support/tool-details.ts";
 
@@ -9,7 +11,7 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-const press = { action: "press", ref: "@e2" };
+const press: UiAction = { action: "press", ref: "@e2" };
 const ROOT_LINE = "Its source root App1 \u2014 Main could not be observed afterward: capture failed";
 const CHECK = "Do not replay the transaction: call find_roots, then observe_ui to check whether it took effect.";
 const CONTINUE = "Call find_roots, then observe_ui to continue.";
@@ -27,7 +29,7 @@ async function failingCapture(onTestFinished: Parameters<typeof installFakeDeskt
 	fake.lookPayload = () => {
 		throw new Error("capture failed");
 	};
-	const act = (actions: unknown[]) => fake.call(fake.bridge.executeAct, { stateId, actions });
+	const act = (actions: UiAction[]) => fake.call(fake.bridge.executeAct, { stateId, actions });
 	return { fake, act };
 }
 
@@ -56,7 +58,7 @@ async function capturing(onTestFinished: Parameters<typeof installFakeDesktop>[0
 	vi.stubEnv("PI_COMPUTER_USE_HEADLESS", "0");
 	const fake = await installFakeDesktop(onTestFinished, { platform: "macos" });
 	const { stateId } = await fake.observe();
-	return { fake, act: (actions: unknown[]) => fake.call(fake.bridge.executeAct, { stateId, actions }) };
+	return { fake, act: (actions: UiAction[]) => fake.call(fake.bridge.executeAct, { stateId, actions }) };
 }
 
 const SUCCESSOR_CHECK =
@@ -153,7 +155,7 @@ test("a stop after several delivered steps names the whole prefix", async ({ onT
 	);
 });
 
-test.for([
+test.for<{ name: string; hook: () => HelperActResult; expected: string }>([
 	{
 		// An errorless `didnt` does not establish that nothing was posted, e.g. a scroll that saw no change.
 		name: "an errorless didnt",
@@ -232,12 +234,12 @@ function observeNew(fake: Awaited<ReturnType<typeof installFakeDesktop>>) {
 	fake.tree = [wireNode("name", "AXTextField", "Name", { canSetValue: true, isTextInput: true, value: "new" })];
 }
 
-const STALE_WRITE = {
+const STALE_WRITE: HelperActResult = {
 	outcome: "unknown",
 	performed: { delivery: "ax", grounding: "description" },
 	evidence: { deliveryUnknown: true, value: "before" },
 };
-const setTwice = [
+const setTwice: UiAction[] = [
 	{ action: "setText", ref: "@e2", text: "new" },
 	{ action: "setText", ref: "@e2", text: "other" },
 ];
@@ -304,7 +306,7 @@ test("abort after accepted AX write keeps the stop text and the unknown trace on
 	assert.equal(fake.actCalls.length, 1, "one dispatch, never resent");
 });
 
-test.for([
+test.for<{ outcome: ActOutcome; stoppedAt: number; steps: { outcome: ActOutcome }[]; stop: string }>([
 	{
 		outcome: "didnt",
 		stoppedAt: 1,

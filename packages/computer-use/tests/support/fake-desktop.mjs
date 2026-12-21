@@ -159,7 +159,7 @@ const BACKEND_KEYS = [
 /**
  * Build a complete wire look, independent of the fake's own tree.
  * @param {LookPayloadOptions} [opts] `lookId`, `children`, `image` (false for an outline-only root) and `window` overrides.
- * @returns {Record<string, unknown>} Wire look.
+ * @returns {Record<string, any>} Wire look.
  * @throws {never} Fixed construction cannot fail.
  */
 export const lookPayload = ({ lookId = "look1", children, image = true, window = {} } = {}) => ({
@@ -268,7 +268,7 @@ export async function installFakeDesktop(onTestFinished, options = {}) {
 	};
 	/**
 	 * @param {ObserveRequest} request Look request.
-	 * @returns {Record<string, unknown>} Wire look.
+	 * @returns {Record<string, any>} Wire look.
 	 */
 	const defaultLook = (request) => {
 		const root = fake.roots.find((candidate) => candidate.pid === fake.frontmostPid) ?? fake.roots[0];

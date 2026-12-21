@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, onTestFinished, test, vi } from "vitest";
@@ -54,7 +55,7 @@ async function rig(
 	const app = path.join(home, "fixture.app");
 	vi.doMock("node:os", async (original) => {
 		const real = await original<typeof import("node:os")>();
-		return { ...real, default: { ...real.default, homedir: () => home } };
+		return { ...real, default: { ...real, homedir: () => home }, homedir: () => home };
 	});
 	const executable = path.join(app, "Contents", "MacOS", "bridge");
 	let executableId: string | undefined;
@@ -130,7 +131,7 @@ async function rig(
 			},
 		};
 	});
-	const spawn = vi.fn(() => {
+	const spawn = vi.fn((): ReturnType<typeof createFakeChild> => {
 		throw new Error("Unexpected helper process launch");
 	});
 	vi.doMock("node:child_process", async (original) => ({ ...(await original<object>()), spawn }));
@@ -616,8 +617,10 @@ test("keeps the external socket override and shows its reported build in macOS s
 	const pi = createRecordingPi();
 	extension(pi.pi);
 	const notify = vi.fn();
-	await pi.commands.get("computer-use")?.handler("status", { cwd: process.cwd(), ui: { notify } });
-	assert.match(notify.mock.calls[0][0], new RegExp(`^helper build: ${older.replace("+", "\\+")}$`, "m"));
+	await pi.commands
+		.get("computer-use")
+		?.handler("status", { cwd: process.cwd(), ui: { notify } } as unknown as ExtensionCommandContext);
+	assert.match(notify.mock.calls[0]?.[0], new RegExp(`^helper build: ${older.replace("+", "\\+")}$`, "m"));
 });
 
 test("all registered macOS tools propagate the exact stale refusal without sending an effect", async () => {
@@ -691,7 +694,9 @@ test("macOS status shows unchecked, then stale with the expected build, then the
 	extension(pi.pi);
 	const status = async () => {
 		const notify = vi.fn();
-		await pi.commands.get("computer-use")?.handler("status", { cwd: process.cwd(), ui: { notify } });
+		await pi.commands
+			.get("computer-use")
+			?.handler("status", { cwd: process.cwd(), ui: { notify } } as unknown as ExtensionCommandContext);
 		return notify.mock.calls[0][0] as string;
 	};
 	assert.match(await status(), /^helper build: not checked$/m);
@@ -726,7 +731,9 @@ test.each([
 	extension(pi.pi);
 	await assert.rejects(client.ensureProtocol(), { code: "stale_helper", message: staleMessage(executable, shown) });
 	const notify = vi.fn();
-	await pi.commands.get("computer-use")?.handler("status", { cwd: process.cwd(), ui: { notify } });
+	await pi.commands
+		.get("computer-use")
+		?.handler("status", { cwd: process.cwd(), ui: { notify } } as unknown as ExtensionCommandContext);
 	const status = notify.mock.calls[0][0] as string;
 	assert.ok(status.includes(`helper build: stale (reported ${shown}, expected ${current}): `));
 	if (typeof reported === "string") assert.ok(!status.includes(reported.split("\n")[0]));
@@ -739,7 +746,7 @@ test("uncompiled Swift file: the stamp hashes the compiled production sources on
 	const versionFile = path.join(root, "package.json");
 	writeFileSync(versionFile, '{"version":"1.2.3"}');
 	const fixture = ["activity_glow", "agent_cursor", "agent_cursor_motion", "bridge", "helper_entry"];
-	for (const file of fixture.toReversed()) writeFileSync(path.join(dir, `${file}.swift`), "// v1\n");
+	for (const file of [...fixture].reverse()) writeFileSync(path.join(dir, `${file}.swift`), "// v1\n");
 	writeFileSync(path.join(dir, "headless_tests.swift"), "// ignored\n");
 	// Uncompiled Swift file: scratch in the build checkout is neither compiled nor packed.
 	writeFileSync(path.join(dir, "scratch.swift"), "// not compiled\n");
