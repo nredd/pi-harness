@@ -6,24 +6,36 @@ import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { assertDisplayServer } from "./linux-display-guard.mjs";
 import { createSmokeHooks } from "./stock-pi-smoke-hooks.mjs";
 
+/** @typedef {import("@earendil-works/pi-ai").AssistantMessage} AssistantMessage */
+/**
+ * One message or tool result as the scripted provider reads it: a loose record, since the script only
+ * inspects `content` text and `details`.
+ * @typedef {{ role?: string; toolName?: string; content?: { type: string; text?: string }[]; details?: any }} ScriptMessage
+ */
+
 const PHYSICAL = process.env.PI_CU_SMOKE_PHASE === "physical";
 const TEXT = PHYSICAL ? "physical text" : "smoke text";
 const MAX_DISCOVERY_ATTEMPTS = 40;
 const MAX_APPLIED_OBSERVATIONS = 10;
-const log = (record) => fs.appendFileSync(process.env.PI_CU_SMOKE_LOG, `${JSON.stringify(record)}\n`);
-const owned = { pid: Number(process.env.PI_CU_SMOKE_XVFB_PID), exitCode: null, signalCode: null };
+const log = (/** @type {Record<string, unknown>} */ record) =>
+	fs.appendFileSync(/** @type {string} */ (process.env.PI_CU_SMOKE_LOG), `${JSON.stringify(record)}\n`);
+const owned = /** @type {import("node:child_process").ChildProcess} */ (
+	/** @type {unknown} */ ({ pid: Number(process.env.PI_CU_SMOKE_XVFB_PID), exitCode: null, signalCode: null })
+);
 const guard = () =>
 	assertDisplayServer(owned, process.env.DISPLAY, process.env.PI_CU_SMOKE_DISPLAY, process.env.PI_CU_SMOKE_INHERITED);
 
-const textOf = (message) => (message.content ?? []).map((part) => part.text ?? "").join("\n");
-const refFor = (text, label) => new RegExp(`(@e\\d+)[^\\n]*${label}`).exec(text)?.[1];
-const call = (name, args) => ({ name, args });
+const textOf = (/** @type {ScriptMessage | undefined} */ message) =>
+	(message?.content ?? []).map((part) => part.text ?? "").join("\n");
+const refFor = (/** @type {string} */ text, /** @type {string} */ label) =>
+	new RegExp(`(@e\\d+)[^\\n]*${label}`).exec(text)?.[1];
+const call = (/** @type {string} */ name, /** @type {Record<string, unknown>} */ args) => ({ name, args });
 
-const rootOf = (results) => /@r\d+/.exec(textOf(results[0]))?.[0];
-const stateOf = (result) => result.details?.capture?.stateId;
+const rootOf = (/** @type {ScriptMessage[]} */ results) => /@r\d+/.exec(textOf(results[0]))?.[0];
+const stateOf = (/** @type {ScriptMessage | undefined} */ result) => result?.details?.capture?.stateId;
 
-const center = (result) => {
-	const rect = result.details?.target?.rect;
+const center = (/** @type {ScriptMessage | undefined} */ result) => {
+	const rect = result?.details?.target?.rect;
 	return rect ? { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 } : undefined;
 };
 
@@ -31,7 +43,7 @@ const center = (result) => {
  * The physical script: coordinate clicks and unscoped typing, so every step is XTEST delivery. The entry value
  * and the status label are then observed through separate semantic reads.
  */
-function nextPhysicalCall(results) {
+function nextPhysicalCall(/** @type {ScriptMessage[]} */ results) {
 	const last = results.at(-1);
 	const text = last ? textOf(last) : "";
 	switch (results.length) {
@@ -63,7 +75,7 @@ function nextPhysicalCall(results) {
 				actions: [{ action: "click", ...center(results[6]) }],
 			});
 		default: {
-			const applied = /label "Applied: /.test(last.details?.renderedOutline ?? "");
+			const applied = /label "Applied: /.test(last?.details?.renderedOutline ?? "");
 			const observe = results.length === 8 || (!applied && results.length < 8 + MAX_APPLIED_OBSERVATIONS);
 			return observe ? call("observe_ui", { root: rootOf(results), mode: "semantic" }) : undefined;
 		}
@@ -71,6 +83,10 @@ function nextPhysicalCall(results) {
 }
 
 /** Choose the next scripted tool call from the tool results so far; `undefined` ends the run. */
+/**
+ * @param {ScriptMessage[]} results Tool results so far.
+ * @returns {{ name: string; args: Record<string, unknown> } | undefined} The next scripted call.
+ */
 function nextCall(results) {
 	if (PHYSICAL) return nextPhysicalCall(results);
 	const last = results.at(-1);
@@ -98,7 +114,7 @@ function nextCall(results) {
 			});
 		default: {
 			// The press runs in the fixture's own loop: observe until its label shows, within a bound.
-			const applied = /label "Applied: /.test(last.details?.renderedOutline ?? "");
+			const applied = /label "Applied: /.test(last?.details?.renderedOutline ?? "");
 			const observe = results.length === 7 || (!applied && results.length < 7 + MAX_APPLIED_OBSERVATIONS);
 			return observe ? call("observe_ui", { root: rootOf(results), mode: "semantic" }) : undefined;
 		}
@@ -106,7 +122,7 @@ function nextCall(results) {
 }
 
 /** Register the guard hooks and the scripted synthetic provider on the stock Pi extension API. */
-export default function (pi) {
+export default function (/** @type {import("@earendil-works/pi-coding-agent").ExtensionAPI} */ pi) {
 	const hooks = createSmokeHooks(guard, log, textOf);
 	pi.on("tool_call", hooks.onToolCall);
 	pi.on("tool_result", hooks.onToolResult);
@@ -131,25 +147,33 @@ export default function (pi) {
 }
 
 /** Emit one scripted assistant turn in the shape Pi's stream contract requires. */
+/**
+ * @param {import("@earendil-works/pi-ai").Model<any>} model Model.
+ * @param {import("@earendil-works/pi-ai").Context} context Conversation.
+ * @returns {ReturnType<typeof createAssistantMessageEventStream>} The scripted stream.
+ */
 function streamScript(model, context) {
 	const stream = createAssistantMessageEventStream();
-	const all = context.messages.filter((message) => message.role === "toolResult");
+	const all = /** @type {ScriptMessage[]} */ (context.messages.filter((message) => message.role === "toolResult"));
 	// The fixture may not have registered with AT-SPI yet: repeat discovery until it is listed.
 	const found = all.findIndex(
 		(message) => message.toolName === "find_roots" && /PI CU SYNTHETIC/.test(textOf(message)),
 	);
 	const results = found < 0 ? [] : all.slice(found);
 	const step = found < 0 && all.length >= MAX_DISCOVERY_ATTEMPTS ? undefined : nextCall(results);
+	/** @type {AssistantMessage["content"]} */
 	const content = step
 		? [{ type: "toolCall", id: `smoke-${all.length}`, name: step.name, arguments: step.args }]
 		: [{ type: "text", text: "SMOKE SCRIPT COMPLETE" }];
+	const stopReason = step ? "toolUse" : "stop";
+	/** @type {AssistantMessage} */
 	const message = {
 		role: "assistant",
 		api: model.api,
 		provider: model.provider,
 		model: model.id,
 		content,
-		stopReason: step ? "toolUse" : "stop",
+		stopReason,
 		timestamp: Date.now(),
 		usage: {
 			input: 0,

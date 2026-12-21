@@ -4,15 +4,29 @@
 import fs from "node:fs";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 
+/** @typedef {import("@earendil-works/pi-ai").AssistantMessage} AssistantMessage */
+/**
+ * One message or tool result as the scripted provider reads it: a loose record, since the script only
+ * inspects `content` text and `details`.
+ * @typedef {{ role?: string; toolName?: string; content?: { type: string; text?: string }[]; details?: any }} ScriptMessage
+ */
+
 const PHASE = process.env.PI_CU_WSL_WIN_PHASE ?? "main";
 const MAX_DISCOVERY_ATTEMPTS = 40;
-const log = (record) => fs.appendFileSync(process.env.PI_CU_SMOKE_LOG, `${JSON.stringify(record)}\n`);
-const textOf = (message) => (message.content ?? []).map((part) => part.text ?? "").join("\n");
-const refFor = (text, rolePrefix, label) => new RegExp(`(@e\\d+)\\s+${rolePrefix}[^\\n]*${label}`).exec(text)?.[1];
-const call = (name, args) => ({ name, args });
-const rootOf = (results) => /@r\d+/.exec(textOf(results[0]))?.[0];
-const stateOf = (result) => result.details?.capture?.stateId;
+const log = (/** @type {Record<string, unknown>} */ record) =>
+	fs.appendFileSync(/** @type {string} */ (process.env.PI_CU_SMOKE_LOG), `${JSON.stringify(record)}\n`);
+const textOf = (/** @type {ScriptMessage | undefined} */ message) =>
+	(message?.content ?? []).map((part) => part.text ?? "").join("\n");
+const refFor = (/** @type {string} */ text, /** @type {string} */ rolePrefix, /** @type {string} */ label) =>
+	new RegExp(`(@e\\d+)\\s+${rolePrefix}[^\\n]*${label}`).exec(text)?.[1];
+const call = (/** @type {string} */ name, /** @type {Record<string, unknown>} */ args) => ({ name, args });
+const rootOf = (/** @type {ScriptMessage[]} */ results) => /@r\d+/.exec(textOf(results[0]))?.[0];
+const stateOf = (/** @type {ScriptMessage | undefined} */ result) => result?.details?.capture?.stateId;
 
+/**
+ * @param {ScriptMessage[]} results Tool results so far.
+ * @returns {{ name: string; args: Record<string, unknown> } | undefined} The next scripted call.
+ */
 function nextCall(results) {
 	const last = results.at(-1);
 	const text = last ? textOf(last) : "";
@@ -95,7 +109,7 @@ function nextCall(results) {
 	}
 }
 
-export default function (pi) {
+export default function (/** @type {import("@earendil-works/pi-coding-agent").ExtensionAPI} */ pi) {
 	pi.on("tool_result", async (event) => {
 		log({
 			tool: event.toolName,
@@ -125,9 +139,14 @@ export default function (pi) {
 	});
 }
 
+/**
+ * @param {import("@earendil-works/pi-ai").Model<any>} model Model.
+ * @param {import("@earendil-works/pi-ai").Context} context Conversation.
+ * @returns {ReturnType<typeof createAssistantMessageEventStream>} The scripted stream.
+ */
 function streamScript(model, context) {
 	const stream = createAssistantMessageEventStream();
-	const all = context.messages.filter((message) => message.role === "toolResult");
+	const all = /** @type {ScriptMessage[]} */ (context.messages.filter((message) => message.role === "toolResult"));
 	const found = all.findIndex(
 		(message) => message.toolName === "find_roots" && /Pi WSL Windows Synthetic App/.test(textOf(message)),
 	);
@@ -140,16 +159,19 @@ function streamScript(model, context) {
 			: found < 0 && all.length >= MAX_DISCOVERY_ATTEMPTS
 				? undefined
 				: nextCall(results);
+	/** @type {AssistantMessage["content"]} */
 	const content = step
 		? [{ type: "toolCall", id: `wsl-win-smoke-${all.length}`, name: step.name, arguments: step.args }]
 		: [{ type: "text", text: "WSL WINDOWS SMOKE SCRIPT COMPLETE" }];
+	const stopReason = step ? "toolUse" : "stop";
+	/** @type {AssistantMessage} */
 	const message = {
 		role: "assistant",
 		api: model.api,
 		provider: model.provider,
 		model: model.id,
 		content,
-		stopReason: step ? "toolUse" : "stop",
+		stopReason,
 		timestamp: Date.now(),
 		usage: {
 			input: 0,

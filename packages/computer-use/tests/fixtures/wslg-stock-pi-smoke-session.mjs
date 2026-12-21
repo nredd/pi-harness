@@ -10,13 +10,15 @@ import { promisify } from "node:util";
 import { CLEANUP_SCOPE, diagnosticDump, reapOwned } from "./stock-pi-smoke-cleanup.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const prefix = process.env.PI_CU_SMOKE_PREFIX;
-const home = process.env.PI_CU_SMOKE_HOME;
-const helper = process.env.PI_COMPUTER_USE_LINUX_HELPER_PATH;
+const prefix = /** @type {string} */ (process.env.PI_CU_SMOKE_PREFIX);
+const home = /** @type {string} */ (process.env.PI_CU_SMOKE_HOME);
+const helper = /** @type {string} */ (process.env.PI_COMPUTER_USE_LINUX_HELPER_PATH);
 const TEXT = "wslg smoke text";
 const PHYSICAL_TEXT = "wslg physical";
-const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const within = (promise, ms) => {
+/** @param {number} ms Delay. @returns {Promise<void>} Settles after `ms`. */
+const delay = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const within = (/** @type {Promise<unknown>} */ promise, /** @type {number} */ ms) => {
+	/** @type {NodeJS.Timeout | undefined} */
 	let timer;
 	const limit = new Promise((resolve) => {
 		timer = setTimeout(resolve, ms, "timeout");
@@ -30,7 +32,7 @@ if (process.env.PI_CU_WSLG_LIVE !== "1" || process.env.DISPLAY !== ":0" || !proc
 }
 
 const cases = [];
-const pass = (name, detail = "") => {
+const pass = (/** @type {string} */ name, detail = "") => {
 	cases.push(name);
 	console.log(`CASE ${name}: PASS${detail ? ` (${detail})` : ""}`);
 };
@@ -38,6 +40,7 @@ const pass = (name, detail = "") => {
 const runtime = path.join(home, "runtime");
 await fs.mkdir(home, { recursive: true, mode: 0o700 });
 await fs.mkdir(runtime, { recursive: true, mode: 0o700 });
+/** @type {NodeJS.ProcessEnv} */
 const env = {
 	...process.env,
 	HOME: home,
@@ -57,8 +60,13 @@ const env = {
 };
 delete env.WAYLAND_DISPLAY;
 
+/**
+ * One tool-result record the stock-Pi extension logged; `details` is the tool's own untyped payload.
+ * @typedef {Record<string, any>} SmokeRecord
+ */
+/** @type {import("node:child_process").ChildProcess[]} */
 const owned = [];
-const exited = (child) =>
+const exited = (/** @type {import("node:child_process").ChildProcess} */ child) =>
 	new Promise((resolve) => (child.exitCode === null ? child.once("exit", resolve) : resolve(child.exitCode)));
 const startFixture = async (extraEnv = {}) => {
 	let ready = false;
@@ -66,10 +74,10 @@ const startFixture = async (extraEnv = {}) => {
 		env: { ...env, ...extraEnv },
 		stdio: ["ignore", "pipe", "pipe"],
 	});
-	child.stderr.on("data", (chunk) => process.stderr.write(chunk));
+	child.stderr?.on("data", (chunk) => process.stderr.write(chunk));
 	owned.push(child);
 	let out = "";
-	await new Promise((resolve, reject) => {
+	await new Promise((/** @type {(value?: unknown) => void} */ resolve, reject) => {
 		const timer = setTimeout(() => reject(new Error("Timed out waiting for WSLg fixture window")), 15_000);
 		child.once("exit", (code) => {
 			clearTimeout(timer);
@@ -88,7 +96,9 @@ const startFixture = async (extraEnv = {}) => {
 	return child;
 };
 
+/** @type {unknown} */
 let failure;
+/** @type {string | undefined} */
 let logPath;
 let piOut = "";
 try {
@@ -96,8 +106,8 @@ try {
 	const unapproved = await promisify(execFile)("/usr/bin/python3", [path.join(here, "wslg-synthetic-app.py")], {
 		env: { ...env, PI_CU_WSLG_LIVE: "0", DISPLAY: ":99" },
 	}).then(
-		() => ({ code: 0 }),
-		(error) => ({ code: error.code, stderr: error.stderr }),
+		() => ({ code: 0, stderr: "" }),
+		(/** @type {{ code: number; stderr: string }} */ error) => ({ code: error.code, stderr: error.stderr }),
 	);
 	assert.equal(unapproved.code, 1, "WSLg fixture must refuse unapproved displays");
 	assert.match(unapproved.stderr, /refusing to launch on an unapproved display/);
@@ -114,9 +124,9 @@ try {
 	const pi = path.join(prefix, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js");
 	const computerUse = path.join(prefix, "node_modules", "@nredd", "pi-computer-use", "src", "index.ts");
 
-	const runPi = async (phase, extraEnv = {}) => {
+	const runPi = async (/** @type {string} */ phase, /** @type {NodeJS.ProcessEnv} */ extraEnv = {}) => {
 		piOut = "";
-		await fs.writeFile(logPath, "");
+		await fs.writeFile(/** @type {string} */ (logPath), "");
 		const run = spawn(
 			process.execPath,
 			[
@@ -154,17 +164,19 @@ try {
 			},
 		);
 		owned.push(run);
-		run.stdout.on("data", (chunk) => (piOut += chunk));
+		run.stdout?.on("data", (chunk) => (piOut += chunk));
 		run.stderr.on("data", (chunk) => process.stderr.write(chunk));
 		const code = await within(exited(run), 100_000);
 		if (code !== 0) {
 			run.kill("SIGKILL");
 			throw new Error(`stock Pi (${phase}) exited with ${code}: ${piOut}`);
 		}
-		return (await fs.readFile(logPath, "utf8"))
-			.trim()
-			.split("\n")
-			.map((line) => JSON.parse(line));
+		return /** @type {SmokeRecord[]} */ (
+			(await fs.readFile(/** @type {string} */ (logPath), "utf8"))
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line))
+		);
 	};
 
 	// Phase 1: semantic + visual capture + headless physical-input refusal.
@@ -172,7 +184,9 @@ try {
 	const fixtureExit = exited(fixture);
 	const semanticRecords = await runPi("semantic");
 	const [findRes, visualRes, , headlessClickRes, , axTypeRes, , readRes, axPressRes] = semanticRecords;
-	const foundWin = findRes.details?.windows?.find((w) => w.windowTitle === "PI CU WSLG FIXTURE");
+	const foundWin = findRes.details?.windows?.find(
+		(/** @type {SmokeRecord} */ w) => w.windowTitle === "PI CU WSLG FIXTURE",
+	);
 	assert(foundWin?.windowId > 0, "WSLg window must pair with X11 windowId");
 	assert.equal(foundWin.blocked, false);
 	assert(visualRes.images > 0, "visual observation returned no image");
@@ -200,7 +214,8 @@ try {
 	// Phase 2: blocked_apps refusal via paired WM_CLASS (`PiCuWslgFixture`).
 	const blockedRecords = await runPi("blocked", { PI_COMPUTER_USE_BLOCKED_APPS: "PiCuWslgFixture" });
 	assert.equal(
-		blockedRecords[0].details?.windows?.find((w) => w.windowTitle === "PI CU WSLG FIXTURE")?.blocked,
+		blockedRecords[0].details?.windows?.find((/** @type {SmokeRecord} */ w) => w.windowTitle === "PI CU WSLG FIXTURE")
+			?.blocked,
 		true,
 		"PiCuWslgFixture must be flagged blocked",
 	);
@@ -215,7 +230,9 @@ try {
 	assert.equal(unfocusedClick.isError, true, "unfocused click must fail closed");
 	assert.match(unfocusedClick.text, /Window manager did not activate the owning X11 window; refusing XTEST delivery/);
 	assert.equal(
-		unfocusedRecords[4].details?.windows?.find((w) => w.windowTitle === "PI CU WSLG SENTINEL")?.isFocused,
+		unfocusedRecords[4].details?.windows?.find(
+			(/** @type {SmokeRecord} */ w) => w.windowTitle === "PI CU WSLG SENTINEL",
+		)?.isFocused,
 		true,
 		"sentinel must retain focus after refused background click",
 	);
@@ -260,6 +277,6 @@ try {
 	if (failure) console.error(dump);
 }
 if (failure) {
-	console.error(`FAILED: ${failure.stack}`);
+	console.error(`FAILED: ${failure instanceof Error ? failure.stack : String(failure)}`);
 	process.exitCode ||= 1;
 }
