@@ -21,6 +21,9 @@ const closeReasons = new WeakMap<InspectorHandle, InspectorCloseReason>();
 /**
  * Return why a handle created by {@link register} closed, or `undefined` while still open or for
  * handles created by another listener.
+ *
+ * @param handle - Inspector handle returned from a claimed `pi-harness:inspector:v1:open` event.
+ * @returns The terminal close reason once `handle.closed` has settled, or `undefined` otherwise.
  */
 export function inspectorCloseReason(handle: InspectorHandle): InspectorCloseReason | undefined {
 	return closeReasons.get(handle);
@@ -57,6 +60,16 @@ const isPayload = (value: unknown): value is InspectorOpenPayload => {
 	);
 };
 
+/**
+ * Register the transient inspector listener on `pi-harness:inspector:v1:open` and bind it to
+ * `session_start` / `session_shutdown`. Claims reports only when an interactive TUI session is
+ * active, replaces any mounted overlay in place on repeated opens, and falls back to
+ * `ctx.ui.notify` (or `process.stderr` if no UI is active) if `ui.custom` rejects.
+ *
+ * @param pi - Extension API whose event bus and session lifecycle hooks are subscribed.
+ * @param copy - Clipboard writer invoked when the user presses `y` in the overlay; defaults to Pi's `copyToClipboard`.
+ * @returns Nothing. Malformed payloads and non-TUI modes are ignored without throwing.
+ */
 export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void> = copyToClipboard): void {
 	let ctx: ExtensionContext | undefined;
 	let live: Live | undefined;

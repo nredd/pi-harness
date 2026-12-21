@@ -12,6 +12,7 @@ export interface InspectorState {
 	report: Required<InspectorReport>;
 }
 
+/** Configuration and host callbacks for constructing an {@link InspectorView}. */
 export interface InspectorViewOptions {
 	state: InspectorState;
 	theme: Theme;
@@ -26,6 +27,7 @@ export interface InspectorViewOptions {
 const CHROME_ROWS = 2;
 const MIN_WIDTH = 20;
 
+/** Scrollable TUI overlay component that renders transient inspector reports without writing to the transcript. */
 export class InspectorView implements Component {
 	private scroll = 0;
 	private total = 0;
@@ -33,19 +35,31 @@ export class InspectorView implements Component {
 	private flash = "";
 	private copying = 0;
 
+	/**
+	 * Create a new inspector view bound to shared mutable report state.
+	 *
+	 * @param o - View state, theme, viewport sizing and host interaction callbacks.
+	 */
 	constructor(private readonly o: InspectorViewOptions) {}
 
-	/** A repeated open shows the new report from its top. */
+	/** Reset scroll position and footer flash state when a repeated open replaces the active report. */
 	reset(): void {
 		this.scroll = 0;
 		this.flash = "";
 		this.copying++;
 	}
 
+	/** No-op cache invalidation hook; every {@link render} rewraps the current report directly. */
 	invalidate(): void {
 		// Stateless: every render rewraps the current report.
 	}
 
+	/**
+	 * Render the bordered report and footer constrained to the given terminal column width.
+	 *
+	 * @param width - Available terminal columns; rows are wrapped and bordered to never exceed this width.
+	 * @returns Rendered lines ready for Pi's TUI compositor.
+	 */
 	render(width: number): string[] {
 		const outer = Math.max(1, Math.floor(width));
 		const tight = outer < MIN_WIDTH;
@@ -78,6 +92,12 @@ export class InspectorView implements Component {
 		return rows;
 	}
 
+	/**
+	 * Handle scrolling, clipboard copy (`y`) and dismissal (`Esc`/`q`) keystrokes.
+	 *
+	 * @param data - Raw terminal input sequence delivered by Pi's TUI.
+	 * @returns Nothing.
+	 */
 	handleInput(data: string): void {
 		const maxScroll = Math.max(0, this.total - this.visible);
 		const to = (next: number): void => {
