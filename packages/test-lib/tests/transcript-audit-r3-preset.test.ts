@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { expect, test, vi } from "vitest";
 import { createExpandedFooter } from "../../preset/src/index.ts";
+import { UsageBus } from "../../preset/tests/fixtures/usage.ts";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
@@ -44,6 +46,48 @@ test("preset repeated TUI turns persist markers without presenting or sending th
 		expect(host.viewport().join("\n")).not.toContain(marker);
 		await host.harness.session.reload();
 		expect(JSON.stringify(manager.getBranch())).toContain(marker);
+	} finally {
+		await host.dispose();
+	}
+}, 20_000);
+
+test("preset usage events stay outside transcript, session and requests", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("audit-r3-usage-", onTestFinished);
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	const clock = new FakeClock();
+	const bus = new UsageBus(clock);
+	bus.anthropic = [42, 42];
+	const settings: NonNullable<Parameters<typeof createInteractiveHarness>[0]["settings"]> & {
+		piHarness: { footer: string };
+	} = { piHarness: { footer: "full" } };
+	const host = await createInteractiveHarness({
+		cwd: root,
+		sessionManager: manager,
+		columns: 120,
+		settings,
+		extensionFactories: [createExpandedFooter({ clock }), bus.extension],
+	});
+	let outgoing = "";
+	host.harness.setResponses([
+		(context) => {
+			outgoing = JSON.stringify(context);
+			return fauxAssistantMessage("synthetic-usage-answer");
+		},
+	]);
+	try {
+		await host.settle();
+		clock.advance(0);
+		await bus.waitForFirstRequest();
+		await host.settle();
+		expect(bus.requests).toHaveLength(1);
+		expect(host.viewport().join("\n")).toContain("58%");
+		await host.submit("synthetic-usage-question");
+		const rows = host.viewport().join("\n");
+		expect(rows).toContain("synthetic-usage-answer");
+		expect(outgoing).not.toContain("router:usage");
+		const file = manager.getSessionFile();
+		if (!file) throw new Error("Missing session file");
+		expect(readFileSync(file, "utf8")).not.toContain("router:usage");
 	} finally {
 		await host.dispose();
 	}
