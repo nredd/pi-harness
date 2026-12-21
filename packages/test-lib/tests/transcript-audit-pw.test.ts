@@ -19,6 +19,10 @@ test("real web empty search diagnostics stay out of the next request", async ({ 
 		await host.submit("/search");
 		expect(host.viewport().join("\n")).toContain("No stored search results");
 		await host.submit("/search");
+		await host.submit("/curator invalid-synthetic-option");
+		expect(host.viewport().join("\n")).toContain("Unknown option: invalid-synthetic-option");
+		await host.submit("/curator off");
+		expect(host.viewport().join("\n")).toContain("Curator disabled");
 		let outgoing = "";
 		host.harness.setResponses([
 			(context) => {
@@ -30,7 +34,9 @@ test("real web empty search diagnostics stay out of the next request", async ({ 
 		const file = manager.getSessionFile();
 		if (!file) throw new Error("session file missing");
 		const persisted = readFileSync(file, "utf8");
-		for (const diagnostic of ["No stored search results"]) {
+		expect(persisted).toContain("curator-config");
+		expect(outgoing).toContain("Curator disabled");
+		for (const diagnostic of ["No stored search results", "invalid-synthetic-option"]) {
 			expect(persisted).not.toContain(diagnostic);
 			expect(outgoing).not.toContain(diagnostic);
 		}
