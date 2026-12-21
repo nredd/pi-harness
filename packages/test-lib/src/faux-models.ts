@@ -83,18 +83,20 @@ export function configureFauxModels(
 			return [provider.api, transport] as const;
 		}),
 	);
-	Reflect.set(globalThis, FAUX_BRIDGE_KEY, transports);
 	mkdirSync(agentDir, { recursive: true });
 	const modelsJson = fauxModelsJson(providers);
 	writeFileSync(join(agentDir, "models.json"), JSON.stringify(modelsJson));
 	const settingsPath = join(agentDir, "settings.json");
-	const settings = existsSync(settingsPath)
-		? (JSON.parse(readFileSync(settingsPath, "utf8")) as Record<string, unknown>)
-		: {};
+	const parsed: unknown = existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, "utf8")) : {};
+	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+		throw new Error("settings.json must contain an object");
+	}
+	const settings = parsed as Record<string, unknown>;
 	const extensions = Array.isArray(settings.extensions) ? (settings.extensions as unknown[]) : [];
 	const bridge = fauxTransportBridgePath();
 	settings.extensions = extensions.includes(bridge) ? extensions : [...extensions, bridge];
 	writeFileSync(settingsPath, JSON.stringify(settings));
+	Reflect.set(globalThis, FAUX_BRIDGE_KEY, transports);
 	return {
 		modelsJson,
 		clearBridge: () => {

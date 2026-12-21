@@ -43,6 +43,20 @@ test("fauxModelsJson, writeFauxModels, and fauxModelRegistry build matching conf
 	}
 });
 
+for (const settings of [null, [], "invalid"]) {
+	test(`configureFauxModels rejects non-object settings: ${JSON.stringify(settings)}`, ({ onTestFinished }) => {
+		const dir = makeTestTempDir("faux-invalid-settings-", onTestFinished);
+		const faux = registerFauxProvider({ provider: "invalid-settings", models: [{ id: "m1" }] });
+		onTestFinished(() => faux.unregister());
+		writeFileSync(join(dir, "settings.json"), JSON.stringify(settings));
+		const previous = new Map();
+		Reflect.set(globalThis, FAUX_BRIDGE_KEY, previous);
+		onTestFinished(() => Reflect.deleteProperty(globalThis, FAUX_BRIDGE_KEY));
+		expect(() => configureFauxModels([faux], dir)).toThrow(/settings\.json.*object/);
+		expect(Reflect.get(globalThis, FAUX_BRIDGE_KEY)).toBe(previous);
+	});
+}
+
 test("configureFauxModels wires models.json, settings.json, and fauxTransportBridge", ({ onTestFinished }) => {
 	const dir = makeTestTempDir("faux-bridge-", onTestFinished);
 	const faux = registerFauxProvider({ provider: "bridge-p", models: [{ id: "m1" }] });
