@@ -1,11 +1,11 @@
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
-import type { NotificationDetails } from "../../src/types.ts";
+import type { NotificationViewDetails } from "../../src/types.ts";
 import { groupSummary, renderNotification } from "../../src/ui/notification-view.ts";
 
 const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
 
-function details(over: Partial<NotificationDetails> = {}): NotificationDetails {
+function details(over: Partial<NotificationViewDetails> = {}): NotificationViewDetails {
 	return {
 		id: "a1",
 		description: "audit the RPC path",
@@ -20,7 +20,7 @@ function details(over: Partial<NotificationDetails> = {}): NotificationDetails {
 	};
 }
 
-const render = (d: NotificationDetails, expanded: boolean, showCost = true, width = 120) =>
+const render = (d: NotificationViewDetails, expanded: boolean, showCost = true, width = 120) =>
 	renderNotification(d, expanded, theme, showCost).render(width);
 
 describe("collapsed notice", () => {

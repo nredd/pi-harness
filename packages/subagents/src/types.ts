@@ -452,8 +452,6 @@ export interface NotificationDetails {
 	id: string;
 	description: string;
 	status: string;
-	/** Set when the parent stopped the agent with `stop_subagent`; absent for user stops. */
-	stoppedBy?: AgentRecord["stoppedBy"];
 	toolUses: number;
 	turnCount: number;
 	maxTurns?: number;
@@ -477,6 +475,13 @@ export interface NotificationDetails {
 	resultPreview: string;
 	/** Additional agents in a group notification. */
 	others?: NotificationDetails[];
+}
+
+/** TUI-only notification view details carrying stopper metadata without altering the JSON/RPC payload. */
+export interface NotificationViewDetails extends Omit<NotificationDetails, "others"> {
+	/** Set when the parent stopped the agent with `stop_subagent`; absent for user stops. */
+	stoppedBy?: AgentRecord["stoppedBy"];
+	others?: NotificationViewDetails[];
 }
 
 export interface EnvInfo {

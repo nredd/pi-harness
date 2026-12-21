@@ -8,7 +8,7 @@
  * Delivery never depends on this entry or its renderer.
  */
 
-import type { NotificationDetails } from "./types.ts";
+import type { AgentRecord, NotificationDetails, NotificationViewDetails } from "./types.ts";
 
 /** `customType` of the presentation entry. */
 export const COMPLETION_ENTRY_TYPE = "subagents:completion";
@@ -21,20 +21,30 @@ export interface CompletionEntryData {
 	/** One line: `description: status`. */
 	summary: string;
 	details: NotificationDetails;
+	/** TUI-only stopper metadata; absent from the legacy JSON/RPC `NotificationDetails` payload. */
+	stoppedBy?: AgentRecord["stoppedBy"];
 	/** Position of this agent in the delivered batch. */
 	order: number;
 }
 
 /** Split one delivered notice (head plus `others`) into per-agent entries. */
-export function completionEntries(completionId: string, details: NotificationDetails): CompletionEntryData[] {
+export function completionEntries(
+	completionId: string,
+	details: NotificationDetails,
+	stoppedByForId?: (agentId: string) => AgentRecord["stoppedBy"] | undefined,
+): CompletionEntryData[] {
 	const { others, ...head } = details;
-	return [head, ...(others ?? [])].map((d, order) => ({
-		completionId,
-		agentId: d.id,
-		summary: `${d.description}: ${d.status}`,
-		details: d,
-		order,
-	}));
+	return [head, ...(others ?? [])].map((d, order) => {
+		const stoppedBy = stoppedByForId?.(d.id);
+		return {
+			completionId,
+			agentId: d.id,
+			summary: `${d.description}: ${d.status}`,
+			details: d,
+			...(stoppedBy ? { stoppedBy } : {}),
+			order,
+		};
+	});
 }
 
 function isFiniteNumber(value: unknown): value is number {
@@ -81,7 +91,6 @@ function isNotificationDetails(value: unknown, allowOthers = true): value is Not
 	) {
 		return false;
 	}
-	if (d.stoppedBy !== undefined && d.stoppedBy !== "parent") return false;
 	if (
 		!isOptionalFiniteNumber(d.maxTurns) ||
 		!isOptionalFiniteNumber(d.totalCost) ||
@@ -112,6 +121,7 @@ export function isCompletionEntryData(value: unknown): value is CompletionEntryD
 		typeof d.completionId === "string" &&
 		typeof d.agentId === "string" &&
 		typeof d.summary === "string" &&
+		(d.stoppedBy === undefined || d.stoppedBy === "parent") &&
 		isFiniteNumber(d.order) &&
 		isNotificationDetails(d.details)
 	);
@@ -205,8 +215,10 @@ export class CompletionPresentationRouter {
 	}
 
 	/** Latest completion details forwarded into the `Agent` row for `agentId`. */
-	getCompletion(agentId: string): NotificationDetails | undefined {
-		return this.completions.get(agentId)?.details;
+	getCompletion(agentId: string): NotificationViewDetails | undefined {
+		const entry = this.completions.get(agentId);
+		if (!entry) return undefined;
+		return entry.stoppedBy ? { ...entry.details, stoppedBy: entry.stoppedBy } : entry.details;
 	}
 
 	/** Whether a persisted entry would paint a standalone row (breaks a tool group). */

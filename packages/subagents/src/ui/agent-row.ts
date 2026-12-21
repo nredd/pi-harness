@@ -20,7 +20,7 @@ import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { formatClock } from "../model-call.ts";
 import { modelSelectionNote } from "../model-selection.ts";
 import { CHILD_DEFERRED_FLAG, formatDeferredTodoLine } from "../status-note.ts";
-import type { AgentRecord, NotificationDetails } from "../types.ts";
+import type { AgentRecord, NotificationViewDetails } from "../types.ts";
 import { getLifetimeCost, getLifetimeTotal } from "../usage.ts";
 import {
 	type AgentActivity,
@@ -97,7 +97,7 @@ const EXPANDED_PROMPT_LINES = 30;
 export interface AgentRowLive {
 	getRecord(id: string): AgentRecord | undefined;
 	/** Persisted completion details forwarded into this `Agent` row from a `subagents:completion` entry. */
-	getCompletion?(id: string): NotificationDetails | undefined;
+	getCompletion?(id: string): NotificationViewDetails | undefined;
 	/** What a run that left the registry ended as, with the route it ended on. */
 	getSaved?(id: string): Pick<AgentRecord, "status" | "error" | "modelFallback" | "modelTier"> | undefined;
 	getActivity(id: string): AgentActivity | undefined;

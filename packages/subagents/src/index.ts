@@ -248,6 +248,7 @@ import type {
 	AgentRecord,
 	JoinMode,
 	NotificationDetails,
+	NotificationViewDetails,
 	SubagentType,
 	ViewerMarkdownMode,
 	WidgetMode,
@@ -534,7 +535,6 @@ function buildNotificationDetails(
 		id: record.id,
 		description: record.description,
 		status: record.status,
-		...(record.stoppedBy ? { stoppedBy: record.stoppedBy } : {}),
 		toolUses: record.toolUses,
 		turnCount: activity?.turnCount ?? 0,
 		maxTurns: activity?.maxTurns,
@@ -751,6 +751,27 @@ function isAgentLaunchRetained(ctx: ExtensionContext | undefined, agentId: strin
 	return false;
 }
 
+/** Derive TUI stopper metadata from a notification's XML summary without adding fields to JSON/RPC `details`. */
+function deriveStoppedByFromContent(content: unknown, id: string): AgentRecord["stoppedBy"] | undefined {
+	if (typeof content !== "string") return undefined;
+	const marker = `<task-id>${id}</task-id>`;
+	const start = content.indexOf(marker);
+	const end = start >= 0 ? content.indexOf("</task-notification>", start) : -1;
+	const segment = start >= 0 ? content.slice(start, end >= 0 ? end : undefined) : content;
+	return segment.includes("stopped by the parent with stop_subagent") ? "parent" : undefined;
+}
+
+/** Attach derived TUI stopper metadata to a view copy of `NotificationDetails` without mutating the payload. */
+function hydrateNotificationView(details: NotificationDetails, content: unknown): NotificationViewDetails {
+	const apply = (item: NotificationDetails): NotificationViewDetails => {
+		const stoppedBy = item.status === "stopped" ? deriveStoppedByFromContent(content, item.id) : undefined;
+		return stoppedBy ? { ...item, stoppedBy } : item;
+	};
+	const { others, ...head } = details;
+	const view = apply(head);
+	return others ? { ...view, others: others.map(apply) } : view;
+}
+
 /** Narrow untrusted tool details and compute whether the Agent row is in a failed state. */
 function resolveAgentRowState(
 	given: unknown,
@@ -811,8 +832,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	pi.registerMessageRenderer<NotificationDetails>("subagent-notification", (message, { expanded }, theme) => {
 		const raw = message.details;
 		if (!raw) return undefined;
-		const d = completionRouter.filterUnpresented(raw);
-		if (!d) return undefined;
+		const filtered = completionRouter.filterUnpresented(raw);
+		if (!filtered) return undefined;
+		const d = hydrateNotificationView(filtered, message.content);
 		if (!expanded && !d.others?.length) {
 			const record = manager.getRecord(d.id) ?? manager.getEvictedNote(d.id);
 			if (record?.alias && record.description === d.description) {
@@ -846,7 +868,10 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		if (!isCompletionEntryData(entry.data)) return undefined;
 		completionRouter.markPresented(entry.data.details);
 		if (completionRouter.route(entry.data)) return undefined;
-		return renderNotification(entry.data.details, renderOptions.expanded, theme, showCost);
+		const view = entry.data.stoppedBy
+			? { ...entry.data.details, stoppedBy: entry.data.stoppedBy }
+			: entry.data.details;
+		return renderNotification(view, renderOptions.expanded, theme, showCost);
 	});
 	// Asked by compact-tools at session start.
 	const unwatchEntryRenderers = pi.events.on(ENTRY_RENDERERS_QUERY_EVENT, (query) => {
@@ -991,7 +1016,11 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			const usePresentationEntries = canUseCompletionPresentation();
 			if (usePresentationEntries) {
 				const completionId = `${clock.now()}-${++completionSeq}`;
-				for (const data of completionEntries(completionId, message.details)) {
+				for (const data of completionEntries(
+					completionId,
+					message.details,
+					(id) => manager.getRecord(id)?.stoppedBy ?? deriveStoppedByFromContent(message.content, id),
+				)) {
 					try {
 						pi.appendEntry<CompletionEntryData>(COMPLETION_ENTRY_TYPE, data);
 						completionRouter.markPresented(data.details);

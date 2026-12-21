@@ -374,7 +374,7 @@ describe("completion presentation entry", () => {
 		expect(isCompletionEntryData(validEntry(null))).toBe(false);
 		expect(isCompletionEntryData(validEntry({ ...validDetails, resultPreview: undefined }))).toBe(false);
 		expect(isCompletionEntryData(validEntry({ ...validDetails, toolUses: Number.POSITIVE_INFINITY }))).toBe(false);
-		expect(isCompletionEntryData(validEntry({ ...validDetails, stoppedBy: "other" }))).toBe(false);
+		expect(isCompletionEntryData({ ...validEntry(), stoppedBy: "other" })).toBe(false);
 		expect(isCompletionEntryData(validEntry({ ...validDetails, maxTurns: "3" }))).toBe(false);
 		expect(isCompletionEntryData(validEntry({ ...validDetails, totalCost: Number.NaN }))).toBe(false);
 		expect(isCompletionEntryData(validEntry({ ...validDetails, outputFile: 123 }))).toBe(false);
@@ -404,10 +404,9 @@ describe("completion presentation entry", () => {
 
 		// Valid optional shapes are accepted.
 		expect(
-			isCompletionEntryData(
-				validEntry({
+			isCompletionEntryData({
+				...validEntry({
 					...validDetails,
-					stoppedBy: "parent",
 					maxTurns: 10,
 					totalCost: 0.01,
 					outputFile: "/tmp/out.jsonl",
@@ -418,7 +417,8 @@ describe("completion presentation entry", () => {
 					deferredTodos: [{ id: 1, subject: "follow up", reason: "later" }],
 					others: [validDetails],
 				}),
-			),
+				stoppedBy: "parent",
+			}),
 		).toBe(true);
 		expect(
 			isCompletionEntryData(
@@ -576,6 +576,90 @@ describe("completion presentation entry", () => {
 			{ id: "e5", type: "message", message: { role: "toolResult", toolCallId: "call-kept", details: {} } },
 		];
 		expect(visibleCheck?.(completion)).toBe(false);
+
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
+	});
+
+	it("keeps stoppedBy out of NotificationDetails while rendering parent-stop wording in TUI", async () => {
+		const { pi, handlers, entryRenderers } = await boot(true, 1);
+		const msgRendererCall = pi.registerMessageRenderer.mock.calls.find(
+			([type]: unknown[]) => type === "subagent-notification",
+		);
+		const msgRenderer = msgRendererCall?.[1] as (
+			msg: { details?: unknown; content?: unknown },
+			opts: { expanded: boolean },
+			theme: unknown,
+		) => { render(w: number): string[] } | undefined;
+		const entryRenderer = entryRenderers.get(COMPLETION_ENTRY_TYPE)!;
+		const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
+
+		const stoppedDetails: NotificationDetails = {
+			id: "stop-parent-1",
+			description: "parent-stopped-job",
+			status: "stopped",
+			toolUses: 1,
+			turnCount: 1,
+			totalTokens: 100,
+			durationMs: 1000,
+			resultPreview: "",
+		};
+		const userStoppedDetails: NotificationDetails = {
+			...stoppedDetails,
+			id: "stop-user-1",
+			description: "user-stopped-job",
+		};
+		const content = [
+			"<task-notification>",
+			"<task-id>stop-parent-1</task-id>",
+			'<summary>Agent "parent-stopped-job" stopped (stopped by the parent with stop_subagent before completion — output is partial; the task was NOT finished)</summary>',
+			"</task-notification>",
+			"<task-notification>",
+			"<task-id>stop-user-1</task-id>",
+			'<summary>Agent "user-stopped-job" stopped (STOPPED BY THE USER before completion — output is partial; the task was NOT finished)</summary>',
+			"</task-notification>",
+		].join("\n");
+
+		// subagent-notification derives parent vs user stop from XML content without mutating details.
+		const singleRendered = msgRenderer({ details: stoppedDetails, content }, { expanded: false }, theme);
+		expect(singleRendered?.render(120).join("\n")).toContain("stopped by parent (stop_subagent)");
+		const userRendered = msgRenderer({ details: userStoppedDetails, content }, { expanded: false }, theme);
+		expect(userRendered?.render(120).join("\n")).toContain("stopped by user");
+		// Non-string content or content without <task-id> tag handled gracefully.
+		expect(msgRenderer({ details: stoppedDetails, content: undefined }, { expanded: false }, theme)?.render(120).join("\n")).toContain("stopped by user");
+		expect(
+			msgRenderer(
+				{ details: stoppedDetails, content: "stopped by the parent with stop_subagent" },
+				{ expanded: false },
+				theme,
+			)
+				?.render(120)
+				.join("\n"),
+		).toContain("stopped by parent (stop_subagent)");
+		expect(
+			msgRenderer(
+				{ details: stoppedDetails, content: "<task-id>stop-parent-1</task-id> stopped by the parent with stop_subagent" },
+				{ expanded: false },
+				theme,
+			)
+				?.render(120)
+				.join("\n"),
+		).toContain("stopped by parent (stop_subagent)");
+		// Standalone subagents:completion entry with top-level stoppedBy: "parent" renders parent-stop wording.
+		const entryRendered = entryRenderer(
+			{
+				data: {
+					completionId: "c-stop",
+					agentId: "stop-parent-1",
+					summary: "parent-stopped-job: stopped",
+					details: stoppedDetails,
+					stoppedBy: "parent",
+					order: 0,
+				},
+			},
+			{ expanded: false },
+			theme,
+		);
+		expect(entryRendered?.render(120).join("\n")).toContain("stopped by parent (stop_subagent)");
 
 		await handlers.get("session_shutdown")?.({ reason: "quit" });
 	});

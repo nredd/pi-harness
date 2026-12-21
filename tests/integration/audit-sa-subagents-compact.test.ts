@@ -448,6 +448,107 @@ describe("Option B TUI-only and grouping-enabled gating (real Pi host)", () => {
 		}
 	});
 
+	test("stock RPC parent stop keeps legacy subagent-notification details byte-identical (no stoppedBy field)", async () => {
+		stack = await GoalStack.create();
+		const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
+		if (!child) throw new Error("child");
+
+		const childStarted = deferred<void>();
+		const childCompleted = deferred<void>();
+		const holdChild = deferred<void>();
+		let launchedAgentId: string | undefined;
+		const observe: ExtensionFactory = (pi) => {
+			pi.events.on("subagents:failed", () => childCompleted.resolve());
+			pi.on("tool_execution_start", (event) => {
+				if (event.toolName === "stop_subagent") setTimeout(() => holdChild.resolve(), 10);
+			});
+			pi.on("tool_result", (event) => {
+				if (event.toolName === "Agent") {
+					const id = (event.details as { agentId?: string } | undefined)?.agentId;
+					if (id) launchedAgentId = id;
+				}
+			});
+		};
+
+		const cwd = join(stack.home.root, "repo");
+		mkdirSync(cwd, { recursive: true });
+		const sessionManager = SessionManager.inMemory(cwd);
+		const subagentsFactory = await stack.subagents();
+		const routerFactory = stack.router([{ provider: "kid", id: "child" }]);
+		const h = await createHarness({
+			cwd,
+			...stack.prepareModels(),
+			useModelRuntimeStream: true,
+			sessionManager,
+			extensionFactories: [compactToolsExtension, subagentsFactory, routerFactory, observe],
+		});
+		try {
+			child.setResponses([
+				async () => {
+					childStarted.resolve();
+					await holdChild.promise;
+					return fauxAssistantMessage("NEVER-FINISHED");
+				},
+			]);
+
+			h.setResponses([
+				tool("Agent", {
+					subagent_type: "general-purpose",
+					description: "RPC stopped-by-parent job",
+					prompt: "wait forever",
+					model: "kid/child",
+					run_in_background: true,
+				}),
+				async () => {
+					await childStarted.promise;
+					if (!launchedAgentId) throw new Error("missing launchedAgentId");
+					return tool("stop_subagent", { agent_id: launchedAgentId });
+				},
+				async () => {
+					holdChild.resolve();
+					await childCompleted.promise;
+					return fauxAssistantMessage("Stopped background agent.");
+				},
+				fauxAssistantMessage("Noted parent stop."),
+			]);
+
+			const { lines } = await runStockRpc(h, [
+				{
+					message: "launch and stop bg agent",
+					settled: ({ lines: frames }) =>
+						frames.some(
+							(f) =>
+								f.type === "message_end" &&
+								typeof f.message === "object" &&
+								f.message !== null &&
+								(f.message as { role?: string; content?: unknown[] }).role === "assistant" &&
+								JSON.stringify((f.message as { content?: unknown[] }).content).includes("Noted parent stop."),
+						),
+				},
+			]);
+
+			const notificationFrames = lines.filter(
+				(f) =>
+					f.type === "message_end" &&
+					typeof f.message === "object" &&
+					f.message !== null &&
+					(f.message as { customType?: string }).customType === "subagent-notification",
+			);
+			expect(notificationFrames).toHaveLength(1);
+			const msg = (notificationFrames[0] as { message?: { content?: unknown; details?: Record<string, unknown> } })
+				.message;
+			expect(typeof msg?.content).toBe("string");
+			expect(msg?.content).toContain("stopped by the parent with stop_subagent");
+			expect(msg?.details?.status).toBe("stopped");
+			// Legacy JSON/RPC machine payload must not carry TUI-only stoppedBy field.
+			expect("stoppedBy" in (msg?.details ?? {})).toBe(false);
+		} finally {
+			holdChild.resolve();
+			await h.session.dispose();
+			h.cleanup();
+		}
+	});
+
 	test("stock TUI with /compact-tools group off keeps display:true and restores Option B on group on", async () => {
 		stack = await GoalStack.create();
 		const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
