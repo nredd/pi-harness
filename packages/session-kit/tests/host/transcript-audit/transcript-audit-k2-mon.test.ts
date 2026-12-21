@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { registerMon } from "../../session-kit/src/mon/index.ts";
-import { fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
+import { registerMon } from "../../../src/mon/index.ts";
 
 test("real mon overlay keeps synthetic samples out of session and next request", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-k2-mon-", onTestFinished);

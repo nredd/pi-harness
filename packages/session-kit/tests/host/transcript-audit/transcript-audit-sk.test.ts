@@ -2,12 +2,12 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { defaultConfig, FEATURES } from "../../session-kit/src/config.ts";
-import { createSessionKit } from "../../session-kit/src/index.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
+import { defaultConfig, FEATURES } from "../../../src/config.ts";
+import { createSessionKit } from "../../../src/index.ts";
 
 test("real diff overlay is transient across resize and reload", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-sk-overlay-", onTestFinished);

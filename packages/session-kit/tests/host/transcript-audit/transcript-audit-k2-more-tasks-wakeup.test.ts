@@ -1,13 +1,13 @@
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { deferred } from "@nredd/pi-test-lib/deferred";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { WAKEUP_ENQUEUE_EVENT } from "../../session-kit/src/contracts.ts";
-import { register as registerTasks } from "../../session-kit/src/tasks/index.ts";
-import { deferred } from "../src/deferred.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
-import { runStockRpc } from "./stock-rpc-support.ts";
+import { runStockRpc } from "../../../../test-lib/tests/stock-rpc-support.ts";
+import { WAKEUP_ENQUEUE_EVENT } from "../../../src/contracts.ts";
+import { register as registerTasks } from "../../../src/tasks/index.ts";
 import { readSessionFile, runHeadlessMode } from "./transcript-audit-k2-more-support.ts";
 
 test("wakeup outbox ignores invalid, wrong-session, and notify-only payloads without transcript or stderr output", async ({

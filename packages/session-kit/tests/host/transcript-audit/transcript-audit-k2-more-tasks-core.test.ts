@@ -1,14 +1,14 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { toolCall } from "@nredd/pi-test-lib/faux";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { UI_OPEN_EVENT } from "../../session-kit/src/contracts.ts";
-import { register as registerTasks } from "../../session-kit/src/tasks/index.ts";
-import { toolCall } from "../src/faux.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
-import { runStockRpc } from "./stock-rpc-support.ts";
+import { runStockRpc } from "../../../../test-lib/tests/stock-rpc-support.ts";
+import { UI_OPEN_EVENT } from "../../../src/contracts.ts";
+import { register as registerTasks } from "../../../src/tasks/index.ts";
 import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-k2-more-support.ts";
 
 test("tasks startup root-creation failure warns parent in TUI/RPC, stays silent in print/JSON and child sessions", async ({

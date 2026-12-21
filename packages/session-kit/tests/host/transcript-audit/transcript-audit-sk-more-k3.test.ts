@@ -1,16 +1,16 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { deferred } from "@nredd/pi-test-lib/deferred";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { type Clock, realClock } from "../../session-kit/src/clock.ts";
-import { defaultConfig, FEATURES } from "../../session-kit/src/config.ts";
-import { createSessionKit } from "../../session-kit/src/index.ts";
-import { deferred } from "../src/deferred.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
-import { runStockRpc } from "./stock-rpc-support.ts";
-import { kit, QUESTION, repo, seedUsage, tui } from "./transcript-audit-k3-support.ts";
+import { runStockRpc } from "../../../../test-lib/tests/stock-rpc-support.ts";
+import { kit, QUESTION, repo, seedUsage, tui } from "../../../../test-lib/tests/transcript-audit-k3-support.ts";
+import { type Clock, realClock } from "../../../src/clock.ts";
+import { defaultConfig, FEATURES } from "../../../src/config.ts";
+import { createSessionKit } from "../../../src/index.ts";
 
 function capture(append: (text: string) => void) {
 	return ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {

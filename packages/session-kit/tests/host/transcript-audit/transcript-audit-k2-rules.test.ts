@@ -1,13 +1,13 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { toolCall } from "@nredd/pi-test-lib/faux";
+import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { defaultConfig } from "../../session-kit/src/config.ts";
-import { register } from "../../session-kit/src/rules/index.ts";
-import { toolCall } from "../src/faux.ts";
-import { fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
+import { defaultConfig } from "../../../src/config.ts";
+import { register } from "../../../src/rules/index.ts";
 
 test("path rule enters tool result and next request once and replays", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-k2-rules-", onTestFinished);

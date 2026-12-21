@@ -1,12 +1,11 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionAPI, SessionManager } from "@earendil-works/pi-coding-agent";
+import { nextEvent } from "@nredd/pi-test-lib/faux";
+import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { TASKS_QUERY_EVENT } from "../../session-kit/src/contracts.ts";
-import { nextEvent } from "../src/faux.ts";
-import { fauxAssistantMessage, fauxToolCall } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
 import {
 	kit,
 	QUESTION,
@@ -16,7 +15,8 @@ import {
 	runHeadless,
 	runRpc,
 	spyStderr,
-} from "./transcript-audit-k1-support.ts";
+} from "../../../../test-lib/tests/transcript-audit-k1-support.ts";
+import { TASKS_QUERY_EVENT } from "../../../src/contracts.ts";
 
 test("monitor root creation failure warns in root, suppresses in child, and stays out of session/request", async ({
 	onTestFinished,

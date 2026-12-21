@@ -6,8 +6,8 @@ import {
 	runPrintMode,
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
+import { createHarness, fauxAssistantMessage, type Harness } from "@nredd/pi-test-lib/harness";
 import { vi } from "vitest";
-import { createHarness, fauxAssistantMessage, type Harness } from "../src/harness.ts";
 
 export interface CapturedStreams {
 	stdout: string;

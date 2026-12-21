@@ -1,14 +1,14 @@
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { deferred } from "@nredd/pi-test-lib/deferred";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { defaultConfig } from "../../session-kit/src/config.ts";
-import { emitRouterOutcome, queryRouterAdmit } from "../../session-kit/src/router-admit.ts";
-import { register as registerTitles } from "../../session-kit/src/titles/index.ts";
-import { deferred } from "../src/deferred.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
-import { runStockRpc } from "./stock-rpc-support.ts";
+import { runStockRpc } from "../../../../test-lib/tests/stock-rpc-support.ts";
+import { defaultConfig } from "../../../src/config.ts";
+import { emitRouterOutcome, queryRouterAdmit } from "../../../src/router-admit.ts";
+import { register as registerTitles } from "../../../src/titles/index.ts";
 import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-k2-more-support.ts";
 
 const DEFAULT_CONFIG = defaultConfig();
