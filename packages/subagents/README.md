@@ -433,6 +433,8 @@ Expanded, a notice adds `↻3 · 3 tools · 12.4k tokens · 4.1s`, the result pr
 
 A failed agent whose session survived is resumable: a provider or credential error (e.g. a transient `!command` API key failure) ends its turn but keeps the whole transcript. Its collapsed notice reads `✗ desc · resume <id> to continue · ...`, and both the expanded notice and the `<task-notification>` `<summary>` say `transcript intact; resume agent <id> to continue`. A run that failed before it had a session carries no such hint.
 
+**Compact completion presentation (#1899).** When `@nredd/pi-compact-tools` answers the `pi-harness:entry-renderers:v1:query` event at session start, the parent-model `subagent-notification` message is still delivered identically (same payload, `steer`/`triggerTurn`, batching, and consumption bookkeeping) with `display: false`, and one `subagents:completion` custom entry per finished agent carries the presentation data. Its entry renderer forwards the completion into the matching visible `Agent` row (repainting it in place both live and on replay) and returns `undefined` so Pi adds no standalone row or spacer; when no visible `Agent` row exists (scheduled, RPC, workflow, or post-compaction completions), it falls back to rendering the standalone notification block so details are never lost. When compact grouping is unavailable (for example without `compact-tools` or in headless `hasUI: false` runs), `subagent-notification` keeps `display: true` and no `subagents:completion` entries are appended.
+
 ## Default Agent Types
 
 | Type | Tools | Model | Prompt Mode | Description |

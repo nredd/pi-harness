@@ -794,6 +794,15 @@ describe("quiet Agent rows", () => {
 		expect(expanded).toContain("first line");
 		expect(expanded).toContain("second line");
 
+		// Steered forwarded completion also surfaces its result preview when expanded.
+		const steeredReplay: AgentRowLive = {
+			...replayView,
+			getCompletion: () => ({ ...completion, status: "steered", resultPreview: "steered output" }),
+		};
+		expect(new AgentResultView(details, "", true, steeredReplay, theme).render(100).join("\n")).toContain(
+			"steered output",
+		);
+
 		// A live running resumed record takes precedence over an earlier completion.
 		const resumedView: AgentRowLive = {
 			getRecord: () => makeRecord({ status: "running" }),
