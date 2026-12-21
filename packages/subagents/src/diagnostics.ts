@@ -11,8 +11,10 @@
  * sessions never bleed raw stderr before the UI is ready.
  */
 
+/** Severity of a non-fatal diagnostic. */
 export type DiagnosticLevel = "info" | "warning" | "error";
 
+/** Host context used to deliver diagnostics. */
 export interface DiagnosticSink {
 	readonly hasUI: boolean;
 	readonly ui: {
@@ -20,6 +22,7 @@ export interface DiagnosticSink {
 	};
 }
 
+/** Delivery and deduplication options for a diagnostic. */
 export interface DiagnosticOptions {
 	/** Severity level (default: `"warning"`). */
 	level?: DiagnosticLevel;

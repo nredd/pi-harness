@@ -455,6 +455,9 @@ export class AgentResultView implements Component {
 		if (transcript) lines.push(clipRow(transcriptLink(transcript, this.theme), width, "..."));
 
 		const settledCompletion = completion && (!record || TERMINAL.has(record.status)) ? completion : undefined;
+		if (settledCompletion?.error) {
+			lines.push(...wrapTextWithAnsi(this.theme.fg("error", settledCompletion.error), width));
+		}
 		if (settledCompletion?.resumeHint) {
 			lines.push(...wrapTextWithAnsi(this.theme.fg("muted", settledCompletion.resumeHint), width));
 		}
@@ -467,11 +470,7 @@ export class AgentResultView implements Component {
 		const previewText =
 			this.details.status === "completed" || this.details.status === "steered"
 				? this.resultText
-				: settledCompletion &&
-						(settledCompletion.status === "completed" || settledCompletion.status === "steered") &&
-						settledCompletion.resultPreview
-					? settledCompletion.resultPreview
-					: undefined;
+				: settledCompletion?.resultPreview || undefined;
 		if (previewText !== undefined) {
 			const body = previewText.split("\n");
 			for (const line of body.slice(0, EXPANDED_RESULT_LINES)) {
