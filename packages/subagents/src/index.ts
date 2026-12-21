@@ -707,6 +707,50 @@ function narrowAgentDetails(given: unknown): AgentDetails | undefined {
 	return raw as unknown as AgentDetails;
 }
 
+/**
+ * Verify that an `Agent` launch row registered in `completionRouter` is still present in the
+ * retained (post-compaction) session transcript. Boundary compaction can drop an earlier launch
+ * row and rebuild chat via `entry_appended` without firing `session_compact`; checking the
+ * retained branch ensures stale callbacks cannot swallow the standalone completion fallback.
+ */
+function isAgentLaunchRetained(ctx: ExtensionContext | undefined, agentId: string, rowKey: string): boolean {
+	const branch = ctx?.sessionManager?.getBranch?.();
+	if (!Array.isArray(branch) || branch.length === 0) return true;
+	let compactIdx = -1;
+	for (let i = branch.length - 1; i >= 0; i--) {
+		if ((branch[i] as { type?: unknown })?.type === "compaction") {
+			compactIdx = i;
+			break;
+		}
+	}
+	if (compactIdx < 0) return true;
+	const firstKeptId = (branch[compactIdx] as { firstKeptEntryId?: unknown })?.firstKeptEntryId;
+	let startIdx = compactIdx + 1;
+	if (typeof firstKeptId === "string") {
+		const found = branch.findIndex((entry) => (entry as { id?: unknown })?.id === firstKeptId);
+		if (found >= 0) startIdx = found;
+	}
+	for (let i = startIdx; i < branch.length; i++) {
+		const entry = branch[i] as { type?: unknown; message?: unknown };
+		if (entry?.type !== "message") continue;
+		const msg = entry.message as {
+			role?: unknown;
+			toolCallId?: unknown;
+			details?: { agentId?: unknown };
+			content?: unknown;
+		};
+		if (msg?.role === "toolResult" && (msg.toolCallId === rowKey || msg.details?.agentId === agentId)) {
+			return true;
+		}
+		if (msg?.role === "assistant" && Array.isArray(msg.content)) {
+			for (const block of msg.content as Array<{ type?: unknown; id?: unknown }>) {
+				if (block?.type === "toolCall" && block.id === rowKey) return true;
+			}
+		}
+	}
+	return false;
+}
+
 /** Narrow untrusted tool details and compute whether the Agent row is in a failed state. */
 function resolveAgentRowState(
 	given: unknown,
@@ -790,7 +834,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	let isTuiMode = false;
 	let checkGroupingEnabled: (() => boolean) | undefined;
 	let completionSeq = 0;
-	const completionRouter = new CompletionPresentationRouter();
+	const completionRouter = new CompletionPresentationRouter((agentId, rowKey) =>
+		isAgentLaunchRetained(currentCtx, agentId, rowKey),
+	);
 	const canUseCompletionPresentation = (): boolean =>
 		isTuiMode && groupingAvailable && (checkGroupingEnabled?.() ?? true);
 	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, renderOptions, theme) =>

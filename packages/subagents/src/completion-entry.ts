@@ -134,6 +134,26 @@ export class CompletionPresentationRouter {
 	private readonly rows = new Map<string, Map<string, () => void>>();
 	private readonly completions = new Map<string, CompletionEntryData>();
 	private readonly presented = new Set<string>();
+	private readonly isRowRetained?: (agentId: string, rowKey: string) => boolean;
+
+	constructor(isRowRetained?: (agentId: string, rowKey: string) => boolean) {
+		this.isRowRetained = isRowRetained;
+	}
+
+	private retainedRows(agentId: string): Map<string, () => void> | undefined {
+		const targets = this.rows.get(agentId);
+		if (!targets || targets.size === 0) return undefined;
+		if (this.isRowRetained) {
+			for (const rowKey of [...targets.keys()]) {
+				if (!this.isRowRetained(agentId, rowKey)) targets.delete(rowKey);
+			}
+			if (targets.size === 0) {
+				this.rows.delete(agentId);
+				return undefined;
+			}
+		}
+		return targets;
+	}
 
 	/** Record that `details` has a usable `subagents:completion` presentation entry. */
 	markPresented(details: NotificationDetails): void {
@@ -166,7 +186,7 @@ export class CompletionPresentationRouter {
 
 	/** Whether at least one visible `Agent` row is registered for `agentId`. */
 	hasRow(agentId: string): boolean {
-		return (this.rows.get(agentId)?.size ?? 0) > 0;
+		return this.retainedRows(agentId) !== undefined;
 	}
 
 	/**
@@ -175,8 +195,8 @@ export class CompletionPresentationRouter {
 	 * or `false` when no visible row exists (entry renderer paints standalone).
 	 */
 	route(data: CompletionEntryData): boolean {
-		const targets = this.rows.get(data.agentId);
-		if (!targets || targets.size === 0) return false;
+		const targets = this.retainedRows(data.agentId);
+		if (!targets) return false;
 		this.completions.set(data.agentId, data);
 		// Snapshot before invalidating: stock ToolExecutionComponent.invalidate()
 		// synchronously calls renderResult(), which re-registers a fresh callback.

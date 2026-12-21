@@ -502,6 +502,84 @@ describe("completion presentation entry", () => {
 		await handlers.get("session_shutdown")?.({ reason: "quit" });
 	});
 
+	it("renders standalone fallback when boundary compaction drops the Agent launch row without session_compact", async () => {
+		const { pi, handlers, tools, entryRenderers, visibleCheck } = await boot(true, 1);
+		const entryCalls = pi.appendEntry.mock.calls.filter(([t]: unknown[]) => t === COMPLETION_ENTRY_TYPE);
+		const completion = entryCalls[0]![1] as CompletionEntryData;
+		const agentTool = tools.get("Agent") as {
+			renderResult: (result: unknown, opts: unknown, theme: unknown, ctx: unknown) => unknown;
+		};
+		const renderer = entryRenderers.get(COMPLETION_ENTRY_TYPE)!;
+		const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
+
+		// Register visible rows for two tool calls: call-dropped (before compaction) and call-kept (after compaction).
+		const droppedInvalidate = vi.fn();
+		const keptInvalidate = vi.fn();
+		agentTool.renderResult(
+			{ content: [{ type: "text", text: "" }], details: { agentId: completion.agentId, status: "background" } },
+			{ expanded: false, isPartial: false },
+			theme,
+			{ invalidate: droppedInvalidate, toolCallId: "call-dropped", state: {} },
+		);
+
+		// Simulate a boundary compaction entry in sessionManager.getBranch() without firing session_compact.
+		let branch: unknown[] = [
+			{ id: "e1", type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "call-dropped" }] } },
+			{ id: "e2", type: "message", message: { role: "toolResult", toolCallId: "call-dropped", details: { agentId: completion.agentId } } },
+			{ id: "e3", type: "message", message: { role: "user", content: "next" } },
+			{ id: "c1", type: "compaction", firstKeptEntryId: "e3" },
+		];
+		const baseCtx = makeCtx();
+		await handlers.get("session_start")?.({}, {
+			...baseCtx,
+			hasUI: true,
+			mode: "tui",
+			ui: {
+				...baseCtx.ui,
+				onTerminalInput: vi.fn(() => () => {}),
+				addAutocompleteProvider: vi.fn(),
+			},
+			sessionManager: { ...baseCtx.sessionManager, getBranch: () => branch },
+		});
+		// Re-register row after session_start (which clears router) to simulate live row registered before boundary compaction.
+		agentTool.renderResult(
+			{ content: [{ type: "text", text: "" }], details: { agentId: completion.agentId, status: "background" } },
+			{ expanded: false, isPartial: false },
+			theme,
+			{ invalidate: droppedInvalidate, toolCallId: "call-dropped", state: {} },
+		);
+
+		// Because call-dropped is before firstKeptEntryId ("e3"), visibility predicate reports standalone AND renderer draws standalone.
+		expect(visibleCheck?.(completion)).toBe(true);
+		const standalone = renderer({ data: completion }, { expanded: false }, theme);
+		expect(standalone).toBeDefined();
+		expect(droppedInvalidate).not.toHaveBeenCalled();
+
+		// When a launch row IS retained after firstKeptEntryId (via assistant toolCall or toolResult), routing still absorbs.
+		branch = [
+			{ id: "c1", type: "compaction", firstKeptEntryId: "missing-id" },
+			{ id: "e4", type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "call-kept" }] } },
+		];
+		agentTool.renderResult(
+			{ content: [{ type: "text", text: "" }], details: { agentId: completion.agentId, status: "background" } },
+			{ expanded: false, isPartial: false },
+			theme,
+			{ invalidate: keptInvalidate, toolCallId: "call-kept", state: {} },
+		);
+		expect(visibleCheck?.(completion)).toBe(false);
+		expect(renderer({ data: completion }, { expanded: false }, theme)).toBeUndefined();
+		expect(keptInvalidate).toHaveBeenCalledTimes(1);
+
+		// Also retained via toolResult match.
+		branch = [
+			{ id: "c1", type: "compaction", firstKeptEntryId: "e5" },
+			{ id: "e5", type: "message", message: { role: "toolResult", toolCallId: "call-kept", details: {} } },
+		];
+		expect(visibleCheck?.(completion)).toBe(false);
+
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
+	});
+
 	it("answers BLOCK_ROWS_QUERY_EVENT with a joinable predicate for Agent", async () => {
 		const { busHandlers, handlers } = await boot(true, 1);
 		const listener = busHandlers.get(BLOCK_ROWS_QUERY_EVENT);
