@@ -581,8 +581,7 @@ function renderBlockMemberLines(
 	pad: number,
 	runtime: CompactRuntime,
 ): string[] {
-	const base = member.base;
-	if (!base) return [];
+	const base = member.base as ToolRenderers;
 	const baseCtx = member.context;
 	const memberInvalidate = () => {
 		withRuntime(runtime, () => {

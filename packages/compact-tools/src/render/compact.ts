@@ -14,7 +14,6 @@ import {
 	beginTool,
 	detachFrom,
 	isGroupHead,
-	isHiddenMember,
 	isHistoricalCall,
 	memberOf,
 	noteResult,
@@ -419,12 +418,10 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 				const group = activeGroup(member);
 				if (group) {
 					if (isGroupHead(member)) {
-						return new GroupCard(group, theme, context.expanded, context.outputPad, () => context.invalidate?.());
+						return new GroupCard(group, theme, context.expanded, context.outputPad, () => context.invalidate());
 					}
-					if (isHiddenMember(member)) {
-						requestHeadRender(group);
-						return ZERO;
-					}
+					requestHeadRender(group);
+					return ZERO;
 				}
 				return base.renderCall ? base.renderCall(args, theme, context) : ZERO;
 			});
@@ -452,7 +449,7 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 				const hasImage = result.content.some((part) => part.type === "image");
 				const joinable = checkBlockRowJoinable(toolName, context.args ?? member?.args, state, context);
 				const blocked = hasImage || context.isError || !joinable;
-				if (changed || (blocked && member?.group)) {
+				if (changed || blocked) {
 					noteResult(member, hasImage, context.isError || !joinable);
 				}
 
@@ -463,7 +460,7 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 							const active = activeGroup(member);
 							if (active && active.members[0] !== member) requestHeadRender(active);
 						});
-						context.invalidate?.();
+						context.invalidate();
 					};
 					base.renderResult?.(result, options, theme, { ...context, invalidate: memberInvalidate });
 					return ZERO;

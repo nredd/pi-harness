@@ -20,6 +20,7 @@ import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { Type } from "@sinclair/typebox";
 import { afterEach, expect, it } from "vitest";
 import registerCompactTools from "../../src/index.ts";
+import { BLOCK_ROWS_QUERY_EVENT, isBlockRowsQuery } from "../../src/row.ts";
 
 /** A one-pixel PNG, so stock `read` returns an image block. */
 const PIXEL = Buffer.from(
@@ -70,7 +71,7 @@ async function open(scene: Scene = {}): Promise<Stage> {
 		cwd,
 		columns: 100,
 		rows: 50,
-		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls", "Agent"],
+		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls", "Agent", "plan_mode_question"],
 		settings: { hideThinkingBlock: true, terminal: { showImages: false }, ...scene.settings },
 		sessionManager: scene.sessionManager,
 		extensionFactories: [
@@ -218,6 +219,9 @@ it("refreshes a grouped member's synthetic base component through its head inval
 	const stage = await open({
 		factories: [
 			(pi) => {
+				pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+					if (isBlockRowsQuery(query)) query.register("Agent", (ctx) => !ctx.isError);
+				});
 				pi.registerToolRenderer((name, next) => {
 					if (name !== "Agent") return next();
 					const base = next();
@@ -281,6 +285,9 @@ it("documents the extra stock spacer for a grouped custom message on reload", as
 	const stage = await open({
 		factories: [
 			(pi) => {
+				pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+					if (isBlockRowsQuery(query)) query.register("Agent", (ctx) => !ctx.isError);
+				});
 				pi.registerToolRenderer((name, next) =>
 					name !== "Agent"
 						? next()
@@ -327,6 +334,9 @@ it("hidden completion message plus entry renderer forwarding repaints live witho
 	const stage = await open({
 		factories: [
 			(pi) => {
+				pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+					if (isBlockRowsQuery(query)) query.register("Agent", (ctx) => !ctx.isError);
+				});
 				pi.registerTool({
 					name: "Agent",
 					label: "Agent",
@@ -800,4 +810,258 @@ it("cannot see a thinking block the user hides with a click, so the run stays sp
 	host.harness.setResponses([read("c.txt"), silent()]);
 	await continueQuietly(stage);
 	expect(visible(host)).toEqual([" go", " Considering", A, "   ● Read 2 files (b.txt, +1)"]);
+});
+
+/** Helper extension registering a quiet block-row `Agent` tool (matching subagents' contract). */
+function quietAgentFactory(
+	options: { tickText?: () => string; onInvalidate?: (fn: (() => void) | undefined) => void } = {},
+) {
+	return (pi: ExtensionAPI) => {
+		pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+			if (!isBlockRowsQuery(query)) return;
+			query.register("Agent", (ctx) => {
+				if (ctx.isError) return false;
+				const details = ctx.result?.details as { status?: string } | undefined;
+				return details?.status !== "error";
+			});
+		});
+		pi.registerTool({
+			name: "Agent",
+			label: "Agent",
+			description: "Quiet block-row Agent",
+			parameters: Type.Object({
+				task: Type.Optional(Type.String()),
+				fail: Type.Optional(Type.Boolean()),
+			}),
+			execute: async (_id, params) => {
+				const p = params as { task?: string; fail?: boolean };
+				return {
+					content: [{ type: "text", text: p.fail ? "agent failed" : `done ${p.task ?? "work"}` }],
+					details: { status: p.fail ? "error" : "completed" },
+				};
+			},
+			renderShell: "self",
+			renderCall(args, _theme, ctx) {
+				options.onInvalidate?.(ctx.invalidate);
+				const task = (args as { task?: string }).task ?? "work";
+				const extra = options.tickText ? ` · ${options.tickText()}` : "";
+				const line = ctx.expanded ? ` ▾ Explore  ${task}${extra}` : `   ● Explore  ${task}${extra}`;
+				return { render: () => [line], invalidate() {} };
+			},
+			renderResult(result, { expanded }, _theme, ctx) {
+				options.onInvalidate?.(ctx.invalidate);
+				const details = result.details as { status?: string } | undefined;
+				const text = result.content.find((p): p is { type: "text"; text: string } => p.type === "text")?.text ?? "";
+				if (details?.status === "error") {
+					return { render: () => [`   ✕ Explore  ${text}`], invalidate() {} };
+				}
+				if (!expanded) return { render: () => [], invalidate() {} };
+				return { render: () => [`   ${text}`], invalidate() {} };
+			},
+		});
+	};
+}
+
+it("joins group, Agent, group and edit into one block with one blank above and none inside, matching reload", async () => {
+	const stage = await open({ factories: [quietAgentFactory()] });
+	const { host } = stage;
+	host.harness.setResponses([
+		calls(call("read", { path: "a.txt" }), call("read", { path: "b.txt" })),
+		calls(call("Agent", { task: "scan" })),
+		calls(call("read", { path: "c.txt" }), call("edit", { path: "a.txt", oldText: "alpha", newText: "ALPHA" })),
+		turn("DONE"),
+	]);
+	await host.submit("go");
+	expect(transcript(host)).toEqual([
+		"",
+		" go",
+		"",
+		"",
+		"   ● Read 2 files (a.txt, +1)",
+		"   ● Explore  scan",
+		"   ● Edited a.txt · Read c.txt",
+		"",
+		" DONE",
+	]);
+	await expectSameAfterReload(host);
+});
+
+it("detaches a failed Agent with a blank before it and matches reload", async () => {
+	const stage = await open({ factories: [quietAgentFactory()] });
+	const { host } = stage;
+	host.harness.setResponses([
+		read("a.txt"),
+		calls(call("Agent", { task: "broken", fail: true })),
+		read("b.txt"),
+		turn("DONE"),
+	]);
+	await host.submit("go");
+	expect(transcript(host)).toEqual([
+		"",
+		" go",
+		"",
+		"",
+		A,
+		"",
+		"   ● Explore  broken",
+		"   ✕ Explore  agent failed",
+		"",
+		B,
+		"",
+		" DONE",
+	]);
+	await expectSameAfterReload(host);
+});
+
+it("expanded view (ctrl+o) has no blank between block members and one blank after the block, matching reload", async () => {
+	const stage = await open({ factories: [quietAgentFactory()] });
+	const { host } = stage;
+	host.harness.setResponses([read("a.txt"), calls(call("Agent", { task: "scan" })), read("b.txt"), turn("DONE")]);
+	await host.submit("go");
+	host.input("\x0f");
+	await host.settle();
+	const rows = transcript(host);
+	const doneIndex = rows.indexOf(" DONE");
+	expect(doneIndex).toBeGreaterThan(2);
+	// Exactly one blank before DONE, and no blank between the Agent row and the Read b.txt row.
+	expect(rows[doneIndex - 1]).toBe("");
+	expect(rows[doneIndex - 2]).not.toBe("");
+	const agentIndex = rows.findIndex((row) => row.includes("▾ Explore  scan"));
+	expect(agentIndex).toBeGreaterThan(0);
+	expect(rows[agentIndex + 1]).toContain("done scan");
+	expect(rows[agentIndex + 2]).not.toBe("");
+	// Live includes Pi's transient "Tool output: expanded" status line below DONE; reload preserves the block above it.
+	const liveWithoutToast = painted(host).slice(0, -2);
+	expect(await reload(host)).toEqual(liveWithoutToast);
+});
+
+it("ticking Agent inside a block repaints the head and keeps rows in place", async () => {
+	let tickLabel = "tick-1";
+	let tickInvalidate: (() => void) | undefined;
+	const stage = await open({
+		factories: [
+			quietAgentFactory({
+				tickText: () => tickLabel,
+				onInvalidate: (fn) => {
+					tickInvalidate = fn;
+				},
+			}),
+		],
+	});
+	const { host } = stage;
+	host.harness.setResponses([read("a.txt"), calls(call("Agent", { task: "live" })), read("b.txt"), turn("DONE")]);
+	await host.submit("go");
+	expect(transcript(host)).toEqual([
+		"",
+		" go",
+		"",
+		"",
+		"   ● Read a.txt",
+		"   ● Explore  live · tick-1",
+		"   ● Read b.txt",
+		"",
+		" DONE",
+	]);
+	tickLabel = "tick-2";
+	tickInvalidate?.();
+	await host.settle();
+	expect(transcript(host)).toEqual([
+		"",
+		" go",
+		"",
+		"",
+		"   ● Read a.txt",
+		"   ● Explore  live · tick-2",
+		"   ● Read b.txt",
+		"",
+		" DONE",
+	]);
+});
+
+it("keeps a joined block intact at narrow widths and across ctrl+o", async () => {
+	const stage = await open({
+		factories: [quietAgentFactory()],
+	});
+	const { host } = stage;
+	host.resize(30, 40);
+	host.harness.setResponses([read("a.txt"), calls(call("Agent", { task: "scan" })), read("b.txt"), turn("DONE")]);
+	await host.submit("go");
+	const collapsed = transcript(host);
+	const firstRow = collapsed.findIndex((row) => row.includes("Read a.txt"));
+	expect(firstRow).toBeGreaterThan(0);
+	expect(collapsed[firstRow - 1]).toBe("");
+	expect(collapsed[firstRow + 1]).toContain("Explore");
+	expect(collapsed[firstRow + 2]).toContain("Read b.txt");
+	expect(collapsed[firstRow + 3]).toBe("");
+	host.input("\x0f");
+	await host.settle();
+	const expanded = transcript(host);
+	const doneIndex = expanded.indexOf(" DONE");
+	expect(expanded[doneIndex - 1]).toBe("");
+	expect(expanded[doneIndex - 2]).not.toBe("");
+});
+
+it("joins quiet Plan tools into the block and detaches them on error, matching reload", async () => {
+	const stage = await open({
+		factories: [
+			(pi) => {
+				pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+					if (!isBlockRowsQuery(query)) return;
+					query.register("plan_mode_question", (ctx) => !ctx.isError);
+				});
+				pi.registerTool({
+					name: "plan_mode_question",
+					label: "plan_mode_question",
+					description: "Synthetic plan question",
+					parameters: Type.Object({ header: Type.String(), fail: Type.Optional(Type.Boolean()) }),
+					execute: async (_id, params) => {
+						const p = params as { header: string; fail?: boolean };
+						if (p.fail) throw new Error("plan inactive");
+						return { content: [{ type: "text", text: `answered ${p.header}` }], details: {} };
+					},
+					renderShell: "self",
+					renderCall(args, _theme, ctx) {
+						const h = (args as { header: string }).header;
+						return {
+							render: () => [ctx.isError ? `   ✕ plan question · ${h}` : `   ● plan question · ${h}`],
+							invalidate() {},
+						};
+					},
+					renderResult: () => ({ render: () => [], invalidate() {} }),
+				});
+			},
+		],
+	});
+	const { host } = stage;
+	host.harness.setResponses([
+		read("a.txt"),
+		calls(call("plan_mode_question", { header: "Scope" })),
+		read("b.txt"),
+		turn("DONE"),
+	]);
+	await host.submit("go");
+	expect(transcript(host)).toEqual([
+		"",
+		" go",
+		"",
+		"",
+		"   ● Read a.txt",
+		"   ● plan question · Scope",
+		"   ● Read b.txt",
+		"",
+		" DONE",
+	]);
+	await expectSameAfterReload(host);
+});
+
+it("/compact-tools group off disables blocks and restores standalone rows with stock spacers", async () => {
+	const stage = await open({ factories: [quietAgentFactory()] });
+	const { host } = stage;
+	await host.submit("/compact-tools group off");
+	host.harness.setResponses([read("a.txt"), calls(call("Agent", { task: "solo" })), read("b.txt"), turn("DONE")]);
+	await host.submit("go");
+	const rows = transcript(host);
+	const aIdx = rows.indexOf(A);
+	expect(aIdx).toBeGreaterThan(0);
+	expect(rows.slice(aIdx)).toEqual([A, "", "   ● Explore  solo", "", B, "", " DONE"]);
 });
