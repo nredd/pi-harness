@@ -90,12 +90,17 @@ test("per-turn block keeps the real trigger last: plan-mode stale handoff and to
 	]);
 	await probe.host.submit("combo");
 	expect(probe.requests).toHaveLength(3);
+	// inside the tool loop (before agent_end), the per-turn block appears once and tool call/result stay adjacent
+	const second = JSON.parse(probe.requests[1] ?? "{}").messages as Array<{ role: string; content: unknown }>;
+	expect(JSON.stringify(second)).toContain("per-turn-combo-r2");
+	expect(JSON.stringify(second).split("per-turn-combo-r2").length - 1).toBe(1);
+	const secondCallAt = second.findIndex((m) => m.role === "assistant" && JSON.stringify(m).includes("update_steps"));
+	expect(second[secondCallAt + 1]?.role).toBe("toolResult");
+	// settle continuation runs after agent_end cleared the previous request's per-turn block; reminder stays last
 	const third = JSON.parse(probe.requests[2] ?? "{}").messages as Array<{ role: string; content: unknown }>;
 	const last = JSON.stringify(third.at(-1));
 	expect(last).toContain("These steps are still marked");
-	expect(last).not.toContain("per-turn-combo-r2");
-	expect(JSON.stringify(third)).toContain("per-turn-combo-r2");
-	expect(JSON.stringify(third).split("per-turn-combo-r2").length - 1).toBe(1);
+	expect(JSON.stringify(third)).not.toContain("per-turn-combo-r2");
 	// tool call and its result stay adjacent
 	const callAt = third.findIndex((m) => m.role === "assistant" && JSON.stringify(m).includes("update_steps"));
 	expect(third[callAt + 1]?.role).toBe("toolResult");
