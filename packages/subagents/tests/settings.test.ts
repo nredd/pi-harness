@@ -1112,6 +1112,19 @@ describe("settings persistence", () => {
 			expect(JSON.parse(readFileSync(projectFile(), "utf-8"))).toEqual(snapshot);
 		});
 
+		it("defaults cwd to process.cwd() when omitted", () => {
+			const prevCwd = process.cwd();
+			process.chdir(projectDir);
+			try {
+				const emit = vi.fn();
+				const toast = saveAndEmitChanged({ maxConcurrent: 4 }, "Max concurrency set to 4", emit);
+				expect(toast).toEqual({ message: "Max concurrency set to 4", level: "info" });
+				expect(JSON.parse(readFileSync(projectFile(), "utf-8"))).toEqual({ maxConcurrent: 4 });
+			} finally {
+				process.chdir(prevCwd);
+			}
+		});
+
 		it("emits with persisted=false and returns warning toast on save failure", () => {
 			const filePosingAsCwd = join(projectDir, "not-a-directory");
 			writeFileSync(filePosingAsCwd, "");
