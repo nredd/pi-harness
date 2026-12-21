@@ -205,6 +205,33 @@ describe("router inspector", () => {
 		h.events.off("pi-harness:inspector:v1:open", listener);
 		await expect(h.status(ctx, "refresh")).rejects.toThrow("offline");
 	});
+
+	it("notifies directly on unclaimed refresh completion without re-opening the inspector", async () => {
+		const profile: Profile = { id: "new", name: "New", chain: [{ provider: "anthropic", id: "sonnet" }] };
+		const h = await harness(false, [profile]);
+		const opened: Array<{ title: string }> = [];
+		const notify = vi.fn();
+		h.events.on("pi-harness:inspector:v1:open", (report) => {
+			opened.push({ title: (report as { title: string }).title });
+		});
+		const ctx = {
+			hasUI: true,
+			ui: { notify },
+			scopedModels: [],
+			modelRegistry: { getAll: () => [] },
+			sessionManager: { getSessionFile: () => "session-unclaimed" },
+		} as unknown as ExtensionCommandContext;
+		vi.spyOn(h.usage, "get").mockResolvedValue({
+			provider: "anthropic",
+			status: "available",
+			windows: [],
+			retrievedAt: T0,
+			expiresAt: T0 + 60_000,
+		});
+		await h.status(ctx, "refresh");
+		expect(opened).toEqual([{ title: "Router refresh" }]);
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("router/new"), "info");
+	});
 });
 
 describe("router usage RPC", () => {
