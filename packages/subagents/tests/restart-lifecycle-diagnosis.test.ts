@@ -862,7 +862,7 @@ it("refuses a fresh transcript whose resume start was never journaled, from anot
 			throw new Error("journal truncated");
 		return append(customType, data);
 	});
-	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+	const errors = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 	h.setResponses([toolCalls(spawn("resume foreground", { resume: id, run_in_background: false })), answer("DONE")]);
 	const old = h.session.prompt("resume into tool barrier");
 	await hold.entered;

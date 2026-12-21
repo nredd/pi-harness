@@ -1927,7 +1927,7 @@ describe("AgentManager — abort() state machine", () => {
 	});
 
 	it("keeps stopping a queued agent when onQueuedStop throws", () => {
-		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		const errors = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		manager = new AgentManager(undefined, 1, undefined, undefined, undefined, undefined, undefined, undefined, () => {
 			throw new Error("listener");
 		});
