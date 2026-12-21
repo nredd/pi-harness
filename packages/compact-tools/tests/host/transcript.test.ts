@@ -19,8 +19,10 @@ import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-tes
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { Type } from "@sinclair/typebox";
 import { afterEach, expect, it } from "vitest";
+import { setMemberSuspended } from "../../src/grouping.ts";
 import registerCompactTools from "../../src/index.ts";
 import { BLOCK_ROWS_QUERY_EVENT, isBlockRowsQuery } from "../../src/row.ts";
+import { type CompactRuntime, currentRuntime, withRuntime } from "../../src/runtime.ts";
 
 /** A one-pixel PNG, so stock `read` returns an image block. */
 const PIXEL = Buffer.from(
@@ -814,7 +816,11 @@ it("cannot see a thinking block the user hides with a click, so the run stays sp
 
 /** Helper extension registering a quiet block-row `Agent` tool (matching subagents' contract). */
 function quietAgentFactory(
-	options: { tickText?: () => string; onInvalidate?: (fn: (() => void) | undefined) => void } = {},
+	options: {
+		tickText?: () => string;
+		onInvalidate?: (fn: (() => void) | undefined) => void;
+		onRuntime?: (runtime: CompactRuntime) => void;
+	} = {},
 ) {
 	return (pi: ExtensionAPI) => {
 		pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
@@ -842,6 +848,7 @@ function quietAgentFactory(
 			},
 			renderShell: "self",
 			renderCall(args, _theme, ctx) {
+				options.onRuntime?.(currentRuntime());
 				options.onInvalidate?.(ctx.invalidate);
 				const task = (args as { task?: string }).task ?? "work";
 				const extra = options.tickText ? ` · ${options.tickText()}` : "";
@@ -1087,6 +1094,56 @@ it("ticking Agent inside a block repaints the head and keeps rows in place", asy
 		"",
 		" DONE",
 	]);
+});
+
+it("repaints the active head behind a suspended member and after it rejoins", async () => {
+	let runtime: CompactRuntime | undefined;
+	let tickLabel = "tick-1";
+	let tickInvalidate: (() => void) | undefined;
+	const stage = await open({
+		factories: [
+			quietAgentFactory({
+				tickText: () => tickLabel,
+				onInvalidate: (fn) => {
+					tickInvalidate = fn;
+				},
+				onRuntime: (value) => {
+					runtime = value;
+				},
+			}),
+		],
+	});
+	const { host } = stage;
+	host.harness.setResponses([
+		read("a.txt"),
+		read("b.txt"),
+		read("c.txt"),
+		calls(call("Agent", { task: "live" })),
+		turn("DONE"),
+	]);
+	await host.submit("go");
+	expect(runtime).toBeDefined();
+	const activeRuntime = runtime as CompactRuntime;
+	const suspended = [...activeRuntime.members.values()].find(
+		(member) => (member.args as { path?: string }).path === "b.txt",
+	);
+	expect(suspended).toBeDefined();
+	withRuntime(activeRuntime, () => setMemberSuspended(suspended, true));
+	await host.settle();
+	const before = transcript(host);
+	expect(before.some((line) => line.includes("tick-1"))).toBe(true);
+	tickLabel = "tick-2";
+	tickInvalidate?.();
+	await host.settle();
+	expect(transcript(host)).toEqual(before.map((line) => line.replace("tick-1", "tick-2")));
+	withRuntime(activeRuntime, () => setMemberSuspended(suspended, false));
+	await host.settle();
+	const rejoined = transcript(host);
+	expect(rejoined.some((line) => line.includes("tick-2"))).toBe(true);
+	tickLabel = "tick-3";
+	tickInvalidate?.();
+	await host.settle();
+	expect(transcript(host)).toEqual(rejoined.map((line) => line.replace("tick-2", "tick-3")));
 });
 
 it("keeps a joined block intact at narrow widths and across ctrl+o", async () => {
