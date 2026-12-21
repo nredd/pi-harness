@@ -49,8 +49,9 @@ test("real web empty search diagnostics stay out of the next request", async ({ 
 		const file = manager.getSessionFile();
 		if (!file) throw new Error("session file missing");
 		const persisted = readFileSync(file, "utf8");
-		expect(persisted).toContain("curator-config");
-		expect(outgoing).toContain("Curator disabled");
+		expect(persisted).not.toContain("curator-config");
+		expect(persisted).not.toContain("Curator disabled");
+		expect(outgoing).not.toContain("Curator disabled");
 		for (const diagnostic of ["No stored search results", "invalid-synthetic-option"]) {
 			expect(persisted).not.toContain(diagnostic);
 			expect(outgoing).not.toContain(diagnostic);
@@ -102,7 +103,7 @@ test("real web empty search diagnostics stay out of the next request", async ({ 
 		}
 		await streaming;
 		expect(streamingRequest).not.toContain("Curator enabled");
-		expect(readFileSync(file, "utf8")).toContain("Curator enabled");
+		expect(readFileSync(file, "utf8")).not.toContain("Curator enabled");
 		expect(host.viewport().join("\n")).toContain("Curator enabled");
 		let afterStreaming = "";
 		host.harness.setResponses([
@@ -112,9 +113,9 @@ test("real web empty search diagnostics stay out of the next request", async ({ 
 			},
 		]);
 		await host.submit("synthetic post-stream question");
-		expect(afterStreaming).toContain("Curator enabled");
+		expect(afterStreaming).not.toContain("Curator enabled");
 		await host.harness.session.reload();
-		expect(JSON.stringify(manager.getBranch())).toContain("Curator enabled");
+		expect(JSON.stringify(manager.getBranch())).not.toContain("Curator enabled");
 	} finally {
 		await host.dispose();
 	}

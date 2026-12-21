@@ -2719,7 +2719,13 @@ export default function (pi: ExtensionAPI) {
 						: newWorkflow === "auto-summary"
 							? `Auto-summary enabled — ${toolNames.webSearch} will generate a summary without opening the curator`
 							: `Curator enabled — ${toolNames.webSearch} will open curator and auto-generate a summary draft`;
-				if (openInspector(pi, ctx, { title: "Curator settings", body: label })) return;
+				const isInteractiveTui = ctx.hasUI && (ctx as { mode?: string }).mode !== "rpc";
+				if (isInteractiveTui) {
+					if (!openInspector(pi, ctx, { title: "Curator settings", body: label })) {
+						ctx.ui.notify(label, "info");
+					}
+					return;
+				}
 				pi.sendMessage(
 					{
 						customType: "curator-config",

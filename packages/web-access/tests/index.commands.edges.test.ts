@@ -358,7 +358,7 @@ test("curator and google reports use the inspector while retaining RPC and headl
 		details: { available: true, email: "me@example.test" },
 	});
 	expect(fake.messages.at(-1)?.options.triggerTurn).toBe(true);
-	for (const mode of ["rpc", "print"]) {
+	for (const mode of ["rpc", "print", "json"]) {
 		const ctx = makeCtx({ mode, hasUI: mode === "rpc" });
 		await fake.commands.get("google-account").handler("", ctx);
 		expect(sent(fake)).toMatchObject({ customType: "google-account", display: true });
@@ -367,6 +367,11 @@ test("curator and google reports use the inspector while retaining RPC and headl
 		await fake.commands.get("curator").handler("unknown", ctx);
 		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Unknown option"), "error");
 	}
+	const unclaimed = await setup({});
+	const unclaimedTui = makeCtx({ mode: "tui", hasUI: true });
+	await unclaimed.fake.commands.get("curator").handler("off", unclaimedTui);
+	expect(unclaimedTui.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Curator disabled"), "info");
+	expect(unclaimed.fake.messages).toHaveLength(0);
 });
 
 test("/google-account reports each Gemini Web state", async () => {
