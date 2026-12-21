@@ -54,6 +54,16 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 		waiting.delete(owner);
 	};
 
+	const detach = (target: Live): void => {
+		if (live === target) live = undefined;
+	};
+
+	const closeLive = (target: Live): void => {
+		detach(target);
+		target.closeRequested = true;
+		target.done?.();
+	};
+
 	const open = (payload: InspectorOpenPayload): void => {
 		const host = ctx;
 		if (!host?.hasUI || host.mode !== "tui") return;
@@ -78,8 +88,7 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 			close() {
 				const current = live;
 				if (!current || current.owner !== owner) return;
-				if (current.done) current.done();
-				else current.closeRequested = true;
+				closeLive(current);
 			},
 			closed,
 		};
@@ -113,7 +122,7 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 						theme,
 						rows: () => tui.terminal.rows,
 						requestRender: () => tui.requestRender(),
-						onClose: () => done(),
+						onClose: () => closeLive(current),
 						onCopy: copy,
 					});
 					if (current.closeRequested) queueMicrotask(() => done());
@@ -123,8 +132,7 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 			)
 			.catch(() => undefined)
 			.finally(() => {
-				// open() cannot replace the live overlay before this finalizer clears it.
-				live = undefined;
+				detach(current);
 				current.done = undefined;
 				current.finish(current.owner);
 			});
@@ -134,7 +142,7 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 		ctx = context;
 	});
 	pi.on("session_shutdown", () => {
-		live?.done?.();
+		if (live) closeLive(live);
 		ctx = undefined;
 	});
 	pi.events.on(INSPECTOR_OPEN_EVENT, (payload) => {

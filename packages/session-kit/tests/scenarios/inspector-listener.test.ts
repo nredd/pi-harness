@@ -78,3 +78,146 @@ it("releases the handle after the host rejects an overlay", async () => {
 	expect(custom).toHaveBeenCalledOnce();
 	expect(host.bus.errors).toEqual([]);
 });
+
+it("reopening after pre-mount close() opens a fresh overlay without closing it", async () => {
+	const host = createRecordingPi();
+	const overlays: ReturnType<typeof deferred<void>>[] = [];
+	const mounts: Parameters<ExtensionUIContext["custom"]>[0][] = [];
+	const custom: ExtensionUIContext["custom"] = (factory) => {
+		const d = deferred<void>();
+		overlays.push(d);
+		mounts.push(factory);
+		return d.promise as never;
+	};
+	const ctx = { hasUI: true, mode: "tui", ui: { custom } } as unknown as ExtensionContext;
+	register(host.pi, async () => {});
+	await host.dispatch("session_start", {}, ctx);
+	let first: InspectorHandle | undefined;
+	host.pi.events.emit(INSPECTOR_OPEN_EVENT, {
+		version: 1,
+		title: "first",
+		body: "first body",
+		claim: (value: InspectorHandle) => {
+			first = value;
+		},
+	});
+	if (!first) throw new Error("first inspector was not claimed");
+	first.close();
+	let second: InspectorHandle | undefined;
+	host.pi.events.emit(INSPECTOR_OPEN_EVENT, {
+		version: 1,
+		title: "second",
+		body: "second body",
+		claim: (value: InspectorHandle) => {
+			second = value;
+		},
+	});
+	if (!second) throw new Error("second inspector was not claimed");
+	expect(mounts).toHaveLength(2);
+	let secondClosed = false;
+	void second.closed.then(() => {
+		secondClosed = true;
+	});
+	const theme = { fg: (_color: string, text: string) => text } as Theme;
+	const done1 = vi.fn(() => overlays[0]?.resolve());
+	const done2 = vi.fn(() => overlays[1]?.resolve());
+	mounts[0]?.({ terminal: { rows: 12 }, requestRender: vi.fn() } as never, theme, {} as never, done1);
+	const view2 = mounts[1]?.({ terminal: { rows: 12 }, requestRender: vi.fn() } as never, theme, {} as never, done2);
+	if (!view2 || view2 instanceof Promise) throw new Error("unexpected mount2");
+	await first.closed;
+	await Promise.resolve();
+	expect(done1).toHaveBeenCalledOnce();
+	expect(done2).not.toHaveBeenCalled();
+	expect(secondClosed).toBe(false);
+	expect(view2.render(80).join("\n")).toContain("second body");
+	second.close();
+	await second.closed;
+	expect(done2).toHaveBeenCalledOnce();
+	expect(host.bus.errors).toEqual([]);
+});
+
+it("synchronous reopen after Esc/q onClose keeps the new overlay open", async () => {
+	const host = createRecordingPi();
+	const overlays: ReturnType<typeof deferred<void>>[] = [];
+	const dones: ReturnType<typeof vi.fn>[] = [];
+	const views: { handleInput?: (data: string) => void; render: (w: number) => readonly string[] }[] = [];
+	const theme = { fg: (_color: string, text: string) => text } as Theme;
+	const custom: ExtensionUIContext["custom"] = (factory) => {
+		const d = deferred<void>();
+		overlays.push(d);
+		const done = vi.fn(() => d.resolve());
+		dones.push(done);
+		const view = factory({ terminal: { rows: 12 }, requestRender: vi.fn() } as never, theme, {} as never, done);
+		if (view instanceof Promise) throw new Error("unexpected async mount");
+		views.push(view);
+		return d.promise as never;
+	};
+	const ctx = { hasUI: true, mode: "tui", ui: { custom } } as unknown as ExtensionContext;
+	register(host.pi, async () => {});
+	await host.dispatch("session_start", {}, ctx);
+	let first: InspectorHandle | undefined;
+	host.pi.events.emit(INSPECTOR_OPEN_EVENT, {
+		version: 1,
+		title: "first",
+		body: "first body",
+		claim: (value: InspectorHandle) => {
+			first = value;
+		},
+	});
+	if (!first) throw new Error("first inspector was not claimed");
+	// Press 'q' to trigger onClose, then synchronously reopen before custom()'s .finally() runs.
+	views[0]?.handleInput?.("q");
+	let second: InspectorHandle | undefined;
+	host.pi.events.emit(INSPECTOR_OPEN_EVENT, {
+		version: 1,
+		title: "second",
+		body: "second body",
+		claim: (value: InspectorHandle) => {
+			second = value;
+		},
+	});
+	if (!second) throw new Error("second inspector was not claimed");
+	let secondClosed = false;
+	void second.closed.then(() => {
+		secondClosed = true;
+	});
+	await first.closed;
+	await Promise.resolve();
+	expect(views).toHaveLength(2);
+	expect(secondClosed).toBe(false);
+	expect(dones[1]).not.toHaveBeenCalled();
+	second.close();
+	await second.closed;
+	expect(dones[1]).toHaveBeenCalledOnce();
+});
+
+it("closes a late-mounting overlay when session_shutdown fires before mount", async () => {
+	const host = createRecordingPi();
+	const overlay = deferred<void>();
+	let mount: Parameters<ExtensionUIContext["custom"]>[0] | undefined;
+	const custom: ExtensionUIContext["custom"] = (factory) => {
+		mount = factory;
+		return overlay.promise as never;
+	};
+	const ctx = { hasUI: true, mode: "tui", ui: { custom } } as unknown as ExtensionContext;
+	register(host.pi, async () => {});
+	await host.dispatch("session_start", {}, ctx);
+	let handle: InspectorHandle | undefined;
+	host.pi.events.emit(INSPECTOR_OPEN_EVENT, {
+		version: 1,
+		title: "late",
+		body: "late body",
+		claim: (value: InspectorHandle) => {
+			handle = value;
+		},
+	});
+	if (!handle || !mount) throw new Error("inspector was not claimed");
+	await host.dispatch("session_shutdown", {}, ctx);
+	const done = vi.fn(() => overlay.resolve());
+	const theme = { fg: (_color: string, text: string) => text } as Theme;
+	mount({ terminal: { rows: 12 }, requestRender: vi.fn() } as never, theme, {} as never, done);
+	await Promise.resolve();
+	await handle.closed;
+	expect(done).toHaveBeenCalledOnce();
+	expect(host.bus.errors).toEqual([]);
+});

@@ -200,3 +200,24 @@ it("close() from the emitter unmounts and returns focus", async () => {
 	await fixture.requireHost().settle();
 	expectClean("MARKER");
 });
+
+it("synchronous reopen after close() keeps the new overlay open", async () => {
+	const rig = await start();
+	const first = await open(rig, { title: "First", body: "FIRST-BODY" });
+	first.close();
+	const second = openInspector(rig.pi, rig.ctx(), { title: "Second", body: "SECOND-BODY" });
+	if (!second) throw new Error("second open was not claimed");
+	let secondClosed = false;
+	void second.closed.then(() => {
+		secondClosed = true;
+	});
+	await first.closed;
+	await fixture.requireHost().settle();
+	expect(secondClosed).toBe(false);
+	expect(screen()).toContain("Second");
+	expect(screen()).toContain("SECOND-BODY");
+	second.close();
+	await second.closed;
+	await fixture.requireHost().settle();
+	expectClean("SECOND-BODY");
+});
