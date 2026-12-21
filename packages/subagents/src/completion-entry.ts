@@ -17,9 +17,11 @@ export const COMPLETION_ENTRY_TYPE = "subagents:completion";
 export interface CompletionEntryData {
 	/** Shared by every entry of one delivered batch. */
 	completionId: string;
+	/** Identity of the finished agent. */
 	agentId: string;
 	/** One line: `description: status`. */
 	summary: string;
+	/** Notification payload for this completion. */
 	details: NotificationDetails;
 	/** TUI-only stopper metadata; absent from the legacy JSON/RPC `NotificationDetails` payload. */
 	stoppedBy?: AgentRecord["stoppedBy"];
@@ -127,6 +129,10 @@ export function isCompletionEntryData(value: unknown): value is CompletionEntryD
 	);
 }
 
+function completionFingerprint(d: NotificationDetails): string {
+	return `${d.id}\0${d.status}\0${d.durationMs}\0${d.totalTokens}\0${d.turnCount}\0${d.toolUses}`;
+}
+
 /**
  * Tracks visible `Agent` tool rows and completion entries forwarded into them.
  *
@@ -136,10 +142,6 @@ export function isCompletionEntryData(value: unknown): value is CompletionEntryD
  *   renderer returns `undefined` so stock Pi adds no entry row and no Spacer.
  * - Otherwise, the entry renderer falls back to a standalone notification block.
  */
-function completionFingerprint(d: NotificationDetails): string {
-	return `${d.id}\0${d.status}\0${d.durationMs}\0${d.totalTokens}\0${d.turnCount}\0${d.toolUses}`;
-}
-
 export class CompletionPresentationRouter {
 	private readonly rows = new Map<string, Map<string, () => void>>();
 	private readonly completions = new Map<string, CompletionEntryData>();
