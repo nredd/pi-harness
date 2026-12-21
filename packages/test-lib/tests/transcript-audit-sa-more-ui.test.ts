@@ -115,6 +115,8 @@ test("subagents S10 + S17: /agents menu -> Settings submenu toggles setting and 
 	const stack = await GoalStack.create();
 	const cwd = join(stack.home.root, "repo");
 	mkdirSync(cwd, { recursive: true });
+	const prevCwd = process.cwd();
+	process.chdir(cwd);
 	const manager = SessionManager.create(cwd, join(stack.home.root, "sessions"));
 	const host = await createInteractiveHarness({
 		cwd,
@@ -179,6 +181,7 @@ test("subagents S10 + S17: /agents menu -> Settings submenu toggles setting and 
 		expect(requests[0]).not.toContain("Create new agent");
 		expect(requests[0]).not.toContain("Scope models enabled");
 	} finally {
+		process.chdir(prevCwd);
 		await host.dispose();
 		await stack.cleanup();
 	}

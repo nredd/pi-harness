@@ -110,11 +110,7 @@ test("todo T7 + T15 with real plan-mode: plan active suppresses settle reminder;
 		sessionManager: manager,
 		initialActiveToolNames: ["update_steps", "plan_mode_question", "plan_mode_complete"],
 		allowedToolNames: ["update_steps", "plan_mode_question", "plan_mode_complete"],
-		extensionFactories: [
-			(pi) => planMode(pi, { readSettings: async () => ({ kind: "missing" }) }),
-			steps,
-			emitBridge,
-		],
+		extensionFactories: [(pi) => planMode(pi, { readSettings: async () => ({ kind: "missing" }) }), steps, emitBridge],
 	});
 	const requests: string[] = [];
 	try {

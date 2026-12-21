@@ -92,9 +92,7 @@ test("subagents S1 + S5 in stock RPC: Agent persists and enters next request; se
 		// S5: setStatus frame emitted in RPC; callback-form setWidget("agents") is dropped by stock RPC.
 		const uiRequests = output.lines.filter((line) => line.type === "extension_ui_request");
 		expect(
-			uiRequests.some(
-				(line) => line.method === "setStatus" && String(line.statusText ?? "").includes("running"),
-			),
+			uiRequests.some((line) => line.method === "setStatus" && String(line.statusText ?? "").includes("running")),
 		).toBe(true);
 		expect(uiRequests.some((line) => line.method === "setWidget" && line.widgetKey === "agents")).toBe(false);
 	} finally {
