@@ -1758,19 +1758,55 @@ function matchesPerTurnIdentity(candidate: PerTurnTriggerMessage, trigger: PerTu
 	return candidate.timestamp === trigger.timestamp;
 }
 
-function countVisibleSessionMessages(ctx: {
-	sessionManager?: { buildSessionProjection?: () => { messages: ReadonlyArray<{ role: string }> } };
-}): number | null {
+type SessionMessageLike = { role: string; timestamp?: number; customType?: string };
+
+// Visible position of the run trigger plus the surviving message just before it.
+// The predecessor was already persisted, so its role, type and timestamp are
+// stable across later context hooks; the absolute index is not.
+type PerTurnTriggerAnchor = { index: number; predecessor: PerTurnTriggerMessage | null };
+
+function captureTriggerAnchor(ctx: {
+	sessionManager?: { buildSessionProjection?: () => { messages: ReadonlyArray<SessionMessageLike> } };
+}): PerTurnTriggerAnchor | null {
 	const messages = ctx.sessionManager?.buildSessionProjection?.().messages;
 	if (!messages) return null;
-	return messages.filter((message) => message.role !== "system").length;
+	const visible = messages.filter((message) => message.role !== "system");
+	const last = visible.at(-1);
+	return {
+		index: visible.length,
+		predecessor: last ? { role: last.role, timestamp: last.timestamp, customType: last.customType } : null,
+	};
+}
+
+// Where the trigger should sit now: right after its surviving predecessor, so
+// messages an earlier hook inserted ahead of it cannot shift the expectation.
+function expectedTriggerIndex(
+	messages: readonly PerTurnTriggerMessage[],
+	anchor: PerTurnTriggerAnchor | null,
+): number | null {
+	if (anchor === null) return null;
+	const { predecessor } = anchor;
+	if (predecessor === null) return anchor.index;
+	for (let i = messages.length - 1; i >= 0; i -= 1) {
+		const candidate = messages[i];
+		if (
+			candidate !== undefined &&
+			candidate.role === predecessor.role &&
+			candidate.timestamp === predecessor.timestamp &&
+			candidate.customType === predecessor.customType
+		) {
+			return i + 1;
+		}
+	}
+	return anchor.index;
 }
 
 function findPerTurnTriggerIndex(
 	messages: readonly PerTurnTriggerMessage[],
 	trigger: PerTurnTriggerMessage,
-	expectedIndex: number | null,
+	anchor: PerTurnTriggerAnchor | null,
 ): number {
+	const expectedIndex = expectedTriggerIndex(messages, anchor);
 	const triggerContent = JSON.stringify(trigger.content);
 	const identity: number[] = [];
 	for (const [i, candidate] of messages.entries()) if (matchesPerTurnIdentity(candidate, trigger)) identity.push(i);
@@ -1811,13 +1847,13 @@ export default function (pi: ExtensionAPI) {
 	// second one, so a persisted per-turn block goes stale and duplicates.
 	let perTurnBlock: string | null = null;
 	let perTurnAwaitingTrigger = false;
-	let perTurnTriggerIndex: number | null = null;
+	let perTurnTriggerAnchor: PerTurnTriggerAnchor | null = null;
 	let perTurnTriggerMessage: PerTurnTriggerMessage | null = null;
 
 	const clearPerTurnState = () => {
 		perTurnBlock = null;
 		perTurnAwaitingTrigger = false;
-		perTurnTriggerIndex = null;
+		perTurnTriggerAnchor = null;
 		perTurnTriggerMessage = null;
 	};
 
@@ -2046,7 +2082,7 @@ export default function (pi: ExtensionAPI) {
 		if (message.role === "system") return;
 		perTurnAwaitingTrigger = false;
 		perTurnTriggerMessage = message;
-		perTurnTriggerIndex = countVisibleSessionMessages(ctx);
+		perTurnTriggerAnchor = captureTriggerAnchor(ctx);
 	});
 
 	// --- Per-turn mode: send the current block with each request, never persist it ---
@@ -2059,7 +2095,11 @@ export default function (pi: ExtensionAPI) {
 		if (perTurnBlock === null || perTurnTriggerMessage === null) return undefined;
 		const block = { role: "user", content: perTurnBlock, timestamp: Date.now() };
 		const messages = [...event.messages];
-		const at = findPerTurnTriggerIndex(messages as PerTurnTriggerMessage[], perTurnTriggerMessage, perTurnTriggerIndex);
+		const at = findPerTurnTriggerIndex(
+			messages as PerTurnTriggerMessage[],
+			perTurnTriggerMessage,
+			perTurnTriggerAnchor,
+		);
 		if (at < 0) return undefined;
 		messages.splice(at, 0, block as never);
 		return { messages };

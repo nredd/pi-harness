@@ -253,6 +253,40 @@ describe("memory per-turn block trigger anchoring (real host)", () => {
 		expect(messageText(turn2[0])).toBe("check alpha");
 	});
 
+	test("anchors before the current custom trigger when an earlier hook prepends messages ahead of an older matching custom turn", async ({
+		onTestFinished,
+	}) => {
+		const { harness, seenRequests } = await setupPerTurnHost(onTestFinished, {
+			beforeMemoryFactories: [
+				(pi) => {
+					pi.on("context", (event) => {
+						const now = Date.now();
+						const prefix = [0, 1].map((n) => ({
+							role: "user" as const,
+							content: `prepended ${n}`,
+							timestamp: now + n,
+						}));
+						return { messages: [...prefix, ...event.messages] };
+					});
+				},
+			],
+		});
+		harness.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
+		await harness.session.sendCustomMessage(
+			{ customType: "custom-trigger", content: "old alpha", display: false },
+			{ triggerTurn: true },
+		);
+		await harness.session.sendCustomMessage(
+			{ customType: "custom-trigger", content: "check alpha", display: false },
+			{ triggerTurn: true },
+		);
+		const turn2 = seenRequests[1] ?? [];
+		expect(turn2.map((m) => m.role)).toEqual(["user", "user", "custom", "assistant", "user", "custom"]);
+		expect(isPerTurnMemoryMessage(turn2[4])).toBe(true);
+		expect(messageText(turn2[5])).toBe("check alpha");
+		expect(turn2.flatMap((m, i) => (isPerTurnMemoryMessage(m) ? [i] : []))).toEqual([4]);
+	});
+
 	test("preserves trailing Todo-style reminder placement while anchoring directly before the trigger", async ({
 		onTestFinished,
 	}) => {
