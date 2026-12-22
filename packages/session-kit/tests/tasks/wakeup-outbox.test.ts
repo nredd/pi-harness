@@ -228,10 +228,16 @@ describe("WakeupOutbox", () => {
 		expect(diagnostic).toHaveBeenCalledTimes(5);
 		outbox.enqueue({ ...makeNotice(), priority: {} } as unknown as WakeupNotice);
 		expect(diagnostic).toHaveBeenCalledTimes(6);
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("priority=<invalid>"));
 		outbox.setInTurn(false);
 		expect(sendMessage).toHaveBeenCalledOnce();
 		expect(sendMessage.mock.calls[0]?.[0]?.content).toContain("valid wakeup");
+		outbox.setInTurn(true);
+		outbox.enqueue(makeNotice({ priority: "normal" }));
+		outbox.enqueue(makeNotice({ priority: "high" }));
 		outbox.unbind();
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("priority=normal"));
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("priority=high"));
 	});
 
 	it("refuses a direct enqueue with an invalid timestamp and reports it", () => {

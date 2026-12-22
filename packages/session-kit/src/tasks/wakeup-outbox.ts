@@ -53,7 +53,9 @@ function describeRejected(value: unknown): string {
 			? n.kind
 			: "<invalid>";
 	const timestamp = isValidTimestamp(n.timestamp) ? String(n.timestamp) : "<invalid>";
-	return `sender=${field(n.senderId)} kind=${kind} session=${field(n.sessionId)} timestamp=${timestamp}\n${field(n.content)}`;
+	const priority =
+		n.priority === undefined ? "normal" : n.priority === "normal" || n.priority === "high" ? n.priority : "<invalid>";
+	return `sender=${field(n.senderId)} kind=${kind} priority=${priority} session=${field(n.sessionId)} timestamp=${timestamp}\n${field(n.content)}`;
 }
 
 /** Format one or more coalesced wakeup notices into a structured `[Message]` block. */
