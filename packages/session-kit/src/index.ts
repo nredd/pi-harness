@@ -7,7 +7,9 @@ import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-a
 import { resolveAgentDir } from "./agent-dir.ts";
 import type { Clock } from "./clock.ts";
 import { register as registerCompaction } from "./compaction/index.ts";
-import { configPath, type Feature, type KitConfig, loadConfig } from "./config.ts";
+import { configPath, type Feature, type KitConfig, loadConfigWithDiagnostics } from "./config.ts";
+import { register as registerDiagnostics } from "./diagnostics/index.ts";
+import { emitDiagnostic } from "./diagnostics-client.ts";
 import { register as registerDiff } from "./diff/index.ts";
 import { register as registerErgonomics } from "./ergonomics/index.ts";
 import { register as registerGoal } from "./goal/index.ts";
@@ -54,7 +56,11 @@ const MODULES: Record<Feature, Register> = {
 		registerTasks(pi, { monitorRoot: options.monitorRoot, clock: options.clock, spawnProcess: options.spawnMonitor }),
 	compaction: (pi, config, options) => registerCompaction(pi, { compaction: config.compaction, clock: options.clock }),
 	ergonomics: (pi) => registerErgonomics(pi),
-	inspector: (pi, _config, options) => registerInspector(pi, options.copy),
+	inspector: (pi, _config, options) => {
+		registerInspector(pi, options.copy);
+		const clock = options.clock;
+		registerDiagnostics(pi, clock ? () => clock.now() : undefined);
+	},
 	diff: registerDiff,
 	stats: (pi, config, options) => registerStats(pi, config, options),
 	mon: (pi, _config, options) => registerMon(pi, { createSource: () => createSamplerSource(), clock: options.clock }),
@@ -64,9 +70,29 @@ const MODULES: Record<Feature, Register> = {
 /** Create the real kit without requiring a machine-local agent configuration. */
 export function createSessionKit(options: SessionKitOptions = {}): ExtensionFactory {
 	return (pi: ExtensionAPI): void => {
-		const config = options.config ?? loadConfig(configPath(resolveAgentDir(options)));
+		const path = configPath(resolveAgentDir(options));
+		const loaded = options.config
+			? { config: options.config, warnings: [] as string[] }
+			: loadConfigWithDiagnostics(path);
+		const config = loaded.config;
 		for (const [feature, register] of Object.entries(MODULES) as [Feature, Register][]) {
 			if (config.features[feature]) register(pi, config, options);
+		}
+		if (loaded.warnings.length > 0) {
+			pi.on("session_start", (_event, ctx) => {
+				for (const warning of loaded.warnings) {
+					if (ctx.mode !== "tui") {
+						process.stderr.write(`${warning}\n`);
+						continue;
+					}
+					emitDiagnostic(pi, ctx, {
+						source: "session-kit",
+						level: "warning",
+						message: warning,
+						recovery: `Fix or remove ${path} and reload.`,
+					});
+				}
+			});
 		}
 	};
 }

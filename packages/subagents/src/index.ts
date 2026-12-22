@@ -1031,7 +1031,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 						presentationFailed = true;
 						emitDiagnostic(
 							`Failed to persist completion presentation entry for ${data.agentId}: ${errorMessage(err)}`,
-							{ level: "warning", ctx: currentCtx, dedupe: false },
+							{ level: "warning", ctx: currentCtx, dedupe: false, legacy: true },
 						);
 					}
 				}
@@ -1857,7 +1857,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	pi.on("session_start", async (_event, ctx) => {
 		currentCtx = ctx;
 		isTuiMode = ctx.mode === "tui";
-		attachDiagnosticContext(diagnosticOwner, ctx);
+		attachDiagnosticContext(diagnosticOwner, ctx, pi.events);
 		warnedScopeMessages.clear();
 		restoreFleetDisclosure(ctx);
 		// Pi resolves project trust before the first session starts, so this is the
@@ -2311,6 +2311,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 					emitDiagnostic("Could not spool held completion notices; results remain in their transcripts.", {
 						level: "error",
 						dedupe: false,
+						legacy: true,
 					});
 				}
 			}
@@ -2795,6 +2796,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				level: pending.notifying > 0 ? "info" : "warning",
 				ctx: currentCtx,
 				dedupe: false,
+				legacy: true,
 			});
 		}
 	});
@@ -4519,7 +4521,7 @@ Terse command-style prompts produce shallow, generic work.
 		collisionsChecked = true;
 
 		const warn = (message: string) => {
-			emitDiagnostic(message, { ctx, dedupe: false });
+			emitDiagnostic(message, { ctx, dedupe: false, legacy: true });
 		};
 
 		try {
@@ -4572,7 +4574,7 @@ Terse command-style prompts produce shallow, generic work.
 		workflowFlagHandled = true;
 
 		const report = (message: string, level: "info" | "warning") => {
-			emitDiagnostic(message, { level, ctx, dedupe: false });
+			emitDiagnostic(message, { level, ctx, dedupe: false, legacy: true });
 		};
 
 		if (workflowsClosing) {

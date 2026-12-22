@@ -13,12 +13,53 @@ function makeSink(
 	notifyImpl?: DiagnosticSink["ui"]["notify"],
 ): DiagnosticSink & {
 	notify: ReturnType<typeof vi.fn>;
+	setStatus: ReturnType<typeof vi.fn>;
+	setWidget: ReturnType<typeof vi.fn>;
 } {
 	const notify = vi.fn(notifyImpl ?? (() => {}));
-	return { hasUI, ui: { notify }, notify };
+	const setStatus = vi.fn();
+	const setWidget = vi.fn();
+	return { hasUI, mode: "tui", ui: { notify, setStatus, setWidget }, notify, setStatus, setWidget };
 }
 
 describe("diagnostics", () => {
+	it("supports standalone sinks with either public surface", () => {
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		for (const ui of [
+			{ notify: vi.fn(), setStatus: vi.fn() },
+			{ notify: vi.fn(), setWidget: vi.fn() },
+		]) {
+			emitDiagnostic("single surface", { ctx: { hasUI: true, mode: "tui", ui }, dedupe: false });
+		}
+		expect(stderr).not.toHaveBeenCalled();
+	});
+	it("hands TUI diagnostics to the hub and falls back when the hub throws or declines", () => {
+		const sink = makeSink(true);
+		const owner = Symbol("hub");
+		const events = { emit: vi.fn((_channel: string, value: unknown) => (value as { claim(): void }).claim()) };
+		attachDiagnosticContext(owner, sink, events);
+		emitDiagnostic("claimed");
+		expect(sink.setWidget).not.toHaveBeenCalled();
+		expect(events.emit).toHaveBeenCalledOnce();
+		events.emit.mockImplementationOnce(() => {
+			throw new Error("closed");
+		});
+		emitDiagnostic("failed hub");
+		expect(sink.setWidget).toHaveBeenCalled();
+		events.emit.mockImplementationOnce(() => {});
+		emitDiagnostic("unclaimed");
+		expect(sink.setWidget).toHaveBeenCalledTimes(2);
+		detachDiagnosticContext(owner);
+	});
+
+	it("retains receipt delivery and uses stderr when its notify sink throws", () => {
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		const sink = makeSink(true, () => {
+			throw new Error("disposed");
+		});
+		emitDiagnostic("receipt", { ctx: sink, legacy: true });
+		expect(stderr).toHaveBeenCalledWith("[pi-subagents] receipt\n");
+	});
 	afterEach(() => {
 		resetDiagnostics();
 		vi.restoreAllMocks();
@@ -46,7 +87,7 @@ describe("diagnostics", () => {
 		expect(stderr).toHaveBeenCalledTimes(4);
 	});
 
-	it("routes through ctx.ui.notify for interactive sinks and stderr for headless sinks", () => {
+	it("routes interactive diagnostics to a status and widget and headless diagnostics to stderr", () => {
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		const uiSink = makeSink(true);
 		const headlessSink = makeSink(false);
@@ -55,23 +96,30 @@ describe("diagnostics", () => {
 		emitDiagnostic("interactive info", { ctx: uiSink, level: "info" });
 		emitDiagnostic("headless warning", { ctx: headlessSink, level: "error" });
 
-		expect(uiSink.notify.mock.calls).toEqual([
-			["interactive warning", "warning"],
-			["interactive info", "info"],
+		expect(uiSink.notify).not.toHaveBeenCalled();
+		expect(uiSink.setStatus.mock.calls).toEqual([
+			["diagnostics", "WARN: subagents"],
+			["diagnostics", "INFO: subagents"],
+		]);
+		expect(uiSink.setWidget.mock.calls).toEqual([
+			["diagnostics", ["[WARN] subagents: interactive warning"], { placement: "aboveEditor" }],
+			["diagnostics", ["[INFO] subagents: interactive info"], { placement: "aboveEditor" }],
 		]);
 		expect(headlessSink.notify).not.toHaveBeenCalled();
 		expect(stderr.mock.calls).toEqual([["[pi-subagents] headless warning\n"]]);
 	});
 
-	it("falls back to stderr when ctx.ui.notify throws", () => {
+	it("falls back to stderr when the TUI surface throws", () => {
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-		const broken = makeSink(true, () => {
+		const broken = makeSink(true);
+		broken.setStatus.mockImplementation(() => {
 			throw new Error("ctx is stale");
 		});
 
 		emitDiagnostic("stale notify fallback", { ctx: broken });
 
-		expect(broken.notify).toHaveBeenCalledOnce();
+		expect(broken.setStatus).toHaveBeenCalledOnce();
+		expect(broken.notify).not.toHaveBeenCalled();
 		expect(stderr.mock.calls).toEqual([["[pi-subagents] stale notify fallback\n"]]);
 	});
 
@@ -86,14 +134,18 @@ describe("diagnostics", () => {
 		expect(uiSink.notify).not.toHaveBeenCalled();
 
 		attachDiagnosticContext(owner, uiSink);
-		expect(uiSink.notify).toHaveBeenCalledWith("startup malformed settings", "warning");
+		expect(uiSink.setWidget).toHaveBeenCalledWith("diagnostics", ["[WARN] subagents: startup malformed settings"], {
+			placement: "aboveEditor",
+		});
 		expect(stderr).not.toHaveBeenCalled();
 
 		// Re-attaching the same owner updates its sink in place without duplicating entries.
 		const replacement = makeSink(true);
 		attachDiagnosticContext(owner, replacement);
 		emitDiagnostic("after replace");
-		expect(replacement.notify).toHaveBeenCalledWith("after replace", "warning");
+		expect(replacement.setWidget).toHaveBeenCalledWith("diagnostics", ["[WARN] subagents: after replace"], {
+			placement: "aboveEditor",
+		});
 
 		detachDiagnosticContext(owner);
 	});
@@ -111,7 +163,9 @@ describe("diagnostics", () => {
 		attachDiagnosticContext(childOwner, headlessSink);
 
 		emitDiagnostic("with both sinks");
-		expect(uiSink.notify).toHaveBeenCalledWith("with both sinks", "warning");
+		expect(uiSink.setWidget).toHaveBeenCalledWith("diagnostics", ["[WARN] subagents: with both sinks"], {
+			placement: "aboveEditor",
+		});
 		expect(stderr).not.toHaveBeenCalled();
 
 		detachDiagnosticContext(Symbol("unknown"));
@@ -138,7 +192,9 @@ describe("diagnostics", () => {
 
 		const fresh = makeSink(true);
 		attachDiagnosticContext(Symbol("fresh"), fresh);
-		expect(fresh.notify).toHaveBeenCalledWith("after stale pruned", "warning");
+		expect(fresh.setWidget).toHaveBeenCalledWith("diagnostics", ["[WARN] subagents: after stale pruned"], {
+			placement: "aboveEditor",
+		});
 		expect(stderr).not.toHaveBeenCalled();
 	});
 

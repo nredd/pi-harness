@@ -2,8 +2,11 @@
  * diagnostics.ts -- single mode-aware diagnostic channel for pi-subagents.
  *
  * Routes non-fatal advisories and recovery notices by host mode:
- * - TUI / RPC (`hasUI: true`): `ctx.ui.notify(message, level)`
- * - Headless print / JSON (`hasUI: false`, or no active UI context): `process.stderr.write`
+ * - Active TUI (`hasUI: true && mode !== "rpc"`): emits `pi-harness:diagnostics:v1:emit` to the
+ *   unified status/widget hub, or falls back to public stock Pi `setStatus` + `setWidget` when
+ *   running standalone (never `ctx.ui.notify`, which paints into `chatContainer`).
+ * - RPC (`hasUI: true && mode === "rpc"`): preserves `ctx.ui.notify(message, level)`.
+ * - Headless print / JSON / disposed (`hasUI: false`, or no active UI context): `process.stderr.write`.
  *
  * Never writes to stdout, session JSONL, transcript rows, or model requests.
  * Startup diagnostics emitted between extension activation and `session_start`
@@ -11,14 +14,29 @@
  * sessions never bleed raw stderr before the UI is ready.
  */
 
+/** Versioned event bus channel claimed by the active diagnostics hub in `pi-session-kit`. */
+export const DIAGNOSTICS_EMIT_EVENT = "pi-harness:diagnostics:v1:emit";
+
 /** Severity of a non-fatal diagnostic. */
 export type DiagnosticLevel = "info" | "warning" | "error";
+
+/** Minimal event emitter surface used to hand diagnostics to the unified hub. */
+export interface DiagnosticEvents {
+	emit(channel: string, data: unknown): void;
+}
 
 /** Host context used to deliver diagnostics. */
 export interface DiagnosticSink {
 	readonly hasUI: boolean;
+	readonly mode?: string;
 	readonly ui: {
 		notify(message: string, type?: DiagnosticLevel): void;
+		setStatus?(key: string, text: string | undefined): void;
+		setWidget?(
+			key: string,
+			content: string[] | undefined,
+			options?: { placement?: "aboveEditor" | "belowEditor" },
+		): void;
 	};
 }
 
@@ -28,10 +46,14 @@ export interface DiagnosticOptions {
 	level?: DiagnosticLevel;
 	/** Explicit host context when the caller already has one. */
 	ctx?: DiagnosticSink;
+	/** Optional event bus when passing an explicit `ctx`. */
+	events?: DiagnosticEvents;
 	/** Stable deduplication key (default: `${level}:${message}`). */
 	dedupeKey?: string;
 	/** Deduplicate unchanged repeats within the active lifecycle (default: `true`). */
 	dedupe?: boolean;
+	/** Preserve the existing delivery surface for intentional workflow and completion notices. */
+	legacy?: boolean;
 }
 
 interface PendingDiagnostic {
@@ -42,9 +64,17 @@ interface PendingDiagnostic {
 interface SinkEntry {
 	readonly owner: symbol;
 	ctx: DiagnosticSink;
+	events?: DiagnosticEvents;
 }
 
 const PREFIX = "[pi-subagents] ";
+const FALLBACK_KEY = "diagnostics";
+const LEVEL_TAG: Record<DiagnosticLevel, string> = {
+	info: "INFO",
+	warning: "WARN",
+	error: "ERROR",
+};
+
 const sinks: SinkEntry[] = [];
 let pendingBuffer: PendingDiagnostic[] = [];
 let buffering = false;
@@ -72,25 +102,69 @@ function pruneStaleSinks(): void {
 	}
 }
 
-function deliver(message: string, level: DiagnosticLevel, sink?: DiagnosticSink): void {
-	if (sink && safeHasUI(sink) === true) {
-		try {
-			sink.ui.notify(message, level);
-			return;
-		} catch {
-			// Fall through to stderr if the UI context is stale or unusable.
+function renderStandalone(message: string, level: DiagnosticLevel, sink: DiagnosticSink): boolean {
+	let rendered = false;
+	try {
+		if (typeof sink.ui.setStatus === "function") {
+			sink.ui.setStatus(FALLBACK_KEY, `${LEVEL_TAG[level]}: subagents`);
+			rendered = true;
 		}
+		if (typeof sink.ui.setWidget === "function") {
+			sink.ui.setWidget(FALLBACK_KEY, [`[${LEVEL_TAG[level]}] subagents: ${message}`], { placement: "aboveEditor" });
+			rendered = true;
+		}
+	} catch {
+		rendered = false;
+	}
+	return rendered;
+}
+
+function deliver(
+	message: string,
+	level: DiagnosticLevel,
+	sink?: DiagnosticSink,
+	events?: DiagnosticEvents,
+	legacy = false,
+): void {
+	if (sink && safeHasUI(sink) === true) {
+		if (legacy || sink.mode !== "tui") {
+			try {
+				sink.ui.notify(message, level);
+				return;
+			} catch {
+				writeStderr(message);
+				return;
+			}
+		}
+		if (events) {
+			let claimed = false;
+			try {
+				events.emit(DIAGNOSTICS_EMIT_EVENT, {
+					version: 1,
+					source: "subagents",
+					level,
+					message,
+					claim: () => {
+						claimed = true;
+					},
+				});
+			} catch {
+				claimed = false;
+			}
+			if (claimed) return;
+		}
+		if (renderStandalone(message, level, sink)) return;
 	}
 	writeStderr(message);
 }
 
-function activeSink(): DiagnosticSink | undefined {
+function activeSinkEntry(): SinkEntry | undefined {
 	pruneStaleSinks();
 	// Prefer a live UI sink (root TUI/RPC) over a headless nested child sink.
 	for (const entry of sinks) {
-		if (safeHasUI(entry.ctx) === true) return entry.ctx;
+		if (safeHasUI(entry.ctx) === true) return entry;
 	}
-	return sinks[sinks.length - 1]?.ctx;
+	return sinks[sinks.length - 1];
 }
 
 /** Start buffering activation-time diagnostics until `session_start` attaches a context. */
@@ -104,16 +178,20 @@ export function beginDiagnosticBuffering(): void {
 }
 
 /** Bind a session's host context and flush any activation-time buffered diagnostics through it. */
-export function attachDiagnosticContext(owner: symbol, ctx: DiagnosticSink): void {
+export function attachDiagnosticContext(owner: symbol, ctx: DiagnosticSink, events?: DiagnosticEvents): void {
 	const existing = sinks.find((entry) => entry.owner === owner);
-	if (existing) existing.ctx = ctx;
-	else sinks.push({ owner, ctx });
+	if (existing) {
+		existing.ctx = ctx;
+		existing.events = events;
+	} else {
+		sinks.push({ owner, ctx, events });
+	}
 	buffering = false;
-	const target = activeSink();
+	const target = activeSinkEntry();
 	if (pendingBuffer.length > 0) {
 		const queued = pendingBuffer;
 		pendingBuffer = [];
-		for (const item of queued) deliver(item.message, item.level, target);
+		for (const item of queued) deliver(item.message, item.level, target?.ctx, target?.events);
 	}
 }
 
@@ -146,12 +224,13 @@ export function emitDiagnostic(rawMessage: string, options?: DiagnosticOptions):
 		emittedKeys.add(key);
 	}
 	if (options?.ctx) {
-		deliver(message, level, options.ctx);
+		const fallbackEvents = options.events ?? sinks.find((entry) => entry.ctx === options.ctx)?.events;
+		deliver(message, level, options.ctx, fallbackEvents, options.legacy);
 		return true;
 	}
-	const sink = activeSink();
-	if (sink) {
-		deliver(message, level, sink);
+	const entry = activeSinkEntry();
+	if (entry) {
+		deliver(message, level, entry.ctx, entry.events, options?.legacy);
 		return true;
 	}
 	if (buffering) {

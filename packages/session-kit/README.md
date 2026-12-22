@@ -44,6 +44,14 @@ RSS excludes compressed pages, `f` toggles a labelled footprint column,
 and memory labels state their measurement basis) are in
 [here](#mon-resource-dashboard). It is not a second `/monitor` process runner.
 
+## Diagnostics
+
+With the inspector enabled, session-kit configuration failures and participating extension diagnostics
+appear in a status and widget rather than the transcript. Press `ctrl+alt+d` for the full diagnostics
+history, including severity and recovery guidance. The history resets on session replacement. In
+headless mode configuration failures remain on stderr; RPC diagnostic notifications keep their
+existing delivery. If the inspector is disabled, diagnostics fall back to a status and widget.
+
 ## Install and config
 
 After `0.12.0` is published, install the release with:

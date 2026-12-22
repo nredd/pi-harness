@@ -1,6 +1,6 @@
 /**
  * Real-host regression tests for mode-aware diagnostics (settings.ts:708 et al.):
- * - TUI (`mode: "tui"`, `hasUI: true`): buffered startup diagnostics flush to `ui.notify`,
+ * - TUI (`mode: "tui"`, `hasUI: true`): buffered startup diagnostics flush to a widget,
  *   never raw stderr/console.warn, never session JSONL or model requests.
  * - RPC (`mode: "rpc"`, `hasUI: true`): buffered startup diagnostics flush to RPC `ui.notify`,
  *   never raw stderr/console.warn, never session JSONL or model requests.
@@ -15,10 +15,14 @@ import { fauxAssistantMessage, type Harness } from "@nredd/pi-test-lib/harness";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isolateStackHome, loadExtension, startStack } from "./support.ts";
 
-function fakeUi(notifications: Array<{ message: string; level?: string }>): ExtensionUIContext {
+function fakeUi(notifications: Array<{ message: string; level?: string }>, widgets: string[][]): ExtensionUIContext {
 	return {
 		notify(message: string, level?: string) {
 			notifications.push({ message, level });
+		},
+		setStatus() {},
+		setWidget(_key: string, lines: string[]) {
+			widgets.push(lines);
 		},
 	} as unknown as ExtensionUIContext;
 }
@@ -41,13 +45,14 @@ describe("mode-aware diagnostics on the real host", () => {
 	});
 
 	for (const mode of ["tui", "rpc"] as const) {
-		it(`delivers malformed settings via ui.notify in ${mode} mode without stderr or transcript leakage`, async () => {
+		it(`delivers malformed settings on the ${mode} surface without stderr or transcript leakage`, async () => {
 			home = isolateStackHome();
 			const projectDir = join(home.root, "work");
 			mkdirSync(join(projectDir, ".pi"), { recursive: true });
 			writeFileSync(join(projectDir, ".pi", "subagents.json"), "{ malformed json");
 
 			const notifications: Array<{ message: string; level?: string }> = [];
+			const widgets: string[][] = [];
 			const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 			const subagents = await loadExtension("subagents");
@@ -59,7 +64,7 @@ describe("mode-aware diagnostics on the real host", () => {
 					cwd: projectDir,
 					factories: [subagents],
 					mode,
-					ui: fakeUi(notifications),
+					ui: fakeUi(notifications, widgets),
 				});
 			} finally {
 				process.chdir(prevCwd);
@@ -68,9 +73,16 @@ describe("mode-aware diagnostics on the real host", () => {
 			harness.faux.setResponses([fauxAssistantMessage("ok")]);
 			await harness.session.prompt("hello");
 
-			expect(
-				notifications.some((n) => n.message.includes("Ignoring malformed settings") && n.level === "warning"),
-			).toBe(true);
+			if (mode === "tui") {
+				expect(
+					widgets.flat().some((line) => line.includes("[WARN]") && line.includes("Ignoring malformed settings")),
+				).toBe(true);
+				expect(notifications).toEqual([]);
+			} else {
+				expect(
+					notifications.some((n) => n.message.includes("Ignoring malformed settings") && n.level === "warning"),
+				).toBe(true);
+			}
 			expect(warn).not.toHaveBeenCalled();
 			expect(stderr.mock.calls.map(([c]) => String(c)).join("")).not.toContain("Ignoring malformed settings");
 			expect(JSON.stringify(harness.session.sessionManager.getEntries())).not.toContain("Ignoring malformed settings");

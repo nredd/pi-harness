@@ -11,6 +11,13 @@ A [pi](https://pi.dev) extension that brings **Claude Code-style autonomous sub-
 
 
 
+## Diagnostics
+
+Active TUI diagnostics use a status and widget instead of transcript notifications. When session-kit's
+inspector is enabled, `ctrl+alt+d` opens their history and recovery details. Standalone subagents show
+the latest diagnostic in the widget. RPC notifications and headless stderr remain unchanged;
+completion and workflow notices retain their existing delivery.
+
 ## Features
 
 Choose the guide for the task:

@@ -111,19 +111,34 @@ export function parseConfig(raw: unknown): KitConfig {
 	return config;
 }
 
-export function loadConfig(path = configPath()): KitConfig {
+export interface LoadedConfig {
+	config: KitConfig;
+	warnings: string[];
+}
+
+export function loadConfigWithDiagnostics(path = configPath()): LoadedConfig {
 	let text: string;
 	try {
 		text = readFileSync(path, "utf8");
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return defaultConfig();
-		console.error(`pi-session-kit: cannot read ${path}: ${(error as Error).message}`);
-		return defaultConfig();
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { config: defaultConfig(), warnings: [] };
+		return {
+			config: defaultConfig(),
+			warnings: [`pi-session-kit: cannot read ${path}: ${(error as Error).message}`],
+		};
 	}
 	try {
-		return parseConfig(JSON.parse(text));
+		return { config: parseConfig(JSON.parse(text)), warnings: [] };
 	} catch (error) {
-		console.error(`pi-session-kit: ${path} is not valid JSON (${(error as Error).message}); using defaults`);
-		return defaultConfig();
+		return {
+			config: defaultConfig(),
+			warnings: [`pi-session-kit: ${path} is not valid JSON (${(error as Error).message}); using defaults`],
+		};
 	}
+}
+
+export function loadConfig(path = configPath()): KitConfig {
+	const loaded = loadConfigWithDiagnostics(path);
+	for (const warning of loaded.warnings) console.error(warning);
+	return loaded.config;
 }
