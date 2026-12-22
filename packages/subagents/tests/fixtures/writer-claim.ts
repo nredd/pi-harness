@@ -2,7 +2,11 @@
 import { writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { onTestFinished, vi } from "vitest";
+import { WRITER_CLAIM_MARKER_TYPE } from "../../src/saved-child-session.ts";
 import { claimHost } from "../../src/transcript-claim.ts";
+
+/** The smallest transcript a claim-aware writer leaves: a header, then the ownership marker. */
+export const OWNED_TRANSCRIPT = `{"type":"session"}\n${JSON.stringify({ type: "custom", customType: WRITER_CLAIM_MARKER_TYPE, data: { version: 1 } })}\n`;
 
 /** A claim body naming `pid`, by default on this host and in this PID domain. */
 export function holderBody(pid: number, overrides: Record<string, unknown> = {}): string {

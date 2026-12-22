@@ -170,33 +170,9 @@ function hasWriterClaimMarker(line: string | undefined): boolean {
 	}
 }
 
-const OWN_TRANSCRIPTS_KEY = Symbol.for("pi-subagents:own-transcripts");
-const MAX_OWN_TRANSCRIPTS = 5000;
-
-/** Transcripts of settled children this process ran, shared by every extension instance (`/reload` re-evaluates modules). */
-function ownTranscripts(): Set<string> {
-	const g = globalThis as { [OWN_TRANSCRIPTS_KEY]?: Set<string> };
-	g[OWN_TRANSCRIPTS_KEY] ??= new Set();
-	return g[OWN_TRANSCRIPTS_KEY];
-}
-
-/** Record that this process ran the child session at `file`, as its record becomes a tombstone. */
-export function rememberOwnTranscript(file: string): void {
-	const transcripts = ownTranscripts();
-	transcripts.delete(file);
-	transcripts.add(file);
-	if (transcripts.size > MAX_OWN_TRANSCRIPTS) transcripts.delete(transcripts.values().next().value!);
-}
-
-/** Whether this process ran the child session at `file`, by the exact spelling its record held. */
-export function isOwnTranscript(file: string): boolean {
-	return ownTranscripts().has(file);
-}
-
 /**
  * Why `file` carries no evidence of a claim-aware writer, or undefined when its
- * second line is the ownership marker. For a transcript this process has no
- * memory of (`isOwnTranscript`), e.g. a tombstone spooled before a restart.
+ * second line is the ownership marker. For an evicted transcript with no parent journal row.
  */
 export function writerClaimMarkerRefusal(file: string): string | undefined {
 	try {
