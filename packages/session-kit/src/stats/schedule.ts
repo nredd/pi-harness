@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
 	accessSync,
 	constants,
+	copyFileSync,
 	lstatSync,
 	mkdirSync,
 	readdirSync,
@@ -15,7 +16,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { HARNESSES, type Harness } from "./load.ts";
 import {
 	EXPORT_REFUSAL_HINTS,
@@ -127,7 +128,7 @@ export const unitQuote = (value: string): string =>
 		.replaceAll("$", () => "$$")}"`;
 
 /** Private scheduler state only; never follow links or accept shared/non-owner entries. */
-function privateEntry(path: string, directory: boolean): void {
+function privateEntry(path: string, directory: boolean): boolean {
 	try {
 		const info = lstatSync(path);
 		if (
@@ -138,21 +139,45 @@ function privateEntry(path: string, directory: boolean): void {
 		) {
 			throw new Error("Unsafe usage scheduler state");
 		}
+		return true;
 	} catch (error) {
 		if (!hasErrnoCode(error, "ENOENT")) throw error;
+		return false;
 	}
 }
 
-export function scheduleStateDirectory(home: string): string {
-	const state = join(home, ".local/state/pi-usage-sync");
-	for (const directory of [join(home, ".local"), join(home, ".local/state")]) {
-		try {
-			if (lstatSync(directory).isSymbolicLink()) throw new Error("Unsafe usage scheduler state");
-		} catch (error) {
-			if (!hasErrnoCode(error, "ENOENT")) throw error;
-		}
-	}
+const installedExporter = (home: string): string => join(home, ".local/lib/pi-stats-export.mjs");
+const statePath = (home: string): string => join(home, ".local/state/pi-usage-sync");
+const configPath = (state: string): string => join(state, "config.json");
+
+function rejectSchedulerSymlink(path: string): void {
+	if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe usage scheduler state");
+}
+
+function checkedStateDirectory(home: string): string {
+	rejectSchedulerSymlink(join(home, ".local"));
+	rejectSchedulerSymlink(join(home, ".local/state"));
+	const state = statePath(home);
 	privateEntry(state, true);
+	return state;
+}
+
+/** Replace the stable exporter copy only for an existing installation; leave scheduler state and jobs alone. */
+export function refreshScheduleExporter(home: string, entrypoint: string): void {
+	const exporter = installedExporter(home);
+	rejectSchedulerSymlink(join(home, ".local"));
+	rejectSchedulerSymlink(dirname(exporter));
+	if (
+		!lstatSync(exporter, { throwIfNoEntry: false })?.isFile() &&
+		!privateEntry(configPath(checkedStateDirectory(home)), false)
+	)
+		return;
+	mkdirSync(dirname(exporter), { recursive: true });
+	replaceAtomic(exporter, (temporary) => copyFileSync(entrypoint, temporary, constants.COPYFILE_EXCL));
+}
+
+export function scheduleStateDirectory(home: string): string {
+	const state = checkedStateDirectory(home);
 	mkdirSync(state, { recursive: true, mode: 0o700 });
 	return state;
 }
@@ -206,7 +231,7 @@ export function validateScheduleConfiguration(value: unknown): ScheduleConfigura
 }
 
 export function readScheduleConfiguration(state: string): ScheduleConfiguration | undefined {
-	const path = join(state, "config.json");
+	const path = configPath(state);
 	privateEntry(path, false);
 	try {
 		return validateScheduleConfiguration(JSON.parse(readFileSync(path, "utf8")));
@@ -242,14 +267,18 @@ function writeAtomic(path: string, text: string): boolean {
 	} catch (error) {
 		if (!hasErrnoCode(error, "ENOENT")) throw error;
 	}
+	replaceAtomic(path, (temporary) => writeFileSync(temporary, text, { mode: 0o600, flag: "wx" }));
+	return true;
+}
+
+function replaceAtomic(path: string, stage: (temporary: string) => void): void {
 	const temporary = `${path}.${randomUUID()}.tmp`;
 	try {
-		writeFileSync(temporary, text, { mode: 0o600, flag: "wx" });
+		stage(temporary);
 		renameSync(temporary, path);
 	} finally {
 		rmSync(temporary, { force: true });
 	}
-	return true;
 }
 
 function defaultManager(command: string, args: string[]): boolean {
@@ -305,7 +334,7 @@ export function installSchedule({
 	run = defaultManager,
 	harnesses,
 	environment = process.env,
-	entrypoint = join(home, ".local/lib/pi-stats-export.mjs"),
+	entrypoint = installedExporter(home),
 	label = SCHEDULE_LABEL,
 	nodeOverride,
 	nodeExecutable = process.execPath,
@@ -349,7 +378,7 @@ export function installSchedule({
 		...(selected ? { harnesses: selected } : {}),
 		...(Object.keys(roots).length ? { roots } : {}),
 	});
-	writeAtomic(join(state, "config.json"), `${JSON.stringify(config)}\n`);
+	writeAtomic(configPath(state), `${JSON.stringify(config)}\n`);
 
 	if (platform === "darwin") {
 		const directory = join(home, "Library/LaunchAgents");
@@ -552,7 +581,7 @@ function prepareSchedule(options: SynchronizeOptions, state: string): PreparedSc
 	if (!config) throw new Error("Missing usage scheduler configuration");
 	const { home } = options;
 	const parentEnv = options.environment ?? process.env;
-	const entrypoint = options.syncEntrypoint ?? join(home, ".local/lib/pi-stats-export.mjs");
+	const entrypoint = options.syncEntrypoint ?? installedExporter(home);
 	const env: NodeJS.ProcessEnv = {
 		HOME: home,
 		PATH: `${home}/.local/bin:${SERVICE_PATH}`,

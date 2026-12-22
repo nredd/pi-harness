@@ -659,10 +659,14 @@ node ARTIFACT clean-recovery --agent-dir DIR --output OUT
 node ARTIFACT sync [--harness pi,claude,codex,opencode]
   [--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE]
 node ARTIFACT schedule install [--harness pi,claude,codex,opencode] [--node PATH]
+node ARTIFACT schedule refresh
 node ARTIFACT schedule run
 node ARTIFACT schedule status
 node ARTIFACT schedule reset
 ```
+
+`schedule refresh` atomically replaces the stable exporter copy from `ARTIFACT` if a regular
+exporter file or private scheduler config already exists. It does not install a schedule or write config.
 
 `--replace-harnesses` publishes this scan as a replacement generation. It bypasses the
 narrower-set, unreadable-history, missing-manifest and later-month safeguards below and unfreezes recovery files,
