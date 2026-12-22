@@ -5,7 +5,14 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { outcomes, toolCalls } from "@nredd/pi-test-lib/faux";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { checkSavedChild, RECENT_CHILD_WRITE_SECONDS, WRITER_CLAIM_MARKER_TYPE } from "../src/saved-child-session.ts";
+import {
+	checkSavedChild,
+	isOwnTranscript,
+	RECENT_CHILD_WRITE_SECONDS,
+	rememberOwnTranscript,
+	WRITER_CLAIM_MARKER_TYPE,
+	writerClaimMarkerRefusal,
+} from "../src/saved-child-session.ts";
 import { answer, ScenarioSession, spawn } from "./fixtures/scenario-session.ts";
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -17,6 +24,18 @@ vi.mock("node:fs", async (importOriginal) => {
 	const readSync = vi.fn(actual.readSync);
 	const fstatSync = vi.fn(actual.fstatSync);
 	return { ...actual, default: { ...actual, realpathSync, readSync, fstatSync }, realpathSync, readSync, fstatSync };
+});
+
+it("bounds remembered transcripts and falls back to marker validation after eviction", () => {
+	const root = makeTestTempDir("saved-child-cache-", onTestFinished);
+	const file = join(root, "old.jsonl");
+	fs.writeFileSync(file, '{"type":"session"}\n');
+	rememberOwnTranscript(file);
+	for (let i = 0; i < 5000; i++) rememberOwnTranscript(join(root, `${i}.jsonl`));
+	expect(isOwnTranscript(file)).toBe(false);
+	expect(writerClaimMarkerRefusal(file)).toContain("no writer-claim ownership marker");
+	fs.appendFileSync(file, `${JSON.stringify({ type: "custom", customType: WRITER_CLAIM_MARKER_TYPE, data: { version: 1 } })}\n`);
+	expect(writerClaimMarkerRefusal(file)).toBeUndefined();
 });
 
 let fixture: ScenarioSession | undefined;

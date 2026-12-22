@@ -171,6 +171,7 @@ function hasWriterClaimMarker(line: string | undefined): boolean {
 }
 
 const OWN_TRANSCRIPTS_KEY = Symbol.for("pi-subagents:own-transcripts");
+const MAX_OWN_TRANSCRIPTS = 5000;
 
 /** Transcripts of settled children this process ran, shared by every extension instance (`/reload` re-evaluates modules). */
 function ownTranscripts(): Set<string> {
@@ -181,7 +182,10 @@ function ownTranscripts(): Set<string> {
 
 /** Record that this process ran the child session at `file`, as its record becomes a tombstone. */
 export function rememberOwnTranscript(file: string): void {
-	ownTranscripts().add(file);
+	const transcripts = ownTranscripts();
+	transcripts.delete(file);
+	transcripts.add(file);
+	if (transcripts.size > MAX_OWN_TRANSCRIPTS) transcripts.delete(transcripts.values().next().value!);
 }
 
 /** Whether this process ran the child session at `file`, by the exact spelling its record held. */
