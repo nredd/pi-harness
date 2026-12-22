@@ -146,6 +146,21 @@ describe("WakeupOutbox", () => {
 		expect(outbox.pendingCount).toBe(0);
 	});
 
+	it("reads the bus payload notice once before snapshotting", () => {
+		const { pi } = createRecordingPi();
+		const onNotice = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage: vi.fn() }, { onNotice });
+		outbox.bind("s1");
+		let reads = 0;
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, {
+			get notice() {
+				return ++reads === 1 ? makeNotice() : makeNotice({ sessionId: "s2" });
+			},
+		});
+		expect(reads).toBe(1);
+		expect(onNotice.mock.calls[0]?.[0].sessionId).toBe("s1");
+	});
+
 	it("holds burst wakeups during an active turn and flushes once at the turn boundary", () => {
 		const { pi } = createRecordingPi();
 		const sendMessage = vi.fn();

@@ -124,8 +124,9 @@ export class WakeupOutbox {
 		this.detachEvent = this.pi.events.on(WAKEUP_ENQUEUE_EVENT, (raw) => {
 			if (!this.sessionId || typeof raw !== "object" || raw === null) return;
 			const payload = raw as Partial<WakeupEnqueuePayload>;
+			const producerNotice = payload.notice;
 			const notice =
-				typeof payload.notice === "object" && payload.notice !== null ? snapshotNotice(payload.notice) : payload.notice;
+				typeof producerNotice === "object" && producerNotice !== null ? snapshotNotice(producerNotice) : producerNotice;
 			if (!isWakeupNotice(notice)) {
 				// Reject before acknowledging so the producer keeps ownership, but never silently.
 				this.emitDiagnostic(
