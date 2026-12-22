@@ -16,7 +16,6 @@ import hashlib
 import json
 import logging
 import os
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -754,29 +753,17 @@ def render(
     return files, specs, extras
 
 
-def refresh_usage_exporter(root: Path, home: Path) -> None:
-    """Refresh an opted-in user's stable exporter path without touching the schedule.
+def refresh_usage_exporter(root: Path) -> None:
+    """Ask the activated checkout's exporter to refresh its installed copy.
 
     Parameters:
         root (Path): Root of the activated checkout.
-        home (Path): Home of the user applying the preset.
     """
-    exporter = home / ".local/lib/pi-stats-export.mjs"
-    schedule_cfg = home / ".local/state/pi-usage-sync/config.json"
     artifact = root / "packages/session-kit/dist/pi-stats-export.mjs"
     try:
-        if not exporter.exists(follow_symlinks=False) and not schedule_cfg.is_file():
-            return
-        if not artifact.is_file():
-            LOGGER.warning("Usage exporter not built; leaving the installed copy unchanged")
-            return
-        exporter.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=exporter.parent) as directory:
-            staged = Path(directory) / exporter.name
-            shutil.copyfile(artifact, staged)
-            staged.replace(exporter)
-    except OSError as error:
-        LOGGER.warning(f"Usage exporter update failed: {error.strerror}")
+        subprocess.run(["node", str(artifact), "schedule", "refresh"], check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError) as error:
+        LOGGER.warning(f"Usage exporter update failed: {error}")
 
 
 def configure(agent: Path, access: dict, link: str, *, wsl_host: dict | None = None) -> None:
@@ -849,7 +836,7 @@ def configure(agent: Path, access: dict, link: str, *, wsl_host: dict | None = N
             now = path.lstat().st_mtime_ns if path.exists(follow_symlinks=False) else None
             require(before.get(path) == now, "settings changed during validation, retry")
         replace_files(agent, stage, files)
-    refresh_usage_exporter(Path.cwd(), Path.home())
+    refresh_usage_exporter(Path.cwd())
 
 
 def replace_files(agent: Path, stage: Path, files: dict) -> None:

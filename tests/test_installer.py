@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import errno
 import importlib
 import io
 import json
@@ -212,86 +211,27 @@ def get(path: Path) -> dict:
     return json.loads(path.read_text())
 
 
-@pytest.fixture
-def exporter_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, Path]:
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    root = tmp_path / "candidate"
-    artifact = root / "packages/session-kit/dist/pi-stats-export.mjs"
-    artifact.parent.mkdir(parents=True)
-    artifact.write_bytes(b"// built exporter\n")
-    return root, artifact, home / ".local/lib/pi-stats-export.mjs"
-
-
-@pytest.mark.parametrize("existing", ["none", "copy", "schedule"])
-def test_refresh_usage_exporter(exporter_paths: tuple[Path, Path, Path], existing: str) -> None:
-    root, artifact, exporter = exporter_paths
-    home = Path.home()
-    schedule_cfg = home / ".local/state/pi-usage-sync/config.json"
-    if existing == "copy":
-        exporter.parent.mkdir(parents=True)
-        exporter.write_bytes(b"// previous exporter\n")
-    if existing == "schedule":
-        schedule_cfg.parent.mkdir(parents=True)
-        put(schedule_cfg, {"fixture": True})
-
-    installer.refresh_usage_exporter(root, home)
-
-    if existing == "none":
-        assert not (home / ".local").exists()
-    else:
-        assert exporter.read_bytes() == artifact.read_bytes()
-        assert list(exporter.parent.iterdir()) == [exporter]
-    if existing == "schedule":
-        assert get(schedule_cfg) == {"fixture": True}
-    assert not (home / "Library").exists()
-    assert not (home / ".config").exists()
-
-
-def test_missing_exporter_build_leaves_old_copy(
-    exporter_paths: tuple[Path, Path, Path], caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("failure", [None, "node", "refresh"])
+def test_configure_refreshes_exporter_after_publication(
+    agent: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failure: str | None
 ) -> None:
-    root, artifact, exporter = exporter_paths
-    artifact.unlink()
-    exporter.parent.mkdir(parents=True)
-    exporter.write_bytes(b"old")
-    installer.refresh_usage_exporter(root, Path.home())
-    assert exporter.read_bytes() == b"old"
-    assert "Usage exporter not built" in caplog.text
+    calls: list[list[str]] = []
+    artifact = Path.cwd() / "packages/session-kit/dist/pi-stats-export.mjs"
 
-
-def test_interrupted_exporter_copy_leaves_old_copy(
-    exporter_paths: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    root, artifact, exporter = exporter_paths
-    exporter.parent.mkdir(parents=True)
-    exporter.write_bytes(b"old")
-
-    def fail(source: Path, destination: Path) -> None:
-        assert source == artifact
-        destination.write_bytes(b"partial")
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    monkeypatch.setattr(installer.shutil, "copyfile", fail)
-    installer.refresh_usage_exporter(root, Path.home())
-    assert exporter.read_bytes() == b"old"
-    assert list(exporter.parent.iterdir()) == [exporter]
-    assert "Usage exporter update failed" in caplog.text
-
-
-def test_configure_refreshes_exporter_after_publication(agent: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[Path] = []
-
-    def refresh(root: Path, home: Path) -> None:
-        assert root == Path.cwd()
-        assert home == agent.parent
+    def run(args: list[str], **options: object) -> subprocess.CompletedProcess:
         assert (agent / "settings.json").is_file()
-        calls.append(home)
+        assert options == {"check": True, "capture_output": True}
+        calls.append(args)
+        if failure == "node":
+            raise FileNotFoundError("node")
+        if failure == "refresh":
+            raise subprocess.CalledProcessError(1, args)
+        return subprocess.CompletedProcess(args, 0)
 
-    monkeypatch.setattr(installer, "refresh_usage_exporter", refresh)
+    monkeypatch.setattr(installer.subprocess, "run", run)
     assert configure(agent) == 0
-    assert calls == [agent.parent]
+    assert calls == [["node", str(artifact), "schedule", "refresh"]]
+    assert ("Usage exporter update failed" in caplog.text) == (failure is not None)
 
 
 @pytest.fixture

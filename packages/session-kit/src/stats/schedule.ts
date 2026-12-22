@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
 	accessSync,
 	constants,
+	copyFileSync,
 	lstatSync,
 	mkdirSync,
 	readdirSync,
@@ -15,7 +16,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { HARNESSES, type Harness } from "./load.ts";
 import {
 	EXPORT_REFUSAL_HINTS,
@@ -143,8 +144,30 @@ function privateEntry(path: string, directory: boolean): void {
 	}
 }
 
+const installedExporter = (home: string): string => join(home, ".local/lib/pi-stats-export.mjs");
+const statePath = (home: string): string => join(home, ".local/state/pi-usage-sync");
+const configPath = (state: string): string => join(state, "config.json");
+
+/** Replace the stable exporter copy only for an existing installation; leave scheduler state and jobs alone. */
+export function refreshScheduleExporter(home: string, entrypoint: string): void {
+	const exporter = installedExporter(home);
+	if (
+		!lstatSync(exporter, { throwIfNoEntry: false }) &&
+		!statSync(configPath(statePath(home)), { throwIfNoEntry: false })?.isFile()
+	)
+		return;
+	mkdirSync(dirname(exporter), { recursive: true });
+	const temporary = `${exporter}.${randomUUID()}.tmp`;
+	try {
+		copyFileSync(entrypoint, temporary, constants.COPYFILE_EXCL);
+		renameSync(temporary, exporter);
+	} finally {
+		rmSync(temporary, { force: true });
+	}
+}
+
 export function scheduleStateDirectory(home: string): string {
-	const state = join(home, ".local/state/pi-usage-sync");
+	const state = statePath(home);
 	for (const directory of [join(home, ".local"), join(home, ".local/state")]) {
 		try {
 			if (lstatSync(directory).isSymbolicLink()) throw new Error("Unsafe usage scheduler state");
@@ -206,7 +229,7 @@ export function validateScheduleConfiguration(value: unknown): ScheduleConfigura
 }
 
 export function readScheduleConfiguration(state: string): ScheduleConfiguration | undefined {
-	const path = join(state, "config.json");
+	const path = configPath(state);
 	privateEntry(path, false);
 	try {
 		return validateScheduleConfiguration(JSON.parse(readFileSync(path, "utf8")));
@@ -305,7 +328,7 @@ export function installSchedule({
 	run = defaultManager,
 	harnesses,
 	environment = process.env,
-	entrypoint = join(home, ".local/lib/pi-stats-export.mjs"),
+	entrypoint = installedExporter(home),
 	label = SCHEDULE_LABEL,
 	nodeOverride,
 	nodeExecutable = process.execPath,
@@ -349,7 +372,7 @@ export function installSchedule({
 		...(selected ? { harnesses: selected } : {}),
 		...(Object.keys(roots).length ? { roots } : {}),
 	});
-	writeAtomic(join(state, "config.json"), `${JSON.stringify(config)}\n`);
+	writeAtomic(configPath(state), `${JSON.stringify(config)}\n`);
 
 	if (platform === "darwin") {
 		const directory = join(home, "Library/LaunchAgents");
@@ -552,7 +575,7 @@ function prepareSchedule(options: SynchronizeOptions, state: string): PreparedSc
 	if (!config) throw new Error("Missing usage scheduler configuration");
 	const { home } = options;
 	const parentEnv = options.environment ?? process.env;
-	const entrypoint = options.syncEntrypoint ?? join(home, ".local/lib/pi-stats-export.mjs");
+	const entrypoint = options.syncEntrypoint ?? installedExporter(home);
 	const env: NodeJS.ProcessEnv = {
 		HOME: home,
 		PATH: `${home}/.local/bin:${SERVICE_PATH}`,

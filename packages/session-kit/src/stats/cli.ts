@@ -14,6 +14,7 @@ import {
 	installSchedule,
 	MIGRATION_ERROR,
 	readScheduleConfiguration,
+	refreshScheduleExporter,
 	resetSchedule,
 	SCHEDULE_LABEL,
 	scheduleStateDirectory,
@@ -54,7 +55,7 @@ const USAGE =
 	"repair-watermark --agent-dir DIR --output OUT --expected-manifest MS --expected-sidecar MS --confirm-never-published | " +
 	"clean-recovery --agent-dir DIR --output OUT | subagents [--agent-dir DIR] [--sessions-dir DIR] | " +
 	"sync [--harness pi,claude,codex,opencode] [--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE] | " +
-	"schedule install [--harness pi,claude,codex,opencode] [--node PATH] | schedule run | schedule status | schedule reset\n" +
+	"schedule install [--harness pi,claude,codex,opencode] [--node PATH] | schedule refresh | schedule run | schedule status | schedule reset\n" +
 	"  restore: restore this machine's manifest and referenced shards from SRC into OUT under the export lock\n" +
 	"  clean-recovery: remove frozen recovery shard files the active snapshot fully covers; never part of an export\n" +
 	"  --replace-harnesses: publish this scan as a replacement generation, bypassing the narrower-set, " +
@@ -162,6 +163,10 @@ export async function main(homeDir?: string, installRun?: (command: string, args
 			}
 			const warning = transportWarning(source);
 			if (warning) console.error(warning);
+			return;
+		}
+		if (subcommand === "refresh" && rest.length === 0) {
+			refreshScheduleExporter(home, resolve(process.argv[1] ?? ""));
 			return;
 		}
 		if (subcommand === "reset" && rest.length === 0) {

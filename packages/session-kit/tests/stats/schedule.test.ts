@@ -3,6 +3,7 @@ import {
 	chmodSync,
 	lstatSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -85,6 +86,50 @@ afterEach(() => {
 	}
 	Object.assign(process.env, origEnv);
 	vi.restoreAllMocks();
+});
+
+it.each(["fresh", "copy", "schedule", "missing build"])("refreshes only eligible exporters (%s)", async (existing) => {
+	const home = join(dir, "home");
+	const artifact = join(dir, "built.mjs");
+	const exporter = join(home, ".local/lib/pi-stats-export.mjs");
+	const config = join(home, ".local/state/pi-usage-sync/config.json");
+	const built = "// new exporter\n";
+	const old = "// old exporter\n";
+	if (existing === "copy" || existing === "missing build") {
+		mkdirSync(join(exporter, ".."), { recursive: true });
+		writeFileSync(exporter, old);
+	}
+	if (existing === "schedule") {
+		mkdirSync(join(config, ".."), { recursive: true });
+		writeFileSync(config, "existing config");
+	}
+	if (existing !== "missing build") writeFileSync(artifact, built);
+	process.argv = ["node", artifact, "schedule", "refresh"];
+	if (existing === "fresh") delete process.argv[1];
+	const manager = vi.fn();
+	if (existing === "missing build") {
+		await expect(main(home, manager)).rejects.toThrow(/ENOENT/);
+	} else {
+		await main(home, manager);
+	}
+	expect(manager).not.toHaveBeenCalled();
+	if (existing === "fresh") {
+		expect(() => lstatSync(home)).toThrow(/ENOENT/);
+		return;
+	}
+	expect(readFileSync(exporter, "utf8")).toBe(existing === "missing build" ? old : built);
+	expect(readdirSync(join(exporter, ".."))).toEqual(["pi-stats-export.mjs"]);
+	if (existing === "schedule") expect(readFileSync(config, "utf8")).toBe("existing config");
+	else expect(() => lstatSync(config)).toThrow(/ENOENT/);
+	expect(() => lstatSync(join(home, "Library"))).toThrow(/ENOENT/);
+	expect(() => lstatSync(join(home, ".config"))).toThrow(/ENOENT/);
+});
+
+it("rejects refresh arguments before touching the home directory", async () => {
+	const home = join(dir, "home");
+	process.argv = ["node", "exporter", "schedule", "refresh", "--bad"];
+	await expect(main(home)).rejects.toThrow(/^usage: /);
+	expect(() => lstatSync(home)).toThrow(/ENOENT/);
 });
 
 describe("schedule config, export args, quoting and stderr classification", () => {
