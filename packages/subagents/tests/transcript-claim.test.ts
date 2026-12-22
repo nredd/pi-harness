@@ -83,7 +83,14 @@ describe("pidDomainOf", () => {
 		expect(pidDomainOf("linux", ns, fail)).toBeUndefined();
 		expect(pidDomainOf("linux", ns, () => " \n")).toBeUndefined();
 		expect(pidDomainOf("linux", () => "", boot)).toBeUndefined();
-		expect(claimHost.pidDomain()).toBe(pidDomainOf(process.platform, readlinkSync, readFileSync));
+		const platform = claimHost.platform;
+		onTestFinished(() => {
+			claimHost.platform = platform;
+		});
+		claimHost.platform = "linux";
+		expect(claimHost.pidDomain()).toBe(pidDomainOf("linux", readlinkSync, readFileSync));
+		claimHost.platform = "win32";
+		expect(claimHost.pidDomain()).toBeUndefined();
 	});
 });
 
@@ -288,7 +295,15 @@ describe("claimTranscript", () => {
 		);
 		writeHolder(claimPath, EXITED_PID, { host: `not-${hostname()}` });
 		expect(() => claimTranscript(file)).toThrow(/on host not-.*; remove .*child\.jsonl\.writer once it has exited/);
-		for (const raw of ["", "{", "null", '{"pid":0,"host":"h"}', '{"pid":1.5,"host":"h"}', '{"pid":7}']) {
+		for (const raw of [
+			"",
+			"{",
+			"null",
+			'{"pid":0,"host":"h"}',
+			'{"pid":1.5,"host":"h"}',
+			'{"pid":4294967297,"host":"h"}',
+			'{"pid":7}',
+		]) {
 			writeFileSync(claimPath, raw);
 			expect(() => claimTranscript(file)).toThrow(
 				`child session is in use (unreadable writer claim; remove ${claimPath}`,
@@ -302,18 +317,18 @@ describe("claimTranscript", () => {
 		stubVerifiedDomain();
 		const { file, claimPath } = transcript();
 		const another = (pid: number) =>
-			`child session is in use (writer claim held by pid ${pid} in another PID namespace; remove ${claimPath} once it has exited): ${file}`;
-		const unverified = `child session is in use (writer claim held by pid ${EXITED_PID} in an unverified PID namespace (automatic takeover needs Linux); remove ${claimPath} once it has exited): ${file}`;
+			`child session is in use (writer claim held by pid ${pid} in another PID namespace or boot; remove ${claimPath} once it has exited): ${file}`;
+		const unverified = `child session is in use (writer claim held by pid ${EXITED_PID} in an unverified PID namespace or boot (automatic takeover refused); remove ${claimPath} once it has exited): ${file}`;
 		// Another container sharing this host name and session directory: its pid is invisible here.
 		writeHolder(claimPath, EXITED_PID, { domain: "pid:[4026532999] boot other" });
 		expect(() => claimTranscript(file)).toThrow(another(EXITED_PID));
 		// The same namespace number on another boot (another host): not this one, even for a live-looking pid.
 		writeHolder(claimPath, process.ppid, { domain: "pid:[4026531836] boot another-host" });
 		expect(() => claimTranscript(file)).toThrow(another(process.ppid));
-		// A claim that names no domain (macOS, Windows, an unreadable /proc).
+		// A claim that names no domain (Windows or unreadable identity).
 		writeHolder(claimPath, EXITED_PID, { domain: undefined });
 		expect(() => claimTranscript(file)).toThrow(unverified);
-		// This process cannot verify its own (macOS, Windows): "gone here" proves nothing.
+		// This process cannot verify its own: "gone here" proves nothing.
 		const domain = vi.spyOn(claimHost, "pidDomain").mockReturnValue(undefined);
 		for (const holder of [VERIFIED_DOMAIN, undefined]) {
 			writeHolder(claimPath, EXITED_PID, { domain: holder });
@@ -332,9 +347,10 @@ describe("claimTranscript", () => {
 	it("takes over a gone pid only where this host verifies its PID domain", () => {
 		stubExited();
 		const { file, claimPath } = transcript();
-		// The real domain: Linux with a readable /proc, never macOS or Windows.
-		writeHolder(claimPath, EXITED_PID);
-		if (pidDomainOf(process.platform, readlinkSync, readFileSync) === undefined) {
+		// Use the real domain and, on macOS, a valid start time. Liveness is stubbed here.
+		const darwinStartTime = process.platform === "darwin" ? claimHost.darwinStartTime(process.pid) : undefined;
+		writeHolder(claimPath, EXITED_PID, { darwinStartTime });
+		if (claimHost.pidDomain() === undefined) {
 			expect(() => claimTranscript(file)).toThrow("in an unverified PID namespace");
 			expect(JSON.parse(readFileSync(claimPath, "utf8")).pid).toBe(EXITED_PID);
 		} else {
@@ -567,6 +583,117 @@ describe("session watermarks", () => {
 	});
 });
 
+describe("macOS writer recovery", () => {
+	const boot = "9e9d59c2-1616-47b1-a84d-71f75b183c59";
+	const start = "Tue Dec  1 00:00:01 2026";
+	const newer = "Tue Dec  1 00:00:02 2026";
+	const local = "/dev/disk1 on /Volumes/My Disk (apfs, local, journaled)\n";
+	const df = "Filesystem 512-blocks Used Available Capacity Mounted on\n/dev/disk1 100 40 60 40% /Volumes/My Disk\n";
+
+	function fixture() {
+		stubExited();
+		const paths = transcript();
+		const probes: Record<string, string | undefined> = {
+			"/usr/sbin/sysctl": `${boot.toUpperCase()}\n`,
+			"/bin/ps": ` ${newer}   \n`,
+			"/bin/df": df,
+			"/sbin/mount": local,
+		};
+		const platform = claimHost.platform;
+		claimHost.platform = "darwin";
+		const probe = vi.spyOn(claimHost, "runDarwinProbe").mockImplementation((file) => {
+			const out = probes[file];
+			if (out === undefined) throw new Error(`${file} timed out`);
+			return out;
+		});
+		onTestFinished(() => {
+			claimHost.platform = platform;
+			probe.mockRestore();
+		});
+		return { ...paths, probe, probes };
+	}
+
+	it("recovers a dead writer and takeover lock on the same boot and a verified local mount", () => {
+		const { file, claimPath, probe } = fixture();
+		const lock = `${claimPath}${TAKEOVER_SUFFIX}`;
+		for (const path of [claimPath, lock]) writeHolder(path, EXITED_PID, { darwinStartTime: start });
+		const claim = claimTranscript(file);
+		expect(JSON.parse(readFileSync(claimPath, "utf8"))).toMatchObject({
+			pid: process.pid,
+			domain: `darwin boot ${boot}`,
+			darwinStartTime: newer,
+		});
+		expect(probe).toHaveBeenCalledWith("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"]);
+		expect(probe).toHaveBeenCalledWith("/bin/ps", ["-o", "lstart=", "-p", String(process.pid)]);
+		expect(probe).not.toHaveBeenCalledWith("/bin/ps", ["-o", "lstart=", "-p", String(EXITED_PID)]);
+		expect(probe).toHaveBeenCalledWith("/bin/df", ["-P", "-l", join(claimPath, "..")]);
+		expect(probe).toHaveBeenCalledWith("/sbin/mount", []);
+		expect(existsSync(lock)).toBe(false);
+		claim.release();
+	});
+
+	it("distinguishes a recycled PID from an identical start time", () => {
+		const { file, claimPath, probe } = fixture();
+		writeHolder(claimPath, process.pid, { darwinStartTime: newer });
+		expect(() => claimTranscript(file)).toThrow(`pid ${process.pid} (this process); remove ${claimPath}`);
+		expect(probe).not.toHaveBeenCalledWith("/sbin/mount", []);
+		writeHolder(claimPath, process.pid, { darwinStartTime: start });
+		claimTranscript(file).release();
+	});
+
+	it("refuses another boot and a claim without verified identity", () => {
+		const { file, claimPath } = fixture();
+		writeHolder(claimPath, EXITED_PID, {
+			domain: "darwin boot c0254518-327c-40f6-b066-a3606cb2932b",
+			darwinStartTime: start,
+		});
+		expect(() => claimTranscript(file)).toThrow("another PID namespace or boot");
+		writeHolder(claimPath, EXITED_PID, { domain: undefined, darwinStartTime: start });
+		expect(() => claimTranscript(file)).toThrow("unverified PID namespace or boot");
+		writeHolder(claimPath, EXITED_PID);
+		expect(() => claimTranscript(file)).toThrow("unverified macOS start time");
+		for (const darwinStartTime of [123, `${start}\n`, "Tue Dec 32 00:00:01 2026", "Mon Dec  1 00:00:01 2026"]) {
+			writeHolder(claimPath, EXITED_PID, { darwinStartTime });
+			expect(() => claimTranscript(file)).toThrow(`unreadable writer claim; remove ${claimPath}`);
+		}
+	});
+
+	it("refuses takeover if the actual mount does not have a unique local entry", () => {
+		const { file, claimPath, probes } = fixture();
+		for (const pid of [EXITED_PID, process.pid]) {
+			writeHolder(claimPath, pid, { darwinStartTime: start });
+			for (const table of [
+				local.replace("apfs, local", "local, nonlocal"),
+				local.replace("My Disk", "Other Disk"),
+				local + local,
+				local.replace("journaled", ""),
+				local.replace("journaled", " journaled"),
+				local.replace("journaled", "journaled,broken"),
+				local.replace(")", ""),
+			]) {
+				probes["/sbin/mount"] = table;
+				expect(() => claimTranscript(file)).toThrow("non-local or unverified filesystem");
+			}
+		}
+	});
+
+	it.each(["/usr/sbin/sysctl", "/bin/ps", "/bin/df", "/sbin/mount"])(
+		"refuses when %s fails or is unverifiable",
+		(cmd) => {
+			const { file, claimPath, probes } = fixture();
+			for (const pid of [EXITED_PID, process.pid]) {
+				writeHolder(claimPath, pid, { domain: `darwin boot ${boot}`, darwinStartTime: start });
+				const body = readFileSync(claimPath, "utf8");
+				for (const out of [undefined, "", "malformed\n"]) {
+					probes[cmd] = out;
+					expect(() => claimTranscript(file)).toThrow(`remove ${claimPath} once it has exited`);
+					expect(readFileSync(claimPath, "utf8")).toBe(body);
+				}
+			}
+		},
+	);
+});
+
 describe("openClaimed", () => {
 	it("checks and opens under the claim and leaves it to the caller", () => {
 		const { file, claimPath } = transcript();
@@ -660,8 +787,8 @@ class Recoverer {
 	private readonly lines: string[] = [];
 	private waiting: (() => void) | undefined;
 
-	constructor(file: string) {
-		this.child = spawn(process.execPath, [CHILD, file, VERIFIED_DOMAIN]);
+	constructor(file: string, domain?: string) {
+		this.child = spawn(process.execPath, domain === undefined ? [CHILD, file] : [CHILD, file, domain]);
 		createInterface({ input: this.child.stdout }).on("line", (line) => {
 			this.lines.push(line);
 			this.waiting?.();
@@ -694,7 +821,7 @@ class Recoverer {
 describe("two recovering processes", { timeout: 30_000 }, () => {
 	/** Both pass the dispatch check first, then both claim; exactly one may write. */
 	async function race(file: string): Promise<{ winner: Recoverer; refusals: string[] }> {
-		const recoverers = [new Recoverer(file), new Recoverer(file)];
+		const recoverers = [new Recoverer(file, VERIFIED_DOMAIN), new Recoverer(file, VERIFIED_DOMAIN)];
 		for (const recoverer of recoverers) expect(await recoverer.next()).toBe("ready free");
 		for (const recoverer of recoverers) recoverer.go();
 		const outcomes = await Promise.all(recoverers.map((recoverer) => recoverer.next()));
@@ -723,6 +850,21 @@ describe("two recovering processes", { timeout: 30_000 }, () => {
 		winner.child.stdin.end();
 		expect(await winner.next()).toBe("released");
 		await winner.exit();
+		expect(existsSync(claimPath)).toBe(false);
+	});
+
+	it.skipIf(process.platform !== "darwin")("recovers a real crashed macOS writer on a local mount", async () => {
+		const { file, claimPath } = transcript();
+		const child = new Recoverer(file);
+		expect(await child.next()).toBe("ready free");
+		child.go();
+		expect(await child.next()).toBe("claimed");
+		expect(heldClaimRefusal(file)).toContain(`writer claim held by pid ${child.child.pid};`);
+		child.child.kill("SIGKILL");
+		await child.exit();
+		expect(child.child.signalCode).toBe("SIGKILL");
+		expect(existsSync(claimPath)).toBe(true);
+		claimTranscript(file).release();
 		expect(existsSync(claimPath)).toBe(false);
 	});
 
