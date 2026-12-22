@@ -1034,7 +1034,7 @@ describe("completion presentation entry", () => {
 			await booted.handlers.get("session_start")?.({}, sessionCtx);
 			booted.busHandlers.get(ENTRY_RENDERERS_QUERY_EVENT)!({ version: 1, register: vi.fn() });
 			const tool = booted.tools.get("Agent")! as unknown as {
-				execute: (...a: unknown[]) => Promise<{ details?: { agentId?: string } }>;
+				execute: (...a: unknown[]) => Promise<{ details?: { agentId?: string }; content: unknown[] }>;
 				renderResult: (...a: unknown[]) => { render(w: number): string[] };
 			};
 			const entries = () =>
