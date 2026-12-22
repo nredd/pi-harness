@@ -270,6 +270,40 @@ describe("router inspector", () => {
 		expect(notify).not.toHaveBeenCalled();
 	});
 
+	it("ignores late TUI mount failures after a newer command", async () => {
+		const h = await harness(false, [{ id: "new", name: "New", chain: [{ provider: "anthropic", id: "sonnet" }] }]);
+		let fail = () => {};
+		h.events.on("pi-harness:inspector:v1:open", (payload) => {
+			(payload as { claim: (handle: unknown) => void }).claim({
+				closed: Promise.resolve(),
+				close: vi.fn(),
+				update: vi.fn(),
+				onFailure: (cb: () => void) => {
+					fail = cb;
+				},
+			});
+		});
+		const setStatus = vi.fn();
+		const ctx = {
+			hasUI: true,
+			mode: "tui",
+			ui: {
+				notify: vi.fn(),
+				setStatus,
+				theme: { fg: (_: string, text: string) => text, bold: (text: string) => text },
+			},
+			scopedModels: [],
+			modelRegistry: { getAll: () => [] },
+			sessionManager: SessionManager.inMemory(),
+		} as unknown as ExtensionCommandContext;
+		await h.status(ctx, "refresh");
+		const staleFailure = fail;
+		await h.status(ctx, "status");
+		setStatus.mockClear();
+		staleFailure();
+		expect(setStatus).not.toHaveBeenCalled();
+	});
+
 	it.each([
 		["failure before successful fetch", true, false],
 		["failure after successful fetch", false, false],

@@ -817,13 +817,14 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				let mountFailed = false;
 				let finalReport: { body: string; level: "info" | "error" } | undefined;
 				handle?.onFailure?.(() => {
+					if (reportEpochs.get(session) !== epoch) return;
 					mountFailed = true;
 					if (ctx.mode === "tui")
 						ctx.ui.setStatus(
 							"subscription-router-inspector",
 							finalReport?.level === "error" ? finalReport.body : "Router inspector failed to open",
 						);
-					if (ctx.mode !== "tui" && finalReport && reportEpochs.get(session) === epoch) {
+					if (ctx.mode !== "tui" && finalReport) {
 						ctx.ui.notify(finalReport.body, finalReport.level);
 					}
 				});
