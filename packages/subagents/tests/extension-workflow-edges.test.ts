@@ -94,6 +94,34 @@ describe("resuming a settled workflow", () => {
 });
 
 describe("a workflow whose script cannot be persisted", () => {
+	it("keeps the failure and startup warning visible through different TUI contexts", async () => {
+		const b = boot({ workflowsEnabled: true, modelAliases: "invalid" });
+		const session = uiCtx();
+		const widgets = new Map<string, string[]>();
+		session.ui.setWidget = (key: string, lines?: string[]) => {
+			if (Array.isArray(lines)) widgets.set(key, lines);
+		};
+		await b.lifecycle.get("session_start")?.({ type: "session_start", reason: "startup" }, session);
+		const blocked = join(hermetic.dir, "not-a-directory");
+		writeFileSync(blocked, "");
+		vi.stubEnv("TMPDIR", blocked);
+		vi.stubEnv("XDG_STATE_HOME", join(blocked, "state"));
+		try {
+			const result = await b.tools
+				.get("SubagentWorkflow")
+				.execute("tc-1", { script: oneAgent }, undefined, undefined, { ...session });
+			const warnings = [...widgets.values()].flat();
+			expect(warnings).toEqual(
+				expect.arrayContaining([
+					expect.stringContaining("Ignoring modelAliases"),
+					expect.stringContaining("could not persist workflow script"),
+				]),
+			);
+			await awaitSettled(b, /Task ID: (\S+)/.exec(textOf(result))![1]!);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
 	it("still runs, without a saved script or journal", async () => {
 		const b = boot();
 		const blocked = join(hermetic.dir, "not-a-directory");

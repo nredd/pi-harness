@@ -365,7 +365,11 @@ describe("router/default startup, quota dispatch and resume", () => {
 
 	describe("router unavailable", () => {
 		for (const mode of ["missing", "disabled", "package-disabled"] as const) {
-			it(`falls back to a physical model and keeps the saved default when the router is ${mode}`, async () => {
+			it(`falls back to a physical model and keeps the saved default when the router is ${mode}`, async ({
+				onTestFinished,
+			}) => {
+				const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+				onTestFinished(() => stderr.mockRestore());
 				const s = await launch({ router: mode });
 				expect(s.selected()).not.toBe(VIRTUAL);
 				expect(s.session.model?.provider).toMatch(/^spike-/);
@@ -373,7 +377,7 @@ describe("router/default startup, quota dispatch and resume", () => {
 				// The `-src/index.ts` filter must remove the extension core would otherwise load.
 				if (mode === "package-disabled") expect(s.extensionPaths).toEqual([]);
 				if (mode === "disabled")
-					expect(stack.notifications.join("\n")).toContain("subscription-router: ignoring config");
+					expect(stderr).toHaveBeenCalledWith(expect.stringContaining("subscription-router: ignoring config"));
 				// The fallback is never written back over the user's `router/default`.
 				expect(savedSettings()).toMatchObject({ defaultProvider: "router", defaultModel: "default" });
 				const index = physical.findIndex((p) => p.getModel().provider === s.session.model?.provider);

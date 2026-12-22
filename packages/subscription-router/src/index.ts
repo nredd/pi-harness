@@ -7,6 +7,7 @@
  * load their own copy of this module, sees the same confirmed blocks.
  */
 
+import { writeSync } from "node:fs";
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import {
@@ -337,6 +338,9 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			: shared();
 		const { usage: cache, tracker, cooldowns, virtualUsage, diversity } = state;
 		const config = options?.config ?? (await loadConfig(getAgentDir()));
+		const configError = config.ok ? undefined : `subscription-router: ignoring config. ${config.error}`;
+		const flushUnboundConfig = () => writeSync(2, `${configError}\n`);
+		if (configError) process.once("exit", flushUnboundConfig);
 		const declarations = (config.ok ? config.providers : undefined) ?? {};
 		const autoEnabled = config.ok && config.auto === true;
 		let registry: RegistryContext | undefined;
@@ -514,9 +518,30 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			// A new or resumed session has no durable decision yet; its first pick must persist.
 			registrantState.persisted.clear();
 			sessionDecisions(ctx.sessionManager).persisted.clear();
-			if (!config.ok) ctx.ui.notify(`subscription-router: ignoring config. ${config.error}`, "error");
-			if (automatic.length && !profiles.some((profile) => profile.chain.length)) {
-				ctx.ui.notify("No available models match the router tiers. Use /login, then check /router status.", "info");
+			if (configError) process.removeListener("exit", flushUnboundConfig);
+			const diagnostics = [
+				...(configError ? [{ level: "error" as const, message: configError }] : []),
+				...(automatic.length && !profiles.some((profile) => profile.chain.length)
+					? [
+							{
+								level: "info" as const,
+								message: "No available models match the router tiers. Use /login, then check /router status.",
+							},
+						]
+					: []),
+			];
+			if (ctx.mode === "tui" && ctx.hasUI) {
+				ctx.ui.setWidget(
+					"subscription-router:config",
+					diagnostics.length
+						? diagnostics.map(({ level, message }) => `[${level.toUpperCase()}] ${message}`)
+						: undefined,
+				);
+			} else {
+				for (const { level, message } of diagnostics) {
+					if (ctx.mode === "rpc" && ctx.hasUI) ctx.ui.notify(message, level);
+					else process.stderr.write(`${message}\n`);
+				}
 			}
 			warm(ctx, usage, sessionProviders(ctx, profiles, declarations));
 			void state.view?.schedule();

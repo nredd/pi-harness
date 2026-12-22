@@ -45,7 +45,7 @@ test("r4 R4-02: auto config with zero matching models across PRT, JSN, and RPC",
 	const autoEmpty: ConfigResult = { ok: true, profiles: [], auto: true };
 	const needle = "No available models match the router tiers";
 
-	// Print text & JSON: stock no-op notify, stdout/stderr/session/request clean.
+	// Print text & JSON: diagnostics go to stderr only.
 	for (const mode of ["text", "json"] as const) {
 		const { factory } = setup(onTestFinished, autoEmpty);
 		const manager = SessionManager.create(root, join(root, `sessions-${mode}`));
@@ -65,7 +65,7 @@ test("r4 R4-02: auto config with zero matching models across PRT, JSN, and RPC",
 			const { exitCode, stdout, stderr } = await runStockPrint(harness, { mode, initialMessage: "hello" });
 			expect(exitCode).toBe(0);
 			expect(stdout).not.toContain(needle);
-			expect(stderr).toBe("");
+			expect(stderr).toContain(needle);
 			const file = manager.getSessionFile();
 			expect(file && existsSync(file) ? readFileSync(file, "utf8") : "").not.toContain(needle);
 			expect(outgoing).not.toContain(needle);

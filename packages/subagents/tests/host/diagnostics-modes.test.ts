@@ -8,12 +8,16 @@
  *   `process.stderr.write`, never stdout, never session JSONL or model requests.
  */
 
+import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, type Harness } from "@nredd/pi-test-lib/harness";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { isolateStackHome, loadExtension, startStack } from "./support.ts";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { sandboxAgentDir } from "@nredd/pi-test-lib/sandbox";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { isolateStackHome, loadExtension, packageDir, startStack } from "./support.ts";
 
 function fakeUi(notifications: Array<{ message: string; level?: string }>, widgets: string[][]): ExtensionUIContext {
 	return {
@@ -43,6 +47,78 @@ describe("mode-aware diagnostics on the real host", () => {
 			home = undefined;
 		}
 	});
+
+	it.each([
+		["subagents", "session-kit"],
+		["session-kit", "subagents"],
+	])("shows both packages' malformed settings at startup and /new (%s before %s)", async (first, second) => {
+		home = isolateStackHome();
+		const sandbox = sandboxAgentDir();
+		onTestFinished(sandbox.restore);
+		writeFileSync(join(sandbox.dir, "subagents.json"), "{ malformed");
+		writeFileSync(join(sandbox.dir, "pi-session-kit.json"), "{ malformed");
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		const host = await createInteractiveHarness({
+			extensionFactories: [await loadExtension(first), await loadExtension(second)],
+			agentSandbox: sandbox,
+			allowNewSession: true,
+			columns: 240,
+			rows: 50,
+		});
+		try {
+			function assertWarnings() {
+				const screen = host.viewport().join("\n");
+				expect(screen.match(/Ignoring malformed settings/g) ?? [], screen).toHaveLength(1);
+				expect(screen.match(/pi-session-kit: .* is not valid JSON/g)).toHaveLength(1);
+				expect(stderr.mock.calls.map(([line]) => String(line)).join("")).not.toMatch(
+					/Ignoring malformed settings|pi-session-kit.json/,
+				);
+			}
+			assertWarnings();
+			const previous = host.harness.session;
+			host.input("/new");
+			host.input("\r");
+			await host.settle();
+			expect(host.harness.session).not.toBe(previous);
+			assertWarnings();
+		} finally {
+			await host.dispose();
+		}
+	});
+
+	it("reports malformed settings on stderr on stock Pi --help before binding", () => {
+		home = isolateStackHome();
+		const agentDir = join(home.root, "agent");
+		mkdirSync(agentDir, { recursive: true });
+		writeFileSync(join(agentDir, "subagents.json"), "{ malformed");
+		writeFileSync(join(agentDir, "pi-session-kit.json"), "{ malformed");
+		writeFileSync(join(agentDir, "subscription-router.json"), "{ malformed");
+		const cli = fileURLToPath(new URL("cli.js", import.meta.resolve("@earendil-works/pi-coding-agent")));
+		const result = spawnSync(
+			"node",
+			[
+				cli,
+				"--help",
+				"-e",
+				join(packageDir("subagents"), "dist/index.ts"),
+				"-e",
+				join(packageDir("session-kit"), "src/index.ts"),
+				"-e",
+				join(packageDir("subscription-router"), "src/index.ts"),
+			],
+			{
+				cwd: home.root,
+				encoding: "utf8",
+				timeout: 30_000,
+			},
+		);
+		expect(result.error).toBeUndefined();
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.stdout).toContain("--help");
+		expect(result.stderr.match(/Ignoring malformed settings/g)).toHaveLength(1);
+		expect(result.stderr.match(/pi-session-kit: .* is not valid JSON/g)).toHaveLength(1);
+		expect(result.stderr.match(/subscription-router: ignoring config/g)).toHaveLength(1);
+	}, 35_000);
 
 	for (const mode of ["tui", "rpc"] as const) {
 		it(`delivers malformed settings on the ${mode} surface without stderr or transcript leakage`, async () => {

@@ -418,6 +418,7 @@ Guaranteed coexistence with Goal requires `@narumitw/pi-goal` `0.53.0` or newer 
 ## ⚙️ Settings
 
 Run `/plan settings`, open **Settings** from an inactive `/plan` menu, or edit `<getAgentDir()>/pi-plan-mode.json` (normally `~/.pi/agent/pi-plan-mode.json`).
+Startup settings warnings appear in a stock widget instead of the TUI transcript. RPC receives notifications, and headless sessions write to stderr.
 The optional file is read at session start and watched for changes; only an explicit save creates it.
 SDK hosts isolate settings with the `settingsPath` dependency, not `homeDir`: an explicit path is the only file read or written and the legacy file is skipped, so the `getAgentDir()` defaults (which honor `PI_CODING_AGENT_DIR`) are only reached by the CLI. `homeDir` covers `~` in the Bash and PowerShell policy alone.
 

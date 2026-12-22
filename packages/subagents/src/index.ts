@@ -1859,7 +1859,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		currentCtx = ctx;
 		recoverCompletionPresentation(ctx);
 		isTuiMode = ctx.mode === "tui";
-		attachDiagnosticContext(diagnosticOwner, ctx, pi.events);
+		attachDiagnosticContext(diagnosticOwner, ctx);
 		warnedScopeMessages.clear();
 		restoreFleetDisclosure(ctx);
 		// Pi resolves project trust before the first session starts, so this is the

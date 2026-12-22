@@ -5,16 +5,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { agentDir } from "../src/agent-dir.ts";
 import { CHILD_ENTRY, isChildSession, isChildSessionName, registerChildIdentity } from "../src/child.ts";
-import { realClock } from "../src/clock.ts";
-import {
-	configPath,
-	defaultConfig,
-	FEATURES,
-	loadConfig,
-	loadConfigWithDiagnostics,
-	parseConfig,
-} from "../src/config.ts";
-import { emitDiagnostic } from "../src/diagnostics-client.ts";
+import { configPath, defaultConfig, FEATURES, loadConfig, parseConfig } from "../src/config.ts";
 import { createSessionKit } from "../src/index.ts";
 import { createGoalHost } from "./fixtures/goal-host.ts";
 
@@ -142,18 +133,6 @@ describe("loadConfig failure paths", () => {
 });
 
 describe("createSessionKit", () => {
-	it("uses the default config path and injected diagnostics clock", async () => {
-		const dir = makeTestTempDir("kit-clock-", onTestFinished);
-		vi.stubEnv("PI_CODING_AGENT_DIR", dir);
-		expect(loadConfigWithDiagnostics().warnings).toEqual([]);
-		const fake = createGoalHost();
-		const now = vi.fn(() => 0);
-		createSessionKit({ agentDir: dir, clock: { ...realClock, now }, monitorRoot: join(dir, "monitors") })(fake.pi);
-		await fake.emit("session_start");
-		emitDiagnostic(fake.pi, fake.ctx, { source: "test", level: "info", message: "test" });
-		expect(now).toHaveBeenCalled();
-		await fake.emit("session_shutdown");
-	});
 	it("writes malformed configuration to stderr in headless and RPC sessions", async () => {
 		const dir = makeTestTempDir("kit-invalid-", onTestFinished);
 		writeFileSync(join(dir, "pi-session-kit.json"), "{invalid");

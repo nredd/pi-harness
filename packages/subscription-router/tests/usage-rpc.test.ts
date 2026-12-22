@@ -1330,11 +1330,17 @@ describe("router usage RPC", () => {
 		const h = await harness(false, [], { ok: false, error: "bad.json: profiles: expected an object" });
 		expect(h.pi.registerVirtualModel).not.toHaveBeenCalled();
 		const notify = vi.fn();
-		h.handlers.get("session_start")?.({}, { scopedModels: [], ui: { notify } } as unknown as ExtensionContext);
-		expect(notify).toHaveBeenCalledWith(
-			"subscription-router: ignoring config. bad.json: profiles: expected an object",
-			"error",
-		);
+		const setWidget = vi.fn();
+		h.handlers.get("session_start")?.({}, {
+			mode: "tui",
+			hasUI: true,
+			scopedModels: [],
+			ui: { notify, setWidget },
+		} as unknown as ExtensionContext);
+		expect(notify).not.toHaveBeenCalled();
+		expect(setWidget).toHaveBeenCalledExactlyOnceWith("subscription-router:config", [
+			"[ERROR] subscription-router: ignoring config. bad.json: profiles: expected an object",
+		]);
 	});
 
 	it("drops RPC requests without a string requestId instead of replying or reading usage", async () => {
@@ -1434,7 +1440,7 @@ it("registers automatic names before startup and uses current physical families 
 	const tiers = vi.fn();
 	h.events.on("router:tiers", tiers);
 	const models = [{ provider: "google", id: "gemini-4-neon", api: "fixture" }];
-	const ui = { notify: vi.fn() };
+	const ui = { notify: vi.fn(), setWidget: vi.fn() };
 	const modelRegistry = {
 		getAvailable: () => models,
 		find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
@@ -1442,7 +1448,7 @@ it("registers automatic names before startup and uses current physical families 
 		getRegisteredProviderConfig: () => undefined,
 		getRegisteredNativeProvider: () => undefined,
 	};
-	const ctx = { modelRegistry, ui, scopedModels: [] } as unknown as ExtensionCommandContext;
+	const ctx = { mode: "tui", hasUI: true, modelRegistry, ui, scopedModels: [] } as unknown as ExtensionCommandContext;
 	await h.handlers.get("session_start")?.({}, ctx);
 	expect(tiers).toHaveBeenLastCalledWith(
 		expect.objectContaining({
@@ -1456,13 +1462,14 @@ it("registers automatic names before startup and uses current physical families 
 		data: { ok: true, resolvedModel: "google/gemini-4-neon" },
 	});
 	models[0] = { provider: "google", id: "gemini-5-neon", api: "fixture" };
-	await h.status(ctx);
+	await h.status(Object.assign({}, ctx, { mode: "rpc" as const }));
 	expect(ui.notify.mock.calls.at(-1)?.[0]).toContain("google/gemini-5-neon");
 	expect(await deep.route(request, ctx as never)).toMatchObject({ model: models[0] });
 	models.length = 0;
 	ui.notify.mockClear();
 	await h.handlers.get("session_start")?.({}, ctx);
-	expect(ui.notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("/login"), "info");
+	expect(ui.notify).not.toHaveBeenCalled();
+	expect(ui.setWidget).toHaveBeenLastCalledWith("subscription-router:config", [expect.stringContaining("/login")]);
 	await expect(deep.route(request, ctx as never)).rejects.toThrow("no available");
 	expect(h.fetch).not.toHaveBeenCalled();
 });

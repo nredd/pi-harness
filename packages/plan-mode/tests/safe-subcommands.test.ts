@@ -242,8 +242,13 @@ test("session reload removes stale or invalid safe subcommand policy", async () 
 		await mock.commands.get("plan")?.handler("exit", context.ctx);
 
 		await writeFile(settingsPath, JSON.stringify({ safeSubcommands: { gh: [42] } }));
+		Object.assign(context.ctx, { mode: "tui", hasUI: true });
+		let settingsWidget = "";
+		context.ctx.ui.setWidget = (key, content) => {
+			if (key === "plan-mode:settings" && Array.isArray(content)) settingsWidget = content.join("\n");
+		};
 		await mock.handlers.get("session_start")?.[0]?.({}, context.ctx);
-		assert.match(context.notifications.at(-1)?.message ?? "", /settings ignored/i);
+		assert.match(settingsWidget, /settings ignored/i);
 		await mock.commands.get("plan")?.handler("start", context.ctx);
 		assert.ok(await hook({ toolName: "bash", input: { command: "gh pr view 218 --json number,title" } }, context.ctx));
 	});

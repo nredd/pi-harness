@@ -798,11 +798,21 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 				? loadedSettings.settings
 				: ({ thinkingLevel: "inherit" } satisfies PlanModeSettings);
 		if (!ctx || !showWarnings) return loadedSettings;
-		if (loadedSettings.kind === "invalid") {
-			ctx.ui.notify(`pi-plan-mode settings ignored: ${loadedSettings.reason}`, "warning");
-		}
-		if (loadedSettings.notice) {
-			ctx.ui.notify(loadedSettings.notice, "warning");
+		const warnings = [
+			...(loadedSettings.kind === "invalid" ? [`pi-plan-mode settings ignored: ${loadedSettings.reason}`] : []),
+			...(loadedSettings.notice ? [loadedSettings.notice] : []),
+		];
+		if (ctx.mode === "tui" && ctx.hasUI) {
+			if (warnings.length)
+				ctx.ui.setWidget(
+					"plan-mode:settings",
+					warnings.map((warning) => `[WARN] ${warning}`),
+				);
+		} else {
+			for (const warning of warnings) {
+				if (ctx.mode === "rpc" && ctx.hasUI) ctx.ui.notify(warning, "warning");
+				else process.stderr.write(`${warning}\n`);
+			}
 		}
 		return loadedSettings;
 	};

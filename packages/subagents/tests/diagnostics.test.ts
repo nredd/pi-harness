@@ -8,48 +8,24 @@ import {
 	resetDiagnostics,
 } from "../src/diagnostics.ts";
 
-function makeSink(
-	hasUI: boolean,
-	notifyImpl?: DiagnosticSink["ui"]["notify"],
-): DiagnosticSink & {
-	notify: ReturnType<typeof vi.fn>;
-	setStatus: ReturnType<typeof vi.fn>;
-	setWidget: ReturnType<typeof vi.fn>;
-} {
+function makeSink(hasUI: boolean, notifyImpl?: DiagnosticSink["ui"]["notify"]) {
 	const notify = vi.fn(notifyImpl ?? (() => {}));
-	const setStatus = vi.fn();
-	const setWidget = vi.fn();
-	return { hasUI, mode: "tui", ui: { notify, setStatus, setWidget }, notify, setStatus, setWidget };
+	const setWidget = vi.fn<NonNullable<DiagnosticSink["ui"]["setWidget"]>>();
+	return { hasUI, mode: "tui", ui: { notify, setWidget }, notify, setWidget };
 }
 
 describe("diagnostics", () => {
-	it("supports standalone sinks with either public surface", () => {
-		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-		for (const ui of [
-			{ notify: vi.fn(), setStatus: vi.fn() },
-			{ notify: vi.fn(), setWidget: vi.fn() },
-		]) {
-			emitDiagnostic("single surface", { ctx: { hasUI: true, mode: "tui", ui }, dedupe: false });
-		}
-		expect(stderr).not.toHaveBeenCalled();
-	});
-	it("hands TUI diagnostics to the hub and falls back when the hub throws or declines", () => {
+	it("keeps both diagnostics visible when a tool receives a distinct context object", () => {
 		const sink = makeSink(true);
-		const owner = Symbol("hub");
-		const events = { emit: vi.fn((_channel: string, value: unknown) => (value as { claim(): void }).claim()) };
-		attachDiagnosticContext(owner, sink, events);
-		emitDiagnostic("claimed");
-		expect(sink.setWidget).not.toHaveBeenCalled();
-		expect(events.emit).toHaveBeenCalledOnce();
-		events.emit.mockImplementationOnce(() => {
-			throw new Error("closed");
-		});
-		emitDiagnostic("failed hub");
-		expect(sink.setWidget).toHaveBeenCalled();
-		events.emit.mockImplementationOnce(() => {});
-		emitDiagnostic("unclaimed");
-		expect(sink.setWidget).toHaveBeenCalledTimes(2);
-		detachDiagnosticContext(owner);
+		const owner = Symbol("session");
+		attachDiagnosticContext(owner, sink);
+		emitDiagnostic("startup warning");
+		emitDiagnostic("could not persist workflow script", { ctx: { ...sink } });
+		const widgets = new Map(sink.setWidget.mock.calls);
+		expect([...widgets.values()].flat()).toEqual([
+			"[WARN] subagents: startup warning",
+			"[WARN] subagents: could not persist workflow script",
+		]);
 	});
 
 	it("retains receipt delivery and uses stderr when its notify sink throws", () => {
@@ -87,7 +63,7 @@ describe("diagnostics", () => {
 		expect(stderr).toHaveBeenCalledTimes(4);
 	});
 
-	it("routes interactive diagnostics to a status and widget and headless diagnostics to stderr", () => {
+	it("routes interactive diagnostics to widgets and headless diagnostics to stderr", () => {
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		const uiSink = makeSink(true);
 		const headlessSink = makeSink(false);
@@ -97,13 +73,9 @@ describe("diagnostics", () => {
 		emitDiagnostic("headless warning", { ctx: headlessSink, level: "error" });
 
 		expect(uiSink.notify).not.toHaveBeenCalled();
-		expect(uiSink.setStatus.mock.calls).toEqual([
-			["diagnostics", "WARN: subagents"],
-			["diagnostics", "INFO: subagents"],
-		]);
 		expect(uiSink.setWidget.mock.calls).toEqual([
-			["diagnostics", ["[WARN] subagents: interactive warning"], { placement: "aboveEditor" }],
-			["diagnostics", ["[INFO] subagents: interactive info"], { placement: "aboveEditor" }],
+			["subagents:diagnostic:1", ["[WARN] subagents: interactive warning"]],
+			["subagents:diagnostic:2", ["[INFO] subagents: interactive info"]],
 		]);
 		expect(headlessSink.notify).not.toHaveBeenCalled();
 		expect(stderr.mock.calls).toEqual([["[pi-subagents] headless warning\n"]]);
@@ -112,13 +84,13 @@ describe("diagnostics", () => {
 	it("falls back to stderr when the TUI surface throws", () => {
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		const broken = makeSink(true);
-		broken.setStatus.mockImplementation(() => {
+		broken.setWidget.mockImplementation(() => {
 			throw new Error("ctx is stale");
 		});
 
 		emitDiagnostic("stale notify fallback", { ctx: broken });
 
-		expect(broken.setStatus).toHaveBeenCalledOnce();
+		expect(broken.setWidget).toHaveBeenCalledOnce();
 		expect(broken.notify).not.toHaveBeenCalled();
 		expect(stderr.mock.calls).toEqual([["[pi-subagents] stale notify fallback\n"]]);
 	});
@@ -134,18 +106,16 @@ describe("diagnostics", () => {
 		expect(uiSink.notify).not.toHaveBeenCalled();
 
 		attachDiagnosticContext(owner, uiSink);
-		expect(uiSink.setWidget).toHaveBeenCalledWith("diagnostics", ["[WARN] subagents: startup malformed settings"], {
-			placement: "aboveEditor",
-		});
+		expect(uiSink.setWidget).toHaveBeenCalledWith("subagents:diagnostic:1", [
+			"[WARN] subagents: startup malformed settings",
+		]);
 		expect(stderr).not.toHaveBeenCalled();
 
 		// Re-attaching the same owner updates its sink in place without duplicating entries.
 		const replacement = makeSink(true);
 		attachDiagnosticContext(owner, replacement);
 		emitDiagnostic("after replace");
-		expect(replacement.setWidget).toHaveBeenCalledWith("diagnostics", ["[WARN] subagents: after replace"], {
-			placement: "aboveEditor",
-		});
+		expect(replacement.setWidget).toHaveBeenCalledWith("subagents:diagnostic:2", ["[WARN] subagents: after replace"]);
 
 		detachDiagnosticContext(owner);
 	});
@@ -163,9 +133,7 @@ describe("diagnostics", () => {
 		attachDiagnosticContext(childOwner, headlessSink);
 
 		emitDiagnostic("with both sinks");
-		expect(uiSink.setWidget).toHaveBeenCalledWith("diagnostics", ["[WARN] subagents: with both sinks"], {
-			placement: "aboveEditor",
-		});
+		expect(uiSink.setWidget).toHaveBeenCalledWith("subagents:diagnostic:1", ["[WARN] subagents: with both sinks"]);
 		expect(stderr).not.toHaveBeenCalled();
 
 		detachDiagnosticContext(Symbol("unknown"));
@@ -192,9 +160,7 @@ describe("diagnostics", () => {
 
 		const fresh = makeSink(true);
 		attachDiagnosticContext(Symbol("fresh"), fresh);
-		expect(fresh.setWidget).toHaveBeenCalledWith("diagnostics", ["[WARN] subagents: after stale pruned"], {
-			placement: "aboveEditor",
-		});
+		expect(fresh.setWidget).toHaveBeenCalledWith("subagents:diagnostic:1", ["[WARN] subagents: after stale pruned"]);
 		expect(stderr).not.toHaveBeenCalled();
 	});
 

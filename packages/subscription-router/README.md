@@ -594,6 +594,9 @@ settings except inside `collector.options`; `evidence`, `fallbackOnReadError` an
 by `Intl`. Configs that omit `providers` keep their existing behavior. `providers` is now a
 reserved root key: an invalid value such as `null` rejects the whole file, so no profiles
 register. Other unknown root keys are still ignored.
+Rejected configuration and unmatched startup tiers appear in stock widgets, not the TUI transcript.
+RPC receives notifications. Headless runs report these diagnostics on stderr, including rejected
+configuration if Pi exits before binding a session (for example, with `--help`).
 
 ### Design decisions
 

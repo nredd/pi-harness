@@ -238,7 +238,7 @@ test("/router subcommands: every notify is a transient row, nothing persisted or
 	}
 });
 
-test("session_start notifies: config rejection and empty automatic tiers are transient rows", async ({
+test("session_start displays config rejection and empty automatic tiers without persistence", async ({
 	onTestFinished,
 }) => {
 	const bad = await interactive(onTestFinished, { ok: false, error: "synthetic-bad-config" });
@@ -417,7 +417,7 @@ test("all providers denied: refusal is a stock assistant error row and entry, no
 });
 
 for (const mode of ["text", "json"] as const) {
-	test(`stock ${mode} mode: router notifies emit nothing; usage section only in JSON system event`, async ({
+	test(`stock ${mode} mode: config warning goes to stderr; usage section only in JSON system event`, async ({
 		onTestFinished,
 	}) => {
 		const root = makeTestTempDir("transcript-r4-print-", onTestFinished);
@@ -452,7 +452,9 @@ for (const mode of ["text", "json"] as const) {
 			expect(questionRun.stdout).not.toContain("router:decision");
 			expect(outgoing).toContain("Treat usage as decision support");
 			expect(outgoing).not.toContain("synthetic-bad-config");
-			expect(statusRun.stderr + questionRun.stderr).not.toContain("subscription-router");
+			expect(statusRun.stderr + questionRun.stderr).toContain(
+				"subscription-router: ignoring config. synthetic-bad-config",
+			);
 			const file = manager.getSessionFile();
 			if (!file) throw new Error("session file missing");
 			const persisted = readFileSync(file, "utf8");

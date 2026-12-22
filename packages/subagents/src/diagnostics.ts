@@ -2,9 +2,7 @@
  * diagnostics.ts -- single mode-aware diagnostic channel for pi-subagents.
  *
  * Routes non-fatal advisories and recovery notices by host mode:
- * - Active TUI (`hasUI: true && mode !== "rpc"`): emits `pi-harness:diagnostics:v1:emit` to the
- *   unified status/widget hub, or falls back to public stock Pi `setStatus` + `setWidget` when
- *   running standalone (never `ctx.ui.notify`, which paints into `chatContainer`).
+ * - Active TUI: each diagnostic gets its own stock widget, never a transcript row.
  * - RPC (`hasUI: true && mode === "rpc"`): preserves `ctx.ui.notify(message, level)`.
  * - Headless print / JSON / disposed (`hasUI: false`, or no active UI context): `process.stderr.write`.
  *
@@ -14,16 +12,10 @@
  * sessions never bleed raw stderr before the UI is ready.
  */
 
-/** Versioned event bus channel claimed by the active diagnostics hub in `pi-session-kit`. */
-export const DIAGNOSTICS_EMIT_EVENT = "pi-harness:diagnostics:v1:emit";
+import { writeSync } from "node:fs";
 
 /** Severity of a non-fatal diagnostic. */
 export type DiagnosticLevel = "info" | "warning" | "error";
-
-/** Minimal event emitter surface used to hand diagnostics to the unified hub. */
-export interface DiagnosticEvents {
-	emit(channel: string, data: unknown): void;
-}
 
 /** Host context used to deliver diagnostics. */
 export interface DiagnosticSink {
@@ -31,12 +23,7 @@ export interface DiagnosticSink {
 	readonly mode?: string;
 	readonly ui: {
 		notify(message: string, type?: DiagnosticLevel): void;
-		setStatus?(key: string, text: string | undefined): void;
-		setWidget?(
-			key: string,
-			content: string[] | undefined,
-			options?: { placement?: "aboveEditor" | "belowEditor" },
-		): void;
+		setWidget?(key: string, content: string[]): void;
 	};
 }
 
@@ -46,8 +33,6 @@ export interface DiagnosticOptions {
 	level?: DiagnosticLevel;
 	/** Explicit host context when the caller already has one. */
 	ctx?: DiagnosticSink;
-	/** Optional event bus when passing an explicit `ctx`. */
-	events?: DiagnosticEvents;
 	/** Stable deduplication key (default: `${level}:${message}`). */
 	dedupeKey?: string;
 	/** Deduplicate unchanged repeats within the active lifecycle (default: `true`). */
@@ -64,11 +49,10 @@ interface PendingDiagnostic {
 interface SinkEntry {
 	readonly owner: symbol;
 	ctx: DiagnosticSink;
-	events?: DiagnosticEvents;
 }
 
 const PREFIX = "[pi-subagents] ";
-const FALLBACK_KEY = "diagnostics";
+let nextWidget = 0;
 const LEVEL_TAG: Record<DiagnosticLevel, string> = {
 	info: "INFO",
 	warning: "WARN",
@@ -103,29 +87,17 @@ function pruneStaleSinks(): void {
 }
 
 function renderStandalone(message: string, level: DiagnosticLevel, sink: DiagnosticSink): boolean {
-	let rendered = false;
 	try {
-		if (typeof sink.ui.setStatus === "function") {
-			sink.ui.setStatus(FALLBACK_KEY, `${LEVEL_TAG[level]}: subagents`);
-			rendered = true;
-		}
-		if (typeof sink.ui.setWidget === "function") {
-			sink.ui.setWidget(FALLBACK_KEY, [`[${LEVEL_TAG[level]}] subagents: ${message}`], { placement: "aboveEditor" });
-			rendered = true;
-		}
+		if (!sink.ui.setWidget) return false;
+		// Stock Pi owns the map, shared by session, command and tool contexts.
+		sink.ui.setWidget(`subagents:diagnostic:${++nextWidget}`, [`[${LEVEL_TAG[level]}] subagents: ${message}`]);
+		return true;
 	} catch {
-		rendered = false;
+		return false;
 	}
-	return rendered;
 }
 
-function deliver(
-	message: string,
-	level: DiagnosticLevel,
-	sink?: DiagnosticSink,
-	events?: DiagnosticEvents,
-	legacy = false,
-): void {
+function deliver(message: string, level: DiagnosticLevel, sink?: DiagnosticSink, legacy = false): void {
 	if (sink && safeHasUI(sink) === true) {
 		if (legacy || sink.mode !== "tui") {
 			try {
@@ -135,23 +107,6 @@ function deliver(
 				writeStderr(message);
 				return;
 			}
-		}
-		if (events) {
-			let claimed = false;
-			try {
-				events.emit(DIAGNOSTICS_EMIT_EVENT, {
-					version: 1,
-					source: "subagents",
-					level,
-					message,
-					claim: () => {
-						claimed = true;
-					},
-				});
-			} catch {
-				claimed = false;
-			}
-			if (claimed) return;
 		}
 		if (renderStandalone(message, level, sink)) return;
 	}
@@ -170,28 +125,32 @@ function activeSinkEntry(): SinkEntry | undefined {
 /** Start buffering activation-time diagnostics until `session_start` attaches a context. */
 export function beginDiagnosticBuffering(): void {
 	pruneStaleSinks();
-	if (sinks.length === 0) {
+	if (sinks.length === 0 && !buffering) {
 		buffering = true;
-		pendingBuffer = [];
 		emittedKeys.clear();
+		process.once("exit", flushUnboundDiagnostics);
 	}
 }
 
-/** Bind a session's host context and flush any activation-time buffered diagnostics through it. */
-export function attachDiagnosticContext(owner: symbol, ctx: DiagnosticSink, events?: DiagnosticEvents): void {
-	const existing = sinks.find((entry) => entry.owner === owner);
-	if (existing) {
-		existing.ctx = ctx;
-		existing.events = events;
-	} else {
-		sinks.push({ owner, ctx, events });
-	}
+function flushUnboundDiagnostics(): void {
+	// Pi can call process.exit() after loading factories, e.g. with --help.
+	for (const { message } of pendingBuffer) writeSync(2, `${PREFIX}${message}\n`);
+	pendingBuffer = [];
 	buffering = false;
+}
+
+/** Bind a session's host context and flush any activation-time buffered diagnostics through it. */
+export function attachDiagnosticContext(owner: symbol, ctx: DiagnosticSink): void {
+	const existing = sinks.find((entry) => entry.owner === owner);
+	if (existing) existing.ctx = ctx;
+	else sinks.push({ owner, ctx });
+	buffering = false;
+	process.removeListener("exit", flushUnboundDiagnostics);
 	const target = activeSinkEntry();
 	if (pendingBuffer.length > 0) {
 		const queued = pendingBuffer;
 		pendingBuffer = [];
-		for (const item of queued) deliver(item.message, item.level, target?.ctx, target?.events);
+		for (const item of queued) deliver(item.message, item.level, target?.ctx);
 	}
 }
 
@@ -201,6 +160,7 @@ export function detachDiagnosticContext(owner: symbol): void {
 	if (index !== -1) sinks.splice(index, 1);
 	if (sinks.length === 0) {
 		buffering = false;
+		process.removeListener("exit", flushUnboundDiagnostics);
 		if (pendingBuffer.length > 0) {
 			const queued = pendingBuffer;
 			pendingBuffer = [];
@@ -224,13 +184,12 @@ export function emitDiagnostic(rawMessage: string, options?: DiagnosticOptions):
 		emittedKeys.add(key);
 	}
 	if (options?.ctx) {
-		const fallbackEvents = options.events ?? sinks.find((entry) => entry.ctx === options.ctx)?.events;
-		deliver(message, level, options.ctx, fallbackEvents, options.legacy);
+		deliver(message, level, options.ctx, options.legacy);
 		return true;
 	}
 	const entry = activeSinkEntry();
 	if (entry) {
-		deliver(message, level, entry.ctx, entry.events, options?.legacy);
+		deliver(message, level, entry.ctx, options?.legacy);
 		return true;
 	}
 	if (buffering) {
@@ -243,6 +202,8 @@ export function emitDiagnostic(rawMessage: string, options?: DiagnosticOptions):
 
 /** Reset module state (for unit tests). */
 export function resetDiagnostics(): void {
+	process.removeListener("exit", flushUnboundDiagnostics);
+	nextWidget = 0;
 	sinks.length = 0;
 	pendingBuffer = [];
 	buffering = false;

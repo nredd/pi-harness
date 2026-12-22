@@ -46,11 +46,9 @@ and memory labels state their measurement basis) are in
 
 ## Diagnostics
 
-With the inspector enabled, session-kit configuration failures and participating extension diagnostics
-appear in a status and widget rather than the transcript. Press `ctrl+alt+d` for the full diagnostics
-history, including severity and recovery guidance. The history resets on session replacement. In
-headless mode configuration failures remain on stderr; RPC diagnostic notifications keep their
-existing delivery. If the inspector is disabled, diagnostics fall back to a status and widget.
+Configuration warnings appear in stock widgets with recovery guidance, independent of the inspector
+and extension load order. They do not enter the transcript. They go to stderr in headless and RPC
+sessions, or if Pi exits before it binds a session.
 
 ## Install and config
 

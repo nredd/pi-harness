@@ -3,13 +3,12 @@
  * state in session entries (or per-session files) so concurrent pi processes never see each other.
  */
 
+import { writeSync } from "node:fs";
 import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { resolveAgentDir } from "./agent-dir.ts";
 import type { Clock } from "./clock.ts";
 import { register as registerCompaction } from "./compaction/index.ts";
 import { configPath, type Feature, type KitConfig, loadConfigWithDiagnostics } from "./config.ts";
-import { register as registerDiagnostics } from "./diagnostics/index.ts";
-import { emitDiagnostic } from "./diagnostics-client.ts";
 import { register as registerDiff } from "./diff/index.ts";
 import { register as registerErgonomics } from "./ergonomics/index.ts";
 import { register as registerGoal } from "./goal/index.ts";
@@ -56,11 +55,7 @@ const MODULES: Record<Feature, Register> = {
 		registerTasks(pi, { monitorRoot: options.monitorRoot, clock: options.clock, spawnProcess: options.spawnMonitor }),
 	compaction: (pi, config, options) => registerCompaction(pi, { compaction: config.compaction, clock: options.clock }),
 	ergonomics: (pi) => registerErgonomics(pi),
-	inspector: (pi, _config, options) => {
-		registerInspector(pi, options.copy);
-		const clock = options.clock;
-		registerDiagnostics(pi, clock ? () => clock.now() : undefined);
-	},
+	inspector: (pi, _config, options) => registerInspector(pi, options.copy),
 	diff: registerDiff,
 	stats: (pi, config, options) => registerStats(pi, config, options),
 	mon: (pi, _config, options) => registerMon(pi, { createSource: () => createSamplerSource(), clock: options.clock }),
@@ -79,18 +74,17 @@ export function createSessionKit(options: SessionKitOptions = {}): ExtensionFact
 			if (config.features[feature]) register(pi, config, options);
 		}
 		if (loaded.warnings.length > 0) {
+			const flushUnbound = () => {
+				writeSync(2, `${loaded.warnings.join("\n")}\n`);
+			};
+			// Pi may exit after loading factories without ever binding a session.
+			process.once("exit", flushUnbound);
 			pi.on("session_start", (_event, ctx) => {
-				for (const warning of loaded.warnings) {
-					if (ctx.mode !== "tui") {
-						process.stderr.write(`${warning}\n`);
-						continue;
-					}
-					emitDiagnostic(pi, ctx, {
-						source: "session-kit",
-						level: "warning",
-						message: warning,
-						recovery: `Fix or remove ${path} and reload.`,
-					});
+				process.removeListener("exit", flushUnbound);
+				for (const [index, warning] of loaded.warnings.entries()) {
+					if (ctx.mode === "tui" && ctx.hasUI) {
+						ctx.ui.setWidget(`session-kit:config:${index}`, [`[WARN] ${warning}`, `Fix or remove ${path} and reload.`]);
+					} else process.stderr.write(`${warning}\n`);
 				}
 			});
 		}

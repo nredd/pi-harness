@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { test, vi } from "vitest";
 import { DECLINE_GATE_ERROR } from "../src/decline-contract.ts";
 import { FINALIZE_PLAN_PROMPT } from "../src/finalization-request.ts";
 import planMode from "../src/plan-mode.ts";
@@ -77,16 +77,39 @@ test("invalid settings warn without changing the extension's safe defaults", asy
 	planMode(mock.pi, {
 		readSettings: async () => ({ kind: "invalid" as const, reason: "bad JSON", notice: "use a valid file" }),
 	});
-	const context = createPlanContext({ hasUI: true });
+	const widgets = new Map<string, string[]>();
+	const context = createPlanContext({ mode: "tui" });
+	context.ctx.ui.setWidget = (key, lines) => {
+		if (Array.isArray(lines)) widgets.set(key, lines);
+	};
 
 	await mock.handlers.get("session_start")?.[0]?.({ reason: "startup" }, context.ctx);
 
-	assert.deepEqual(context.notifications, [
-		{ message: "pi-plan-mode settings ignored: bad JSON", level: "warning" },
-		{ message: "use a valid file", level: "warning" },
+	assert.deepEqual(context.notifications, []);
+	assert.deepEqual(widgets.get("plan-mode:settings"), [
+		"[WARN] pi-plan-mode settings ignored: bad JSON",
+		"[WARN] use a valid file",
 	]);
 	await mock.commands.get("plan")?.handler("start", context.ctx);
 	assert.equal(context.statuses.get("plan-mode"), "plan active");
+});
+
+test("invalid settings reach RPC notifications and unbound sessions' stderr", async ({ onTestFinished }) => {
+	const mock = createPlanPi({ activeTools: ["read"] });
+	planMode(mock.pi, {
+		readSettings: async () => ({ kind: "invalid" as const, reason: "bad JSON" }),
+	});
+	const start = mock.handlers.get("session_start")?.[0];
+	const rpc = createPlanContext({ mode: "rpc", hasUI: true });
+	await start?.({ reason: "startup" }, rpc.ctx);
+	assert.deepEqual(rpc.notifications, [{ message: "pi-plan-mode settings ignored: bad JSON", level: "warning" }]);
+
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+	onTestFinished(() => stderr.mockRestore());
+	const print = createPlanContext({ mode: "print", hasUI: false });
+	await start?.({ reason: "startup" }, print.ctx);
+	assert.deepEqual(stderr.mock.calls, [["pi-plan-mode settings ignored: bad JSON\n"]]);
+	assert.deepEqual(print.notifications, []);
 });
 
 test("an unavailable settings directory leaves Plan mode usable", async () => {
