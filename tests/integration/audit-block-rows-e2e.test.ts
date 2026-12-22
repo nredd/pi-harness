@@ -270,8 +270,14 @@ test("real compact-tools + subagents + plan-mode: quiet Plan tool joins the comp
 	expect(pendingLines[pendingReadAIdx + 1]).toBe("");
 	expect(pendingLines[pendingReadAIdx + 2]).toContain("plan question");
 
-	host.input("\r");
-	await host.settle();
+	// The questionnaire mounts after a lazy import; Enter sent before it paints is dropped. Wait for its frame.
+	await vi.waitFor(
+		async () => {
+			await host?.settle();
+			expect(visibleLines(host as InteractiveHarness).join("\n")).toContain("Which scope should we use?");
+		},
+		{ timeout: 30_000, interval: 10 },
+	);
 	host.input("\r");
 	await run;
 	await host.settle();
