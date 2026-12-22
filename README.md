@@ -50,11 +50,10 @@ destination before switching the launcher.
 make -s -C "$candidate" harness-config AGENT_DIR="$agent" PLAN_ACCESS="$access_file" LINK="$current"
 ```
 
-On macOS and Linux, `harness-config` also atomically updates `~/.local/lib/pi-stats-export.mjs`
-from the selected build after the staged doctor passes. It retargets existing Pi usage job
-definitions without changing their settings or opting in to publication. `harness-install`,
-`harness-doctor` and `make -n harness-config` do not update the copy or the schedule. If an
-existing macOS job needs retargeting and is running, retry configuration after it finishes.
+After applying the preset, `harness-config` atomically refreshes `~/.local/lib/pi-stats-export.mjs`
+from the checkout if that copy or the usage schedule config already exists. If the build is missing
+or the copy fails, it warns and keeps the old exporter. It never changes launchd or systemd jobs.
+`make -n harness-config` makes no changes.
 
 On WSL2 with Windows host control enabled, dotfiles can first provision and pin the Windows
 helper through `packages/computer-use`, then pass the resulting descriptor to `harness-config`:

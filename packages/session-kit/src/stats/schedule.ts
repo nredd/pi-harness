@@ -15,7 +15,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { HARNESSES, type Harness } from "./load.ts";
 import {
 	EXPORT_REFUSAL_HINTS,
@@ -236,17 +236,12 @@ export function scheduleExportArguments(config: ScheduleConfiguration): string[]
 	return args;
 }
 
-function readIfPresent(path: string): string | undefined {
+function writeAtomic(path: string, text: string): boolean {
 	try {
-		return readFileSync(path, "utf8");
+		if (readFileSync(path, "utf8") === text) return false;
 	} catch (error) {
 		if (!hasErrnoCode(error, "ENOENT")) throw error;
-		return undefined;
 	}
-}
-
-function writeAtomic(path: string, text: string): boolean {
-	if (readIfPresent(path) === text) return false;
 	const temporary = `${path}.${randomUUID()}.tmp`;
 	try {
 		writeFileSync(temporary, text, { mode: 0o600, flag: "wx" });
@@ -255,38 +250,6 @@ function writeAtomic(path: string, text: string): boolean {
 		rmSync(temporary, { force: true });
 	}
 	return true;
-}
-
-/** Capture a scheduler file now; the returned function puts it back (or removes a file that did not exist). */
-function snapshotFile(path: string): () => void {
-	const text = readIfPresent(path);
-	return () => {
-		if (text === undefined) rmSync(path, { force: true });
-		else writeAtomic(path, text);
-	};
-}
-
-/**
- * Run a schedule replacement; when it throws or returns false, put the previous schedule back. A thrown
- * error is rethrown, and `SCHEDULE_NOT_RESTORED_ERROR` is reported when `restore` itself fails.
- */
-function replaceOrRestore(replace: () => boolean, restore: () => boolean): boolean {
-	const restored = (): boolean => {
-		try {
-			return restore();
-		} catch {
-			return false;
-		}
-	};
-	let replaced: boolean;
-	try {
-		replaced = replace();
-	} catch (error) {
-		if (restored()) throw error;
-		throw new Error(`${(error as Error).message}; ${SCHEDULE_NOT_RESTORED_ERROR}`, { cause: error });
-	}
-	if (!replaced && !restored()) throw new Error(SCHEDULE_NOT_RESTORED_ERROR);
-	return replaced;
 }
 
 function defaultManager(command: string, args: string[]): boolean {
@@ -300,7 +263,6 @@ export const SERVICE_PATH =
 	"/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/run/current-system/sw/bin";
 export const DEFERRED_JOB_ERROR = "usage scheduler migration deferred: job is running; rerun install later";
 export const UNLOADED_JOB_ERROR = "usage scheduler job is unloaded: rerun install";
-export const SCHEDULE_NOT_RESTORED_ERROR = "previous usage schedule not restored: rerun install";
 
 /** Select an executable stable alias for the Node binary running the installer. */
 export function stableNodePath(executable: string, candidates: string[], home = ""): string {
@@ -325,23 +287,6 @@ export function stableNodePath(executable: string, candidates: string[], home = 
 	throw new Error(VERSIONED_NODE_ERROR);
 }
 
-function bootstrapLaunchAgent(
-	run: NonNullable<InstallScheduleOptions["run"]>,
-	domain: string,
-	plist: string,
-	delay: (milliseconds: number) => void,
-): boolean {
-	for (let attempt = 0; attempt < 5; attempt++) {
-		if (run("launchctl", ["bootstrap", domain, plist])) return true;
-		if (attempt < 4) delay(200 * 2 ** attempt);
-	}
-	return false;
-}
-
-const waitForLaunchd = (milliseconds: number): void => {
-	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
-};
-
 export function launchdJobRunning(target: string): boolean {
 	const result = spawnSync("launchctl", ["print", target], { encoding: "utf8", timeout: 10_000 });
 	if (result.status !== 0 || !/^\s*state\s*=\s*\S+/m.test(result.stdout)) return true;
@@ -351,8 +296,6 @@ export function launchdJobRunning(target: string): boolean {
 /**
  * Install per-user launchd (macOS) or systemd user timer (Linux) units invoking the exporter.
  * Never performs a synchronous transport operation.
- * A failed replacement restores the previous configuration and unit files and reloads what was loaded
- * (macOS) or enabled/active (Linux).
  */
 export function installSchedule({
 	home,
@@ -375,7 +318,9 @@ export function installSchedule({
 		"/run/current-system/sw/bin/node",
 	],
 	jobRunning = launchdJobRunning,
-	retryDelay = waitForLaunchd,
+	retryDelay = (milliseconds) => {
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+	},
 }: InstallScheduleOptions): boolean {
 	if (!home.startsWith("/") || hasPathControls(home) || !entrypoint.startsWith("/") || hasPathControls(entrypoint)) {
 		throw new Error("Invalid usage scheduler paths");
@@ -404,7 +349,6 @@ export function installSchedule({
 		...(selected ? { harnesses: selected } : {}),
 		...(Object.keys(roots).length ? { roots } : {}),
 	});
-	const restoreConfig = snapshotFile(join(state, "config.json"));
 	writeAtomic(join(state, "config.json"), `${JSON.stringify(config)}\n`);
 
 	if (platform === "darwin") {
@@ -425,54 +369,36 @@ export function installSchedule({
 		const domain = `gui/${uid}`;
 		if (!run("launchctl", ["print", domain])) return false;
 		const loaded = run("launchctl", ["print", `${domain}/${label}`]);
-		const unchanged = readIfPresent(plist) === text;
+		let unchanged = false;
+		try {
+			unchanged = readFileSync(plist, "utf8") === text;
+		} catch (error) {
+			if (!hasErrnoCode(error, "ENOENT")) throw error;
+		}
 		if (loaded && unchanged) return true;
 		const target = `${domain}/${label}`;
 		if (loaded && jobRunning(target)) {
 			if (!run("launchctl", ["enable", target])) throw new Error(MIGRATION_ERROR);
 			throw new Error(DEFERRED_JOB_ERROR);
 		}
-		const bootstrap = (): boolean => bootstrapLaunchAgent(run, domain, plist, retryDelay);
-		const restorePlist = snapshotFile(plist);
-		let written = false;
-		return replaceOrRestore(
-			() => {
-				const stopped = !loaded || run("launchctl", ["bootout", target]);
-				if (!run("launchctl", ["enable", target])) throw new Error(MIGRATION_ERROR);
-				if (!stopped) return false;
-				written = true;
-				writeAtomic(plist, text);
-				if (bootstrap()) return true;
-				throw new Error(UNLOADED_JOB_ERROR);
-			},
-			() => {
-				// A failed bootstrap can leave the new job registered; unload it before reloading the old one.
-				if (written) run("launchctl", ["bootout", target]);
-				restorePlist();
-				restoreConfig();
-				if (!loaded || run("launchctl", ["print", target])) return true;
-				run("launchctl", ["enable", target]);
-				return bootstrap();
-			},
-		);
+		const stopped = !loaded || run("launchctl", ["bootout", target]);
+		if (!run("launchctl", ["enable", target])) throw new Error(MIGRATION_ERROR);
+		if (!stopped) return false;
+		writeAtomic(plist, text);
+		for (let attempt = 0; attempt < 5; attempt++) {
+			if (run("launchctl", ["bootstrap", domain, plist])) return true;
+			if (attempt < 4) retryDelay(200 * 2 ** attempt);
+		}
+		throw new Error(UNLOADED_JOB_ERROR);
 	}
 
 	if (platform === "linux") {
 		if (!run("systemctl", ["--user", "show-environment"])) return false;
 		const directory = join(home, ".config/systemd/user");
 		mkdirSync(directory, { recursive: true });
-		const service = join(directory, "pi-usage-sync.service");
-		const timer = join(directory, "pi-usage-sync.timer");
-		const systemctl = (...args: string[]): boolean => run("systemctl", ["--user", ...args]);
-		const restoreService = snapshotFile(service);
-		const restoreTimer = snapshotFile(timer);
-		const enabled = systemctl("is-enabled", "pi-usage-sync.timer");
-		const active = systemctl("is-active", "pi-usage-sync.timer");
-		return replaceOrRestore(
-			() => {
-				writeAtomic(
-					service,
-					`[Unit]
+		writeAtomic(
+			join(directory, "pi-usage-sync.service"),
+			`[Unit]
 Description=Synchronize usage-only Pi snapshots
 [Service]
 Type=oneshot
@@ -482,10 +408,10 @@ TimeoutStartSec=600
 StandardOutput=null
 StandardError=null
 `,
-				);
-				writeAtomic(
-					timer,
-					`[Unit]
+		);
+		writeAtomic(
+			join(directory, "pi-usage-sync.timer"),
+			`[Unit]
 Description=Synchronize Pi usage every 15 minutes
 [Timer]
 OnStartupSec=1min
@@ -493,132 +419,12 @@ OnUnitActiveSec=15min
 [Install]
 WantedBy=timers.target
 `,
-				);
-				return systemctl("daemon-reload") && systemctl("enable", "--now", "pi-usage-sync.timer");
-			},
-			() => {
-				// Undo a partial `enable --now` while the new unit files still exist.
-				if (!enabled) systemctl("disable", "pi-usage-sync.timer");
-				if (!active) systemctl("stop", "pi-usage-sync.timer");
-				restoreService();
-				restoreTimer();
-				restoreConfig();
-				const reloaded = systemctl("daemon-reload");
-				// With nothing enabled or running before, there is nothing left to reload.
-				if (!enabled && !active) return true;
-				return (
-					reloaded &&
-					(!enabled || systemctl("enable", "pi-usage-sync.timer")) &&
-					(!active || systemctl("restart", "pi-usage-sync.timer"))
-				);
-			},
 		);
+		if (!run("systemctl", ["--user", "daemon-reload"])) return false;
+		return run("systemctl", ["--user", "enable", "--now", "pi-usage-sync.timer"]);
 	}
 
 	return false;
-}
-
-interface RefreshScheduleOptions {
-	home: string;
-	artifact: string;
-	platform?: string;
-	run?: InstallScheduleOptions["run"];
-	jobRunning?: InstallScheduleOptions["jobRunning"];
-	retryDelay?: InstallScheduleOptions["retryDelay"];
-}
-
-/** Publish the selected build and retarget only the job definition we already own. */
-export function refreshInstalledSchedule({
-	home,
-	artifact,
-	platform = process.platform,
-	run = defaultManager,
-	jobRunning = launchdJobRunning,
-	retryDelay = waitForLaunchd,
-}: RefreshScheduleOptions): void {
-	if (platform !== "darwin" && platform !== "linux") return;
-	const entrypoint = join(home, ".local/lib/pi-stats-export.mjs");
-	if (!home.startsWith("/") || hasPathControls(home)) throw new Error("Invalid usage scheduler paths");
-	const content = readFileSync(artifact, "utf8");
-	mkdirSync(dirname(entrypoint), { recursive: true });
-	const restore = snapshotFile(entrypoint);
-	const changed = writeAtomic(entrypoint, content);
-	const retarget = (): boolean => {
-		retargetInstalledSchedule(home, entrypoint, platform === "darwin", run, jobRunning, retryDelay);
-		return true;
-	};
-	replaceOrRestore(retarget, () => {
-		if (changed) restore();
-		return true;
-	});
-}
-
-function retargetInstalledSchedule(
-	home: string,
-	entrypoint: string,
-	mac: boolean,
-	run: NonNullable<InstallScheduleOptions["run"]>,
-	jobRunning: NonNullable<InstallScheduleOptions["jobRunning"]>,
-	retryDelay: NonNullable<InstallScheduleOptions["retryDelay"]>,
-): void {
-	const path = mac
-		? join(home, "Library/LaunchAgents", `${SCHEDULE_LABEL}.plist`)
-		: join(home, ".config/systemd/user/pi-usage-sync.service");
-	const previous = readIfPresent(path);
-	if (previous === undefined) return;
-	// Match only the argv shape emitted by installSchedule; retain Node, cadence and all other settings.
-	const invocation = mac
-		? /(<key>ProgramArguments<\/key>\s*<array>\s*<string>[^<]*<\/string>\s*<string>)[^<]*(<\/string>\s*<string>schedule<\/string>\s*<string>run<\/string>\s*<\/array>)/
-		: /^(ExecStart="(?:\\.|[^"\\])*" )"(?:\\.|[^"\\])*"( schedule run)$/m;
-	if (!invocation.test(previous)) throw new Error("Unrecognized usage schedule; run schedule install explicitly");
-	const argument = mac ? xmlEscape(entrypoint) : unitQuote(entrypoint);
-	const updated = previous.replace(invocation, (_whole, before: string, after: string) => before + argument + after);
-	if (updated === previous) return;
-
-	const restore = snapshotFile(path);
-	if (!mac) {
-		const reload = (): boolean => run("systemctl", ["--user", "daemon-reload"]);
-		if (!run("systemctl", ["--user", "show-environment"])) throw new Error(MIGRATION_ERROR);
-		if (
-			!replaceOrRestore(
-				() => {
-					writeAtomic(path, updated);
-					return reload();
-				},
-				() => {
-					restore();
-					return reload();
-				},
-			)
-		)
-			throw new Error(MIGRATION_ERROR);
-		return;
-	}
-	const domain = `gui/${(process.getuid as () => number)()}`;
-	const target = `${domain}/${SCHEDULE_LABEL}`;
-	if (!run("launchctl", ["print", domain])) throw new Error(MIGRATION_ERROR);
-	if (!run("launchctl", ["print", target])) {
-		// Keep an unloaded job unloaded. It will use the updated definition when loaded explicitly.
-		writeAtomic(path, updated);
-		return;
-	}
-	if (jobRunning(target)) throw new Error(DEFERRED_JOB_ERROR);
-	if (!run("launchctl", ["bootout", target])) throw new Error(MIGRATION_ERROR);
-	const bootstrap = (): boolean => bootstrapLaunchAgent(run, domain, path, retryDelay);
-	if (
-		!replaceOrRestore(
-			() => {
-				writeAtomic(path, updated);
-				return bootstrap();
-			},
-			() => {
-				run("launchctl", ["bootout", target]);
-				restore();
-				return bootstrap();
-			},
-		)
-	)
-		throw new Error(MIGRATION_ERROR);
 }
 
 /**

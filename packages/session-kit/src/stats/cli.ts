@@ -35,9 +35,6 @@ import {
 import { reportSubagents } from "./subagents.ts";
 import { refusalTrailer, SYNC_ERROR_PREFIX, syncUsage } from "./sync.ts";
 
-// The checkout installer imports this from the existing bundle without invoking the CLI.
-export { refreshInstalledSchedule } from "./schedule.ts";
-
 export const SCHEDULER_UNAVAILABLE = "scheduler unavailable; run pi-stats-export sync manually";
 
 /** Check the pre-install definitions before an unavailable manager can change them. */

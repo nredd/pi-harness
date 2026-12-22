@@ -16,6 +16,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -754,29 +755,28 @@ def render(
 
 
 def refresh_usage_exporter(root: Path, home: Path) -> None:
-    """Use the selected build's scheduler code without running the exporter CLI."""
-    if sys.platform not in {"linux", "darwin"}:
-        return
+    """Refresh an opted-in user's stable exporter path without touching the schedule.
+
+    Parameters:
+        root (Path): Root of the activated checkout.
+        home (Path): Home of the user applying the preset.
+    """
+    exporter = home / ".local/lib/pi-stats-export.mjs"
+    schedule_cfg = home / ".local/state/pi-usage-sync/config.json"
     artifact = root / "packages/session-kit/dist/pi-stats-export.mjs"
-    require(artifact.is_file(), "usage exporter is missing; build the selected checkout first")
     try:
-        subprocess.run(
-            [
-                "node",
-                "--input-type=module",
-                "-e",
-                "import { pathToFileURL } from 'node:url';"
-                "const [home, artifact] = process.argv.slice(1);"
-                "const { refreshInstalledSchedule } = await import(pathToFileURL(artifact));"
-                "refreshInstalledSchedule({ artifact, home });",
-                str(home),
-                str(artifact),
-            ],
-            check=True,
-            stdout=sys.stderr,
-        )
-    except subprocess.CalledProcessError as error:
-        raise Finding("usage exporter update failed; see scheduler error above") from error
+        if not exporter.exists(follow_symlinks=False) and not schedule_cfg.is_file():
+            return
+        if not artifact.is_file():
+            LOGGER.warning("Usage exporter not built; leaving the installed copy unchanged")
+            return
+        exporter.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=exporter.parent) as directory:
+            staged = Path(directory) / exporter.name
+            shutil.copyfile(artifact, staged)
+            staged.replace(exporter)
+    except OSError as error:
+        LOGGER.warning(f"Usage exporter update failed: {error.strerror}")
 
 
 def configure(agent: Path, access: dict, link: str, *, wsl_host: dict | None = None) -> None:
@@ -848,8 +848,8 @@ def configure(agent: Path, access: dict, link: str, *, wsl_host: dict | None = N
             path = agent / name
             now = path.lstat().st_mtime_ns if path.exists(follow_symlinks=False) else None
             require(before.get(path) == now, "settings changed during validation, retry")
-        refresh_usage_exporter(Path.cwd(), Path.home())
         replace_files(agent, stage, files)
+    refresh_usage_exporter(Path.cwd(), Path.home())
 
 
 def replace_files(agent: Path, stage: Path, files: dict) -> None:

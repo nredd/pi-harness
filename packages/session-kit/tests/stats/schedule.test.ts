@@ -25,10 +25,8 @@ import {
 	MIGRATION_ERROR,
 	outboxSignature,
 	readScheduleConfiguration,
-	refreshInstalledSchedule,
 	resetSchedule,
 	SCHEDULE_LABEL,
-	SCHEDULE_NOT_RESTORED_ERROR,
 	scheduleExportArguments,
 	scheduleStateDirectory,
 	scheduleStatus,
@@ -183,140 +181,6 @@ describe("schedule config, export args, quoting and stderr classification", () =
 		).toEqual({ errorClass: "git-index-locked", refusal: "" });
 		expect(classifySyncStderr("pi-usage-sync: something else\n")).toEqual({ errorClass: "", refusal: "" });
 		expect(classifySyncStderr(undefined)).toEqual({ errorClass: "", refusal: "" });
-	});
-});
-
-describe("refreshInstalledSchedule", () => {
-	function fixture(platform: "darwin" | "linux") {
-		const home = join(dir, `home & % $`);
-		mkdirSync(home);
-		const entrypoint = join(home, ".local/lib/pi-stats-export.mjs");
-		const old = join(home, "exporter.mjs");
-		const artifact = join(dir, "candidate.mjs");
-		writeFileSync(old, "legacy");
-		writeFileSync(artifact, "candidate");
-		const run = vi.fn((_command: string, _args: string[]) => true);
-		const jobRunning = vi.fn(() => false);
-		const options = { home, platform, artifact, run, jobRunning, retryDelay: () => {} };
-		const install = () => installSchedule({ ...options, source: home, entrypoint: old });
-		const definition =
-			platform === "darwin"
-				? join(home, "Library/LaunchAgents", `${SCHEDULE_LABEL}.plist`)
-				: join(home, ".config/systemd/user/pi-usage-sync.service");
-		return { options, install, entrypoint, definition, old, run, jobRunning };
-	}
-
-	it("uses host defaults without invoking a manager on a fresh home", () => {
-		const { options, entrypoint } = fixture("darwin");
-		refreshInstalledSchedule({ home: options.home, artifact: options.artifact });
-		expect(readFileSync(entrypoint, "utf8")).toBe("candidate");
-	});
-
-	it.each(["darwin", "linux"] as const)("installs and updates the copy without opting in on %s", (platform) => {
-		const { options, entrypoint, definition, run } = fixture(platform);
-		refreshInstalledSchedule({ ...options, platform: "win32" });
-		expect(() => lstatSync(entrypoint)).toThrow();
-		refreshInstalledSchedule(options);
-		const oldInode = lstatSync(entrypoint).ino;
-		writeFileSync(options.artifact, "updated");
-		refreshInstalledSchedule(options);
-		expect(readFileSync(entrypoint, "utf8")).toBe("updated");
-		expect(lstatSync(entrypoint).ino).not.toBe(oldInode);
-		expect(() => lstatSync(definition)).toThrow();
-		expect(run).not.toHaveBeenCalled();
-	});
-
-	it.each(["darwin", "linux"] as const)("retargets only the installed invocation on %s", (platform) => {
-		const { options, install, entrypoint, definition, old, run } = fixture(platform);
-		install();
-		const state = join(scheduleStateDirectory(options.home), "config.json");
-		const originalConfiguration = readFileSync(state, "utf8");
-		const originalDefinition = readFileSync(definition, "utf8");
-		run.mockClear();
-		refreshInstalledSchedule(options);
-		const encode = platform === "darwin" ? (path: string) => path.replaceAll("&", "&amp;") : unitQuote;
-		expect(readFileSync(definition, "utf8")).toBe(originalDefinition.replace(encode(old), () => encode(entrypoint)));
-		expect(readFileSync(state, "utf8")).toBe(originalConfiguration);
-		expect(run.mock.calls.map(([, args]) => (args[0] === "--user" ? args[1] : args[0]))).toEqual(
-			platform === "darwin" ? ["print", "print", "bootout", "bootstrap"] : ["show-environment", "daemon-reload"],
-		);
-		run.mockClear();
-		refreshInstalledSchedule(options);
-		expect(run).not.toHaveBeenCalled();
-	});
-
-	it.each(["darwin", "linux"] as const)("restores the definition and the previous copy on %s failure", (platform) => {
-		const { options, install, entrypoint, definition, run } = fixture(platform);
-		install();
-		const original = readFileSync(definition, "utf8");
-		mkdirSync(join(options.home, ".local/lib"), { recursive: true });
-		writeFileSync(entrypoint, "previous");
-		let restored = false;
-		run.mockImplementation((_command, args) => {
-			if (args[0] === "bootstrap" || args[1] === "daemon-reload") {
-				restored = readFileSync(definition, "utf8") === original;
-				return restored;
-			}
-			return true;
-		});
-		expect(() => refreshInstalledSchedule(options)).toThrow(MIGRATION_ERROR);
-		expect(restored).toBe(true);
-		expect(readFileSync(definition, "utf8")).toBe(original);
-		expect(readFileSync(entrypoint, "utf8")).toBe("previous");
-	});
-
-	it("rejects relative homes and unrecognized jobs without altering the schedule", () => {
-		const { options, install, definition, entrypoint, run } = fixture("linux");
-		expect(() => refreshInstalledSchedule({ ...options, home: "relative" })).toThrow("Invalid usage scheduler paths");
-		install();
-		writeFileSync(definition, "ExecStart=/unrelated\n");
-		run.mockClear();
-		expect(() => refreshInstalledSchedule(options)).toThrow("Unrecognized usage schedule");
-		expect(readFileSync(definition, "utf8")).toBe("ExecStart=/unrelated\n");
-		expect(() => lstatSync(entrypoint)).toThrow();
-		writeFileSync(entrypoint, "candidate");
-		const originalInode = lstatSync(entrypoint).ino;
-		expect(() => refreshInstalledSchedule(options)).toThrow("Unrecognized usage schedule");
-		expect(lstatSync(entrypoint).ino).toBe(originalInode);
-		expect(run).not.toHaveBeenCalled();
-	});
-
-	it.each(["darwin", "linux"] as const)("does not edit job files if the manager is unavailable on %s", (platform) => {
-		const { options, install, definition, entrypoint, run } = fixture(platform);
-		install();
-		const original = readFileSync(definition, "utf8");
-		run.mockClear();
-		run.mockReturnValue(false);
-		expect(() => refreshInstalledSchedule(options)).toThrow(MIGRATION_ERROR);
-		expect(readFileSync(definition, "utf8")).toBe(original);
-		expect(() => lstatSync(entrypoint)).toThrow();
-		expect(run).toHaveBeenCalledTimes(1);
-	});
-
-	it("does not alter the launchd definition if bootout fails", () => {
-		const { options, install, definition, entrypoint, run } = fixture("darwin");
-		install();
-		const original = readFileSync(definition, "utf8");
-		run.mockImplementation((_command, args) => args[0] === "print");
-		expect(() => refreshInstalledSchedule(options)).toThrow(MIGRATION_ERROR);
-		expect(readFileSync(definition, "utf8")).toBe(original);
-		expect(() => lstatSync(entrypoint)).toThrow();
-	});
-
-	it("leaves an unloaded macOS definition unloaded and refuses to interrupt a running job", () => {
-		const { options, install, entrypoint, definition, run, jobRunning } = fixture("darwin");
-		install();
-		const original = readFileSync(definition, "utf8");
-		run.mockClear();
-		jobRunning.mockReturnValue(true);
-		expect(() => refreshInstalledSchedule(options)).toThrow(DEFERRED_JOB_ERROR);
-		expect(readFileSync(definition, "utf8")).toBe(original);
-		expect(() => lstatSync(entrypoint)).toThrow();
-		run.mockClear();
-		run.mockImplementation((_command, args) => args[0] === "print" && args[1]?.split("/").length === 2);
-		refreshInstalledSchedule(options);
-		expect(run.mock.calls.map(([, args]) => args[0])).toEqual(["print", "print"]);
-		expect(readFileSync(definition, "utf8")).not.toBe(original);
 	});
 });
 
@@ -519,8 +383,7 @@ describe("installSchedule and transportWarning", () => {
 			};
 			if (scenario === "retry") {
 				expect(() => installSchedule(options)).toThrow(UNLOADED_JOB_ERROR);
-				// Five for the replacement, five for reloading the previous job.
-				expect(attempts).toBe(10);
+				expect(attempts).toBe(5);
 			} else if (scenario === "enable-fails") expect(() => installSchedule(options)).toThrow(MIGRATION_ERROR);
 			else {
 				expect(installSchedule(options)).toBe(true);
@@ -529,109 +392,6 @@ describe("installSchedule and transportWarning", () => {
 			}
 			expect(actions).not.toContain("disable");
 		}
-	});
-
-	it("restores the loaded launchd schedule when bootstrapping the replacement fails", () => {
-		const home = join(dir, "rollback-mac");
-		const plist = join(home, `Library/LaunchAgents/${SCHEDULE_LABEL}.plist`);
-		mkdirSync(join(plist, ".."), { recursive: true });
-		writeFileSync(plist, "old wrapper");
-		const state = scheduleStateDirectory(home);
-		const config = `${JSON.stringify({ source: "/tmp/old" })}\n`;
-		writeFileSync(join(state, "config.json"), config, { mode: 0o600 });
-		// The manager runs whatever the plist holds at bootstrap time; only the old definition loads.
-		let job: string | undefined = "old wrapper";
-		let oldLoads = true;
-		const options = {
-			home,
-			platform: "darwin",
-			source: "/tmp/source",
-			environment: {},
-			jobRunning: () => false,
-			retryDelay: () => {},
-			run: (_command: string, args: string[]): boolean => {
-				if (args[0] === "print") return args[1]?.includes(SCHEDULE_LABEL) ? job !== undefined : true;
-				if (args[0] === "bootout") job = undefined;
-				if (args[0] === "bootstrap") {
-					const text = readFileSync(args[2] ?? "", "utf8");
-					if (text !== "old wrapper" || !oldLoads) return false;
-					job = text;
-				}
-				return true;
-			},
-		};
-		expect(() => installSchedule(options)).toThrow(new Error(UNLOADED_JOB_ERROR));
-		expect(job).toBe("old wrapper");
-		expect(readFileSync(plist, "utf8")).toBe("old wrapper");
-		expect(readFileSync(join(state, "config.json"), "utf8")).toBe(config);
-
-		oldLoads = false;
-		expect(() => installSchedule(options)).toThrow(`${UNLOADED_JOB_ERROR}; ${SCHEDULE_NOT_RESTORED_ERROR}`);
-		expect(readFileSync(plist, "utf8")).toBe("old wrapper");
-	});
-
-	it("restores the enabled systemd schedule when enabling the replacement fails", () => {
-		const home = join(dir, "rollback-linux");
-		const units = join(home, ".config/systemd/user");
-		const service = join(units, "pi-usage-sync.service");
-		const timer = join(units, "pi-usage-sync.timer");
-		mkdirSync(units, { recursive: true });
-		writeFileSync(service, "old service");
-		writeFileSync(timer, "old timer");
-		const calls: string[] = [];
-		let restores = true;
-		const options = {
-			home,
-			platform: "linux",
-			source: "/tmp/source",
-			environment: {},
-			run: (_command: string, args: string[]): boolean => {
-				calls.push(args.slice(1, -1).join(" ") || (args[1] ?? ""));
-				if (args.includes("--now")) return false;
-				return args[1] !== "restart" || restores;
-			},
-		};
-		expect(installSchedule(options)).toBe(false);
-		expect(readFileSync(service, "utf8")).toBe("old service");
-		expect(readFileSync(timer, "utf8")).toBe("old timer");
-		expect(readScheduleConfiguration(scheduleStateDirectory(home))).toBeUndefined();
-		expect(calls.slice(-3)).toEqual(["daemon-reload", "enable", "restart"]);
-
-		restores = false;
-		expect(() => installSchedule(options)).toThrow(SCHEDULE_NOT_RESTORED_ERROR);
-	});
-
-	it("removes new systemd units when a fresh install cannot be enabled", () => {
-		const home = join(dir, "rollback-fresh");
-		const calls: string[] = [];
-		expect(
-			installSchedule({
-				home,
-				platform: "linux",
-				source: "/tmp/source",
-				environment: {},
-				run: (_command, args) => {
-					calls.push(args[1] ?? "");
-					return args[1] === "show-environment" || args[1] === "daemon-reload";
-				},
-			}),
-		).toBe(false);
-		expect(hasScheduleDefinition(home, "linux")).toBe(false);
-		expect(calls.slice(-3)).toEqual(["disable", "stop", "daemon-reload"]);
-
-		// A restore that itself throws is reported, not swallowed.
-		expect(() =>
-			installSchedule({
-				home,
-				platform: "linux",
-				source: "/tmp/source",
-				environment: {},
-				run: (_command, args) => {
-					if (args[1] === "disable") throw new Error("manager crashed");
-					return args[1] === "show-environment";
-				},
-			}),
-		).toThrow(SCHEDULE_NOT_RESTORED_ERROR);
 	});
 
 	it("reports launchd enable failures", () => {
@@ -747,13 +507,7 @@ describe("installSchedule and transportWarning", () => {
 		expect(readFileSync(join(home, ".config/systemd/user/pi-usage-sync.timer"), "utf8")).toContain(
 			"OnUnitActiveSec=15min",
 		);
-		expect(calls.map((c) => c[1][1])).toEqual([
-			"show-environment",
-			"is-enabled",
-			"is-active",
-			"daemon-reload",
-			"enable",
-		]);
+		expect(calls.map((c) => c[1][1])).toEqual(["show-environment", "daemon-reload", "enable"]);
 
 		expect(installSchedule({ home, platform: "linux", source: "/tmp/source", environment: {}, run: () => false })).toBe(
 			false,

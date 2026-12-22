@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import importlib
 import io
 import json
@@ -211,42 +212,86 @@ def get(path: Path) -> dict:
     return json.loads(path.read_text())
 
 
-def test_refresh_usage_exporter_uses_selected_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(installer.sys, "platform", "linux")
-    root = tmp_path / "candidate"
+@pytest.fixture
+def exporter_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, Path]:
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    with pytest.raises(doctor.Finding, match="missing"):
-        installer.refresh_usage_exporter(root, home)
+    root = tmp_path / "candidate"
     artifact = root / "packages/session-kit/dist/pi-stats-export.mjs"
     artifact.parent.mkdir(parents=True)
-    artifact.write_text(
-        "import { writeFileSync } from 'node:fs';\n"
-        "export function refreshInstalledSchedule({ artifact, home }) {\n"
-        "  writeFileSync(home + '/selected', artifact);\n"
-        "}\n"
-    )
-    installer.refresh_usage_exporter(root, home)
-    assert (home / "selected").read_text() == str(artifact)
-    artifact.write_text("throw new Error('fixture failure');\n")
-    with pytest.raises(doctor.Finding, match="usage exporter update failed"):
-        installer.refresh_usage_exporter(root, home)
-    monkeypatch.setattr(installer.sys, "platform", "win32")
-    installer.refresh_usage_exporter(root, home)
+    artifact.write_bytes(b"// built exporter\n")
+    return root, artifact, home / ".local/lib/pi-stats-export.mjs"
 
 
-def test_failed_exporter_update_prevents_preset_publication(
-    agent: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("existing", ["none", "copy", "schedule"])
+def test_refresh_usage_exporter(exporter_paths: tuple[Path, Path, Path], existing: str) -> None:
+    root, artifact, exporter = exporter_paths
+    home = Path.home()
+    schedule_cfg = home / ".local/state/pi-usage-sync/config.json"
+    if existing == "copy":
+        exporter.parent.mkdir(parents=True)
+        exporter.write_bytes(b"// previous exporter\n")
+    if existing == "schedule":
+        schedule_cfg.parent.mkdir(parents=True)
+        put(schedule_cfg, {"fixture": True})
+
+    installer.refresh_usage_exporter(root, home)
+
+    if existing == "none":
+        assert not (home / ".local").exists()
+    else:
+        assert exporter.read_bytes() == artifact.read_bytes()
+        assert list(exporter.parent.iterdir()) == [exporter]
+    if existing == "schedule":
+        assert get(schedule_cfg) == {"fixture": True}
+    assert not (home / "Library").exists()
+    assert not (home / ".config").exists()
+
+
+def test_missing_exporter_build_leaves_old_copy(
+    exporter_paths: tuple[Path, Path, Path], caplog: pytest.LogCaptureFixture
 ) -> None:
-    def fail(root: Path, home: Path) -> None:
+    root, artifact, exporter = exporter_paths
+    artifact.unlink()
+    exporter.parent.mkdir(parents=True)
+    exporter.write_bytes(b"old")
+    installer.refresh_usage_exporter(root, Path.home())
+    assert exporter.read_bytes() == b"old"
+    assert "Usage exporter not built" in caplog.text
+
+
+def test_interrupted_exporter_copy_leaves_old_copy(
+    exporter_paths: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    root, artifact, exporter = exporter_paths
+    exporter.parent.mkdir(parents=True)
+    exporter.write_bytes(b"old")
+
+    def fail(source: Path, destination: Path) -> None:
+        assert source == artifact
+        destination.write_bytes(b"partial")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(installer.shutil, "copyfile", fail)
+    installer.refresh_usage_exporter(root, Path.home())
+    assert exporter.read_bytes() == b"old"
+    assert list(exporter.parent.iterdir()) == [exporter]
+    assert "Usage exporter update failed" in caplog.text
+
+
+def test_configure_refreshes_exporter_after_publication(agent: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[Path] = []
+
+    def refresh(root: Path, home: Path) -> None:
         assert root == Path.cwd()
         assert home == agent.parent
-        raise doctor.Finding("fixture failure")
+        assert (agent / "settings.json").is_file()
+        calls.append(home)
 
-    monkeypatch.setattr(installer, "refresh_usage_exporter", fail)
-    assert configure(agent) == 1
-    assert not (agent / "settings.json").exists()
+    monkeypatch.setattr(installer, "refresh_usage_exporter", refresh)
+    assert configure(agent) == 0
+    assert calls == [agent.parent]
 
 
 @pytest.fixture
@@ -256,7 +301,6 @@ def agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "wrong"))
     monkeypatch.setattr(installer, "verify", lambda *_: [])
-    monkeypatch.setattr(installer, "refresh_usage_exporter", lambda *_: None)
     monkeypatch.setattr(doctor, "run_doctor", lambda *args, **kwargs: [])
     put(tmp_path / "access.json", {"trustedDirectories": ["~/project"]})
     return root
