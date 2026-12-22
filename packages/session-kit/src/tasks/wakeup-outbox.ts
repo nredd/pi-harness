@@ -84,8 +84,16 @@ function isWakeupNotice(value: unknown): value is WakeupNotice {
 }
 
 function snapshotNotice(notice: WakeupNotice): WakeupNotice {
-	const { version, sessionId, senderId, kind, priority, timestamp, content } = notice;
-	return { version, sessionId, senderId, kind, ...(priority === undefined ? {} : { priority }), timestamp, content };
+	const { priority, ...required } = {
+		version: notice.version,
+		sessionId: notice.sessionId,
+		senderId: notice.senderId,
+		kind: notice.kind,
+		priority: notice.priority,
+		timestamp: notice.timestamp,
+		content: notice.content,
+	} satisfies Record<keyof WakeupNotice, unknown>;
+	return { ...required, ...(priority === undefined ? {} : { priority }) };
 }
 
 /** Session-scoped reactive wakeup outbox with burst coalescing. */
