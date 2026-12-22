@@ -133,6 +133,7 @@ export function isRejectedDispatch(details: unknown): boolean {
 
 /** Whether the row still has something live to show. */
 export function isRowLive(details: AgentDetails, live: AgentRowLive): boolean {
+	if (details.status === "background" && live.getCompletion?.()) return false;
 	const record = details.agentId ? live.getRecord(details.agentId) : undefined;
 	if (record) return record.status === "running" || record.status === "queued";
 	return details.status === "running" || details.status === "queued";
@@ -198,10 +199,9 @@ function statusOf(
 
 /** The live record of a run, any forwarded completion, and the verdict that decides how the row reads. */
 function verdictOf(details: AgentDetails, live: AgentRowLive) {
-	const record = details.agentId ? live.getRecord(details.agentId) : undefined;
-	// A background tool result records a launch, never a live heartbeat. Match
-	// the original id only, even if another run has since taken its handle.
+	// A forwarded completion is the immutable snapshot of this particular launch.
 	const completion = details.status === "background" && details.agentId ? live.getCompletion?.() : undefined;
+	const record = !completion && details.agentId ? live.getRecord(details.agentId) : undefined;
 	const launch = !record && !completion && details.status === "background";
 	const saved = launch && details.agentId ? live.getSaved?.(details.agentId) : undefined;
 	const settledSaved = saved && TERMINAL.has(saved.status) ? saved : undefined;

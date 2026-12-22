@@ -2555,6 +2555,14 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	/** The row's view of live state: its own completion, found by the tool call that launched it. */
 	const rowLiveFor = (toolCallId: string | undefined): AgentRowLive => ({
 		...agentRowLive,
+		getRecord: (id) => {
+			const record = agentRowLive.getRecord(id);
+			return toolCallId && record?.toolCallId === toolCallId ? record : undefined;
+		},
+		getActivity: (id) => {
+			const record = agentRowLive.getRecord(id);
+			return toolCallId && record?.toolCallId === toolCallId ? agentRowLive.getActivity(id) : undefined;
+		},
 		getCompletion: () => completionRouter.getCompletion(toolCallId),
 	});
 	let fleetViewEnabled = true;

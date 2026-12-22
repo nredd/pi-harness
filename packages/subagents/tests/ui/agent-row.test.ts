@@ -816,16 +816,20 @@ describe("quiet Agent rows", () => {
 			);
 		}
 
-		// A live running resumed record takes precedence over an earlier completion.
+		// A resumed run must not replace the original completion's metrics or preview.
+		const resumed = makeRecord({ status: "running", lifetimeUsage: { input: 9_000, output: 0, cacheWrite: 0 } });
 		const resumedView: AgentRowLive = {
-			getRecord: () => makeRecord({ status: "running" }),
+			getRecord: () => resumed,
 			getCompletion: () => completion,
 			getActivity: () => undefined,
-			showCost: () => false,
+			showCost: () => true,
 		};
-		expect(agentRowSummary(details, resumedView, theme, NOW)).toContain("running in background");
-		const resumedExpanded = new AgentResultView(details, "", true, resumedView, theme).render(100).join("\n");
-		expect(resumedExpanded).not.toContain("first line");
+		for (const status of ["running", "error"] as const) {
+			resumed.status = status;
+			expect(agentRowSummary(details, resumedView, theme, NOW)).toBe(agentRowSummary(details, replayView, theme, NOW));
+			expect(isFailedAgentStatus(details, resumedView)).toBe(false);
+			expect(new AgentResultView(details, "", true, resumedView, theme).render(100).join("\n")).toContain("first line");
+		}
 	});
 
 	it("colours the expanded flag line from the terminal record and never clips a warning flag below 12 columns (#1887)", () => {
