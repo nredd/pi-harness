@@ -4,7 +4,8 @@
  * and start a fresh session seeded with the edited brief and source session provenance.
  */
 
-import { closeSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { linkSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
 	buildSessionContext,
@@ -183,23 +184,28 @@ async function confirmBriefInOverlay(ctx: ExtensionCommandContext, initialBrief:
  *
  * Pi creates the file only once a session holds a user or assistant message. Writing the manager's
  * entries in the documented JSONL format and reopening that file makes Pi append to it from then on.
- * Like Pi, this creates the file exclusively; a failure removes it, so that Pi can still create it.
- * Does nothing for an in-memory session or a file that already exists.
+ * The file is written and closed under a unique temporary name, then hard-linked into place: the
+ * session's path never holds a partial file, and an existing file or symlink there is not touched.
+ * A failure leaves no session file, so that Pi can still create it.
+ * Does nothing for an in-memory session.
  */
 function persistSession(sessionManager: SessionManager): void {
 	const file = sessionManager.getSessionFile();
-	if (!file || existsSync(file)) return;
+	if (!file) return;
 	const entries = [sessionManager.getHeader(), ...sessionManager.getEntries()];
 	mkdirSync(dirname(file), { recursive: true });
-	const descriptor = openSync(file, "wx");
+	const staged = `${file}.${randomUUID()}.tmp`;
 	try {
-		writeFileSync(descriptor, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
-		sessionManager.setSessionFile(file);
-	} catch (error) {
-		rmSync(file, { force: true });
-		throw error;
+		writeFileSync(staged, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""), { flag: "wx" });
+		linkSync(staged, file);
+		try {
+			sessionManager.setSessionFile(file);
+		} catch (error) {
+			rmSync(file, { force: true });
+			throw error;
+		}
 	} finally {
-		closeSync(descriptor);
+		rmSync(staged, { force: true });
 	}
 }
 
@@ -221,11 +227,11 @@ export function registerHandoff(pi: ExtensionAPI): void {
 				return;
 			}
 			const finalBrief = ensureProvenance(approved, provenance);
-			let seeded: SessionManager | undefined;
+			let saveFailure: string | undefined;
 			const result = await ctx.newSession({
 				parentSession: provenance.sessionFile,
+				// `setup` runs before the new session's `session_start`, so no turn can precede the brief.
 				setup: async (sessionManager) => {
-					seeded = sessionManager;
 					if (spine.steps?.some((s) => s.status !== "done" && s.status !== "skipped")) {
 						sessionManager.appendCustomEntry("pi-steps-state", {
 							version: 1,
@@ -233,28 +239,20 @@ export function registerHandoff(pi: ExtensionAPI): void {
 							updatedAt: Date.now(),
 						});
 					}
+					sessionManager.appendCustomMessageEntry(HANDOFF_MESSAGE_TYPE, finalBrief, true, {
+						sourceSessionId: provenance.sessionId,
+						sourceSessionFile: provenance.sessionFile,
+						...(focus ? { focus } : {}),
+					});
+					try {
+						persistSession(sessionManager);
+					} catch (error) {
+						saveFailure = String(error);
+					}
 				},
 				withSession: async (nextCtx) => {
-					await nextCtx.sendMessage(
-						{
-							customType: HANDOFF_MESSAGE_TYPE,
-							content: finalBrief,
-							display: true,
-							details: {
-								sourceSessionId: provenance.sessionId,
-								sourceSessionFile: provenance.sessionFile,
-								...(focus ? { focus } : {}),
-							},
-						},
-						{ triggerTurn: false },
-					);
-					try {
-						// `setup` always precedes `withSession`.
-						persistSession(seeded as SessionManager);
-					} catch (error) {
-						// `pi` is stale after the session replacement.
-						notifyDiagnostic(nextCtx, `handoff is not saved yet: ${String(error)}`, "warning");
-					}
+					// `pi` is stale after the session replacement.
+					if (saveFailure) notifyDiagnostic(nextCtx, `handoff is not saved yet: ${saveFailure}`, "warning");
 				},
 			});
 			if (result.cancelled) {

@@ -1,12 +1,27 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type ExtensionContext, SessionManager } from "@earendil-works/pi-coding-agent";
-import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import {
+	AgentSessionRuntime,
+	type ExtensionContext,
+	type ExtensionFactory,
+	runPrintMode,
+	SessionManager,
+} from "@earendil-works/pi-coding-agent";
+import { captureStream } from "@nredd/pi-test-lib/capture";
+import { deferred } from "@nredd/pi-test-lib/deferred";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
 import { defaultConfig, FEATURES } from "../../src/config.ts";
 import { createSessionKit } from "../../src/index.ts";
+
+/** Session-kit with only `ergonomics`, the feature that registers `/handoff`. */
+function handoffKit(agentDir: string): ExtensionFactory {
+	const config = defaultConfig();
+	for (const feature of FEATURES) config.features[feature] = feature === "ergonomics";
+	return createSessionKit({ config, agentDir });
+}
 
 /** Assert the session file holds the header and every entry exactly once. */
 function expectWrittenOnce(path: string, sessionManager: ExtensionContext["sessionManager"]): void {
@@ -21,19 +36,18 @@ function expectWrittenOnce(path: string, sessionManager: ExtensionContext["sessi
 /** Run an approved `/handoff` in a real interactive host, then hand the host to `check`. */
 async function approveHandoff(
 	onTestFinished: Parameters<typeof makeTestTempDir>[1],
-	options: { beforeApproval?: (sessions: string) => void },
+	options: { beforeApproval?: (sessions: string) => void; extension?: ExtensionFactory },
 	check: (host: Awaited<ReturnType<typeof createInteractiveHarness>>, root: string) => Promise<void>,
 ): Promise<void> {
 	const root = makeTestTempDir("handoff-durable-", onTestFinished);
-	const config = defaultConfig();
-	for (const feature of FEATURES) config.features[feature] = feature === "ergonomics";
 	let mounted: (() => void) | undefined;
 	const host = await createInteractiveHarness({
 		cwd: root,
 		sessionManager: SessionManager.create(root, join(root, "sessions")),
 		allowNewSession: true,
 		extensionFactories: [
-			createSessionKit({ config, agentDir: root }),
+			handoffKit(root),
+			...(options.extension ? [options.extension] : []),
 			(pi) => {
 				pi.on("session_start", (_event, ctx) => {
 					const custom = ctx.ui.custom.bind(ctx.ui);
@@ -137,4 +151,116 @@ test("A handoff file Pi cannot reopen is removed, so the next turn saves it", as
 	} finally {
 		reopen.mockRestore();
 	}
+});
+
+test("A turn another extension starts at session_start cannot run before the brief is saved", async ({
+	onTestFinished,
+}) => {
+	const held = deferred<void>();
+	const release = deferred<void>();
+	const extension: ExtensionFactory = (pi) => {
+		pi.on("session_start", (event) => {
+			if (event.reason !== "new") return;
+			pi.sendMessage({ customType: "other:turn", content: "other", display: false }, { triggerTurn: true });
+		});
+		pi.on("context", async (_event, ctx) => {
+			if (!ctx.sessionManager.getEntries().some((e) => e.type === "custom_message" && e.customType === "other:turn"))
+				return;
+			held.resolve();
+			await release.promise;
+		});
+	};
+	await approveHandoff(onTestFinished, { extension }, async (host, root) => {
+		try {
+			await held.promise;
+			expect(host.harness.session.isStreaming).toBe(true);
+			const resumed = SessionManager.continueRecent(root, join(root, "sessions"));
+			expect(JSON.stringify(resumed.buildSessionContext())).toContain("approved-brief");
+			await host.settle();
+			expect(host.viewport().join("\n")).toContain("approved-brief");
+		} finally {
+			host.harness.setResponses([fauxAssistantMessage("other done")]);
+			release.resolve();
+			await host.harness.session.waitForIdle();
+		}
+	});
+});
+
+/** Run `/handoff` through stock print mode on a runtime that can replace its session. */
+async function printHandoff(root: string, mode: "text" | "json", extension?: ExtensionFactory) {
+	const open = async (sessionManager: SessionManager) => {
+		const harness = await createHarness({
+			cwd: root,
+			sessionManager,
+			extensionFactories: [handoffKit(root), ...(extension ? [extension] : [])],
+		});
+		harness.setResponses([fauxAssistantMessage("before"), fauxAssistantMessage("approved-brief")]);
+		return harness;
+	};
+	const services = (harness: Awaited<ReturnType<typeof open>>) => ({
+		cwd: root,
+		agentDir: harness.tempDir,
+		settingsManager: harness.settingsManager,
+		modelRuntime: harness.session.modelRuntime,
+		resourceLoader: harness.session.resourceLoader,
+		diagnostics: [],
+	});
+	let harness = await open(SessionManager.create(root, join(root, "sessions")));
+	const runtime = new AgentSessionRuntime(harness.session, services(harness), async ({ sessionManager }) => {
+		harness.cleanup();
+		harness = await open(sessionManager);
+		return {
+			session: harness.session,
+			services: services(harness),
+			diagnostics: [],
+			extensionsResult: harness.session.resourceLoader.getExtensions(),
+		};
+	});
+	let stderr = "";
+	const spies = [
+		vi.spyOn(process.stdout, "write").mockImplementation(captureStream(() => {})),
+		vi.spyOn(process.stderr, "write").mockImplementation(
+			captureStream((text) => {
+				stderr += text;
+			}),
+		),
+	];
+	try {
+		const exitCode = await runPrintMode(runtime, { mode, initialMessage: "source", messages: ["/handoff focus"] });
+		return { exitCode, stderr, session: harness.session };
+	} finally {
+		for (const spy of spies) spy.mockRestore();
+		harness.cleanup();
+	}
+}
+
+test.for(["text", "json"] as const)(
+	"A handoff in stock %s print mode reopens with the brief exactly once",
+	async (mode, { onTestFinished }) => {
+		const root = makeTestTempDir("handoff-print-", onTestFinished);
+		const sessions = join(root, "sessions");
+		const { exitCode, stderr, session } = await printHandoff(root, mode);
+		expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
+		const resumed = SessionManager.continueRecent(root, sessions);
+		expect(resumed.getSessionFile()).toBe(session.sessionManager.getSessionFile());
+		const { messages } = resumed.buildSessionContext();
+		expect(messages.filter((m) => m.role === "custom" && m.customType === "session-kit:handoff")).toHaveLength(1);
+		expect(messages.filter((m) => m.role === "user")).toEqual([]);
+		expect(JSON.stringify(messages)).toContain("approved-brief");
+		expect(readdirSync(sessions).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+	},
+);
+
+test("A handoff in stock print mode that cannot be saved reports on stderr", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("handoff-print-", onTestFinished);
+	const sessions = join(root, "sessions");
+	// A file where the session directory belongs makes the write fail.
+	const { exitCode, stderr } = await printHandoff(root, "text", (pi) => {
+		pi.on("session_before_switch", () => {
+			rmSync(sessions, { recursive: true, force: true });
+			writeFileSync(sessions, "");
+		});
+	});
+	expect(exitCode).toBe(0);
+	expect(stderr).toContain("handoff is not saved yet");
 });
