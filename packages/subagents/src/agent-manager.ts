@@ -239,6 +239,8 @@ export function markConsumed(record: Pick<AgentRecord, "resultConsumed" | "consu
  */
 export interface EvictedNote {
 	id: string;
+	/** The Agent tool call that launched this particular run, when available. */
+	toolCallId?: string;
 	type: SubagentType;
 	description: string;
 	status: AgentRecord["status"];
@@ -2486,6 +2488,7 @@ export class AgentManager {
 			type: record.type,
 			description: record.description,
 			status: record.status,
+			toolCallId: record.toolCallId,
 			evictedAfterMin: Math.max(0, Math.round((this.clock.now() - record.completedAt) / 60_000)),
 			transcript,
 			...(record.result !== undefined ? { result: capRetained(record.result, transcript) } : {}),

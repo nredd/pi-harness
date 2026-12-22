@@ -99,7 +99,9 @@ export interface AgentRowLive {
 	/** Completion details forwarded into THIS row (its own tool call) from a `subagents:completion` entry. */
 	getCompletion?(): NotificationViewDetails | undefined;
 	/** What a run that left the registry ended as, with the route it ended on. */
-	getSaved?(id: string): Pick<AgentRecord, "status" | "error" | "modelFallback" | "modelTier"> | undefined;
+	getSaved?(
+		id: string,
+	): Pick<AgentRecord, "status" | "error" | "modelFallback" | "modelTier" | "toolCallId"> | undefined;
 	getActivity(id: string): AgentActivity | undefined;
 	showCost(): boolean;
 }

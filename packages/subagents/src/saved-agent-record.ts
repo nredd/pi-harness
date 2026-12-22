@@ -34,6 +34,7 @@ export function savedAgentNote(data: unknown): SavedAgentNote | undefined {
 	const transcript = row.status !== "running" && typeof row.outputFile === "string" ? row.outputFile : sessionFile;
 	return {
 		id: row.id,
+		...(typeof row.toolCallId === "string" ? { toolCallId: row.toolCallId } : {}),
 		type: row.type,
 		description: row.description,
 		status: row.status,

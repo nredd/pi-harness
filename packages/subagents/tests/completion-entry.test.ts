@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AgentManager } from "../src/agent-manager.ts";
 import type * as AgentRunnerModule from "../src/agent-runner.ts";
 import { resumeAgent, runAgent } from "../src/agent-runner.ts";
 import {
@@ -1102,6 +1103,35 @@ describe("completion presentation entry", () => {
 			expect(row(agentId, "call-1").text()).toBe(original);
 			expect(row(agentId, "call-2").text()).toContain("SECOND-RUN-FAILURE");
 			expect(row(agentId, "call-2").text()).not.toContain("FIRST-RUN-OUTPUT");
+		});
+
+		it("does not apply a resumed run's saved failure to an earlier row without an entry", async () => {
+			const { launch, row, handlers } = await bootResumable();
+			const { agentId } = await launch("call-1", {});
+			vi.mocked(resumeAgent).mockRejectedValueOnce(new Error("SECOND-RUN-FAILURE"));
+			await launch("call-2", { resume: agentId });
+			await handlers.get("session_tree")?.({}, { hasUI: false, sessionManager: { getBranch: () => [] } });
+			vi.spyOn(AgentManager.prototype, "getRecord").mockReturnValue(undefined);
+			const saved = vi.spyOn(AgentManager.prototype, "getEvictedNote").mockReturnValue({
+				id: agentId,
+				toolCallId: "call-2",
+				type: "general-purpose",
+				description: "child",
+				status: "error",
+				error: "SECOND-RUN-FAILURE",
+				evictedAfterMin: 0,
+			});
+			expect(row(agentId, "call-1").text()).not.toContain("SECOND-RUN-FAILURE");
+			expect(row(agentId, "call-2").text()).toContain("SECOND-RUN-FAILURE");
+			saved.mockReturnValue({
+				id: agentId,
+				type: "general-purpose",
+				description: "child",
+				status: "error",
+				evictedAfterMin: 0,
+				error: "LEGACY-FAILURE",
+			});
+			expect(row(agentId, "call-1").text()).not.toContain("LEGACY-FAILURE");
 		});
 
 		it("paints an @handle resume standalone and keeps its model message visible", async () => {

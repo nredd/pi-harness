@@ -1322,6 +1322,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			type: record.type,
 			description: record.description,
 			status: record.status,
+			toolCallId: record.toolCallId,
 			result: record.result,
 			error: record.error,
 			startedAt: record.startedAt,
@@ -2558,6 +2559,10 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		getRecord: (id) => {
 			const record = agentRowLive.getRecord(id);
 			return toolCallId && record?.toolCallId === toolCallId ? record : undefined;
+		},
+		getSaved: (id) => {
+			const saved = agentRowLive.getSaved?.(id);
+			return toolCallId && saved?.toolCallId === toolCallId ? saved : undefined;
 		},
 		getActivity: (id) => {
 			const record = agentRowLive.getRecord(id);
