@@ -117,6 +117,7 @@ afterEach(() => {
 });
 
 const INSPECTOR_UNAVAILABLE = "Router report unavailable: the session-kit inspector did not open";
+const REFRESH_FAILED = "Router usage refresh failed";
 
 describe("router inspector", () => {
 	it("shows one status line, never chat, when nothing claims a TUI report", async () => {
@@ -147,8 +148,8 @@ describe("router inspector", () => {
 			expect(await shown(action), action).toEqual([undefined, INSPECTOR_UNAVAILABLE]);
 		}
 		expect(await shown("explain nope")).toEqual([undefined, "subscription-router: unknown profile 'nope'"]);
-		get.mockRejectedValueOnce(new Error("offline"));
-		expect(await shown("refresh")).toEqual([undefined, "subscription-router: refresh failed: offline"]);
+		get.mockRejectedValueOnce(new Error("offline\nstack line"));
+		expect(await shown("refresh")).toEqual([undefined, REFRESH_FAILED]);
 		let finish: (error: Error) => void = () => {};
 		get.mockImplementationOnce(() => new Promise((_resolve, reject) => (finish = reject)));
 		const stale = h.status(ctx, "refresh");
@@ -418,7 +419,7 @@ describe("router inspector", () => {
 		expect(notify).not.toHaveBeenCalled();
 		expect(setStatus).toHaveBeenLastCalledWith(
 			"subscription-router-inspector",
-			fetchFails ? "subscription-router: refresh failed: boom" : INSPECTOR_UNAVAILABLE,
+			fetchFails ? REFRESH_FAILED : INSPECTOR_UNAVAILABLE,
 		);
 	});
 

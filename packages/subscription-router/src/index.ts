@@ -85,6 +85,8 @@ const EVENT_SUBAGENTS_READY = "subagents:ready";
 const REPORT_STATUS_KEY = "subscription-router-inspector";
 /** Shown when no session-kit inspector claims a TUI report, or the one that did fails to mount. */
 const INSPECTOR_UNAVAILABLE = "Router report unavailable: the session-kit inspector did not open";
+/** The TUI status for a failed refresh; the exception text may be long or span lines. */
+const REFRESH_FAILED = "Router usage refresh failed";
 const ROUTER_SUBCOMMANDS = ["status", "explain", "refresh", "reset"] as const;
 const PROMPT_SECTION = "subscription_usage";
 const USAGE_GUIDANCE =
@@ -744,8 +746,12 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				if (tui) ctx.ui.setStatus(REPORT_STATUS_KEY, undefined);
 				const superseded = (): boolean => reportEpochs.get(session) !== epoch;
 				/** Without an inspector: a short status in the TUI, never chat; the full notice elsewhere. */
-				const fallback = (body: string, level: "info" | "error"): void => {
-					if (tui) ctx.ui.setStatus(REPORT_STATUS_KEY, level === "error" ? body : INSPECTOR_UNAVAILABLE);
+				const fallback = (
+					body: string,
+					level: "info" | "error",
+					status = level === "error" ? body : INSPECTOR_UNAVAILABLE,
+				): void => {
+					if (tui) ctx.ui.setStatus(REPORT_STATUS_KEY, status);
 					else ctx.ui.notify(body, level);
 				};
 				const deliver = (report: InspectorReport, level: "info" | "error", body = report.body): void => {
@@ -818,12 +824,20 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						? openInspector(pi, ctx, { title: "Router refresh", body: "Refreshing usage..." })
 						: undefined;
 				let mountFailed = false;
-				let finalReport: { body: string; level: "info" | "error" } | undefined;
+				let showFallback: (() => void) | undefined;
 				handle?.onFailure?.(() => {
 					if (superseded()) return;
 					mountFailed = true;
-					if (finalReport) fallback(finalReport.body, finalReport.level);
+					showFallback?.();
 				});
+				const completeRefresh = (
+					content: Omit<InspectorReport, "title">,
+					...notice: Parameters<typeof fallback>
+				): void => {
+					showFallback = () => fallback(...notice);
+					if (handle && !mountFailed) handle.update(content);
+					else showFallback();
+				};
 				let snapshots: UsageSnapshot[];
 				try {
 					snapshots =
@@ -837,9 +851,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					if (!handle && !tui) throw error;
 					if (superseded()) return;
 					const body = `subscription-router: refresh failed: ${error instanceof Error ? error.message : String(error)}`;
-					finalReport = { body, level: "error" };
-					if (handle && !mountFailed) handle.update({ body, copyText: body });
-					else fallback(body, "error");
+					completeRefresh({ body, copyText: body }, body, "error", REFRESH_FAILED);
 					return;
 				}
 				if ((handle || tui) && superseded()) return;
@@ -935,9 +947,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				});
 				const body = lines.join("\n");
 				const presentation = tui ? renderRouterSections(ctx.ui.theme, sections) : { body, copyText: body };
-				finalReport = { body, level: "info" };
-				if (handle && !mountFailed) handle.update(presentation);
-				else if (action === "refresh") fallback(body, "info");
+				if (action === "refresh") completeRefresh(presentation, body, "info");
 				else deliver({ title: "Router status", ...presentation }, "info", body);
 			},
 		});
