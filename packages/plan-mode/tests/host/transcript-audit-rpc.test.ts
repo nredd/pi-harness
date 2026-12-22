@@ -10,7 +10,7 @@ import planMode from "../../src/plan-mode.ts";
 
 const end = (o: { lines: Record<string, unknown>[] }) => o.lines.some((line) => line.type === "agent_end");
 
-test("plan proposal through RPC is emitted, persisted and carried into the next request", async ({
+test("plan proposal through RPC is a notification, absent from the session and the next request", async ({
 	onTestFinished,
 }) => {
 	const root = makeTestTempDir("rpc-plan-", onTestFinished);
@@ -33,16 +33,24 @@ test("plan proposal through RPC is emitted, persisted and carried into the next 
 			},
 		]);
 		const output = await runStockRpc(harness, [
-			{ message: "/plan show", settled: (o) => o.stdout.includes("proposed-plan") },
+			{
+				message: "/plan show",
+				settled: (o) => o.uiRequests.some(({ message }) => message?.includes("Synthetic RPC plan")),
+			},
 			{ message: "synthetic followup", settled: end },
 		]);
-		expect(output.stdout).toContain("proposed-plan");
-		expect(output.stdout).toContain("Synthetic RPC plan");
+		expect(output.uiRequests).toContainEqual(
+			expect.objectContaining({
+				method: "notify",
+				message: "**Proposed Plan**\n\n# Synthetic RPC plan\n\n- Inspect the result.",
+			}),
+		);
+		expect(output.stdout).not.toContain("proposed-plan");
 		const session = readFileSync(manager.getSessionFile() as string, "utf8");
-		expect(session).toContain('"customType":"proposed-plan"');
-		expect(session).toContain("Synthetic RPC plan");
-		expect(request).toContain("**Proposed Plan**");
-		expect(request).toContain("Synthetic RPC plan");
+		expect(session).not.toContain('"customType":"proposed-plan"');
+		expect(request).toContain("synthetic followup");
+		// Only the plan_mode_complete result carries the plan heading; the report adds no second copy.
+		expect(request.split("**Proposed Plan**")).toHaveLength(2);
 	} finally {
 		harness.cleanup();
 	}

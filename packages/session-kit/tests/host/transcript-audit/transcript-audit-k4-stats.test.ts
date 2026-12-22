@@ -20,7 +20,8 @@ for (const mode of ["text", "json"] as const) {
 			extensionFactories: [createSessionKit({ config, agentDir: root })],
 		});
 		try {
-			const { exitCode, stdout: output } = await runStockPrint(harness, { mode, initialMessage: "/stats" });
+			const { exitCode, stdout, stderr } = await runStockPrint(harness, { mode, initialMessage: "/stats" });
+			const output = stderr;
 			expect(exitCode).toBe(0);
 			expect(output.length).toBeGreaterThan(0);
 			let request = "";
@@ -35,9 +36,10 @@ for (const mode of ["text", "json"] as const) {
 			if (!file) throw new Error("session file missing");
 			const persisted = readFileSync(file, "utf8");
 			if (mode === "json") {
-				expect(output).toContain("session-kit:stats");
-				expect(persisted).toContain("session-kit:stats");
-				expect(request).toContain("/stats: no usage recorded yet");
+				expect(output).toContain("/stats: no usage recorded yet");
+				expect(stdout).not.toContain("session-kit:stats");
+				expect(persisted).not.toContain("session-kit:stats");
+				expect(request).not.toContain("/stats: no usage recorded yet");
 			} else {
 				expect(persisted).not.toContain("session-kit:stats");
 				expect(request).not.toContain("/stats: no usage recorded yet");

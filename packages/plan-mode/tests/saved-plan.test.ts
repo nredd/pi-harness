@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createTuiHarness } from "@narumitw/pi-tui-kit/testing";
-import { onTestFinished, test } from "vitest";
+import { onTestFinished, test, vi } from "vitest";
 import planMode, { completePlanArguments } from "../src/plan-mode.ts";
 import { restorePlanModeState } from "../src/state.ts";
 import { createCustomSelectorHarness, createPlanContext, createPlanPi } from "./fixtures/support.ts";
@@ -291,9 +291,10 @@ test("saved Plan management can show, implement, clear, or cancel", async () => 
 		if (scenario.expected === "saved") {
 			assert.equal(context.statuses.get("plan-mode"), "plan saved");
 			if (scenario.selection) {
-				assert.match(
-					String((mock.sentMessages.at(-1)?.message as { content?: string })?.content),
-					/Saved Plan.*Saved implementation plan/is,
+				assert.match(context.notifications.at(-1)?.message ?? "", /Saved Plan.*Saved implementation plan/is);
+				assert.equal(
+					mock.sentMessages.some(({ message }) => (message as { customType?: string }).customType === "proposed-plan"),
+					false,
 				);
 			} else {
 				assert.equal(mock.entries.length, entriesBeforeMenu);
@@ -589,10 +590,13 @@ test("saved Plan no-UI management is observable without changing state", async (
 			mock.commands.get("plan")?.handler("tools", context.ctx) as Promise<unknown>,
 			/implement or clear/i,
 		);
-		await assert.rejects(
-			mock.commands.get("plan")?.handler("show", context.ctx) as Promise<unknown>,
-			/saved plan.*print|print.*saved plan/i,
-		);
+		const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		try {
+			await mock.commands.get("plan")?.handler("show", context.ctx);
+			assert.deepEqual(stderr.mock.calls, [[`**Saved Plan**\n\n${PLAN}\n`]]);
+		} finally {
+			stderr.mockRestore();
+		}
 		await assert.rejects(
 			mock.commands.get("plan")?.handler("implement", context.ctx) as Promise<unknown>,
 			/saved plan.*print|print.*saved plan/i,
@@ -618,10 +622,13 @@ test("print and JSON modes can save and clear a ready plan", async () => {
 		assert.equal(latestState(mock.entries)?.savedPlan?.plan, PLAN);
 		assert.deepEqual(mock.pi.getActiveTools(), ["read", "edit", "plan_mode_question", "plan_mode_complete"]);
 
-		await assert.rejects(
-			mock.commands.get("plan")?.handler("show", context.ctx) as Promise<unknown>,
-			/saved plan.*print|print.*saved plan/i,
-		);
+		const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		try {
+			await mock.commands.get("plan")?.handler("show", context.ctx);
+			assert.deepEqual(stderr.mock.calls, [[`**Saved Plan**\n\n${PLAN}\n`]]);
+		} finally {
+			stderr.mockRestore();
+		}
 		await assert.rejects(
 			mock.commands.get("plan")?.handler("implement", context.ctx) as Promise<unknown>,
 			/saved plan.*print|print.*saved plan/i,

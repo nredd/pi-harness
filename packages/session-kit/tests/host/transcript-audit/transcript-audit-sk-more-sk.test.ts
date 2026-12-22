@@ -14,15 +14,16 @@ test("sk: other report/say customType caller (/stats) across print, JSON, and RP
 	seedUsage(root);
 
 	const printOut = await stockScenario("text", root, ["stats"], ["/stats"]);
-	expect(printOut.stdout).toContain("synthetic-model");
-	expect(printOut.stderr).toBe("");
+	expect(printOut.stderr).toContain("synthetic-model");
+	expect(printOut.stdout).not.toContain("synthetic-model");
 	expect(printOut.persisted).not.toContain("synthetic-model");
 	expect(printOut.outgoing).not.toContain("synthetic-model");
 
 	const jsonOut = await stockScenario("json", root, ["stats"], ["/stats"]);
-	expect(jsonOut.stdout).toContain("session-kit:stats");
-	expect(jsonOut.persisted).toContain("session-kit:stats");
-	expect(jsonOut.outgoing).toContain("synthetic-model");
+	expect(jsonOut.stderr).toContain("synthetic-model");
+	expect(jsonOut.stdout).not.toContain("session-kit:stats");
+	expect(jsonOut.persisted).not.toContain("synthetic-model");
+	expect(jsonOut.outgoing).not.toContain("synthetic-model");
 
 	const rpcOut = await runRpc({ root, features: ["stats"], commands: ["/stats"] }, [
 		(o) => o.stdout.includes("extension_ui_request") && o.stdout.includes("synthetic-model"),
@@ -34,9 +35,7 @@ test("sk: other report/say customType caller (/stats) across print, JSON, and RP
 	expect(rpcOut.outgoing).not.toContain("synthetic-model");
 });
 
-test("sk: non-customType report callers (/loop, /goal) across TUI, print, JSON, and RPC", async ({
-	onTestFinished,
-}) => {
+test("sk: report callers (/loop, /goal) across TUI, print, JSON, and RPC", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-sk-more-report-", onTestFinished);
 
 	// TUI without inspector falls back to notify; absent from session, reload, and next request.
@@ -103,11 +102,11 @@ test("sk: non-customType report callers (/loop, /goal) across TUI, print, JSON, 
 		await host.dispose();
 	}
 
-	// Print text & JSON: notify-only report without customType is silent and absent from session/request.
+	// Print text & JSON: the report goes to stderr and is absent from session/request.
 	for (const mode of ["text", "json"] as const) {
 		const out = await stockScenario(mode, root, ["loop"], ["/loop"]);
 		expect(out.stdout).not.toContain("no loops");
-		expect(out.stderr).toBe("");
+		expect(out.stderr).toBe("no loops\n");
 		expect(out.persisted).not.toContain("no loops");
 		expect(out.outgoing).not.toContain("no loops");
 		expect(out.outgoing).toContain(QUESTION);

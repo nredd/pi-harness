@@ -414,16 +414,16 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 				const output = controls.readOutput(20);
 				const header = `${snap.id} [${snap.kind}] (${snap.status}) ${snap.title} — ${snap.summary}`;
 				const body = output.lines.length > 0 ? `${header}\n${output.lines.join("\n")}` : `${header}\n(no output)`;
-				report(pi, ctx, `Task ${id}`, body);
+				report(pi, ctx, `Task ${id}`, body, "info", { headless: "stderr" });
 				return;
 			}
 			const tasks = engine.listSnapshots();
 			if (tasks.length === 0) {
-				ctx.ui.notify("No tasks.", "info");
+				report(pi, ctx, "Tasks", "No tasks.", "info", { headless: "stderr" });
 				return;
 			}
 			const lines = tasks.map((t) => `${t.id} [${t.kind}] (${t.status}) ${t.title} — ${t.summary}`);
-			report(pi, ctx, "Tasks", lines.join("\n"));
+			report(pi, ctx, "Tasks", lines.join("\n"), "info", { headless: "stderr" });
 		},
 	});
 }

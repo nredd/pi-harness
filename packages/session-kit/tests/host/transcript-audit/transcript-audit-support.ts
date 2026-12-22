@@ -166,6 +166,7 @@ export async function stockScenario(
 		commands: [...commands, QUESTION],
 	});
 	expect(result.code).toBe(0);
+	expect(result.requests.length).toBeGreaterThan(0);
 	return { ...result, outgoing: result.requests.at(-1) ?? "" };
 }
 

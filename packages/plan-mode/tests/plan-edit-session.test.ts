@@ -2,7 +2,7 @@
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { createTestUiContext, fauxAssistantMessage, getUserTexts } from "@nredd/pi-test-lib/harness";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { formatTransferredPlanPrompt } from "../src/fresh-implementation.ts";
 import { PLAN_APPROVED_EVENT, type PlanApprovedPayload } from "../src/plan-approval.ts";
 import { PLAN_EDIT_MESSAGE_TYPE, PLAN_EDIT_SOURCE } from "../src/plan-edit.ts";
@@ -112,16 +112,13 @@ test("An edited ready plan survives resume and /plan show displays it", async ()
 		original.cleanup();
 
 		const resumed = await fixture.create({ sessionManager: SessionManager.open(file) });
-		await resumed.session.bindExtensions({ mode: "rpc", uiContext: createTestUiContext() });
+		const notify = vi.fn();
+		await resumed.session.bindExtensions({ mode: "rpc", uiContext: createTestUiContext({ notify }) });
 		await resumed.session.prompt("/plan show");
-		const shown = resumed.sessionManager
-			.getBranch()
-			.filter((entry) => entry.type === "custom_message" && entry.customType === PLAN_MESSAGE_TYPE)
-			.at(-1);
-		expect(shown?.type === "custom_message" ? shown.details : undefined).toMatchObject({
-			title: "Proposed Plan",
-			plan: EDITED,
-		});
+		expect(notify).toHaveBeenLastCalledWith(`**Proposed Plan**\n\n${EDITED}`, "info");
+		expect(resumed.sessionManager.getBranch()).not.toContainEqual(
+			expect.objectContaining({ customType: PLAN_MESSAGE_TYPE }),
+		);
 	} finally {
 		fixture.cleanup();
 	}

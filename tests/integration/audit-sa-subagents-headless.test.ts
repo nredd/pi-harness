@@ -19,9 +19,7 @@ async function run(
 	prompt: string,
 	childResponses: unknown[] = [],
 	grace = 0,
-	followUp?: string,
 ) {
-	let nextRequest = "";
 	stack = await IntegrationStack.create();
 	const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
 	child?.setResponses(childResponses as never);
@@ -57,17 +55,8 @@ async function run(
 				await sleep(20);
 			}
 		}
-		if (followUp) {
-			harness.setResponses([
-				(context: unknown) => {
-					nextRequest = JSON.stringify(context);
-					return fauxAssistantMessage("FOLLOW-UP-REPLY");
-				},
-			]);
-			await harness.session.prompt(followUp);
-		}
 		const persisted = existsSync(file) ? readFileSync(file, "utf8") : "<no session file>";
-		return { code, stdout: stdoutAtReturn, stdoutAfterGrace: stdout, stderr, persisted, nextRequest };
+		return { code, stdout: stdoutAtReturn, stdoutAfterGrace: stdout, stderr, persisted };
 	} finally {
 		harness.cleanup();
 	}
@@ -100,25 +89,6 @@ for (const mode of ["text", "json"] as const) {
 		expect(out.persisted).toContain("subagents:record");
 	});
 }
-
-test("real subagents json mode: /agents roster headless path streams the custom message; persisted once a turn flushes the file", async () => {
-	const out = await run("json", () => [fauxAssistantMessage("never-used")], "/agents roster", [], 0, "after-roster");
-	expect(out.code).toBe(0);
-	expect(out.stdout).toContain("subagents-roster");
-	expect(out.stdout).not.toContain("never-used");
-	// (d) display:true custom messages are model context: the roster JSON rides the next request (#1930)
-	expect(out.nextRequest).toContain("handle");
-	expect(out.nextRequest).toContain("orchestrator");
-	expect(out.persisted).toContain('"customType":"subagents-roster"');
-	expect(out.persisted).toContain('"display":true');
-});
-
-test("real subagents text mode: /agents roster headless path prints nothing on stdout or stderr; no session file is flushed yet", async () => {
-	const out = await run("text", () => [fauxAssistantMessage("never-used")], "/agents roster");
-	expect(out.stdout).not.toContain("never-used");
-	expect(out.stderr).toBe("");
-	expect(out.persisted).toBe("<no session file>");
-});
 
 test("real subagents json mode: a notice landing after the parent settled is persisted but never streamed", {
 	timeout: 20_000,

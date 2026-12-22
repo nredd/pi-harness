@@ -31,6 +31,11 @@ test("runStockRpc captures RPC frames, redirects stdout writes to stderr, and su
 
 	const out1 = await runStockRpc(first, [
 		{
+			type: "get_commands",
+			settled: (o) =>
+				o.lines.some((line) => line.command === "get_commands" && JSON.stringify(line.data).includes('"emit"')),
+		},
+		{
 			message: "/emit",
 			settled: (o) => o.stderr.includes("stderr-with-encoding"),
 		},

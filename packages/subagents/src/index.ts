@@ -5927,7 +5927,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 			if (!openInspector(pi, ctx, { title: "Agent roster", body: content, copyText: content })) {
 				ctx.ui.notify(content, level);
 			}
-		} else pi.sendMessage({ customType: "subagents-roster", content, display: true }, { triggerTurn: false });
+		} else process.stderr.write(`${content}\n`);
 	}
 
 	/** Preview or confirm an exact proposal without sending it to the session or model. */
