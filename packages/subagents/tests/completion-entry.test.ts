@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { AgentManager } from "../src/agent-manager.ts";
 import type * as AgentRunnerModule from "../src/agent-runner.ts";
 import { resumeAgent, runAgent } from "../src/agent-runner.ts";
@@ -17,6 +17,23 @@ import { bootPi, ctx as makeCtx } from "./fixtures/boot-extension.ts";
 vi.mock("../src/agent-runner.ts", async () => {
 	const actual = await vi.importActual<typeof AgentRunnerModule>("../src/agent-runner.ts");
 	return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn() };
+});
+
+const worktreeGate = vi.hoisted(() => ({ release: undefined as undefined | (() => void), pending: false }));
+vi.mock("../src/worktree.ts", async () => {
+	const actual = await vi.importActual<typeof import("../src/worktree.ts")>("../src/worktree.ts");
+	return {
+		...actual,
+		isWorktreeIsolationEnabled: () => true,
+		createWorktree: async () => ({ path: "/wt/a", branch: "b", baseSha: "x", repoRoot: "/repo", workPath: "/wt/a" }),
+		cleanupWorktree: async () => {
+			if (!worktreeGate.pending) return { hasChanges: false };
+			await new Promise<void>((resolve) => {
+				worktreeGate.release = resolve;
+			});
+			return { hasChanges: false };
+		},
+	};
 });
 
 const run = () =>
@@ -1225,6 +1242,36 @@ describe("completion presentation entry", () => {
 			await replay.handlers.get("session_start")?.({}, replay.sessionCtx);
 			expect(replay.row(agentId, "call-1").text()).not.toContain("done");
 			expect(replay.row(agentId, "call-2").text()).toContain("done");
+		});
+
+		it("keeps the saved call id when a foreground resume is refused during worktree cleanup", async () => {
+			const booted = await bootResumable();
+			worktreeGate.pending = true;
+			onTestFinished(() => {
+				worktreeGate.pending = false;
+			});
+			const { agentId } = await booted.launch("call-1", { isolation: "worktree" });
+			// The run settled, but cleanup is held: resultFinalizing still refuses a resume.
+			const refused = await booted.tool.execute(
+				"call-2",
+				{
+					prompt: "again",
+					description: "child",
+					subagent_type: "general-purpose",
+					resume: agentId,
+					run_in_background: false,
+				},
+				undefined,
+				undefined,
+				booted.sessionCtx,
+			);
+			expect(JSON.stringify(refused.content)).toContain("Failed to resume");
+			worktreeGate.release!();
+			await vi.advanceTimersByTimeAsync(200);
+			const latest = booted.pi.appendEntry.mock.calls
+				.filter(([type]: unknown[]) => type === "subagents:record")
+				.at(-1)![1];
+			expect(latest).toMatchObject({ id: agentId, toolCallId: "call-1" });
 		});
 
 		it("replays an unambiguous legacy saved verdict", async () => {
