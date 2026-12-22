@@ -15,13 +15,11 @@ describe("report fallback routing", () => {
 		const ctx = { mode, hasUI: false, ui: { notify } } as unknown as ExtensionContext;
 		report(pi, ctx, "title", "body", "info", undefined, "example");
 		report(pi, ctx, "title", "usage", "warning");
-		if (mode === "print") expect(stdout).toHaveBeenCalledWith("body\n");
-		else if (mode !== "json") expect(notify).toHaveBeenCalledWith("body", "info");
+		if (mode !== "print" && mode !== "json") expect(notify).toHaveBeenCalledWith("body", "info");
 		expect(notify).toHaveBeenCalledWith("usage", "warning");
 		expect(sendMessage).not.toHaveBeenCalled();
-		expect(stderr.mock.calls).toEqual(
-			mode === "json" ? [['{"type":"extension_report","customType":"example","level":"info","content":"body"}\n']] : [],
-		);
+		expect(stdout).not.toHaveBeenCalled();
+		expect(stderr.mock.calls).toEqual(mode === "print" || mode === "json" ? [["body\n"]] : []);
 	});
 
 	it("routes print errors and warnings to stderr and preserves ordered fallback notices", () => {

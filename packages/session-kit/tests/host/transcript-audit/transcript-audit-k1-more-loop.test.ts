@@ -297,7 +297,7 @@ test("loop in print text, print JSON and stock RPC modes", async ({ onTestFinish
 	});
 	expect(textRes.stdout).not.toContain("no loops");
 	expect(textRes.stdout).not.toContain("usage:");
-	expect(textRes.stderr).toBe("");
+	expect(textRes.stderr).toBe("no loops\n");
 	expect(textRes.persisted).not.toContain("no loops");
 	expect(textRes.requests[0]).not.toContain("no loops");
 
@@ -307,7 +307,7 @@ test("loop in print text, print JSON and stock RPC modes", async ({ onTestFinish
 	});
 	expect(jsonRes.stdout).not.toContain("no loops");
 	expect(jsonRes.stdout).not.toContain("usage:");
-	expect(jsonRes.stderr).toBe("");
+	expect(jsonRes.stderr).toBe("no loops\n");
 	expect(jsonRes.persisted).not.toContain("no loops");
 	expect(jsonRes.requests[0]).not.toContain("no loops");
 

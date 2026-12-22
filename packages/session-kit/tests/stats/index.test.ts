@@ -163,11 +163,7 @@ describe("/stats command", () => {
 		const err = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 		const json = setup("json", { homeDir: join(dir, "home"), clock });
 		await json.run("");
-		expect(err.mock.calls).toEqual([
-			[
-				'{"type":"extension_report","customType":"session-kit:stats","level":"error","content":"/stats: clock unavailable"}\n',
-			],
-		]);
+		expect(err.mock.calls).toEqual([["/stats: clock unavailable\n"]]);
 		expect(json.sendMessage).not.toHaveBeenCalled();
 		expect(json.ctx.ui.notify).not.toHaveBeenCalled();
 
@@ -198,7 +194,7 @@ describe("/stats command", () => {
 		const { run, rendered } = setup("tui", opts);
 		await run("");
 		expect(rendered[0]?.join("\n")).toContain(label);
-		const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		const out = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 		await setup("print", opts).run("");
 		expect(String(out.mock.calls[0]?.[0])).toContain(`${label}: ${percent} used · reported`);
 	});
@@ -212,7 +208,7 @@ describe("/stats command", () => {
 		expect(overlay).toMatch(/short-quota \(inferred span\) +██████████ +100% +reported/);
 		expect(overlay).toMatch(/rpd +37\/250 requests +observed · resets 00:00 PT/);
 		expect(overlay).toMatch(/blocked until 2026-01-16 08:00 UTC +inferred/);
-		const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		const out = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 		await setup("print", opts).run("");
 		const printed = String(out.mock.calls[0]?.[0]);
 		expect(printed).toContain("short-quota (inferred span): 100% used · reported");
@@ -232,7 +228,7 @@ describe("/stats command", () => {
 		const opts = seedRouterView(fixture);
 		const { run, rendered } = setup("tui", opts);
 		await run("");
-		const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		const out = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 		await setup("print", opts).run("");
 		expect(rendered[0]?.join("\n")).toMatch(tui);
 		expect(String(out.mock.calls[0]?.[0])).toContain(print);
@@ -251,7 +247,7 @@ describe("/stats command", () => {
 		const overlay = rendered[0]?.join("\n");
 		expect(overlay).toMatch(/Google\/faux-fast rpd \(inferred span\) +37\/250 requests +reported/);
 		expect(overlay).toMatch(/Google spend-10m \(assumed span\) +\$1\.24 +reported/);
-		const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		const out = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 		await setup("print", opts).run("");
 		const printed = String(out.mock.calls[0]?.[0]);
 		expect(printed).toContain("Google/faux-fast rpd (inferred span): 37/250 requests · reported");
@@ -267,7 +263,7 @@ describe("/stats command", () => {
 		expect(overlay).toMatch(/Google +quota read stale/);
 		expect(overlay).toMatch(/Google\/faux-fast rpd \(stale\) +37\/250 requests/);
 		expect(overlay).toMatch(/Google prepaid-credits \(stale\) +12 credits balance/);
-		const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		const out = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 		await setup("print", expired).run("");
 		const printed = String(out.mock.calls[0]?.[0]);
 		expect(printed).toContain("  Google: quota read stale\n");
@@ -280,7 +276,7 @@ describe("/stats command", () => {
 		const opts = seedRouterView("metered");
 		const { run, rendered } = setup("tui", opts);
 		await run("");
-		const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		const out = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 		await setup("print", opts).run("");
 		expect(rendered[0]?.join("\n")).toMatch(/Google prepaid-credits +12 credits balance/);
 		const printed = String(out.mock.calls[0]?.[0]);
@@ -356,7 +352,7 @@ describe("/stats command", () => {
 
 	it("print mode writes the per-model table to stdout", async () => {
 		seed();
-		const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		const out = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 		const { run, ctx, custom } = setup("print");
 		await run("");
 		expect(custom).not.toHaveBeenCalled();
@@ -379,16 +375,14 @@ describe("/stats command", () => {
 		await run("");
 		expect(out).not.toHaveBeenCalled();
 		expect(sendMessage).not.toHaveBeenCalled();
-		const record = JSON.parse(String(err.mock.calls[0]?.[0]));
-		expect(record).toMatchObject({ type: "extension_report", customType: "session-kit:stats", level: "info" });
-		expect(record.content).toContain("gpt-6.1-sol");
+		expect(String(err.mock.calls[0]?.[0])).toContain("gpt-6.1-sol");
 	});
 
 	it("reports unreadable lines in print mode and before an empty-history notice", async () => {
 		seed();
 		const file = join(dir, "sessions", "--proj--", "broken.jsonl");
 		sessionFile(file, { startMs: at("2026-01-01"), lines: ['{"type":"message","message":{"role":"assistant"'] });
-		const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		const out = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 		await setup("print").run("");
 		expect(String(out.mock.calls[0]?.[0])).toContain("/stats: ! 1 unreadable lines");
 
@@ -412,7 +406,7 @@ describe("/stats command", () => {
 		mkdirSync(locked);
 		chmodSync(locked, 0o000);
 		try {
-			const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+			const out = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 			await setup("print").run("");
 			expect(String(out.mock.calls[0]?.[0])).toContain("/stats: 1 local session/cache errors");
 		} finally {
@@ -439,7 +433,7 @@ describe("/stats command", () => {
 				limits({ used_percent: 12.5, window_minutes: 10080, resets_at: Math.floor(Date.now() / 1000) + 3600 }),
 			),
 		]);
-		const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		const out = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 		await setup("print").run("");
 		const text = String(out.mock.calls[0]?.[0]);
 		expect(text).toMatch(/provider +model +harness/);
@@ -454,7 +448,7 @@ describe("/stats command", () => {
 	it("reads no other harness for an isolated agent dir, and says when it cannot", async () => {
 		seed();
 		seedHarnessHome(join(dir, "home"));
-		const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		const out = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 		await setup("print", { agentDir: dir }).run("");
 		const isolated = String(out.mock.calls[0]?.[0]);
 		expect(isolated).not.toContain("harness");
@@ -478,7 +472,7 @@ describe("/stats command", () => {
 				limits({ used_percent: 12.5, window_minutes: 10080, resets_at: Math.floor(Date.now() / 1000) + 3600 }),
 			),
 		]);
-		const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		const out = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 		await setup("print").run("");
 		expect(String(out.mock.calls[0]?.[0])).toMatch(
 			/^\/stats: no usage recorded yet\nquota:\n {2}openai-codex\/codex 7d: /,

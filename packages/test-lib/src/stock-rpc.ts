@@ -34,6 +34,8 @@ export interface StockRpcOutput {
 
 /** One RPC input and a predicate identifying its completion in the accumulated output. */
 export interface StockRpcCommand {
+	/** RPC command type. Default: `prompt`. Others, such as `get_commands`, ignore `message`. */
+	type?: string;
 	message: string;
 	settled: (output: Readonly<StockRpcOutput>) => boolean;
 }
@@ -223,7 +225,7 @@ export async function runStockRpc(
 		void runRpcMode(runtime);
 		stdoutGuardPrimed = true;
 		for (const [index, command] of commands.entries()) {
-			stdin.write(`${JSON.stringify({ id: `c${index}`, type: "prompt", message: command.message })}\n`);
+			stdin.write(`${JSON.stringify({ id: `c${index}`, type: command.type ?? "prompt", message: command.message })}\n`);
 			await vi.waitFor(
 				() => {
 					refresh();

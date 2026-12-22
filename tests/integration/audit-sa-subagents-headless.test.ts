@@ -101,22 +101,31 @@ for (const mode of ["text", "json"] as const) {
 	});
 }
 
-test("real subagents json mode: /agents roster writes one stderr record, never session or model context", async () => {
-	const out = await run("json", () => [fauxAssistantMessage("never-used")], "/agents roster", [], 0, "after-roster");
+test.each([
+	["roster", '"agents"', "orchestrator"],
+	["audit", '"events"', '"truncated"'],
+])("real subagents json mode: /agents %s stays out of session and model context", async (command, marker, detail) => {
+	const out = await run(
+		"json",
+		() => [fauxAssistantMessage("never-used")],
+		`/agents ${command}`,
+		[],
+		0,
+		"after-report",
+	);
 	expect(out.code).toBe(0);
-	expect(out.stderr).toContain('{"type":"extension_report","customType":"subagents-roster","level":"info"');
-	expect(out.stderr).toContain("orchestrator");
-	expect(out.stdout).not.toContain("subagents-roster");
-	expect(out.stdout).not.toContain("never-used");
-	expect(out.nextRequest).not.toContain('\\"agents\\"');
+	expect(out.stderr).toContain(marker);
+	expect(out.stderr).toContain(detail);
+	expect(out.stdout).not.toContain(marker);
+	expect(out.nextRequest).not.toBe("");
+	expect(out.nextRequest).not.toContain(marker);
 	expect(out.persisted).not.toContain("subagents-roster");
 });
 
-test("real subagents text mode: /agents roster prints the report; no session file is flushed yet", async () => {
+test("real subagents text mode: /agents roster prints to stderr", async () => {
 	const out = await run("text", () => [fauxAssistantMessage("never-used")], "/agents roster");
-	expect(out.stdout).not.toContain("never-used");
-	expect(out.stdout).toContain('"orchestrator"');
-	expect(out.stderr).toBe("");
+	expect(out.stdout).not.toContain('"orchestrator"');
+	expect(out.stderr).toContain('"orchestrator"');
 	expect(out.persisted).toBe("<no session file>");
 });
 

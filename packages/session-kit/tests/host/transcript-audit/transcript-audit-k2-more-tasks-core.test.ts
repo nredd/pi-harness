@@ -219,7 +219,7 @@ test("/tasks and /tasks stop route through inspector claim, notify fallback, chi
 		await childHost.dispose();
 	}
 
-	// 3. Print and JSON modes silently drop /tasks notify (no customType passed to report())
+	// 3. Print and JSON modes write the /tasks report to stderr; the usage notice stays notify-only
 	for (const mode of ["text", "json"] as const) {
 		const hRoot = makeTestTempDir(`transcript-k2-tasks-cmd-${mode}-`, onTestFinished);
 		const obsResult = await runHeadless(mode, {
@@ -231,8 +231,9 @@ test("/tasks and /tasks stop route through inspector claim, notify fallback, chi
 		const obs = { ...obsResult, outgoing: obsResult.requests };
 		expect(obs.stdout).not.toContain("No tasks.");
 		expect(obs.stdout).not.toContain("usage: /tasks stop <id>");
-		expect(obs.stderr).toBe("");
+		expect(obs.stderr).toBe("No tasks.\n");
 		expect(obs.persisted).not.toContain("No tasks.");
+		expect(obs.outgoing.join("\n")).not.toContain("No tasks.");
 	}
 
 	// 4. RPC mode emits extension_ui_request notify for /tasks and /tasks stop

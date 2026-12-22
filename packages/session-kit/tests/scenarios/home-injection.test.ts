@@ -191,9 +191,7 @@ it("factory isolates stats sessions and cache writes under its injected home", a
 	await current.commands
 		.get("stats")
 		?.handler("", { mode: "json", modelRegistry: { getAll: () => [] }, ui: { notify: vi.fn(), setStatus: vi.fn() } });
-	expect(JSON.parse(String(stderr.mock.lastCall?.[0]))).toMatchObject({
-		content: expect.stringContaining("isolated  stats  987.7M"),
-	});
+	expect(String(stderr.mock.lastCall?.[0])).toContain("isolated  stats  987.7M");
 	expect(current.messages).toEqual([]);
 	expect(existsSync(join(agent, "pi-session-kit", "stats-cache.json"))).toBe(true);
 });

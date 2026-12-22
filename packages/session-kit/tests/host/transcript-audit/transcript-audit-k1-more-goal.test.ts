@@ -407,14 +407,18 @@ test("goal command branches, child hiding and print/JSON/RPC reachability", asyn
 		clock: new FakeClock(),
 	});
 	expect(textRes.stdout).not.toContain("no goal");
-	expect(textRes.stderr).toBe("");
+	expect(textRes.stderr).toContain("no goal");
+	expect(textRes.persisted).not.toContain("no goal");
+	expect(textRes.outgoing).not.toContain("no goal");
 
 	const rootJson = makeTestTempDir("audit-k1-goal-cmd-json-", onTestFinished);
 	const jsonRes = await stockScenario("json", rootJson, ["goal"], ["/goal status", "/goal --turns nope"], {
 		clock: new FakeClock(),
 	});
 	expect(jsonRes.stdout).not.toContain("no goal");
-	expect(jsonRes.stderr).toBe("");
+	expect(jsonRes.stderr).toContain("no goal");
+	expect(jsonRes.persisted).not.toContain("no goal");
+	expect(jsonRes.outgoing).not.toContain("no goal");
 
 	const rootRpc = makeTestTempDir("audit-k1-goal-cmd-rpc-", onTestFinished);
 	const rpcRes = await runRpc({

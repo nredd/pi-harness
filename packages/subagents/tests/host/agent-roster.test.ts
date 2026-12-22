@@ -63,7 +63,7 @@ it("makes explicit parent inspection visible with no UI, no session message and 
 	fixture = new ScenarioSession({ outputTranscript: false });
 	const h = await fixture.start();
 	h.setResponses([answer("UNUSED headless sentinel")]);
-	const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+	const out = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 	await h.session.prompt("/agents roster");
 	expect(JSON.parse(String(out.mock.lastCall?.[0])).agents).toMatchObject([{ type: "orchestrator", handle: "parent" }]);
 	await h.session.prompt("/agents audit");

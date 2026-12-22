@@ -45,7 +45,8 @@ test("active implementation menus require UI at the public command boundary", as
 		if (hasUI) {
 			await mock.commands.get("plan")?.handler("", context.ctx);
 			assert.equal(loads, 1);
-			assert.match(JSON.stringify(mock.sentMessages), /# Active plan/u);
+			assert.match(context.notifications.at(-1)?.message ?? "", /# Active plan/u);
+			assert.deepEqual(mock.sentMessages, []);
 		} else {
 			await assert.rejects(
 				async () => mock.commands.get("plan")?.handler("", context.ctx),

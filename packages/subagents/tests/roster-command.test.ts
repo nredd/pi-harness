@@ -88,19 +88,14 @@ it("writes explicit headless inspection output without a session message or infe
 	const run = (context: ReturnType<typeof ctx>) => boot.commands.get("agents").handler("roster", context);
 	const broken = () => ctx({ sessionManager: {} });
 	await run(ctx({ mode: "print" }));
-	expect(out).toHaveBeenLastCalledWith(expect.stringContaining('"root:s1"'));
+	expect(err).toHaveBeenLastCalledWith(expect.stringContaining('"root:s1"'));
 	await run(Object.assign(broken(), { mode: "print" }));
 	expect(err).toHaveBeenLastCalledWith(expect.stringContaining("Agent roster unavailable"));
 	await run(ctx({ mode: "json" }));
-	expect(JSON.parse(String(err.mock.lastCall?.[0]))).toEqual({
-		type: "extension_report",
-		customType: "subagents-roster",
-		level: "info",
-		content: expect.stringContaining('"root:s1"'),
-	});
+	expect(String(err.mock.lastCall?.[0])).toContain('"root:s1"');
 	await run(Object.assign(broken(), { mode: "json" }));
-	expect(JSON.parse(String(err.mock.lastCall?.[0]))).toMatchObject({ level: "error" });
-	expect(out).toHaveBeenCalledTimes(1);
+	expect(String(err.mock.lastCall?.[0])).toContain("Agent roster unavailable");
+	expect(out).not.toHaveBeenCalled();
 	expect(boot.pi.sendMessage).not.toHaveBeenCalled();
 	expect(boot.pi.sendUserMessage).not.toHaveBeenCalled();
 	vi.restoreAllMocks();

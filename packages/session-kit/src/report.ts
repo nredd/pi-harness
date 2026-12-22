@@ -14,12 +14,9 @@ function deliverFallback(
 	customType?: string,
 ): void {
 	const mode = (ctx as { mode?: string }).mode;
-	if (customType && mode === "print") {
-		(level === "info" ? process.stdout : process.stderr).write(`${body}\n`);
-	} else if (customType && mode === "json") {
-		// Stock Pi has no public way to put a record on the JSON event stream without a session entry
-		// that later reaches the model, so the report is one JSON line on stderr.
-		process.stderr.write(`${JSON.stringify({ type: "extension_report", customType, level, content: body })}\n`);
+	// An SDK host may bind a UI while keeping print mode; its notifications are visible.
+	if (customType && (mode === "print" || mode === "json") && !ctx.hasUI) {
+		process.stderr.write(`${body}\n`);
 	} else {
 		for (const [line, lineLevel] of fallback ?? [[body, level]]) ctx.ui.notify(line, lineLevel);
 	}
@@ -48,14 +45,14 @@ export function notifyDiagnostic(ctx: ExtensionContext, body: string, level: Lev
 }
 
 /**
- * Open an inspector when claimed. Reports with a custom type go to print-mode stdout/stderr or a JSON-mode stderr record;
+ * Open an inspector when claimed. Reports with a custom type go to stderr in print and JSON modes without a UI;
  * reports without one retain notify-only routing, including silent headless usage warnings.
  *
  * @param pi - Extension API used to emit inspector events.
  * @param ctx - Active extension context supplying the session mode and UI notification sink.
  * @param title - Short heading displayed in the inspector header.
  * @param body - Report body shown in the inspector or fallback sink.
- * @param level - Severity level for fallback notifications and print-mode stdout/stderr selection.
+ * @param level - Severity level for fallback notifications.
  * @param fallback - Optional per-line `[message, level]` overrides used when falling back to `ctx.ui.notify`.
  * @param customType - Optional report type enabling `print`/`json` headless routing instead of notify-only fallback.
  * @returns The claimed {@link InspectorHandle} when an interactive inspector opened, or `undefined` when routed via fallback.

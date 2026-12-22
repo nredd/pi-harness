@@ -439,16 +439,18 @@ test("monitor in print text, print JSON and stock RPC modes", async ({ onTestFin
 		monitorRoot: join(rootText, "monitors"),
 	});
 	expect(textRes.stdout).not.toContain("no monitors");
-	expect(textRes.stderr).toBe("");
+	expect(textRes.stderr).toBe("no monitors\n");
 	expect(textRes.persisted).not.toContain("no monitors");
+	expect(textRes.outgoing).not.toContain("no monitors");
 
 	const rootJson = makeTestTempDir("audit-k1-mon-json-", onTestFinished);
 	const jsonRes = await stockScenario("json", rootJson, ["monitor"], ["/monitor list", "/monitor bogus"], {
 		monitorRoot: join(rootJson, "monitors"),
 	});
 	expect(jsonRes.stdout).not.toContain("no monitors");
-	expect(jsonRes.stderr).toBe("");
+	expect(jsonRes.stderr).toBe("no monitors\n");
 	expect(jsonRes.persisted).not.toContain("no monitors");
+	expect(jsonRes.outgoing).not.toContain("no monitors");
 
 	const rootRpc = makeTestTempDir("audit-k1-mon-rpc-", onTestFinished);
 	const rpcRes = await runRpc({

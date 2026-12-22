@@ -605,7 +605,7 @@ Hosts without the root-scoped roster API or an active caller/root identity retur
 
 The root orchestrator uses `/agents roster` for bounded metadata across its root, without
 adding another model tool schema. `/agents audit` inspects the retained audit suffix as `{events, truncated}`, capped at the same 16 KiB (oldest events dropped, `truncated: true`). Both cause no model turn. The caller's own row is listed right after the root row and counts against the caps. A child resolves its type grants once per run (re-resolved on resume), so agent files edited mid-run apply to the next run.
-Interactive inspection opens in the transient inspector when available and otherwise uses notifications. Headless inspection writes no session entry and reaches no model context: print mode writes the report as text, JSON mode writes one `{"type":"extension_report","customType":"subagents-roster","level":"info","content":"..."}` line on stderr (`level` is `error` for unavailable or unauthorized reports), and RPC mode sends a `notify` request.
+Interactive inspection opens in the transient inspector when available and otherwise uses notifications. Headless inspection writes no session entry and reaches no model context: print and JSON modes write the plain report text to stderr, and RPC mode sends a `notify` request.
 
 Each successful roster read appends `{version, sequence, kind, caller, run, time, data: {count}}`
 to a manager-owned, root-keyed in-memory log (`kind: "roster.read"`, `version: 1`). Only the

@@ -7,14 +7,6 @@ import { repo, runRpcK3 as runRpc, seedUsage, stockScenario, tui } from "./trans
 const DIFF = "unique-synthetic-diff-content";
 const STAT = "synthetic-model";
 
-/** JSON-mode headless report records; other stderr lines are diagnostics. */
-function records(stderr: string): Array<{ type: string; customType: string; level: string; content: string }> {
-	return stderr
-		.split("\n")
-		.filter((line) => line.startsWith('{"type":"extension_report"'))
-		.map((line) => JSON.parse(line));
-}
-
 /** No row, session entry or request may carry `needle`. */
 function absent(needle: string, o: { persisted: string; outgoing: string }): void {
 	expect(o.persisted).not.toContain(needle);
@@ -242,63 +234,35 @@ describe("TUI /stats", () => {
 
 for (const mode of ["text", "json"] as const) {
 	describe(`print ${mode}`, () => {
-		test("/diff dirty prints the stat; json writes one stderr record, never session or model context", async ({
-			onTestFinished,
-		}) => {
+		test("/diff reports stay out of session and model context", async ({ onTestFinished }) => {
 			const root = makeTestTempDir(`k3-diff-${mode}-`, onTestFinished);
 			repo(root, true);
 			const o = await stockScenario(mode, root, ["diff"], ["/diff"]);
-			if (mode === "text") {
-				expect(o.stdout).toContain("synthetic.txt");
-				expect(o.stdout).toContain("?? untracked-synthetic.txt");
-				absent("untracked-synthetic.txt", o);
-			} else {
-				expect(records(o.stderr)).toEqual([
-					{
-						type: "extension_report",
-						customType: "session-kit:diff",
-						level: "info",
-						content: expect.stringContaining("?? untracked-synthetic.txt"),
-					},
-				]);
-				expect(o.stdout).not.toContain("session-kit:diff");
-				absent("untracked-synthetic.txt", o);
-			}
+			expect(o.stderr).toContain("?? untracked-synthetic.txt");
+			expect(o.stdout).not.toContain("untracked-synthetic.txt");
+			absent("untracked-synthetic.txt", o);
 		});
-
 		test("/diff clean says no changes", async ({ onTestFinished }) => {
 			const root = makeTestTempDir(`k3-diff-clean-${mode}-`, onTestFinished);
 			repo(root, false);
 			const o = await stockScenario(mode, root, ["diff"], ["/diff"]);
-			if (mode === "text") {
-				expect(o.stdout).toContain("/diff: no changes");
-				absent("/diff: no changes", o);
-			} else {
-				expect(records(o.stderr)).toMatchObject([{ level: "info", content: "/diff: no changes" }]);
-				absent("/diff: no changes", o);
-			}
+			expect(o.stderr).toContain("/diff: no changes");
+			absent("/diff: no changes", o);
 		});
-
-		test("/diff bad ref is an error: stderr in text, error record in json", async ({ onTestFinished }) => {
+		test("/diff bad ref reports error on stderr", async ({ onTestFinished }) => {
 			const root = makeTestTempDir(`k3-diff-badref-${mode}-`, onTestFinished);
 			repo(root, true);
 			const o = await stockScenario(mode, root, ["diff"], ["/diff no-such-ref"]);
-			if (mode === "text") {
-				expect(o.stderr).toContain('bad ref "no-such-ref"');
-				expect(o.stdout).not.toContain("bad ref");
-				absent("bad ref", o);
-			} else {
-				expect(records(o.stderr)).toMatchObject([{ level: "error", content: expect.stringContaining("bad ref") }]);
-				absent("bad ref", o);
-			}
+			expect(o.stderr).toContain('bad ref "no-such-ref"');
+			expect(o.stdout).not.toContain("bad ref");
+			absent("bad ref", o);
 		});
-
-		test("/diff repeat writes one record per run in json", async ({ onTestFinished }) => {
+		test("/diff repeat writes each report", async ({ onTestFinished }) => {
 			const root = makeTestTempDir(`k3-diff-repeat-${mode}-`, onTestFinished);
 			repo(root, true);
 			const o = await stockScenario(mode, root, ["diff"], ["/diff", "/diff"]);
-			expect(records(o.stderr)).toHaveLength(mode === "json" ? 2 : 0);
-			absent("session-kit:diff", o);
+			expect(o.stderr.split("?? untracked-synthetic.txt")).toHaveLength(3);
+			absent("untracked-synthetic.txt", o);
 		});
 
 		test("/diff and /stats usage warnings are silent (ui.notify is a no-op without UI)", async ({ onTestFinished }) => {
@@ -309,36 +273,24 @@ for (const mode of ["text", "json"] as const) {
 			absent("usage:", o);
 		});
 
-		test("/stats prints the table; json writes one stderr record, never session or model context", async ({
-			onTestFinished,
-		}) => {
+		test("/stats reports stay out of session and model context", async ({ onTestFinished }) => {
 			const root = makeTestTempDir(`k3-stats-${mode}-`, onTestFinished);
 			seedUsage(root);
 			const o = await stockScenario(mode, root, ["stats"], ["/stats"]);
-			if (mode === "text") {
-				expect(o.stdout).toContain(STAT);
-				absent(STAT, o);
-			} else {
-				expect(records(o.stderr)).toMatchObject([
-					{ customType: "session-kit:stats", content: expect.stringContaining(STAT) },
-				]);
-				absent(STAT, o);
-			}
+			expect(o.stderr).toContain(STAT);
+			expect(o.stdout).not.toContain(STAT);
+			absent(STAT, o);
 		});
-
 		test("/stats with no sessions says no usage recorded", async ({ onTestFinished }) => {
 			const root = makeTestTempDir(`k3-stats-empty-${mode}-`, onTestFinished);
 			const o = await stockScenario(mode, root, ["stats"], ["/stats"]);
-			if (mode === "text") expect(o.stdout).toContain("/stats: no usage recorded yet");
-			else expect(records(o.stderr)[0]?.content).toContain("/stats: no usage recorded yet");
+			expect(o.stderr).toContain("/stats: no usage recorded yet");
 		});
-
 		test("/stats damage goes to the same single report", async ({ onTestFinished }) => {
 			const root = makeTestTempDir(`k3-stats-bad-${mode}-`, onTestFinished);
 			seedUsage(root, ["{not json"]);
 			const o = await stockScenario(mode, root, ["stats"], ["/stats"]);
-			if (mode === "text") expect(o.stdout).toContain("unreadable lines");
-			else expect(records(o.stderr)[0]?.content).toContain("unreadable lines");
+			expect(o.stderr).toContain("unreadable lines");
 		});
 	});
 }

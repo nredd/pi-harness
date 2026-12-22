@@ -15,7 +15,6 @@ import {
 	renderPlanMessage,
 	renderPlanModeWidget,
 	sanitizePlanModeWidgetLine,
-	showPlanModePlan,
 	showStoredPlan,
 	updatePlanModeUi,
 } from "../src/presentation.ts";
@@ -55,13 +54,26 @@ test("empty plan uses the inspector or its RPC and headless fallback", async () 
 	await showStoredPlan(mock.pi, tui.ctx, BASE_STATE, lifecycle);
 	assert.match(body ?? "", /No completed plan/);
 	assert.equal(tuiNotify.mock.calls.length, 0);
-	for (const mode of ["rpc", "print"]) {
-		const context = createPlanContext({ mode, hasUI: mode === "rpc" });
-		const notify = vi.spyOn(context.ctx.ui, "notify");
-		await showStoredPlan(mock.pi, context.ctx, BASE_STATE, lifecycle);
-		assert.deepEqual(notify.mock.calls[0], [body, "info"]);
-	}
+	const rpc = createPlanContext({ mode: "rpc", hasUI: true });
+	await showStoredPlan(mock.pi, rpc.ctx, BASE_STATE, lifecycle);
+	assert.deepEqual(rpc.notifications, [{ message: body, level: "info" }]);
+	assert.deepEqual(await headlessShow("print", BASE_STATE), [`${body}\n`]);
 });
+
+/** Text `/plan show` writes to stderr without a UI; it must neither notify nor send a message. */
+async function headlessShow(mode: string, state: PlanModeState) {
+	const mock = createPlanPi();
+	const { ctx, notifications } = createPlanContext({ mode, hasUI: false });
+	const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+	try {
+		await showStoredPlan(mock.pi, ctx, state, { signal: new AbortController().signal, isCurrent: () => true });
+		assert.deepEqual(notifications, []);
+		assert.deepEqual(mock.sentMessages, []);
+		return stderr.mock.calls.map(([text]) => String(text));
+	} finally {
+		stderr.mockRestore();
+	}
+}
 
 test("renders an editor-style divider above bounded Plan mode content", () => {
 	const roles: string[] = [];
@@ -213,23 +225,28 @@ test("Show scrolls through saved and active plans without publishing a message",
 	}
 });
 
-test("showPlanModePlan sends a proposed-plan message with structured details", () => {
-	const mock = createPlanPi();
-	const context = createPlanContext({ hasUI: true });
-
-	showPlanModePlan(mock.pi, context.ctx, "Saved Plan", PLAN);
-
-	assert.deepEqual(mock.sentMessages, [
-		{
-			message: {
-				customType: PLAN_MESSAGE_TYPE,
-				content: `**Saved Plan**\n\n${PLAN}`,
-				display: true,
-				details: { version: 1, title: "Saved Plan", plan: PLAN },
-			},
-			options: { triggerTurn: false },
-		},
-	]);
+test("plans shown outside the TUI are reports, not session messages", async () => {
+	const plan = { plan: PLAN, source: "plan_mode_complete" } as const;
+	for (const [title, state] of [
+		["Proposed Plan", { ...BASE_STATE, enabled: true, latestPlan: PLAN, workflowToolPolicy: PLAN_POLICY }],
+		["Saved Plan", { ...BASE_STATE, savedPlan: plan }],
+		[
+			"Active Implementation Plan",
+			{ ...BASE_STATE, activeImplementation: { ...plan, id: "active", startedAt: 1, retention: "keep" } },
+		],
+	] as [string, PlanModeState][]) {
+		const expected = `**${title}**\n\n${PLAN}`;
+		const mock = createPlanPi();
+		const lifecycle = { signal: new AbortController().signal, isCurrent: () => true };
+		// RPC, and an SDK host that binds a UI while keeping print mode.
+		for (const mode of ["rpc", "print"]) {
+			const context = createPlanContext({ mode, hasUI: true });
+			await showStoredPlan(mock.pi, context.ctx, state, lifecycle);
+			assert.deepEqual(context.notifications, [{ message: expected, level: "info" }]);
+		}
+		assert.deepEqual(mock.sentMessages, []);
+		for (const mode of ["print", "json"]) assert.deepEqual(await headlessShow(mode, state), [`${expected}\n`]);
+	}
 });
 
 test("planMessageParts prefers details and falls back to the legacy bold-title content", () => {
@@ -374,23 +391,4 @@ test("auto-handoff and auto-review renderers collapse to 1-line pills and expand
 		.map(stripTerminalSequences)
 		.join("\n");
 	assert.match(expandedReview, /Blocker/u);
-});
-
-test("a failed plan message reports the detail of any thrown value", () => {
-	for (const [thrown, expected] of [
-		[new Error("renderer broke"), "renderer broke"],
-		["plain text failure", "plain text failure"],
-	] as const) {
-		const mock = createPlanPi();
-		mock.pi.sendMessage = () => {
-			throw thrown;
-		};
-		const context = createPlanContext({ hasUI: true });
-
-		showPlanModePlan(mock.pi, context.ctx, "Plan", "# Plan");
-
-		assert.deepEqual(context.notifications, [
-			{ message: `Unable to show completed plan: ${expected}`, level: "error" },
-		]);
-	}
 });

@@ -70,8 +70,8 @@ test("real web empty search diagnostics stay out of the next request", async ({ 
 		]);
 		await host.submit("/google-account");
 		expect(host.viewport().join("\n")).toContain("browser cookie access is disabled");
-		expect(accountRequest).toContain("browser cookie access is disabled");
-		expect(readFileSync(file, "utf8")).toContain("google-account");
+		expect(accountRequest).toBe("");
+		expect(readFileSync(file, "utf8")).not.toContain("google-account");
 		let retrievalRequest = "";
 		host.harness.setResponses([
 			toolCall("get_search_content", { responseId: "synthetic-missing-response" }),

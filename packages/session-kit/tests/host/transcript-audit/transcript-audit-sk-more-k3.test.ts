@@ -109,9 +109,8 @@ test("k3 P10 cross-mode resume: JSON-mode /diff and /stats reports stay out of t
 	});
 	try {
 		await host.settle();
-		const viewport = host.viewport().join("\n");
 		expect(host.viewport().join("\n")).not.toContain("synthetic-model");
-		expect(stderrChunks.join("")).toContain('"customType":"session-kit:stats"');
+		expect(stderrChunks.join("")).toContain("synthetic-model");
 		const resumedMessages = JSON.stringify(resumedManager.buildSessionContext().messages);
 		expect(resumedMessages).not.toContain("untracked-synthetic.txt");
 		expect(resumedMessages).not.toContain("synthetic-model");
@@ -124,6 +123,7 @@ test("k3 P10 cross-mode resume: JSON-mode /diff and /stats reports stay out of t
 			},
 		]);
 		await host.submit(QUESTION);
+		expect(outgoing).not.toBe("");
 		expect(outgoing).not.toContain("untracked-synthetic.txt");
 		expect(outgoing).not.toContain("synthetic-model");
 	} finally {
@@ -194,7 +194,7 @@ test("k3 P14: /stats loader throw across TUI, print, JSON, and RPC", async ({ on
 				expect(persisted).not.toContain(marker);
 				expect(outgoing).not.toContain(marker);
 			} else {
-				expect(stderr).toContain('"customType":"session-kit:stats","level":"error"');
+				expect(stderr).toContain(`/stats: ${marker}`);
 				expect(stderr).toContain(`/stats: ${marker}`);
 				expect(stdout).not.toContain(marker);
 				expect(persisted).not.toContain(marker);

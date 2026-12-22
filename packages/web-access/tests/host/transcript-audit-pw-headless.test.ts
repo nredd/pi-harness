@@ -29,6 +29,7 @@ test("real empty search in print and JSON modes does not enter the next request"
 		try {
 			const searchRun = await runStockPrint(harness, { mode, initialMessage: "/search" });
 			expect(searchRun.exitCode).toBe(0);
+			expect(searchRun.stderr).toContain("No stored search results");
 			let outgoing = "";
 			harness.setResponses([
 				(context) => {
@@ -42,9 +43,9 @@ test("real empty search in print and JSON modes does not enter the next request"
 			expect(JSON.stringify(manager.getBranch())).not.toContain("No stored search results");
 			const curatorRun = await runStockPrint(harness, { mode, initialMessage: "/curator off" });
 			expect(curatorRun.exitCode).toBe(0);
-			expect(JSON.stringify(manager.getBranch())).toContain("Curator disabled");
-			if (mode === "json") expect(curatorRun.stdout).toContain("Curator disabled");
-			else expect(curatorRun.stdout).not.toContain("Curator disabled");
+			expect(JSON.stringify(manager.getBranch())).not.toContain("Curator disabled");
+			expect(curatorRun.stderr).toContain("Curator disabled");
+			expect(curatorRun.stdout).not.toContain("Curator disabled");
 			let curatorRequest = "";
 			harness.setResponses([
 				(context) => {
@@ -53,14 +54,15 @@ test("real empty search in print and JSON modes does not enter the next request"
 				},
 			]);
 			await harness.session.prompt("synthetic curator question");
-			expect(curatorRequest).toContain("Curator disabled");
+			expect(curatorRequest).not.toBe("");
+			expect(curatorRequest).not.toContain("Curator disabled");
 		} finally {
 			harness.cleanup();
 		}
 	}
 });
 
-test("real /curator in RPC mode keeps curator-config wire delivery unchanged", async ({ onTestFinished }) => {
+test("real /curator in RPC mode notifies without a session entry", async ({ onTestFinished }) => {
 	const sandbox = sandboxAgentDir();
 	onTestFinished(() => sandbox.restore());
 	writeFileSync(join(sandbox.dir, "web-search.json"), "{}\n");
@@ -96,17 +98,18 @@ test("real /curator in RPC mode keeps curator-config wire delivery unchanged", a
 					.split("\n")
 					.filter(Boolean)
 					.map((line) => JSON.parse(line) as Record<string, unknown>);
-				const hasCuratorMessage = lines.some(
+				const notification = lines.some(
 					(line) =>
-						line.type === "message_end" &&
-						(line.message as { customType?: string } | undefined)?.customType === "curator-config",
+						line.type === "extension_ui_request" &&
+						line.method === "notify" &&
+						String(line.message).includes("Curator disabled"),
 				);
-				if (!hasCuratorMessage) throw new Error("Waiting for RPC curator-config message");
+				if (!notification) throw new Error("Waiting for RPC curator notification");
 			},
 			{ timeout: 15000, interval: 10 },
 		);
 		expect(rawStdout).toContain("Curator disabled");
-		expect(JSON.stringify(manager.getBranch())).toContain("curator-config");
+		expect(JSON.stringify(manager.getBranch())).not.toContain("curator-config");
 	} finally {
 		stdin.end();
 		try {

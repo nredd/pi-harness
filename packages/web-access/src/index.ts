@@ -23,13 +23,6 @@ import { rewriteSearchQuery } from "./query-rewrite.ts";
 
 export type { ProviderAvailability } from "./gemini-search.ts";
 
-function showInspectorError(pi: ExtensionAPI, ctx: ExtensionContext, title: string, body: string): void {
-	const fallback = () => ctx.ui.notify(body, "error");
-	const handle = openInspector(pi, ctx, { title, body });
-	if (handle) handle.onFailure?.(fallback);
-	else fallback();
-}
-
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -151,6 +144,32 @@ import { isXaiSearchAvailable } from "./xai-search.ts";
 import { isXcrawlAvailable } from "./xcrawl.ts";
 import { isYouAvailable } from "./you.ts";
 import { isZaiAvailable } from "./zai.ts";
+
+/** No UI to notify: only stderr reaches the user. An SDK host may bind a UI while keeping print mode. */
+function isHeadless(ctx: ExtensionContext): boolean {
+	return (ctx.mode === "print" || ctx.mode === "json") && !ctx.hasUI;
+}
+
+/**
+ * Deliver a command report without a session entry or model turn: plain stderr text without a UI,
+ * otherwise the inspector with a notification fallback.
+ */
+function presentReport(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	title: string,
+	body: string,
+	level: "info" | "error" = "info",
+): void {
+	if (isHeadless(ctx)) {
+		process.stderr.write(`${body}\n`);
+		return;
+	}
+	const fallback = () => ctx.ui.notify(body, level);
+	const handle = openInspector(pi, ctx, { title, body });
+	if (handle) handle.onFailure?.(fallback);
+	else fallback();
+}
 
 // Match pi-ai's StringEnum without loading its compat barrel during registration.
 function StringEnum<T extends string[]>(values: T, options?: { description?: string }) {
@@ -2438,7 +2457,7 @@ export default function (pi: ExtensionAPI) {
 				} catch (err) {
 					const message = err instanceof Error ? err.message : String(err);
 					const body = `Failed to load web search config: ${message}`;
-					showInspectorError(pi, ctx, "Web search error", body);
+					presentReport(pi, ctx, "Web search error", body, "error");
 					return;
 				}
 				const availableProviders = bootstrap.availableProviders;
@@ -2543,7 +2562,15 @@ export default function (pi: ExtensionAPI) {
 								if (commandHandle && !isCommandActive()) return;
 								aborted = true;
 								searchAbort.abort();
-								if (reason === "timeout") {
+								const hasResults = [...collected.values()].some(
+									(result) => !result.error && (result.results.length > 0 || result.answer.trim().length > 0),
+								);
+								if (!hasResults) {
+									// Nothing for the model to act on, so no message and no turn.
+									const body = `Web search ${reason === "timeout" ? "timed out" : "closed"} with no results.`;
+									if (isHeadless(ctx)) process.stderr.write(`${body}\n`);
+									else ctx.ui.notify(body, "info");
+								} else if (reason === "timeout") {
 									const all = collectAllResultsAndUrls(collected);
 									const resolvedSummary = resolveSummaryForSubmit(
 										{ selectedQueryIndices: [], summary: undefined, summaryMeta: undefined },
@@ -2684,7 +2711,7 @@ export default function (pi: ExtensionAPI) {
 					closeCurator(commandCallId);
 					const message = err instanceof Error ? err.message : String(err);
 					const body = `Failed to open curator: ${message}`;
-					showInspectorError(pi, ctx, "Curator error", body);
+					presentReport(pi, ctx, "Curator error", body, "error");
 				}
 			},
 		});
@@ -2707,7 +2734,7 @@ export default function (pi: ExtensionAPI) {
 					newWorkflow = arg;
 				} else {
 					const body = `Unknown option: ${arg}. Use on, off, summary-review, or auto-summary.`;
-					showInspectorError(pi, ctx, "Curator error", body);
+					presentReport(pi, ctx, "Curator error", body, "error");
 					return;
 				}
 
@@ -2716,7 +2743,7 @@ export default function (pi: ExtensionAPI) {
 				} catch (err) {
 					const message = err instanceof Error ? err.message : String(err);
 					const body = `Failed to save config: ${message}`;
-					showInspectorError(pi, ctx, "Curator error", body);
+					presentReport(pi, ctx, "Curator error", body, "error");
 					return;
 				}
 
@@ -2726,22 +2753,7 @@ export default function (pi: ExtensionAPI) {
 						: newWorkflow === "auto-summary"
 							? `Auto-summary enabled — ${toolNames.webSearch} will generate a summary without opening the curator`
 							: `Curator enabled — ${toolNames.webSearch} will open curator and auto-generate a summary draft`;
-				const isInteractiveTui = ctx.hasUI && (ctx as { mode?: string }).mode !== "rpc";
-				if (isInteractiveTui) {
-					if (!openInspector(pi, ctx, { title: "Curator settings", body: label })) {
-						ctx.ui.notify(label, "info");
-					}
-					return;
-				}
-				pi.sendMessage(
-					{
-						customType: "curator-config",
-						content: [{ type: "text", text: label }],
-						display: true,
-						details: { workflow: newWorkflow },
-					},
-					{ triggerTurn: false, deliverAs: "followUp" },
-				);
+				presentReport(pi, ctx, "Curator settings", label);
 			},
 		});
 
@@ -2751,24 +2763,9 @@ export default function (pi: ExtensionAPI) {
 			handler: async (_args, ctx) => {
 				if (!isBrowserCookieAccessAllowed()) {
 					const text = `Gemini Web browser cookie access is disabled. Set allowBrowserCookies: true in ${WEB_SEARCH_CONFIG_PATH} to enable it.`;
-					openInspector(pi, ctx, { title: "Google account", body: text });
-					pi.sendMessage(
-						{
-							customType: "google-account",
-							content: [
-								{
-									type: "text",
-									text,
-								},
-							],
-							display: true,
-							details: { available: false, cookieAccessAllowed: false },
-						},
-						{ triggerTurn: true, deliverAs: "followUp" },
-					);
+					presentReport(pi, ctx, "Google account", text);
 					return;
 				}
-
 				const cookies = await isGeminiWebAvailable();
 				if (!cookies) {
 					const diagnostic = getGeminiWebAvailabilityDiagnostic();
@@ -2777,34 +2774,14 @@ export default function (pi: ExtensionAPI) {
 					const text = diagnostic
 						? `Gemini Web is unavailable: ${diagnostic}${attempted ? ` Attempted browser profiles: ${attempted}.` : ""}`
 						: "Gemini Web is unavailable. Sign into gemini.google.com in a supported Chromium-based browser.";
-					openInspector(pi, ctx, { title: "Google account", body: text });
-					pi.sendMessage(
-						{
-							customType: "google-account",
-							content: [{ type: "text", text }],
-							display: true,
-							details: { available: false, cookieAccessAllowed: true, diagnostic, cookieDiagnostic: diagnosticDetails },
-						},
-						{ triggerTurn: true, deliverAs: "followUp" },
-					);
+					presentReport(pi, ctx, "Google account", text);
 					return;
 				}
-
 				const email = await getActiveGoogleEmail(cookies);
 				const text = email
 					? `Active Google account: ${email}`
 					: "Gemini Web is available, but the active Google account could not be determined.";
-				openInspector(pi, ctx, { title: "Google account", body: text });
-
-				pi.sendMessage(
-					{
-						customType: "google-account",
-						content: [{ type: "text", text }],
-						display: true,
-						details: { available: true, email: email ?? null },
-					},
-					{ triggerTurn: true, deliverAs: "followUp" },
-				);
+				presentReport(pi, ctx, "Google account", text);
 			},
 		});
 
@@ -2820,7 +2797,7 @@ export default function (pi: ExtensionAPI) {
 
 				if (results.length === 0) {
 					const body = "No stored search results";
-					if (!openInspector(pi, ctx, { title: "Stored Search Results", body })) ctx.ui.notify(body, "info");
+					presentReport(pi, ctx, "Stored Search Results", body);
 					return;
 				}
 
@@ -2880,7 +2857,7 @@ export default function (pi: ExtensionAPI) {
 							info += `... and ${urlItems.length - 10} more\n`;
 						}
 					}
-					if (!openInspector(pi, ctx, { title: "Search result details", body: info })) ctx.ui.notify(info, "info");
+					presentReport(pi, ctx, "Search result details", info);
 				}
 			},
 		});

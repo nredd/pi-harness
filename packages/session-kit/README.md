@@ -137,15 +137,13 @@ Unclaimed reports retain their per-command notification or headless fallback.
 
 ### Headless report delivery
 
-`/diff` and `/stats` (and `/agents roster|audit` in pi-subagents) never write a session entry and never
+`/diff`, `/stats`, `/goal`, `/loop list`, `/monitor list` and `/tasks` (and `/agents roster|audit` in
+pi-subagents) never write a session entry and never
 reach model context:
 
-- Print mode: the report as text; pi redirects extension writes to stderr.
-- JSON mode: one line on stderr,
-  `{"type":"extension_report","customType":"session-kit:diff","level":"info","content":"..."}`
-  (`level` is `info` or `error`). Stderr also carries pi's plain-text diagnostics, so select lines by
-  `type`. Nothing is added to the stdout event stream: stock pi has no public way to do that without
-  a session entry that reaches the model.
+- Print and JSON modes: the plain report text on stderr; stdout carries no report.
+  Stock Pi has no public extension API for a JSON stdout report that both avoids a session write and
+  stays out of model context. Stderr can also carry Pi diagnostics.
 - RPC mode: an `extension_ui_request` with `method: "notify"`.
 
 ## Session ergonomics
@@ -316,7 +314,7 @@ remains visible outside an assignment, where calls return an error; it is not a 
 with untracked files listed. `j/k` or arrows scroll, `n/p` select files, `g/G` and PageUp/PageDown
 navigate, `q` or Escape closes. Output is capped. Invalid refs and non-repositories produce clear
 errors. Print mode emits a stat (pi currently redirects extension stdout to stderr). JSON mode writes
-one [stderr record](#headless-report-delivery) instead. The overlay is TUI-only and works in Plan mode.
+the report as [plain text on stderr](#headless-report-delivery). The overlay is TUI-only and works in Plan mode.
 
 ## Local subagent usage report
 

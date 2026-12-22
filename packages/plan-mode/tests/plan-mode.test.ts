@@ -485,7 +485,7 @@ test("session restore uses only the active branch state", async () => {
 	await mock.handlers.get("session_start")?.[0]?.({}, context.ctx);
 	await mock.commands.get("plan")?.handler("show", context.ctx);
 	assert.equal(context.statuses.get("plan-mode"), "plan ready");
-	assert.match((mock.sentMessages.at(-1)?.message as { content?: string })?.content ?? "", /# Active branch/);
+	assert.match(context.notifications.at(-1)?.message ?? "", /# Active branch/);
 });
 
 test("session restore fails closed for malformed persisted completed plans", async () => {
@@ -570,7 +570,7 @@ test("session restore recovers only valid completion details after the latest st
 	await mock.handlers.get("session_start")?.[0]?.({}, context.ctx);
 	assert.equal(context.statuses.get("plan-mode"), "plan ready");
 	await mock.commands.get("plan")?.handler("show", context.ctx);
-	assert.match((mock.sentMessages.at(-1)?.message as { content?: string })?.content ?? "", /# Recovered/);
+	assert.match(context.notifications.at(-1)?.message ?? "", /# Recovered/);
 
 	const discarded = createPlanPi({ activeTools: ["read"] });
 	planMode(discarded.pi);
@@ -770,30 +770,9 @@ test("plan show displays only a stored plan without triggering a model turn", as
 	assert.ok(execute);
 	await execute("complete", { plan: "# Show me" }, undefined, undefined, context.ctx);
 	await mock.commands.get("plan")?.handler("show", context.ctx);
-	assert.equal(mock.sentMessages.length, 2);
+	assert.equal(mock.sentMessages.length, 1, "showing the plan sends no message");
 	assert.equal(mock.sentUserMessages.length, 0);
-	assert.match((mock.sentMessages.at(-1)?.message as { content?: string })?.content ?? "", /# Show me/);
-});
-
-test("plan show keeps a completed plan ready when display delivery fails", async () => {
-	const mock = createPlanPi({ activeTools: ["read"] });
-	planMode(mock.pi);
-	const context = createPlanContext();
-	await mock.commands.get("plan")?.handler("start", context.ctx);
-	const execute = [...mock.tools.values()].find((candidate) => candidate.name === "plan_mode_complete")?.execute as
-		| ((...args: unknown[]) => Promise<unknown>)
-		| undefined;
-	assert.ok(execute);
-	await execute("complete", { plan: "# Still ready" }, undefined, undefined, context.ctx);
-	mock.pi.sendMessage = () => {
-		throw new Error("display unavailable");
-	};
-
-	await assert.doesNotReject(async () => {
-		await mock.commands.get("plan")?.handler("show", context.ctx);
-	});
-	assert.equal(context.statuses.get("plan-mode"), "plan ready");
-	assert.match(context.notifications.at(-1)?.message ?? "", /display unavailable/);
+	assert.match(context.notifications.at(-1)?.message ?? "", /# Show me/);
 });
 
 test("plan finalize requires active mode and uses idle-safe delivery", async () => {

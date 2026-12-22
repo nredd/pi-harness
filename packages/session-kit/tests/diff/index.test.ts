@@ -108,8 +108,8 @@ describe("/diff command", () => {
 		});
 		afterEach(() => vi.restoreAllMocks());
 
-		it("print mode writes the --stat to stdout (notify is a no-op there)", async () => {
-			const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		it("print mode writes the --stat to stderr (notify is a no-op there)", async () => {
+			const out = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 			const { run, ctx, custom } = setup("print");
 			await run("");
 			expect(custom).not.toHaveBeenCalled();
@@ -126,7 +126,7 @@ describe("/diff command", () => {
 			expect(String(err.mock.calls[0]?.[0])).toMatch(/^\/diff: /);
 		});
 
-		it("json mode writes one stderr record, without a session message or stdout", async () => {
+		it("json mode writes plain text to stderr, without a session message or stdout", async () => {
 			const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
 			const err = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 			const { run, sendMessage } = setup("json");
@@ -134,14 +134,7 @@ describe("/diff command", () => {
 			expect(out).not.toHaveBeenCalled();
 			expect(sendMessage).not.toHaveBeenCalled();
 			expect(err).toHaveBeenCalledTimes(1);
-			const line = String(err.mock.calls[0]?.[0]);
-			expect(line.indexOf("\n")).toBe(line.length - 1);
-			expect(JSON.parse(line)).toEqual({
-				type: "extension_report",
-				customType: "session-kit:diff",
-				level: "info",
-				content: expect.stringContaining("?? new.txt"),
-			});
+			expect(String(err.mock.calls[0]?.[0])).toContain("?? new.txt");
 		});
 
 		it("rpc mode notifies", async () => {
