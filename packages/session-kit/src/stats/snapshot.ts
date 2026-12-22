@@ -1883,6 +1883,7 @@ function repairEligible(previous: Previous | Damaged, identity: Identity, sideca
 	if (!completeSameMachine(previous, identity)) return false;
 	const manifestAt = previous.manifest.exportedAt;
 	return (
+		count(manifestAt) &&
 		sidecarAt > manifestAt &&
 		watermarkAhead(sidecarAt, now) &&
 		!watermarkAhead(manifestAt, now) &&

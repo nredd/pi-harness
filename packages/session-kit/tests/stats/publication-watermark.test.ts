@@ -195,6 +195,20 @@ it("rejects invalid sidecars, unrelated blocks and missing snapshots", async () 
 	await expect(exportStats(agent, out)).rejects.not.toThrow("node <artifact> repair-watermark");
 });
 
+it("refuses a fractional manifest watermark without suggesting repair", async () => {
+	const published = await exportStats(agent, out);
+	const watermark = outboxWatermarkPath(agent, published.snapshotDir);
+	const path = join(published.snapshotDir, "manifest.json");
+	const manifest = manifestOf(published.snapshotDir);
+	manifest.exportedAt = AHEAD + 0.5;
+	writeFileSync(path, JSON.stringify(manifest));
+	writeFileSync(watermark, JSON.stringify({ version: 1, exportedAt: FAR }));
+	await expect(exportStats(agent, out)).rejects.toThrow("No safe sidecar-only repair is available");
+	await expect(exportStats(agent, out)).rejects.not.toThrow("node <artifact> repair-watermark");
+	await expect(repairWatermark(agent, out, manifest.exportedAt, FAR)).rejects.toThrow("cannot safely unblock");
+	expect(JSON.parse(readFileSync(watermark, "utf8")).exportedAt).toBe(FAR);
+});
+
 it("repairs a sidecar that alone exhausts the ISO timestamp range", async () => {
 	const published = await exportStats(agent, out);
 	const watermark = outboxWatermarkPath(agent, published.snapshotDir);
