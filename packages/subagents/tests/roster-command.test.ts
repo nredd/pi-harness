@@ -1,6 +1,6 @@
 /** The parent command uses its bound root and never adds a model-facing tool. */
 import { initTheme } from "@earendil-works/pi-coding-agent";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createSubagentsExtension } from "../src/index.ts";
 import { bootPi, ctx, type Hermetic, hermeticDir } from "./fixtures/boot-extension.ts";
 
@@ -82,19 +82,28 @@ it("leaves inspector unclaimed in RPC mode (hasUI true + mode 'rpc') and falls b
 	await claimed.recording.dispatch("session_shutdown", { type: "session_shutdown", reason: "quit" }, context);
 });
 
-it("emits explicit headless inspection output without requesting inference", async () => {
-	const context = ctx();
-	await boot.commands.get("agents").handler("roster", context);
-	expect(boot.pi.sendMessage).toHaveBeenLastCalledWith(
-		{ customType: "subagents-roster", content: expect.stringContaining('"root:s1"'), display: true },
-		{ triggerTurn: false },
-	);
-	await boot.commands.get("agents").handler("roster", ctx({ sessionManager: {} }));
-	expect(boot.pi.sendMessage).toHaveBeenLastCalledWith(
-		{ customType: "subagents-roster", content: expect.stringContaining("Agent roster unavailable"), display: true },
-		{ triggerTurn: false },
-	);
+it("writes explicit headless inspection output without a session message or inference", async () => {
+	const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+	const err = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+	const run = (context: ReturnType<typeof ctx>) => boot.commands.get("agents").handler("roster", context);
+	const broken = () => ctx({ sessionManager: {} });
+	await run(ctx({ mode: "print" }));
+	expect(out).toHaveBeenLastCalledWith(expect.stringContaining('"root:s1"'));
+	await run(Object.assign(broken(), { mode: "print" }));
+	expect(err).toHaveBeenLastCalledWith(expect.stringContaining("Agent roster unavailable"));
+	await run(ctx({ mode: "json" }));
+	expect(JSON.parse(String(err.mock.lastCall?.[0]))).toEqual({
+		type: "extension_report",
+		customType: "subagents-roster",
+		level: "info",
+		content: expect.stringContaining('"root:s1"'),
+	});
+	await run(Object.assign(broken(), { mode: "json" }));
+	expect(JSON.parse(String(err.mock.lastCall?.[0]))).toMatchObject({ level: "error" });
+	expect(out).toHaveBeenCalledTimes(1);
+	expect(boot.pi.sendMessage).not.toHaveBeenCalled();
 	expect(boot.pi.sendUserMessage).not.toHaveBeenCalled();
+	vi.restoreAllMocks();
 });
 
 it("reports missing SDK root identity for audit as an error, not an empty log", async () => {

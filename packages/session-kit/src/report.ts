@@ -7,7 +7,6 @@ import { type InspectorHandle, openInspector } from "./inspector-client.ts";
 export type Level = "info" | "warning" | "error";
 
 function deliverFallback(
-	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	body: string,
 	level: Level,
@@ -18,7 +17,9 @@ function deliverFallback(
 	if (customType && mode === "print") {
 		(level === "info" ? process.stdout : process.stderr).write(`${body}\n`);
 	} else if (customType && mode === "json") {
-		pi.sendMessage({ customType, content: body, display: true }, { triggerTurn: false });
+		// Stock Pi has no public way to put a record on the JSON event stream without a session entry
+		// that later reaches the model, so the report is one JSON line on stderr.
+		process.stderr.write(`${JSON.stringify({ type: "extension_report", customType, level, content: body })}\n`);
 	} else {
 		for (const [line, lineLevel] of fallback ?? [[body, level]]) ctx.ui.notify(line, lineLevel);
 	}
@@ -33,16 +34,16 @@ function deliverDiagnosticFallback(ctx: ExtensionContext, body: string, level: L
 }
 
 /**
- * Open an inspector when claimed. Reports with a custom type retain the `say` print/JSON routing;
+ * Open an inspector when claimed. Reports with a custom type go to print-mode stdout/stderr or a JSON-mode stderr record;
  * reports without one retain notify-only routing, including silent headless usage warnings.
  *
- * @param pi - Extension API used to emit inspector events or JSON-mode messages.
+ * @param pi - Extension API used to emit inspector events.
  * @param ctx - Active extension context supplying the session mode and UI notification sink.
  * @param title - Short heading displayed in the inspector header.
  * @param body - Report body shown in the inspector or fallback sink.
  * @param level - Severity level for fallback notifications and print-mode stdout/stderr selection.
  * @param fallback - Optional per-line `[message, level]` overrides used when falling back to `ctx.ui.notify`.
- * @param customType - Optional custom message type enabling `print`/`json` headless routing instead of notify-only fallback.
+ * @param customType - Optional report type enabling `print`/`json` headless routing instead of notify-only fallback.
  * @returns The claimed {@link InspectorHandle} when an interactive inspector opened, or `undefined` when routed via fallback.
  */
 export function report(
@@ -56,10 +57,10 @@ export function report(
 ): InspectorHandle | undefined {
 	const handle = openInspector(pi, ctx, { title, body });
 	if (handle) {
-		handle.onFailure?.(() => deliverFallback(pi, ctx, body, level, fallback, customType));
+		handle.onFailure?.(() => deliverFallback(ctx, body, level, fallback, customType));
 		return handle;
 	}
-	deliverFallback(pi, ctx, body, level, fallback, customType);
+	deliverFallback(ctx, body, level, fallback, customType);
 	return undefined;
 }
 

@@ -185,15 +185,15 @@ it("factory isolates stats sessions and cache writes under its injected home", a
 			}),
 		].join("\n"),
 	);
+	const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 	const current = probe();
 	createSessionKit({ homeDir: home })(current.pi as never);
 	await current.commands
 		.get("stats")
 		?.handler("", { mode: "json", modelRegistry: { getAll: () => [] }, ui: { notify: vi.fn(), setStatus: vi.fn() } });
-	expect(current.messages).toEqual([
-		expect.objectContaining({
-			content: expect.stringContaining("isolated  stats  987.7M"),
-		}),
-	]);
+	expect(JSON.parse(String(stderr.mock.lastCall?.[0]))).toMatchObject({
+		content: expect.stringContaining("isolated  stats  987.7M"),
+	});
+	expect(current.messages).toEqual([]);
 	expect(existsSync(join(agent, "pi-session-kit", "stats-cache.json"))).toBe(true);
 });

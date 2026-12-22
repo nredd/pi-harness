@@ -59,18 +59,19 @@ async function observeCommands(h: Pick<Harness, "session">) {
 	};
 }
 
-it("makes explicit parent inspection visible with no UI and no inference", async () => {
+it("makes explicit parent inspection visible with no UI, no session message and no inference", async () => {
 	fixture = new ScenarioSession({ outputTranscript: false });
 	const h = await fixture.start();
 	h.setResponses([answer("UNUSED headless sentinel")]);
+	const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
 	await h.session.prompt("/agents roster");
-	const snapshot = h.session.messages.find((m) => m.role === "custom" && m.customType === "subagents-roster");
-	expect(JSON.parse(text(snapshot)).agents).toMatchObject([{ type: "orchestrator", handle: "parent" }]);
+	expect(JSON.parse(String(out.mock.lastCall?.[0])).agents).toMatchObject([{ type: "orchestrator", handle: "parent" }]);
 	await h.session.prompt("/agents audit");
-	const audit = h.session.messages.filter((m) => m.role === "custom" && m.customType === "subagents-roster").at(-1);
-	expect(JSON.parse(text(audit)).events).toMatchObject([{ kind: "roster.read", data: { count: 1 } }]);
+	expect(JSON.parse(String(out.mock.lastCall?.[0])).events).toMatchObject([
+		{ kind: "roster.read", data: { count: 1 } },
+	]);
+	expect(h.session.messages).toEqual([]);
 	expect(h.getPendingResponseCount()).toBe(1);
-	expect(h.session.messages.some((m) => m.role === "assistant")).toBe(false);
 });
 
 it("shows running and queued authorized siblings, then settled status, without fetching their results", async () => {

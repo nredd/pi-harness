@@ -20,9 +20,10 @@ test("sk: other report/say customType caller (/stats) across print, JSON, and RP
 	expect(printOut.outgoing).not.toContain("synthetic-model");
 
 	const jsonOut = await stockScenario("json", root, ["stats"], ["/stats"]);
-	expect(jsonOut.stdout).toContain("session-kit:stats");
-	expect(jsonOut.persisted).toContain("session-kit:stats");
-	expect(jsonOut.outgoing).toContain("synthetic-model");
+	expect(jsonOut.stderr).toContain('"customType":"session-kit:stats"');
+	expect(jsonOut.stdout).not.toContain("session-kit:stats");
+	expect(jsonOut.persisted).not.toContain("synthetic-model");
+	expect(jsonOut.outgoing).not.toContain("synthetic-model");
 
 	const rpcOut = await runRpc({ root, features: ["stats"], commands: ["/stats"] }, [
 		(o) => o.stdout.includes("extension_ui_request") && o.stdout.includes("synthetic-model"),

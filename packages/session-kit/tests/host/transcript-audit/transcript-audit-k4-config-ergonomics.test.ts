@@ -459,7 +459,7 @@ test("report.ts (formerly output.ts) routes /diff across TUI inspector, TUI noti
 		printHarness.cleanup();
 	}
 
-	// 3. JSON mode -> sends displayed custom_message, persisted & enters next request
+	// 3. JSON mode -> writes a stderr record, absent from session & next request
 	const jsonRoot = makeTestTempDir("transcript-k4-more-report-json-", onTestFinished);
 	const jsonManager = SessionManager.create(jsonRoot, join(jsonRoot, "sessions"));
 	const jsonHarness = await createHarness({
@@ -470,7 +470,8 @@ test("report.ts (formerly output.ts) routes /diff across TUI inspector, TUI noti
 	try {
 		const res = await runPrintCapture(jsonHarness, "json", "/diff");
 		expect(res.exitCode).toBe(0);
-		expect(res.stdout).toContain("session-kit:diff");
+		expect(res.stderr).toContain('"customType":"session-kit:diff"');
+		expect(res.stdout).not.toContain("session-kit:diff");
 		let req = "";
 		jsonHarness.setResponses([
 			(ctx) => {
@@ -479,8 +480,8 @@ test("report.ts (formerly output.ts) routes /diff across TUI inspector, TUI noti
 			},
 		]);
 		await jsonHarness.session.prompt("after-json-q");
-		expect(readFileSync(jsonManager.getSessionFile() as string, "utf8")).toContain("session-kit:diff");
-		expect(req).toContain("/diff:");
+		expect(readFileSync(jsonManager.getSessionFile() as string, "utf8")).not.toContain("session-kit:diff");
+		expect(req).not.toContain("/diff:");
 	} finally {
 		jsonHarness.cleanup();
 	}

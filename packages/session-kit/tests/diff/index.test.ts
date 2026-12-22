@@ -126,16 +126,22 @@ describe("/diff command", () => {
 			expect(String(err.mock.calls[0]?.[0])).toMatch(/^\/diff: /);
 		});
 
-		it("json mode adds one display message instead of corrupting the event stream", async () => {
+		it("json mode writes one stderr record, without a session message or stdout", async () => {
 			const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+			const err = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 			const { run, sendMessage } = setup("json");
 			await run("");
 			expect(out).not.toHaveBeenCalled();
-			const [message, options] = sendMessage.mock.calls[0] as [Any, Any];
-			expect(message.customType).toBe("session-kit:diff");
-			expect(message.display).toBe(true);
-			expect(message.content).toContain("?? new.txt");
-			expect(options).toEqual({ triggerTurn: false });
+			expect(sendMessage).not.toHaveBeenCalled();
+			expect(err).toHaveBeenCalledTimes(1);
+			const line = String(err.mock.calls[0]?.[0]);
+			expect(line.indexOf("\n")).toBe(line.length - 1);
+			expect(JSON.parse(line)).toEqual({
+				type: "extension_report",
+				customType: "session-kit:diff",
+				level: "info",
+				content: expect.stringContaining("?? new.txt"),
+			});
 		});
 
 		it("rpc mode notifies", async () => {

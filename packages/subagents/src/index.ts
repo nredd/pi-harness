@@ -5920,7 +5920,11 @@ Write the file using the write tool. Only write the file, nothing else.`;
 			if (!openInspector(pi, ctx, { title: "Agent roster", body: content, copyText: content })) {
 				ctx.ui.notify(content, level);
 			}
-		} else pi.sendMessage({ customType: "subagents-roster", content, display: true }, { triggerTurn: false });
+		} else if (ctx.mode === "json") {
+			// Never `sendMessage`: it writes a session entry that reaches the next model request.
+			const record = { type: "extension_report", customType: "subagents-roster", level, content };
+			process.stderr.write(`${JSON.stringify(record)}\n`);
+		} else (level === "info" ? process.stdout : process.stderr).write(`${content}\n`);
 	}
 
 	/** Preview or confirm an exact proposal without sending it to the session or model. */

@@ -16,14 +16,12 @@ describe("report fallback routing", () => {
 		report(pi, ctx, "title", "body", "info", undefined, "example");
 		report(pi, ctx, "title", "usage", "warning");
 		if (mode === "print") expect(stdout).toHaveBeenCalledWith("body\n");
-		else if (mode === "json")
-			expect(sendMessage).toHaveBeenCalledWith(
-				{ customType: "example", content: "body", display: true },
-				{ triggerTurn: false },
-			);
-		else expect(notify).toHaveBeenCalledWith("body", "info");
+		else if (mode !== "json") expect(notify).toHaveBeenCalledWith("body", "info");
 		expect(notify).toHaveBeenCalledWith("usage", "warning");
-		expect(stderr).not.toHaveBeenCalled();
+		expect(sendMessage).not.toHaveBeenCalled();
+		expect(stderr.mock.calls).toEqual(
+			mode === "json" ? [['{"type":"extension_report","customType":"example","level":"info","content":"body"}\n']] : [],
+		);
 	});
 
 	it("routes print errors and warnings to stderr and preserves ordered fallback notices", () => {

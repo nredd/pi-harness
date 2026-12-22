@@ -131,7 +131,20 @@ The `compaction` module adds three layers on top of stock Pi `1.10.0` compaction
 entries or model context. Interactive reports include `/diff` and `/stats` usage, error and empty-state messages,
 `/stats` load errors, `/goal` status, `/loop list`, `/monitor list`, task lists and details when the task UI does not
 claim them, and `/orchestrator-watchdog` status. Other command notifications continue to use their existing surfaces.
-Unclaimed reports retain their per-command notification or headless fallback; headless modes are unchanged.
+Unclaimed reports retain their per-command notification or headless fallback.
+
+### Headless report delivery
+
+`/diff` and `/stats` (and `/agents roster|audit` in pi-subagents) never write a session entry and never
+reach model context:
+
+- Print mode: the report as text; pi redirects extension writes to stderr.
+- JSON mode: one line on stderr,
+  `{"type":"extension_report","customType":"session-kit:diff","level":"info","content":"..."}`
+  (`level` is `info` or `error`). Stderr also carries pi's plain-text diagnostics, so select lines by
+  `type`. Nothing is added to the stdout event stream: stock pi has no public way to do that without
+  a session entry that reaches the model.
+- RPC mode: an `extension_ui_request` with `method: "notify"`.
 
 ## Session ergonomics
 
@@ -300,8 +313,8 @@ remains visible outside an assignment, where calls return an error; it is not a 
 `/diff [ref]` opens a read-only file/patch overlay. Default: staged and working changes against HEAD,
 with untracked files listed. `j/k` or arrows scroll, `n/p` select files, `g/G` and PageUp/PageDown
 navigate, `q` or Escape closes. Output is capped. Invalid refs and non-repositories produce clear
-errors. Print mode emits a stat (pi currently redirects extension stdout to stderr); JSON emits a
-non-triggering display message. The overlay is TUI-only and works in Plan mode.
+errors. Print mode emits a stat (pi currently redirects extension stdout to stderr). JSON mode writes
+one [stderr record](#headless-report-delivery) instead. The overlay is TUI-only and works in Plan mode.
 
 ## Local subagent usage report
 
@@ -356,7 +369,7 @@ not installed, last event, unreadable-line counts locally; last clean read and `
 machines) and remote exported-at UTC instant plus age at opening. Old exports stay old after a fresh import; future clocks are flagged.
 Unknown/rejected sources and retained last-good snapshots are explicit. This lists known sources,
 not undiscovered machines. Invalid or missing snapshots show `incomplete coverage`.
-Print/JSON output includes the same provenance. Recorded costs stay unchanged; a separate offline current-rate API-equivalent estimate shows priced/unpriced coverage, never presenting a partial sum as complete. Details: [here](#offline-stats-and-portable-snapshots).
+Print/JSON output includes the same provenance (delivery: [headless reports](#headless-report-delivery)). Recorded costs stay unchanged; a separate offline current-rate API-equivalent estimate shows priced/unpriced coverage, never presenting a partial sum as complete. Details: [here](#offline-stats-and-portable-snapshots).
 
 Pinned header: tabs and the coverage note, then the date ranges, the harness and the model filter, then a rule.
 Overview: an activity heatmap (one column per week) with the headline numbers (favorite model,

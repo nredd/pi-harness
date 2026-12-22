@@ -160,12 +160,15 @@ describe("/stats command", () => {
 		expect(ctx.ui.notify).not.toHaveBeenCalled();
 		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("session-kit:stats", undefined);
 
+		const err = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 		const json = setup("json", { homeDir: join(dir, "home"), clock });
 		await json.run("");
-		expect(json.sendMessage).toHaveBeenCalledWith(
-			{ customType: "session-kit:stats", content: "/stats: clock unavailable", display: true },
-			{ triggerTurn: false },
-		);
+		expect(err.mock.calls).toEqual([
+			[
+				'{"type":"extension_report","customType":"session-kit:stats","level":"error","content":"/stats: clock unavailable"}\n',
+			],
+		]);
+		expect(json.sendMessage).not.toHaveBeenCalled();
 		expect(json.ctx.ui.notify).not.toHaveBeenCalled();
 
 		const rpc = setup("rpc", { homeDir: join(dir, "home"), clock });
@@ -368,16 +371,17 @@ describe("/stats command", () => {
 		expect(text).toContain("0 priced / 2 unpriced events");
 	});
 
-	it("json mode adds one display message", async () => {
+	it("json mode writes one stderr record", async () => {
 		seed();
 		const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		const err = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 		const { run, sendMessage } = setup("json");
 		await run("");
 		expect(out).not.toHaveBeenCalled();
-		const [message, options] = sendMessage.mock.calls[0] as [Any, Any];
-		expect(message).toMatchObject({ customType: "session-kit:stats", display: true });
-		expect(message.content).toContain("gpt-6.1-sol");
-		expect(options).toEqual({ triggerTurn: false });
+		expect(sendMessage).not.toHaveBeenCalled();
+		const record = JSON.parse(String(err.mock.calls[0]?.[0]));
+		expect(record).toMatchObject({ type: "extension_report", customType: "session-kit:stats", level: "info" });
+		expect(record.content).toContain("gpt-6.1-sol");
 	});
 
 	it("reports unreadable lines in print mode and before an empty-history notice", async () => {
