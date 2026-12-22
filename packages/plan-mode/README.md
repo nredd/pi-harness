@@ -482,7 +482,7 @@ The generated runtime is built from `src/index.ts` and does not import back into
 
 `tests/{confirmation,decline,policy,transcript}-session.test.ts` exercises planning, approval and handoff through real core sessions. The child-session cases live in `tests/host/`.
 
-`tests/transcript-session.test.ts` mounts stock `InteractiveMode` through `@nredd/pi-test-lib/interactive` (an injected `@xterm/headless` terminal). That host activates no tools by default, so the scenario names `plan_mode_question` and `plan_mode_complete` in `allowedToolNames`; without them neither Plan tool registers and the questionnaire cannot mount. It asserts the plain collapsed question, answer and plan rows, then that `Ctrl+O` expands the full questionnaire and plan. It no longer imports `@earendil-works/pi-coding-agent/testing/interactive` or `@earendil-works/pi-tui/testing`, which stock Pi 1.9.0 does not export.
+`tests/transcript-session.test.ts` mounts stock `InteractiveMode` through `@nredd/pi-test-lib/interactive` (an injected `@xterm/headless` terminal). That host activates no tools by default, so the scenario names `plan_mode_question` and `plan_mode_complete` in `allowedToolNames`; without them neither Plan tool registers and the questionnaire cannot mount. It asserts the collapsed question and plan activity rows, then that `Ctrl+O` expands the full questionnaire and plan. It no longer imports `@earendil-works/pi-coding-agent/testing/interactive` or `@earendil-works/pi-tui/testing`.
 
 Fork maintenance follows the split/diff-replay queue, never unreleased upstream main. Exclude `dist/` from replay; builds regenerate it and it is never committed. Run `npm run check` locally; the typecheck covers source and tests and inherits `noUncheckedIndexedAccess` and `erasableSyntaxOnly` from the shared strict configuration. Fixtures resolve relative to the package rather than the runner's working directory. The shared `@nredd/pi-test-lib` supplies `createRecordingPi`, recording contexts, faux turns, and deferred promises; package-specific adapters live in `tests/fixtures/`. Both Vitest configurations use `definePackageConfig` from the root factory. Runtime-builder tests publish only into per-test temporary output directories, never the package's shared `dist/`: concurrent SDK tests discover the package through it. The build script accepts an optional output directory (`node scripts/build-runtime.mjs <output-directory>`) under a build-owned test directory; normal builds still publish to `dist/`.
 
@@ -890,7 +890,7 @@ Owner-approved cuts for the stock Pi 1.9.0 migration ([#1715](https://github.com
 
 Production:
 
-- Stock Pi 1.9.0 is the only supported host after fork removal. Context-only hosts are unsupported: request-time filtering of discarded and saved proposals uses stock's `context_with_system` hook.
+- Stock Pi is the only supported host after fork removal. Context-only hosts are unsupported: request-time filtering of discarded and saved proposals uses stock's `context_with_system` hook.
 - Fork one-line collapsed tool rows, disclosure gutter and click-to-expand for `plan_mode_question`, `plan_mode_complete` and the `proposed-plan` message: stock 1.9.0 has no such rendering, so collapsed output is two plain rows and `Ctrl+O` expands. Approved by the owner; reason: fork-only TUI feature. The renderers in `src/question-tool.ts`, `src/completion-tool.ts` and `src/presentation.ts` are unchanged.
 
 Test-only:
