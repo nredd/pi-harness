@@ -6,16 +6,23 @@ import { type InspectorHandle, openInspector } from "./inspector-client.ts";
 /** Severity level used for notification and headless stream routing. */
 export type Level = "info" | "warning" | "error";
 
+/** Optional delivery of a {@link report} when no inspector claims it. */
+export interface ReportOptions {
+	/** Per-line `[message, level]` notifications replacing the single body notification. */
+	fallback?: readonly (readonly [string, Level])[];
+	/** Print and JSON delivery without a UI. Default `notify`, which stock Pi drops there; `stderr` writes the body. */
+	headless?: "notify" | "stderr";
+}
+
 function deliverFallback(
 	ctx: ExtensionContext,
 	body: string,
 	level: Level,
-	fallback?: readonly (readonly [string, Level])[],
-	customType?: string,
+	{ fallback, headless = "notify" }: ReportOptions,
 ): void {
 	const mode = (ctx as { mode?: string }).mode;
 	// An SDK host may bind a UI while keeping print mode; its notifications are visible.
-	if (customType && (mode === "print" || mode === "json") && !ctx.hasUI) {
+	if (headless === "stderr" && (mode === "print" || mode === "json") && !ctx.hasUI) {
 		process.stderr.write(`${body}\n`);
 	} else {
 		for (const [line, lineLevel] of fallback ?? [[body, level]]) ctx.ui.notify(line, lineLevel);
@@ -45,16 +52,15 @@ export function notifyDiagnostic(ctx: ExtensionContext, body: string, level: Lev
 }
 
 /**
- * Open an inspector when claimed. Reports with a custom type go to stderr in print and JSON modes without a UI;
- * reports without one retain notify-only routing, including silent headless usage warnings.
+ * Open an inspector when claimed, otherwise notify. Never sends a session message. With `headless: "stderr"`, print
+ * and JSON modes without a UI write the body to stderr; by default they stay silent, as for usage warnings.
  *
  * @param pi - Extension API used to emit inspector events.
  * @param ctx - Active extension context supplying the session mode and UI notification sink.
  * @param title - Short heading displayed in the inspector header.
  * @param body - Report body shown in the inspector or fallback sink.
  * @param level - Severity level for fallback notifications.
- * @param fallback - Optional per-line `[message, level]` overrides used when falling back to `ctx.ui.notify`.
- * @param customType - Optional report type enabling `print`/`json` headless routing instead of notify-only fallback.
+ * @param options - Fallback lines and headless delivery.
  * @returns The claimed {@link InspectorHandle} when an interactive inspector opened, or `undefined` when routed via fallback.
  */
 export function report(
@@ -63,15 +69,14 @@ export function report(
 	title: string,
 	body: string,
 	level: Level = "info",
-	fallback?: readonly (readonly [string, Level])[],
-	customType?: string,
+	options: ReportOptions = {},
 ): InspectorHandle | undefined {
 	const handle = openInspector(pi, ctx, { title, body });
 	if (handle) {
-		handle.onFailure?.(() => deliverFallback(ctx, body, level, fallback, customType));
+		handle.onFailure?.(() => deliverFallback(ctx, body, level, options));
 		return handle;
 	}
-	deliverFallback(ctx, body, level, fallback, customType);
+	deliverFallback(ctx, body, level, options);
 	return undefined;
 }
 

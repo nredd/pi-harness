@@ -472,7 +472,7 @@ Open the search curator directly. Runs searches and lets you review, add, select
 /websearch react hooks, next.js caching                  # pre-fill with comma-separated queries
 ```
 
-Results get injected into the conversation when you approve the summary or click "Send selected results without summary". On timeout, the curator auto-submits and falls back to a deterministic summary if no approved draft is present. A curator that times out, is cancelled or loses its browser with no results only notifies: it sends no message and starts no model turn.
+Results get injected into the conversation when you approve the summary or click "Send selected results without summary". On timeout, the curator auto-submits and falls back to a deterministic summary if no approved draft is present. A curator that is submitted, times out, is cancelled or loses its browser with no results only notifies: it sends no message and starts no model turn.
 
 In summary review, **Approve + auto-summary remaining searches for this prompt** approves the current draft and makes later searches that inherit `summary-review` use `auto-summary` until the run settles. Explicit workflows still win; the choice stays in memory and does not affect open curator windows.
 
@@ -491,7 +491,7 @@ Persists to `~/.pi/agent/web-search.json` and takes effect on the next `web_sear
 
 ### /search
 
-Browse stored search results interactively. Lists all results from the current session with their response IDs for easy retrieval. Empty-list and detail reports use the transient inspector when available, with a notification fallback (stderr in print and JSON modes). Deletion confirmations, curator status, errors and search handoffs remain visible because they report actions, failures or ongoing work. The startup upgrade notice and asynchronous fetch completion/error messages are unchanged: they are lifecycle notices or model handoffs, not command inspections.
+Browse stored search results interactively. Lists all results from the current session with their response IDs for easy retrieval. Empty-list and detail reports use the transient inspector when available, with the existing notification fallback. Deletion confirmations, curator status, errors and search handoffs remain visible because they report actions, failures or ongoing work. The startup upgrade notice and asynchronous fetch completion/error messages are unchanged: they are lifecycle notices or model handoffs, not command inspections.
 
 ### /google-account
 

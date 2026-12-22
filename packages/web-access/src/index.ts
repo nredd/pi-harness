@@ -2505,6 +2505,17 @@ export default function (pi: ExtensionAPI) {
 					);
 				}
 
+				/** With no usable result there is nothing for the model to act on: notify, send no message, start no turn. */
+				function notifyWithoutResults(results: Iterable<QueryResultData>, outcome: string): boolean {
+					for (const result of results) {
+						if (!result.error && (result.results.length > 0 || result.answer.trim().length > 0)) return false;
+					}
+					const body = `Web search ${outcome} with no results.`;
+					if (isHeadless(ctx)) process.stderr.write(`${body}\n`);
+					else ctx.ui.notify(body, "info");
+					return true;
+				}
+
 				try {
 					const { startCuratorServer } = await import("./curator-server.ts");
 					const handle = await startCuratorServer(
@@ -2541,6 +2552,10 @@ export default function (pi: ExtensionAPI) {
 									payload.selectedQueryIndices.length > 0
 										? filterByQueryIndices(payload.selectedQueryIndices, collected)
 										: collectAllResultsAndUrls(collected);
+								if (notifyWithoutResults(filtered.results, "submitted")) {
+									closeCurator(commandCallId);
+									return;
+								}
 								const base: SearchReturnOptions = {
 									queryList: filtered.results.map((r) => r.query),
 									results: filtered.results,
@@ -2562,15 +2577,8 @@ export default function (pi: ExtensionAPI) {
 								if (commandHandle && !isCommandActive()) return;
 								aborted = true;
 								searchAbort.abort();
-								const hasResults = [...collected.values()].some(
-									(result) => !result.error && (result.results.length > 0 || result.answer.trim().length > 0),
-								);
-								if (!hasResults) {
-									// Nothing for the model to act on, so no message and no turn.
-									const body = `Web search ${reason === "timeout" ? "timed out" : "closed"} with no results.`;
-									if (isHeadless(ctx)) process.stderr.write(`${body}\n`);
-									else ctx.ui.notify(body, "info");
-								} else if (reason === "timeout") {
+								const empty = notifyWithoutResults(collected.values(), reason === "timeout" ? "timed out" : "closed");
+								if (!empty && reason === "timeout") {
 									const all = collectAllResultsAndUrls(collected);
 									const resolvedSummary = resolveSummaryForSubmit(
 										{ selectedQueryIndices: [], summary: undefined, summaryMeta: undefined },
@@ -2797,7 +2805,7 @@ export default function (pi: ExtensionAPI) {
 
 				if (results.length === 0) {
 					const body = "No stored search results";
-					presentReport(pi, ctx, "Stored Search Results", body);
+					if (!openInspector(pi, ctx, { title: "Stored Search Results", body })) ctx.ui.notify(body, "info");
 					return;
 				}
 
@@ -2857,7 +2865,7 @@ export default function (pi: ExtensionAPI) {
 							info += `... and ${urlItems.length - 10} more\n`;
 						}
 					}
-					presentReport(pi, ctx, "Search result details", info);
+					if (!openInspector(pi, ctx, { title: "Search result details", body: info })) ctx.ui.notify(info, "info");
 				}
 			},
 		});

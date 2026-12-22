@@ -434,23 +434,16 @@ test("monitor command branches (populated list, stop id/missing/all/none, usage)
 });
 
 test("monitor in print text, print JSON and stock RPC modes", async ({ onTestFinished }) => {
-	const rootText = makeTestTempDir("audit-k1-mon-text-", onTestFinished);
-	const textRes = await stockScenario("text", rootText, ["monitor"], ["/monitor list", "/monitor bogus"], {
-		monitorRoot: join(rootText, "monitors"),
-	});
-	expect(textRes.stdout).not.toContain("no monitors");
-	expect(textRes.stderr).toBe("no monitors\n");
-	expect(textRes.persisted).not.toContain("no monitors");
-	expect(textRes.outgoing).not.toContain("no monitors");
-
-	const rootJson = makeTestTempDir("audit-k1-mon-json-", onTestFinished);
-	const jsonRes = await stockScenario("json", rootJson, ["monitor"], ["/monitor list", "/monitor bogus"], {
-		monitorRoot: join(rootJson, "monitors"),
-	});
-	expect(jsonRes.stdout).not.toContain("no monitors");
-	expect(jsonRes.stderr).toBe("no monitors\n");
-	expect(jsonRes.persisted).not.toContain("no monitors");
-	expect(jsonRes.outgoing).not.toContain("no monitors");
+	for (const mode of ["text", "json"] as const) {
+		const root = makeTestTempDir(`audit-k1-mon-${mode}-`, onTestFinished);
+		const out = await stockScenario(mode, root, ["monitor"], ["/monitor list", "/monitor bogus"], {
+			monitorRoot: join(root, "monitors"),
+		});
+		expect(out.stdout).not.toContain("no monitors");
+		expect(out.stderr).toBe("no monitors\n");
+		expect(out.persisted).not.toContain("no monitors");
+		expect(out.outgoing).not.toContain("no monitors");
+	}
 
 	const rootRpc = makeTestTempDir("audit-k1-mon-rpc-", onTestFinished);
 	const rpcRes = await runRpc({

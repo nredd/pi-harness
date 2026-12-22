@@ -220,6 +220,19 @@ test("/websearch abandoned without results notifies and never starts a model tur
 			expect(stderr).toHaveBeenLastCalledWith(`${text}\n`);
 			assert.equal(headless.fake.messages.length, 0);
 		}
+		// The curator page's idle timer submits an empty selection. No submit path may start a turn without results.
+		for (const payload of [
+			{ selectedQueryIndices: [] },
+			{ selectedQueryIndices: [], rawResults: true },
+			{ selectedQueryIndices: [], summary: "draft" },
+			{ selectedQueryIndices: [7] },
+		]) {
+			const idle = await websearch({}, "");
+			idle.server.callbacks.onSubmit(payload);
+			expect(idle.ctx.ui.notify).toHaveBeenCalledWith("Web search submitted with no results.", "info");
+			expect(idle.server.handle.close).toHaveBeenCalled();
+			assert.equal(idle.fake.messages.length, 0);
+		}
 		// Failed and blank searches are not results; an answer without sources is.
 		for (const [outcome, messages] of [
 			[new Error("search failed"), 0],
@@ -234,6 +247,10 @@ test("/websearch abandoned without results notifies and never starts a model tur
 			await vi.waitFor(() => expect(run.server.handle.searchesDone).toHaveBeenCalled());
 			run.server.callbacks.onCancel("timeout");
 			assert.equal(run.fake.messages.length, messages);
+			const submitted = await websearch({}, "a");
+			await vi.waitFor(() => expect(submitted.server.handle.searchesDone).toHaveBeenCalled());
+			submitted.server.callbacks.onSubmit({ selectedQueryIndices: [0] });
+			assert.equal(submitted.fake.messages.length, messages);
 		}
 	} finally {
 		stderr.mockRestore();

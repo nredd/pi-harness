@@ -402,23 +402,16 @@ test("goal command branches, child hiding and print/JSON/RPC reachability", asyn
 	}
 
 	// Print text, Print JSON and stock RPC for /goal status and parse error
-	const rootText = makeTestTempDir("audit-k1-goal-cmd-text-", onTestFinished);
-	const textRes = await stockScenario("text", rootText, ["goal"], ["/goal status", "/goal --turns nope"], {
-		clock: new FakeClock(),
-	});
-	expect(textRes.stdout).not.toContain("no goal");
-	expect(textRes.stderr).toContain("no goal");
-	expect(textRes.persisted).not.toContain("no goal");
-	expect(textRes.outgoing).not.toContain("no goal");
-
-	const rootJson = makeTestTempDir("audit-k1-goal-cmd-json-", onTestFinished);
-	const jsonRes = await stockScenario("json", rootJson, ["goal"], ["/goal status", "/goal --turns nope"], {
-		clock: new FakeClock(),
-	});
-	expect(jsonRes.stdout).not.toContain("no goal");
-	expect(jsonRes.stderr).toContain("no goal");
-	expect(jsonRes.persisted).not.toContain("no goal");
-	expect(jsonRes.outgoing).not.toContain("no goal");
+	for (const mode of ["text", "json"] as const) {
+		const root = makeTestTempDir(`audit-k1-goal-cmd-${mode}-`, onTestFinished);
+		const out = await stockScenario(mode, root, ["goal"], ["/goal status", "/goal --turns nope"], {
+			clock: new FakeClock(),
+		});
+		expect(out.stdout).not.toContain("no goal");
+		expect(out.stderr).toContain("no goal");
+		expect(out.persisted).not.toContain("no goal");
+		expect(out.outgoing).not.toContain("no goal");
+	}
 
 	const rootRpc = makeTestTempDir("audit-k1-goal-cmd-rpc-", onTestFinished);
 	const rpcRes = await runRpc({

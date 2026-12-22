@@ -13,7 +13,7 @@ describe("report fallback routing", () => {
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		const pi = { events: { emit: vi.fn() }, sendMessage } as unknown as ExtensionAPI;
 		const ctx = { mode, hasUI: false, ui: { notify } } as unknown as ExtensionContext;
-		report(pi, ctx, "title", "body", "info", undefined, "example");
+		report(pi, ctx, "title", "body", "info", { headless: "stderr" });
 		report(pi, ctx, "title", "usage", "warning");
 		if (mode !== "print" && mode !== "json") expect(notify).toHaveBeenCalledWith("body", "info");
 		expect(notify).toHaveBeenCalledWith("usage", "warning");
@@ -28,12 +28,14 @@ describe("report fallback routing", () => {
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		const pi = { events: { emit: vi.fn() } } as unknown as ExtensionAPI;
 		const ctx = { mode: "print", hasUI: false, ui: { notify } } as unknown as ExtensionContext;
-		report(pi, ctx, "title", "error", "error", undefined, "example");
-		report(pi, ctx, "title", "warn", "warning", undefined, "example");
-		report(pi, ctx, "title", "combined", "warning", [
-			["first", "warning"],
-			["second", "info"],
-		]);
+		report(pi, ctx, "title", "error", "error", { headless: "stderr" });
+		report(pi, ctx, "title", "warn", "warning", { headless: "stderr" });
+		report(pi, ctx, "title", "combined", "warning", {
+			fallback: [
+				["first", "warning"],
+				["second", "info"],
+			],
+		});
 		expect(stderr.mock.calls).toEqual([["error\n"], ["warn\n"]]);
 		expect(stdout).not.toHaveBeenCalled();
 		expect(notify.mock.calls).toEqual([

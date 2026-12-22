@@ -33,12 +33,9 @@ export interface StockRpcOutput {
 }
 
 /** One RPC input and a predicate identifying its completion in the accumulated output. */
-export interface StockRpcCommand {
-	/** RPC command type. Default: `prompt`. Others, such as `get_commands`, ignore `message`. */
-	type?: string;
-	message: string;
+export type StockRpcCommand = ({ type?: "prompt"; message: string } | { type: "get_commands"; message?: never }) & {
 	settled: (output: Readonly<StockRpcOutput>) => boolean;
-}
+};
 
 /** Optional UI response handler for interactive `extension_ui_request` frames. */
 export interface StockRpcOptions {
@@ -185,7 +182,7 @@ export async function runStockPrint(
 
 /** Run stock RPC over fake stdin. This owns process streams and cannot run concurrently in one process. */
 export async function runStockRpc(
-	host: Harness | AgentSessionRuntime,
+	host: Harness | Harness["session"] | AgentSessionRuntime,
 	commands: StockRpcCommand[],
 	options: StockRpcOptions = {},
 ): Promise<StockRpcOutput> {
@@ -224,12 +221,12 @@ export async function runStockRpc(
 	try {
 		void runRpcMode(runtime);
 		stdoutGuardPrimed = true;
-		for (const [index, command] of commands.entries()) {
-			stdin.write(`${JSON.stringify({ id: `c${index}`, type: command.type ?? "prompt", message: command.message })}\n`);
+		for (const [index, { type = "prompt", message, settled }] of commands.entries()) {
+			stdin.write(`${JSON.stringify({ id: `c${index}`, type, message })}\n`);
 			await vi.waitFor(
 				() => {
 					refresh();
-					if (!command.settled(output)) throw new Error(`Waiting for RPC output of '${command.message}'`);
+					if (!settled(output)) throw new Error(`Waiting for RPC output of '${message ?? type}'`);
 				},
 				{ timeout: 15000, interval: 10 },
 			);

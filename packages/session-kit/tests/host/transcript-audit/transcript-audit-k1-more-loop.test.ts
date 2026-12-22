@@ -291,25 +291,15 @@ test("loop catch stops all loops silently when context throws on tick", async ({
 });
 
 test("loop in print text, print JSON and stock RPC modes", async ({ onTestFinished }) => {
-	const rootText = makeTestTempDir("audit-k1-loop-text-", onTestFinished);
-	const textRes = await stockScenario("text", rootText, ["loop"], ["/loop list", "/loop badargs"], {
-		clock: new FakeClock(),
-	});
-	expect(textRes.stdout).not.toContain("no loops");
-	expect(textRes.stdout).not.toContain("usage:");
-	expect(textRes.stderr).toBe("no loops\n");
-	expect(textRes.persisted).not.toContain("no loops");
-	expect(textRes.requests[0]).not.toContain("no loops");
-
-	const rootJson = makeTestTempDir("audit-k1-loop-json-", onTestFinished);
-	const jsonRes = await stockScenario("json", rootJson, ["loop"], ["/loop list", "/loop badargs"], {
-		clock: new FakeClock(),
-	});
-	expect(jsonRes.stdout).not.toContain("no loops");
-	expect(jsonRes.stdout).not.toContain("usage:");
-	expect(jsonRes.stderr).toBe("no loops\n");
-	expect(jsonRes.persisted).not.toContain("no loops");
-	expect(jsonRes.requests[0]).not.toContain("no loops");
+	for (const mode of ["text", "json"] as const) {
+		const root = makeTestTempDir(`audit-k1-loop-${mode}-`, onTestFinished);
+		const out = await stockScenario(mode, root, ["loop"], ["/loop list", "/loop badargs"], { clock: new FakeClock() });
+		expect(out.stdout).not.toContain("no loops");
+		expect(out.stdout).not.toContain("usage:");
+		expect(out.stderr).toBe("no loops\n");
+		expect(out.persisted).not.toContain("no loops");
+		expect(out.outgoing).not.toContain("no loops");
+	}
 
 	const rootRpc = makeTestTempDir("audit-k1-loop-rpc-", onTestFinished);
 	const rpcClock = new FakeClock();

@@ -1,13 +1,12 @@
-/** #1930: every extension command is classified, and no report enters the session or the next provider request. */
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { DefaultResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+/**
+ * #1930: every extension command is classified, and reports use their expected channel without a session message.
+ * Each owning package checks that its reports stay out of the next provider request.
+ */
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { runStockPrint, runStockRpc, type StockRpcOutput } from "@nredd/pi-test-lib/stock-rpc";
-import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { expect, type TestContext, test, vi } from "vitest";
+import { expect, type TestContext, test } from "vitest";
+import { loadCheckout } from "./checkout.ts";
 
-const QUESTION = "synthetic-next-question";
 const PLAN = "# Synthetic saved plan\n\n- Inspect the result.";
 
 interface ReportCase {
@@ -55,7 +54,7 @@ const COMMANDS: Record<string, Classification> = {
 	"orchestrator-watchdog": report("/orchestrator-watchdog", "no orchestrator assignment", "silent"),
 	plan: report("/plan show", "**Saved Plan**\n\n# Synthetic saved plan"),
 	router: report("/router explain synthetic", "Cached fresh-dispatch forecast router/synthetic", "silent"),
-	search: report("/search", "No stored search results"),
+	search: report("/search", "No stored search results", "silent"),
 	stats: report("/stats", "/stats: no usage recorded yet"),
 	steps: report("/steps", "No active steps.", "silent"),
 	tasks: report("/tasks", "No tasks."),
@@ -64,87 +63,42 @@ const COMMANDS: Record<string, Classification> = {
 };
 const CASES = Object.values(COMMANDS).flatMap((entry) => (entry.kind === "report" ? entry.cases : []));
 
-/** One session with every checkout extension, loaded from source, and a saved plan for `/plan show`. */
+/** One session with every checkout extension and a saved plan for `/plan show`. */
 async function createStack(onTestFinished: TestContext["onTestFinished"]) {
-	const root = makeTestTempDir("command-reports-", onTestFinished);
-	const cwd = join(root, "work");
-	const agentDir = join(root, "agent");
-	for (const dir of [cwd, agentDir]) mkdirSync(dir);
-	onTestFinished(() => {
-		vi.unstubAllEnvs();
+	const { loader, createSession } = await loadCheckout(onTestFinished, {
+		"subscription-router.json": {
+			profiles: { synthetic: { chain: [{ model: "synthetic-provider/synthetic-model" }] } },
+		},
 	});
-	const env = {
-		PATH: cwd,
-		PI_CODING_AGENT_DIR: agentDir,
-		PI_CONFIG_DIR: agentDir,
-		PI_SUBAGENTS_CONFIG_DIR: agentDir,
-		PI_DEFERRED_TOOLS_CONFIG: join(agentDir, "deferred-tools.json"),
-		PI_MEMORY_DIR: join(root, "memory"),
-		PI_MEMORY_EXIT_SUMMARY: "0",
-		PI_WEB_ACCESS_CACHE_ROOT: join(root, "web-cache"),
-		PI_ALLOW_BROWSER_COOKIES: "0",
-	};
-	for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
-	writeFileSync(
-		join(agentDir, "subscription-router.json"),
-		JSON.stringify({ profiles: { synthetic: { chain: [{ model: "synthetic-provider/synthetic-model" }] } } }),
-	);
-	const settingsManager = SettingsManager.create(cwd, agentDir);
-	const loader = new DefaultResourceLoader({
-		cwd,
-		agentDir,
-		settingsManager,
-		noContextFiles: true,
-		noSkills: true,
-		noPromptTemplates: true,
-		noThemes: true,
-		additionalExtensionPaths: readdirSync("packages").flatMap((name) => {
-			const manifest = JSON.parse(readFileSync(join("packages", name, "package.json"), "utf8"));
-			const entries: string[] = manifest.pi?.extensions ?? [];
-			return entries.map((path) => resolve("packages", name, path.replace("./dist/", "./src/")));
-		}),
-	});
-	await loader.reload();
 	expect(loader.getExtensions().errors).toEqual([]);
-	const manager = SessionManager.create(cwd, join(root, "sessions"));
+	const manager = SessionManager.inMemory();
 	manager.appendCustomEntry("plan-mode-state", {
 		enabled: false,
 		awaitingAction: false,
 		savedPlan: { plan: PLAN, source: "plan_mode_complete" },
 	});
-	const harness = await createHarness({ cwd, sessionManager: manager, resourceLoader: loader });
-	onTestFinished(() => harness.cleanup());
-	const requests: string[] = [];
-	const answer = (context: unknown) => {
-		requests.push(JSON.stringify(context));
-		return fauxAssistantMessage("synthetic-answer");
-	};
-	// A spare response, so an unexpected report turn shows up as a second request rather than an error.
-	harness.setResponses([answer, answer]);
-	return { harness, manager, requests };
+	const session = await createSession(manager);
+	onTestFinished(async () => {
+		try {
+			await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+		} finally {
+			session.dispose();
+		}
+	});
+	return { session, manager };
 }
 
-/** The question is the only model turn, and it carries no report. */
-function expectNoReports({ manager, requests }: Awaited<ReturnType<typeof createStack>>) {
-	expect(requests).toHaveLength(1);
-	expect(requests[0]).toContain(QUESTION);
-	const messages = manager
-		.getBranch()
-		.filter(({ type }) => type === "message" || type === "custom_message")
-		.map((entry) => JSON.stringify(entry));
-	for (const { command, text } of CASES) {
-		const needle = JSON.stringify(text).slice(1, -1);
-		expect(requests[0], `${command} entered the next request`).not.toContain(needle);
-		expect(messages.join("\n"), `${command} entered the session`).not.toContain(needle);
-	}
+/** Reports leave no user, assistant or custom message in the session. */
+function expectNoMessages(manager: SessionManager) {
+	const messages = manager.getBranch().filter(({ type }) => type === "message" || type === "custom_message");
+	expect(messages).toEqual([]);
 }
 
 test("RPC mode: every command is classified and reports are notifications only", async ({ onTestFinished }) => {
-	const stack = await createStack(onTestFinished);
-	const output = await runStockRpc(stack.harness, [
+	const { session, manager } = await createStack(onTestFinished);
+	const output = await runStockRpc(session, [
 		{
 			type: "get_commands",
-			message: "",
 			settled: (o) => o.lines.some((line) => line.command === "get_commands"),
 		},
 		...CASES.map(({ command, text }, index) => {
@@ -157,22 +111,21 @@ test("RPC mode: every command is classified and reports are notifications only",
 					expected,
 			};
 		}),
-		{ message: QUESTION, settled: (o) => o.lines.some((line) => line.type === "agent_end") },
 	]);
 	const response = output.lines.find((line) => line.command === "get_commands") as {
 		data: { commands: { name: string; source: string }[] };
 	};
 	const names = response.data.commands.filter(({ source }) => source === "extension").map(({ name }) => name);
 	expect(names.sort(), "classify every extension command in COMMANDS").toEqual(Object.keys(COMMANDS).sort());
-	expectNoReports(stack);
+	expectNoMessages(manager);
 });
 
 for (const mode of ["text", "json"] as const) {
 	test(`${mode} mode: reports reach stderr only`, async ({ onTestFinished }) => {
-		const stack = await createStack(onTestFinished);
-		const { exitCode, stdout, stderr } = await runStockPrint(stack.harness, {
+		const { session, manager } = await createStack(onTestFinished);
+		const { exitCode, stdout, stderr } = await runStockPrint(session, {
 			mode,
-			messages: [...CASES.map(({ command }) => command), QUESTION],
+			messages: CASES.map(({ command }) => command),
 		});
 		expect(exitCode).toBe(0);
 		for (const { command, text, headless } of CASES) {
@@ -180,6 +133,6 @@ for (const mode of ["text", "json"] as const) {
 			else expect(stderr, command).not.toContain(text);
 			expect(stdout, command).not.toContain(JSON.stringify(text).slice(1, -1));
 		}
-		expectNoReports(stack);
+		expectNoMessages(manager);
 	});
 }

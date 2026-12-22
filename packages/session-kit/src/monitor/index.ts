@@ -401,15 +401,9 @@ export function register(
 			const target = rest.join(" ");
 			if (sub === "list" && rest.length === 0) {
 				const all = manager.list();
-				report(
-					pi,
-					ctx,
-					"Monitors",
-					all.length === 0 ? "no monitors" : all.map(describe).join("\n"),
-					"info",
-					undefined,
-					"session-kit:monitor",
-				);
+				report(pi, ctx, "Monitors", all.length === 0 ? "no monitors" : all.map(describe).join("\n"), "info", {
+					headless: "stderr",
+				});
 			} else if (sub === "stop" && target === "all") {
 				const stopped = await manager.stopAll();
 				ctx.ui.notify(

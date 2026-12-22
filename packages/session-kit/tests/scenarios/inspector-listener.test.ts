@@ -344,10 +344,12 @@ it("replays the caller's ordered severity-aware fallback once on active-session 
 	} as unknown as ExtensionContext;
 	await host.dispatch("session_start", {}, ctx);
 
-	const handle = report(host.pi, ctx, "Problems", "first\nsecond", "error", [
-		["first", "error"],
-		["second", "warning"],
-	]);
+	const handle = report(host.pi, ctx, "Problems", "first\nsecond", "error", {
+		fallback: [
+			["first", "error"],
+			["second", "warning"],
+		],
+	});
 	if (!handle) throw new Error("expected inspector claim");
 	expect(notify).not.toHaveBeenCalled();
 

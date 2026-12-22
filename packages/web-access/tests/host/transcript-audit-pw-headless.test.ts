@@ -29,7 +29,7 @@ test("real empty search in print and JSON modes does not enter the next request"
 		try {
 			const searchRun = await runStockPrint(harness, { mode, initialMessage: "/search" });
 			expect(searchRun.exitCode).toBe(0);
-			expect(searchRun.stderr).toContain("No stored search results");
+			expect(searchRun.stderr).toBe("");
 			let outgoing = "";
 			harness.setResponses([
 				(context) => {
@@ -46,6 +46,11 @@ test("real empty search in print and JSON modes does not enter the next request"
 			expect(JSON.stringify(manager.getBranch())).not.toContain("Curator disabled");
 			expect(curatorRun.stderr).toContain("Curator disabled");
 			expect(curatorRun.stdout).not.toContain("Curator disabled");
+			const accountRun = await runStockPrint(harness, { mode, initialMessage: "/google-account" });
+			expect(accountRun.exitCode).toBe(0);
+			expect(accountRun.stderr).toContain("browser cookie access is disabled");
+			expect(accountRun.stdout).not.toContain("browser cookie access is disabled");
+			expect(JSON.stringify(manager.getBranch())).not.toContain("browser cookie access is disabled");
 			let curatorRequest = "";
 			harness.setResponses([
 				(context) => {
@@ -56,6 +61,7 @@ test("real empty search in print and JSON modes does not enter the next request"
 			await harness.session.prompt("synthetic curator question");
 			expect(curatorRequest).not.toBe("");
 			expect(curatorRequest).not.toContain("Curator disabled");
+			expect(curatorRequest).not.toContain("browser cookie access is disabled");
 		} finally {
 			harness.cleanup();
 		}
