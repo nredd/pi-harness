@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { lstat, open, opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { duration } from "./format.ts";
 import { asRecordOf } from "./harness/common.ts";
@@ -7,6 +7,12 @@ import { clipLabel, QUOTA_DIM_AFTER_MS, type QuotaRow } from "./quota.ts";
 
 type Fields = Record<string, unknown>;
 const MAX_VIEW_BYTES = 1024 * 1024;
+// Writer-owned sidecars: the router's per-file cap and retention, plus this reader's scan bounds.
+const MAX_SIDECAR_BYTES = MAX_VIEW_BYTES + 1024;
+const RETENTION_MS = 24 * 60 * 60_000;
+const MAX_SCANNED_ENTRIES = 1024;
+const MAX_SIDECAR_TOTAL_BYTES = 8 * MAX_VIEW_BYTES;
+const SIDECAR_NAME = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}\.json$/;
 /**
  * Columns per provider, model-family or bucket name. Three parts plus the span and stale qualifiers stay
  * under `QUOTA_LABEL_MAX`, so clipping a long name never hides the qualifiers.
@@ -150,28 +156,133 @@ function projectViews(value: unknown, now: number): QuotaRow[] {
 	return rows;
 }
 
-/** Optional local view. Missing, oversized, unreadable and malformed files contribute no rows. */
-export async function readRouterQuota(agentDir: string, now: number): Promise<readonly QuotaRow[]> {
+/** A complete regular file within `limit`, never through a symlink; otherwise nothing. */
+async function readBounded(path: string, limit: number): Promise<string | undefined> {
 	try {
-		const file = await open(
-			join(agentDir, "router-state", "v1", "view.json"),
-			constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-		);
+		const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 		try {
 			const info = await file.stat();
-			if (!info.isFile() || info.size > MAX_VIEW_BYTES) return [];
-			const buffer = Buffer.alloc(MAX_VIEW_BYTES + 1);
+			if (!info.isFile() || info.size > limit) return undefined;
+			const buffer = Buffer.alloc(limit + 1);
 			let offset = 0;
 			// Short reads do not establish EOF, and the file can grow after stat.
 			while (offset < buffer.length) {
 				const { bytesRead } = await file.read({ buffer, offset, length: buffer.length - offset, position: offset });
-				if (bytesRead === 0) return projectViews(JSON.parse(buffer.toString("utf8", 0, offset)), now);
+				if (bytesRead === 0) return buffer.toString("utf8", 0, offset);
 				offset += bytesRead;
 			}
-			return [];
+			return undefined;
 		} finally {
 			await file.close();
 		}
+	} catch {
+		return undefined;
+	}
+}
+
+interface Sidecars {
+	/** Newest first by modification time, so the byte bound drops the oldest. */
+	files: { path: string; size: number; mtimeMs: number }[];
+	/** The entry bound stopped the scan. */
+	partial: boolean;
+}
+
+/** Nothing when no writer-owned file exists, which alone permits the shared-view fallback. */
+async function findSidecars(dir: string): Promise<Sidecars | undefined> {
+	try {
+		if (!(await lstat(dir)).isDirectory()) return undefined;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw error;
+	}
+	const files: Sidecars["files"] = [];
+	let scanned = 0;
+	let partial = false;
+	let found = false;
+	for await (const { name } of await opendir(dir)) {
+		if (++scanned > MAX_SCANNED_ENTRIES) {
+			partial = true;
+			break;
+		}
+		if (!SIDECAR_NAME.test(name)) continue;
+		found = true;
+		const path = join(dir, name);
+		try {
+			const { size, mtimeMs } = await lstat(path);
+			files.push({ path, size, mtimeMs });
+		} catch {
+			// Removed by its writer or cleanup since the listing.
+		}
+	}
+	if (!found && !partial) return undefined;
+	return { files: files.sort((a, b) => b.mtimeMs - a.mtimeMs), partial };
+}
+
+const notice = (text: string): QuotaRow => ({
+	label: "router quota truncated",
+	head: { kind: "text", text },
+	expired: false,
+	old: false,
+});
+
+const isReading = (view: Fields): boolean => {
+	const { status } = asRecordOf(view.snapshot);
+	return status === "available" || status === "stale";
+};
+
+/** A failed read never displaces data; within a kind the later retrieval wins. */
+function supersedes(next: Fields, prior: Fields): boolean {
+	if (isReading(next) !== isReading(prior)) return isReading(next);
+	return Number(asRecordOf(next.snapshot).retrievedAt) > Number(asRecordOf(prior.snapshot).retrievedAt);
+}
+
+/** Select the newest retained reading per provider across every writer. */
+async function mergeSidecars({ files, partial }: Sidecars, now: number): Promise<QuotaRow[]> {
+	const current = (retrievedAt: unknown): boolean => timestamp(retrievedAt) && now - retrievedAt <= RETENTION_MS;
+	const newest = new Map<string, Fields>();
+	let omitted = 0;
+	let unread = partial;
+	let budget = MAX_SIDECAR_TOTAL_BYTES;
+	for (const { path, size } of files) {
+		if (size > budget) {
+			unread = true;
+			continue;
+		}
+		const json = await readBounded(path, Math.min(MAX_SIDECAR_BYTES, budget));
+		if (json === undefined) continue;
+		budget -= Buffer.byteLength(json);
+		let sidecar: Fields;
+		try {
+			sidecar = asRecordOf(JSON.parse(json));
+		} catch {
+			continue;
+		}
+		const dropped = asRecordOf(sidecar.omitted);
+		if (number(dropped.count) && current(dropped.retrievedAt)) omitted = Math.max(omitted, dropped.count);
+		for (const view of list(sidecar.rows).map(asRecordOf)) {
+			if (!text(view.provider) || !current(asRecordOf(view.snapshot).retrievedAt)) continue;
+			const prior = newest.get(view.provider);
+			if (!prior || supersedes(view, prior)) newest.set(view.provider, view);
+		}
+	}
+	const rows = projectViews([...newest.values()], now);
+	// Writers usually see the same providers, so the largest count is a lower bound, not a sum.
+	if (omitted > 0) rows.push(notice(`at least ${omitted} provider reading(s) omitted (file budget)`));
+	if (unread) rows.push(notice("some publisher files not read (scan budget)"));
+	return rows;
+}
+
+/**
+ * Optional local view: writer-owned sidecars, else the shared `view.json` of older routers. Missing,
+ * oversized, unreadable and malformed files contribute no rows.
+ */
+export async function readRouterQuota(agentDir: string, now: number): Promise<readonly QuotaRow[]> {
+	try {
+		const dir = join(agentDir, "router-state", "v1");
+		const sidecars = await findSidecars(join(dir, "views"));
+		if (sidecars) return await mergeSidecars(sidecars, now);
+		const json = await readBounded(join(dir, "view.json"), MAX_VIEW_BYTES);
+		return json === undefined ? [] : projectViews(JSON.parse(json), now);
 	} catch {
 		return [];
 	}

@@ -1,25 +1,45 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, opendir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { UsageMeter, UsageService, UsageSnapshot, UsageSpanSource, UsageWindow } from "./usage.ts";
 
 // The boundary test exercises this limit against the real /stats reader.
 export const MAX_VIEW_BYTES = 1024 * 1024;
 const MAX_PROVIDER_BYTES = MAX_VIEW_BYTES / 4;
+/** A sidecar is the view plus a small envelope. */
+export const MAX_SIDECAR_BYTES = MAX_VIEW_BYTES + 1024;
+/** `/stats` ignores readings retrieved longer ago than this; files this old are removed. */
+export const VIEW_RETENTION_MS = 24 * 60 * 60_000;
+/** Directory entries examined per scan, by the cleanup here and by the `/stats` reader. */
+const MAX_SCANNED_ENTRIES = 1024;
 
 async function ensureDirectory(path: string): Promise<void> {
 	await mkdir(path, { recursive: true, mode: 0o700 });
 	if (!(await lstat(path)).isDirectory()) throw new Error("Expected a router state directory");
 }
 
-/** Publish only a complete view. Never follow a symlink at the destination. */
-async function writeView(dir: string, json: string): Promise<void> {
+/** Publish only a complete file. Never follow a symlink at the destination. */
+async function writeView(dir: string, name: string, json: string): Promise<void> {
 	const temp = join(dir, `.view-${randomUUID()}.tmp`);
 	try {
 		await writeFile(temp, json, { mode: 0o600, flag: "wx" });
-		await rename(temp, join(dir, "view.json"));
+		await rename(temp, join(dir, name));
 	} finally {
 		await rm(temp, { force: true });
+	}
+}
+
+/** Best effort: drop other writers' files (and orphaned temporaries) once nothing in them can be current. */
+async function removeExpired(dir: string, own: string): Promise<void> {
+	const cutoff = Date.now() - VIEW_RETENTION_MS;
+	let scanned = 0;
+	for await (const { name } of await opendir(dir)) {
+		if (++scanned > MAX_SCANNED_ENTRIES) break;
+		if (name === own) continue;
+		const path = join(dir, name);
+		// A concurrent removal ends this pass; the next publication scans again.
+		const info = await lstat(path);
+		if (info.isFile() && info.mtimeMs < cutoff) await rm(path, { force: true });
 	}
 }
 
@@ -74,11 +94,19 @@ function fitsBudget(row: string, bytes: number, hasRows: boolean): number | unde
 	return size <= MAX_PROVIDER_BYTES && bytes + cost <= MAX_VIEW_BYTES ? cost : undefined;
 }
 
+interface EncodedView {
+	/** The `view.json` array. */
+	json: string;
+	/** Readings dropped for budget, so `/stats` can say so. */
+	omitted?: { count: number; retrievedAt: number };
+}
+
 /** Give each provider a separate budget; one oversized provider must not suppress the others. */
-function encodeView(usage: UsageService, snapshots: UsageSnapshot[]): string {
+function encodeView(usage: UsageService, snapshots: UsageSnapshot[]): EncodedView {
 	const readings = new Map(snapshots.map((snapshot) => [snapshot.provider, snapshot]));
 	const rows: string[] = [];
 	let bytes = 2; // Array delimiters.
+	let omitted: EncodedView["omitted"];
 	for (const [provider, reading] of readings) {
 		const base = {
 			provider,
@@ -86,11 +114,17 @@ function encodeView(usage: UsageService, snapshots: UsageSnapshot[]): string {
 		};
 		const row = JSON.stringify({ ...base, ...snapshotFields(reading) });
 		const cost = fitsBudget(row, bytes, rows.length > 0);
-		if (cost === undefined) continue;
+		if (cost === undefined) {
+			omitted = {
+				count: (omitted?.count ?? 0) + 1,
+				retrievedAt: Math.max(omitted?.retrievedAt ?? 0, reading.retrievedAt),
+			};
+			continue;
+		}
 		rows.push(row);
 		bytes += cost;
 	}
-	return `[${rows.join(",")}]`;
+	return { json: `[${rows.join(",")}]`, omitted };
 }
 
 /** Process-local publication queue for one agent directory. */
@@ -105,6 +139,9 @@ export interface ViewStore {
 export function bindViewStore(agentDir: string, usage: UsageService): ViewStore {
 	const root = join(agentDir, "router-state");
 	const dir = join(root, "v1");
+	const views = join(dir, "views");
+	// Random per publisher: names no account or credential.
+	const own = `${randomUUID()}.json`;
 	let published = false;
 	let dirty = false;
 	let pending: Promise<void> | undefined;
@@ -114,11 +151,22 @@ export function bindViewStore(agentDir: string, usage: UsageService): ViewStore 
 			try {
 				await ensureDirectory(root);
 				await ensureDirectory(dir);
-				const json = encodeView(usage, usage.cachedSnapshots());
-				// A cold process must not erase another process's view. After writing real
-				// data, this process can clear its last row (e.g. after /router reset).
-				if (json === "[]" && !published) continue;
-				await writeView(dir, json);
+				const { json, omitted } = encodeView(usage, usage.cachedSnapshots());
+				// A cold process publishes nothing. After writing real data, this process
+				// can clear its last row (e.g. after /router reset).
+				const empty = json === "[]" && !published;
+				if (empty && !omitted) continue;
+				try {
+					await ensureDirectory(views);
+					await writeView(views, own, JSON.stringify({ rows: JSON.parse(json), omitted }));
+					published = true;
+					await removeExpired(views, own);
+				} catch {
+					// The shared view below must not depend on the sidecar.
+				}
+				// The shared view, for older readers. Keep it when no row of this first write fits.
+				if (empty) continue;
+				await writeView(dir, "view.json", json);
 				published = true;
 			} catch {
 				// Optional projection. A later cache change can retry.

@@ -601,27 +601,30 @@ issue is named:
 - Credit and overage `pools` and `credits` are display-only. In collector readings (`UsageService.decisionFor`),
   only percentage windows block; `credits.unlimited` never bypasses an exhausted window (an empty fresh snapshot with `credits.unlimited` scores neutral `1.0`).
 - The router atomically writes cached quota readings to
-  `<agentDir>/router-state/v1/view.json` for `/stats`, without triggering provider requests. The
-  disk view contains only fields used by `/stats`; the v1 RPC is unchanged. Each provider row is
-  capped at 256 KiB and the complete file at 1 MiB (the `/stats` reader cap); when a provider
-  reading exceeds either budget, it is dropped, later rows that fit
-  are still admitted, and a publisher replaces the prior file with that bounded view (or `[]` when
-  its last entry is invalidated or no rows fit, while a cold publisher with no fitting rows
-  preserves the prior file). Broken or blank collector display metadata falls back to the provider
-  ID without skipping unrelated providers.
+  `<agentDir>/router-state/v1/view.json`, and to a sidecar of its own at
+  `router-state/v1/views/<random id>.json`, without triggering provider requests. Both contain only
+  fields used by `/stats`; the v1 RPC is unchanged. Each provider row is capped at 256 KiB and the
+  rows of one file at 1 MiB. A reading that exceeds either budget is dropped, later rows that fit
+  are still admitted, and the sidecar records how many were dropped so `/stats` can say so. A
+  publisher replaces its prior files with that bounded view (or an empty one when its last entry is
+  invalidated or no rows fit), while a cold publisher with no fitting rows leaves `view.json`
+  alone. Broken or blank collector display metadata falls back to the provider ID without skipping
+  unrelated providers.
+
+  Multiple Pi processes:
+  - A publisher replaces and clears only its own sidecar. `/stats` takes the latest retrieved
+    reading per provider across sidecars; a failed read never displaces data from another writer.
+  - Readings retrieved more than 24h ago are ignored, with or without a live writer. Publishers
+    remove other files in `views/` not modified for 24h, on a best-effort basis. There are no
+    heartbeats; a crash leaves the previous or a complete file.
+  - `view.json` is unchanged and still last-writer-wins. `/stats` reads it only when no sidecar
+    exists, so once a current router publishes, readings from older routers sharing the agent
+    directory are not shown. An older `session-kit` keeps reading `view.json`.
 
   Limits:
-  - Pi processes sharing an agent directory are last-writer-wins. A cold process preserves the
-    previous file until it has data to publish. After the original publisher exits, `/stats`
-    ages its readings to stale.
-    #1440 tracks a lease design with writer-owned views and retrieval-time selection.
-  - When the file budget runs out, later providers can be dropped without a
-    reader-visible truncation indicator (#1440).
   - Labels, families and `display.full` come from trusted in-process collectors. Built-ins are
-    fixed, but a custom collector returning account text as a label will persist it. #1440
+    fixed, but a custom collector returning account text as a label will persist it. #1637
     tracks persisting only router-owned public labels.
-  - An interrupted write can leave a harmless `.view-*.tmp` orphan. Delete it by hand once the
-    writer is known to have exited.
 - `router:rpc:usage` serves v1 `{ snapshots }` by default and deduplicated v2 `{ version: 2, snapshots, views }` by canonical `quotaGroup` when `params.version === 2`.
 - Every `strategy` and `policy.kind` is one rule with one score and one margin: see the [routing policy](#routing-policy).
 - Not built yet: an end-to-end third-party collector proof (#1404)

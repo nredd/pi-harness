@@ -380,7 +380,8 @@ harness lacks the model), `j/k` or arrows scroll, `q` or Escape closes.
   shows `reset 5m ago, no newer reading` and no percent (unknown, not the old value). Readings come
   from local Codex rollouts, optional Claude statusLine captures and imported snapshots, are
   account-wide (no harness, model or range filter applies), and are never fetched. Claude without
-  a valid capture says `no local reading`. If present, `<agentDir>/router-state/v1/view.json` adds
+  a valid capture says `no local reading`. If present, the router's local files under
+  `<agentDir>/router-state/v1/` add
   router rows to Overview and print output: window gauges, count or spend meters, credit pool
   balances and active blocks, labelled `reported`, `observed`, or `inferred`. Assumed or inferred
   window and meter spans are labelled separately from the utilization or quantity basis. Every row
@@ -391,9 +392,14 @@ harness lacks the model), `j/k` or arrows scroll, `q` or Escape closes.
   overlays wrap quota labels separately when they would hide the reading. Quota labels stop at 160
   columns with `…` in both outputs; router provider, family and bucket names stop at 40 each, so
   span and `(stale)` qualifiers always show.
-  A quota read error the router reports is a row, `quota read error`. The view file itself fails
-  open: a missing, non-regular, symlinked, unreadable or malformed file, or one over 1 MiB, adds no
-  router rows and no warning, and the rest of `/stats` renders as usual. The router view is read
+  A quota read error the router reports is a row, `quota read error`. Each router process writes
+  its own file in `views/`; each provider shows the latest retrieved reading among them, readings
+  retrieved over 24h ago are dropped, and `view.json` (older routers) is read only when `views/`
+  holds no writer file. At most 1024 directory entries and 8 MiB are read. A `router quota
+  truncated` row reports readings omitted by the router's file budget or files left unread by
+  these bounds. The files themselves fail
+  open: a missing, non-regular, symlinked, unreadable or malformed file, or an oversized one (1 MiB
+  plus a small sidecar envelope), adds no router rows and no warning, and the rest of `/stats` renders as usual. The router view is read
   locally and never included in portable stats snapshots. Test-only cut: owner-approved router D4 removed marks, so the router view test no longer asserts an observed `blocked until` mark.
 
 - The chart is an asciichart-style line plot (`╭╮╰╯`), one line per provider under All (one per
