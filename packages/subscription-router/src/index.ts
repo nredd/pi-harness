@@ -802,10 +802,11 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					return;
 				}
 				if (action !== "status" && action !== "refresh") {
-					ctx.ui.notify(
-						`subscription-router: unknown action "${action}" (status, explain <profile> [--json], refresh, reset)`,
-						"error",
-					);
+					const body = `subscription-router: unknown action "${action}" (status, explain <profile> [--json], refresh, reset)`;
+					if (ctx.mode === "tui") {
+						const inspector = openInspector(pi, ctx, { title: "Router", body });
+						inspector?.onFailure?.(() => ctx.ui.setStatus("subscription-router-inspector", body));
+					} else ctx.ui.notify(body, "error");
 					return;
 				}
 				const providers = sessionProviders(ctx, profiles, declarations);

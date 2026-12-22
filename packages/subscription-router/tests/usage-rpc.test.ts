@@ -256,11 +256,16 @@ describe("router inspector", () => {
 		await h.status(ctx, "status");
 		await h.status(ctx, "explain new");
 		await h.status(ctx, "explain");
+		await h.status(ctx, "bogus");
 		await h.status(ctx, "refresh");
 		expect(setStatus.mock.calls.filter(([, message]) => message === "Router inspector failed to open")).toHaveLength(3);
 		expect(setStatus).toHaveBeenCalledWith(
 			"subscription-router-inspector",
 			"subscription-router: expected explain <profile> [--json]",
+		);
+		expect(setStatus).toHaveBeenCalledWith(
+			"subscription-router-inspector",
+			expect.stringContaining('unknown action "bogus"'),
 		);
 		expect(notify).not.toHaveBeenCalled();
 	});
