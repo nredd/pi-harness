@@ -20,7 +20,7 @@ import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { formatClock } from "../model-call.ts";
 import { modelSelectionNote } from "../model-selection.ts";
 import { CHILD_DEFERRED_FLAG, formatDeferredTodoLine } from "../status-note.ts";
-import type { AgentRecord, NotificationViewDetails } from "../types.ts";
+import type { AgentRecord, NotificationViewDetails, RowlessMarker } from "../types.ts";
 import { getLifetimeCost, getLifetimeTotal } from "../usage.ts";
 import {
 	type AgentActivity,
@@ -102,7 +102,7 @@ export interface AgentRowLive {
 	getSaved?(
 		id: string,
 	):
-		| (Pick<AgentRecord, "status" | "error" | "modelFallback" | "modelTier" | "toolCallId"> & { rowless?: true })
+		| (Pick<AgentRecord, "status" | "error" | "modelFallback" | "modelTier" | "toolCallId"> & RowlessMarker)
 		| undefined;
 	getActivity(id: string): AgentActivity | undefined;
 	showCost(): boolean;

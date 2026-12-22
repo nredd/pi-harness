@@ -76,6 +76,7 @@ import type {
 	IsolationMode,
 	MentionResolution,
 	Pool,
+	RowlessMarker,
 	SubagentType,
 	ThinkingLevel,
 } from "./types.ts";
@@ -238,10 +239,8 @@ export function markConsumed(record: Pick<AgentRecord, "resultConsumed" | "consu
  * What survives a record's eviction, so a later `get_subagent_result` or steer
  * can say what became of the agent instead of "not found".
  */
-export interface EvictedNote {
+export interface EvictedNote extends RowlessMarker {
 	id: string;
-	/** This run had no Agent row, rather than predating launch ids. */
-	rowless?: true;
 	/** The Agent tool call that launched this particular run, when available. */
 	toolCallId?: string;
 	type: SubagentType;

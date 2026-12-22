@@ -2,6 +2,7 @@
 import { capRetained, type EvictedNote } from "./agent-manager.ts";
 import type { ModelFallback } from "./model-resolver.ts";
 import { isTierDisclosure } from "./model-tiers.ts";
+import type { RowlessMarker } from "./types.ts";
 
 interface SavedAgentNote extends EvictedNote {
 	handle: string;
@@ -14,7 +15,7 @@ interface SavedAgentNote extends EvictedNote {
  * The one rule for a run with no Agent row: no launch `toolCallId` means rowless.
  * Spread into every persisted shape so writers and readers cannot disagree.
  */
-export function rowlessMarker(toolCallId: string | undefined): { rowless?: true } {
+export function rowlessMarker(toolCallId: string | undefined): RowlessMarker {
 	return toolCallId ? {} : { rowless: true };
 }
 
