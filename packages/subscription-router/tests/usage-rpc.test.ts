@@ -44,7 +44,6 @@ async function harness(startSession = true, profiles: Profile[] = [], config: Co
 	const tracker = new ProviderDenialLatch();
 	host[SHARED_KEY] = { usage, tracker };
 	const events = new EventEmitter();
-	events.on("pi-harness:inspector:v1:tabs", (payload: { claim: () => void }) => payload.claim());
 	const recording = createRecordingPi({
 		overrides: {
 			registerVirtualModel: vi.fn(),
@@ -121,7 +120,58 @@ afterEach(() => {
 	delete host[SHARED_KEY];
 });
 
+const INSPECTOR_UNAVAILABLE = "Router report unavailable: the session-kit inspector did not open";
+const REFRESH_FAILED = "Router usage refresh failed";
+
 describe("router inspector", () => {
+	it("shows one status line, never chat, when nothing claims a TUI report", async () => {
+		const h = await harness(false, [{ id: "new", name: "New", chain: [{ provider: "anthropic", id: "sonnet" }] }]);
+		const notify = vi.fn();
+		const setStatus = vi.fn();
+		const ctx = {
+			hasUI: true,
+			mode: "tui",
+			ui: { notify, setStatus, theme: { fg: (_: string, text: string) => text, bold: (text: string) => text } },
+			scopedModels: [],
+			modelRegistry: { find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: () => true },
+			sessionManager: SessionManager.inMemory(),
+		} as unknown as ExtensionCommandContext;
+		const get = vi.spyOn(h.usage, "get").mockResolvedValue({
+			provider: "anthropic",
+			status: "available",
+			windows: [],
+			retrievedAt: T0,
+			expiresAt: T0 + 60_000,
+		});
+		const shown = async (action: string) => {
+			setStatus.mockClear();
+			await h.status(ctx, action);
+			return setStatus.mock.calls.map(([, text]) => text);
+		};
+		for (const action of ["status", "refresh", "explain new"]) {
+			expect(await shown(action), action).toEqual([undefined, INSPECTOR_UNAVAILABLE]);
+		}
+		expect(await shown("explain nope")).toEqual([undefined, "subscription-router: unknown profile 'nope'"]);
+		get.mockRejectedValueOnce(new Error("offline\nstack line"));
+		expect(await shown("refresh")).toEqual([undefined, REFRESH_FAILED]);
+		let finish: (error: Error) => void = () => {};
+		get.mockImplementationOnce(() => new Promise((_resolve, reject) => (finish = reject)));
+		const stale = h.status(ctx, "refresh");
+		await shown("status");
+		setStatus.mockClear();
+		finish(new Error("late"));
+		await stale;
+		let resolve: (snapshot: UsageSnapshot) => void = () => {};
+		get.mockImplementationOnce(() => new Promise((done) => (resolve = done)));
+		const old = h.status(ctx, "refresh");
+		await shown("explain nope");
+		setStatus.mockClear();
+		resolve({ provider: "anthropic", status: "available", windows: [], retrievedAt: T0, expiresAt: T0 + 60_000 });
+		await old;
+		expect(setStatus).not.toHaveBeenCalled();
+		expect(notify).not.toHaveBeenCalled();
+	});
+
 	it("opens exact reports, updates refresh, and ignores superseded completions", async () => {
 		const profile: Profile = { id: "new", name: "New", chain: [{ provider: "anthropic", id: "sonnet" }] };
 		const h = await harness(false, [profile]);
@@ -263,7 +313,7 @@ describe("router inspector", () => {
 		await h.status(ctx, "explain");
 		await h.status(ctx, "bogus");
 		await h.status(ctx, "refresh");
-		expect(setStatus.mock.calls.filter(([, message]) => message === "Router inspector failed to open")).toHaveLength(3);
+		expect(setStatus.mock.calls.filter(([, message]) => message === INSPECTOR_UNAVAILABLE)).toHaveLength(3);
 		expect(setStatus).toHaveBeenCalledWith(
 			"subscription-router-inspector",
 			"subscription-router: expected explain <profile> [--json]",
@@ -304,8 +354,11 @@ describe("router inspector", () => {
 		await h.status(ctx, "refresh");
 		const staleFailure = fail;
 		await h.status(ctx, "status");
+		const staleStatus = fail;
+		await h.status(ctx, "explain new");
 		setStatus.mockClear();
 		staleFailure();
+		staleStatus();
 		expect(setStatus).not.toHaveBeenCalled();
 	});
 
@@ -370,7 +423,7 @@ describe("router inspector", () => {
 		expect(notify).not.toHaveBeenCalled();
 		expect(setStatus).toHaveBeenLastCalledWith(
 			"subscription-router-inspector",
-			fetchFails ? "subscription-router: refresh failed: boom" : "Router inspector failed to open",
+			fetchFails ? REFRESH_FAILED : INSPECTOR_UNAVAILABLE,
 		);
 	});
 

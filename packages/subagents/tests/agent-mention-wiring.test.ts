@@ -30,6 +30,7 @@ import { NOTIFICATION_HOLD_MS } from "../src/completion-outbox.ts";
 import subagentsExtension from "../src/index.ts";
 import { runMentionClone } from "../src/mention-clone.ts";
 import { bootPi, ctx, flush, type Hermetic, hermeticDir, startSession, textOf } from "./fixtures/boot-extension.ts";
+import { OWNED_TRANSCRIPT } from "./fixtures/writer-claim.ts";
 
 let hermetic: Hermetic | undefined;
 /** The most recently booted extension, so teardown runs even when a test throws. */
@@ -1059,7 +1060,7 @@ describe("resuming an evicted agent by name", () => {
 		await vi.advanceTimersByTimeAsync(NOTIFICATION_HOLD_MS);
 		const record = manager.getRecord(id);
 		record.sessionFile = sessionPath();
-		writeFileSync(record.sessionFile, "");
+		writeFileSync(record.sessionFile, OWNED_TRANSCRIPT);
 		// Read, which is what the 10-minute window applies to; an unread record is kept for 60.
 		record.resultConsumed = true;
 		record.completedAt = record.consumedAt = Date.now() - 11 * 60_000;

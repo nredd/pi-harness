@@ -42,6 +42,7 @@ import {
 } from "./explain.ts";
 import { isProviderDenied, parseAllowanceExhaustion } from "./failure.ts";
 import { automaticProfiles, resolveFamilies, subscriptionOAuthProviders } from "./families.ts";
+import { type InspectorReport, openInspector } from "./inspector-client.ts";
 import { parseAdmitRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
 import {
@@ -53,8 +54,7 @@ import {
 	type RouteEnv,
 	Router,
 } from "./router.ts";
-import { closeRouterInspector, openRouterInspector as openInspector } from "./router-inspector.ts";
-import { providerRows, type RouterSection, relativeReset, renderRouterSections } from "./status-view.ts";
+import { cooldownRows, providerRows, type RouterSection, relativeReset, renderRouterSections } from "./status-view.ts";
 import {
 	collectorIdFor,
 	type RegistryContext,
@@ -83,6 +83,11 @@ const RPC_ADMIT = "router:rpc:admit";
 const RPC_USAGE = "router:rpc:usage";
 const EVENT_OUTCOME = "router:outcome";
 const EVENT_SUBAGENTS_READY = "subagents:ready";
+const REPORT_STATUS_KEY = "subscription-router-inspector";
+/** Shown when no session-kit inspector claims a TUI report, or the one that did fails to mount. */
+const INSPECTOR_UNAVAILABLE = "Router report unavailable: the session-kit inspector did not open";
+/** The TUI status for a failed refresh; the exception text may be long or span lines. */
+const REFRESH_FAILED = "Router usage refresh failed";
 const ROUTER_SUBCOMMANDS = ["status", "explain", "refresh", "reset"] as const;
 const PROMPT_SECTION = "subscription_usage";
 const USAGE_GUIDANCE =
@@ -687,7 +692,6 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		});
 
 		pi.on("session_shutdown", async () => {
-			closeRouterInspector(pi);
 			stopReporting?.();
 			stopReporting = undefined;
 			await state.view?.flush();
@@ -760,16 +764,29 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				const epoch = {};
 				reportEpochs.set(session, epoch);
 				refreshTiers(ctx);
+				const tui = ctx.mode === "tui";
+				if (tui) ctx.ui.setStatus(REPORT_STATUS_KEY, undefined);
+				const superseded = (): boolean => reportEpochs.get(session) !== epoch;
+				/** Without an inspector: a short status in the TUI, never chat; the full notice elsewhere. */
+				const fallback = (
+					body: string,
+					level: "info" | "error",
+					status = level === "error" ? body : INSPECTOR_UNAVAILABLE,
+				): void => {
+					if (tui) ctx.ui.setStatus(REPORT_STATUS_KEY, status);
+					else ctx.ui.notify(body, level);
+				};
+				const deliver = (report: InspectorReport, level: "info" | "error", body = report.body): void => {
+					const handle = openInspector(pi, ctx, report);
+					if (!handle) fallback(body, level);
+					else
+						handle.onFailure?.(() => {
+							if (!superseded()) fallback(body, level);
+						});
+				};
 				const action = args.trim() || "status";
 				if (action.split(/\s+/)[0] === "explain") {
-					const explainError = (message: string): void => {
-						if (ctx.mode !== "tui") {
-							ctx.ui.notify(message, "error");
-							return;
-						}
-						const inspector = openInspector(pi, ctx, { title: "Router explain", body: message });
-						inspector?.onFailure?.(() => ctx.ui.setStatus("subscription-router-inspector", message));
-					};
+					const explainError = (body: string): void => deliver({ title: "Router explain", body }, "error");
 					const [, rawId, ...flags] = action.split(/\s+/);
 					if (!rawId || flags.length > 1 || (flags.length === 1 && flags[0] !== "--json")) {
 						explainError("subscription-router: expected explain <profile> [--json]");
@@ -803,12 +820,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 									},
 									{ title: "DETAILS", lines: [json] },
 								]);
-					const inspector = openInspector(pi, ctx, { title: `Router explain ${id}`, ...presentation });
-					if (inspector)
-						inspector.onFailure?.(() =>
-							ctx.ui.setStatus("subscription-router-inspector", "Router inspector failed to open"),
-						);
-					else ctx.ui.notify(body, "info");
+					deliver({ title: `Router explain ${id}`, ...presentation }, "info", body);
 					return;
 				}
 				if (action === "reset") {
@@ -825,31 +837,29 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				}
 				if (action !== "status" && action !== "refresh") {
 					const body = `subscription-router: unknown action "${action}" (status, explain <profile> [--json], refresh, reset)`;
-					if (ctx.mode === "tui") {
-						const inspector = openInspector(pi, ctx, { title: "Router", body });
-						inspector?.onFailure?.(() => ctx.ui.setStatus("subscription-router-inspector", body));
-					} else ctx.ui.notify(body, "error");
+					deliver({ title: "Router", body }, "error");
 					return;
 				}
 				const providers = sessionProviders(ctx, profiles, collectors);
 				const handle =
 					action === "refresh"
-						? openInspector(pi, ctx, { title: "Router refresh", body: "Refreshing usage...", tabs: [] })
+						? openInspector(pi, ctx, { title: "Router refresh", body: "Refreshing usage..." })
 						: undefined;
 				let mountFailed = false;
-				let finalReport: { body: string; level: "info" | "error" } | undefined;
+				let showFallback: (() => void) | undefined;
 				handle?.onFailure?.(() => {
-					if (reportEpochs.get(session) !== epoch) return;
+					if (superseded()) return;
 					mountFailed = true;
-					if (ctx.mode === "tui")
-						ctx.ui.setStatus(
-							"subscription-router-inspector",
-							finalReport?.level === "error" ? finalReport.body : "Router inspector failed to open",
-						);
-					if (ctx.mode !== "tui" && finalReport) {
-						ctx.ui.notify(finalReport.body, finalReport.level);
-					}
+					showFallback?.();
 				});
+				const completeRefresh = (
+					content: Omit<InspectorReport, "title">,
+					...notice: Parameters<typeof fallback>
+				): void => {
+					showFallback = () => fallback(...notice);
+					if (handle && !mountFailed) handle.update(content);
+					else showFallback();
+				};
 				let snapshots: UsageSnapshot[];
 				try {
 					snapshots =
@@ -860,27 +870,28 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 									return snapshot ? [snapshot] : [];
 								});
 				} catch (error) {
-					if (!handle) throw error;
-					if (reportEpochs.get(session) === epoch) {
-						const body = `subscription-router: refresh failed: ${error instanceof Error ? error.message : String(error)}`;
-						finalReport = { body, level: "error" };
-						if (mountFailed) {
-							if (ctx.mode === "tui") ctx.ui.setStatus("subscription-router-inspector", body);
-							else ctx.ui.notify(body, "error");
-						} else handle.update({ body, copyText: body });
-					}
+					if (!handle && !tui) throw error;
+					if (superseded()) return;
+					const body = `subscription-router: refresh failed: ${error instanceof Error ? error.message : String(error)}`;
+					completeRefresh({ body, copyText: body }, body, "error", REFRESH_FAILED);
 					return;
 				}
-				if (handle && reportEpochs.get(session) !== epoch) return;
+				if ((handle || tui) && superseded()) return;
 				const env = routeEnv(ctx, declarations);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
 				const notices = collectors.notices(allSessionProviders(ctx, profiles));
 				// With every collector off a refresh would read nothing, so do not suggest one.
-				const rows = notices.length && !providers.length ? ["No measured providers."] : providerRows(snapshots, now());
-				const providerSections: RouterSection[] = [{ title: "PROVIDERS", lines: rows }];
+				const noneMeasured = notices.length > 0 && providers.length === 0;
+				const sections: RouterSection[] = [
+					{
+						title: "PROVIDERS",
+						tab: "Providers",
+						lines: noneMeasured ? ["No measured providers."] : providerRows(snapshots, now()),
+						copyLines: noneMeasured ? ["No measured providers."] : providerRows(snapshots),
+					},
+				];
 				lines.push(...notices);
-				if (notices.length) providerSections.push({ title: "CONSUMER COLLECTORS", lines: notices });
-				const forecastSections: RouterSection[] = [];
+				if (notices.length) sections.push({ title: "CONSUMER COLLECTORS", tab: "Providers", lines: notices });
 				// A subscription that states no limit: what the ledger learned from its refusals, or only what it was sent.
 				const subOAuth = subscriptionOAuthProviders(ctx.modelRegistry);
 				const learning = new Map<string, string>();
@@ -894,7 +905,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					learning.set(group, `${provider}: ${text}`);
 				}
 				lines.push(...learning.values());
-				if (learning.size) providerSections.push({ title: "LEARNED USAGE", lines: [...learning.values()] });
+				if (learning.size) sections.push({ title: "LEARNED USAGE", tab: "Providers", lines: [...learning.values()] });
 				const deniedProviders = [...allSessionProviders(ctx, profiles)]
 					.sort()
 					.filter((provider) => tracker.isDenied(provider));
@@ -911,34 +922,17 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				}
 				const activeCooldowns = [...mergedCooldowns.entries()]
 					.sort(([a], [b]) => a.localeCompare(b))
-					.map(([provider, resetAt]) => ({ provider, ...(resetAt !== undefined ? { resetAt } : {}) }));
-				if (activeCooldowns.length > 0) {
-					lines.push(
-						"active cooldowns:",
-						...activeCooldowns.map(
-							({ provider, resetAt }) =>
-								`  ${provider}: ${resetAt === undefined ? "default cooldown" : `until ${isoSeconds(resetAt)}`}`,
-						),
-					);
-				}
-				const absoluteCooldownRows = [
-					...deniedProviders.map((provider) => `${provider}: denied · explicit reset required`),
-					...activeCooldowns.map(
-						({ provider, resetAt }) =>
-							`${provider}: ${resetAt === undefined ? "default cooldown" : `until ${isoSeconds(resetAt)}`}`,
-					),
-					...(deniedProviders.length || activeCooldowns.length ? [] : ["None"]),
-				];
-				providerSections.push({
+					.map(([provider, resetAt]) => ({ provider, resetAt }));
+				const absoluteCooldowns = cooldownRows(activeCooldowns, (resetAt) => `until ${isoSeconds(resetAt)}`);
+				if (absoluteCooldowns.length > 0)
+					lines.push("active cooldowns:", ...absoluteCooldowns.map((row) => `  ${row}`));
+				const denials = deniedProviders.map((provider) => `${provider}: denied · explicit reset required`);
+				const none = denials.length || activeCooldowns.length ? [] : ["None"];
+				sections.push({
 					title: "DENIALS & COOLDOWNS",
-					lines: [
-						...deniedProviders.map((provider) => `${provider}: denied · explicit reset required`),
-						...activeCooldowns.map(
-							({ provider, resetAt }) =>
-								`${provider}: ${resetAt === undefined ? "default cooldown" : relativeReset(resetAt, activeAt)}`,
-						),
-						...(deniedProviders.length || activeCooldowns.length ? [] : ["None"]),
-					],
+					tab: "Providers",
+					lines: [...denials, ...cooldownRows(activeCooldowns, (resetAt) => relativeReset(resetAt, activeAt)), ...none],
+					copyLines: [...denials, ...absoluteCooldowns, ...none],
 				});
 				const profileStart = lines.length;
 				for (const profile of profiles) {
@@ -948,7 +942,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					}
 					lines.push(...formatProfile(router.decide(profile, env)));
 				}
-				forecastSections.push({ title: "PROFILE FORECASTS", lines: lines.slice(profileStart) });
+				sections.push({ title: "PROFILE FORECASTS", tab: "Forecast", lines: lines.slice(profileStart) });
 				const sessionStart = lines.length;
 				// The profile lines above forecast a NEW session. A session that already has a response keeps its
 				// model across continuations and within the switch margin, so say where ITS next request goes (#1861).
@@ -963,8 +957,9 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						}),
 					);
 				}
-				forecastSections.push({
+				sections.push({
 					title: "THIS SESSION",
+					tab: "Forecast",
 					lines: lines.length > sessionStart ? lines.slice(sessionStart) : ["No previous router response"],
 				});
 				const own = sessionDecisions(ctx.sessionManager).recent;
@@ -972,52 +967,15 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				if (decisions.length > 0) {
 					lines.push("last decisions (newest last):", ...decisions.map(formatDecision));
 				}
-				const decisionSections: RouterSection[] = [
-					{
-						title: "LAST DECISIONS",
-						lines: decisions.length ? decisions.map(formatDecision) : ["None yet"],
-					},
-				];
-				const sections = [...providerSections, ...forecastSections, ...decisionSections];
+				sections.push({
+					title: "LAST DECISIONS",
+					tab: "Decisions",
+					lines: decisions.length ? decisions.map(formatDecision) : ["None yet"],
+				});
 				const body = lines.join("\n");
-				const presentation =
-					ctx.mode === "tui"
-						? {
-								...renderRouterSections(ctx.ui.theme, sections),
-								copyText: renderRouterSections(ctx.ui.theme, [
-									{ title: "PROVIDERS", lines: providerRows(snapshots) },
-									...providerSections.slice(1, -1),
-									{ title: "DENIALS & COOLDOWNS", lines: absoluteCooldownRows },
-									...forecastSections,
-									...decisionSections,
-								]).copyText,
-								tabs: [
-									{
-										label: "Providers",
-										body: renderRouterSections(ctx.ui.theme, providerSections).body,
-									},
-									{
-										label: "Forecast",
-										body: renderRouterSections(ctx.ui.theme, forecastSections).body,
-									},
-									{
-										label: "Decisions",
-										body: renderRouterSections(ctx.ui.theme, decisionSections).body,
-									},
-								],
-							}
-						: { body, copyText: body };
-				finalReport = { body, level: "info" };
-				if (handle && !mountFailed) handle.update(presentation);
-				else if (!(action === "refresh" && ctx.mode === "tui")) {
-					const inspector =
-						action === "refresh" ? undefined : openInspector(pi, ctx, { title: "Router status", ...presentation });
-					if (inspector)
-						inspector.onFailure?.(() =>
-							ctx.ui.setStatus("subscription-router-inspector", "Router inspector failed to open"),
-						);
-					else ctx.ui.notify(body, "info");
-				}
+				const presentation = tui ? renderRouterSections(ctx.ui.theme, sections) : { body, copyText: body };
+				if (action === "refresh") completeRefresh(presentation, body, "info");
+				else deliver({ title: "Router status", ...presentation }, "info", body);
 			},
 		});
 

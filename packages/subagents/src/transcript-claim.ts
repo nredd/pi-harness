@@ -3,8 +3,8 @@
  *
  * A claim is a small file beside the transcript, published atomically with an
  * exclusive `link` (or, on a volume without hard links, an exclusive create),
- * that names the writing process (pid, host, PID domain, platform-specific
- * start identity, and a per-claim token). Both fresh publication and stale
+ * that names the writing process (pid, host, PID domain, Linux start time and
+ * time namespace, and a per-claim token). Both fresh publication and stale
  * takeover serialize under `<transcript>.writer.takeover`, so a split rename
  * cannot expose a vacant claim path to a concurrent publisher.
  *
@@ -14,7 +14,7 @@
  * foreign writes. A claim or takeover lock left by a crash is taken over or
  * retired only on a local Linux or macOS filesystem when its holder is
  * verifiably gone: same host, same verified PID domain, and either
- * `kill(pid, 0)` reports `ESRCH` or the platform's start identity proves PID
+ * `kill(pid, 0)` reports `ESRCH` or, on Linux only, the start time proves PID
  * reuse. Anything else refuses the run: in doubt, nobody writes.
  */
 import { execFileSync } from "node:child_process";
@@ -103,7 +103,6 @@ interface ClaimHolder {
 	domain: string | undefined;
 	timeNs: string | undefined;
 	startTime: string | undefined;
-	darwinStartTime: string | undefined;
 }
 
 /** Whether `value` is a canonical unsigned base-10 integer (no sign, whitespace, or leading zeros). */
@@ -275,10 +274,6 @@ export const claimHost = {
 			? `${DARWIN_DOMAIN_PREFIX}${uuid.toLowerCase()}`
 			: undefined;
 	},
-	darwinStartTime(pid: number): string | undefined {
-		const start = probeDarwin("/bin/ps", ["-o", "lstart=", "-p", String(pid)])?.trim();
-		return start !== undefined && validDarwinStartTime(start) ? start : undefined;
-	},
 	reuseIdentity: (): ProcReuseIdentity | undefined =>
 		procReuseIdentityOf(claimHost.platform, process.pid, readlinkSync, readFileSync),
 	processStartTime: (pid: number): ProcReuseIdentity | undefined =>
@@ -424,6 +419,7 @@ function parseHolder(raw: string): ClaimHolder | undefined {
 		) {
 			return undefined;
 		}
+		// No longer written or used as identity, but a malformed value still marks a damaged claim.
 		if (
 			value.darwinStartTime !== undefined &&
 			(typeof value.darwinStartTime !== "string" || !validDarwinStartTime(value.darwinStartTime))
@@ -436,7 +432,6 @@ function parseHolder(raw: string): ClaimHolder | undefined {
 			domain: value.domain,
 			timeNs: value.timeNs,
 			startTime: value.startTime,
-			darwinStartTime: value.darwinStartTime,
 		};
 	} catch {
 		// Malformed: reported as unreadable below.
@@ -454,36 +449,19 @@ function processAlive(pid: number): boolean {
 	}
 }
 
-/** Whether a live PID in the same verified domain is provably a reused PID. */
+/** Whether a live PID in the same verified Linux domain and time namespace is provably a reused PID. */
 function isReusedPid(holder: ClaimHolder, domain: string | undefined): boolean {
 	if (domain === undefined || holder.domain !== domain) return false;
-	if (domain.startsWith(DARWIN_DOMAIN_PREFIX)) {
-		if (holder.darwinStartTime === undefined) return false;
-		const start = claimHost.darwinStartTime(holder.pid);
-		return start !== undefined && start !== holder.darwinStartTime;
-	}
 	if (holder.timeNs === undefined || holder.startTime === undefined) return false;
 	const current = holder.pid === process.pid ? claimHost.reuseIdentity() : claimHost.processStartTime(holder.pid);
 	return current !== undefined && current.timeNs === holder.timeNs && current.startTime !== holder.startTime;
-}
-
-interface ClaimantIdentity {
-	domain: string | undefined;
-	darwinStartTime: string | undefined;
-}
-
-/** Sample this process's identity for one claim attempt. */
-function claimantIdentity(): ClaimantIdentity {
-	const domain = claimHost.pidDomain();
-	const darwinStartTime = domain?.startsWith(DARWIN_DOMAIN_PREFIX) ? claimHost.darwinStartTime(process.pid) : undefined;
-	return { domain, darwinStartTime };
 }
 
 /** Why `raw` still holds the transcript, or undefined when its holder is verifiably gone. */
 function holderReason(
 	raw: string,
 	claimPath: string,
-	claimant: ClaimantIdentity = claimantIdentity(),
+	domain: string | undefined = claimHost.pidDomain(),
 ): string | undefined {
 	const holder = parseHolder(raw);
 	if (holder === undefined) return `unreadable writer claim; remove ${claimPath} once no pi process writes it`;
@@ -491,7 +469,6 @@ function holderReason(
 		return `writer claim held by pid ${holder.pid} on host ${holder.host}; remove ${claimPath} once it has exited`;
 	}
 	// A pid from another PID namespace or boot says nothing about this one's.
-	const { domain } = claimant;
 	if (domain !== undefined && holder.domain !== undefined && holder.domain !== domain) {
 		return `writer claim held by pid ${holder.pid} in another PID namespace or boot; remove ${claimPath} once it has exited`;
 	}
@@ -504,9 +481,6 @@ function holderReason(
 	}
 	const dir = dirname(claimPath);
 	if (domain.startsWith(DARWIN_DOMAIN_PREFIX)) {
-		if (holder.darwinStartTime === undefined || claimant.darwinStartTime === undefined) {
-			return `writer claim held by exited pid ${holder.pid} with an unverified macOS start time (automatic takeover refused); remove ${claimPath} once it has exited`;
-		}
 		if (!darwinLocalFilesystem(dir)) {
 			return `writer claim held by exited pid ${holder.pid} on a non-local or unverified filesystem (automatic takeover refused); remove ${claimPath} once it has exited`;
 		}
@@ -548,7 +522,7 @@ function retireTag(raw: string): string {
  * safely under a per-lock-body retire lock and replaced atomically, so two
  * rescuers cannot race and a newly acquired live lock is never overwritten.
  */
-function acquireLock(lockPath: string, body: string, file: string, claimant: ClaimantIdentity): void {
+function acquireLock(lockPath: string, body: string, file: string, domain: string | undefined): void {
 	if (createExclusive(lockPath, body)) return;
 	const held = readClaim(lockPath);
 	if (held === undefined) {
@@ -556,7 +530,7 @@ function acquireLock(lockPath: string, body: string, file: string, claimant: Cla
 		throw takeoverRefusal(lockPath, file);
 	}
 	// A live holder is plain contention: name it as `claimTranscript` names any holder.
-	const reason = holderReason(held, lockPath, claimant);
+	const reason = holderReason(held, lockPath, domain);
 	if (reason !== undefined) throw new Error(inUse(reason, file));
 	const retirePath = `${lockPath}${RETIRE_SUFFIX}.${retireTag(held)}`;
 	if (!createExclusive(retirePath, body)) throw takeoverRefusal(lockPath, file);
@@ -604,16 +578,16 @@ export function claimTranscript(file: string): TranscriptClaim {
 	}
 	const claimPath = `${canonical}${WRITER_CLAIM_SUFFIX}`;
 	const lockPath = `${claimPath}${TAKEOVER_SUFFIX}`;
-	const claimant = claimantIdentity();
+	const domain = claimHost.pidDomain();
 	const reuse = claimHost.reuseIdentity();
 	const body = JSON.stringify({
 		pid: process.pid,
 		host: hostname(),
-		...claimant,
+		domain,
 		...(reuse !== undefined ? { timeNs: reuse.timeNs, startTime: reuse.startTime } : {}),
 		token: randomUUID(),
 	});
-	acquireLock(lockPath, body, file, claimant);
+	acquireLock(lockPath, body, file, domain);
 	try {
 		if (!createExclusive(claimPath, body)) {
 			const held = readClaim(claimPath);
@@ -623,7 +597,7 @@ export function claimTranscript(file: string): TranscriptClaim {
 					throw new Error(`child session was claimed by another process; retry: ${file}`);
 				}
 			} else {
-				const reason = holderReason(held, claimPath, claimant);
+				const reason = holderReason(held, claimPath, domain);
 				if (reason !== undefined) throw new Error(inUse(reason, file));
 				// Keep the path occupied while holding `lockPath`: neither a concurrent
 				// fresh publisher nor another taker can enter until `lockPath` releases.

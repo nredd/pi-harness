@@ -29,6 +29,7 @@ import {
 import { setAgentModels } from "../src/model-resolver.ts";
 import { bootPi } from "./fixtures/boot-extension.ts";
 import subagentsExtension from "./fixtures/home-extension.ts";
+import { OWNED_TRANSCRIPT } from "./fixtures/writer-claim.ts";
 
 function ctx(sessionFile: string | undefined) {
 	return {
@@ -498,7 +499,7 @@ describe("session switch with a running background agent", () => {
 
 	it("steer after a detached finish reopens the survivor's saved session (#330)", async () => {
 		const saved = join(tmpDir, "survivor-session.jsonl");
-		writeFileSync(saved, "");
+		writeFileSync(saved, OWNED_TRANSCRIPT);
 		const first = bootPi();
 		subagentsExtension(first.pi);
 		await first.lifecycle.get("session_start")!({ type: "session_start" }, ctx(sessionFile));
@@ -600,7 +601,7 @@ describe("session switch with a running background agent", () => {
 
 	it("says why when a delivered survivor's name already belongs to another conversation (#330)", async () => {
 		const saved = join(tmpDir, "named-session.jsonl");
-		writeFileSync(saved, "");
+		writeFileSync(saved, OWNED_TRANSCRIPT);
 		const result = (id: string) => ({
 			id,
 			content: `<task-notification>${id}</task-notification>`,
@@ -624,7 +625,7 @@ describe("session switch with a running background agent", () => {
 
 	it("names the session to reopen when the per-session tombstone bound dropped a conversation (#372)", async () => {
 		const saved = join(tmpDir, "bound-session.jsonl");
-		writeFileSync(saved, "");
+		writeFileSync(saved, OWNED_TRANSCRIPT);
 		const mk = (i: number) => ({
 			id: `b${i}`,
 			handle: `bound-${i}`,
@@ -758,7 +759,7 @@ describe("session switch with a running background agent", () => {
 	it("a held notice's agent with a saved session reopens on steer after the switch (#330)", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		const saved = join(tmpDir, "held-session.jsonl");
-		writeFileSync(saved, "");
+		writeFileSync(saved, OWNED_TRANSCRIPT);
 		const first = bootPi();
 		subagentsExtension(first.pi);
 		const parent = ctx(sessionFile);

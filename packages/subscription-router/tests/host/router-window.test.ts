@@ -1,3 +1,4 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -6,10 +7,54 @@ import { register } from "../../../session-kit/src/inspector/index.ts";
 import { registerCollector } from "../../src/collectors.ts";
 import { AllowanceCooldown, ProviderDenialLatch } from "../../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../../src/index.ts";
+import { UsageService } from "../../src/usage.ts";
 import { CachedUsage, Clock } from "../fixtures/router.ts";
 
+test("consumer collector notice appears in the Providers tab and copied report", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("router-window-", onTestFinished);
+	const faux = registerFauxProvider({ provider: "anthropic", models: [{ id: "model" }] });
+	onTestFinished(() => faux.unregister());
+	const fetch = vi.fn();
+	const usage = new UsageService({ fetch, now: Date.now, getAccessToken: async () => "synthetic" });
+	const profiles = [{ id: "sample", name: "Sample", chain: [{ provider: "anthropic", id: "model" }] }];
+	const copy = vi.fn().mockResolvedValue(undefined);
+	const host = await createInteractiveHarness({
+		cwd: root,
+		columns: 80,
+		fauxProvider: faux,
+		extensionFactories: [
+			(pi: ExtensionAPI) => register(pi, copy),
+			createSubscriptionRouter({ config: { ok: true, profiles }, usage }),
+		],
+	});
+	try {
+		vi.spyOn(host.harness.session.modelRuntime, "isUsingOAuth").mockReturnValue(true);
+		const pending = host.submit("/router refresh");
+		await vi.waitFor(async () => {
+			await host.settle();
+			expect(host.viewport().join("\n")).toContain("CONSUMER COLLECTORS");
+		});
+		const screen = host.viewport().join("\n");
+		expect(screen).toContain("No measured providers.");
+		expect(screen).toContain("quota collector off");
+		host.input("y");
+		await vi.waitFor(() => expect(copy).toHaveBeenCalledOnce());
+		const copied = copy.mock.calls[0]?.[0] as string;
+		expect(copied).toContain("PROVIDERS\nNo measured providers.");
+		expect(copied).toContain("CONSUMER COLLECTORS\nanthropic: quota collector off");
+		expect(copied).not.toContain("Use /router refresh");
+		expect(fetch).not.toHaveBeenCalled();
+		host.input("\x1b");
+		await pending;
+	} finally {
+		await host.dispose();
+	}
+});
+
 for (const shared of [true, false]) {
-	test(`router transient window ${shared ? "shared" : "standalone"}`, async ({ onTestFinished }) => {
+	test(`router transient window ${shared ? "with" : "without"} the session-kit inspector`, async ({
+		onTestFinished,
+	}) => {
 		const root = makeTestTempDir("router-window-", onTestFinished);
 		for (const provider of ["sample-a", "sample-b", "sample-c"])
 			onTestFinished(registerCollector({ provider, kind: "custom", read: async () => ({ windows: [] }) }));
@@ -41,7 +86,7 @@ for (const shared of [true, false]) {
 			columns: 80,
 			fauxProvider: faux,
 			extensionFactories: [
-				...(shared ? [(pi: Parameters<typeof register>[0]) => register(pi, copy)] : []),
+				...(shared ? [(pi: ExtensionAPI) => register(pi, copy)] : []),
 				createSubscriptionRouter({ config: { ok: true, profiles }, usage, tracker, cooldowns, now: clock.now }),
 			],
 		});
@@ -59,6 +104,19 @@ for (const shared of [true, false]) {
 			await session.setModel(virtual);
 			host.harness.setResponses([fauxAssistantMessage("Synthetic answer")]);
 			await session.prompt("Synthetic request");
+			if (!shared) {
+				for (const command of ["status", "refresh", "explain sample"]) {
+					await host.submit(`/router ${command}`);
+					await host.settle();
+					const screen = host.viewport().join("\n");
+					expect(screen, command).toContain("Router report unavailable");
+					expect(screen, command).not.toContain("router/sample ->");
+				}
+				await host.submit("/router explain nope");
+				await host.settle();
+				expect(host.viewport().join("\n")).toContain("unknown profile 'nope'");
+				return;
+			}
 			const pending = host.submit("/router status");
 			await vi.waitFor(async () => {
 				await host.settle();
@@ -74,27 +132,21 @@ for (const shared of [true, false]) {
 			expect(screen80).toContain("Decisions");
 			expect(screen80).toContain("DENIALS & COOLDOWNS");
 			expect(screen80).toContain("sample-c: in 3h");
-			console.log(`ROUTER_${shared ? "SHARED" : "STANDALONE"}_80\n${screen80}`);
 			host.resize(40, 40);
 			await host.settle();
-			console.log(`ROUTER_${shared ? "SHARED" : "STANDALONE"}_40\n${host.viewport().join("\n")}`);
 			host.input("\t");
 			await host.settle();
 			expect(host.viewport().join("\n")).toContain("THIS SESSION");
-			console.log(`ROUTER_${shared ? "SHARED" : "STANDALONE"}_FORECAST_40\n${host.viewport().join("\n")}`);
 			host.input("\t");
 			await host.settle();
 			expect(host.viewport().join("\n")).toContain("LAST DECISIONS");
-			console.log(`ROUTER_${shared ? "SHARED" : "STANDALONE"}_DECISIONS_40\n${host.viewport().join("\n")}`);
-			if (shared) {
-				host.input("y");
-				await vi.waitFor(() => expect(copy).toHaveBeenCalledOnce());
-				const copied = copy.mock.calls[0]?.[0] as string;
-				expect(copied).toContain("2030-01-01T01:00:00Z");
-				expect(copied).toContain("sample-c: until 2030-01-01T03:00:00Z");
-				expect(copied).toContain("PROFILE FORECASTS");
-				expect(copied).toContain("LAST DECISIONS");
-			}
+			host.input("y");
+			await vi.waitFor(() => expect(copy).toHaveBeenCalledOnce());
+			const copied = copy.mock.calls[0]?.[0] as string;
+			expect(copied).toContain("2030-01-01T01:00:00Z");
+			expect(copied).toContain("sample-c: until 2030-01-01T03:00:00Z");
+			expect(copied).toContain("PROFILE FORECASTS");
+			expect(copied).toContain("LAST DECISIONS");
 			host.input("\x1b");
 			await pending;
 			await host.settle();
