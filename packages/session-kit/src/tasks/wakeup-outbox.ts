@@ -204,7 +204,11 @@ export class WakeupOutbox {
 			this.reportUndelivered([snapshot], "session closed or replaced");
 			return;
 		}
-		this.onNotice?.(snapshot);
+		try {
+			this.onNotice?.(snapshot);
+		} catch (error) {
+			this.emitDiagnostic(`pi-session-kit: wakeup timer cancellation failed: ${String(error)}`);
+		}
 		if (bindingVersion !== this.bindingVersion) {
 			this.reportUndelivered([snapshot], "session closed or replaced");
 			return;

@@ -115,6 +115,16 @@ function isNotificationDetails(value: unknown, allowOthers = true): value is Not
 	return true;
 }
 
+/** Derive TUI-only stopper metadata from retained notification content. */
+export function deriveStoppedByFromContent(content: unknown, id: string): AgentRecord["stoppedBy"] | undefined {
+	if (typeof content !== "string") return undefined;
+	const marker = `<task-id>${id}</task-id>`;
+	const start = content.indexOf(marker);
+	const end = start >= 0 ? content.indexOf("</task-notification>", start) : -1;
+	const segment = start >= 0 ? content.slice(start, end >= 0 ? end : undefined) : content;
+	return segment.includes("stopped by the parent with stop_subagent") ? "parent" : undefined;
+}
+
 /** Recover missing presentation entries for hidden notices retained by compaction. */
 export function missingCompletionEntries(entries: readonly SessionEntry[]): CompletionEntryData[] {
 	const presented = new Set<string>();
@@ -130,7 +140,9 @@ export function missingCompletionEntries(entries: readonly SessionEntry[]): Comp
 		if (!isNotificationDetails(details)) continue;
 		const id = (details as NotificationDetails & { presentationId?: unknown }).presentationId;
 		if (typeof id !== "string") continue;
-		for (const completion of completionEntries(id, details)) {
+		for (const completion of completionEntries(id, details, (agentId) =>
+			deriveStoppedByFromContent(entry.content, agentId),
+		)) {
 			const key = `${id}\0${completion.agentId}`;
 			if (!presented.has(key)) {
 				presented.add(key);

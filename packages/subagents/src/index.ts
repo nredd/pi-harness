@@ -96,6 +96,7 @@ import {
 	type CompletionEntryData,
 	CompletionPresentationRouter,
 	completionEntries,
+	deriveStoppedByFromContent,
 	isCompletionEntryData,
 	missingCompletionEntries,
 } from "./completion-entry.ts";
@@ -750,16 +751,6 @@ function isAgentLaunchRetained(ctx: ExtensionContext | undefined, rowKey: string
 		}
 	}
 	return false;
-}
-
-/** Derive TUI stopper metadata from a notification's XML summary without adding fields to JSON/RPC `details`. */
-function deriveStoppedByFromContent(content: unknown, id: string): AgentRecord["stoppedBy"] | undefined {
-	if (typeof content !== "string") return undefined;
-	const marker = `<task-id>${id}</task-id>`;
-	const start = content.indexOf(marker);
-	const end = start >= 0 ? content.indexOf("</task-notification>", start) : -1;
-	const segment = start >= 0 ? content.slice(start, end >= 0 ? end : undefined) : content;
-	return segment.includes("stopped by the parent with stop_subagent") ? "parent" : undefined;
 }
 
 /** Attach derived TUI stopper metadata to a view copy of `NotificationDetails` without mutating the payload. */
@@ -2556,6 +2547,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		syncExternalDeck(ctx);
 		fleet.update();
 	});
+	// Boundary drafts can compact without session_compact; these run after commit.
+	pi.on("turn_start", (_event, ctx) => recoverCompletionPresentation(ctx));
+	pi.on("agent_settled", (_event, ctx) => recoverCompletionPresentation(ctx));
 	/**
 	 * What the Agent tool row reads at render time, so its summary stays live. A reload leaves
 	 * this activation's manager empty while the agents it started keep running in the previous

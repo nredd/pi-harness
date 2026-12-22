@@ -101,6 +101,29 @@ describe("WakeupOutbox", () => {
 		expect(outbox.pendingCount).toBe(0);
 	});
 
+	it("delivers an acknowledged notice when timer cancellation throws", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const diagnostic = vi.fn();
+		const outbox = new WakeupOutbox(
+			{ events: pi.events, sendMessage },
+			{
+				coalesceMs: 0,
+				diagnostic,
+				onNotice: () => {
+					throw new Error("persistence failed");
+				},
+			},
+		);
+		outbox.bind("s1");
+		const handled = vi.fn();
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: makeNotice(), handled });
+		expect(handled).toHaveBeenCalledOnce();
+		expect(sendMessage).toHaveBeenCalledOnce();
+		expect(sendMessage.mock.calls[0]?.[0].content).toContain("finished");
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("persistence failed"));
+	});
+
 	it("owns a snapshot before acknowledging and delivers it despite producer mutation", () => {
 		const { pi } = createRecordingPi();
 		const sendMessage = vi.fn();
