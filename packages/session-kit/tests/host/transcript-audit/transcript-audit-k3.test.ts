@@ -2,7 +2,7 @@ import { deferred } from "@nredd/pi-test-lib/deferred";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, expect, test } from "vitest";
-import { repo, runHeadless, runRpc, seedUsage, tui } from "./transcript-audit-k3-support.ts";
+import { repo, runHeadlessK3 as runHeadless, runRpcK3 as runRpc, seedUsage, tui } from "./transcript-audit-support.ts";
 
 const DIFF = "unique-synthetic-diff-content";
 const STAT = "synthetic-model";

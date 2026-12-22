@@ -7,7 +7,7 @@ import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import { registerMon } from "../../../src/mon/index.ts";
-import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-k2-more-support.ts";
+import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-support.ts";
 
 const WARNING = "/mon requires an interactive terminal";
 const RETRY_NOTICE = "Sampling stopped. Close and reopen to retry.";

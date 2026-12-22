@@ -16,7 +16,7 @@ import {
 	runHeadless,
 	runRpc,
 	spyStderr,
-} from "./transcript-audit-k1-support.ts";
+} from "./transcript-audit-support.ts";
 
 test("monitor root creation failure warns in root, suppresses in child, and stays out of session/request", async ({
 	onTestFinished,

@@ -8,7 +8,7 @@ import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import { register as registerCompaction } from "../../../src/compaction/index.ts";
-import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-k2-more-support.ts";
+import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-support.ts";
 
 test("compaction micro no-op preserves small and recent tool outputs without rewriting context or JSONL", async ({
 	onTestFinished,

@@ -193,13 +193,19 @@ describe("WakeupOutbox", () => {
 		expect(diagnostic).toHaveBeenCalledTimes(4);
 		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("rejected (malformed)"));
 		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("bad-NaN"));
-		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("timestamp=NaN"));
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("timestamp=<invalid>"));
 		// Non-object fields are described without trusting their type.
 		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: { version: 2, senderId: 7, content: { a: 1 } }, handled: vi.fn() });
-		expect(diagnostic).toHaveBeenLastCalledWith(expect.stringContaining("sender=7 kind=undefined"));
+		expect(diagnostic).toHaveBeenLastCalledWith(expect.stringContaining("sender=<invalid> kind=<invalid>"));
+		const circular: { self?: unknown } = {};
+		circular.self = circular;
+		for (const content of [circular, 1n]) {
+			expect(() => pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: { ...makeNotice(), content } })).not.toThrow();
+			expect(diagnostic).toHaveBeenLastCalledWith(expect.stringContaining("\n<invalid>"));
+		}
 		// A non-object notice is still reported.
 		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: "nope" });
-		expect(diagnostic).toHaveBeenCalledTimes(6);
+		expect(diagnostic).toHaveBeenCalledTimes(8);
 		expect(sendMessage).not.toHaveBeenCalled();
 		expect(outbox.pendingCount).toBe(0);
 	});

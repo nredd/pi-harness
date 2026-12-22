@@ -47,8 +47,13 @@ function formatTimestamp(timestamp: number): string {
 /** Describe an unvalidated enqueue payload without trusting any of its fields. */
 function describeRejected(value: unknown): string {
 	const n = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
-	const field = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
-	return `sender=${field(n.senderId)} kind=${field(n.kind)} session=${field(n.sessionId)} timestamp=${String(n.timestamp)}\n${field(n.content)}`;
+	const field = (v: unknown) => (typeof v === "string" ? v : "<invalid>");
+	const kind =
+		n.kind === "command" || n.kind === "monitor" || n.kind === "schedule" || n.kind === "subagent"
+			? n.kind
+			: "<invalid>";
+	const timestamp = isValidTimestamp(n.timestamp) ? String(n.timestamp) : "<invalid>";
+	return `sender=${field(n.senderId)} kind=${kind} session=${field(n.sessionId)} timestamp=${timestamp}\n${field(n.content)}`;
 }
 
 /** Format one or more coalesced wakeup notices into a structured `[Message]` block. */

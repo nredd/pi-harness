@@ -155,6 +155,28 @@ it("repeated open replaces the report and retires the earlier handle", async () 
 	expectClean("progress");
 });
 
+it("ignores invalid updates without changing the report", async () => {
+	const rig = await start();
+	const handle = await open(rig, { title: "Original", body: "original body", copyText: "original copy" });
+	for (const patch of [
+		null,
+		"invalid",
+		{ title: 1, body: "changed" },
+		{ body: null },
+		{ copyText: 1, body: "changed" },
+	]) {
+		expect(() => handle.update(patch as never)).not.toThrow();
+	}
+	await fixture.requireHost().settle();
+	expect(screen()).toContain("Original");
+	expect(screen()).toContain("original body");
+	expect(screen()).not.toContain("changed");
+	await fixture.key("y");
+	expect(rig.copied).toEqual(["original copy"]);
+	handle.close();
+	await handle.closed;
+});
+
 it("copies the unwrapped text, reports copy failure and survives narrow width and resize", async () => {
 	const long = "w".repeat(300);
 	const rig = await start(30, 12, async () => {

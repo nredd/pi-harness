@@ -10,7 +10,7 @@ import { expect, test, vi } from "vitest";
 import { type Clock, realClock } from "../../../src/clock.ts";
 import { defaultConfig, FEATURES } from "../../../src/config.ts";
 import { createSessionKit } from "../../../src/index.ts";
-import { kit, QUESTION, repo, seedUsage, tui } from "./transcript-audit-k3-support.ts";
+import { kitK3 as kit, QUESTION, repo, seedUsage, tui } from "./transcript-audit-support.ts";
 
 function throwingClock(message: string): Clock {
 	return {

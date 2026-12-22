@@ -12,7 +12,7 @@ import { createSessionKit } from "../../src/index.ts";
 it("reports an accepted wakeup lost during a real session switch", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("wakeup-switch-", onTestFinished);
 	const config = defaultConfig();
-	for (const feature of FEATURES) config.features[feature] = feature === "tasks";
+	for (const feature of FEATURES) config.features[feature] = feature === "tasks" || feature === "inspector";
 	let accepted = false;
 	let replacementId = "";
 	let diagnosticsAtReplacement = 0;
@@ -78,9 +78,9 @@ it("reports an accepted wakeup lost during a real session switch", async ({ onTe
 		expect(newEntries).toContain("replacement-context-marker");
 		expect(replacementId).not.toBe("");
 		expect(replacementId).not.toBe(oldSessionId);
-		expect(diagnosticsAtReplacement).toBe(1);
-		expect(bodies).toHaveLength(1);
-		expect(bodies[0]).toContain("accepted-before-switch");
+		expect(diagnosticsAtReplacement).toBe(0);
+		expect(bodies).toHaveLength(0);
+		expect(stderr.mock.calls.flat().join("")).toContain("accepted-before-switch");
 	} finally {
 		await host.dispose();
 		stderr.mockRestore();
