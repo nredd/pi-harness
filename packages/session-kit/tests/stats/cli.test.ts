@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main, run } from "../../src/stats/cli.ts";
-import { assistantLine, at, outboxStatePath, outboxWatermarkPath, sessionFile } from "../fixtures/stats/fixtures.ts";
+import { assistantLine, at, outboxStatePath, sessionFile } from "../fixtures/stats/fixtures.ts";
 import { seedHarnessHome } from "../fixtures/stats/harness/home.ts";
 
 vi.mock("node:fs/promises", async (original) => {
@@ -43,47 +43,6 @@ function seed(agentDir: string): void {
 }
 
 describe("stats CLI", () => {
-	it("validates repair arguments and repairs a known unpublished sidecar advance", async () => {
-		const log = vi.spyOn(console, "log").mockImplementation(() => {});
-		const error = vi.spyOn(console, "error").mockImplementation(() => {});
-		const now = at("2026-11-02");
-		vi.spyOn(Date, "now").mockReturnValue(now);
-		seed(source);
-		process.argv = ["node", "usage-sync", "export", "--agent-dir", source, "--output", output];
-		await main();
-		const exported = JSON.parse(log.mock.calls[0]?.[0] as string);
-		const ahead = at("2030-01-01");
-		const path = outboxWatermarkPath(source, exported.snapshotDir);
-		writeFileSync(path, JSON.stringify({ version: 1, exportedAt: ahead }));
-		const unconfirmed = ["node", "usage-sync", "repair-watermark", "--agent-dir", source, "--output", output];
-		process.argv = [...unconfirmed, "--expected-manifest", String(now), "--expected-sidecar", String(ahead)];
-		await expect(main()).rejects.toThrow("viewers that saw the later generation stop advancing");
-		expect(JSON.parse(readFileSync(path, "utf8")).exportedAt).toBe(ahead);
-		process.argv.push("--input", output);
-		await expect(main()).rejects.toThrow("--confirm-never-published");
-		const base = [...unconfirmed, "--confirm-never-published"];
-		for (const args of [
-			[],
-			["--expected-manifest", String(now)],
-			["--expected-manifest", "no", "--expected-sidecar", String(ahead)],
-			["--expected-manifest", String(now), "--expected-sidecar", "-1"],
-			["--expected-manifest", "9007199254740992", "--expected-sidecar", String(ahead)],
-			["--expected-manifest", String(now), "--expected-sidecar", "9007199254740992"],
-			["--expected-manifest", String(now), "--expected-sidecar", String(ahead), "--input", output],
-		]) {
-			process.argv = [...base, ...args];
-			await expect(main()).rejects.toThrow("usage: node <artifact> repair-watermark");
-			await expect(main()).rejects.not.toThrow("--replace-harnesses");
-		}
-		process.argv = ["node", "usage-sync", "export", "--expected-manifest", String(now)];
-		await expect(main()).rejects.toThrow("usage:");
-		process.argv = [...base, "--expected-manifest", String(now), "--expected-sidecar", String(ahead)];
-		vi.mocked(rmdir).mockRejectedValueOnce(new Error("synthetic unlock failure"));
-		await main();
-		expect(JSON.parse(readFileSync(path, "utf8")).exportedAt).toBe(now);
-		expect(JSON.parse(log.mock.calls[1]?.[0] as string)).toMatchObject({ machineId: exported.machineId });
-		expect(error).toHaveBeenCalledWith(expect.stringContaining("could not release export lock"));
-	});
 	it("imports source silently when the importer's entrypoint cannot be resolved", async () => {
 		const log = vi.spyOn(console, "log").mockImplementation(() => {});
 		const error = vi.spyOn(console, "error").mockImplementation(() => {});

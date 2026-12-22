@@ -41,7 +41,7 @@ for (const shared of [true, false]) {
 			columns: 80,
 			fauxProvider: faux,
 			extensionFactories: [
-				...(shared ? [(pi) => register(pi, copy)] : []),
+				...(shared ? [(pi: Parameters<typeof register>[0]) => register(pi, copy)] : []),
 				createSubscriptionRouter({ config: { ok: true, profiles }, usage, tracker, cooldowns, now: clock.now }),
 			],
 		});
