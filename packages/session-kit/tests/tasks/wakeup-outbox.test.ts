@@ -130,6 +130,19 @@ describe("WakeupOutbox", () => {
 		expect(outbox.pendingCount).toBe(0);
 	});
 
+	it("reports a batch when the thrown transport value cannot be formatted", () => {
+		const { pi } = createRecordingPi();
+		const diagnostic = vi.fn();
+		const sendMessage = vi.fn(() => {
+			throw { toString: null, valueOf: null };
+		});
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { coalesceMs: 0, diagnostic });
+		outbox.bind("s1");
+		expect(() => outbox.enqueue(makeNotice({ content: "still reported" }))).not.toThrow();
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("still reported"));
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("delivery uncertain: <unprintable>"));
+	});
+
 	it("reports the full queued batch when the bound session becomes unavailable", () => {
 		const { pi } = createRecordingPi();
 		const sendMessage = vi.fn();

@@ -218,7 +218,13 @@ export class WakeupOutbox {
 			);
 		} catch (error) {
 			// A throwing transport may have accepted the message before throwing: do not retry blindly.
-			this.reportUndelivered(batch, `delivery uncertain: ${String(error)}`);
+			let detail: string;
+			try {
+				detail = String(error);
+			} catch {
+				detail = "<unprintable>";
+			}
+			this.reportUndelivered(batch, `delivery uncertain: ${detail}`);
 		}
 	}
 
