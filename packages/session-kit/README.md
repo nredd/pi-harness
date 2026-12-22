@@ -782,6 +782,9 @@ Pi's interactive `/stats` runtime remains strictly offline and installs no daemo
   Install enables the job before bootstrapping and retries bootstrap five times over about three seconds; if all attempts fail the job
   is unloaded and install reports that it must be rerun. An unavailable manager on a fresh install warns and exits zero;
   failure to migrate an existing job returns nonzero.
+  A replacement that fails restores the previous `config.json` and unit files and reloads the job that was
+  loaded (macOS) or enabled/active (Linux); if that also fails, the error says the previous schedule was not
+  restored.
   A script path inside a versioned manager directory warns that reinstall may be needed after an upgrade.
   `schedule run` strips the environment to an explicit minimal set (blanking
   Git credential helpers and routing `https://github.com/nredd/*` to SSH) and forwards recorded

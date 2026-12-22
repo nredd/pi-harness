@@ -27,6 +27,7 @@ import {
 	readScheduleConfiguration,
 	resetSchedule,
 	SCHEDULE_LABEL,
+	SCHEDULE_NOT_RESTORED_ERROR,
 	scheduleExportArguments,
 	scheduleStateDirectory,
 	scheduleStatus,
@@ -383,7 +384,8 @@ describe("installSchedule and transportWarning", () => {
 			};
 			if (scenario === "retry") {
 				expect(() => installSchedule(options)).toThrow(UNLOADED_JOB_ERROR);
-				expect(attempts).toBe(5);
+				// Five for the replacement, five for reloading the previous job.
+				expect(attempts).toBe(10);
 			} else if (scenario === "enable-fails") expect(() => installSchedule(options)).toThrow(MIGRATION_ERROR);
 			else {
 				expect(installSchedule(options)).toBe(true);
@@ -392,6 +394,109 @@ describe("installSchedule and transportWarning", () => {
 			}
 			expect(actions).not.toContain("disable");
 		}
+	});
+
+	it("restores the loaded launchd schedule when bootstrapping the replacement fails", () => {
+		const home = join(dir, "rollback-mac");
+		const plist = join(home, `Library/LaunchAgents/${SCHEDULE_LABEL}.plist`);
+		mkdirSync(join(plist, ".."), { recursive: true });
+		writeFileSync(plist, "old wrapper");
+		const state = scheduleStateDirectory(home);
+		const config = `${JSON.stringify({ source: "/tmp/old" })}\n`;
+		writeFileSync(join(state, "config.json"), config, { mode: 0o600 });
+		// The manager runs whatever the plist holds at bootstrap time; only the old definition loads.
+		let job: string | undefined = "old wrapper";
+		let oldLoads = true;
+		const options = {
+			home,
+			platform: "darwin",
+			source: "/tmp/source",
+			environment: {},
+			jobRunning: () => false,
+			retryDelay: () => {},
+			run: (_command: string, args: string[]): boolean => {
+				if (args[0] === "print") return args[1]?.includes(SCHEDULE_LABEL) ? job !== undefined : true;
+				if (args[0] === "bootout") job = undefined;
+				if (args[0] === "bootstrap") {
+					const text = readFileSync(args[2] ?? "", "utf8");
+					if (text !== "old wrapper" || !oldLoads) return false;
+					job = text;
+				}
+				return true;
+			},
+		};
+		expect(() => installSchedule(options)).toThrow(new Error(UNLOADED_JOB_ERROR));
+		expect(job).toBe("old wrapper");
+		expect(readFileSync(plist, "utf8")).toBe("old wrapper");
+		expect(readFileSync(join(state, "config.json"), "utf8")).toBe(config);
+
+		oldLoads = false;
+		expect(() => installSchedule(options)).toThrow(`${UNLOADED_JOB_ERROR}; ${SCHEDULE_NOT_RESTORED_ERROR}`);
+		expect(readFileSync(plist, "utf8")).toBe("old wrapper");
+	});
+
+	it("restores the enabled systemd schedule when enabling the replacement fails", () => {
+		const home = join(dir, "rollback-linux");
+		const units = join(home, ".config/systemd/user");
+		const service = join(units, "pi-usage-sync.service");
+		const timer = join(units, "pi-usage-sync.timer");
+		mkdirSync(units, { recursive: true });
+		writeFileSync(service, "old service");
+		writeFileSync(timer, "old timer");
+		const calls: string[] = [];
+		let restores = true;
+		const options = {
+			home,
+			platform: "linux",
+			source: "/tmp/source",
+			environment: {},
+			run: (_command: string, args: string[]): boolean => {
+				calls.push(args.slice(1, -1).join(" ") || (args[1] ?? ""));
+				if (args.includes("--now")) return false;
+				return args[1] !== "restart" || restores;
+			},
+		};
+		expect(installSchedule(options)).toBe(false);
+		expect(readFileSync(service, "utf8")).toBe("old service");
+		expect(readFileSync(timer, "utf8")).toBe("old timer");
+		expect(readScheduleConfiguration(scheduleStateDirectory(home))).toBeUndefined();
+		expect(calls.slice(-3)).toEqual(["daemon-reload", "enable", "restart"]);
+
+		restores = false;
+		expect(() => installSchedule(options)).toThrow(SCHEDULE_NOT_RESTORED_ERROR);
+	});
+
+	it("removes new systemd units when a fresh install cannot be enabled", () => {
+		const home = join(dir, "rollback-fresh");
+		const calls: string[] = [];
+		expect(
+			installSchedule({
+				home,
+				platform: "linux",
+				source: "/tmp/source",
+				environment: {},
+				run: (_command, args) => {
+					calls.push(args[1] ?? "");
+					return args[1] === "show-environment" || args[1] === "daemon-reload";
+				},
+			}),
+		).toBe(false);
+		expect(hasScheduleDefinition(home, "linux")).toBe(false);
+		expect(calls.slice(-3)).toEqual(["disable", "stop", "daemon-reload"]);
+
+		// A restore that itself throws is reported, not swallowed.
+		expect(() =>
+			installSchedule({
+				home,
+				platform: "linux",
+				source: "/tmp/source",
+				environment: {},
+				run: (_command, args) => {
+					if (args[1] === "disable") throw new Error("manager crashed");
+					return args[1] === "show-environment";
+				},
+			}),
+		).toThrow(SCHEDULE_NOT_RESTORED_ERROR);
 	});
 
 	it("reports launchd enable failures", () => {
@@ -507,7 +612,13 @@ describe("installSchedule and transportWarning", () => {
 		expect(readFileSync(join(home, ".config/systemd/user/pi-usage-sync.timer"), "utf8")).toContain(
 			"OnUnitActiveSec=15min",
 		);
-		expect(calls.map((c) => c[1][1])).toEqual(["show-environment", "daemon-reload", "enable"]);
+		expect(calls.map((c) => c[1][1])).toEqual([
+			"show-environment",
+			"is-enabled",
+			"is-active",
+			"daemon-reload",
+			"enable",
+		]);
 
 		expect(installSchedule({ home, platform: "linux", source: "/tmp/source", environment: {}, run: () => false })).toBe(
 			false,

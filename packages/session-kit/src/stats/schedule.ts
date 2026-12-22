@@ -236,12 +236,17 @@ export function scheduleExportArguments(config: ScheduleConfiguration): string[]
 	return args;
 }
 
-function writeAtomic(path: string, text: string): boolean {
+function readIfPresent(path: string): string | undefined {
 	try {
-		if (readFileSync(path, "utf8") === text) return false;
+		return readFileSync(path, "utf8");
 	} catch (error) {
 		if (!hasErrnoCode(error, "ENOENT")) throw error;
+		return undefined;
 	}
+}
+
+function writeAtomic(path: string, text: string): boolean {
+	if (readIfPresent(path) === text) return false;
 	const temporary = `${path}.${randomUUID()}.tmp`;
 	try {
 		writeFileSync(temporary, text, { mode: 0o600, flag: "wx" });
@@ -250,6 +255,38 @@ function writeAtomic(path: string, text: string): boolean {
 		rmSync(temporary, { force: true });
 	}
 	return true;
+}
+
+/** Capture a scheduler file now; the returned function puts it back (or removes a file that did not exist). */
+function snapshotFile(path: string): () => void {
+	const text = readIfPresent(path);
+	return () => {
+		if (text === undefined) rmSync(path, { force: true });
+		else writeAtomic(path, text);
+	};
+}
+
+/**
+ * Run a schedule replacement; when it throws or returns false, put the previous schedule back. A thrown
+ * error is rethrown, and `SCHEDULE_NOT_RESTORED_ERROR` is reported when `restore` itself fails.
+ */
+function replaceOrRestore(replace: () => boolean, restore: () => boolean): boolean {
+	const restored = (): boolean => {
+		try {
+			return restore();
+		} catch {
+			return false;
+		}
+	};
+	let replaced: boolean;
+	try {
+		replaced = replace();
+	} catch (error) {
+		if (restored()) throw error;
+		throw new Error(`${(error as Error).message}; ${SCHEDULE_NOT_RESTORED_ERROR}`, { cause: error });
+	}
+	if (!replaced && !restored()) throw new Error(SCHEDULE_NOT_RESTORED_ERROR);
+	return replaced;
 }
 
 function defaultManager(command: string, args: string[]): boolean {
@@ -263,6 +300,7 @@ export const SERVICE_PATH =
 	"/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/run/current-system/sw/bin";
 export const DEFERRED_JOB_ERROR = "usage scheduler migration deferred: job is running; rerun install later";
 export const UNLOADED_JOB_ERROR = "usage scheduler job is unloaded: rerun install";
+export const SCHEDULE_NOT_RESTORED_ERROR = "previous usage schedule not restored: rerun install";
 
 /** Select an executable stable alias for the Node binary running the installer. */
 export function stableNodePath(executable: string, candidates: string[], home = ""): string {
@@ -296,6 +334,8 @@ export function launchdJobRunning(target: string): boolean {
 /**
  * Install per-user launchd (macOS) or systemd user timer (Linux) units invoking the exporter.
  * Never performs a synchronous transport operation.
+ * A failed replacement restores the previous configuration and unit files and reloads what was loaded
+ * (macOS) or enabled/active (Linux).
  */
 export function installSchedule({
 	home,
@@ -349,6 +389,7 @@ export function installSchedule({
 		...(selected ? { harnesses: selected } : {}),
 		...(Object.keys(roots).length ? { roots } : {}),
 	});
+	const restoreConfig = snapshotFile(join(state, "config.json"));
 	writeAtomic(join(state, "config.json"), `${JSON.stringify(config)}\n`);
 
 	if (platform === "darwin") {
@@ -369,36 +410,60 @@ export function installSchedule({
 		const domain = `gui/${uid}`;
 		if (!run("launchctl", ["print", domain])) return false;
 		const loaded = run("launchctl", ["print", `${domain}/${label}`]);
-		let unchanged = false;
-		try {
-			unchanged = readFileSync(plist, "utf8") === text;
-		} catch (error) {
-			if (!hasErrnoCode(error, "ENOENT")) throw error;
-		}
+		const unchanged = readIfPresent(plist) === text;
 		if (loaded && unchanged) return true;
 		const target = `${domain}/${label}`;
 		if (loaded && jobRunning(target)) {
 			if (!run("launchctl", ["enable", target])) throw new Error(MIGRATION_ERROR);
 			throw new Error(DEFERRED_JOB_ERROR);
 		}
-		const stopped = !loaded || run("launchctl", ["bootout", target]);
-		if (!run("launchctl", ["enable", target])) throw new Error(MIGRATION_ERROR);
-		if (!stopped) return false;
-		writeAtomic(plist, text);
-		for (let attempt = 0; attempt < 5; attempt++) {
-			if (run("launchctl", ["bootstrap", domain, plist])) return true;
-			if (attempt < 4) retryDelay(200 * 2 ** attempt);
-		}
-		throw new Error(UNLOADED_JOB_ERROR);
+		const bootstrap = (): boolean => {
+			for (let attempt = 0; attempt < 5; attempt++) {
+				if (run("launchctl", ["bootstrap", domain, plist])) return true;
+				if (attempt < 4) retryDelay(200 * 2 ** attempt);
+			}
+			return false;
+		};
+		const restorePlist = snapshotFile(plist);
+		let written = false;
+		return replaceOrRestore(
+			() => {
+				const stopped = !loaded || run("launchctl", ["bootout", target]);
+				if (!run("launchctl", ["enable", target])) throw new Error(MIGRATION_ERROR);
+				if (!stopped) return false;
+				written = true;
+				writeAtomic(plist, text);
+				if (bootstrap()) return true;
+				throw new Error(UNLOADED_JOB_ERROR);
+			},
+			() => {
+				// A failed bootstrap can leave the new job registered; unload it before reloading the old one.
+				if (written) run("launchctl", ["bootout", target]);
+				restorePlist();
+				restoreConfig();
+				if (!loaded || run("launchctl", ["print", target])) return true;
+				run("launchctl", ["enable", target]);
+				return bootstrap();
+			},
+		);
 	}
 
 	if (platform === "linux") {
 		if (!run("systemctl", ["--user", "show-environment"])) return false;
 		const directory = join(home, ".config/systemd/user");
 		mkdirSync(directory, { recursive: true });
-		writeAtomic(
-			join(directory, "pi-usage-sync.service"),
-			`[Unit]
+		const service = join(directory, "pi-usage-sync.service");
+		const timer = join(directory, "pi-usage-sync.timer");
+		const systemctl = (...args: string[]): boolean => run("systemctl", ["--user", ...args]);
+		const restoreService = snapshotFile(service);
+		const restoreTimer = snapshotFile(timer);
+		const enabled = systemctl("is-enabled", "pi-usage-sync.timer");
+		const active = systemctl("is-active", "pi-usage-sync.timer");
+		return replaceOrRestore(
+			() => {
+				writeAtomic(
+					service,
+					`[Unit]
 Description=Synchronize usage-only Pi snapshots
 [Service]
 Type=oneshot
@@ -408,10 +473,10 @@ TimeoutStartSec=600
 StandardOutput=null
 StandardError=null
 `,
-		);
-		writeAtomic(
-			join(directory, "pi-usage-sync.timer"),
-			`[Unit]
+				);
+				writeAtomic(
+					timer,
+					`[Unit]
 Description=Synchronize Pi usage every 15 minutes
 [Timer]
 OnStartupSec=1min
@@ -419,9 +484,26 @@ OnUnitActiveSec=15min
 [Install]
 WantedBy=timers.target
 `,
+				);
+				return systemctl("daemon-reload") && systemctl("enable", "--now", "pi-usage-sync.timer");
+			},
+			() => {
+				// Undo a partial `enable --now` while the new unit files still exist.
+				if (!enabled) systemctl("disable", "pi-usage-sync.timer");
+				if (!active) systemctl("stop", "pi-usage-sync.timer");
+				restoreService();
+				restoreTimer();
+				restoreConfig();
+				const reloaded = systemctl("daemon-reload");
+				// With nothing enabled or running before, there is nothing left to reload.
+				if (!enabled && !active) return true;
+				return (
+					reloaded &&
+					(!enabled || systemctl("enable", "pi-usage-sync.timer")) &&
+					(!active || systemctl("restart", "pi-usage-sync.timer"))
+				);
+			},
 		);
-		if (!run("systemctl", ["--user", "daemon-reload"])) return false;
-		return run("systemctl", ["--user", "enable", "--now", "pi-usage-sync.timer"]);
 	}
 
 	return false;
