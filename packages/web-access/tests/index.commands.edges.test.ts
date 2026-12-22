@@ -306,6 +306,26 @@ test("/websearch callbacks run before the handle is assigned", async () => {
 	await fake.commands.get("websearch").handler("", makeCtx());
 });
 
+test("claimed inspector mount failures retain command error severity", async () => {
+	const { fake } = await setup({});
+	let failure: (() => void) | undefined;
+	fake.pi.events.emit = (_event: string, payload: { claim: (handle: unknown) => void }) => {
+		payload.claim({
+			update() {},
+			close() {},
+			closed: Promise.resolve(),
+			onFailure(fn: () => void) {
+				failure = fn;
+			},
+		});
+	};
+	const ctx = makeCtx({ mode: "tui" });
+	await fake.commands.get("curator").handler("unknown", ctx);
+	expect(failure).toBeTypeOf("function");
+	failure?.();
+	expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Unknown option"), "error");
+});
+
 test("curator and google reports use the inspector while retaining RPC and headless messages", async () => {
 	const { fake } = await setup({});
 	const reports: { title: string; body: string }[] = [];
