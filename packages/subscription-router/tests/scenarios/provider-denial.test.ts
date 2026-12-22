@@ -40,6 +40,16 @@ it.each([
 	["403: Service is disabled for this credential. Cooldown applies.", false],
 	["403: This credential has been denied access to the service. Reference 503.", true],
 	['{"error":{"code":403,"status":"UNAVAILABLE","message":"Service is disabled for this credential."}}', false],
+	["403: Service is disabled for this credential. Do not retry for 2 hrs.", false],
+	["403: Service is disabled for this credential. Do not retry for 1 hr.", false],
+	["403: Service is disabled for this credential. Do not retry for 30 mins.", false],
+	["403: Service is disabled for this credential. Do not retry for 30 sec.", false],
+	["403: Service is disabled for this credential. Do not retry for 90 secs.", false],
+	["403: Service is disabled for this credential. Do not retry for 2 d.", false],
+	["403: Service is disabled for this credential. Do not retry this model.", false],
+	["403: Service is disabled for this credential. Do not retry, the block lifts at noon.", false],
+	["403: Service is disabled for this credential. This lasts a fortnight.", false],
+	["403: Service is disabled for this credential. Don't retry until further notice.", true],
 ])("classifies synthetic %s as denied=%s", (text, denied) => {
 	expect(isProviderDenied(text)).toBe(denied);
 });

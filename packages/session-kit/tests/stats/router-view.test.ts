@@ -132,3 +132,19 @@ it("uses the shared view for an empty sidecar directory and reports retained omi
 		{ kind: "text", text: "at least 2 provider reading(s) omitted (file budget)" },
 	]);
 });
+
+it("reads nothing through a symlinked state directory, as the writer publishes nothing there", async ({
+	onTestFinished,
+}) => {
+	for (const depth of [["router-state"], ["router-state", "v1"]]) {
+		const target = makeTestTempDir("kit-router-view-", onTestFinished);
+		await place(target);
+		const root = makeTestTempDir("kit-router-view-", onTestFinished);
+		await mkdir(join(root, ...depth.slice(0, -1)), { recursive: true });
+		await symlink(join(target, ...depth), join(root, ...depth));
+		expect(await readRouterQuota(root, NOW)).toEqual([]);
+		const dir = await sidecars(target);
+		await writeFile(join(dir, id(1)), JSON.stringify({ rows: [reading("p", 1)] }));
+		expect(await readRouterQuota(root, NOW)).toEqual([]);
+	}
+});

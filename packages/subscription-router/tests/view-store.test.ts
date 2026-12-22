@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdir, readdir, readFile, rmdir, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rmdir, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
@@ -10,6 +10,17 @@ import { registerCollector } from "../src/collectors.ts";
 import subscriptionRouter from "../src/index.ts";
 import { type RegistryContext, UsageService } from "../src/usage.ts";
 import { bindViewStore, MAX_SIDECAR_BYTES, MAX_VIEW_BYTES, VIEW_RETENTION_MS } from "../src/view-store.ts";
+
+const race = vi.hoisted(() => ({ afterLstat: undefined as ((path: string) => Promise<void>) | undefined }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs/promises")>();
+	const lstat = async (path: string) => {
+		const info = await actual.lstat(path);
+		await race.afterLstat?.(path);
+		return info;
+	};
+	return { ...actual, lstat };
+});
 
 const SHARED_KEY = Symbol.for("pi-subscription-router.shared");
 const host = globalThis as typeof globalThis & { [SHARED_KEY]?: unknown };
@@ -304,6 +315,8 @@ it("keeps the view byte limit at the 1 MiB the /stats reader enforces", () => {
 });
 
 const viewsPath = (root: string) => join(statePath(root), "views");
+const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const tempName = (n: number) => `.view-${uuid(n)}.tmp`;
 
 /** One publisher process: its own cache and clock over a shared agent directory. */
 function publisher(root: string, clock: { now: number }) {
@@ -384,7 +397,7 @@ it("expires readings without a live writer, never reviving the shared view, and 
 	expect(await readRouterQuota(root, NOW + VIEW_RETENTION_MS + 1)).toEqual([]);
 
 	const [abandoned = ""] = await readdir(viewsPath(root));
-	const orphan = join(viewsPath(root), ".view-orphan.tmp");
+	const orphan = join(viewsPath(root), tempName(0));
 	await writeFile(orphan, "{");
 	const old = new Date(Date.now() - VIEW_RETENTION_MS - 60_000);
 	await utimes(orphan, old, old);
@@ -434,10 +447,69 @@ it("reports omitted readings in /stats, also when no row fits", async ({ onTestF
 it("bounds the cleanup scan", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("router-quota-", onTestFinished);
 	await mkdir(viewsPath(root), { recursive: true });
-	await Promise.all(Array.from({ length: 1100 }, (_, n) => writeFile(join(viewsPath(root), `.view-${n}.tmp`), "")));
+	await Promise.all(Array.from({ length: 1100 }, (_, n) => writeFile(join(viewsPath(root), tempName(n)), "")));
 	const old = new Date(Date.now() - VIEW_RETENTION_MS - 60_000);
 	for (const name of await readdir(viewsPath(root))) await utimes(join(viewsPath(root), name), old, old);
 	meter("bounded", onTestFinished);
 	await publisher(root, { now: NOW }).read("bounded");
 	expect((await readdir(viewsPath(root))).length).toBeGreaterThan(1);
+});
+
+it("never clears another publisher's view.json from a publisher that only reported omissions", async ({
+	onTestFinished,
+}) => {
+	const root = makeTestTempDir("router-quota-", onTestFinished);
+	meter("kept", onTestFinished);
+	onTestFinished(collect("provider-giant", 12));
+	await publisher(root, { now: NOW }).read("kept");
+	const shared = await readFile(join(statePath(root), "view.json"), "utf8");
+	const cold = publisher(root, { now: NOW });
+	await cold.read("provider-giant");
+	await cold.clear("provider-giant");
+	expect(await readFile(join(statePath(root), "view.json"), "utf8")).toBe(shared);
+});
+
+it("removes only expired files with managed names", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("router-quota-", onTestFinished);
+	const foreign = ["notes.txt", "other.json", ".view-orphan.tmp", `${uuid(1)}.json.bak`];
+	await mkdir(viewsPath(root), { recursive: true });
+	const old = new Date(Date.now() - VIEW_RETENTION_MS - 60_000);
+	for (const name of [...foreign, `${uuid(2)}.json`, tempName(3)]) {
+		await writeFile(join(viewsPath(root), name), "{}");
+		await utimes(join(viewsPath(root), name), old, old);
+	}
+	meter("live", onTestFinished);
+	await publisher(root, { now: NOW }).read("live");
+	const names = await readdir(viewsPath(root));
+	expect(names).toHaveLength(foreign.length + 1);
+	expect(names).toEqual(expect.arrayContaining(foreign));
+});
+
+it.for([1, 2])("keeps the newest of %i replacements racing expiry cleanup", async (replacements, { onTestFinished }) => {
+	const root = makeTestTempDir("router-quota-", onTestFinished);
+	await mkdir(viewsPath(root), { recursive: true });
+	const stale = join(viewsPath(root), `${uuid(1)}.json`);
+	await writeFile(stale, "old");
+	const old = new Date(Date.now() - VIEW_RETENTION_MS - 60_000);
+	await utimes(stale, old, old);
+	const replace = async (content: string) => {
+		await writeFile(`${stale}.new`, content);
+		await rename(`${stale}.new`, stale);
+	};
+	// The owner republishes right after cleanup judged the file expired, and maybe again once it is claimed.
+	race.afterLstat = async (path) => {
+		if (path !== stale) return;
+		race.afterLstat = async (claimed) => {
+			race.afterLstat = undefined;
+			if (replacements === 2 && claimed !== stale) await replace("fresh 2");
+		};
+		await replace("fresh 1");
+	};
+	onTestFinished(() => {
+		race.afterLstat = undefined;
+	});
+	meter("live", onTestFinished);
+	await publisher(root, { now: NOW }).read("live");
+	expect(await readFile(stale, "utf8")).toBe(`fresh ${replacements}`);
+	expect(await readdir(viewsPath(root))).toHaveLength(2);
 });

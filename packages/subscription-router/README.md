@@ -615,13 +615,16 @@ issue is named:
   - A publisher replaces and clears only its own sidecar. `/stats` takes the latest retrieved
     reading per provider across sidecars; a failed read never displaces data from another writer.
   - Readings retrieved more than 24h ago are ignored, with or without a live writer. Publishers
-    remove other files in `views/` not modified for 24h, on a best-effort basis. There are no
+    remove other writers' sidecars and temporaries in `views/` not modified for 24h, on a
+    best-effort basis, and no other files. A symlinked `router-state` or `v1` directory is neither
+    written nor read. There are no
     heartbeats; a crash leaves the previous or a complete file.
   - `view.json` is unchanged and still last-writer-wins. `/stats` reads it only when no sidecar
     exists, so once a current router publishes, readings from older routers sharing the agent
     directory are not shown. An older `session-kit` keeps reading `view.json`.
 
   Limits:
+  - Sidecars persist the same fields as `view.json`, labels included.
   - Labels, families and `display.full` come from trusted in-process collectors. Built-ins are
     fixed, but a custom collector returning account text as a label will persist it. #1637
     tracks persisting only router-owned public labels.
@@ -686,7 +689,9 @@ When the router receives a `403` with a recognized affirmative service denial fo
 rather than a temporary error or permission refusal for a request or model, it latches the provider
 and surfaces a fixed diagnostic instead of the response body. JSON denial bodies must be complete and valid;
 malformed or truncated JSON never latches a denial. Recognized credential denials may say `permanently`,
-`indefinitely`, `until further notice`, or `do not retry`; explicit temporary durations still prevent latching.
+`indefinitely`, `until further notice`, or `do not retry`. After the denial sentence only an unqualified
+`do not retry`, `until further notice` or `reference <number>` may follow; any other wording, such as
+`do not retry for 2 hrs`, prevents latching.
 Later router selections and admission
 checks skip that provider across profiles, including sticky continuations. Collector refreshes are
 blocked, and reads recheck the latch before publishing or returning superseded evidence. Other providers stay eligible.

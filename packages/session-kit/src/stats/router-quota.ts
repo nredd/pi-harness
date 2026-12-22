@@ -278,7 +278,10 @@ async function mergeSidecars({ files, partial }: Sidecars, now: number): Promise
  */
 export async function readRouterQuota(agentDir: string, now: number): Promise<readonly QuotaRow[]> {
 	try {
-		const dir = join(agentDir, "router-state", "v1");
+		const root = join(agentDir, "router-state");
+		const dir = join(root, "v1");
+		// The router publishes nothing through a linked state directory, so read nothing there either.
+		for (const path of [root, dir]) if (!(await lstat(path)).isDirectory()) return [];
 		const sidecars = await findSidecars(join(dir, "views"));
 		if (sidecars) return await mergeSidecars(sidecars, now);
 		const json = await readBounded(join(dir, "view.json"), MAX_VIEW_BYTES);

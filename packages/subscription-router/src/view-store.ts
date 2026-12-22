@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, opendir, rename, rm, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, opendir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { UsageMeter, UsageService, UsageSnapshot, UsageSpanSource, UsageWindow } from "./usage.ts";
 
@@ -12,6 +12,10 @@ export const MAX_SIDECAR_BYTES = MAX_VIEW_BYTES + 1024;
 export const VIEW_RETENTION_MS = 24 * 60 * 60_000;
 /** Directory entries examined per scan, by the cleanup here and by the `/stats` reader. */
 const MAX_SCANNED_ENTRIES = 1024;
+/** The sidecars and temporaries publishers create; cleanup touches nothing else. */
+const MANAGED_NAME = /^(?:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.json|\.view-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.tmp)$/;
+
+const tempName = (): string => `.view-${randomUUID()}.tmp`;
 
 async function ensureDirectory(path: string): Promise<void> {
 	await mkdir(path, { recursive: true, mode: 0o700 });
@@ -20,7 +24,7 @@ async function ensureDirectory(path: string): Promise<void> {
 
 /** Publish only a complete file. Never follow a symlink at the destination. */
 async function writeView(dir: string, name: string, json: string): Promise<void> {
-	const temp = join(dir, `.view-${randomUUID()}.tmp`);
+	const temp = join(dir, tempName());
 	try {
 		await writeFile(temp, json, { mode: 0o600, flag: "wx" });
 		await rename(temp, join(dir, name));
@@ -35,11 +39,19 @@ async function removeExpired(dir: string, own: string): Promise<void> {
 	let scanned = 0;
 	for await (const { name } of await opendir(dir)) {
 		if (++scanned > MAX_SCANNED_ENTRIES) break;
-		if (name === own) continue;
+		if (name === own || !MANAGED_NAME.test(name)) continue;
 		const path = join(dir, name);
 		// A concurrent removal ends this pass; the next publication scans again.
 		const info = await lstat(path);
-		if (info.isFile() && info.mtimeMs < cutoff) await rm(path, { force: true });
+		if (!info.isFile() || info.mtimeMs >= cutoff) continue;
+		// Its owner may replace it at any moment, so claim the file and judge what was actually claimed.
+		const claim = join(dir, tempName());
+		await rename(path, claim);
+		if ((await lstat(claim)).mtimeMs >= cutoff) {
+			// Restore without clobbering an even newer replacement, which wins.
+			await link(claim, path).catch(() => {});
+		}
+		await rm(claim, { force: true });
 	}
 }
 
@@ -142,7 +154,8 @@ export function bindViewStore(agentDir: string, usage: UsageService): ViewStore 
 	const views = join(dir, "views");
 	// Random per publisher: names no account or credential.
 	const own = `${randomUUID()}.json`;
-	let published = false;
+	let publishedSidecar = false;
+	let publishedView = false;
 	let dirty = false;
 	let pending: Promise<void> | undefined;
 	const drain = async (): Promise<void> => {
@@ -152,22 +165,23 @@ export function bindViewStore(agentDir: string, usage: UsageService): ViewStore 
 				await ensureDirectory(root);
 				await ensureDirectory(dir);
 				const { json, omitted } = encodeView(usage, usage.cachedSnapshots());
-				// A cold process publishes nothing. After writing real data, this process
-				// can clear its last row (e.g. after /router reset).
-				const empty = json === "[]" && !published;
-				if (empty && !omitted) continue;
-				try {
-					await ensureDirectory(views);
-					await writeView(views, own, JSON.stringify({ rows: JSON.parse(json), omitted }));
-					published = true;
-					await removeExpired(views, own);
-				} catch {
-					// The shared view below must not depend on the sidecar.
+				// A cold process publishes nothing. After writing real data to a file, this
+				// process can clear its last row there (e.g. after /router reset).
+				const empty = json === "[]";
+				if (!empty || omitted || publishedSidecar) {
+					try {
+						await ensureDirectory(views);
+						await writeView(views, own, JSON.stringify({ rows: JSON.parse(json), omitted }));
+						publishedSidecar = true;
+						await removeExpired(views, own);
+					} catch {
+						// The shared view below must not depend on the sidecar.
+					}
 				}
-				// The shared view, for older readers. Keep it when no row of this first write fits.
-				if (empty) continue;
+				// The shared view, for older readers. Keep it until this process has a row for it.
+				if (empty && !publishedView) continue;
 				await writeView(dir, "view.json", json);
-				published = true;
+				publishedView = true;
 			} catch {
 				// Optional projection. A later cache change can retry.
 			}
