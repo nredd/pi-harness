@@ -15,7 +15,8 @@ vi.mock("node:fs", async (importOriginal) => {
 		{ native: actual.realpathSync.native },
 	);
 	const readSync = vi.fn(actual.readSync);
-	return { ...actual, default: { ...actual, realpathSync, readSync }, realpathSync, readSync };
+	const fstatSync = vi.fn(actual.fstatSync);
+	return { ...actual, default: { ...actual, realpathSync, readSync, fstatSync }, realpathSync, readSync, fstatSync };
 });
 
 let fixture: ScenarioSession | undefined;
@@ -142,7 +143,7 @@ it("reads only a bounded header of a file a tampered journaled directory admits"
 	fs.mkdirSync(tampered);
 	fs.writeFileSync(parentFile, "");
 	const header = (fields: Record<string, unknown>) => `${JSON.stringify({ type: "session", ...fields })}\n`;
-	const check = (file: string, overrides: { savedCwd?: string } = {}) =>
+	const check = (file: string, overrides: { savedCwd?: string; now?: number } = {}) =>
 		checkSavedChild({
 			file,
 			// A tampered row can name any directory as its creation directory.
@@ -172,6 +173,19 @@ it("reads only a bounded header of a file a tampered journaled directory admits"
 	// Without a valid saved cwd to check the header against, the journaled directory widens nothing.
 	const owned = join(tampered, "owned.jsonl");
 	fs.writeFileSync(owned, `${header({ parentSession: parentFile, cwd: "/work" })}${marker}`);
+	const stats = fs.statSync(owned);
+	for (const changed of [{ dev: stats.dev + 1 }, { ino: stats.ino + 1 }, { isFile: () => false }]) {
+		const replacement = Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, changed) as fs.Stats;
+		vi.mocked(fs.fstatSync).mockReturnValueOnce(replacement);
+		expect(check(owned)).toEqual({ refusal: `child session changed while opening: ${owned}` });
+	}
+	const recent = Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, { mtimeMs: 1_000 }) as fs.Stats;
+	vi.mocked(fs.fstatSync).mockReturnValueOnce(recent);
+	expect(check(owned, { now: 1_000 })).toEqual({
+		file: fs.realpathSync(owned),
+		refusal: expect.stringContaining("last write 0s ago"),
+		recent: true,
+	});
 	expect(check(owned)).toEqual({ file: fs.realpathSync(owned) });
 	const outside = { refusal: `child session is outside its configured directory: ${owned}` };
 	expect(check(owned, { savedCwd: undefined })).toEqual(outside);

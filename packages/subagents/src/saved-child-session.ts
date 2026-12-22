@@ -1,4 +1,4 @@
-import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import type { AgentRecord } from "./types.ts";
 
@@ -236,12 +236,18 @@ export function checkSavedChild(options: SavedChildCheckOptions): SavedChildChec
 		if (options.boundFile !== undefined && canonicalFile !== options.boundFile) {
 			return { refusal: `child session no longer resolves to its recorded transcript: ${file}` };
 		}
-		const stats = statSync(canonicalFile);
+		let stats = statSync(canonicalFile);
 		if (!stats.isFile()) return { refusal: `child session is not a regular file: ${file}` };
-		const fd = openSync(canonicalFile, "r");
+		const fd = openSync(canonicalFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 		let header: { type?: string; parentSession?: string; cwd?: string } | null;
 		let markerLine: string | undefined;
 		try {
+			// Validate the file we opened, not a different inode swapped in after stat.
+			const opened = fstatSync(fd);
+			if (opened.dev !== stats.dev || opened.ino !== stats.ino || !opened.isFile()) {
+				return { refusal: `child session changed while opening: ${file}` };
+			}
+			stats = opened;
 			const first = readHeaderLine(fd);
 			if (first === undefined) return { refusal: `child session has no readable header: ${file}` };
 			header = JSON.parse(first.line);
