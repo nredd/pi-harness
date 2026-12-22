@@ -102,14 +102,15 @@ export class InspectorView implements Component {
 					i === this.tab ? this.o.theme.bg("selectedBg", this.o.theme.bold(` ${tab.label} `)) : ` ${tab.label} `,
 				)
 				.join(" ");
-			rows.push(`${prefix}${truncateToWidth(tabRow, inner)}`);
+			const visibleTabs = visibleWidth(tabRow) <= inner ? tabRow : `Tab: ${tabs[this.tab]?.label ?? ""}`;
+			rows.push(`${prefix}${truncateToWidth(visibleTabs, inner)}`);
 		}
 		for (const line of shown) rows.push(`${prefix}${truncateToWidth(line, inner)}`);
 		const position = maxScroll > 0 ? ` [${this.scroll + 1}-${this.scroll + shown.length}/${wrapped.length}]` : "";
 		const hint =
 			this.flash ||
 			(tight
-				? `q close${position}`
+				? `${tabs.length ? "Tab switch · " : ""}q close${position}`
 				: `${tabs.length ? "Tab switch · " : ""}Esc/q close · ↑↓ PgUp/PgDn Home/End scroll · y copy${position}`);
 		const bottom = tight ? border(truncateToWidth(hint, outer)) : border(`╰─ ${truncateToWidth(hint, outer - 6)} ─╯`);
 		rows.push(bottom);
