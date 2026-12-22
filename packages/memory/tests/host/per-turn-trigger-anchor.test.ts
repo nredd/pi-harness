@@ -326,6 +326,24 @@ describe("memory per-turn block trigger anchoring (real host)", () => {
 		expect(turn.flatMap((m, i) => (isPerTurnMemoryMessage(m) ? [i] : []))).toEqual([2]);
 	});
 
+	test("anchors after two identical retained custom messages", async ({ onTestFinished }) => {
+		const { harness, seenRequests } = await setupPerTurnHost(onTestFinished);
+		const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+		onTestFinished(() => clock.mockRestore());
+		harness.setResponses([fauxAssistantMessage("done")]);
+		for (let i = 0; i < 2; i += 1) {
+			await harness.session.sendCustomMessage({ customType: "custom-trigger", content: "check alpha", display: false });
+		}
+		await harness.session.sendCustomMessage(
+			{ customType: "custom-trigger", content: "check alpha", display: false },
+			{ triggerTurn: true },
+		);
+		const messages = seenRequests[0] ?? [];
+		expect(messages.map((m) => m.role)).toEqual(["custom", "custom", "user", "custom"]);
+		expect(isPerTurnMemoryMessage(messages[2])).toBe(true);
+		expect(messageText(messages[3])).toBe("check alpha");
+	});
+
 	test("preserves trailing Todo-style reminder placement while anchoring directly before the trigger", async ({
 		onTestFinished,
 	}) => {

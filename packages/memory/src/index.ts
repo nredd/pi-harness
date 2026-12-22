@@ -1763,7 +1763,15 @@ type SessionMessageLike = { role: string; timestamp?: number; customType?: strin
 // Visible position of the run trigger plus the surviving message just before it.
 // The predecessor was already persisted, so its role, type and timestamp are
 // stable across later context hooks; the absolute index is not.
-type PerTurnTriggerAnchor = { index: number; predecessor: PerTurnTriggerMessage | null };
+type PerTurnTriggerAnchor = { index: number; predecessor: PerTurnTriggerMessage | null; predecessorOccurrence: number };
+
+function samePredecessor(candidate: PerTurnTriggerMessage, predecessor: PerTurnTriggerMessage): boolean {
+	return (
+		candidate.role === predecessor.role &&
+		candidate.timestamp === predecessor.timestamp &&
+		candidate.customType === predecessor.customType
+	);
+}
 
 function captureTriggerAnchor(ctx: {
 	sessionManager?: { buildSessionProjection?: () => { messages: readonly SessionMessageLike[] } };
@@ -1775,31 +1783,8 @@ function captureTriggerAnchor(ctx: {
 	return {
 		index: visible.length,
 		predecessor: last ? { role: last.role, timestamp: last.timestamp, customType: last.customType } : null,
+		predecessorOccurrence: last ? visible.filter((message) => samePredecessor(message, last)).length : 0,
 	};
-}
-
-// Where the trigger should sit now if it were the message at `triggerAt`: right
-// after its surviving predecessor, searched strictly before `triggerAt` so the
-// candidate (or a later twin with the same role, type and timestamp) can never
-// be mistaken for its own predecessor. Messages an earlier hook inserted ahead
-// of the trigger cannot shift the expectation.
-function expectedTriggerIndex(
-	messages: readonly PerTurnTriggerMessage[],
-	anchor: PerTurnTriggerAnchor | null,
-	triggerAt: number,
-): number | null {
-	if (anchor === null) return null;
-	const { predecessor } = anchor;
-	if (predecessor === null) return anchor.index;
-	const isPredecessor = (candidate: PerTurnTriggerMessage | undefined): boolean =>
-		candidate !== undefined &&
-		candidate.role === predecessor.role &&
-		candidate.timestamp === predecessor.timestamp &&
-		candidate.customType === predecessor.customType;
-	for (let i = triggerAt - 1; i >= 0; i -= 1) if (isPredecessor(messages[i])) return i + 1;
-	// The predecessor survives only after this candidate: it cannot be the trigger.
-	if (messages.some(isPredecessor)) return Number.POSITIVE_INFINITY;
-	return anchor.index;
 }
 
 function findPerTurnTriggerIndex(
@@ -1810,19 +1795,34 @@ function findPerTurnTriggerIndex(
 	const triggerContent = JSON.stringify(trigger.content);
 	const identity: number[] = [];
 	for (const [i, candidate] of messages.entries()) if (matchesPerTurnIdentity(candidate, trigger)) identity.push(i);
-	// A predecessor identical to the trigger makes a run of twins; the trigger is the first
-	// of them whose expectation holds, later twins are trailing hook output.
 	const twinChain = anchor?.predecessor != null && matchesPerTurnIdentity(anchor.predecessor, trigger);
-	// Identity and the expected position decide; exact content only breaks positional ties, later wins last.
-	const rank = (i: number): number => {
-		const expectedIndex = expectedTriggerIndex(messages, anchor, i);
-		const distance = expectedIndex === null ? 0 : Math.abs(i - expectedIndex);
-		return distance * 2 + (JSON.stringify(messages[i]?.content) === triggerContent ? 0 : 1);
-	};
+	const predecessors = anchor?.predecessor
+		? messages.flatMap((message, i) =>
+				samePredecessor(message, anchor.predecessor as PerTurnTriggerMessage) ? [i] : [],
+			)
+		: [];
+	const capturedPredecessor = twinChain ? predecessors[(anchor?.predecessorOccurrence ?? 0) - 1] : undefined;
+	const unreachableRank = Number.POSITIVE_INFINITY;
+	let cursor = 0;
+	let previous = -1;
 	let best = -1;
-	let bestRank = Number.POSITIVE_INFINITY;
+	let bestRank = unreachableRank;
 	for (const i of identity) {
-		const r = rank(i);
+		while (cursor < predecessors.length && predecessors[cursor] < i) previous = predecessors[cursor++];
+		const expected =
+			anchor === null
+				? null
+				: capturedPredecessor !== undefined
+					? i > capturedPredecessor
+						? capturedPredecessor + 1
+						: unreachableRank
+					: previous >= 0
+						? previous + 1
+						: predecessors.length > 0
+							? unreachableRank
+							: anchor.index;
+		const distance = expected === null ? 0 : Math.abs(i - expected);
+		const r = distance * 2 + (JSON.stringify(messages[i]?.content) === triggerContent ? 0 : 1);
 		if (best === -1 || (twinChain ? r < bestRank : r <= bestRank)) {
 			bestRank = r;
 			best = i;
