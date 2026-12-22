@@ -287,6 +287,45 @@ describe("memory per-turn block trigger anchoring (real host)", () => {
 		expect(turn2.flatMap((m, i) => (isPerTurnMemoryMessage(m) ? [i] : []))).toEqual([4]);
 	});
 
+	test("anchors before the trigger, not its same-millisecond twin, when predecessor and trigger share role, type and timestamp", async ({
+		onTestFinished,
+	}) => {
+		const { harness, seenRequests } = await setupPerTurnHost(onTestFinished, {
+			beforeMemoryFactories: [
+				(pi) => {
+					pi.on("context", (event) => {
+						const prefix = [{ role: "user" as const, content: "prepended", timestamp: 1 }];
+						const messages = [...prefix, ...event.messages];
+						const last = messages.at(-1);
+						if (last?.role !== "custom") return { messages };
+						// Latest-only rewrite plus a trailing same-type message from a hook.
+						return {
+							messages: [
+								...messages.slice(0, -1),
+								{ ...last, content: "rewritten trigger" },
+								{ ...last, content: "trailer" },
+							],
+						};
+					});
+				},
+			],
+		});
+		const now = Date.now();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+		onTestFinished(() => clock.mockRestore());
+		harness.setResponses([fauxAssistantMessage("one")]);
+		await harness.session.sendCustomMessage({ customType: "custom-trigger", content: "check alpha", display: false });
+		await harness.session.sendCustomMessage(
+			{ customType: "custom-trigger", content: "check alpha", display: false },
+			{ triggerTurn: true },
+		);
+		const turn = seenRequests[0] ?? [];
+		expect(turn.map((m) => m.role)).toEqual(["user", "custom", "user", "custom", "custom"]);
+		expect(isPerTurnMemoryMessage(turn[2])).toBe(true);
+		expect(messageText(turn[3])).toBe("rewritten trigger");
+		expect(turn.flatMap((m, i) => (isPerTurnMemoryMessage(m) ? [i] : []))).toEqual([2]);
+	});
+
 	test("preserves trailing Todo-style reminder placement while anchoring directly before the trigger", async ({
 		onTestFinished,
 	}) => {

@@ -1778,26 +1778,27 @@ function captureTriggerAnchor(ctx: {
 	};
 }
 
-// Where the trigger should sit now: right after its surviving predecessor, so
-// messages an earlier hook inserted ahead of it cannot shift the expectation.
+// Where the trigger should sit now if it were the message at `triggerAt`: right
+// after its surviving predecessor, searched strictly before `triggerAt` so the
+// candidate (or a later twin with the same role, type and timestamp) can never
+// be mistaken for its own predecessor. Messages an earlier hook inserted ahead
+// of the trigger cannot shift the expectation.
 function expectedTriggerIndex(
 	messages: readonly PerTurnTriggerMessage[],
 	anchor: PerTurnTriggerAnchor | null,
+	triggerAt: number,
 ): number | null {
 	if (anchor === null) return null;
 	const { predecessor } = anchor;
 	if (predecessor === null) return anchor.index;
-	for (let i = messages.length - 1; i >= 0; i -= 1) {
-		const candidate = messages[i];
-		if (
-			candidate !== undefined &&
-			candidate.role === predecessor.role &&
-			candidate.timestamp === predecessor.timestamp &&
-			candidate.customType === predecessor.customType
-		) {
-			return i + 1;
-		}
-	}
+	const isPredecessor = (candidate: PerTurnTriggerMessage | undefined): boolean =>
+		candidate !== undefined &&
+		candidate.role === predecessor.role &&
+		candidate.timestamp === predecessor.timestamp &&
+		candidate.customType === predecessor.customType;
+	for (let i = triggerAt - 1; i >= 0; i -= 1) if (isPredecessor(messages[i])) return i + 1;
+	// The predecessor survives only after this candidate: it cannot be the trigger.
+	if (messages.some(isPredecessor)) return Number.POSITIVE_INFINITY;
 	return anchor.index;
 }
 
@@ -1806,12 +1807,15 @@ function findPerTurnTriggerIndex(
 	trigger: PerTurnTriggerMessage,
 	anchor: PerTurnTriggerAnchor | null,
 ): number {
-	const expectedIndex = expectedTriggerIndex(messages, anchor);
 	const triggerContent = JSON.stringify(trigger.content);
 	const identity: number[] = [];
 	for (const [i, candidate] of messages.entries()) if (matchesPerTurnIdentity(candidate, trigger)) identity.push(i);
+	// A predecessor identical to the trigger makes a run of twins; the trigger is the first
+	// of them whose expectation holds, later twins are trailing hook output.
+	const twinChain = anchor?.predecessor != null && matchesPerTurnIdentity(anchor.predecessor, trigger);
 	// Identity and the expected position decide; exact content only breaks positional ties, later wins last.
 	const rank = (i: number): number => {
+		const expectedIndex = expectedTriggerIndex(messages, anchor, i);
 		const distance = expectedIndex === null ? 0 : Math.abs(i - expectedIndex);
 		return distance * 2 + (JSON.stringify(messages[i]?.content) === triggerContent ? 0 : 1);
 	};
@@ -1819,7 +1823,7 @@ function findPerTurnTriggerIndex(
 	let bestRank = Number.POSITIVE_INFINITY;
 	for (const i of identity) {
 		const r = rank(i);
-		if (r <= bestRank) {
+		if (best === -1 || (twinChain ? r < bestRank : r <= bestRank)) {
 			bestRank = r;
 			best = i;
 		}
