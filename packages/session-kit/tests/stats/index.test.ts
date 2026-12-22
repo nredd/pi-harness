@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseColor } from "@earendil-works/pi-tui";
-import { createRecordingPi } from "@nredd/pi-test-lib/pi";
+import { createRecordingContext, createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { realClock } from "../../src/clock.ts";
@@ -494,13 +494,8 @@ describe("/stats command", () => {
 		});
 		register(host.pi, defaultConfig(), { agentDir: dir, homeDir: join(dir, "home") });
 		const custom = vi.fn(async () => undefined);
-		const ctx = {
-			mode: "tui",
-			hasUI: true,
-			cwd: dir,
-			modelRegistry: { getAll: vi.fn(() => []) },
-			ui: { notify: vi.fn(), setStatus: vi.fn(), custom },
-		} as Any;
+		const { ctx } = createRecordingContext({ mode: "tui", cwd: dir });
+		ctx.ui.custom = custom as unknown as typeof ctx.ui.custom;
 		await host.commands.get("stats")?.handler("", ctx);
 		expect(custom).toHaveBeenCalledOnce();
 	});
@@ -518,13 +513,8 @@ describe("/stats command", () => {
 			if (customCalls === 1) throw new Error("inspector mount failed");
 			return undefined;
 		});
-		const ctx = {
-			mode: "tui",
-			hasUI: true,
-			cwd: dir,
-			modelRegistry: { getAll: vi.fn(() => []) },
-			ui: { notify, setStatus: vi.fn(), custom },
-		} as Any;
+		const { ctx } = createRecordingContext({ mode: "tui", cwd: dir, ui: { notify } });
+		ctx.ui.custom = custom as unknown as typeof ctx.ui.custom;
 		await host.dispatch("session_start", {}, ctx);
 		const command = host.commands.get("stats");
 		expect(command).toBeDefined();

@@ -19,9 +19,9 @@ import {
 	readSession,
 	rpcAgentEnd,
 	rpcNotify,
-	runHeadless,
 	runRpc,
 	spyStderr,
+	stockScenario,
 } from "./transcript-audit-support.ts";
 
 async function makeOrchestratorLoader(root: string, extensionFactories: ExtensionFactory[]) {
@@ -453,22 +453,16 @@ test("watchdog orchestrator_checkpoint tool error/stale/suspended branches, chil
 
 	// 3. Print text, Print JSON and stock RPC modes
 	const rootText = makeTestTempDir("audit-k1-wd-text-", onTestFinished);
-	const textRes = await runHeadless("text", {
-		root: rootText,
-		factories: [kit(rootText, ["watchdog"], { clock: new FakeClock() })],
-		commands: ["/orchestrator-watchdog", QUESTION],
+	const textRes = await stockScenario("text", rootText, ["watchdog"], ["/orchestrator-watchdog"], {
+		clock: new FakeClock(),
 	});
-	expect(textRes.code).toBe(0);
 	expect(textRes.stdout).not.toContain("no orchestrator assignment");
 	expect(textRes.stderr).toBe("");
 
 	const rootJson = makeTestTempDir("audit-k1-wd-json-", onTestFinished);
-	const jsonRes = await runHeadless("json", {
-		root: rootJson,
-		factories: [kit(rootJson, ["watchdog"], { clock: new FakeClock() })],
-		commands: ["/orchestrator-watchdog", QUESTION],
+	const jsonRes = await stockScenario("json", rootJson, ["watchdog"], ["/orchestrator-watchdog"], {
+		clock: new FakeClock(),
 	});
-	expect(jsonRes.code).toBe(0);
 	expect(jsonRes.stdout).not.toContain("no orchestrator assignment");
 	expect(jsonRes.stderr).toBe("");
 

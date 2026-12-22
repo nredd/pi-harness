@@ -13,9 +13,9 @@ import {
 	readSession,
 	rpcAgentEnd,
 	rpcNotify,
-	runHeadless,
 	runRpc,
 	spyStderr,
+	stockScenario,
 } from "./transcript-audit-support.ts";
 
 test("monitor root creation failure warns in root, suppresses in child, and stays out of session/request", async ({
@@ -435,23 +435,17 @@ test("monitor command branches (populated list, stop id/missing/all/none, usage)
 
 test("monitor in print text, print JSON and stock RPC modes", async ({ onTestFinished }) => {
 	const rootText = makeTestTempDir("audit-k1-mon-text-", onTestFinished);
-	const textRes = await runHeadless("text", {
-		root: rootText,
-		factories: [kit(rootText, ["monitor"], { monitorRoot: join(rootText, "monitors") })],
-		commands: ["/monitor list", "/monitor bogus", QUESTION],
+	const textRes = await stockScenario("text", rootText, ["monitor"], ["/monitor list", "/monitor bogus"], {
+		monitorRoot: join(rootText, "monitors"),
 	});
-	expect(textRes.code).toBe(0);
 	expect(textRes.stdout).not.toContain("no monitors");
 	expect(textRes.stderr).toBe("");
 	expect(textRes.persisted).not.toContain("no monitors");
 
 	const rootJson = makeTestTempDir("audit-k1-mon-json-", onTestFinished);
-	const jsonRes = await runHeadless("json", {
-		root: rootJson,
-		factories: [kit(rootJson, ["monitor"], { monitorRoot: join(rootJson, "monitors") })],
-		commands: ["/monitor list", "/monitor bogus", QUESTION],
+	const jsonRes = await stockScenario("json", rootJson, ["monitor"], ["/monitor list", "/monitor bogus"], {
+		monitorRoot: join(rootJson, "monitors"),
 	});
-	expect(jsonRes.code).toBe(0);
 	expect(jsonRes.stdout).not.toContain("no monitors");
 	expect(jsonRes.stderr).toBe("");
 	expect(jsonRes.persisted).not.toContain("no monitors");

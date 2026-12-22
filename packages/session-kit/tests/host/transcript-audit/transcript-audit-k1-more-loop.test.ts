@@ -14,9 +14,9 @@ import {
 	readSession,
 	rpcAgentEnd,
 	rpcNotify,
-	runHeadless,
 	runRpc,
 	spyStderr,
+	stockScenario,
 } from "./transcript-audit-support.ts";
 
 test("loop pauseLoops notifies on quota park and provider error, stays out of session and request", async ({
@@ -292,12 +292,9 @@ test("loop catch stops all loops silently when context throws on tick", async ({
 
 test("loop in print text, print JSON and stock RPC modes", async ({ onTestFinished }) => {
 	const rootText = makeTestTempDir("audit-k1-loop-text-", onTestFinished);
-	const textRes = await runHeadless("text", {
-		root: rootText,
-		factories: [kit(rootText, ["loop"], { clock: new FakeClock() })],
-		commands: ["/loop list", "/loop badargs", QUESTION],
+	const textRes = await stockScenario("text", rootText, ["loop"], ["/loop list", "/loop badargs"], {
+		clock: new FakeClock(),
 	});
-	expect(textRes.code).toBe(0);
 	expect(textRes.stdout).not.toContain("no loops");
 	expect(textRes.stdout).not.toContain("usage:");
 	expect(textRes.stderr).toBe("");
@@ -305,12 +302,9 @@ test("loop in print text, print JSON and stock RPC modes", async ({ onTestFinish
 	expect(textRes.requests[0]).not.toContain("no loops");
 
 	const rootJson = makeTestTempDir("audit-k1-loop-json-", onTestFinished);
-	const jsonRes = await runHeadless("json", {
-		root: rootJson,
-		factories: [kit(rootJson, ["loop"], { clock: new FakeClock() })],
-		commands: ["/loop list", "/loop badargs", QUESTION],
+	const jsonRes = await stockScenario("json", rootJson, ["loop"], ["/loop list", "/loop badargs"], {
+		clock: new FakeClock(),
 	});
-	expect(jsonRes.code).toBe(0);
 	expect(jsonRes.stdout).not.toContain("no loops");
 	expect(jsonRes.stdout).not.toContain("usage:");
 	expect(jsonRes.stderr).toBe("");
