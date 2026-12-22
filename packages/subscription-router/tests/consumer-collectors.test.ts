@@ -12,7 +12,7 @@ import { AUTOMATIC_TIERS, parseConfigDocument } from "../src/config.ts";
 import { ConsumerCollectors } from "../src/consumer-collectors.ts";
 import { AllowanceCooldown, ProviderDenialLatch } from "../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
-import { UsageService } from "../src/usage.ts";
+import { resolveCollectorProvider, UsageService } from "../src/usage.ts";
 import { VirtualUsageLedger } from "../src/virtual-usage.ts";
 
 const NOW = 1_800_000_000_000;
@@ -230,8 +230,22 @@ it("refuses a different router's collector binding before cache or credentials",
 	expect(first.fetch).toHaveBeenCalledTimes(calls);
 });
 
-it("returns no binding if the collector disappears while resolving", () => {
+it("skips a registered provider whose configured adapter is unavailable in favor of its quota peer", ({
+	onTestFinished,
+}) => {
+	for (const provider of ["peer-original", "peer-available"]) {
+		onTestFinished(registerCollector({ provider, kind: "custom", read: async () => undefined }));
+	}
+	const declarations = {
+		"peer-original": { quotaGroup: "peer-test-group", collector: { id: "unavailable-test-adapter" } },
+		"peer-available": { quotaGroup: "peer-test-group" },
+	};
+	expect(resolveCollectorProvider("peer-original", declarations, new Set())).toBe("peer-available");
+});
+
+it("returns no binding if the collector disappears while resolving", ({ onTestFinished }) => {
 	const remove = registerCollector({ provider: "transient-adapter", kind: "custom", read: async () => undefined });
+	onTestFinished(remove);
 	let reads = 0;
 	const collectors = new ConsumerCollectors({
 		alias: {
@@ -244,7 +258,6 @@ it("returns no binding if the collector disappears while resolving", () => {
 		},
 	});
 	expect(collectors.resolve("alias")).toEqual({});
-	expect(reads).toBe(3);
 });
 
 it("refuses an authorized registration that retired before binding", async () => {

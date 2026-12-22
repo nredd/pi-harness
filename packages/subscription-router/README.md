@@ -534,7 +534,8 @@ provider does not document. Each is off until a profile names it in `consumerCol
 - `/router status` lists each built-in collector behind a signed-in subscription under `CONSUMER
   COLLECTORS`: on and for which profiles, or off and how to turn it on
 - Each session resolves a reading with its own profiles and sign-ins. Sessions that share a process share
-  the cache, not the consent
+  the cache, not the consent. Stock Pi virtual routes use the registrant's consent when consulting cached readings,
+  without starting a new collector request
 - Collectors that other extensions register are not gated. Installing the extension is the consent
 
 What the audit for #1637 found (December 2026):

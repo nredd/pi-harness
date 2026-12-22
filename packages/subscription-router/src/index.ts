@@ -887,7 +887,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						title: "PROVIDERS",
 						tab: "Providers",
 						lines: noneMeasured ? ["No measured providers."] : providerRows(snapshots, now()),
-						copyLines: noneMeasured ? ["No measured providers."] : providerRows(snapshots),
+						...(noneMeasured ? {} : { copyLines: providerRows(snapshots) }),
 					},
 				];
 				lines.push(...notices);
