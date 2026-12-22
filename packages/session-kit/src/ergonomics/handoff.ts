@@ -4,6 +4,8 @@
  * and start a fresh session seeded with the edited brief and source session provenance.
  */
 
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import {
 	buildSessionContext,
 	convertToLlm,
@@ -11,6 +13,7 @@ import {
 	type ExtensionCommandContext,
 	type ExtensionContext,
 	type FileOperations,
+	type SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { isChildSession } from "../child.ts";
 import { extractFileOpsFromMessages } from "../compaction/precompact.ts";
@@ -174,6 +177,24 @@ async function confirmBriefInOverlay(ctx: ExtensionCommandContext, initialBrief:
 	}
 }
 
+/**
+ * Write a new session's file now, without adding a message to it.
+ *
+ * Pi creates the file only once a session holds a user or assistant message. Writing the manager's
+ * entries in the documented JSONL format and reopening that file makes Pi append to it from then on.
+ * The rename keeps a partial file from ever holding the session's path.
+ * Does nothing for an in-memory session or a file that already exists.
+ */
+function persistSession(sessionManager: SessionManager): void {
+	const file = sessionManager.getSessionFile();
+	if (!file || existsSync(file)) return;
+	const entries = [sessionManager.getHeader(), ...sessionManager.getEntries()];
+	mkdirSync(dirname(file), { recursive: true });
+	writeFileSync(`${file}.tmp`, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+	renameSync(`${file}.tmp`, file);
+	sessionManager.setSessionFile(file);
+}
+
 /** Register the `/handoff [focus]` slash command. */
 export function registerHandoff(pi: ExtensionAPI): void {
 	pi.registerCommand("handoff", {
@@ -192,9 +213,11 @@ export function registerHandoff(pi: ExtensionAPI): void {
 				return;
 			}
 			const finalBrief = ensureProvenance(approved, provenance);
+			let seeded: SessionManager | undefined;
 			const result = await ctx.newSession({
 				parentSession: provenance.sessionFile,
 				setup: async (sessionManager) => {
+					seeded = sessionManager;
 					if (spine.steps?.some((s) => s.status !== "done" && s.status !== "skipped")) {
 						sessionManager.appendCustomEntry("pi-steps-state", {
 							version: 1,
@@ -217,6 +240,15 @@ export function registerHandoff(pi: ExtensionAPI): void {
 						},
 						{ triggerTurn: false },
 					);
+					try {
+						// `setup` always precedes `withSession`.
+						persistSession(seeded as SessionManager);
+					} catch (error) {
+						// `pi` is stale after the session replacement, so report through the new context.
+						const warning = `handoff is not saved until the next turn: ${String(error)}`;
+						if (nextCtx.hasUI) nextCtx.ui.notify(warning, "warning");
+						else process.stderr.write(`${warning}\n`);
+					}
 				},
 			});
 			if (result.cancelled) {

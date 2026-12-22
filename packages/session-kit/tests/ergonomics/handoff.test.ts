@@ -33,6 +33,7 @@ function makeHandoffHost(
 		sessionName?: string;
 		sessionFile?: string | undefined;
 		emptyBranch?: boolean;
+		seededSessionFile?: string;
 	} = {},
 ) {
 	const rec = createRecordingPi({
@@ -50,7 +51,12 @@ function makeHandoffHost(
 	const newSession = vi.fn(
 		async (opts?: {
 			parentSession?: string;
-			setup?: (sessionManager: { appendCustomEntry: (customType: string, data?: unknown) => void }) => Promise<void>;
+			setup?: (sessionManager: {
+				appendCustomEntry: (customType: string, data?: unknown) => void;
+				getSessionFile: () => string | undefined;
+				getHeader: () => null;
+				getEntries: () => [];
+			}) => Promise<void>;
 			withSession?: (nextCtx: { sendMessage: (m: unknown, o: unknown) => Promise<void> }) => Promise<void>;
 		}) => {
 			if (options.newSessionCancelled) return { cancelled: true };
@@ -59,6 +65,9 @@ function makeHandoffHost(
 					appendCustomEntry: (customType, data) => {
 						customEntries.push({ customType, data });
 					},
+					getSessionFile: () => options.seededSessionFile,
+					getHeader: () => null,
+					getEntries: () => [],
 				});
 			}
 			if (opts?.withSession) {
@@ -380,5 +389,19 @@ describe("/handoff", () => {
 			"",
 		);
 		expect(drafted.synthesized).toBe(true);
+	});
+
+	it("warns on stderr when a headless handoff cannot write the session file", async () => {
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			// A path below a character device can never be created.
+			const host = makeHandoffHost({ hasUI: false, hasModel: false, seededSessionFile: "/dev/null/new.jsonl" });
+			registerErgonomics(host.pi);
+			await host.rec.commands.get("handoff")?.handler("", host.ctx);
+			expect(host.seededMessages).toHaveLength(1);
+			expect(stderr).toHaveBeenCalledWith(expect.stringContaining("handoff is not saved until the next turn"));
+		} finally {
+			stderr.mockRestore();
+		}
 	});
 });
