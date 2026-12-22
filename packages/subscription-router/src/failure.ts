@@ -11,9 +11,10 @@ const LEADING_STATUS = /^(?:HTTP(?:\/\d(?:\.\d)?)?\s+)?([45]\d{2})(?=$|\s|:)(?!\
 const PREFIXED_STATUS = /^(?:[^{}()\r\n]* API|OpenAI Decisions|llama\.cpp) error \(([45]\d{2})\): /;
 // Require an affirmative statement about service for the credential, not a request, model or permission.
 const SERVICE_DENIAL =
-	/^(?:forbidden:\s*)?(?:(?:(?:the )?service(?: access)?|access to (?:the )?service) (?:is |has been )?(?:(?:permanently|indefinitely) )?(?:disabled|denied) for (?:this |the |your |the supplied )?(?:api (?:key|credentials?)|credentials?)|(?:this |the |your )(?:api (?:key|credentials?)|credentials?) (?:is |has been )?(?:(?:permanently|indefinitely) )?(?:disabled|denied access to (?:the )?service))(?: until further notice)?(?:[.!](?=\s|$)|$)/i;
+	/^(?:forbidden:\s*)?(?:(?:(?:the )?service(?: access)?|access to (?:the )?service) (?:is |has been )?(?:(?:permanently|indefinitely) )?(?:disabled|denied) for (?:this |the |your |the supplied )?(?:api (?:key|credentials?)|credentials?)|(?:this |the |your )(?:api (?:key|credentials?)|credentials?) (?:is |has been )?(?:(?:permanently|indefinitely) )?(?:disabled|denied access to (?:the )?service))(?: until further notice)?(?:[.!;](?=\s|$)|$)/i;
+const TERMINAL_WORDING = /\b(?:do not retry|don't retry|until further notice)\b/gi;
 const TEMPORARY_DENIAL =
-	/\b(?:temporar(?:y|ily)|transient|try again|(?<!do not )(?<!don't )retry|resum(?:es?|ing)|restor(?:ed|es?)|re-enabled|restriction lifts|wait|cool-?down|until(?! further notice\b)|later|shortly|soon|expires?|duration|seconds?|minutes?|hours?|days?|weeks?|months?)\b|\b\d+\s*[smhd]\b/i;
+	/\b(?:temporar(?:y|ily)|transient|try again|retry|resum(?:es?|ing)|restor(?:ed|es?)|re-enabled|restriction lifts|wait|cool-?down|until|before|after|today|tomorrow|later|shortly|soon|expires?|duration|seconds?|minutes?|hours?|days?|weeks?|months?)\b|\b\d+(?:\.\d+)?\s*[smhdw](?=\d|\b)/i;
 const ALLOWANCE_EXHAUSTION =
 	/\b(?:reached (?:your (?:monthly|weekly|daily|session|\d+[- ]hours?|five[- ]hour)|today's) [^\n]*?(?:allowance|limit|quota)|monthly google ai ultra allowance reached|(?:monthly|weekly|daily|session|\d+[- ]hours?|five[- ]hour) (?:usage )?(?:quota|allowance|limit) (?:reached|exceeded|exhausted)|(?:tokens|requests|usage|allowance) per (?:month|week|day))\b/i;
 const PER_MINUTE_LIMIT = /\b(?:per minute|requests per minute|tokens per minute|rpm|tpm)\b/i;
@@ -93,7 +94,7 @@ export function isProviderDenied(errorMessage: string | undefined): boolean {
 	return (
 		complete &&
 		SERVICE_DENIAL.test(body) &&
-		!TEMPORARY_DENIAL.test(body) &&
+		!TEMPORARY_DENIAL.test(body.replace(TERMINAL_WORDING, "")) &&
 		delays.length === 0 &&
 		!codes.some((code) => code === "UNAVAILABLE" || code === "SAFETY" || code === "UNAUTHENTICATED")
 	);
