@@ -7,6 +7,12 @@ then the [routing policy](#routing-policy).
 The [publication workflow](../../docs/releases.md) publishes `@nredd/pi-subscription-router` to npm with provenance.
 See the [monorepo development commands](../../README.md).
 
+In the TUI, `/router`, `/router status`, `/router refresh`, and `/router explain <profile>` open a
+transient inspector. Status and refresh have Providers (including denials), Forecast (including the
+current session), and Decisions tabs. Press Tab or Shift+Tab to switch, arrows, Page Up/Down or
+Home/End to scroll, `y` to copy the full report, and Escape or `q` to close. Reset times are relative
+on screen and absolute in the copied report. The inspector works with or without session-kit.
+
 `/router status` is a user-requested display, distinct from the cached subscription usage section
 added to the system prompt, which is persisted in session JSONL and included in JSON-mode system
 events. Denial-store failures remain fail-closed: when a session surface is available, diagnostics
