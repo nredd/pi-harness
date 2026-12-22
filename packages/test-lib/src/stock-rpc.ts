@@ -43,6 +43,22 @@ export interface StockRpcOptions {
 	onUiRequest?: (req: StockRpcUiRequest) => Record<string, unknown> | undefined;
 }
 
+/** Decode one stdout line as a protocol frame; anything but a JSON object is a protocol violation. */
+export function decodeStockRpcLine(line: string): Record<string, unknown> {
+	const parsed: unknown = JSON.parse(line);
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		throw new Error(`Stock RPC stdout line is not a JSON object: ${line}`);
+	}
+	return parsed as Record<string, unknown>;
+}
+
+/** Narrow a decoded frame to a UI request; frames without string `id` and `method` are not requests. */
+export function asStockRpcUiRequest(frame: Record<string, unknown>): StockRpcUiRequest | undefined {
+	if (frame.type !== "extension_ui_request") return undefined;
+	if (typeof frame.id !== "string" || typeof frame.method !== "string") return undefined;
+	return frame as unknown as StockRpcUiRequest;
+}
+
 const FIRE_AND_FORGET_UI_METHODS = new Set(["notify", "setStatus", "setWidget", "setTitle", "setEditorText"]);
 
 /**
@@ -173,13 +189,10 @@ export async function runStockRpc(
 		dispose: async () => {},
 	} as unknown as AgentSessionRuntime;
 	const refresh = () => {
-		output.lines = output.stdout
-			.split("\n")
-			.filter(Boolean)
-			.map((line) => JSON.parse(line) as Record<string, unknown>);
+		output.lines = output.stdout.split("\n").filter(Boolean).map(decodeStockRpcLine);
 		for (const line of output.lines) {
-			if (line.type !== "extension_ui_request" || typeof line.id !== "string" || responded.has(line.id)) continue;
-			const req = line as unknown as StockRpcUiRequest;
+			const req = asStockRpcUiRequest(line);
+			if (!req || responded.has(req.id)) continue;
 			output.uiRequests.push(req);
 			responded.add(req.id);
 			if (FIRE_AND_FORGET_UI_METHODS.has(req.method)) continue;

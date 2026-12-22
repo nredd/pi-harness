@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
+import { captureStream } from "@nredd/pi-test-lib/capture";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { createHarness, fauxAssistantMessage, registerFauxProvider } from "@nredd/pi-test-lib/harness";
@@ -362,16 +363,7 @@ test("preset handles token-by-token streaming updates, model_select, and session
 		extensionFactories: [createExpandedFooter()],
 	});
 	const stderr: string[] = [];
-	const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(((
-		chunk: string | Uint8Array,
-		encodingOrCallback?: unknown,
-		callback?: unknown,
-	) => {
-		stderr.push(String(chunk));
-		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-		if (typeof done === "function") done();
-		return true;
-	}) as typeof process.stderr.write);
+	const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(captureStream((text) => stderr.push(text)));
 	const outgoing: string[] = [];
 	const messageUpdates: number[] = [];
 	host.harness.session.subscribe((event) => {

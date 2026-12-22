@@ -221,6 +221,38 @@ describe("memory per-turn block trigger anchoring (real host)", () => {
 		expect(JSON.stringify(harness.session.sessionManager.getEntries())).not.toContain(PER_TURN_MARKER);
 	});
 
+	test("anchors before the latest repeated custom trigger when an earlier hook rewrites only that one", async ({
+		onTestFinished,
+	}) => {
+		const { harness, seenRequests } = await setupPerTurnHost(onTestFinished, {
+			beforeMemoryFactories: [
+				(pi) => {
+					pi.on("context", (event) => {
+						if (event.messages.length < 2) return undefined;
+						const last = event.messages.at(-1);
+						if (last?.role !== "custom") return undefined;
+						return { messages: [...event.messages.slice(0, -1), { ...last, content: "rewritten trigger" }] };
+					});
+				},
+			],
+		});
+		let now = Date.now();
+		const clock = vi.spyOn(Date, "now").mockImplementation(() => now++);
+		onTestFinished(() => clock.mockRestore());
+		harness.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
+		for (let turn = 0; turn < 2; turn += 1) {
+			await harness.session.sendCustomMessage(
+				{ customType: "custom-trigger", content: "check alpha", display: false },
+				{ triggerTurn: true },
+			);
+		}
+		const turn2 = seenRequests[1] ?? [];
+		expect(turn2.map((m) => m.role)).toEqual(["custom", "assistant", "user", "custom"]);
+		expect(isPerTurnMemoryMessage(turn2[2])).toBe(true);
+		expect(messageText(turn2[3])).toBe("rewritten trigger");
+		expect(messageText(turn2[0])).toBe("check alpha");
+	});
+
 	test("preserves trailing Todo-style reminder placement while anchoring directly before the trigger", async ({
 		onTestFinished,
 	}) => {

@@ -7,6 +7,7 @@ import {
 	runRpcMode,
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
+import { captureStream } from "@nredd/pi-test-lib/capture";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { sandboxAgentDir } from "@nredd/pi-test-lib/sandbox";
 import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
@@ -71,19 +72,10 @@ test("real /curator in RPC mode keeps curator-config wire delivery unchanged", a
 	let rawStdout = "";
 	const realStdoutWrite = process.stdout.write;
 	const realStderrWrite = process.stderr.write;
-	const captureStdout = ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
-		rawStdout += String(chunk);
-		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-		if (typeof done === "function") done();
-		return true;
-	}) as typeof process.stdout.write;
-	const captureStderr = ((_chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
-		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-		if (typeof done === "function") done();
-		return true;
-	}) as typeof process.stderr.write;
-	process.stdout.write = captureStdout;
-	process.stderr.write = captureStderr;
+	process.stdout.write = captureStream((text) => {
+		rawStdout += text;
+	});
+	process.stderr.write = captureStream(() => {});
 	const stdin = new PassThrough();
 	const savedStdin = Object.getOwnPropertyDescriptor(process, "stdin");
 	Object.defineProperty(process, "stdin", { value: stdin, configurable: true });

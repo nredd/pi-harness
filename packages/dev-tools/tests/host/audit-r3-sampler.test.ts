@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { captureStream } from "@nredd/pi-test-lib/capture";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -10,26 +11,8 @@ import { registerResourceTools, resourceSnapshot } from "../../src/resource/inde
 function spyStreams() {
 	const stdout: string[] = [];
 	const stderr: string[] = [];
-	const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(((
-		chunk: string | Uint8Array,
-		encodingOrCallback?: unknown,
-		callback?: unknown,
-	) => {
-		stdout.push(String(chunk));
-		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-		if (typeof done === "function") done();
-		return true;
-	}) as typeof process.stdout.write);
-	const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(((
-		chunk: string | Uint8Array,
-		encodingOrCallback?: unknown,
-		callback?: unknown,
-	) => {
-		stderr.push(String(chunk));
-		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-		if (typeof done === "function") done();
-		return true;
-	}) as typeof process.stderr.write);
+	const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(captureStream((text) => stdout.push(text)));
+	const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(captureStream((text) => stderr.push(text)));
 	return {
 		stdout: () => stdout.join(""),
 		stderr: () => stderr.join(""),

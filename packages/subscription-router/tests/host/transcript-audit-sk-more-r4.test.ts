@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { type AgentSessionRuntime, runRpcMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { captureStream } from "@nredd/pi-test-lib/capture";
 import { createHarness, fauxAssistantMessage, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { runStockPrint, runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
@@ -33,15 +34,6 @@ function setup(
 		...extra,
 	});
 	return { usage, faux, factory };
-}
-
-function captureWrite(append: (text: string) => void) {
-	return ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
-		append(String(chunk));
-		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-		if (typeof done === "function") done();
-		return true;
-	}) as typeof process.stdout.write;
 }
 
 afterEach(() => {
@@ -207,7 +199,7 @@ test("r4 R4-11, R4-14, R4-22, R4-23, R4-24: completions, router:tiers, message_e
 
 	let stderr = "";
 	const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(
-		captureWrite((t) => {
+		captureStream((t) => {
 			stderr += t;
 		}),
 	);
@@ -321,12 +313,12 @@ test("r4 R4-25: view-store atomic write on schedule/flush stays off stdout/stder
 	let stdout = "";
 	let stderr = "";
 	const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(
-		captureWrite((t) => {
+		captureStream((t) => {
 			stdout += t;
 		}),
 	);
 	const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(
-		captureWrite((t) => {
+		captureStream((t) => {
 			stderr += t;
 		}),
 	);
@@ -358,12 +350,12 @@ test("r4 R4-26: registerCommand('router') description returned by RPC get_comman
 	let stdout = "";
 	let stderr = "";
 	const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(
-		captureWrite((t) => {
+		captureStream((t) => {
 			stdout += t;
 		}),
 	);
 	const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(
-		captureWrite((t) => {
+		captureStream((t) => {
 			stderr += t;
 		}),
 	);

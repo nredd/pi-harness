@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
+import { captureStream } from "@nredd/pi-test-lib/capture";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -75,16 +76,7 @@ test("deferred-context-engine hooks, blocked tool_call, all 4 deferred tools and
 		],
 	});
 	const stderr: string[] = [];
-	const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(((
-		chunk: string | Uint8Array,
-		encodingOrCallback?: unknown,
-		callback?: unknown,
-	) => {
-		stderr.push(String(chunk));
-		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-		if (typeof done === "function") done();
-		return true;
-	}) as typeof process.stderr.write);
+	const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(captureStream((text) => stderr.push(text)));
 	const outgoing: Array<{ toolNames: string[]; raw: string }> = [];
 	const capture = (context: unknown) => {
 		const rec = context as { tools?: Array<{ name: string }> };

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { runStockPrint, runStockRpc } from "../src/stock-rpc.ts";
+import { asStockRpcUiRequest, decodeStockRpcLine, runStockPrint, runStockRpc } from "../src/stock-rpc.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 
 test("runStockRpc captures RPC frames, redirects stdout writes to stderr, and supports repeated runs", async ({
@@ -146,4 +146,21 @@ test("runStockRpc observes fire-and-forget UI frames and replies to interactive 
 
 	expect(observed).toEqual(["beta", "false"]);
 	expect(out.uiRequests.map((r) => r.method)).toEqual(["notify", "select", "confirm"]);
+});
+
+test("decodeStockRpcLine accepts objects and rejects null, arrays and primitives", () => {
+	expect(decodeStockRpcLine('{"type":"x"}')).toEqual({ type: "x" });
+	for (const line of ["null", "[]", "3", '"s"']) {
+		expect(() => decodeStockRpcLine(line)).toThrow("not a JSON object");
+	}
+	expect(() => decodeStockRpcLine("{")).toThrow();
+});
+
+test("asStockRpcUiRequest requires the ui type and string id and method", () => {
+	const frame = { type: "extension_ui_request", id: "1", method: "select" };
+	expect(asStockRpcUiRequest(frame)).toBe(frame);
+	expect(asStockRpcUiRequest({ type: "response", id: "1", method: "m" })).toBeUndefined();
+	expect(asStockRpcUiRequest({ type: "extension_ui_request", id: 1, method: "m" })).toBeUndefined();
+	expect(asStockRpcUiRequest({ type: "extension_ui_request", id: "1" })).toBeUndefined();
+	expect(asStockRpcUiRequest({ type: "extension_ui_request", id: "1", method: 2 })).toBeUndefined();
 });

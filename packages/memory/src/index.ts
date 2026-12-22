@@ -1774,18 +1774,17 @@ function findPerTurnTriggerIndex(
 	const triggerContent = JSON.stringify(trigger.content);
 	const identity: number[] = [];
 	for (const [i, candidate] of messages.entries()) if (matchesPerTurnIdentity(candidate, trigger)) identity.push(i);
-	const exact = identity.filter((i) => JSON.stringify(messages[i]?.content) === triggerContent);
-	const pool = exact.length > 0 ? exact : identity;
+	// Identity and the expected position decide; exact content only breaks positional ties, later wins last.
+	const rank = (i: number): number => {
+		const distance = expectedIndex === null ? 0 : Math.abs(i - expectedIndex);
+		return distance * 2 + (JSON.stringify(messages[i]?.content) === triggerContent ? 0 : 1);
+	};
 	let best = -1;
-	let bestDistance = Number.POSITIVE_INFINITY;
-	for (const i of pool) {
-		if (expectedIndex === null) {
-			best = i;
-			continue;
-		}
-		const distance = Math.abs(i - expectedIndex);
-		if (distance <= bestDistance) {
-			bestDistance = distance;
+	let bestRank = Number.POSITIVE_INFINITY;
+	for (const i of identity) {
+		const r = rank(i);
+		if (r <= bestRank) {
+			bestRank = r;
 			best = i;
 		}
 	}

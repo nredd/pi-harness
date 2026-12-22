@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { captureStream } from "@nredd/pi-test-lib/capture";
 import {
 	createHarness,
 	fauxAssistantMessage,
@@ -48,16 +49,7 @@ test("compact-tools renders grouped tool calls, tool errors, resize and replay w
 	});
 	const outgoing: string[] = [];
 	const stderr: string[] = [];
-	const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(((
-		chunk: string | Uint8Array,
-		encodingOrCallback?: unknown,
-		callback?: unknown,
-	) => {
-		stderr.push(String(chunk));
-		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-		if (typeof done === "function") done();
-		return true;
-	}) as typeof process.stderr.write);
+	const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(captureStream((text) => stderr.push(text)));
 	host.harness.setResponses([
 		(context) => {
 			outgoing.push(JSON.stringify(context));
