@@ -859,7 +859,7 @@ describe("the footer usage fixture", () => {
 		try {
 			const { bus } = createRecordingPi();
 			const result = expect(usageReply(bus)).rejects.toThrow("router did not answer router:rpc:usage");
-			await vi.advanceTimersByTimeAsync(5_000);
+			await vi.advanceTimersByTimeAsync(1_000);
 			await result;
 			expect(bus.subscribers.get("router:rpc:usage:reply:hidden") ?? []).toHaveLength(0);
 		} finally {
@@ -897,12 +897,24 @@ describe("continuing diversity-balanced sessions behind a hidden limit", () => {
 	}
 
 	it("learns a lower limit on one refusal in each period", async () => {
-		const h = await hiddenLimitRouter({ unit: "requests", limit: 7, window: "fixed", periodMs: PERIOD }, strategy);
+		const h = await hiddenLimitRouter(
+			{ unit: "requests", limit: 7, window: "fixed", periodMs: PERIOD },
+			strategy,
+			undefined,
+			undefined,
+			true,
+		);
+		let previousLevel = Number.POSITIVE_INFINITY;
 		for (const [period, limit] of [7, 3, 1].entries()) {
 			if (period > 0) h.clock.advance(PERIOD);
 			h.hidden.setLimit(limit);
 			const { refusals, served } = await drive(h, 20, [`session-${period}`]);
 			expect(refusals, `period ${period}: ${served.join(",")}`).toHaveLength(1);
+			const level = h.saved()?.groups[HIDDEN.provider]?.levels?.[0]?.requests;
+			expect(level).toBeDefined();
+			if (period === 1) expect(level as number).toBeLessThan(previousLevel);
+			else expect(level as number).toBeLessThanOrEqual(previousLevel);
+			previousLevel = level as number;
 		}
 	});
 
@@ -914,6 +926,11 @@ describe("continuing diversity-balanced sessions behind a hidden limit", () => {
 		expect(served.slice(0, 4)).toEqual(Array(4).fill(HIDDEN.provider));
 		expect(refusals).toEqual([3]);
 		expect(served.slice(4)).toEqual(Array(4).fill(PAID.provider));
+		// An in-flight answer clears the refusal clamp. The learned window alone still blocks the member.
+		await h.answered(100);
+		expect(h.saved()?.groups[HIDDEN.provider]?.clamp).toBeUndefined();
+		expect((await h.status()).join("\n")).toContain("5h exhausted");
+		expect((await h.turn(1_000, "s")).provider).toBe(PAID.provider);
 	});
 
 	it("is refused once over three periods, and probes the member as each learned window ages out", async () => {

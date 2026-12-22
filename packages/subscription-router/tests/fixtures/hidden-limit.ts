@@ -274,7 +274,7 @@ export function usageReply(bus: ReturnType<typeof createRecordingPi>["bus"]): Pr
 		const timeout = setTimeout(() => {
 			off();
 			reject(new Error("router did not answer router:rpc:usage"));
-		}, 5_000);
+		}, 1_000);
 		const off = bus.on("router:rpc:usage:reply:hidden", (reply) => {
 			clearTimeout(timeout);
 			off();
