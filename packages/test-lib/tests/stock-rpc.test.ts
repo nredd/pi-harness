@@ -164,3 +164,24 @@ test("asStockRpcUiRequest requires the ui type and string id and method", () => 
 	expect(asStockRpcUiRequest({ type: "extension_ui_request", id: "1" })).toBeUndefined();
 	expect(asStockRpcUiRequest({ type: "extension_ui_request", id: "1", method: 2 })).toBeUndefined();
 });
+
+test("asStockRpcUiRequest rejects malformed optional fields and accepts well-typed ones", () => {
+	const base = { type: "extension_ui_request", id: "1", method: "select" };
+	const ok = { ...base, title: "t", message: "m", options: ["a"], prefill: "p", placeholder: "h", notifyType: "info" };
+	expect(asStockRpcUiRequest(ok)).toBe(ok);
+	const emptyOptions = { ...base, options: [] };
+	expect(asStockRpcUiRequest(emptyOptions)).toBe(emptyOptions);
+	for (const bad of [
+		{ options: "alpha" },
+		{ options: { find: 1 } },
+		{ options: ["a", 2] },
+		{ options: null },
+		{ title: 1 },
+		{ message: {} },
+		{ prefill: false },
+		{ placeholder: [] },
+		{ notifyType: 3 },
+	]) {
+		expect(asStockRpcUiRequest({ ...base, ...bad })).toBeUndefined();
+	}
+});

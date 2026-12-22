@@ -1766,7 +1766,7 @@ type SessionMessageLike = { role: string; timestamp?: number; customType?: strin
 type PerTurnTriggerAnchor = { index: number; predecessor: PerTurnTriggerMessage | null };
 
 function captureTriggerAnchor(ctx: {
-	sessionManager?: { buildSessionProjection?: () => { messages: ReadonlyArray<SessionMessageLike> } };
+	sessionManager?: { buildSessionProjection?: () => { messages: readonly SessionMessageLike[] } };
 }): PerTurnTriggerAnchor | null {
 	const messages = ctx.sessionManager?.buildSessionProjection?.().messages;
 	if (!messages) return null;

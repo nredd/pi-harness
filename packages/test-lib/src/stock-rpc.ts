@@ -52,10 +52,23 @@ export function decodeStockRpcLine(line: string): Record<string, unknown> {
 	return parsed as Record<string, unknown>;
 }
 
-/** Narrow a decoded frame to a UI request; frames without string `id` and `method` are not requests. */
+const OPTIONAL_STRING_FIELDS = ["title", "message", "prefill", "placeholder", "notifyType"] as const;
+
+/**
+ * Narrow a decoded frame to a UI request. Frames without string `id` and `method`, or whose
+ * optional typed fields (`title`, `message`, `prefill`, `placeholder`, `notifyType` strings,
+ * `options` an array of strings) have the wrong type, are not valid requests.
+ */
 export function asStockRpcUiRequest(frame: Record<string, unknown>): StockRpcUiRequest | undefined {
 	if (frame.type !== "extension_ui_request") return undefined;
 	if (typeof frame.id !== "string" || typeof frame.method !== "string") return undefined;
+	for (const key of OPTIONAL_STRING_FIELDS) {
+		if (frame[key] !== undefined && typeof frame[key] !== "string") return undefined;
+	}
+	const { options } = frame;
+	if (options !== undefined && !(Array.isArray(options) && options.every((o) => typeof o === "string"))) {
+		return undefined;
+	}
 	return frame as unknown as StockRpcUiRequest;
 }
 
