@@ -497,10 +497,7 @@ it("never removes another writer's file before the cleanup age", async ({ onTest
 	}
 	meter("first", onTestFinished);
 	meter("second", onTestFinished);
-	await Promise.all([
-		publisher(root, { now: NOW }).read("first"),
-		publisher(root, { now: NOW }).read("second"),
-	]);
+	await Promise.all([publisher(root, { now: NOW }).read("first"), publisher(root, { now: NOW }).read("second")]);
 	expect(await readdir(viewsPath(root))).toEqual(expect.arrayContaining(names));
 });
 

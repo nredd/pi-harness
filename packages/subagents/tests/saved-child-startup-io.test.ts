@@ -34,7 +34,10 @@ it("bounds remembered transcripts and falls back to marker validation after evic
 	for (let i = 0; i < 5000; i++) rememberOwnTranscript(join(root, `${i}.jsonl`));
 	expect(isOwnTranscript(file)).toBe(false);
 	expect(writerClaimMarkerRefusal(file)).toContain("no writer-claim ownership marker");
-	fs.appendFileSync(file, `${JSON.stringify({ type: "custom", customType: WRITER_CLAIM_MARKER_TYPE, data: { version: 1 } })}\n`);
+	fs.appendFileSync(
+		file,
+		`${JSON.stringify({ type: "custom", customType: WRITER_CLAIM_MARKER_TYPE, data: { version: 1 } })}\n`,
+	);
 	expect(writerClaimMarkerRefusal(file)).toBeUndefined();
 });
 
