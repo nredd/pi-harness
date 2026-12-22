@@ -222,7 +222,7 @@ import { answerPlanGateQueries, PLAN_PARK_REFUSAL, PLAN_SCHEDULE_REFUSAL, planni
 import { getBudgetPolicy, setBudgetPolicy } from "./process-budget.ts";
 import { checkAdmission, describeBlock, modelRef, parkPlan } from "./quota-admission.ts";
 import { normalizeRequiredTools, validateResumeTools, validateStaticChildTools } from "./required-tools.ts";
-import { savedAgentNote } from "./saved-agent-record.ts";
+import { rowlessMarker, savedAgentNote } from "./saved-agent-record.ts";
 import { canonicalChildPath, canonicalPaths, checkSavedChild, sameSavedChild } from "./saved-child-session.ts";
 import { SubagentScheduler } from "./schedule.ts";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.ts";
@@ -1323,7 +1323,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			description: record.description,
 			status: record.status,
 			toolCallId: record.toolCallId,
-			...(record.toolCallId ? {} : { rowless: true }),
+			...rowlessMarker(record.toolCallId),
 			result: record.result,
 			error: record.error,
 			startedAt: record.startedAt,
@@ -3698,8 +3698,8 @@ Terse command-style prompts produce shallow, generic work.
 				fleet.update();
 				let record: AgentRecord | undefined;
 				try {
-					existing.toolCallId = toolCallId;
 					record = await manager.resume(existing.id, params.prompt, signal, {
+						toolCallId,
 						maxTurns: resumeMaxTurns,
 						requiredTools,
 						onTurnEnd: resumeCallbacks.onTurnEnd,
@@ -3843,18 +3843,18 @@ Terse command-style prompts produce shallow, generic work.
 					isolation,
 					cwd,
 					invocation: agentInvocation,
+					toolCallId,
 					rootSessionId: ctx.sessionManager.getSessionId(),
 					onPrepare: (agentId) => attachTranscript(manager.getRecord(agentId), agentId),
 					...bgCallbacks,
 				});
 
-				// `spawn` has not yielded yet, so the join mode and tool-call id are set before the
+				// `spawn` has not yielded yet, so the join mode is set before the
 				// record's session starts.
 				const joinMode = defaultJoinMode;
 				// `spawn` registered the record before returning its id.
 				const record = manager.getRecord(id)!;
 				record.joinMode = joinMode;
-				record.toolCallId = toolCallId;
 
 				// Register before awaiting startup so a fast-settling spawn cannot
 				// complete and emit an individual nudge before `awaitStartup` resumes.
@@ -4008,6 +4008,7 @@ Terse command-style prompts produce shallow, generic work.
 							isolation,
 							cwd,
 							invocation: agentInvocation,
+							toolCallId,
 							signal,
 							rootSessionId: ctx.sessionManager.getSessionId(),
 							// Deliberately does NOT set fgId: that drives agentActivity, the
@@ -4021,10 +4022,10 @@ Terse command-style prompts produce shallow, generic work.
 							...fgCallbacks,
 						},
 						(fgAgentId) => {
-							// onSpawned fires after the run promise exists, before onSessionCreated.
 							// Running, so the manager still holds it: only settled records are removed.
 							const fgRec = manager.getRecord(fgAgentId)!;
-							fgRec.toolCallId = toolCallId;
+							// onSpawned fires after the run promise exists, before onSessionCreated.
+							// Running, so the manager still holds it: only settled records are removed.
 							// Fires once the run promise exists, i.e. the agent is running. From
 							// here until this call returns, the run can be handed off.
 							handoffId = fgAgentId;

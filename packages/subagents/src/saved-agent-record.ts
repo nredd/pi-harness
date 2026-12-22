@@ -10,6 +10,14 @@ interface SavedAgentNote extends EvictedNote {
 	completedAt: number;
 }
 
+/**
+ * The one rule for a run with no Agent row: no launch `toolCallId` means rowless.
+ * Spread into every persisted shape so writers and readers cannot disagree.
+ */
+export function rowlessMarker(toolCallId: string | undefined): { rowless?: true } {
+	return toolCallId ? {} : { rowless: true };
+}
+
 /** Whether saved data has the one field every {@link ModelFallback} carries. */
 function isSavedFallback(raw: unknown): raw is ModelFallback {
 	return !!raw && typeof raw === "object" && typeof (raw as Partial<ModelFallback>).input === "string";

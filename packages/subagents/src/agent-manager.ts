@@ -66,6 +66,7 @@ import {
 } from "./process-budget.ts";
 import { describeBlock } from "./quota-admission.ts";
 import { assertValidRequiredTools } from "./required-tools-input.ts";
+import { rowlessMarker } from "./saved-agent-record.ts";
 import { isStaleCtxError } from "./stale-ctx.ts";
 import { readChildDeferredTodos } from "./status-note.ts";
 import type {
@@ -481,6 +482,8 @@ interface SpawnArgs {
 }
 
 interface SpawnOptions {
+	/** The Agent tool call launching this run, set with the record so a refused launch never names it. */
+	toolCallId?: string;
 	/** Home inherited by nested callers; the manager's home is the default. */
 	homeDir?: string;
 	description: string;
@@ -641,6 +644,13 @@ interface SpawnOptions {
 }
 
 interface ResumeOptions {
+	/**
+	 * The Agent tool call launching this run. Assigned only once the resume is
+	 * admitted, so a refused one leaves the previous run's id intact. Passing the
+	 * key with `undefined` clears it (a mention-resume has no call); omitting it
+	 * keeps the current id.
+	 */
+	toolCallId?: string | undefined;
 	/**
 	 * Run the resumed turn detached in the background: return immediately with
 	 * the record still "running" (or "queued" at the concurrency limit) and
@@ -989,6 +999,7 @@ export class AgentManager {
 			// only filter excludes only explicit `false`, so undefined agents — which
 			// have no inline surface — stay visible instead of vanishing.
 			isBackground: options.isBackground,
+			toolCallId: options.toolCallId,
 			// Whether anyone is awaiting this agent is a property of the agent, not
 			// of the call that made it — and both settle paths need it long after
 			// `options` has stopped being the interesting object.
@@ -1865,6 +1876,7 @@ export class AgentManager {
 		// Decided per run: a resume after the parent left Plan gets its full surface back.
 		// `spawn` sets `planQuery` on every record this manager holds.
 		this.decidePlanGate(record, record.planQuery!);
+		if (options && "toolCallId" in options) record.toolCallId = options.toolCallId;
 
 		// Background resume: settle asynchronously and notify on completion exactly
 		// like a background spawn, returning immediately with the record still
@@ -2491,7 +2503,7 @@ export class AgentManager {
 			description: record.description,
 			status: record.status,
 			toolCallId: record.toolCallId,
-			...(record.toolCallId ? {} : { rowless: true as const }),
+			...rowlessMarker(record.toolCallId),
 			evictedAfterMin: Math.max(0, Math.round((this.clock.now() - record.completedAt) / 60_000)),
 			transcript,
 			...(record.result !== undefined ? { result: capRetained(record.result, transcript) } : {}),
