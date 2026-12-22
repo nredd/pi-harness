@@ -97,7 +97,7 @@ export interface RouterScenario<P extends readonly FauxProviderRegistration[] = 
 }
 
 /** What one session replaces in `startRouter`: its physical providers and the router's own dependencies. */
-export interface RouterSetup extends Pick<SubscriptionRouterOptions, "virtualUsage" | "cooldowns"> {
+export interface RouterSetup extends Pick<SubscriptionRouterOptions, "virtualUsage" | "cooldowns" | "diversity"> {
 	/**
 	 * The whole chain, in order, instead of the `spike-*` providers. A `subscription` one registers a stock OAuth
 	 * login marked `isSubscription` and stores an OAuth credential for it, in place of an API key.
@@ -164,6 +164,7 @@ export async function startRouter(
 					tracker,
 					...(setup?.virtualUsage ? { virtualUsage: setup.virtualUsage } : {}),
 					...(setup?.cooldowns ? { cooldowns: setup.cooldowns } : {}),
+					...(setup?.diversity ? { diversity: setup.diversity } : {}),
 					now: usage.clock.now,
 				}),
 			],
