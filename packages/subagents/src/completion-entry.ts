@@ -10,6 +10,7 @@
 
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { isTierDisclosure } from "./model-tiers.ts";
+import { CHILD_DEFERRED_FLAG, getStatusNote } from "./status-note.ts";
 import type { AgentRecord, NotificationDetails, NotificationViewDetails } from "./types.ts";
 
 /** `customType` of the presentation entry. */
@@ -115,24 +116,66 @@ function isNotificationDetails(value: unknown, allowOthers = true): value is Not
 	return true;
 }
 
-/** Derive TUI-only stopper metadata from retained notification content. */
+const PARENT_STOP_CLAUSE = `" stopped${getStatusNote("stopped", "parent")}`;
+const DEFERRED_SUFFIX = ` [${CHILD_DEFERRED_FLAG}]`;
+
+/**
+ * Derive TUI-only stopper metadata from retained notification content.
+ *
+ * Only the clause that ends the agent's generated `<summary>` counts: the task description before it and
+ * the result after it may quote the same words. Both are XML-escaped, so neither can forge the tags.
+ */
 export function deriveStoppedByFromContent(content: unknown, id: string): AgentRecord["stoppedBy"] | undefined {
 	if (typeof content !== "string") return undefined;
 	const marker = `<task-id>${id}</task-id>`;
 	const start = content.indexOf(marker);
 	const end = start >= 0 ? content.indexOf("</task-notification>", start) : -1;
-	const segment = start >= 0 ? content.slice(start, end >= 0 ? end : undefined) : content;
-	return segment.includes("stopped by the parent with stop_subagent") ? "parent" : undefined;
+	if (start < 0) return undefined;
+	const segment = content.slice(start, end >= 0 ? end : undefined);
+	const summary = /<summary>([\s\S]*?)<\/summary>/.exec(segment)?.[1];
+	if (summary === undefined) return undefined;
+	const clause = summary.endsWith(DEFERRED_SUFFIX) ? summary.slice(0, -DEFERRED_SUFFIX.length) : summary;
+	return clause.endsWith(PARENT_STOP_CLAUSE) ? "parent" : undefined;
+}
+
+/** Key of one agent's completion within one delivery. */
+const presentationKey = (completionId: string, agentId: string) => `${completionId}\0${agentId}`;
+
+/** Keys of the completions that have a usable presentation entry in `entries`. */
+function presentedCompletions(entries: readonly SessionEntry[]): Set<string> {
+	const presented = new Set<string>();
+	for (const entry of entries) {
+		if (entry.type === "custom" && entry.customType === COMPLETION_ENTRY_TYPE && isCompletionEntryData(entry.data)) {
+			presented.add(presentationKey(entry.data.completionId, entry.data.agentId));
+		}
+	}
+	return presented;
+}
+
+/**
+ * Reduce a visible notice to the completions no entry in the retained projection presents.
+ * Returns `undefined` when every completion is presented. `retained` is read on each call because a
+ * boundary draft can drop an entry and keep the notice that shares its delivery.
+ */
+export function unpresentedCompletions(
+	details: NotificationDetails,
+	retained: () => readonly SessionEntry[],
+): NotificationDetails | undefined {
+	const deliveryId = (details as NotificationDetails & { presentationId?: unknown }).presentationId;
+	if (typeof deliveryId !== "string") return details;
+	const presented = presentedCompletions(retained());
+	const { others, ...head } = details;
+	const all = [head, ...(others ?? [])];
+	const remaining = all.filter((item) => !presented.has(presentationKey(deliveryId, item.id)));
+	if (remaining.length === all.length) return details;
+	const [first, ...rest] = remaining;
+	if (!first) return undefined;
+	return rest.length > 0 ? { ...first, others: rest } : first;
 }
 
 /** Recover missing presentation entries for hidden notices retained by compaction. */
 export function missingCompletionEntries(entries: readonly SessionEntry[]): CompletionEntryData[] {
-	const presented = new Set<string>();
-	for (const entry of entries) {
-		if (entry.type === "custom" && entry.customType === COMPLETION_ENTRY_TYPE && isCompletionEntryData(entry.data)) {
-			presented.add(`${entry.data.completionId}\0${entry.data.agentId}`);
-		}
-	}
+	const presented = presentedCompletions(entries);
 	const missing: CompletionEntryData[] = [];
 	for (const entry of entries) {
 		if (entry.type !== "custom_message" || entry.customType !== "subagent-notification" || entry.display) continue;
@@ -143,7 +186,7 @@ export function missingCompletionEntries(entries: readonly SessionEntry[]): Comp
 		for (const completion of completionEntries(id, details, (agentId) =>
 			deriveStoppedByFromContent(entry.content, agentId),
 		)) {
-			const key = `${id}\0${completion.agentId}`;
+			const key = presentationKey(id, completion.agentId);
 			if (!presented.has(key)) {
 				presented.add(key);
 				missing.push(completion);
@@ -183,7 +226,6 @@ export function isCompletionEntryData(value: unknown): value is CompletionEntryD
 export class CompletionPresentationRouter {
 	private readonly rows = new Map<string, { invalidate: () => void }>();
 	private readonly completions = new Map<string, CompletionEntryData>();
-	private readonly presented = new Set<string>();
 	private readonly isRowRetained?: (rowKey: string) => boolean;
 
 	constructor(isRowRetained?: (rowKey: string) => boolean) {
@@ -199,28 +241,6 @@ export class CompletionPresentationRouter {
 			return undefined;
 		}
 		return row;
-	}
-
-	/** Record the delivery and agent covered by a usable presentation entry. */
-	markPresented(entry: CompletionEntryData): void {
-		this.presented.add(`${entry.completionId}\0${entry.agentId}`);
-	}
-
-	/**
-	 * Filter a `subagent-notification` batch down to completions that do NOT already have a usable
-	 * presentation entry. Returns `undefined` when every completion in the batch is already presented.
-	 */
-	filterUnpresented(details: NotificationDetails): NotificationDetails | undefined {
-		const { others, ...head } = details;
-		const all = [head, ...(others ?? [])];
-		const deliveryId = (details as NotificationDetails & { presentationId?: unknown }).presentationId;
-		const remaining = all.filter(
-			(item) => typeof deliveryId !== "string" || !this.presented.has(`${deliveryId}\0${item.id}`),
-		);
-		if (remaining.length === 0) return undefined;
-		if (remaining.length === all.length) return details;
-		const [first, ...rest] = remaining;
-		return rest.length > 0 ? { ...first!, others: rest } : first!;
 	}
 
 	/** Record a visible background `Agent` row's invalidate callback, keyed by its `toolCallId` (`rowKey`). */
@@ -262,6 +282,5 @@ export class CompletionPresentationRouter {
 	clear(): void {
 		this.rows.clear();
 		this.completions.clear();
-		this.presented.clear();
 	}
 }

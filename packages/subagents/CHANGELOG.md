@@ -7,9 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-- Rebuild missing completion presentation from retained hidden notices after compaction, boundary-draft compaction and replay ([#1936](https://github.com/nredd/pi-harness/issues/1936)).
-
 ## [0.22.0-nredd.12] - 2026-12-07
 
 ### Added

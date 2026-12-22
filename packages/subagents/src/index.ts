@@ -99,6 +99,7 @@ import {
 	deriveStoppedByFromContent,
 	isCompletionEntryData,
 	missingCompletionEntries,
+	unpresentedCompletions,
 } from "./completion-entry.ts";
 import { CompletionOutbox, tryForwardWakeup } from "./completion-outbox.ts";
 import { agentNotFound, createStopActions, isLiveWorkflow, registerControlTools } from "./control-tools.ts";
@@ -824,7 +825,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	pi.registerMessageRenderer<NotificationDetails>("subagent-notification", (message, { expanded }, theme) => {
 		const raw = message.details;
 		if (!raw) return undefined;
-		const filtered = completionRouter.filterUnpresented(raw);
+		const filtered = unpresentedCompletions(raw, () => currentCtx?.sessionManager?.buildContextEntries?.() ?? []);
 		if (!filtered) return undefined;
 		const d = hydrateNotificationView(filtered, message.content);
 		if (!expanded && !d.others?.length) {
@@ -865,7 +866,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	);
 	pi.registerEntryRenderer<CompletionEntryData>(COMPLETION_ENTRY_TYPE, (entry, renderOptions, theme) => {
 		if (!isCompletionEntryData(entry.data)) return undefined;
-		completionRouter.markPresented(entry.data);
 		if (completionRouter.route(entry.data)) return undefined;
 		const view = entry.data.stoppedBy ? { ...entry.data.details, stoppedBy: entry.data.stoppedBy } : entry.data.details;
 		return renderNotification(view, renderOptions.expanded, theme, showCost);
@@ -1028,7 +1028,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 					}
 					try {
 						pi.appendEntry<CompletionEntryData>(COMPLETION_ENTRY_TYPE, data);
-						completionRouter.markPresented(data);
 					} catch (err) {
 						presentationFailed = true;
 						emitDiagnostic(

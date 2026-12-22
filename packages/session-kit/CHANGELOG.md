@@ -2,12 +2,6 @@
 
 ## [Unreleased]
 
-### Fixed
-- Keep acknowledged wakeups when timer cancellation or schedule persistence fails.
-
-### Changed
-- Document session replacement and uncertain throwing-send wakeup reporting; neither implies exactly-once delivery ([#1942](https://github.com/nredd/pi-harness/issues/1942)).
-
 ## [0.14.0] - 2026-12-07
 
 ### Changed
