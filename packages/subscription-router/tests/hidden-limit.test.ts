@@ -912,6 +912,7 @@ describe("continuing diversity-balanced sessions behind a hidden limit", () => {
 			expect(refusals, `period ${period}: ${served.join(",")}`).toHaveLength(1);
 			const level = h.saved()?.groups[HIDDEN.provider]?.levels?.[0]?.requests;
 			expect(level).toBeDefined();
+			// At limit 1 the refusal has no positive sample, so it only clamps and leaves the prior level intact.
 			if (period === 1) expect(level as number).toBeLessThan(previousLevel);
 			else expect(level as number).toBeLessThanOrEqual(previousLevel);
 			previousLevel = level as number;
@@ -920,14 +921,25 @@ describe("continuing diversity-balanced sessions behind a hidden limit", () => {
 
 	it("stays on the hidden member through its refusal, then leaves once the learned window is full", async () => {
 		const h = await open();
-		const { served, refusals } = await drive(h, 8);
-		// Three answers, then the fourth prompt goes to the same member and is the one refusal: nothing told the
-		// router the limit. The refused response is the session's last, and the next prompt reads the learned level.
-		expect(served.slice(0, 4)).toEqual(Array(4).fill(HIDDEN.provider));
-		expect(refusals).toEqual([3]);
-		expect(served.slice(4)).toEqual(Array(4).fill(PAID.provider));
+		const control = await open();
+		// Both worlds have the same readings, clock, answers and dispatch heat. Only the next request's session
+		// history differs: a fresh session is placed on the cooler measured member, while the warm one is retained.
+		for (const world of [h, control]) {
+			world.usage.set(HIDDEN.provider, 20);
+			world.usage.set(MEASURED.provider, 20);
+			for (let index = 0; index < LIMIT; index++) {
+				expect(await world.turn(1_000, "s")).toEqual({ provider: HIDDEN.provider, refused: false });
+				world.clock.advance(MINUTE);
+			}
+			expect((await world.explain()).chosen).toBe(`${MEASURED.provider}/${MEASURED.id}`);
+		}
+		expect(await control.turn(1_000, "fresh")).toEqual({ provider: MEASURED.provider, refused: false });
+		expect(await h.turn(1_000, "s")).toEqual({ provider: HIDDEN.provider, refused: true });
+		h.usage.set(MEASURED.provider, 100);
+		expect((await h.turn(1_000, "s")).provider).toBe(PAID.provider);
 		// An in-flight answer clears the refusal clamp. The learned window alone still blocks the member.
 		await h.answered(100);
+		h.usage.snapshots.delete(HIDDEN.provider);
 		expect(h.saved()?.groups[HIDDEN.provider]?.clamp).toBeUndefined();
 		expect((await h.status()).join("\n")).toContain("5h exhausted");
 		expect((await h.turn(1_000, "s")).provider).toBe(PAID.provider);
