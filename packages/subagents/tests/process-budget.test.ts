@@ -758,6 +758,7 @@ describe("process budget and resumes", () => {
 		setBudgetPolicy({ maxActive: 1, nestedReserve: 0, maxDepth: 1 });
 		const m = newManager();
 		const x = await finishedAgent(m);
+		x.toolCallId = "call-1";
 		bg(m);
 		for (let i = 0; i < MAX_PENDING_SUBAGENTS; i++) bg(m);
 		const snapshot = { ...x };
