@@ -1106,7 +1106,7 @@ describe("completion presentation entry", () => {
 		});
 
 		it("does not apply a resumed run's saved failure to an earlier row without an entry", async () => {
-			const { launch, row, handlers } = await bootResumable();
+			const { launch, row, handlers, sessionCtx } = await bootResumable();
 			const { agentId } = await launch("call-1", {});
 			vi.mocked(resumeAgent).mockRejectedValueOnce(new Error("SECOND-RUN-FAILURE"));
 			await launch("call-2", { resume: agentId });
@@ -1123,6 +1123,13 @@ describe("completion presentation entry", () => {
 			});
 			expect(row(agentId, "call-1").text()).not.toContain("SECOND-RUN-FAILURE");
 			expect(row(agentId, "call-2").text()).toContain("SECOND-RUN-FAILURE");
+			const manager = (sessionCtx as { sessionManager: { getBranch: ReturnType<typeof vi.fn> } }).sessionManager;
+			manager.getBranch.mockReturnValue(
+				["call-1", "call-2"].map((toolCallId) => ({
+					type: "message",
+					message: { role: "toolResult", toolName: "Agent", toolCallId, details: { agentId } },
+				})),
+			);
 			saved.mockReturnValue({
 				id: agentId,
 				type: "general-purpose",
