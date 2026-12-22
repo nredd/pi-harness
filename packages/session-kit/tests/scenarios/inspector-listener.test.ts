@@ -532,6 +532,28 @@ it("exposes handle.onFailure for external producers: fires only on mount failure
 	expect(onShutdown).not.toHaveBeenCalled();
 });
 
+it("isolates a throwing failure callback and finalizes the handle", async () => {
+	const host = createRecordingPi();
+	register(host.pi);
+	let rejectOverlay!: (error: Error) => void;
+	const ctx = {
+		hasUI: true,
+		mode: "tui",
+		ui: {
+			notify: vi.fn(),
+			custom: vi.fn(() => new Promise<undefined>((_resolve, reject) => { rejectOverlay = reject; })),
+		} as unknown as ExtensionUIContext,
+	} as unknown as ExtensionContext;
+	await host.dispatch("session_start", {}, ctx);
+	const failing = openInspector(host.pi, ctx, { title: "first", body: "body" });
+	if (!failing) throw new Error("expected inspector claim");
+	failing.onFailure?.(() => { throw new Error("stale sink"); });
+	rejectOverlay(new Error("mount boom"));
+	await failing.closed;
+	expect(inspectorCloseReason(failing)).toBe("failed");
+	await new Promise((resolve) => setTimeout(resolve, 0));
+});
+
 it("mounts a report opened by onFailure", async () => {
 	const host = createRecordingPi();
 	register(host.pi);
