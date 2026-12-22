@@ -1014,7 +1014,7 @@ Installation state, never synced:
   missing-manifest check above, and older kits neither read nor advance it.
 
   For a known failed attempt whose manifest was never published, an operator may run
-  `pi-stats-export repair-watermark --agent-dir DIR --output OUT --expected-manifest MS --expected-sidecar MS --confirm-never-published`
+  `node <artifact> repair-watermark --agent-dir DIR --output OUT --expected-manifest MS --expected-sidecar MS --confirm-never-published`
   with the exact integer timestamps. The required flag asserts that the higher timestamp was never
   published. The command validates the complete same-machine snapshot under the export lock and resets
   only the sidecar, provided it alone blocks export and the manifest permits a safe next timestamp.

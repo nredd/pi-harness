@@ -74,7 +74,7 @@ const USAGE =
 	"  repair-watermark: confirm the higher timestamp was never published. A restored older manifest looks " +
 	"identical; if the assertion is false, viewers that saw the later generation stop advancing.";
 const REPAIR_USAGE =
-	"usage: pi-stats-export repair-watermark --agent-dir DIR --output OUT --expected-manifest MS " +
+	"usage: node <artifact> repair-watermark --agent-dir DIR --output OUT --expected-manifest MS " +
 	"--expected-sidecar MS --confirm-never-published\n" +
 	"Assert that the higher timestamp was never published. A restored older manifest looks identical; " +
 	"if this assertion is false, viewers that saw the later generation stop advancing.";

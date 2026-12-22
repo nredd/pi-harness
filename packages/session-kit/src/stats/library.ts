@@ -86,7 +86,6 @@ export {
 	type RefusalCode,
 	type RestoreResult,
 	readGlobal,
-	repairWatermark,
 	restoreSnapshot,
 	type Shard,
 	SNAPSHOT_VERSION,

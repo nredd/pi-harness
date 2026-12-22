@@ -72,7 +72,7 @@ describe("stats CLI", () => {
 			["--expected-manifest", String(now), "--expected-sidecar", String(ahead), "--input", output],
 		]) {
 			process.argv = [...base, ...args];
-			await expect(main()).rejects.toThrow("usage: pi-stats-export repair-watermark");
+			await expect(main()).rejects.toThrow("usage: node <artifact> repair-watermark");
 			await expect(main()).rejects.not.toThrow("--replace-harnesses");
 		}
 		process.argv = ["node", "usage-sync", "export", "--expected-manifest", String(now)];

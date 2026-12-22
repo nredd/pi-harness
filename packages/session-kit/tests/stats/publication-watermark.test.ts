@@ -112,6 +112,8 @@ it("repairs only the sidecar after a failed manifest rename and preserves sealed
 	).toEqual(sealedRows);
 	expect(await importStats(viewer, out)).toMatchObject({ imported: 1, problems: [] });
 	const cached = await readGlobal(viewer);
+	expect(cached.machines[published.machineId]?.manifest.exportedAt).toBe(repairedManifest.exportedAt);
+	expect(repairedManifest.exportedAt).toBeGreaterThan(firstManifest.exportedAt);
 	expect(cached.machines[published.machineId]?.wire).toContain(sealedBytes.toString("base64"));
 });
 
@@ -142,6 +144,8 @@ it("refuses stale expectations, lock contention, damaged history and a blocking 
 	const original = readFileSync(manifest);
 	writeFileSync(manifest, "broken");
 	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("complete same-machine");
+	await expect(exportStats(agent, out)).rejects.toThrow("No safe sidecar-only repair is available");
+	await expect(exportStats(agent, out)).rejects.not.toThrow("node <artifact> repair-watermark");
 	writeFileSync(manifest, original);
 	const shard = readdirSync(published.snapshotDir).find((name) => name.endsWith(".json.gz"));
 	if (!shard) throw new Error("missing synthetic shard");
@@ -149,9 +153,13 @@ it("refuses stale expectations, lock contention, damaged history and a blocking 
 	const shardBytes = readFileSync(shardPath);
 	rmSync(shardPath);
 	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("complete same-machine");
+	await expect(exportStats(agent, out)).rejects.toThrow("No safe sidecar-only repair is available");
+	await expect(exportStats(agent, out)).rejects.not.toThrow("node <artifact> repair-watermark");
 	writeFileSync(shardPath, shardBytes);
 	vi.mocked(Date.now).mockReturnValue(WALL - 400 * 24 * 60 * 60 * 1000);
 	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("cannot safely unblock");
+	await expect(exportStats(agent, out)).rejects.toThrow("No safe sidecar-only repair is available");
+	await expect(exportStats(agent, out)).rejects.not.toThrow("node <artifact> repair-watermark");
 	expect(JSON.parse(readFileSync(watermark, "utf8")).exportedAt).toBe(FAR);
 });
 
@@ -180,8 +188,11 @@ it("rejects invalid sidecars, unrelated blocks and missing snapshots", async () 
 	manifest.machineId = "00000000-0000-4000-8000-000000000000";
 	writeFileSync(manifestPath, JSON.stringify(manifest));
 	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("complete same-machine");
+	await expect(exportStats(agent, out)).rejects.toThrow("No safe sidecar-only repair is available");
 	rmSync(manifestPath);
 	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("complete same-machine");
+	await expect(exportStats(agent, out)).rejects.toThrow("No safe sidecar-only repair is available");
+	await expect(exportStats(agent, out)).rejects.not.toThrow("node <artifact> repair-watermark");
 });
 
 it("repairs a sidecar that alone exhausts the ISO timestamp range", async () => {
@@ -200,6 +211,8 @@ it("refuses when the manifest still forces a later month or exceeds the ISO limi
 	writeFileSync(watermark, JSON.stringify({ version: 1, exportedAt: FAR }));
 	vi.mocked(Date.now).mockReturnValue(Date.parse("2026-10-31T23:59:59Z"));
 	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("cannot safely unblock");
+	await expect(exportStats(agent, out)).rejects.toThrow("No safe sidecar-only repair is available");
+	await expect(exportStats(agent, out)).rejects.not.toThrow("node <artifact> repair-watermark");
 	const path = join(published.snapshotDir, "manifest.json");
 	const manifest = JSON.parse(readFileSync(path, "utf8"));
 	manifest.exportedAt = 253402300799999;
@@ -267,7 +280,7 @@ it("refuses a recorded watermark more than 366 days ahead, naming its file", asy
 		),
 	});
 	await expect(exportStats(agent, out)).rejects.toThrow(
-		`pi-stats-export repair-watermark --agent-dir DIR --output OUT --expected-manifest ${AHEAD} --expected-sidecar ${FAR}`,
+		`node <artifact> repair-watermark --agent-dir DIR --output OUT --expected-manifest ${AHEAD} --expected-sidecar ${FAR}`,
 	);
 	await expect(exportStats(agent, out)).rejects.toThrow("--confirm-never-published");
 	await expect(exportStats(agent, out)).rejects.toThrow("viewers that saw the later generation stop advancing");

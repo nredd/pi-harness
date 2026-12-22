@@ -383,11 +383,16 @@ const watermarkFile = (statePath: string): string => statePath.replace(/\.json$/
  * The recorded watermark, `0` when there is none. A read or validation failure supplies no bound (the
  * manifest alone bounds `exportedAt`), though publishing still requires replacing this file atomically.
  */
+async function readWatermark(path: string): Promise<number> {
+	const value = await jsonFile(path);
+	exact(value, ["version", "exportedAt"]);
+	if (value.version !== 1 || !count(value.exportedAt) || value.exportedAt > LAST_ISO_MS)
+		throw new Error("Invalid publication watermark");
+	return value.exportedAt;
+}
 async function recordedWatermark(path: string): Promise<number> {
 	try {
-		const value = await jsonFile(path);
-		exact(value, ["version", "exportedAt"]);
-		return value.version === 1 && count(value.exportedAt) && value.exportedAt <= LAST_ISO_MS ? value.exportedAt : 0;
+		return await readWatermark(path);
 	} catch {
 		return 0;
 	}
@@ -1858,6 +1863,33 @@ export async function exportStats(
 	return withExportLock(snapshotDir, () => publishStats(dir, snapshotDir, root, options, identity));
 }
 
+function completeSameMachine(
+	previous: Previous | Damaged,
+	identity: Identity,
+): previous is MachineSnapshot & { expandedSizes: number[] } {
+	return (
+		previous !== null &&
+		previous !== "unreadable" &&
+		!("damaged" in previous) &&
+		previous.manifest.machineId === identity.machineId
+	);
+}
+
+function watermarkAhead(bound: number, now: number): boolean {
+	return bound - now > MAX_CLOCK_LEAD_MS || Math.max(now, bound + 1) > LAST_ISO_MS;
+}
+
+function repairEligible(previous: Previous | Damaged, identity: Identity, sidecarAt: number, now: number): boolean {
+	if (!completeSameMachine(previous, identity)) return false;
+	const manifestAt = previous.manifest.exportedAt;
+	return (
+		sidecarAt > manifestAt &&
+		watermarkAhead(sidecarAt, now) &&
+		!watermarkAhead(manifestAt, now) &&
+		monthOf(Math.max(now, manifestAt + 1)) <= monthOf(now)
+	);
+}
+
 /** Repair only a known unpublished sidecar advance, without changing the published snapshot. */
 export async function repairWatermark(
 	dir: string,
@@ -1872,31 +1904,15 @@ export async function repairWatermark(
 		async () => {
 			const now = Date.now();
 			const previous = await loadPrevious(snapshotDir);
-			if (
-				!previous ||
-				previous === "unreadable" ||
-				"damaged" in previous ||
-				previous.manifest.machineId !== identity.machineId
-			)
+			if (!completeSameMachine(previous, identity))
 				throw new Error("Cannot repair watermark without a complete same-machine snapshot");
 			const manifestAt = previous.manifest.exportedAt;
 			const path = watermarkFile(await outboxStateFile(dir, snapshotDir));
 			await checkOutboxes(dirname(path));
-			const value = await jsonFile(path);
-			exact(value, ["version", "exportedAt"]);
-			if (value.version !== 1 || !count(value.exportedAt) || value.exportedAt > LAST_ISO_MS)
-				throw new Error("Invalid publication watermark");
-			const sidecarAt = value.exportedAt;
+			const sidecarAt = await readWatermark(path);
 			if (manifestAt !== expectedManifest || sidecarAt !== expectedSidecar)
 				throw new Error("Expected watermark timestamps do not match");
-			const next = Math.max(now, manifestAt + 1);
-			if (
-				manifestAt - now > MAX_CLOCK_LEAD_MS ||
-				next > LAST_ISO_MS ||
-				monthOf(next) > monthOf(now) ||
-				sidecarAt <= manifestAt ||
-				(sidecarAt - now <= MAX_CLOCK_LEAD_MS && Math.max(now, sidecarAt + 1) <= LAST_ISO_MS)
-			)
+			if (!repairEligible(previous, identity, sidecarAt, now))
 				throw new Error("Watermark repair cannot safely unblock this export");
 			await atomicJson(path, { version: 1, exportedAt: manifestAt });
 			return { machineId: identity.machineId, warnings: [] as string[] };
@@ -1998,18 +2014,19 @@ async function publishStats(
 	// cache or publication writes. This runs under the outbox lock `exportStats` holds; its release after
 	// the refusal is best effort and can fail. Within
 	// years 0000-9999 a later instant never seals an earlier month.
-	if (publicationBoundAt - now > MAX_CLOCK_LEAD_MS || exportedAt > LAST_ISO_MS) {
+	if (watermarkAhead(publicationBoundAt, now)) {
 		const [boundLabel, boundPath] =
 			recordedAt > manifestAt
 				? ["Recorded usage publication watermark", watermarkPath]
 				: ["Published usage manifest", join(snapshotDir, "manifest.json")];
-		const guidance =
-			recordedAt > manifestAt
-				? `If this sidecar came from a known failed attempt whose manifest was never published, run ` +
-					"pi-stats-export repair-watermark --agent-dir DIR --output OUT " +
-					`--expected-manifest ${manifestAt} --expected-sidecar ${recordedAt} --confirm-never-published. ` +
-					"A restored older manifest looks identical; if that assertion is false, viewers that saw the later " +
-					"generation stop advancing. Otherwise do not repair it. "
+		const guidance = repairEligible(loadedPrevious, identity, recordedAt, now)
+			? `If this sidecar came from a known failed attempt whose manifest was never published, run ` +
+				"node <artifact> repair-watermark --agent-dir DIR --output OUT " +
+				`--expected-manifest ${manifestAt} --expected-sidecar ${recordedAt} --confirm-never-published. ` +
+				"A restored older manifest looks identical; if that assertion is false, viewers that saw the later " +
+				"generation stop advancing. Otherwise do not repair it. "
+			: recordedAt > manifestAt
+				? "No safe sidecar-only repair is available for this snapshot. "
 				: "there is no supported in-place repair " +
 					"(https://github.com/nredd/pi-harness/issues/1327): back up this outbox and publish into a fresh one. ";
 		throw new ExportRefusal(
