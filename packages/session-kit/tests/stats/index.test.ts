@@ -485,6 +485,20 @@ describe("/stats command", () => {
 		expect(rendered[0]?.join("\n")).toMatch(/Quota[\s\S]*openai-codex\/codex 7d/);
 	});
 
+	it("opens Stats after warnings claimed by another inspector listener", async () => {
+		seed();
+		writeFileSync(join(dir, "sessions", "--proj--", "broken.jsonl"), '{"type":"message","message":\n');
+		const host = createRecordingPi();
+		host.pi.events.on(INSPECTOR_OPEN_EVENT, (raw) => {
+			(raw as InspectorOpenPayload).claim({ update() {}, close() {}, closed: Promise.resolve() });
+		});
+		register(host.pi, defaultConfig(), { agentDir: dir, homeDir: join(dir, "home") });
+		const custom = vi.fn(async () => undefined);
+		const ctx = { mode: "tui", hasUI: true, cwd: dir, modelRegistry: { getAll: vi.fn(() => []) }, ui: { notify: vi.fn(), setStatus: vi.fn(), custom } } as Any;
+		await host.commands.get("stats")?.handler("", ctx);
+		expect(custom).toHaveBeenCalledOnce();
+	});
+
 	it("replays /stats warnings with warning severity and continues to Stats when inspector mount fails", async () => {
 		seed();
 		writeFileSync(join(dir, "sessions", "--proj--", "broken.jsonl"), '{"type":"message","message":\n');
