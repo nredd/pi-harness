@@ -4,6 +4,9 @@
  * and start a fresh session seeded with the edited brief and source session provenance.
  */
 
+import { randomUUID } from "node:crypto";
+import { closeSync, linkSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import {
 	buildSessionContext,
 	convertToLlm,
@@ -11,10 +14,12 @@ import {
 	type ExtensionCommandContext,
 	type ExtensionContext,
 	type FileOperations,
+	type SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { isChildSession } from "../child.ts";
 import { extractFileOpsFromMessages } from "../compaction/precompact.ts";
 import { collectOrchestrationSpine, formatOrchestrationSpine, type OrchestrationSpine } from "../compaction/spine.ts";
+import { notifyDiagnostic } from "../report.ts";
 import { emitRouterOutcome } from "../router-admit.ts";
 import { contentText } from "../titles/logic.ts";
 import { type OverlayAction, TextOverlayComponent } from "./overlay.ts";
@@ -174,6 +179,77 @@ async function confirmBriefInOverlay(ctx: ExtensionCommandContext, initialBrief:
 	}
 }
 
+/**
+ * Put `staged` at `file` without replacing or following anything already there.
+ *
+ * A hard link publishes the complete file at once. Where links are unsupported, `file` is created
+ * exclusively and written in place: a failed write or close removes it, but a process killed mid-write
+ * leaves a partial session file.
+ */
+function publish(staged: string, file: string, content: string): void {
+	try {
+		linkSync(staged, file);
+		return;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "EEXIST") throw error;
+	}
+	const descriptor = openSync(file, "wx");
+	try {
+		try {
+			writeFileSync(descriptor, content);
+		} finally {
+			closeSync(descriptor);
+		}
+	} catch (error) {
+		rmSync(file, { force: true });
+		throw error;
+	}
+}
+
+/**
+ * Write a new session's file now, without adding a message to it.
+ *
+ * Pi creates the file only once a session holds a user or assistant message. Writing the manager's
+ * entries in the documented JSONL format and reopening that file makes Pi append to it from then on.
+ * The file is written and closed under a unique temporary name, then put in place by {@link publish}.
+ * A failure leaves no session file, so that Pi can still create it.
+ * Does nothing for an in-memory session, or one Pi has already created the file for.
+ */
+function persistSession(sessionManager: SessionManager): void {
+	const file = sessionManager.getSessionFile();
+	// Pi creates the file itself with the first user or assistant message.
+	const conversed = sessionManager
+		.getEntries()
+		.some((e) => e.type === "message" && (e.message.role === "user" || e.message.role === "assistant"));
+	if (!file || conversed) return;
+	const entries = [sessionManager.getHeader(), ...sessionManager.getEntries()];
+	mkdirSync(dirname(file), { recursive: true });
+	const staged = `${file}.${randomUUID()}.tmp`;
+	try {
+		const content = entries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
+		writeFileSync(staged, content, { flag: "wx" });
+		publish(staged, file, content);
+		try {
+			sessionManager.setSessionFile(file);
+		} catch (error) {
+			rmSync(file, { force: true });
+			throw error;
+		}
+	} finally {
+		rmSync(staged, { force: true });
+	}
+}
+
+/** {@link persistSession}, returning why the session could not be saved. */
+function trySaveSession(sessionManager: SessionManager): string | undefined {
+	try {
+		persistSession(sessionManager);
+		return undefined;
+	} catch (error) {
+		return String(error);
+	}
+}
+
 /** Register the `/handoff [focus]` slash command. */
 export function registerHandoff(pi: ExtensionAPI): void {
 	pi.registerCommand("handoff", {
@@ -192,9 +268,24 @@ export function registerHandoff(pi: ExtensionAPI): void {
 				return;
 			}
 			const finalBrief = ensureProvenance(approved, provenance);
+			const message = {
+				customType: HANDOFF_MESSAGE_TYPE,
+				content: finalBrief,
+				display: true,
+				details: {
+					sourceSessionId: provenance.sessionId,
+					sourceSessionFile: provenance.sessionFile,
+					...(focus ? { focus } : {}),
+				},
+			};
+			// JSON and RPC clients read the brief's message events, which Pi emits only for `sendMessage`.
+			const emitsEvents = ctx.mode === "json" || ctx.mode === "rpc";
+			let newSessionManager: SessionManager | undefined;
+			let saveFailure: string | undefined;
 			const result = await ctx.newSession({
 				parentSession: provenance.sessionFile,
 				setup: async (sessionManager) => {
+					newSessionManager = sessionManager;
 					if (spine.steps?.some((s) => s.status !== "done" && s.status !== "skipped")) {
 						sessionManager.appendCustomEntry("pi-steps-state", {
 							version: 1,
@@ -202,21 +293,29 @@ export function registerHandoff(pi: ExtensionAPI): void {
 							updatedAt: Date.now(),
 						});
 					}
+					if (emitsEvents) return;
+					// `setup` runs before the new session's `session_start`, so no turn can precede the brief.
+					sessionManager.appendCustomMessageEntry(
+						message.customType,
+						message.content,
+						message.display,
+						message.details,
+					);
+					saveFailure = trySaveSession(sessionManager);
 				},
 				withSession: async (nextCtx) => {
-					await nextCtx.sendMessage(
-						{
-							customType: HANDOFF_MESSAGE_TYPE,
-							content: finalBrief,
-							display: true,
-							details: {
-								sourceSessionId: provenance.sessionId,
-								sourceSessionFile: provenance.sessionFile,
-								...(focus ? { focus } : {}),
-							},
-						},
-						{ triggerTurn: false },
-					);
+					if (emitsEvents) {
+						await nextCtx.sendMessage(message, { triggerTurn: false });
+						// `setup` always precedes `withSession`.
+						const sessionManager = newSessionManager as SessionManager;
+						// Pi holds the message back while another extension's turn is running.
+						const added = sessionManager
+							.getEntries()
+							.some((e) => e.type === "custom_message" && e.customType === HANDOFF_MESSAGE_TYPE);
+						saveFailure = added ? trySaveSession(sessionManager) : "another extension's turn is running";
+					}
+					// `pi` is stale after the session replacement.
+					if (saveFailure) notifyDiagnostic(nextCtx, `handoff is not saved yet: ${saveFailure}`, "warning");
 				},
 			});
 			if (result.cancelled) {

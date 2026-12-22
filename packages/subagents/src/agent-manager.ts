@@ -67,6 +67,7 @@ import {
 import { describeBlock } from "./quota-admission.ts";
 import { assertValidRequiredTools } from "./required-tools-input.ts";
 import { rowlessMarker } from "./saved-agent-record.ts";
+import { rememberOwnTranscript } from "./saved-child-session.ts";
 import { isStaleCtxError } from "./stale-ctx.ts";
 import { readChildDeferredTodos } from "./status-note.ts";
 import type {
@@ -2395,6 +2396,8 @@ export class AgentManager {
 	/** What `@handle` needs to reopen `record`'s conversation; undefined without a handle and a session file. */
 	private tombstoneOf(record: SettledRecord): AgentTombstone | undefined {
 		if (!record.handle || !record.sessionFile) return undefined;
+		// Leaving memory: this process ran the record, so its transcript needs no other proof of ownership.
+		rememberOwnTranscript(record.sessionFile);
 		return {
 			handle: record.handle,
 			alias: record.alias,

@@ -1,4 +1,6 @@
+import { stripVTControlCharacters } from "node:util";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { truncateToWidth } from "@earendil-works/pi-tui";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { toolCall } from "@nredd/pi-test-lib/faux";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
@@ -203,7 +205,8 @@ test("The ready chooser lists its actions down the screen and takes the reminder
 			"  7  Stay in Plan mode           Keep the plan and continue planning",
 			"",
 			"  8  Discard plan and exit       Drop the plan and leave Plan mode",
-			fixture.root.slice(0, 80),
+			// Stock's footer elides a working directory wider than the terminal, as macOS temp paths are.
+			stripVTControlCharacters(truncateToWidth(fixture.root, 80, "...")),
 		]);
 		// The chooser is the one readiness cue while it is open.
 		expect(host.viewport().join("\n")).not.toContain(REMINDER);

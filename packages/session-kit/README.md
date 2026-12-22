@@ -105,6 +105,8 @@ Plan mode freezes its tool selection at `/plan`, so it reaches `monitor_read` on
 
 ## Tasks and wakeup outbox
 
+Queued wakeups belong to the session that received them: closing or replacing that session discards its pending batch and reports the undelivered notices on stderr rather than sending them to the replacement. A throwing `pi.sendMessage` is reported through the bound mode-aware diagnostic sink (or stderr when no sink is bound), without retrying because the API gives no delivery acknowledgement; it may already have accepted the message. This is not an exactly-once delivery guarantee. Diagnostics are best-effort: a failing timer cancellation or diagnostic sink never drops an acknowledged wakeup.
+
 Compatible with stock Pi `1.10.0`. The `tasks` module registers a unified per-session `TaskEngine` reusing `src/monitor/`'s process group isolation, pidfiles, ring buffer, and bounded regex matcher worker:
 
 - `bash`: extends stock `bash` with optional `waitMsBeforeAsync` (`500..60000` ms), `isDaemon`, `notificationTimeoutSeconds`, `wakePattern`, `pty` (stdin pipe), `toolSummary`, live foreground `onUpdate` progress streaming (last 5 lines), `ctrl+b` foreground-to-background promotion, and Plan Mode enforcement via `pi-plan-mode:state-query` (refusing `isDaemon: true` and `pty: true` when active).
@@ -151,7 +153,7 @@ reach model context:
 - `/btw <question>`: runs one tool-free model call (including `pi-virtual` models) against the current session context, reports `router:outcome` and `pi.appendUsage({ kind: "btw", ... })`, and displays the answer in a dismissible TUI overlay without appending anything to the session transcript. Works while streaming and in Plan Mode.
 - `/handoff [focus]`: drafts a structured handoff brief from the Orchestration Spine (including extracted `fileOps`) plus model synthesis (including `pi-virtual` models, reporting `router:outcome` and `pi.appendUsage({ kind: "handoff", ... })`, with deterministic offline fallback), opens an editable confirmation overlay with OSC 7501 `blocked` status (`Enter` confirm, `Ctrl+G` edit, `Esc` cancel), seeds non-terminal steps into `pi-steps-state` in the fresh session, and attaches source session provenance. Cancel leaves both sessions untouched; works read-only in Plan Mode.
 
-The approved `/handoff` session is not crash-durable until its next user or assistant turn: stock Pi keeps the new session and its handoff entry in memory without creating the session file. If the process exits first, the new session cannot be resumed; fixing this requires a host persistence change.
+The approved `/handoff` session is saved as soon as it is seeded, so it can be resumed before its first turn; no message is added (`persistSession` in `src/ergonomics/handoff.ts`). If it cannot be saved, `/handoff` warns and leaves saving to Pi's next turn. In JSON and RPC modes the brief is sent as a message, so clients receive its `message_start` and `message_end` events; if another extension has already started a turn in the new session, Pi queues the brief until it can append it safely, and writing a new session file also needs a user or assistant entry, so `/handoff` warns.
 
 ## Orchestrator watchdog
 
@@ -393,7 +395,8 @@ harness lacks the model), `j/k` or arrows scroll, `q` or Escape closes.
   shows `reset 5m ago, no newer reading` and no percent (unknown, not the old value). Readings come
   from local Codex rollouts, optional Claude statusLine captures and imported snapshots, are
   account-wide (no harness, model or range filter applies), and are never fetched. Claude without
-  a valid capture says `no local reading`. If present, `<agentDir>/router-state/v1/view.json` adds
+  a valid capture says `no local reading`. If present, the router's local files under
+  `<agentDir>/router-state/v1/` add
   router rows to Overview and print output: window gauges, count or spend meters, credit pool
   balances and active blocks, labelled `reported`, `observed`, or `inferred`. Assumed or inferred
   window and meter spans are labelled separately from the utilization or quantity basis. Every row
@@ -404,9 +407,14 @@ harness lacks the model), `j/k` or arrows scroll, `q` or Escape closes.
   overlays wrap quota labels separately when they would hide the reading. Quota labels stop at 160
   columns with `…` in both outputs; router provider, family and bucket names stop at 40 each, so
   span and `(stale)` qualifiers always show.
-  A quota read error the router reports is a row, `quota read error`. The view file itself fails
-  open: a missing, non-regular, symlinked, unreadable or malformed file, or one over 1 MiB, adds no
-  router rows and no warning, and the rest of `/stats` renders as usual. The router view is read
+  A quota read error the router reports is a row, `quota read error`. Each router process writes
+  its own file in `views/`; each provider shows the latest retrieved reading among them, readings
+  retrieved over 24h ago are dropped, and `view.json` (older routers) is read only when `views/`
+  holds no writer file. At most 1024 directory entries and 8 MiB are read. A `router quota
+  truncated` row reports readings omitted by the router's file budget or files left unread by
+  these bounds. The files themselves fail
+  open: a missing, non-regular, symlinked, unreadable or malformed file, or an oversized one (1 MiB
+  plus a small sidecar envelope), adds no router rows and no warning, and the rest of `/stats` renders as usual. The router view is read
   locally and never included in portable stats snapshots. Test-only cut: owner-approved router D4 removed marks, so the router view test no longer asserts an observed `blocked until` mark.
 
 - The chart is an asciichart-style line plot (`╭╮╰╯`), one line per provider under All (one per
@@ -1025,6 +1033,15 @@ Installation state, never synced:
   clock-behind rules under "Offline stats and portable snapshots"). It is a separate file because
   older kits refuse any extra bookkeeping field. It never counts as an earlier publication for the
   missing-manifest check above, and older kits neither read nor advance it.
+
+  For a known failed attempt whose manifest was never published, an operator may run
+  `node <artifact> repair-watermark --agent-dir DIR --output OUT --expected-manifest MS --expected-sidecar MS --confirm-never-published`
+  with the exact integer timestamps. The required flag asserts that the higher timestamp was never
+  published. The command validates the complete same-machine snapshot under the export lock and resets
+  only the sidecar, provided it alone blocks export and the manifest permits a safe next timestamp.
+  A sidecar ahead of the manifest does not prove non-publication: a restored old manifest looks the same.
+  If the assertion is false, viewers that saw the later generation stop advancing. Refuse to repair if
+  unsure. Never roll back a published manifest.
 - `DIR/pi-session-kit/stats-global.json`: one atomically replaced document containing validated
   last-good machine snapshots, last successful import time and coverage problems. Imports do not
   mutate local usage or installation identity. A wholly failed import does not advance the sync
@@ -1331,17 +1348,11 @@ year 10000 to publish after it ("<dir>/manifest.json"); there is no supported in
 (https://github.com/nredd/pi-harness/issues/1327): back up this outbox and publish into a fresh one.
 --replace-harnesses does not bypass this` (refusal code `watermark-ahead`); when the recorded watermark is
 the later one, the message starts `Recorded usage publication watermark exportedAt` and names
-`outboxes/<sha256>.published.json` instead of the manifest (a fresh outbox has its own key, so the
-same advice applies). Do not lower or remove `exportedAt` by hand: that can lose
-history, can invalidate the manifest (`lastGoodAt` must be at most `exportedAt`), and viewers holding
-the original timestamp reject the lower one (at the year ceiling, waiting cannot work either). The safe
-manual route is to copy `<OUT>/machines/<UUID>` somewhere safe, remove it from the outbox, remove
-its recorded watermark `outboxes/<sha256>.published.json` (it would bound the export just the same)
-and export again with `--replace-harnesses` (the missing manifest needs it): history is re-derived from this
-machine's transcripts, so history that only lived in deleted transcripts is lost, and viewers holding
-the original timestamp keep their copy until that machine's last-good snapshot is reset by hand. A
-supported repair (shard references and sealing state preserved, `lastGoodAt` updated consistently,
-viewer watermark reset) is tracked in [#1327](https://github.com/nredd/pi-harness/issues/1327).
+`outboxes/<sha256>.published.json` instead of the manifest. For a known never-published failed attempt,
+the sidecar-only `repair-watermark` command described above can unblock an export. Otherwise do not
+lower or remove `exportedAt` by hand: that can lose history, invalidate the manifest, and cause viewers
+to reject the lower timestamp. A repair for published manifest watermarks is tracked in
+[#1327](https://github.com/nredd/pi-harness/issues/1327).
 
 New exports cap each sealed v3 month at 32 manifest references. When a late update would exceed
 that limit, or an older manifest already exceeds it, the exporter keeps the first shard byte-for-byte

@@ -29,7 +29,7 @@ import {
 	Router,
 	toLegacyDecision,
 } from "../src/router.ts";
-import { PACE, type QuotaScore, type RankMetric, type Score, score } from "../src/selection.ts";
+import { PACE, type QuotaScore, type RankMetric, type Score, scoreKnowledge as score } from "../src/selection.ts";
 import { UsageService, type UsageSnapshot, type UsageWindow } from "../src/usage.ts";
 import { Seeded } from "./fixtures/seeded.ts";
 

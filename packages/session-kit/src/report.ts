@@ -34,6 +34,20 @@ function deliverDiagnosticFallback(ctx: ExtensionContext, body: string, level: L
 }
 
 /**
+ * {@link reportDiagnostic} without the inspector, for a context whose `pi` is stale, such as the
+ * one a session replacement leaves behind. Never throws.
+ *
+ * @param ctx - Active extension context supplying the session mode and UI notification sink.
+ * @param body - Diagnostic text shown in the notification or written to stderr.
+ * @param level - Severity level passed to `ctx.ui.notify`.
+ */
+export function notifyDiagnostic(ctx: ExtensionContext, body: string, level: Level): void {
+	const mode = (ctx as { mode?: string }).mode;
+	if (mode === "print" || mode === "json") process.stderr.write(`${body}\n`);
+	else deliverDiagnosticFallback(ctx, body, level);
+}
+
+/**
  * Open an inspector when claimed. Reports with a custom type go to print-mode stdout/stderr or a JSON-mode stderr record;
  * reports without one retain notify-only routing, including silent headless usage warnings.
  *
@@ -86,7 +100,7 @@ export function reportDiagnostic(
 	try {
 		const mode = (ctx as { mode?: string }).mode;
 		if (mode === "print" || mode === "json") {
-			process.stderr.write(`${body}\n`);
+			notifyDiagnostic(ctx, body, level);
 			return undefined;
 		}
 		const handle = openInspector(pi, ctx, { title, body });

@@ -15,7 +15,7 @@ import {
 	streamToOutputFile,
 } from "../output-file.ts";
 import { normalizeRequiredTools, validateResumeTools, validateStaticChildTools } from "../required-tools.ts";
-import type { checkSavedChild } from "../saved-child-session.ts";
+import { type checkSavedChild, isOwnTranscript, writerClaimMarkerRefusal } from "../saved-child-session.ts";
 import { heldClaimRefusal } from "../transcript-claim.ts";
 import type { AgentRecord, AgentTombstone, JoinMode } from "../types.ts";
 import type { AgentActivity, AgentWidget } from "../ui/agent-widget.ts";
@@ -224,6 +224,13 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		if (!existsSync(entry.sessionFile)) {
 			manager.dropTombstone(entry.handle);
 			return { ok: false, failure: { reason: "session-gone" } };
+		}
+		// A tombstone can also come from the on-disk detached spool, which outlives
+		// this process: without a memory of the run, the transcript must prove it.
+		if (!saved?.fromSavedSession && !isOwnTranscript(entry.sessionFile)) {
+			const refusal = writerClaimMarkerRefusal(entry.sessionFile);
+			if (refusal) return { ok: false, failure: { reason: "spawn-failed", message: refusal } };
+			verifyResumeFile = () => writerClaimMarkerRefusal(entry.sessionFile);
 		}
 		// An early answer for a transcript a live writer holds; the runner's claim
 		// still decides. An I/O error reading the claim is reported as it is.

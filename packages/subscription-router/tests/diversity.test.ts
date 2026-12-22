@@ -12,7 +12,7 @@ import { createSubscriptionRouter } from "../src/index.ts";
 import { toKnowledge } from "../src/observation.ts";
 import { compilePolicy } from "../src/policy.ts";
 import { type RouteEnv, Router } from "../src/router.ts";
-import { type Score, score } from "../src/selection.ts";
+import { type Score, scoreKnowledge as score } from "../src/selection.ts";
 import { UsageService, type UsageSnapshot } from "../src/usage.ts";
 import { VirtualUsageLedger } from "../src/virtual-usage.ts";
 import { evaluatePolicy, type PolicyMember, remainingMetric } from "./fixtures/hand-stated.ts";

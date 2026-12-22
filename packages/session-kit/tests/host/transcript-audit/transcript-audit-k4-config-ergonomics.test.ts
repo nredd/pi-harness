@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { toolCall } from "@nredd/pi-test-lib/faux";
@@ -286,7 +286,7 @@ test("ergonomics overlay scrolling (j/k/PageDown/PageUp) and handoff edit/offlin
 		host.input("\x1b"); // Esc dismiss
 		await btwCmd;
 
-		// 2. /handoff with offline fallback (synthesis error) + edit key ('e') + pre-turn durability + pending steps
+		// 2. /handoff with offline fallback (synthesis error) + edit key ('e') + pre-turn durability + pending steps (#1939)
 		host.harness.setResponses([fauxAssistantMessage("seed-turn-answer")]);
 		await host.submit("seed-turn-question");
 		host.harness.setResponses([
@@ -322,8 +322,8 @@ test("ergonomics overlay scrolling (j/k/PageDown/PageUp) and handoff edit/offlin
 		await host.settle();
 
 		const newFile = host.harness.session.sessionManager.getSessionFile() as string;
-		// Pre-turn durability finding: new session file is NOT written until the next turn!
-		expect(existsSync(newFile)).toBe(false);
+		// The seeded session is on disk before its first turn.
+		expect(readFileSync(newFile, "utf8")).toContain("EDITED_BY_USER_LINE");
 
 		let nextReq = "";
 		host.harness.setResponses([
@@ -333,7 +333,6 @@ test("ergonomics overlay scrolling (j/k/PageDown/PageUp) and handoff edit/offlin
 			},
 		]);
 		await host.submit("post-handoff-turn");
-		expect(existsSync(newFile)).toBe(true);
 		const newLog = readFileSync(newFile, "utf8");
 		expect(newLog).toContain("session-kit:handoff");
 		expect(newLog).toContain("EDITED_BY_USER_LINE");

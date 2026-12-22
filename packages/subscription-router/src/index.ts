@@ -41,7 +41,6 @@ import {
 } from "./explain.ts";
 import { isProviderDenied, parseAllowanceExhaustion } from "./failure.ts";
 import { automaticProfiles, resolveFamilies, subscriptionOAuthProviders } from "./families.ts";
-import { openInspector } from "./inspector-client.ts";
 import { parseAdmitRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
 import {
@@ -53,6 +52,8 @@ import {
 	type RouteEnv,
 	Router,
 } from "./router.ts";
+import { closeRouterInspector, openRouterInspector as openInspector } from "./router-inspector.ts";
+import { providerRows, type RouterSection, relativeReset, renderRouterSections } from "./status-view.ts";
 import {
 	collectorIdFor,
 	type RegistryContext,
@@ -63,7 +64,7 @@ import {
 } from "./usage.ts";
 import type { ProviderDisplay } from "./view.ts";
 import { bindViewStore, type ViewStore } from "./view-store.ts";
-import { billableTokens, FileVirtualUsageStore, VIRTUAL_SNAPSHOT_TTL_MS, VirtualUsageLedger } from "./virtual-usage.ts";
+import { billableTokens, FileVirtualUsageStore, VirtualUsageLedger } from "./virtual-usage.ts";
 
 export {
 	type Collector,
@@ -359,16 +360,13 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			const declaredWindows = declarations[provider]?.windows;
 			if (declaredWindows === undefined && !subOAuth.has(provider)) return undefined;
 			const group = resolveQuotaGroup(provider, declarations, subOAuth);
-			const snapshot = virtualUsage.snapshotFor({
+			return virtualUsage.snapshotFor({
 				provider,
 				quotaGroup: group,
-				// A level stored before the provider got a collector, or before `auto` went off, is not its limit now:
-				// with no window declared the ledger then reports the clamp alone.
-				declaredWindows: declaredWindows ?? (learnsLimit(provider, subOAuth) ? undefined : []),
+				declaredWindows,
+				learns: learnsLimit(provider, subOAuth),
 				now: at,
 			});
-			// The ledger's reading lives for the ledger's TTL: stated on the snapshot, so a copy of it still says so.
-			return snapshot && { ...snapshot, ttlMs: VIRTUAL_SNAPSHOT_TTL_MS };
 		};
 
 		cache.setDenialGuard?.((provider) => tracker.isDenied(provider));
@@ -675,6 +673,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		});
 
 		pi.on("session_shutdown", async () => {
+			closeRouterInspector(pi);
 			stopReporting?.();
 			stopReporting = undefined;
 			await state.view?.flush();
@@ -741,15 +740,23 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				refreshTiers(ctx);
 				const action = args.trim() || "status";
 				if (action.split(/\s+/)[0] === "explain") {
+					const explainError = (message: string): void => {
+						if (ctx.mode !== "tui") {
+							ctx.ui.notify(message, "error");
+							return;
+						}
+						const inspector = openInspector(pi, ctx, { title: "Router explain", body: message });
+						inspector?.onFailure?.(() => ctx.ui.setStatus("subscription-router-inspector", message));
+					};
 					const [, rawId, ...flags] = action.split(/\s+/);
 					if (!rawId || flags.length > 1 || (flags.length === 1 && flags[0] !== "--json")) {
-						ctx.ui.notify("subscription-router: expected explain <profile> [--json]", "error");
+						explainError("subscription-router: expected explain <profile> [--json]");
 						return;
 					}
 					const id = rawId.replace(/^(?:@|router\/)/, "");
 					const profile = profileById.get(id);
 					if (!profile) {
-						ctx.ui.notify(`subscription-router: unknown profile '${id}'`, "error");
+						explainError(`subscription-router: unknown profile '${id}'`);
 						return;
 					}
 					const evaluation = router.explain(profile, routeEnv(ctx, declarations));
@@ -757,9 +764,29 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					const body = flags.length
 						? json
 						: `Cached fresh-dispatch forecast router/${id} -> ${evaluation.chosen ?? "exhausted"} (${formatCause(evaluation.cause)})\n${json}`;
-					if (!openInspector(pi, ctx, { title: `Router explain ${id}`, body, copyText: flags.length ? json : body })) {
-						ctx.ui.notify(body, "info");
-					}
+					const presentation =
+						flags.length || ctx.mode !== "tui"
+							? { body, copyText: flags.length ? json : body }
+							: renderRouterSections(ctx.ui.theme, [
+									{
+										title: "FORECAST",
+										lines: [`router/${id} → ${evaluation.chosen ?? "exhausted"}`, formatCause(evaluation.cause)],
+									},
+									{
+										title: "CANDIDATES",
+										lines: evaluation.members.map(
+											(member) =>
+												`${member.model}  ·  ${member.eligible ? "eligible" : "blocked"}  ·  ${member.snapshot.status}`,
+										),
+									},
+									{ title: "DETAILS", lines: [json] },
+								]);
+					const inspector = openInspector(pi, ctx, { title: `Router explain ${id}`, ...presentation });
+					if (inspector)
+						inspector.onFailure?.(() =>
+							ctx.ui.setStatus("subscription-router-inspector", "Router inspector failed to open"),
+						);
+					else ctx.ui.notify(body, "info");
 					return;
 				}
 				if (action === "reset") {
@@ -775,22 +802,29 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					return;
 				}
 				if (action !== "status" && action !== "refresh") {
-					ctx.ui.notify(
-						`subscription-router: unknown action "${action}" (status, explain <profile> [--json], refresh, reset)`,
-						"error",
-					);
+					const body = `subscription-router: unknown action "${action}" (status, explain <profile> [--json], refresh, reset)`;
+					if (ctx.mode === "tui") {
+						const inspector = openInspector(pi, ctx, { title: "Router", body });
+						inspector?.onFailure?.(() => ctx.ui.setStatus("subscription-router-inspector", body));
+					} else ctx.ui.notify(body, "error");
 					return;
 				}
 				const providers = sessionProviders(ctx, profiles, declarations);
 				const handle =
 					action === "refresh"
-						? openInspector(pi, ctx, { title: "Router refresh", body: "Refreshing usage..." })
+						? openInspector(pi, ctx, { title: "Router refresh", body: "Refreshing usage...", tabs: [] })
 						: undefined;
 				let mountFailed = false;
 				let finalReport: { body: string; level: "info" | "error" } | undefined;
 				handle?.onFailure?.(() => {
+					if (reportEpochs.get(session) !== epoch) return;
 					mountFailed = true;
-					if (finalReport && reportEpochs.get(session) === epoch) {
+					if (ctx.mode === "tui")
+						ctx.ui.setStatus(
+							"subscription-router-inspector",
+							finalReport?.level === "error" ? finalReport.body : "Router inspector failed to open",
+						);
+					if (ctx.mode !== "tui" && finalReport) {
 						ctx.ui.notify(finalReport.body, finalReport.level);
 					}
 				});
@@ -808,14 +842,18 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					if (reportEpochs.get(session) === epoch) {
 						const body = `subscription-router: refresh failed: ${error instanceof Error ? error.message : String(error)}`;
 						finalReport = { body, level: "error" };
-						if (mountFailed) ctx.ui.notify(body, "error");
-						else handle.update({ body, copyText: body });
+						if (mountFailed) {
+							if (ctx.mode === "tui") ctx.ui.setStatus("subscription-router-inspector", body);
+							else ctx.ui.notify(body, "error");
+						} else handle.update({ body, copyText: body });
 					}
 					return;
 				}
 				if (handle && reportEpochs.get(session) !== epoch) return;
 				const env = routeEnv(ctx, declarations);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
+				const providerSections: RouterSection[] = [{ title: "PROVIDERS", lines: providerRows(snapshots, now()) }];
+				const forecastSections: RouterSection[] = [];
 				// A subscription that states no limit: what the ledger learned from its refusals, or only what it was sent.
 				const subOAuth = subscriptionOAuthProviders(ctx.modelRegistry);
 				const learning = new Map<string, string>();
@@ -829,6 +867,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					learning.set(group, `${provider}: ${text}`);
 				}
 				lines.push(...learning.values());
+				if (learning.size) providerSections.push({ title: "LEARNED USAGE", lines: [...learning.values()] });
 				const deniedProviders = [...allSessionProviders(ctx, profiles)]
 					.sort()
 					.filter((provider) => tracker.isDenied(provider));
@@ -855,6 +894,26 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						),
 					);
 				}
+				const absoluteCooldownRows = [
+					...deniedProviders.map((provider) => `${provider}: denied · explicit reset required`),
+					...activeCooldowns.map(
+						({ provider, resetAt }) =>
+							`${provider}: ${resetAt === undefined ? "default cooldown" : `until ${isoSeconds(resetAt)}`}`,
+					),
+					...(deniedProviders.length || activeCooldowns.length ? [] : ["None"]),
+				];
+				providerSections.push({
+					title: "DENIALS & COOLDOWNS",
+					lines: [
+						...deniedProviders.map((provider) => `${provider}: denied · explicit reset required`),
+						...activeCooldowns.map(
+							({ provider, resetAt }) =>
+								`${provider}: ${resetAt === undefined ? "default cooldown" : relativeReset(resetAt, activeAt)}`,
+						),
+						...(deniedProviders.length || activeCooldowns.length ? [] : ["None"]),
+					],
+				});
+				const profileStart = lines.length;
 				for (const profile of profiles) {
 					if (!profile.chain.length) {
 						lines.push(`router/${profile.id}: no available model matches this tier`);
@@ -862,6 +921,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					}
 					lines.push(...formatProfile(router.decide(profile, env)));
 				}
+				forecastSections.push({ title: "PROFILE FORECASTS", lines: lines.slice(profileStart) });
+				const sessionStart = lines.length;
 				// The profile lines above forecast a NEW session. A session that already has a response keeps its
 				// model across continuations and within the switch margin, so say where ITS next request goes (#1861).
 				const active = ctx.model?.provider === ROUTER_PROVIDER ? profileById.get(ctx.model.id) : undefined;
@@ -875,16 +936,60 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						}),
 					);
 				}
+				forecastSections.push({
+					title: "THIS SESSION",
+					lines: lines.length > sessionStart ? lines.slice(sessionStart) : ["No previous router response"],
+				});
 				const own = sessionDecisions(ctx.sessionManager).recent;
 				const decisions = own.length > 0 ? own : registrantState.recent;
 				if (decisions.length > 0) {
 					lines.push("last decisions (newest last):", ...decisions.map(formatDecision));
 				}
+				const decisionSections: RouterSection[] = [
+					{
+						title: "LAST DECISIONS",
+						lines: decisions.length ? decisions.map(formatDecision) : ["None yet"],
+					},
+				];
+				const sections = [...providerSections, ...forecastSections, ...decisionSections];
 				const body = lines.join("\n");
+				const presentation =
+					ctx.mode === "tui"
+						? {
+								...renderRouterSections(ctx.ui.theme, sections),
+								copyText: renderRouterSections(ctx.ui.theme, [
+									{ title: "PROVIDERS", lines: providerRows(snapshots) },
+									...providerSections.slice(1, -1),
+									{ title: "DENIALS & COOLDOWNS", lines: absoluteCooldownRows },
+									...forecastSections,
+									...decisionSections,
+								]).copyText,
+								tabs: [
+									{
+										label: "Providers",
+										body: renderRouterSections(ctx.ui.theme, providerSections).body,
+									},
+									{
+										label: "Forecast",
+										body: renderRouterSections(ctx.ui.theme, forecastSections).body,
+									},
+									{
+										label: "Decisions",
+										body: renderRouterSections(ctx.ui.theme, decisionSections).body,
+									},
+								],
+							}
+						: { body, copyText: body };
 				finalReport = { body, level: "info" };
-				if (handle && !mountFailed) handle.update({ body, copyText: body });
-				else if (action === "refresh" || !openInspector(pi, ctx, { title: "Router status", body, copyText: body })) {
-					ctx.ui.notify(body, "info");
+				if (handle && !mountFailed) handle.update(presentation);
+				else if (!(action === "refresh" && ctx.mode === "tui")) {
+					const inspector =
+						action === "refresh" ? undefined : openInspector(pi, ctx, { title: "Router status", ...presentation });
+					if (inspector)
+						inspector.onFailure?.(() =>
+							ctx.ui.setStatus("subscription-router-inspector", "Router inspector failed to open"),
+						);
+					else ctx.ui.notify(body, "info");
 				}
 			},
 		});

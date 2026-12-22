@@ -7,6 +7,12 @@ then the [routing policy](#routing-policy).
 The [publication workflow](../../docs/releases.md) publishes `@nredd/pi-subscription-router` to npm with provenance.
 See the [monorepo development commands](../../README.md).
 
+In the TUI, `/router`, `/router status`, `/router refresh`, and `/router explain <profile>` open a
+transient inspector. Status and refresh have Providers (including denials), Forecast (including the
+current session), and Decisions tabs. Press Tab or Shift+Tab to switch, arrows, Page Up/Down or
+Home/End to scroll, `y` to copy the full report, and Escape or `q` to close. Reset times are relative
+on screen and absolute in the copied report. The inspector works with or without session-kit.
+
 `/router status` is a user-requested display, distinct from the cached subscription usage section
 added to the system prompt, which is persisted in session JSONL and included in JSON-mode system
 events. Denial-store failures remain fail-closed: when a session surface is available, diagnostics
@@ -222,7 +228,7 @@ SHA-256:
 **Approved cuts (#1881): legacy bytes changed by the routing policy redesign.** Each entry records
 what changed, when it can differ and what it leaves alone.
 
-- #1871: a `remaining` metric labels its limiting window with that window's own `basis`. It used to
+- #1871 (limiting-window basis): a `remaining` metric labels its limiting window with that window's own `basis`. It used to
   take the `basis` of the first window in the snapshot sharing the limiting window's name. The
   `basis` of a `remaining-balanced` or `lexicographic` metric, and so the `~` and `(estimated)` or
   `(local)` marks printed for it, can differ only when one snapshot holds two windows of the same name
@@ -236,7 +242,7 @@ what changed, when it can differ and what it leaves alone.
   published score can differ. They can differ only if the clock moves between those two reads, which
   is the defect. Legacy `router:decision` records, the compatibility snapshots and the oracle
   comparison did not move.
-- #1871: every usage read a decision makes is judged at the instant the decision read once: eligibility
+- #1871 (decision instant): every usage read a decision makes is judged at the instant the decision read once: eligibility
   (`UsageService.decisionFor`), the cached reading (`peek`) and the ledger's reading. A decision whose
   reads straddle a window's reset used to admit a member by one instant and rank its full window by
   the other; it can differ only when the clock crosses a reset or a freshness deadline during one
@@ -306,22 +312,12 @@ what changed, when it can differ and what it leaves alone.
     from its first refusal
   - `parseAllowanceExhaustion` returns `periodMs` beside `resetAt` for a wording that names a period
     length; what it recognises is unchanged
-  - `tests/hidden-limit.test.ts` refusals per period went from `[1, 1, 1, 1]` to `[1, 0, 0, 0]` in
-    all four cases, with the subscription answering `[12, 11, 11, 11]` (requests) and
-    `[11, 10, 10, 10]` (tokens) where it answered 12 and 11 every period; after the limit drops to 5,
-    from `[1, 1]` answering `[5, 5]` to `[1, 0, 0]` answering `[5, 4, 4]`
   - A level is learned low, never above the limit, when a fixed period's reset falls inside a ledger
     minute: the minute the period began in may hold the period before's usage, so it is left out of
-    the measure. A reset on the minute counts that minute as before. Three requests before and three
-    after a reset at 00:00:30 of a limit of 3, refused at 00:04:45, had measured 5 (a level the provider
-    refuses under) and now measure 1; refused in the same minute they measured 5 and now learn nothing
+    the measure. A reset on the minute counts that minute as before.
   - `parseAllowanceExhaustion` also returns `unit` (`requests` or `tokens`) when the matched wording
     names it (`tokens per day`); nothing else is recognised for it. A refusal that names its unit
-    learns that unit alone and leaves the other as stored; one that names none still learns both. A
-    token limit of 12,000 a day learned at 10 requests / 11,000 tokens from a refusal that names no
-    unit diverted to the paid key after ten 100-token requests with 11,000 tokens of the limit left;
-    from one that names tokens it learns 11,000 tokens and no request level, and the subscription
-    answers all thirty 100-token prompts
+    learns that unit alone and leaves the other as stored; one that names none still learns both.
 - #1878: a learned limit stops blocking once no refusal has confirmed it for the longer of seven
   days and its period, and `/router reset` forgets learned limits. As with #1877 this touches only a
   subscription with `auto: true`, no collector and no declared windows: the oracle comparison and
@@ -397,28 +393,6 @@ what changed, when it can differ and what it leaves alone.
     other policy has a warm span. `PolicyContext`, `DecisionRequest.previous` and `settle` gain an
     optional `failedAt`; `answeredAt` (`router.ts`) is replaced by `lastAnswer`. No serialized record
     gains a key
-  - Pinned expectations that changed with those two decisions:
-    - `tests/policy-spec.test.ts`: `DEFAULTS` is `switchMargin: 1, legacyMargin: 0.2` (was
-      `switchMargin: 0.2`); the two default `diversity-balanced` rows compile to `margin: 1` and
-      serialize `"switchMargin":1` (were 0.2), and the hand-stated expansion equal to the default
-      carries `switchMargin: 1`
-    - `tests/families.test.ts`: every automatic tier has no `switchMargin` (was 0.2)
-    - `tests/affinity.test.ts` and `tests/explain.test.ts`: the session forecast reads
-      `moves above 1.810` (was 1.090) and `moves above 1.110` (was 0.670); the switch after it needs
-      25% left against 60% (was 40%). The issue's four situations state `switchMargin: 0.2`
-    - `tests/fairness.test.ts`: the weekly-drain rows observe 42% then 42% against 10%, 10% and 40%
-      (were 70% against 10%, 10% and 100%), far enough apart to move a session at factor 2. The
-      dispatch order they assert is unchanged
-    - `tests/google-ai-ultra.test.ts`: the measured provider reads 60% used (was 20%), so it stays
-      outside the band of the untouched one and heat cannot place the second prompt on it
-    - `tests/policy-simulator.test.ts`: the `diversity-balanced` row is the factor-2 row and the
-      former default is pinned as `diversity-balanced x1.2`. The single-seed rows are replaced by
-      least / median / most rows, and the `remaining-balanced x1.2` and `x2` rows are gone. The warm
-      column changed from moves within the span of the last answer to the router's `isWarm`, so its
-      change with the refused-turn rule is explained, with every figure, under
-      [simulator measurements](#simulator-measurements)
-    - The fan-out at one instant is under [simulator measurements](#simulator-measurements)
-
 - #1880: none. `strict-priority` and `remaining-balanced` are documented as aliases of `lexicographic`,
   which they already compiled equal to. Each decision still records the `kind` its profile was
   configured with, so no choice, record, snapshot, oracle comparison, simulator row or hidden-limit
@@ -633,27 +607,35 @@ issue is named:
 - Credit and overage `pools` and `credits` are display-only. In collector readings (`UsageService.decisionFor`),
   only percentage windows block; `credits.unlimited` never bypasses an exhausted window (an empty fresh snapshot with `credits.unlimited` scores neutral `1.0`).
 - The router atomically writes cached quota readings to
-  `<agentDir>/router-state/v1/view.json` for `/stats`, without triggering provider requests. The
-  disk view contains only fields used by `/stats`; the v1 RPC is unchanged. Each provider row is
-  capped at 256 KiB and the complete file at 1 MiB (the `/stats` reader cap); when a provider
-  reading exceeds either budget, it is dropped, later rows that fit
-  are still admitted, and a publisher replaces the prior file with that bounded view (or `[]` when
-  its last entry is invalidated or no rows fit, while a cold publisher with no fitting rows
-  preserves the prior file). Broken or blank collector display metadata falls back to the provider
-  ID without skipping unrelated providers.
+  `<agentDir>/router-state/v1/view.json`, and to a sidecar of its own at
+  `router-state/v1/views/<random id>.<generation>.json`, without triggering provider requests. Both contain only
+  fields used by `/stats`; the v1 RPC is unchanged. Each provider row is capped at 256 KiB and the
+  rows of one file at 1 MiB. A reading that exceeds either budget is dropped, later rows that fit
+  are still admitted, and the sidecar records how many were dropped so `/stats` can say so. A
+  publisher replaces its prior files with that bounded view (or an empty one when its last entry is
+  invalidated or no rows fit), while a cold publisher with no fitting rows leaves `view.json`
+  alone. Broken or blank collector display metadata falls back to the provider ID without skipping
+  unrelated providers.
+
+  Multiple Pi processes:
+  - Each publication writes a new generation, then removes that publisher's previous one; a name is
+    never rewritten. `/stats` reads only each publisher's highest generation and takes the latest
+    retrieved reading per provider across them; a failed read never displaces data from another
+    writer.
+  - Readings retrieved more than 24h ago are ignored, with or without a live writer. Publishers
+    unlink other writers' sidecars and temporaries in `views/` not modified for 7 days, on a
+    best-effort basis, and no other files. Publications use new names, so this cannot remove one
+    made concurrently. A symlinked `router-state` or `v1` directory is neither written nor read.
+    There are no heartbeats; a crash leaves the previous or a complete file.
+  - `view.json` is unchanged and still last-writer-wins. `/stats` reads it only when no sidecar
+    exists, so once a current router publishes, readings from older routers sharing the agent
+    directory are not shown. An older `session-kit` keeps reading `view.json`.
 
   Limits:
-  - Pi processes sharing an agent directory are last-writer-wins. A cold process preserves the
-    previous file until it has data to publish. After the original publisher exits, `/stats`
-    ages its readings to stale.
-    #1440 tracks a lease design with writer-owned views and retrieval-time selection.
-  - When the file budget runs out, later providers can be dropped without a
-    reader-visible truncation indicator (#1440).
+  - Sidecars persist the same fields as `view.json`, labels included.
   - Labels, families and `display.full` come from trusted in-process collectors. Built-ins are
-    fixed, but a custom collector returning account text as a label will persist it. #1440
+    fixed, but a custom collector returning account text as a label will persist it. #1637
     tracks persisting only router-owned public labels.
-  - An interrupted write can leave a harmless `.view-*.tmp` orphan. Delete it by hand once the
-    writer is known to have exited.
 - `router:rpc:usage` serves v1 `{ snapshots }` by default and deduplicated v2 `{ version: 2, snapshots, views }` by canonical `quotaGroup` when `params.version === 2`.
 - Every `strategy` and `policy.kind` is one rule with one score and one margin: see the [routing policy](#routing-policy).
 - Not built yet: an end-to-end third-party collector proof (#1404)
@@ -714,7 +696,11 @@ a read from before the failure can be credited. A rollback within the slack can 
 When the router receives a `403` with a recognized affirmative service denial for the credential,
 rather than a temporary error or permission refusal for a request or model, it latches the provider
 and surfaces a fixed diagnostic instead of the response body. JSON denial bodies must be complete and valid;
-malformed or truncated JSON never latches a denial. Later router selections and admission
+malformed or truncated JSON never latches a denial. Recognized credential denials may say `permanently`,
+`indefinitely`, `until further notice`, or `do not retry`. After the denial sentence only an unqualified
+`do not retry`, `until further notice` or `reference <number>` may follow; any other wording, such as
+`do not retry for 2 hrs`, prevents latching.
+Later router selections and admission
 checks skip that provider across profiles, including sticky continuations. Collector refreshes are
 blocked, and reads recheck the latch before publishing or returning superseded evidence. Other providers stay eligible.
 
@@ -1161,7 +1147,7 @@ profile can set it: the legacy choices and bytes stay where they are.
 `simulate` ([`tests/fixtures/policy-simulator.ts`](tests/fixtures/policy-simulator.ts), described
 under [evidence](#evidence)) runs one rule through one synthetic world. This section is the only
 place in this README that states its figures. `tests/policy-simulator.test.ts` pins the current
-tables below; the historical rows and single-seed explanation are not pinned. Each cell is least / median / most over 21 seeds (`0x1873` and the 20 after it). A seed
+tables below. Each cell is least / median / most over 21 seeds (`0x1873` and the 20 after it). A seed
 changes what each prompt costs, when sessions pause and each reading's refresh offset, and nothing
 else.
 
@@ -1710,54 +1696,7 @@ one replaces the row and says why. The worlds, the figures, the assumptions they
 rows can support and what they cannot are all there. They do not show that the warm moves factor 1.2
 makes answer a real swing in `pace`: no counter reads that.
 
-#### Historical simulator rows
-
-These figures were recorded before #1895 removed their executable pins in `06d53719e`
-and removed the last-answer-only simulator world in `255e1b2fd`. They are historical,
-not current test assertions. Columns, worlds and least / median / most seeds are as above.
-Last-answer-only warmth is the rule before #1879, and its warm columns exclude moves after
-a refusal.
-
-| World | Rule | Warm moves | Forced | Post-refusal | Limit hits | Pay-per-token share | Unused |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Steady, fixed | `remaining-balanced`, factor 1 (default) | 322 / 332 / 354 | 12 / 15 / 18 | 3 / 8 / 14 | 5 / 9 / 17 | 16.9 / 17.6 / 18.3% | 24.5 / 25.1 / 25.4% |
-| Steady, fixed | `balanced`, factor 1.2 (legacy) | 128 / 141 / 150 | 12 / 14 / 19 | 2 / 8 / 12 | 2 / 10 / 16 | 15.3 / 16.3 / 17.0% | 13.6 / 14.2 / 15.0% |
-| Steady, fixed | `ordered` | 60 / 60 / 60 | 30 / 30 / 30 | 11 / 16 / 23 | 12 / 19 / 24 | 9.1 / 10.6 / 11.2% | 1.4 / 2.0 / 2.4% |
-| Steady, rolling | `remaining-balanced`, factor 1 (default) | 732 / 796 / 848 | 105 / 128 / 150 | 67 / 99 / 110 | 268 / 294 / 335 | 8.7 / 9.6 / 10.7% | 27.5 / 28.0 / 28.6% |
-| Steady, rolling | `balanced`, factor 1.2 (legacy) | 175 / 197 / 228 | 48 / 59 / 71 | 30 / 41 / 54 | 80 / 101 / 140 | 19.4 / 20.9 / 21.6% | 37.7 / 38.7 / 39.3% |
-| Steady, rolling | `ordered` | 94 / 106 / 148 | 50 / 55 / 77 | 26 / 33 / 43 | 97 / 130 / 156 | 9.7 / 11.2 / 12.1% | 3.0 / 3.6 / 3.8% |
-| Steady, rolling, warmth from the last answer alone | `diversity-balanced`, factor 2 (default) | 53 / 68 / 73 | 9 / 17 / 21 | 0 / 0 / 0 | 35 / 60 / 76 | 21.6 / 22.6 / 24.0% | 42.0 / 42.4 / 42.6% |
-| Steady, rolling, warmth from the last answer alone | `diversity-balanced`, factor 1.2 | 125 / 149 / 171 | 13 / 27 / 39 | 0 / 0 / 0 | 81 / 109 / 151 | 19.3 / 20.8 / 22.2% | 37.8 / 38.6 / 40.7% |
-| Staggered readings, rolling | `remaining-balanced`, factor 1 (default) | 710 / 842 / 988 | 111 / 129 / 166 | 62 / 94 / 111 | 268 / 288 / 334 | 8.5 / 9.8 / 11.3% | 27.4 / 28.0 / 28.7% |
-| Staggered readings, rolling | `balanced`, factor 1.2 (legacy) | 177 / 201 / 230 | 49 / 57 / 70 | 29 / 37 / 47 | 64 / 109 / 168 | 19.5 / 20.6 / 22.8% | 37.8 / 38.8 / 40.1% |
-| Staggered readings, rolling | `ordered` | 88 / 106 / 148 | 46 / 56 / 77 | 25 / 34 / 41 | 99 / 125 / 163 | 9.7 / 11.1 / 11.8% | 3.0 / 3.6 / 3.8% |
-| Idle gaps, fixed | `remaining-balanced`, factor 1 (default) | 144 / 168 / 181 | 4 / 6 / 10 | 1 / 3 / 7 | 4 / 9 / 21 | 11.6 / 13.7 / 15.2% | 25.4 / 26.8 / 28.6% |
-| Idle gaps, fixed | `balanced`, factor 1.2 (legacy) | 42 / 57 / 68 | 4 / 6 / 10 | 1 / 4 / 7 | 3 / 11 / 19 | 11.3 / 12.8 / 14.5% | 13.9 / 16.8 / 19.0% |
-| Idle gaps, fixed | `ordered` | 18 / 26 / 35 | 7 / 12 / 17 | 3 / 8 / 15 | 9 / 22 / 36 | 4.5 / 6.5 / 8.0% | 1.4 / 2.9 / 4.3% |
-| Idle gaps, rolling | `remaining-balanced`, factor 1 (default) | 285 / 352 / 398 | 37 / 54 / 67 | 26 / 38 / 48 | 156 / 199 / 231 | 6.7 / 8.0 / 11.6% | 28.8 / 30.7 / 33.0% |
-| Idle gaps, rolling | `balanced`, factor 1.2 (legacy) | 81 / 102 / 175 | 20 / 27 / 46 | 8 / 15 / 28 | 51 / 89 / 155 | 13.4 / 16.7 / 20.2% | 38.9 / 42.2 / 43.5% |
-| Idle gaps, rolling | `ordered` | 80 / 126 / 188 | 43 / 69 / 103 | 28 / 44 / 73 | 194 / 248 / 322 | 1.4 / 5.5 / 7.5% | 5.2 / 6.0 / 6.5% |
-| Cold, fixed | `remaining-balanced`, factor 1 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 5 / 9 / 17 | 16.9 / 17.6 / 18.3% | 24.5 / 25.1 / 25.4% |
-| Cold, fixed | `balanced`, factor 1.2 (legacy) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 2 / 9 / 16 | 15.5 / 16.3 / 17.1% | 13.2 / 14.2 / 14.9% |
-| Cold, fixed | `ordered` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 12 / 19 / 24 | 9.1 / 10.6 / 11.2% | 1.4 / 2.0 / 2.4% |
-| Cold, rolling | `remaining-balanced`, factor 1 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 268 / 294 / 335 | 8.7 / 9.6 / 10.7% | 27.5 / 28.0 / 28.6% |
-| Cold, rolling | `balanced`, factor 1.2 (legacy) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 83 / 143 / 171 | 19.0 / 19.9 / 21.4% | 37.7 / 38.8 / 39.2% |
-| Cold, rolling | `ordered` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 97 / 130 / 156 | 9.7 / 11.2 / 12.1% | 3.0 / 3.6 / 3.8% |
-| Repeated fan-out | `remaining-balanced`, factor 1 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 155 / 171 / 195 | 7.0 / 11.3 / 12.0% | 5.6 / 5.6 / 5.6% |
-| Repeated fan-out | `balanced`, factor 1.2 (legacy) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 179 / 191 / 229 | 4.7 / 9.6 / 10.0% | 0.0 / 0.0 / 0.0% |
-| Repeated fan-out | `ordered` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 70 / 81 / 91 | 21.6 / 22.0 / 22.5% | 61.1 / 61.1 / 72.2% |
-
-In the steady rolling world, last-answer-only warmth had more limit hits in 20 of 21
-seeds at factor 2 and 18 of 21 at factor 1.2; the ranges overlapped. With a fixed
-allowance the ranges were the same. This is a same-seed direction, not a difference
-in level.
-
-Refused-turn warmth (#1879): with the rolling five-hour allowance, warmth measured from the last
-successful response alone left a refused turn's session cold, and its next prompt was placed like a
-new session's, on the reading that had just sent it to a spent allowance. A refused turn now carries
-the session's warmth on ([keep, move or place](#keep-move-or-place)). The [historical simulator rows](#historical-simulator-rows) record
-the old rule; `tests/policy-simulator.test.ts` and `tests/affinity.test.ts` assert the
-refused-turn behaviour directly. With the fixed allowance the figures were the same either way.
+Refused turns carry the session's warmth on ([keep, move or place](#keep-move-or-place)); `tests/policy-simulator.test.ts` and `tests/affinity.test.ts` assert this behavior directly.
 
 `tests/fixtures/hidden-limit.ts` holds a provider limit the router is never told. `HiddenLimit` is
 pure: a `unit` (requests or tokens), a `limit`, a `rolling` or `fixed` window, a `periodMs` and an

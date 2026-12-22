@@ -461,6 +461,8 @@ export interface VirtualSnapshotInput {
 	provider: string;
 	quotaGroup: string;
 	declaredWindows?: readonly WindowConfig[];
+	/** Whether previously learned levels apply to this provider. */
+	learns?: boolean;
 	now?: number;
 }
 
@@ -697,7 +699,7 @@ export class VirtualUsageLedger {
 		const clamp = this.liveClamp(input.quotaGroup, at);
 		const group = this.groups.get(input.quotaGroup);
 		// Declared windows are the user's statement of the limit: they replace anything learned.
-		const levels = input.declaredWindows === undefined ? (group?.levels ?? []) : [];
+		const levels = input.learns && input.declaredWindows === undefined ? (group?.levels ?? []) : [];
 		if (specs.length === 0 && !clamp && levels.length === 0) return undefined;
 
 		const buckets = group?.buckets ?? [];
@@ -823,6 +825,7 @@ export class VirtualUsageLedger {
 			windows,
 			...(meters.length > 0 ? { meters } : {}),
 			retrievedAt: at,
+			ttlMs: VIRTUAL_SNAPSHOT_TTL_MS,
 			expiresAt: at + VIRTUAL_SNAPSHOT_TTL_MS,
 		};
 	}

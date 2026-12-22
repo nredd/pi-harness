@@ -72,7 +72,7 @@ export function settle<T extends { scored: Score }>(
 	open: readonly T[],
 	previous: T | undefined,
 	request: SettleRequest,
-	chain = false,
+	{ chain = false }: { chain?: boolean } = {},
 ): Settlement<T> | undefined {
 	const best = chain ? open[0] : first(open, "base");
 	if (!best) return undefined;
