@@ -220,7 +220,7 @@ function collectedOnly(
 	const resolved: string[] = [];
 	const seen = new Set<string>();
 	for (const provider of providers) {
-		const target = collectors.resolve(provider, subOAuth).target;
+		const target = collectors.resolve(provider, subOAuth).binding?.target;
 		if (target && !seen.has(target)) {
 			seen.add(target);
 			resolved.push(target);
@@ -339,7 +339,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		let registry: RegistryContext | undefined;
 
 		const groupHasCollector = (provider: string, subOAuth: ReadonlySet<string>): boolean =>
-			collectors.resolve(provider, subOAuth).target !== undefined;
+			collectors.resolve(provider, subOAuth).binding !== undefined;
 
 		/**
 		 * A subscription whose limit can only be learned from its refusals: ledgered (`auto`), measured by no
@@ -386,16 +386,16 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					cache.stopReads?.(provider);
 					return unavailable(PROVIDER_DENIED);
 				}
-				const { target, withheld, registration } = collectors.resolve(provider);
+				const { binding, withheld } = collectors.resolve(provider);
 				if (withheld) return unavailable(collectors.offNotice(withheld));
-				return target && registration
-					? cache.get(ctx, target, { ...options, registration })
+				return binding
+					? cache.get(ctx, binding.target, { ...options, registration: binding.registration })
 					: Promise.resolve(unmeasured(provider, now()));
 			},
 			peek: (provider, at) => {
 				if (tracker.isDenied(provider)) return undefined;
-				const { target, registration } = collectors.resolve(provider);
-				const reading = target && registration ? cache.peek(target, at, registration) : undefined;
+				const { binding } = collectors.resolve(provider);
+				const reading = binding ? cache.peek(binding.target, at, binding.registration) : undefined;
 				return reading ?? (virtualSnapshotFor(provider, at) as UsageSnapshot | undefined);
 			},
 			// The reading and its verdict are judged at one instant: the decision's `at`.

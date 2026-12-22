@@ -15,8 +15,7 @@ type Declarations = Readonly<Record<string, ProviderConfig>>;
 
 /** Where a provider's reading comes from; empty when no collector measures it. */
 export interface CollectorResolution {
-	target?: string;
-	registration?: CollectorRegistration;
+	binding?: { target: string; registration: CollectorRegistration };
 	withheld?: string;
 }
 
@@ -55,7 +54,10 @@ export class ConsumerCollectors {
 	 */
 	resolve(provider: string, subscriptions = this.subscriptions): CollectorResolution {
 		const target = resolveCollectorProvider(provider, this.declarations, subscriptions, this.allowed);
-		if (target) return { target, registration: registrationFor(collectorIdFor(target, this.declarations)) };
+		if (target) {
+			const registration = registrationFor(collectorIdFor(target, this.declarations));
+			return registration ? { binding: { target, registration } } : {};
+		}
 		const withheld = resolveCollectorProvider(provider, this.declarations, subscriptions);
 		return withheld ? { withheld } : {};
 	}
@@ -71,8 +73,9 @@ export class ConsumerCollectors {
 		const lines = new Map<string, string>();
 		// Without a subscription sign-in (an API key, or signed out) there is nothing for a built-in collector to read.
 		for (const provider of [...providers].filter((id) => this.subscriptions.has(id)).sort()) {
-			const { target, withheld } = this.resolve(provider);
+			const { binding, withheld } = this.resolve(provider);
 			if (withheld) lines.set(withheld, `${withheld}: ${this.offNotice(withheld)}`);
+			const target = binding?.target;
 			const profiles = target && this.consent.get(target);
 			if (!profiles) continue;
 			const disclosure = COLLECTOR_DISCLOSURES[collectorIdFor(target, this.declarations)];

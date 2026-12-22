@@ -165,6 +165,22 @@ it("preserves boundary route, full status, decision JSON/text, confirmation and 
 				route = { name: (error as Error).name, message: (error as Error).message };
 			}
 			await command?.handler("status", ctx);
+			const status = notifications.map((text) => {
+				const start = text.indexOf("router/edges");
+				expect(start).toBeGreaterThan(0);
+				const providerRows = text
+					.slice(0, start)
+					.trim()
+					.replace(/resets [^,;\n]+/g, "resets <time>");
+				if (state === "hysteresis-below") {
+					expect(providerRows).toBe("a: weekly 50% used, resets <time>\nb: weekly 40% used, resets <time>");
+				} else if (state === "grace-before") {
+					expect(providerRows).toBe("a: usage stale: not available\nb: weekly 40% used, resets <time>");
+				} else {
+					expect(providerRows).toMatch(/^a: .+\nb: .+$/);
+				}
+				return text.slice(start);
+			});
 			const router = new Router(usage, tracker, clock.now);
 			const admission = router.admit("router/edges", new Map([["edges", profile]]), {
 				resolve: (entry) => ctx.modelRegistry.find(entry.provider, entry.id),
@@ -178,8 +194,7 @@ it("preserves boundary route, full status, decision JSON/text, confirmation and 
 					const record = entry as { data: RouteDecision };
 					return [formatDecision(record.data)];
 				}),
-				// Provider reset times are rendered in the host's local timezone.
-				status: notifications.map((text) => text.replace(/resets [^,;\n]+/g, "resets <time>")),
+				status,
 				reads: usage.reads.map(({ provider, options }) => ({
 					provider,
 					fresh: options.fresh,

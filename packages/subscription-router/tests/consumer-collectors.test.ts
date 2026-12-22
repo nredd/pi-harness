@@ -9,6 +9,7 @@ import { expect, it, vi } from "vitest";
 import { BUILTIN_COLLECTORS, COLLECTOR_DISCLOSURES } from "../src/builtin-collectors.ts";
 import { registerCollector, registrationFor } from "../src/collectors.ts";
 import { AUTOMATIC_TIERS, parseConfigDocument } from "../src/config.ts";
+import { ConsumerCollectors } from "../src/consumer-collectors.ts";
 import { AllowanceCooldown, ProviderDenialLatch } from "../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
 import { UsageService } from "../src/usage.ts";
@@ -227,6 +228,23 @@ it("refuses a different router's collector binding before cache or credentials",
 	expect(await first.status()).toContain("fallback: usage missing");
 	expect(first.getAccessToken).toHaveBeenCalledTimes(requests);
 	expect(first.fetch).toHaveBeenCalledTimes(calls);
+});
+
+it("returns no binding if the collector disappears while resolving", () => {
+	const remove = registerCollector({ provider: "transient-adapter", kind: "custom", read: async () => undefined });
+	let reads = 0;
+	const collectors = new ConsumerCollectors({
+		alias: {
+			collector: {
+				get id() {
+					if (++reads === 3) remove();
+					return "transient-adapter";
+				},
+			},
+		},
+	});
+	expect(collectors.resolve("alias")).toEqual({});
+	expect(reads).toBe(3);
 });
 
 it("refuses an authorized registration that retired before binding", async () => {
