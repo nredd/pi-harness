@@ -1,5 +1,5 @@
 /** Unit tests for child-monitors.ts and monitor-aware drainBackgroundWakes (#1727). */
-import { chmodSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -164,7 +164,7 @@ describe("createChildMonitorTracker", () => {
 		await waitAbort;
 	});
 
-	it("resolves canonical paths and trusted executables across search directories", () => {
+	it("resolves canonical worktrees and preserves trusted executable names across search directories", () => {
 		expect(canonicalPath(undefined)).toBeUndefined();
 		withTempDir((dir) => {
 			expect(canonicalPath(join(dir, "missing"))).toBeUndefined();
@@ -181,11 +181,13 @@ describe("createChildMonitorTracker", () => {
 			const nonExec = join(dirB, "make");
 			writeFileSync(nonExec, "#!/bin/sh\n");
 			chmodSync(nonExec, 0o644);
+			const target = join(dirC, "dispatcher");
+			writeFileSync(target, "#!/bin/sh\n");
+			chmodSync(target, 0o755);
 			const exec = join(dirC, "make");
-			writeFileSync(exec, "#!/bin/sh\n");
-			chmodSync(exec, 0o755);
+			symlinkSync(target, exec);
 
-			expect(resolveTrustedExecutable("make", [join(dir, "missing"), dirA, dirB, dirC])).toBe(realpathSync(exec));
+			expect(resolveTrustedExecutable("make", [join(dir, "missing"), dirA, dirB, dirC])).toBe(exec);
 			expect(resolveTrustedExecutable("make", [dirA, dirB])).toBeUndefined();
 			expect(resolveTrustedExecutable("make")?.endsWith("/make")).toBe(true);
 		});
@@ -197,7 +199,9 @@ describe("createChildMonitorTracker", () => {
 			const fakeBin = join(dir, "make");
 			writeFileSync(fakeBin, "#!/bin/sh\n");
 			chmodSync(fakeBin, 0o755);
-			const resolved = realpathSync(fakeBin);
+			const resolved = fakeBin;
+			const alias = join(dir, "other-name");
+			symlinkSync(fakeBin, alias);
 			const resolveExecutable = () => resolved;
 			expect(
 				evaluateChildMonitorStart(
@@ -273,6 +277,7 @@ describe("createChildMonitorTracker", () => {
 				["make", "check", "-j4"],
 				["make", "test"],
 				["./make", "check"],
+				[alias, "check"],
 				["/bin/sh", "check"],
 			]) {
 				expect(

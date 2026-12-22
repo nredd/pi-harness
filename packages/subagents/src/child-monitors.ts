@@ -11,7 +11,7 @@
  */
 
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import type { AgentSession, AgentSessionEvent, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { abortable } from "./abortable.ts";
 
@@ -56,7 +56,7 @@ export function canonicalPath(path: string | undefined): string | undefined {
 
 /**
  * Resolve `name` inside trusted system directories only (never `cwd` or untrusted `$PATH`),
- * returning the canonical executable path or `undefined` when absent or non-executable.
+ * preserving the trusted entry's name for multicall shims and symlinks.
  */
 export function resolveTrustedExecutable(
 	name: string,
@@ -67,7 +67,7 @@ export function resolveTrustedExecutable(
 		try {
 			if (!statSync(candidate).isFile()) continue;
 			accessSync(candidate, constants.X_OK);
-			return realpathSync(candidate);
+			return candidate;
 		} catch {
 			// Try the next trusted directory.
 		}
@@ -131,7 +131,7 @@ export function evaluateChildMonitorStart(
 		const resolved = resolveExec(check.executable);
 		if (!resolved) continue;
 		const cmd = argv[0] as string;
-		if (cmd === check.executable || (isAbsolute(cmd) && canonicalPath(cmd) === resolved)) {
+		if (cmd === check.executable || cmd === resolved) {
 			return { ok: true, resolvedArgv: [resolved, ...check.args] };
 		}
 	}
