@@ -48,6 +48,11 @@ import {
 	writeHolder,
 } from "./fixtures/writer-claim.ts";
 
+vi.mock("node:child_process", async () => {
+	const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+	return { ...actual, execFileSync: vi.fn(actual.execFileSync) };
+});
+
 const CHILD = new URL("./fixtures/transcript-claim-child.ts", import.meta.url).pathname;
 /** A pid `stubExited` answers `EPERM` for: alive, not ours to signal. */
 const FOREIGN_PID = EXITED_PID + 1;
@@ -589,6 +594,13 @@ describe("macOS writer recovery", () => {
 	const newer = "Tue Dec  1 00:00:02 2026";
 	const local = "/dev/disk1 on /Volumes/My Disk (apfs, local, journaled)\n";
 	const df = "Filesystem 512-blocks Used Available Capacity Mounted on\n/dev/disk1 100 40 60 40% /Volumes/My Disk\n";
+	const execOptions = {
+		encoding: "utf8",
+		env: { LC_ALL: "C", TZ: "UTC" },
+		killSignal: "SIGKILL",
+		timeout: 500,
+		stdio: ["ignore", "pipe", "pipe"],
+	};
 
 	function fixture() {
 		stubExited();
@@ -601,14 +613,14 @@ describe("macOS writer recovery", () => {
 		};
 		const platform = claimHost.platform;
 		claimHost.platform = "darwin";
-		const probe = vi.spyOn(claimHost, "runDarwinProbe").mockImplementation((file) => {
+		const probe = vi.mocked(execFileSync).mockImplementation((file) => {
 			const out = probes[file];
 			if (out === undefined) throw new Error(`${file} timed out`);
 			return out;
 		});
 		onTestFinished(() => {
 			claimHost.platform = platform;
-			probe.mockRestore();
+			probe.mockReset();
 		});
 		return { ...paths, probe, probes };
 	}
@@ -623,11 +635,11 @@ describe("macOS writer recovery", () => {
 			domain: `darwin boot ${boot}`,
 			darwinStartTime: newer,
 		});
-		expect(probe).toHaveBeenCalledWith("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"]);
-		expect(probe).toHaveBeenCalledWith("/bin/ps", ["-o", "lstart=", "-p", String(process.pid)]);
-		expect(probe).not.toHaveBeenCalledWith("/bin/ps", ["-o", "lstart=", "-p", String(EXITED_PID)]);
-		expect(probe).toHaveBeenCalledWith("/bin/df", ["-P", "-l", join(claimPath, "..")]);
-		expect(probe).toHaveBeenCalledWith("/sbin/mount", []);
+		expect(probe).toHaveBeenCalledWith("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"], execOptions);
+		expect(probe).toHaveBeenCalledWith("/bin/ps", ["-o", "lstart=", "-p", String(process.pid)], execOptions);
+		expect(probe.mock.calls.filter(([file]) => file === "/bin/ps")).toHaveLength(1);
+		expect(probe).toHaveBeenCalledWith("/bin/df", ["-P", "-l", join(claimPath, "..")], execOptions);
+		expect(probe).toHaveBeenCalledWith("/sbin/mount", [], execOptions);
 		expect(existsSync(lock)).toBe(false);
 		claim.release();
 	});
@@ -636,9 +648,18 @@ describe("macOS writer recovery", () => {
 		const { file, claimPath, probe } = fixture();
 		writeHolder(claimPath, process.pid, { darwinStartTime: newer });
 		expect(() => claimTranscript(file)).toThrow(`pid ${process.pid} (this process); remove ${claimPath}`);
-		expect(probe).not.toHaveBeenCalledWith("/sbin/mount", []);
+		expect(probe.mock.calls.some(([file]) => file === "/sbin/mount")).toBe(false);
 		writeHolder(claimPath, process.pid, { darwinStartTime: start });
 		claimTranscript(file).release();
+	});
+
+	it("leaves a live same-boot holder without a recorded start time untouched", () => {
+		const { file, claimPath, probe } = fixture();
+		writeHolder(claimPath, process.pid);
+		const body = readFileSync(claimPath, "utf8");
+		expect(() => claimTranscript(file)).toThrow(`pid ${process.pid} (this process); remove ${claimPath}`);
+		expect(readFileSync(claimPath, "utf8")).toBe(body);
+		expect(probe.mock.calls.filter(([file]) => file === "/bin/ps")).toHaveLength(1);
 	});
 
 	it("refuses another boot and a claim without verified identity", () => {
