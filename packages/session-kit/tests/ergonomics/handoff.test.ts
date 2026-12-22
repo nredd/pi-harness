@@ -1,5 +1,13 @@
-import type { ExtensionCommandContext, SessionEntry, Theme } from "@earendil-works/pi-coding-agent";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+	type ExtensionCommandContext,
+	type SessionEntry,
+	SessionManager,
+	type Theme,
+} from "@earendil-works/pi-coding-agent";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, expect, it, vi } from "vitest";
 import { STEPS_QUERY_EVENT } from "../../src/contracts.ts";
 import { draftHandoffBrief, ensureProvenance, HANDOFF_MESSAGE_TYPE } from "../../src/ergonomics/handoff.ts";
@@ -33,6 +41,7 @@ function makeHandoffHost(
 		sessionName?: string;
 		sessionFile?: string | undefined;
 		emptyBranch?: boolean;
+		sessionManager?: SessionManager;
 	} = {},
 ) {
 	const rec = createRecordingPi({
@@ -50,16 +59,19 @@ function makeHandoffHost(
 	const newSession = vi.fn(
 		async (opts?: {
 			parentSession?: string;
-			setup?: (sessionManager: { appendCustomEntry: (customType: string, data?: unknown) => void }) => Promise<void>;
+			setup?: (sessionManager: object) => Promise<void>;
 			withSession?: (nextCtx: { sendMessage: (m: unknown, o: unknown) => Promise<void> }) => Promise<void>;
 		}) => {
 			if (options.newSessionCancelled) return { cancelled: true };
 			if (opts?.setup) {
-				await opts.setup({
-					appendCustomEntry: (customType, data) => {
-						customEntries.push({ customType, data });
+				await opts.setup(
+					options.sessionManager ?? {
+						appendCustomEntry: (customType: string, data?: unknown) => {
+							customEntries.push({ customType, data });
+						},
+						getSessionFile: () => undefined,
 					},
-				});
+				);
 			}
 			if (opts?.withSession) {
 				await opts.withSession({
@@ -156,6 +168,7 @@ function makeHandoffHost(
 
 	const ctx = {
 		hasUI: options.hasUI ?? true,
+		mode: options.hasUI === false ? "print" : "tui",
 		model:
 			options.hasModel === false
 				? undefined
@@ -380,5 +393,35 @@ describe("/handoff", () => {
 			"",
 		);
 		expect(drafted.synthesized).toBe(true);
+	});
+
+	it("saves a headless handoff so it can be resumed before its first turn", async ({ onTestFinished }) => {
+		const root = makeTestTempDir("handoff-headless-", onTestFinished);
+		const created = SessionManager.create(root, join(root, "sessions"));
+		const host = makeHandoffHost({ hasUI: false, hasModel: false, sessionManager: created });
+		registerErgonomics(host.pi);
+		await host.rec.commands.get("handoff")?.handler("", host.ctx);
+		const resumed = SessionManager.continueRecent(root, join(root, "sessions"));
+		expect(resumed.getSessionFile()).toBe(created.getSessionFile());
+		expect(resumed.getSessionId()).toBe(created.getSessionId());
+	});
+
+	it("warns on stderr when a headless handoff cannot write the session file", async ({ onTestFinished }) => {
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			const root = makeTestTempDir("handoff-headless-", onTestFinished);
+			const sessions = join(root, "sessions");
+			const created = SessionManager.create(root, sessions);
+			// A file where the session directory belongs makes the write fail.
+			rmSync(sessions, { recursive: true, force: true });
+			writeFileSync(sessions, "");
+			const host = makeHandoffHost({ hasUI: false, hasModel: false, sessionManager: created });
+			registerErgonomics(host.pi);
+			await host.rec.commands.get("handoff")?.handler("", host.ctx);
+			expect(host.seededMessages).toHaveLength(1);
+			expect(stderr).toHaveBeenCalledWith(expect.stringContaining("handoff is not saved yet"));
+		} finally {
+			stderr.mockRestore();
+		}
 	});
 });
