@@ -1021,14 +1021,12 @@ Installation state, never synced:
   older kits refuse any extra bookkeeping field. It never counts as an earlier publication for the
   missing-manifest check above, and older kits neither read nor advance it.
 
-  For a known failed attempt whose manifest was never published, an operator may run
-  `node <artifact> repair-watermark --agent-dir DIR --output OUT --expected-manifest MS --expected-sidecar MS --confirm-never-published`
-  with the exact integer timestamps. The required flag asserts that the higher timestamp was never
-  published. The command validates the complete same-machine snapshot under the export lock and resets
-  only the sidecar, provided it alone blocks export and the manifest permits a safe next timestamp.
-  A sidecar ahead of the manifest does not prove non-publication: a restored old manifest looks the same.
-  If the assertion is false, viewers that saw the later generation stop advancing. Refuse to repair if
-  unsure. Never roll back a published manifest.
+  The far-future and later-month errors suggest deleting the named sidecar only if it is later than
+  the published manifest and that manifest and its history are intact. Follow that advice only if
+  you know the export that recorded the later timestamp never published: fix the clock, make sure
+  no export is running, delete only that sidecar, and retry. An older restored manifest can look the
+  same; if viewers saw the later generation, they will reject lower timestamps. If unsure, leave
+  the sidecar in place. Never roll back a published manifest.
 - `DIR/pi-session-kit/stats-global.json`: one atomically replaced document containing validated
   last-good machine snapshots, last successful import time and coverage problems. Imports do not
   mutate local usage or installation identity. A wholly failed import does not advance the sync
@@ -1335,11 +1333,10 @@ year 10000 to publish after it ("<dir>/manifest.json"); there is no supported in
 (https://github.com/nredd/pi-harness/issues/1327): back up this outbox and publish into a fresh one.
 --replace-harnesses does not bypass this` (refusal code `watermark-ahead`); when the recorded watermark is
 the later one, the message starts `Recorded usage publication watermark exportedAt` and names
-`outboxes/<sha256>.published.json` instead of the manifest. For a known never-published failed attempt,
-the sidecar-only `repair-watermark` command described above can unblock an export. Otherwise do not
-lower or remove `exportedAt` by hand: that can lose history, invalidate the manifest, and cause viewers
-to reject the lower timestamp. A repair for published manifest watermarks is tracked in
-[#1327](https://github.com/nredd/pi-harness/issues/1327).
+`outboxes/<sha256>.published.json` instead of the manifest. Follow the sidecar guidance above only
+for a known never-published export. A far-future date in a published manifest has no supported in-place
+repair ([#1327](https://github.com/nredd/pi-harness/issues/1327)). Do not lower or remove a published
+`exportedAt`: that can lose history, invalidate the manifest, and cause viewers to reject the lower timestamp.
 
 New exports cap each sealed v3 month at 32 manifest references. When a late update would exceed
 that limit, or an older manifest already exceeds it, the exporter keeps the first shard byte-for-byte
