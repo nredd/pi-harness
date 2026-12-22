@@ -370,7 +370,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		// All extension reads, including explicit tool/command/RPC refreshes, go through the same latch and the same
 		// collector consent: a collector no profile opted in to is never read, not even from the shared cache.
 		const usage: RouterUsage = {
-			get: (ctx, provider, ...rest) => {
+			get: (ctx, provider, options) => {
 				const unavailable = (message: string): Promise<UsageSnapshot> => {
 					const at = now();
 					return Promise.resolve({
@@ -386,14 +386,16 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					cache.stopReads?.(provider);
 					return unavailable(PROVIDER_DENIED);
 				}
-				const { target, withheld } = collectors.resolve(provider);
+				const { target, withheld, registration } = collectors.resolve(provider);
 				if (withheld) return unavailable(collectors.offNotice(withheld));
-				return target ? cache.get(ctx, target, ...rest) : Promise.resolve(unmeasured(provider, now()));
+				return target && registration
+					? cache.get(ctx, target, { ...options, registration })
+					: Promise.resolve(unmeasured(provider, now()));
 			},
 			peek: (provider, at) => {
 				if (tracker.isDenied(provider)) return undefined;
-				const { target } = collectors.resolve(provider);
-				const reading = target ? cache.peek(target, at) : undefined;
+				const { target, registration } = collectors.resolve(provider);
+				const reading = target && registration ? cache.peek(target, at, registration) : undefined;
 				return reading ?? (virtualSnapshotFor(provider, at) as UsageSnapshot | undefined);
 			},
 			// The reading and its verdict are judged at one instant: the decision's `at`.

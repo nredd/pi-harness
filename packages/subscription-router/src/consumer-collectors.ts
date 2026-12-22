@@ -7,7 +7,7 @@
  * not gated: installing the extension is the consent.
  */
 import { COLLECTOR_DISCLOSURES } from "./builtin-collectors.ts";
-import { collectorFor, isBuiltinCollector } from "./collectors.ts";
+import { type CollectorRegistration, collectorFor, isBuiltinCollector, registrationFor } from "./collectors.ts";
 import type { Profile, ProviderConfig } from "./config.ts";
 import { collectorIdFor, resolveCollectorProvider } from "./usage.ts";
 
@@ -16,6 +16,7 @@ type Declarations = Readonly<Record<string, ProviderConfig>>;
 /** Where a provider's reading comes from; empty when no collector measures it. */
 export interface CollectorResolution {
 	target?: string;
+	registration?: CollectorRegistration;
 	withheld?: string;
 }
 
@@ -54,7 +55,7 @@ export class ConsumerCollectors {
 	 */
 	resolve(provider: string, subscriptions = this.subscriptions): CollectorResolution {
 		const target = resolveCollectorProvider(provider, this.declarations, subscriptions, this.allowed);
-		if (target) return { target };
+		if (target) return { target, registration: registrationFor(collectorIdFor(target, this.declarations)) };
 		const withheld = resolveCollectorProvider(provider, this.declarations, subscriptions);
 		return withheld ? { withheld } : {};
 	}

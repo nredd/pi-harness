@@ -240,6 +240,8 @@ interface FetchOutcome {
 
 /** Options for `UsageService.get`. */
 export interface UsageGetOptions {
+	/** The exact registration authorized by the requesting router. */
+	registration?: CollectorRegistration;
 	/** User-initiated; limited to once per minute per provider. */
 	force?: boolean;
 	/** Bypass the TTL, but reuse a read from the last minute. */
@@ -373,7 +375,7 @@ export class UsageService {
 	async get(ctx: RegistryContext, provider: string, options: UsageGetOptions = {}): Promise<UsageSnapshot> {
 		const now = this.transport.now();
 		if (options.signal?.aborted) return errorSnapshot(provider, "error", now, "Usage request was cancelled.");
-		const collector = this.currentCollector(provider);
+		const collector = this.currentCollector(provider, options.registration);
 		if (!collector) return unmeasured(provider, now);
 		const generation = this.generations.get(provider) ?? 0;
 		const cached = this.cache.get(provider);
@@ -421,7 +423,7 @@ export class UsageService {
 			return errorSnapshot(provider, "unavailable", now, "Usage collector changed during the read.");
 		}
 		if (generation !== (this.generations.get(provider) ?? 0) && !options.signal?.aborted) {
-			const current = this.peek(provider);
+			const current = this.peek(provider, undefined, options.registration);
 			return current?.status === "available" && current.retrievedAt >= (options.notBefore ?? 0)
 				? current
 				: errorSnapshot(
@@ -505,8 +507,8 @@ export class UsageService {
 	 * Cached snapshot without any network read; expired data is reported `stale`. `now` is the instant to judge it
 	 * at: a routing decision passes the one it captured, any other caller reads the clock here.
 	 */
-	peek(provider: string, now?: number): UsageSnapshot | undefined {
-		this.currentCollector(provider);
+	peek(provider: string, now?: number, registration?: CollectorRegistration): UsageSnapshot | undefined {
+		if (!this.currentCollector(provider, registration)) return undefined;
 		const cached = this.cache.get(provider);
 		if (!cached) return undefined;
 		now ??= this.transport.now();
@@ -612,12 +614,16 @@ export class UsageService {
 		return stale;
 	}
 
-	private currentCollector(provider: string): CollectorRegistration | undefined {
-		// Checked again here: the provider, not the collector ID, selects the credential.
+	private currentCollector(provider: string, authorized?: CollectorRegistration): CollectorRegistration | undefined {
+		// Checked before binding or cache access: only the requesting router's registration may read.
 		if (!isCollectorId(provider)) return undefined;
 		const current = this.collectors.get(provider);
-		if (current) return current.binding;
+		if (current) return !authorized || current.registration === authorized ? current.binding : undefined;
 		if (this.revoked.has(provider)) return undefined;
+		if (authorized) {
+			if (authorized.signal.aborted) return undefined;
+			return this.bind(provider, authorized.collector.provider, authorized);
+		}
 		const id = collectorIdFor(provider, this.providers);
 		const registration = registrationFor(id);
 		return registration && this.bind(provider, id, registration);

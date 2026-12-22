@@ -7,6 +7,7 @@ import type { TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import { BUILTIN_COLLECTORS, COLLECTOR_DISCLOSURES } from "../src/builtin-collectors.ts";
+import { registerCollector, registrationFor } from "../src/collectors.ts";
 import { AUTOMATIC_TIERS, parseConfigDocument } from "../src/config.ts";
 import { AllowanceCooldown, ProviderDenialLatch } from "../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
@@ -197,6 +198,47 @@ it("resolves with its own sign-ins and consent when sessions share one usage cac
 	at += 2 * 60_000;
 	expect(await signedIn.status("refresh")).toContain("openai/gpt-6.1-terra: score 0.820");
 	for (const h of [apiKey, silent]) expect(await h.status()).toContain("fallback: usage missing");
+});
+
+it("refuses a different router's collector binding before cache or credentials", async ({ onTestFinished }) => {
+	const custom = vi.fn(async () => ({ windows: [{ name: "weekly", usedPercent: 41, scope: "provider" as const }] }));
+	const remove = registerCollector({ provider: "custom-test-adapter", kind: "custom", read: custom });
+	onTestFinished(remove);
+	const alias = { provider: "shared-alias", id: "model-x" };
+	const profile = { chain: chain(alias) };
+	const first = await router(
+		{ providers: { "shared-alias": { collector: { id: "custom-test-adapter" } } }, profiles: { default: profile } },
+		{ models: [alias] },
+	);
+	await first.tool({ provider: alias.provider });
+	expect(custom).toHaveBeenCalled();
+	const second = await router(
+		{
+			providers: { "shared-alias": { collector: { id: "anthropic" } } },
+			profiles: { default: { ...profile, consumerCollectors: ["anthropic"] } },
+		},
+		{ models: [alias], shared: first.usage },
+	);
+	await second.tool({ provider: alias.provider });
+	const requests = first.getAccessToken.mock.calls.length;
+	const calls = first.fetch.mock.calls.length;
+	expect(requests).toBeGreaterThan(0);
+	expect(await first.tool({ provider: alias.provider, refresh: true })).not.toContain("24%");
+	expect(await first.status()).toContain("fallback: usage missing");
+	expect(first.getAccessToken).toHaveBeenCalledTimes(requests);
+	expect(first.fetch).toHaveBeenCalledTimes(calls);
+});
+
+it("refuses an authorized registration that retired before binding", async () => {
+	const remove = registerCollector({ provider: "retired-test-adapter", kind: "custom", read: async () => undefined });
+	const registration = registrationFor("retired-test-adapter");
+	expect(registration).toBeDefined();
+	remove();
+	const getAccessToken = vi.fn();
+	const usage = new UsageService({ fetch, now: () => NOW, getAccessToken });
+	const ctx = {} as ExtensionCommandContext;
+	expect(await usage.get(ctx, "new-alias", { registration })).toMatchObject({ status: "unavailable" });
+	expect(getAccessToken).not.toHaveBeenCalled();
 });
 
 it("covers an alias that reads through a built-in collector", async () => {

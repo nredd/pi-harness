@@ -963,7 +963,11 @@ it("warms a registered scoped provider and includes late registrations in the us
 	const unregister = install(fake);
 	const session = { ...ctx, scopedModels: [{ model: { provider } }] } as unknown as ExtensionContext;
 	await handlers.get("session_start")?.[0]?.({}, session);
-	expect(get).toHaveBeenCalledWith(expect.objectContaining({ scopedModels: [{ model: { provider } }] }), provider);
+	expect(get).toHaveBeenCalledWith(
+		expect.objectContaining({ scopedModels: [{ model: { provider } }] }),
+		provider,
+		expect.objectContaining({ registration: expect.any(Object) }),
+	);
 	const cold = "faux-cold";
 	const failing = "faux-throwing";
 	const hanging = "faux-hanging";

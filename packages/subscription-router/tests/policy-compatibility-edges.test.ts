@@ -178,8 +178,8 @@ it("preserves boundary route, full status, decision JSON/text, confirmation and 
 					const record = entry as { data: RouteDecision };
 					return [formatDecision(record.data)];
 				}),
-				// The provider rows above the profile print local reset times.
-				status: notifications.map((text) => text.slice(text.indexOf("router/edges"))),
+				// Provider reset times are rendered in the host's local timezone.
+				status: notifications.map((text) => text.replace(/resets [^,;\n]+/g, "resets <time>")),
 				reads: usage.reads.map(({ provider, options }) => ({
 					provider,
 					fresh: options.fresh,
