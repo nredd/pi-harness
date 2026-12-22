@@ -682,7 +682,9 @@ a read from before the failure can be credited. A rollback within the slack can 
 When the router receives a `403` with a recognized affirmative service denial for the credential,
 rather than a temporary error or permission refusal for a request or model, it latches the provider
 and surfaces a fixed diagnostic instead of the response body. JSON denial bodies must be complete and valid;
-malformed or truncated JSON never latches a denial. Later router selections and admission
+malformed or truncated JSON never latches a denial. Recognized credential denials may say `permanently`,
+`indefinitely`, `until further notice`, or `do not retry`; explicit temporary durations still prevent latching.
+Later router selections and admission
 checks skip that provider across profiles, including sticky continuations. Collector refreshes are
 blocked, and reads recheck the latch before publishing or returning superseded evidence. Other providers stay eligible.
 
