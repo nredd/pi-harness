@@ -210,6 +210,28 @@ describe("WakeupOutbox", () => {
 		expect(outbox.pendingCount).toBe(0);
 	});
 
+	it("rejects hostile priorities without losing a valid queued wakeup", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const diagnostic = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { diagnostic });
+		outbox.bind("s1");
+		outbox.setInTurn(true);
+		const validHandled = vi.fn();
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: makeNotice({ content: "valid wakeup" }), handled: validHandled });
+		for (const priority of [{ toString: null, valueOf: null }, Symbol("bad"), {}, "urgent", null]) {
+			const handled = vi.fn();
+			pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: { ...makeNotice(), priority }, handled });
+			expect(handled).not.toHaveBeenCalled();
+		}
+		expect(validHandled).toHaveBeenCalledOnce();
+		expect(diagnostic).toHaveBeenCalledTimes(5);
+		outbox.setInTurn(false);
+		expect(sendMessage).toHaveBeenCalledOnce();
+		expect(sendMessage.mock.calls[0]?.[0]?.content).toContain("valid wakeup");
+		outbox.unbind();
+	});
+
 	it("refuses a direct enqueue with an invalid timestamp and reports it", () => {
 		const { pi } = createRecordingPi();
 		const diagnostic = vi.fn();

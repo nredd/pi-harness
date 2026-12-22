@@ -76,6 +76,7 @@ function isWakeupNotice(value: unknown): value is WakeupNotice {
 		typeof n.senderId === "string" &&
 		typeof n.content === "string" &&
 		isValidTimestamp(n.timestamp) &&
+		(n.priority === undefined || n.priority === "normal" || n.priority === "high") &&
 		(n.kind === "command" || n.kind === "monitor" || n.kind === "schedule" || n.kind === "subagent")
 	);
 }
@@ -166,6 +167,12 @@ export class WakeupOutbox {
 			);
 			return;
 		}
+		if (!isWakeupNotice(notice)) {
+			this.emitDiagnostic(
+				`pi-session-kit: wakeup notice rejected (malformed); notice follows:\n${describeRejected(notice)}`,
+			);
+			return;
+		}
 		this.onNotice?.(notice);
 		this.queue.push(notice);
 		if (this.inTurn) return;
@@ -214,7 +221,7 @@ export class WakeupOutbox {
 	}
 
 	private reportUndelivered(batch: readonly WakeupNotice[], reason: string): void {
-		this.emitDiagnostic(`pi-session-kit: wakeup delivery ${reason}; notices follow:\n${formatWakeupBatch(batch)}`);
+		this.emitDiagnostic(`pi-session-kit: wakeup delivery ${reason}; notices follow:\n${batch.map(describeRejected).join("\n\n")}`);
 	}
 
 	private emitDiagnostic(message: string): void {
