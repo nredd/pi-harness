@@ -83,6 +83,11 @@ function isWakeupNotice(value: unknown): value is WakeupNotice {
 	);
 }
 
+function snapshotNotice(notice: WakeupNotice): WakeupNotice {
+	const { version, sessionId, senderId, kind, priority, timestamp, content } = notice;
+	return { version, sessionId, senderId, kind, ...(priority === undefined ? {} : { priority }), timestamp, content };
+}
+
 /** Session-scoped reactive wakeup outbox with burst coalescing. */
 export class WakeupOutbox {
 	private readonly clock: Clock;
@@ -126,10 +131,11 @@ export class WakeupOutbox {
 				);
 				return;
 			}
-			if (payload.notice.sessionId !== this.sessionId) return;
+			const notice = snapshotNotice(payload.notice);
+			if (!isWakeupNotice(notice) || notice.sessionId !== this.sessionId) return;
 			if (typeof payload.handled === "function") {
 				payload.handled();
-				this.enqueue(payload.notice);
+				this.enqueue(notice);
 			} else {
 				// Notify-only producer (e.g. subagents retaining `steer` + `subagent-notification`):
 				// fire `onNotice` for `timerCondition` cancellation without hijacking message delivery.
@@ -175,8 +181,10 @@ export class WakeupOutbox {
 			);
 			return;
 		}
-		this.onNotice?.(notice);
-		this.queue.push(notice);
+		const snapshot = snapshotNotice(notice);
+		if (!isWakeupNotice(snapshot)) return;
+		this.onNotice?.(snapshotNotice(snapshot));
+		this.queue.push(snapshot);
 		if (this.inTurn) return;
 		if (this.coalesceMs <= 0) {
 			this.flush();

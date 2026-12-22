@@ -67,6 +67,33 @@ describe("WakeupOutbox", () => {
 		expect(opts).toEqual({ triggerTurn: true, deliverAs: "followUp" });
 	});
 
+	it("owns a snapshot before acknowledging and delivers it despite producer mutation", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage });
+		outbox.bind("s1");
+		outbox.setInTurn(true);
+		const notice = makeNotice({ content: "original", priority: "high" });
+		const expected = { ...notice };
+		const handled = vi.fn(() => {
+			Object.defineProperty(notice, "priority", {
+				get: () => {
+					throw new Error("hostile getter");
+				},
+			});
+			notice.content = "mutated";
+		});
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice, handled });
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: makeNotice({ content: "second" }), handled: vi.fn() });
+		expect(handled).toHaveBeenCalledOnce();
+		expect(() => outbox.setInTurn(false)).not.toThrow();
+		expect(sendMessage).toHaveBeenCalledOnce();
+		const message = sendMessage.mock.calls[0]?.[0];
+		expect(message.details.notices).toEqual([expected, makeNotice({ content: "second" })]);
+		expect(message.content).toContain("original");
+		expect(message.content).toContain("second");
+	});
+
 	it("holds burst wakeups during an active turn and flushes once at the turn boundary", () => {
 		const { pi } = createRecordingPi();
 		const sendMessage = vi.fn();
