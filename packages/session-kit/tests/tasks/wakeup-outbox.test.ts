@@ -94,7 +94,7 @@ describe("WakeupOutbox", () => {
 		expect(message.content).toContain("second");
 	});
 
-	it("rejects a notice whose priority changes between validation and snapshot", () => {
+	it("rejects an invalid priority captured from a changing getter", () => {
 		const { pi } = createRecordingPi();
 		const sendMessage = vi.fn();
 		const outbox = new WakeupOutbox({ events: pi.events, sendMessage });
@@ -102,7 +102,7 @@ describe("WakeupOutbox", () => {
 		const changingNotice = () => {
 			let reads = 0;
 			const notice = makeNotice();
-			Object.defineProperty(notice, "priority", { get: () => (++reads <= 3 ? "high" : "invalid") });
+			Object.defineProperty(notice, "priority", { get: () => (++reads === 1 ? "invalid" : "high") });
 			return notice;
 		};
 		const handled = vi.fn();
@@ -111,6 +111,39 @@ describe("WakeupOutbox", () => {
 		expect(handled).not.toHaveBeenCalled();
 		outbox.flush();
 		expect(sendMessage).not.toHaveBeenCalled();
+	});
+
+	it("uses the same session snapshot for direct delivery and callbacks", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const onNotice = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { onNotice });
+		outbox.bind("s1");
+		const changingNotice = () => {
+			let reads = 0;
+			const notice = makeNotice();
+			Object.defineProperty(notice, "sessionId", { get: () => (++reads <= 2 ? "s1" : "s2") });
+			return notice;
+		};
+		outbox.enqueue(changingNotice());
+		outbox.flush();
+		const delivered = sendMessage.mock.calls[0]?.[0].details.notices[0];
+		expect(delivered.sessionId).toBe("s1");
+		expect(onNotice.mock.calls[0]?.[0]).toBe(delivered);
+	});
+
+	it("passes the validated session snapshot to notify-only callbacks", () => {
+		const { pi } = createRecordingPi();
+		const onNotice = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage: vi.fn() }, { onNotice });
+		outbox.bind("s1");
+		let reads = 0;
+		const notice = makeNotice();
+		Object.defineProperty(notice, "sessionId", { get: () => (++reads <= 2 ? "s1" : "s2") });
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice });
+		expect(onNotice).toHaveBeenCalledOnce();
+		expect(onNotice.mock.calls[0]?.[0].sessionId).toBe("s1");
+		expect(outbox.pendingCount).toBe(0);
 	});
 
 	it("holds burst wakeups during an active turn and flushes once at the turn boundary", () => {
