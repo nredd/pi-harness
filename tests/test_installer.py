@@ -211,6 +211,44 @@ def get(path: Path) -> dict:
     return json.loads(path.read_text())
 
 
+def test_refresh_usage_exporter_uses_selected_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(installer.sys, "platform", "linux")
+    root = tmp_path / "candidate"
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    with pytest.raises(doctor.Finding, match="missing"):
+        installer.refresh_usage_exporter(root, home)
+    artifact = root / "packages/session-kit/dist/pi-stats-export.mjs"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_text(
+        "import { writeFileSync } from 'node:fs';\n"
+        "export function refreshInstalledSchedule({ artifact, home }) {\n"
+        "  writeFileSync(home + '/selected', artifact);\n"
+        "}\n"
+    )
+    installer.refresh_usage_exporter(root, home)
+    assert (home / "selected").read_text() == str(artifact)
+    artifact.write_text("throw new Error('fixture failure');\n")
+    with pytest.raises(doctor.Finding, match="usage exporter update failed"):
+        installer.refresh_usage_exporter(root, home)
+    monkeypatch.setattr(installer.sys, "platform", "win32")
+    installer.refresh_usage_exporter(root, home)
+
+
+def test_failed_exporter_update_prevents_preset_publication(
+    agent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(root: Path, home: Path) -> None:
+        assert root == Path.cwd()
+        assert home == agent.parent
+        raise doctor.Finding("fixture failure")
+
+    monkeypatch.setattr(installer, "refresh_usage_exporter", fail)
+    assert configure(agent) == 1
+    assert not (agent / "settings.json").exists()
+
+
 @pytest.fixture
 def agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "agent"
@@ -218,6 +256,7 @@ def agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "wrong"))
     monkeypatch.setattr(installer, "verify", lambda *_: [])
+    monkeypatch.setattr(installer, "refresh_usage_exporter", lambda *_: None)
     monkeypatch.setattr(doctor, "run_doctor", lambda *args, **kwargs: [])
     put(tmp_path / "access.json", {"trustedDirectories": ["~/project"]})
     return root

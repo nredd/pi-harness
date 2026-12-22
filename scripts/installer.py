@@ -753,6 +753,32 @@ def render(
     return files, specs, extras
 
 
+def refresh_usage_exporter(root: Path, home: Path) -> None:
+    """Use the selected build's scheduler code without running the exporter CLI."""
+    if sys.platform not in {"linux", "darwin"}:
+        return
+    artifact = root / "packages/session-kit/dist/pi-stats-export.mjs"
+    require(artifact.is_file(), "usage exporter is missing; build the selected checkout first")
+    try:
+        subprocess.run(
+            [
+                "node",
+                "--input-type=module",
+                "-e",
+                "import { pathToFileURL } from 'node:url';"
+                "const [home, artifact] = process.argv.slice(1);"
+                "const { refreshInstalledSchedule } = await import(pathToFileURL(artifact));"
+                "refreshInstalledSchedule({ artifact, home });",
+                str(home),
+                str(artifact),
+            ],
+            check=True,
+            stdout=sys.stderr,
+        )
+    except subprocess.CalledProcessError as error:
+        raise Finding("usage exporter update failed; see scheduler error above") from error
+
+
 def configure(agent: Path, access: dict, link: str, *, wsl_host: dict | None = None) -> None:
     """Validate the candidate before replacing files on the same volume.
 
@@ -822,6 +848,7 @@ def configure(agent: Path, access: dict, link: str, *, wsl_host: dict | None = N
             path = agent / name
             now = path.lstat().st_mtime_ns if path.exists(follow_symlinks=False) else None
             require(before.get(path) == now, "settings changed during validation, retry")
+        refresh_usage_exporter(Path.cwd(), Path.home())
         replace_files(agent, stage, files)
 
 

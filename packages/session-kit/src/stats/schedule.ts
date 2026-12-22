@@ -15,7 +15,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { HARNESSES, type Harness } from "./load.ts";
 import {
 	EXPORT_REFUSAL_HINTS,
@@ -325,6 +325,23 @@ export function stableNodePath(executable: string, candidates: string[], home = 
 	throw new Error(VERSIONED_NODE_ERROR);
 }
 
+function bootstrapLaunchAgent(
+	run: NonNullable<InstallScheduleOptions["run"]>,
+	domain: string,
+	plist: string,
+	delay: (milliseconds: number) => void,
+): boolean {
+	for (let attempt = 0; attempt < 5; attempt++) {
+		if (run("launchctl", ["bootstrap", domain, plist])) return true;
+		if (attempt < 4) delay(200 * 2 ** attempt);
+	}
+	return false;
+}
+
+const waitForLaunchd = (milliseconds: number): void => {
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+};
+
 export function launchdJobRunning(target: string): boolean {
 	const result = spawnSync("launchctl", ["print", target], { encoding: "utf8", timeout: 10_000 });
 	if (result.status !== 0 || !/^\s*state\s*=\s*\S+/m.test(result.stdout)) return true;
@@ -358,9 +375,7 @@ export function installSchedule({
 		"/run/current-system/sw/bin/node",
 	],
 	jobRunning = launchdJobRunning,
-	retryDelay = (milliseconds) => {
-		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
-	},
+	retryDelay = waitForLaunchd,
 }: InstallScheduleOptions): boolean {
 	if (!home.startsWith("/") || hasPathControls(home) || !entrypoint.startsWith("/") || hasPathControls(entrypoint)) {
 		throw new Error("Invalid usage scheduler paths");
@@ -417,13 +432,7 @@ export function installSchedule({
 			if (!run("launchctl", ["enable", target])) throw new Error(MIGRATION_ERROR);
 			throw new Error(DEFERRED_JOB_ERROR);
 		}
-		const bootstrap = (): boolean => {
-			for (let attempt = 0; attempt < 5; attempt++) {
-				if (run("launchctl", ["bootstrap", domain, plist])) return true;
-				if (attempt < 4) retryDelay(200 * 2 ** attempt);
-			}
-			return false;
-		};
+		const bootstrap = (): boolean => bootstrapLaunchAgent(run, domain, plist, retryDelay);
 		const restorePlist = snapshotFile(plist);
 		let written = false;
 		return replaceOrRestore(
@@ -507,6 +516,109 @@ WantedBy=timers.target
 	}
 
 	return false;
+}
+
+interface RefreshScheduleOptions {
+	home: string;
+	artifact: string;
+	platform?: string;
+	run?: InstallScheduleOptions["run"];
+	jobRunning?: InstallScheduleOptions["jobRunning"];
+	retryDelay?: InstallScheduleOptions["retryDelay"];
+}
+
+/** Publish the selected build and retarget only the job definition we already own. */
+export function refreshInstalledSchedule({
+	home,
+	artifact,
+	platform = process.platform,
+	run = defaultManager,
+	jobRunning = launchdJobRunning,
+	retryDelay = waitForLaunchd,
+}: RefreshScheduleOptions): void {
+	if (platform !== "darwin" && platform !== "linux") return;
+	const entrypoint = join(home, ".local/lib/pi-stats-export.mjs");
+	if (!home.startsWith("/") || hasPathControls(home)) throw new Error("Invalid usage scheduler paths");
+	const content = readFileSync(artifact, "utf8");
+	mkdirSync(dirname(entrypoint), { recursive: true });
+	const restore = snapshotFile(entrypoint);
+	const changed = writeAtomic(entrypoint, content);
+	const retarget = (): boolean => {
+		retargetInstalledSchedule(home, entrypoint, platform === "darwin", run, jobRunning, retryDelay);
+		return true;
+	};
+	replaceOrRestore(retarget, () => {
+		if (changed) restore();
+		return true;
+	});
+}
+
+function retargetInstalledSchedule(
+	home: string,
+	entrypoint: string,
+	mac: boolean,
+	run: NonNullable<InstallScheduleOptions["run"]>,
+	jobRunning: NonNullable<InstallScheduleOptions["jobRunning"]>,
+	retryDelay: NonNullable<InstallScheduleOptions["retryDelay"]>,
+): void {
+	const path = mac
+		? join(home, "Library/LaunchAgents", `${SCHEDULE_LABEL}.plist`)
+		: join(home, ".config/systemd/user/pi-usage-sync.service");
+	const previous = readIfPresent(path);
+	if (previous === undefined) return;
+	// Match only the argv shape emitted by installSchedule; retain Node, cadence and all other settings.
+	const invocation = mac
+		? /(<key>ProgramArguments<\/key>\s*<array>\s*<string>[^<]*<\/string>\s*<string>)[^<]*(<\/string>\s*<string>schedule<\/string>\s*<string>run<\/string>\s*<\/array>)/
+		: /^(ExecStart="(?:\\.|[^"\\])*" )"(?:\\.|[^"\\])*"( schedule run)$/m;
+	if (!invocation.test(previous)) throw new Error("Unrecognized usage schedule; run schedule install explicitly");
+	const argument = mac ? xmlEscape(entrypoint) : unitQuote(entrypoint);
+	const updated = previous.replace(invocation, (_whole, before: string, after: string) => before + argument + after);
+	if (updated === previous) return;
+
+	const restore = snapshotFile(path);
+	if (!mac) {
+		const reload = (): boolean => run("systemctl", ["--user", "daemon-reload"]);
+		if (!run("systemctl", ["--user", "show-environment"])) throw new Error(MIGRATION_ERROR);
+		if (
+			!replaceOrRestore(
+				() => {
+					writeAtomic(path, updated);
+					return reload();
+				},
+				() => {
+					restore();
+					return reload();
+				},
+			)
+		)
+			throw new Error(MIGRATION_ERROR);
+		return;
+	}
+	const domain = `gui/${(process.getuid as () => number)()}`;
+	const target = `${domain}/${SCHEDULE_LABEL}`;
+	if (!run("launchctl", ["print", domain])) throw new Error(MIGRATION_ERROR);
+	if (!run("launchctl", ["print", target])) {
+		// Keep an unloaded job unloaded. It will use the updated definition when loaded explicitly.
+		writeAtomic(path, updated);
+		return;
+	}
+	if (jobRunning(target)) throw new Error(DEFERRED_JOB_ERROR);
+	if (!run("launchctl", ["bootout", target])) throw new Error(MIGRATION_ERROR);
+	const bootstrap = (): boolean => bootstrapLaunchAgent(run, domain, path, retryDelay);
+	if (
+		!replaceOrRestore(
+			() => {
+				writeAtomic(path, updated);
+				return bootstrap();
+			},
+			() => {
+				run("launchctl", ["bootout", target]);
+				restore();
+				return bootstrap();
+			},
+		)
+	)
+		throw new Error(MIGRATION_ERROR);
 }
 
 /**
