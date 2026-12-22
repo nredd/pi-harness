@@ -39,7 +39,7 @@ it("recovers a completion after manual compaction with the TUI open", async () =
 					compaction: { summary: "summary", firstKeptEntryId: notice, tokensBefore: 100 },
 				}));
 				pi.registerCommand("test-compact", {
-					handler: (_args, ctx) => ctx.compact({ onComplete: () => done(), onError: fail }),
+					handler: async (_args, ctx) => ctx.compact({ onComplete: () => done(), onError: fail }),
 				});
 			},
 		],
