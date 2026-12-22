@@ -1022,7 +1022,8 @@ Installation state, never synced:
   missing-manifest check above, and older kits neither read nor advance it.
 
   The far-future and later-month errors suggest deleting the named sidecar only if it is later than
-  the published manifest and that manifest and its history are intact. Follow that advice only if
+  the intact published manifest, its history is intact, and the manifest on its own would not block
+  publication for either clock error. Follow that advice only if
   you know the export that recorded the later timestamp never published: fix the clock, make sure
   no export is running, delete only that sidecar, and retry. An older restored manifest can look the
   same; if viewers saw the later generation, they will reject lower timestamps. If unsure, leave
@@ -1050,10 +1051,8 @@ Manifest exact keys:
 - `version`: `3`.
 - `machineId`: persistent UUID v4, matching its directory.
 - `label`: installation label, maximum 1024 characters. Not a session name.
-- `exportedAt`: positive UTC Unix milliseconds. Monotonic per outbox: `max(now, bound + 1)` against
-  the later of the readable published manifest (including one whose shards are unreadable) and the
-  outbox's recorded watermark `outboxes/<sha256>.published.json` (which can also hold an unpublished
-  instant from an earlier failed publication), so it can run ahead of a clock that is behind.
+- `exportedAt`: positive UTC Unix milliseconds. Monotonic per outbox; see
+  [Publication clock and watermark](#publication-clock-and-watermark).
   `restore` preserves the backup's `exportedAt`; viewers holding a newer snapshot keep their copy
   until a later export passes it.
 - `lastGoodAt`: per harness in the snapshot (`pi`, `claude`, ...), when it was last read
@@ -1263,6 +1262,9 @@ rewritten transcript that puts a new call at a published call's origin, same mon
 the old row (kept in `retired`, so the double count turns into a recorded replacement, never a loss).
 `--replace-harnesses` rebuilds from the scan and drops retired rows with the rest of the history.
 Sealed event prices are not retroactively repriced. Explicit `--replace-harnesses` starts a new generation.
+
+### Publication clock and watermark
+
 Every manifest seals exactly the months before its `exportedAt` month; that is the only record of what
 was sealed. The wall clock is read once, before the published manifest is read; the export publishes at
 `max(now, floor(bound) + 1)` against the publication bound below, so viewers holding a recorded snapshot

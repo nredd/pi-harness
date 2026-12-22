@@ -214,6 +214,41 @@ it("names a later-month sidecar and only suggests deletion when it is later than
 });
 
 it.each([
+	{
+		manifestAt: NEXT_MONTH,
+		bound: NEXT_MONTH + 1,
+		sidecarRefusal: "next export after the recorded bound",
+		manifestRefusal: "next export after the last published one",
+	},
+	{
+		manifestAt: NEXT_MONTH,
+		bound: FAR,
+		sidecarRefusal: "Recorded usage publication watermark exportedAt",
+		manifestRefusal: "next export after the last published one",
+	},
+	{
+		manifestAt: FAR,
+		bound: FAR + 1,
+		sidecarRefusal: "Recorded usage publication watermark exportedAt",
+		manifestRefusal: "Published usage manifest exportedAt",
+	},
+])(
+	"withholds deletion guidance when the intact manifest at $manifestAt would still block export with bound $bound",
+	async ({ manifestAt, bound, sidecarRefusal, manifestRefusal }) => {
+		await exportStats(agent, out);
+		vi.mocked(Date.now).mockReturnValue(manifestAt);
+		const { snapshotDir } = await exportStats(agent, out);
+		const path = outboxWatermarkPath(agent, snapshotDir);
+		writeFileSync(path, JSON.stringify({ version: 1, exportedAt: bound }));
+		vi.mocked(Date.now).mockReturnValue(AHEAD);
+		await expectNoDeletionGuidance(sidecarRefusal);
+		rmSync(path);
+		await expectNoDeletionGuidance(manifestRefusal);
+		expect(manifestOf(snapshotDir).exportedAt).toBe(manifestAt);
+	},
+);
+
+it.each([
 	{ label: "not JSON", contents: "corrupt" },
 	{ label: "an extra field", contents: JSON.stringify({ version: 1, exportedAt: AHEAD, extra: 1 }) },
 	{ label: "another version", contents: JSON.stringify({ version: 2, exportedAt: AHEAD }) },
