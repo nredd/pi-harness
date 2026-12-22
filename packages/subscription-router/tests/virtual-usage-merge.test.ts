@@ -276,7 +276,7 @@ describe("a learned level on one store", () => {
 			ledger.record({ quotaGroup: GROUP, modelId: MODEL, requests: 1, tokens: 100, learns: true });
 	};
 	const windowOf = (ledger: VirtualUsageLedger) =>
-		ledger.snapshotFor({ provider: GROUP, quotaGroup: GROUP })?.windows[0];
+		ledger.snapshotFor({ provider: GROUP, quotaGroup: GROUP, learns: true })?.windows[0];
 	const levels = (store: LedgerFile) => store.state?.groups[GROUP]?.levels;
 
 	it("is learned from both writers' usage and read by the other", () => {

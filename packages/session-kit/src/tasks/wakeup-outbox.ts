@@ -44,6 +44,15 @@ function formatTimestamp(timestamp: number): string {
 	return new Date(timestamp).toISOString();
 }
 
+/** Format a thrown value; an error that cannot be stringified must not hide the failure it reports. */
+function describeError(error: unknown): string {
+	try {
+		return String(error);
+	} catch {
+		return "<unprintable>";
+	}
+}
+
 /** Describe an unvalidated enqueue payload without trusting any of its fields. */
 function describeRejected(value: unknown): string {
 	const n = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
@@ -204,7 +213,11 @@ export class WakeupOutbox {
 			this.reportUndelivered([snapshot], "session closed or replaced");
 			return;
 		}
-		this.onNotice?.(snapshot);
+		try {
+			this.onNotice?.(snapshot);
+		} catch (error) {
+			this.emitDiagnostic(`pi-session-kit: wakeup timer cancellation failed: ${describeError(error)}`);
+		}
 		if (bindingVersion !== this.bindingVersion) {
 			this.reportUndelivered([snapshot], "session closed or replaced");
 			return;
@@ -251,13 +264,7 @@ export class WakeupOutbox {
 			);
 		} catch (error) {
 			// A throwing transport may have accepted the message before throwing: do not retry blindly.
-			let detail: string;
-			try {
-				detail = String(error);
-			} catch {
-				detail = "<unprintable>";
-			}
-			this.reportUndelivered(batch, `delivery uncertain: ${detail}`);
+			this.reportUndelivered(batch, `delivery uncertain: ${describeError(error)}`);
 		}
 	}
 
@@ -267,10 +274,15 @@ export class WakeupOutbox {
 		);
 	}
 
+	/** Best-effort: a throwing sink must never stop the delivery or teardown that is reporting. */
 	private emitDiagnostic(message: string): void {
-		if (this.diagnostic) this.diagnostic(message);
-		// No context is bound (standalone outbox): stderr is the only sink, and no TUI is attached.
-		else process.stderr.write(`${message}\n`);
+		try {
+			if (this.diagnostic) this.diagnostic(message);
+			// No context is bound (standalone outbox): stderr is the only sink, and no TUI is attached.
+			else process.stderr.write(`${message}\n`);
+		} catch {
+			// There is no safer sink: stderr could paint over a live TUI.
+		}
 	}
 
 	/** Number of notices currently waiting in the outbox. */

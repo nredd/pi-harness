@@ -5,7 +5,14 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { outcomes, toolCalls } from "@nredd/pi-test-lib/faux";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { checkSavedChild, RECENT_CHILD_WRITE_SECONDS, WRITER_CLAIM_MARKER_TYPE } from "../src/saved-child-session.ts";
+import {
+	checkSavedChild,
+	isOwnTranscript,
+	RECENT_CHILD_WRITE_SECONDS,
+	rememberOwnTranscript,
+	WRITER_CLAIM_MARKER_TYPE,
+	writerClaimMarkerRefusal,
+} from "../src/saved-child-session.ts";
 import { answer, ScenarioSession, spawn } from "./fixtures/scenario-session.ts";
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -15,7 +22,20 @@ vi.mock("node:fs", async (importOriginal) => {
 		{ native: actual.realpathSync.native },
 	);
 	const readSync = vi.fn(actual.readSync);
-	return { ...actual, default: { ...actual, realpathSync, readSync }, realpathSync, readSync };
+	const fstatSync = vi.fn(actual.fstatSync);
+	return { ...actual, default: { ...actual, realpathSync, readSync, fstatSync }, realpathSync, readSync, fstatSync };
+});
+
+it("bounds remembered transcripts and falls back to marker validation after eviction", () => {
+	const root = makeTestTempDir("saved-child-cache-", onTestFinished);
+	const file = join(root, "old.jsonl");
+	fs.writeFileSync(file, '{"type":"session"}\n');
+	rememberOwnTranscript(file);
+	for (let i = 0; i < 5000; i++) rememberOwnTranscript(join(root, `${i}.jsonl`));
+	expect(isOwnTranscript(file)).toBe(false);
+	expect(writerClaimMarkerRefusal(file)).toContain("no writer-claim ownership marker");
+	fs.appendFileSync(file, `${JSON.stringify({ type: "custom", customType: WRITER_CLAIM_MARKER_TYPE, data: { version: 1 } })}\n`);
+	expect(writerClaimMarkerRefusal(file)).toBeUndefined();
 });
 
 let fixture: ScenarioSession | undefined;
@@ -142,7 +162,7 @@ it("reads only a bounded header of a file a tampered journaled directory admits"
 	fs.mkdirSync(tampered);
 	fs.writeFileSync(parentFile, "");
 	const header = (fields: Record<string, unknown>) => `${JSON.stringify({ type: "session", ...fields })}\n`;
-	const check = (file: string, overrides: { savedCwd?: string } = {}) =>
+	const check = (file: string, overrides: { savedCwd?: string; now?: number } = {}) =>
 		checkSavedChild({
 			file,
 			// A tampered row can name any directory as its creation directory.
@@ -172,6 +192,19 @@ it("reads only a bounded header of a file a tampered journaled directory admits"
 	// Without a valid saved cwd to check the header against, the journaled directory widens nothing.
 	const owned = join(tampered, "owned.jsonl");
 	fs.writeFileSync(owned, `${header({ parentSession: parentFile, cwd: "/work" })}${marker}`);
+	const stats = fs.statSync(owned);
+	for (const changed of [{ dev: stats.dev + 1 }, { ino: stats.ino + 1 }, { isFile: () => false }]) {
+		const replacement = Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, changed) as fs.Stats;
+		vi.mocked(fs.fstatSync).mockReturnValueOnce(replacement);
+		expect(check(owned)).toEqual({ refusal: `child session changed while opening: ${owned}` });
+	}
+	const recent = Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, { mtimeMs: 1_000 }) as fs.Stats;
+	vi.mocked(fs.fstatSync).mockReturnValueOnce(recent);
+	expect(check(owned, { now: 1_000 })).toEqual({
+		file: fs.realpathSync(owned),
+		refusal: expect.stringContaining("last write 0s ago"),
+		recent: true,
+	});
 	expect(check(owned)).toEqual({ file: fs.realpathSync(owned) });
 	const outside = { refusal: `child session is outside its configured directory: ${owned}` };
 	expect(check(owned, { savedCwd: undefined })).toEqual(outside);

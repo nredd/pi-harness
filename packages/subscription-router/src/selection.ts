@@ -65,7 +65,7 @@ export function basisOf(measurement: Measurement): "observed" | "inferred" | und
  * The one score: `knowledge` under `metric` at `at`, the instant it was observed. `heat` is the member's quota group
  * in the dispatch-heat snapshot; only a `spread` metric reads it. Pure.
  */
-export function score(
+export function scoreKnowledge(
 	metric: Exclude<RankMetric, { kind: "chain" }>,
 	knowledge: Knowledge,
 	at: number,

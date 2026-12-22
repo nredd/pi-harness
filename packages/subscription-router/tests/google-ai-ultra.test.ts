@@ -125,7 +125,7 @@ describe("google-ai-ultra automatic tiers and selection preference", () => {
 		const ultraScore = scoreQuota(ULTRA_NEON, ultraSnap as UsageSnapshot, T0, true);
 		expect(ultraScore).toMatchObject({ kind: "measured", score: 1, basis: "observed" });
 		expect(scoreQuota(GOOGLE_API, undefined, T0, false)).toEqual(fallback);
-		expect(formatScore(ultraScore)).toBe("score 1.000, limiting 5h (local)");
+		expect(formatScore({ quota: ultraScore })).toBe("score 1.000, limiting 5h (local)");
 
 		// Collector-backed measured peer with higher headroom beats virtual subscription; no monopoly.
 		expect(selectCandidate([measured(0.5, "observed"), measured(0.95), fallback], "balanced")).toBe(1);

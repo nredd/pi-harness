@@ -426,7 +426,7 @@ export class Router {
 	 * `decide`: this stays public as the result the legacy oracle compares.
 	 */
 	pick(profile: Profile, env: RouteEnv, incumbent?: ModelRef, context: PolicyContext = { reason: "user" }): PickResult {
-		return this.score(profile, this.observe(profile, env), incumbent, context).picked;
+		return this.evaluate(profile, this.observe(profile, env), incumbent, context).picked;
 	}
 
 	/**
@@ -436,7 +436,7 @@ export class Router {
 	 * of a member only once it can still choose it; `every` reads it for each undenied member, as a v1 policy does,
 	 * so `/router explain` can show the members it cannot choose. Their verdicts are captured either way.
 	 */
-	observe(profile: Profile, env: RouteEnv, at = this.now(), every = false): Observation {
+	observe(profile: Profile, env: RouteEnv, at = this.now(), { every = false }: { every?: boolean } = {}): Observation {
 		const captured = profile.chain.map((entry, index) => {
 			const filters: SafetyFilter[] = [];
 			const member: Omit<MemberObservation, "knowledge"> & { snapshot?: UsageSnapshot } = {
@@ -486,7 +486,7 @@ export class Router {
 	}
 
 	/** One policy evaluation of one observation, in the result shapes `pick` and `decide` return. */
-	private score(
+	private evaluate(
 		profile: Profile,
 		observation: Observation,
 		incumbent: ModelRef | undefined,
@@ -553,7 +553,7 @@ export class Router {
 		env: RouteEnv,
 		request: DecisionRequest = FRESH_DISPATCH,
 		at = this.now(),
-		every = false,
+		options: { every?: boolean } = {},
 	): Decision {
 		const { reason, previous } = request;
 		const base = {
@@ -580,9 +580,9 @@ export class Router {
 					};
 			}
 		}
-		const { picked, cause, score } = this.score(
+		const { picked, cause, score } = this.evaluate(
 			profile,
-			this.observe(profile, env, at, every),
+			this.observe(profile, env, at, options),
 			reason === "user" && profile.strategy === "balanced" ? previous : undefined,
 			// A legacy evaluation is told the request's reason, and its previous model only through the incumbent.
 			profile.policy
@@ -630,7 +630,7 @@ export class Router {
 	 */
 	explain(profile: Profile, env: RouteEnv): Explanation {
 		// A fresh dispatch has no previous model, so it is always scored.
-		const decision = this.decide(profile, env, FRESH_DISPATCH, this.now(), true);
+		const decision = this.decide(profile, env, FRESH_DISPATCH, this.now(), { every: true });
 		return toEvaluationV1(decision as Decision & Pick<ScoredDecision, "evaluation">);
 	}
 

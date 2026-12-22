@@ -40,6 +40,7 @@ async function harness(startSession = true, profiles: Profile[] = [], config: Co
 	const tracker = new ProviderDenialLatch();
 	host[SHARED_KEY] = { usage, tracker };
 	const events = new EventEmitter();
+	events.on("pi-harness:inspector:v1:tabs", (payload: { claim: () => void }) => payload.claim());
 	const recording = createRecordingPi({
 		overrides: {
 			registerVirtualModel: vi.fn(),
@@ -231,6 +232,142 @@ describe("router inspector", () => {
 		await h.status(ctx, "refresh");
 		expect(opened).toEqual([{ title: "Router refresh" }]);
 		expect(notify).toHaveBeenCalledWith(expect.stringContaining("router/new"), "info");
+	});
+
+	it("reports status and explain mount failures outside the transcript", async () => {
+		const h = await harness(false, [{ id: "new", name: "New", chain: [{ provider: "anthropic", id: "sonnet" }] }]);
+		const setStatus = vi.fn();
+		const notify = vi.fn();
+		h.events.on("pi-harness:inspector:v1:open", (payload) => {
+			(payload as { claim: (handle: unknown) => void }).claim({
+				closed: Promise.resolve(),
+				update: vi.fn(),
+				close: vi.fn(),
+				onFailure: (cb: () => void) => cb(),
+			});
+		});
+		const ctx = {
+			hasUI: true,
+			mode: "tui",
+			ui: { notify, setStatus, theme: { fg: (_: string, text: string) => text, bold: (text: string) => text } },
+			scopedModels: [],
+			modelRegistry: { getAll: () => [] },
+			sessionManager: SessionManager.inMemory(),
+		} as unknown as ExtensionCommandContext;
+		await h.status(ctx, "status");
+		await h.status(ctx, "explain new");
+		await h.status(ctx, "explain");
+		await h.status(ctx, "bogus");
+		await h.status(ctx, "refresh");
+		expect(setStatus.mock.calls.filter(([, message]) => message === "Router inspector failed to open")).toHaveLength(3);
+		expect(setStatus).toHaveBeenCalledWith(
+			"subscription-router-inspector",
+			"subscription-router: expected explain <profile> [--json]",
+		);
+		expect(setStatus).toHaveBeenCalledWith(
+			"subscription-router-inspector",
+			expect.stringContaining('unknown action "bogus"'),
+		);
+		expect(notify).not.toHaveBeenCalled();
+	});
+
+	it("ignores late TUI mount failures after a newer command", async () => {
+		const h = await harness(false, [{ id: "new", name: "New", chain: [{ provider: "anthropic", id: "sonnet" }] }]);
+		let fail = () => {};
+		h.events.on("pi-harness:inspector:v1:open", (payload) => {
+			(payload as { claim: (handle: unknown) => void }).claim({
+				closed: Promise.resolve(),
+				close: vi.fn(),
+				update: vi.fn(),
+				onFailure: (cb: () => void) => {
+					fail = cb;
+				},
+			});
+		});
+		const setStatus = vi.fn();
+		const ctx = {
+			hasUI: true,
+			mode: "tui",
+			ui: {
+				notify: vi.fn(),
+				setStatus,
+				theme: { fg: (_: string, text: string) => text, bold: (text: string) => text },
+			},
+			scopedModels: [],
+			modelRegistry: { getAll: () => [] },
+			sessionManager: SessionManager.inMemory(),
+		} as unknown as ExtensionCommandContext;
+		await h.status(ctx, "refresh");
+		const staleFailure = fail;
+		await h.status(ctx, "status");
+		setStatus.mockClear();
+		staleFailure();
+		expect(setStatus).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["failure before successful fetch", true, false],
+		["failure after successful fetch", false, false],
+		["failure before failed fetch", true, true],
+		["failure after failed fetch", false, true],
+	])("keeps TUI refresh %s out of chat", async (_label, mountFirst, fetchFails) => {
+		const profile: Profile = { id: "new", name: "New", chain: [{ provider: "anthropic", id: "sonnet" }] };
+		const h = await harness(false, [profile]);
+		const notify = vi.fn();
+		const setStatus = vi.fn();
+		const update = vi.fn();
+		let failMount = () => {};
+		h.events.on("pi-harness:inspector:v1:open", (payload) => {
+			(payload as { claim: (handle: unknown) => void }).claim({
+				closed: Promise.resolve(),
+				close: vi.fn(),
+				update,
+				onFailure: (cb: () => void) => {
+					failMount = cb;
+				},
+			});
+		});
+		const ctx = {
+			hasUI: true,
+			mode: "tui",
+			ui: { notify, setStatus, theme: { fg: (_: string, text: string) => text, bold: (text: string) => text } },
+			scopedModels: [],
+			modelRegistry: { getAll: () => [] },
+			sessionManager: SessionManager.inMemory(),
+		} as unknown as ExtensionCommandContext;
+		let resolveUsage!: (value: {
+			provider: string;
+			status: "available";
+			windows: [];
+			retrievedAt: number;
+			expiresAt: number;
+		}) => void;
+		let rejectUsage!: (error: Error) => void;
+		vi.spyOn(h.usage, "get").mockImplementation(
+			() =>
+				new Promise((resolve, reject) => {
+					resolveUsage = resolve;
+					rejectUsage = reject;
+				}),
+		);
+		const pending = h.status(ctx, "refresh");
+		if (mountFirst) failMount();
+		if (fetchFails) rejectUsage(new Error("boom"));
+		else
+			resolveUsage({
+				provider: "anthropic",
+				status: "available",
+				windows: [],
+				retrievedAt: T0,
+				expiresAt: T0 + 60_000,
+			});
+		await pending;
+		if (!mountFirst) failMount();
+		expect(notify).not.toHaveBeenCalled();
+		expect(setStatus).toHaveBeenLastCalledWith(
+			"subscription-router-inspector",
+			fetchFails ? "subscription-router: refresh failed: boom" : "Router inspector failed to open",
+		);
 	});
 
 	it("delivers final refresh result via notify when the claimed inspector fails to mount while fetch is pending", async () => {

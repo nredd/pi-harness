@@ -101,6 +101,75 @@ describe("WakeupOutbox", () => {
 		expect(outbox.pendingCount).toBe(0);
 	});
 
+	it("delivers an acknowledged notice when timer cancellation throws", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const diagnostic = vi.fn();
+		const outbox = new WakeupOutbox(
+			{ events: pi.events, sendMessage },
+			{
+				coalesceMs: 0,
+				diagnostic,
+				onNotice: () => {
+					throw new Error("persistence failed");
+				},
+			},
+		);
+		outbox.bind("s1");
+		const handled = vi.fn();
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: makeNotice(), handled });
+		expect(handled).toHaveBeenCalledOnce();
+		expect(sendMessage).toHaveBeenCalledOnce();
+		expect(sendMessage.mock.calls[0]?.[0].content).toContain("finished");
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("persistence failed"));
+	});
+
+	it.each([
+		["the error cannot be formatted", { toString: null, valueOf: null }, undefined],
+		["the diagnostic sink throws", new Error("persistence failed"), new Error("sink closed")],
+	])("delivers an acknowledged notice when timer cancellation throws and %s", (_case, thrown, sinkError) => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const diagnostic = vi.fn(() => {
+			if (sinkError) throw sinkError;
+		});
+		const onNotice = () => {
+			throw thrown;
+		};
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { coalesceMs: 0, diagnostic, onNotice });
+		outbox.bind("s1");
+		const handled = vi.fn();
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: makeNotice(), handled });
+		expect(handled).toHaveBeenCalledOnce();
+		expect(diagnostic).toHaveBeenCalledOnce();
+		expect(sendMessage).toHaveBeenCalledOnce();
+		expect(sendMessage.mock.calls[0]?.[0].content).toContain("finished");
+	});
+
+	it("still checks the binding when timer cancellation replaces it and the diagnostic sink throws", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const diagnostic = vi.fn(() => {
+			throw new Error("sink closed");
+		});
+		const outbox = new WakeupOutbox(
+			{ events: pi.events, sendMessage },
+			{
+				coalesceMs: 0,
+				diagnostic,
+				onNotice: () => {
+					outbox.bind("s2");
+					throw new Error("persistence failed");
+				},
+			},
+		);
+		outbox.bind("s1");
+		expect(() => outbox.enqueue(makeNotice())).not.toThrow();
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("session closed or replaced"));
+		expect(sendMessage).not.toHaveBeenCalled();
+		expect(outbox.pendingCount).toBe(0);
+	});
+
 	it("owns a snapshot before acknowledging and delivers it despite producer mutation", () => {
 		const { pi } = createRecordingPi();
 		const sendMessage = vi.fn();
