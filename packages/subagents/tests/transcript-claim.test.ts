@@ -352,9 +352,8 @@ describe("claimTranscript", () => {
 	it("takes over a gone pid only where this host verifies its PID domain", () => {
 		stubExited();
 		const { file, claimPath } = transcript();
-		// Use the real domain and, on macOS, a valid start time. Liveness is stubbed here.
-		const darwinStartTime = process.platform === "darwin" ? claimHost.darwinStartTime(process.pid) : undefined;
-		writeHolder(claimPath, EXITED_PID, { darwinStartTime });
+		// The real domain; only liveness is stubbed.
+		writeHolder(claimPath, EXITED_PID);
 		if (claimHost.pidDomain() === undefined) {
 			expect(() => claimTranscript(file)).toThrow("in an unverified PID namespace");
 			expect(JSON.parse(readFileSync(claimPath, "utf8")).pid).toBe(EXITED_PID);
@@ -590,8 +589,6 @@ describe("session watermarks", () => {
 
 describe("macOS writer recovery", () => {
 	const boot = "9e9d59c2-1616-47b1-a84d-71f75b183c59";
-	const start = "Tue Dec  1 00:00:01 2026";
-	const newer = "Tue Dec  1 00:00:02 2026";
 	const local = "/dev/disk1 on /Volumes/My Disk (apfs, local, journaled)\n";
 	const df = "Filesystem 512-blocks Used Available Capacity Mounted on\n/dev/disk1 100 40 60 40% /Volumes/My Disk\n";
 	const execOptions = {
@@ -607,7 +604,6 @@ describe("macOS writer recovery", () => {
 		const paths = transcript();
 		const probes: Record<string, string | undefined> = {
 			"/usr/sbin/sysctl": `${boot.toUpperCase()}\n`,
-			"/bin/ps": ` ${newer}   \n`,
 			"/bin/df": df,
 			"/sbin/mount": local,
 		};
@@ -628,91 +624,63 @@ describe("macOS writer recovery", () => {
 	it("recovers a dead writer and takeover lock on the same boot and a verified local mount", () => {
 		const { file, claimPath, probe } = fixture();
 		const lock = `${claimPath}${TAKEOVER_SUFFIX}`;
-		for (const path of [claimPath, lock]) writeHolder(path, EXITED_PID, { darwinStartTime: start });
+		for (const path of [claimPath, lock]) writeHolder(path, EXITED_PID);
 		const claim = claimTranscript(file);
 		expect(JSON.parse(readFileSync(claimPath, "utf8"))).toMatchObject({
 			pid: process.pid,
 			domain: `darwin boot ${boot}`,
-			darwinStartTime: newer,
 		});
 		expect(probe).toHaveBeenCalledWith("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"], execOptions);
-		expect(probe).toHaveBeenCalledWith("/bin/ps", ["-o", "lstart=", "-p", String(process.pid)], execOptions);
-		expect(probe.mock.calls.filter(([file]) => file === "/bin/ps")).toHaveLength(1);
 		expect(probe).toHaveBeenCalledWith("/bin/df", ["-P", "-l", join(claimPath, "..")], execOptions);
 		expect(probe).toHaveBeenCalledWith("/sbin/mount", [], execOptions);
 		expect(existsSync(lock)).toBe(false);
 		claim.release();
 	});
 
-	it("distinguishes a recycled PID from an identical start time", () => {
-		const { file, claimPath, probe } = fixture();
-		writeHolder(claimPath, process.pid, { darwinStartTime: newer });
-		expect(() => claimTranscript(file)).toThrow(`pid ${process.pid} (this process); remove ${claimPath}`);
-		expect(probe.mock.calls.some(([file]) => file === "/sbin/mount")).toBe(false);
-		writeHolder(claimPath, process.pid, { darwinStartTime: start });
-		claimTranscript(file).release();
-	});
-
-	it("leaves a live same-boot holder without a recorded start time untouched", () => {
+	it("never takes over a live PID, even one that may have been recycled", () => {
 		const { file, claimPath, probe } = fixture();
 		writeHolder(claimPath, process.pid);
 		const body = readFileSync(claimPath, "utf8");
 		expect(() => claimTranscript(file)).toThrow(`pid ${process.pid} (this process); remove ${claimPath}`);
 		expect(readFileSync(claimPath, "utf8")).toBe(body);
-		expect(probe.mock.calls.filter(([file]) => file === "/bin/ps")).toHaveLength(1);
+		expect(probe.mock.calls.every(([command]) => command === "/usr/sbin/sysctl")).toBe(true);
 	});
 
 	it("refuses another boot and a claim without verified identity", () => {
 		const { file, claimPath } = fixture();
-		writeHolder(claimPath, EXITED_PID, {
-			domain: "darwin boot c0254518-327c-40f6-b066-a3606cb2932b",
-			darwinStartTime: start,
-		});
+		writeHolder(claimPath, EXITED_PID, { domain: "darwin boot c0254518-327c-40f6-b066-a3606cb2932b" });
 		expect(() => claimTranscript(file)).toThrow("another PID namespace or boot");
-		writeHolder(claimPath, EXITED_PID, { domain: undefined, darwinStartTime: start });
+		writeHolder(claimPath, EXITED_PID, { domain: undefined });
 		expect(() => claimTranscript(file)).toThrow("unverified PID namespace or boot");
-		writeHolder(claimPath, EXITED_PID);
-		expect(() => claimTranscript(file)).toThrow("unverified macOS start time");
-		for (const darwinStartTime of [123, `${start}\n`, "Tue Dec 32 00:00:01 2026", "Mon Dec  1 00:00:01 2026"]) {
-			writeHolder(claimPath, EXITED_PID, { darwinStartTime });
-			expect(() => claimTranscript(file)).toThrow(`unreadable writer claim; remove ${claimPath}`);
-		}
 	});
 
 	it("refuses takeover if the actual mount does not have a unique local entry", () => {
 		const { file, claimPath, probes } = fixture();
-		for (const pid of [EXITED_PID, process.pid]) {
-			writeHolder(claimPath, pid, { darwinStartTime: start });
-			for (const table of [
-				local.replace("apfs, local", "local, nonlocal"),
-				local.replace("My Disk", "Other Disk"),
-				local + local,
-				local.replace("journaled", ""),
-				local.replace("journaled", " journaled"),
-				local.replace("journaled", "journaled,broken"),
-				local.replace(")", ""),
-			]) {
-				probes["/sbin/mount"] = table;
-				expect(() => claimTranscript(file)).toThrow("non-local or unverified filesystem");
-			}
+		writeHolder(claimPath, EXITED_PID);
+		for (const table of [
+			local.replace("apfs, local", "local, nonlocal"),
+			local.replace("My Disk", "Other Disk"),
+			local + local,
+			local.replace("journaled", ""),
+			local.replace("journaled", " journaled"),
+			local.replace("journaled", "journaled,broken"),
+			local.replace(")", ""),
+		]) {
+			probes["/sbin/mount"] = table;
+			expect(() => claimTranscript(file)).toThrow("non-local or unverified filesystem");
 		}
 	});
 
-	it.each(["/usr/sbin/sysctl", "/bin/ps", "/bin/df", "/sbin/mount"])(
-		"refuses when %s fails or is unverifiable",
-		(cmd) => {
-			const { file, claimPath, probes } = fixture();
-			for (const pid of [EXITED_PID, process.pid]) {
-				writeHolder(claimPath, pid, { domain: `darwin boot ${boot}`, darwinStartTime: start });
-				const body = readFileSync(claimPath, "utf8");
-				for (const out of [undefined, "", "malformed\n"]) {
-					probes[cmd] = out;
-					expect(() => claimTranscript(file)).toThrow(`remove ${claimPath} once it has exited`);
-					expect(readFileSync(claimPath, "utf8")).toBe(body);
-				}
-			}
-		},
-	);
+	it.each(["/usr/sbin/sysctl", "/bin/df", "/sbin/mount"])("refuses when %s fails or is unverifiable", (cmd) => {
+		const { file, claimPath, probes } = fixture();
+		writeHolder(claimPath, EXITED_PID, { domain: `darwin boot ${boot}` });
+		const body = readFileSync(claimPath, "utf8");
+		for (const out of [undefined, "", "malformed\n"]) {
+			probes[cmd] = out;
+			expect(() => claimTranscript(file)).toThrow(`remove ${claimPath} once it has exited`);
+			expect(readFileSync(claimPath, "utf8")).toBe(body);
+		}
+	});
 });
 
 describe("openClaimed", () => {
