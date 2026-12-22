@@ -18,7 +18,7 @@ import {
 	PACE,
 	type RankMetric,
 	type Score,
-	score,
+	scoreKnowledge as score,
 	toQuotaScore,
 } from "../src/selection.ts";
 import type { UsageSnapshot, UsageWindow } from "../src/usage.ts";

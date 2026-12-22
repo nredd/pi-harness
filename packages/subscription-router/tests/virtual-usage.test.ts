@@ -11,6 +11,7 @@ import {
 	FileVirtualUsageStore,
 	type GroupUsage,
 	MAX_VIRTUAL_USAGE_BYTES,
+	VIRTUAL_SNAPSHOT_TTL_MS,
 	VirtualUsageLedger,
 	type VirtualUsagePersisted,
 	type VirtualUsageStore,
@@ -482,9 +483,22 @@ describe("learned limits", () => {
 			group: (): GroupUsage | undefined => saved?.groups[GROUP],
 			saved: (): VirtualUsagePersisted | undefined => saved,
 			writes: () => writes,
-			windows: () => ledger.snapshotFor({ provider: GROUP, quotaGroup: GROUP })?.windows ?? [],
+			windows: () => ledger.snapshotFor({ provider: GROUP, quotaGroup: GROUP, learns: true })?.windows ?? [],
 		};
 	}
+
+	it("exposes learned windows only when learning is enabled, without hiding a clamp", () => {
+		const h = learner();
+		h.send(2);
+		h.ledger.learn(GROUP, T0, PERIOD);
+		const input = { provider: GROUP, quotaGroup: GROUP };
+		expect(h.ledger.snapshotFor(input)).toBeUndefined();
+		expect(h.ledger.snapshotFor({ ...input, learns: true })?.windows).toHaveLength(1);
+		h.ledger.clamp(GROUP, T0, T0 + HOUR);
+		const snapshot = h.ledger.snapshotFor(input);
+		expect(snapshot?.windows.map((window) => window.name)).toEqual(["allowance"]);
+		expect(snapshot?.ttlMs).toBe(VIRTUAL_SNAPSHOT_TTL_MS);
+	});
 
 	it("learns what the group had sent before its last answered request, and nothing before a refusal", () => {
 		const h = learner();
@@ -920,7 +934,7 @@ describe("learned limits", () => {
 				`"levels":[{"periodMs":${PERIOD},"requests":2,"tokens":200,"at":${T0}}],"last":{"requests":1,"tokens":100}}}}`,
 		);
 		const second = new VirtualUsageLedger(new FileVirtualUsageStore(dir), () => T0);
-		expect(second.snapshotFor({ provider: GROUP, quotaGroup: GROUP })?.windows[0]).toMatchObject({
+		expect(second.snapshotFor({ provider: GROUP, quotaGroup: GROUP, learns: true })?.windows[0]).toMatchObject({
 			name: "5h",
 			usedPercent: 100,
 			learnedAt: T0,

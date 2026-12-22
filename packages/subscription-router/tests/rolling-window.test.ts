@@ -12,7 +12,7 @@ import { refKey } from "../src/model-ref.ts";
 import { observeWindows, toKnowledge } from "../src/observation.ts";
 import { compilePolicy, evaluateObservation } from "../src/policy.ts";
 import { Router } from "../src/router.ts";
-import { PACE, type RankMetric, type Score, score } from "../src/selection.ts";
+import { PACE, type RankMetric, type Score, scoreKnowledge as score } from "../src/selection.ts";
 import { UsageService, type UsageSnapshot, type UsageWindow } from "../src/usage.ts";
 import { VirtualUsageLedger } from "../src/virtual-usage.ts";
 import { Seeded } from "./fixtures/seeded.ts";

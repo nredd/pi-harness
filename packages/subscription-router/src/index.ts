@@ -63,7 +63,7 @@ import {
 } from "./usage.ts";
 import type { ProviderDisplay } from "./view.ts";
 import { bindViewStore, type ViewStore } from "./view-store.ts";
-import { billableTokens, FileVirtualUsageStore, VIRTUAL_SNAPSHOT_TTL_MS, VirtualUsageLedger } from "./virtual-usage.ts";
+import { billableTokens, FileVirtualUsageStore, VirtualUsageLedger } from "./virtual-usage.ts";
 
 export {
 	type Collector,
@@ -359,16 +359,13 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			const declaredWindows = declarations[provider]?.windows;
 			if (declaredWindows === undefined && !subOAuth.has(provider)) return undefined;
 			const group = resolveQuotaGroup(provider, declarations, subOAuth);
-			const snapshot = virtualUsage.snapshotFor({
+			return virtualUsage.snapshotFor({
 				provider,
 				quotaGroup: group,
-				// A level stored before the provider got a collector, or before `auto` went off, is not its limit now:
-				// with no window declared the ledger then reports the clamp alone.
-				declaredWindows: declaredWindows ?? (learnsLimit(provider, subOAuth) ? undefined : []),
+				declaredWindows,
+				learns: learnsLimit(provider, subOAuth),
 				now: at,
 			});
-			// The ledger's reading lives for the ledger's TTL: stated on the snapshot, so a copy of it still says so.
-			return snapshot && { ...snapshot, ttlMs: VIRTUAL_SNAPSHOT_TTL_MS };
 		};
 
 		cache.setDenialGuard?.((provider) => tracker.isDenied(provider));

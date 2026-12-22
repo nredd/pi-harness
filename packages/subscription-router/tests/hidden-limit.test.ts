@@ -879,6 +879,16 @@ describe("continuing diversity-balanced sessions behind a hidden limit", () => {
 		return { served, refusals };
 	}
 
+	it("learns a lower limit on one refusal in each period", async () => {
+		const h = await hiddenLimitRouter({ unit: "requests", limit: 7, window: "fixed", periodMs: PERIOD }, strategy);
+		for (const [period, limit] of [7, 3, 1].entries()) {
+			if (period > 0) h.clock.advance(PERIOD);
+			h.hidden.setLimit(limit);
+			const { refusals, served } = await drive(h, 20, [`session-${period}`]);
+			expect(refusals, `period ${period}: ${served.join(",")}`).toHaveLength(1);
+		}
+	});
+
 	it("stays on the hidden member through its refusal, then leaves once the learned window is full", async () => {
 		const h = await open();
 		const { served, refusals } = await drive(h, 8);

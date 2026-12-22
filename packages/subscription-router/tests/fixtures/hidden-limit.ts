@@ -366,8 +366,13 @@ async function start(
 		reset: (): Promise<string> => command("reset"),
 		/** The `router:rpc:usage` reply the preset footer polls. */
 		usageReply: (): Promise<unknown> =>
-			new Promise((resolve) => {
+			new Promise((resolve, reject) => {
+				const timeout = setTimeout(() => {
+					off();
+					reject(new Error("router did not answer router:rpc:usage"));
+				}, 5_000);
 				const off = bus.on("router:rpc:usage:reply:hidden", (reply) => {
+					clearTimeout(timeout);
 					off();
 					resolve((reply as { data: unknown }).data);
 				});
