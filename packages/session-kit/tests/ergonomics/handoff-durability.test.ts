@@ -20,6 +20,7 @@ import { captureStream } from "@nredd/pi-test-lib/capture";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
 import { defaultConfig, FEATURES } from "../../src/config.ts";
@@ -113,6 +114,8 @@ test("An approved handoff is resumable before the next turn and gains no message
 			[],
 		);
 		expect(JSON.stringify(resumed.buildSessionContext())).toContain("approved-brief");
+		await host.settle();
+		expect(host.viewport().join("\n")).toContain("approved-brief");
 
 		host.harness.setResponses([fauxAssistantMessage("next response")]);
 		await host.submit("next turn");
@@ -208,8 +211,8 @@ test("A turn another extension starts at session_start cannot run before the bri
 	});
 });
 
-/** Run `/handoff` through stock print mode on a runtime that can replace its session. */
-async function printHandoff(root: string, mode: "text" | "json", extension?: ExtensionFactory) {
+/** A stock session runtime, which can replace its session, over faux model harnesses. */
+async function openRuntime(root: string, extension?: ExtensionFactory) {
 	const open = async (sessionManager: SessionManager) => {
 		const harness = await createHarness({
 			cwd: root,
@@ -238,23 +241,121 @@ async function printHandoff(root: string, mode: "text" | "json", extension?: Ext
 			extensionsResult: harness.session.resourceLoader.getExtensions(),
 		};
 	});
+	return { runtime, cleanup: () => harness.cleanup() };
+}
+
+/** Run `/handoff` through stock print mode. */
+async function printHandoff(
+	root: string,
+	mode: "text" | "json",
+	extension?: ExtensionFactory,
+	onStderr?: (text: string) => void,
+) {
+	const { runtime, cleanup } = await openRuntime(root, extension);
+	let stdout = "";
 	let stderr = "";
 	const spies = [
-		vi.spyOn(process.stdout, "write").mockImplementation(captureStream(() => {})),
+		vi.spyOn(process.stdout, "write").mockImplementation(
+			captureStream((text) => {
+				stdout += text;
+			}),
+		),
 		vi.spyOn(process.stderr, "write").mockImplementation(
 			captureStream((text) => {
 				stderr += text;
+				onStderr?.(text);
 			}),
 		),
 	];
 	try {
 		const exitCode = await runPrintMode(runtime, { mode, initialMessage: "source", messages: ["/handoff focus"] });
-		return { exitCode, stderr, session: harness.session };
+		return { exitCode, stdout, stderr, session: runtime.session };
 	} finally {
 		for (const spy of spies) spy.mockRestore();
-		harness.cleanup();
+		cleanup();
 	}
 }
+
+/** The brief's message events among a client's JSON frames. */
+function briefEvents(frames: Record<string, unknown>[]): unknown[] {
+	return frames
+		.filter((frame) => JSON.stringify(frame.message ?? null).includes("session-kit:handoff"))
+		.map((frame) => frame.type);
+}
+
+test("A stock JSON client receives the brief's message events exactly once", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("handoff-events-", onTestFinished);
+	const { stdout, stderr } = await printHandoff(root, "json");
+	const frames = stdout
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line) as Record<string, unknown>);
+	expect(briefEvents(frames)).toEqual(["message_start", "message_end"]);
+	expect(stderr).toBe("");
+});
+
+test("A stock RPC client receives the brief's message events exactly once", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("handoff-rpc-", onTestFinished);
+	const { runtime, cleanup } = await openRuntime(root);
+	try {
+		const { lines } = await runStockRpc(
+			runtime,
+			[
+				{ message: "source", settled: (output) => output.lines.some((line) => line.type === "agent_settled") },
+				{ message: "/handoff focus", settled: (output) => briefEvents(output.lines).length >= 2 },
+			],
+			{ onUiRequest: (request) => ({ value: String(request.prefill) }) },
+		);
+		expect(briefEvents(lines)).toEqual(["message_start", "message_end"]);
+		const resumed = SessionManager.continueRecent(root, join(root, "sessions"));
+		expect(JSON.stringify(resumed.buildSessionContext())).toContain("approved-brief");
+	} finally {
+		cleanup();
+	}
+});
+
+test("A JSON handoff behind another extension's running turn warns that it is not saved", async ({
+	onTestFinished,
+}) => {
+	const root = makeTestTempDir("handoff-busy-", onTestFinished);
+	const release = deferred<void>();
+	let starts = 0;
+	const extension: ExtensionFactory = (pi) => {
+		pi.on("session_start", () => {
+			// The second start is the handoff's new session.
+			if (++starts !== 2) return;
+			pi.sendMessage({ customType: "other:turn", content: "other", display: false }, { triggerTurn: true });
+		});
+		pi.on("context", async (_event, ctx) => {
+			if (ctx.sessionManager.getEntries().some((e) => e.type === "custom_message" && e.customType === "other:turn"))
+				await release.promise;
+		});
+	};
+	// Print mode waits for the other turn, which the warning releases.
+	const { stderr } = await printHandoff(root, "json", extension, (text) => {
+		if (text.includes("is not saved yet")) release.resolve();
+	});
+	expect(stderr).toContain("another extension's turn is running");
+});
+
+test("A JSON handoff after another extension's finished turn leaves Pi's session file alone", async ({
+	onTestFinished,
+}) => {
+	const root = makeTestTempDir("handoff-finished-", onTestFinished);
+	let starts = 0;
+	const { stderr } = await printHandoff(root, "json", (pi) => {
+		pi.on("session_start", async (_event, ctx) => {
+			if (++starts !== 2) return;
+			pi.sendMessage({ customType: "other:turn", content: "other", display: false }, { triggerTurn: true });
+			await vi.waitFor(() => expect(ctx.isIdle()).toBe(true));
+		});
+	});
+	expect(stderr).toBe("");
+	const resumed = SessionManager.continueRecent(root, join(root, "sessions"));
+	const { messages } = resumed.buildSessionContext();
+	expect(messages.filter((m) => m.role === "assistant")).toHaveLength(1);
+	expect(messages.filter((m) => m.role === "custom" && m.customType === "session-kit:handoff")).toHaveLength(1);
+});
 
 test.for(["text", "json"] as const)(
 	"A handoff in stock %s print mode reopens with the brief exactly once",

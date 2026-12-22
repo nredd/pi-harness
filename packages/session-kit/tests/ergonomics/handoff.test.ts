@@ -62,6 +62,7 @@ function makeHandoffHost(
 					seededMessages.push({ msg: { customType, content, display, details } });
 				},
 				getSessionFile: () => undefined,
+				getEntries: () => [],
 			});
 			await opts?.withSession?.({});
 			return { cancelled: false };

@@ -1,3 +1,4 @@
+import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
 import { asStockRpcUiRequest, decodeStockRpcLine, runStockPrint, runStockRpc } from "../src/stock-rpc.ts";
@@ -184,4 +185,26 @@ test("asStockRpcUiRequest rejects malformed optional fields and accepts well-typ
 	]) {
 		expect(asStockRpcUiRequest({ ...base, ...bad })).toBeUndefined();
 	}
+});
+
+test("runStockRpc drives a session runtime it is given", async ({ onTestFinished }) => {
+	const harness = await createHarness({ cwd: makeTestTempDir("stock-rpc-runtime-", onTestFinished) });
+	onTestFinished(() => harness.session.dispose());
+	harness.setResponses([fauxAssistantMessage("RUNTIME_REPLY")]);
+	let rebound = false;
+	const runtime = {
+		session: harness.session,
+		newSession: async () => ({ cancelled: true }),
+		setRebindSession() {
+			rebound = true;
+		},
+		dispose: async () => {},
+	} as unknown as AgentSessionRuntime;
+
+	const { stdout } = await runStockRpc(runtime, [
+		{ message: "hello", settled: (o) => o.lines.some((line) => line.type === "agent_end") },
+	]);
+
+	expect(rebound).toBe(true);
+	expect(stdout).toContain("RUNTIME_REPLY");
 });

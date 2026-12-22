@@ -211,11 +211,15 @@ function publish(staged: string, file: string, content: string): void {
  * entries in the documented JSONL format and reopening that file makes Pi append to it from then on.
  * The file is written and closed under a unique temporary name, then put in place by {@link publish}.
  * A failure leaves no session file, so that Pi can still create it.
- * Does nothing for an in-memory session.
+ * Does nothing for an in-memory session, or one Pi has already created the file for.
  */
 function persistSession(sessionManager: SessionManager): void {
 	const file = sessionManager.getSessionFile();
-	if (!file) return;
+	// Pi creates the file itself with the first user or assistant message.
+	const conversed = sessionManager
+		.getEntries()
+		.some((e) => e.type === "message" && (e.message.role === "user" || e.message.role === "assistant"));
+	if (!file || conversed) return;
 	const entries = [sessionManager.getHeader(), ...sessionManager.getEntries()];
 	mkdirSync(dirname(file), { recursive: true });
 	const staged = `${file}.${randomUUID()}.tmp`;
@@ -231,6 +235,16 @@ function persistSession(sessionManager: SessionManager): void {
 		}
 	} finally {
 		rmSync(staged, { force: true });
+	}
+}
+
+/** {@link persistSession}, returning why the session could not be saved. */
+function trySaveSession(sessionManager: SessionManager): string | undefined {
+	try {
+		persistSession(sessionManager);
+		return undefined;
+	} catch (error) {
+		return String(error);
 	}
 }
 
@@ -252,11 +266,24 @@ export function registerHandoff(pi: ExtensionAPI): void {
 				return;
 			}
 			const finalBrief = ensureProvenance(approved, provenance);
+			const message = {
+				customType: HANDOFF_MESSAGE_TYPE,
+				content: finalBrief,
+				display: true,
+				details: {
+					sourceSessionId: provenance.sessionId,
+					sourceSessionFile: provenance.sessionFile,
+					...(focus ? { focus } : {}),
+				},
+			};
+			// JSON and RPC clients read the brief's message events, which Pi emits only for `sendMessage`.
+			const emitsEvents = ctx.mode === "json" || ctx.mode === "rpc";
+			let seeded: SessionManager | undefined;
 			let saveFailure: string | undefined;
 			const result = await ctx.newSession({
 				parentSession: provenance.sessionFile,
-				// `setup` runs before the new session's `session_start`, so no turn can precede the brief.
 				setup: async (sessionManager) => {
+					seeded = sessionManager;
 					if (spine.steps?.some((s) => s.status !== "done" && s.status !== "skipped")) {
 						sessionManager.appendCustomEntry("pi-steps-state", {
 							version: 1,
@@ -264,18 +291,27 @@ export function registerHandoff(pi: ExtensionAPI): void {
 							updatedAt: Date.now(),
 						});
 					}
-					sessionManager.appendCustomMessageEntry(HANDOFF_MESSAGE_TYPE, finalBrief, true, {
-						sourceSessionId: provenance.sessionId,
-						sourceSessionFile: provenance.sessionFile,
-						...(focus ? { focus } : {}),
-					});
-					try {
-						persistSession(sessionManager);
-					} catch (error) {
-						saveFailure = String(error);
-					}
+					if (emitsEvents) return;
+					// `setup` runs before the new session's `session_start`, so no turn can precede the brief.
+					sessionManager.appendCustomMessageEntry(
+						message.customType,
+						message.content,
+						message.display,
+						message.details,
+					);
+					saveFailure = trySaveSession(sessionManager);
 				},
 				withSession: async (nextCtx) => {
+					if (emitsEvents) {
+						await nextCtx.sendMessage(message, { triggerTurn: false });
+						// `setup` always precedes `withSession`.
+						const sessionManager = seeded as SessionManager;
+						// Pi holds the message back while another extension's turn is running.
+						const added = sessionManager
+							.getEntries()
+							.some((e) => e.type === "custom_message" && e.customType === HANDOFF_MESSAGE_TYPE);
+						saveFailure = added ? trySaveSession(sessionManager) : "another extension's turn is running";
+					}
 					// `pi` is stale after the session replacement.
 					if (saveFailure) notifyDiagnostic(nextCtx, `handoff is not saved yet: ${saveFailure}`, "warning");
 				},

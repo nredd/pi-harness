@@ -173,7 +173,7 @@ export async function runStockPrint(
 
 /** Run stock RPC over fake stdin. This owns process streams and cannot run concurrently in one process. */
 export async function runStockRpc(
-	harness: Harness,
+	host: Harness | AgentSessionRuntime,
 	commands: StockRpcCommand[],
 	options: StockRpcOptions = {},
 ): Promise<StockRpcOutput> {
@@ -196,11 +196,15 @@ export async function runStockRpc(
 	Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
 	const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
 	const listeners = new Map(["SIGTERM", "SIGHUP"].map((name) => [name, new Set(process.listeners(name))]));
-	const runtime = {
-		session: harness.session,
-		setRebindSession() {},
-		dispose: async () => {},
-	} as unknown as AgentSessionRuntime;
+	// A real runtime lets a command replace the session.
+	const runtime =
+		"newSession" in host
+			? host
+			: ({
+					session: host.session,
+					setRebindSession() {},
+					dispose: async () => {},
+				} as unknown as AgentSessionRuntime);
 	const refresh = () => {
 		output.lines = output.stdout.split("\n").filter(Boolean).map(decodeStockRpcLine);
 		for (const line of output.lines) {
