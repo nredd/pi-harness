@@ -15,8 +15,7 @@ const CLEANUP_AGE_MS = 7 * VIEW_RETENTION_MS;
 /** Directory entries examined per scan, by the cleanup here and by the `/stats` reader. */
 const MAX_SCANNED_ENTRIES = 1024;
 /** The sidecars and temporaries publishers create; cleanup touches nothing else. */
-const MANAGED_NAME =
-	/^(?:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.\d+\.json|\.view-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.tmp)$/;
+const MANAGED_NAME = /^(?:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.\d+\.json|\.view-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.tmp)$/;
 
 async function ensureDirectory(path: string): Promise<void> {
 	await mkdir(path, { recursive: true, mode: 0o700 });
