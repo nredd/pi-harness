@@ -326,7 +326,7 @@ export function beginTool(toolCallId: string, toolName: string, args: unknown): 
 		cache.length++;
 	}
 	runtime.members.set(toolCallId, member);
-	requestHeadRender(group);
+	requestMemberHeadRender(member);
 	return member;
 }
 

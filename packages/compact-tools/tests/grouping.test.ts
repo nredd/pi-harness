@@ -120,6 +120,26 @@ test("a hidden member repaints its active head across suspension and rejoin", as
 	resetGrouping({ repaint: false });
 });
 
+test("appending after a suspended member invalidates the active run head", async () => {
+	resetGrouping({ repaint: false });
+	const first = beginTool("a", "read", {});
+	const suspended = beginTool("b", "read", {});
+	let firstPaints = 0;
+	let activePaints = 0;
+	attachMember(first, undefined, state(), context({ invalidate: () => firstPaints++ }));
+	setMemberSuspended(suspended, true);
+	const active = beginTool("c", "read", {});
+	attachMember(active, undefined, state(), context({ invalidate: () => activePaints++ }));
+	await tick();
+	firstPaints = 0;
+	activePaints = 0;
+	beginTool("d", "read", {});
+	await tick();
+	assert.equal(firstPaints, 0);
+	assert.equal(activePaints, 1);
+	resetGrouping({ repaint: false });
+});
+
 test("appending after a suspended member starts a new cached run", () => {
 	resetGrouping({ repaint: false });
 	const first = beginTool("a", "read", {});
