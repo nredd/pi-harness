@@ -196,7 +196,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		ctx: ExtensionContext,
 		entry: AgentTombstone,
 		prompt: string,
-		opts: { maxTurns?: number; requiredTools?: string[] } = {},
+		opts: { maxTurns?: number; requiredTools?: string[]; toolCallId?: string } = {},
 	): Promise<{ ok: true; id: string } | { ok: false; failure: ReopenFailure }> {
 		const saved = manager.getEvictedNote(entry.id);
 		let verifyResumeFile: (() => string | undefined) | undefined;
@@ -267,6 +267,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 				...(entry.modelTier ? { previousModelTier: entry.modelTier } : {}),
 				isBackground: true,
 			});
+			manager.getRecord(id)!.toolCallId = opts.toolCallId;
 			manager.linkSuccessor(entry.id, id);
 			// The agent may still be starting — wait, so a startup failure lands in
 			// the catch below instead of being announced as a resume.

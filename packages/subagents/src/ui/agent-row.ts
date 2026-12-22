@@ -101,7 +101,9 @@ export interface AgentRowLive {
 	/** What a run that left the registry ended as, with the route it ended on. */
 	getSaved?(
 		id: string,
-	): Pick<AgentRecord, "status" | "error" | "modelFallback" | "modelTier" | "toolCallId"> | undefined;
+	):
+		| (Pick<AgentRecord, "status" | "error" | "modelFallback" | "modelTier" | "toolCallId"> & { rowless?: true })
+		| undefined;
 	getActivity(id: string): AgentActivity | undefined;
 	showCost(): boolean;
 }

@@ -1323,6 +1323,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			description: record.description,
 			status: record.status,
 			toolCallId: record.toolCallId,
+			...(record.toolCallId ? {} : { rowless: true }),
 			result: record.result,
 			error: record.error,
 			startedAt: record.startedAt,
@@ -2562,7 +2563,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		},
 		getSaved: (id) => {
 			const saved = agentRowLive.getSaved?.(id);
-			if (!toolCallId || !saved) return undefined;
+			if (!toolCallId || !saved || saved.rowless) return undefined;
 			if (saved.toolCallId) return saved.toolCallId === toolCallId ? saved : undefined;
 			// Legacy records have no launch id. Use them only when retained tool results
 			// prove there is exactly one launch for this agent in the active branch.
@@ -3580,6 +3581,7 @@ Terse command-style prompts produce shallow, generic work.
 						);
 					}
 					const reopened = await reopenEvicted(ctx, entry, params.prompt, {
+						toolCallId,
 						maxTurns: resolveTurnCap(params.max_turns, getAgentConfig(entry.type)?.maxTurns),
 						requiredTools,
 					});
@@ -3696,6 +3698,7 @@ Terse command-style prompts produce shallow, generic work.
 				fleet.update();
 				let record: AgentRecord | undefined;
 				try {
+					existing.toolCallId = toolCallId;
 					record = await manager.resume(existing.id, params.prompt, signal, {
 						maxTurns: resumeMaxTurns,
 						requiredTools,
@@ -4021,6 +4024,7 @@ Terse command-style prompts produce shallow, generic work.
 							// onSpawned fires after the run promise exists, before onSessionCreated.
 							// Running, so the manager still holds it: only settled records are removed.
 							const fgRec = manager.getRecord(fgAgentId)!;
+							fgRec.toolCallId = toolCallId;
 							// Fires once the run promise exists, i.e. the agent is running. From
 							// here until this call returns, the run can be handed off.
 							handoffId = fgAgentId;
@@ -4028,7 +4032,6 @@ Terse command-style prompts produce shallow, generic work.
 								// What a background spawn sets up front: the notification names
 								// this tool call, and it reports alone — its spawn batch is long
 								// closed.
-								fgRec.toolCallId = toolCallId;
 								fgRec.joinMode = "async";
 								backgrounded = true;
 								wakeBackgrounded();
