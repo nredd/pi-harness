@@ -890,7 +890,7 @@ Owner-approved cuts for the stock Pi 1.9.0 migration ([#1715](https://github.com
 
 Production:
 
-- Stock Pi 1.9.0 is the only supported host after fork removal. Context-only hosts are unsupported: request-time filtering of discarded and saved proposals uses stock's `context_with_system` hook.
+- Stock Pi is the only supported host after fork removal. Context-only hosts are unsupported: request-time filtering of discarded and saved proposals uses stock's `context_with_system` hook.
 - Fork one-line collapsed tool rows, disclosure gutter and click-to-expand for `plan_mode_question`, `plan_mode_complete` and the `proposed-plan` message: stock 1.9.0 has no such rendering, so collapsed output is two plain rows and `Ctrl+O` expands. Approved by the owner; reason: fork-only TUI feature. The renderers in `src/question-tool.ts`, `src/completion-tool.ts` and `src/presentation.ts` are unchanged.
 
 Test-only:
