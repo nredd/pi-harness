@@ -8,7 +8,8 @@
  * low (never above the real limit) and a learned period is otherwise read as rolling; and with requests in flight together the overshoot is at most the in-flight count.
  */
 import { FakeClock } from "@nredd/pi-test-lib/clock";
-import { describe, expect, it } from "vitest";
+import { createRecordingPi } from "@nredd/pi-test-lib/pi";
+import { describe, expect, it, vi } from "vitest";
 import { formatQuotaRow, parseUsageReply } from "../../../packages/preset/src/footer-quota.ts";
 import { parseAllowanceExhaustion } from "../src/failure.ts";
 import {
@@ -19,6 +20,7 @@ import {
 	hiddenLimitRouter,
 	MEASURED,
 	PAID,
+	usageReply,
 } from "./fixtures/hidden-limit.ts";
 
 const MINUTE = 60_000;
@@ -848,6 +850,21 @@ describe("a learned limit that is due for a re-check", () => {
 			eligible: false,
 			windows: [{ name: "allowance", usedPercent: 100 }],
 		});
+	});
+});
+
+describe("the footer usage fixture", () => {
+	it("rejects and unsubscribes when the router does not reply", async () => {
+		vi.useFakeTimers();
+		try {
+			const { bus } = createRecordingPi();
+			const result = expect(usageReply(bus)).rejects.toThrow("router did not answer router:rpc:usage");
+			await vi.advanceTimersByTimeAsync(5_000);
+			await result;
+			expect(bus.subscribers.get("router:rpc:usage:reply:hidden") ?? []).toHaveLength(0);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 

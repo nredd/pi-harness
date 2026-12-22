@@ -308,16 +308,10 @@ what changed, when it can differ and what it leaves alone.
     length; what it recognises is unchanged
   - A level is learned low, never above the limit, when a fixed period's reset falls inside a ledger
     minute: the minute the period began in may hold the period before's usage, so it is left out of
-    the measure. A reset on the minute counts that minute as before. Three requests before and three
-    after a reset at 00:00:30 of a limit of 3, refused at 00:04:45, had measured 5 (a level the provider
-    refuses under) and now measure 1; refused in the same minute they measured 5 and now learn nothing
+    the measure. A reset on the minute counts that minute as before.
   - `parseAllowanceExhaustion` also returns `unit` (`requests` or `tokens`) when the matched wording
     names it (`tokens per day`); nothing else is recognised for it. A refusal that names its unit
-    learns that unit alone and leaves the other as stored; one that names none still learns both. A
-    token limit of 12,000 a day learned at 10 requests / 11,000 tokens from a refusal that names no
-    unit diverted to the paid key after ten 100-token requests with 11,000 tokens of the limit left;
-    from one that names tokens it learns 11,000 tokens and no request level, and the subscription
-    answers all thirty 100-token prompts
+    learns that unit alone and leaves the other as stored; one that names none still learns both.
 - #1878: a learned limit stops blocking once no refusal has confirmed it for the longer of seven
   days and its period, and `/router reset` forgets learned limits. As with #1877 this touches only a
   subscription with `auto: true`, no collector and no declared windows: the oracle comparison and
@@ -1135,7 +1129,7 @@ profile can set it: the legacy choices and bytes stay where they are.
 `simulate` ([`tests/fixtures/policy-simulator.ts`](tests/fixtures/policy-simulator.ts), described
 under [evidence](#evidence)) runs one rule through one synthetic world. This section is the only
 place in this README that states its figures. `tests/policy-simulator.test.ts` pins the current
-tables below; the historical rows and single-seed explanation are not pinned. Each cell is least / median / most over 21 seeds (`0x1873` and the 20 after it). A seed
+tables below. Each cell is least / median / most over 21 seeds (`0x1873` and the 20 after it). A seed
 changes what each prompt costs, when sessions pause and each reading's refresh offset, and nothing
 else.
 

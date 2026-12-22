@@ -913,8 +913,9 @@ describe("learned limits", () => {
 			scope: "provider",
 			limits: 30,
 		};
+		expect(h.ledger.snapshotFor({ provider: GROUP, quotaGroup: GROUP, learns: true })?.windows).toHaveLength(1);
 		const snapshot = (declaredWindows: WindowConfig[]) =>
-			h.ledger.snapshotFor({ provider: GROUP, quotaGroup: GROUP, declaredWindows });
+			h.ledger.snapshotFor({ provider: GROUP, quotaGroup: GROUP, declaredWindows, learns: true });
 		expect(snapshot([declared])?.windows.map(({ name, usedPercent }) => [name, usedPercent])).toEqual([["daily", 10]]);
 		// Declaring no window at all is still the user's statement: nothing learned is shown.
 		expect(snapshot([])).toBeUndefined();
