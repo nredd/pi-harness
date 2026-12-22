@@ -15,7 +15,7 @@ const CLEANUP_AGE_MS = 7 * VIEW_RETENTION_MS;
 /** Directory entries examined per scan, by the cleanup here and by the `/stats` reader. */
 const MAX_SCANNED_ENTRIES = 1024;
 /** The sidecars and temporaries publishers create; cleanup touches nothing else. */
-const MANAGED_NAME = /^(?:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.json|\.view-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.tmp)$/;
+const MANAGED_NAME = /^(?:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.\d+\.json|\.view-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.tmp)$/;
 
 async function ensureDirectory(path: string): Promise<void> {
 	await mkdir(path, { recursive: true, mode: 0o700 });
@@ -35,7 +35,7 @@ async function writeView(dir: string, name: string, json: string): Promise<void>
 
 /**
  * Best effort: unlink other writers' sidecars and orphaned temporaries long after `/stats` stopped reading
- * them. Writers are not coordinated: one that publishes again simply recreates its file.
+ * them. A sidecar name is written once, so a publication cannot land on a file being removed.
  */
 async function removeExpired(dir: string, own: string): Promise<void> {
 	const cutoff = Date.now() - CLEANUP_AGE_MS;
@@ -148,7 +148,9 @@ export function bindViewStore(agentDir: string, usage: UsageService): ViewStore 
 	const dir = join(root, "v1");
 	const views = join(dir, "views");
 	// Random per publisher: names no account or credential.
-	const own = `${randomUUID()}.json`;
+	const writer = randomUUID();
+	let generation = 0;
+	let own = "";
 	let publishedSidecar = false;
 	let publishedView = false;
 	let dirty = false;
@@ -166,8 +168,13 @@ export function bindViewStore(agentDir: string, usage: UsageService): ViewStore 
 				if (!empty || omitted || publishedSidecar) {
 					try {
 						await ensureDirectory(views);
-						await writeView(views, own, JSON.stringify({ rows: JSON.parse(json), omitted }));
+						const name = `${writer}.${generation++}.json`;
+						await writeView(views, name, JSON.stringify({ rows: JSON.parse(json), omitted }));
 						publishedSidecar = true;
+						// The newer generation, empty or not, is complete before the older one goes.
+						const previous = own;
+						own = name;
+						if (previous) await rm(join(views, previous), { force: true });
 						await removeExpired(views, own);
 					} catch {
 						// The shared view below must not depend on the sidecar.

@@ -12,7 +12,8 @@ const MAX_SIDECAR_BYTES = MAX_VIEW_BYTES + 1024;
 const RETENTION_MS = 24 * 60 * 60_000;
 const MAX_SCANNED_ENTRIES = 1024;
 const MAX_SIDECAR_TOTAL_BYTES = 8 * MAX_VIEW_BYTES;
-const SIDECAR_NAME = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}\.json$/;
+/** `<writer>.<generation>.json`; a writer's highest generation supersedes the rest. */
+const SIDECAR_NAME = /^([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\.(\d+)\.json$/;
 /**
  * Columns per provider, model-family or bucket name. Three parts plus the span and stale qualifiers stay
  * under `QUOTA_LABEL_MAX`, so clipping a long name never hides the qualifiers.
@@ -195,26 +196,30 @@ async function findSidecars(dir: string): Promise<Sidecars | undefined> {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
 		throw error;
 	}
-	const files: Sidecars["files"] = [];
+	const latest = new Map<string, { name: string; generation: number }>();
 	let scanned = 0;
 	let partial = false;
-	let found = false;
 	for await (const { name } of await opendir(dir)) {
 		if (++scanned > MAX_SCANNED_ENTRIES) {
 			partial = true;
 			break;
 		}
-		if (!SIDECAR_NAME.test(name)) continue;
-		found = true;
+		const [, writer, generation] = SIDECAR_NAME.exec(name) ?? [];
+		if (!writer) continue;
+		const prior = latest.get(writer);
+		if (!prior || Number(generation) > prior.generation) latest.set(writer, { name, generation: Number(generation) });
+	}
+	if (latest.size === 0 && !partial) return undefined;
+	const files: Sidecars["files"] = [];
+	for (const { name } of latest.values()) {
 		const path = join(dir, name);
 		try {
 			const { size, mtimeMs } = await lstat(path);
 			files.push({ path, size, mtimeMs });
 		} catch {
-			// Removed by its writer or cleanup since the listing.
+			// Superseded or cleaned up since the listing.
 		}
 	}
-	if (!found && !partial) return undefined;
 	return { files: files.sort((a, b) => b.mtimeMs - a.mtimeMs), partial };
 }
 

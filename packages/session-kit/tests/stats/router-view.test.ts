@@ -42,7 +42,7 @@ it("accepts exactly the 1 MiB the router writer caps at and rejects one byte mor
 });
 
 const HOUR = 60 * 60_000;
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}.json`;
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}.0.json`;
 const reading = (provider: string, usedPercent: number, status = "available", retrievedAt = NOW) => ({
 	provider,
 	snapshot: {
@@ -147,4 +147,16 @@ it("reads nothing through a symlinked state directory, as the writer publishes n
 		await writeFile(join(dir, id(1)), JSON.stringify({ rows: [reading("p", 1)] }));
 		expect(await readRouterQuota(root, NOW)).toEqual([]);
 	}
+});
+
+it("reads only each writer's latest generation, so a cleared row stays cleared", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("kit-router-view-", onTestFinished);
+	const dir = await sidecars(root);
+	const write = (name: string, rows: unknown[]) => writeFile(join(dir, name), JSON.stringify({ rows }));
+	const generation = (writer: number, seq: number) => id(writer).replace(".0.", `.${seq}.`);
+	// Old generations overlap briefly; 10 sorts first as text but is newer.
+	for (let seq = 0; seq < 10; seq++) await write(generation(1, seq), [reading("cleared", 1)]);
+	await write(generation(1, 10), []);
+	await write(generation(2, 0), [reading("other", 3)]);
+	expect((await readRouterQuota(root, NOW)).map(({ label }) => label)).toEqual(["other weekly"]);
 });

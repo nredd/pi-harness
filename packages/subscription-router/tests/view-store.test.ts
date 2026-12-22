@@ -11,6 +11,17 @@ import subscriptionRouter from "../src/index.ts";
 import { type RegistryContext, UsageService } from "../src/usage.ts";
 import { bindViewStore, MAX_SIDECAR_BYTES, MAX_VIEW_BYTES, VIEW_RETENTION_MS } from "../src/view-store.ts";
 
+const race = vi.hoisted(() => ({ afterLstat: undefined as ((path: string) => Promise<void>) | undefined }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs/promises")>();
+	const lstat = async (path: string) => {
+		const info = await actual.lstat(path);
+		await race.afterLstat?.(path);
+		return info;
+	};
+	return { ...actual, lstat };
+});
+
 const SHARED_KEY = Symbol.for("pi-subscription-router.shared");
 const host = globalThis as typeof globalThis & { [SHARED_KEY]?: unknown };
 const statePath = (root: string) => join(root, "router-state", "v1");
@@ -460,10 +471,10 @@ it("never clears another publisher's view.json from a publisher that only report
 
 it("removes only expired files with managed names", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("router-quota-", onTestFinished);
-	const foreign = ["notes.txt", "other.json", ".view-orphan.tmp", `${uuid(1)}.json.bak`];
+	const foreign = ["notes.txt", "other.json", ".view-orphan.tmp", `${uuid(1)}.0.json.bak`];
 	await mkdir(viewsPath(root), { recursive: true });
 	const old = new Date(Date.now() - 7 * VIEW_RETENTION_MS - 60_000);
-	for (const name of [...foreign, `${uuid(2)}.json`, tempName(3)]) {
+	for (const name of [...foreign, `${uuid(2)}.0.json`, tempName(3)]) {
 		await writeFile(join(viewsPath(root), name), "{}");
 		await utimes(join(viewsPath(root), name), old, old);
 	}
@@ -478,7 +489,7 @@ it("never removes another writer's file before the cleanup age", async ({ onTest
 	const root = makeTestTempDir("router-quota-", onTestFinished);
 	await mkdir(viewsPath(root), { recursive: true });
 	// Unread by /stats after 24h, but its writer may still be alive and about to republish.
-	const names = [`${uuid(1)}.json`, tempName(2)];
+	const names = [`${uuid(1)}.0.json`, tempName(2)];
 	const idle = new Date(Date.now() - 6 * VIEW_RETENTION_MS);
 	for (const name of names) {
 		await writeFile(join(viewsPath(root), name), "{}");
@@ -491,4 +502,40 @@ it("never removes another writer's file before the cleanup age", async ({ onTest
 		publisher(root, { now: NOW }).read("second"),
 	]);
 	expect(await readdir(viewsPath(root))).toEqual(expect.arrayContaining(names));
+});
+
+it("keeps a publication made between cleanup's age check and its delete", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("router-quota-", onTestFinished);
+	meter("before", onTestFinished).percent = 1;
+	meter("after", onTestFinished).percent = 2;
+	meter("cleaner", onTestFinished).percent = 3;
+	const owner = publisher(root, { now: NOW });
+	await owner.read("before");
+	const [first = ""] = await readdir(viewsPath(root));
+	const idle = join(viewsPath(root), first);
+	const old = new Date(Date.now() - 7 * VIEW_RETENTION_MS - 60_000);
+	await utimes(idle, old, old);
+	race.afterLstat = async (path) => {
+		if (path !== idle) return;
+		race.afterLstat = undefined;
+		await owner.read("after");
+	};
+	onTestFinished(() => {
+		race.afterLstat = undefined;
+	});
+	await publisher(root, { now: NOW }).read("cleaner");
+	expect(race.afterLstat).toBeUndefined();
+	expect(await gauges(root, NOW)).toEqual({ "before weekly": 1, "after weekly": 2, "cleaner weekly": 3 });
+});
+
+it("publishes each generation under a new name and keeps only the latest", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("router-quota-", onTestFinished);
+	meter("own", onTestFinished);
+	const only = publisher(root, { now: NOW });
+	await only.read("own");
+	const [first = ""] = await readdir(viewsPath(root));
+	await only.clear("own");
+	const names = await readdir(viewsPath(root));
+	expect(names).toHaveLength(1);
+	expect(names).not.toContain(first);
 });

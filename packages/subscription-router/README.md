@@ -602,7 +602,7 @@ issue is named:
   only percentage windows block; `credits.unlimited` never bypasses an exhausted window (an empty fresh snapshot with `credits.unlimited` scores neutral `1.0`).
 - The router atomically writes cached quota readings to
   `<agentDir>/router-state/v1/view.json`, and to a sidecar of its own at
-  `router-state/v1/views/<random id>.json`, without triggering provider requests. Both contain only
+  `router-state/v1/views/<random id>.<generation>.json`, without triggering provider requests. Both contain only
   fields used by `/stats`; the v1 RPC is unchanged. Each provider row is capped at 256 KiB and the
   rows of one file at 1 MiB. A reading that exceeds either budget is dropped, later rows that fit
   are still admitted, and the sidecar records how many were dropped so `/stats` can say so. A
@@ -612,14 +612,15 @@ issue is named:
   unrelated providers.
 
   Multiple Pi processes:
-  - A publisher replaces and clears only its own sidecar. `/stats` takes the latest retrieved
-    reading per provider across sidecars; a failed read never displaces data from another writer.
+  - Each publication writes a new generation, then removes that publisher's previous one; a name is
+    never rewritten. `/stats` reads only each publisher's highest generation and takes the latest
+    retrieved reading per provider across them; a failed read never displaces data from another
+    writer.
   - Readings retrieved more than 24h ago are ignored, with or without a live writer. Publishers
     unlink other writers' sidecars and temporaries in `views/` not modified for 7 days, on a
-    best-effort basis, and no other files. A writer publishing again recreates its file; one that
-    republishes in the instant of that unlink is missing until its next publication. A symlinked `router-state` or `v1` directory is neither
-    written nor read. There are no
-    heartbeats; a crash leaves the previous or a complete file.
+    best-effort basis, and no other files. Publications use new names, so this cannot remove one
+    made concurrently. A symlinked `router-state` or `v1` directory is neither written nor read.
+    There are no heartbeats; a crash leaves the previous or a complete file.
   - `view.json` is unchanged and still last-writer-wins. `/stats` reads it only when no sidecar
     exists, so once a current router publishes, readings from older routers sharing the agent
     directory are not shown. An older `session-kit` keeps reading `view.json`.
