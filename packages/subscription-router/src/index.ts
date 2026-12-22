@@ -61,6 +61,7 @@ import {
 	UsageService,
 	type UsageSnapshot,
 	type UsageSpanSource,
+	unmeasured,
 } from "./usage.ts";
 import type { ProviderDisplay } from "./view.ts";
 import { bindViewStore, type ViewStore } from "./view-store.ts";
@@ -95,12 +96,7 @@ const RECENT_DECISIONS = 5;
 
 /** The usage cache surface consumed by the extension, including routing decisions. */
 export type RouterUsage = Pick<UsageService, "get" | "peek" | "decisionFor" | "format" | "formatForPrompt"> &
-	Partial<
-		Pick<
-			UsageService,
-			"invalidate" | "configureCollectors" | "stopReads" | "setDenialGuard" | "setSubscriptionOAuthProviders"
-		>
-	>;
+	Partial<Pick<UsageService, "invalidate" | "configureCollectors" | "stopReads" | "setDenialGuard">>;
 
 /** Explicit dependencies isolate embedded sessions from process-global quota and credentials. */
 export interface SubscriptionRouterOptions {
@@ -224,7 +220,7 @@ function collectedOnly(
 	const resolved: string[] = [];
 	const seen = new Set<string>();
 	for (const provider of providers) {
-		const target = collectors.providerFor(provider, subOAuth);
+		const target = collectors.resolve(provider, subOAuth).target;
 		if (target && !seen.has(target)) {
 			seen.add(target);
 			resolved.push(target);
@@ -343,7 +339,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		let registry: RegistryContext | undefined;
 
 		const groupHasCollector = (provider: string, subOAuth: ReadonlySet<string>): boolean =>
-			collectors.providerFor(provider, subOAuth) !== undefined;
+			collectors.resolve(provider, subOAuth).target !== undefined;
 
 		/**
 		 * A subscription whose limit can only be learned from its refusals: ledgered (`auto`), measured by no
@@ -390,31 +386,27 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					cache.stopReads?.(provider);
 					return unavailable(PROVIDER_DENIED);
 				}
-				const withheld = collectors.withheld(provider);
+				const { target, withheld } = collectors.resolve(provider);
 				if (withheld) return unavailable(collectors.offNotice(withheld));
-				return cache.get(ctx, collectors.providerFor(provider) ?? provider, ...rest);
+				return target ? cache.get(ctx, target, ...rest) : Promise.resolve(unmeasured(provider, now()));
 			},
 			peek: (provider, at) => {
 				if (tracker.isDenied(provider)) return undefined;
-				const reading = collectors.withheld(provider)
-					? undefined
-					: cache.peek(collectors.providerFor(provider) ?? provider, at);
+				const { target } = collectors.resolve(provider);
+				const reading = target ? cache.peek(target, at) : undefined;
 				return reading ?? (virtualSnapshotFor(provider, at) as UsageSnapshot | undefined);
 			},
 			// The reading and its verdict are judged at one instant: the decision's `at`.
 			decisionFor: (model, snapshot, at) => {
 				const reading = snapshot ?? usage.peek(model.provider, at);
-				// Without a reading the cache would look for its own.
-				return !reading && collectors.withheld(model.provider)
-					? { block: false }
-					: cache.decisionFor(model, reading, at);
+				// Without a reading the cache would look for its own, past this router's resolution.
+				return reading ? cache.decisionFor(model, reading, at) : { block: false };
 			},
 			format: (snapshot) => cache.format(snapshot),
 			formatForPrompt: (snapshot) => cache.formatForPrompt(snapshot),
 			invalidate: cache.invalidate?.bind(cache),
 			configureCollectors: cache.configureCollectors?.bind(cache),
 			stopReads: cache.stopReads?.bind(cache),
-			setSubscriptionOAuthProviders: cache.setSubscriptionOAuthProviders?.bind(cache),
 		};
 		const registrantState: SessionDecisions = { recent: [], persisted: new Map() };
 		/**
@@ -459,7 +451,6 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		// becomes available at session start and can change after login or reload.
 		function refreshFamilies(ctx: RegistryContext): void {
 			const subOAuth = subscriptionOAuthProviders(ctx.modelRegistry);
-			usage.setSubscriptionOAuthProviders?.(subOAuth);
 			if (config.ok && automatic.length)
 				resolveFamilies(automatic, ctx.modelRegistry, config.providerOrder, declarations);
 			collectors.refresh(profiles, subOAuth);

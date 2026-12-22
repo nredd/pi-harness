@@ -522,7 +522,7 @@ describe("one clock read per decision, through the extension", () => {
 		};
 	}
 
-	it("reads no clock in the usage cache once told the instant, for a quota-group peer too", async () => {
+	it("reads no clock in the usage cache once told the instant", async () => {
 		const now = vi.fn(() => AT);
 		const usage = new UsageService({
 			now,
@@ -533,22 +533,18 @@ describe("one clock read per decision, through the extension", () => {
 				),
 			getAccessToken: async () => "synthetic",
 		});
-		usage.setSubscriptionOAuthProviders(new Set(["openai"]));
 		const read = await usage.get({} as ExtensionCommandContext, "openai-codex");
 		expect(read.windows).toMatchObject([{ usedPercent: 100, resetAt: AT + 60_000 }]);
 		now.mockClear();
-		// `openai` on subscription OAuth shares the collected reading of `openai-codex`.
-		const peers = ["openai-codex", "openai"].map((provider) => ({ provider, id: "model-x" }));
-		for (const model of peers) {
-			expect(usage.peek(model.provider, AT + 1)).toBe(read);
-			expect(usage.decisionFor(model, undefined, AT + 1)).toMatchObject({ block: true });
-		}
+		const model = { provider: "openai-codex", id: "model-x" };
+		expect(usage.peek(model.provider, AT + 1)).toBe(read);
+		expect(usage.decisionFor(model, undefined, AT + 1)).toMatchObject({ block: true });
 		expect(now).not.toHaveBeenCalled();
 		// Any other caller is not a decision and reads the clock here: once for a reading and its verdict.
-		expect(usage.decisionFor(peers[1] as (typeof peers)[number])).toMatchObject({ block: true });
+		expect(usage.decisionFor(model)).toMatchObject({ block: true });
 		expect(now).toHaveBeenCalledTimes(1);
 		// Told the reset's own instant, the same reading no longer blocks: nothing waits for the clock to get there.
-		for (const model of peers) expect(usage.decisionFor(model, undefined, AT + 60_000)).toEqual({ block: false });
+		expect(usage.decisionFor(model, undefined, AT + 60_000)).toEqual({ block: false });
 		expect(now).toHaveBeenCalledTimes(1);
 	});
 

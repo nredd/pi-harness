@@ -7,7 +7,7 @@ import type { TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import { BUILTIN_COLLECTORS, COLLECTOR_DISCLOSURES } from "../src/builtin-collectors.ts";
-import { parseConfigDocument } from "../src/config.ts";
+import { AUTOMATIC_TIERS, parseConfigDocument } from "../src/config.ts";
 import { AllowanceCooldown, ProviderDenialLatch } from "../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
 import { UsageService } from "../src/usage.ts";
@@ -21,8 +21,11 @@ const chain = (...entries: { provider: string; id: string }[]) =>
 	entries.map(({ provider, id }) => ({ model: `${provider}/${id}` }));
 
 /** The real extension and usage cache over a parsed document, with a recorded transport and credential lookup. */
-async function router(document: unknown, options: { models?: (typeof SONNET)[]; oauth?: boolean } = {}) {
-	const { models = [SONNET, TERRA], oauth = true } = options;
+async function router(
+	document: unknown,
+	options: { models?: (typeof SONNET)[]; oauth?: boolean; shared?: UsageService; now?: () => number } = {},
+) {
+	const { models = [SONNET, TERRA], oauth = true, now = () => NOW } = options;
 	const fetch = vi.fn(async (url: string) =>
 		Response.json(
 			url.includes("anthropic")
@@ -31,15 +34,15 @@ async function router(document: unknown, options: { models?: (typeof SONNET)[]; 
 		),
 	);
 	const getAccessToken = vi.fn(async () => "synthetic");
-	const usage = new UsageService({ fetch, now: () => NOW, getAccessToken });
+	const usage = options.shared ?? new UsageService({ fetch, now, getAccessToken });
 	const { pi, commands, handlers } = createRecordingPi({ overrides: { registerVirtualModel: vi.fn() } });
 	await createSubscriptionRouter({
 		config: { ok: true, ...parseConfigDocument(document) },
 		usage,
 		tracker: new ProviderDenialLatch(),
 		cooldowns: new AllowanceCooldown(() => 0),
-		virtualUsage: new VirtualUsageLedger(undefined, () => NOW),
-		now: () => NOW,
+		virtualUsage: new VirtualUsageLedger(undefined, now),
+		now,
 	})(pi);
 	const catalog = models.map((entry) => ({ ...entry, api: "test" }) as unknown as Model<Api>);
 	const notify = vi.fn();
@@ -165,6 +168,37 @@ it("covers a quota-group peer that would read another provider's credential", as
 	expect(on.urls()).toEqual(["chatgpt.com"]);
 });
 
+it("resolves with its own sign-ins and consent when sessions share one usage cache", async () => {
+	const profile = { chain: chain(OPENAI) };
+	const document = { profiles: { default: { ...profile, consumerCollectors: ["openai-codex"] } } };
+	let at = NOW;
+	const now = () => at;
+	const signedIn = await router(document, { models: [OPENAI], now });
+	const shared = signedIn.usage;
+	// Neither may read through the other: one has only an API key for `openai`, one is signed in without consent.
+	const apiKey = await router(document, { models: [OPENAI], oauth: false, shared, now });
+	const silent = await router({ profiles: { default: profile } }, { models: [OPENAI], shared, now });
+	await signedIn.status("refresh");
+	const before = signedIn.getAccessToken.mock.calls.length;
+	expect(before).toBeGreaterThan(0);
+	for (const h of [apiKey, silent]) {
+		// The signed-in session starts a prompt last, so its sign-ins are the latest the process has seen.
+		await signedIn.status();
+		shared.invalidate("openai-codex");
+		// Past the once-a-minute refresh limit, so only consent can stop a read.
+		at += 2 * 60_000;
+		await h.tool({ provider: "openai", refresh: true });
+		await h.admit();
+		expect((await h.rpc()).data.snapshots.filter((s) => s.status === "available")).toEqual([]);
+		expect(signedIn.getAccessToken).toHaveBeenCalledTimes(before);
+		expect(await h.tool({ provider: "openai" })).not.toContain("18%");
+	}
+	// The reading one session is entitled to stays invisible to the others, and theirs do not disturb it.
+	at += 2 * 60_000;
+	expect(await signedIn.status("refresh")).toContain("openai/gpt-6.1-terra: score 0.820");
+	for (const h of [apiKey, silent]) expect(await h.status()).toContain("fallback: usage missing");
+});
+
 it("covers an alias that reads through a built-in collector", async () => {
 	const alias = { provider: "work-claude", id: "model-x" };
 	const providers = { [alias.provider]: { collector: { id: "anthropic" } } };
@@ -200,6 +234,12 @@ it.each<[string, unknown, Partial<ReturnType<typeof parseConfigDocument>>]>([
 ])("both validators accept %s", (_label, document, expected) => {
 	expect(Check(schema, document)).toBe(true);
 	expect(parseConfigDocument(document)).toMatchObject(expected);
+});
+
+it.each(AUTOMATIC_TIERS)("both validators accept a chainless opt-in for the automatic tier %s", (id) => {
+	const document = { auto: true, profiles: { [id]: { consumerCollectors: ["anthropic"] } } };
+	expect(Check(schema, document)).toBe(true);
+	expect(parseConfigDocument(document)).toMatchObject({ profiles: [], tierCollectors: { [id]: ["anthropic"] } });
 });
 
 it.each<[string, unknown]>([

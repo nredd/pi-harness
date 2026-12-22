@@ -178,7 +178,8 @@ it("preserves boundary route, full status, decision JSON/text, confirmation and 
 					const record = entry as { data: RouteDecision };
 					return [formatDecision(record.data)];
 				}),
-				status: notifications,
+				// The provider rows above the profile print local reset times.
+				status: notifications.map((text) => text.slice(text.indexOf("router/edges"))),
 				reads: usage.reads.map(({ provider, options }) => ({
 					provider,
 					fresh: options.fresh,

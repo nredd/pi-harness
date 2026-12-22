@@ -15,6 +15,7 @@ import {
 	UsageService,
 	type UsageSnapshot,
 } from "../../packages/subscription-router/src/usage.ts";
+import { measure } from "../../packages/subscription-router/tests/fixtures/measured.ts";
 
 export { deferred } from "@nredd/pi-test-lib/deferred";
 export { toolCall as tool } from "@nredd/pi-test-lib/faux";
@@ -35,6 +36,7 @@ class StackUsage extends UsageService {
 	}
 
 	set(provider: string, usedPercent: number): void {
+		measure(provider);
 		this.snapshots.set(provider, {
 			provider,
 			status: "available",

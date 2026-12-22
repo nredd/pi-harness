@@ -50,6 +50,7 @@ import { parseAllowanceExhaustion } from "../../src/failure.ts";
 import { createSubscriptionRouter, type SubscriptionRouterOptions } from "../../src/index.ts";
 import { VirtualUsageLedger } from "../../src/virtual-usage.ts";
 import { HIDDEN, type HiddenAdmission, HiddenLimit, LedgerFile, PAID } from "../fixtures/hidden-limit.ts";
+import { ledgerHeadroom } from "../fixtures/measured.ts";
 import { CachedUsage, Clock, prompt, type RouterScenario, startRouter } from "../fixtures/router.ts";
 
 const MINUTE_MS = 60_000;
@@ -446,7 +447,6 @@ describe("diversity-balanced behind real sessions", () => {
 			const virtualUsage = new VirtualUsageLedger(new LedgerFile(), clock.now);
 			const diversity = new DiversityQueue(clock.now);
 			const usage = new CachedUsage(clock);
-			usage.set(HIDDEN.provider, 20);
 			usage.set(other.provider, 20);
 			async function join() {
 				const session = await startRouter(
@@ -484,6 +484,7 @@ describe("diversity-balanced behind real sessions", () => {
 			return { hidden, warm, fresh, ask };
 		}
 
+		ledgerHeadroom(HIDDEN.provider, 20);
 		const warmWorld = await world();
 		const control = await world();
 		for (const w of [warmWorld, control]) expect(await w.ask(w.warm)).toEqual([`${HIDDEN.provider}:stop`]);

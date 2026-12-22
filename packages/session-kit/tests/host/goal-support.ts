@@ -22,6 +22,7 @@ import {
 	type UsageSnapshot,
 	type UsageTransport,
 } from "../../../subscription-router/src/usage.ts";
+import { measure } from "../../../subscription-router/tests/fixtures/measured.ts";
 import type { Feature } from "../../src/config.ts";
 import { createSessionKit } from "../../src/index.ts";
 import { configFor } from "../fixtures/session.ts";
@@ -78,6 +79,7 @@ export class StackUsage extends UsageService {
 	readonly snapshots = new Map<string, UsageSnapshot>();
 	readonly reads: { provider: string; options: UsageGetOptions }[] = [];
 	onRefresh?: (provider: string) => void;
+	private readonly measured = new Map<string, () => void>();
 
 	constructor(readonly clock: FakeClock) {
 		super({ now: () => clock.now(), ...OFFLINE });
@@ -85,6 +87,8 @@ export class StackUsage extends UsageService {
 
 	/** Seed fresh windows, with a reset exactly one hour from the shared fake clock. */
 	set(provider: string, usedPercent: number): void {
+		const remove = measure(provider);
+		if (!this.measured.has(provider)) this.measured.set(provider, remove);
 		this.snapshots.set(provider, {
 			provider,
 			status: "available",
@@ -100,6 +104,13 @@ export class StackUsage extends UsageService {
 			retrievedAt: this.clock.now(),
 			expiresAt: this.clock.now() + 3_600_000,
 		});
+	}
+
+	/** Make `provider` one that no collector measures. */
+	unmeasure(provider: string): void {
+		this.snapshots.delete(provider);
+		this.measured.get(provider)?.();
+		this.measured.delete(provider);
 	}
 
 	override peek(provider: string): UsageSnapshot | undefined {

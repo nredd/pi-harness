@@ -22,6 +22,7 @@ import {
 	PAID,
 	usageReply,
 } from "./fixtures/hidden-limit.ts";
+import { ledgerHeadroom } from "./fixtures/measured.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -922,10 +923,10 @@ describe("continuing diversity-balanced sessions behind a hidden limit", () => {
 	it("stays on the hidden member through its refusal, then leaves once the learned window is full", async () => {
 		const h = await open();
 		const control = await open();
+		ledgerHeadroom(HIDDEN.provider, 20);
 		// Both worlds have the same readings, clock, answers and dispatch heat. Only the next request's session
 		// history differs: a fresh session is placed on the cooler measured member, while the warm one is retained.
 		for (const world of [h, control]) {
-			world.usage.set(HIDDEN.provider, 20);
 			world.usage.set(MEASURED.provider, 20);
 			for (let index = 0; index < LIMIT; index++) {
 				expect(await world.turn(1_000, "s")).toEqual({ provider: HIDDEN.provider, refused: false });
@@ -939,7 +940,6 @@ describe("continuing diversity-balanced sessions behind a hidden limit", () => {
 		expect((await h.turn(1_000, "s")).provider).toBe(PAID.provider);
 		// An in-flight answer clears the refusal clamp. The learned window alone still blocks the member.
 		await h.answered(100);
-		h.usage.snapshots.delete(HIDDEN.provider);
 		expect(h.saved()?.groups[HIDDEN.provider]?.clamp).toBeUndefined();
 		expect((await h.status()).join("\n")).toContain("5h exhausted");
 		expect((await h.turn(1_000, "s")).provider).toBe(PAID.provider);

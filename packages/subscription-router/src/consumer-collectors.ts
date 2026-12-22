@@ -13,6 +13,12 @@ import { collectorIdFor, resolveCollectorProvider } from "./usage.ts";
 
 type Declarations = Readonly<Record<string, ProviderConfig>>;
 
+/** Where a provider's reading comes from; empty when no collector measures it. */
+export interface CollectorResolution {
+	target?: string;
+	withheld?: string;
+}
+
 /** Which providers a collector may read, and which built-in collectors are waiting for consent. */
 export class ConsumerCollectors {
 	/** Provider whose credential is read -> IDs of the profiles that opted in. */
@@ -42,15 +48,15 @@ export class ConsumerCollectors {
 		return collector !== undefined && isBuiltinCollector(collector);
 	}
 
-	/** The provider whose collector may measure `provider`; undefined when none exists or none has consent. */
-	providerFor(provider: string, subscriptions = this.subscriptions): string | undefined {
-		return resolveCollectorProvider(provider, this.declarations, subscriptions, this.allowed);
-	}
-
-	/** The provider a built-in collector would read for `provider` if a profile opted in. */
-	withheld(provider: string, subscriptions = this.subscriptions): string | undefined {
-		if (this.providerFor(provider, subscriptions)) return undefined;
-		return resolveCollectorProvider(provider, this.declarations, subscriptions);
+	/**
+	 * The one resolution of `provider`, by this router's consent and sign-ins: the provider whose collector may
+	 * measure it, or the one a built-in collector would read if a profile opted in, or neither.
+	 */
+	resolve(provider: string, subscriptions = this.subscriptions): CollectorResolution {
+		const target = resolveCollectorProvider(provider, this.declarations, subscriptions, this.allowed);
+		if (target) return { target };
+		const withheld = resolveCollectorProvider(provider, this.declarations, subscriptions);
+		return withheld ? { withheld } : {};
 	}
 
 	/** Why `target` is not measured, and how to opt in. */
@@ -64,9 +70,8 @@ export class ConsumerCollectors {
 		const lines = new Map<string, string>();
 		// Without a subscription sign-in (an API key, or signed out) there is nothing for a built-in collector to read.
 		for (const provider of [...providers].filter((id) => this.subscriptions.has(id)).sort()) {
-			const off = this.withheld(provider);
-			if (off) lines.set(off, `${off}: ${this.offNotice(off)}`);
-			const target = this.providerFor(provider);
+			const { target, withheld } = this.resolve(provider);
+			if (withheld) lines.set(withheld, `${withheld}: ${this.offNotice(withheld)}`);
 			const profiles = target && this.consent.get(target);
 			if (!profiles) continue;
 			const disclosure = COLLECTOR_DISCLOSURES[collectorIdFor(target, this.declarations)];

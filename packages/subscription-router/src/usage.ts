@@ -205,7 +205,12 @@ function errorSnapshot(provider: string, status: "error" | "unavailable", now: n
  */
 export const NO_USAGE_SOURCE = Symbol.for("pi-subscription-router.no-usage-source");
 
-function unmeasured(provider: string, now: number, message: string): UsageSnapshot {
+/** The reading of a provider with no usage source. */
+export function unmeasured(
+	provider: string,
+	now: number,
+	message = "No subscription usage collector exists for this provider.",
+): UsageSnapshot {
 	return Object.defineProperty(errorSnapshot(provider, "unavailable", now, message), NO_USAGE_SOURCE, { value: true });
 }
 
@@ -305,11 +310,14 @@ interface CollectorBinding {
 	reconfigured: boolean;
 }
 
-/** Subscription quota state for OAuth-backed consumer plans. */
+/**
+ * Subscription quota state for OAuth-backed consumer plans, shared by the routers of a process. It reads exactly
+ * the provider it is given: which provider's collector may answer for another depends on one router's consent and
+ * sign-ins, so that router resolves it first (`ConsumerCollectors.resolve`).
+ */
 export class UsageService {
 	private readonly collectors = new Map<string, CollectorBinding>();
 	private providers: Readonly<Record<string, ProviderConfig>> = {};
-	private subscriptionOAuthProviders: ReadonlySet<string> = new Set();
 	/** Aliased providers whose authorized registration retired. Only `configureCollectors` re-authorizes. */
 	private readonly revoked = new Set<string>();
 	private readonly evidence = new WeakMap<UsageSnapshot, CollectorRegistration | undefined>();
@@ -356,16 +364,6 @@ export class UsageService {
 		for (const { unbind } of stale) unbind.abort();
 	}
 
-	/** Track which providers currently use subscription OAuth so same-group peers (e.g. `openai` OAuth -> `openai-codex`) share collector snapshots. */
-	setSubscriptionOAuthProviders(providers: ReadonlySet<string>): void {
-		this.subscriptionOAuthProviders = providers;
-	}
-
-	/** Resolve a collectorless provider to a collected peer sharing its effective `quotaGroup`. */
-	private collectorPeer(provider: string): string {
-		return resolveCollectorProvider(provider, this.providers, this.subscriptionOAuthProviders) ?? provider;
-	}
-
 	/**
 	 * Current usage for `provider`: cached while younger than five minutes, else a
 	 * network read (see `UsageGetOptions` for `fresh` and `force`). During failure
@@ -373,12 +371,10 @@ export class UsageService {
 	 * or an `error` snapshot when there is none. Never rejects.
 	 */
 	async get(ctx: RegistryContext, provider: string, options: UsageGetOptions = {}): Promise<UsageSnapshot> {
-		const target = this.collectorPeer(provider);
-		if (target !== provider) return this.get(ctx, target, options);
 		const now = this.transport.now();
 		if (options.signal?.aborted) return errorSnapshot(provider, "error", now, "Usage request was cancelled.");
 		const collector = this.currentCollector(provider);
-		if (!collector) return unmeasured(provider, now, "No subscription usage collector exists for this provider.");
+		if (!collector) return unmeasured(provider, now);
 		const generation = this.generations.get(provider) ?? 0;
 		const cached = this.cache.get(provider);
 		const force = options.force === true;
@@ -510,8 +506,6 @@ export class UsageService {
 	 * at: a routing decision passes the one it captured, any other caller reads the clock here.
 	 */
 	peek(provider: string, now?: number): UsageSnapshot | undefined {
-		const target = this.collectorPeer(provider);
-		if (target !== provider) return this.peek(target, now);
 		this.currentCollector(provider);
 		const cached = this.cache.get(provider);
 		if (!cached) return undefined;

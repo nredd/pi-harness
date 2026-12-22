@@ -120,7 +120,6 @@ export function findCollectorPeer(
 ): string | undefined {
 	const group = resolveQuotaGroup(provider, declarations, subscriptionOAuthProviders);
 	for (const candidate of candidates) {
-		if (candidate === provider) continue;
 		if (resolveQuotaGroup(candidate, declarations, subscriptionOAuthProviders) === group) {
 			return candidate;
 		}

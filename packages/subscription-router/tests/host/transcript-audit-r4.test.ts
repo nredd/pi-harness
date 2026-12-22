@@ -18,10 +18,11 @@ const PROFILE: Profile = { id: "spike", name: "Spike", chain: [{ provider: "spik
 function setup(
 	config?: ConfigResult,
 	extra: Partial<NonNullable<Parameters<typeof createSubscriptionRouter>[0]>> = {},
+	collect = true,
 ) {
 	const clock = new Clock();
 	const usage = new CachedUsage(clock);
-	usage.set("spike-a", 30);
+	if (collect) usage.set("spike-a", 30);
 	const faux = registerFauxProvider({ provider: "spike-a", models: [{ id: "sonnet-a" }] });
 	onTestFinished(() => faux.unregister());
 	const factory = createSubscriptionRouter({
@@ -43,7 +44,7 @@ async function interactive(
 	const manager = SessionManager.create(root, join(root, "sessions"));
 	if (collect)
 		onTestFinished(registerCollector({ provider: "spike-a", kind: "custom", read: async () => ({ windows: [] }) }));
-	const { usage, faux, factory } = setup(config, extra);
+	const { usage, faux, factory } = setup(config, extra, collect);
 	const host = await createInteractiveHarness({
 		cwd: root,
 		sessionManager: manager,
