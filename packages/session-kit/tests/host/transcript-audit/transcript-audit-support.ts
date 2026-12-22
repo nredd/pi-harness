@@ -212,39 +212,6 @@ export const rpcAgentEnd =
 export const rpcResponse = (id: string) => (o: Readonly<StockRpcOutput>) =>
 	o.lines.some((line) => line.type === "response" && line.id === id);
 
-export interface HeadlessRunOptions {
-	root: string;
-	mode: "text" | "json";
-	extensionFactories: ExtensionFactory[];
-	commands: string[];
-	models?: Array<{ id: string }>;
-	initialActiveToolNames?: string[];
-	setupHarness?: (harness: Harness) => void;
-	sessionDir?: string;
-}
-
-export interface HeadlessObserved {
-	stdout: string;
-	stderr: string;
-	persisted: string;
-	outgoing: string[];
-	sessionName: string | undefined;
-}
-
-export async function runHeadlessMode(options: HeadlessRunOptions): Promise<HeadlessObserved> {
-	const result = await runHeadless(options.mode, {
-		root: options.root,
-		factories: options.extensionFactories,
-		commands: options.commands,
-		models: options.models,
-		initialActiveToolNames: options.initialActiveToolNames,
-		setup: options.setupHarness,
-		sessionDir: options.sessionDir,
-	});
-	if (result.code !== 0) throw new Error(`print mode exited ${result.code}`);
-	return { ...result, outgoing: result.requests };
-}
-
 export function git(root: string, ...args: string[]): void {
 	execFileSync(
 		"git",
@@ -303,27 +270,6 @@ export interface RunOptions {
 	features: (typeof FEATURES)[number][];
 	/** Commands, one prompt each, then the synthetic question. */
 	commands: string[];
-}
-
-/** Stock print / JSON host with the real extension; the question after the commands exposes the next request. */
-export async function runHeadlessK3(
-	mode: "text" | "json",
-	{ root, features, commands }: RunOptions,
-): Promise<Observed> {
-	const result = await runHeadlessMode({
-		root,
-		mode,
-		extensionFactories: [kit(root, features)],
-		commands: [...commands, QUESTION],
-		sessionDir: "own",
-	});
-	return {
-		stdout: result.stdout,
-		stderr: result.stderr,
-		persisted: result.persisted,
-		outgoing: result.outgoing.at(-1) ?? "",
-		lines: [],
-	};
 }
 
 /** Run stock RPC commands followed by a model request, retaining all three evidence channels. */

@@ -9,7 +9,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import { defaultConfig } from "../../../src/config.ts";
 import { register as registerRules } from "../../../src/rules/index.ts";
-import { readSession, runHeadlessMode, spyStreams } from "./transcript-audit-support.ts";
+import { readSession, runHeadless, spyStreams } from "./transcript-audit-support.ts";
 
 const DEFAULT_CONFIG = defaultConfig();
 
@@ -116,13 +116,12 @@ test("rules injects matching rule into tool_result across print, JSON, and RPC m
 		writeFileSync(join(root, "src", "file.ts"), "export const x = 1;\n");
 		setupRule(root, "r.md", "src/**", `SYNTHETIC-MODE-RULE-${mode}`);
 		const outgoing: string[] = [];
-		const obs = await runHeadlessMode({
+		const obsResult = await runHeadless(mode, {
 			root,
-			mode,
 			initialActiveToolNames: ["read"],
-			extensionFactories: [(pi) => registerRules(pi, DEFAULT_CONFIG, { agentDir: join(root, "agent") })],
+			factories: [(pi) => registerRules(pi, DEFAULT_CONFIG, { agentDir: join(root, "agent") })],
 			commands: ["read src/file.ts"],
-			setupHarness: (h) => {
+			setup: (h) => {
 				h.setResponses([
 					toolCall("read", { path: "src/file.ts" }),
 					(context) => {
@@ -132,6 +131,8 @@ test("rules injects matching rule into tool_result across print, JSON, and RPC m
 				]);
 			},
 		});
+		expect(obsResult.code).toBe(0);
+		const obs = { ...obsResult, outgoing: obsResult.requests };
 		expect(outgoing.join("\n")).toContain(`SYNTHETIC-MODE-RULE-${mode}`);
 		expect(obs.persisted).toContain(`SYNTHETIC-MODE-RULE-${mode}`);
 		expect(obs.persisted).toContain("session-kit:rule-injected");

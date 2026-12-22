@@ -10,7 +10,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
 import { WAKEUP_ENQUEUE_EVENT } from "../../../src/contracts.ts";
 import { register as registerTasks } from "../../../src/tasks/index.ts";
-import { readSession, runHeadlessMode } from "./transcript-audit-support.ts";
+import { readSession, runHeadless } from "./transcript-audit-support.ts";
 
 test("wakeup outbox ignores invalid, wrong-session, and notify-only payloads without transcript or stderr output", async ({
 	onTestFinished,
@@ -310,10 +310,9 @@ test("streaming TUI holds mid-turn wakeup until turn boundary and delivers it as
 test("wakeup outbox delivers in print text, JSON, and RPC modes", async ({ onTestFinished }) => {
 	// Print text mode
 	const printRoot = makeTestTempDir("transcript-k2-wake-print-", onTestFinished);
-	const printObs = await runHeadlessMode({
+	const printObsResult = await runHeadless("text", {
 		root: printRoot,
-		mode: "text",
-		extensionFactories: [
+		factories: [
 			(pi) => registerTasks(pi, { monitorRoot: join(printRoot, "monitor"), coalesceMs: 0 }),
 			(pi) =>
 				pi.registerCommand("wake", {
@@ -337,6 +336,8 @@ test("wakeup outbox delivers in print text, JSON, and RPC modes", async ({ onTes
 		],
 		commands: ["/wake"],
 	});
+	expect(printObsResult.code).toBe(0);
+	const printObs = { ...printObsResult, outgoing: printObsResult.requests };
 	expect(printObs.stdout).toContain("synthetic-answer");
 	expect(printObs.stdout).not.toContain("print-wakeup-body");
 	expect(printObs.stderr).toBe("");
@@ -345,10 +346,9 @@ test("wakeup outbox delivers in print text, JSON, and RPC modes", async ({ onTes
 
 	// JSON mode
 	const jsonRoot = makeTestTempDir("transcript-k2-wake-json-", onTestFinished);
-	const jsonObs = await runHeadlessMode({
+	const jsonObsResult = await runHeadless("json", {
 		root: jsonRoot,
-		mode: "json",
-		extensionFactories: [
+		factories: [
 			(pi) => registerTasks(pi, { monitorRoot: join(jsonRoot, "monitor"), coalesceMs: 0 }),
 			(pi) =>
 				pi.registerCommand("wake", {
@@ -372,6 +372,8 @@ test("wakeup outbox delivers in print text, JSON, and RPC modes", async ({ onTes
 		],
 		commands: ["/wake"],
 	});
+	expect(jsonObsResult.code).toBe(0);
+	const jsonObs = { ...jsonObsResult, outgoing: jsonObsResult.requests };
 	expect(jsonObs.stdout).toContain("session-kit:wakeup");
 	expect(jsonObs.stdout).toContain("json-wakeup-body");
 	expect(jsonObs.stderr).toBe("");

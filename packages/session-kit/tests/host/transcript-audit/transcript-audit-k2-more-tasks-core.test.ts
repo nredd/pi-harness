@@ -9,7 +9,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import { UI_OPEN_EVENT } from "../../../src/contracts.ts";
 import { register as registerTasks } from "../../../src/tasks/index.ts";
-import { readSession, runHeadlessMode, spyStreams } from "./transcript-audit-support.ts";
+import { readSession, runHeadless, spyStreams } from "./transcript-audit-support.ts";
 
 test("tasks startup root-creation failure warns parent in TUI/RPC, stays silent in print/JSON and child sessions", async ({
 	onTestFinished,
@@ -59,12 +59,13 @@ test("tasks startup root-creation failure warns parent in TUI/RPC, stays silent 
 		const hRoot = makeTestTempDir(`transcript-k2-tasks-init-${mode}-`, onTestFinished);
 		const hBlocked = join(hRoot, "not-a-dir");
 		writeFileSync(hBlocked, "blocker");
-		const obs = await runHeadlessMode({
+		const obsResult = await runHeadless(mode, {
 			root: hRoot,
-			mode,
-			extensionFactories: [(pi) => registerTasks(pi, { monitorRoot: hBlocked })],
+			factories: [(pi) => registerTasks(pi, { monitorRoot: hBlocked })],
 			commands: ["synthetic-question"],
 		});
+		expect(obsResult.code).toBe(0);
+		const obs = { ...obsResult, outgoing: obsResult.requests };
 		expect(obs.stdout).not.toContain("tasks: cannot create");
 		expect(obs.stderr).toBe("");
 	}
@@ -221,12 +222,13 @@ test("/tasks and /tasks stop route through inspector claim, notify fallback, chi
 	// 3. Print and JSON modes silently drop /tasks notify (no customType passed to report())
 	for (const mode of ["text", "json"] as const) {
 		const hRoot = makeTestTempDir(`transcript-k2-tasks-cmd-${mode}-`, onTestFinished);
-		const obs = await runHeadlessMode({
+		const obsResult = await runHeadless(mode, {
 			root: hRoot,
-			mode,
-			extensionFactories: [(pi) => registerTasks(pi, { monitorRoot: join(hRoot, "monitor") })],
+			factories: [(pi) => registerTasks(pi, { monitorRoot: join(hRoot, "monitor") })],
 			commands: ["/tasks", "/tasks stop", "synthetic-question"],
 		});
+		expect(obsResult.code).toBe(0);
+		const obs = { ...obsResult, outgoing: obsResult.requests };
 		expect(obs.stdout).not.toContain("No tasks.");
 		expect(obs.stdout).not.toContain("usage: /tasks stop <id>");
 		expect(obs.stderr).toBe("");

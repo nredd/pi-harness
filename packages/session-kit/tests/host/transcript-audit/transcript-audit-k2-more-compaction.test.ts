@@ -8,7 +8,7 @@ import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import { register as registerCompaction } from "../../../src/compaction/index.ts";
-import { readSession, runHeadlessMode, spyStreams } from "./transcript-audit-support.ts";
+import { readSession, runHeadless, spyStreams } from "./transcript-audit-support.ts";
 
 test("compaction micro no-op preserves small and recent tool outputs without rewriting context or JSONL", async ({
 	onTestFinished,
@@ -140,11 +140,10 @@ test("microcompaction transforms outgoing context across print, JSON, and RPC wi
 		const root = makeTestTempDir(`transcript-k2-compact-${mode}-`, onTestFinished);
 		writeFileSync(join(root, "bulk.txt"), bulk);
 		let lastOutgoing = "";
-		const obs = await runHeadlessMode({
+		const obsResult = await runHeadless(mode, {
 			root,
-			mode,
 			initialActiveToolNames: ["read"],
-			extensionFactories: [(pi) => registerCompaction(pi)],
+			factories: [(pi) => registerCompaction(pi)],
 			commands: [
 				"read bulk.txt",
 				"followup 0",
@@ -155,7 +154,7 @@ test("microcompaction transforms outgoing context across print, JSON, and RPC wi
 				"followup 5",
 				"followup 6",
 			],
-			setupHarness: (h) => {
+			setup: (h) => {
 				h.setResponses([
 					toolCall("read", { path: "bulk.txt" }),
 					fauxAssistantMessage("read-done"),
@@ -166,6 +165,8 @@ test("microcompaction transforms outgoing context across print, JSON, and RPC wi
 				]);
 			},
 		});
+		expect(obsResult.code).toBe(0);
+		const obs = { ...obsResult, outgoing: obsResult.requests };
 		expect(lastOutgoing).toContain("compacted tool output: read");
 		expect(lastOutgoing).not.toContain("synthetic-bulk-marker");
 		expect(obs.persisted).toContain("synthetic-bulk-marker");

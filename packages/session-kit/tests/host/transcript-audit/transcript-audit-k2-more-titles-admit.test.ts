@@ -9,7 +9,7 @@ import { expect, test } from "vitest";
 import { defaultConfig } from "../../../src/config.ts";
 import { emitRouterOutcome, queryRouterAdmit } from "../../../src/router-admit.ts";
 import { register as registerTitles } from "../../../src/titles/index.ts";
-import { readSession, runHeadlessMode, spyStreams } from "./transcript-audit-support.ts";
+import { readSession, runHeadless, spyStreams } from "./transcript-audit-support.ts";
 
 const DEFAULT_CONFIG = defaultConfig();
 
@@ -19,13 +19,12 @@ test("titles skips print, JSON, and RPC modes without calling nested model or wr
 	for (const mode of ["text", "json"] as const) {
 		const root = makeTestTempDir(`transcript-k2-titles-${mode}-`, onTestFinished);
 		let nestedCalls = 0;
-		const obs = await runHeadlessMode({
+		const obsResult = await runHeadless(mode, {
 			root,
-			mode,
 			models: [{ id: "faux-1" }, { id: "title-model" }],
-			extensionFactories: [(pi) => registerTitles(pi, { ...DEFAULT_CONFIG, titleModel: "faux/title-model" })],
+			factories: [(pi) => registerTitles(pi, { ...DEFAULT_CONFIG, titleModel: "faux/title-model" })],
 			commands: ["synthetic-question"],
-			setupHarness: (h) => {
+			setup: (h) => {
 				h.setResponses([
 					(context) => {
 						if (String((context as { systemPrompt?: unknown }).systemPrompt ?? "").includes("title")) nestedCalls++;
@@ -34,6 +33,8 @@ test("titles skips print, JSON, and RPC modes without calling nested model or wr
 				]);
 			},
 		});
+		expect(obsResult.code).toBe(0);
+		const obs = { ...obsResult, outgoing: obsResult.requests };
 		expect(nestedCalls).toBe(0);
 		expect(obs.sessionName).toBeUndefined();
 		expect(obs.stderr).toBe("");
@@ -269,10 +270,9 @@ test("router-admit event bus calls emit no stdout, stderr, JSONL, or model-reque
 }) => {
 	for (const mode of ["text", "json"] as const) {
 		const root = makeTestTempDir(`transcript-k2-admit-${mode}-`, onTestFinished);
-		const obs = await runHeadlessMode({
+		const obsResult = await runHeadless(mode, {
 			root,
-			mode,
-			extensionFactories: [
+			factories: [
 				(pi) =>
 					pi.registerCommand("probe-admit", {
 						description: "fixture",
@@ -284,6 +284,8 @@ test("router-admit event bus calls emit no stdout, stderr, JSONL, or model-reque
 			],
 			commands: ["/probe-admit", "synthetic-question"],
 		});
+		expect(obsResult.code).toBe(0);
+		const obs = { ...obsResult, outgoing: obsResult.requests };
 		expect(obs.stdout).not.toContain("router:rpc:admit");
 		expect(obs.stdout).not.toContain("router:outcome");
 		expect(obs.stderr).toBe("");

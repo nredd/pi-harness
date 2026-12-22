@@ -8,7 +8,7 @@ import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import { registerMon } from "../../../src/mon/index.ts";
-import { readSession, runHeadlessMode, spyStreams } from "./transcript-audit-support.ts";
+import { readSession, runHeadless, spyStreams } from "./transcript-audit-support.ts";
 
 const WARNING = "/mon requires an interactive terminal";
 const RETRY_NOTICE = "Sampling stopped. Close and reopen to retry.";
@@ -16,10 +16,9 @@ const RETRY_NOTICE = "Sampling stopped. Close and reopen to retry.";
 test("mon in print text mode silently drops the warning notify without calling sampler", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-k2-mon-print-", onTestFinished);
 	let created = 0;
-	const obs = await runHeadlessMode({
+	const obsResult = await runHeadless("text", {
 		root,
-		mode: "text",
-		extensionFactories: [
+		factories: [
 			(pi) =>
 				registerMon(pi, {
 					createSource: () => {
@@ -35,6 +34,8 @@ test("mon in print text mode silently drops the warning notify without calling s
 		],
 		commands: ["/mon", "synthetic-question"],
 	});
+	expect(obsResult.code).toBe(0);
+	const obs = { ...obsResult, outgoing: obsResult.requests };
 	expect(created).toBe(0);
 	expect(obs.stdout).not.toContain(WARNING);
 	expect(obs.stdout).toContain("synthetic-answer");
@@ -46,10 +47,9 @@ test("mon in print text mode silently drops the warning notify without calling s
 test("mon in JSON mode silently drops the warning notify without calling sampler", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-k2-mon-json-", onTestFinished);
 	let created = 0;
-	const obs = await runHeadlessMode({
+	const obsResult = await runHeadless("json", {
 		root,
-		mode: "json",
-		extensionFactories: [
+		factories: [
 			(pi) =>
 				registerMon(pi, {
 					createSource: () => {
@@ -65,6 +65,8 @@ test("mon in JSON mode silently drops the warning notify without calling sampler
 		],
 		commands: ["/mon", "synthetic-question"],
 	});
+	expect(obsResult.code).toBe(0);
+	const obs = { ...obsResult, outgoing: obsResult.requests };
 	expect(created).toBe(0);
 	expect(obs.stdout).not.toContain(WARNING);
 	expect(obs.stderr).toBe("");
