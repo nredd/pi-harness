@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { link, lstat, mkdir, opendir, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, opendir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { UsageMeter, UsageService, UsageSnapshot, UsageSpanSource, UsageWindow } from "./usage.ts";
 
@@ -8,14 +8,14 @@ export const MAX_VIEW_BYTES = 1024 * 1024;
 const MAX_PROVIDER_BYTES = MAX_VIEW_BYTES / 4;
 /** A sidecar is the view plus a small envelope. */
 export const MAX_SIDECAR_BYTES = MAX_VIEW_BYTES + 1024;
-/** `/stats` ignores readings retrieved longer ago than this; files this old are removed. */
+/** `/stats` ignores readings retrieved longer ago than this. */
 export const VIEW_RETENTION_MS = 24 * 60 * 60_000;
+/** Far past retention, so cleanup never touches a file that a writer is still using. */
+const CLEANUP_AGE_MS = 7 * VIEW_RETENTION_MS;
 /** Directory entries examined per scan, by the cleanup here and by the `/stats` reader. */
 const MAX_SCANNED_ENTRIES = 1024;
 /** The sidecars and temporaries publishers create; cleanup touches nothing else. */
 const MANAGED_NAME = /^(?:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.json|\.view-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.tmp)$/;
-
-const tempName = (): string => `.view-${randomUUID()}.tmp`;
 
 async function ensureDirectory(path: string): Promise<void> {
 	await mkdir(path, { recursive: true, mode: 0o700 });
@@ -24,7 +24,7 @@ async function ensureDirectory(path: string): Promise<void> {
 
 /** Publish only a complete file. Never follow a symlink at the destination. */
 async function writeView(dir: string, name: string, json: string): Promise<void> {
-	const temp = join(dir, tempName());
+	const temp = join(dir, `.view-${randomUUID()}.tmp`);
 	try {
 		await writeFile(temp, json, { mode: 0o600, flag: "wx" });
 		await rename(temp, join(dir, name));
@@ -33,9 +33,12 @@ async function writeView(dir: string, name: string, json: string): Promise<void>
 	}
 }
 
-/** Best effort: drop other writers' files (and orphaned temporaries) once nothing in them can be current. */
+/**
+ * Best effort: unlink other writers' sidecars and orphaned temporaries long after `/stats` stopped reading
+ * them. Writers are not coordinated: one that publishes again simply recreates its file.
+ */
 async function removeExpired(dir: string, own: string): Promise<void> {
-	const cutoff = Date.now() - VIEW_RETENTION_MS;
+	const cutoff = Date.now() - CLEANUP_AGE_MS;
 	let scanned = 0;
 	for await (const { name } of await opendir(dir)) {
 		if (++scanned > MAX_SCANNED_ENTRIES) break;
@@ -43,15 +46,7 @@ async function removeExpired(dir: string, own: string): Promise<void> {
 		const path = join(dir, name);
 		// A concurrent removal ends this pass; the next publication scans again.
 		const info = await lstat(path);
-		if (!info.isFile() || info.mtimeMs >= cutoff) continue;
-		// Its owner may replace it at any moment, so claim the file and judge what was actually claimed.
-		const claim = join(dir, tempName());
-		await rename(path, claim);
-		if ((await lstat(claim)).mtimeMs >= cutoff) {
-			// Restore without clobbering an even newer replacement, which wins.
-			await link(claim, path).catch(() => {});
-		}
-		await rm(claim, { force: true });
+		if (info.isFile() && info.mtimeMs < cutoff) await rm(path, { force: true });
 	}
 }
 

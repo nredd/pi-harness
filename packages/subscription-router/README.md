@@ -615,8 +615,9 @@ issue is named:
   - A publisher replaces and clears only its own sidecar. `/stats` takes the latest retrieved
     reading per provider across sidecars; a failed read never displaces data from another writer.
   - Readings retrieved more than 24h ago are ignored, with or without a live writer. Publishers
-    remove other writers' sidecars and temporaries in `views/` not modified for 24h, on a
-    best-effort basis, and no other files. A symlinked `router-state` or `v1` directory is neither
+    unlink other writers' sidecars and temporaries in `views/` not modified for 7 days, on a
+    best-effort basis, and no other files. A writer publishing again recreates its file; one that
+    republishes in the instant of that unlink is missing until its next publication. A symlinked `router-state` or `v1` directory is neither
     written nor read. There are no
     heartbeats; a crash leaves the previous or a complete file.
   - `view.json` is unchanged and still last-writer-wins. `/stats` reads it only when no sidecar
