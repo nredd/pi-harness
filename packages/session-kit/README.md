@@ -1265,7 +1265,7 @@ the old row (kept in `retired`, so the double count turns into a recorded replac
 Sealed event prices are not retroactively repriced. Explicit `--replace-harnesses` starts a new generation.
 Every manifest seals exactly the months before its `exportedAt` month; that is the only record of what
 was sealed. The wall clock is read once, before the published manifest is read; the export publishes at
-`max(now, bound + 1)` against the publication bound below, so viewers holding a recorded snapshot
+`max(now, floor(bound) + 1)` against the publication bound below, so viewers holding a recorded snapshot
 import it as newer. A clock behind that bound within the same UTC month (e.g. a small rollback) therefore still
 publishes and exits 0, strictly after it, and nothing sealed reopens. The export warns `clock is behind
 the last published export (<now> < <published>); published at <exportedAt> instead` (kept verbatim when
@@ -1280,8 +1280,9 @@ refusal runs under the outbox's `.export.lock` directory, which is released afte
 basis): `Clock
 (<now>) is in an earlier month than the next export after the last published one (<published>);
 publishing would seal months this clock has not left. Fix the clock or wait until <YYYY-MM>, or pass
---replace-harnesses to publish without published history absent from this scan` (no refusal code: it
-clears with time, so wrappers retry it). Publishing would seal
+--replace-harnesses to publish without published history absent from this scan`. When the sidecar is
+later than the manifest, the error says `recorded bound` instead of `last published one`. There is no
+refusal code: it clears with time, so wrappers retry it. Publishing would seal
 the clock's own month (and any between) while it is still in it, so later deletions and corrections
 there could never apply, and the next export could not tell those months from ones a clock-ahead
 export sealed. Waiting keeps all history. `--replace-harnesses` publishes just after the published

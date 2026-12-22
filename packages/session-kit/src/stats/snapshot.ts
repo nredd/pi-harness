@@ -359,19 +359,15 @@ async function outboxStateFile(dir: string, snapshotDir: string): Promise<string
  * under a looser umask. On POSIX it must be a real directory owned by this user (not a symlink), else the
  * export is refused. Without POSIX ownership (Windows) the platform's permissions apply.
  */
-async function checkOutboxes(dir: string) {
+async function privateOutboxes(dir: string): Promise<void> {
+	await mkdir(dir, { recursive: true, mode: 0o700 });
 	const uid = process.getuid?.();
 	const info = await lstat(dir);
 	if (!info.isDirectory() || (uid !== undefined && info.uid !== uid))
 		throw new Error(
 			`Outbox bookkeeping directory ${JSON.stringify(dir)} is not a directory owned by this user; move it aside and retry`,
 		);
-	return info;
-}
-async function privateOutboxes(dir: string): Promise<void> {
-	await mkdir(dir, { recursive: true, mode: 0o700 });
-	const info = await checkOutboxes(dir);
-	if (process.getuid && (info.mode & 0o777) !== 0o700) await chmod(dir, 0o700);
+	if (uid !== undefined && (info.mode & 0o777) !== 0o700) await chmod(dir, 0o700);
 }
 /**
  * The last publication instant this outbox key recorded, beside its bookkeeping and never synced, so a
@@ -383,19 +379,15 @@ const watermarkFile = (statePath: string): string => statePath.replace(/\.json$/
  * The recorded watermark, `0` when there is none. A read or validation failure supplies no bound (the
  * manifest alone bounds `exportedAt`), though publishing still requires replacing this file atomically.
  */
-async function readWatermark(path: string): Promise<number> {
-	const value = await jsonFile(path);
-	exact(value, ["version", "exportedAt"]);
-	if (value.version !== 1 || !count(value.exportedAt) || value.exportedAt > LAST_ISO_MS)
-		throw new Error("Invalid publication watermark");
-	return value.exportedAt;
-}
 async function recordedWatermark(path: string): Promise<number> {
 	try {
-		return await readWatermark(path);
+		const value = await jsonFile(path);
+		exact(value, ["version", "exportedAt"]);
+		if (value.version === 1 && count(value.exportedAt) && value.exportedAt <= LAST_ISO_MS) return value.exportedAt;
 	} catch {
-		return 0;
+		// An unreadable or malformed sidecar supplies no bound.
 	}
+	return 0;
 }
 /** Written 0600 through an atomic rename into the directory `privateOutboxes` checked. */
 async function recordOutbox(path: string, state: OutboxState): Promise<void> {
@@ -1863,10 +1855,6 @@ export async function exportStats(
 	return withExportLock(snapshotDir, () => publishStats(dir, snapshotDir, root, options, identity));
 }
 
-function watermarkAhead(bound: number, now: number): boolean {
-	return bound - now > MAX_CLOCK_LEAD_MS || Math.max(now, bound + 1) > LAST_ISO_MS;
-}
-
 const UNPUBLISHED_WATERMARK_GUIDANCE =
 	"If that export never published, fix the clock, make sure no export is running, delete this file, and retry.";
 
@@ -1962,16 +1950,16 @@ async function publishStats(
 		loadedPrevious !== null &&
 		loadedPrevious !== "unreadable" &&
 		!("damaged" in loadedPrevious) &&
-		loadedPrevious.manifest.machineId === identity.machineId &&
-		count(manifestAt);
+		loadedPrevious.manifest.machineId === identity.machineId;
 	const publicationBoundAt = Math.max(manifestAt, recordedAt);
-	const exportedAt = Math.max(now, publicationBoundAt + 1);
+	// A manifest may contain fractional milliseconds, but the next sidecar must be a valid integer timestamp.
+	const exportedAt = Math.max(now, Math.floor(publicationBoundAt) + 1);
 	// A watermark that is implausibly far ahead would misdate everything sealed after it, and one past year
 	// 9999 has no `YYYY-MM` month that sorts after the sealed ones: refuse, replacement included, with no
 	// cache or publication writes. This runs under the outbox lock `exportStats` holds; its release after
 	// the refusal is best effort and can fail. Within
 	// years 0000-9999 a later instant never seals an earlier month.
-	if (watermarkAhead(publicationBoundAt, now)) {
+	if (publicationBoundAt - now > MAX_CLOCK_LEAD_MS || exportedAt > LAST_ISO_MS) {
 		const [boundLabel, boundPath] = sidecarIsLater
 			? ["Recorded usage publication watermark", watermarkPath]
 			: ["Published usage manifest", join(snapshotDir, "manifest.json")];
@@ -1996,8 +1984,9 @@ async function publishStats(
 	// this clears by itself once the clock reaches that month, so callers keep retrying it.
 	if (!options.replaceHarnesses && monthOf(exportedAt) > monthOf(now))
 		throw new Error(
-			`Clock (${new Date(now).toISOString()}) is in an earlier month than the next export after the last ` +
-				`published one (${new Date(publicationBoundAt).toISOString()}); publishing would seal months this clock has ` +
+			`Clock (${new Date(now).toISOString()}) is in an earlier month than the next export after the ` +
+				`${sidecarIsLater ? "recorded bound" : "last published one"} (${new Date(publicationBoundAt).toISOString()}); ` +
+				"publishing would seal months this clock has " +
 				`not left. Fix the clock or wait until ${monthOf(exportedAt)}, or pass --replace-harnesses to publish ` +
 				"without published history absent from this scan" +
 				(canSuggestSidecarRemoval

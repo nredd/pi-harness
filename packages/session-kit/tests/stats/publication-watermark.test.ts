@@ -142,6 +142,31 @@ it("refuses a recorded watermark more than 366 days ahead, naming its file", asy
 
 const NEXT_MONTH = Date.parse("2026-12-01T12:00:00Z");
 
+async function expectNoDeletionGuidance(refusal: string, context?: string): Promise<void> {
+	const result = await exportStats(agent, out).catch((error: unknown) => error);
+	expect(result, context).toBeInstanceOf(Error);
+	expect((result as Error).message, context).toContain(refusal);
+	expect((result as Error).message, context).not.toContain(deletionGuidance);
+}
+
+it.each([FAR, NEXT_MONTH])(
+	"recovers from an unpublished watermark of %i with a fractional manifest instant",
+	async (bound) => {
+		const { snapshotDir } = await exportStats(agent, out);
+		const manifestPath = join(snapshotDir, "manifest.json");
+		const manifest = manifestOf(snapshotDir);
+		writeFileSync(manifestPath, JSON.stringify({ ...manifest, exportedAt: AHEAD + 0.5 }));
+		const path = outboxWatermarkPath(agent, snapshotDir);
+		writeFileSync(path, JSON.stringify({ version: 1, exportedAt: bound }));
+		await expect(exportStats(agent, out)).rejects.toThrow(deletionGuidance);
+
+		rmSync(path);
+		await exportStats(agent, out);
+		expect(manifestOf(snapshotDir).exportedAt).toBe(AHEAD + 1);
+		expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ version: 1, exportedAt: AHEAD + 1 });
+	},
+);
+
 it.each([FAR, NEXT_MONTH])(
 	"withholds deletion guidance when the publication bound is %i and history is damaged",
 	async (bound) => {
@@ -153,9 +178,7 @@ it.each([FAR, NEXT_MONTH])(
 		const path = outboxWatermarkPath(agent, published.snapshotDir);
 		writeFileSync(path, JSON.stringify({ version: 1, exportedAt: bound }));
 		const refusal = bound === FAR ? "more than 366 days ahead" : "earlier month";
-		for (const damage of ["fractional", "foreign", "shard", "denied", "missing"]) {
-			if (damage === "fractional")
-				writeFileSync(manifestPath, JSON.stringify({ ...manifest, exportedAt: AHEAD + 0.5 }));
+		for (const damage of ["foreign", "shard", "denied", "missing"]) {
 			if (damage === "foreign")
 				writeFileSync(
 					manifestPath,
@@ -170,10 +193,7 @@ it.each([FAR, NEXT_MONTH])(
 				vi.mocked(readFile).mockRestore();
 				rmSync(manifestPath);
 			}
-			const result = await exportStats(agent, out).catch((error: unknown) => error);
-			expect(result, damage).toBeInstanceOf(Error);
-			expect((result as Error).message, damage).toContain(refusal);
-			expect((result as Error).message, damage).not.toContain(deletionGuidance);
+			await expectNoDeletionGuidance(refusal, damage);
 		}
 	},
 );
@@ -182,16 +202,15 @@ it("names a later-month sidecar and only suggests deletion when it is later than
 	const published = await exportStats(agent, out);
 	const path = outboxWatermarkPath(agent, published.snapshotDir);
 	writeFileSync(path, JSON.stringify({ version: 1, exportedAt: NEXT_MONTH }));
-	await expect(exportStats(agent, out)).rejects.toThrow(
+	const refused = exportStats(agent, out);
+	await expect(refused).rejects.toThrow("next export after the recorded bound");
+	await expect(refused).rejects.toThrow(
 		`Recorded usage publication watermark: ${JSON.stringify(path)}. ${deletionGuidance}`,
 	);
 	vi.mocked(Date.now).mockReturnValue(NEXT_MONTH);
 	await exportStats(agent, out);
 	vi.mocked(Date.now).mockReturnValue(AHEAD);
-	const result = await exportStats(agent, out).catch((error: unknown) => error);
-	expect(result).toBeInstanceOf(Error);
-	expect((result as Error).message).toContain("earlier month");
-	expect((result as Error).message).not.toContain(deletionGuidance);
+	await expectNoDeletionGuidance("next export after the last published one");
 });
 
 it.each([
