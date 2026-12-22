@@ -24,15 +24,7 @@ import {
 	UNLOADED_JOB_ERROR,
 	VERSIONED_NODE_ERROR,
 } from "./schedule.ts";
-import {
-	cleanRecovery,
-	ExportRefusal,
-	exportStats,
-	IncompleteScan,
-	importStats,
-	repairWatermark,
-	restoreSnapshot,
-} from "./snapshot.ts";
+import { cleanRecovery, ExportRefusal, exportStats, IncompleteScan, importStats, restoreSnapshot } from "./snapshot.ts";
 import { reportSubagents } from "./subagents.ts";
 import { refusalTrailer, SYNC_ERROR_PREFIX, syncUsage } from "./sync.ts";
 
@@ -52,7 +44,6 @@ const USAGE =
 	"usage: export --agent-dir DIR --output OUT [--sessions-dir DIR] [--harness pi,claude,codex,opencode] " +
 	"[--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE] [--replace-harnesses] | import --agent-dir DIR --input REPO | " +
 	"restore --agent-dir DIR --input SRC --output OUT | " +
-	"repair-watermark --agent-dir DIR --output OUT --expected-manifest MS --expected-sidecar MS --confirm-never-published | " +
 	"clean-recovery --agent-dir DIR --output OUT | subagents [--agent-dir DIR] [--sessions-dir DIR] | " +
 	"sync [--harness pi,claude,codex,opencode] [--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE] | " +
 	"schedule install [--harness pi,claude,codex,opencode] [--node PATH] | schedule refresh | schedule run | schedule status | schedule reset\n" +
@@ -71,14 +62,7 @@ const USAGE =
 	"so if one exported later and the manifest is then lost or restored, an export can omit the unbounded " +
 	"warning while viewers holding that later snapshot reject it as older; when an earlier export's manifest is " +
 	"corrupt, denied or missing and no recorded watermark survives either, it publishes by the wall clock with a " +
-	"warning (a first export does not warn)\n" +
-	"  repair-watermark: confirm the higher timestamp was never published. A restored older manifest looks " +
-	"identical; if the assertion is false, viewers that saw the later generation stop advancing.";
-const REPAIR_USAGE =
-	"usage: node <artifact> repair-watermark --agent-dir DIR --output OUT --expected-manifest MS " +
-	"--expected-sidecar MS --confirm-never-published\n" +
-	"Assert that the higher timestamp was never published. A restored older manifest looks identical; " +
-	"if this assertion is false, viewers that saw the later generation stop advancing.";
+	"warning (a first export does not warn)";
 const FLAGS = [
 	"--agent-dir",
 	"--output",
@@ -88,11 +72,7 @@ const FLAGS = [
 	"--claude-dir",
 	"--codex-dir",
 	"--opencode-db",
-	"--expected-manifest",
-	"--expected-sidecar",
 ];
-/** Flags without a value. */
-const SWITCHES = ["--replace-harnesses", "--confirm-never-published"];
 /** The only flags the read-only `subagents` report accepts. */
 const SUBAGENTS_FLAGS = ["--agent-dir", "--sessions-dir"];
 /** Flags that only an export accepts. */
@@ -191,48 +171,23 @@ export async function main(homeDir?: string, installRun?: (command: string, args
 		throw new Error(USAGE);
 	}
 	const options = new Map<string, string>();
-	const usage = command === "repair-watermark" ? REPAIR_USAGE : USAGE;
 	for (let i = 0; i < args.length; i++) {
 		const flag = args[i];
-		if (!flag || options.has(flag)) throw new Error(usage);
-		if (
-			command !== "repair-watermark" &&
-			["--expected-manifest", "--expected-sidecar", "--confirm-never-published"].includes(flag)
-		)
-			throw new Error(USAGE);
+		if (!flag || options.has(flag)) throw new Error(USAGE);
 		if (command === "subagents" && !SUBAGENTS_FLAGS.includes(flag))
 			throw new Error(`usage: flag '${flag}' is not valid for subagents; valid flags: ${SUBAGENTS_FLAGS.join(", ")}`);
-		if (SWITCHES.includes(flag)) {
+		if (flag === "--replace-harnesses") {
 			options.set(flag, "");
 			continue;
 		}
 		const value = args[++i];
-		if (!value || value.startsWith("--") || !FLAGS.includes(flag)) throw new Error(usage);
+		if (!value || value.startsWith("--") || !FLAGS.includes(flag)) throw new Error(USAGE);
 		options.set(flag, value);
 	}
 	const dir = resolve(options.get("--agent-dir") ?? agentDir());
 	const output = options.get("--output");
 	const input = options.get("--input");
-	if (command === "repair-watermark") {
-		const manifest = options.get("--expected-manifest");
-		const sidecar = options.get("--expected-sidecar");
-		if (
-			options.size !== 5 ||
-			!options.has("--confirm-never-published") ||
-			!options.has("--agent-dir") ||
-			!output ||
-			!manifest ||
-			!sidecar ||
-			!/^\d+$/.test(manifest) ||
-			!/^\d+$/.test(sidecar) ||
-			!Number.isSafeInteger(Number(manifest)) ||
-			!Number.isSafeInteger(Number(sidecar))
-		)
-			throw new Error(REPAIR_USAGE);
-		const result = await repairWatermark(dir, resolve(output), Number(manifest), Number(sidecar));
-		console.log(JSON.stringify(result));
-		for (const warning of result.warnings) console.error(oneLine(warning));
-	} else if (command === "subagents") {
+	if (command === "subagents") {
 		const result = await reportSubagents(resolve(options.get("--sessions-dir") ?? sessionsDir(dir)));
 		console.log(JSON.stringify(result));
 	} else if (command === "export" && output !== undefined && input === undefined) {

@@ -1,6 +1,5 @@
 import {
 	chmodSync,
-	existsSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
@@ -14,7 +13,7 @@ import { readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { decodeShard, exportStats, importStats, readGlobal, repairWatermark } from "../../src/stats/snapshot.ts";
+import { exportStats, importStats } from "../../src/stats/snapshot.ts";
 import {
 	assistantLine,
 	denyPathOnRead,
@@ -63,59 +62,8 @@ async function deny(path: string): Promise<void> {
 	vi.mocked(readFile).mockImplementation(denyPathOnRead(actual.readFile, path));
 }
 
-it("repairs only the sidecar after a failed manifest rename and preserves sealed history", async () => {
-	const viewer = join(root, "viewer");
-	const october = Date.parse("2026-10-15T12:00:00Z");
-	sessionFile(join(agent, "sessions", "fixture.jsonl"), {
-		startMs: october,
-		lines: [assistantLine({ ms: october, provider: "fixture", model: "fixture", input: 7 })],
-	});
-	const published = await exportStats(agent, out);
-	const firstManifest = manifestOf(published.snapshotDir);
-	const sealedRef = firstManifest.shards.find((ref) => ref.month === "2026-10");
-	if (!sealedRef) throw new Error("missing sealed synthetic shard");
-	const sealedBytes = readFileSync(join(published.snapshotDir, sealedRef.file));
-	const sealedRows = decodeShard(sealedBytes, firstManifest, sealedRef.month).events;
-	expect(sealedRows).toHaveLength(1);
-	expect(await importStats(viewer, out)).toMatchObject({ imported: 1, problems: [] });
-	const manifestPath = join(published.snapshotDir, "manifest.json");
-	const watermarkPath = outboxWatermarkPath(agent, published.snapshotDir);
-	const manifest = readFileSync(manifestPath);
-	const files = readdirSync(published.snapshotDir).map(
-		(name) => [name, readFileSync(join(published.snapshotDir, name))] as const,
-	);
-	const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-	vi.mocked(Date.now).mockReturnValue(FAR);
-	vi.mocked(rename).mockImplementation(async (from, to) => {
-		if (to === manifestPath) throw new Error("manifest rename failed");
-		await actual.rename(from, to);
-	});
-	await expect(exportStats(agent, out)).rejects.toThrow("manifest rename failed");
-	vi.mocked(rename).mockRestore();
-	vi.mocked(Date.now).mockReturnValue(Date.parse("2026-12-01T12:00:00Z"));
-	const before = readdirSync(published.snapshotDir).map(
-		(name) => [name, readFileSync(join(published.snapshotDir, name))] as const,
-	);
-	await repairWatermark(agent, out, AHEAD, FAR);
-	expect(readFileSync(manifestPath)).toEqual(manifest);
-	for (const [name, bytes] of before) expect(readFileSync(join(published.snapshotDir, name))).toEqual(bytes);
-	expect(JSON.parse(readFileSync(watermarkPath, "utf8"))).toEqual({ version: 1, exportedAt: AHEAD });
-	rmSync(join(agent, "sessions", "fixture.jsonl"));
-	await exportStats(agent, out);
-	const shard = files.find(([name]) => name === sealedRef.file);
-	if (!shard) throw new Error("missing synthetic shard");
-	expect(readFileSync(join(published.snapshotDir, shard[0]))).toEqual(shard[1]);
-	const repairedManifest = manifestOf(published.snapshotDir);
-	expect(repairedManifest.shards).toContainEqual(sealedRef);
-	expect(
-		decodeShard(readFileSync(join(published.snapshotDir, sealedRef.file)), repairedManifest, sealedRef.month).events,
-	).toEqual(sealedRows);
-	expect(await importStats(viewer, out)).toMatchObject({ imported: 1, problems: [] });
-	const cached = await readGlobal(viewer);
-	expect(cached.machines[published.machineId]?.manifest.exportedAt).toBe(repairedManifest.exportedAt);
-	expect(repairedManifest.exportedAt).toBeGreaterThan(firstManifest.exportedAt);
-	expect(cached.machines[published.machineId]?.wire).toContain(sealedBytes.toString("base64"));
-});
+const deletionGuidance =
+	"If that export never published, fix the clock, make sure no export is running, delete this file, and retry.";
 
 it("refuses a symlinked outbox bookkeeping directory without changing it", async () => {
 	const published = await exportStats(agent, out);
@@ -126,114 +74,9 @@ it("refuses a symlinked outbox bookkeeping directory without changing it", async
 	renameSync(directory, moved);
 	chmodSync(moved, 0o755);
 	symlinkSync(moved, directory, "dir");
-	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("not a directory owned by this user");
+	await expect(exportStats(agent, out)).rejects.toThrow("not a directory owned by this user");
 	expect(statSync(moved).mode & 0o777).toBe(0o755);
 	expect(JSON.parse(readFileSync(watermark, "utf8")).exportedAt).toBe(FAR);
-});
-
-it("refuses stale expectations, lock contention, damaged history and a blocking manifest", async () => {
-	const published = await exportStats(agent, out);
-	const watermark = outboxWatermarkPath(agent, published.snapshotDir);
-	writeFileSync(watermark, JSON.stringify({ version: 1, exportedAt: FAR }));
-	await expect(repairWatermark(agent, out, AHEAD - 1, FAR)).rejects.toThrow("do not match");
-	await expect(repairWatermark(agent, out, AHEAD, FAR - 1)).rejects.toThrow("do not match");
-	mkdirSync(join(published.snapshotDir, ".export.lock"));
-	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow();
-	rmSync(join(published.snapshotDir, ".export.lock"), { recursive: true });
-	const manifest = join(published.snapshotDir, "manifest.json");
-	const original = readFileSync(manifest);
-	writeFileSync(manifest, "broken");
-	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("complete same-machine");
-	await expect(exportStats(agent, out)).rejects.toThrow("No safe sidecar-only repair is available");
-	await expect(exportStats(agent, out)).rejects.not.toThrow("node <artifact> repair-watermark");
-	writeFileSync(manifest, original);
-	const shard = readdirSync(published.snapshotDir).find((name) => name.endsWith(".json.gz"));
-	if (!shard) throw new Error("missing synthetic shard");
-	const shardPath = join(published.snapshotDir, shard);
-	const shardBytes = readFileSync(shardPath);
-	rmSync(shardPath);
-	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("complete same-machine");
-	await expect(exportStats(agent, out)).rejects.toThrow("No safe sidecar-only repair is available");
-	await expect(exportStats(agent, out)).rejects.not.toThrow("node <artifact> repair-watermark");
-	writeFileSync(shardPath, shardBytes);
-	vi.mocked(Date.now).mockReturnValue(WALL - 400 * 24 * 60 * 60 * 1000);
-	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("cannot safely unblock");
-	await expect(exportStats(agent, out)).rejects.toThrow("No safe sidecar-only repair is available");
-	await expect(exportStats(agent, out)).rejects.not.toThrow("node <artifact> repair-watermark");
-	expect(JSON.parse(readFileSync(watermark, "utf8")).exportedAt).toBe(FAR);
-});
-
-it("rejects invalid sidecars, unrelated blocks and missing snapshots", async () => {
-	const published = await exportStats(agent, out);
-	const watermark = outboxWatermarkPath(agent, published.snapshotDir);
-	const manifestPath = join(published.snapshotDir, "manifest.json");
-	const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-	const absent = join(out, "absent");
-	await expect(repairWatermark(agent, absent, AHEAD, FAR)).rejects.toThrow();
-	expect(existsSync(absent)).toBe(false);
-	for (const value of [
-		{ version: 2, exportedAt: FAR },
-		{ version: 1, exportedAt: "bad" },
-		{ version: 1, exportedAt: 253402300800000 },
-		{ version: 1, exportedAt: FAR, extra: true },
-	]) {
-		writeFileSync(watermark, JSON.stringify(value));
-		await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow();
-	}
-	for (const sidecar of [AHEAD, AHEAD - 1, AHEAD + 1000]) {
-		writeFileSync(watermark, JSON.stringify({ version: 1, exportedAt: sidecar }));
-		await expect(repairWatermark(agent, out, AHEAD, sidecar)).rejects.toThrow("cannot safely unblock");
-	}
-	writeFileSync(watermark, JSON.stringify({ version: 1, exportedAt: FAR }));
-	manifest.machineId = "00000000-0000-4000-8000-000000000000";
-	writeFileSync(manifestPath, JSON.stringify(manifest));
-	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("complete same-machine");
-	await expect(exportStats(agent, out)).rejects.toThrow("No safe sidecar-only repair is available");
-	rmSync(manifestPath);
-	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("complete same-machine");
-	await expect(exportStats(agent, out)).rejects.toThrow("No safe sidecar-only repair is available");
-	await expect(exportStats(agent, out)).rejects.not.toThrow("node <artifact> repair-watermark");
-});
-
-it("refuses a fractional manifest watermark without suggesting repair", async () => {
-	const published = await exportStats(agent, out);
-	const watermark = outboxWatermarkPath(agent, published.snapshotDir);
-	const path = join(published.snapshotDir, "manifest.json");
-	const manifest = manifestOf(published.snapshotDir);
-	manifest.exportedAt = AHEAD + 0.5;
-	writeFileSync(path, JSON.stringify(manifest));
-	writeFileSync(watermark, JSON.stringify({ version: 1, exportedAt: FAR }));
-	await expect(exportStats(agent, out)).rejects.toThrow("No safe sidecar-only repair is available");
-	await expect(exportStats(agent, out)).rejects.not.toThrow("node <artifact> repair-watermark");
-	await expect(repairWatermark(agent, out, manifest.exportedAt, FAR)).rejects.toThrow("cannot safely unblock");
-	expect(JSON.parse(readFileSync(watermark, "utf8")).exportedAt).toBe(FAR);
-});
-
-it("repairs a sidecar that alone exhausts the ISO timestamp range", async () => {
-	const published = await exportStats(agent, out);
-	const watermark = outboxWatermarkPath(agent, published.snapshotDir);
-	const last = 253402300799999;
-	writeFileSync(watermark, JSON.stringify({ version: 1, exportedAt: last }));
-	vi.mocked(Date.now).mockReturnValue(last - 1000);
-	await repairWatermark(agent, out, AHEAD, last);
-	expect(JSON.parse(readFileSync(watermark, "utf8")).exportedAt).toBe(AHEAD);
-});
-
-it("refuses when the manifest still forces a later month or exceeds the ISO limit", async () => {
-	const published = await exportStats(agent, out);
-	const watermark = outboxWatermarkPath(agent, published.snapshotDir);
-	writeFileSync(watermark, JSON.stringify({ version: 1, exportedAt: FAR }));
-	vi.mocked(Date.now).mockReturnValue(Date.parse("2026-10-31T23:59:59Z"));
-	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("cannot safely unblock");
-	await expect(exportStats(agent, out)).rejects.toThrow("No safe sidecar-only repair is available");
-	await expect(exportStats(agent, out)).rejects.not.toThrow("node <artifact> repair-watermark");
-	const path = join(published.snapshotDir, "manifest.json");
-	const manifest = JSON.parse(readFileSync(path, "utf8"));
-	manifest.exportedAt = 253402300799999;
-	writeFileSync(path, JSON.stringify(manifest));
-	writeFileSync(watermark, JSON.stringify({ version: 1, exportedAt: 253402300799999 }));
-	vi.mocked(Date.now).mockReturnValue(253402300799999);
-	await expect(repairWatermark(agent, out, 253402300799999, 253402300799999)).rejects.toThrow();
 });
 
 it("records the published exportedAt beside the outbox bookkeeping", async () => {
@@ -293,14 +136,117 @@ it("refuses a recorded watermark more than 366 days ahead, naming its file", asy
 			),
 		),
 	});
-	await expect(exportStats(agent, out)).rejects.toThrow(
-		`node <artifact> repair-watermark --agent-dir DIR --output OUT --expected-manifest ${AHEAD} --expected-sidecar ${FAR}`,
-	);
-	await expect(exportStats(agent, out)).rejects.toThrow("--confirm-never-published");
-	await expect(exportStats(agent, out)).rejects.toThrow("viewers that saw the later generation stop advancing");
-	await expect(exportStats(agent, out)).rejects.toThrow("Otherwise do not repair it");
+	await expect(exportStats(agent, out)).rejects.toThrow(deletionGuidance);
 	expect(manifestOf(published.snapshotDir).exportedAt).toBe(AHEAD);
 });
+
+const NEXT_MONTH = Date.parse("2026-12-01T12:00:00Z");
+
+async function expectNoDeletionGuidance(refusal: string, context?: string): Promise<void> {
+	const result = await exportStats(agent, out).catch((error: unknown) => error);
+	expect(result, context).toBeInstanceOf(Error);
+	expect((result as Error).message, context).toContain(refusal);
+	expect((result as Error).message, context).not.toContain(deletionGuidance);
+}
+
+it.each([FAR, NEXT_MONTH])(
+	"recovers from an unpublished watermark of %i with a fractional manifest instant",
+	async (bound) => {
+		const { snapshotDir } = await exportStats(agent, out);
+		const manifestPath = join(snapshotDir, "manifest.json");
+		const manifest = manifestOf(snapshotDir);
+		writeFileSync(manifestPath, JSON.stringify({ ...manifest, exportedAt: AHEAD + 0.5 }));
+		const path = outboxWatermarkPath(agent, snapshotDir);
+		writeFileSync(path, JSON.stringify({ version: 1, exportedAt: bound }));
+		await expect(exportStats(agent, out)).rejects.toThrow(deletionGuidance);
+
+		rmSync(path);
+		await exportStats(agent, out);
+		expect(manifestOf(snapshotDir).exportedAt).toBe(AHEAD + 1);
+		expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ version: 1, exportedAt: AHEAD + 1 });
+	},
+);
+
+it.each([FAR, NEXT_MONTH])(
+	"withholds deletion guidance when the publication bound is %i and history is damaged",
+	async (bound) => {
+		const published = await exportStats(agent, out);
+		const manifest = manifestOf(published.snapshotDir);
+		const shard = manifest.shards[0];
+		if (!shard) throw new Error("missing synthetic shard");
+		const manifestPath = join(published.snapshotDir, "manifest.json");
+		const path = outboxWatermarkPath(agent, published.snapshotDir);
+		writeFileSync(path, JSON.stringify({ version: 1, exportedAt: bound }));
+		const refusal = bound === FAR ? "more than 366 days ahead" : "earlier month";
+		for (const damage of ["foreign", "shard", "denied", "missing"]) {
+			if (damage === "foreign")
+				writeFileSync(
+					manifestPath,
+					JSON.stringify({ ...manifest, machineId: "00000000-0000-4000-8000-000000000000", shards: [] }),
+				);
+			if (damage === "shard") {
+				writeFileSync(manifestPath, JSON.stringify(manifest));
+				rmSync(join(published.snapshotDir, shard.file));
+			}
+			if (damage === "denied") await deny(manifestPath);
+			if (damage === "missing") {
+				vi.mocked(readFile).mockRestore();
+				rmSync(manifestPath);
+			}
+			await expectNoDeletionGuidance(refusal, damage);
+		}
+	},
+);
+
+it("names a later-month sidecar and only suggests deletion when it is later than the intact manifest", async () => {
+	const published = await exportStats(agent, out);
+	const path = outboxWatermarkPath(agent, published.snapshotDir);
+	writeFileSync(path, JSON.stringify({ version: 1, exportedAt: NEXT_MONTH }));
+	const refused = exportStats(agent, out);
+	await expect(refused).rejects.toThrow("next export after the recorded bound");
+	await expect(refused).rejects.toThrow(
+		`Recorded usage publication watermark: ${JSON.stringify(path)}. ${deletionGuidance}`,
+	);
+	vi.mocked(Date.now).mockReturnValue(NEXT_MONTH);
+	await exportStats(agent, out);
+	vi.mocked(Date.now).mockReturnValue(AHEAD);
+	await expectNoDeletionGuidance("next export after the last published one");
+});
+
+it.each([
+	{
+		manifestAt: NEXT_MONTH,
+		bound: NEXT_MONTH + 1,
+		sidecarRefusal: "next export after the recorded bound",
+		manifestRefusal: "next export after the last published one",
+	},
+	{
+		manifestAt: NEXT_MONTH,
+		bound: FAR,
+		sidecarRefusal: "Recorded usage publication watermark exportedAt",
+		manifestRefusal: "next export after the last published one",
+	},
+	{
+		manifestAt: FAR,
+		bound: FAR + 1,
+		sidecarRefusal: "Recorded usage publication watermark exportedAt",
+		manifestRefusal: "Published usage manifest exportedAt",
+	},
+])(
+	"withholds deletion guidance when the intact manifest at $manifestAt would still block export with bound $bound",
+	async ({ manifestAt, bound, sidecarRefusal, manifestRefusal }) => {
+		await exportStats(agent, out);
+		vi.mocked(Date.now).mockReturnValue(manifestAt);
+		const { snapshotDir } = await exportStats(agent, out);
+		const path = outboxWatermarkPath(agent, snapshotDir);
+		writeFileSync(path, JSON.stringify({ version: 1, exportedAt: bound }));
+		vi.mocked(Date.now).mockReturnValue(AHEAD);
+		await expectNoDeletionGuidance(sidecarRefusal);
+		rmSync(path);
+		await expectNoDeletionGuidance(manifestRefusal);
+		expect(manifestOf(snapshotDir).exportedAt).toBe(manifestAt);
+	},
+);
 
 it.each([
 	{ label: "not JSON", contents: "corrupt" },
@@ -359,9 +305,12 @@ it("leaves an unpublished exportedAt recorded if manifest rename fails, refusing
 	vi.mocked(Date.now).mockReturnValue(AHEAD);
 	await expect(exportStats(agent, out, undefined, { replaceHarnesses: true })).rejects.toMatchObject({
 		refusal: "watermark-ahead",
-		message: expect.stringMatching(/^Recorded usage publication watermark exportedAt /),
+		message: expect.stringContaining(deletionGuidance),
 	});
 	expect(manifestOf(published.snapshotDir).exportedAt).toBe(AHEAD);
+	rmSync(watermarkPath);
+	await exportStats(agent, out);
+	expect(manifestOf(published.snapshotDir).exportedAt).toBe(AHEAD + 1);
 });
 
 it.each(["corrupt", "restored"] as const)(
