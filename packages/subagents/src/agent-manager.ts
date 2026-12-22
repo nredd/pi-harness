@@ -645,7 +645,7 @@ interface SpawnOptions {
 interface ResumeOptions {
 	/**
 	 * The Agent tool call launching this run. Assigned only once the resume is
-	 * admitted, so a refused one leaves the previous run's id intact. Passing the
+	 * admitted, so a refused one leaves the previous run's id intact. Passing
 	 * `null` clears it (a mention-resume has no call); `undefined` or omission
 	 * keeps the current id.
 	 */
