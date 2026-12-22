@@ -43,11 +43,15 @@ interface Live {
 	finish: (owner: symbol, reason: InspectorCloseReason) => void;
 }
 
-const normalize = (report: InspectorReport): Required<InspectorReport> => ({
+const normalize = (report: InspectorReport): InspectorState["report"] => ({
 	title: report.title,
 	body: report.body,
 	copyText: report.copyText ?? report.body,
+	tabs: report.tabs ?? [],
 });
+
+const validTabs = (value: unknown): value is NonNullable<InspectorReport["tabs"]> =>
+	Array.isArray(value) && value.every((tab) => tab && typeof tab.label === "string" && typeof tab.body === "string");
 
 const isPayload = (value: unknown): value is InspectorOpenPayload => {
 	const p = value as Partial<InspectorOpenPayload> | null;
@@ -58,6 +62,7 @@ const isPayload = (value: unknown): value is InspectorOpenPayload => {
 		typeof p.title === "string" &&
 		typeof p.body === "string" &&
 		(p.copyText === undefined || typeof p.copyText === "string") &&
+		(p.tabs === undefined || validTabs(p.tabs)) &&
 		typeof p.claim === "function"
 	);
 };
@@ -114,7 +119,8 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 					typeof next !== "object" ||
 					("title" in next && typeof next.title !== "string") ||
 					("body" in next && typeof next.body !== "string") ||
-					("copyText" in next && typeof next.copyText !== "string")
+					("copyText" in next && typeof next.copyText !== "string") ||
+					("tabs" in next && !validTabs(next.tabs))
 				)
 					return;
 				const merged = { ...current.state.report };
@@ -125,6 +131,7 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 					merged.body = next.body;
 				}
 				if (next.copyText !== undefined) merged.copyText = next.copyText;
+				if (next.tabs !== undefined) merged.tabs = next.tabs;
 				current.state.report = merged;
 				current.requestRender?.();
 			},

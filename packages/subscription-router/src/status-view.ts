@@ -15,17 +15,25 @@ export function quotaBar(percent: number): string {
 }
 
 /** Present snapshots as provider and quota-window rows, retaining status and reset information. */
-export function providerRows(snapshots: readonly UsageSnapshot[]): string[] {
+export function providerRows(snapshots: readonly UsageSnapshot[], now?: number): string[] {
 	if (!snapshots.length) return ["No cached provider usage. Use /router refresh."];
 	return snapshots.flatMap((snapshot) => [
 		`${snapshot.provider}  ·  ${snapshot.status}`,
 		...snapshot.windows.map(
 			(window) =>
-				`  ${window.name}  ${quotaBar(window.usedPercent)}${window.resetAt === undefined ? "  reset unknown" : `  resets ${new Date(window.resetAt).toISOString().replace(/\.\d{3}Z$/, "Z")}`}`,
+				`  ${window.name}  ${quotaBar(window.usedPercent)}${window.resetAt === undefined ? "  reset unknown" : now === undefined ? `  resets ${new Date(window.resetAt).toISOString().replace(/\.\d{3}Z$/, "Z")}` : `  · ${relativeReset(window.resetAt, now)}`}`,
 		),
 		...(snapshot.windows.length ? [] : ["  No measured quota windows"]),
 		...(snapshot.message ? [`  ${snapshot.message}`] : []),
 	]);
+}
+
+/** Round a reset duration up so the display never promises an early reset. */
+export function relativeReset(resetAt: number, now: number): string {
+	const minutes = Math.max(0, Math.ceil((resetAt - now) / 60_000));
+	if (minutes < 60) return `in ${minutes}m`;
+	if (minutes < 24 * 60) return `in ${Math.ceil(minutes / 60)}h`;
+	return `in ${Math.ceil(minutes / (24 * 60))}d`;
 }
 
 /** Apply the host theme to headings while leaving report contents selectable and copyable as plain text. */

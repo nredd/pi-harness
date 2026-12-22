@@ -1,7 +1,7 @@
 import { fauxAssistantMessage, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { register } from "../../../session-kit/src/inspector/index.ts";
 import { registerCollector } from "../../src/collectors.ts";
 import { ProviderDenialLatch } from "../../src/exhaustion.ts";
@@ -33,12 +33,13 @@ for (const shared of [true, false]) {
 				chain: ["sample-a", "sample-b", "sample-c"].map((provider) => ({ provider, id: "model" })),
 			},
 		];
+		const copy = vi.fn().mockResolvedValue(undefined);
 		const host = await createInteractiveHarness({
 			cwd: root,
 			columns: 80,
 			fauxProvider: faux,
 			extensionFactories: [
-				...(shared ? [register] : []),
+				...(shared ? [(pi) => register(pi, copy)] : []),
 				createSubscriptionRouter({ config: { ok: true, profiles }, usage, tracker, now: clock.now }),
 			],
 		});
@@ -63,11 +64,31 @@ for (const shared of [true, false]) {
 			expect(screen80).toContain("PROVIDERS");
 			expect(screen80).toContain("sample-a");
 			expect(screen80).toContain("42%");
+			expect(screen80).toContain("in 1h");
+			expect(screen80).toContain("Providers");
+			expect(screen80).toContain("Forecast");
+			expect(screen80).toContain("Decisions");
 			expect(screen80).toContain("DENIALS & COOLDOWNS");
 			console.log(`ROUTER_${shared ? "SHARED" : "STANDALONE"}_80\n${screen80}`);
 			host.resize(40, 40);
 			await host.settle();
 			console.log(`ROUTER_${shared ? "SHARED" : "STANDALONE"}_40\n${host.viewport().join("\n")}`);
+			host.input("\t");
+			await host.settle();
+			expect(host.viewport().join("\n")).toContain("THIS SESSION");
+			console.log(`ROUTER_${shared ? "SHARED" : "STANDALONE"}_FORECAST_40\n${host.viewport().join("\n")}`);
+			host.input("\t");
+			await host.settle();
+			expect(host.viewport().join("\n")).toContain("LAST DECISIONS");
+			console.log(`ROUTER_${shared ? "SHARED" : "STANDALONE"}_DECISIONS_40\n${host.viewport().join("\n")}`);
+			if (shared) {
+				host.input("y");
+				await vi.waitFor(() => expect(copy).toHaveBeenCalledOnce());
+				const copied = copy.mock.calls[0]?.[0] as string;
+				expect(copied).toContain("2030-01-01T01:00:00Z");
+				expect(copied).toContain("PROFILE FORECASTS");
+				expect(copied).toContain("LAST DECISIONS");
+			}
 			host.input("\x1b");
 			await pending;
 			await host.settle();

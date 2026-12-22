@@ -4,12 +4,19 @@
  */
 
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { type Component, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import {
+	type Component,
+	Key,
+	matchesKey,
+	truncateToWidth,
+	visibleWidth,
+	wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
 import type { InspectorReport } from "../inspector-client.ts";
 
 /** Mutable report shared between the listener (update/replace) and the mounted view. */
 export interface InspectorState {
-	report: Required<InspectorReport>;
+	report: Omit<InspectorReport, "copyText"> & { copyText: string };
 }
 
 /** Configuration and host callbacks for constructing an {@link InspectorView}. */
@@ -30,6 +37,7 @@ const MIN_WIDTH = 20;
 /** Scrollable TUI overlay component that renders transient inspector reports without writing to the transcript. */
 export class InspectorView implements Component {
 	private scroll = 0;
+	private tab = 0;
 	private total = 0;
 	private visible = 1;
 	private flash = "";
@@ -45,6 +53,7 @@ export class InspectorView implements Component {
 	/** Reset scroll position and footer flash state when a repeated open replaces the active report. */
 	reset(): void {
 		this.scroll = 0;
+		this.tab = 0;
 		this.flash = "";
 		this.copying++;
 	}
@@ -65,9 +74,11 @@ export class InspectorView implements Component {
 		const tight = outer < MIN_WIDTH;
 		const prefixWidth = outer >= 4 ? 2 : 0;
 		const inner = tight ? outer - prefixWidth : outer - 4;
-		const { title, body } = this.o.state.report;
-		this.visible = Math.max(1, this.o.rows() - CHROME_ROWS);
-		const wrapped = body.split("\n").flatMap((line) => (line === "" ? [""] : wrapTextWithAnsi(line, inner)));
+		const { title, body, tabs = [] } = this.o.state.report;
+		this.tab = Math.min(this.tab, Math.max(0, tabs.length - 1));
+		const activeBody = tabs[this.tab]?.body ?? body;
+		this.visible = Math.max(1, this.o.rows() - CHROME_ROWS - (tabs.length ? 1 : 0));
+		const wrapped = activeBody.split("\n").flatMap((line) => (line === "" ? [""] : wrapTextWithAnsi(line, inner)));
 		this.total = wrapped.length;
 		const maxScroll = Math.max(0, wrapped.length - this.visible);
 		this.scroll = Math.min(this.scroll, maxScroll);
@@ -83,10 +94,21 @@ export class InspectorView implements Component {
 				})();
 		const prefix = prefixWidth > 0 ? `${border("│")} ` : "";
 		const rows = [top];
+		if (tabs.length) {
+			const tabRow = tabs
+				.map((tab, i) =>
+					i === this.tab ? this.o.theme.bg("selectedBg", this.o.theme.bold(` ${tab.label} `)) : ` ${tab.label} `,
+				)
+				.join(" ");
+			rows.push(`${prefix}${truncateToWidth(tabRow, inner)}`);
+		}
 		for (const line of shown) rows.push(`${prefix}${truncateToWidth(line, inner)}`);
 		const position = maxScroll > 0 ? ` [${this.scroll + 1}-${this.scroll + shown.length}/${wrapped.length}]` : "";
 		const hint =
-			this.flash || (tight ? `q close${position}` : `Esc/q close · ↑↓ PgUp/PgDn Home/End scroll · y copy${position}`);
+			this.flash ||
+			(tight
+				? `q close${position}`
+				: `${tabs.length ? "Tab switch · " : ""}Esc/q close · ↑↓ PgUp/PgDn Home/End scroll · y copy${position}`);
 		const bottom = tight ? border(truncateToWidth(hint, outer)) : border(`╰─ ${truncateToWidth(hint, outer - 6)} ─╯`);
 		rows.push(bottom);
 		return rows;
@@ -107,7 +129,12 @@ export class InspectorView implements Component {
 				this.o.requestRender();
 			}
 		};
-		if (matchesKey(data, "up") || data === "k") to(this.scroll - 1);
+		const tabs = this.o.state.report.tabs ?? [];
+		if (tabs.length && (matchesKey(data, Key.tab) || matchesKey(data, Key.shift("tab")))) {
+			this.tab = (this.tab + (matchesKey(data, Key.shift("tab")) ? tabs.length - 1 : 1)) % tabs.length;
+			this.scroll = 0;
+			this.o.requestRender();
+		} else if (matchesKey(data, "up") || data === "k") to(this.scroll - 1);
 		else if (matchesKey(data, "down") || data === "j") to(this.scroll + 1);
 		else if (matchesKey(data, "pageUp")) to(this.scroll - this.visible);
 		else if (matchesKey(data, "pageDown")) to(this.scroll + this.visible);

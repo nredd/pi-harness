@@ -135,6 +135,8 @@ test("/router status: inspector is transient, survives resize, never persisted, 
 		await new Promise((resolve) => setTimeout(resolve, 100));
 		await t.host.settle();
 		expect(t.screen()).toContain("spike-a");
+		t.host.input("\t");
+		await t.host.settle();
 		expect(t.screen()).toContain("router/spike");
 		t.host.resize(90, 30);
 		await t.host.settle();
@@ -367,6 +369,8 @@ test("router:decision appendEntry: session-only custom entry, no row, no request
 		await t.host.settle();
 		expect(t.screen()).not.toContain("router:decision");
 		await t.host.submit("/router status");
+		t.host.input("\t");
+		await t.host.settle();
 		expect(t.screen()).toContain("spike-a/sonnet-a");
 	} finally {
 		await t.host.dispose();

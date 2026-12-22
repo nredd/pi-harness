@@ -850,7 +850,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				if (handle && reportEpochs.get(session) !== epoch) return;
 				const env = routeEnv(ctx, declarations);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
-				const sections: RouterSection[] = [{ title: "PROVIDERS", lines: providerRows(snapshots) }];
+				const sections: RouterSection[] = [{ title: "PROVIDERS", lines: providerRows(snapshots, now()) }];
 				// A subscription that states no limit: what the ledger learned from its refusals, or only what it was sent.
 				const subOAuth = subscriptionOAuthProviders(ctx.modelRegistry);
 				const learning = new Map<string, string>();
@@ -940,7 +940,38 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				});
 				const body = lines.join("\n");
 				const presentation =
-					ctx.mode === "tui" ? renderRouterSections(ctx.ui.theme, sections) : { body, copyText: body };
+					ctx.mode === "tui"
+						? {
+								...renderRouterSections(ctx.ui.theme, sections),
+								copyText: renderRouterSections(ctx.ui.theme, [
+									{ title: "PROVIDERS", lines: providerRows(snapshots) },
+									...sections.slice(1),
+								]).copyText,
+								tabs: [
+									{
+										label: "Providers",
+										body: renderRouterSections(
+											ctx.ui.theme,
+											sections.filter((s) => ["PROVIDERS", "LEARNED USAGE", "DENIALS & COOLDOWNS"].includes(s.title)),
+										).body,
+									},
+									{
+										label: "Forecast",
+										body: renderRouterSections(
+											ctx.ui.theme,
+											sections.filter((s) => ["PROFILE FORECASTS", "THIS SESSION"].includes(s.title)),
+										).body,
+									},
+									{
+										label: "Decisions",
+										body: renderRouterSections(
+											ctx.ui.theme,
+											sections.filter((s) => s.title === "LAST DECISIONS"),
+										).body,
+									},
+								],
+							}
+						: { body, copyText: body };
 				finalReport = { body, level: "info" };
 				if (handle && !mountFailed) handle.update(presentation);
 				else if (!(action === "refresh" && ctx.mode === "tui")) {
