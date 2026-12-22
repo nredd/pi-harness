@@ -23,6 +23,13 @@ import { rewriteSearchQuery } from "./query-rewrite.ts";
 
 export type { ProviderAvailability } from "./gemini-search.ts";
 
+function showInspectorError(pi: ExtensionAPI, ctx: ExtensionContext, title: string, body: string): void {
+	const fallback = () => ctx.ui.notify(body, "error");
+	const handle = openInspector(pi, ctx, { title, body });
+	if (handle) handle.onFailure?.(fallback);
+	else fallback();
+}
+
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -2431,7 +2438,7 @@ export default function (pi: ExtensionAPI) {
 				} catch (err) {
 					const message = err instanceof Error ? err.message : String(err);
 					const body = `Failed to load web search config: ${message}`;
-					if (!openInspector(pi, ctx, { title: "Web search error", body })) ctx.ui.notify(body, "error");
+					showInspectorError(pi, ctx, "Web search error", body);
 					return;
 				}
 				const availableProviders = bootstrap.availableProviders;
@@ -2677,7 +2684,7 @@ export default function (pi: ExtensionAPI) {
 					closeCurator(commandCallId);
 					const message = err instanceof Error ? err.message : String(err);
 					const body = `Failed to open curator: ${message}`;
-					if (!openInspector(pi, ctx, { title: "Curator error", body })) ctx.ui.notify(body, "error");
+					showInspectorError(pi, ctx, "Curator error", body);
 				}
 			},
 		});
@@ -2700,7 +2707,7 @@ export default function (pi: ExtensionAPI) {
 					newWorkflow = arg;
 				} else {
 					const body = `Unknown option: ${arg}. Use on, off, summary-review, or auto-summary.`;
-					if (!openInspector(pi, ctx, { title: "Curator error", body })) ctx.ui.notify(body, "error");
+					showInspectorError(pi, ctx, "Curator error", body);
 					return;
 				}
 
@@ -2709,7 +2716,7 @@ export default function (pi: ExtensionAPI) {
 				} catch (err) {
 					const message = err instanceof Error ? err.message : String(err);
 					const body = `Failed to save config: ${message}`;
-					if (!openInspector(pi, ctx, { title: "Curator error", body })) ctx.ui.notify(body, "error");
+					showInspectorError(pi, ctx, "Curator error", body);
 					return;
 				}
 

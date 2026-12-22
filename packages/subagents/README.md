@@ -443,6 +443,8 @@ A failed agent whose session survived is resumable: a provider or credential err
 
 **Compact completion presentation.** When `@nredd/pi-compact-tools` answers the `pi-harness:entry-renderers:v1:query` event at session start, the parent-model `subagent-notification` message is still delivered identically (same payload, `steer`/`triggerTurn`, batching, and consumption bookkeeping) with `display: false`, and one `subagents:completion` custom entry per finished agent carries the presentation data. Its entry renderer forwards the completion into the matching visible `Agent` row (repainting it in place both live and on replay) and returns `undefined` so Pi adds no standalone row or spacer; when no visible `Agent` row exists (scheduled, cross-extension spawns, workflow, or post-compaction completions), it falls back to rendering the standalone notification block so details are never lost. Presentation entries are TUI-only (`ctx.mode === "tui"`) and active only while `compact-tools` grouping is enabled: in RPC, print/JSON, or headless (`hasUI: false`) runs, without `compact-tools`, or when `/compact-tools group off` is active, `subagent-notification` keeps `display: true` and no `subagents:completion` entries are appended.
 
+**Compaction boundary limitation.** If stock Pi compaction retains the hidden `subagent-notification` but drops both its preceding `subagents:completion` entry and the `Agent` row, the completion has no visible transcript presentation after replay. The model notice remains in the retained context. Pi does not invoke a message renderer for `display: false`, so the extension cannot render that retained message as a fallback through the public renderer API.
+
 ## Default Agent Types
 
 | Type | Tools | Model | Prompt Mode | Description |
