@@ -7,6 +7,8 @@ import { onTestFinished, test } from "vitest";
 import { planModeCompleted } from "../src/completion-tool.ts";
 import { FINALIZE_PLAN_PROMPT, RETRY_FINALIZE_PLAN_PROMPT } from "../src/finalization-request.ts";
 import planMode, {
+	BLOCK_ROWS_QUERY_EVENT,
+	type BlockRowJoinable,
 	buildPlanModePrompt,
 	completePlanArguments,
 	extractProposedPlan,
@@ -16,7 +18,7 @@ import planMode, {
 	stripProposedPlanBlocksFromMessage,
 } from "../src/plan-mode.ts";
 import { planModeQuestionAnswered } from "../src/question-tool.ts";
-import { createPlanContext, createPlanPi } from "./fixtures/support.ts";
+import { createCustomSelectorHarness, createPlanContext, createPlanPi } from "./fixtures/support.ts";
 
 test("plan-mode registers question tools, command, and safety hooks without a CLI flag", () => {
 	const mock = createPlanPi({ activeTools: ["read", "bash"] });
@@ -31,6 +33,123 @@ test("plan-mode registers question tools, command, and safety hooks without a CL
 	assert.equal(typeof mock.commands.get("plan")?.getArgumentCompletions, "function");
 	assert.ok(mock.handlers.has("tool_call"));
 	assert.ok(mock.handlers.has("before_agent_start"));
+});
+
+test("plan-mode answers BLOCK_ROWS_QUERY_EVENT for its four plan tools", () => {
+	const mock = createPlanPi({ activeTools: ["read", "bash"] });
+	planMode(mock.pi);
+
+	// Invalid payloads are ignored.
+	mock.pi.events.emit(BLOCK_ROWS_QUERY_EVENT, null);
+	mock.pi.events.emit(BLOCK_ROWS_QUERY_EVENT, { version: 2 });
+
+	const registered = new Map<string, BlockRowJoinable>();
+	mock.pi.events.emit(BLOCK_ROWS_QUERY_EVENT, {
+		version: 1,
+		register: (toolName: string, joinable: BlockRowJoinable) => registered.set(toolName, joinable),
+	});
+
+	const questionJoinable = registered.get("plan_mode_question");
+	assert.ok(questionJoinable, "expected plan_mode_question to register");
+	// Pending / awaiting user input is NOT quiet.
+	assert.equal(questionJoinable({ toolName: "plan_mode_question", isError: false }), false);
+	assert.equal(questionJoinable({ toolName: "plan_mode_question", isError: false, isPartial: true }), false);
+	assert.equal(
+		questionJoinable({
+			toolName: "plan_mode_question",
+			isError: false,
+			isPartial: true,
+			result: { details: {} },
+		}),
+		false,
+	);
+	// Answered / settled and collapsed without error IS quiet.
+	assert.equal(
+		questionJoinable({
+			toolName: "plan_mode_question",
+			isError: false,
+			isPartial: false,
+			expanded: false,
+			result: { details: { cancelled: false, answers: [] } },
+		}),
+		true,
+	);
+	// Expanded, errored, or export snapshot is NOT quiet.
+	assert.equal(
+		questionJoinable({
+			toolName: "plan_mode_question",
+			isError: false,
+			isPartial: false,
+			expanded: true,
+			result: { details: { cancelled: false, answers: [] } },
+		}),
+		false,
+	);
+	assert.equal(
+		questionJoinable({
+			toolName: "plan_mode_question",
+			isError: true,
+			isPartial: false,
+			result: { details: {} },
+		}),
+		false,
+	);
+	const questionTool = mock.tools.get("plan_mode_question");
+	const questionExportState: Record<symbol, unknown> = {};
+	questionTool?.renderCall?.(
+		{ questions: [{ header: "Scope" }] },
+		undefined as never,
+		{
+			state: questionExportState,
+			expanded: false,
+			isError: false,
+			isPartial: true,
+			executionStarted: true,
+			argsComplete: true,
+		} as never,
+	);
+	assert.equal(
+		questionJoinable({
+			toolName: "plan_mode_question",
+			isError: false,
+			isPartial: false,
+			result: { details: {} },
+			state: questionExportState,
+		}),
+		false,
+	);
+
+	for (const toolName of ["plan_mode_complete", "exit_plan_mode", "request_plan_review"]) {
+		const joinable = registered.get(toolName);
+		assert.ok(joinable, `expected ${toolName} to register`);
+		assert.equal(joinable({ toolName, isError: false }), true);
+		assert.equal(joinable({ toolName, isError: false, expanded: false }), true);
+		assert.equal(joinable({ toolName, isError: false, expanded: true }), false);
+		assert.equal(joinable({ toolName, isError: true }), false);
+	}
+
+	const completeTool = mock.tools.get("plan_mode_complete");
+	const completeExportState: Record<symbol, unknown> = {};
+	completeTool?.renderCall?.(
+		{ plan: "# Plan" },
+		undefined as never,
+		{
+			state: completeExportState,
+			expanded: false,
+			isError: false,
+			isPartial: true,
+			executionStarted: true,
+			argsComplete: true,
+		} as never,
+	);
+	assert.equal(
+		registered.get("plan_mode_complete")?.({
+			toolName: "plan_mode_complete",
+			isError: false,
+			state: completeExportState,
+		}),
+		false,
+	);
 });
 
 test("non-interactive Plan routes do not load interactive UI", async () => {
@@ -1310,6 +1429,43 @@ test("custom starts preserve a ready plan and its settled presentation", async (
 	);
 	assert.equal(context.statuses.get("plan-mode"), "plan active");
 	assert.equal((mock.entries.at(-1)?.data as { latestPlan?: string })?.latestPlan, undefined);
+});
+
+test("a newer ready chooser closes the previous presentation", async () => {
+	const mock = createPlanPi({ activeTools: ["read"] });
+	planMode(mock.pi);
+	const dialogs: ReturnType<typeof createCustomSelectorHarness>[] = [];
+	const context = createPlanContext({
+		mode: "tui",
+		hasUI: true,
+		custom: async (factory: unknown) => {
+			const dialog = createCustomSelectorHarness(factory, 80);
+			dialogs.push(dialog);
+			return dialog.resultPromise;
+		},
+	});
+	await mock.handlers.get("session_start")?.[0]?.({}, context.ctx);
+	await mock.commands.get("plan")?.handler("start", context.ctx);
+	const execute = [...mock.tools.values()].find((tool) => tool.name === "plan_mode_complete")?.execute as
+		| ((...args: unknown[]) => Promise<unknown>)
+		| undefined;
+	assert.ok(execute);
+	await execute("complete", { plan: "# Ready" }, undefined, undefined, context.ctx);
+	const waitForDialogs = async (count: number) => {
+		for (let attempt = 0; attempt < 100 && dialogs.length < count; attempt += 1) {
+			await new Promise((resolve) => setTimeout(resolve, 1));
+		}
+		assert.equal(dialogs.length, count);
+	};
+	const first = mock.commands.get("plan")?.handler("", context.ctx);
+	await waitForDialogs(1);
+	const second = mock.commands.get("plan")?.handler("", context.ctx);
+	await waitForDialogs(2);
+	assert.equal(await dialogs[0]?.resultPromise, undefined);
+	dialogs[0]?.handleInput("1");
+	dialogs[1]?.handleInput("tui.select.cancel");
+	await Promise.all([first, second]);
+	assert.equal(context.statuses.get("plan-mode"), "plan ready");
 });
 
 test("a newer Plan turn cancels stale ready presentation", async () => {

@@ -30,6 +30,32 @@ export interface WakeupOutboxOptions {
 	coalesceMs?: number;
 	onNotice?: (notice: WakeupNotice) => void;
 	canDeliver?: (sessionId: string) => boolean;
+	/** Mode-aware diagnostic sink (never writes into a live TUI); defaults to stderr when no context is bound. */
+	diagnostic?: (message: string) => void;
+}
+
+const MAX_DATE_MS = 8.64e15;
+
+function isValidTimestamp(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= MAX_DATE_MS;
+}
+
+function formatTimestamp(timestamp: number): string {
+	return new Date(timestamp).toISOString();
+}
+
+/** Describe an unvalidated enqueue payload without trusting any of its fields. */
+function describeRejected(value: unknown): string {
+	const n = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+	const field = (v: unknown) => (typeof v === "string" ? v : "<invalid>");
+	const kind =
+		n.kind === "command" || n.kind === "monitor" || n.kind === "schedule" || n.kind === "subagent"
+			? n.kind
+			: "<invalid>";
+	const timestamp = isValidTimestamp(n.timestamp) ? String(n.timestamp) : "<invalid>";
+	const priority =
+		n.priority === undefined ? "normal" : n.priority === "normal" || n.priority === "high" ? n.priority : "<invalid>";
+	return `sender=${field(n.senderId)} kind=${kind} priority=${priority} session=${field(n.sessionId)} timestamp=${timestamp}\n${field(n.content)}`;
 }
 
 /** Format one or more coalesced wakeup notices into a structured `[Message]` block. */
@@ -37,7 +63,7 @@ export function formatWakeupBatch(notices: readonly WakeupNotice[]): string {
 	return notices
 		.map((n) => {
 			const priority = n.priority ?? "normal";
-			const iso = new Date(n.timestamp).toISOString();
+			const iso = formatTimestamp(n.timestamp);
 			return `[Message] sender=${n.senderId} kind=${n.kind} priority=${priority} timestamp=${iso}\n${n.content}`;
 		})
 		.join("\n\n");
@@ -51,9 +77,23 @@ function isWakeupNotice(value: unknown): value is WakeupNotice {
 		typeof n.sessionId === "string" &&
 		typeof n.senderId === "string" &&
 		typeof n.content === "string" &&
-		typeof n.timestamp === "number" &&
+		isValidTimestamp(n.timestamp) &&
+		(n.priority === undefined || n.priority === "normal" || n.priority === "high") &&
 		(n.kind === "command" || n.kind === "monitor" || n.kind === "schedule" || n.kind === "subagent")
 	);
+}
+
+function snapshotNotice(notice: WakeupNotice): WakeupNotice {
+	const { priority, ...required } = {
+		version: notice.version,
+		sessionId: notice.sessionId,
+		senderId: notice.senderId,
+		kind: notice.kind,
+		priority: notice.priority,
+		timestamp: notice.timestamp,
+		content: notice.content,
+	} satisfies Record<keyof WakeupNotice, unknown>;
+	return { ...required, ...(priority === undefined ? {} : { priority }) };
 }
 
 /** Session-scoped reactive wakeup outbox with burst coalescing. */
@@ -62,8 +102,10 @@ export class WakeupOutbox {
 	private readonly coalesceMs: number;
 	private readonly onNotice?: (notice: WakeupNotice) => void;
 	private readonly canDeliver?: (sessionId: string) => boolean;
+	private diagnostic?: (message: string) => void;
 	private readonly queue: WakeupNotice[] = [];
 	private sessionId: string | undefined;
+	private bindingVersion = 0;
 	private inTurn = false;
 	private timer: TimerHandle | undefined;
 	private detachEvent: (() => void) | undefined;
@@ -76,35 +118,51 @@ export class WakeupOutbox {
 		this.coalesceMs = options.coalesceMs ?? DEFAULT_WAKEUP_COALESCE_MS;
 		this.onNotice = options.onNotice;
 		this.canDeliver = options.canDeliver;
+		this.diagnostic = options.diagnostic;
 	}
 
 	/** Bind the outbox to a session and begin listening on `pi-harness:wakeup:v1:enqueue`. */
+	/** Route diagnostics through a mode-aware sink once a context exists. */
+	setDiagnostic(diagnostic: (message: string) => void): void {
+		this.diagnostic = diagnostic;
+	}
+
 	bind(sessionId: string): void {
 		this.unbind();
 		this.sessionId = sessionId;
 		this.detachEvent = this.pi.events.on(WAKEUP_ENQUEUE_EVENT, (raw) => {
 			if (!this.sessionId || typeof raw !== "object" || raw === null) return;
+			const bindingVersion = this.bindingVersion;
 			const payload = raw as Partial<WakeupEnqueuePayload>;
-			if (!isWakeupNotice(payload.notice)) return;
-			if (payload.notice.sessionId !== this.sessionId) return;
+			const producerNotice = payload.notice;
+			const notice =
+				typeof producerNotice === "object" && producerNotice !== null ? snapshotNotice(producerNotice) : producerNotice;
+			if (!isWakeupNotice(notice)) {
+				// Reject before acknowledging so the producer keeps ownership, but never silently.
+				this.emitDiagnostic(
+					`pi-session-kit: wakeup notice rejected (malformed); notice follows:\n${describeRejected(notice)}`,
+				);
+				return;
+			}
+			if (notice.sessionId !== this.sessionId) return;
 			if (typeof payload.handled === "function") {
 				payload.handled();
-				this.enqueue(payload.notice);
+				this.enqueueSnapshot(notice, bindingVersion);
 			} else {
-				// Notify-only producer (e.g. subagents retaining `steer` + `subagent-notification`):
-				// fire `onNotice` for `timerCondition` cancellation without hijacking message delivery.
-				this.onNotice?.(payload.notice);
+				// Notify-only producers retain message delivery; timers still see the validated snapshot.
+				this.onNotice?.(notice);
 			}
 		});
 	}
 
-	/** Unbind from the current session, dropping queued notices and cancelling any pending timer. */
+	/** Unbind from the current session, surfacing undelivered notices and cancelling any pending timer. */
 	unbind(): void {
+		this.bindingVersion++;
 		this.detachEvent?.();
 		this.detachEvent = undefined;
 		this.timer?.cancel();
 		this.timer = undefined;
-		this.queue.length = 0;
+		if (this.queue.length > 0) this.reportUndelivered(this.queue.splice(0), "session closed or replaced");
 		this.sessionId = undefined;
 		this.inTurn = false;
 	}
@@ -122,9 +180,36 @@ export class WakeupOutbox {
 
 	/** Enqueue a notice directly (also invokes `onNotice` for schedule timerCondition cancellation). */
 	enqueue(notice: WakeupNotice): void {
-		if (!this.sessionId || notice.sessionId !== this.sessionId) return;
-		this.onNotice?.(notice);
-		this.queue.push(notice);
+		if (!this.sessionId) return;
+		const bindingVersion = this.bindingVersion;
+		const snapshot = snapshotNotice(notice);
+		if (snapshot.sessionId !== this.sessionId) return;
+		if (!isValidTimestamp(snapshot.timestamp)) {
+			this.emitDiagnostic(
+				`pi-session-kit: wakeup notice rejected (invalid timestamp); notice follows:\n${describeRejected(snapshot)}`,
+			);
+			return;
+		}
+		if (!isWakeupNotice(snapshot)) {
+			this.emitDiagnostic(
+				`pi-session-kit: wakeup notice rejected (malformed); notice follows:\n${describeRejected(snapshot)}`,
+			);
+			return;
+		}
+		this.enqueueSnapshot(snapshot, bindingVersion);
+	}
+
+	private enqueueSnapshot(snapshot: WakeupNotice, bindingVersion: number): void {
+		if (bindingVersion !== this.bindingVersion) {
+			this.reportUndelivered([snapshot], "session closed or replaced");
+			return;
+		}
+		this.onNotice?.(snapshot);
+		if (bindingVersion !== this.bindingVersion) {
+			this.reportUndelivered([snapshot], "session closed or replaced");
+			return;
+		}
+		this.queue.push(snapshot);
 		if (this.inTurn) return;
 		if (this.coalesceMs <= 0) {
 			this.flush();
@@ -144,7 +229,10 @@ export class WakeupOutbox {
 		this.timer = undefined;
 		if (this.queue.length === 0 || !this.sessionId) return;
 		const batch = this.queue.splice(0, this.queue.length);
-		if (this.canDeliver && !this.canDeliver(this.sessionId)) return;
+		if (this.canDeliver && !this.canDeliver(this.sessionId)) {
+			this.reportUndelivered(batch, "session unavailable");
+			return;
+		}
 		const highPriority = batch.some((n) => n.priority === "high");
 		try {
 			this.pi.sendMessage(
@@ -161,9 +249,28 @@ export class WakeupOutbox {
 				},
 				{ triggerTurn: true, deliverAs: "followUp" },
 			);
-		} catch {
-			// Session may have been replaced or closed while flushing.
+		} catch (error) {
+			// A throwing transport may have accepted the message before throwing: do not retry blindly.
+			let detail: string;
+			try {
+				detail = String(error);
+			} catch {
+				detail = "<unprintable>";
+			}
+			this.reportUndelivered(batch, `delivery uncertain: ${detail}`);
 		}
+	}
+
+	private reportUndelivered(batch: readonly WakeupNotice[], reason: string): void {
+		this.emitDiagnostic(
+			`pi-session-kit: wakeup delivery ${reason}; notices follow:\n${batch.map(describeRejected).join("\n\n")}`,
+		);
+	}
+
+	private emitDiagnostic(message: string): void {
+		if (this.diagnostic) this.diagnostic(message);
+		// No context is bound (standalone outbox): stderr is the only sink, and no TUI is attached.
+		else process.stderr.write(`${message}\n`);
 	}
 
 	/** Number of notices currently waiting in the outbox. */

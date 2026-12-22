@@ -77,6 +77,7 @@ Optional `~/.pi/agent/pi-session-kit.json` (respects `PI_CODING_AGENT_DIR`):
     "minNetSavingsTokens": 4000
   },
   "ergonomics": { "enabled": true },
+  "inspector": { "enabled": true },
   "diff": { "enabled": true },
   "stats": { "enabled": true },
   "mon": { "enabled": true },
@@ -108,9 +109,11 @@ Compatible with stock Pi `1.10.0`. The `tasks` module registers a unified per-se
 
 - `bash`: extends stock `bash` with optional `waitMsBeforeAsync` (`500..60000` ms), `isDaemon`, `notificationTimeoutSeconds`, `wakePattern`, `pty` (stdin pipe), `toolSummary`, live foreground `onUpdate` progress streaming (last 5 lines), `ctrl+b` foreground-to-background promotion, and Plan Mode enforcement via `pi-plan-mode:state-query` (refusing `isDaemon: true` and `pty: true` when active).
 - `manage_task`: `list`, `status`, `send_input`, and `kill` across commands, bridged monitors, and schedules (read-only `list`/`status` admitted in Plan Mode).
-- `/tasks [id | stop <id>]`: emits `pi-harness:ui:v1:open` in interactive TUI sessions (falling back to `ctx.ui.notify` when unclaimed or headless) and stops tasks via `/tasks stop <id>`.
+- `/tasks [id | stop <id>]`: offers `pi-harness:ui:v1:open` when the host has UI. If unclaimed, a nonempty task list or existing task detail uses the inspector when available, then `ctx.ui.notify`; empty lists, unknown IDs and stop results use notifications directly. `/tasks stop <id>` stops a task.
 - `schedule`: pure TypeScript one-shot timers (`durationSeconds`, optional `timerCondition` early cancellation on `"any"` or `<senderId>`) and recurring 5-field cron jobs (`cronExpression`, optional `maxIterations`). Active schedules persist to `session-kit:schedules:v1` entries and recover across `session_start` and `session_tree` (overdue one-shot timers fire once immediately; overdue cron schedules emit at most one catch-up wakeup and re-arm for the next strictly future slot).
 - Unified reactive wakeup outbox (`pi-harness:wakeup:v1:enqueue`): acknowledges `handled?.()` synchronously when bound, cancels matching `schedule` timers, and coalesces burst wakeups at turn boundaries into one structured `[Message]` follow-up (`session-kit:wakeup`), rendered via `src/tasks/wakeup-view.ts` as a compact 1-line collapsible pill (`⚡ Wakeup · <sender> (<kind>)` / `⚡ N wakeups · ...`) that expands to the full `[Message]` details and output. The pill lists each sender and kind once, with a repeat count (`×N`) for a source that recurs in a mixed batch. When the list does not fit, it shortens to the first sender and the number of other sources (`⚡ 5 wakeups · cmd-5 +1`), then to the total alone. Expanded headers and output wrap under the notice body, indented below the summary.
+- If the session closes or is replaced with notices still queued, the outbox reports the batch and reason to stderr. If the session is unavailable at flush or `pi.sendMessage` throws synchronously, the bound outbox reports through the inspector or a UI notification when available, otherwise stderr. It does not retry a synchronous failure because delivery may already have occurred. Diagnostics are not durable storage.
+- The outbox validates notice fields and session ownership against the same snapshot used for delivery and timer cancellation, including notify-only events. The enqueue `handled` callback confirms only that the outbox accepted a snapshot of the notice; later producer mutations do not change the queued copy. The outbox's `pi.sendMessage` provides no delivery acknowledgement, so it cannot guarantee delivery, diagnose asynchronous send failures with their contents, or guarantee exactly-once delivery after handoff to Pi. The awaitable send helpers in a `withSession` callback bind to the replacement session instance and become available only after the old instance's outbox has shut down; they cannot acknowledge the old instance's delivery.
 - Publishes all tasks exclusively over `pi-harness:tasks:v1:changed` and answers `pi-harness:tasks:v1:query` (replacing the old `aboveEditor` `session-kit:monitors` widget).
 
 ## Long-running compaction engine
@@ -121,10 +124,21 @@ The `compaction` module adds three layers on top of stock Pi `1.10.0` compaction
 - Zero-stall background and pre-TTL idle pre-compaction (`turn_end` / `agent_end` -> `session_before_compact`): starts asynchronous compaction when context usage reaches 75% of `contextWindow - reserveTokens` (or after `compaction.idlePrecompactMs`, default 25m, when `agent_end` usage is at least `compaction.idleThresholdPercent`, default 50%, cancelled on `agent_start`), guards against tiny folds via `compaction.minNetSavingsTokens` (default `4000`), resolves `compaction.model` (`provider/id` or `@<tier>`, including `pi-virtual` models via `modelRegistry.streamSimple`), preflights cached `router:rpc:admit` (fail-open 100ms), emits `router:outcome` with the reported usage for physical responses, serves exact or anchored cached results within `1.5 * keepRecentTokens`, and records `pi.appendUsage({ kind: "precompact_discarded", ... })` only when a cached pre-compaction is discarded unconsumed.
 - Deterministic Orchestration Spine: collects live state from `/goal`, `/orchestrator` watchdog, `pi-plan-mode:state-snapshot`, `pi-harness:steps:v1:query`, `pi-harness:tasks:v1:query`, and `fileOps`, prepending a bounded `<orchestration_state>` block to `CompactionResult.summary` and attaching structured metadata in `CompactionResult.details`.
 
+## Inspector
+
+`inspector` claims `pi-harness:inspector:v1:open` in the interactive TUI and shows the report in a scrollable overlay
+(arrows, PgUp/PgDn, Home/End, `y` copies the unwrapped text, Esc/`q` closes). Reports are never transcript rows, session
+entries or model context. Interactive reports include `/diff` and `/stats` usage, error and empty-state messages,
+`/stats` load errors, `/goal` status, `/loop list`, `/monitor list`, task lists and details when the task UI does not
+claim them, and `/orchestrator-watchdog` status. Other command notifications continue to use their existing surfaces.
+Unclaimed reports retain their per-command notification or headless fallback; headless modes are unchanged.
+
 ## Session ergonomics
 
 - `/btw <question>`: runs one tool-free model call (including `pi-virtual` models) against the current session context, reports `router:outcome` and `pi.appendUsage({ kind: "btw", ... })`, and displays the answer in a dismissible TUI overlay without appending anything to the session transcript. Works while streaming and in Plan Mode.
 - `/handoff [focus]`: drafts a structured handoff brief from the Orchestration Spine (including extracted `fileOps`) plus model synthesis (including `pi-virtual` models, reporting `router:outcome` and `pi.appendUsage({ kind: "handoff", ... })`, with deterministic offline fallback), opens an editable confirmation overlay with OSC 7501 `blocked` status (`Enter` confirm, `Ctrl+G` edit, `Esc` cancel), seeds non-terminal steps into `pi-steps-state` in the fresh session, and attaches source session provenance. Cancel leaves both sessions untouched; works read-only in Plan Mode.
+
+The approved `/handoff` session is not crash-durable until its next user or assistant turn: stock Pi keeps the new session and its handoff entry in memory without creating the session file. If the process exits first, the new session cannot be resumed; fixing this requires a host persistence change.
 
 ## Orchestrator watchdog
 

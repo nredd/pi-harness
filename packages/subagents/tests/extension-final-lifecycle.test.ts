@@ -13,6 +13,7 @@ import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { toolCalls } from "@nredd/pi-test-lib/faux";
+import { fauxModelRegistry } from "@nredd/pi-test-lib/faux-models";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentManager } from "../src/agent-manager.ts";
 import { setFallbackSubagent } from "../src/agent-types.ts";
@@ -34,7 +35,6 @@ import {
 	hermeticDir,
 	startSession,
 } from "./fixtures/boot-extension.ts";
-import { fauxModelRegistry } from "./fixtures/faux-models-json.ts";
 import { answer } from "./fixtures/scenario-session.ts";
 
 interface Registry {
@@ -569,7 +569,7 @@ describe("index scheduler and file errors", () => {
 	it("warns about an empty custom description and keeps the fallback agent contract", async () => {
 		configure({ toolDescriptionMode: "custom" });
 		writeFileSync(join(env.dir, ".pi", "agent-tool-description.md"), "  \n");
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			const bound = await bind();
 			expect(warn).toHaveBeenCalledWith(expect.stringContaining("is empty — ignoring"));
@@ -672,7 +672,7 @@ describe("index scheduler and file errors", () => {
 	it("warns about an unreadable custom tool-description file and preserves the fallback tool contract", async () => {
 		configure({ toolDescriptionMode: "custom" });
 		mkdirSync(join(env.dir, ".pi", "agent-tool-description.md"));
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			const bound = await bind();
 			expect(warn).toHaveBeenCalledWith(expect.stringContaining("failed to read"));
@@ -689,7 +689,7 @@ describe("index workflow entry callbacks", () => {
 		configure({ workflowsEnabled: undefined }); // An unpinned default must yield to the other orchestrator.
 		const path = join(env.dir, "unused-workflow.js");
 		writeFileSync(path, 'export const meta = { name: "unused", description: "Never executed" }; return "never";');
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			const bound = await bind({}, { [WORKFLOW_FILE_FLAG]: path }, true);
 			expect(warn).toHaveBeenCalledWith(expect.stringContaining('already provides a "Workflow" tool'));
@@ -776,7 +776,7 @@ describe("index workflow entry callbacks", () => {
 		const dir = sessionTaskDir(env.dir, "index-final-parent");
 		rmSync(dir, { recursive: true });
 		writeFileSync(dir, "private blocker");
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		const hold = heldResponse("private unpersisted workflow result");
 		provider.setResponses([hold.response]);
 		try {
@@ -883,10 +883,10 @@ describe("index retained defensive guards", () => {
 		const list = vi.spyOn(ScheduleStore.prototype, "list").mockImplementationOnce(() => {
 			throw error;
 		});
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			const bound = await bind();
-			expect(warn).toHaveBeenCalledWith("[pi-subagents] Failed to start scheduler:", error);
+			expect(warn).toHaveBeenCalledWith("[pi-subagents] Failed to start scheduler: store listing unavailable\n");
 			expect(bound.boot.pi.events.emit).toHaveBeenCalledWith("subagents:ready", {});
 			expect(bound.boot.pi.events.emit).not.toHaveBeenCalledWith("subagents:scheduler_ready", expect.anything());
 			provider.setResponses([answer("still usable")]);
@@ -1148,11 +1148,11 @@ describe("index retained lifecycle callbacks", () => {
 		const dir = detachedDir(sessionFile);
 		rmSync(dir, { recursive: true });
 		writeFileSync(dir, "private spool blocker");
-		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const error = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			await shutdown(bound, "reload");
 			expect(error).toHaveBeenCalledWith(
-				"[pi-subagents] Could not spool held completion notices; results remain in their transcripts.",
+				"[pi-subagents] Could not spool held completion notices; results remain in their transcripts.\n",
 			);
 			expect(readFileSync(output, "utf8")).toContain("private recoverable transcript");
 			expect(readFileSync(dir, "utf8")).toBe("private spool blocker");

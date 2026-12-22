@@ -22,12 +22,21 @@ import { syncThinkingUi, type ThinkingUi } from "./thinking.ts";
 /** Subset of Pi's extension UI context used by `/compact-tools` commands. */
 export type CommandUi = Pick<ExtensionUIContext, "notify" | "custom"> & ThinkingUi;
 
+/** Report opened by `/compact-tools show` when a transient inspector is available. */
+export interface ShowReport {
+	title: string;
+	body: string;
+	copyText: string;
+}
+
 /** Command execution context passed to `/compact-tools` handlers. */
 export interface CommandContext {
 	/** Notification and custom UI surface. */
 	ui: CommandUi;
 	/** Present in real TUI commands; lets a regrouping command rebuild history at once. */
 	sessionManager?: TranscriptSource;
+	/** Optional transient inspector opener; returns `true` when claimed, falling back to `ui.notify` otherwise. */
+	openInspector?: (report: ShowReport) => boolean;
 }
 
 /** Minimal host interface required to register the `/compact-tools` command. */
@@ -73,7 +82,9 @@ export async function handleCompactCommand(args: string, ctx: CommandContext): P
 	}
 
 	if (command === "show") {
-		notify(ctx, describeConfig().join("\n"));
+		const body = describeConfig().join("\n");
+		if (ctx.openInspector?.({ title: "Compact tools", body, copyText: body })) return;
+		notify(ctx, body);
 		return;
 	}
 

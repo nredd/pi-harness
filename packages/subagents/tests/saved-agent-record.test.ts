@@ -50,6 +50,11 @@ describe("saved agent lookup notes", () => {
 		},
 	);
 
+	it("retains only string launch identifiers from saved records", () => {
+		expect(savedAgentNote({ ...base, toolCallId: "call-2" })?.toolCallId).toBe("call-2");
+		expect(savedAgentNote({ ...base, toolCallId: 2 })?.toolCallId).toBeUndefined();
+	});
+
 	it("recovers the route the run ended on, and ignores malformed routing data", () => {
 		const modelTier = {
 			kind: "routed",

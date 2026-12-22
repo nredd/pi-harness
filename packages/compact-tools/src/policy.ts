@@ -7,6 +7,8 @@ import {
 	type ToolConfig,
 	type Verbosity,
 } from "./config.ts";
+import type { BlockRowJoinable } from "./row.ts";
+import { isBlockRowTool } from "./runtime.ts";
 
 /** Effective rendering density for a tool row. */
 export type Density = DisplayMode;
@@ -34,16 +36,22 @@ function fromToolConfig(config: ToolConfig | undefined, toolName: string): ToolP
 }
 
 /** Resolve the default display policy for `toolName` under `verbosity` when no explicit override applies. */
-export function defaultPolicyFor(toolName: string, verbosity: Verbosity, fallbackMode?: string): ToolPolicy {
+export function defaultPolicyFor(
+	toolName: string,
+	verbosity: Verbosity,
+	fallbackMode?: string,
+	blockRows?: ReadonlyMap<string, BlockRowJoinable>,
+): ToolPolicy {
 	if (verbosity === "high") return { density: "native" };
-	if (NATIVE_DEFAULT_SET.has(toolName)) return { density: "native" };
+	const registered = blockRows ? blockRows.has(toolName) : isBlockRowTool(toolName);
+	if (NATIVE_DEFAULT_SET.has(toolName) && !registered) return { density: "native" };
 	if (verbosity === "medium" && toolName === "edit") return { density: "diff" };
 	const density = normalizeDisplayMode(fallbackMode ?? "compact") ?? "compact";
 	return { density: density === "diff" && toolName !== "edit" ? "preview" : density };
 }
 
 /** Resolve the effective {@link ToolPolicy} for `toolName` from the active configuration. */
-export function resolvePolicy(toolName: string): ToolPolicy {
+export function resolvePolicy(toolName: string, blockRows?: ReadonlyMap<string, BlockRowJoinable>): ToolPolicy {
 	const config = getConfig();
 	const exact = fromToolConfig(config.tools[toolName], toolName);
 	if (exact) return exact;
@@ -54,7 +62,7 @@ export function resolvePolicy(toolName: string): ToolPolicy {
 		if (subTool) return subTool;
 	}
 
-	return defaultPolicyFor(toolName, config.verbosity, config.default.mode);
+	return defaultPolicyFor(toolName, config.verbosity, config.default.mode, blockRows);
 }
 
 /**
@@ -77,18 +85,18 @@ export function matchKind(kinds: readonly string[], toolName: string): string | 
 }
 
 /** Return whether `toolName` participates in inter-message activity grouping under the active config. */
-export function isGroupKind(toolName: string): boolean {
+export function isGroupKind(toolName: string, blockRows?: ReadonlyMap<string, BlockRowJoinable>): boolean {
 	const config = getConfig();
 	if (!config.grouping.enabled) return false;
 	const matched = matchKind(config.grouping.kinds, toolName);
 	if (matched === undefined) return false;
-	const density = resolvePolicy(toolName).density;
+	const density = resolvePolicy(toolName, blockRows).density;
 	// A native row is rendered by its base renderer and never goes through our
 	// renderCall, so it can never own a group head. Registering it anyway would
 	// leave the group with an unpaintable head and hide every following row.
 	if (density === "native") return false;
-	// Wildcard `*` groups consecutive compact calls while letting diff/preview rows stand alone.
-	if (matched === "*") return density === "compact";
+	// Diff rows join compact activity runs; preview rows remain standalone.
+	if (matched === "*") return density === "compact" || density === "diff";
 	return true;
 }
 

@@ -3,6 +3,13 @@
  * This is the only module other packages may import, as `@nredd/pi-compact-tools/row`.
  * It must not import any other module of this package: consumers bundle this file alone.
  * Nothing here reads the escape sequences stock Pi writes: rows are measured and cut through its public width utilities.
+ *
+ * Quiet-row invariant for tools registered via {@link BLOCK_ROWS_QUERY_EVENT}:
+ * - No vertical padding (`paddingY: 0` and no leading or trailing blank lines).
+ * - Renders correctly inside another component (`GroupCard` calls the tool's base `renderCall`
+ *   and `renderResult` directly and flattens their lines into one painted block).
+ * - Repaints only through `context.invalidate` (never by mutating another component or writing
+ *   directly to the terminal), so the block head can pick up live updates.
  */
 import type { Component } from "@earendil-works/pi-tui";
 import { getOsc8LinkAtColumn, sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
@@ -68,6 +75,8 @@ export function clipRow(text: string, width: number, ellipsis = "…", pad = fal
 
 /** The part of a `renderCall` context that tells an export snapshot from a live row. */
 export interface SnapshotContext {
+	/** The row is being painted by a compact activity block, not the stock HTML exporter. */
+	blockMember?: true;
 	executionStarted?: boolean;
 	argsComplete?: boolean;
 	isPartial?: boolean;
@@ -78,10 +87,57 @@ export interface SnapshotContext {
  * Whether stock Pi is rendering this call for `/export` instead of the live transcript.
  * The exporter renders each saved call once, as started with complete arguments and no result,
  * and passes no earlier component. A live row is first rendered before it starts and keeps its
- * component from then on. Ask only in `renderCall`: the first streamed result of a live row
- * carries the same flags, and the exporter renders results under another context. A caller
- * that needs the answer there records it in the row state.
+ * component from then on. A compact block member can also be painted without a previous
+ * component, so compact-tools explicitly marks its member paints. Ask only in `renderCall`:
+ * the first streamed result of a live row carries the same flags, and the exporter renders
+ * results under another context. A caller that needs the answer there records it in the row state.
  */
 export function isExportCall(context: SnapshotContext | undefined): boolean {
-	return Boolean(context?.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent);
+	return Boolean(
+		context?.executionStarted &&
+			!context.blockMember &&
+			context.argsComplete &&
+			context.isPartial &&
+			!context.lastComponent,
+	);
+}
+
+/**
+ * Cross-extension event channel (`pi.events`) on which `@nredd/pi-compact-tools` discovers
+ * custom-rendered tools whose quiet rows can join a painted activity block.
+ *
+ * Consumers that do not bundle this file may copy the string literal and structural types.
+ */
+export const BLOCK_ROWS_QUERY_EVENT = "pi-harness:block-rows:v1:query";
+
+/** Context passed to a block-row tool's `joinable` predicate, live or during history replay. */
+export interface BlockRowJoinContext {
+	toolName: string;
+	toolCallId?: string;
+	args?: unknown;
+	isError: boolean;
+	isPartial?: boolean;
+	expanded?: boolean;
+	result?: { content?: readonly unknown[]; details?: unknown };
+	state?: unknown;
+}
+
+/**
+ * Predicate returning `true` only while the tool's row is quiet (running or complete without
+ * error, images, export-snapshot rendering, or pending approval UI). Failed or image-carrying
+ * rows stay detached so errors remain prominent.
+ */
+export type BlockRowJoinable = (context: BlockRowJoinContext) => boolean;
+
+/** Payload emitted on {@link BLOCK_ROWS_QUERY_EVENT}. */
+export interface BlockRowsQuery {
+	version: 1;
+	register(toolName: string, joinable: BlockRowJoinable): void;
+}
+
+/** Narrow an untrusted `pi.events` payload to a v1 {@link BlockRowsQuery}. */
+export function isBlockRowsQuery(value: unknown): value is BlockRowsQuery {
+	if (!value || typeof value !== "object") return false;
+	const candidate = value as Partial<BlockRowsQuery>;
+	return candidate.version === 1 && typeof candidate.register === "function";
 }

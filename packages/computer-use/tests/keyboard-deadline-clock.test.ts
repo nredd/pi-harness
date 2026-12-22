@@ -1,11 +1,11 @@
 // The macOS keyboard deadline travels in the helper's boot-relative clock, never as a wall-clock stamp, so a
 // backward wall-clock step cannot grant the helper typing time after the client timed out (nredd/pi-harness#1198).
-// Real unix socket against `test/support/fake-helper.mjs`; no Swift helper runs.
+// Real unix socket against `tests/support/fake-helper.mjs`; no Swift helper runs.
 import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, type TestContext, test, vi } from "vitest";
 import { macosHelperBuild } from "../src/platform/macos/helper-build.mjs";
-import { defaultDiagnostics, ok, shortSocketPath, startFakeHelper } from "../test/support/fake-helper.mjs";
+import { defaultDiagnostics, ok, shortSocketPath, startFakeHelper } from "./support/fake-helper.mjs";
 
 const matchingBuild = macosHelperBuild(fileURLToPath(new URL("../", import.meta.url)));
 

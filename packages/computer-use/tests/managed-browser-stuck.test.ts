@@ -1,18 +1,19 @@
 // A managed browser that survives SIGKILL is reported and its profile is still removed (nredd/pi-harness#712, Refs #645).
 import assert from "node:assert/strict";
+import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, test, vi } from "vitest";
 
-const spawned = vi.hoisted(() => ({ children: /** @type {import('node:child_process').ChildProcess[]} */ ([]) }));
+const spawned = vi.hoisted(() => ({ children: [] as ChildProcess[] }));
 
 vi.mock("node:child_process", async (importOriginal) => {
-	const original = await importOriginal();
+	const original = await importOriginal<typeof import("node:child_process")>();
 	return {
 		...original,
-		spawn: vi.fn((...args) => {
+		spawn: vi.fn((...args: Parameters<typeof original.spawn>) => {
 			const child = original.spawn(...args);
 			spawned.children.push(child);
 			return child;
@@ -21,7 +22,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const { shutdownComputerUseSession, testing } = await import("../src/bridge.ts");
-const FAKE_BROWSER = fileURLToPath(new URL("../test/fixtures/fake-browser.mjs", import.meta.url));
+const FAKE_BROWSER = fileURLToPath(new URL("fixtures/fake-browser.mjs", import.meta.url));
 
 describe.skipIf(process.platform === "win32")("managed browser that outlives SIGKILL", () => {
 	let scratch: string;
@@ -41,8 +42,9 @@ describe.skipIf(process.platform === "win32")("managed browser that outlives SIG
 	test("shutdown gives up after SIGTERM and SIGKILL both go unanswered, and still removes the profile", async () => {
 		await testing.performLaunchBrowser({});
 		const child = spawned.children.at(-1);
+		assert.ok(child, "the launch spawned a browser");
 		const realKill = child.kill.bind(child);
-		const signals = [];
+		const signals: (NodeJS.Signals | number | undefined)[] = [];
 		child.kill = (signal) => {
 			signals.push(signal);
 			return true;
@@ -70,6 +72,7 @@ describe.skipIf(process.platform === "win32")("managed browser that outlives SIG
 	test("a browser that already exited is not signalled again at shutdown", async () => {
 		await testing.performLaunchBrowser({});
 		const child = spawned.children.at(-1);
+		assert.ok(child, "the launch spawned a browser");
 		const exited = new Promise((resolve) => child.once("exit", resolve));
 		child.kill("SIGKILL");
 		await exited;

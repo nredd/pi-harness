@@ -91,7 +91,7 @@ qmd context add / "Curated long-term memory: decisions, preferences, facts, less
 qmd embed
 ```
 
-Without qmd, the core tools still work fully — only `memory_search` and selective injection require it.
+Without qmd, the core tools still work fully -- only `memory_search` and selective injection require it. The install advisory appears on session start, but is not repeated on reload. Memory warnings use UI notifications when available and stderr in headless sessions.
 
 ## Tools
 
@@ -107,6 +107,8 @@ Without qmd, the core tools still work fully — only `memory_search` and select
 | `memory_status` | Health check: files, journal/materializer state, hygiene & safety counters, qmd/collection/embeddings state, active config |
 
 ### `/memory` command
+
+Inspection reports use the transient inspector when available and preserve notification fallback in RPC. Sync, promotion and refusal outcomes, usage errors, missing-qmd guidance and shutdown warnings remain visible because they report actions or require attention.
 
 - `/memory` or `/memory status` — sync journals and show writer ID, local op count, peer journal count, skipped lines, and materializer state
 - `/memory entries` — list active `MEMORY.md` entries with their `entryId`s and provenance `source`
@@ -185,6 +187,14 @@ To keep the prefix byte-stable, the extension snapshots the memory context at de
 `memory_write` with `target: daily` and `scratchpad` writes do **not** mark dirty — they're high-frequency and the write content is already echoed via tool-call args. The model can always call `memory_read` / `memory_search` for the authoritative latest state.
 
 Set `PI_MEMORY_SNAPSHOT=per-turn` to opt out and restore the old per-turn rebuild behavior, including automatic per-prompt qmd search injection.
+
+#### Where the `per-turn` block goes
+
+In `per-turn` mode the block is request-only, not written to the session file. On a fresh user/custom trigger with clean history, the adapter payload contains one current block before that trigger, including across tool-loop requests. A direct `agent.continue()` after a completed run and without a new trigger has no prepared block. Tool-call/result pairs are never split, and the block stays fixed within a tool loop. On the next turn, the cached prefix breaks at the previous block's position and the previous turn is reprocessed; this is still cheaper than rewriting the system head.
+
+The adapter sends the block as a user-role message before the trigger, but providers may combine consecutive user messages: Anthropic documents such coalescing, so this does not guarantee a separate server-side turn. The delimiters label historical notes as untrusted and not authorization; they do not enforce a security boundary. Other extensions' `context` handlers run in registration order and see the block when registered after memory.
+
+**Mode-switch limitation:** resuming a session started in `stable` or `refresh` mode with `per-turn` can retain the old persisted system snapshot alongside the fresh request-only block. Start a new session to avoid carrying that snapshot forward. `stable` and `refresh` behavior is unchanged.
 
 ### Selective injection (opt-in via `per-turn` mode)
 

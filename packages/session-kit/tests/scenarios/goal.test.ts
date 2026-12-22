@@ -1,7 +1,8 @@
 import { getCurrentTools } from "@earendil-works/pi-ai/compat";
-import { outcomes, toolCall } from "@nredd/pi-test-lib/faux";
-import { type FauxResponseFactory, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
-import { afterEach, describe, expect, it } from "vitest";
+import { FakeClock } from "@nredd/pi-test-lib/clock";
+import { nextEvent, outcomes, toolCall } from "@nredd/pi-test-lib/faux";
+import { createTestUiContext, type FauxResponseFactory, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { turnTokens } from "../../src/goal/index.ts";
 import { complete, configFor, EVIDENCE, goalStates, nudges, ScenarioFixture, spoken } from "../fixtures/session.ts";
 
@@ -169,5 +170,123 @@ describe("goals through a real session", () => {
 		expect(nudges(harness)).toEqual([]);
 		expect(goalStates(harness).at(-1)).toMatchObject({ status: "paused", reason: "provider error" });
 		expect(harness.eventsOfType("agent_settled")).toHaveLength(1);
+	});
+
+	it("activates goal_update before the kickoff turn in default sessions without warning", async () => {
+		const notices: Array<{ text: string; level?: string }> = [];
+		const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			fixture = new ScenarioFixture();
+			const harness = await fixture.start(configFor("goal"), {
+				kit: { clock: new FakeClock() },
+				ui: { notify: (text, level) => notices.push({ text, level }) },
+			});
+			await harness.session.bindExtensions({
+				mode: "tui",
+				uiContext: createTestUiContext({ notify: (text, level) => notices.push({ text, level }) }),
+			});
+			expect(harness.session.getActiveToolNames()).not.toContain("goal_update");
+			let kickoffToolNames: string[] = [];
+			const settled = nextEvent(harness, "agent_settled");
+			harness.setResponses([
+				(context) => {
+					kickoffToolNames = getCurrentTools(context.messages).map((t) => t.name);
+					return complete();
+				},
+				fauxAssistantMessage("done"),
+			]);
+			await harness.session.prompt("/goal ship it");
+			await settled;
+			await harness.session.waitForIdle();
+			expect(kickoffToolNames).toContain("goal_update");
+			expect(goalStates(harness).at(-1)?.status).toBe("complete");
+			expect(notices.some((n) => n.text.includes("excluded by the session tool allowlist"))).toBe(false);
+			expect(stderrSpy).not.toHaveBeenCalled();
+		} finally {
+			stderrSpy.mockRestore();
+		}
+	});
+
+	it("respects a tools allowlist excluding goal_update and warns the user in TUI/RPC and print modes", async () => {
+		const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+		try {
+			fixture = new ScenarioFixture();
+
+			// TUI/RPC: notify warning on start, zero stderr, allowlist respected
+			const notices: Array<{ text: string; level?: string }> = [];
+			const tuiHarness = await fixture.start(configFor("goal"), {
+				allowedToolNames: ["read"],
+				kit: { clock: new FakeClock() },
+			});
+			await tuiHarness.session.bindExtensions({
+				mode: "tui",
+				uiContext: createTestUiContext({ notify: (text, level) => notices.push({ text, level }) }),
+			});
+			let kickoffToolNames: string[] = [];
+			const settled = nextEvent(tuiHarness, "agent_settled");
+			tuiHarness.setResponses([
+				(context) => {
+					kickoffToolNames = getCurrentTools(context.messages).map((t) => t.name);
+					return fauxAssistantMessage("cannot call goal_update");
+				},
+			]);
+			await tuiHarness.session.prompt("/goal ship it --turns 1");
+			await settled;
+			await tuiHarness.session.waitForIdle();
+			expect(kickoffToolNames).not.toContain("goal_update");
+			expect(tuiHarness.session.getActiveToolNames()).not.toContain("goal_update");
+			expect(notices).toContainEqual({
+				text: "goal_update is excluded by the session tool allowlist; the model cannot call it to mark this goal complete or blocked",
+				level: "warning",
+			});
+			expect(stderrSpy).not.toHaveBeenCalled();
+
+			// Print mode: warning written to stderr on start and resume, zero stdout/notify
+			const printNotices: Array<{ text: string; level?: string }> = [];
+			const printHarness = await fixture.start(configFor("goal"), {
+				allowedToolNames: ["read"],
+				kit: { clock: new FakeClock() },
+				ui: { notify: (text, level) => printNotices.push({ text, level }) },
+			});
+			await printHarness.session.prompt("/goal ship it --turns 2");
+			await printHarness.session.prompt("/goal pause");
+			printNotices.length = 0;
+			stderrSpy.mockClear();
+			await printHarness.session.prompt("/goal resume");
+			expect(stderrSpy).toHaveBeenCalledWith(
+				"goal_update is excluded by the session tool allowlist; the model cannot call it to mark this goal complete or blocked\n",
+			);
+			expect(stdoutSpy).not.toHaveBeenCalled();
+			expect(printNotices).toEqual([]);
+		} finally {
+			stdoutSpy.mockRestore();
+			stderrSpy.mockRestore();
+		}
+	});
+
+	it("routes the allowlist warning through reportDiagnostic with stderr fallback when notify throws", async () => {
+		fixture = new ScenarioFixture();
+		const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			const harness = await fixture.start(configFor("goal"), {
+				allowedToolNames: ["read"],
+				kit: { clock: new FakeClock() },
+			});
+			await harness.session.bindExtensions({
+				mode: "tui",
+				uiContext: createTestUiContext({
+					notify: () => {
+						throw new Error("stale ui");
+					},
+				}),
+			});
+			await harness.session.prompt("/goal ship it --turns 2");
+			expect(stderrSpy).toHaveBeenCalledWith(
+				"goal_update is excluded by the session tool allowlist; the model cannot call it to mark this goal complete or blocked\n",
+			);
+		} finally {
+			stderrSpy.mockRestore();
+		}
 	});
 });

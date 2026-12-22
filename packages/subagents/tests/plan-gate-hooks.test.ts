@@ -5,13 +5,13 @@
  */
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeFauxModels } from "@nredd/pi-test-lib/faux-models";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { registerAgents } from "../src/agent-types.ts";
 import { getChildMonitors } from "../src/child-monitors.ts";
 import type { PlanGate } from "../src/plan-mode-children.ts";
 import type { AgentConfig } from "../src/types.ts";
-import { writeFauxModels } from "./fixtures/faux-models-json.ts";
 import { registerFauxProvider } from "./fixtures/pi-ai.ts";
 import { runAgent } from "./fixtures/run-selected-agent.ts";
 

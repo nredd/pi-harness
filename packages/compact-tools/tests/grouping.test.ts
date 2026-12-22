@@ -3,6 +3,7 @@ import { test } from "vitest";
 
 import {
 	activeGroup,
+	activeRun,
 	attachMember,
 	beginTool,
 	closeGroup,
@@ -15,8 +16,10 @@ import {
 	noteResult,
 	registerGroupingEvents,
 	regroupFromTranscript,
+	requestMemberHeadRender,
 	resetGrouping,
 	seedHistoricalGroups,
+	setMemberSuspended,
 	trackRenderedRow,
 } from "../src/grouping.ts";
 import type { ToolRenderContext } from "../src/render/context.ts";
@@ -89,6 +92,81 @@ test("event handlers ignore nested calls and reset on transcript failures", asyn
 	handlers.get("session_shutdown")?.({});
 });
 
+test("a hidden member repaints its active head across suspension and rejoin", async () => {
+	resetGrouping();
+	const first = beginTool("a", "read", {});
+	const suspended = beginTool("b", "read", {});
+	const head = beginTool("c", "read", {});
+	const last = beginTool("d", "read", {});
+	let firstPaints = 0;
+	let headPaints = 0;
+	attachMember(first, undefined, state(), context({ invalidate: () => firstPaints++ }));
+	attachMember(head, undefined, state(), context({ invalidate: () => headPaints++ }));
+	await tick();
+	setMemberSuspended(suspended, true);
+	await tick();
+	firstPaints = 0;
+	headPaints = 0;
+	requestMemberHeadRender(last);
+	await tick();
+	assert.equal(firstPaints, 0);
+	assert.equal(headPaints, 1);
+	setMemberSuspended(suspended, false);
+	await tick();
+	firstPaints = 0;
+	requestMemberHeadRender(last);
+	await tick();
+	assert.equal(firstPaints, 1);
+	resetGrouping({ repaint: false });
+});
+
+test("appending after a suspended member invalidates the active run head", async () => {
+	resetGrouping({ repaint: false });
+	const first = beginTool("a", "read", {});
+	const suspended = beginTool("b", "read", {});
+	let firstPaints = 0;
+	let activePaints = 0;
+	attachMember(first, undefined, state(), context({ invalidate: () => firstPaints++ }));
+	setMemberSuspended(suspended, true);
+	const active = beginTool("c", "read", {});
+	attachMember(active, undefined, state(), context({ invalidate: () => activePaints++ }));
+	await tick();
+	firstPaints = 0;
+	activePaints = 0;
+	beginTool("d", "read", {});
+	await tick();
+	assert.equal(firstPaints, 0);
+	assert.equal(activePaints, 1);
+	resetGrouping({ repaint: false });
+});
+
+test("appending after a suspended member starts a new cached run", () => {
+	resetGrouping({ repaint: false });
+	const first = beginTool("a", "read", {});
+	const suspended = beginTool("b", "read", {});
+	setMemberSuspended(suspended, true);
+	assert.deepEqual(activeRun(undefined), []);
+	assert.deepEqual(activeRun(suspended), []);
+	assert.equal(activeGroup(first), undefined);
+	const next = beginTool("c", "read", {});
+	assert.equal(activeGroup(next), undefined);
+	const last = beginTool("d", "read", {});
+	assert.equal(activeGroup(next), activeGroup(last));
+	assert.ok(activeGroup(last));
+	resetGrouping({ repaint: false });
+});
+
+test("active membership stays fast as a long run grows", () => {
+	resetGrouping({ repaint: false });
+	const started = performance.now();
+	for (let index = 0; index < 8000; index++) {
+		const member = beginTool(`long-${index}`, "read", {});
+		if (index > 0) assert.ok(activeGroup(member));
+	}
+	assert.ok(performance.now() - started < 5000);
+	resetGrouping({ repaint: false });
+});
+
 test("two consecutive compact calls form a group", () => {
 	resetGrouping();
 	const first = beginTool("a", "read", { path: "a.ts" });
@@ -108,7 +186,7 @@ test("a non-group tool closes the run so the next read starts fresh", () => {
 	resetGrouping();
 	const first = beginTool("a", "read", {});
 	beginTool("b", "read", {});
-	beginTool("edit-1", "edit", { path: "a.ts" });
+	beginTool("workflow-1", "SubagentWorkflow", {});
 	const third = beginTool("c", "read", {});
 
 	assert.equal(activeGroup(first)?.members.length, 2);

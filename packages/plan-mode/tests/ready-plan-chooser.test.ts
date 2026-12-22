@@ -42,6 +42,28 @@ function choose(
 	return chooseReadyPlanAction(context.ctx);
 }
 
+test("an aborted presentation closes its chooser and ignores subsequent input", async () => {
+	const controller = new AbortController();
+	let harness: ReturnType<typeof createCustomSelectorHarness> | undefined;
+	const context = createPlanContext({
+		mode: "tui",
+		hasUI: true,
+		custom: async (factory: unknown) => {
+			harness = createCustomSelectorHarness(factory, 80);
+			return harness.resultPromise;
+		},
+	});
+	const result = chooseReadyPlanAction(context.ctx, controller.signal);
+	assert.ok(harness);
+	harness.render();
+	controller.abort();
+	harness.handleInput("2");
+	assert.equal(harness.handleMouse({ type: "move", button: "left", x: 1, y: 4 }), undefined);
+	harness.dispose();
+	assert.equal(await result, undefined);
+	assert.equal(await chooseReadyPlanAction(context.ctx, controller.signal), undefined);
+});
+
 test("the ready chooser lists one grouped action per row at every width", async () => {
 	const result = choose((harness) => {
 		harness.setTerminalRows(400);

@@ -12,7 +12,36 @@ import {
 } from "../src/platform/macos/helper-build.mjs";
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+/** @typedef {"arm64" | "x64"} Arch */
+/** @typedef {Arch | "universal" | "all"} ArchChoice */
+/**
+ * @typedef {object} BuildDeps Process seams; every field is optional.
+ * @property {(command: string, args: string[]) => Promise<void>} [run] Child runner.
+ * @property {string} [platform] Host platform.
+ * @property {string} [arch] Host architecture.
+ * @property {NodeJS.ProcessEnv} [env] Environment.
+ * @property {string} [cwd] Working directory.
+ * @property {string} [rootDir] Package root.
+ * @property {string} [tmpdir] Temp root.
+ * @property {(message: string) => void} [log] Logger.
+ * @property {(message: string) => void} [error] Error logger (`runCli` only).
+ */
+/**
+ * @typedef {object} BuildContext
+ * @property {string[]} argv CLI arguments.
+ * @property {(command: string, args: string[]) => Promise<void>} run Child runner.
+ * @property {string} platform Host platform.
+ * @property {string} arch Host architecture.
+ * @property {NodeJS.ProcessEnv} env Environment.
+ * @property {string} cwd Working directory.
+ * @property {string} rootDir Package root.
+ * @property {string} tmpdir Temp root.
+ * @property {(message: string) => void} log Logger.
+ */
+
+/** @type {Record<Arch, string>} */
 const linuxTargets = { x64: "x86_64-unknown-linux-gnu", arm64: "aarch64-unknown-linux-gnu" };
+/** @type {Record<Arch, string>} */
 const archTriples = {
 	arm64: "arm64-apple-macosx",
 	x64: "x86_64-apple-macosx",
@@ -28,7 +57,7 @@ const defaultCodeSignIdentifier = "com.injaneity.pi-computer-use";
  * @returns {Promise<void>} Resolves on exit 0, rejects otherwise.
  */
 export async function run(command, args) {
-	await new Promise((resolve, reject) => {
+	await new Promise((/** @type {(value?: void) => void} */ resolve, reject) => {
 		const child = spawn(command, args, { stdio: "inherit" });
 		child.on("error", reject);
 		child.on("close", (code) => {
@@ -44,8 +73,8 @@ export async function run(command, args) {
 /**
  * Resolve the injectable process seams for one invocation.
  * @param {string[]} argv CLI arguments (without node and script).
- * @param {object} [deps] Overrides: `run`, `platform`, `arch`, `env`, `cwd`, `rootDir`, `tmpdir`, `log`.
- * @returns {object} Complete context.
+ * @param {BuildDeps} [deps] Overrides: `run`, `platform`, `arch`, `env`, `cwd`, `rootDir`, `tmpdir`, `log`.
+ * @returns {BuildContext} Complete context.
  */
 function createContext(argv, deps = {}) {
 	return {
@@ -61,6 +90,11 @@ function createContext(argv, deps = {}) {
 	};
 }
 
+/**
+ * @param {BuildContext} ctx Context.
+ * @param {string} name Flag name.
+ * @returns {string | undefined} The flag's value.
+ */
 function getArg(ctx, name) {
 	const index = ctx.argv.indexOf(name);
 	if (index >= 0 && index + 1 < ctx.argv.length) {
@@ -69,20 +103,42 @@ function getArg(ctx, name) {
 	return undefined;
 }
 
+/**
+ * @param {BuildContext} ctx Context.
+ * @param {string} name Flag name.
+ * @returns {boolean} Whether the flag is present.
+ */
 function hasArg(ctx, name) {
 	return ctx.argv.includes(name);
 }
 
+/**
+ * @param {string} arch Requested architecture.
+ * @returns {ArchChoice} The validated choice.
+ * @throws {Error} On an unsupported architecture.
+ */
 function normalizeArch(arch) {
 	if (arch === "universal" || arch === "all") return arch;
 	if (arch === "arm64" || arch === "x64") return arch;
 	throw new Error(`Unsupported architecture '${arch}'. Supported: arm64, x64, universal, all.`);
 }
 
+/**
+ * @param {BuildContext} ctx Context.
+ * @param {string} arch Architecture directory name.
+ * @returns {string} Default macOS output path.
+ */
 function defaultOutputPath(ctx, arch) {
 	return path.join(ctx.rootDir, "prebuilt", "macos", arch, "bridge");
 }
 
+/**
+ * @param {BuildContext} ctx Context.
+ * @param {Arch} arch Architecture.
+ * @param {string} outputPath Output binary.
+ * @param {string} moduleCachePath Swift module cache.
+ * @returns {string[]} `xcrun` arguments.
+ */
 function swiftArgsForArch(ctx, arch, outputPath, moduleCachePath) {
 	const args = [
 		"swiftc",
@@ -102,6 +158,11 @@ function swiftArgsForArch(ctx, arch, outputPath, moduleCachePath) {
 	return args;
 }
 
+/**
+ * @param {BuildContext} ctx Context.
+ * @param {string} outputPath Binary to sign.
+ * @returns {Promise<void>}
+ */
 async function signBinary(ctx, outputPath) {
 	if (hasArg(ctx, "--no-sign") || ctx.env.PI_COMPUTER_USE_NO_SIGN === "1") {
 		return;
@@ -123,6 +184,12 @@ async function signBinary(ctx, outputPath) {
 	await ctx.run("codesign", args);
 }
 
+/**
+ * @param {BuildContext} ctx Context.
+ * @param {Arch} arch Architecture.
+ * @param {string} outputPath Output binary.
+ * @returns {Promise<void>}
+ */
 async function buildForArch(ctx, arch, outputPath) {
 	await fs.mkdir(path.dirname(outputPath), { recursive: true });
 	ctx.log(`Building native helper for ${arch}...`);
@@ -139,6 +206,11 @@ async function buildForArch(ctx, arch, outputPath) {
 	ctx.log(`Built helper at ${outputPath}`);
 }
 
+/**
+ * @param {BuildContext} ctx Context.
+ * @param {string} outputPath Output binary.
+ * @returns {Promise<void>}
+ */
 async function buildUniversal(ctx, outputPath) {
 	const tempDir = await fs.mkdtemp(path.join(ctx.tmpdir, "pi-computer-use-build-"));
 	const x64Output = path.join(tempDir, "bridge-x64");
@@ -155,6 +227,9 @@ async function buildUniversal(ctx, outputPath) {
 
 /**
  * Return the cargo binary path. The crate always emits `windows-bridge.exe`.
+ * @param {string} crateDir Crate directory.
+ * @param {string | undefined} target Cargo target triple.
+ * @returns {string} Binary path.
  */
 function windowsBinaryPath(crateDir, target) {
 	const releaseDir = target
@@ -163,6 +238,11 @@ function windowsBinaryPath(crateDir, target) {
 	return path.join(releaseDir, "windows-bridge.exe");
 }
 
+/**
+ * @param {BuildContext} ctx Context.
+ * @param {string | undefined} prebuiltOutput `--output` value.
+ * @returns {Promise<void>}
+ */
 async function buildWindowsHelper(ctx, prebuiltOutput) {
 	const windowsCrateDir = path.join(ctx.rootDir, "native", "windows", "bridge-rs");
 	const target = getArg(ctx, "--target");
@@ -200,15 +280,31 @@ async function buildWindowsHelper(ctx, prebuiltOutput) {
 	ctx.log(`Built Windows helper at ${prebuiltDest}`);
 }
 
+/**
+ * @param {string} crateDir Crate directory.
+ * @param {string | undefined} target Cargo target triple.
+ * @returns {string} Binary path.
+ */
 function linuxBinaryPath(crateDir, target) {
 	const targetDir = target ? path.join("target", target) : "target";
 	return path.join(crateDir, targetDir, "release", "linux-bridge");
 }
 
+/**
+ * @param {BuildContext} ctx Context.
+ * @param {string} arch Architecture directory name.
+ * @returns {string} Default Linux output path.
+ */
 function defaultLinuxOutputPath(ctx, arch) {
 	return path.join(ctx.rootDir, "prebuilt", "linux", arch, "linux-bridge");
 }
 
+/**
+ * @param {BuildContext} ctx Context.
+ * @param {Arch} arch Architecture.
+ * @param {string} outputPath Output binary.
+ * @returns {Promise<void>}
+ */
 async function buildLinuxForArch(ctx, arch, outputPath) {
 	const linuxCrateDir = path.join(ctx.rootDir, "native", "linux", "bridge-rs");
 	const explicitTarget = getArg(ctx, "--target");
@@ -232,6 +328,10 @@ async function buildLinuxForArch(ctx, arch, outputPath) {
 	ctx.log(`Built Linux helper at ${outputPath}`);
 }
 
+/**
+ * @param {BuildContext} ctx Context.
+ * @returns {Promise<void>}
+ */
 async function buildLinuxHelper(ctx) {
 	const arch = normalizeArch(getArg(ctx, "--arch") ?? ctx.arch);
 	if (arch === "universal") throw new Error("Linux does not support --arch universal. Use x64, arm64, or all.");
@@ -239,7 +339,7 @@ async function buildLinuxHelper(ctx) {
 	if (arch === "all") {
 		if (outputArg)
 			throw new Error("--output is not supported with --arch all. Use a single architecture for one output.");
-		for (const nextArch of ["x64", "arm64"])
+		for (const nextArch of /** @type {const} */ (["x64", "arm64"]))
 			await buildLinuxForArch(ctx, nextArch, defaultLinuxOutputPath(ctx, nextArch));
 		return;
 	}
@@ -249,7 +349,7 @@ async function buildLinuxHelper(ctx) {
 /**
  * Build the native helper for the selected or host platform.
  * @param {string[]} argv CLI arguments (without node and script).
- * @param {object} [deps] Process seams, see `createContext`.
+ * @param {BuildDeps} [deps] Process seams, see `createContext`.
  * @returns {Promise<void>}
  * @throws {Error} On bad arguments, failed children or invalid cargo output.
  */
@@ -290,7 +390,7 @@ export async function main(argv, deps) {
 		if (outputArg) {
 			throw new Error("--output is not supported with --arch all. Use a single architecture for one output.");
 		}
-		for (const nextArch of ["x64", "arm64"]) {
+		for (const nextArch of /** @type {const} */ (["x64", "arm64"])) {
 			await buildForArch(ctx, nextArch, defaultOutputPath(ctx, nextArch));
 		}
 		return;
@@ -308,7 +408,7 @@ export async function main(argv, deps) {
 /**
  * CLI wrapper: run `main`, print the error message and return the exit code.
  * @param {string[]} argv CLI arguments.
- * @param {object} [deps] Process seams plus `error` (stderr logger).
+ * @param {BuildDeps} [deps] Process seams plus `error` (stderr logger).
  * @returns {Promise<number>} Process exit code.
  */
 export async function runCli(argv, deps = {}) {

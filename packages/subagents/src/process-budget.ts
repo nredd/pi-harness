@@ -46,6 +46,8 @@
  * child that its own siblings are waiting on.
  */
 
+import { emitDiagnostic } from "./diagnostics.ts";
+
 const BUDGET_KEY = Symbol.for("pi-subagents:process-budget");
 
 /** Bumped on any incompatible change to `BudgetState`'s shape. */
@@ -190,8 +192,8 @@ export function setBudgetPolicy(next: BudgetPolicy): void {
 		maxDepth: Math.max(0, Math.floor(next.maxDepth)),
 	};
 	if (!isCoherent(policy)) {
-		console.warn(
-			`[pi-subagents] Ignoring maxActiveSubagents ${String(policy.maxActive)} with nestedSubagentReserve ${String(policy.nestedReserve)} ` +
+		emitDiagnostic(
+			`Ignoring maxActiveSubagents ${String(policy.maxActive)} with nestedSubagentReserve ${String(policy.nestedReserve)} ` +
 				`at maxSubagentDepth ${String(policy.maxDepth)}: it could deadlock. Nesting needs a reserve of at least 1 and ` +
 				"maxActiveSubagents >= nestedSubagentReserve * (maxSubagentDepth - 1) + 1.",
 		);
@@ -204,8 +206,8 @@ export function setBudgetPolicy(next: BudgetPolicy): void {
 		pumpBudget();
 	} else {
 		s.pendingPolicy = policy;
-		console.warn(
-			`[pi-subagents] Process budget change deferred until all running subagents settle: ` +
+		emitDiagnostic(
+			`Process budget change deferred until all running subagents settle: ` +
 				`maxActiveSubagents=${String(policy.maxActive)}, nestedSubagentReserve=${String(policy.nestedReserve)}, ` +
 				`maxSubagentDepth=${String(policy.maxDepth)}. The previous policy remains in force; continuous work can delay this indefinitely.`,
 		);

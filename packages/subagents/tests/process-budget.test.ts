@@ -145,7 +145,7 @@ describe("admissionLimit and coherence", () => {
 	});
 
 	it("refuses an incoherent policy with a warning, keeping the one in force", () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		setBudgetPolicy({ maxActive: 12, nestedReserve: 2, maxDepth: 8 });
 		setBudgetPolicy({ maxActive: 12, nestedReserve: 0, maxDepth: 2 });
 		expect(warn).toHaveBeenCalledTimes(2);
@@ -349,7 +349,12 @@ describe("process budget across managers", () => {
 		// not two references to one cached module, without keeping a source fork.
 		// Real managers' admission/release wiring is exercised by the tests above.
 		const dir = makeTestTempDir("budget-reload-", onTestFinished);
-		const source = readFileSync(new URL("../src/process-budget.ts", import.meta.url), "utf8");
+		const diagnosticsSource = readFileSync(new URL("../src/diagnostics.ts", import.meta.url), "utf8");
+		writeFileSync(join(dir, "diagnostics.mjs"), transpile(diagnosticsSource));
+		const source = readFileSync(new URL("../src/process-budget.ts", import.meta.url), "utf8").replace(
+			"./diagnostics.ts",
+			"./diagnostics.mjs",
+		);
 		const outputText = transpile(source);
 		writeFileSync(join(dir, "old.mjs"), outputText);
 		writeFileSync(join(dir, "fresh.mjs"), outputText);
@@ -557,7 +562,7 @@ describe("process budget covers every start path", () => {
 		expect(m.getRecord(c2)!.status).toBe("queued");
 
 		// Applied now, maxActive 2 would leave c2 behind two parents waiting on it forever.
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		setBudgetPolicy({ maxActive: 2, nestedReserve: 1, maxDepth: 2 });
 		expect(warn).toHaveBeenCalledWith(expect.stringContaining("change deferred until all running subagents settle"));
 		expect(warn).toHaveBeenCalledWith(expect.stringContaining("continuous work can delay this indefinitely"));
@@ -680,6 +685,19 @@ describe("process budget and resumes", () => {
 		);
 	});
 
+	it("keeps an omitted or undefined call id and clears an explicit null", async () => {
+		const m = newManager();
+		const x = await finishedAgent(m);
+		x.toolCallId = "call-1";
+		for (const options of [{}, { toolCallId: undefined }, { toolCallId: null }]) {
+			const pending = m.resume(x.id, "again", undefined, options);
+			await flush();
+			expect(x.toolCallId).toBe(options.toolCallId === null ? undefined : "call-1");
+			resumes.shift()!();
+			await pending;
+		}
+	});
+
 	it("queues a background resume at the cap and starts it on release", async () => {
 		setBudgetPolicy({ maxActive: 1, nestedReserve: 0, maxDepth: 1 });
 		const m = newManager();
@@ -740,12 +758,16 @@ describe("process budget and resumes", () => {
 		setBudgetPolicy({ maxActive: 1, nestedReserve: 0, maxDepth: 1 });
 		const m = newManager();
 		const x = await finishedAgent(m);
+		x.toolCallId = "call-1";
 		bg(m);
 		for (let i = 0; i < MAX_PENDING_SUBAGENTS; i++) bg(m);
 		const snapshot = { ...x };
 
-		await expect(m.resume(x.id, "fg")).rejects.toThrow(BUDGET_QUEUE_FULL_ERROR);
-		await expect(m.resume(x.id, "bg", undefined, { isBackground: true })).rejects.toThrow(BUDGET_QUEUE_FULL_ERROR);
+		await expect(m.resume(x.id, "fg", undefined, { toolCallId: "call-2" })).rejects.toThrow(BUDGET_QUEUE_FULL_ERROR);
+		expect(m.getRecord(x.id)).toEqual(snapshot);
+		await expect(m.resume(x.id, "bg", undefined, { isBackground: true, toolCallId: "call-2" })).rejects.toThrow(
+			BUDGET_QUEUE_FULL_ERROR,
+		);
 		expect(m.getRecord(x.id)).toEqual(snapshot);
 		expect(resumeAgent).not.toHaveBeenCalled();
 	});

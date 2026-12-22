@@ -15,7 +15,7 @@ import {
 	disconnectCdp,
 	listCdpPageContexts,
 } from "../src/cdp.ts";
-import { CLOSE, cdpError, DISCONNECT, MALFORMED, NO_REPLY, startFakeCdp } from "./fixtures/fake-cdp.mjs";
+import { CLOSE, cdpError, DISCONNECT, MALFORMED, NO_REPLY, startFakeCdp } from "../tests/fixtures/fake-cdp.mjs";
 
 const realSetTimeout = globalThis.setTimeout;
 const fakes = [];
@@ -23,7 +23,7 @@ const fakes = [];
 /**
  * Start a tracked fake endpoint and point the client at it.
  * @param {object} [options] `startFakeCdp` options.
- * @returns {Promise<import('./fixtures/fake-cdp.mjs').FakeCdp>} The endpoint.
+ * @returns {Promise<import('../tests/fixtures/fake-cdp.mjs').FakeCdp>} The endpoint.
  * @throws {Error} If the endpoint cannot bind.
  */
 async function fakeBrowser(options) {
@@ -57,7 +57,7 @@ async function flush(tab) {
 
 /**
  * Params of every command the fake received for a method.
- * @param {import('./fixtures/fake-cdp.mjs').FakeCdp} fake Endpoint.
+ * @param {import('../tests/fixtures/fake-cdp.mjs').FakeCdp} fake Endpoint.
  * @param {string} method CDP method.
  * @returns {object[]} Params of every `method` command, oldest first.
  * @throws {never} Pure filter.
@@ -67,7 +67,7 @@ const paramsOf = (fake, method) =>
 
 /**
  * Script the node/window commands every backend-node action needs.
- * @param {import('./fixtures/fake-cdp.mjs').FakeCdp} fake Endpoint.
+ * @param {import('../tests/fixtures/fake-cdp.mjs').FakeCdp} fake Endpoint.
  * @returns {void}
  * @throws {never} Registration only.
  */
@@ -825,7 +825,7 @@ describe("same-titled tabs", () => {
 
 	/**
 	 * Script per-target window bounds and visibility.
-	 * @param {import('./fixtures/fake-cdp.mjs').FakeCdp} fake Endpoint.
+	 * @param {import('../tests/fixtures/fake-cdp.mjs').FakeCdp} fake Endpoint.
 	 * @param {Record<string, { bounds?: object, visible?: boolean }>} byTarget Per-target answers.
 	 * @returns {void}
 	 * @throws {never} Registration only.
@@ -974,7 +974,7 @@ describe("same-titled tabs", () => {
 describe("snapshots", () => {
 	/**
 	 * Script the evaluate and AX tree answers for a snapshot.
-	 * @param {import('./fixtures/fake-cdp.mjs').FakeCdp} fake Endpoint.
+	 * @param {import('../tests/fixtures/fake-cdp.mjs').FakeCdp} fake Endpoint.
 	 * @param {unknown} text `document.body.innerText` result.
 	 * @param {object[]} nodes `Accessibility.getFullAXTree` nodes.
 	 * @returns {void}

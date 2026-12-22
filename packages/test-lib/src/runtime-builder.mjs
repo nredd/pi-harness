@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { lstat, mkdtemp, readdir, readFile, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 
 /**
@@ -12,8 +14,8 @@ import { build } from "esbuild";
  * @param {string} options.temporaryPrefix Prefix for disposable build directories.
  * @param {string} options.banner Generated entry banner.
  * @param {Record<string, string>} [options.entries] Named source entrypoints, defaulting to `src/index.ts`.
- * @param {Record<string, string>} [options.inline] Workspace specifiers to bundle instead of leaving external,
- *   each mapped to its source file relative to the package root. No other file outside the package may be bundled.
+ * @param {readonly string[]} [options.inline] Workspace package specifiers to bundle instead of leaving external,
+ *   each resolved through the package's `exports` map. No other file outside the package may be bundled.
  * @param {string[]} [options.forbiddenEagerInputs] Source modules that must stay lazy.
  * @param {string[]} [options.forbiddenEagerExternals] External modules that must stay lazy.
  * @param {string[]} [options.allowedEagerExternals] Explicit eager external exceptions.
@@ -27,7 +29,7 @@ export function createRuntimeBuilder({
 	temporaryPrefix,
 	banner,
 	entries,
-	inline = {},
+	inline = [],
 	forbiddenEagerInputs = [],
 	forbiddenEagerExternals = [],
 	allowedEagerExternals = [],
@@ -38,7 +40,12 @@ export function createRuntimeBuilder({
 }) {
 	packageRoot = resolve(packageRoot);
 	const entryPoints = entries ?? { index: "src/index.ts" };
-	const alias = Object.fromEntries(Object.entries(inline).map(([name, path]) => [name, resolve(packageRoot, path)]));
+	const inlineSpecifiers = new Set(inline);
+
+	function resolveInlineSpecifier(specifier) {
+		const parentUrl = pathToFileURL(join(packageRoot, "package.json")).href;
+		return realpathSync(fileURLToPath(import.meta.resolve(specifier, parentUrl)));
+	}
 
 	function normalizePath(path) {
 		const normalized = path.replaceAll("\\", "/");
@@ -46,7 +53,7 @@ export function createRuntimeBuilder({
 		return `/${relative(packageRoot, path).replaceAll("\\", "/")}`;
 	}
 
-	function validateEagerGraph(metadata) {
+	function validateEagerGraph(metadata, inlined = new Set()) {
 		const outputs = metadata.outputs ?? {};
 		const entryPaths = {};
 		for (const [name, source] of Object.entries(entryPoints)) {
@@ -57,13 +64,13 @@ export function createRuntimeBuilder({
 			entryPaths[name] = entry[0];
 		}
 		const allInputs = new Set();
-		const inlined = new Set(Object.values(alias).map(normalizePath));
 		for (const output of Object.values(outputs)) {
 			for (const input of Object.keys(output.inputs ?? {})) {
 				const normalized = normalizePath(input);
 				allInputs.add(normalized);
+				if (inlined.has(normalized)) continue;
 				if (normalized.includes("/node_modules/")) throw new Error(`Bundled package input: ${normalized}`);
-				if (normalized.startsWith("/../") && !inlined.has(normalized)) {
+				if (normalized.startsWith("/../")) {
 					throw new Error(`Bundled input outside the package: ${normalized}`);
 				}
 			}
@@ -208,9 +215,24 @@ export function createRuntimeBuilder({
 		await assertSafeOutputDirectory(resolvedOutputDirectory);
 		const stagingDirectory = await mkdtemp(join(dirname(resolvedOutputDirectory), `${temporaryPrefix}-dist-`));
 		try {
+			const inlined = new Set();
+			const plugins = inlineSpecifiers.size
+				? [
+						{
+							name: "inline-exports",
+							setup(buildContext) {
+								buildContext.onResolve({ filter: /^[^.]/ }, (args) => {
+									if (!inlineSpecifiers.has(args.path)) return null;
+									const path = resolveInlineSpecifier(args.path);
+									inlined.add(normalizePath(resolve(packageRoot, relative(realpathSync(packageRoot), path))));
+									return { path, external: false };
+								});
+							},
+						},
+					]
+				: [];
 			const result = await build({
 				absWorkingDir: packageRoot,
-				alias,
 				banner: { js: banner },
 				bundle: true,
 				chunkNames: "chunks/[name]-[hash]",
@@ -223,12 +245,13 @@ export function createRuntimeBuilder({
 				outdir: stagingDirectory,
 				packages: "external",
 				platform: "node",
+				plugins,
 				sourcemap: true,
 				splitting: true,
 				target: "es2022",
 				write: true,
 			});
-			validateEagerGraph(result.metafile);
+			validateEagerGraph(result.metafile, inlined);
 			await validateGeneratedFiles(stagingDirectory);
 			await validateOutput?.(stagingDirectory);
 			await publishRuntime(stagingDirectory, resolvedOutputDirectory);

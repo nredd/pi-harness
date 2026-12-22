@@ -91,6 +91,13 @@ import {
 } from "./agent-types.ts";
 import { inChildSessionContext } from "./child-context.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
+import {
+	COMPLETION_ENTRY_TYPE,
+	type CompletionEntryData,
+	CompletionPresentationRouter,
+	completionEntries,
+	isCompletionEntryData,
+} from "./completion-entry.ts";
 import { CompletionOutbox, tryForwardWakeup } from "./completion-outbox.ts";
 import { agentNotFound, createStopActions, isLiveWorkflow, registerControlTools } from "./control-tools.ts";
 import { type RpcHandle, registerRpcHandlers } from "./cross-extension-rpc.ts";
@@ -106,10 +113,18 @@ import {
 	unregisterRunningDetached,
 	watchDetached,
 } from "./detached-results.ts";
+import {
+	attachDiagnosticContext,
+	beginDiagnosticBuffering,
+	detachDiagnosticContext,
+	emitDiagnostic,
+} from "./diagnostics.ts";
 import { readEnabledModels, resolveEnabledModels } from "./enabled-models.ts";
 import { errorMessage } from "./error-message.ts";
 import {
+	BLOCK_ROWS_QUERY_EVENT,
 	ENTRY_RENDERERS_QUERY_EVENT,
+	isBlockRowsQuery,
 	isEntryRenderersQuery,
 	isStepsSnapshot,
 	isTasksChangedPayload,
@@ -130,6 +145,7 @@ import {
 } from "./events.ts";
 import { GroupJoinManager } from "./group-join.ts";
 import { resolveAgentDir } from "./home-paths.ts";
+import { openInspector } from "./inspector-client.ts";
 import {
 	cwdParam,
 	isolationParam,
@@ -161,7 +177,13 @@ import {
 	proposeModelTiers,
 	selectModel,
 } from "./model-selection.ts";
-import { configuredTierNames, setRouterTiers, THINKING_LEVELS, tierDisclosure } from "./model-tiers.ts";
+import {
+	configuredTierNames,
+	isTierDisclosure,
+	setRouterTiers,
+	THINKING_LEVELS,
+	tierDisclosure,
+} from "./model-tiers.ts";
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.ts";
 import {
 	clipNotice,
@@ -200,7 +222,7 @@ import { answerPlanGateQueries, PLAN_PARK_REFUSAL, PLAN_SCHEDULE_REFUSAL, planni
 import { getBudgetPolicy, setBudgetPolicy } from "./process-budget.ts";
 import { checkAdmission, describeBlock, modelRef, parkPlan } from "./quota-admission.ts";
 import { normalizeRequiredTools, validateResumeTools, validateStaticChildTools } from "./required-tools.ts";
-import { savedAgentNote } from "./saved-agent-record.ts";
+import { rowlessMarker, savedAgentNote } from "./saved-agent-record.ts";
 import { canonicalChildPath, canonicalPaths, checkSavedChild, sameSavedChild } from "./saved-child-session.ts";
 import { SubagentScheduler } from "./schedule.ts";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.ts";
@@ -232,6 +254,7 @@ import type {
 	AgentRecord,
 	JoinMode,
 	NotificationDetails,
+	NotificationViewDetails,
 	SubagentType,
 	ViewerMarkdownMode,
 	WidgetMode,
@@ -248,7 +271,7 @@ import {
 	agentRowSummary,
 	deferredRow,
 	formatInteractionIdentity,
-	isFailedAgentRow,
+	isFailedAgentStatus,
 	isQuietAgentRow,
 	isRejectedDispatch,
 	keepRowTicking,
@@ -648,6 +671,117 @@ export { FOREIGN_WORKFLOW_TOOL_NAMES, WORKFLOW_ENTRY_TYPE, type WorkflowEntryDat
 /** Statuses the Agent row has a rendering for. */
 const AGENT_ROW_STATUSES = new Set(["running", "background", "completed", "steered", "aborted", "stopped", "error"]);
 
+const AGENT_DETAIL_STRING_FIELDS = [
+	"displayName",
+	"description",
+	"subagentType",
+	"tokens",
+	"activity",
+	"modelName",
+	"modelNote",
+	"agentId",
+	"agentHandle",
+	"error",
+	"outputFile",
+] as const;
+
+const AGENT_DETAIL_NUMBER_FIELDS = ["toolUses", "durationMs", "turnCount", "maxTurns", "cost", "spinnerFrame"] as const;
+
+/** Validate untrusted persisted/replay tool details before handing them to Agent row renderers. */
+function narrowAgentDetails(given: unknown): AgentDetails | undefined {
+	if (typeof given !== "object" || given === null || Array.isArray(given)) return undefined;
+	const raw = given as Record<string, unknown>;
+	if (typeof raw.status !== "string" || !AGENT_ROW_STATUSES.has(raw.status)) return undefined;
+	if (typeof raw.displayName !== "string") return undefined;
+	if (raw.modelTier !== undefined && !isTierDisclosure(raw.modelTier)) return undefined;
+	if (raw.tags !== undefined && (!Array.isArray(raw.tags) || !raw.tags.every((tag) => typeof tag === "string"))) {
+		return undefined;
+	}
+	if (raw.backgroundHint !== undefined && typeof raw.backgroundHint !== "boolean") return undefined;
+	for (const key of AGENT_DETAIL_STRING_FIELDS) {
+		if (raw[key] !== undefined && typeof raw[key] !== "string") return undefined;
+	}
+	for (const key of AGENT_DETAIL_NUMBER_FIELDS) {
+		const value = raw[key];
+		if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value) || value < 0)) return undefined;
+	}
+	return raw as unknown as AgentDetails;
+}
+
+/**
+ * Verify that an `Agent` launch row registered in `completionRouter` is still present in the
+ * retained (post-compaction) session transcript. Boundary compaction can drop an earlier launch
+ * row and rebuild chat via `entry_appended` without firing `session_compact`; checking the
+ * retained branch ensures stale callbacks cannot swallow the standalone completion fallback.
+ */
+function isAgentLaunchRetained(ctx: ExtensionContext | undefined, rowKey: string): boolean {
+	const branch = ctx?.sessionManager?.getBranch?.();
+	if (!Array.isArray(branch) || branch.length === 0) return true;
+	let compactIdx = -1;
+	for (let i = branch.length - 1; i >= 0; i--) {
+		if ((branch[i] as { type?: unknown })?.type === "compaction") {
+			compactIdx = i;
+			break;
+		}
+	}
+	if (compactIdx < 0) return true;
+	const firstKeptId = (branch[compactIdx] as { firstKeptEntryId?: unknown })?.firstKeptEntryId;
+	let startIdx = compactIdx + 1;
+	if (typeof firstKeptId === "string") {
+		const found = branch.findIndex((entry) => (entry as { id?: unknown })?.id === firstKeptId);
+		if (found >= 0) startIdx = found;
+	}
+	for (let i = startIdx; i < branch.length; i++) {
+		const entry = branch[i] as { type?: unknown; message?: unknown };
+		if (entry?.type !== "message") continue;
+		const msg = entry.message as {
+			role?: unknown;
+			toolCallId?: unknown;
+			content?: unknown;
+		};
+		if (msg?.role === "toolResult" && msg.toolCallId === rowKey) {
+			return true;
+		}
+		if (msg?.role === "assistant" && Array.isArray(msg.content)) {
+			for (const block of msg.content as Array<{ type?: unknown; id?: unknown }>) {
+				if (block?.type === "toolCall" && block.id === rowKey) return true;
+			}
+		}
+	}
+	return false;
+}
+
+/** Derive TUI stopper metadata from a notification's XML summary without adding fields to JSON/RPC `details`. */
+function deriveStoppedByFromContent(content: unknown, id: string): AgentRecord["stoppedBy"] | undefined {
+	if (typeof content !== "string") return undefined;
+	const marker = `<task-id>${id}</task-id>`;
+	const start = content.indexOf(marker);
+	const end = start >= 0 ? content.indexOf("</task-notification>", start) : -1;
+	const segment = start >= 0 ? content.slice(start, end >= 0 ? end : undefined) : content;
+	return segment.includes("stopped by the parent with stop_subagent") ? "parent" : undefined;
+}
+
+/** Attach derived TUI stopper metadata to a view copy of `NotificationDetails` without mutating the payload. */
+function hydrateNotificationView(details: NotificationDetails, content: unknown): NotificationViewDetails {
+	const apply = (item: NotificationDetails): NotificationViewDetails => {
+		const stoppedBy = item.status === "stopped" ? deriveStoppedByFromContent(content, item.id) : undefined;
+		return stoppedBy ? { ...item, stoppedBy } : item;
+	};
+	const { others, ...head } = details;
+	const view = apply(head);
+	return others ? { ...view, others: others.map(apply) } : view;
+}
+
+/** Narrow untrusted tool details and compute whether the Agent row is in a failed state. */
+function resolveAgentRowState(
+	given: unknown,
+	isError: boolean,
+	live: AgentRowLive,
+): { details: AgentDetails | undefined; failed: boolean } {
+	const details = isError ? undefined : narrowAgentDetails(given);
+	return { details, failed: isError || isFailedAgentStatus(details, live) };
+}
+
 /** Shared render state passed between `Agent.renderCall` and `Agent.renderResult`. */
 interface AgentRowState {
 	agentRowDetails?: AgentDetails;
@@ -684,6 +818,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// injected as scoped custom tools by the existing manager instead.
 	if (inChildSessionContext()) return;
 
+	const diagnosticOwner = Symbol("subagents-activation");
+	beginDiagnosticBuffering();
+
 	// A factory throw is only a load warning, but it is raised before anything is
 	// registered: an incompatible reload must not load half an extension (or continue
 	// without the process-wide budget).
@@ -693,8 +830,11 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// Core collapses a custom message to this renderer's first line and draws the
 	// ▸/▾ gutter itself; see ui/notification-view.ts.
 	pi.registerMessageRenderer<NotificationDetails>("subagent-notification", (message, { expanded }, theme) => {
-		const d = message.details;
-		if (!d) return undefined;
+		const raw = message.details;
+		if (!raw) return undefined;
+		const filtered = completionRouter.filterUnpresented(raw);
+		if (!filtered) return undefined;
+		const d = hydrateNotificationView(filtered, message.content);
 		if (!expanded && !d.others?.length) {
 			const record = manager.getRecord(d.id) ?? manager.getEvictedNote(d.id);
 			if (record?.alias && record.description === d.description) {
@@ -711,12 +851,43 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// result uses, not a second one. Custom entries with no registered renderer
 	// are silently dropped by the host, which is why this is registered at
 	// activation rather than lazily.
+	/** Set once compact-tools asked which entries draw rows; completions then present through entries. */
+	let groupingAvailable = false;
+	let isTuiMode = false;
+	let checkGroupingEnabled: (() => boolean) | undefined;
+	const completionRouter = new CompletionPresentationRouter((rowKey) => isAgentLaunchRetained(currentCtx, rowKey));
+	const canUseCompletionPresentation = (): boolean =>
+		isTuiMode && groupingAvailable && (checkGroupingEnabled?.() ?? true);
 	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, renderOptions, theme) =>
 		renderWorkflowEntryCard(entry.data, theme, renderOptions.expanded),
 	);
+	pi.registerEntryRenderer<CompletionEntryData>(COMPLETION_ENTRY_TYPE, (entry, renderOptions, theme) => {
+		if (!isCompletionEntryData(entry.data)) return undefined;
+		completionRouter.markPresented(entry.data);
+		if (completionRouter.route(entry.data)) return undefined;
+		const view = entry.data.stoppedBy ? { ...entry.data.details, stoppedBy: entry.data.stoppedBy } : entry.data.details;
+		return renderNotification(view, renderOptions.expanded, theme, showCost);
+	});
 	// Asked by compact-tools at session start.
 	const unwatchEntryRenderers = pi.events.on(ENTRY_RENDERERS_QUERY_EVENT, (query) => {
-		if (isEntryRenderersQuery(query)) query.register(WORKFLOW_ENTRY_TYPE, hasWorkflowCard);
+		if (!isEntryRenderersQuery(query)) return;
+		query.register(WORKFLOW_ENTRY_TYPE, hasWorkflowCard);
+		query.register(COMPLETION_ENTRY_TYPE, (data) => completionRouter.isStandaloneEntry(data));
+		checkGroupingEnabled = query.isGroupingEnabled;
+		groupingAvailable = true;
+	});
+	const unwatchBlockRows = pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+		if (!isBlockRowsQuery(query)) return;
+		query.register("Agent", (context) => {
+			const state = context.state as AgentRowState | undefined;
+			if (state?.exportSnapshot) return false;
+			const { failed } = resolveAgentRowState(
+				context.result?.details ?? state?.agentRowDetails,
+				context.isError,
+				rowLiveFor(context.toolCallId),
+			);
+			return isQuietAgentRow({ expanded: context.expanded, isError: failed });
+		});
 	});
 
 	// Registered at activation; READ from session_start. The host applies CLI
@@ -836,12 +1007,42 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				currentCtx?.sessionManager?.getSessionId?.() ?? "",
 				clock.now(),
 			);
+			let presentationFailed = false;
+			// A completion with no retained launch row of its own is not absorbed anywhere: the model-facing
+			// message paints it, so that message must stay visible.
+			let unrouted = false;
+			const usePresentationEntries = canUseCompletionPresentation();
+			const completionId = usePresentationEntries ? nanoid() : undefined;
+			if (completionId) {
+				for (const data of completionEntries(
+					completionId,
+					message.details,
+					(id) => manager.getRecord(id)?.stoppedBy ?? deriveStoppedByFromContent(message.content, id),
+					(id) => message.toolCallIds?.[id],
+				)) {
+					if (!completionRouter.hasRow(data.toolCallId)) {
+						unrouted = true;
+						continue;
+					}
+					try {
+						pi.appendEntry<CompletionEntryData>(COMPLETION_ENTRY_TYPE, data);
+						completionRouter.markPresented(data);
+					} catch (err) {
+						presentationFailed = true;
+						emitDiagnostic(
+							`Failed to persist completion presentation entry for ${data.agentId}: ${errorMessage(err)}`,
+							{ level: "warning", ctx: currentCtx, dedupe: false },
+						);
+					}
+				}
+			}
+			const notificationDetails = completionId ? { ...message.details, presentationId: completionId } : message.details;
 			pi.sendMessage<NotificationDetails>(
 				{
 					customType: "subagent-notification",
 					content: message.content,
-					display: true,
-					details: message.details,
+					display: !usePresentationEntries || presentationFailed || unrouted,
+					details: notificationDetails,
 				},
 				{ deliverAs: "steer", triggerTurn: true },
 			);
@@ -925,6 +1126,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		try {
 			const footer = record.outputFile ? `\nFull transcript available at: ${record.outputFile}` : "";
 			const notice = snapshotNotice(record, PREVIEW_RESULT_CHARS);
+			const toolCallId = record.toolCallId;
 			outbox.add({
 				ids: [record.id],
 				resultChars: resultCharsOf([notice]),
@@ -935,6 +1137,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 						details: notice.details,
 						...(delivered ? { delivered: [notice.id] } : {}),
 						...(complete ? { noticed: [notice.id] } : {}),
+						...(toolCallId ? { toolCallIds: { [notice.id]: toolCallId } } : {}),
 					};
 				},
 			});
@@ -965,6 +1168,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			// Only the preview needs the pointer; a clipped full result carries its own.
 			const trailer = notificationResultChars === 0 ? "\n\nUse get_subagent_result for full output." : "";
 			if (members.length > 0) {
+				const launchCalls = Object.fromEntries(records.map((r) => [r.id, r.toolCallId]));
 				outbox.add({
 					ids: members.map((m) => m.id),
 					resultChars: resultCharsOf(members),
@@ -986,6 +1190,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 							details,
 							...(delivered.length > 0 ? { delivered } : {}),
 							...(noticed.length > 0 ? { noticed } : {}),
+							toolCallIds: launchCalls,
 						};
 					},
 				});
@@ -1040,6 +1245,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	 * orphaned) instance; their results are spooled for that session to pick up.
 	 */
 	let detachedSessionFile: string | undefined;
+	/** Set once this activation's `session_shutdown` finished disposing: late completions must not touch its stale `pi`. */
+	let tornDown = false;
 
 	/**
 	 * Every lifecycle event's identity fields, then `fallbackFields`. `handle` (`explore-2`)
@@ -1115,6 +1322,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			type: record.type,
 			description: record.description,
 			status: record.status,
+			toolCallId: record.toolCallId,
+			...rowlessMarker(record.toolCallId),
 			result: record.result,
 			error: record.error,
 			startedAt: record.startedAt,
@@ -1286,6 +1495,11 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			// and dialog. Keep them out of top-level lifecycle, transcript,
 			// notification, and UI channels.
 			if (!isTopLevelAgent(record)) return;
+
+			// Aborted by this activation's own teardown: its `pi` is stale once the
+			// host disposes, and nobody is left to announce to. The child's transcript
+			// keeps the result.
+			if (tornDown) return;
 
 			// Orphaned by a session switch: this closure's `pi` is stale, so hand the
 			// result to the session it belongs to instead of announcing it here.
@@ -1586,9 +1800,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			scheduler.start(pi, ctx, manager, store);
 			pi.events.emit("subagents:scheduler_ready", { sessionId, jobCount: store.list().length });
 		} catch (err) {
-			// Scheduling is non-essential — log and move on so the rest of the
+			// Scheduling is non-essential — report and move on so the rest of the
 			// extension keeps working if e.g. .pi/ is unwritable.
-			console.warn("[pi-subagents] Failed to start scheduler:", err);
+			emitDiagnostic(`Failed to start scheduler: ${errorMessage(err)}`, { ctx });
 		}
 	}
 
@@ -1642,6 +1856,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// bound session_start, so a filtered-out activation never advertises (#142).
 	pi.on("session_start", async (_event, ctx) => {
 		currentCtx = ctx;
+		isTuiMode = ctx.mode === "tui";
+		attachDiagnosticContext(diagnosticOwner, ctx);
 		warnedScopeMessages.clear();
 		restoreFleetDisclosure(ctx);
 		// Pi resolves project trust before the first session starts, so this is the
@@ -2014,6 +2230,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 
 	pi.on("session_before_switch", () => {
 		// Keep unread records until shutdown can transfer their held notices.
+		// Do not clear completionRouter here: a vetoed switch keeps the live transcript.
 		manager.clearCompleted(true);
 		scheduler.stop();
 	});
@@ -2036,6 +2253,11 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		unwatchDetached = undefined;
 		unwatchTiers();
 		unwatchEntryRenderers();
+		unwatchBlockRows();
+		isTuiMode = false;
+		groupingAvailable = false;
+		checkGroupingEnabled = undefined;
+		completionRouter.clear();
 		unwatchAnnounce?.();
 		unwatchAnnounce = undefined;
 		rpcHandle?.unsubSpawn();
@@ -2086,7 +2308,10 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				try {
 					spoolDetached(sessionFile, { id: nanoid(8), ...spooled, evicted, tombstones });
 				} catch {
-					console.error("[pi-subagents] Could not spool held completion notices; results remain in their transcripts.");
+					emitDiagnostic("Could not spool held completion notices; results remain in their transcripts.", {
+						level: "error",
+						dedupe: false,
+					});
 				}
 			}
 		}
@@ -2139,6 +2364,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		// pi awaits this handler, and the process exits right after — unawaited, those
 		// handlers would never run. Internally bounded, so a hung one can't strand quit.
 		await manager.dispose(pi);
+		tornDown = true;
+		detachDiagnosticContext(diagnosticOwner);
 		// This manager's agents and child sessions have shut down. Other detached
 		// activations may still emit usage; this is not a process-global barrier.
 		// A ledger's `session_shutdown` may have run before this handler aborted the agents
@@ -2304,11 +2531,14 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		);
 	}
 	pi.on("session_tree", (_event, ctx) => {
+		// Committed branch navigation runs before Pi clears and replays the target branch.
+		completionRouter.clear();
 		restoreFleetDisclosure(ctx);
 		syncExternalDeck(ctx);
 		fleet.update();
 	});
 	pi.on("session_compact", (_event, ctx) => {
+		completionRouter.clear();
 		syncExternalDeck(ctx);
 		fleet.update();
 	});
@@ -2324,6 +2554,33 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		getActivity: (id) => agentActivity.get(id) ?? survivor(id)?.activity,
 		showCost: isShowCostEnabled,
 	};
+	/** The row's view of live state: its own completion, found by the tool call that launched it. */
+	const rowLiveFor = (toolCallId: string | undefined): AgentRowLive => ({
+		...agentRowLive,
+		getRecord: (id) => {
+			const record = agentRowLive.getRecord(id);
+			return toolCallId && record?.toolCallId === toolCallId ? record : undefined;
+		},
+		getSaved: (id) => {
+			const saved = agentRowLive.getSaved?.(id);
+			if (!toolCallId || !saved || saved.rowless) return undefined;
+			if (saved.toolCallId) return saved.toolCallId === toolCallId ? saved : undefined;
+			// Legacy records have no launch id. Use them only when retained tool results
+			// prove there is exactly one launch for this agent in the active branch.
+			const calls = (currentCtx?.sessionManager?.getBranch?.() ?? []).flatMap((entry) => {
+				if (entry.type !== "message" || entry.message.role !== "toolResult") return [];
+				const message = entry.message;
+				const details = message.details as { agentId?: unknown } | undefined;
+				return message.toolName === "Agent" && details?.agentId === id ? [message.toolCallId] : [];
+			});
+			return calls.length === 1 && calls[0] === toolCallId ? saved : undefined;
+		},
+		getActivity: (id) => {
+			const record = agentRowLive.getRecord(id);
+			return toolCallId && record?.toolCallId === toolCallId ? agentRowLive.getActivity(id) : undefined;
+		},
+		getCompletion: () => completionRouter.getCompletion(toolCallId),
+	});
 	let fleetViewEnabled = true;
 	function isFleetViewEnabled(): boolean {
 		return fleetViewEnabled;
@@ -2533,7 +2790,13 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		// reported would repeat it word for word. An agent that was not pending then is news.
 		const news = pending.ids.some((id) => !reportedPending.has(id));
 		reportedPending = new Set(pending.ids);
-		if (news) currentCtx?.ui.notify(formatOwnedPendingNotice(pending), pending.notifying > 0 ? "info" : "warning");
+		if (news) {
+			emitDiagnostic(formatOwnedPendingNotice(pending), {
+				level: pending.notifying > 0 ? "info" : "warning",
+				ctx: currentCtx,
+				dedupe: false,
+			});
+		}
 	});
 
 	/** Build the full type list text dynamically from available agents only. */
@@ -2761,7 +3024,7 @@ Terse command-style prompts produce shallow, generic work.
 		// Replacement callback (not a string) — agent descriptions may contain `$&` etc.
 		return template.replace(/\{\{(\w+)\}\}/g, (raw, name: string) => {
 			if (vars[name]) return vars[name]();
-			console.warn(`[pi-subagents] agent-tool-description.md: unknown placeholder ${raw} left as-is`);
+			emitDiagnostic(`agent-tool-description.md: unknown placeholder ${raw} left as-is`);
 			return raw;
 		});
 	};
@@ -2776,9 +3039,9 @@ Terse command-style prompts produce shallow, generic work.
 				if (!existsSync(path)) continue;
 				const text = readFileSync(path, "utf-8").trim();
 				if (text) return renderToolDescriptionTemplate(text);
-				console.warn(`[pi-subagents] ${path} is empty — ignoring`);
+				emitDiagnostic(`${path} is empty — ignoring`);
 			} catch (err) {
-				console.warn(`[pi-subagents] failed to read ${path}: ${errorMessage(err)}`);
+				emitDiagnostic(`failed to read ${path}: ${errorMessage(err)}`);
 			}
 		}
 		return undefined;
@@ -2791,9 +3054,7 @@ Terse command-style prompts produce shallow, generic work.
 		if (descriptionMode === "custom") {
 			const custom = loadCustomToolDescription();
 			if (custom) return custom;
-			console.warn(
-				'[pi-subagents] toolDescriptionMode is "custom" but no agent-tool-description.md found — using "full"',
-			);
+			emitDiagnostic('toolDescriptionMode is "custom" but no agent-tool-description.md found — using "full"');
 		}
 		return fullAgentToolDescription();
 	};
@@ -2881,6 +3142,7 @@ Terse command-style prompts produce shallow, generic work.
 		renderShell: "self",
 
 		renderCall(args, theme, context) {
+			const rowLive = rowLiveFor(context.toolCallId);
 			// Self-shelled with horizontal-only outputPad (paddingY: 0) so collapsed
 			// Agent rows stay 1 line tall instead of stock Pi's 3-line Box(1, 1).
 			// A collapsed row that did not fail is a quiet line: no tint, the indent and
@@ -2906,7 +3168,7 @@ Terse command-style prompts produce shallow, generic work.
 			// run failed, and with it the whole look of the row, is read when the row is drawn.
 			return deferredRow(() => {
 				const details = state?.agentRowDetails;
-				const failed = context.isError || isFailedAgentRow(details, agentRowLive, theme);
+				const failed = context.isError || isFailedAgentStatus(details, rowLive);
 				const bgToken = agentRowBgToken({ isPartial: context.isPartial, isError: failed });
 				const quiet = !exportSnapshot && isQuietAgentRow({ expanded: context.expanded, isError: failed });
 				const tinted = !exportSnapshot && !quiet;
@@ -2920,26 +3182,22 @@ Terse command-style prompts produce shallow, generic work.
 				// Both components share state, so the call can display the live result on the same line.
 				const callView = new AgentCallView(
 					() => {
-						const record = details?.agentId ? agentRowLive.getRecord(details.agentId) : undefined;
+						const record = details?.agentId ? rowLive.getRecord(details.agentId) : undefined;
 						const handle = record?.alias ?? record?.handle ?? details?.agentHandle ?? requestedName;
 						const identity = formatInteractionIdentity(handle, requestedResume);
 						return {
-							marker: quiet
-								? agentRowBullet(details, agentRowLive, theme, state?.rejected)
-								: context.expanded
-									? "▾"
-									: "▸",
+							marker: quiet ? agentRowBullet(details, rowLive, theme, state?.rejected) : context.expanded ? "▾" : "▸",
 							target: name + (quiet && identity ? muted(identity) : identity),
 							description: desc ? muted(desc) : "",
 							quiet: quiet ? muted : undefined,
 							background: rowTint || undefined,
-							stateWidth: details && agentRowStateWidth(details, agentRowLive, theme, clock.now(), !quiet),
+							stateWidth: details && agentRowStateWidth(details, rowLive, theme, clock.now(), !quiet),
 						};
 					},
 					prompt,
 					theme,
 					state
-						? (width) => (details ? agentRowSummary(details, agentRowLive, theme, clock.now(), width, !quiet) : "")
+						? (width) => (details ? agentRowSummary(details, rowLive, theme, clock.now(), width, !quiet) : "")
 						: undefined,
 					state
 						? () => {
@@ -2960,17 +3218,14 @@ Terse command-style prompts produce shallow, generic work.
 			// details: {} }` with isError set, and a refused dispatch carries no run at all:
 			// those show the reason instead of an invented status (#199). So does anything else
 			// ("queued", or a status added later): raw text beats guessing at one.
-			const details =
-				!renderContext.isError && given?.status !== undefined && AGENT_ROW_STATUSES.has(given.status)
-					? (given as AgentDetails)
-					: undefined;
+			const rowLive = rowLiveFor(renderContext.toolCallId);
+			const { details, failed } = resolveAgentRowState(given, renderContext.isError, rowLive);
 			const state = renderContext.state as AgentRowState | undefined;
 			if (state) {
 				state.agentRowDetails = details;
 				state.rejected = !renderContext.isError && isRejectedDispatch(given);
 				state.summaryPainted = false;
 			}
-			const failed = renderContext.isError || isFailedAgentRow(details, agentRowLive, theme);
 			const wrapResult = (inner: Text | AgentResultView) =>
 				state?.exportSnapshot
 					? inner
@@ -2982,13 +3237,19 @@ Terse command-style prompts produce shallow, generic work.
 			const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 			if (!details) return wrapResult(new Text(text, 0, 0));
 
-			keepRowTicking(renderContext, details, agentRowLive, clock);
+			const isProbe = (renderContext as { probe?: boolean }).probe === true;
+			if (!isProbe && !state?.exportSnapshot && renderContext.invalidate && details.agentId) {
+				if (renderContext.toolCallId && details.status === "background") {
+					completionRouter.registerRow(renderContext.toolCallId, renderContext.invalidate);
+				}
+			}
+			keepRowTicking(renderContext, details, rowLive, clock);
 			return wrapResult(
 				new AgentResultView(
 					details,
 					text,
 					expanded,
-					agentRowLive,
+					rowLive,
 					theme,
 					clock,
 					state ? () => state.summaryPainted === true : false,
@@ -3320,6 +3581,7 @@ Terse command-style prompts produce shallow, generic work.
 						);
 					}
 					const reopened = await reopenEvicted(ctx, entry, params.prompt, {
+						toolCallId,
 						maxTurns: resolveTurnCap(params.max_turns, getAgentConfig(entry.type)?.maxTurns),
 						requiredTools,
 					});
@@ -3437,6 +3699,7 @@ Terse command-style prompts produce shallow, generic work.
 				let record: AgentRecord | undefined;
 				try {
 					record = await manager.resume(existing.id, params.prompt, signal, {
+						toolCallId,
 						maxTurns: resumeMaxTurns,
 						requiredTools,
 						onTurnEnd: resumeCallbacks.onTurnEnd,
@@ -3580,18 +3843,18 @@ Terse command-style prompts produce shallow, generic work.
 					isolation,
 					cwd,
 					invocation: agentInvocation,
+					toolCallId,
 					rootSessionId: ctx.sessionManager.getSessionId(),
 					onPrepare: (agentId) => attachTranscript(manager.getRecord(agentId), agentId),
 					...bgCallbacks,
 				});
 
-				// `spawn` has not yielded yet, so the join mode and tool-call id are set before the
+				// `spawn` has not yielded yet, so the join mode is set before the
 				// record's session starts.
 				const joinMode = defaultJoinMode;
 				// `spawn` registered the record before returning its id.
 				const record = manager.getRecord(id)!;
 				record.joinMode = joinMode;
-				record.toolCallId = toolCallId;
 
 				// Register before awaiting startup so a fast-settling spawn cannot
 				// complete and emit an individual nudge before `awaitStartup` resumes.
@@ -3745,6 +4008,7 @@ Terse command-style prompts produce shallow, generic work.
 							isolation,
 							cwd,
 							invocation: agentInvocation,
+							toolCallId,
 							signal,
 							rootSessionId: ctx.sessionManager.getSessionId(),
 							// Deliberately does NOT set fgId: that drives agentActivity, the
@@ -3758,9 +4022,9 @@ Terse command-style prompts produce shallow, generic work.
 							...fgCallbacks,
 						},
 						(fgAgentId) => {
-							// onSpawned fires after the run promise exists, before onSessionCreated.
 							// Running, so the manager still holds it: only settled records are removed.
 							const fgRec = manager.getRecord(fgAgentId)!;
+							// onSpawned fires after the run promise exists, before onSessionCreated.
 							// Fires once the run promise exists, i.e. the agent is running. From
 							// here until this call returns, the run can be handed off.
 							handoffId = fgAgentId;
@@ -3768,7 +4032,6 @@ Terse command-style prompts produce shallow, generic work.
 								// What a background spawn sets up front: the notification names
 								// this tool call, and it reports alone — its spawn batch is long
 								// closed.
-								fgRec.toolCallId = toolCallId;
 								fgRec.joinMode = "async";
 								backgrounded = true;
 								wakeBackgrounded();
@@ -4176,7 +4439,7 @@ Terse command-style prompts produce shallow, generic work.
 			} catch (err) {
 				savedPath = undefined;
 				journalPath = undefined;
-				console.warn(`[pi-subagents] could not persist workflow script: ${errorMessage(err)}`);
+				emitDiagnostic(`could not persist workflow script: ${errorMessage(err)}`, { ctx });
 			}
 
 			const replay = resumeFrom !== undefined ? readJournal(resumeFrom.journalPath) : undefined;
@@ -4256,8 +4519,7 @@ Terse command-style prompts produce shallow, generic work.
 		collisionsChecked = true;
 
 		const warn = (message: string) => {
-			if (ctx.hasUI) ctx.ui.notify(message, "warning");
-			else console.warn(`[pi-subagents] ${message}`);
+			emitDiagnostic(message, { ctx, dedupe: false });
 		};
 
 		try {
@@ -4310,8 +4572,7 @@ Terse command-style prompts produce shallow, generic work.
 		workflowFlagHandled = true;
 
 		const report = (message: string, level: "info" | "warning") => {
-			if (ctx.hasUI) ctx.ui.notify(message, level);
-			else console.warn(`[pi-subagents] ${message}`);
+			emitDiagnostic(message, { level, ctx, dedupe: false });
 		};
 
 		if (workflowsClosing) {
@@ -4448,7 +4709,7 @@ Terse command-style prompts produce shallow, generic work.
 				: "";
 
 		if (noAgentsMsg) {
-			ctx.ui.notify(noAgentsMsg, "info");
+			await showMenuReport(ctx, "Agents", noAgentsMsg);
 		}
 
 		const choice = await ctx.ui.select("Agents", options);
@@ -4460,7 +4721,7 @@ Terse command-style prompts produce shallow, generic work.
 		} else if (choice.startsWith("Stop all running (")) {
 			if (await ctx.ui.confirm("Stop all running", "Stop every running or queued agent and workflow?")) {
 				const { agents: stoppedAgents, workflows } = stopAllRunning();
-				ctx.ui.notify(`Stopped ${stoppedAgents} agent(s) and ${workflows} workflow(s).`, "info");
+				await showMenuReport(ctx, "Stopped agents", `Stopped ${stoppedAgents} agent(s) and ${workflows} workflow(s).`);
 			}
 			await showAgentsMenu(ctx);
 		} else if (choice.startsWith("Agent types (")) {
@@ -4493,7 +4754,7 @@ Terse command-style prompts produce shallow, generic work.
 	async function showAllAgentsList(ctx: ExtensionCommandContext) {
 		const allNames = getAllTypes();
 		if (allNames.length === 0) {
-			ctx.ui.notify("No agents.", "info");
+			await showMenuReport(ctx, "Agents", "No agents.");
 			return;
 		}
 
@@ -4558,7 +4819,7 @@ Terse command-style prompts produce shallow, generic work.
 	async function showRunningAgents(ctx: ExtensionCommandContext) {
 		const agents = manager.listAgents().filter(isTopLevelAgent);
 		if (agents.length === 0) {
-			ctx.ui.notify("No agents.", "info");
+			await showMenuReport(ctx, "Running agents", "No agents.");
 			return;
 		}
 
@@ -4579,7 +4840,11 @@ Terse command-style prompts produce shallow, generic work.
 
 	async function viewAgentConversation(ctx: ExtensionCommandContext, record: AgentRecord) {
 		if (!record.session) {
-			ctx.ui.notify(`Agent is ${record.status === "queued" ? "queued" : "expired"} — no session available.`, "info");
+			await showMenuReport(
+				ctx,
+				"Agent session",
+				`Agent is ${record.status === "queued" ? "queued" : "expired"} — no session available.`,
+			);
 			return;
 		}
 
@@ -4617,6 +4882,12 @@ Terse command-style prompts produce shallow, generic work.
 				overlayOptions: () => overlayOptions,
 			},
 		);
+	}
+
+	async function showMenuReport(ctx: ExtensionCommandContext, title: string, body: string): Promise<void> {
+		const inspector = openInspector(pi, ctx, { title, body });
+		if (inspector) await inspector.closed;
+		else ctx.ui.notify(body, "info");
 	}
 
 	async function showAgentDetail(ctx: ExtensionCommandContext, name: string, cfg: AgentConfig) {
@@ -4659,7 +4930,9 @@ Terse command-style prompts produce shallow, generic work.
 		if (!choice || choice === "Back") return;
 
 		if (choice === "Explain model") {
-			ctx.ui.notify(
+			await showMenuReport(
+				ctx,
+				"Model explanation",
 				explainModel({
 					homeDir: options.homeDir,
 					agentType: name,
@@ -4668,7 +4941,6 @@ Terse command-style prompts produce shallow, generic work.
 					registry: ctx.modelRegistry,
 					cwd: ctx.cwd,
 				}).text,
-				"info",
 			);
 		} else if (choice === "Edit" && file) {
 			const content = readFileSync(file.path, "utf-8");
@@ -4677,7 +4949,7 @@ Terse command-style prompts produce shallow, generic work.
 				const { writeFileSync } = await import("node:fs");
 				writeFileSync(file.path, edited, "utf-8");
 				reloadCustomAgents();
-				ctx.ui.notify(`Updated ${file.path}`, "info");
+				await showMenuReport(ctx, "Agent updated", `Updated ${file.path}`);
 			}
 		} else if (choice === "Delete") {
 			if (file) {
@@ -4685,7 +4957,7 @@ Terse command-style prompts produce shallow, generic work.
 				if (confirmed) {
 					unlinkSync(file.path);
 					reloadCustomAgents();
-					ctx.ui.notify(`Deleted ${file.path}`, "info");
+					await showMenuReport(ctx, "Agent deleted", `Deleted ${file.path}`);
 				}
 			}
 		} else if (choice === "Reset to default" && file) {
@@ -4696,7 +4968,7 @@ Terse command-style prompts produce shallow, generic work.
 			if (confirmed) {
 				unlinkSync(file.path);
 				reloadCustomAgents();
-				ctx.ui.notify(`Restored default ${name}`, "info");
+				await showMenuReport(ctx, "Agent restored", `Restored default ${name}`);
 			}
 		} else if (choice.startsWith("Eject")) {
 			await ejectAgent(ctx, name, cfg);
@@ -4729,7 +5001,7 @@ Terse command-style prompts produce shallow, generic work.
 		const { writeFileSync } = await import("node:fs");
 		writeFileSync(targetPath, content, "utf-8");
 		reloadCustomAgents();
-		ctx.ui.notify(`Ejected ${name} to ${targetPath}`, "info");
+		await showMenuReport(ctx, "Agent ejected", `Ejected ${name} to ${targetPath}`);
 	}
 
 	/** Disable an agent: set enabled: false in its .md file, or create a stub for built-in defaults. */
@@ -4745,7 +5017,7 @@ Terse command-style prompts produce shallow, generic work.
 			const content = readFileSync(file.path, "utf-8");
 			const { content: updated, outcome } = disableInContent(content);
 			if (outcome === "already-disabled") {
-				ctx.ui.notify(`${name} is already disabled.`, "info");
+				await showMenuReport(ctx, "Agent disabled", `${name} is already disabled.`);
 				return;
 			}
 			if (outcome === "no-frontmatter") {
@@ -4757,7 +5029,7 @@ Terse command-style prompts produce shallow, generic work.
 			const { writeFileSync } = await import("node:fs");
 			writeFileSync(file.path, updated, "utf-8");
 			reloadCustomAgents();
-			ctx.ui.notify(`Disabled ${name} (${file.path})`, "info");
+			await showMenuReport(ctx, "Agent disabled", `Disabled ${name} (${file.path})`);
 			return;
 		}
 
@@ -4776,7 +5048,7 @@ Terse command-style prompts produce shallow, generic work.
 		const { writeFileSync } = await import("node:fs");
 		writeFileSync(targetPath, "---\nenabled: false\n---\n", "utf-8");
 		reloadCustomAgents();
-		ctx.ui.notify(`Disabled ${name} (${targetPath})`, "info");
+		await showMenuReport(ctx, "Agent disabled", `Disabled ${name} (${targetPath})`);
 	}
 
 	/** Enable a disabled agent by removing enabled: false from its frontmatter. */
@@ -4790,7 +5062,7 @@ Terse command-style prompts produce shallow, generic work.
 		if (!changed && !isEmptyStub(updated)) {
 			// The file carries no `enabled: false` to remove, so it was never disabled
 			// by us — reporting success here would hide a no-op.
-			ctx.ui.notify(`${name} is not disabled in ${file.path}.`, "info");
+			await showMenuReport(ctx, "Agent enabled", `${name} is not disabled in ${file.path}.`);
 			return;
 		}
 		const { writeFileSync } = await import("node:fs");
@@ -4799,11 +5071,11 @@ Terse command-style prompts produce shallow, generic work.
 		if (isEmptyStub(updated)) {
 			unlinkSync(file.path);
 			reloadCustomAgents();
-			ctx.ui.notify(`Enabled ${name} (removed ${file.path})`, "info");
+			await showMenuReport(ctx, "Agent enabled", `Enabled ${name} (removed ${file.path})`);
 		} else {
 			writeFileSync(file.path, updated, "utf-8");
 			reloadCustomAgents();
-			ctx.ui.notify(`Enabled ${name} (${file.path})`, "info");
+			await showMenuReport(ctx, "Agent enabled", `Enabled ${name} (${file.path})`);
 		}
 	}
 
@@ -4913,7 +5185,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 		reloadCustomAgents();
 
 		if (existsSync(targetPath)) {
-			ctx.ui.notify(`Created ${targetPath}`, "info");
+			await showMenuReport(ctx, "Agent created", `Created ${targetPath}`);
 		} else {
 			ctx.ui.notify("Agent generation completed but file was not created. Check the agent output.", "warning");
 		}
@@ -4997,7 +5269,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 		const { writeFileSync } = await import("node:fs");
 		writeFileSync(targetPath, content, "utf-8");
 		reloadCustomAgents();
-		ctx.ui.notify(`Created ${targetPath}`, "info");
+		await showMenuReport(ctx, "Agent created", `Created ${targetPath}`);
 	}
 
 	/**
@@ -5620,8 +5892,11 @@ Write the file using the write tool. Only write the file, nothing else.`;
 	 * looking persisted when the next session will not have it.
 	 */
 	function persistSettings(ctx: ExtensionCommandContext | undefined, changeMsg: string): void {
-		const { message, level } = saveAndEmitChanged(snapshotSettings(), changeMsg, (event, payload) =>
-			pi.events.emit(event, payload),
+		const { message, level } = saveAndEmitChanged(
+			snapshotSettings(),
+			changeMsg,
+			(event, payload) => pi.events.emit(event, payload),
+			ctx?.cwd,
 		);
 		// `ctx` is absent only on the fleet path between sessions, where
 		// `currentCtx` has been cleared and there is no UI to carry the warning to.
@@ -5630,16 +5905,22 @@ Write the file using the write tool. Only write the file, nothing else.`;
 	}
 
 	function notifyApplied(ctx: ExtensionCommandContext, successMsg: string) {
-		const { message, level } = saveAndEmitChanged(snapshotSettings(), successMsg, (event, payload) =>
-			pi.events.emit(event, payload),
+		const { message, level } = saveAndEmitChanged(
+			snapshotSettings(),
+			successMsg,
+			(event, payload) => pi.events.emit(event, payload),
+			ctx.cwd,
 		);
 		ctx.ui.notify(message, level);
 	}
 
 	/** Explicit inspection output only: headless hosts have no notification UI. */
 	function presentRoster(ctx: ExtensionCommandContext, content: string, level: "info" | "error") {
-		if (ctx.hasUI) ctx.ui.notify(content, level);
-		else pi.sendMessage({ customType: "subagents-roster", content, display: true }, { triggerTurn: false });
+		if (ctx.hasUI) {
+			if (!openInspector(pi, ctx, { title: "Agent roster", body: content, copyText: content })) {
+				ctx.ui.notify(content, level);
+			}
+		} else pi.sendMessage({ customType: "subagents-roster", content, display: true }, { triggerTurn: false });
 	}
 
 	/** Preview or confirm an exact proposal without sending it to the session or model. */
@@ -5663,7 +5944,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 		}
 		const { proposal, snapshot } = initial;
 		if (!apply || !proposal.modelTiers) {
-			ctx.ui.notify(proposal.preview, "info");
+			await showMenuReport(ctx, "Model tier proposal", proposal.preview);
 			return;
 		}
 		const approved = JSON.stringify(proposal.modelTiers);
@@ -5675,7 +5956,11 @@ Write the file using the write tool. Only write the file, nothing else.`;
 					throw new TierSettingsChangedError("The tier proposal changed.");
 				}
 			});
-			ctx.ui.notify("Saved modelTiers to global subagents.json. Restart Pi to use the new bindings.", "info");
+			await showMenuReport(
+				ctx,
+				"Model tiers saved",
+				"Saved modelTiers to global subagents.json. Restart Pi to use the new bindings.",
+			);
 		} catch (error) {
 			if (error instanceof TierSettingsChangedError) {
 				ctx.ui.notify(error.message, "warning");

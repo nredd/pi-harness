@@ -47,7 +47,7 @@ Semantics:
   and `LC_ALL=C`. Builtin FFI (Node >=26.1, Bun; Bun pin in the root `package.json`) then reads fixed symbols
   `proc_pidinfo`, `proc_pid_rusage` and `mach_timebase_info` from `/usr/lib/libproc.dylib`, without
   root, a compiler, addon or new binary/package dependency. Import/construction does not load FFI.
-  Node emits its builtin experimental-FFI warning on first use; Bun does not. Node 22-25 keeps
+  Node can emit an `ExperimentalWarning` for `node:ffi` on first use; Bun does not. Node 22-25 keeps
   metadata/RSS but explicitly unavailable CPU/footprint. ABI access is restricted to Darwin arm64/x64.
 - Native Darwin identity includes PID, kernel process-start absolute ticks, microsecond start time,
   PPID and exact `p_comm` bytes. Rusage reads bracket metadata; changed start/exit state or counter

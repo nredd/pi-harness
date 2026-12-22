@@ -17,10 +17,18 @@ import {
 	search,
 } from "./gemini-search.ts";
 import { clearCloneCache, releaseClonesUnusedSince, touchClones } from "./github-extract.ts";
+import { openInspector } from "./inspector-client.ts";
 import { answerFromPage } from "./page-query.ts";
 import { rewriteSearchQuery } from "./query-rewrite.ts";
 
 export type { ProviderAvailability } from "./gemini-search.ts";
+
+function showInspectorError(pi: ExtensionAPI, ctx: ExtensionContext, title: string, body: string): void {
+	const fallback = () => ctx.ui.notify(body, "error");
+	const handle = openInspector(pi, ctx, { title, body });
+	if (handle) handle.onFailure?.(fallback);
+	else fallback();
+}
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -2429,7 +2437,8 @@ export default function (pi: ExtensionAPI) {
 					bootstrap = await loadCuratorBootstrap(undefined, ctx);
 				} catch (err) {
 					const message = err instanceof Error ? err.message : String(err);
-					ctx.ui.notify(`Failed to load web search config: ${message}`, "error");
+					const body = `Failed to load web search config: ${message}`;
+					showInspectorError(pi, ctx, "Web search error", body);
 					return;
 				}
 				const availableProviders = bootstrap.availableProviders;
@@ -2674,7 +2683,8 @@ export default function (pi: ExtensionAPI) {
 				} catch (err) {
 					closeCurator(commandCallId);
 					const message = err instanceof Error ? err.message : String(err);
-					ctx.ui.notify(`Failed to open curator: ${message}`, "error");
+					const body = `Failed to open curator: ${message}`;
+					showInspectorError(pi, ctx, "Curator error", body);
 				}
 			},
 		});
@@ -2696,7 +2706,8 @@ export default function (pi: ExtensionAPI) {
 				} else if (arg === "none" || arg === "summary-review" || arg === "auto-summary") {
 					newWorkflow = arg;
 				} else {
-					ctx.ui.notify(`Unknown option: ${arg}. Use on, off, summary-review, or auto-summary.`, "error");
+					const body = `Unknown option: ${arg}. Use on, off, summary-review, or auto-summary.`;
+					showInspectorError(pi, ctx, "Curator error", body);
 					return;
 				}
 
@@ -2704,7 +2715,8 @@ export default function (pi: ExtensionAPI) {
 					saveConfig({ workflow: newWorkflow });
 				} catch (err) {
 					const message = err instanceof Error ? err.message : String(err);
-					ctx.ui.notify(`Failed to save config: ${message}`, "error");
+					const body = `Failed to save config: ${message}`;
+					showInspectorError(pi, ctx, "Curator error", body);
 					return;
 				}
 
@@ -2714,6 +2726,13 @@ export default function (pi: ExtensionAPI) {
 						: newWorkflow === "auto-summary"
 							? `Auto-summary enabled — ${toolNames.webSearch} will generate a summary without opening the curator`
 							: `Curator enabled — ${toolNames.webSearch} will open curator and auto-generate a summary draft`;
+				const isInteractiveTui = ctx.hasUI && (ctx as { mode?: string }).mode !== "rpc";
+				if (isInteractiveTui) {
+					if (!openInspector(pi, ctx, { title: "Curator settings", body: label })) {
+						ctx.ui.notify(label, "info");
+					}
+					return;
+				}
 				pi.sendMessage(
 					{
 						customType: "curator-config",
@@ -2729,15 +2748,17 @@ export default function (pi: ExtensionAPI) {
 	if (isCommandEnabled(initConfig, "google-account"))
 		pi.registerCommand("google-account", {
 			description: "Show the active Google account for Gemini Web",
-			handler: async () => {
+			handler: async (_args, ctx) => {
 				if (!isBrowserCookieAccessAllowed()) {
+					const text = `Gemini Web browser cookie access is disabled. Set allowBrowserCookies: true in ${WEB_SEARCH_CONFIG_PATH} to enable it.`;
+					openInspector(pi, ctx, { title: "Google account", body: text });
 					pi.sendMessage(
 						{
 							customType: "google-account",
 							content: [
 								{
 									type: "text",
-									text: `Gemini Web browser cookie access is disabled. Set allowBrowserCookies: true in ${WEB_SEARCH_CONFIG_PATH} to enable it.`,
+									text,
 								},
 							],
 							display: true,
@@ -2756,6 +2777,7 @@ export default function (pi: ExtensionAPI) {
 					const text = diagnostic
 						? `Gemini Web is unavailable: ${diagnostic}${attempted ? ` Attempted browser profiles: ${attempted}.` : ""}`
 						: "Gemini Web is unavailable. Sign into gemini.google.com in a supported Chromium-based browser.";
+					openInspector(pi, ctx, { title: "Google account", body: text });
 					pi.sendMessage(
 						{
 							customType: "google-account",
@@ -2772,6 +2794,7 @@ export default function (pi: ExtensionAPI) {
 				const text = email
 					? `Active Google account: ${email}`
 					: "Gemini Web is available, but the active Google account could not be determined.";
+				openInspector(pi, ctx, { title: "Google account", body: text });
 
 				pi.sendMessage(
 					{
@@ -2796,7 +2819,8 @@ export default function (pi: ExtensionAPI) {
 				const results = getAllResults().filter((r) => ownedResults.has(r.id));
 
 				if (results.length === 0) {
-					ctx.ui.notify("No stored search results", "info");
+					const body = "No stored search results";
+					if (!openInspector(pi, ctx, { title: "Stored Search Results", body })) ctx.ui.notify(body, "info");
 					return;
 				}
 
@@ -2856,7 +2880,7 @@ export default function (pi: ExtensionAPI) {
 							info += `... and ${urlItems.length - 10} more\n`;
 						}
 					}
-					ctx.ui.notify(info, "info");
+					if (!openInspector(pi, ctx, { title: "Search result details", body: info })) ctx.ui.notify(info, "info");
 				}
 			},
 		});

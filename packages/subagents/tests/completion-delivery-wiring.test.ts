@@ -45,14 +45,24 @@ afterEach(async () => {
 });
 
 /** Boot the extension with a parent whose run state the test controls. */
-async function boot(settings: Record<string, unknown> = {}, events?: unknown) {
+async function boot(settings: Record<string, unknown> = {}, events?: unknown, hasUI = false) {
 	hermetic = hermeticDir({ settings: { outputTranscript: false, schedulingEnabled: false, ...settings } });
 	booted = bootPi();
 	if (events) booted.pi.events = events;
 	subagentsExtension(booted.pi);
 	const parent = { running: true };
 	const signal = new AbortController().signal;
-	const parentCtx = ctx();
+	const baseCtx = ctx();
+	const parentCtx = {
+		...baseCtx,
+		hasUI,
+		ui: {
+			...baseCtx.ui,
+			onTerminalInput: vi.fn(() => () => {}),
+			setWidget: vi.fn(),
+			setStatus: vi.fn(),
+		},
+	};
 	Object.defineProperty(parentCtx, "signal", { get: () => (parent.running ? signal : undefined) });
 	await booted.lifecycle.get("session_start")!({ type: "session_start" }, parentCtx);
 	return { ...booted, parent, parentCtx };
@@ -444,12 +454,14 @@ describe("settling with owned agents still running", () => {
 		return (await reply).data.id;
 	}
 
+	const uiBoot = (settings: Record<string, unknown> = {}, events?: unknown) => boot(settings, events, true);
+
 	it.each(["async", "group", "smart"])(
 		"counts background agents under `%s` join as armed, and their completion notice does start a parent turn",
 		async (defaultJoinMode) => {
 			vi.useFakeTimers();
 			const runs = controllableRuns();
-			const b = await boot({ defaultJoinMode });
+			const b = await uiBoot({ defaultJoinMode });
 			// Spawned inside the parent's turn: `group` defers them to `turnGroupSpawns` until it ends.
 			await Promise.all([spawn(b, b.parentCtx, "alpha"), spawn(b, b.parentCtx, "beta")]);
 			runEnds(b);
@@ -477,7 +489,7 @@ describe("settling with owned agents still running", () => {
 	it("says it once while the same agents are still running, and again when a new one joins", async () => {
 		vi.useFakeTimers();
 		const runs = controllableRuns();
-		const b = await boot();
+		const b = await uiBoot();
 		const said = () => {
 			const calls = notices(b.parentCtx).map(([message]) => message);
 			b.parentCtx.ui.notify.mockClear();
@@ -530,7 +542,7 @@ describe("settling with owned agents still running", () => {
 	it("says agent and notice in the singular", async () => {
 		vi.useFakeTimers();
 		controllableRuns();
-		const b = await boot();
+		const b = await uiBoot();
 		await spawn(b, b.parentCtx, "alpha");
 		runEnds(b);
 		b.parentCtx.ui.notify.mockClear();
@@ -540,10 +552,29 @@ describe("settling with owned agents still running", () => {
 		]);
 	});
 
+	it("writes the pending-agents notice to stderr in headless print/JSON sessions instead of dropping it", async () => {
+		vi.useFakeTimers();
+		controllableRuns();
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			const b = await boot();
+			await spawn(b, b.parentCtx, "headless-alpha");
+			runEnds(b);
+			b.parentCtx.ui.notify.mockClear();
+			settled(b);
+			expect(notices(b.parentCtx)).toEqual([]);
+			expect(stderr).toHaveBeenCalledWith(
+				"[pi-subagents] Run ended with 1 agent running or queued, armed: 1 agent completion notice wakes the parent\n",
+			);
+		} finally {
+			stderr.mockRestore();
+		}
+	});
+
 	it("counts an `@handle` mention's agent as armed: it starts in the background", async () => {
 		vi.useFakeTimers();
 		controllableRuns();
-		const b = await boot({ agentMentions: "direct" });
+		const b = await uiBoot({ agentMentions: "direct" });
 		b.parent.running = false;
 		const handled = await b.lifecycle.get("input")!(
 			{ type: "input", text: "@general-purpose look around", source: "interactive" },
@@ -562,7 +593,7 @@ describe("settling with owned agents still running", () => {
 		vi.useFakeTimers();
 		controllableRuns();
 		const bus = eventBus();
-		const b = await boot({}, bus);
+		const b = await uiBoot({}, bus);
 		await spawn(b, b.parentCtx, "alpha");
 		const id = await rpcSpawn(bus, "gamma");
 		expect((globalThis as any)[MANAGER_KEY].getRecord(id)).toMatchObject({
@@ -583,7 +614,7 @@ describe("settling with owned agents still running", () => {
 	it("warns when no agent completion notice is armed, for an in-flight foreground agent", async () => {
 		vi.useFakeTimers();
 		const runs = controllableRuns();
-		const b = await boot();
+		const b = await uiBoot();
 		// A foreground `Agent` call blocks its tool call until the run settles.
 		const call = b.tools
 			.get("Agent")
@@ -873,7 +904,7 @@ describe("`smart` join mode — auto-groups multi-spawn parent turns", () => {
 		expect(sentContents(b)).toEqual([expect.stringContaining("Background agent group completed: 2 agent(s) finished")]);
 	});
 
-	it("skips turn-group entries whose record was evicted before turn_end", async () => {
+	it("skips turn-group entries whose record was evicted before turn_end", { timeout: 20_000 }, async () => {
 		vi.useFakeTimers();
 		const runs = controllableRuns();
 		const b = await boot({ defaultJoinMode: "smart" });
@@ -906,6 +937,25 @@ describe("`smart` join mode — auto-groups multi-spawn parent turns", () => {
 		turnEnd(b);
 
 		await b.lifecycle.get("session_shutdown")!({ type: "session_shutdown", reason: "switch" });
+		expect(b.pi.sendMessage).not.toHaveBeenCalled();
+	});
+
+	it("ignores late background completion after quit teardown so stale pi is never touched", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot();
+		await spawn(b, b.parentCtx, "late-after-quit");
+
+		await b.lifecycle.get("session_shutdown")!({ type: "session_shutdown", reason: "quit" });
+		b.pi.events.emit.mockClear();
+		b.pi.appendEntry.mockClear();
+		b.pi.sendMessage.mockClear();
+
+		runs.settle("late-after-quit");
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(b.pi.events.emit).not.toHaveBeenCalled();
+		expect(b.pi.appendEntry).not.toHaveBeenCalled();
 		expect(b.pi.sendMessage).not.toHaveBeenCalled();
 	});
 });

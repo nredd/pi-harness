@@ -26,7 +26,7 @@ export async function runWslWindowsStockPiSmoke(deps = {}) {
 		prerequisites: PREREQUISITES,
 		gtkProbe: false,
 		buildHelper: false,
-		checkEnv: (env) => {
+		checkEnv: (/** @type {NodeJS.ProcessEnv} */ env) => {
 			if (env.PI_CU_WSL_WINDOWS_LIVE !== "1") {
 				return "PI_CU_WSL_WINDOWS_LIVE=1 is required for live WSL2 -> Windows host tests";
 			}
@@ -36,7 +36,9 @@ export async function runWslWindowsStockPiSmoke(deps = {}) {
 			}
 			return undefined;
 		},
-		extraProbe: async ({ env, run }) => {
+		extraProbe: async (
+			/** @type {{ env: NodeJS.ProcessEnv; run: import("./stock-pi-smoke.mjs").SmokeRun }} */ { env, run },
+		) => {
 			try {
 				await run("cargo", ["--version"], {
 					label: "Cargo probe",

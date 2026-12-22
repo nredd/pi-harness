@@ -1179,3 +1179,44 @@ test("codemode, subagent helper, and get_search_content summaries cover targets,
 		"512 chars",
 	);
 });
+
+test("validation failure errors preview the first detail line instead of the bare heading", () => {
+	const validationFailure = [
+		'Validation failed for tool "update_steps":',
+		'  - steps.1.status: expected "pending"',
+		"  - steps.2.title: required",
+		"",
+		"Received arguments:",
+		'{"steps": []}',
+	].join("\n");
+	const failed = summary("update_steps", { steps: [] }, state({ isError: true, result: result(validationFailure) }));
+	assert.equal(failed.preview, 'update_steps: steps.1.status: expected "pending"');
+	assert.equal(failed.previewKind, "error");
+
+	const unbulleted = summary(
+		"read",
+		{ path: 123 },
+		state({
+			isError: true,
+			result: result('Validation failed for tool "read":\n  path must be a string'),
+		}),
+	);
+	assert.equal(unbulleted.preview, "read: path must be a string");
+
+	const headingOnly = summary(
+		"update_steps",
+		{},
+		state({ isError: true, result: result('Validation failed for tool "update_steps":') }),
+	);
+	assert.equal(headingOnly.preview, 'Validation failed for tool "update_steps":');
+
+	const noDetailBeforeArgs = summary(
+		"update_steps",
+		{},
+		state({
+			isError: true,
+			result: result('Validation failed for tool "update_steps":\n\nReceived arguments:\n{}'),
+		}),
+	);
+	assert.equal(noDetailBeforeArgs.preview, 'Validation failed for tool "update_steps":');
+});

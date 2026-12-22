@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished, test } from "vitest";
-import { prepareSwiftSdk, runPreparedSwift } from "./support/swift-sdk.mjs";
+import { prepareSwiftSdk, runPreparedSwift } from "../tests/support/swift-sdk.mjs";
 
 // POSIX orchestration fixtures require executable shebangs, UID ownership and process groups.
 // Keep macOS/Linux coverage; native Windows reports NOT RUN, never a fixture pass.

@@ -1,7 +1,7 @@
 // `reconstructStateFromBranch`: which session entries restore roots and states, and which malformed ones are skipped (nredd/pi-harness#712, Refs #645).
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { installFakeDesktop } from "./support/fake-desktop.mjs";
+import { installFakeDesktop } from "../tests/support/fake-desktop.mjs";
 
 /**
  * Build one session branch entry.

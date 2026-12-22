@@ -84,7 +84,10 @@ const THINKING_MODE_SET = new Set<ThinkingMode>(THINKING_MODES);
 /** Default grouping kinds: `*` groups all consecutive compact tool calls between prose messages. */
 export const DEFAULT_GROUP_KINDS = ["*"];
 
-/** Tools that always stay on their native renderer unless explicitly overridden in `tools`. */
+/**
+ * Tools that stay on their native renderer by default unless explicitly overridden in `tools`,
+ * or unless their owner extension registers them as quiet block-row members via `BLOCK_ROWS_QUERY_EVENT`.
+ */
 export const NATIVE_DEFAULT_TOOLS: readonly string[] = [
 	"Agent",
 	"SubagentWorkflow",

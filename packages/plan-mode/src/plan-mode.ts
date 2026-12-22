@@ -26,6 +26,7 @@ import {
 	EXIT_PLAN_MODE_TOOL_NAME,
 	extractReplanTriggers,
 	formatPlanReviewPrompt,
+	isQuietPlanCompletionJoinable,
 	normalizePlanModeCompletion,
 	normalizePlanReviewRequest,
 	PLAN_MODE_COMPLETE_PARAMS,
@@ -93,6 +94,7 @@ import {
 } from "./presentation.ts";
 import {
 	answerPlanModeQuestions,
+	isQuietPlanQuestionJoinable,
 	isReproposalConfirmed,
 	normalizePlanModeQuestionParams,
 	PLAN_MODE_QUESTION_PARAMS,
@@ -129,6 +131,7 @@ import {
 } from "./state.ts";
 import { planModeToolAvailability } from "./tool-availability.ts";
 import { canSelectToolInPlanMode, classifyPlanModeTool } from "./tool-policy.ts";
+import { isQuietPlanRow } from "./tool-row.ts";
 import {
 	compareTools,
 	filterAvailableSelectedToolNames,
@@ -140,6 +143,36 @@ import { WorkflowMutex, type WorkflowMutexOwner } from "./workflow-mutex.ts";
 
 const STATE_ENTRY_TYPE = "plan-mode-state";
 const STEPS_CHANGED_EVENT = "pi-harness:steps:v1:changed";
+/**
+ * Channel queried by compact-tools to discover custom-rendered tools whose quiet rows can join a
+ * painted activity block. Copied verbatim per package to preserve package independence.
+ */
+export const BLOCK_ROWS_QUERY_EVENT = "pi-harness:block-rows:v1:query";
+
+/** Context supplied when deciding whether a tool row can join a quiet activity block. */
+export interface BlockRowJoinContext {
+	toolName: string;
+	toolCallId?: string;
+	args?: unknown;
+	isError: boolean;
+	isPartial?: boolean;
+	expanded?: boolean;
+	result?: { content?: readonly unknown[]; details?: unknown };
+	state?: unknown;
+}
+
+/** Predicate determining whether a tool row can join a quiet activity block. */
+export type BlockRowJoinable = (context: BlockRowJoinContext) => boolean;
+
+interface BlockRowsQuery {
+	version: 1;
+	register(toolName: string, joinable: BlockRowJoinable): void;
+}
+
+function isBlockRowsQuery(value: unknown): value is BlockRowsQuery {
+	const candidate = value as Partial<BlockRowsQuery> | null | undefined;
+	return candidate?.version === 1 && typeof candidate.register === "function";
+}
 const RECOVERED_RUNTIME_ADMISSION_INPUT_MESSAGE_TYPE = "plan-mode-recovered-input";
 const DEFAULT_TOOLS = ["read", "bash", "edit", "write"];
 const PLAN_ACTIVE_HELPER_TOOLS: ReadonlySet<string> = new Set([
@@ -364,6 +397,16 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			return { active: true, mode: state.executionMode ?? "manual", phase: "executing", ...extras };
 		}
 		return { active: false, mode: "off", phase: "idle", ...extras };
+	});
+
+	const unwatchBlockRows = pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+		if (!isBlockRowsQuery(query)) return;
+		query.register(PLAN_MODE_QUESTION_TOOL_NAME, isQuietPlanQuestionJoinable);
+		query.register(PLAN_MODE_COMPLETE_TOOL_NAME, isQuietPlanCompletionJoinable);
+		query.register(EXIT_PLAN_MODE_TOOL_NAME, isQuietPlanCompletionJoinable);
+		query.register(REQUEST_PLAN_REVIEW_TOOL_NAME, (context) =>
+			isQuietPlanRow(Boolean(context.expanded), false, context),
+		);
 	});
 
 	pi.events.on(STEPS_CHANGED_EVENT, (payload: unknown) => {
@@ -704,7 +747,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		}
 		if (!ctx.hasUI) {
 			throw new Error(
-				"The interactive /plan menu is unavailable in print and JSON modes. Use /plan start or /plan <prompt>.",
+				"The interactive /plan menu is unavailable in print and JSON modes. Use /plan start to enter, or /plan implement, /plan save, /plan export, or /plan exit for a ready plan. /plan <prompt> declines a ready plan and continues planning.",
 			);
 		}
 		if (!state.enabled) {
@@ -929,6 +972,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			workflowMutex.unbindSession(shutdownSession);
 			return;
 		}
+		unwatchBlockRows();
 		shuttingDownSession = shutdownSession;
 		finalizationRequest.reset();
 		menuGeneration += 1;

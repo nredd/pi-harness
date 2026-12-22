@@ -1,5 +1,7 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { isGroupKind } from "./policy.ts";
+import type { BlockRowJoinable } from "./row.ts";
+import { currentRuntime } from "./runtime.ts";
 import { recordOf } from "./util.ts";
 
 /** The host decides which notices to show. Loaded extensions own their entry renderers. */
@@ -10,6 +12,7 @@ export interface TranscriptVisibility {
 	/** Whether Pi draws a row for the thinking of an assistant message: the text, or a label in its place. */
 	showThinking?: () => boolean;
 	entryRenderers?: ReadonlyMap<string, (data: unknown) => boolean>;
+	blockRows?: ReadonlyMap<string, BlockRowJoinable>;
 }
 
 /** Seed data for one member of a historically reconstructed tool group. */
@@ -190,7 +193,7 @@ export function planHistoricalGroups(
 				if (!isToolCall(part) || toolCallIds.has(part.id)) continue;
 				toolCallIds.add(part.id);
 
-				if (failed || !isGroupKind(part.name) || nativeRow?.(part.id)) {
+				if (failed || !isGroupKind(part.name, visibility.blockRows) || nativeRow?.(part.id)) {
 					current = undefined;
 					continue;
 				}
@@ -216,7 +219,24 @@ export function planHistoricalGroups(
 		if (!tracked) continue;
 		const { group, member } = tracked;
 		const isError = record.isError === true;
-		if (!hasImage(record.content) && !isError) {
+		const blockRows = visibility.blockRows ?? currentRuntime().blockRows;
+		const joinable = blockRows.get(member.toolName);
+		const blocked =
+			hasImage(record.content) ||
+			isError ||
+			(joinable !== undefined &&
+				!joinable({
+					toolName: member.toolName,
+					toolCallId,
+					args: member.args,
+					isError,
+					isPartial: false,
+					result: {
+						content: Array.isArray(record.content) ? record.content : undefined,
+						details: record.details,
+					},
+				}));
+		if (!blocked) {
 			member.finishedAt = resultAt(message, timestamp);
 			continue;
 		}

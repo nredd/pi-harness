@@ -3,14 +3,14 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getApiProvider, registerFauxProvider } from "@earendil-works/pi-ai/compat";
+import { registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { toolCall } from "@nredd/pi-test-lib/faux";
+import { configureFauxModels } from "@nredd/pi-test-lib/faux-models";
 import type { Harness } from "@nredd/pi-test-lib/harness";
 import { fauxAssistantMessage, getMessageText } from "@nredd/pi-test-lib/harness";
 import { expect } from "vitest";
-import { fauxModelsJson } from "../../../subagents/tests/fixtures/faux-models-json.ts";
 import { loadExtension, startStack } from "../../../subagents/tests/host/support.ts";
 
 export type Step = Parameters<Harness["setResponses"]>[0][number];
@@ -87,17 +87,10 @@ export async function agentStack(
 ): Promise<Harness> {
 	const agentDir = join(root, "agent");
 	const faux = options.fauxProvider ?? registerFauxProvider();
-	const transport = getApiProvider(faux.api);
-	if (!transport) throw new Error(`Missing faux transport '${faux.api}'`);
-	const bridgeKey = Symbol.for("pi-subagents:test-faux-bridge");
-	Reflect.set(globalThis, bridgeKey, new Map([[faux.api, transport]]));
-	const bridge = join(ROOT, "packages/subagents/tests/fixtures/faux-transport-bridge.mjs");
-	const modelsJson = fauxModelsJson([faux]);
-	jsonFile(join(agentDir, "models.json"), modelsJson);
 	jsonFile(join(agentDir, "settings.json"), {
 		packages: [join(ROOT, "packages/preset"), join(ROOT, "packages/dev-tools"), ...(options.packages ?? [])],
-		extensions: [bridge],
 	});
+	const { modelsJson, clearBridge } = configureFauxModels([faux], agentDir);
 	jsonFile(join(agentDir, "subagents.json"), {
 		rememberAgents: false,
 		outputTranscript: false,
@@ -118,13 +111,13 @@ export async function agentStack(
 			try {
 				cleanup();
 			} finally {
-				Reflect.deleteProperty(globalThis, bridgeKey);
+				clearBridge();
 				if (!options.fauxProvider) faux.unregister();
 			}
 		};
 		return h;
 	} catch (error) {
-		Reflect.deleteProperty(globalThis, bridgeKey);
+		clearBridge();
 		if (!options.fauxProvider) faux.unregister();
 		throw error;
 	}

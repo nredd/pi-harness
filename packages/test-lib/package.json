@@ -6,6 +6,10 @@
   "type": "module",
   "license": "MIT",
   "exports": {
+    "./capture": {
+      "types": "./dist/capture.d.ts",
+      "default": "./dist/capture.js"
+    },
     "./clock": {
       "types": "./dist/clock.d.ts",
       "default": "./dist/clock.js"
@@ -17,6 +21,14 @@
     "./faux": {
       "types": "./dist/faux.d.ts",
       "default": "./dist/faux.js"
+    },
+    "./faux-models": {
+      "types": "./dist/faux-models.d.ts",
+      "default": "./dist/faux-models.js"
+    },
+    "./faux-transport-bridge": {
+      "types": "./dist/faux-transport-bridge.d.ts",
+      "default": "./dist/faux-transport-bridge.js"
     },
     "./git": {
       "types": "./dist/git.d.ts",
@@ -34,9 +46,21 @@
       "types": "./dist/isolated-home.d.ts",
       "default": "./dist/isolated-home.js"
     },
+    "./native-timers": {
+      "types": "./dist/native-timers.d.ts",
+      "default": "./dist/native-timers.js"
+    },
     "./pi": {
       "types": "./dist/pi.d.ts",
       "default": "./dist/pi.js"
+    },
+    "./probe": {
+      "types": "./dist/probe.d.ts",
+      "default": "./dist/probe.js"
+    },
+    "./pty-probe": {
+      "types": "./dist/pty-probe.d.ts",
+      "default": "./dist/pty-probe.js"
     },
     "./resources": {
       "types": "./dist/resources.d.ts",
@@ -49,6 +73,10 @@
     "./sandbox": {
       "types": "./dist/sandbox.d.ts",
       "default": "./dist/sandbox.js"
+    },
+    "./stock-rpc": {
+      "types": "./dist/stock-rpc.d.ts",
+      "default": "./dist/stock-rpc.js"
     },
     "./temp-dir": {
       "types": "./dist/temp-dir.d.ts",
@@ -73,8 +101,7 @@
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@earendil-works/pi-tui": "1.10.0",
     "typebox": "1.3.36",
-    "vitest": "5.0.3",
-    "esbuild": "0.28.2"
+    "vitest": "5.0.3"
   },
   "files": [
     "dist",
@@ -83,7 +110,8 @@
   ],
   "dependencies": {
     "@xterm/headless": "5.5.0",
-    "chalk": "6.0.0"
+    "chalk": "6.0.0",
+    "esbuild": "0.28.2"
   },
   "peerDependencies": {
     "@earendil-works/pi-agent-core": "^1.10.0",

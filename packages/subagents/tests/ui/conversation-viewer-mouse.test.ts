@@ -435,9 +435,14 @@ describe("fullscreen conversation observer", () => {
 		terminal.columns = 29;
 		expect(footer()).toMatch(/^Enter steer +Esc close$/);
 		click("Enter steer");
-		expect(footer()).toBe("Enter send · Esc cancel");
+		expect(footer()).toMatch(/^✎ steer +Enter send · Esc$/);
+		terminal.columns = 20;
+		expect(footer()).toMatch(/^✎ steer +Esc$/);
+		terminal.columns = 12;
+		expect(footer()).toMatch(/^steer +Esc$/);
+		terminal.columns = 29;
 		viewer.handleInput("draft");
-		click("Esc cancel");
+		click("Esc");
 		expect(steer).not.toHaveBeenCalled();
 		viewer.handleInput("x");
 		expect(footer()).toMatch(/^x again to STOP +Esc close$/);
@@ -718,6 +723,25 @@ describe("observer input isolation in Pi's fullscreen renderer", () => {
 		} finally {
 			viewer.dispose();
 			tui.stop();
+		}
+	});
+
+	it("never clips a warning flag in the viewer invocation line below 12 columns (#1887)", () => {
+		const { viewer, record } = setup();
+		record.modelFallback = { input: "ghost", used: "anthropic/x" };
+		record.invocation = { modelId: "anthropic/x", modelName: "x" };
+		try {
+			// Fullscreen chrome adds 2 outer border columns; innerW = width - 2.
+			const invocationAt = (width: number) =>
+				stripTerminalSequences(viewer.render(width)[1] ?? "").replace(/[│ ]/g, "");
+			expect(invocationAt(12)).toBe("[fallback]");
+			expect(invocationAt(11)).toBe("[fb]");
+			expect(invocationAt(5)).toBe("!");
+			// Flag-only invocation line (no modelId/modelName/tags) still renders cleanly.
+			record.invocation = undefined;
+			expect(invocationAt(20)).toBe("↳[fallback]");
+		} finally {
+			viewer.dispose();
 		}
 	});
 });

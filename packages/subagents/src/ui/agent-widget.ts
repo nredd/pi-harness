@@ -21,7 +21,7 @@ import {
 	type LifetimeUsage,
 	type SessionLike,
 } from "../usage.ts";
-import { type FallbackCarrier, fallbackFlag, hasFallback, withLeadingFlag } from "./fallback-flag.ts";
+import { type FallbackCarrier, fallbackFlag, withLeadingFlag } from "./fallback-flag.ts";
 
 // ---- Constants ----
 
@@ -376,8 +376,10 @@ function flaggedRow(
 ): string {
 	const flag = fallbackFlag(theme, carrier);
 	// The rest never fits where this matters, and its cut ends in a three-column ellipsis.
-	const named = visibleWidth(`${lead}${flag} ${name}...`) <= width;
-	return withLeadingFlag(lead, hasFallback(carrier) || named ? flag : "", `${name}${rest}`, width);
+	return withLeadingFlag(lead, flag, `${name}${rest}`, width, {
+		carrier,
+		minRest: visibleWidth(`${name}...`),
+	});
 }
 
 // ---- Widget manager ----

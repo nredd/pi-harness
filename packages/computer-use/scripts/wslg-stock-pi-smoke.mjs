@@ -24,13 +24,15 @@ export async function runWslgStockPiSmoke(deps = {}) {
 	return await runPackagedPiSmoke(deps, {
 		prefixName: "pi-cu-wslg-smoke-",
 		prerequisites: PREREQUISITES,
-		checkEnv: (env) => {
+		checkEnv: (/** @type {NodeJS.ProcessEnv} */ env) => {
 			if (env.PI_CU_WSLG_LIVE !== "1") return "PI_CU_WSLG_LIVE=1 is required for live WSLg input";
 			if (env.DISPLAY !== ":0") return `DISPLAY=':0' is required for WSLg (got '${env.DISPLAY ?? ""}')`;
 			if (!env.DBUS_SESSION_BUS_ADDRESS) return "DBUS_SESSION_BUS_ADDRESS is required for WSLg AT-SPI";
 			return undefined;
 		},
-		extraProbe: async ({ env, run }) => {
+		extraProbe: async (
+			/** @type {{ env: NodeJS.ProcessEnv; run: import("./stock-pi-smoke.mjs").SmokeRun }} */ { env, run },
+		) => {
 			try {
 				await run("/usr/bin/xprop", ["-root", "_NET_SUPPORTING_WM_CHECK"], {
 					label: "WSLg X11 probe",

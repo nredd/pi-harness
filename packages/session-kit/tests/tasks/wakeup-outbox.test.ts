@@ -67,6 +67,134 @@ describe("WakeupOutbox", () => {
 		expect(opts).toEqual({ triggerTurn: true, deliverAs: "followUp" });
 	});
 
+	it("reports an acknowledged notice if its handler replaces the binding", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const onNotice = vi.fn();
+		const diagnostic = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { onNotice, diagnostic });
+		outbox.bind("s1");
+		const handled = vi.fn(() => outbox.bind("s2"));
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: makeNotice(), handled });
+		expect(handled).toHaveBeenCalledOnce();
+		expect(onNotice).not.toHaveBeenCalled();
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("session closed or replaced"));
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("finished"));
+		outbox.flush();
+		expect(sendMessage).not.toHaveBeenCalled();
+		expect(outbox.pendingCount).toBe(0);
+	});
+
+	it.each(["bus", "direct"])("does not queue a %s notice when its callback replaces the binding", (path) => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const diagnostic = vi.fn();
+		const onNotice = vi.fn(() => outbox.bind("s2"));
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { onNotice, diagnostic });
+		outbox.bind("s1");
+		if (path === "bus") pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: makeNotice(), handled: vi.fn() });
+		else outbox.enqueue(makeNotice());
+		expect(onNotice).toHaveBeenCalledOnce();
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("session closed or replaced"));
+		outbox.flush();
+		expect(sendMessage).not.toHaveBeenCalled();
+		expect(outbox.pendingCount).toBe(0);
+	});
+
+	it("owns a snapshot before acknowledging and delivers it despite producer mutation", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage });
+		outbox.bind("s1");
+		outbox.setInTurn(true);
+		const notice = makeNotice({ content: "original", priority: "high" });
+		const expected = { ...notice };
+		const handled = vi.fn(() => {
+			Object.defineProperty(notice, "priority", {
+				get: () => {
+					throw new Error("hostile getter");
+				},
+			});
+			notice.content = "mutated";
+		});
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice, handled });
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: makeNotice({ content: "second" }), handled: vi.fn() });
+		expect(handled).toHaveBeenCalledOnce();
+		expect(() => outbox.setInTurn(false)).not.toThrow();
+		expect(sendMessage).toHaveBeenCalledOnce();
+		const message = sendMessage.mock.calls[0]?.[0];
+		expect(message.details.notices).toEqual([expected, makeNotice({ content: "second" })]);
+		expect(message.content).toContain("original");
+		expect(message.content).toContain("second");
+	});
+
+	it("rejects an invalid priority captured from a changing getter", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage });
+		outbox.bind("s1");
+		const changingNotice = () => {
+			let reads = 0;
+			const notice = makeNotice();
+			Object.defineProperty(notice, "priority", { get: () => (++reads === 1 ? "invalid" : "high") });
+			return notice;
+		};
+		const handled = vi.fn();
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: changingNotice(), handled });
+		outbox.enqueue(changingNotice());
+		expect(handled).not.toHaveBeenCalled();
+		outbox.flush();
+		expect(sendMessage).not.toHaveBeenCalled();
+	});
+
+	it("uses the same session snapshot for direct delivery and callbacks", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const onNotice = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { onNotice });
+		outbox.bind("s1");
+		const changingNotice = () => {
+			let reads = 0;
+			const notice = makeNotice();
+			Object.defineProperty(notice, "sessionId", { get: () => (++reads <= 2 ? "s1" : "s2") });
+			return notice;
+		};
+		outbox.enqueue(changingNotice());
+		outbox.flush();
+		const delivered = sendMessage.mock.calls[0]?.[0].details.notices[0];
+		expect(delivered.sessionId).toBe("s1");
+		expect(onNotice.mock.calls[0]?.[0]).toBe(delivered);
+	});
+
+	it("passes the validated session snapshot to notify-only callbacks", () => {
+		const { pi } = createRecordingPi();
+		const onNotice = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage: vi.fn() }, { onNotice });
+		outbox.bind("s1");
+		let reads = 0;
+		const notice = makeNotice();
+		Object.defineProperty(notice, "sessionId", { get: () => (++reads <= 2 ? "s1" : "s2") });
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice });
+		expect(onNotice).toHaveBeenCalledOnce();
+		expect(onNotice.mock.calls[0]?.[0].sessionId).toBe("s1");
+		expect(outbox.pendingCount).toBe(0);
+	});
+
+	it("reads the bus payload notice once before snapshotting", () => {
+		const { pi } = createRecordingPi();
+		const onNotice = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage: vi.fn() }, { onNotice });
+		outbox.bind("s1");
+		let reads = 0;
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, {
+			get notice() {
+				return ++reads === 1 ? makeNotice() : makeNotice({ sessionId: "s2" });
+			},
+		});
+		expect(reads).toBe(1);
+		expect(onNotice.mock.calls[0]?.[0].sessionId).toBe("s1");
+	});
+
 	it("holds burst wakeups during an active turn and flushes once at the turn boundary", () => {
 		const { pi } = createRecordingPi();
 		const sendMessage = vi.fn();
@@ -111,17 +239,54 @@ describe("WakeupOutbox", () => {
 		const defaultOutbox = new WakeupOutbox({ events: pi.events, sendMessage });
 		expect(defaultOutbox.pendingCount).toBe(0);
 
-		// Swallow sendMessage errors cleanly.
+		// A synchronous throw may follow acceptance, so report the complete batch without retrying.
+		const diagnostic = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		sendMessage.mockImplementationOnce(() => {
 			throw new Error("session closed");
 		});
 		outbox.enqueue(makeNotice({ content: "throws" }));
 		expect(outbox.pendingCount).toBe(0);
+		expect(diagnostic).toHaveBeenCalledOnce();
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("delivery uncertain: Error: session closed"));
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("throws"));
+		expect(sendMessage).toHaveBeenCalledTimes(3);
+		diagnostic.mockRestore();
 
 		outbox.flush(); // no-op when empty
 		outbox.unbind();
 		outbox.enqueue(makeNotice({ content: "after unbind" }));
 		expect(outbox.pendingCount).toBe(0);
+	});
+
+	it("reports a batch when the thrown transport value cannot be formatted", () => {
+		const { pi } = createRecordingPi();
+		const diagnostic = vi.fn();
+		const sendMessage = vi.fn(() => {
+			throw { toString: null, valueOf: null };
+		});
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { coalesceMs: 0, diagnostic });
+		outbox.bind("s1");
+		expect(() => outbox.enqueue(makeNotice({ content: "still reported" }))).not.toThrow();
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("still reported"));
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("delivery uncertain: <unprintable>"));
+	});
+
+	it("reports the full queued batch when the bound session becomes unavailable", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const diagnostic = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { coalesceMs: 0, canDeliver: () => false });
+			outbox.bind("s1");
+			outbox.enqueue(makeNotice({ content: "unavailable payload" }));
+			expect(diagnostic).toHaveBeenCalledOnce();
+			expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("session unavailable"));
+			expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("unavailable payload"));
+			expect(sendMessage).not.toHaveBeenCalled();
+			expect(outbox.pendingCount).toBe(0);
+		} finally {
+			diagnostic.mockRestore();
+		}
 	});
 
 	it("formats batch text deterministically", () => {
@@ -149,5 +314,93 @@ describe("WakeupOutbox", () => {
 		expect(sendMessage).toHaveBeenCalledTimes(1);
 		expect(sendMessage.mock.calls[0]?.[0]?.content).toContain("idle-before-turn");
 		expect(sendMessage.mock.calls[0]?.[0]?.content).toContain("during-turn");
+	});
+
+	it("rejects invalid notices before acknowledging and reports each through the diagnostic sink", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const diagnostic = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { coalesceMs: 0, diagnostic });
+		outbox.bind("s1");
+
+		for (const timestamp of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 8.65e15]) {
+			const handled = vi.fn();
+			pi.events.emit(WAKEUP_ENQUEUE_EVENT, {
+				notice: makeNotice({ timestamp, content: `bad-${String(timestamp)}` }),
+				handled,
+			});
+			expect(handled).not.toHaveBeenCalled();
+		}
+		expect(diagnostic).toHaveBeenCalledTimes(4);
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("rejected (malformed)"));
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("bad-NaN"));
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("timestamp=<invalid>"));
+		// Non-object fields are described without trusting their type.
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: { version: 2, senderId: 7, content: { a: 1 } }, handled: vi.fn() });
+		expect(diagnostic).toHaveBeenLastCalledWith(expect.stringContaining("sender=<invalid> kind=<invalid>"));
+		const circular: { self?: unknown } = {};
+		circular.self = circular;
+		for (const content of [circular, 1n]) {
+			expect(() => pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: { ...makeNotice(), content } })).not.toThrow();
+			expect(diagnostic).toHaveBeenLastCalledWith(expect.stringContaining("\n<invalid>"));
+		}
+		// A non-object notice is still reported.
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: "nope" });
+		expect(diagnostic).toHaveBeenCalledTimes(8);
+		expect(sendMessage).not.toHaveBeenCalled();
+		expect(outbox.pendingCount).toBe(0);
+	});
+
+	it("rejects hostile priorities without losing a valid queued wakeup", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const diagnostic = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { diagnostic });
+		outbox.bind("s1");
+		outbox.setInTurn(true);
+		const validHandled = vi.fn();
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: makeNotice({ content: "valid wakeup" }), handled: validHandled });
+		for (const priority of [{ toString: null, valueOf: null }, Symbol("bad"), {}, "urgent", null]) {
+			const handled = vi.fn();
+			pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: { ...makeNotice(), priority }, handled });
+			expect(handled).not.toHaveBeenCalled();
+		}
+		expect(validHandled).toHaveBeenCalledOnce();
+		expect(diagnostic).toHaveBeenCalledTimes(5);
+		outbox.enqueue({ ...makeNotice(), priority: {} } as unknown as WakeupNotice);
+		expect(diagnostic).toHaveBeenCalledTimes(6);
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("priority=<invalid>"));
+		outbox.setInTurn(false);
+		expect(sendMessage).toHaveBeenCalledOnce();
+		expect(sendMessage.mock.calls[0]?.[0]?.content).toContain("valid wakeup");
+		outbox.setInTurn(true);
+		outbox.enqueue(makeNotice({ priority: "normal" }));
+		outbox.enqueue(makeNotice({ priority: "high" }));
+		outbox.unbind();
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("priority=normal"));
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("priority=high"));
+	});
+
+	it("refuses a direct enqueue with an invalid timestamp and reports it", () => {
+		const { pi } = createRecordingPi();
+		const diagnostic = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage: vi.fn() }, { diagnostic });
+		outbox.bind("s1");
+		outbox.enqueue(makeNotice({ timestamp: Number.NaN, content: "nan-payload" }));
+		expect(outbox.pendingCount).toBe(0);
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("invalid timestamp"));
+	});
+
+	it("falls back to stderr when no diagnostic sink is bound", () => {
+		const { pi } = createRecordingPi();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage: vi.fn() });
+		outbox.bind("s1");
+		const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: makeNotice({ timestamp: Number.NaN }), handled: vi.fn() });
+			expect(write).toHaveBeenCalledWith(expect.stringContaining("rejected (malformed)"));
+		} finally {
+			write.mockRestore();
+		}
 	});
 });

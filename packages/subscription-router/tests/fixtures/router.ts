@@ -61,6 +61,10 @@ export class CachedUsage extends UsageService {
 		return this.snapshots.get(provider);
 	}
 
+	override cachedSnapshots(): UsageSnapshot[] {
+		return [...this.snapshots.values()];
+	}
+
 	override async get(_ctx: ExtensionContext, provider: string, options: UsageGetOptions = {}): Promise<UsageSnapshot> {
 		this.reads.push({ provider, options });
 		if (options.fresh) await this.onRefresh?.(provider);

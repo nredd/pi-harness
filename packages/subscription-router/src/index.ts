@@ -41,6 +41,7 @@ import {
 } from "./explain.ts";
 import { isProviderDenied, parseAllowanceExhaustion } from "./failure.ts";
 import { automaticProfiles, resolveFamilies, subscriptionOAuthProviders } from "./families.ts";
+import { openInspector } from "./inspector-client.ts";
 import { parseAdmitRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
 import {
@@ -503,7 +504,13 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			});
 		}
 
+		let stopReporting: (() => void) | undefined;
 		pi.on("session_start", (_event, ctx) => {
+			stopReporting?.();
+			stopReporting = tracker.reportTo((message) => {
+				if (ctx.hasUI) ctx.ui.notify(message, "error");
+				else process.stderr.write(`${message}\n`);
+			});
 			registry = { modelRegistry: ctx.modelRegistry };
 			refreshTiers(registry, true);
 			// A new or resumed session has no durable decision yet; its first pick must persist.
@@ -668,6 +675,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		});
 
 		pi.on("session_shutdown", async () => {
+			stopReporting?.();
+			stopReporting = undefined;
 			await state.view?.flush();
 		});
 
@@ -698,6 +707,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			},
 		});
 
+		const reportEpochs = new WeakMap<object, object>();
 		pi.registerCommand("router", {
 			description:
 				"Subscription router: status, explain <profile> [--json], refresh, or reset LOCAL provider denials, cooldowns and learned limits",
@@ -725,6 +735,9 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				return [{ value: `explain ${id} --json`, label: "--json" }];
 			},
 			handler: async (args, ctx) => {
+				const session = ctx.sessionManager ?? ctx;
+				const epoch = {};
+				reportEpochs.set(session, epoch);
 				refreshTiers(ctx);
 				const action = args.trim() || "status";
 				if (action.split(/\s+/)[0] === "explain") {
@@ -741,12 +754,12 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					}
 					const evaluation = router.explain(profile, routeEnv(ctx, declarations));
 					const json = JSON.stringify(evaluation, null, 2);
-					ctx.ui.notify(
-						flags.length
-							? json
-							: `Cached fresh-dispatch forecast router/${id} -> ${evaluation.chosen ?? "exhausted"} (${formatCause(evaluation.cause)})\n${json}`,
-						"info",
-					);
+					const body = flags.length
+						? json
+						: `Cached fresh-dispatch forecast router/${id} -> ${evaluation.chosen ?? "exhausted"} (${formatCause(evaluation.cause)})\n${json}`;
+					if (!openInspector(pi, ctx, { title: `Router explain ${id}`, body, copyText: flags.length ? json : body })) {
+						ctx.ui.notify(body, "info");
+					}
 					return;
 				}
 				if (action === "reset") {
@@ -769,13 +782,38 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					return;
 				}
 				const providers = sessionProviders(ctx, profiles, declarations);
-				const snapshots =
+				const handle =
 					action === "refresh"
-						? await Promise.all(providers.map((provider) => usage.get(ctx, provider, { force: true })))
-						: providers.flatMap((provider) => {
-								const snapshot = usage.peek(provider);
-								return snapshot ? [snapshot] : [];
-							});
+						? openInspector(pi, ctx, { title: "Router refresh", body: "Refreshing usage..." })
+						: undefined;
+				let mountFailed = false;
+				let finalReport: { body: string; level: "info" | "error" } | undefined;
+				handle?.onFailure?.(() => {
+					mountFailed = true;
+					if (finalReport && reportEpochs.get(session) === epoch) {
+						ctx.ui.notify(finalReport.body, finalReport.level);
+					}
+				});
+				let snapshots: UsageSnapshot[];
+				try {
+					snapshots =
+						action === "refresh"
+							? await Promise.all(providers.map((provider) => usage.get(ctx, provider, { force: true })))
+							: providers.flatMap((provider) => {
+									const snapshot = usage.peek(provider);
+									return snapshot ? [snapshot] : [];
+								});
+				} catch (error) {
+					if (!handle) throw error;
+					if (reportEpochs.get(session) === epoch) {
+						const body = `subscription-router: refresh failed: ${error instanceof Error ? error.message : String(error)}`;
+						finalReport = { body, level: "error" };
+						if (mountFailed) ctx.ui.notify(body, "error");
+						else handle.update({ body, copyText: body });
+					}
+					return;
+				}
+				if (handle && reportEpochs.get(session) !== epoch) return;
 				const env = routeEnv(ctx, declarations);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
 				// A subscription that states no limit: what the ledger learned from its refusals, or only what it was sent.
@@ -842,7 +880,12 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				if (decisions.length > 0) {
 					lines.push("last decisions (newest last):", ...decisions.map(formatDecision));
 				}
-				ctx.ui.notify(lines.join("\n"), "info");
+				const body = lines.join("\n");
+				finalReport = { body, level: "info" };
+				if (handle && !mountFailed) handle.update({ body, copyText: body });
+				else if (action === "refresh" || !openInspector(pi, ctx, { title: "Router status", body, copyText: body })) {
+					ctx.ui.notify(body, "info");
+				}
 			},
 		});
 

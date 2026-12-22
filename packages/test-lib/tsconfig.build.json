@@ -1,24 +1,31 @@
 {
-  "extends": "./tsconfig.json",
+  "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": false,
     "rootDir": "src",
     "outDir": "dist",
     "declaration": true,
-    "allowImportingTsExtensions": false
+    "allowImportingTsExtensions": false,
+    "erasableSyntaxOnly": true
   },
   "include": [
     "src/clock.ts",
     "src/deferred.ts",
     "src/faux.ts",
+    "src/faux-models.ts",
+    "src/faux-transport-bridge.ts",
     "src/git.ts",
     "src/harness.ts",
     "src/interactive.ts",
     "src/isolated-home.ts",
+    "src/native-timers.ts",
     "src/pi.ts",
+    "src/probe.ts",
+    "src/pty-probe.ts",
     "src/resources.ts",
     "src/run-tree.ts",
     "src/sandbox.ts",
+    "src/stock-rpc.ts",
     "src/temp-dir.ts",
     "src/terminal.ts"
   ]

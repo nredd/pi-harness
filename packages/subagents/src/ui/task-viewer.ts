@@ -192,7 +192,7 @@ export class StepsChecklistViewer implements Component {
 			maxScroll > 0
 				? ` (${this.scrollOffset + 1}-${Math.min(steps.length, this.scrollOffset + vp)}/${steps.length})`
 				: "";
-		const footer = this.theme.fg("dim", `↑↓ scroll · esc/q close${scrollHint}`);
+		const footer = this.theme.fg("dim", `${maxScroll > 0 ? "↑↓ scroll · " : ""}esc/q close${scrollHint}`);
 		return renderFramedOverlay(width, this.theme, header, renderedRows, footer);
 	}
 

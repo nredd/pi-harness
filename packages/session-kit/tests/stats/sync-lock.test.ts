@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { lstat, rename } from "node:fs/promises";
 import { join } from "node:path";
+import { captureStream } from "@nredd/pi-test-lib/capture";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
@@ -412,10 +413,7 @@ describe("acquireLock and releaseLock", () => {
 		writeLockDir(deadDefault, { pid: 999991, startedAt: STARTED, nonce: NONCE_A });
 		const origWrite = process.stderr.write.bind(process.stderr);
 		const captured: string[] = [];
-		process.stderr.write = ((chunk: string | Uint8Array) => {
-			captured.push(String(chunk));
-			return true;
-		}) as typeof process.stderr.write;
+		process.stderr.write = captureStream((text) => captured.push(text));
 		try {
 			const reclaimed = await acquireLock(deadDefault, {
 				bootId: async () => "",

@@ -28,10 +28,36 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const PACKAGE_DIR = path.resolve(here, "..");
 const SESSION = path.join(PACKAGE_DIR, "tests", "fixtures", "stock-pi-smoke-session.mjs");
 
+/** @typedef {typeof runCheckCommand} SmokeRun */
+/**
+ * @typedef {object} SmokeDeps Replaceable effects; every field is optional.
+ * @property {string} [platform] Host platform.
+ * @property {NodeJS.ProcessEnv} [env] Environment.
+ * @property {Pick<NodeJS.Process, "on" | "off">} [signals] Interrupt source.
+ * @property {SmokeRun} [run] Command runner.
+ * @property {(path: string, mode?: number) => Promise<void>} [access] Executable check.
+ * @property {() => { dir: string; remove: () => Promise<void> | void }} [makePrefix] Disposable prefix factory.
+ * @property {(path: string, encoding: "utf8") => Promise<string>} [readFile] File reader.
+ * @property {(message: string) => void} [log] Logger.
+ */
+/**
+ * @typedef {object} SmokeOptions Smoke target configuration.
+ * @property {string} [prefixName] Temp prefix name.
+ * @property {string[]} [prerequisites] Required executables.
+ * @property {(env: NodeJS.ProcessEnv) => string | undefined} [checkEnv] Environment gate; returns a NOT RUN reason.
+ * @property {(context: { env: NodeJS.ProcessEnv; run: SmokeRun }) => Promise<string | undefined>} [extraProbe] Extra probe; returns a NOT RUN reason.
+ * @property {string} [sessionCommand] Session executable.
+ * @property {string[]} [sessionArgs] Session arguments.
+ * @property {string} [sessionLabel] Session step label.
+ * @property {string} [bannerPrefix] Banner prefix.
+ * @property {boolean} [gtkProbe] Run the GTK probe.
+ * @property {boolean} [buildHelper] Build the Linux helper.
+ */
+
 /**
  * Run a packaged stock-Pi smoke flow; every external effect is injectable so failure paths are testable.
- * @param {object} deps Replaceable effects.
- * @param {object} [options] Smoke target configuration.
+ * @param {SmokeDeps} deps Replaceable effects.
+ * @param {SmokeOptions} [options] Smoke target configuration.
  * @returns {Promise<number>} The process exit code.
  * @throws {Error} Never for a failed step: failures are logged and return 1.
  */
@@ -87,8 +113,12 @@ export async function runPackagedPiSmoke(deps, options = {}) {
 		const home = path.join(prefix, "home");
 		const helper = path.join(prefix, "helper", "linux-bridge");
 		const npmEnv = { ...env, npm_config_audit: "false", npm_config_fund: "false" };
-		const step = (label, command, args, opts = {}) =>
-			run(command, args, { label, timeoutMs: 15 * 60_000, env: npmEnv, signal, ...opts });
+		const step = (
+			/** @type {string} */ label,
+			/** @type {string} */ command,
+			/** @type {string[]} */ args,
+			opts = {},
+		) => run(command, args, { label, timeoutMs: 15 * 60_000, env: npmEnv, signal, ...opts });
 		await step("install stock Pi", "npm", [
 			"install",
 			"--prefix",
@@ -106,7 +136,7 @@ export async function runPackagedPiSmoke(deps, options = {}) {
 				["pack", "--silent", "--ignore-scripts", "--pack-destination", prefix],
 				{ cwd: PACKAGE_DIR },
 			);
-			tarball = path.join(prefix, packed.stdout.trim().split("\n").pop());
+			tarball = path.join(prefix, /** @type {string} */ (packed.stdout.trim().split("\n").pop()));
 		}
 		await step("install the packed package", "npm", ["install", "--prefix", prefix, "--ignore-scripts", tarball]);
 		const installed = path.join(prefix, "node_modules", "@nredd", "pi-computer-use");
@@ -146,11 +176,14 @@ export async function runPackagedPiSmoke(deps, options = {}) {
 		});
 		log(`${bannerPrefix} ${pi.version} with ${pkg.name}@${pkg.version}`);
 		log(session.stdout);
-	} catch (error) {
+	} catch (caught) {
+		const error = caught instanceof Error ? caught : new Error(String(caught));
 		// `runCheckCommand` keeps the captured output on the failure's `cause`.
-		const { stdout = "", stderr = "" } = error.cause ?? {};
+		const cause = error.cause;
+		const stdout = cause && typeof cause === "object" && "stdout" in cause ? String(cause.stdout ?? "") : "";
+		const stderr = cause && typeof cause === "object" && "stderr" in cause ? String(cause.stderr ?? "") : "";
 		const text = `${stdout}${stderr}`;
-		keepPrefix = Boolean(error.cleanupFailure);
+		keepPrefix = "cleanupFailure" in error && Boolean(error.cleanupFailure);
 		if (!keepPrefix && /exited with 77/.test(error.message))
 			code = notRun(log, `the session reported it (${text.trim()})`);
 		else {

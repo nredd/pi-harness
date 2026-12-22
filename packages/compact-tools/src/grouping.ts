@@ -40,6 +40,8 @@ export interface GroupMember {
 	invalidate?: () => void;
 	group?: ToolGroup;
 	detached: boolean;
+	/** Temporarily excluded from its group (e.g. expanded view or pending interactive prompt). */
+	suspended?: boolean;
 	hasImage: boolean;
 	/** Read from the saved transcript, so it can never be running. */
 	restored?: boolean;
@@ -254,7 +256,8 @@ function requestGroupRender(group: ToolGroup | undefined): void {
  * instead of every member. Hidden members read as zero rows either way, which
  * keeps a long run at O(n) repaints instead of O(n²).
  */
-function requestHeadRender(group: ToolGroup | undefined): void {
+/** Schedule a repaint of `group`'s head component so it reflects updated member state. */
+export function requestHeadRender(group: ToolGroup | undefined): void {
 	if (!group || group.members.length < 2) return;
 	const runtime = currentRuntime();
 	const head = group.members[0];
@@ -312,9 +315,18 @@ export function beginTool(toolCallId: string, toolName: string, args: unknown): 
 	const group = runtime.currentGroup;
 	const member = makeMember(toolCallId, toolName, args);
 	member.group = group;
+	const cache = runCaches.get(group);
+	const previous = group.members.at(-1);
 	group.members.push(member);
+	if (cache && cache.members === group.members && cache.length === group.members.length - 1) {
+		const bounds = previous && cache.bounds.get(previous);
+		const run = bounds ?? { start: cache.length, end: cache.length };
+		run.end++;
+		cache.bounds.set(member, run);
+		cache.length++;
+	}
 	runtime.members.set(toolCallId, member);
-	requestHeadRender(group);
+	requestMemberHeadRender(member);
 	return member;
 }
 
@@ -375,24 +387,80 @@ export function attachMember(
 	member.invalidate = context.invalidate;
 }
 
+interface RunBounds {
+	start: number;
+	end: number;
+}
+
+interface RunCache {
+	members: GroupMember[];
+	length: number;
+	bounds: Map<GroupMember, RunBounds>;
+}
+
+const runCaches = new WeakMap<ToolGroup, RunCache>();
+
+function memberBounds(member: GroupMember | undefined): RunBounds | undefined {
+	if (!member || member.detached || member.suspended || !member.group) return undefined;
+	const group = member.group;
+	const members = group.members;
+	let cache = runCaches.get(group);
+	if (!cache || cache.members !== members || cache.length !== members.length) {
+		cache = { members, length: members.length, bounds: new Map() };
+		let run: RunBounds | undefined;
+		for (const [index, candidate] of members.entries()) {
+			if (candidate.detached || candidate.suspended) {
+				run = undefined;
+				continue;
+			}
+			if (!run) run = { start: index, end: index };
+			run.end = index + 1;
+			cache.bounds.set(candidate, run);
+		}
+		runCaches.set(group, cache);
+	}
+	return cache.bounds.get(member);
+}
+
+/** Return the contiguous run of non-detached, non-suspended members containing `member`. */
+export function activeRun(member: GroupMember | undefined): GroupMember[] {
+	if (!member?.group) return [];
+	const bounds = memberBounds(member);
+	return bounds ? member.group.members.slice(bounds.start, bounds.end) : [];
+}
+
+/** Repaint the active painting head when a hidden member changes. */
+export function requestMemberHeadRender(member: GroupMember | undefined): void {
+	const bounds = memberBounds(member);
+	if (bounds && bounds.end - bounds.start >= 2 && member?.group?.members[bounds.start] !== member) {
+		scheduleInvalidate(member?.group?.members[bounds.start]);
+	}
+}
+
+/** Temporarily suspend or resume a member without permanently splitting its group. */
+export function setMemberSuspended(member: GroupMember | undefined, suspended: boolean): void {
+	if (!member || member.detached || Boolean(member.suspended) === suspended) return;
+	member.suspended = suspended;
+	if (member.group) runCaches.delete(member.group);
+	requestGroupRender(member.group);
+}
+
 /** Return the active multi-member group for `member`, or `undefined` when standalone. */
 export function activeGroup(member: GroupMember | undefined): ToolGroup | undefined {
-	if (!member || member.detached) return undefined;
-	const group = member.group;
-	if (!group || group.members.length < 2) return undefined;
-	return group;
+	const bounds = memberBounds(member);
+	return bounds && bounds.end - bounds.start >= 2 ? member?.group : undefined;
 }
 
 /** Return whether `member` is the painting head of its active group. */
 export function isGroupHead(member: GroupMember | undefined): boolean {
-	const group = activeGroup(member);
-	return Boolean(group && group.members[0] === member);
+	const bounds = memberBounds(member);
+	return Boolean(bounds && bounds.end - bounds.start >= 2 && member?.group?.members[bounds.start] === member);
 }
 
 /** Return whether `member` is hidden behind another member's active group card. */
 export function isHiddenMember(member: GroupMember | undefined): boolean {
-	const group = activeGroup(member);
-	return Boolean(group && group.members[0] !== member);
+	const bounds = memberBounds(member);
+	return Boolean(bounds && bounds.end - bounds.start >= 2 && member?.group?.members[bounds.start] !== member);
 }
 
 /** Record an incoming tool result, detaching image-bearing or errored members and repainting the group head. */
@@ -406,6 +474,11 @@ export function noteResult(member: GroupMember | undefined, hasImage: boolean, i
 	// A streaming result is not the end of the call, and a restored row is painted long after it.
 	// The result message sets the exact time.
 	if (!member.restored && isSettled(member.state)) member.finishedAt ??= Date.now();
+	const bounds = memberBounds(member);
+	if (bounds && bounds.end - bounds.start >= 2 && member.group?.members[bounds.start] !== member) {
+		scheduleInvalidate(member.group?.members[bounds.start]);
+		return;
+	}
 	requestHeadRender(member.group);
 }
 

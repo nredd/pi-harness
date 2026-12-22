@@ -196,7 +196,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		ctx: ExtensionContext,
 		entry: AgentTombstone,
 		prompt: string,
-		opts: { maxTurns?: number; requiredTools?: string[] } = {},
+		opts: { maxTurns?: number; requiredTools?: string[]; toolCallId?: string } = {},
 	): Promise<{ ok: true; id: string } | { ok: false; failure: ReopenFailure }> {
 		const saved = manager.getEvictedNote(entry.id);
 		let verifyResumeFile: (() => string | undefined) | undefined;
@@ -266,6 +266,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 				...(entry.modelFallback ? { previousModelFallback: entry.modelFallback } : {}),
 				...(entry.modelTier ? { previousModelTier: entry.modelTier } : {}),
 				isBackground: true,
+				toolCallId: opts.toolCallId,
 			});
 			manager.linkSuccessor(entry.id, id);
 			// The agent may still be starting — wait, so a startup failure lands in
@@ -323,7 +324,6 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		// `<tool-use-id>`, so a mention-resume (which passes none) has to CLEAR the
 		// id left by the spawn that created the record. Keeping it would point the
 		// orchestrator's new result at a tool call that was answered runs ago.
-		existing.toolCallId = opts.toolCallId;
 		existing.joinMode = joinMode;
 		// Reuse the agent's transcript rather than starting a fresh one: the
 		// path is deterministic per agent+session, so writing an initial entry
@@ -360,6 +360,8 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		// run_in_background in that same turn keep going.
 		const record = await manager.resume(id, prompt, undefined, {
 			isBackground: true,
+			// A mention-resume has no call, so clear the previous run's id once admitted.
+			toolCallId: opts.toolCallId ?? null,
 			maxTurns: opts.maxTurns,
 			requiredTools: opts.requiredTools,
 			onTurnEnd: bgCallbacks.onTurnEnd,

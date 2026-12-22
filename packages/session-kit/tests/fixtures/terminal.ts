@@ -10,7 +10,7 @@ import {
 } from "@nredd/pi-test-lib/interactive";
 import { STATUS } from "@nredd/pi-test-lib/terminal";
 import type { KitConfig } from "../../src/config.ts";
-import { createSessionKit } from "../../src/index.ts";
+import { createSessionKit, type SessionKitOptions } from "../../src/index.ts";
 import { ScenarioFixture } from "./session.ts";
 
 /** Match the native context usage footer row. */
@@ -32,7 +32,11 @@ export class TerminalFixture extends ScenarioFixture {
 	private command: Promise<void> | undefined;
 
 	/** Mount the real editor, footer and extension UI. Histories/config remain under this scratch root. */
-	async startTerminal(config: KitConfig, options: InteractiveHarnessOptions = {}): Promise<InteractiveHarness> {
+	async startTerminal(
+		config: KitConfig,
+		options: InteractiveHarnessOptions = {},
+		kit: Pick<SessionKitOptions, "copy"> = {},
+	): Promise<InteractiveHarness> {
 		const observe: ExtensionFactory = (pi) => {
 			pi.on("session_start", (_event, ctx) => {
 				ctx.ui.setStatus("fixture", STATUS);
@@ -53,7 +57,7 @@ export class TerminalFixture extends ScenarioFixture {
 			settings: { retry: { enabled: false } },
 			...options,
 			extensionFactories: [
-				createSessionKit({ config, agentDir: this.agentDir, clock: this.clock }),
+				createSessionKit({ config, agentDir: this.agentDir, clock: this.clock, ...kit }),
 				observe,
 				...(options.extensionFactories ?? []),
 			],

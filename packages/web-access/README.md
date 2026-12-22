@@ -487,15 +487,15 @@ Toggle or configure the curator workflow at runtime.
 /curator summary-review     # explicit workflow
 ```
 
-Persists to `~/.pi/agent/web-search.json` and takes effect on the next `web_search` call. When disabled, `web_search` returns raw results without opening the curator window.
+Persists to `~/.pi/agent/web-search.json` and takes effect on the next `web_search` call. When disabled, `web_search` returns raw results without opening the curator window. The resulting settings report and command errors use the transient inspector when available, with a notification fallback in interactive TUI and the existing message delivery in print, JSON, and RPC modes.
 
 ### /search
 
-Browse stored search results interactively. Lists all results from the current session with their response IDs for easy retrieval.
+Browse stored search results interactively. Lists all results from the current session with their response IDs for easy retrieval. Empty-list and detail reports use the transient inspector when available, with the existing notification fallback. Deletion confirmations, curator status, errors and search handoffs remain visible because they report actions, failures or ongoing work. The startup upgrade notice and asynchronous fetch completion/error messages are unchanged: they are lifecycle notices or model handoffs, not command inspections.
 
 ### /google-account
 
-Show the active Google account currently authenticated for Gemini Web. If cookie extraction fails, it reports sanitized attempted browser/profile entries and whether the failure was missing required cookies, password-store access, decryption, SQLite, or profile lookup.
+Show the active Google account currently authenticated for Gemini Web. If cookie extraction fails, it reports sanitized attempted browser/profile entries and whether the failure was missing required cookies, password-store access, decryption, SQLite, or profile lookup. The interactive summary uses the transient inspector when available, while the model-bound follow-up message always remains visible in the transcript (including in RPC and headless hosts).
 
 ## Activity Monitor
 

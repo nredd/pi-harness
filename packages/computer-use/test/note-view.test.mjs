@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "vitest";
 import { noteAfterAct, noteFromLook, noteRegionKeyForRef, renderNote } from "../src/note.ts";
 import { changesBetween, renderChanges, stabilizeRefs } from "../src/view.ts";
-import { outlineNode as n, outlineOf } from "./support/outline-nodes.mjs";
+import { outlineNode as n, outlineOf } from "../tests/support/outline-nodes.mjs";
 
 const win = { windowRef: "@r1", title: "Doc", pairing: "exact" };
 const regionsOf = (note) => note.regions.map(({ key, label, status, detail }) => [key, label, status, detail]);

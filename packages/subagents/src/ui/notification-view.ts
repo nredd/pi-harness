@@ -17,7 +17,7 @@
 import { pathToFileURL } from "node:url";
 import { type Component, hyperlink, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { CHILD_DEFERRED_FLAG, formatDeferredTodoLine } from "../status-note.ts";
-import type { NotificationDetails } from "../types.ts";
+import type { NotificationViewDetails } from "../types.ts";
 import {
 	appendAgentStats,
 	formatCost,
@@ -38,14 +38,19 @@ const FAILED = new Set(["error", "aborted"]);
  * The mark that leads a notice, the one its row and FleetView draw: a stop is not a failure, so it
  * takes the dim `■`, and a wrap-up at the turn limit is not a clean finish, so it takes the warning `◐`.
  */
-function icon(d: NotificationDetails, theme: Theme): string {
+function icon(d: NotificationViewDetails, theme: Theme): string {
 	if (d.status === "stopped") return theme.fg("dim", "■");
 	if (d.status === "steered") return turnLimitMark(theme);
 	return FAILED.has(d.status) ? theme.fg("error", "✗") : theme.fg("success", "✓");
 }
 
 /** The parts after the description: tools, tokens, cost, duration. */
-function statParts(d: NotificationDetails, showCost: boolean): string[] {
+/** Visible stopper wording for a stopped notice: parent via `stop_subagent`, otherwise user. */
+function stoppedLabel(d: NotificationViewDetails): string {
+	return d.stoppedBy === "parent" ? "stopped by parent (stop_subagent)" : "stopped by user";
+}
+
+function statParts(d: NotificationViewDetails, showCost: boolean): string[] {
 	const parts: string[] = [];
 	if (d.toolUses > 0) parts.push(`${d.toolUses} tool${d.toolUses === 1 ? "" : "s"}`);
 	if (d.totalTokens > 0) parts.push(formatTokens(d.totalTokens));
@@ -58,7 +63,7 @@ function statParts(d: NotificationDetails, showCost: boolean): string[] {
 }
 
 /** Reserve the recovery action ahead of the title and optional statistics. */
-function noticeHeading(d: NotificationDetails, theme: Theme, width = Number.POSITIVE_INFINITY): string {
+function noticeHeading(d: NotificationViewDetails, theme: Theme, width = Number.POSITIVE_INFINITY): string {
 	const dot = ` ${theme.fg("dim", "·")} `;
 	// Leading, before the unbounded description: the collapsed line is truncated
 	// from the right, and a substituted model must not be what gets cut.
@@ -71,7 +76,7 @@ function noticeHeading(d: NotificationDetails, theme: Theme, width = Number.POSI
 }
 
 /** `3 agents finished · ✓ a, ✓ b, ✗ c`. */
-export function groupSummary(all: NotificationDetails[], theme: Theme): string {
+export function groupSummary(all: NotificationViewDetails[], theme: Theme): string {
 	const names = all.map((d) => `${icon(d, theme)} ${d.description}`).join(theme.fg("dim", ", "));
 	// In the heading, ahead of the member list that truncation eats from the end,
 	// so a fallback member listed last is still counted.
@@ -92,11 +97,11 @@ function transcriptLine(path: string, theme: Theme): string {
 }
 
 /** Detail lines for one agent, shown only when expanded. */
-function detailLines(d: NotificationDetails, theme: Theme, showCost: boolean, indent: string): string[] {
+function detailLines(d: NotificationViewDetails, theme: Theme, showCost: boolean, indent: string): string[] {
 	const lines: string[] = [];
 	const stats: string[] = [];
 	if (d.status !== "completed") {
-		stats.push(d.status === "steered" ? "completed (steered)" : d.status);
+		stats.push(d.status === "steered" ? "completed (steered)" : d.status === "stopped" ? stoppedLabel(d) : d.status);
 	}
 	if (d.turnCount > 0) stats.push(formatTurns(d.turnCount, d.maxTurns));
 	stats.push(...statParts(d, showCost));
@@ -136,14 +141,18 @@ class NoticeView implements Component {
 }
 
 export function renderNotification(
-	details: NotificationDetails,
+	details: NotificationViewDetails,
 	expanded: boolean,
 	theme: Theme,
 	showCost: boolean,
 ): Component {
 	const all = [details, ...(details.others ?? [])];
 	if (all.length === 1) {
-		const stats = expanded ? [] : statParts(details, showCost).map((p) => theme.fg("dim", p));
+		const stats = expanded
+			? []
+			: [...(details.status === "stopped" ? [stoppedLabel(details)] : []), ...statParts(details, showCost)].map((p) =>
+					theme.fg("dim", p),
+				);
 		return new NoticeView(
 			(width) => appendAgentStats(noticeHeading(details, theme, width), stats, theme, width),
 			expanded ? detailLines(details, theme, showCost, "  ") : [],

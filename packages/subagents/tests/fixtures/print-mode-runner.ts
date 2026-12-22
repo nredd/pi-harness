@@ -55,7 +55,6 @@ import {
 	type Model,
 	type ToolCall,
 } from "@earendil-works/pi-ai";
-import { getApiProvider } from "@earendil-works/pi-ai/compat";
 import {
 	type AgentSession,
 	type AgentSessionEvent,
@@ -66,17 +65,13 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { configureFauxModels, fauxTransportBridgePath } from "@nredd/pi-test-lib/faux-models";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { fauxModelBackend } from "./faux-model-backend.ts";
-import { writeFauxModels } from "./faux-models-json.ts";
 import { getModel, registerFauxProvider } from "./pi-ai.ts";
 
 /** Path to the pi-subagents extension entrypoint (repo `src/index.ts`). */
 const EXTENSION_PATH = fileURLToPath(new URL("../../src/index.ts", import.meta.url));
-
-/** Bridges the test's faux transport into the registry pi's own module graph (and so every child) streams through. */
-const FAUX_BRIDGE_PATH = fileURLToPath(new URL("./faux-transport-bridge.mjs", import.meta.url));
-const FAUX_BRIDGE_KEY = Symbol.for("pi-subagents:test-faux-bridge");
 
 /** The cross-package handle the extension publishes on a global Symbol. */
 const MANAGER_KEY = Symbol.for("pi-subagents:manager");
@@ -291,6 +286,7 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
 	let faux: ReturnType<typeof registerFauxProvider> | undefined;
 	let model: Model<string> | undefined;
 	let modelRuntime: unknown;
+	let clearBridge: (() => void) | undefined;
 	if (live) {
 		// Explicit pin wins (options.live or PI_PROVIDER + PI_MODEL). Otherwise leave
 		// `model` undefined: createAgentSession then calls findInitialModel() against
@@ -318,11 +314,9 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
 			throw new Error("runPrintMode (faux mode): provide `respond` or `steps`");
 		}
 		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
-		// A child resolves the model from the agent dir; never write into a non-isolated one.
-		if (isolateGlobals) writeFauxModels([faux]);
-		const transport = getApiProvider(faux.api);
-		if (!transport) throw new Error(`Missing faux transport ${faux.api}`);
-		Reflect.set(globalThis, FAUX_BRIDGE_KEY, new Map([[faux.api, transport]]));
+		// Never write to the user's agent dir when globals are not isolated.
+		const fauxDir = isolateGlobals ? getAgentDir() : makeTestTempDir("subagents-faux-", registerCleanup);
+		({ clearBridge } = configureFauxModels([faux], fauxDir));
 		model = faux.getModel();
 		// Structural faux registry + runtime (see faux-model-backend.ts): the parent
 		// session uses `model` directly; subagents inherit it via ctx.model since
@@ -355,7 +349,7 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
 		agentDir,
 		additionalExtensionPaths: [
 			...(options.subagentsFactory ? [] : [EXTENSION_PATH]),
-			...(faux ? [FAUX_BRIDGE_PATH] : []),
+			...(faux ? [fauxTransportBridgePath()] : []),
 			...(options.extensionPaths ?? []),
 		],
 		extensionFactories: [
@@ -453,7 +447,7 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
 			/* ignore */
 		}
 		faux?.unregister();
-		Reflect.deleteProperty(globalThis, FAUX_BRIDGE_KEY);
+		clearBridge?.();
 		delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
 		// Restore cwd before removing the temp dir (can't rm the dir you're in).
 		try {

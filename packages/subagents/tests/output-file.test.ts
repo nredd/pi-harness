@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetDiagnostics } from "../src/diagnostics.ts";
 import { encodeCwd, streamToOutputFile, writeInitialEntry } from "../src/output-file.ts";
 
 describe("encodeCwd", () => {
@@ -154,7 +155,7 @@ describe("streamToOutputFile", () => {
 
 	it("warns once when cleanup selects the legacy writer in debug mode", () => {
 		vi.stubEnv("PI_SUBAGENTS_DEBUG", "1");
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			const session = makeFakeSession([
 				{ role: "user", content: "go" },
@@ -210,8 +211,9 @@ describe("streamToOutputFile", () => {
 	});
 
 	it("selects legacy on early compaction and never switches writers", () => {
+		resetDiagnostics();
 		vi.stubEnv("PI_SUBAGENTS_DEBUG", "1");
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			const session = makeFakeSession([{ role: "user", content: "go" }]);
 			const cleanup = streamToOutputFile(session as never, outPath, "agent-1", "/work");

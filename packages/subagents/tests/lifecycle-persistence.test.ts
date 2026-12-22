@@ -53,12 +53,13 @@ describe("private persistence boundaries", () => {
 	it("skips a missing declared package agent and an unreadable local agent root", () => {
 		mkdirSync(join(root, "agent"), { recursive: true });
 		writeFileSync(join(root, "agent", "agents"), "not a directory");
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		const missing = join(root, "missing.md");
 		expect(
 			loadCustomAgents(root, { homeDir: root, packageDirs: [], packageFiles: [missing], projectTrusted: false }),
 		).toEqual(new Map());
 		expect(warn).toHaveBeenCalledWith(expect.stringContaining(`Skipping package agent ${missing}`));
+		warn.mockRestore();
 	});
 
 	it("contains malformed configured package rows without inventing installed resources", () => {
@@ -80,13 +81,14 @@ describe("private persistence boundaries", () => {
 			join(root, "agent", "subagents.json"),
 			JSON.stringify({ modelTiers: [], agentModels: [], modelAliases: [] }),
 		);
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		expect(loadSettings(join(root, "project"), root)).toEqual({ modelTiers: {} });
 		expect(warn.mock.calls.map(([message]) => message)).toEqual([
-			"[pi-subagents] Ignoring modelTiers: expected an object of tier -> model list.",
-			"[pi-subagents] Ignoring modelAliases: expected an object of alias -> provider/model candidates.",
-			"[pi-subagents] Ignoring agentModels: expected an object of agent type -> model.",
+			"[pi-subagents] Ignoring modelTiers: expected an object of tier -> model list.\n",
+			"[pi-subagents] Ignoring modelAliases: expected an object of alias -> provider/model candidates.\n",
+			"[pi-subagents] Ignoring agentModels: expected an object of agent type -> model.\n",
 		]);
+		warn.mockRestore();
 	});
 
 	it.each([null, { version: 1, settings: [] }, { version: 1, models: { providers: [] } }])(
@@ -95,11 +97,12 @@ describe("private persistence boundaries", () => {
 			const path = enterpriseLocalPath(root);
 			mkdirSync(dirname(path), { recursive: true });
 			writeFileSync(path, JSON.stringify(manifest), { mode: 0o600 });
-			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 			expect(readEnterpriseLocalManifest(root)).toBeUndefined();
 			expect(warn).toHaveBeenCalledOnce();
 			expect(warn.mock.calls[0]![0]).toContain("Ignoring invalid");
 			expect(warn.mock.calls[0]![0]).not.toContain(JSON.stringify(manifest));
+			warn.mockRestore();
 		},
 	);
 

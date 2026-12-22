@@ -27,12 +27,12 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { writeFauxModels } from "@nredd/pi-test-lib/faux-models";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getAgentConfig, registerAgents } from "../../src/agent-types.ts";
 import { loadCustomAgents } from "../../src/custom-agents.ts";
 import { resolveAgentInvocationConfig } from "../../src/invocation-config.ts";
-import { writeFauxModels } from "../fixtures/faux-models-json.ts";
 import { registerFauxProvider } from "../fixtures/pi-ai.ts";
 import { runAgent } from "../fixtures/run-selected-agent.ts";
 

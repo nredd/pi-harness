@@ -19,7 +19,8 @@ import { clipRow, type RowTone, rowBullet } from "@nredd/pi-compact-tools/row";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { formatClock } from "../model-call.ts";
 import { modelSelectionNote } from "../model-selection.ts";
-import type { AgentRecord } from "../types.ts";
+import { CHILD_DEFERRED_FLAG, formatDeferredTodoLine } from "../status-note.ts";
+import type { AgentRecord, NotificationViewDetails, RowlessMarker } from "../types.ts";
 import { getLifetimeCost, getLifetimeTotal } from "../usage.ts";
 import {
 	type AgentActivity,
@@ -32,7 +33,7 @@ import {
 	type Theme,
 	turnLimitMark,
 } from "./agent-widget.ts";
-import { fallbackFlag, hasFallback, withLeadingFlag } from "./fallback-flag.ts";
+import { type FallbackCarrier, fallbackFlag, hasFallback, withLeadingFlag } from "./fallback-flag.ts";
 
 /** Pi row background color token for a tool render state. */
 export type AgentRowBgToken = "toolPendingBg" | "toolErrorBg" | "toolSuccessBg";
@@ -45,7 +46,7 @@ export function agentRowBgToken(context: { isPartial?: boolean; isError?: boolea
 /**
  * Whether an `Agent` row is a quiet line on the transcript background, like collapsed
  * tool activity. A failed or blocked call and an expanded card keep their tinted block.
- * `isError` is the host's flag or a run that failed ({@link isFailedAgentRow}).
+ * `isError` is the host's flag or a run that failed ({@link isFailedAgentStatus}).
  */
 export function isQuietAgentRow(context: { expanded?: boolean; isError?: boolean }): boolean {
 	return !context.expanded && !context.isError;
@@ -95,8 +96,12 @@ const EXPANDED_PROMPT_LINES = 30;
 /** What the row reads at render time. */
 export interface AgentRowLive {
 	getRecord(id: string): AgentRecord | undefined;
+	/** Completion details forwarded into THIS row (its own tool call) from a `subagents:completion` entry. */
+	getCompletion?(): NotificationViewDetails | undefined;
 	/** What a run that left the registry ended as, with the route it ended on. */
-	getSaved?(id: string): Pick<AgentRecord, "status" | "error" | "modelFallback" | "modelTier"> | undefined;
+	getSaved?(
+		id: string,
+	): (Pick<AgentRecord, "status" | "error" | "modelFallback" | "modelTier" | "toolCallId"> & RowlessMarker) | undefined;
 	getActivity(id: string): AgentActivity | undefined;
 	showCost(): boolean;
 }
@@ -130,6 +135,7 @@ export function isRejectedDispatch(details: unknown): boolean {
 
 /** Whether the row still has something live to show. */
 export function isRowLive(details: AgentDetails, live: AgentRowLive): boolean {
+	if (details.status === "background" && live.getCompletion?.()) return false;
 	const record = details.agentId ? live.getRecord(details.agentId) : undefined;
 	if (record) return record.status === "running" || record.status === "queued";
 	return details.status === "running" || details.status === "queued";
@@ -145,7 +151,7 @@ type AgentTone = RowTone | "limit";
  */
 function statusOf(
 	details: AgentDetails,
-	record: Pick<AgentRecord, "status" | "error"> | undefined,
+	record: { status: string; error?: string; stoppedBy?: AgentRecord["stoppedBy"]; knowsStopper?: boolean } | undefined,
 	activity: AgentActivity | undefined,
 	theme: Theme,
 	now: number,
@@ -161,7 +167,15 @@ function statusOf(
 		case "steered":
 			return { tone: "limit", icon: turnLimitMark(theme), text: "wrapped up (turn limit)" };
 		case "stopped":
-			return { tone: "idle", icon: theme.fg("dim", "■"), text: "stopped" };
+			return {
+				tone: "idle",
+				icon: theme.fg("dim", "■"),
+				text: record?.knowsStopper
+					? record.stoppedBy === "parent"
+						? "stopped by parent (stop_subagent)"
+						: "stopped by user"
+					: "stopped",
+			};
 		case "aborted":
 			return { tone: "failed", icon: theme.fg("error", "✗"), text: "aborted (max turns exceeded)" };
 		case "error":
@@ -185,14 +199,23 @@ function statusOf(
 	}
 }
 
-/** The live record of a run, and the record or saved outcome that decides how the row reads. */
+/** The live record of a run, any forwarded completion, and the verdict that decides how the row reads. */
 function verdictOf(details: AgentDetails, live: AgentRowLive) {
-	const record = details.agentId ? live.getRecord(details.agentId) : undefined;
-	// A background tool result records a launch, never a live heartbeat. Match
-	// the original id only, even if another run has since taken its handle.
-	const launch = !record && details.status === "background";
+	// A forwarded completion is the immutable snapshot of this particular launch.
+	const completion = details.status === "background" && details.agentId ? live.getCompletion?.() : undefined;
+	const record = !completion && details.agentId ? live.getRecord(details.agentId) : undefined;
+	const launch = !record && !completion && details.status === "background";
 	const saved = launch && details.agentId ? live.getSaved?.(details.agentId) : undefined;
-	return { record, launch, verdict: saved && TERMINAL.has(saved.status) ? saved : record };
+	const settledSaved = saved && TERMINAL.has(saved.status) ? saved : undefined;
+	const verdict:
+		| { status: string; error?: string; stoppedBy?: AgentRecord["stoppedBy"]; knowsStopper?: boolean }
+		| undefined =
+		completion && TERMINAL.has(completion.status)
+			? { status: completion.status, error: completion.error, stoppedBy: completion.stoppedBy, knowsStopper: true }
+			: record
+				? { status: record.status, error: record.error, stoppedBy: record.stoppedBy, knowsStopper: true }
+				: settledSaved;
+	return { record, completion, saved: settledSaved, launch, verdict };
 }
 
 /**
@@ -200,10 +223,11 @@ function verdictOf(details: AgentDetails, live: AgentRowLive) {
  * own verdict or the record's. Such a row keeps the error block even when the host did not flag
  * the result: a child that fails still returns a normal tool result.
  */
-export function isFailedAgentRow(details: AgentDetails | undefined, live: AgentRowLive, theme: Theme): boolean {
-	return (
-		details !== undefined && statusOf(details, verdictOf(details, live).verdict, undefined, theme, 0).tone === "failed"
-	);
+export function isFailedAgentStatus(details: AgentDetails | undefined, live: AgentRowLive): boolean {
+	if (details === undefined) return false;
+	const { verdict } = verdictOf(details, live);
+	const status = TERMINAL.has(details.status) ? details.status : (verdict?.status ?? details.status);
+	return status === "error" || status === "aborted";
 }
 
 /**
@@ -225,13 +249,22 @@ export function agentRowBullet(
 	return tone === "limit" ? icon : rowBullet(theme, tone);
 }
 
-/** The run's state as its summary leads with it, and the carrier of its fallback flag. */
+/** The route the run ended on, live, saved, or forwarded, ahead of the one it launched with. */
+function carrierOf(
+	details: AgentDetails,
+	record: AgentRecord | undefined,
+	saved: Pick<AgentRecord, "status" | "error" | "modelFallback" | "modelTier"> | undefined,
+	completion: NotificationViewDetails | undefined,
+): FallbackCarrier {
+	const route: FallbackCarrier | undefined = record ?? saved ?? completion;
+	return route?.modelFallback || route?.modelTier ? route : details;
+}
+
 function leadOf(details: AgentDetails, live: AgentRowLive, theme: Theme, now: number) {
 	const activity = details.agentId ? live.getActivity(details.agentId) : undefined;
-	const { record, launch, verdict } = verdictOf(details, live);
-	// The route the run ended on, live or saved, ahead of the one it launched with.
-	const carrier = verdict?.modelFallback || verdict?.modelTier ? verdict : details;
-	return { record, launch, carrier, ...statusOf(details, verdict, activity, theme, now) };
+	const { record, completion, saved, launch, verdict } = verdictOf(details, live);
+	const carrier = carrierOf(details, record, saved, completion);
+	return { record, completion, launch, carrier, ...statusOf(details, verdict, activity, theme, now) };
 }
 
 /** Columns of the status wording a crowded row always keeps, so a short verdict such as `done` stays whole. */
@@ -268,13 +301,22 @@ export function agentRowSummary(
 	width?: number,
 	icon = true,
 ): string {
-	const { record, launch, carrier, icon: glyph, text, tone } = leadOf(details, live, theme, now);
+	const { record, completion, launch, carrier, icon: glyph, text, tone } = leadOf(details, live, theme, now);
 
-	const finished = TERMINAL.has(details.status) || (record !== undefined && TERMINAL.has(record.status));
-	const elapsed = record ? (finished ? (record.completedAt ?? now) : now) - record.startedAt : details.durationMs;
-	const tokens = record ? getLifetimeTotal(record.lifetimeUsage) : 0;
-	const tokenText = record ? (tokens > 0 ? formatTokens(tokens) : "") : details.tokens;
-	const cost = live.showCost() ? formatCost(record ? getLifetimeCost(record.lifetimeUsage) : (details.cost ?? 0)) : "";
+	const finished =
+		TERMINAL.has(details.status) ||
+		(record !== undefined && TERMINAL.has(record.status)) ||
+		(completion !== undefined && TERMINAL.has(completion.status));
+	const elapsed = record
+		? (finished ? (record.completedAt ?? now) : now) - record.startedAt
+		: completion
+			? completion.durationMs
+			: details.durationMs;
+	const tokens = record ? getLifetimeTotal(record.lifetimeUsage) : (completion?.totalTokens ?? 0);
+	const tokenText = record || completion ? (tokens > 0 ? formatTokens(tokens) : "") : details.tokens;
+	const cost = live.showCost()
+		? formatCost(record ? getLifetimeCost(record.lifetimeUsage) : (completion?.totalCost ?? details.cost ?? 0))
+		: "";
 
 	// Details read back from a saved session may predate the duration: no time beats `NaN`.
 	const parts = launch || !Number.isFinite(elapsed) ? [] : [formatClock(elapsed)];
@@ -289,13 +331,13 @@ export function agentRowSummary(
 	const room = width ?? Number.POSITIVE_INFINITY;
 	// A healthy tier's flag never costs the row its state: it goes unless the wording that
 	// `agentRowStateWidth` keeps still fits after it. One that warns is never cut.
-	const stated = visibleWidth(`${lead}${flag} `) + Math.min(MIN_STATE_WIDTH, visibleWidth(text)) <= room;
 	return withLeadingFlag(
 		lead,
-		hasFallback(carrier) || stated ? flag : "",
+		flag,
 		// Cut here, so the stats follow on the row background instead of after a full reset.
 		(space) => appendAgentStats(clipRow(head, space), stats, theme, space),
 		room,
+		{ carrier, minRest: Math.min(MIN_STATE_WIDTH, visibleWidth(text)) },
 	);
 }
 
@@ -304,11 +346,15 @@ export function agentRowSummary(
  * tool already builds from the record's effective values once a session exists
  * (pi may have clamped the level) and which carry the `twin` label.
  */
-function tagsLine(details: AgentDetails, theme: Theme): string | undefined {
+function tagsLine(details: AgentDetails, carrier: FallbackCarrier, theme: Theme, width: number): string | undefined {
 	const parts = [...(details.modelName ? [details.modelName] : []), ...(details.tags ?? [])];
-	const flag = fallbackFlag(theme, details);
+	const flag = fallbackFlag(theme, carrier);
 	if (parts.length === 0 && !flag) return undefined;
-	return `${theme.fg("dim", "↳")} ${flag ? `${flag} ` : ""}${theme.fg("dim", parts.join(" · "))}`;
+	const rest =
+		parts.length > 0
+			? (inner: number) => clipRow(theme.fg("dim", parts.join(" · ")), inner, inner >= 3 ? "..." : "…")
+			: "";
+	return withLeadingFlag(`${theme.fg("dim", "↳")} `, flag, rest, width, { carrier });
 }
 
 /** The transcript as an OSC 8 hyperlink, so a click opens it. */
@@ -401,16 +447,34 @@ export class AgentResultView implements Component {
 		const lines = painted ? [] : [agentRowSummary(this.details, this.live, this.theme, this.clock.now(), width)];
 		if (!this.expanded) return lines;
 
-		const { record, verdict } = verdictOf(this.details, this.live);
-		const tags = tagsLine(this.details, this.theme);
-		if (tags) lines.push(clipRow(tags, width, "..."));
-		const note = modelSelectionNote(verdict) || this.details.modelNote;
+		const { record, completion, saved } = verdictOf(this.details, this.live);
+		const carrier = carrierOf(this.details, record, saved, completion);
+		const tags = tagsLine(this.details, carrier, this.theme, width);
+		if (tags) lines.push(tags);
+		const note = modelSelectionNote(record ?? saved) || completion?.modelNote || this.details.modelNote;
 		if (note) lines.push(...wrapTextWithAnsi(this.theme.fg("warning", note), width));
-		const transcript = record?.outputFile ?? this.details.outputFile;
+		const transcript = record?.outputFile ?? completion?.outputFile ?? this.details.outputFile;
 		if (transcript) lines.push(clipRow(transcriptLink(transcript, this.theme), width, "..."));
 
-		if (this.details.status === "completed" || this.details.status === "steered") {
-			const body = this.resultText.split("\n");
+		const settledCompletion = completion;
+		if (settledCompletion?.error) {
+			lines.push(...wrapTextWithAnsi(this.theme.fg("error", settledCompletion.error), width));
+		}
+		if (settledCompletion?.resumeHint) {
+			lines.push(...wrapTextWithAnsi(this.theme.fg("muted", settledCompletion.resumeHint), width));
+		}
+		if (settledCompletion?.deferredTodos?.length) {
+			lines.push(this.theme.fg("warning", CHILD_DEFERRED_FLAG));
+			for (const todo of settledCompletion.deferredTodos) {
+				lines.push(...wrapTextWithAnsi(this.theme.fg("warning", `  ${formatDeferredTodoLine(todo)}`), width));
+			}
+		}
+		const previewText =
+			this.details.status === "completed" || this.details.status === "steered"
+				? this.resultText
+				: settledCompletion?.resultPreview || undefined;
+		if (previewText !== undefined) {
+			const body = previewText.split("\n");
 			for (const line of body.slice(0, EXPANDED_RESULT_LINES)) {
 				lines.push(...wrapTextWithAnsi(this.theme.fg("dim", `  ${line}`), width));
 			}

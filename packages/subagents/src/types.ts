@@ -13,6 +13,11 @@ import type { LifetimeUsage } from "./usage.ts";
 
 export type { ThinkingLevel };
 
+/** Indicates a saved run that had no Agent tool row. */
+export interface RowlessMarker {
+	rowless?: true;
+}
+
 /** Agent type: any string name (built-in defaults or user-defined). */
 export type SubagentType = string;
 
@@ -475,6 +480,13 @@ export interface NotificationDetails {
 	resultPreview: string;
 	/** Additional agents in a group notification. */
 	others?: NotificationDetails[];
+}
+
+/** TUI-only notification view details carrying stopper metadata without altering the JSON/RPC payload. */
+export interface NotificationViewDetails extends Omit<NotificationDetails, "others"> {
+	/** Set when the parent stopped the agent with `stop_subagent`; absent for user stops. */
+	stoppedBy?: AgentRecord["stoppedBy"];
+	others?: NotificationViewDetails[];
 }
 
 export interface EnvInfo {

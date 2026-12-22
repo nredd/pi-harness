@@ -17,8 +17,12 @@ import {
 } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { Type } from "@sinclair/typebox";
 import { afterEach, expect, it } from "vitest";
+import { setMemberSuspended } from "../../src/grouping.ts";
 import registerCompactTools from "../../src/index.ts";
+import { BLOCK_ROWS_QUERY_EVENT, isBlockRowsQuery } from "../../src/row.ts";
+import { type CompactRuntime, currentRuntime, withRuntime } from "../../src/runtime.ts";
 
 /** A one-pixel PNG, so stock `read` returns an image block. */
 const PIXEL = Buffer.from(
@@ -69,7 +73,7 @@ async function open(scene: Scene = {}): Promise<Stage> {
 		cwd,
 		columns: 100,
 		rows: 50,
-		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls"],
+		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls", "Agent", "plan_mode_question"],
 		settings: { hideThinkingBlock: true, terminal: { showImages: false }, ...scene.settings },
 		sessionManager: scene.sessionManager,
 		extensionFactories: [
@@ -172,6 +176,215 @@ const narrating = (path: string) =>
 	turn([fauxText("Looking further"), call("read", { path })], { stopReason: "toolUse" });
 /** A turn that ends the run without drawing a row. */
 const silent = () => turn([]);
+
+it("opens the configuration report in a claiming inspector without adding a transcript message", async () => {
+	let report: { title: string; body: string; copyText?: string } | undefined;
+	const stage = await open({
+		factories: [
+			(pi) => {
+				pi.events.on("pi-harness:inspector:v1:open", (event) => {
+					const payload = event as { title: string; body: string; copyText?: string; claim(handle: unknown): void };
+					report = payload;
+					payload.claim({ update() {}, close() {}, closed: Promise.resolve() });
+				});
+			},
+		],
+	});
+	await stage.host.submit("/compact-tools show");
+	expect(report?.title).toBe("Compact tools");
+	expect(report?.body).toContain("verbosity");
+	expect(report?.copyText).toBe(report?.body);
+	expect(visible(stage.host)).not.toContain(report?.body);
+});
+
+it("retains the existing show fallback when no inspector claims the report", async () => {
+	let seen = false;
+	const stage = await open({
+		factories: [
+			(pi) => {
+				pi.events.on("pi-harness:inspector:v1:open", () => {
+					seen = true;
+				});
+			},
+		],
+	});
+	await stage.host.submit("/compact-tools show");
+	expect(seen).toBe(true);
+});
+
+it("refreshes a grouped member's synthetic base component through its head invalidation", async () => {
+	let value = "before";
+	let tick: (() => void) | undefined;
+	let headInvalidate: (() => void) | undefined;
+	let member: { render(width: number): readonly string[] } | undefined;
+	let calls = 0;
+	const stage = await open({
+		factories: [
+			(pi) => {
+				pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+					if (isBlockRowsQuery(query)) query.register("Agent", (ctx) => !ctx.isError);
+				});
+				pi.registerToolRenderer((name, next) => {
+					if (name !== "Agent") return next();
+					const base = next();
+					return {
+						renderShell: "self",
+						renderCall(args, theme, context) {
+							const inner = base?.renderCall?.(args, theme, {
+								...context,
+								invalidate: () => {
+									context.invalidate();
+									headInvalidate?.();
+								},
+							});
+							if (context.toolCallId === "first") {
+								headInvalidate = context.invalidate;
+								return { render: (width: number) => ["HEAD", ...(member?.render(width) ?? [])], invalidate() {} };
+							}
+							member = inner;
+							headInvalidate?.();
+							return { render: () => [], invalidate() {} };
+						},
+					};
+				});
+				pi.registerTool({
+					name: "Agent",
+					label: "Agent",
+					description: "Synthetic Agent",
+					parameters: Type.Object({}),
+					execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+					renderShell: "self",
+					renderCall(_args, theme, context) {
+						calls++;
+						if (context.toolCallId === "second") tick = context.invalidate;
+						return {
+							render: (width: number) => new Text(theme.fg("toolTitle", value), 0, 0).render(width),
+							invalidate() {},
+						};
+					},
+				});
+			},
+		],
+	});
+	stage.host.harness.setResponses([
+		turn([fauxToolCall("Agent", {}, { id: "first" }), fauxToolCall("Agent", {}, { id: "second" })], {
+			stopReason: "toolUse",
+		}),
+		silent(),
+	]);
+	await stage.host.submit("go");
+	expect(visible(stage.host)).toContain("before");
+	value = "after";
+	tick?.();
+	await stage.host.settle();
+	expect(visible(stage.host)).toContain("after");
+	expect(calls).toBeGreaterThan(2);
+});
+
+it("documents the extra stock spacer for a grouped custom message on reload", async () => {
+	let completion = "";
+	let invalidate: (() => void) | undefined;
+	const stage = await open({
+		factories: [
+			(pi) => {
+				pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+					if (isBlockRowsQuery(query)) query.register("Agent", (ctx) => !ctx.isError);
+				});
+				pi.registerToolRenderer((name, next) =>
+					name !== "Agent"
+						? next()
+						: {
+								renderShell: "self",
+								renderCall(_args, _theme, ctx) {
+									invalidate = ctx.invalidate;
+									return { render: () => [`activity${completion}`], invalidate() {} };
+								},
+							},
+				);
+				pi.registerTool({
+					name: "Agent",
+					label: "Agent",
+					description: "Synthetic Agent",
+					parameters: Type.Object({}),
+					execute: async () => ({ content: [{ type: "text", text: "" }], details: {} }),
+				});
+				pi.registerMessageRenderer("probe-completion", (message) => {
+					completion = ` · ${message.content}`;
+					invalidate?.();
+					return { render: () => [], invalidate() {} };
+				});
+			},
+		],
+	});
+	stage.host.harness.setResponses([
+		turn([fauxToolCall("Agent", {}, { id: "first" })], { stopReason: "toolUse" }),
+		silent(),
+		silent(),
+	]);
+	await stage.host.submit("go");
+	stage.pi.sendMessage({ customType: "probe-completion", content: "finished", display: true }, { triggerTurn: true });
+	await stage.host.harness.session.waitForIdle();
+	await stage.host.settle();
+	const live = painted(stage.host);
+	expect(texts(live)).toContain("activity · finished");
+	expect(await reload(stage.host)).toEqual([...live, "\u0000"]);
+});
+
+it("hidden completion message plus entry renderer forwarding repaints live without a spacer and matches replay", async () => {
+	let completion = "";
+	let rowInvalidate: (() => void) | undefined;
+	const stage = await open({
+		factories: [
+			(pi) => {
+				pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+					if (isBlockRowsQuery(query)) query.register("Agent", (ctx) => !ctx.isError);
+				});
+				pi.registerTool({
+					name: "Agent",
+					label: "Agent",
+					description: "Synthetic Agent",
+					parameters: Type.Object({}),
+					execute: async () => ({ content: [{ type: "text", text: "launched" }], details: { agentId: "a1" } }),
+					renderShell: "self",
+					renderCall: () => ({ render: () => [`activity${completion}`], invalidate() {} }),
+					renderResult: (_r, _o, _t, ctx) => {
+						rowInvalidate = ctx.invalidate;
+						return { render: () => [], invalidate() {} };
+					},
+				});
+				pi.registerEntryRenderer<{ agentId: string; summary: string }>("probe-completion-entry", (entry) => {
+					if (entry.data?.agentId === "a1" && rowInvalidate) {
+						completion = ` · ${entry.data.summary}`;
+						rowInvalidate();
+						return undefined;
+					}
+					return { render: () => [`standalone · ${entry.data?.summary ?? ""}`], invalidate() {} };
+				});
+			},
+		],
+	});
+	stage.host.harness.setResponses([
+		turn([fauxToolCall("Agent", {}, { id: "first" })], { stopReason: "toolUse" }),
+		silent(),
+		silent(),
+	]);
+	await stage.host.submit("go");
+	stage.pi.sendMessage({ customType: "probe-completion", content: "finished", display: false }, { triggerTurn: true });
+	stage.pi.appendEntry("probe-completion-entry", { agentId: "a1", summary: "finished" });
+	await stage.host.harness.session.waitForIdle();
+	await stage.host.settle();
+	const live = painted(stage.host);
+	expect(texts(live)).toContain("activity · finished");
+	// Reset closure state before reload so replay proves the persisted entry drives the repaint.
+	completion = "";
+	rowInvalidate = undefined;
+	expect(await reload(stage.host)).toEqual(live);
+
+	// An orphan entry with no matching visible Agent row renders its standalone fallback.
+	stage.pi.appendEntry("probe-completion-entry", { agentId: "orphan", summary: "no-row" });
+	await stage.host.settle();
+	expect(texts(painted(stage.host))).toContain("standalone · no-row");
+});
 
 it("counts a run of calls across assistant turns on one row and leaves no row where a call hides", async () => {
 	const stage = await open();
@@ -431,7 +644,7 @@ it("keeps a failed call and an image result on their own rows and out of the run
 	await expectSameAfterReload(host);
 });
 
-it("separates the runs around a tool row that is not compact", async () => {
+it("joins diff edit rows with surrounding compact activity", async () => {
 	const { host } = await open();
 	host.harness.setResponses([
 		read("a.txt"),
@@ -440,7 +653,7 @@ it("separates the runs around a tool row that is not compact", async () => {
 		silent(),
 	]);
 	await host.submit("go");
-	expect(visible(host)).toEqual([" go", A, " ▸ edit a.txt · +1 -1", "   -2 beta", "   +2 gamma", B]);
+	expect(visible(host)).toEqual([" go", "   ● Read 2 files (a.txt, +1) · Edited a.txt"]);
 	await expectSameAfterReload(host);
 });
 
@@ -599,4 +812,424 @@ it("cannot see a thinking block the user hides with a click, so the run stays sp
 	host.harness.setResponses([read("c.txt"), silent()]);
 	await continueQuietly(stage);
 	expect(visible(host)).toEqual([" go", " Considering", A, "   ● Read 2 files (b.txt, +1)"]);
+});
+
+/** Helper extension registering a quiet block-row `Agent` tool (matching subagents' contract). */
+function quietAgentFactory(
+	options: {
+		tickText?: () => string;
+		onInvalidate?: (fn: (() => void) | undefined) => void;
+		onRuntime?: (runtime: CompactRuntime) => void;
+	} = {},
+) {
+	return (pi: ExtensionAPI) => {
+		pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+			if (!isBlockRowsQuery(query)) return;
+			query.register("Agent", (ctx) => {
+				if (ctx.isError || ctx.expanded) return false;
+				const details = ctx.result?.details as { status?: string } | undefined;
+				return details?.status !== "error";
+			});
+		});
+		pi.registerTool({
+			name: "Agent",
+			label: "Agent",
+			description: "Quiet block-row Agent",
+			parameters: Type.Object({
+				task: Type.Optional(Type.String()),
+				fail: Type.Optional(Type.Boolean()),
+			}),
+			execute: async (_id, params) => {
+				const p = params as { task?: string; fail?: boolean };
+				return {
+					content: [{ type: "text", text: p.fail ? "agent failed" : `done ${p.task ?? "work"}` }],
+					details: { status: p.fail ? "error" : "completed" },
+				};
+			},
+			renderShell: "self",
+			renderCall(args, _theme, ctx) {
+				options.onRuntime?.(currentRuntime());
+				options.onInvalidate?.(ctx.invalidate);
+				const task = (args as { task?: string }).task ?? "work";
+				const extra = options.tickText ? ` · ${options.tickText()}` : "";
+				const line = ctx.expanded ? ` ▾ Explore  ${task}${extra}` : `   ● Explore  ${task}${extra}`;
+				return { render: () => [line], invalidate() {} };
+			},
+			renderResult(result, { expanded }, _theme, ctx) {
+				options.onInvalidate?.(ctx.invalidate);
+				const details = result.details as { status?: string } | undefined;
+				const text = result.content.find((p): p is { type: "text"; text: string } => p.type === "text")?.text ?? "";
+				if (details?.status === "error") {
+					return { render: () => [`   ✕ Explore  ${text}`], invalidate() {} };
+				}
+				if (!expanded) return { render: () => [], invalidate() {} };
+				return { render: () => [`   ${text}`], invalidate() {} };
+			},
+		});
+	};
+}
+
+it("joins group, Agent, group and edit into one block with one blank above and none inside, matching reload", async () => {
+	const stage = await open({ factories: [quietAgentFactory()] });
+	const { host } = stage;
+	host.harness.setResponses([
+		calls(call("read", { path: "a.txt" }), call("read", { path: "b.txt" })),
+		calls(call("Agent", { task: "scan" })),
+		calls(call("read", { path: "c.txt" }), call("edit", { path: "a.txt", oldText: "alpha", newText: "ALPHA" })),
+		turn("DONE"),
+	]);
+	await host.submit("go");
+	expect(transcript(host)).toEqual([
+		"",
+		" go",
+		"",
+		"",
+		"   ● Read 2 files (a.txt, +1)",
+		"   ● Explore  scan",
+		"   ● Edited a.txt · Read c.txt",
+		"",
+		" DONE",
+	]);
+	await expectSameAfterReload(host);
+});
+
+it("detaches a failed Agent with a blank before it and matches reload", async () => {
+	const stage = await open({ factories: [quietAgentFactory()] });
+	const { host } = stage;
+	host.harness.setResponses([
+		read("a.txt"),
+		calls(call("Agent", { task: "broken", fail: true })),
+		read("b.txt"),
+		turn("DONE"),
+	]);
+	await host.submit("go");
+	expect(transcript(host)).toEqual([
+		"",
+		" go",
+		"",
+		"",
+		A,
+		"",
+		"   ● Explore  broken",
+		"   ✕ Explore  agent failed",
+		"",
+		B,
+		"",
+		" DONE",
+	]);
+	await expectSameAfterReload(host);
+});
+
+it("expanded Agent row (ctrl+o) is NOT a block member and renders standalone, matching reload and re-joining on collapse", async () => {
+	const stage = await open({ factories: [quietAgentFactory()] });
+	const { host } = stage;
+	host.harness.setResponses([read("a.txt"), calls(call("Agent", { task: "scan" })), read("b.txt"), turn("DONE")]);
+	await host.submit("go");
+	expect(transcript(host).slice(-6)).toEqual([
+		"",
+		"   ● Read a.txt",
+		"   ● Explore  scan",
+		"   ● Read b.txt",
+		"",
+		" DONE",
+	]);
+
+	// Expand with ctrl+o: Agent is no longer quiet, so it leaves the block and renders standalone.
+	host.input("\x0f");
+	await host.settle();
+	const rows = transcript(host);
+	const agentIndex = rows.findIndex((row) => row.includes("▾ Explore  scan"));
+	expect(agentIndex).toBeGreaterThan(0);
+	expect(rows[agentIndex - 1]).toBe("");
+	expect(rows[agentIndex + 1]).toContain("done scan");
+	expect(rows[agentIndex + 2]).toBe("");
+	// Live includes Pi's transient "Tool output: expanded" status line below DONE; reload preserves the layout above it.
+	const liveWithoutToast = painted(host).slice(0, -2);
+	expect(await reload(host)).toEqual(liveWithoutToast);
+
+	// Collapse back with ctrl+o: Agent is quiet again and re-joins the block.
+	host.input("\x0f");
+	await host.settle();
+	const collapsedRows = transcript(host);
+	const readAIndex = collapsedRows.indexOf("   ● Read a.txt");
+	expect(readAIndex).toBeGreaterThan(0);
+	expect(collapsedRows.slice(readAIndex - 1, readAIndex + 4)).toEqual([
+		"",
+		"   ● Read a.txt",
+		"   ● Explore  scan",
+		"   ● Read b.txt",
+		"",
+	]);
+});
+
+it("pending plan_mode_question awaiting an answer is NOT a block member; once answered it joins the block and matches reload", async () => {
+	let answerQuestion!: () => void;
+	const pending = new Promise<void>((resolve) => {
+		answerQuestion = resolve;
+	});
+	let questionStarted!: () => void;
+	const started = new Promise<void>((resolve) => {
+		questionStarted = resolve;
+	});
+
+	const planQuestionFactory = (pi: ExtensionAPI) => {
+		pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+			if (!isBlockRowsQuery(query)) return;
+			query.register("plan_mode_question", (ctx) => {
+				if (ctx.isError || ctx.expanded) return false;
+				return ctx.isPartial !== true && ctx.result !== undefined;
+			});
+		});
+		pi.registerTool({
+			name: "plan_mode_question",
+			label: "Plan Question",
+			description: "Ask a plan question",
+			parameters: Type.Object({ header: Type.String() }),
+			renderShell: "self",
+			async execute(_id, params) {
+				const { header } = params as { header: string };
+				questionStarted();
+				await pending;
+				return {
+					content: [{ type: "text" as const, text: `${header} -> Small` }],
+					details: { answered: true, summary: `${header} → Small` },
+				};
+			},
+			renderCall(args, _theme, ctx) {
+				const header = String((args as { header?: unknown }).header ?? "");
+				const s = ctx.state as { summary?: string };
+				return {
+					render: () => [`   ${ctx.isPartial ? "○" : "●"} plan question · ${s.summary ?? header}`],
+					invalidate() {},
+				};
+			},
+			renderResult(result, _opts, _theme, ctx) {
+				const s = ctx.state as { summary?: string };
+				const details = result.details as { summary?: string } | undefined;
+				if (details?.summary) s.summary = details.summary;
+				return {
+					render: () => [],
+					invalidate() {},
+				};
+			},
+		});
+	};
+
+	const stage = await open({ factories: [planQuestionFactory] });
+	const { host } = stage;
+	host.harness.setResponses([
+		read("a.txt"),
+		calls(call("plan_mode_question", { header: "Scope" })),
+		read("b.txt"),
+		turn("DONE"),
+	]);
+
+	const submitting = host.harness.session.prompt("go");
+	try {
+		await started;
+		await host.settle();
+
+		// While awaiting the user's answer, plan_mode_question is NOT a block member: blank line separates it from Read a.txt.
+		const pendingRows = host.viewport().map((row) => row.trimEnd());
+		const pendingReadA = pendingRows.findIndex((row) => row.includes("Read a.txt"));
+		expect(pendingReadA).toBeGreaterThan(0);
+		expect(pendingRows[pendingReadA + 1]).toBe("");
+		expect(pendingRows[pendingReadA + 2]).toContain("plan question · Scope");
+	} finally {
+		answerQuestion();
+		await submitting;
+	}
+	await host.settle();
+	const finalRows = transcript(host);
+	const readAIndex = finalRows.indexOf("   ● Read a.txt");
+	expect(readAIndex).toBeGreaterThan(0);
+	expect(finalRows.slice(readAIndex - 1, readAIndex + 4)).toEqual([
+		"",
+		"   ● Read a.txt",
+		"   ● plan question · Scope → Small",
+		"   ● Read b.txt",
+		"",
+	]);
+	await expectSameAfterReload(host);
+});
+
+it("ticking Agent inside a block repaints the head and keeps rows in place", async () => {
+	let tickLabel = "tick-1";
+	let tickInvalidate: (() => void) | undefined;
+	const stage = await open({
+		factories: [
+			quietAgentFactory({
+				tickText: () => tickLabel,
+				onInvalidate: (fn) => {
+					tickInvalidate = fn;
+				},
+			}),
+		],
+	});
+	const { host } = stage;
+	host.harness.setResponses([read("a.txt"), calls(call("Agent", { task: "live" })), read("b.txt"), turn("DONE")]);
+	await host.submit("go");
+	expect(transcript(host)).toEqual([
+		"",
+		" go",
+		"",
+		"",
+		"   ● Read a.txt",
+		"   ● Explore  live · tick-1",
+		"   ● Read b.txt",
+		"",
+		" DONE",
+	]);
+	tickLabel = "tick-2";
+	tickInvalidate?.();
+	await host.settle();
+	expect(transcript(host)).toEqual([
+		"",
+		" go",
+		"",
+		"",
+		"   ● Read a.txt",
+		"   ● Explore  live · tick-2",
+		"   ● Read b.txt",
+		"",
+		" DONE",
+	]);
+});
+
+it("repaints the active head behind a suspended member and after it rejoins", async () => {
+	let runtime: CompactRuntime | undefined;
+	let tickLabel = "tick-1";
+	let tickInvalidate: (() => void) | undefined;
+	const stage = await open({
+		factories: [
+			quietAgentFactory({
+				tickText: () => tickLabel,
+				onInvalidate: (fn) => {
+					tickInvalidate = fn;
+				},
+				onRuntime: (value) => {
+					runtime = value;
+				},
+			}),
+		],
+	});
+	const { host } = stage;
+	host.harness.setResponses([
+		read("a.txt"),
+		read("b.txt"),
+		read("c.txt"),
+		calls(call("Agent", { task: "live" })),
+		turn("DONE"),
+	]);
+	await host.submit("go");
+	expect(runtime).toBeDefined();
+	const activeRuntime = runtime as CompactRuntime;
+	const suspended = [...activeRuntime.members.values()].find(
+		(member) => (member.args as { path?: string }).path === "b.txt",
+	);
+	expect(suspended).toBeDefined();
+	withRuntime(activeRuntime, () => setMemberSuspended(suspended, true));
+	await host.settle();
+	const before = transcript(host);
+	expect(before.some((line) => line.includes("tick-1"))).toBe(true);
+	tickLabel = "tick-2";
+	tickInvalidate?.();
+	await host.settle();
+	expect(transcript(host)).toEqual(before.map((line) => line.replace("tick-1", "tick-2")));
+	withRuntime(activeRuntime, () => setMemberSuspended(suspended, false));
+	await host.settle();
+	const rejoined = transcript(host);
+	expect(rejoined.some((line) => line.includes("tick-2"))).toBe(true);
+	tickLabel = "tick-3";
+	tickInvalidate?.();
+	await host.settle();
+	expect(transcript(host)).toEqual(rejoined.map((line) => line.replace("tick-2", "tick-3")));
+});
+
+it("keeps a joined block intact at narrow widths and across ctrl+o", async () => {
+	const stage = await open({
+		factories: [quietAgentFactory()],
+	});
+	const { host } = stage;
+	host.resize(30, 40);
+	host.harness.setResponses([read("a.txt"), calls(call("Agent", { task: "scan" })), read("b.txt"), turn("DONE")]);
+	await host.submit("go");
+	const collapsed = transcript(host);
+	const firstRow = collapsed.findIndex((row) => row.includes("Read a.txt"));
+	expect(firstRow).toBeGreaterThan(0);
+	expect(collapsed[firstRow - 1]).toBe("");
+	expect(collapsed[firstRow + 1]).toContain("Explore");
+	expect(collapsed[firstRow + 2]).toContain("Read b.txt");
+	expect(collapsed[firstRow + 3]).toBe("");
+	host.input("\x0f");
+	await host.settle();
+	const expanded = transcript(host);
+	const doneIndex = expanded.indexOf(" DONE");
+	expect(expanded[doneIndex - 1]).toBe("");
+	expect(expanded[doneIndex - 2]).not.toBe("");
+});
+
+it("joins quiet Plan tools into the block and detaches them on error, matching reload", async () => {
+	const stage = await open({
+		factories: [
+			(pi) => {
+				pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+					if (!isBlockRowsQuery(query)) return;
+					query.register("plan_mode_question", (ctx) => !ctx.isError);
+				});
+				pi.registerTool({
+					name: "plan_mode_question",
+					label: "plan_mode_question",
+					description: "Synthetic plan question",
+					parameters: Type.Object({ header: Type.String(), fail: Type.Optional(Type.Boolean()) }),
+					execute: async (_id, params) => {
+						const p = params as { header: string; fail?: boolean };
+						if (p.fail) throw new Error("plan inactive");
+						return { content: [{ type: "text", text: `answered ${p.header}` }], details: {} };
+					},
+					renderShell: "self",
+					renderCall(args, _theme, ctx) {
+						const h = (args as { header: string }).header;
+						return {
+							render: () => [ctx.isError ? `   ✕ plan question · ${h}` : `   ● plan question · ${h}`],
+							invalidate() {},
+						};
+					},
+					renderResult: () => ({ render: () => [], invalidate() {} }),
+				});
+			},
+		],
+	});
+	const { host } = stage;
+	host.harness.setResponses([
+		read("a.txt"),
+		calls(call("plan_mode_question", { header: "Scope" })),
+		read("b.txt"),
+		turn("DONE"),
+	]);
+	await host.submit("go");
+	expect(transcript(host)).toEqual([
+		"",
+		" go",
+		"",
+		"",
+		"   ● Read a.txt",
+		"   ● plan question · Scope",
+		"   ● Read b.txt",
+		"",
+		" DONE",
+	]);
+	await expectSameAfterReload(host);
+});
+
+it("/compact-tools group off disables blocks and restores standalone rows with stock spacers", async () => {
+	const stage = await open({ factories: [quietAgentFactory()] });
+	const { host } = stage;
+	await host.submit("/compact-tools group off");
+	host.harness.setResponses([read("a.txt"), calls(call("Agent", { task: "solo" })), read("b.txt"), turn("DONE")]);
+	await host.submit("go");
+	const rows = transcript(host);
+	const aIdx = rows.indexOf(A);
+	expect(aIdx).toBeGreaterThan(0);
+	expect(rows.slice(aIdx)).toEqual([A, "", "   ● Explore  solo", "", B, "", " DONE"]);
 });

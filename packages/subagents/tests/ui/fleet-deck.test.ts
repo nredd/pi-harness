@@ -397,9 +397,10 @@ describe("renderFleetSummary unified deck", () => {
 			}
 		});
 
-		it("leaves a checklist with no skipped step as it was", () => {
+		it("drops the filler `steps` before counts when no step is skipped", () => {
 			const steps = settled.slice(0, 3);
-			expect(summary(steps, [command], 29)).toBe("[1 failed] [2/3] steps");
+			expect(summary(steps, [command], 29)).toBe("[1 failed] [2/3] · 1 cmd");
+			expect(summary(steps, [command], 24)).toBe("[1 failed] [2/3] · 1 cmd");
 			expect(summary(steps, [command], 30)).toBe("[1 failed] [2/3] steps · 1 cmd");
 			expect(summary(steps, [command], 17)).toBe("[1 failed] [2/3]");
 			expect(summary([{ title: "Later", status: "skipped" }], [], 7).trim()).toBe("[0/1]");
@@ -1037,13 +1038,18 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 		expect(h.fleet.openTaskOverlay()).toBe(false);
 		h.fleet.setEnabled(true);
 
+		// The fleet navigation hint yields while the steps overlay owns input.
+		h.sendKey("\x1b[B");
+		expect(stripTerminalSequences(h.render(120)!.join("\n"))).toContain("↑↓ select");
 		// Open steps overlay -> succeeds; while open, busy guard rejects both.
 		expect(h.fleet.openStepsOverlay()).toBe(true);
+		expect(stripTerminalSequences(h.render(120)!.join("\n"))).not.toContain("↑↓ select");
 		expect(h.customCalls).toHaveLength(1);
 		expect(h.fleet.openStepsOverlay()).toBe(false);
 		expect(h.fleet.openTaskOverlay()).toBe(false);
 		h.customCalls[0]!.resolve();
 		await Promise.resolve();
+		expect(stripTerminalSequences(h.render(120)!.join("\n"))).toContain("↑↓ select");
 
 		// Single external task -> openTaskOverlay() without id opens its TaskOutputViewer directly.
 		h.fleet.setExternalTasks({

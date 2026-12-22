@@ -1,3 +1,4 @@
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	blockedToolsCautionWarnings,
 	emptyPinReplaceWarnings,
@@ -17,6 +18,7 @@ import {
 } from "./context.ts";
 import { errorMessage, isFunction } from "./decode.ts";
 import type { createDeferredController, StateResult } from "./engine.ts";
+import { openInspector } from "./inspector-client.ts";
 import { type DeferredCommand, parseDeferredCommand, type UnblockCommand } from "./params.ts";
 import type { Config, HostContext, HostTools, NotifyLevel, PromptOptions } from "./types.ts";
 
@@ -77,6 +79,15 @@ export function createDeferredCommand(
 	getConfig: () => Config,
 	setConfig: (next: Config) => void,
 ) {
+	function report(ctx: CommandContext, title: string, body: string, level: NotifyLevel = "info"): void {
+		if (
+			!(pi as Partial<ExtensionAPI>).events?.emit ||
+			!openInspector(pi as ExtensionAPI, ctx as ExtensionContext, { title, body })
+		) {
+			ctx.ui.notify(body, level);
+		}
+	}
+
 	function notices(ctx: CommandContext, warnings: string[]): void {
 		for (const warning of warnings) ctx.ui.notify(warning, "warning");
 	}
@@ -104,7 +115,7 @@ export function createDeferredCommand(
 		const session = controller.status().sessionUnblocked || [];
 
 		if (names.length === 0 && session.length === 0) {
-			ctx.ui.notify("no blocked tools (blockedTools/blockedPrefixes empty)", "info");
+			report(ctx, "Deferred blocked tools", "no blocked tools (blockedTools/blockedPrefixes empty)");
 
 			return;
 		}
@@ -119,7 +130,7 @@ export function createDeferredCommand(
 			);
 
 		if (session.length > 0) lines.push(`# session-unblocked (new session or reload clears): ${session.join(", ")}`);
-		ctx.ui.notify(lines.join("\n"), "info");
+		report(ctx, "Deferred blocked tools", lines.join("\n"));
 	}
 
 	async function persistUnblock(names: string[], ctx: CommandContext) {
@@ -196,7 +207,7 @@ export function createDeferredCommand(
 				optimized.stats.deferredSkills;
 		}
 
-		ctx.ui.notify(`${summary} | schemas=${schemas.activeBytes}/${schemas.allBytes} bytes`, "info");
+		report(ctx, "Deferred audit", `${summary} | schemas=${schemas.activeBytes}/${schemas.allBytes} bytes`);
 	}
 
 	function statusExtras(state: ReturnType<Controller["status"]>): string {
@@ -213,27 +224,34 @@ export function createDeferredCommand(
 		const config = getConfig();
 
 		notices(ctx, blockedToolsCautionWarnings(config));
-		notifyTransition(
-			ctx,
+		const body =
 			"deferred " +
-				(state.enabled ? "on" : "off") +
-				" | all=" +
-				state.all +
-				" active=" +
-				state.active +
-				" deferred=" +
-				state.deferred +
-				" blocked=" +
-				state.blocked +
-				" hidden=" +
-				(state.hidden || 0) +
-				" promoted=" +
-				state.promoted +
-				" lifetime=" +
-				config.promotionLifetime +
-				statusExtras(state),
-			state,
-			state.missingPins || state.withheldPins || hasBlockedConfig(config) ? "warning" : "info",
+			(state.enabled ? "on" : "off") +
+			" | all=" +
+			state.all +
+			" active=" +
+			state.active +
+			" deferred=" +
+			state.deferred +
+			" blocked=" +
+			state.blocked +
+			" hidden=" +
+			(state.hidden || 0) +
+			" promoted=" +
+			state.promoted +
+			" lifetime=" +
+			config.promotionLifetime +
+			statusExtras(state) +
+			(state.setActiveError ? ` | host update failed: ${state.setActiveError}` : "");
+		report(
+			ctx,
+			"Deferred status",
+			body,
+			state.setActiveError
+				? "error"
+				: state.missingPins || state.withheldPins || hasBlockedConfig(config)
+					? "warning"
+					: "info",
 		);
 	}
 
@@ -244,7 +262,8 @@ export function createDeferredCommand(
 		unblock,
 		audit,
 		status,
-		config: (_parsed: DeferredCommand, ctx: CommandContext) => ctx.ui.notify(`config: ${userConfigPath()}`, "info"),
+		config: (_parsed: DeferredCommand, ctx: CommandContext) =>
+			report(ctx, "Deferred config", `config: ${userConfigPath()}`),
 	};
 
 	return async (args: unknown, ctx: CommandContext): Promise<void> => {

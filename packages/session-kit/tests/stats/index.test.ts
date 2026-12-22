@@ -1,10 +1,13 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseColor } from "@earendil-works/pi-tui";
+import { createRecordingContext, createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { realClock } from "../../src/clock.ts";
 import { defaultConfig } from "../../src/config.ts";
+import { register as registerInspector } from "../../src/inspector/index.ts";
+import { INSPECTOR_OPEN_EVENT, type InspectorOpenPayload } from "../../src/inspector-client.ts";
 import { register } from "../../src/stats/index.ts";
 import { assistantLine, at, sessionFile } from "../fixtures/stats/fixtures.ts";
 import { codexMeta, codexTokenCount, limits, writeLines } from "../fixtures/stats/harness/fixtures.ts";
@@ -110,6 +113,80 @@ function seedRouterView(first: string, ...rest: string[]) {
 }
 
 describe("/stats command", () => {
+	it("reports a loading error to stderr in print mode", async () => {
+		const clock = {
+			...realClock,
+			now: () => {
+				throw new Error("clock unavailable");
+			},
+		};
+		const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		const { run, ctx, custom } = setup("print", { homeDir: join(dir, "home"), clock });
+		await run("");
+		expect(stderr).toHaveBeenCalledExactlyOnceWith("/stats: clock unavailable\n");
+		expect(ctx.ui.notify).not.toHaveBeenCalled();
+		expect(custom).not.toHaveBeenCalled();
+	});
+
+	it("reports a loading error to the inspector in TUI mode when claimed, and preserves json and rpc routing", async () => {
+		const clock = {
+			...realClock,
+			now: () => {
+				throw new Error("clock unavailable");
+			},
+		};
+		let handler: Any;
+		const opened: { title: string; body: string }[] = [];
+		const emit = vi.fn((event: string, raw: unknown) => {
+			if (event !== INSPECTOR_OPEN_EVENT) return;
+			const payload = raw as InspectorOpenPayload;
+			opened.push({ title: payload.title, body: payload.body });
+			payload.claim({ update() {}, close() {}, closed: Promise.resolve() });
+		});
+		register(
+			{ registerCommand: (_n: string, c: Any) => (handler = c.handler), events: { emit }, sendMessage: vi.fn() } as Any,
+			defaultConfig(),
+			{ homeDir: join(dir, "home"), clock },
+		);
+		const ctx = {
+			mode: "tui",
+			hasUI: true,
+			cwd: dir,
+			modelRegistry: { getAll: vi.fn(() => []) },
+			ui: { notify: vi.fn(), setStatus: vi.fn(), custom: vi.fn() },
+		};
+		await handler("", ctx);
+		expect(opened).toEqual([{ title: "/stats", body: "/stats: clock unavailable" }]);
+		expect(ctx.ui.notify).not.toHaveBeenCalled();
+		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("session-kit:stats", undefined);
+
+		const json = setup("json", { homeDir: join(dir, "home"), clock });
+		await json.run("");
+		expect(json.sendMessage).toHaveBeenCalledWith(
+			{ customType: "session-kit:stats", content: "/stats: clock unavailable", display: true },
+			{ triggerTurn: false },
+		);
+		expect(json.ctx.ui.notify).not.toHaveBeenCalled();
+
+		const rpc = setup("rpc", { homeDir: join(dir, "home"), clock });
+		await rpc.run("");
+		expect(rpc.ctx.ui.notify).toHaveBeenCalledExactlyOnceWith("/stats: clock unavailable", "error");
+	});
+
+	it("reports a loading error as a TUI notice and clears the loading status", async () => {
+		const clock = {
+			...realClock,
+			now: () => {
+				throw new Error("clock unavailable");
+			},
+		};
+		const { run, ctx, custom } = setup("tui", { homeDir: join(dir, "home"), clock });
+		await run("");
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith("/stats: clock unavailable", "error");
+		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("session-kit:stats", undefined);
+		expect(custom).not.toHaveBeenCalled();
+	});
+
 	it.each([
 		["legacy-assumed", "OpenAI 5h (assumed span)", "10%"],
 		["inferred-span", "faux-subscription short-quota (inferred span)", "100%"],
@@ -406,5 +483,43 @@ describe("/stats command", () => {
 		await run("");
 		expect(custom).toHaveBeenCalledOnce();
 		expect(rendered[0]?.join("\n")).toMatch(/Quota[\s\S]*openai-codex\/codex 7d/);
+	});
+
+	it("opens Stats after warnings claimed by another inspector listener", async () => {
+		seed();
+		writeFileSync(join(dir, "sessions", "--proj--", "broken.jsonl"), '{"type":"message","message":\n');
+		const host = createRecordingPi();
+		host.pi.events.on(INSPECTOR_OPEN_EVENT, (raw) => {
+			(raw as InspectorOpenPayload).claim({ update() {}, close() {}, closed: Promise.resolve() });
+		});
+		register(host.pi, defaultConfig(), { agentDir: dir, homeDir: join(dir, "home") });
+		const custom = vi.fn(async () => undefined);
+		const { ctx } = createRecordingContext({ mode: "tui", cwd: dir });
+		ctx.ui.custom = custom as unknown as typeof ctx.ui.custom;
+		await host.commands.get("stats")?.handler("", ctx);
+		expect(custom).toHaveBeenCalledOnce();
+	});
+
+	it("replays /stats warnings with warning severity and continues to Stats when inspector mount fails", async () => {
+		seed();
+		writeFileSync(join(dir, "sessions", "--proj--", "broken.jsonl"), '{"type":"message","message":\n');
+		const host = createRecordingPi();
+		registerInspector(host.pi);
+		register(host.pi, defaultConfig(), { agentDir: dir, homeDir: join(dir, "home") });
+		const notify = vi.fn();
+		let customCalls = 0;
+		const custom = vi.fn(async () => {
+			customCalls += 1;
+			if (customCalls === 1) throw new Error("inspector mount failed");
+			return undefined;
+		});
+		const { ctx } = createRecordingContext({ mode: "tui", cwd: dir, ui: { notify } });
+		ctx.ui.custom = custom as unknown as typeof ctx.ui.custom;
+		await host.dispatch("session_start", {}, ctx);
+		const command = host.commands.get("stats");
+		expect(command).toBeDefined();
+		await command?.handler("", ctx);
+		expect(notify.mock.calls).toEqual([["/stats: ! 1 unreadable lines", "warning"]]);
+		expect(customCalls).toBe(2);
 	});
 });

@@ -23,6 +23,7 @@ const packageDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".
 const scratch = makeOwnedTempDir(".linux-live-", { baseDir: packageDir }).dir;
 const home = makeOwnedTempDir("pi-cu-live-home-").dir;
 const target = path.resolve(packageDir, process.env.CARGO_TARGET_DIR ?? path.join(scratch, "target"));
+/** @type {NodeJS.ProcessEnv} */
 const env = {
 	...process.env,
 	HOME: home,
@@ -44,11 +45,14 @@ delete env.DBUS_SESSION_BUS_ADDRESS;
 delete env.XAUTHORITY;
 delete env.WAYLAND_DISPLAY;
 const { signal, dispose } = watchInterrupts(process);
+/** @type {import("node:child_process").ChildProcess | undefined} */
 let child;
+/** @type {Promise<unknown> | undefined} */
 let closed;
+/** @type {(Error & { cleanupFailure?: unknown }) | undefined} */
 let failure;
 try {
-	await fs.mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 });
+	await fs.mkdir(path.join(home, "runtime"), { mode: 0o700 });
 	const build = await runCheckCommand("cargo", ["build", "--locked", "--bin", "linux-bridge"], {
 		label: "live Linux helper build",
 		signal,
@@ -60,7 +64,7 @@ try {
 	if (build.stderr) process.stderr.write(build.stderr);
 
 	signal.throwIfAborted();
-	child = spawn(
+	const session = spawn(
 		"dbus-run-session",
 		[
 			"--",
@@ -83,17 +87,18 @@ try {
 			stdio: "inherit",
 		},
 	);
-	closed = new Promise((resolve) => child.once("close", resolve));
+	child = session;
+	closed = new Promise((resolve) => session.once("close", resolve));
 	const exited = new Promise((resolve, reject) => {
-		child.once("error", reject);
-		child.once("exit", (code, reason) =>
+		session.once("error", reject);
+		session.once("exit", (/** @type {number | null} */ code, /** @type {string | null} */ reason) =>
 			reason ? reject(new Error(`Live Linux E2E session exited on ${reason}.`)) : resolve(code ?? 1),
 		);
 		signal.addEventListener("abort", () => reject(signal.reason), { once: true });
 	});
 	process.exitCode = await within(exited, "live Linux E2E D-Bus session", LIVE_SESSION_TIMEOUT_MS);
 } catch (error) {
-	failure = error;
+	failure = /** @type {Error} */ (error);
 	throw error;
 } finally {
 	try {
@@ -103,7 +108,7 @@ try {
 				"live Linux E2E",
 				[
 					async () => {
-						if (child) await stopCheckChild(child, closed, "live Linux E2E D-Bus session", true);
+						if (child && closed) await stopCheckChild(child, closed, "live Linux E2E D-Bus session", true);
 						await fs.rm(scratch, { recursive: true, force: true });
 						await fs.rm(home, { recursive: true, force: true });
 					},

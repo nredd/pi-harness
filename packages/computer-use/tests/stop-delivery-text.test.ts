@@ -2,13 +2,16 @@
 // accepted macOS `AXValue` write with a stale readback is one unknown step, never resent (nredd/pi-harness#1290).
 import assert from "node:assert/strict";
 import { afterEach, test, vi } from "vitest";
-import { desktopRoot, installFakeDesktop, wireNode } from "../test/support/fake-desktop.mjs";
+import type { UiAction } from "../src/contract.ts";
+import type { ActOutcome, HelperActResult } from "../src/platform/types.ts";
+import { desktopRoot, installFakeDesktop, wireNode } from "./support/fake-desktop.mjs";
+import { desktopDetails, terminalDetails } from "./support/tool-details.ts";
 
 afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-const press = { action: "press", ref: "@e2" };
+const press: UiAction = { action: "press", ref: "@e2" };
 const ROOT_LINE = "Its source root App1 \u2014 Main could not be observed afterward: capture failed";
 const CHECK = "Do not replay the transaction: call find_roots, then observe_ui to check whether it took effect.";
 const CONTINUE = "Call find_roots, then observe_ui to continue.";
@@ -26,7 +29,7 @@ async function failingCapture(onTestFinished: Parameters<typeof installFakeDeskt
 	fake.lookPayload = () => {
 		throw new Error("capture failed");
 	};
-	const act = (actions: unknown[]) => fake.call(fake.bridge.executeAct, { stateId, actions });
+	const act = (actions: UiAction[]) => fake.call(fake.bridge.executeAct, { stateId, actions });
 	return { fake, act };
 }
 
@@ -39,9 +42,9 @@ test.for(["input_unsafe", "cancelled"])(
 			throw Object.assign(new Error(`Refused: ${code}`), { code });
 		};
 		const result = await act([press, press, press]);
-		assert.equal(result.details.status, "post_action_observation_failed");
-		assert.equal(result.details.execution.outcome, "unknown");
-		assert.equal(result.details.execution.stoppedAt, 1);
+		assert.equal(terminalDetails(result).status, "post_action_observation_failed");
+		assert.equal(desktopDetails(result).execution.outcome, "unknown");
+		assert.equal(desktopDetails(result).execution.stoppedAt, 1);
 		assert.equal(
 			fake.text(result),
 			`Stopped at action 2 (${code}); whether the transaction was delivered is unknown. Action 1 ran before it and may have delivered input.\n${ROOT_LINE}\nNo successor state was created. ${CHECK}`,
@@ -55,7 +58,7 @@ async function capturing(onTestFinished: Parameters<typeof installFakeDesktop>[0
 	vi.stubEnv("PI_COMPUTER_USE_HEADLESS", "0");
 	const fake = await installFakeDesktop(onTestFinished, { platform: "macos" });
 	const { stateId } = await fake.observe();
-	return { fake, act: (actions: unknown[]) => fake.call(fake.bridge.executeAct, { stateId, actions }) };
+	return { fake, act: (actions: UiAction[]) => fake.call(fake.bridge.executeAct, { stateId, actions }) };
 }
 
 const SUCCESSOR_CHECK =
@@ -71,7 +74,7 @@ test("a stop thrown after a delivered step names itself when the successor captu
 	};
 	const result = await act([press, press, press]);
 	const text = fake.text(result);
-	assert.equal(result.details.execution.stoppedAt, 1);
+	assert.equal(desktopDetails(result).execution.stoppedAt, 1);
 	assert.doesNotMatch(text, /Executed \d+ checked UI action/);
 	assert.ok(
 		text.startsWith(
@@ -93,7 +96,7 @@ test("an errorless didnt after a worked step names the stop when the successor c
 	const result = await act([press, press, press]);
 	const text = fake.text(result);
 	assert.equal(fake.actCalls.length, 2, "action 3 never runs");
-	assert.equal(result.details.execution.stoppedAt, 1);
+	assert.equal(desktopDetails(result).execution.stoppedAt, 1);
 	assert.doesNotMatch(text, /Executed \d+ checked UI action/);
 	assert.ok(
 		text.startsWith(
@@ -131,8 +134,8 @@ test("a refusal returned on the stopped step keeps its code on the transaction a
 			? { outcome: "worked", performed: { delivery: "hid" } }
 			: { outcome: "didnt", performed: { delivery: "ax" }, error: refusal };
 	const result = await act([press, press]);
-	assert.equal(result.details.execution.stoppedAt, 1);
-	assert.deepEqual(result.details.execution.error, refusal);
+	assert.equal(desktopDetails(result).execution.stoppedAt, 1);
+	assert.deepEqual(desktopDetails(result).execution.error, refusal);
 	assert.ok(fake.text(result).startsWith("Stopped at action 2 (ax_write_failed);"), fake.text(result));
 });
 
@@ -152,7 +155,7 @@ test("a stop after several delivered steps names the whole prefix", async ({ onT
 	);
 });
 
-test.for([
+test.for<{ name: string; hook: () => HelperActResult; expected: string }>([
 	{
 		// An errorless `didnt` does not establish that nothing was posted, e.g. a scroll that saw no change.
 		name: "an errorless didnt",
@@ -180,7 +183,7 @@ test.for([
 		fake.actHook = hook;
 		const result = await act([press, press]);
 		assert.equal(fake.actCalls.length, 1);
-		assert.equal(result.details.execution.outcome, "didnt");
+		assert.equal(desktopDetails(result).execution.outcome, "didnt");
 		assert.equal(fake.text(result), expected);
 	},
 );
@@ -196,7 +199,7 @@ test("web stale readback: posted replacement text the readback did not confirm i
 	};
 	const result = await act([{ action: "setText", ref: "@e2", text: "new" }, press]);
 	assert.equal(fake.actCalls.length, 1);
-	assert.equal(result.details.execution.outcome, "unknown");
+	assert.equal(desktopDetails(result).execution.outcome, "unknown");
 	assert.equal(
 		fake.text(result),
 		`Action 1 posted input that its readback did not confirm; whether it was delivered is unknown.\n${ROOT_LINE}\nNo successor state was created. Do not replay the transaction: call find_roots, then observe_ui to check whether action 1 took effect.`,
@@ -231,12 +234,12 @@ function observeNew(fake: Awaited<ReturnType<typeof installFakeDesktop>>) {
 	fake.tree = [wireNode("name", "AXTextField", "Name", { canSetValue: true, isTextInput: true, value: "new" })];
 }
 
-const STALE_WRITE = {
+const STALE_WRITE: HelperActResult = {
 	outcome: "unknown",
 	performed: { delivery: "ax", grounding: "description" },
 	evidence: { deliveryUnknown: true, value: "before" },
 };
-const setTwice = [
+const setTwice: UiAction[] = [
 	{ action: "setText", ref: "@e2", text: "new" },
 	{ action: "setText", ref: "@e2", text: "other" },
 ];
@@ -253,10 +256,10 @@ test("an accepted AXValue write with a stale readback is dispatched once and sto
 		["setText:background"],
 		"never resent in the foreground, and the next action never runs",
 	);
-	const { execution } = result.details;
+	const { execution } = desktopDetails(result);
 	assert.equal(execution.outcome, "unknown", "the successor's requested value never upgrades the unknown write");
 	assert.equal(execution.stoppedAt, 0);
-	assert.equal(execution.steps[0].escalatedToForeground, undefined);
+	assert.equal(execution.steps?.[0].escalatedToForeground, undefined);
 	assert.match(fake.text(result), /^Action 1 posted input that its readback did not confirm; whether it was delivered/);
 });
 
@@ -272,9 +275,9 @@ test("a strict-headless batch keeps the stale write unknown and its readback val
 	const result = await fake.call(fake.bridge.executeAct, { stateId, actions: setTwice });
 	assert.equal(fake.actBatchCalls.length, 1);
 	assert.equal(fake.actCalls.length, 0);
-	const { execution } = result.details;
+	const { execution } = desktopDetails(result);
 	assert.equal(execution.outcome, "unknown", "the observed value never upgrades the unknown write");
-	assert.deepEqual(execution.steps[0].evidence, { deliveryUnknown: true, value: "before" });
+	assert.deepEqual(execution.steps?.[0].evidence, { deliveryUnknown: true, value: "before" });
 });
 
 test("abort after accepted AX write keeps the stop text and the unknown trace on the thrown error", async ({
@@ -303,7 +306,7 @@ test("abort after accepted AX write keeps the stop text and the unknown trace on
 	assert.equal(fake.actCalls.length, 1, "one dispatch, never resent");
 });
 
-test.for([
+test.for<{ outcome: ActOutcome; stoppedAt: number; steps: { outcome: ActOutcome }[]; stop: string }>([
 	{
 		outcome: "didnt",
 		stoppedAt: 1,

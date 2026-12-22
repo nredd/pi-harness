@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { stripVTControlCharacters } from "node:util";
-import { initTheme, type Theme, type ToolDefinition, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
-import { Text, type TUI, visibleWidth } from "@earendil-works/pi-tui";
-import { paintRows } from "@nredd/pi-test-lib/terminal";
+import { initTheme, type Theme, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import { paintRows, stockTheme } from "@nredd/pi-test-lib/terminal";
 import { test } from "vitest";
 import {
 	normalizePlanModeCompletion,
@@ -49,20 +49,6 @@ function makeContext(overrides: Partial<ToolRenderContext> = {}): ToolRenderCont
 		keyHint: () => "",
 		...overrides,
 	};
-}
-
-/** The theme stock Pi hands a tool renderer. */
-function stockTheme(): Theme {
-	initTheme("dark", false);
-	let theme: Theme | undefined;
-	const renderCall = (_args: unknown, given: Theme) => {
-		theme = given;
-		return new Text("", 0, 0);
-	};
-	const ui = { requestRender() {} } as unknown as TUI;
-	new ToolExecutionComponent("probe", "probe", {}, {}, { renderCall } as never, ui, "/tmp").render(20);
-	assert.ok(theme);
-	return theme;
 }
 
 test("a plan or question row that keeps its block is shaded through a clipped ellipsis and the right edge", async () => {

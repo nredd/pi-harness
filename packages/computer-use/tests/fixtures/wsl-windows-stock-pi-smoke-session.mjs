@@ -23,10 +23,12 @@ const targetReleaseDir = path.join(
 	"x86_64-pc-windows-gnu",
 	"release",
 );
-const prefix = process.env.PI_CU_SMOKE_PREFIX;
-const home = process.env.PI_CU_SMOKE_HOME;
-const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const within = (promise, ms) => {
+const prefix = /** @type {string} */ (process.env.PI_CU_SMOKE_PREFIX);
+const home = /** @type {string} */ (process.env.PI_CU_SMOKE_HOME);
+/** @param {number} ms Delay. @returns {Promise<void>} Settles after `ms`. */
+const delay = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const within = (/** @type {Promise<unknown>} */ promise, /** @type {number} */ ms) => {
+	/** @type {NodeJS.Timeout | undefined} */
 	let timer;
 	return Promise.race([
 		promise,
@@ -63,6 +65,10 @@ async function findWindowsTempRoot() {
 	return undefined;
 }
 
+/**
+ * @param {string} bridgeExe Staged bridge executable.
+ * @returns {Promise<{ interop: string; diagnostics: any } | undefined>} A usable interop socket.
+ */
 async function resolveWorkingInterop(bridgeExe) {
 	const candidates = [
 		process.env.WSL_INTEROP,
@@ -70,7 +76,7 @@ async function resolveWorkingInterop(bridgeExe) {
 		...(await fs.readdir("/run/WSL").catch(() => []))
 			.filter((name) => name.endsWith("_interop"))
 			.map((name) => path.join("/run/WSL", name)),
-	].filter(Boolean);
+	].filter((candidate) => candidate !== undefined);
 	for (const sock of new Set(candidates)) {
 		try {
 			const res = await runBridgeOnce(
@@ -93,6 +99,12 @@ async function resolveWorkingInterop(bridgeExe) {
 	return undefined;
 }
 
+/**
+ * @param {string} bridgeExe Staged bridge executable.
+ * @param {Record<string, unknown>} request Wire request.
+ * @param {NodeJS.ProcessEnv} env Child environment.
+ * @returns {Promise<any>} The parsed reply line.
+ */
 function runBridgeOnce(bridgeExe, request, env) {
 	return new Promise((resolve, reject) => {
 		const child = spawn(bridgeExe, [], { cwd: path.dirname(bridgeExe), env, stdio: ["pipe", "pipe", "pipe"] });
@@ -116,7 +128,7 @@ function runBridgeOnce(bridgeExe, request, env) {
 				}
 			}
 		});
-		child.stderr.on("data", (chunk) => {
+		child.stderr?.on("data", (chunk) => {
 			err += String(chunk);
 		});
 		child.on("error", (error) => {
@@ -132,7 +144,7 @@ function runBridgeOnce(bridgeExe, request, env) {
 }
 
 const cases = [];
-const pass = (name, detail = "") => {
+const pass = (/** @type {string} */ name, detail = "") => {
 	cases.push(name);
 	console.log(`CASE ${name}: PASS${detail ? ` (${detail})` : ""}`);
 };
@@ -148,9 +160,17 @@ const winStageDir = await fs.mkdtemp(path.join(winTempRoot, "pi-cu-wsl-win-"));
 const bridgeExe = path.join(winStageDir, "windows-bridge.exe");
 const fixtureExe = path.join(winStageDir, "wsl_windows_synthetic_app.exe");
 const lockDir = path.join(winStageDir, "shared-input-lease");
+/**
+ * One tool-result record the stock-Pi extension logged; `details` is the tool's own untyped payload.
+ * @typedef {Record<string, any>} SmokeRecord
+ */
+/** @type {import("node:child_process").ChildProcess[]} */
 const owned = [];
+/** @type {string | undefined} */
 let resolvedInterop;
+/** @type {string | undefined} */
 let notRunReason;
+/** @type {unknown} */
 let failure;
 
 try {
@@ -196,7 +216,7 @@ try {
 				PI_CU_WSL_WINDOWS_LIVE: "0",
 			},
 		}).then(
-			() => ({ code: 0 }),
+			() => ({ code: 0, stderr: "" }),
 			(error) => ({ code: error.code, stderr: String(error.stderr ?? "") }),
 		);
 		assert.equal(unapproved.code, 77, "synthetic Windows fixture must refuse launch without PI_CU_WSL_WINDOWS_LIVE=1");
@@ -232,7 +252,7 @@ try {
 				},
 				stdio: ["pipe", "pipe", "pipe"],
 			});
-			child.stderr.on("data", (chunk) => process.stderr.write(chunk));
+			child.stderr?.on("data", (chunk) => process.stderr.write(chunk));
 			owned.push(child);
 			let out = "";
 			const ready = await new Promise((resolve, reject) => {
@@ -264,7 +284,7 @@ try {
 		const piCli = path.join(prefix, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js");
 		const computerUseEntry = path.join(installedDir, "src", "index.ts");
 
-		const runPi = async (phase, extraEnv = {}) => {
+		const runPi = async (/** @type {string} */ phase, /** @type {NodeJS.ProcessEnv} */ extraEnv = {}) => {
 			let piOut = "";
 			const targetLog = extraEnv.PI_CU_SMOKE_LOG ?? logPath;
 			await fs.writeFile(targetLog, "");
@@ -307,7 +327,7 @@ try {
 			child.stdout.on("data", (chunk) => {
 				piOut += String(chunk);
 			});
-			child.stderr.on("data", (chunk) => process.stderr.write(chunk));
+			child.stderr?.on("data", (chunk) => process.stderr.write(chunk));
 			const code = await within(
 				new Promise((resolve) => (child.exitCode === null ? child.once("exit", resolve) : resolve(child.exitCode))),
 				120_000,
@@ -340,7 +360,9 @@ try {
 			`expected 7 main records, got ${mainRecords.length}: ${JSON.stringify(summary)}`,
 		);
 		const [findRec, visualRec, readRec, setPressRec, afterApplyRec, clickRec, afterClickRec] = mainRecords;
-		const foundWin = findRec.details?.windows?.find((w) => w.windowTitle === "Pi WSL Windows Synthetic App");
+		const foundWin = findRec.details?.windows?.find(
+			(/** @type {SmokeRecord} */ w) => w.windowTitle === "Pi WSL Windows Synthetic App",
+		);
 		assert(foundWin && foundWin.windowId > 0, "Windows synthetic fixture must be discovered");
 		assert.equal(foundWin.blocked, false);
 		assert(visualRec.images > 0, "visual observe_ui must return screenshot");
@@ -375,7 +397,9 @@ try {
 				{ cmd: "listRoots", args: { pid: app.pid } },
 				{ ...process.env, WSL_INTEROP: interop },
 			);
-			if (listed?.result?.roots?.some((root) => root.windowId === app.hwnd && root.isMinimized)) {
+			if (
+				listed?.result?.roots?.some((/** @type {SmokeRecord} */ root) => root.windowId === app.hwnd && root.isMinimized)
+			) {
 				minimized = true;
 				break;
 			}
@@ -391,7 +415,10 @@ try {
 
 		// 6: blocked_apps refusal.
 		const blockedRecords = await runPi("blocked", { PI_COMPUTER_USE_BLOCKED_APPS: "wsl_windows_synthetic_app.exe" });
-		assert.equal(blockedRecords[0].details?.windows?.find((w) => w.windowId === app.hwnd)?.blocked, true);
+		assert.equal(
+			blockedRecords[0].details?.windows?.find((/** @type {SmokeRecord} */ w) => w.windowId === app.hwnd)?.blocked,
+			true,
+		);
 		assert.equal(blockedRecords[1].isError, true);
 		assert.match(blockedRecords[1].text, /app_blocked/);
 		pass("blocked-app guard", "wsl_windows_synthetic_app.exe refused with app_blocked");
@@ -462,6 +489,6 @@ if (notRunReason) {
 }
 
 if (failure) {
-	console.error(`FAILED: ${failure.stack ?? failure}`);
+	console.error(`FAILED: ${failure instanceof Error ? failure.stack : String(failure)}`);
 	process.exitCode = 1;
 }

@@ -4,20 +4,38 @@
 import fs from "node:fs";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 
+/** @typedef {import("@earendil-works/pi-ai").AssistantMessage} AssistantMessage */
+/**
+ * One message or tool result as the scripted provider reads it: a loose record, since the script only
+ * inspects `content` text and `details`.
+ * @typedef {{ role?: string; toolName?: string; content?: { type: string; text?: string }[]; details?: any }} ScriptMessage
+ */
+
 const PHASE = process.env.PI_CU_WSLG_PHASE ?? "semantic";
 const MAX_DISCOVERY_ATTEMPTS = 40;
 const MAX_APPLIED_OBSERVATIONS = 10;
-const log = (record) => fs.appendFileSync(process.env.PI_CU_SMOKE_LOG, `${JSON.stringify(record)}\n`);
-const textOf = (message) => (message.content ?? []).map((part) => part.text ?? "").join("\n");
-const refFor = (text, label) => new RegExp(`(@e\\d+)[^\\n]*${label}`).exec(text)?.[1];
-const call = (name, args) => ({ name, args });
-const rootOf = (results) => /@r\d+/.exec(textOf(results[0]))?.[0];
-const stateOf = (result) => result.details?.capture?.stateId;
-const center = (result) => {
-	const rect = result.details?.target?.rect;
+const log = (/** @type {Record<string, unknown>} */ record) =>
+	fs.appendFileSync(/** @type {string} */ (process.env.PI_CU_SMOKE_LOG), `${JSON.stringify(record)}\n`);
+const textOf = (/** @type {ScriptMessage | undefined} */ message) =>
+	(message?.content ?? []).map((part) => part.text ?? "").join("\n");
+const refFor = (/** @type {string} */ text, /** @type {string} */ label) =>
+	new RegExp(`(@e\\d+)[^\\n]*${label}`).exec(text)?.[1];
+const call = (/** @type {string} */ name, /** @type {Record<string, unknown>} */ args) => ({
+	name,
+	// Scripted arguments are plain JSON; a missing ref surfaces as a failed tool call, not a type hole.
+	args: /** @type {import("@earendil-works/pi-ai").ToolCall["arguments"]} */ (args),
+});
+const rootOf = (/** @type {ScriptMessage[]} */ results) => /@r\d+/.exec(textOf(results[0]))?.[0];
+const stateOf = (/** @type {ScriptMessage | undefined} */ result) => result?.details?.capture?.stateId;
+const center = (/** @type {ScriptMessage | undefined} */ result) => {
+	const rect = result?.details?.target?.rect;
 	return rect ? { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 } : undefined;
 };
 
+/**
+ * @param {ScriptMessage[]} results Tool results so far.
+ * @returns {{ name: string; args: import("@earendil-works/pi-ai").ToolCall["arguments"] } | undefined} The next scripted call.
+ */
 function nextCall(results) {
 	const last = results.at(-1);
 	const text = last ? textOf(last) : "";
@@ -78,7 +96,7 @@ function nextCall(results) {
 					actions: [{ action: "click", ...center(results[6]) }],
 				});
 			default: {
-				const applied = /label "Applied: /.test(last.details?.renderedOutline ?? "");
+				const applied = /label "Applied: /.test(last?.details?.renderedOutline ?? "");
 				const observe = results.length === 8 || (!applied && results.length < 8 + MAX_APPLIED_OBSERVATIONS);
 				return observe ? call("observe_ui", { root: rootOf(results), mode: "semantic" }) : undefined;
 			}
@@ -114,7 +132,7 @@ function nextCall(results) {
 				actions: [{ action: "press", ref: refFor(textOf(results[6]), "Apply") }],
 			});
 		default: {
-			const applied = /label "Applied: /.test(last.details?.renderedOutline ?? "");
+			const applied = /label "Applied: /.test(last?.details?.renderedOutline ?? "");
 			const observe = results.length === 9 || (!applied && results.length < 9 + MAX_APPLIED_OBSERVATIONS);
 			return observe ? call("observe_ui", { root: rootOf(results), mode: "semantic" }) : undefined;
 		}
@@ -122,7 +140,7 @@ function nextCall(results) {
 }
 
 /** Register tool result logging and the scripted synthetic provider on the stock Pi extension API. */
-export default function (pi) {
+export default function (/** @type {import("@earendil-works/pi-coding-agent").ExtensionAPI} */ pi) {
 	pi.on("tool_result", async (event) => {
 		log({
 			tool: event.toolName,
@@ -152,24 +170,35 @@ export default function (pi) {
 	});
 }
 
+/**
+ * @param {import("@earendil-works/pi-ai").Model<any>} model Model.
+ * @param {import("@earendil-works/pi-ai").Context} context Conversation.
+ * @returns {ReturnType<typeof createAssistantMessageEventStream>} The scripted stream.
+ */
 function streamScript(model, context) {
 	const stream = createAssistantMessageEventStream();
-	const all = context.messages.filter((message) => message.role === "toolResult");
+	const all = /** @type {ScriptMessage[]} */ (context.messages.filter((message) => message.role === "toolResult"));
 	const found = all.findIndex(
 		(message) => message.toolName === "find_roots" && /PI CU WSLG FIXTURE/.test(textOf(message)),
 	);
 	const results = found < 0 ? [] : all.slice(found);
 	const step = found < 0 && all.length >= MAX_DISCOVERY_ATTEMPTS ? undefined : nextCall(results);
-	const content = step
-		? [{ type: "toolCall", id: `wslg-smoke-${all.length}`, name: step.name, arguments: step.args }]
-		: [{ type: "text", text: "WSLG SMOKE SCRIPT COMPLETE" }];
+	/** @type {AssistantMessage["content"]} */
+	const content = [
+		step
+			? { type: "toolCall", id: `wslg-smoke-${all.length}`, name: step.name, arguments: step.args }
+			: { type: "text", text: "WSLG SMOKE SCRIPT COMPLETE" },
+	];
+	/** @type {"toolUse" | "stop"} */
+	const stopReason = step ? "toolUse" : "stop";
+	/** @type {AssistantMessage} */
 	const message = {
 		role: "assistant",
 		api: model.api,
 		provider: model.provider,
 		model: model.id,
 		content,
-		stopReason: step ? "toolUse" : "stop",
+		stopReason,
 		timestamp: Date.now(),
 		usage: {
 			input: 0,
@@ -183,7 +212,7 @@ function streamScript(model, context) {
 	setTimeout(
 		() => {
 			stream.push({ type: "start", partial: { ...message, content: [] } });
-			stream.push({ type: "done", reason: message.stopReason, message });
+			stream.push({ type: "done", reason: stopReason, message });
 			stream.end();
 		},
 		found < 0 || results.length > 8 ? 300 : 0,

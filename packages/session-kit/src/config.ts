@@ -18,6 +18,7 @@ export const FEATURES = [
 	"tasks",
 	"compaction",
 	"ergonomics",
+	"inspector",
 	"diff",
 	"stats",
 	"mon",

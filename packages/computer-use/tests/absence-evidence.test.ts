@@ -3,7 +3,9 @@
 import assert from "node:assert/strict";
 import { afterEach, expect, test, vi } from "vitest";
 import { outcomeAfterCheck } from "../src/actions.ts";
-import { desktopRoot, installFakeDesktop, lookPayload, wireButton, wireNode } from "../test/support/fake-desktop.mjs";
+import type { PlatformRoot, PlatformWaitForResponse } from "../src/platform/types.ts";
+import { desktopRoot, installFakeDesktop, lookPayload, wireButton, wireNode } from "./support/fake-desktop.mjs";
+import { desktopDetails, terminalDetails } from "./support/tool-details.ts";
 
 afterEach(() => {
 	vi.unstubAllEnvs();
@@ -16,7 +18,7 @@ const lookalike = () =>
 	desktopRoot({ rootRef: "ax:b", windowRef: "ax:b", windowId: 200, title: "Main", zOrder: 0, isFocused: true });
 
 /** A listing the helper could not read completely (`complete: false`), as the macOS backend reports it. */
-const partialListing = (roots: object[]) => Object.assign(roots, { complete: false });
+const partialListing = (roots: PlatformRoot[]) => Object.assign(roots, { complete: false });
 
 test("an inconclusive check keeps the delivery outcome", () => {
 	for (const outcome of ["worked", "didnt", "unknown"] as const)
@@ -161,7 +163,7 @@ test("a helper's gone is inconclusive while the successor still shows the condit
 /** Observe a root showing "Go", then act on it with an `absent` expectation. */
 async function actExpectingAbsence(
 	onTestFinished: Parameters<typeof installFakeDesktop>[0],
-	waitFor: (fake: Awaited<ReturnType<typeof installFakeDesktop>>) => Promise<object>,
+	waitFor: (fake: Awaited<ReturnType<typeof installFakeDesktop>>) => Promise<PlatformWaitForResponse>,
 ) {
 	vi.stubEnv("PI_COMPUTER_USE_HEADLESS", "1");
 	const fake = await installFakeDesktop(onTestFinished);
@@ -178,7 +180,7 @@ async function actExpectingAbsence(
 		actions: [{ action: "press", ref: "@e2" }],
 		expect: { text: "Go", until: "absent", timeoutMs: 250 },
 	});
-	return { fake, result, execution: result.details.execution };
+	return { fake, result, execution: desktopDetails(result).execution };
 }
 
 test("act_ui keeps an incomplete absent check inconclusive instead of failed", async ({ onTestFinished }) => {
@@ -186,7 +188,7 @@ test("act_ui keeps an incomplete absent check inconclusive instead of failed", a
 		fake.tree = [];
 		return { found: false, timedOut: true, incomplete: true, nodeCount: 2000 };
 	});
-	assert.equal(execution.verification.status, "inconclusive");
+	assert.equal(execution.verification?.status, "inconclusive");
 	assert.equal(execution.outcome, "worked", "an unproven absence neither confirms nor refutes delivery");
 	assert.deepEqual(execution.error, {
 		code: "postcondition_inconclusive",
@@ -194,7 +196,7 @@ test("act_ui keeps an incomplete absent check inconclusive instead of failed", a
 			"The action was delivered, but its absent postcondition is not proven: the accessibility tree could not be read completely within 250ms.",
 	});
 	assert.equal(fake.looks.length, 2, "the successor state is still captured");
-	assert.ok(result.details.capture.stateId);
+	assert.ok(desktopDetails(result).capture.stateId);
 });
 
 test.for([
@@ -213,11 +215,11 @@ test.for([
 		fake.tree = tree();
 		return { found: true, gone: true, nodeCount: 1 };
 	});
-	assert.equal(execution.verification.status, "inconclusive");
+	assert.equal(execution.verification?.status, "inconclusive");
 	assert.equal(execution.outcome, "worked");
-	assert.equal(execution.error.code, "postcondition_inconclusive");
+	assert.equal(execution.error?.code, "postcondition_inconclusive");
 	assert.equal(
-		execution.error.message,
+		execution.error?.message,
 		`The action was delivered, but its absent postcondition is not proven: ${reason}.`,
 	);
 });
@@ -227,7 +229,7 @@ test("act_ui keeps a corroborated absence verified", async ({ onTestFinished }) 
 		fake.tree = [wireButton("b1", "Other")];
 		return { found: true, gone: true, nodeCount: 1 };
 	});
-	assert.equal(execution.verification.status, "verified");
+	assert.equal(execution.verification?.status, "verified");
 	assert.equal(execution.error, undefined);
 });
 
@@ -239,8 +241,8 @@ test("a proven closure verifies an absence the helper could not confirm", async 
 		};
 		return { found: false, timedOut: true, incomplete: true, nodeCount: 2000 };
 	});
-	assert.equal(result.details.status, "target_closed");
-	assert.equal(execution.verification.status, "verified");
+	assert.equal(terminalDetails(result).status, "target_closed");
+	assert.equal(execution.verification?.status, "verified");
 	assert.equal(execution.outcome, "worked");
 	assert.equal(execution.error, undefined, "the closure settles the inconclusive check");
 });
@@ -253,8 +255,8 @@ test("a proven closure keeps a helper-verified absence verified", async ({ onTes
 		};
 		return { found: true, gone: true, nodeCount: 1 };
 	});
-	assert.equal(result.details.status, "target_closed");
-	assert.equal(execution.verification.status, "verified");
+	assert.equal(terminalDetails(result).status, "target_closed");
+	assert.equal(execution.verification?.status, "verified");
 	assert.equal(execution.error, undefined);
 });
 
@@ -319,7 +321,7 @@ test.for([
 			actions: [{ action: "press", ref: "@e2" }],
 			expect: { text: "Go", until: "absent", timeoutMs: 250 },
 		});
-		assert.equal(result.details.status, status);
+		assert.equal(terminalDetails(result).status, status);
 	},
 );
 
@@ -355,10 +357,10 @@ test("an inventory the helper could not read completely cannot close the root", 
 		};
 		return { found: false, timedOut: true, incomplete: true, nodeCount: 2000 };
 	});
-	assert.equal(result.details.status, "post_action_observation_failed");
-	assert.equal(result.details.cause, undefined);
-	assert.equal(execution.verification.status, "inconclusive");
-	assert.equal(execution.error.code, "postcondition_inconclusive");
+	assert.equal(terminalDetails(result).status, "post_action_observation_failed");
+	assert.equal(terminalDetails(result).cause, undefined);
+	assert.equal(execution.verification?.status, "inconclusive");
+	assert.equal(execution.error?.code, "postcondition_inconclusive");
 	assert.equal(
 		(execution.rootDelta ?? []).some((delta: { change: string }) => delta.change === "closed"),
 		false,
@@ -381,7 +383,7 @@ test("a partial listing still resolves the existing target", async ({ onTestFini
 	const { stateId } = await fake.observe();
 	const waited = await fake.call(fake.bridge.executeWaitFor, { stateId, text: "Go" });
 	assert.equal(waited.details.found, true, "the positive listing resolves the observed root");
-	assert.equal(fake.looks.at(-1).target.windowId, 100);
+	assert.equal(fake.looks.at(-1)?.target.windowId, 100);
 });
 
 test("a preexisting absence without a successor observation is inconclusive", async ({ onTestFinished }) => {
@@ -399,10 +401,10 @@ test("a preexisting absence without a successor observation is inconclusive", as
 		actions: [{ action: "press", ref: "@e2" }],
 		expect: { text: "Never shown", until: "absent", timeoutMs: 250 },
 	});
-	assert.equal(result.details.status, "post_action_observation_failed");
-	assert.equal(result.details.execution.verification.status, "inconclusive");
+	assert.equal(terminalDetails(result).status, "post_action_observation_failed");
+	assert.equal(desktopDetails(result).execution.verification?.status, "inconclusive");
 	assert.equal(
-		result.details.execution.error.message,
+		desktopDetails(result).execution.error?.message,
 		"The action was delivered, but its absent postcondition is not proven: no successor observation could be captured.",
 	);
 });
@@ -415,7 +417,7 @@ test("an inconclusive gone names at most five unread refs", async ({ onTestFinis
 		return { found: true, gone: true, nodeCount: 7 };
 	};
 	const result = await fake.call(fake.bridge.executeWaitFor, { stateId, text: "Go", until: "absent" });
-	assert.equal(result.details.unreadRefs.length, 6);
+	assert.equal(result.details.unreadRefs?.length, 6);
 	assert.match(
 		fake.text(result),
 		/^Inconclusive: the condition is not proven gone: 6 nodes in its scope could not be read \((@e\d+, ){5}\.\.\.\)\./,
@@ -429,9 +431,9 @@ test("act_ui leaves a failed absent check failed without a successor corroborati
 		fake.tree = [wireNode("panel", "AXGroup", "Panel", UNREAD)];
 		return { found: false, timedOut: true, nodeCount: 1 };
 	});
-	assert.equal(execution.verification.status, "failed");
+	assert.equal(execution.verification?.status, "failed");
 	assert.equal(execution.outcome, "didnt");
-	assert.equal(execution.error.code, "postcondition_failed");
+	assert.equal(execution.error?.code, "postcondition_failed");
 });
 
 test("wait_for corroborates on the exact root it waited on, not a modal that opened meanwhile", async ({
@@ -462,7 +464,7 @@ test("wait_for corroborates on the exact root it waited on, not a modal that ope
 		return { found: true, gone: true, complete: true, nodeCount: 2 };
 	};
 	const result = await fake.call(fake.bridge.executeWaitFor, { stateId, text: "Go", until: "absent" });
-	assert.equal(fake.looks.at(-1).target.windowId, 100, "the successor observes the waited root");
+	assert.equal(fake.looks.at(-1)?.target.windowId, 100, "the successor observes the waited root");
 	assert.deepEqual([result.details.found, result.details.gone, result.details.inconclusive], [false, undefined, true]);
 	assert.match(fake.text(result), /the successor observation still shows the condition/);
 });
@@ -586,8 +588,8 @@ test.for([
 			actions: [{ action: "press", ref: "@e2" }],
 			expect: { text: "Go", until: "absent", timeoutMs: 250 },
 		});
-		const { execution } = result.details;
-		assert.equal(execution.verification.status, "inconclusive");
+		const { execution } = desktopDetails(result);
+		assert.equal(execution.verification?.status, "inconclusive");
 		assert.equal(execution.outcome, "unknown");
 		assert.deepEqual(execution.error, {
 			code: "postcondition_inconclusive",
@@ -627,11 +629,11 @@ test("a partial listing never substitutes a same-title window for the omitted ta
 	// The verified identity still resolves from a partial listing.
 	fake.listRootsHook = () => partialListing([lookalike(), ...fake.roots]);
 	await fake.observe();
-	assert.equal(fake.looks.at(-1).target.windowId, 100);
+	assert.equal(fake.looks.at(-1)?.target.windowId, 100);
 	// A complete listing that lacks the window id still follows a unique exact title, as before.
 	fake.listRootsHook = () => [lookalike()];
 	await fake.observe();
-	assert.equal(fake.looks.at(-1).target.windowId, 200);
+	assert.equal(fake.looks.at(-1)?.target.windowId, 200);
 });
 
 test("observe_ui never binds a saved root ref to a same-title window from a partial listing", async ({
@@ -653,7 +655,7 @@ test("observe_ui never binds a saved root ref to a same-title window from a part
 	// A complete listing keeps the title fallback for a root whose window id changed.
 	fake.listRootsHook = () => [lookalike()];
 	await fake.observe({ root });
-	assert.equal(fake.looks.at(-1).target.windowId, 200);
+	assert.equal(fake.looks.at(-1)?.target.windowId, 200);
 });
 
 test("wait_for never corroborates an absence from a same-title window", async ({ onTestFinished }) => {
@@ -682,7 +684,7 @@ test("wait_for never corroborates an absence from a same-title window", async ({
 			[result.details.found, result.details.gone, result.details.inconclusive],
 			[false, undefined, true],
 		);
-		assert.match(result.details.observationError, reason);
+		assert.match(result.details.observationError ?? "", reason);
 		assert.equal(fake.looks.length, looks, "the lookalike is never observed");
 	}
 });

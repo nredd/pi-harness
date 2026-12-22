@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { BUILTIN_TOOL_NAMES } from "./agent-types.ts";
+import { emitDiagnostic } from "./diagnostics.ts";
 import { errorMessage } from "./error-message.ts";
 import { resolveAgentDir } from "./home-paths.ts";
 import {
@@ -312,7 +313,7 @@ let warnedThisLoad = new Set<string>();
 function warnIfNew(message: string): void {
 	warnedThisLoad.add(message);
 	if (warnedLastLoad.has(message)) return;
-	console.warn(`[pi-subagents] ${message}`);
+	emitDiagnostic(message, { dedupe: false });
 }
 
 // ---- Field parsers ----

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { captureStream } from "@nredd/pi-test-lib/capture";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { gitConfigEnv, installSchedule, synchronizeSchedule } from "../../src/stats/schedule.ts";
@@ -255,10 +256,7 @@ describe("refusal policy, trailers, scan diagnostics and arg parsing", () => {
 		// Default stderr writer works when write callback is omitted.
 		const origWrite = process.stderr.write.bind(process.stderr);
 		const written: string[] = [];
-		process.stderr.write = ((chunk: string | Uint8Array) => {
-			written.push(String(chunk));
-			return true;
-		}) as typeof process.stderr.write;
+		process.stderr.write = captureStream((text) => written.push(text));
 		try {
 			expect(forwardScanDiagnostics(valid(0))).toBe(1);
 		} finally {
@@ -458,10 +456,7 @@ describe("syncUsage end-to-end", () => {
 
 		const origWrite = process.stderr.write.bind(process.stderr);
 		const defLines: string[] = [];
-		process.stderr.write = ((chunk: string | Uint8Array) => {
-			defLines.push(String(chunk));
-			return true;
-		}) as typeof process.stderr.write;
+		process.stderr.write = captureStream((text) => defLines.push(text));
 		try {
 			await expect(syncDefault({ env, args: ["--harness", "pi,claude"] })).rejects.toThrow(
 				"failed (1); state retained",

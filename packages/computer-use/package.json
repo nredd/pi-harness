@@ -39,6 +39,7 @@
     "native/macos/helper_entry.swift",
     "native/linux/bridge-rs/Cargo.toml",
     "native/linux/bridge-rs/Cargo.lock",
+    "native/linux/bridge-rs/rustfmt.toml",
     "native/linux/bridge-rs/src/atspi.rs",
     "native/linux/bridge-rs/src/error.rs",
     "native/linux/bridge-rs/src/lib.rs",

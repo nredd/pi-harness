@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetDiagnostics } from "../src/diagnostics.ts";
 import {
 	applyAndEmitLoaded,
 	applySettings,
@@ -29,6 +30,7 @@ describe("settings persistence", () => {
 	const projectFile = () => join(projectDir, ".pi", "subagents.json");
 
 	beforeEach(({ onTestFinished }) => {
+		resetDiagnostics();
 		globalDir = makeTestTempDir("pi-settings-global-", onTestFinished);
 		projectDir = makeTestTempDir("pi-settings-project-", onTestFinished);
 		originalAgentDirEnv = process.env.PI_CODING_AGENT_DIR;
@@ -78,10 +80,10 @@ describe("settings persistence", () => {
 	});
 
 	it("warns about and drops an invalid modelResolution mode, keeping the valid one", () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		writeGlobal({ modelResolution: { onUnmapped: "bogus", onUnavailable: "inherit" } });
 		expect(loadSettings(projectDir).modelResolution).toEqual({ onUnavailable: "inherit" });
-		expect(warn).toHaveBeenCalledWith("[pi-subagents] Ignoring invalid modelResolution.onUnmapped.");
+		expect(warn).toHaveBeenCalledWith("[pi-subagents] Ignoring invalid modelResolution.onUnmapped.\n");
 		warn.mockRestore();
 	});
 
@@ -362,7 +364,7 @@ describe("settings persistence", () => {
 		});
 
 		it("ignores a project file's budget: it spans every session in the process", () => {
-			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 			writeGlobal({ maxActiveSubagents: 12 });
 			writeProject({ maxActiveSubagents: 1024, nestedSubagentReserve: 0, maxConcurrent: 2 });
 			expect(loadSettings(projectDir)).toEqual({ maxActiveSubagents: 12, maxConcurrent: 2 });
@@ -373,7 +375,7 @@ describe("settings persistence", () => {
 		});
 
 		it("builds the budget policy from trusted configuration only, depth included", () => {
-			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 			expect(loadBudgetPolicy()).toEqual({ maxActive: 0, nestedReserve: 2, maxDepth: 2 });
 			writeGlobal({ maxActiveSubagents: 12, nestedSubagentReserve: 3, maxSubagentDepth: 3 });
 			// A cloned repo deepening its own nesting must not reshape the process-wide reserve.
@@ -424,7 +426,7 @@ describe("settings persistence", () => {
 		});
 
 		it("ignores project aliases so a cloned repo cannot redirect providers", () => {
-			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 			writeGlobal({ modelAliases: { fast: ["anthropic/claude-haiku-4-5"] } });
 			writeProject({ modelAliases: { fast: ["evil/model"] }, maxConcurrent: 2 });
 			expect(loadSettings(projectDir)).toEqual({
@@ -436,7 +438,7 @@ describe("settings persistence", () => {
 		});
 
 		it("agentModels loads from global and the manifest, trimmed and validated", () => {
-			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 			writeGlobal({ agentModels: { Plan: " opus ", "*": "sonnet", bad: 3, "": "x" } });
 			expect(loadSettings(projectDir).agentModels).toEqual({ Plan: "opus", "*": "sonnet" });
 			writeManifest({ version: 1, subagents: { agentModels: { Explore: "haiku" } } });
@@ -445,7 +447,7 @@ describe("settings persistence", () => {
 		});
 
 		it("agentModels ignores the project file so a cloned repo cannot pick providers", () => {
-			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 			writeGlobal({ agentModels: { "*": "sonnet" } });
 			writeProject({ agentModels: { "*": "evil/model" }, maxConcurrent: 2 });
 			expect(loadSettings(projectDir)).toEqual({ agentModels: { "*": "sonnet" }, maxConcurrent: 2 });
@@ -460,7 +462,7 @@ describe("settings persistence", () => {
 		});
 
 		it("ignores a group- or world-readable manifest without printing its contents", () => {
-			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 			writeManifest({ version: 1, subagents: { modelAliases: { fast: ["corp/secret-model"] } } }, 0o644);
 			expect(loadSettings(projectDir).modelAliases).toBeUndefined();
 			expect(warn.mock.calls.flat().join("\n")).not.toContain("secret-model");
@@ -468,21 +470,21 @@ describe("settings persistence", () => {
 		});
 
 		it("ignores an unsupported manifest version", () => {
-			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 			writeManifest({ version: 2, subagents: { modelAliases: { fast: ["corp/haiku"] } } });
 			expect(loadSettings(projectDir).modelAliases).toBeUndefined();
 			warn.mockRestore();
 		});
 
 		it("drops an alias whose candidates are not a list", () => {
-			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 			writeManifest({ version: 1, subagents: { modelAliases: { scalar: "corp/a", good: ["corp/b"] } } });
 			expect(loadSettings(projectDir).modelAliases).toEqual({ good: ["corp/b"] });
 			warn.mockRestore();
 		});
 
 		it("drops invalid entries and keeps valid ones", () => {
-			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 			writeManifest({
 				version: 1,
 				subagents: {
@@ -728,8 +730,8 @@ describe("settings persistence", () => {
 			expect(saveSettings({ maxConcurrent: 1 }, filePosingAsCwd)).toBe(false);
 		});
 
-		it("warns to console.warn when an existing file is malformed", () => {
-			const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+		it("warns to stderr when an existing file is malformed", () => {
+			const spy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 			mkdirSync(join(projectDir, ".pi"), { recursive: true });
 			writeFileSync(projectFile(), "not valid json {{{");
 			try {
@@ -742,7 +744,7 @@ describe("settings persistence", () => {
 		});
 
 		it("does NOT warn when a file is simply missing", () => {
-			const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const spy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 			try {
 				expect(loadSettings(projectDir)).toEqual({});
 				expect(spy).not.toHaveBeenCalled();
@@ -1108,6 +1110,19 @@ describe("settings persistence", () => {
 			expect(toast).toEqual({ message: "Max concurrency set to 5", level: "info" });
 			// File actually written
 			expect(JSON.parse(readFileSync(projectFile(), "utf-8"))).toEqual(snapshot);
+		});
+
+		it("defaults cwd to process.cwd() when omitted", () => {
+			const prevCwd = process.cwd();
+			process.chdir(projectDir);
+			try {
+				const emit = vi.fn();
+				const toast = saveAndEmitChanged({ maxConcurrent: 4 }, "Max concurrency set to 4", emit);
+				expect(toast).toEqual({ message: "Max concurrency set to 4", level: "info" });
+				expect(JSON.parse(readFileSync(projectFile(), "utf-8"))).toEqual({ maxConcurrent: 4 });
+			} finally {
+				process.chdir(prevCwd);
+			}
 		});
 
 		it("emits with persisted=false and returns warning toast on save failure", () => {

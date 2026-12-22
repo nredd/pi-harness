@@ -44,6 +44,8 @@
 
 import type { AutocompleteItem, AutocompleteProvider, AutocompleteSuggestions } from "@earendil-works/pi-tui";
 import type { AgentManager } from "../agent-manager.ts";
+import { emitDiagnostic } from "../diagnostics.ts";
+import { errorMessage } from "../error-message.ts";
 import { handleBase, MENTION_TRIGGER } from "../mention.ts";
 import type { AgentRecord, AgentTombstone } from "../types.ts";
 
@@ -159,7 +161,9 @@ export function createMentionProvider(
 				// extension's other non-fatal failures.
 				if (!warnedInnerFailure) {
 					warnedInnerFailure = true;
-					console.warn("[pi-subagents] the autocomplete provider below us failed; showing agent rows only:", err);
+					emitDiagnostic(`the autocomplete provider below us failed; showing agent rows only: ${errorMessage(err)}`, {
+						dedupe: false,
+					});
 				}
 				theirs = null;
 			}

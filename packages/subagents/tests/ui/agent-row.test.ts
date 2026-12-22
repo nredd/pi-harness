@@ -1,10 +1,9 @@
-import { initTheme, type Theme as StockTheme, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, Text, type TUI, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, Text, visibleWidth } from "@earendil-works/pi-tui";
 import { indentedRow } from "@nredd/pi-compact-tools/row";
-import { paintRows } from "@nredd/pi-test-lib/terminal";
+import { paintRows, stockTheme } from "@nredd/pi-test-lib/terminal";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelCallState } from "../../src/model-call.ts";
-import type { AgentRecord } from "../../src/types.ts";
+import type { AgentRecord, NotificationDetails } from "../../src/types.ts";
 import {
 	AgentCallView,
 	AgentResultView,
@@ -16,7 +15,7 @@ import {
 	agentRowSummary,
 	deferredRow,
 	formatInteractionIdentity,
-	isFailedAgentRow,
+	isFailedAgentStatus,
 	isQuietAgentRow,
 	isRowLive,
 	keepRowTicking,
@@ -602,7 +601,7 @@ describe("quiet Agent rows", () => {
 
 	it("keeps the block for a run that failed, by the tool's verdict, the live record or the saved outcome", () => {
 		const failed = (details: AgentDetails | undefined, record?: AgentRecord, saved?: AgentRecord) =>
-			isFailedAgentRow(details, { ...live(record), getSaved: () => saved }, tagged);
+			isFailedAgentStatus(details, { ...live(record), getSaved: () => saved });
 		expect(failed(makeDetails({ status: "error" }))).toBe(true);
 		expect(failed(makeDetails({ status: "aborted" }))).toBe(true);
 		expect(failed(makeDetails({ status: "background" }), makeRecord({ status: "error" }))).toBe(true);
@@ -679,16 +678,7 @@ describe("quiet Agent rows", () => {
 	});
 
 	it("shades a failed or expanded row through every clipped ellipsis and the right edge", async () => {
-		initTheme("dark", false);
-		let stock: StockTheme | undefined;
-		const capture = (_args: unknown, given: StockTheme) => {
-			stock = given;
-			return new Text("", 0, 0);
-		};
-		const ui = { requestRender() {} } as unknown as TUI;
-		new ToolExecutionComponent("probe", "probe", {}, {}, { renderCall: capture } as never, ui, "/tmp").render(20);
-		if (!stock) throw new Error("Stock Pi did not render the probe row");
-		const real = stock;
+		const real = stockTheme();
 		const tint = real.getBgAnsi("toolErrorBg");
 		// A badge has its own background. A cut inside it returns to the row's.
 		const badge = `\u001b[48;5;21m Explore-the-whole-repository \u001b[39m${tint}`;
@@ -744,5 +734,160 @@ describe("quiet Agent rows", () => {
 				expect(cells.every((cell) => cell.background !== undefined)).toBe(true);
 			}
 		}
+	});
+
+	it("renders forwarded completion details on background Agent rows identically on replay and when expanded", () => {
+		const completion: NotificationDetails = {
+			id: "a1",
+			description: "plan the thing",
+			status: "completed",
+			toolUses: 3,
+			turnCount: 2,
+			totalTokens: 3_200,
+			totalCost: 0.04,
+			durationMs: 12_000,
+			outputFile: "/tmp/agents/a1.jsonl",
+			resumeHint: "resume agent a1 to continue",
+			deferredTodos: [{ id: 1, subject: "follow up" }],
+			modelNote: "fell back to sonnet",
+			resultPreview: "first line\nsecond line",
+		};
+		const details = makeDetails({ status: "background", agentId: "a1" });
+		const liveRecord = makeRecord({
+			status: "completed",
+			startedAt: NOW - 12_000,
+			completedAt: NOW,
+			lifetimeUsage: { input: 3_200, output: 0, cacheWrite: 0, cost: 0.04 },
+		});
+		const liveView: AgentRowLive = {
+			getRecord: () => liveRecord,
+			getCompletion: () => completion,
+			getActivity: () => undefined,
+			showCost: () => true,
+		};
+		const replayView: AgentRowLive = {
+			getRecord: () => undefined,
+			getCompletion: () => completion,
+			getActivity: () => undefined,
+			showCost: () => true,
+		};
+		// Live collapsed summary and replayed collapsed summary match verbatim.
+		expect(agentRowSummary(details, replayView, theme, NOW)).toBe(agentRowSummary(details, liveView, theme, NOW));
+		expect(agentRowSummary(details, replayView, theme, NOW)).toContain("done · 12s · 3.2k tokens · ~$0.04");
+		expect(agentRowBullet(details, replayView, theme)).toBe("●");
+		expect(isFailedAgentStatus(details, replayView)).toBe(false);
+
+		// Failed forwarded completion marks the row as failed on replay.
+		const failedReplay: AgentRowLive = {
+			...replayView,
+			getCompletion: () => ({ ...completion, status: "error", error: "boom", totalTokens: 0, totalCost: 0 }),
+		};
+		expect(isFailedAgentStatus(details, failedReplay)).toBe(true);
+		expect(agentRowSummary(details, failedReplay, theme, NOW)).toContain("error: boom · 12s");
+
+		// Expanded view surfaces completion details (note, transcript, resumeHint, deferredTodos, preview).
+		const expanded = new AgentResultView(details, "", true, replayView, theme).render(100).join("\n");
+		expect(expanded).toContain("fell back to sonnet");
+		expect(expanded).toContain("a1.jsonl");
+		expect(expanded).toContain("resume agent a1 to continue");
+		expect(expanded).toContain("follow up");
+		expect(expanded).toContain("first line");
+		expect(expanded).toContain("second line");
+
+		// Steered forwarded completion also surfaces its result preview when expanded.
+		const steeredReplay: AgentRowLive = {
+			...replayView,
+			getCompletion: () => ({ ...completion, status: "steered", resultPreview: "steered output" }),
+		};
+		expect(new AgentResultView(details, "", true, steeredReplay, theme).render(100).join("\n")).toContain(
+			"steered output",
+		);
+
+		for (const status of ["stopped", "aborted", "error"]) {
+			const failedView: AgentRowLive = {
+				...replayView,
+				getCompletion: () => ({ ...completion, status, error: "full failure detail", resultPreview: "partial output" }),
+			};
+			expect(new AgentResultView(details, "", true, failedView, theme).render(100).join("\n")).toContain(
+				"partial output",
+			);
+			expect(new AgentResultView(details, "", true, failedView, theme).render(100).join("\n")).toContain(
+				"full failure detail",
+			);
+		}
+
+		// A resumed run must not replace the original completion's metrics or preview.
+		const resumed = makeRecord({ status: "running", lifetimeUsage: { input: 9_000, output: 0, cacheWrite: 0 } });
+		const resumedView: AgentRowLive = {
+			getRecord: () => resumed,
+			getCompletion: () => completion,
+			getActivity: () => undefined,
+			showCost: () => true,
+		};
+		for (const status of ["running", "error"] as const) {
+			resumed.status = status;
+			expect(agentRowSummary(details, resumedView, theme, NOW)).toBe(agentRowSummary(details, replayView, theme, NOW));
+			expect(isFailedAgentStatus(details, resumedView)).toBe(false);
+			expect(new AgentResultView(details, "", true, resumedView, theme).render(100).join("\n")).toContain("first line");
+		}
+	});
+
+	it("colours the expanded flag line from the terminal record and never clips a warning flag below 12 columns (#1887)", () => {
+		const colored = {
+			fg: (color: string, text: string) => `<${color}>${text}</>`,
+			bold: (text: string) => `<b>${text}</b>`,
+		};
+		const details = makeDetails({
+			status: "background",
+			agentId: "a1",
+			modelName: "opus 4.6",
+			modelTier: {
+				kind: "static",
+				tier: "cheap",
+				model: { provider: "p", id: "m", name: "m", api: "openai-responses" },
+				member: "p/m",
+				answered: "p/m",
+				skipped: [],
+				quotaSignal: false,
+			},
+		});
+		const failedRecord = makeRecord({
+			status: "completed",
+			modelTier: {
+				kind: "unavailable",
+				tier: "cheap",
+				tried: [],
+			},
+		});
+		const view = new AgentResultView(details, "", true, live(failedRecord), colored);
+		// Terminal record fell back, so the expanded flag line is coloured warning (not dim from launch details).
+		expect(view.render(80)[1]).toContain("<warning>[@cheap unavailable]</>");
+
+		// Warning flag degrades whole below ~12 columns rather than clipping to a fragment.
+		const fallbackDetails = makeDetails({
+			status: "completed",
+			modelName: "opus 4.6",
+			modelFallback: { input: "ghost", used: "anthropic/x" },
+		});
+		const fallbackView = new AgentResultView(fallbackDetails, "", true, live(undefined), theme);
+		expect(stripTerminalSequences(fallbackView.render(14)[1]!)).toBe("↳ [fallback] …");
+		expect(fallbackView.render(11)[1]).toBe("[fallback]");
+		expect(fallbackView.render(9)[1]).toBe("[fb]");
+		expect(fallbackView.render(3)[1]).toBe("!");
+
+		// Flag-only expanded line (no modelName or tags) still renders cleanly.
+		const flagOnly = new AgentResultView(
+			makeDetails({
+				status: "completed",
+				modelName: undefined,
+				tags: undefined,
+				modelFallback: { input: "ghost", used: "anthropic/x" },
+			}),
+			"",
+			true,
+			live(undefined),
+			theme,
+		);
+		expect(flagOnly.render(40)[1]).toBe("↳ [fallback]");
 	});
 });

@@ -201,12 +201,12 @@ it("refuses a flag-launched workflow while shutdown waits", async () => {
 	const path = join(hermetic.dir, "flow.js");
 	writeFileSync(path, script);
 	flags[WORKFLOW_FILE_FLAG] = path;
-	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 	await start({ type: "session_start", reason: "startup" }, context);
 	run.complete();
 	await shutdown;
 
-	expect(warn).toHaveBeenCalledWith(`[pi-subagents] ${WORKFLOW_SHUTDOWN_REFUSAL}`);
+	expect(warn).toHaveBeenCalledWith(`[pi-subagents] ${WORKFLOW_SHUTDOWN_REFUSAL}\n`);
 	expect(runWorkflow).toHaveBeenCalledOnce();
 	warn.mockRestore();
 });

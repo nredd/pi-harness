@@ -269,7 +269,7 @@ const minimalBanner = "// minimal runtime builder fixture";
 async function loadMinimalBuilder(
 	entries?: Record<string, string>,
 	root = packageRoot,
-	inline?: Record<string, string>,
+	inline?: readonly string[],
 ): Promise<RuntimeBuilder> {
 	const { createRuntimeBuilder } = (await import(
 		pathToFileURL(join(packageRoot, "..", "test-lib", "src", "runtime-builder.mjs")).href
@@ -279,7 +279,7 @@ async function loadMinimalBuilder(
 			temporaryPrefix: string;
 			banner: string;
 			entries?: Record<string, string>;
-			inline?: Record<string, string>;
+			inline?: readonly string[];
 		}): RuntimeBuilder;
 	};
 	return createRuntimeBuilder({
@@ -291,18 +291,25 @@ async function loadMinimalBuilder(
 	});
 }
 
-test("an inlined workspace module is bundled and no other outside file may be", async () => {
+test("an inlined workspace module is bundled through its exports map and no other outside file may be", async () => {
 	const workspace = makeTestTempDir("pi-plan-mode-build-test-", onTestFinished);
 	const root = join(workspace, "consumer");
+	const owner = join(workspace, "owner");
 	await mkdir(join(root, "src"), { recursive: true });
-	await mkdir(join(workspace, "owner", "src"), { recursive: true });
-	await writeFile(join(workspace, "owner", "src", "row.ts"), 'export const row = "shared row";\n');
-	await writeFile(join(workspace, "owner", "src", "other.ts"), 'export const other = "not shared";\n');
+	await mkdir(join(root, "node_modules", "@fixture"), { recursive: true });
+	await mkdir(join(owner, "src"), { recursive: true });
+	await writeFile(
+		join(owner, "package.json"),
+		JSON.stringify({ name: "@fixture/owner", type: "module", exports: { "./row": "./src/row.ts" } }),
+	);
+	await writeFile(join(owner, "src", "row.ts"), 'export const row = "shared row";\n');
+	await writeFile(join(owner, "src", "other.ts"), 'export const other = "not shared";\n');
+	await symlink(owner, join(root, "node_modules", "@fixture", "owner"), "dir");
 	await writeFile(
 		join(root, "src", "index.ts"),
 		'import { row } from "@fixture/owner/row";\nimport { peer } from "@fixture/peer";\nexport const use = [row, peer];\n',
 	);
-	const inline = { "@fixture/owner/row": "../owner/src/row.ts" };
+	const inline = ["@fixture/owner/row"];
 	const builder = await loadMinimalBuilder(undefined, root, inline);
 	await builder.buildRuntime();
 	const built = await readFile(join(root, "dist", "index.ts"), "utf8");

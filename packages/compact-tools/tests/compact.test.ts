@@ -177,14 +177,14 @@ test("broken custom call and result renderers fall back to readable output", () 
 	assert.ok(plain(lines).some((line) => line.includes("useful output")));
 });
 
-test("native plan and subagent tools preserve their custom renderer at medium verbosity", () => {
+test("native tools preserve their custom renderer at medium verbosity unless registered or non-native", () => {
 	const base: ToolRenderers = {
 		renderCall: () => new Text("custom call", 0, 0),
 		renderResult: () => new Text("custom result", 0, 0),
 	};
 	for (const name of [
-		"Agent",
 		"SubagentWorkflow",
+		"Agent",
 		"plan_mode_question",
 		"plan_mode_complete",
 		"exit_plan_mode",
@@ -193,12 +193,14 @@ test("native plan and subagent tools preserve their custom renderer at medium ve
 		assert.equal(
 			resolver(name, () => base),
 			base,
+			name,
 		);
 	}
 	for (const name of ["codemode", "get_subagent_result", "steer_subagent", "stop_subagent"]) {
 		assert.notEqual(
 			resolver(name, () => base),
 			base,
+			name,
 		);
 	}
 });
@@ -496,6 +498,7 @@ test("edit diff only shows one side when the change is pure add or remove", () =
 	assert.equal(added.length, 3);
 	assert.match(added[2] ?? "", /^\+b$/);
 
+	resetGrouping();
 	const removed = plain(
 		render(
 			"edit",
@@ -802,7 +805,7 @@ test("native mode hands the tool back to its base renderer", () => {
 			asRenderers(base),
 		);
 		assert.equal(
-			resolver("Agent", () => undefined),
+			resolver("SubagentWorkflow", () => undefined),
 			undefined,
 		);
 	} finally {
@@ -810,7 +813,7 @@ test("native mode hands the tool back to its base renderer", () => {
 	}
 });
 
-test("expanded read is pixel-identical to native Pi", () => {
+test("expanded read keeps native content without vertical tint padding", () => {
 	resetGrouping();
 	const args = { path: "src/auth.ts", offset: 1, limit: 40 };
 	const result = {
@@ -820,7 +823,10 @@ test("expanded read is pixel-identical to native Pi", () => {
 	const base = createReadToolDefinition(cwd);
 	const compact = plain(render("read", args, result, { base, expanded: true }));
 	const native = plain(renderWith("read", args, result, { definition: base, expanded: true }));
-	assert.deepEqual(compact, native);
+	assert.deepEqual(
+		compact,
+		native.filter((_, index) => index !== 1 && index !== native.length - 1),
+	);
 });
 
 test("40 columns never overflow", () => {
@@ -1284,9 +1290,8 @@ test("a row that keeps its block is shaded through a clipped ellipsis and the ri
 	head.setExpanded(true);
 	const card = head.render(44);
 	assert.ok(clipped(card).some((line) => stripTerminalSequences(line).includes("✓ read")));
-	// Pi's spacer above the card and the card's own spacer below it stay transparent.
-	await check(card.slice(1, -1), card.length - 2);
-	assert.deepEqual(await backgrounds([card.at(-1) ?? ""], 44), [Array.from({ length: 44 }, () => undefined)]);
+	// Pi's spacer above the card stays transparent; the expanded GroupCard has no trailing blank row.
+	await check(card.slice(1), card.length - 1);
 
 	// An export snapshot draws the result row once, outside the live transcript.
 	const theme = stockTheme();
@@ -2003,7 +2008,7 @@ test("expanded groups cap long bodies and open one member on click", async () =>
 	assert.equal(plain(big.render(78)).filter((line) => /\|line \d+/.test(line)).length, 3);
 });
 
-test("consecutive compact calls group together while edit breaks the run at medium verbosity", async () => {
+test("consecutive compact calls and diff edits group together at medium verbosity", async () => {
 	resetGrouping();
 	const head = createComponent(
 		"read",
@@ -2051,9 +2056,12 @@ test("consecutive compact calls group together while edit breaks the run at medi
 	);
 	await tick();
 
-	assert.match(plain(head.render(78))[1] ?? "", /^● Read 2 files \(src\/before\.ts, \+1\) · Ran echo hi(?: · \d+ms)?$/);
+	assert.match(
+		plain(head.render(78))[1] ?? "",
+		/^● Read 3 files \(src\/before\.ts, \+2\) · Edited src\/mid\.ts · Ran echo hi(?: · \d+ms)?$/,
+	);
 	assert.equal(afterBash.render(78).length, 0);
-	assert.match(plain(afterEdit.render(78))[1] ?? "", /^● Read src\/after\.ts/);
+	assert.equal(afterEdit.render(78).length, 0);
 });
 
 test("powershell success, failure and preview follow the shell contract", () => {
@@ -2267,6 +2275,7 @@ test("below 50 columns a row keeps at most one preview line", () => {
 	assert.match(narrow[1] ?? "", /^▸ edit src\/a\.ts/);
 	assert.match(narrow[2] ?? "", /^-a$/);
 
+	resetGrouping();
 	const wide = plain(render("edit", { path: "src/a.ts" }, result, { base, width: 78 }));
 	assert.equal(wide.length, 4, "host spacer + title + removed + added");
 	assert.match(wide[2] ?? "", /^-a$/);
@@ -2899,4 +2908,47 @@ test("a one-line read names its line once in the collapsed row and the expanded 
 	assert.ok(lines.includes("✓ read b.ts · L7"), lines.join("\n"));
 	// The continuation notice Pi appended stays in the expanded body.
 	assert.ok(lines.some((line) => line.includes("215 more lines in file")));
+});
+
+test("collapsed validation failure row shows the first detail line while expanded keeps the full error", () => {
+	resetGrouping();
+	const definition = resolveTool("update_steps", () => undefined);
+	const errorText = [
+		'Validation failed for tool "update_steps":',
+		'  - steps.1.status: expected "pending"',
+		"",
+		"Received arguments:",
+		'{"steps":[{"title":"a","status":"blocked"}]}',
+	].join("\n");
+	const component = createComponent(
+		"update_steps",
+		{ steps: [{ title: "a", status: "blocked" }] },
+		{ content: [{ type: "text", text: errorText }] },
+		{ definition, error: true },
+	);
+
+	const collapsed = plain(component.render(100));
+	assert.ok(
+		collapsed.some((line) => line.includes('update_steps: steps.1.status: expected "pending"')),
+		collapsed.join("\n"),
+	);
+	assert.ok(
+		collapsed.every((line) => !line.includes('Validation failed for tool "update_steps":')),
+		collapsed.join("\n"),
+	);
+
+	component.setExpanded(true);
+	const expanded = plain(component.render(100));
+	assert.ok(
+		expanded.some((line) => line.includes('Validation failed for tool "update_steps":')),
+		expanded.join("\n"),
+	);
+	assert.ok(
+		expanded.some((line) => line.includes('steps.1.status: expected "pending"')),
+		expanded.join("\n"),
+	);
+	assert.ok(
+		expanded.some((line) => line.includes("Received arguments:")),
+		expanded.join("\n"),
+	);
 });

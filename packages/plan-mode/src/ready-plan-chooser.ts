@@ -123,8 +123,11 @@ function actionRows(action: ReadyPlanAction, index: number, selected: boolean, w
  * the action on that row. The plan is only discarded through the explicit `exit` item, which a
  * digit selects without running.
  */
-export async function chooseReadyPlanAction(ctx: ExtensionContext): Promise<ReadyPlanAction | undefined> {
-	if (ctx.mode !== "tui" || !ctx.hasUI) return undefined;
+export async function chooseReadyPlanAction(
+	ctx: ExtensionContext,
+	signal?: AbortSignal,
+): Promise<ReadyPlanAction | undefined> {
+	if (ctx.mode !== "tui" || !ctx.hasUI || signal?.aborted) return undefined;
 
 	return ctx.ui.custom<ReadyPlanAction | undefined>(
 		(tui, theme, keybindings, done) => {
@@ -136,10 +139,12 @@ export async function chooseReadyPlanAction(ctx: ExtensionContext): Promise<Read
 			let targets: Array<ReadyPlanAction | undefined> = [];
 
 			const finish = (action: ReadyPlanAction | undefined) => {
-				if (closed) return;
 				closed = true;
+				signal?.removeEventListener("abort", close);
 				done(action);
 			};
+			const close = () => finish(undefined);
+			signal?.addEventListener("abort", close, { once: true });
 			const select = (index: number) => {
 				selected = (index + READY_PLAN_ACTIONS.length) % READY_PLAN_ACTIONS.length;
 				tui.requestRender();
@@ -178,7 +183,12 @@ export async function chooseReadyPlanAction(ctx: ExtensionContext): Promise<Read
 					return [...head, ...body.map((line) => line.text)];
 				},
 				invalidate() {},
+				dispose() {
+					closed = true;
+					signal?.removeEventListener("abort", close);
+				},
 				handleInput(data: string) {
+					if (closed) return;
 					if (matchesKey(data, Key.ctrl("c"))) {
 						finish(undefined);
 						return;
@@ -211,6 +221,7 @@ export async function chooseReadyPlanAction(ctx: ExtensionContext): Promise<Read
 				},
 				handleMouse(event: { type: string; button: string; x: number; y: number }) {
 					// The whole row is the target, not only its text.
+					if (closed) return undefined;
 					const action = targets[event.y];
 					if (!action) return undefined;
 					const index = READY_PLAN_ACTIONS.indexOf(action);

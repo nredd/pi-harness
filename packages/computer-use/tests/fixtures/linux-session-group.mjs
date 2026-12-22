@@ -13,7 +13,7 @@ const xvfb = spawn(
 		stdio: ["ignore", "ignore", "ignore", "pipe"],
 	},
 );
-await once(xvfb.stdio[3], "data");
+await once(/** @type {import("node:stream").Readable} */ (xvfb.stdio[3]), "data");
 await fs.writeFile(xvfbMarker, String(xvfb.pid));
 await runCheckCommand(
 	process.execPath,

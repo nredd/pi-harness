@@ -2,12 +2,21 @@
 import { capRetained, type EvictedNote } from "./agent-manager.ts";
 import type { ModelFallback } from "./model-resolver.ts";
 import { isTierDisclosure } from "./model-tiers.ts";
+import type { RowlessMarker } from "./types.ts";
 
 interface SavedAgentNote extends EvictedNote {
 	handle: string;
 	alias?: string;
 	previousId?: string;
 	completedAt: number;
+}
+
+/**
+ * The one rule for a run with no Agent row: no launch `toolCallId` means rowless.
+ * Spread into every persisted shape so writers and readers cannot disagree.
+ */
+export function rowlessMarker(toolCallId: string | undefined): RowlessMarker {
+	return toolCallId ? {} : { rowless: true };
 }
 
 /** Whether saved data has the one field every {@link ModelFallback} carries. */
@@ -34,6 +43,8 @@ export function savedAgentNote(data: unknown): SavedAgentNote | undefined {
 	const transcript = row.status !== "running" && typeof row.outputFile === "string" ? row.outputFile : sessionFile;
 	return {
 		id: row.id,
+		...(typeof row.toolCallId === "string" ? { toolCallId: row.toolCallId } : {}),
+		...(row.rowless === true ? { rowless: true as const } : {}),
 		type: row.type,
 		description: row.description,
 		status: row.status,

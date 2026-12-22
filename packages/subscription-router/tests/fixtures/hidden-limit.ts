@@ -7,7 +7,7 @@
  * otherwise). The refusal is composed by stock Pi's `formatProviderError`, which `@earendil-works/pi-ai` exports as
  * `utils/error-body`, in the unprefixed `<status>: <body>` form.
  */
-import { type Api, fauxAssistantMessage, type Model } from "@earendil-works/pi-ai";
+import { type Api, type AssistantMessage, fauxAssistantMessage, type Model } from "@earendil-works/pi-ai";
 import { formatProviderError } from "@earendil-works/pi-ai/utils/error-body";
 import type {
 	ExtensionCommandContext,
@@ -173,6 +173,8 @@ function positive(limit: number): number {
 export const HIDDEN = { provider: "provider-a", id: "model-x" };
 /** A pay-per-token key that always answers. Unknown usage too, so chain order alone puts it second. */
 export const PAID = { provider: "provider-b", id: "model-x" };
+/** A subscription with a usage reading (`CachedUsage.set`): the one member the router can measure. */
+export const MEASURED = { provider: "provider-m", id: "model-x" };
 const PROFILE = "hidden";
 
 /** One fresh prompt's outcome: who served it, and whether the hidden limit refused it. */
@@ -183,21 +185,28 @@ export interface HiddenTurn {
 
 /**
  * The ledger file of one agent directory as every process on it sees it: one stored state, replaced whole, and a
- * revision that moves with each write.
+ * revision that moves with each write. `loads` counts reads; `beforeSave` is where a test lets another process win.
  */
-class LedgerFile implements VirtualUsageStore {
-	private writes = 0;
-	private state: VirtualUsagePersisted | undefined;
+export class LedgerFile implements VirtualUsageStore {
+	loads = 0;
+	/** Runs once, inside the next `save` and before it lands: where another process wins a race. */
+	beforeSave: (() => void) | undefined;
+	writes = 0;
+	state: VirtualUsagePersisted | undefined;
 
-	constructor(state: VirtualUsagePersisted | undefined) {
+	constructor(state?: VirtualUsagePersisted) {
 		this.state = state;
 	}
 
 	load(): VirtualUsagePersisted | undefined {
+		this.loads++;
 		return structuredClone(this.state);
 	}
 
 	save(state: VirtualUsagePersisted): void {
+		const race = this.beforeSave;
+		this.beforeSave = undefined;
+		race?.();
 		this.state = structuredClone(state);
 		this.writes++;
 	}
@@ -209,6 +218,11 @@ class LedgerFile implements VirtualUsageStore {
 	/** What a ledger last persisted; undefined before the first write. */
 	saved(): VirtualUsagePersisted | undefined {
 		return this.writes > 0 ? this.state : undefined;
+	}
+
+	/** Requests the stored state counts for `group`. */
+	requests(group: string): number {
+		return (this.state?.groups[group]?.buckets ?? []).reduce((sum, bucket) => sum + bucket.r, 0);
 	}
 }
 
@@ -224,17 +238,19 @@ interface HiddenWorld {
  * session's first prompt: the registered `router/<profile>` route picks, the pick is served, and the exact outcome
  * goes to the extension's `message_end` handler, where the ledger and the allowance cooldown hear it. `providers`
  * are the config's provider declarations; none by default, so the subscription can only learn its limit. `stored`
- * is the ledger state an earlier process left behind.
+ * is the ledger state an earlier process left behind. `measured` puts `MEASURED` between the two, a subscription
+ * whose usage the test sets through `usage`.
  */
 export function hiddenLimitRouter(
 	limit: Omit<HiddenLimitOptions, "now">,
 	strategy: Profile["strategy"] | Profile["policy"] = "balanced",
 	providers?: Record<string, ProviderConfig>,
 	stored?: VirtualUsagePersisted,
+	measured = false,
 ) {
 	const clock = new Clock();
 	const hidden = new HiddenLimit({ ...limit, now: clock.now });
-	return start({ clock, hidden, file: new LedgerFile(structuredClone(stored)) }, strategy, providers);
+	return start({ clock, hidden, file: new LedgerFile(structuredClone(stored)) }, strategy, providers, measured);
 }
 
 /**
@@ -256,8 +272,13 @@ async function start(
 	{ clock, hidden, file }: HiddenWorld,
 	strategy: Profile["strategy"] | Profile["policy"],
 	providers?: Record<string, ProviderConfig>,
+	measured = false,
 ) {
+	const members = measured ? [HIDDEN, MEASURED, PAID] : [HIDDEN, PAID];
 	type Route = (request: ModelRouteRequest, ctx: ExtensionContext) => ModelRoute | Promise<ModelRoute>;
+	const usage = new CachedUsage(clock);
+	/** Each continuing session's messages: its answers and refusals, as the host keeps them. */
+	const sessions = new Map<string, AssistantMessage[]>();
 	const routes = new Map<string, Route>();
 	const { pi, handlers, commands, bus } = createRecordingPi({
 		overrides: {
@@ -277,17 +298,17 @@ async function start(
 					id: PROFILE,
 					name: "Hidden limit",
 					...(typeof strategy === "object" ? { policy: strategy } : { strategy }),
-					chain: [HIDDEN, PAID],
+					chain: members,
 				},
 			],
 		},
-		usage: new CachedUsage(clock),
+		usage,
 		virtualUsage: new VirtualUsageLedger(file, clock.now),
 		cooldowns: new AllowanceCooldown(clock.monotonicNow),
 		now: clock.now,
 	})(pi);
-	const models = [HIDDEN, PAID].map((entry) => ({ ...entry, api: "test" }) as unknown as Model<Api>);
-	const subscription = (provider: string): boolean => provider === HIDDEN.provider;
+	const models = members.map((entry) => ({ ...entry, api: "test" }) as unknown as Model<Api>);
+	const subscription = (provider: string): boolean => provider !== PAID.provider;
 	let notice = "";
 	const ctx = {
 		scopedModels: [],
@@ -330,6 +351,8 @@ async function start(
 	return {
 		clock,
 		hidden,
+		/** The measured readings a test may give a member (`CachedUsage.set`); none until it does. */
+		usage,
 		/** The ledger file, which `hiddenLimitPeer` shares. */
 		file,
 		/** What the ledger last persisted; undefined before the first write. */
@@ -355,14 +378,25 @@ async function start(
 			report({ usage: { ...fauxAssistantMessage("ok").usage, input: tokens } }),
 		/** A failure of the subscription with this error text. */
 		failed: (errorMessage: string): Promise<void> => report({ stopReason: "error", errorMessage }),
-		/** Route, serve and report one fresh prompt that costs `tokens` billable tokens when it is answered. */
-		turn: async (tokens: number): Promise<HiddenTurn> => {
+		/**
+		 * Route, serve and report one prompt that costs `tokens` billable tokens when it is answered. With no `session`
+		 * it is a new session's first prompt. With one, it is that session's next user prompt: the route sees the
+		 * session's `messages` (each answer and each refusal so far) and, once one answered, its `previous` model.
+		 */
+		turn: async (tokens: number, session?: string): Promise<HiddenTurn> => {
+			const messages = session ? (sessions.get(session) ?? []) : [];
+			const answered = [...messages]
+				.reverse()
+				.find((message) => message.stopReason !== "error" && message.stopReason !== "aborted");
 			const { model } = await route(
 				{
 					model: { provider: "router", id: PROFILE } as Model<Api>,
 					thinkingLevel: "off",
 					reason: "user",
-					messages: [],
+					messages: [...messages],
+					...(answered
+						? { previous: { model: { provider: answered.provider, id: answered.model } as Model<Api> } }
+						: {}),
 				},
 				ctx,
 			);
@@ -370,18 +404,18 @@ async function start(
 				model.provider === HIDDEN.provider
 					? hidden.admit(hidden.unit === "requests" ? 1 : tokens)
 					: { ok: true as const };
-			const answer = admission.ok
+			const reply = admission.ok
 				? fauxAssistantMessage("ok")
 				: fauxAssistantMessage([], { stopReason: "error", errorMessage: admission.refusal });
-			await on("message_end", {
-				message: {
-					...answer,
-					provider: model.provider,
-					model: model.id,
-					timestamp: clock.now(),
-					usage: { ...answer.usage, input: admission.ok ? tokens : 0 },
-				},
-			});
+			const message: AssistantMessage = {
+				...reply,
+				provider: model.provider,
+				model: model.id,
+				timestamp: clock.now(),
+				usage: { ...reply.usage, input: admission.ok ? tokens : 0 },
+			};
+			if (session) sessions.set(session, [...messages, message]);
+			await on("message_end", { message });
 			return { provider: model.provider, refused: !admission.ok };
 		},
 	};

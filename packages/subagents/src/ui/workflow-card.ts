@@ -427,9 +427,11 @@ function appendDetails(
 			}
 			lines.push(clampLine(segments, width));
 			if (flag && !inline) {
-				const note = warning ? withLeadingFlag("", flag, "", width) : flag;
-				const space = Math.min(indent, width - visibleWidth(note));
-				if (space >= 0) lines.push([{ text: " ".repeat(space) + note, color: flagColor }]);
+				const note = withLeadingFlag("", flag, "", width, { carrier: entry });
+				if (note) {
+					const space = Math.min(indent, width - visibleWidth(note));
+					lines.push([{ text: " ".repeat(space) + note, color: flagColor }]);
+				}
 			}
 		});
 	});

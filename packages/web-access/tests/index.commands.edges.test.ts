@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { beforeEach, expect, test, vi } from "vitest";
+import type { CuratorServerCallbacks, CuratorServerOptions } from "../src/curator-server.ts";
 import { freshImport, withConfig } from "./fixtures/harness.ts";
 import { makeCtx, makePi } from "./fixtures/index-harness.ts";
 
@@ -50,9 +52,9 @@ vi.mock("../src/gemini-web-config.ts", async (importOriginal) => ({
 }));
 
 interface Captured {
-	opts: any;
-	callbacks: any;
-	handle: any;
+	opts: CuratorServerOptions;
+	callbacks: CuratorServerCallbacks;
+	handle: ReturnType<typeof newHandle>;
 }
 let captured: Captured[] = [];
 
@@ -71,7 +73,7 @@ function newHandle(url = "http://127.0.0.1:9/curator") {
 beforeEach(() => {
 	captured = [];
 	h.platform.mockImplementation(() => "darwin");
-	h.startCuratorServer.mockImplementation(async (opts: any, callbacks: any) => {
+	h.startCuratorServer.mockImplementation(async (opts: CuratorServerOptions, callbacks: CuratorServerCallbacks) => {
 		const handle = newHandle();
 		captured.push({ opts, callbacks, handle });
 		return handle;
@@ -95,9 +97,9 @@ beforeEach(() => {
 
 async function setup(config: unknown = {}) {
 	const dir = withConfig(config);
-	const mod = await freshImport<any>("index.ts");
+	const mod = await freshImport<typeof import("../src/index.ts")>("index.ts");
 	const fake = makePi();
-	mod.default(fake.pi);
+	mod.default(fake.pi as unknown as ExtensionAPI);
 	return { dir, mod, fake };
 }
 
@@ -293,7 +295,7 @@ test("/websearch tolerates searches that finish after the curator was closed", a
 
 test("/websearch callbacks run before the handle is assigned", async () => {
 	const { fake } = await setup({});
-	h.startCuratorServer.mockImplementationOnce(async (opts: any, callbacks: any) => {
+	h.startCuratorServer.mockImplementationOnce(async (opts: CuratorServerOptions, callbacks: CuratorServerCallbacks) => {
 		callbacks.onProviderChange("brave");
 		callbacks.onAddSearchResults([]);
 		await callbacks.onSummarize([], new AbortController().signal).catch(() => {});
@@ -302,6 +304,96 @@ test("/websearch callbacks run before the handle is assigned", async () => {
 		return handle;
 	});
 	await fake.commands.get("websearch").handler("", makeCtx());
+});
+
+test("claimed inspector mount failures retain command error severity", async () => {
+	const { fake } = await setup({});
+	let failure: (() => void) | undefined;
+	fake.pi.events.emit = (_event: string, payload: { claim: (handle: unknown) => void }) => {
+		payload.claim({
+			update() {},
+			close() {},
+			closed: Promise.resolve(),
+			onFailure(fn: () => void) {
+				failure = fn;
+			},
+		});
+	};
+	const ctx = makeCtx({ mode: "tui" });
+	await fake.commands.get("curator").handler("unknown", ctx);
+	expect(failure).toBeTypeOf("function");
+	failure?.();
+	expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Unknown option"), "error");
+});
+
+test("curator and google reports use the inspector while retaining RPC and headless messages", async () => {
+	const { fake } = await setup({});
+	const reports: { title: string; body: string }[] = [];
+	fake.pi.events.emit = (
+		_event: string,
+		payload: { title: string; body: string; claim: (handle: unknown) => void },
+	) => {
+		reports.push(payload);
+		payload.claim({ update() {}, close() {}, closed: Promise.resolve() });
+	};
+	const tui = makeCtx({ mode: "tui" });
+	await fake.commands.get("curator").handler("unknown", tui);
+	expect(reports.at(-1)?.title).toBe("Curator error");
+	expect(reports.at(-1)?.body).toContain("Unknown option");
+	await fake.commands.get("curator").handler("on", tui);
+	expect(reports.at(-1)?.title).toBe("Curator settings");
+	expect(fake.messages).toHaveLength(0);
+	const failedModel = makeCtx({ mode: "tui" });
+	Object.defineProperty(failedModel, "model", {
+		get: () => {
+			throw new Error("model lookup failed");
+		},
+	});
+	await fake.commands.get("websearch").handler("a", failedModel);
+	expect(reports.at(-1)?.body).toContain("Failed to load web search config");
+	h.startCuratorServer.mockRejectedValueOnce(new Error("port busy"));
+	await fake.commands.get("websearch").handler("a", tui);
+	expect(reports.at(-1)?.body).toContain("Failed to open curator");
+	const core = await import("../src/web-tool-core.ts");
+	vi.spyOn(core, "parseConfigRoot").mockImplementationOnce(() => {
+		throw new Error("save failed");
+	});
+	await fake.commands.get("curator").handler("on", tui);
+	expect(reports.at(-1)?.body).toContain("Failed to save config");
+	h.cookieAccess.mockReturnValue(false);
+	await fake.commands.get("google-account").handler("", tui);
+	expect(reports.at(-1)?.body).toContain("cookie access is disabled");
+	expect(sent(fake).display).toBe(true);
+	expect(fake.messages.at(-1)?.options.triggerTurn).toBe(true);
+	h.cookieAccess.mockReturnValue(true);
+	await fake.commands.get("google-account").handler("", tui);
+	expect(reports.at(-1)?.body).toContain("Gemini Web is unavailable");
+	expect(sent(fake).display).toBe(true);
+	expect(fake.messages.at(-1)?.options.triggerTurn).toBe(true);
+	h.isGeminiWebAvailable.mockResolvedValue({ cookie: "x" });
+	h.getActiveGoogleEmail.mockResolvedValue("me@example.test");
+	await fake.commands.get("google-account").handler("", tui);
+	expect(reports.at(-1)?.body).toBe("Active Google account: me@example.test");
+	expect(sent(fake)).toMatchObject({
+		customType: "google-account",
+		display: true,
+		details: { available: true, email: "me@example.test" },
+	});
+	expect(fake.messages.at(-1)?.options.triggerTurn).toBe(true);
+	for (const mode of ["rpc", "print", "json"]) {
+		const ctx = makeCtx({ mode, hasUI: mode === "rpc" });
+		await fake.commands.get("google-account").handler("", ctx);
+		expect(sent(fake)).toMatchObject({ customType: "google-account", display: true });
+		await fake.commands.get("curator").handler("off", ctx);
+		expect(sent(fake)).toMatchObject({ customType: "curator-config", display: true });
+		await fake.commands.get("curator").handler("unknown", ctx);
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Unknown option"), "error");
+	}
+	const unclaimed = await setup({});
+	const unclaimedTui = makeCtx({ mode: "tui", hasUI: true });
+	await unclaimed.fake.commands.get("curator").handler("off", unclaimedTui);
+	expect(unclaimedTui.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Curator disabled"), "info");
+	expect(unclaimed.fake.messages).toHaveLength(0);
 });
 
 test("/google-account reports each Gemini Web state", async () => {
@@ -355,15 +447,39 @@ const searchEntry = (id: string, queries: number, timestamp = iso()) => ({
 		})),
 	},
 });
-const fetchEntry = (id: string, urls: any[], timestamp = iso()) => ({
+const fetchEntry = (id: string, urls: Record<string, unknown>[], timestamp = iso()) => ({
 	type: "custom",
 	customType: "web-search-results",
 	data: { id, type: "fetch", timestamp, urls },
 });
-const metaEntry = (id: string, urlMetadata: any[], timestamp = iso()) => ({
+const metaEntry = (id: string, urlMetadata: Record<string, unknown>[], timestamp = iso()) => ({
 	type: "custom",
 	customType: "web-search-results",
 	data: { id, type: "fetch", timestamp, urlMetadata },
+});
+
+interface InspectorOpenPayload {
+	title: string;
+	body: string;
+	claim: (handle: { update(): void; close(): void; closed: Promise<void> }) => void;
+}
+
+test("/search opens a claimed inspector for an empty report", async () => {
+	const { fake } = await setup();
+	const cmd = fake.commands.get("search");
+	assert.ok(cmd);
+	let report: InspectorOpenPayload | undefined;
+	fake.pi.events = {
+		emit: (_event: string, value: InspectorOpenPayload) => {
+			report = value;
+			value.claim({ update() {}, close() {}, closed: Promise.resolve() });
+		},
+	};
+	const ctx = makeCtx({ mode: "tui", sessionManager: { getBranch: () => [], getSessionId: () => "test" } });
+	await cmd.handler("", ctx);
+	expect(report?.title).toBe("Stored Search Results");
+	expect(report?.body).toBe("No stored search results");
+	expect(ctx.ui.notify).not.toHaveBeenCalled();
 });
 
 test("/search lists, views and deletes the results this session owns", async () => {
@@ -402,24 +518,38 @@ test("/search lists, views and deletes the results this session owns", async () 
 		select.mockImplementationOnce(async () => action);
 		await command.handler("", ctx);
 	};
+	const notify = ctx.ui.notify as ReturnType<typeof vi.fn>;
+	const lastNotify = () => String(notify.mock.calls.at(-1)?.[0] ?? "");
 	await pick("sea111", "View details");
-	let info = (ctx.ui.notify as any).mock.calls.at(-1)[0];
+	let info = lastNotify();
 	assert.match(info, /Queries:/);
 	assert.match(info, /and 2 more/);
+	let detail: { title: string; body: string } | undefined;
+	fake.pi.events.emit = (
+		_event: string,
+		payload: { title: string; body: string; claim: (handle: unknown) => void },
+	) => {
+		detail = payload;
+		payload.claim({ update() {}, close() {}, closed: Promise.resolve() });
+	};
+	await pick("sea111", "View details");
+	assert.equal(detail?.title, "Search result details");
+	assert.match(detail?.body ?? "", /Queries:/);
+	fake.pi.events.emit = () => {};
 	await pick("sea222", "View details");
-	info = (ctx.ui.notify as any).mock.calls.at(-1)[0];
+	info = lastNotify();
 	assert.match(info, /Type: search/);
 	await pick("fet111", "View details");
-	info = (ctx.ui.notify as any).mock.calls.at(-1)[0];
+	info = lastNotify();
 	assert.match(info, /URLs:/);
 	assert.match(info, /\.\.\./);
 	assert.match(info, /\(boom\)/);
 	assert.match(info, /12 chars/);
 	assert.match(info, /and 2 more/);
 	await pick("met111", "View details");
-	assert.match((ctx.ui.notify as any).mock.calls.at(-1)[0], /77 chars/);
+	assert.match(lastNotify(), /77 chars/);
 	await pick("res111", "View details");
-	assert.match((ctx.ui.notify as any).mock.calls.at(-1)[0], /Type: research/);
+	assert.match(lastNotify(), /Type: research/);
 	let options: string[] = [];
 	select.mockReset();
 	select.mockImplementationOnce(async (_title: string, opts: string[]) => {
@@ -440,7 +570,7 @@ test("/search lists, views and deletes the results this session owns", async () 
 	assert.ok(options.some((o) => /research - 2h ago/.test(o)));
 
 	// A choice that is empty, malformed or unknown does nothing; so does an unknown action.
-	const calls = () => (ctx.ui.notify as any).mock.calls.length;
+	const calls = () => notify.mock.calls.length;
 	const before = calls();
 	select.mockReset();
 	select.mockResolvedValueOnce("garbage");

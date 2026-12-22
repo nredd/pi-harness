@@ -31,6 +31,7 @@ import { getAgentConfig } from "./agent-types.ts";
 import { type BackgroundWake, createBackgroundWake } from "./background-wake.ts";
 import { shutdownChildSession } from "./child-shutdown.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
+import { emitDiagnostic } from "./diagnostics.ts";
 import { errorMessage } from "./error-message.ts";
 import { assignHandle, handleBase } from "./mention.ts";
 import type { ModelCallEvent } from "./model-call.ts";
@@ -65,6 +66,7 @@ import {
 } from "./process-budget.ts";
 import { describeBlock } from "./quota-admission.ts";
 import { assertValidRequiredTools } from "./required-tools-input.ts";
+import { rowlessMarker } from "./saved-agent-record.ts";
 import { isStaleCtxError } from "./stale-ctx.ts";
 import { readChildDeferredTodos } from "./status-note.ts";
 import type {
@@ -74,6 +76,7 @@ import type {
 	IsolationMode,
 	MentionResolution,
 	Pool,
+	RowlessMarker,
 	SubagentType,
 	ThinkingLevel,
 } from "./types.ts";
@@ -211,7 +214,7 @@ function retentionMs(name: string, fallbackMs: number): number {
 	if (!raw) return fallbackMs;
 	const minutes = Number(raw);
 	if (!Number.isFinite(minutes) || minutes < 0) {
-		console.warn(`[pi-subagents] ignoring ${name}="${raw}": expected minutes >= 0`);
+		emitDiagnostic(`ignoring ${name}="${raw}": expected minutes >= 0`);
 		return fallbackMs;
 	}
 	return minutes * 60_000;
@@ -236,8 +239,10 @@ export function markConsumed(record: Pick<AgentRecord, "resultConsumed" | "consu
  * What survives a record's eviction, so a later `get_subagent_result` or steer
  * can say what became of the agent instead of "not found".
  */
-export interface EvictedNote {
+export interface EvictedNote extends RowlessMarker {
 	id: string;
+	/** The Agent tool call that launched this particular run, when available. */
+	toolCallId?: string;
 	type: SubagentType;
 	description: string;
 	status: AgentRecord["status"];
@@ -476,6 +481,8 @@ interface SpawnArgs {
 }
 
 interface SpawnOptions {
+	/** The Agent tool call launching this run, set with the record so a refused launch never names it. */
+	toolCallId?: string;
 	/** Home inherited by nested callers; the manager's home is the default. */
 	homeDir?: string;
 	description: string;
@@ -637,6 +644,13 @@ interface SpawnOptions {
 
 interface ResumeOptions {
 	/**
+	 * The Agent tool call launching this run. Assigned only once the resume is
+	 * admitted, so a refused one leaves the previous run's id intact. Passing
+	 * `null` clears it (a mention-resume has no call); `undefined` or omission
+	 * keeps the current id.
+	 */
+	toolCallId?: string | null;
+	/**
 	 * Run the resumed turn detached in the background: return immediately with
 	 * the record still "running" (or "queued" at the concurrency limit) and
 	 * notify on completion via onComplete, exactly like a background spawn.
@@ -702,7 +716,10 @@ function guardObserver<A extends unknown[]>(
 		} catch (error) {
 			if (isStaleCtxError(error) || logged) return;
 			logged = true;
-			console.error(`pi-subagents: ${name} observer failed; further failures are not logged`, error);
+			emitDiagnostic(`${name} observer failed; further failures are not logged: ${errorMessage(error)}`, {
+				level: "error",
+				dedupe: false,
+			});
 		}
 	};
 }
@@ -981,6 +998,7 @@ export class AgentManager {
 			// only filter excludes only explicit `false`, so undefined agents — which
 			// have no inline surface — stay visible instead of vanishing.
 			isBackground: options.isBackground,
+			toolCallId: options.toolCallId,
 			// Whether anyone is awaiting this agent is a property of the agent, not
 			// of the call that made it — and both settle paths need it long after
 			// `options` has stopped being the interesting object.
@@ -1857,7 +1875,6 @@ export class AgentManager {
 		// Decided per run: a resume after the parent left Plan gets its full surface back.
 		// `spawn` sets `planQuery` on every record this manager holds.
 		this.decidePlanGate(record, record.planQuery!);
-
 		// Background resume: settle asynchronously and notify on completion exactly
 		// like a background spawn, returning immediately with the record still
 		// "running" — or "queued" when at the concurrency limit. Previously
@@ -1869,6 +1886,7 @@ export class AgentManager {
 			// before anything mutates the record, so a refusal leaves it untouched.
 			const pool: Pool | undefined = occupiesPoolSlot({ ...record, isBackground: true }) ? "background" : undefined;
 			const lease = this.admit(record, pool);
+			if (options?.toolCallId !== undefined) record.toolCallId = options.toolCallId ?? undefined;
 			record.runId = randomUUID();
 
 			record.isBackground = true;
@@ -1929,6 +1947,7 @@ export class AgentManager {
 		// its limit; the caller's signal (or `/agents` stop) releases the wait.
 		// No pool: the foreground pool does not cover resumes (see the README).
 		const lease = this.admit(record, undefined);
+		if (options?.toolCallId !== undefined) record.toolCallId = options.toolCallId ?? undefined;
 		record.runId = randomUUID();
 		record.ranThisRun = false;
 		record.noticeDelivered = undefined;
@@ -2482,6 +2501,8 @@ export class AgentManager {
 			type: record.type,
 			description: record.description,
 			status: record.status,
+			toolCallId: record.toolCallId,
+			...rowlessMarker(record.toolCallId),
 			evictedAfterMin: Math.max(0, Math.round((this.clock.now() - record.completedAt) / 60_000)),
 			transcript,
 			...(record.result !== undefined ? { result: capRetained(record.result, transcript) } : {}),

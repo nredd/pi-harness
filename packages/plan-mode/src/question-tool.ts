@@ -382,6 +382,22 @@ function questionRowState(context?: ToolRenderContext): PlanQuestionRowState | u
 	return planRowState<PlanQuestionRowState>(QUESTION_ROW_STATE, context);
 }
 
+/** True only when `plan_mode_question` is a quiet, settled row (not pending user input, expanded, error, or export). */
+export function isQuietPlanQuestionJoinable(context: {
+	isError: boolean;
+	isPartial?: boolean;
+	expanded?: boolean;
+	result?: unknown;
+	state?: unknown;
+}): boolean {
+	const rowState =
+		typeof context.state === "object" && context.state !== null
+			? (context.state as Record<symbol, PlanQuestionRowState | undefined>)[QUESTION_ROW_STATE]
+			: undefined;
+	if (!isQuietPlanRow(Boolean(context.expanded), Boolean(rowState?.exportSnapshot), context)) return false;
+	return context.isPartial !== true && context.result !== undefined;
+}
+
 function questionCallHeaders(args: unknown): string {
 	const questions = isRecord(args) && Array.isArray(args.questions) ? args.questions : [];
 	return questions

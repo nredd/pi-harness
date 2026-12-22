@@ -1,11 +1,11 @@
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
-import type { NotificationDetails } from "../../src/types.ts";
+import type { NotificationViewDetails } from "../../src/types.ts";
 import { groupSummary, renderNotification } from "../../src/ui/notification-view.ts";
 
 const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
 
-function details(over: Partial<NotificationDetails> = {}): NotificationDetails {
+function details(over: Partial<NotificationViewDetails> = {}): NotificationViewDetails {
 	return {
 		id: "a1",
 		description: "audit the RPC path",
@@ -20,7 +20,7 @@ function details(over: Partial<NotificationDetails> = {}): NotificationDetails {
 	};
 }
 
-const render = (d: NotificationDetails, expanded: boolean, showCost = true, width = 120) =>
+const render = (d: NotificationViewDetails, expanded: boolean, showCost = true, width = 120) =>
 	renderNotification(d, expanded, theme, showCost).render(width);
 
 describe("collapsed notice", () => {
@@ -64,6 +64,27 @@ describe("collapsed notice", () => {
 		const members = [details({ description: "a" }), { ...stopped, description: "b" }];
 		expect(groupSummary(members, theme)).toBe("2 agents finished · ✓ a, ■ b");
 		expect(groupSummary(members, colored)).toContain("dim:■ b");
+	});
+
+	it("names who stopped the agent (user vs parent via stop_subagent) and drops the stopper before the name at narrow widths", () => {
+		const userStop = details({ status: "stopped", description: "scan repo" });
+		const parentStop = details({ status: "stopped", stoppedBy: "parent", description: "scan repo" });
+
+		expect(render(userStop, false)[0]).toBe(
+			"■ scan repo · stopped by user · 12 tools · 33.8k tokens · ~$0.0042 · 41.2s",
+		);
+		expect(render(parentStop, false)[0]).toBe(
+			"■ scan repo · stopped by parent (stop_subagent) · 12 tools · 33.8k tokens · ~$0.0042 · 41.2s",
+		);
+		expect(render(userStop, true)[1]).toContain("stopped by user");
+		expect(render(parentStop, true)[1]).toContain("stopped by parent (stop_subagent)");
+
+		// Too narrow for the stopper, wide enough for the whole name: stopper drops whole before the name is cut.
+		const narrowUser = stripTerminalSequences(render(userStop, false, true, 20)[0]!);
+		expect(narrowUser).toBe("■ scan repo");
+		const narrowParent = stripTerminalSequences(render(parentStop, false, true, 30)[0]!);
+		expect(narrowParent).toBe("■ scan repo");
+		expect(visibleWidth(narrowParent)).toBeLessThanOrEqual(30);
 	});
 
 	it("drops cost unless asked, and zero parts always", () => {

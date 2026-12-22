@@ -14,6 +14,7 @@ import { isChildSession, registerChildIdentity, registerParentTool } from "../ch
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import type { KitConfig } from "../config.ts";
 import { WITHHELD_TOOLS_CHANNEL, type WithheldToolsQuery } from "../contracts.ts";
+import { report, reportDiagnostic } from "../report.ts";
 import { coordination, planModeActive, planModeEnteredSince, watchQuota, watchStops } from "../shared.ts";
 import { SubagentTracker } from "../subagent-tracker.ts";
 import {
@@ -113,6 +114,18 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		const has = active.includes(GOAL_TOOL);
 		if (want && !has) pi.setActiveTools([...active, GOAL_TOOL]);
 		else if (!want && has) pi.setActiveTools(active.filter((name) => name !== GOAL_TOOL));
+	};
+
+	/** Respect the session's tool allowlist, but warn if `goal_update` cannot be activated. */
+	const warnMissingTool = (ctx: ExtensionContext): void => {
+		if (pi.getActiveTools().includes(GOAL_TOOL)) return;
+		reportDiagnostic(
+			pi,
+			ctx,
+			"Goal",
+			"goal_update is excluded by the session tool allowlist; the model cannot call it to mark this goal complete or blocked",
+			"warning",
+		);
 	};
 
 	const syncUi = (ctx: ExtensionContext): void => {
@@ -321,7 +334,8 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 				if (command.kind === "error") return ctx.ui.notify(command.message, "error");
 				if (command.kind === "status") {
 					const waiting = tracker.busy() > 0 ? `\nwaiting on ${tracker.busy()} subagent(s)` : "";
-					return ctx.ui.notify(describeGoal(goal) + waiting, "info");
+					report(pi, ctx, "Goal", describeGoal(goal) + waiting);
+					return;
 				}
 				if (command.kind === "clear") {
 					if (goal) commit(ctx, undefined);
@@ -351,11 +365,13 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 					const result = resumeGoal(goal);
 					if (!result.ok) return ctx.ui.notify(result.error, "error");
 					commit(ctx, result.goal);
+					warnMissingTool(ctx);
 					kickoff(ctx, kickoffPrompt(result.goal, true));
 					return;
 				}
 				const started = newGoal(command.objective, command.maxTurns, command.maxTokens);
 				commit(ctx, started);
+				warnMissingTool(ctx);
 				kickoff(ctx, kickoffPrompt(started, false));
 			},
 		});

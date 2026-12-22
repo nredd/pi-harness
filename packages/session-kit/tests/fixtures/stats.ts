@@ -111,7 +111,7 @@ export function hourly(now: number) {
 
 /** Start the real stats command on a full interactive host. */
 export async function start(fixture: TerminalFixture, columns = 120, rows = columns === 320 ? 60 : 40): Promise<void> {
-	await fixture.startTerminal(configFor("stats"), { columns, rows });
+	await fixture.startTerminal(configFor("stats", "inspector"), { columns, rows });
 }
 
 /** Title first, help last, every row within terminal cell bounds, footer fully covered. */

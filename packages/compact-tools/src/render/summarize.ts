@@ -579,6 +579,17 @@ function codemodeStats(details: Record<string, unknown>, running: boolean): stri
 	return failed > 0 ? `${base} · ${capCount(failed)} failed` : base;
 }
 
+const VALIDATION_HEADING_RE = /^Validation failed for tool "([^"]+)":$/;
+
+function validationErrorPreview(lines: readonly string[]): string | undefined {
+	const first = lines[0];
+	const match = first ? VALIDATION_HEADING_RE.exec(first.trim()) : null;
+	if (!match) return undefined;
+	const detail = lines[1]?.trim().replace(/^-\s+/, "").trim();
+	if (!detail || /^Received arguments:?$/i.test(detail)) return undefined;
+	return `${match[1]}: ${detail}`;
+}
+
 function codemodePreviewLines(lines: readonly string[]): readonly string[] {
 	let index = 0;
 	if (index < lines.length && /^Script (?:completed|failed)\b/.test(lines[index] as string)) index++;
@@ -938,7 +949,8 @@ export function buildSummary(input: SummarizeInput): Summary {
 
 	if (state.isError && result) {
 		const errorLines = toolName === "codemode" ? codemodePreviewLines(lines) : lines;
-		preview = errorLines[0] ?? lines[0] ?? text.split(/\r?\n/).find(Boolean) ?? "failed";
+		preview =
+			validationErrorPreview(errorLines) ?? errorLines[0] ?? lines[0] ?? text.split(/\r?\n/).find(Boolean) ?? "failed";
 		previewKind = "error";
 		if (toolName === "bash" || toolName === "powershell") {
 			const code = parseExitCode(statsSource.text);

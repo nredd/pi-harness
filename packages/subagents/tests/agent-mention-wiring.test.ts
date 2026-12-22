@@ -1476,6 +1476,23 @@ describe("resuming an evicted agent by name", () => {
 			);
 		});
 
+		it("retains the Agent row identity when a reopened run is evicted", async () => {
+			const { pi, tools } = boot();
+			finishedRun(fakeSession());
+			const id = await spawnBackground(tools);
+			await flush();
+			await evict(id);
+			await resume(tools, id);
+			await flush();
+			const next = lastAgentId();
+			await evict(next);
+			const saved = vi
+				.mocked(pi.appendEntry)
+				.mock.calls.filter(([type]: unknown[]) => type === "subagents:record")
+				.at(-1)?.[1];
+			expect(saved).toMatchObject({ id: next, toolCallId: "tc-resume" });
+		});
+
 		it("reopens once when the same evicted id is resumed twice in one turn", async () => {
 			// Two reopens would be two agents appending to one session file, both holding the handle.
 			const { tools } = boot();

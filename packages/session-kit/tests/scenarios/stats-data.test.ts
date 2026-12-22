@@ -29,13 +29,15 @@ it("stats reopening uses versioned cache with unchanged totals", async () => {
 	await fixture.close();
 });
 
-it("empty history notifies without overlay", async () => {
+it("empty history reports in the inspector, not the transcript", async () => {
 	fixture = new TerminalFixture();
 	await start(fixture);
 	const host = fixture.requireHost();
 	await host.harness.session.prompt("/stats");
 	await host.settle();
 	expect(host.viewport().join("\n")).toContain("/stats: no usage recorded yet");
+	await fixture.close("\x1b");
+	expect(host.viewport().join("\n")).not.toContain("no usage recorded yet");
 	footer(fixture);
 });
 
@@ -67,6 +69,9 @@ it("corrupt import retains remote totals and fresh local usage", async () => {
 	);
 	await start(fixture, 160, 50);
 	await fixture.open("/stats");
+	// Damage warnings come first in the transient inspector, then the overlay opens.
+	expect(fixture.requireHost().viewport().join("\n")).toContain("Incomplete snapshot");
+	await fixture.key("\x1b");
 	const shown = layout(fixture);
 	expect(shown).toMatch(/Total tokens +676\b/);
 	expect(shown).toMatch(/incomplete/i);

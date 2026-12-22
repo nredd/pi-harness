@@ -29,6 +29,7 @@ import registerSteps, {
 	TOOL_NAME,
 	UI_OPEN_EVENT,
 } from "../src/index.ts";
+import { openInspector } from "../src/inspector-client.ts";
 
 type EventListener = (data: unknown) => void;
 type HookHandler = (event: unknown, ctx: unknown) => unknown;
@@ -223,10 +224,14 @@ describe("registerSteps extension", () => {
 		registerSteps(mock.pi);
 
 		const headless = makeCtx("s-headless", { hasUI: false });
-		await mock.commands.get(COMMAND_NAME)!.handler("", headless);
-		expect(headless.notifications).toEqual([
-			{ message: "Steps command requires an interactive session.", type: "error" },
-		]);
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			await mock.commands.get(COMMAND_NAME)!.handler("", headless);
+			expect(stderr).toHaveBeenCalledWith("Steps command requires an interactive session.\n");
+			expect(headless.notifications).toEqual([]);
+		} finally {
+			stderr.mockRestore();
+		}
 
 		const ctx = makeCtx("s1");
 		mock.fireHook("session_start", { reason: "startup" }, ctx);
@@ -239,17 +244,55 @@ describe("registerSteps extension", () => {
 		await mock.commands.get(COMMAND_ALIAS)!.handler("", ctx);
 		expect(ctx.notifications.at(-1)?.message).toContain("● Verify (in_progress)");
 
-		// When a UI listener claims pi-harness:ui:v1:open, /steps skips ctx.ui.notify fallback
+		// When a UI listener claims pi-harness:ui:v1:open, /steps skips both inspector and ctx.ui.notify fallback
 		const openEvents: { version: number; sessionId: string; target: string }[] = [];
+		const inspectorEvents: unknown[] = [];
 		mock.busOn(UI_OPEN_EVENT, (data) => {
 			const payload = data as { version: number; sessionId: string; target: string; handled: () => void };
 			openEvents.push({ version: payload.version, sessionId: payload.sessionId, target: payload.target });
 			payload.handled();
 		});
+		mock.busOn("pi-harness:inspector:v1:open", (data) => {
+			inspectorEvents.push(data);
+		});
 		const notifyCountBefore = ctx.notifications.length;
 		await mock.commands.get(COMMAND_NAME)!.handler("", ctx);
 		expect(openEvents).toEqual([{ version: 1, sessionId: "s1", target: "steps" }]);
+		expect(inspectorEvents).toHaveLength(0);
 		expect(ctx.notifications).toHaveLength(notifyCountBefore);
+	});
+
+	it("does not request inspectors without UI or in RPC mode", () => {
+		const mock = createMockPi();
+		const report = { title: "Long report", body: "line\n".repeat(200) };
+		const claimed: unknown[] = [];
+		mock.busOn("pi-harness:inspector:v1:open", (data) => {
+			claimed.push(data);
+			(data as { claim: (handle: unknown) => void }).claim({
+				update: () => {},
+				close: () => {},
+				closed: Promise.resolve(),
+			});
+		});
+		expect(openInspector(mock.pi, { hasUI: false } as never, report)).toBeUndefined();
+		expect(openInspector(mock.pi, { hasUI: true, mode: "rpc" } as never, report)).toBeUndefined();
+		expect(claimed).toHaveLength(0);
+	});
+
+	it("opens an inspector for the unclaimed checklist without painting a notification", async () => {
+		const mock = createMockPi();
+		registerSteps(mock.pi);
+		const ctx = makeCtx("inspector");
+		const reports: { title: string; body: string }[] = [];
+		mock.busOn("pi-harness:inspector:v1:open", (data) => {
+			const request = data as { title: string; body: string; claim: (handle: unknown) => void };
+			reports.push({ title: request.title, body: request.body });
+			request.claim({ update: () => {}, close: () => {}, closed: Promise.resolve() });
+			request.claim({ update: () => {}, close: () => {}, closed: Promise.resolve() });
+		});
+		await mock.commands.get(COMMAND_NAME)!.handler("", ctx);
+		expect(reports).toEqual([{ title: "Steps checklist", body: "No active steps." }]);
+		expect(ctx.notifications).toHaveLength(0);
 	});
 
 	it("answers pi-harness:steps:v1:query synchronously for active and explicit sessions", async () => {

@@ -1,7 +1,11 @@
+import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { nextEvent } from "@nredd/pi-test-lib/faux";
-import { fauxAssistantMessage, type Harness } from "@nredd/pi-test-lib/harness";
-import { afterEach, describe, expect, it } from "vitest";
+import { createTestUiContext, fauxAssistantMessage, type Harness } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createSessionKit } from "../../src/index.ts";
+import { INSPECTOR_OPEN_EVENT, type InspectorOpenPayload } from "../../src/inspector-client.ts";
 import { configFor, heldResponse, ScenarioFixture, spoken, tick } from "../fixtures/session.ts";
 
 describe("loops through a real session", () => {
@@ -81,5 +85,121 @@ describe("loops through a real session", () => {
 		expect(harness.getPendingResponseCount()).toBe(1);
 		await harness.session.prompt("/loop list");
 		expect(notices.at(-1)).toBe("no loops");
+	});
+
+	it("reports a visible diagnostic and stops all loops when tick throws in TUI, RPC and print modes", async () => {
+		fixture = new ScenarioFixture();
+		clock = new FakeClock();
+		const secretPrompt = "secret-loop-prompt-body";
+
+		const failOnTick = (tickClock: FakeClock): ExtensionFactory => {
+			return (pi) => {
+				const orig = pi.sendUserMessage.bind(pi);
+				let armed = false;
+				pi.on("before_agent_start", () => {
+					armed = true;
+				});
+				pi.sendUserMessage = (...args) => {
+					if (armed) throw new Error("session transport closed");
+					return orig(...args);
+				};
+				createSessionKit({
+					config: configFor("loop"),
+					agentDir: fixture.agentDir,
+					clock: tickClock,
+				})(pi);
+			};
+		};
+
+		const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			// 1. Real interactive TUI (notify fallback when inspector is not enabled)
+			const tuiClock = new FakeClock();
+			const tui = await createInteractiveHarness({
+				cwd: fixture.root,
+				extensionFactories: [failOnTick(tuiClock)],
+			});
+			try {
+				await tui.submit(`/loop 30s ${secretPrompt} --max 2`);
+				tui.harness.setResponses([() => fauxAssistantMessage("armed")]);
+				await tui.submit("arm");
+				tuiClock.advance(30_000);
+				await tui.settle();
+				const view = tui.viewport().join("\n");
+				expect(view).toContain("loops stopped: session transport closed");
+				expect(view).not.toContain(secretPrompt);
+				expect(stderrSpy).not.toHaveBeenCalled();
+				expect(tuiClock.pending).toBe(0);
+				await tui.submit("/loop list");
+				expect(tui.viewport().join("\n")).toContain("no loops");
+			} finally {
+				await tui.dispose();
+			}
+
+			// 2. Real stock host bound in TUI mode with inspector claiming the diagnostic
+			const inspectorClock = new FakeClock();
+			const opened: Array<{ title: string; body: string }> = [];
+			const claimInspector: ExtensionFactory = (pi) => {
+				pi.events.on(INSPECTOR_OPEN_EVENT, (raw) => {
+					const payload = raw as InspectorOpenPayload;
+					opened.push({ title: payload.title, body: payload.body });
+					payload.claim({ update() {}, close() {}, closed: Promise.resolve() });
+				});
+			};
+			const tuiInspectorHarness = await fixture.start(configFor(), {
+				extra: [claimInspector, failOnTick(inspectorClock)],
+			});
+			await tuiInspectorHarness.session.bindExtensions({ mode: "tui", uiContext: createTestUiContext() });
+			await tuiInspectorHarness.session.prompt(`/loop 30s ${secretPrompt} --max 2`);
+			tuiInspectorHarness.setResponses([() => fauxAssistantMessage("armed")]);
+			await tuiInspectorHarness.session.prompt("arm");
+			inspectorClock.advance(30_000);
+			expect(opened).toEqual([{ title: "Loops", body: "loops stopped: session transport closed" }]);
+			expect(inspectorClock.pending).toBe(0);
+			expect(stderrSpy).not.toHaveBeenCalled();
+
+			// 3. Real stock host bound in RPC mode -> ui.notify receives error diagnostic, zero stderr
+			const rpcClock = new FakeClock();
+			const rpcNotices: Array<{ text: string; level?: string }> = [];
+			const rpcHarness = await fixture.start(configFor(), {
+				extra: [failOnTick(rpcClock)],
+			});
+			await rpcHarness.session.bindExtensions({
+				mode: "rpc",
+				uiContext: createTestUiContext({ notify: (text, level) => rpcNotices.push({ text, level }) }),
+			});
+			await rpcHarness.session.prompt(`/loop 30s ${secretPrompt} --max 2`);
+			rpcHarness.setResponses([() => fauxAssistantMessage("armed")]);
+			await rpcHarness.session.prompt("arm");
+			rpcClock.advance(30_000);
+			expect(rpcNotices.at(-1)).toEqual({ text: "loops stopped: session transport closed", level: "error" });
+			expect(rpcNotices.at(-1)?.text).not.toContain(secretPrompt);
+			expect(rpcClock.pending).toBe(0);
+			expect(stderrSpy).not.toHaveBeenCalled();
+
+			// 4. Real stock host bound in print mode -> diagnostic written to stderr, not stdout or notify
+			const printClock = new FakeClock();
+			const printNotices: Array<{ text: string; level?: string }> = [];
+			const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+			try {
+				const printHarness = await fixture.start(configFor(), {
+					extra: [failOnTick(printClock)],
+					ui: { notify: (text, level) => printNotices.push({ text, level }) },
+				});
+				await printHarness.session.prompt(`/loop 30s ${secretPrompt} --max 2`);
+				printHarness.setResponses([() => fauxAssistantMessage("armed")]);
+				await printHarness.session.prompt("arm");
+				printNotices.length = 0;
+				printClock.advance(30_000);
+				expect(stderrSpy).toHaveBeenCalledWith("loops stopped: session transport closed\n");
+				expect(stdoutSpy).not.toHaveBeenCalled();
+				expect(printNotices).toEqual([]);
+				expect(printClock.pending).toBe(0);
+			} finally {
+				stdoutSpy.mockRestore();
+			}
+		} finally {
+			stderrSpy.mockRestore();
+		}
 	});
 });

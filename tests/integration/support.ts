@@ -1,0 +1,139 @@
+/** Self-contained multi-package integration stack using only public test-lib helpers and package sources. */
+import { join } from "node:path";
+import type { ExtensionContext, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { FakeClock } from "@nredd/pi-test-lib/clock";
+import { configureFauxModels } from "@nredd/pi-test-lib/faux-models";
+import { type FauxProviderRegistration, registerFauxProvider } from "@nredd/pi-test-lib/harness";
+import { isolatedHomeEnv } from "@nredd/pi-test-lib/isolated-home";
+import { freezeNativeTimers } from "@nredd/pi-test-lib/native-timers";
+import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
+import type { Profile } from "../../packages/subscription-router/src/config.ts";
+import { ProviderDenialLatch } from "../../packages/subscription-router/src/exhaustion.ts";
+import { createSubscriptionRouter } from "../../packages/subscription-router/src/index.ts";
+import {
+	type UsageGetOptions,
+	UsageService,
+	type UsageSnapshot,
+} from "../../packages/subscription-router/src/usage.ts";
+
+export { deferred } from "@nredd/pi-test-lib/deferred";
+export { toolCall as tool } from "@nredd/pi-test-lib/faux";
+
+class StackUsage extends UsageService {
+	readonly snapshots = new Map<string, UsageSnapshot>();
+
+	constructor(readonly clock: FakeClock) {
+		super({
+			now: () => clock.now(),
+			fetch: async () => {
+				throw new Error("No network in integration stack");
+			},
+			getAccessToken: async () => {
+				throw new Error("No credentials in integration stack");
+			},
+		});
+	}
+
+	set(provider: string, usedPercent: number): void {
+		this.snapshots.set(provider, {
+			provider,
+			status: "available",
+			windows: [
+				{
+					name: "weekly",
+					usedPercent,
+					scope: "provider",
+					resetAt: this.clock.now() + 3_600_000,
+					durationMs: 3_600_000,
+				},
+			],
+			retrievedAt: this.clock.now(),
+			expiresAt: this.clock.now() + 3_600_000,
+		});
+	}
+
+	override peek(provider: string): UsageSnapshot | undefined {
+		return this.snapshots.get(provider);
+	}
+
+	override async get(_ctx: ExtensionContext, provider: string, _options: UsageGetOptions = {}): Promise<UsageSnapshot> {
+		const snapshot = this.peek(provider);
+		if (!snapshot) throw new Error(`Missing usage for '${provider}'`);
+		return { ...snapshot, retrievedAt: this.clock.now() };
+	}
+}
+
+function isolateHome() {
+	const { dir: root, remove } = makeOwnedTempDir("pi-integration-");
+	const env = isolatedHomeEnv(root);
+	env.PI_CODING_AGENT_DIR = join(root, "agent");
+	env.PI_SUBAGENTS_CONFIG_DIR = join(root, "agent");
+	const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+	Object.assign(process.env, env);
+	return {
+		root,
+		cleanup() {
+			for (const [k, v] of Object.entries(saved)) {
+				if (v === undefined) delete process.env[k];
+				else process.env[k] = v;
+			}
+			remove();
+		},
+	};
+}
+
+export class IntegrationStack {
+	private readonly restoreTimers = freezeNativeTimers();
+	readonly clock = new FakeClock();
+	readonly usage = new StackUsage(this.clock);
+	readonly tracker = new ProviderDenialLatch();
+	private readonly physical: FauxProviderRegistration[] = [];
+	private readonly main = registerFauxProvider();
+	private clearBridge: (() => void) | undefined;
+
+	private constructor(readonly home: ReturnType<typeof isolateHome>) {}
+
+	static async create(): Promise<IntegrationStack> {
+		return new IntegrationStack(isolateHome());
+	}
+
+	registerPhysical(chain: Profile["chain"], usedPercent = 0): FauxProviderRegistration[] {
+		return chain.map(({ provider, id }) => {
+			this.usage.set(provider, usedPercent);
+			const registration = registerFauxProvider({ provider, models: [{ id }] });
+			this.physical.push(registration);
+			return registration;
+		});
+	}
+
+	prepareModels() {
+		const configured = configureFauxModels([this.main, ...this.physical], join(this.home.root, "agent"));
+		this.clearBridge = configured.clearBridge;
+		return { modelsJson: configured.modelsJson, fauxProvider: this.main, withConfiguredAuth: false };
+	}
+
+	async subagents(): Promise<ExtensionFactory> {
+		const { createSubagentsExtension } = await import("../../packages/subagents/src/index.ts");
+		return createSubagentsExtension({ clock: this.clock });
+	}
+
+	router(chain: Profile["chain"], extra: Partial<Profile> = {}): ExtensionFactory {
+		return createSubscriptionRouter({
+			config: { ok: true, profiles: [{ id: "spike", name: "Spike", strategy: "ordered", chain, ...extra }] },
+			usage: this.usage,
+			tracker: this.tracker,
+			now: () => this.clock.now(),
+		});
+	}
+
+	async cleanup(): Promise<void> {
+		try {
+			this.clearBridge?.();
+			this.main.unregister();
+			for (const p of this.physical.splice(0)) p.unregister();
+			this.home.cleanup();
+		} finally {
+			this.restoreTimers();
+		}
+	}
+}

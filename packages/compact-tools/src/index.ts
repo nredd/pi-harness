@@ -10,7 +10,9 @@ import {
 	seedHistoricalGroups,
 	type TranscriptSource,
 } from "./grouping.ts";
+import { openInspector } from "./inspector-client.ts";
 import { compactToolsResolver } from "./render/compact.ts";
+import { BLOCK_ROWS_QUERY_EVENT, type BlockRowJoinable } from "./row.ts";
 import { createRuntime, withRuntime } from "./runtime.ts";
 import {
 	compactThinkingMarkdown,
@@ -25,6 +27,15 @@ const ENTRY_RENDERERS_QUERY_EVENT = "pi-harness:entry-renderers:v1:query";
 
 function isVisibilityTest(value: unknown): value is (data: unknown) => boolean {
 	return typeof value === "function";
+}
+
+function isJoinablePredicate(value: unknown): value is BlockRowJoinable {
+	return typeof value === "function";
+}
+
+function isTuiSession(ctx: { hasUI?: boolean; mode?: string }): boolean {
+	if (ctx.hasUI === false) return false;
+	return ctx.mode === undefined || ctx.mode === "tui";
 }
 
 function syncTranscriptGroups(sessionManager: TranscriptSource): void {
@@ -60,8 +71,24 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 		// makes the rebuilt rows use the real densities instead of the built-in default.
 		loadConfig();
 	});
+	let blockRowsQueried = false;
+	const queryBlockRows = (): void => {
+		blockRowsQueried = true;
+		runtime.blockRows.clear();
+		pi.events.emit(BLOCK_ROWS_QUERY_EVENT, {
+			version: 1,
+			register: (toolName: unknown, joinable: unknown) => {
+				if (typeof toolName === "string" && isJoinablePredicate(joinable)) {
+					runtime.blockRows.set(toolName, joinable);
+				}
+			},
+		});
+	};
 	const scopedResolver: ToolRendererResolver = (toolName, next) =>
-		withRuntime(runtime, () => compactToolsResolver(toolName, next));
+		withRuntime(runtime, () => {
+			if (!blockRowsQueried) queryBlockRows();
+			return compactToolsResolver(toolName, next);
+		});
 	pi.registerToolRenderer(scopedResolver);
 	const groupingHost: GroupingHost = {
 		on(event, handler) {
@@ -107,13 +134,21 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 		registerCommand: (name, options) =>
 			pi.registerCommand(name, {
 				...options,
-				handler: (args, ctx) => Promise.resolve(withRuntime(runtime, () => options.handler(args, ctx))),
+				handler: (args, ctx) =>
+					Promise.resolve(
+						withRuntime(runtime, () =>
+							options.handler(args, {
+								...ctx,
+								openInspector: (report) => Boolean(openInspector(pi, ctx, report)),
+							}),
+						),
+					),
 			}),
 	};
 	registerCommands(commandHost);
 
 	pi.on("session_start", (_event, ctx) => {
-		if (ctx.hasUI === false) return;
+		if (!isTuiSession(ctx)) return;
 		withRuntime(runtime, () => {
 			// All factories are now loaded. Pi has no public entry-renderer lookup.
 			runtime.entryRenderers.clear();
@@ -123,7 +158,9 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 					// Any loaded extension can answer. Keep only a usable registration.
 					if (typeof type === "string" && isVisibilityTest(visible)) runtime.entryRenderers.set(type, visible);
 				},
+				isGroupingEnabled: () => withRuntime(runtime, () => getConfig().grouping.enabled),
 			});
+			queryBlockRows();
 			const result = loadConfig();
 			if (result.warning) ctx.ui.notify(`pi-compact-tools config: ${result.warning}`, "warning");
 			syncThinkingUi(ctx.ui, result.config);
@@ -132,14 +169,14 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_tree", (_event, ctx) => {
-		if (ctx.hasUI === false) return;
+		if (!isTuiSession(ctx)) return;
 		withRuntime(runtime, () => {
 			syncTranscriptGroups(ctx.sessionManager);
 		});
 	});
 
 	pi.on("session_compact", (_event, ctx) => {
-		if (ctx.hasUI === false) return;
+		if (!isTuiSession(ctx)) return;
 		withRuntime(runtime, () => {
 			// Compaction clears and recreates every ToolExecutionComponent in chat, so
 			// drop stale callbacks and re-seed only the kept post-compaction entries.

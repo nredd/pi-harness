@@ -155,7 +155,7 @@ describe("project agent trust, wired through the extension", () => {
 		}
 
 		it("is not read from an untrusted project, so it cannot leak project agents", async () => {
-			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 			setupCustom();
 			activate();
 			await startSession(booted.lifecycle, false);
