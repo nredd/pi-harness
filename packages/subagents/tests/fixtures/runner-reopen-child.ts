@@ -17,11 +17,11 @@ import { existsSync, writeSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { writeFauxModels } from "@nredd/pi-test-lib/faux-models";
 import { registerAgents } from "../../src/agent-types.ts";
 import { heldClaimRefusal } from "../../src/transcript-claim.ts";
 import type { AgentConfig } from "../../src/types.ts";
 import { fauxModelBackend } from "./faux-model-backend.ts";
-import { writeFauxModels } from "@nredd/pi-test-lib/faux-models";
 import { registerFauxProvider } from "./pi-ai.ts";
 import { runAgent } from "./run-selected-agent.ts";
 

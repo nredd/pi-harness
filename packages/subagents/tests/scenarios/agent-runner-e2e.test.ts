@@ -28,6 +28,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeFauxModels } from "@nredd/pi-test-lib/faux-models";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { extensionCanonicalName } from "../../src/agent-runner.ts";
@@ -35,7 +36,6 @@ import { registerAgents } from "../../src/agent-types.ts";
 import { DEFAULT_AGENTS } from "../../src/default-agents.ts";
 import type { AgentConfig } from "../../src/types.ts";
 import { bootPi, hermeticDir } from "../fixtures/boot-extension.ts";
-import { writeFauxModels } from "@nredd/pi-test-lib/faux-models";
 import { registerFauxProvider } from "../fixtures/pi-ai.ts";
 import { runAgent } from "../fixtures/run-selected-agent.ts";
 

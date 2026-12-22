@@ -8,6 +8,7 @@ import { initTheme } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { toolCalls } from "@nredd/pi-test-lib/faux";
+import { fauxModelRegistry } from "@nredd/pi-test-lib/faux-models";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentManager } from "../src/agent-manager.ts";
 import { getAgentConfig } from "../src/agent-types.ts";
@@ -15,7 +16,6 @@ import { createSubagentsExtension } from "../src/index.ts";
 import type { AgentRecord } from "../src/types.ts";
 import { isWorktreeIsolationEnabled, setWorktreeIsolationEnabled } from "../src/worktree.ts";
 import { type BootedPi, bootPi, ctx, type Hermetic, hermeticDir, startSession } from "./fixtures/boot-extension.ts";
-import { fauxModelRegistry } from "@nredd/pi-test-lib/faux-models";
 import { answer } from "./fixtures/scenario-session.ts";
 
 let env: Hermetic;

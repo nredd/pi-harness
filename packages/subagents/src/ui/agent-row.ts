@@ -207,11 +207,12 @@ function verdictOf(details: AgentDetails, live: AgentRowLive) {
 	const settledSaved = saved && TERMINAL.has(saved.status) ? saved : undefined;
 	const verdict:
 		| { status: string; error?: string; stoppedBy?: AgentRecord["stoppedBy"]; knowsStopper?: boolean }
-		| undefined = completion && TERMINAL.has(completion.status)
-		? { status: completion.status, error: completion.error, stoppedBy: completion.stoppedBy, knowsStopper: true }
-		: record
-			? { status: record.status, error: record.error, stoppedBy: record.stoppedBy, knowsStopper: true }
-			: settledSaved;
+		| undefined =
+		completion && TERMINAL.has(completion.status)
+			? { status: completion.status, error: completion.error, stoppedBy: completion.stoppedBy, knowsStopper: true }
+			: record
+				? { status: record.status, error: record.error, stoppedBy: record.stoppedBy, knowsStopper: true }
+				: settledSaved;
 	return { record, completion, saved: settledSaved, launch, verdict };
 }
 

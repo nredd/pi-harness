@@ -1037,12 +1037,13 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 					}
 				}
 			}
+			const notificationDetails = completionId ? { ...message.details, presentationId: completionId } : message.details;
 			pi.sendMessage<NotificationDetails>(
 				{
 					customType: "subagent-notification",
 					content: message.content,
 					display: !usePresentationEntries || presentationFailed || unrouted,
-					details: completionId ? { ...message.details, presentationId: completionId } : message.details,
+					details: notificationDetails,
 				},
 				{ deliverAs: "steer", triggerTurn: true },
 			);

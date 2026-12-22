@@ -11,6 +11,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
+import { writeFauxModels } from "@nredd/pi-test-lib/faux-models";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentManager } from "../src/agent-manager.ts";
@@ -22,7 +23,6 @@ import { SubagentScheduler } from "../src/schedule.ts";
 import { ScheduleStore } from "../src/schedule-store.ts";
 import { bootPi, flush, startSession, textOf } from "./fixtures/boot-extension.ts";
 import { fauxModelBackend } from "./fixtures/faux-model-backend.ts";
-import { writeFauxModels } from "@nredd/pi-test-lib/faux-models";
 import subagentsExtension from "./fixtures/home-extension.ts";
 import { registerFauxProvider } from "./fixtures/pi-ai.ts";
 
