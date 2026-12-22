@@ -124,22 +124,23 @@ export class WakeupOutbox {
 		this.detachEvent = this.pi.events.on(WAKEUP_ENQUEUE_EVENT, (raw) => {
 			if (!this.sessionId || typeof raw !== "object" || raw === null) return;
 			const payload = raw as Partial<WakeupEnqueuePayload>;
-			if (!isWakeupNotice(payload.notice)) {
+			const producerNotice = payload.notice;
+			const notice =
+				typeof producerNotice === "object" && producerNotice !== null ? snapshotNotice(producerNotice) : producerNotice;
+			if (!isWakeupNotice(notice)) {
 				// Reject before acknowledging so the producer keeps ownership, but never silently.
 				this.emitDiagnostic(
-					`pi-session-kit: wakeup notice rejected (malformed); notice follows:\n${describeRejected(payload.notice)}`,
+					`pi-session-kit: wakeup notice rejected (malformed); notice follows:\n${describeRejected(notice)}`,
 				);
 				return;
 			}
-			const notice = snapshotNotice(payload.notice);
-			if (!isWakeupNotice(notice) || notice.sessionId !== this.sessionId) return;
+			if (notice.sessionId !== this.sessionId) return;
 			if (typeof payload.handled === "function") {
 				payload.handled();
-				this.enqueue(notice);
+				this.enqueueSnapshot(notice);
 			} else {
-				// Notify-only producer (e.g. subagents retaining `steer` + `subagent-notification`):
-				// fire `onNotice` for `timerCondition` cancellation without hijacking message delivery.
-				this.onNotice?.(payload.notice);
+				// Notify-only producers retain message delivery; timers still see the validated snapshot.
+				this.onNotice?.(notice);
 			}
 		});
 	}
@@ -168,22 +169,26 @@ export class WakeupOutbox {
 
 	/** Enqueue a notice directly (also invokes `onNotice` for schedule timerCondition cancellation). */
 	enqueue(notice: WakeupNotice): void {
-		if (!this.sessionId || notice.sessionId !== this.sessionId) return;
-		if (!isValidTimestamp(notice.timestamp)) {
-			this.emitDiagnostic(
-				`pi-session-kit: wakeup notice rejected (invalid timestamp); notice follows:\n${describeRejected(notice)}`,
-			);
-			return;
-		}
-		if (!isWakeupNotice(notice)) {
-			this.emitDiagnostic(
-				`pi-session-kit: wakeup notice rejected (malformed); notice follows:\n${describeRejected(notice)}`,
-			);
-			return;
-		}
+		if (!this.sessionId) return;
 		const snapshot = snapshotNotice(notice);
-		if (!isWakeupNotice(snapshot)) return;
-		this.onNotice?.(snapshotNotice(snapshot));
+		if (snapshot.sessionId !== this.sessionId) return;
+		if (!isValidTimestamp(snapshot.timestamp)) {
+			this.emitDiagnostic(
+				`pi-session-kit: wakeup notice rejected (invalid timestamp); notice follows:\n${describeRejected(snapshot)}`,
+			);
+			return;
+		}
+		if (!isWakeupNotice(snapshot)) {
+			this.emitDiagnostic(
+				`pi-session-kit: wakeup notice rejected (malformed); notice follows:\n${describeRejected(snapshot)}`,
+			);
+			return;
+		}
+		this.enqueueSnapshot(snapshot);
+	}
+
+	private enqueueSnapshot(snapshot: WakeupNotice): void {
+		this.onNotice?.(snapshot);
 		this.queue.push(snapshot);
 		if (this.inTurn) return;
 		if (this.coalesceMs <= 0) {
