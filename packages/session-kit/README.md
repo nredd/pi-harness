@@ -670,10 +670,14 @@ node ARTIFACT clean-recovery --agent-dir DIR --output OUT
 node ARTIFACT sync [--harness pi,claude,codex,opencode]
   [--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE]
 node ARTIFACT schedule install [--harness pi,claude,codex,opencode] [--node PATH]
+node ARTIFACT schedule refresh
 node ARTIFACT schedule run
 node ARTIFACT schedule status
 node ARTIFACT schedule reset
 ```
+
+`schedule refresh` atomically replaces the stable exporter copy from `ARTIFACT` if a regular
+exporter file or private scheduler config already exists. It does not install a schedule or write config.
 
 `--replace-harnesses` publishes this scan as a replacement generation. It bypasses the
 narrower-set, unreadable-history, missing-manifest and later-month safeguards below and unfreezes recovery files,
@@ -1032,14 +1036,13 @@ Installation state, never synced:
   older kits refuse any extra bookkeeping field. It never counts as an earlier publication for the
   missing-manifest check above, and older kits neither read nor advance it.
 
-  For a known failed attempt whose manifest was never published, an operator may run
-  `node <artifact> repair-watermark --agent-dir DIR --output OUT --expected-manifest MS --expected-sidecar MS --confirm-never-published`
-  with the exact integer timestamps. The required flag asserts that the higher timestamp was never
-  published. The command validates the complete same-machine snapshot under the export lock and resets
-  only the sidecar, provided it alone blocks export and the manifest permits a safe next timestamp.
-  A sidecar ahead of the manifest does not prove non-publication: a restored old manifest looks the same.
-  If the assertion is false, viewers that saw the later generation stop advancing. Refuse to repair if
-  unsure. Never roll back a published manifest.
+  The far-future and later-month errors suggest deleting the named sidecar only if it is later than
+  the intact published manifest, its history is intact, and the manifest on its own would not block
+  publication for either clock error. Follow that advice only if
+  you know the export that recorded the later timestamp never published: fix the clock, make sure
+  no export is running, delete only that sidecar, and retry. An older restored manifest can look the
+  same; if viewers saw the later generation, they will reject lower timestamps. If unsure, leave
+  the sidecar in place. Never roll back a published manifest.
 - `DIR/pi-session-kit/stats-global.json`: one atomically replaced document containing validated
   last-good machine snapshots, last successful import time and coverage problems. Imports do not
   mutate local usage or installation identity. A wholly failed import does not advance the sync
@@ -1063,10 +1066,8 @@ Manifest exact keys:
 - `version`: `3`.
 - `machineId`: persistent UUID v4, matching its directory.
 - `label`: installation label, maximum 1024 characters. Not a session name.
-- `exportedAt`: positive UTC Unix milliseconds. Monotonic per outbox: `max(now, bound + 1)` against
-  the later of the readable published manifest (including one whose shards are unreadable) and the
-  outbox's recorded watermark `outboxes/<sha256>.published.json` (which can also hold an unpublished
-  instant from an earlier failed publication), so it can run ahead of a clock that is behind.
+- `exportedAt`: positive UTC Unix milliseconds. Monotonic per outbox; see
+  [Publication clock and watermark](#publication-clock-and-watermark).
   `restore` preserves the backup's `exportedAt`; viewers holding a newer snapshot keep their copy
   until a later export passes it.
 - `lastGoodAt`: per harness in the snapshot (`pi`, `claude`, ...), when it was last read
@@ -1276,9 +1277,12 @@ rewritten transcript that puts a new call at a published call's origin, same mon
 the old row (kept in `retired`, so the double count turns into a recorded replacement, never a loss).
 `--replace-harnesses` rebuilds from the scan and drops retired rows with the rest of the history.
 Sealed event prices are not retroactively repriced. Explicit `--replace-harnesses` starts a new generation.
+
+### Publication clock and watermark
+
 Every manifest seals exactly the months before its `exportedAt` month; that is the only record of what
 was sealed. The wall clock is read once, before the published manifest is read; the export publishes at
-`max(now, bound + 1)` against the publication bound below, so viewers holding a recorded snapshot
+`max(now, floor(bound) + 1)` against the publication bound below, so viewers holding a recorded snapshot
 import it as newer. A clock behind that bound within the same UTC month (e.g. a small rollback) therefore still
 publishes and exits 0, strictly after it, and nothing sealed reopens. The export warns `clock is behind
 the last published export (<now> < <published>); published at <exportedAt> instead` (kept verbatim when
@@ -1293,8 +1297,9 @@ refusal runs under the outbox's `.export.lock` directory, which is released afte
 basis): `Clock
 (<now>) is in an earlier month than the next export after the last published one (<published>);
 publishing would seal months this clock has not left. Fix the clock or wait until <YYYY-MM>, or pass
---replace-harnesses to publish without published history absent from this scan` (no refusal code: it
-clears with time, so wrappers retry it). Publishing would seal
+--replace-harnesses to publish without published history absent from this scan`. When the sidecar is
+later than the manifest, the error says `recorded bound` instead of `last published one`. There is no
+refusal code: it clears with time, so wrappers retry it. Publishing would seal
 the clock's own month (and any between) while it is still in it, so later deletions and corrections
 there could never apply, and the next export could not tell those months from ones a clock-ahead
 export sealed. Waiting keeps all history. `--replace-harnesses` publishes just after the published
@@ -1346,11 +1351,10 @@ year 10000 to publish after it ("<dir>/manifest.json"); there is no supported in
 (https://github.com/nredd/pi-harness/issues/1327): back up this outbox and publish into a fresh one.
 --replace-harnesses does not bypass this` (refusal code `watermark-ahead`); when the recorded watermark is
 the later one, the message starts `Recorded usage publication watermark exportedAt` and names
-`outboxes/<sha256>.published.json` instead of the manifest. For a known never-published failed attempt,
-the sidecar-only `repair-watermark` command described above can unblock an export. Otherwise do not
-lower or remove `exportedAt` by hand: that can lose history, invalidate the manifest, and cause viewers
-to reject the lower timestamp. A repair for published manifest watermarks is tracked in
-[#1327](https://github.com/nredd/pi-harness/issues/1327).
+`outboxes/<sha256>.published.json` instead of the manifest. Follow the sidecar guidance above only
+for a known never-published export. A far-future date in a published manifest has no supported in-place
+repair ([#1327](https://github.com/nredd/pi-harness/issues/1327)). Do not lower or remove a published
+`exportedAt`: that can lose history, invalidate the manifest, and cause viewers to reject the lower timestamp.
 
 New exports cap each sealed v3 month at 32 manifest references. When a late update would exceed
 that limit, or an older manifest already exceeds it, the exporter keeps the first shard byte-for-byte
