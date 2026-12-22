@@ -221,7 +221,9 @@ export class WakeupOutbox {
 	}
 
 	private reportUndelivered(batch: readonly WakeupNotice[], reason: string): void {
-		this.emitDiagnostic(`pi-session-kit: wakeup delivery ${reason}; notices follow:\n${batch.map(describeRejected).join("\n\n")}`);
+		this.emitDiagnostic(
+			`pi-session-kit: wakeup delivery ${reason}; notices follow:\n${batch.map(describeRejected).join("\n\n")}`,
+		);
 	}
 
 	private emitDiagnostic(message: string): void {

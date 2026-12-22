@@ -541,16 +541,46 @@ it("isolates a throwing failure callback and finalizes the handle", async () => 
 		mode: "tui",
 		ui: {
 			notify: vi.fn(),
-			custom: vi.fn(() => new Promise<undefined>((_resolve, reject) => { rejectOverlay = reject; })),
+			custom: vi.fn(
+				() =>
+					new Promise<undefined>((_resolve, reject) => {
+						rejectOverlay = reject;
+					}),
+			),
 		} as unknown as ExtensionUIContext,
 	} as unknown as ExtensionContext;
 	await host.dispatch("session_start", {}, ctx);
 	const failing = openInspector(host.pi, ctx, { title: "first", body: "body" });
 	if (!failing) throw new Error("expected inspector claim");
-	failing.onFailure?.(() => { throw new Error("stale sink"); });
+	failing.onFailure?.(() => {
+		throw new Error("stale sink");
+	});
 	rejectOverlay(new Error("mount boom"));
 	await failing.closed;
 	expect(inspectorCloseReason(failing)).toBe("failed");
+	await new Promise((resolve) => setTimeout(resolve, 0));
+});
+
+it("finalizes when the fallback notification throws", async () => {
+	const host = createRecordingPi();
+	register(host.pi);
+	const ctx = {
+		hasUI: true,
+		mode: "tui",
+		ui: {
+			notify: vi.fn(() => {
+				throw new Error("stale sink");
+			}),
+			custom: vi.fn(async () => {
+				throw new Error("mount failed");
+			}),
+		} as unknown as ExtensionUIContext,
+	} as unknown as ExtensionContext;
+	await host.dispatch("session_start", {}, ctx);
+	const handle = openInspector(host.pi, ctx, { title: "failure", body: "body" });
+	if (!handle) throw new Error("expected inspector claim");
+	await handle.closed;
+	expect(inspectorCloseReason(handle)).toBe("failed");
 	await new Promise((resolve) => setTimeout(resolve, 0));
 });
 

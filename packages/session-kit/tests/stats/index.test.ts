@@ -494,7 +494,13 @@ describe("/stats command", () => {
 		});
 		register(host.pi, defaultConfig(), { agentDir: dir, homeDir: join(dir, "home") });
 		const custom = vi.fn(async () => undefined);
-		const ctx = { mode: "tui", hasUI: true, cwd: dir, modelRegistry: { getAll: vi.fn(() => []) }, ui: { notify: vi.fn(), setStatus: vi.fn(), custom } } as Any;
+		const ctx = {
+			mode: "tui",
+			hasUI: true,
+			cwd: dir,
+			modelRegistry: { getAll: vi.fn(() => []) },
+			ui: { notify: vi.fn(), setStatus: vi.fn(), custom },
+		} as Any;
 		await host.commands.get("stats")?.handler("", ctx);
 		expect(custom).toHaveBeenCalledOnce();
 	});

@@ -226,6 +226,8 @@ describe("WakeupOutbox", () => {
 		}
 		expect(validHandled).toHaveBeenCalledOnce();
 		expect(diagnostic).toHaveBeenCalledTimes(5);
+		outbox.enqueue({ ...makeNotice(), priority: {} } as unknown as WakeupNotice);
+		expect(diagnostic).toHaveBeenCalledTimes(6);
 		outbox.setInTurn(false);
 		expect(sendMessage).toHaveBeenCalledOnce();
 		expect(sendMessage.mock.calls[0]?.[0]?.content).toContain("valid wakeup");
