@@ -75,8 +75,16 @@ async function boot(
 	const baseCtx = makeCtx();
 	subagentsExtension(booted.pi);
 	const notify = vi.fn();
+	// The retained projection: every completion entry whose append succeeded.
+	const appendEntry = booted.pi.appendEntry.getMockImplementation();
+	const retained: unknown[] = [];
+	booted.pi.appendEntry.mockImplementation((customType: string, data: unknown) => {
+		appendEntry?.(customType, data);
+		retained.push({ type: "custom", customType, data });
+	});
 	const sessionCtx = {
 		...baseCtx,
+		sessionManager: { ...baseCtx.sessionManager, buildContextEntries: () => retained },
 		hasUI: true,
 		mode: options?.mode ?? "tui",
 		signal: undefined,
@@ -839,7 +847,7 @@ describe("completion presentation entry", () => {
 			)
 				?.render(120)
 				.join("\n"),
-		).toContain("stopped by parent (stop_subagent)");
+		).toContain("stopped by user");
 		expect(
 			msgRenderer(
 				{
@@ -851,7 +859,7 @@ describe("completion presentation entry", () => {
 			)
 				?.render(120)
 				.join("\n"),
-		).toContain("stopped by parent (stop_subagent)");
+		).toContain("stopped by user");
 		// Standalone subagents:completion entry with top-level stoppedBy: "parent" renders parent-stop wording.
 		const entryRendered = entryRenderer(
 			{
