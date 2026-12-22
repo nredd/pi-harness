@@ -13,6 +13,7 @@ import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { toolCalls } from "@nredd/pi-test-lib/faux";
+import { fauxModelRegistry } from "@nredd/pi-test-lib/faux-models";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentManager } from "../src/agent-manager.ts";
 import { setFallbackSubagent } from "../src/agent-types.ts";
@@ -34,7 +35,6 @@ import {
 	hermeticDir,
 	startSession,
 } from "./fixtures/boot-extension.ts";
-import { fauxModelRegistry } from "./fixtures/faux-models-json.ts";
 import { answer } from "./fixtures/scenario-session.ts";
 
 interface Registry {

@@ -149,6 +149,7 @@ const STEPS_CHANGED_EVENT = "pi-harness:steps:v1:changed";
  */
 export const BLOCK_ROWS_QUERY_EVENT = "pi-harness:block-rows:v1:query";
 
+/** Context supplied when deciding whether a tool row can join a quiet activity block. */
 export interface BlockRowJoinContext {
 	toolName: string;
 	toolCallId?: string;
@@ -160,6 +161,7 @@ export interface BlockRowJoinContext {
 	state?: unknown;
 }
 
+/** Predicate determining whether a tool row can join a quiet activity block. */
 export type BlockRowJoinable = (context: BlockRowJoinContext) => boolean;
 
 interface BlockRowsQuery {

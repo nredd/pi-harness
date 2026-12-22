@@ -855,7 +855,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	let groupingAvailable = false;
 	let isTuiMode = false;
 	let checkGroupingEnabled: (() => boolean) | undefined;
-	let completionSeq = 0;
 	const completionRouter = new CompletionPresentationRouter((rowKey) => isAgentLaunchRetained(currentCtx, rowKey));
 	const canUseCompletionPresentation = (): boolean =>
 		isTuiMode && groupingAvailable && (checkGroupingEnabled?.() ?? true);
@@ -864,7 +863,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	);
 	pi.registerEntryRenderer<CompletionEntryData>(COMPLETION_ENTRY_TYPE, (entry, renderOptions, theme) => {
 		if (!isCompletionEntryData(entry.data)) return undefined;
-		completionRouter.markPresented(entry.data.details);
+		completionRouter.markPresented(entry.data);
 		if (completionRouter.route(entry.data)) return undefined;
 		const view = entry.data.stoppedBy ? { ...entry.data.details, stoppedBy: entry.data.stoppedBy } : entry.data.details;
 		return renderNotification(view, renderOptions.expanded, theme, showCost);
@@ -885,7 +884,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			const { failed } = resolveAgentRowState(
 				context.result?.details ?? state?.agentRowDetails,
 				context.isError,
-				agentRowLive,
+				rowLiveFor(context.toolCallId),
 			);
 			return isQuietAgentRow({ expanded: context.expanded, isError: failed });
 		});
@@ -1013,8 +1012,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			// message paints it, so that message must stay visible.
 			let unrouted = false;
 			const usePresentationEntries = canUseCompletionPresentation();
-			if (usePresentationEntries) {
-				const completionId = `${clock.now()}-${++completionSeq}`;
+			const completionId = usePresentationEntries ? nanoid() : undefined;
+			if (completionId) {
 				for (const data of completionEntries(
 					completionId,
 					message.details,
@@ -1027,7 +1026,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 					}
 					try {
 						pi.appendEntry<CompletionEntryData>(COMPLETION_ENTRY_TYPE, data);
-						completionRouter.markPresented(data.details);
+						completionRouter.markPresented(data);
 					} catch (err) {
 						presentationFailed = true;
 						emitDiagnostic(
@@ -1037,12 +1036,13 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 					}
 				}
 			}
+			const notificationDetails = completionId ? { ...message.details, presentationId: completionId } : message.details;
 			pi.sendMessage<NotificationDetails>(
 				{
 					customType: "subagent-notification",
 					content: message.content,
 					display: !usePresentationEntries || presentationFailed || unrouted,
-					details: message.details,
+					details: notificationDetails,
 				},
 				{ deliverAs: "steer", triggerTurn: true },
 			);
@@ -2555,6 +2555,14 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	/** The row's view of live state: its own completion, found by the tool call that launched it. */
 	const rowLiveFor = (toolCallId: string | undefined): AgentRowLive => ({
 		...agentRowLive,
+		getRecord: (id) => {
+			const record = agentRowLive.getRecord(id);
+			return toolCallId && record?.toolCallId === toolCallId ? record : undefined;
+		},
+		getActivity: (id) => {
+			const record = agentRowLive.getRecord(id);
+			return toolCallId && record?.toolCallId === toolCallId ? agentRowLive.getActivity(id) : undefined;
+		},
 		getCompletion: () => completionRouter.getCompletion(toolCallId),
 	});
 	let fleetViewEnabled = true;

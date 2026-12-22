@@ -16,12 +16,12 @@ import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-a
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { text } from "@nredd/pi-test-lib/faux";
+import { fauxModelsJson } from "@nredd/pi-test-lib/faux-models";
 import { createHarness, fauxAssistantMessage, type Harness, type HarnessOptions } from "@nredd/pi-test-lib/harness";
 import { sandboxAgentDir } from "@nredd/pi-test-lib/sandbox";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { createSubagentsExtension } from "../../src/index.ts";
 import type { AgentRecord } from "../../src/types.ts";
-import { fauxModelsJson } from "./faux-models-json.ts";
 import type { InteractiveHarness } from "./scenario-terminal.ts";
 
 export { fauxAssistantMessage as answer } from "@nredd/pi-test-lib/harness";

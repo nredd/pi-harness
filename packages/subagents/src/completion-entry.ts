@@ -129,10 +129,6 @@ export function isCompletionEntryData(value: unknown): value is CompletionEntryD
 	);
 }
 
-function completionFingerprint(d: NotificationDetails): string {
-	return `${d.id}\0${d.status}\0${d.durationMs}\0${d.totalTokens}\0${d.turnCount}\0${d.toolUses}`;
-}
-
 /**
  * Tracks visible `Agent` tool rows and completion entries forwarded into them.
  *
@@ -166,9 +162,9 @@ export class CompletionPresentationRouter {
 		return row;
 	}
 
-	/** Record that `details` has a usable `subagents:completion` presentation entry. */
-	markPresented(details: NotificationDetails): void {
-		this.presented.add(completionFingerprint(details));
+	/** Record the delivery and agent covered by a usable presentation entry. */
+	markPresented(entry: CompletionEntryData): void {
+		this.presented.add(`${entry.completionId}\0${entry.agentId}`);
 	}
 
 	/**
@@ -178,7 +174,10 @@ export class CompletionPresentationRouter {
 	filterUnpresented(details: NotificationDetails): NotificationDetails | undefined {
 		const { others, ...head } = details;
 		const all = [head, ...(others ?? [])];
-		const remaining = all.filter((item) => !this.presented.has(completionFingerprint(item)));
+		const deliveryId = (details as NotificationDetails & { presentationId?: unknown }).presentationId;
+		const remaining = all.filter(
+			(item) => typeof deliveryId !== "string" || !this.presented.has(`${deliveryId}\0${item.id}`),
+		);
 		if (remaining.length === 0) return undefined;
 		if (remaining.length === all.length) return details;
 		const [first, ...rest] = remaining;

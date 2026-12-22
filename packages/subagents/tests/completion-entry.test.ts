@@ -32,6 +32,7 @@ async function boot(
 		onAppendEntry?: (type: string, data: unknown, callIndex: number) => void;
 		/** Render a retained background row per launch before it finishes (default true). */
 		rows?: boolean;
+		rowCount?: number;
 	},
 ) {
 	vi.useFakeTimers();
@@ -100,6 +101,7 @@ async function boot(
 	if (options?.rows !== false) {
 		const theme = { fg: (_c: string, text: string) => text, bold: (text: string) => text };
 		spawned.forEach((result: { details?: { agentId?: string } }, i: number) => {
+			if (i >= (options?.rowCount ?? count)) return;
 			(tool as { renderResult: (...a: unknown[]) => unknown }).renderResult(
 				{
 					content: [{ type: "text", text: "" }],
@@ -575,8 +577,18 @@ describe("completion presentation entry", () => {
 		expect(multiText).toContain(failedDesc);
 		expect(multiText).toContain("third-failed");
 
-		// When all items in a message were already presented, fallback returns undefined.
-		expect(msgRenderer({ details: persisted[0]!.details }, { expanded: false }, theme)).toBeUndefined();
+		// The fully presented original delivery is suppressed, but not a later identical one.
+		expect(
+			msgRenderer(
+				{ details: { ...persisted[0]!.details, presentationId: persisted[0]!.completionId } },
+				{ expanded: false },
+				theme,
+			),
+		).toBeUndefined();
+		const later = { ...persisted[0]!.details, presentationId: "later-delivery" };
+		expect(msgRenderer({ details: later }, { expanded: false }, theme)?.render(120).join("\n")).toContain(
+			succeededDesc,
+		);
 
 		// Replay: session_switch clears live state; persisted entry renders first, then message renders only the failed item.
 		await handlers.get("session_tree")?.({}, { hasUI: false, sessionManager: { getBranch: () => [] } });
@@ -587,6 +599,26 @@ describe("completion presentation entry", () => {
 		expect(replayText).not.toContain(succeededDesc);
 		expect(replayText).toContain(failedDesc);
 
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
+	});
+
+	it("does not duplicate routed details in a mixed routed and unrouted batch", async () => {
+		const { pi, handlers, entryRenderers } = await boot(true, 2, { rowCount: 1 });
+		const [sent] = pi.sendMessage.mock.calls[0] as [
+			{ details: NotificationDetails; content: string; display: boolean },
+		];
+		const entry = pi.appendEntry.mock.calls.find(
+			([type]: [string]) => type === COMPLETION_ENTRY_TYPE,
+		)![1] as CompletionEntryData;
+		expect(sent.display).toBe(true);
+		const renderer = pi.registerMessageRenderer.mock.calls.find(
+			([type]: [string]) => type === "subagent-notification",
+		)![1];
+		const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
+		const text = renderer(sent, { expanded: true }, theme).render(120).join("\n") as string;
+		expect(text).not.toContain(entry.details.description);
+		expect(text).toContain(sent.details.others![0]!.description);
+		expect(entryRenderers.get(COMPLETION_ENTRY_TYPE)!({ data: entry }, { expanded: true }, theme)).toBeUndefined();
 		await handlers.get("session_shutdown")?.({ reason: "quit" });
 	});
 
@@ -823,7 +855,7 @@ describe("completion presentation entry", () => {
 	});
 
 	it("answers BLOCK_ROWS_QUERY_EVENT with a joinable predicate for Agent", async () => {
-		const { busHandlers, handlers } = await boot(true, 1);
+		const { busHandlers, handlers, pi, entryRenderers, tools } = await boot(true, 1);
 		const listener = busHandlers.get(BLOCK_ROWS_QUERY_EVENT);
 		expect(listener).toBeDefined();
 
@@ -844,6 +876,30 @@ describe("completion presentation entry", () => {
 		expect(joinable?.({ toolName: "Agent", isError: false, expanded: true })).toBe(false);
 		expect(joinable?.({ toolName: "Agent", isError: true })).toBe(false);
 		expect(joinable?.({ toolName: "Agent", isError: false, state: { exportSnapshot: true } })).toBe(false);
+		const entry = pi.appendEntry.mock.calls.find(
+			([type]: [string]) => type === COMPLETION_ENTRY_TYPE,
+		)![1] as CompletionEntryData;
+		expect(entry.toolCallId).toBe("c0");
+		const tool = tools.get("Agent") as { renderResult: (...args: any[]) => unknown };
+		tool.renderResult(
+			{ details: { agentId: entry.agentId, status: "background", displayName: "agent" }, content: [] },
+			{ expanded: false, isPartial: false },
+			{ fg: (_c: string, s: string) => s, bold: (s: string) => s },
+			{ invalidate: vi.fn(), state: {}, toolCallId: "c0" },
+		);
+		entryRenderers.get(COMPLETION_ENTRY_TYPE)!(
+			{ data: { ...entry, details: { ...entry.details, status: "error" } } },
+			{ expanded: false },
+			{},
+		);
+		expect(
+			joinable?.({
+				toolName: "Agent",
+				toolCallId: "c0",
+				isError: false,
+				result: { details: { agentId: entry.agentId, status: "background", displayName: "agent" } },
+			}),
+		).toBe(false);
 		expect(
 			joinable?.({
 				toolName: "Agent",
@@ -1015,6 +1071,9 @@ describe("completion presentation entry", () => {
 			const { entryRenderers, launch, row, entries, handlers } = await bootResumable();
 			const { agentId, row: firstRow } = await launch("call-1", {});
 			const renderer = entryRenderers.get(COMPLETION_ENTRY_TYPE)!;
+			renderer({ data: entries()[0]! }, { expanded: false }, theme);
+			const original = firstRow.text();
+			vi.mocked(resumeAgent).mockRejectedValueOnce(new Error("SECOND-RUN-FAILURE"));
 
 			const { row: secondRow } = await launch("call-2", { resume: agentId });
 			const [one, two] = [entries()[0]!, entries()[1]!];
@@ -1030,8 +1089,8 @@ describe("completion presentation entry", () => {
 			expect(firstRow.invalidate).toHaveBeenCalledTimes(1);
 			expect(secondRow.invalidate).toHaveBeenCalledTimes(1);
 			expect(row(agentId, "call-1").text()).toContain("FIRST-RUN-OUTPUT");
-			expect(row(agentId, "call-1").text()).not.toContain("SECOND-RUN-OUTPUT");
-			expect(row(agentId, "call-2").text()).toContain("SECOND-RUN-OUTPUT");
+			expect(row(agentId, "call-1").text()).toBe(original);
+			expect(row(agentId, "call-2").text()).toContain("SECOND-RUN-FAILURE");
 
 			// Replay: a fresh session replays both rows and entries; each row still shows its own run.
 			await handlers.get("session_tree")?.({}, { hasUI: false, sessionManager: { getBranch: () => [] } });
@@ -1040,7 +1099,8 @@ describe("completion presentation entry", () => {
 			renderer({ data: two }, { expanded: false }, theme);
 			renderer({ data: one }, { expanded: false }, theme);
 			expect(row(agentId, "call-1").text()).toContain("FIRST-RUN-OUTPUT");
-			expect(row(agentId, "call-2").text()).toContain("SECOND-RUN-OUTPUT");
+			expect(row(agentId, "call-1").text()).toBe(original);
+			expect(row(agentId, "call-2").text()).toContain("SECOND-RUN-FAILURE");
 			expect(row(agentId, "call-2").text()).not.toContain("FIRST-RUN-OUTPUT");
 		});
 
@@ -1048,6 +1108,7 @@ describe("completion presentation entry", () => {
 			const { entryRenderers, launch, row, entries, pi, handlers, sessionCtx } = await bootResumable();
 			const { agentId, row: firstRow } = await launch("call-1", {});
 			firstRow.invalidate.mockClear();
+			const firstNotice = pi.sendMessage.mock.calls[0]![0] as { details: NotificationDetails };
 			pi.sendMessage.mockClear();
 
 			// No tool call: resumed by `@handle`, so no row exists for the run.
@@ -1061,7 +1122,15 @@ describe("completion presentation entry", () => {
 			expect(firstRow.invalidate).not.toHaveBeenCalled();
 			expect(row(agentId, "call-1").text()).not.toContain("SECOND-RUN-OUTPUT");
 			expect(pi.sendMessage).toHaveBeenCalledTimes(1);
-			expect(pi.sendMessage.mock.calls[0]![0]).toMatchObject({ customType: "subagent-notification", display: true });
+			const notice = pi.sendMessage.mock.calls[0]![0];
+			for (const key of ["id", "status", "durationMs", "totalTokens", "turnCount", "toolUses"] as const) {
+				expect(notice.details[key]).toEqual(firstNotice.details[key]);
+			}
+			expect(notice).toMatchObject({ customType: "subagent-notification", display: true });
+			const renderMessage = pi.registerMessageRenderer.mock.calls.find(
+				([type]: [string]) => type === "subagent-notification",
+			)![1];
+			expect(renderMessage(notice, { expanded: true }, theme)?.render(120).join("\n")).toContain("SECOND-RUN-OUTPUT");
 		});
 	});
 });
