@@ -1,9 +1,20 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { exportStats, importStats, repairWatermark } from "../../src/stats/snapshot.ts";
+import { decodeShard, exportStats, importStats, readGlobal, repairWatermark } from "../../src/stats/snapshot.ts";
 import {
 	assistantLine,
 	denyPathOnRead,
@@ -53,7 +64,20 @@ async function deny(path: string): Promise<void> {
 }
 
 it("repairs only the sidecar after a failed manifest rename and preserves sealed history", async () => {
+	const viewer = join(root, "viewer");
+	const october = Date.parse("2026-10-15T12:00:00Z");
+	sessionFile(join(agent, "sessions", "fixture.jsonl"), {
+		startMs: october,
+		lines: [assistantLine({ ms: october, provider: "fixture", model: "fixture", input: 7 })],
+	});
 	const published = await exportStats(agent, out);
+	const firstManifest = manifestOf(published.snapshotDir);
+	const sealedRef = firstManifest.shards.find((ref) => ref.month === "2026-10");
+	if (!sealedRef) throw new Error("missing sealed synthetic shard");
+	const sealedBytes = readFileSync(join(published.snapshotDir, sealedRef.file));
+	const sealedRows = decodeShard(sealedBytes, firstManifest, sealedRef.month).events;
+	expect(sealedRows).toHaveLength(1);
+	expect(await importStats(viewer, out)).toMatchObject({ imported: 1, problems: [] });
 	const manifestPath = join(published.snapshotDir, "manifest.json");
 	const watermarkPath = outboxWatermarkPath(agent, published.snapshotDir);
 	const manifest = readFileSync(manifestPath);
@@ -78,9 +102,31 @@ it("repairs only the sidecar after a failed manifest rename and preserves sealed
 	expect(JSON.parse(readFileSync(watermarkPath, "utf8"))).toEqual({ version: 1, exportedAt: AHEAD });
 	rmSync(join(agent, "sessions", "fixture.jsonl"));
 	await exportStats(agent, out);
-	const shard = files.find(([name]) => name.endsWith(".json.gz"));
+	const shard = files.find(([name]) => name === sealedRef.file);
 	if (!shard) throw new Error("missing synthetic shard");
 	expect(readFileSync(join(published.snapshotDir, shard[0]))).toEqual(shard[1]);
+	const repairedManifest = manifestOf(published.snapshotDir);
+	expect(repairedManifest.shards).toContainEqual(sealedRef);
+	expect(
+		decodeShard(readFileSync(join(published.snapshotDir, sealedRef.file)), repairedManifest, sealedRef.month).events,
+	).toEqual(sealedRows);
+	expect(await importStats(viewer, out)).toMatchObject({ imported: 1, problems: [] });
+	const cached = await readGlobal(viewer);
+	expect(cached.machines[published.machineId]?.wire).toContain(sealedBytes.toString("base64"));
+});
+
+it("refuses a symlinked outbox bookkeeping directory without changing it", async () => {
+	const published = await exportStats(agent, out);
+	const watermark = outboxWatermarkPath(agent, published.snapshotDir);
+	writeFileSync(watermark, JSON.stringify({ version: 1, exportedAt: FAR }));
+	const directory = join(agent, "pi-session-kit", "outboxes");
+	const moved = `${directory}-moved`;
+	renameSync(directory, moved);
+	chmodSync(moved, 0o755);
+	symlinkSync(moved, directory, "dir");
+	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("not a directory owned by this user");
+	expect(statSync(moved).mode & 0o777).toBe(0o755);
+	expect(JSON.parse(readFileSync(watermark, "utf8")).exportedAt).toBe(FAR);
 });
 
 it("refuses stale expectations, lock contention, damaged history and a blocking manifest", async () => {
@@ -220,6 +266,12 @@ it("refuses a recorded watermark more than 366 days ahead, naming its file", asy
 			),
 		),
 	});
+	await expect(exportStats(agent, out)).rejects.toThrow(
+		`pi-stats-export repair-watermark --agent-dir DIR --output OUT --expected-manifest ${AHEAD} --expected-sidecar ${FAR}`,
+	);
+	await expect(exportStats(agent, out)).rejects.toThrow("--confirm-never-published");
+	await expect(exportStats(agent, out)).rejects.toThrow("viewers that saw the later generation stop advancing");
+	await expect(exportStats(agent, out)).rejects.toThrow("Otherwise do not repair it");
 	expect(manifestOf(published.snapshotDir).exportedAt).toBe(AHEAD);
 });
 

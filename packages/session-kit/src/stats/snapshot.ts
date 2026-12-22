@@ -359,16 +359,19 @@ async function outboxStateFile(dir: string, snapshotDir: string): Promise<string
  * under a looser umask. On POSIX it must be a real directory owned by this user (not a symlink), else the
  * export is refused. Without POSIX ownership (Windows) the platform's permissions apply.
  */
-async function privateOutboxes(dir: string): Promise<void> {
-	await mkdir(dir, { recursive: true, mode: 0o700 });
+async function checkOutboxes(dir: string) {
 	const uid = process.getuid?.();
-	if (uid === undefined) return;
 	const info = await lstat(dir);
-	if (!info.isDirectory() || info.uid !== uid)
+	if (!info.isDirectory() || (uid !== undefined && info.uid !== uid))
 		throw new Error(
 			`Outbox bookkeeping directory ${JSON.stringify(dir)} is not a directory owned by this user; move it aside and retry`,
 		);
-	if ((info.mode & 0o777) !== 0o700) await chmod(dir, 0o700);
+	return info;
+}
+async function privateOutboxes(dir: string): Promise<void> {
+	await mkdir(dir, { recursive: true, mode: 0o700 });
+	const info = await checkOutboxes(dir);
+	if (process.getuid && (info.mode & 0o777) !== 0o700) await chmod(dir, 0o700);
 }
 /**
  * The last publication instant this outbox key recorded, beside its bookkeeping and never synced, so a
@@ -1878,6 +1881,7 @@ export async function repairWatermark(
 				throw new Error("Cannot repair watermark without a complete same-machine snapshot");
 			const manifestAt = previous.manifest.exportedAt;
 			const path = watermarkFile(await outboxStateFile(dir, snapshotDir));
+			await checkOutboxes(dirname(path));
 			const value = await jsonFile(path);
 			exact(value, ["version", "exportedAt"]);
 			if (value.version !== 1 || !count(value.exportedAt) || value.exportedAt > LAST_ISO_MS)
@@ -1999,13 +2003,20 @@ async function publishStats(
 			recordedAt > manifestAt
 				? ["Recorded usage publication watermark", watermarkPath]
 				: ["Published usage manifest", join(snapshotDir, "manifest.json")];
+		const guidance =
+			recordedAt > manifestAt
+				? `If this sidecar came from a known failed attempt whose manifest was never published, run ` +
+					"pi-stats-export repair-watermark --agent-dir DIR --output OUT " +
+					`--expected-manifest ${manifestAt} --expected-sidecar ${recordedAt} --confirm-never-published. ` +
+					"A restored older manifest looks identical; if that assertion is false, viewers that saw the later " +
+					"generation stop advancing. Otherwise do not repair it. "
+				: "there is no supported in-place repair " +
+					"(https://github.com/nredd/pi-harness/issues/1327): back up this outbox and publish into a fresh one. ";
 		throw new ExportRefusal(
 			"watermark-ahead",
 			`${boundLabel} exportedAt (${new Date(publicationBoundAt).toISOString()}) is more than 366 days ahead ` +
 				`of this clock (${new Date(now).toISOString()}) or leaves no instant before year 10000 to publish after ` +
-				`it (${JSON.stringify(boundPath)}); there is no supported in-place repair ` +
-				"(https://github.com/nredd/pi-harness/issues/1327): back up this outbox and publish into a fresh one. " +
-				"--replace-harnesses does not bypass this",
+				`it (${JSON.stringify(boundPath)}); ${guidance}--replace-harnesses does not bypass this`,
 		);
 	}
 	// Every manifest seals exactly the months before its `exportedAt` month: that is the only record of what

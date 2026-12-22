@@ -51,7 +51,7 @@ const USAGE =
 	"usage: export --agent-dir DIR --output OUT [--sessions-dir DIR] [--harness pi,claude,codex,opencode] " +
 	"[--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE] [--replace-harnesses] | import --agent-dir DIR --input REPO | " +
 	"restore --agent-dir DIR --input SRC --output OUT | " +
-	"repair-watermark --agent-dir DIR --output OUT --expected-manifest MS --expected-sidecar MS | " +
+	"repair-watermark --agent-dir DIR --output OUT --expected-manifest MS --expected-sidecar MS --confirm-never-published | " +
 	"clean-recovery --agent-dir DIR --output OUT | subagents [--agent-dir DIR] [--sessions-dir DIR] | " +
 	"sync [--harness pi,claude,codex,opencode] [--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE] | " +
 	"schedule install [--harness pi,claude,codex,opencode] [--node PATH] | schedule run | schedule status | schedule reset\n" +
@@ -70,9 +70,14 @@ const USAGE =
 	"so if one exported later and the manifest is then lost or restored, an export can omit the unbounded " +
 	"warning while viewers holding that later snapshot reject it as older; when an earlier export's manifest is " +
 	"corrupt, denied or missing and no recorded watermark survives either, it publishes by the wall clock with a " +
-	"warning (a first export does not warn)";
+	"warning (a first export does not warn)\n" +
+	"  repair-watermark: confirm the higher timestamp was never published. A restored older manifest looks " +
+	"identical; if the assertion is false, viewers that saw the later generation stop advancing.";
 const REPAIR_USAGE =
-	"usage: repair-watermark --agent-dir DIR --output OUT --expected-manifest MS --expected-sidecar MS";
+	"usage: pi-stats-export repair-watermark --agent-dir DIR --output OUT --expected-manifest MS " +
+	"--expected-sidecar MS --confirm-never-published\n" +
+	"Assert that the higher timestamp was never published. A restored older manifest looks identical; " +
+	"if this assertion is false, viewers that saw the later generation stop advancing.";
 const FLAGS = [
 	"--agent-dir",
 	"--output",
@@ -86,11 +91,18 @@ const FLAGS = [
 	"--expected-sidecar",
 ];
 /** Flags without a value. */
-const SWITCHES = ["--replace-harnesses"];
+const SWITCHES = ["--replace-harnesses", "--confirm-never-published"];
 /** The only flags the read-only `subagents` report accepts. */
 const SUBAGENTS_FLAGS = ["--agent-dir", "--sessions-dir"];
 /** Flags that only an export accepts. */
-const EXPORT_ONLY = [...SWITCHES, "--sessions-dir", "--harness", "--claude-dir", "--codex-dir", "--opencode-db"];
+const EXPORT_ONLY = [
+	"--replace-harnesses",
+	"--sessions-dir",
+	"--harness",
+	"--claude-dir",
+	"--codex-dir",
+	"--opencode-db",
+];
 
 /** `pi,claude` -> harness names; anything unknown or repeated is a usage error. */
 function harnessList(value: string): Harness[] {
@@ -178,7 +190,10 @@ export async function main(homeDir?: string, installRun?: (command: string, args
 	for (let i = 0; i < args.length; i++) {
 		const flag = args[i];
 		if (!flag || options.has(flag)) throw new Error(usage);
-		if (command !== "repair-watermark" && ["--expected-manifest", "--expected-sidecar"].includes(flag))
+		if (
+			command !== "repair-watermark" &&
+			["--expected-manifest", "--expected-sidecar", "--confirm-never-published"].includes(flag)
+		)
 			throw new Error(USAGE);
 		if (command === "subagents" && !SUBAGENTS_FLAGS.includes(flag))
 			throw new Error(`usage: flag '${flag}' is not valid for subagents; valid flags: ${SUBAGENTS_FLAGS.join(", ")}`);
@@ -197,7 +212,8 @@ export async function main(homeDir?: string, installRun?: (command: string, args
 		const manifest = options.get("--expected-manifest");
 		const sidecar = options.get("--expected-sidecar");
 		if (
-			options.size !== 4 ||
+			options.size !== 5 ||
+			!options.has("--confirm-never-published") ||
 			!options.has("--agent-dir") ||
 			!output ||
 			!manifest ||

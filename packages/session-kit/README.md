@@ -1014,11 +1014,13 @@ Installation state, never synced:
   missing-manifest check above, and older kits neither read nor advance it.
 
   For a known failed attempt whose manifest was never published, an operator may run
-  `usage-sync repair-watermark --agent-dir DIR --output OUT --expected-manifest MS --expected-sidecar MS`
-  with the exact integer timestamps. It validates the complete same-machine snapshot under the export
-  lock and resets only the sidecar, provided it alone blocks export and the manifest permits a safe next
-  timestamp. A sidecar ahead of the manifest does not prove non-publication: a restored old manifest
-  looks the same. Refuse to repair if unsure. Never roll back a published manifest.
+  `pi-stats-export repair-watermark --agent-dir DIR --output OUT --expected-manifest MS --expected-sidecar MS --confirm-never-published`
+  with the exact integer timestamps. The required flag asserts that the higher timestamp was never
+  published. The command validates the complete same-machine snapshot under the export lock and resets
+  only the sidecar, provided it alone blocks export and the manifest permits a safe next timestamp.
+  A sidecar ahead of the manifest does not prove non-publication: a restored old manifest looks the same.
+  If the assertion is false, viewers that saw the later generation stop advancing. Refuse to repair if
+  unsure. Never roll back a published manifest.
 - `DIR/pi-session-kit/stats-global.json`: one atomically replaced document containing validated
   last-good machine snapshots, last successful import time and coverage problems. Imports do not
   mutate local usage or installation identity. A wholly failed import does not advance the sync

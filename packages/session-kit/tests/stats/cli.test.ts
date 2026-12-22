@@ -55,7 +55,13 @@ describe("stats CLI", () => {
 		const ahead = at("2030-01-01");
 		const path = outboxWatermarkPath(source, exported.snapshotDir);
 		writeFileSync(path, JSON.stringify({ version: 1, exportedAt: ahead }));
-		const base = ["node", "usage-sync", "repair-watermark", "--agent-dir", source, "--output", output];
+		const unconfirmed = ["node", "usage-sync", "repair-watermark", "--agent-dir", source, "--output", output];
+		process.argv = [...unconfirmed, "--expected-manifest", String(now), "--expected-sidecar", String(ahead)];
+		await expect(main()).rejects.toThrow("viewers that saw the later generation stop advancing");
+		expect(JSON.parse(readFileSync(path, "utf8")).exportedAt).toBe(ahead);
+		process.argv.push("--input", output);
+		await expect(main()).rejects.toThrow("--confirm-never-published");
+		const base = [...unconfirmed, "--confirm-never-published"];
 		for (const args of [
 			[],
 			["--expected-manifest", String(now)],
@@ -66,7 +72,7 @@ describe("stats CLI", () => {
 			["--expected-manifest", String(now), "--expected-sidecar", String(ahead), "--input", output],
 		]) {
 			process.argv = [...base, ...args];
-			await expect(main()).rejects.toThrow("usage: repair-watermark");
+			await expect(main()).rejects.toThrow("usage: pi-stats-export repair-watermark");
 			await expect(main()).rejects.not.toThrow("--replace-harnesses");
 		}
 		process.argv = ["node", "usage-sync", "export", "--expected-manifest", String(now)];
