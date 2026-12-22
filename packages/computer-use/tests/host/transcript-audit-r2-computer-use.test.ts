@@ -225,7 +225,7 @@ test("/computer-use with a malformed project config surfaces the error in the no
 	expect(probe.session()).not.toContain("computer-use.json");
 });
 
-test("blocked_apps warning is Linux-only: on this host session_start prints none", async ({ onTestFinished }) => {
+test("blocked_apps whitespace warning follows the host platform", async ({ onTestFinished }) => {
 	const { mkdirSync, writeFileSync } = await import("node:fs");
 	const fake = await installFakeDesktop(onTestFinished);
 	const root = makeTestTempDir("transcript-r2-cu-pad-", onTestFinished);
@@ -234,7 +234,13 @@ test("blocked_apps warning is Linux-only: on this host session_start prints none
 	const probe = await openProbe(onTestFinished, [registerComputerUse], { cwd: root, toolNames: TOOLS });
 	void fake;
 	await probe.host.settle();
-	expect(probe.flat()).not.toContain("blocked_apps warning");
+	if (process.platform === "linux") {
+		expect(probe.flat()).toContain("blocked_apps warning");
+		expect(probe.flat()).toContain("Linux preserves whitespace");
+	} else {
+		// macOS trims blocked app identifiers; the Linux warning does not apply.
+		expect(probe.flat()).not.toContain("blocked_apps warning");
+	}
 	expect(probe.stderr.join("")).toBe("");
 });
 
@@ -354,8 +360,10 @@ for (const [name, args] of [
 		]);
 		await probe.host.submit("go");
 		expect(probe.flat()).toContain(name);
-		expect(probe.contexts[0]?.convo).toContain("Desktop control is disabled");
-		expect(probe.session()).toContain("Desktop control is disabled");
+		// The whole-desktop tools are registered only on macOS, regardless of the fake backend.
+		const refusal = process.platform === "darwin" ? "Desktop control is disabled" : `Tool ${name} not found`;
+		expect(probe.contexts[0]?.convo).toContain(refusal);
+		expect(probe.session()).toContain(refusal);
 		expect(probe.stderr.join("")).toBe("");
 	});
 }
