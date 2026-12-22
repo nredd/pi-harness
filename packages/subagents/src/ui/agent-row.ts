@@ -454,7 +454,7 @@ export class AgentResultView implements Component {
 		const transcript = record?.outputFile ?? completion?.outputFile ?? this.details.outputFile;
 		if (transcript) lines.push(clipRow(transcriptLink(transcript, this.theme), width, "..."));
 
-		const settledCompletion = completion && (!record || TERMINAL.has(record.status)) ? completion : undefined;
+		const settledCompletion = completion;
 		if (settledCompletion?.error) {
 			lines.push(...wrapTextWithAnsi(this.theme.fg("error", settledCompletion.error), width));
 		}
