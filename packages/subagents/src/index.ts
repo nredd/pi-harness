@@ -2562,7 +2562,17 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		},
 		getSaved: (id) => {
 			const saved = agentRowLive.getSaved?.(id);
-			return toolCallId && saved?.toolCallId === toolCallId ? saved : undefined;
+			if (!toolCallId || !saved) return undefined;
+			if (saved.toolCallId) return saved.toolCallId === toolCallId ? saved : undefined;
+			// Legacy records have no launch id. Use them only when retained tool results
+			// prove there is exactly one launch for this agent in the active branch.
+			const calls = (currentCtx?.sessionManager?.getBranch?.() ?? []).flatMap((entry) => {
+				if (entry.type !== "message" || entry.message.role !== "toolResult") return [];
+				const message = entry.message;
+				const details = message.details as { agentId?: unknown } | undefined;
+				return message.toolName === "Agent" && details?.agentId === id ? [message.toolCallId] : [];
+			});
+			return calls.length === 1 && calls[0] === toolCallId ? saved : undefined;
 		},
 		getActivity: (id) => {
 			const record = agentRowLive.getRecord(id);
