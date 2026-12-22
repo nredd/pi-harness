@@ -1801,14 +1801,18 @@ function findPerTurnTriggerIndex(
 				samePredecessor(message, anchor.predecessor as PerTurnTriggerMessage) ? [i] : [],
 			)
 		: [];
-	const capturedPredecessor = twinChain ? predecessors[(anchor?.predecessorOccurrence ?? 0) - 1] : undefined;
+	const capturedPredecessor = twinChain
+		? predecessors[(anchor as PerTurnTriggerAnchor).predecessorOccurrence - 1]
+		: undefined;
 	const unreachableRank = Number.POSITIVE_INFINITY;
 	let cursor = 0;
 	let previous = -1;
 	let best = -1;
 	let bestRank = unreachableRank;
 	for (const i of identity) {
-		while (cursor < predecessors.length && predecessors[cursor] < i) previous = predecessors[cursor++];
+		while (cursor < predecessors.length && (predecessors[cursor] as number) < i) {
+			previous = predecessors[cursor++] as number;
+		}
 		const expected =
 			anchor === null
 				? null
