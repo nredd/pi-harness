@@ -1003,15 +1003,15 @@ describe("completion presentation entry", () => {
 
 		async function bootResumable() {
 			vi.useFakeTimers();
-			vi.mocked(runAgent).mockImplementation(
-				async () =>
-					({
-						responseText: "FIRST-RUN-OUTPUT",
-						session: { dispose: vi.fn(), messages: [] },
-						aborted: false,
-						steered: false,
-					}) as never,
-			);
+			vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
+				const session = {
+					dispose: vi.fn(),
+					messages: [],
+					sessionManager: { getSessionFile: () => "/tmp/subagent-session.jsonl" },
+				};
+				options.onSessionCreated?.(session as never);
+				return { responseText: "FIRST-RUN-OUTPUT", session, aborted: false, steered: false } as never;
+			});
 			vi.mocked(resumeAgent).mockImplementation(
 				async () => ({ text: "SECOND-RUN-OUTPUT", aborted: false, steered: false }) as never,
 			);
@@ -1139,6 +1139,89 @@ describe("completion presentation entry", () => {
 				error: "LEGACY-FAILURE",
 			});
 			expect(row(agentId, "call-1").text()).not.toContain("LEGACY-FAILURE");
+		});
+
+		it("replays a rowless @handle failure without attributing it to the only Agent row", async () => {
+			const first = await bootResumable();
+			const { agentId } = await first.launch("call-1", {});
+			vi.mocked(resumeAgent).mockRejectedValueOnce(new Error("ROWLESS-FAILURE"));
+			await first.handlers.get("input")!(
+				{ type: "input", text: "@general-purpose again", source: "interactive" },
+				first.sessionCtx,
+			);
+			await vi.advanceTimersByTimeAsync(200);
+			const records = first.pi.appendEntry.mock.calls.filter(([type]: unknown[]) => type === "subagents:record");
+			const latest = records.at(-1)![1];
+			expect(latest).toMatchObject({ id: agentId, error: expect.stringContaining("ROWLESS-FAILURE") });
+			const replay = await bootResumable();
+			const manager = (replay.sessionCtx as { sessionManager: { getBranch: ReturnType<typeof vi.fn> } }).sessionManager;
+			manager.getBranch.mockReturnValue([
+				{
+					type: "message",
+					message: { role: "toolResult", toolName: "Agent", toolCallId: "call-1", details: { agentId } },
+				},
+				{ type: "custom", customType: "subagents:record", data: { ...latest, sessionFile: undefined } },
+			]);
+			await replay.handlers.get("session_start")?.({}, replay.sessionCtx);
+			expect(replay.row(agentId, "call-1").text()).not.toContain("ROWLESS-FAILURE");
+		});
+
+		it("replays a foreground resume on its own Agent row", async () => {
+			const first = await bootResumable();
+			const { agentId } = await first.launch("call-1", {});
+			const response = await first.tool.execute(
+				"call-2",
+				{
+					prompt: "again",
+					description: "child",
+					subagent_type: "general-purpose",
+					resume: agentId,
+					run_in_background: false,
+				},
+				undefined,
+				undefined,
+				first.sessionCtx,
+			);
+			expect(response.content).toEqual(
+				expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining("SECOND-RUN-OUTPUT") })]),
+			);
+			const latest = first.pi.appendEntry.mock.calls
+				.filter(([type]: unknown[]) => type === "subagents:record")
+				.at(-1)![1];
+			expect(latest).toMatchObject({ id: agentId, toolCallId: "call-2", result: "SECOND-RUN-OUTPUT" });
+			const replay = await bootResumable();
+			const manager = (replay.sessionCtx as { sessionManager: { getBranch: ReturnType<typeof vi.fn> } }).sessionManager;
+			manager.getBranch.mockReturnValue([
+				{ type: "custom", customType: "subagents:record", data: { ...latest, sessionFile: undefined } },
+			]);
+			await replay.handlers.get("session_start")?.({}, replay.sessionCtx);
+			expect(replay.row(agentId, "call-1").text()).not.toContain("done");
+			expect(replay.row(agentId, "call-2").text()).toContain("done");
+		});
+
+		it("replays an unambiguous legacy saved verdict", async () => {
+			const replay = await bootResumable();
+			const agentId = "legacy-agent";
+			const manager = (replay.sessionCtx as { sessionManager: { getBranch: ReturnType<typeof vi.fn> } }).sessionManager;
+			manager.getBranch.mockReturnValue([
+				{
+					type: "message",
+					message: { role: "toolResult", toolName: "Agent", toolCallId: "call-1", details: { agentId } },
+				},
+				{
+					type: "custom",
+					customType: "subagents:record",
+					data: {
+						id: agentId,
+						type: "general-purpose",
+						description: "child",
+						status: "error",
+						error: "LEGACY-FAILURE",
+					},
+				},
+			]);
+			await replay.handlers.get("session_start")?.({}, replay.sessionCtx);
+			expect(replay.row(agentId, "call-1").text()).toContain("LEGACY-FAILURE");
 		});
 
 		it("paints an @handle resume standalone and keeps its model message visible", async () => {

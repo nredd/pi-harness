@@ -35,6 +35,7 @@ export function savedAgentNote(data: unknown): SavedAgentNote | undefined {
 	return {
 		id: row.id,
 		...(typeof row.toolCallId === "string" ? { toolCallId: row.toolCallId } : {}),
+		...(row.rowless === true ? { rowless: true as const } : {}),
 		type: row.type,
 		description: row.description,
 		status: row.status,

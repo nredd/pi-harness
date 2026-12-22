@@ -239,6 +239,8 @@ export function markConsumed(record: Pick<AgentRecord, "resultConsumed" | "consu
  */
 export interface EvictedNote {
 	id: string;
+	/** This run had no Agent row, rather than predating launch ids. */
+	rowless?: true;
 	/** The Agent tool call that launched this particular run, when available. */
 	toolCallId?: string;
 	type: SubagentType;
@@ -2489,6 +2491,7 @@ export class AgentManager {
 			description: record.description,
 			status: record.status,
 			toolCallId: record.toolCallId,
+			...(record.toolCallId ? {} : { rowless: true as const }),
 			evictedAfterMin: Math.max(0, Math.round((this.clock.now() - record.completedAt) / 60_000)),
 			transcript,
 			...(record.result !== undefined ? { result: capRetained(record.result, transcript) } : {}),

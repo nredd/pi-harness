@@ -1323,6 +1323,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			description: record.description,
 			status: record.status,
 			toolCallId: record.toolCallId,
+			...(record.toolCallId ? {} : { rowless: true }),
 			result: record.result,
 			error: record.error,
 			startedAt: record.startedAt,
@@ -2562,7 +2563,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		},
 		getSaved: (id) => {
 			const saved = agentRowLive.getSaved?.(id);
-			if (!toolCallId || !saved) return undefined;
+			if (!toolCallId || !saved || saved.rowless) return undefined;
 			if (saved.toolCallId) return saved.toolCallId === toolCallId ? saved : undefined;
 			// Legacy records have no launch id. Use them only when retained tool results
 			// prove there is exactly one launch for this agent in the active branch.
@@ -3696,6 +3697,7 @@ Terse command-style prompts produce shallow, generic work.
 				fleet.update();
 				let record: AgentRecord | undefined;
 				try {
+					existing.toolCallId = toolCallId;
 					record = await manager.resume(existing.id, params.prompt, signal, {
 						maxTurns: resumeMaxTurns,
 						requiredTools,
