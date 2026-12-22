@@ -222,7 +222,7 @@ SHA-256:
 **Approved cuts (#1881): legacy bytes changed by the routing policy redesign.** Each entry records
 what changed, when it can differ and what it leaves alone.
 
-- #1871: a `remaining` metric labels its limiting window with that window's own `basis`. It used to
+- #1871 (limiting-window basis): a `remaining` metric labels its limiting window with that window's own `basis`. It used to
   take the `basis` of the first window in the snapshot sharing the limiting window's name. The
   `basis` of a `remaining-balanced` or `lexicographic` metric, and so the `~` and `(estimated)` or
   `(local)` marks printed for it, can differ only when one snapshot holds two windows of the same name
@@ -236,7 +236,7 @@ what changed, when it can differ and what it leaves alone.
   published score can differ. They can differ only if the clock moves between those two reads, which
   is the defect. Legacy `router:decision` records, the compatibility snapshots and the oracle
   comparison did not move.
-- #1871: every usage read a decision makes is judged at the instant the decision read once: eligibility
+- #1871 (decision instant): every usage read a decision makes is judged at the instant the decision read once: eligibility
   (`UsageService.decisionFor`), the cached reading (`peek`) and the ledger's reading. A decision whose
   reads straddle a window's reset used to admit a member by one instant and rank its full window by
   the other; it can differ only when the clock crosses a reset or a freshness deadline during one
@@ -306,22 +306,12 @@ what changed, when it can differ and what it leaves alone.
     from its first refusal
   - `parseAllowanceExhaustion` returns `periodMs` beside `resetAt` for a wording that names a period
     length; what it recognises is unchanged
-  - `tests/hidden-limit.test.ts` refusals per period went from `[1, 1, 1, 1]` to `[1, 0, 0, 0]` in
-    all four cases, with the subscription answering `[12, 11, 11, 11]` (requests) and
-    `[11, 10, 10, 10]` (tokens) where it answered 12 and 11 every period; after the limit drops to 5,
-    from `[1, 1]` answering `[5, 5]` to `[1, 0, 0]` answering `[5, 4, 4]`
   - A level is learned low, never above the limit, when a fixed period's reset falls inside a ledger
     minute: the minute the period began in may hold the period before's usage, so it is left out of
-    the measure. A reset on the minute counts that minute as before. Three requests before and three
-    after a reset at 00:00:30 of a limit of 3, refused at 00:04:45, had measured 5 (a level the provider
-    refuses under) and now measure 1; refused in the same minute they measured 5 and now learn nothing
+    the measure. A reset on the minute counts that minute as before.
   - `parseAllowanceExhaustion` also returns `unit` (`requests` or `tokens`) when the matched wording
     names it (`tokens per day`); nothing else is recognised for it. A refusal that names its unit
-    learns that unit alone and leaves the other as stored; one that names none still learns both. A
-    token limit of 12,000 a day learned at 10 requests / 11,000 tokens from a refusal that names no
-    unit diverted to the paid key after ten 100-token requests with 11,000 tokens of the limit left;
-    from one that names tokens it learns 11,000 tokens and no request level, and the subscription
-    answers all thirty 100-token prompts
+    learns that unit alone and leaves the other as stored; one that names none still learns both.
 - #1878: a learned limit stops blocking once no refusal has confirmed it for the longer of seven
   days and its period, and `/router reset` forgets learned limits. As with #1877 this touches only a
   subscription with `auto: true`, no collector and no declared windows: the oracle comparison and
@@ -397,28 +387,6 @@ what changed, when it can differ and what it leaves alone.
     other policy has a warm span. `PolicyContext`, `DecisionRequest.previous` and `settle` gain an
     optional `failedAt`; `answeredAt` (`router.ts`) is replaced by `lastAnswer`. No serialized record
     gains a key
-  - Pinned expectations that changed with those two decisions:
-    - `tests/policy-spec.test.ts`: `DEFAULTS` is `switchMargin: 1, legacyMargin: 0.2` (was
-      `switchMargin: 0.2`); the two default `diversity-balanced` rows compile to `margin: 1` and
-      serialize `"switchMargin":1` (were 0.2), and the hand-stated expansion equal to the default
-      carries `switchMargin: 1`
-    - `tests/families.test.ts`: every automatic tier has no `switchMargin` (was 0.2)
-    - `tests/affinity.test.ts` and `tests/explain.test.ts`: the session forecast reads
-      `moves above 1.810` (was 1.090) and `moves above 1.110` (was 0.670); the switch after it needs
-      25% left against 60% (was 40%). The issue's four situations state `switchMargin: 0.2`
-    - `tests/fairness.test.ts`: the weekly-drain rows observe 42% then 42% against 10%, 10% and 40%
-      (were 70% against 10%, 10% and 100%), far enough apart to move a session at factor 2. The
-      dispatch order they assert is unchanged
-    - `tests/google-ai-ultra.test.ts`: the measured provider reads 60% used (was 20%), so it stays
-      outside the band of the untouched one and heat cannot place the second prompt on it
-    - `tests/policy-simulator.test.ts`: the `diversity-balanced` row is the factor-2 row and the
-      former default is pinned as `diversity-balanced x1.2`. The single-seed rows are replaced by
-      least / median / most rows, and the `remaining-balanced x1.2` and `x2` rows are gone. The warm
-      column changed from moves within the span of the last answer to the router's `isWarm`, so its
-      change with the refused-turn rule is explained, with every figure, under
-      [simulator measurements](#simulator-measurements)
-    - The fan-out at one instant is under [simulator measurements](#simulator-measurements)
-
 - #1880: none. `strict-priority` and `remaining-balanced` are documented as aliases of `lexicographic`,
   which they already compiled equal to. Each decision still records the `kind` its profile was
   configured with, so no choice, record, snapshot, oracle comparison, simulator row or hidden-limit
@@ -1161,7 +1129,7 @@ profile can set it: the legacy choices and bytes stay where they are.
 `simulate` ([`tests/fixtures/policy-simulator.ts`](tests/fixtures/policy-simulator.ts), described
 under [evidence](#evidence)) runs one rule through one synthetic world. This section is the only
 place in this README that states its figures. `tests/policy-simulator.test.ts` pins the current
-tables below; the historical rows and single-seed explanation are not pinned. Each cell is least / median / most over 21 seeds (`0x1873` and the 20 after it). A seed
+tables below. Each cell is least / median / most over 21 seeds (`0x1873` and the 20 after it). A seed
 changes what each prompt costs, when sessions pause and each reading's refresh offset, and nothing
 else.
 
@@ -1710,54 +1678,7 @@ one replaces the row and says why. The worlds, the figures, the assumptions they
 rows can support and what they cannot are all there. They do not show that the warm moves factor 1.2
 makes answer a real swing in `pace`: no counter reads that.
 
-#### Historical simulator rows
-
-These figures were recorded before #1895 removed their executable pins in `06d53719e`
-and removed the last-answer-only simulator world in `255e1b2fd`. They are historical,
-not current test assertions. Columns, worlds and least / median / most seeds are as above.
-Last-answer-only warmth is the rule before #1879, and its warm columns exclude moves after
-a refusal.
-
-| World | Rule | Warm moves | Forced | Post-refusal | Limit hits | Pay-per-token share | Unused |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Steady, fixed | `remaining-balanced`, factor 1 (default) | 322 / 332 / 354 | 12 / 15 / 18 | 3 / 8 / 14 | 5 / 9 / 17 | 16.9 / 17.6 / 18.3% | 24.5 / 25.1 / 25.4% |
-| Steady, fixed | `balanced`, factor 1.2 (legacy) | 128 / 141 / 150 | 12 / 14 / 19 | 2 / 8 / 12 | 2 / 10 / 16 | 15.3 / 16.3 / 17.0% | 13.6 / 14.2 / 15.0% |
-| Steady, fixed | `ordered` | 60 / 60 / 60 | 30 / 30 / 30 | 11 / 16 / 23 | 12 / 19 / 24 | 9.1 / 10.6 / 11.2% | 1.4 / 2.0 / 2.4% |
-| Steady, rolling | `remaining-balanced`, factor 1 (default) | 732 / 796 / 848 | 105 / 128 / 150 | 67 / 99 / 110 | 268 / 294 / 335 | 8.7 / 9.6 / 10.7% | 27.5 / 28.0 / 28.6% |
-| Steady, rolling | `balanced`, factor 1.2 (legacy) | 175 / 197 / 228 | 48 / 59 / 71 | 30 / 41 / 54 | 80 / 101 / 140 | 19.4 / 20.9 / 21.6% | 37.7 / 38.7 / 39.3% |
-| Steady, rolling | `ordered` | 94 / 106 / 148 | 50 / 55 / 77 | 26 / 33 / 43 | 97 / 130 / 156 | 9.7 / 11.2 / 12.1% | 3.0 / 3.6 / 3.8% |
-| Steady, rolling, warmth from the last answer alone | `diversity-balanced`, factor 2 (default) | 53 / 68 / 73 | 9 / 17 / 21 | 0 / 0 / 0 | 35 / 60 / 76 | 21.6 / 22.6 / 24.0% | 42.0 / 42.4 / 42.6% |
-| Steady, rolling, warmth from the last answer alone | `diversity-balanced`, factor 1.2 | 125 / 149 / 171 | 13 / 27 / 39 | 0 / 0 / 0 | 81 / 109 / 151 | 19.3 / 20.8 / 22.2% | 37.8 / 38.6 / 40.7% |
-| Staggered readings, rolling | `remaining-balanced`, factor 1 (default) | 710 / 842 / 988 | 111 / 129 / 166 | 62 / 94 / 111 | 268 / 288 / 334 | 8.5 / 9.8 / 11.3% | 27.4 / 28.0 / 28.7% |
-| Staggered readings, rolling | `balanced`, factor 1.2 (legacy) | 177 / 201 / 230 | 49 / 57 / 70 | 29 / 37 / 47 | 64 / 109 / 168 | 19.5 / 20.6 / 22.8% | 37.8 / 38.8 / 40.1% |
-| Staggered readings, rolling | `ordered` | 88 / 106 / 148 | 46 / 56 / 77 | 25 / 34 / 41 | 99 / 125 / 163 | 9.7 / 11.1 / 11.8% | 3.0 / 3.6 / 3.8% |
-| Idle gaps, fixed | `remaining-balanced`, factor 1 (default) | 144 / 168 / 181 | 4 / 6 / 10 | 1 / 3 / 7 | 4 / 9 / 21 | 11.6 / 13.7 / 15.2% | 25.4 / 26.8 / 28.6% |
-| Idle gaps, fixed | `balanced`, factor 1.2 (legacy) | 42 / 57 / 68 | 4 / 6 / 10 | 1 / 4 / 7 | 3 / 11 / 19 | 11.3 / 12.8 / 14.5% | 13.9 / 16.8 / 19.0% |
-| Idle gaps, fixed | `ordered` | 18 / 26 / 35 | 7 / 12 / 17 | 3 / 8 / 15 | 9 / 22 / 36 | 4.5 / 6.5 / 8.0% | 1.4 / 2.9 / 4.3% |
-| Idle gaps, rolling | `remaining-balanced`, factor 1 (default) | 285 / 352 / 398 | 37 / 54 / 67 | 26 / 38 / 48 | 156 / 199 / 231 | 6.7 / 8.0 / 11.6% | 28.8 / 30.7 / 33.0% |
-| Idle gaps, rolling | `balanced`, factor 1.2 (legacy) | 81 / 102 / 175 | 20 / 27 / 46 | 8 / 15 / 28 | 51 / 89 / 155 | 13.4 / 16.7 / 20.2% | 38.9 / 42.2 / 43.5% |
-| Idle gaps, rolling | `ordered` | 80 / 126 / 188 | 43 / 69 / 103 | 28 / 44 / 73 | 194 / 248 / 322 | 1.4 / 5.5 / 7.5% | 5.2 / 6.0 / 6.5% |
-| Cold, fixed | `remaining-balanced`, factor 1 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 5 / 9 / 17 | 16.9 / 17.6 / 18.3% | 24.5 / 25.1 / 25.4% |
-| Cold, fixed | `balanced`, factor 1.2 (legacy) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 2 / 9 / 16 | 15.5 / 16.3 / 17.1% | 13.2 / 14.2 / 14.9% |
-| Cold, fixed | `ordered` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 12 / 19 / 24 | 9.1 / 10.6 / 11.2% | 1.4 / 2.0 / 2.4% |
-| Cold, rolling | `remaining-balanced`, factor 1 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 268 / 294 / 335 | 8.7 / 9.6 / 10.7% | 27.5 / 28.0 / 28.6% |
-| Cold, rolling | `balanced`, factor 1.2 (legacy) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 83 / 143 / 171 | 19.0 / 19.9 / 21.4% | 37.7 / 38.8 / 39.2% |
-| Cold, rolling | `ordered` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 97 / 130 / 156 | 9.7 / 11.2 / 12.1% | 3.0 / 3.6 / 3.8% |
-| Repeated fan-out | `remaining-balanced`, factor 1 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 155 / 171 / 195 | 7.0 / 11.3 / 12.0% | 5.6 / 5.6 / 5.6% |
-| Repeated fan-out | `balanced`, factor 1.2 (legacy) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 179 / 191 / 229 | 4.7 / 9.6 / 10.0% | 0.0 / 0.0 / 0.0% |
-| Repeated fan-out | `ordered` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 70 / 81 / 91 | 21.6 / 22.0 / 22.5% | 61.1 / 61.1 / 72.2% |
-
-In the steady rolling world, last-answer-only warmth had more limit hits in 20 of 21
-seeds at factor 2 and 18 of 21 at factor 1.2; the ranges overlapped. With a fixed
-allowance the ranges were the same. This is a same-seed direction, not a difference
-in level.
-
-Refused-turn warmth (#1879): with the rolling five-hour allowance, warmth measured from the last
-successful response alone left a refused turn's session cold, and its next prompt was placed like a
-new session's, on the reading that had just sent it to a spent allowance. A refused turn now carries
-the session's warmth on ([keep, move or place](#keep-move-or-place)). The [historical simulator rows](#historical-simulator-rows) record
-the old rule; `tests/policy-simulator.test.ts` and `tests/affinity.test.ts` assert the
-refused-turn behaviour directly. With the fixed allowance the figures were the same either way.
+Refused turns carry the session's warmth on ([keep, move or place](#keep-move-or-place)); `tests/policy-simulator.test.ts` and `tests/affinity.test.ts` assert this behavior directly.
 
 `tests/fixtures/hidden-limit.ts` holds a provider limit the router is never told. `HiddenLimit` is
 pure: a `unit` (requests or tokens), a `limit`, a `rolling` or `fixed` window, a `periodMs` and an

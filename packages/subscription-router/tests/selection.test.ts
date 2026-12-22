@@ -113,14 +113,14 @@ describe("scoreQuota", () => {
 			score: expect.closeTo(0.4),
 			window: "short",
 		});
-		expect(formatScore(measured(0.5))).toBe("score 0.500, limiting test");
-		expect(formatScore({ kind: "measured", score: 0.5, window: "5h", basis: "inferred" })).toBe(
+		expect(formatScore({ quota: measured(0.5) })).toBe("score 0.500, limiting test");
+		expect(formatScore({ quota: { kind: "measured", score: 0.5, window: "5h", basis: "inferred" } })).toBe(
 			"~score 0.500, limiting 5h (estimated)",
 		);
-		expect(formatScore({ kind: "measured", score: 0.5, window: "5h", basis: "observed" })).toBe(
+		expect(formatScore({ quota: { kind: "measured", score: 0.5, window: "5h", basis: "observed" } })).toBe(
 			"score 0.500, limiting 5h (local)",
 		);
-		expect(formatScore(fallback)).toBe("fallback: usage missing");
+		expect(formatScore({ quota: fallback })).toBe("fallback: usage missing");
 	});
 });
 
@@ -139,7 +139,7 @@ describe("recently expired snapshots", () => {
 		expect(
 			scoreQuota(model, snapshot([window(10)], { retrievedAt: NOW - 6 * 60_000, expiresAt: NOW }), NOW),
 		).toMatchObject({ kind: "measured", stale: 6 * 60_000 });
-		expect(formatScore(scoreQuota(model, aged(6 * 60_000), NOW))).toContain("stale 6m");
+		expect(formatScore({ quota: scoreQuota(model, aged(6 * 60_000), NOW) })).toContain("stale 6m");
 	});
 	it("stay fallback past the grace window, on failed reads and without windows", () => {
 		expect(scoreQuota(model, aged(STALE_GRACE_MS + 1), NOW).kind).toBe("fallback");

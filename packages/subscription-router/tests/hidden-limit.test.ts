@@ -8,7 +8,8 @@
  * low (never above the real limit) and a learned period is otherwise read as rolling; and with requests in flight together the overshoot is at most the in-flight count.
  */
 import { FakeClock } from "@nredd/pi-test-lib/clock";
-import { describe, expect, it } from "vitest";
+import { createRecordingPi } from "@nredd/pi-test-lib/pi";
+import { describe, expect, it, vi } from "vitest";
 import { formatQuotaRow, parseUsageReply } from "../../../packages/preset/src/footer-quota.ts";
 import { parseAllowanceExhaustion } from "../src/failure.ts";
 import {
@@ -19,6 +20,7 @@ import {
 	hiddenLimitRouter,
 	MEASURED,
 	PAID,
+	usageReply,
 } from "./fixtures/hidden-limit.ts";
 
 const MINUTE = 60_000;
@@ -851,6 +853,21 @@ describe("a learned limit that is due for a re-check", () => {
 	});
 });
 
+describe("the footer usage fixture", () => {
+	it("rejects and unsubscribes when the router does not reply", async () => {
+		vi.useFakeTimers();
+		try {
+			const { bus } = createRecordingPi();
+			const result = expect(usageReply(bus)).rejects.toThrow("router did not answer router:rpc:usage");
+			await vi.advanceTimersByTimeAsync(1_000);
+			await result;
+			expect(bus.subscribers.get("router:rpc:usage:reply:hidden") ?? []).toHaveLength(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
 describe("continuing diversity-balanced sessions behind a hidden limit", () => {
 	const LIMIT = 3;
 	/** A prompt every four minutes and fifty-nine seconds: inside the five-minute warm span of the last response. */
@@ -879,6 +896,28 @@ describe("continuing diversity-balanced sessions behind a hidden limit", () => {
 		return { served, refusals };
 	}
 
+	it("learns a lower limit on one refusal in each period", async () => {
+		const h = await hiddenLimitRouter(
+			{ unit: "requests", limit: 7, window: "fixed", periodMs: PERIOD },
+			strategy,
+			undefined,
+			undefined,
+			true,
+		);
+		let previousLevel = Number.POSITIVE_INFINITY;
+		for (const [period, limit] of [7, 3, 1].entries()) {
+			if (period > 0) h.clock.advance(PERIOD);
+			h.hidden.setLimit(limit);
+			const { refusals, served } = await drive(h, 20, [`session-${period}`]);
+			expect(refusals, `period ${period}: ${served.join(",")}`).toHaveLength(1);
+			const level = h.saved()?.groups[HIDDEN.provider]?.levels?.[0]?.requests;
+			expect(level).toBeDefined();
+			if (period === 1) expect(level as number).toBeLessThan(previousLevel);
+			else expect(level as number).toBeLessThanOrEqual(previousLevel);
+			previousLevel = level as number;
+		}
+	});
+
 	it("stays on the hidden member through its refusal, then leaves once the learned window is full", async () => {
 		const h = await open();
 		const { served, refusals } = await drive(h, 8);
@@ -887,6 +926,11 @@ describe("continuing diversity-balanced sessions behind a hidden limit", () => {
 		expect(served.slice(0, 4)).toEqual(Array(4).fill(HIDDEN.provider));
 		expect(refusals).toEqual([3]);
 		expect(served.slice(4)).toEqual(Array(4).fill(PAID.provider));
+		// An in-flight answer clears the refusal clamp. The learned window alone still blocks the member.
+		await h.answered(100);
+		expect(h.saved()?.groups[HIDDEN.provider]?.clamp).toBeUndefined();
+		expect((await h.status()).join("\n")).toContain("5h exhausted");
+		expect((await h.turn(1_000, "s")).provider).toBe(PAID.provider);
 	});
 
 	it("is refused once over three periods, and probes the member as each learned window ages out", async () => {
