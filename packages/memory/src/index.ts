@@ -1788,6 +1788,7 @@ function captureTriggerAnchor(ctx: {
 }
 
 const UNREACHABLE_POSITION = Number.POSITIVE_INFINITY;
+const WORST_RANK = Number.POSITIVE_INFINITY;
 
 function expectedTriggerIndex(
 	index: number,
@@ -1821,7 +1822,7 @@ function findPerTurnTriggerIndex(
 	let cursor = 0;
 	let previous = -1;
 	let best = -1;
-	let bestRank = UNREACHABLE_POSITION;
+	let bestRank = WORST_RANK;
 	for (const i of identity) {
 		while (cursor < predecessors.length && (predecessors[cursor] as number) < i) {
 			previous = predecessors[cursor++] as number;
