@@ -132,9 +132,10 @@ test("/router status: inspector is transient, survives resize, never persisted, 
 	const t = await interactive(onTestFinished);
 	try {
 		const status = t.host.submit("/router status");
-		await new Promise((resolve) => setTimeout(resolve, 100));
-		await t.host.settle();
-		expect(t.screen()).toContain("spike-a");
+		await vi.waitFor(async () => {
+			await t.host.settle();
+			expect(t.screen()).toContain("spike-a");
+		});
 		t.host.input("\t");
 		await t.host.settle();
 		expect(t.screen()).toContain("router/spike");
@@ -214,9 +215,10 @@ test("/router subcommands: every notify is a transient row, nothing persisted or
 		];
 		for (const [command, expected] of cases) {
 			const pending = t.host.submit(command);
-			await new Promise((resolve) => setTimeout(resolve, 100));
-			await t.host.settle();
-			expect(t.screen(), command).toContain(expected);
+			await vi.waitFor(async () => {
+				await t.host.settle();
+				expect(t.screen(), command).toContain(expected);
+			});
 			if (command.startsWith("/router explain") || command === "/router refresh" || command === "/router bogus") {
 				t.host.input("\x1b");
 			}
@@ -309,9 +311,10 @@ test("denial store failure: notifications are transient and routing stays fail-c
 		expect(warn).not.toHaveBeenCalled();
 		expect(t.screen()).toContain("subscription-router: denial store unavailable; routing blocked.");
 		const status = t.host.submit("/router status");
-		await new Promise((resolve) => setTimeout(resolve, 100));
-		await t.host.settle();
-		expect(t.screen()).toContain("spike-a: denied");
+		await vi.waitFor(async () => {
+			await t.host.settle();
+			expect(t.screen()).toContain("spike-a: denied");
+		});
 		t.host.input("\x1b");
 		await status;
 		expect(t.file()).not.toContain("denial store");

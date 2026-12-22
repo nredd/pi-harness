@@ -852,7 +852,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				if (handle && reportEpochs.get(session) !== epoch) return;
 				const env = routeEnv(ctx, declarations);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
-				const sections: RouterSection[] = [{ title: "PROVIDERS", lines: providerRows(snapshots, now()) }];
+				const providerSections: RouterSection[] = [{ title: "PROVIDERS", lines: providerRows(snapshots, now()) }];
+				const forecastSections: RouterSection[] = [];
 				// A subscription that states no limit: what the ledger learned from its refusals, or only what it was sent.
 				const subOAuth = subscriptionOAuthProviders(ctx.modelRegistry);
 				const learning = new Map<string, string>();
@@ -866,7 +867,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					learning.set(group, `${provider}: ${text}`);
 				}
 				lines.push(...learning.values());
-				if (learning.size) sections.push({ title: "LEARNED USAGE", lines: [...learning.values()] });
+				if (learning.size) providerSections.push({ title: "LEARNED USAGE", lines: [...learning.values()] });
 				const deniedProviders = [...allSessionProviders(ctx, profiles)]
 					.sort()
 					.filter((provider) => tracker.isDenied(provider));
@@ -901,7 +902,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					),
 					...(deniedProviders.length || activeCooldowns.length ? [] : ["None"]),
 				];
-				sections.push({
+				providerSections.push({
 					title: "DENIALS & COOLDOWNS",
 					lines: [
 						...deniedProviders.map((provider) => `${provider}: denied · explicit reset required`),
@@ -920,7 +921,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					}
 					lines.push(...formatProfile(router.decide(profile, env)));
 				}
-				sections.push({ title: "PROFILE FORECASTS", lines: lines.slice(profileStart) });
+				forecastSections.push({ title: "PROFILE FORECASTS", lines: lines.slice(profileStart) });
 				const sessionStart = lines.length;
 				// The profile lines above forecast a NEW session. A session that already has a response keeps its
 				// model across continuations and within the switch margin, so say where ITS next request goes (#1861).
@@ -935,7 +936,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						}),
 					);
 				}
-				sections.push({
+				forecastSections.push({
 					title: "THIS SESSION",
 					lines: lines.length > sessionStart ? lines.slice(sessionStart) : ["No previous router response"],
 				});
@@ -944,10 +945,13 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				if (decisions.length > 0) {
 					lines.push("last decisions (newest last):", ...decisions.map(formatDecision));
 				}
-				sections.push({
-					title: "LAST DECISIONS",
-					lines: decisions.length ? decisions.map(formatDecision) : ["None yet"],
-				});
+				const decisionSections: RouterSection[] = [
+					{
+						title: "LAST DECISIONS",
+						lines: decisions.length ? decisions.map(formatDecision) : ["None yet"],
+					},
+				];
+				const sections = [...providerSections, ...forecastSections, ...decisionSections];
 				const body = lines.join("\n");
 				const presentation =
 					ctx.mode === "tui"
@@ -955,33 +959,23 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 								...renderRouterSections(ctx.ui.theme, sections),
 								copyText: renderRouterSections(ctx.ui.theme, [
 									{ title: "PROVIDERS", lines: providerRows(snapshots) },
-									...sections
-										.slice(1)
-										.map((section) =>
-											section.title === "DENIALS & COOLDOWNS" ? { ...section, lines: absoluteCooldownRows } : section,
-										),
+									...providerSections.slice(1, -1),
+									{ title: "DENIALS & COOLDOWNS", lines: absoluteCooldownRows },
+									...forecastSections,
+									...decisionSections,
 								]).copyText,
 								tabs: [
 									{
 										label: "Providers",
-										body: renderRouterSections(
-											ctx.ui.theme,
-											sections.filter((s) => ["PROVIDERS", "LEARNED USAGE", "DENIALS & COOLDOWNS"].includes(s.title)),
-										).body,
+										body: renderRouterSections(ctx.ui.theme, providerSections).body,
 									},
 									{
 										label: "Forecast",
-										body: renderRouterSections(
-											ctx.ui.theme,
-											sections.filter((s) => ["PROFILE FORECASTS", "THIS SESSION"].includes(s.title)),
-										).body,
+										body: renderRouterSections(ctx.ui.theme, forecastSections).body,
 									},
 									{
 										label: "Decisions",
-										body: renderRouterSections(
-											ctx.ui.theme,
-											sections.filter((s) => s.title === "LAST DECISIONS"),
-										).body,
+										body: renderRouterSections(ctx.ui.theme, decisionSections).body,
 									},
 								],
 							}

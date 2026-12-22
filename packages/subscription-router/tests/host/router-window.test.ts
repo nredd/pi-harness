@@ -60,8 +60,10 @@ for (const shared of [true, false]) {
 			host.harness.setResponses([fauxAssistantMessage("Synthetic answer")]);
 			await session.prompt("Synthetic request");
 			const pending = host.submit("/router status");
-			await new Promise((resolve) => setTimeout(resolve, 100));
-			await host.settle();
+			await vi.waitFor(async () => {
+				await host.settle();
+				expect(host.viewport().join("\n")).toContain("DENIALS & COOLDOWNS");
+			});
 			const screen80 = host.viewport().join("\n");
 			expect(screen80).toContain("PROVIDERS");
 			expect(screen80).toContain("sample-a");
@@ -98,22 +100,25 @@ for (const shared of [true, false]) {
 			await host.settle();
 			expect(host.viewport().join("\n")).not.toContain("DENIALS & COOLDOWNS");
 			const explain = host.submit("/router explain sample");
-			await new Promise((resolve) => setTimeout(resolve, 100));
-			await host.settle();
-			expect(host.viewport().join("\n")).toContain("FORECAST");
+			await vi.waitFor(async () => {
+				await host.settle();
+				expect(host.viewport().join("\n")).toContain("FORECAST");
+			});
 			host.input("\x1b");
 			await explain;
 			tracker.deny("sample-a");
 			const exhausted = host.submit("/router explain sample");
-			await new Promise((resolve) => setTimeout(resolve, 100));
-			await host.settle();
-			expect(host.viewport().join("\n")).toContain("exhausted");
+			await vi.waitFor(async () => {
+				await host.settle();
+				expect(host.viewport().join("\n")).toContain("exhausted");
+			});
 			host.input("\x1b");
 			await exhausted;
 			const refresh = host.submit("/router refresh");
-			await new Promise((resolve) => setTimeout(resolve, 100));
-			await host.settle();
-			expect(host.viewport().join("\n")).toContain("PROVIDERS");
+			await vi.waitFor(async () => {
+				await host.settle();
+				expect(host.viewport().join("\n")).toContain("PROVIDERS");
+			});
 			host.input("\x1b");
 			await refresh;
 		} finally {
