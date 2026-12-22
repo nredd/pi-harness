@@ -1855,6 +1855,52 @@ export async function exportStats(
 	return withExportLock(snapshotDir, () => publishStats(dir, snapshotDir, root, options, identity));
 }
 
+/** Repair only a known unpublished sidecar advance, without changing the published snapshot. */
+export async function repairWatermark(
+	dir: string,
+	output: string,
+	expectedManifest: number,
+	expectedSidecar: number,
+): Promise<{ machineId: string; warnings: string[] }> {
+	const identity = validateIdentity(await jsonFile(join(dir, "pi-session-kit", "machine.json")));
+	const snapshotDir = join(output, "machines", identity.machineId);
+	return withExportLock(
+		snapshotDir,
+		async () => {
+			const now = Date.now();
+			const previous = await loadPrevious(snapshotDir);
+			if (
+				!previous ||
+				previous === "unreadable" ||
+				"damaged" in previous ||
+				previous.manifest.machineId !== identity.machineId
+			)
+				throw new Error("Cannot repair watermark without a complete same-machine snapshot");
+			const manifestAt = previous.manifest.exportedAt;
+			const path = watermarkFile(await outboxStateFile(dir, snapshotDir));
+			const value = await jsonFile(path);
+			exact(value, ["version", "exportedAt"]);
+			if (value.version !== 1 || !count(value.exportedAt) || value.exportedAt > LAST_ISO_MS)
+				throw new Error("Invalid publication watermark");
+			const sidecarAt = value.exportedAt;
+			if (manifestAt !== expectedManifest || sidecarAt !== expectedSidecar)
+				throw new Error("Expected watermark timestamps do not match");
+			const next = Math.max(now, manifestAt + 1);
+			if (
+				manifestAt - now > MAX_CLOCK_LEAD_MS ||
+				next > LAST_ISO_MS ||
+				monthOf(next) > monthOf(now) ||
+				sidecarAt <= manifestAt ||
+				(sidecarAt - now <= MAX_CLOCK_LEAD_MS && Math.max(now, sidecarAt + 1) <= LAST_ISO_MS)
+			)
+				throw new Error("Watermark repair cannot safely unblock this export");
+			await atomicJson(path, { version: 1, exportedAt: manifestAt });
+			return { machineId: identity.machineId, warnings: [] as string[] };
+		},
+		false,
+	);
+}
+
 /**
  * Run `work` holding the outbox's exclusive export lock. A lock release failure after `work` succeeded is a
  * warning on its result; after it failed, both errors are reported.
@@ -1862,9 +1908,10 @@ export async function exportStats(
 async function withExportLock<T extends { warnings?: string[] }>(
 	snapshotDir: string,
 	work: () => Promise<T>,
+	create = true,
 ): Promise<T> {
 	const lock = join(snapshotDir, ".export.lock");
-	await mkdir(snapshotDir, { recursive: true });
+	if (create) await mkdir(snapshotDir, { recursive: true });
 	// The portable kit cannot import the dev-tools lock. Fail closed on contention or a
 	// crashed writer; never infer that another writer is dead from the age of the lock.
 	await mkdir(lock).catch(async (error: NodeJS.ErrnoException) => {

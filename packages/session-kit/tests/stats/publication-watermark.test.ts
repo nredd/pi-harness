@@ -1,9 +1,9 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { exportStats, importStats } from "../../src/stats/snapshot.ts";
+import { exportStats, importStats, repairWatermark } from "../../src/stats/snapshot.ts";
 import {
 	assistantLine,
 	denyPathOnRead,
@@ -51,6 +51,117 @@ async function deny(path: string): Promise<void> {
 	const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 	vi.mocked(readFile).mockImplementation(denyPathOnRead(actual.readFile, path));
 }
+
+it("repairs only the sidecar after a failed manifest rename and preserves sealed history", async () => {
+	const published = await exportStats(agent, out);
+	const manifestPath = join(published.snapshotDir, "manifest.json");
+	const watermarkPath = outboxWatermarkPath(agent, published.snapshotDir);
+	const manifest = readFileSync(manifestPath);
+	const files = readdirSync(published.snapshotDir).map(
+		(name) => [name, readFileSync(join(published.snapshotDir, name))] as const,
+	);
+	const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+	vi.mocked(Date.now).mockReturnValue(FAR);
+	vi.mocked(rename).mockImplementation(async (from, to) => {
+		if (to === manifestPath) throw new Error("manifest rename failed");
+		await actual.rename(from, to);
+	});
+	await expect(exportStats(agent, out)).rejects.toThrow("manifest rename failed");
+	vi.mocked(rename).mockRestore();
+	vi.mocked(Date.now).mockReturnValue(Date.parse("2026-12-01T12:00:00Z"));
+	const before = readdirSync(published.snapshotDir).map(
+		(name) => [name, readFileSync(join(published.snapshotDir, name))] as const,
+	);
+	await repairWatermark(agent, out, AHEAD, FAR);
+	expect(readFileSync(manifestPath)).toEqual(manifest);
+	for (const [name, bytes] of before) expect(readFileSync(join(published.snapshotDir, name))).toEqual(bytes);
+	expect(JSON.parse(readFileSync(watermarkPath, "utf8"))).toEqual({ version: 1, exportedAt: AHEAD });
+	rmSync(join(agent, "sessions", "fixture.jsonl"));
+	await exportStats(agent, out);
+	const shard = files.find(([name]) => name.endsWith(".json.gz"));
+	if (!shard) throw new Error("missing synthetic shard");
+	expect(readFileSync(join(published.snapshotDir, shard[0]))).toEqual(shard[1]);
+});
+
+it("refuses stale expectations, lock contention, damaged history and a blocking manifest", async () => {
+	const published = await exportStats(agent, out);
+	const watermark = outboxWatermarkPath(agent, published.snapshotDir);
+	writeFileSync(watermark, JSON.stringify({ version: 1, exportedAt: FAR }));
+	await expect(repairWatermark(agent, out, AHEAD - 1, FAR)).rejects.toThrow("do not match");
+	await expect(repairWatermark(agent, out, AHEAD, FAR - 1)).rejects.toThrow("do not match");
+	mkdirSync(join(published.snapshotDir, ".export.lock"));
+	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow();
+	rmSync(join(published.snapshotDir, ".export.lock"), { recursive: true });
+	const manifest = join(published.snapshotDir, "manifest.json");
+	const original = readFileSync(manifest);
+	writeFileSync(manifest, "broken");
+	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("complete same-machine");
+	writeFileSync(manifest, original);
+	const shard = readdirSync(published.snapshotDir).find((name) => name.endsWith(".json.gz"));
+	if (!shard) throw new Error("missing synthetic shard");
+	const shardPath = join(published.snapshotDir, shard);
+	const shardBytes = readFileSync(shardPath);
+	rmSync(shardPath);
+	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("complete same-machine");
+	writeFileSync(shardPath, shardBytes);
+	vi.mocked(Date.now).mockReturnValue(WALL - 400 * 24 * 60 * 60 * 1000);
+	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("cannot safely unblock");
+	expect(JSON.parse(readFileSync(watermark, "utf8")).exportedAt).toBe(FAR);
+});
+
+it("rejects invalid sidecars, unrelated blocks and missing snapshots", async () => {
+	const published = await exportStats(agent, out);
+	const watermark = outboxWatermarkPath(agent, published.snapshotDir);
+	const manifestPath = join(published.snapshotDir, "manifest.json");
+	const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+	const absent = join(out, "absent");
+	await expect(repairWatermark(agent, absent, AHEAD, FAR)).rejects.toThrow();
+	expect(existsSync(absent)).toBe(false);
+	for (const value of [
+		{ version: 2, exportedAt: FAR },
+		{ version: 1, exportedAt: "bad" },
+		{ version: 1, exportedAt: 253402300800000 },
+		{ version: 1, exportedAt: FAR, extra: true },
+	]) {
+		writeFileSync(watermark, JSON.stringify(value));
+		await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow();
+	}
+	for (const sidecar of [AHEAD, AHEAD - 1, AHEAD + 1000]) {
+		writeFileSync(watermark, JSON.stringify({ version: 1, exportedAt: sidecar }));
+		await expect(repairWatermark(agent, out, AHEAD, sidecar)).rejects.toThrow("cannot safely unblock");
+	}
+	writeFileSync(watermark, JSON.stringify({ version: 1, exportedAt: FAR }));
+	manifest.machineId = "00000000-0000-4000-8000-000000000000";
+	writeFileSync(manifestPath, JSON.stringify(manifest));
+	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("complete same-machine");
+	rmSync(manifestPath);
+	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("complete same-machine");
+});
+
+it("repairs a sidecar that alone exhausts the ISO timestamp range", async () => {
+	const published = await exportStats(agent, out);
+	const watermark = outboxWatermarkPath(agent, published.snapshotDir);
+	const last = 253402300799999;
+	writeFileSync(watermark, JSON.stringify({ version: 1, exportedAt: last }));
+	vi.mocked(Date.now).mockReturnValue(last - 1000);
+	await repairWatermark(agent, out, AHEAD, last);
+	expect(JSON.parse(readFileSync(watermark, "utf8")).exportedAt).toBe(AHEAD);
+});
+
+it("refuses when the manifest still forces a later month or exceeds the ISO limit", async () => {
+	const published = await exportStats(agent, out);
+	const watermark = outboxWatermarkPath(agent, published.snapshotDir);
+	writeFileSync(watermark, JSON.stringify({ version: 1, exportedAt: FAR }));
+	vi.mocked(Date.now).mockReturnValue(Date.parse("2026-10-31T23:59:59Z"));
+	await expect(repairWatermark(agent, out, AHEAD, FAR)).rejects.toThrow("cannot safely unblock");
+	const path = join(published.snapshotDir, "manifest.json");
+	const manifest = JSON.parse(readFileSync(path, "utf8"));
+	manifest.exportedAt = 253402300799999;
+	writeFileSync(path, JSON.stringify(manifest));
+	writeFileSync(watermark, JSON.stringify({ version: 1, exportedAt: 253402300799999 }));
+	vi.mocked(Date.now).mockReturnValue(253402300799999);
+	await expect(repairWatermark(agent, out, 253402300799999, 253402300799999)).rejects.toThrow();
+});
 
 it("records the published exportedAt beside the outbox bookkeeping", async () => {
 	const published = await exportStats(agent, out);
