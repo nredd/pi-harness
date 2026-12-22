@@ -17,7 +17,6 @@ test("real subscription-router answers preset footer router:rpc:usage without tr
 	const root = makeTestTempDir("audit-r3-real-router-", onTestFinished);
 	const manager = SessionManager.create(root, join(root, "sessions"));
 	const stack = await IntegrationStack.create();
-	onTestFinished(() => stack.cleanup());
 	const { clock, usage } = stack;
 	// Real-time consumers treat a reset before the wall clock as stale, so start in the future.
 	clock.advance(Date.parse("2030-01-01T00:00:00Z") - clock.now());
@@ -85,5 +84,6 @@ test("real subscription-router answers preset footer router:rpc:usage without tr
 		expect(host.viewport().join("\n")).toContain("58%");
 	} finally {
 		await host.dispose();
+		await stack.cleanup();
 	}
 }, 20_000);
