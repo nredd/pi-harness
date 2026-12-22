@@ -855,7 +855,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	let groupingAvailable = false;
 	let isTuiMode = false;
 	let checkGroupingEnabled: (() => boolean) | undefined;
-	let completionSeq = 0;
 	const completionRouter = new CompletionPresentationRouter((rowKey) => isAgentLaunchRetained(currentCtx, rowKey));
 	const canUseCompletionPresentation = (): boolean =>
 		isTuiMode && groupingAvailable && (checkGroupingEnabled?.() ?? true);
@@ -1013,7 +1012,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			// message paints it, so that message must stay visible.
 			let unrouted = false;
 			const usePresentationEntries = canUseCompletionPresentation();
-			const completionId = usePresentationEntries ? `${clock.now()}-${++completionSeq}` : undefined;
+			const completionId = usePresentationEntries ? nanoid() : undefined;
 			if (completionId) {
 				for (const data of completionEntries(
 					completionId,
