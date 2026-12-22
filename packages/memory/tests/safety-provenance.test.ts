@@ -1,7 +1,6 @@
 /** Tests for safety redaction, prompt-injection quarantine, provenance, bounded consolidation, prompt sections, and virtual-model exit summaries. */
 
-import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -243,23 +242,14 @@ describe("quarantine store, hygiene state, tombstones, and trust ceiling", () =>
 			reasons: ["ignore_instructions"],
 			source: "inferred",
 		});
-		const ids = ["123e4567-e89b-42d3-a456-426614174002", "123e4567-e89b-42d3-a456-426614174001"];
+		// Raw directory order places uppercase B before lowercase a; localeCompare does the reverse.
+		const ids = ["B23e4567-e89b-42d3-a456-426614174002", "a23e4567-e89b-42d3-a456-426614174001"];
 		for (const id of ids) {
 			fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ ...base, id }), "utf-8");
 		}
 		fs.rmSync(path.join(dir, `${base.id}.json`));
-		const readdir = fs.readdirSync;
-		const listing = vi
-			.spyOn(fs, "readdirSync")
-			.mockImplementationOnce((...args) => readdir(...args).sort((a, b) => String(b).localeCompare(String(a))));
-		syncBuiltinESMExports();
-		try {
-			expect(listQuarantineRecords(memory.dir).map((r) => r.id)).toEqual([...ids].sort());
-			expect(listing).toHaveBeenCalledWith(dir);
-		} finally {
-			listing.mockRestore();
-			syncBuiltinESMExports();
-		}
+		expect(fs.readdirSync(dir)).toEqual(ids.map((id) => `${id}.json`));
+		expect(listQuarantineRecords(memory.dir).map((r) => r.id)).toEqual([...ids].sort((a, b) => a.localeCompare(b)));
 	});
 
 	test("reads, updates, and recovers invalid .hygiene.json safely", () => {
