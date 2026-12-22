@@ -4025,7 +4025,6 @@ Terse command-style prompts produce shallow, generic work.
 							// Running, so the manager still holds it: only settled records are removed.
 							const fgRec = manager.getRecord(fgAgentId)!;
 							// onSpawned fires after the run promise exists, before onSessionCreated.
-							// Running, so the manager still holds it: only settled records are removed.
 							// Fires once the run promise exists, i.e. the agent is running. From
 							// here until this call returns, the run can be handed off.
 							handoffId = fgAgentId;

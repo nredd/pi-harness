@@ -13,6 +13,11 @@ import type { LifetimeUsage } from "./usage.ts";
 
 export type { ThinkingLevel };
 
+/** Indicates a saved run that had no Agent tool row. */
+export interface RowlessMarker {
+	rowless?: true;
+}
+
 /** Agent type: any string name (built-in defaults or user-defined). */
 export type SubagentType = string;
 

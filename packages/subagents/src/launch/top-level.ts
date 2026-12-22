@@ -360,8 +360,8 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		// run_in_background in that same turn keep going.
 		const record = await manager.resume(id, prompt, undefined, {
 			isBackground: true,
-			// Always present, so a mention-resume (no call) clears the previous run's id once admitted.
-			toolCallId: opts.toolCallId,
+			// A mention-resume has no call, so clear the previous run's id once admitted.
+			toolCallId: opts.toolCallId ?? null,
 			maxTurns: opts.maxTurns,
 			requiredTools: opts.requiredTools,
 			onTurnEnd: bgCallbacks.onTurnEnd,

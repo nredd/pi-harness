@@ -685,6 +685,19 @@ describe("process budget and resumes", () => {
 		);
 	});
 
+	it("keeps an omitted or undefined call id and clears an explicit null", async () => {
+		const m = newManager();
+		const x = await finishedAgent(m);
+		x.toolCallId = "call-1";
+		for (const options of [{}, { toolCallId: undefined }, { toolCallId: null }]) {
+			const pending = m.resume(x.id, "again", undefined, options);
+			await flush();
+			expect(x.toolCallId).toBe(options.toolCallId === null ? undefined : "call-1");
+			resumes.shift()!();
+			await pending;
+		}
+	});
+
 	it("queues a background resume at the cap and starts it on release", async () => {
 		setBudgetPolicy({ maxActive: 1, nestedReserve: 0, maxDepth: 1 });
 		const m = newManager();
@@ -745,12 +758,16 @@ describe("process budget and resumes", () => {
 		setBudgetPolicy({ maxActive: 1, nestedReserve: 0, maxDepth: 1 });
 		const m = newManager();
 		const x = await finishedAgent(m);
+		x.toolCallId = "call-1";
 		bg(m);
 		for (let i = 0; i < MAX_PENDING_SUBAGENTS; i++) bg(m);
 		const snapshot = { ...x };
 
-		await expect(m.resume(x.id, "fg")).rejects.toThrow(BUDGET_QUEUE_FULL_ERROR);
-		await expect(m.resume(x.id, "bg", undefined, { isBackground: true })).rejects.toThrow(BUDGET_QUEUE_FULL_ERROR);
+		await expect(m.resume(x.id, "fg", undefined, { toolCallId: "call-2" })).rejects.toThrow(BUDGET_QUEUE_FULL_ERROR);
+		expect(m.getRecord(x.id)).toEqual(snapshot);
+		await expect(m.resume(x.id, "bg", undefined, { isBackground: true, toolCallId: "call-2" })).rejects.toThrow(
+			BUDGET_QUEUE_FULL_ERROR,
+		);
 		expect(m.getRecord(x.id)).toEqual(snapshot);
 		expect(resumeAgent).not.toHaveBeenCalled();
 	});

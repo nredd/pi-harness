@@ -76,6 +76,7 @@ import type {
 	IsolationMode,
 	MentionResolution,
 	Pool,
+	RowlessMarker,
 	SubagentType,
 	ThinkingLevel,
 } from "./types.ts";
@@ -238,10 +239,8 @@ export function markConsumed(record: Pick<AgentRecord, "resultConsumed" | "consu
  * What survives a record's eviction, so a later `get_subagent_result` or steer
  * can say what became of the agent instead of "not found".
  */
-export interface EvictedNote {
+export interface EvictedNote extends RowlessMarker {
 	id: string;
-	/** This run had no Agent row, rather than predating launch ids. */
-	rowless?: true;
 	/** The Agent tool call that launched this particular run, when available. */
 	toolCallId?: string;
 	type: SubagentType;
@@ -646,11 +645,11 @@ interface SpawnOptions {
 interface ResumeOptions {
 	/**
 	 * The Agent tool call launching this run. Assigned only once the resume is
-	 * admitted, so a refused one leaves the previous run's id intact. Passing the
-	 * key with `undefined` clears it (a mention-resume has no call); omitting it
+	 * admitted, so a refused one leaves the previous run's id intact. Passing
+	 * `null` clears it (a mention-resume has no call); `undefined` or omission
 	 * keeps the current id.
 	 */
-	toolCallId?: string | undefined;
+	toolCallId?: string | null;
 	/**
 	 * Run the resumed turn detached in the background: return immediately with
 	 * the record still "running" (or "queued" at the concurrency limit) and
@@ -1876,8 +1875,6 @@ export class AgentManager {
 		// Decided per run: a resume after the parent left Plan gets its full surface back.
 		// `spawn` sets `planQuery` on every record this manager holds.
 		this.decidePlanGate(record, record.planQuery!);
-		if (options && "toolCallId" in options) record.toolCallId = options.toolCallId;
-
 		// Background resume: settle asynchronously and notify on completion exactly
 		// like a background spawn, returning immediately with the record still
 		// "running" — or "queued" when at the concurrency limit. Previously
@@ -1889,6 +1886,7 @@ export class AgentManager {
 			// before anything mutates the record, so a refusal leaves it untouched.
 			const pool: Pool | undefined = occupiesPoolSlot({ ...record, isBackground: true }) ? "background" : undefined;
 			const lease = this.admit(record, pool);
+			if (options?.toolCallId !== undefined) record.toolCallId = options.toolCallId ?? undefined;
 			record.runId = randomUUID();
 
 			record.isBackground = true;
@@ -1949,6 +1947,7 @@ export class AgentManager {
 		// its limit; the caller's signal (or `/agents` stop) releases the wait.
 		// No pool: the foreground pool does not cover resumes (see the README).
 		const lease = this.admit(record, undefined);
+		if (options?.toolCallId !== undefined) record.toolCallId = options.toolCallId ?? undefined;
 		record.runId = randomUUID();
 		record.ranThisRun = false;
 		record.noticeDelivered = undefined;
