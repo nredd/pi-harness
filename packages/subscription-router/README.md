@@ -17,7 +17,7 @@ on screen and absolute in the copied report. The inspector comes from
 `/router status` is a user-requested display, distinct from the cached subscription usage section
 added to the system prompt, which is persisted in session JSONL and included in JSON-mode system
 events. Denial-store failures remain fail-closed: when a session surface is available, diagnostics
-use TUI/RPC notifications or stderr in headless modes. Diagnostics raised before a surface exists
+use a stock TUI widget, RPC notifications, or stderr in headless modes. Diagnostics raised before a surface exists
 are buffered until one becomes available.
 
 ## Development

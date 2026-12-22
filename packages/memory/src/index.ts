@@ -1894,7 +1894,9 @@ export default function (pi: ExtensionAPI) {
 
 		qmdAvailable = await detectQmd();
 		if (!qmdAvailable) {
-			if (event.reason !== "reload") notifyCommand(ctx, qmdInstallInstructions());
+			// Stock drops widgets on reload, so set it every time. Blank lines would exceed its ten-line limit.
+			if (ctx.mode === "tui") ctx.ui.setWidget("memory:qmd", qmdInstallInstructions().split("\n").filter(Boolean));
+			else if (event.reason !== "reload") notifyCommand(ctx, qmdInstallInstructions());
 			refreshMemorySnapshot("session_start");
 			return;
 		}

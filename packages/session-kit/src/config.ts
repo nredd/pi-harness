@@ -2,7 +2,7 @@
  * Per-feature switches for pi-session-kit, read from `~/.pi/agent/pi-session-kit.json`.
  *
  * Every feature defaults to on. A missing or malformed file yields the defaults; a malformed file
- * is reported on stderr once so a typo never silently disables the kit.
+ * also yields a warning for the caller to show, so a typo never silently disables the kit.
  */
 
 import { readFileSync } from "node:fs";
@@ -135,10 +135,4 @@ export function loadConfigWithDiagnostics(path = configPath()): LoadedConfig {
 			warnings: [`pi-session-kit: ${path} is not valid JSON (${(error as Error).message}); using defaults`],
 		};
 	}
-}
-
-export function loadConfig(path = configPath()): KitConfig {
-	const loaded = loadConfigWithDiagnostics(path);
-	for (const warning of loaded.warnings) console.error(warning);
-	return loaded.config;
 }

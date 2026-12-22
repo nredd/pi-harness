@@ -531,6 +531,31 @@ test("a shut-down session opens no active implementation menu", async () => {
 	assert.deepEqual(shown, []);
 });
 
+test.each(["tui", "rpc"] as const)("settings saved in the editor clear the %s startup warning widget", async (mode) => {
+	const mock = createPlanPi({ activeTools: ["read"] });
+	planMode(mock.pi, {
+		readSettings: async () => ({ kind: "invalid" as const, reason: "bad JSON" }),
+		loadInteractiveUi: scriptedUi({
+			showPlanModeSettings: async (_ctx: never, options: never) => {
+				(options as { onSaved(settings: unknown): void }).onSaved({ thinkingLevel: "high" });
+				return { kind: "closed", reason: "close" };
+			},
+		}),
+	});
+	const context = createPlanContext({ hasUI: true, mode });
+	const widgets = new Map<string, unknown>();
+	context.ctx.ui.setWidget = (key: string, lines: unknown) => {
+		if (key === "plan-mode:settings") widgets.set(key, lines);
+	};
+	await emit(mock, "session_start", { reason: "startup" }, context);
+	const warning = ["[WARN] pi-plan-mode settings ignored: bad JSON"];
+	assert.deepEqual([...widgets], mode === "tui" ? [["plan-mode:settings", warning]] : []);
+
+	await command(mock, context, "settings");
+
+	assert.deepEqual([...widgets], mode === "tui" ? [["plan-mode:settings", undefined]] : []);
+});
+
 test("settings saved after the session moved on are not applied", async () => {
 	const mock = createPlanPi({ activeTools: ["read"], thinkingLevel: "low" });
 	let context!: Context;

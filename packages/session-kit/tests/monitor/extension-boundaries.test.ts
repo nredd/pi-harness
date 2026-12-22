@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { outcomes, toolCall } from "@nredd/pi-test-lib/faux";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { sweepOrphans } from "../../src/monitor/pidfiles.ts";
 import { ControlledProcesses, configFor, ScenarioFixture } from "../fixtures/session.ts";
 
@@ -47,6 +47,24 @@ it("unwritable monitor startup warns and leaves public commands/tools unavailabl
 	expect(clock.pending).toBe(0);
 });
 
+it("falls back to stderr when the session is gone before the orphan sweep fails", async () => {
+	fixture = new ScenarioFixture();
+	vi.mocked(sweepOrphans).mockRejectedValueOnce(new Error("fixture sweep unavailable"));
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+	onTestFinished(() => stderr.mockRestore());
+	await fixture.start(configFor("monitor"), {
+		mode: "tui",
+		ui: {
+			notify: vi.fn(),
+			setWidget: () => {
+				throw new Error("ctx is stale");
+			},
+		},
+	});
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	expect(stderr).toHaveBeenCalledWith("/monitor: orphan cleanup failed: Error: fixture sweep unavailable\n");
+});
+
 it.each(["uncertain", "rejected"])(
 	"orphan sweep %s warns without disabling the public monitor command",
 	async (kind) => {
@@ -61,6 +79,7 @@ it.each(["uncertain", "rejected"])(
 		const children = new ControlledProcesses(clock);
 		const harness = await fixture.start(configFor("monitor"), {
 			kit: { clock, spawnMonitor: children.spawn },
+			mode: "rpc",
 			ui: { notify },
 		});
 		await new Promise<void>((resolve) => setImmediate(resolve));

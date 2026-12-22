@@ -1032,7 +1032,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 						presentationFailed = true;
 						emitDiagnostic(
 							`Failed to persist completion presentation entry for ${data.agentId}: ${errorMessage(err)}`,
-							{ level: "warning", ctx: currentCtx, dedupe: false, legacy: true },
+							{ level: "warning", ctx: currentCtx, dedupe: false },
 						);
 					}
 				}
@@ -2313,7 +2313,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 					emitDiagnostic("Could not spool held completion notices; results remain in their transcripts.", {
 						level: "error",
 						dedupe: false,
-						legacy: true,
 					});
 				}
 			}
@@ -2799,12 +2798,11 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		const news = pending.ids.some((id) => !reportedPending.has(id));
 		reportedPending = new Set(pending.ids);
 		if (news) {
-			emitDiagnostic(formatOwnedPendingNotice(pending), {
-				level: pending.notifying > 0 ? "info" : "warning",
-				ctx: currentCtx,
-				dedupe: false,
-				legacy: true,
-			});
+			const message = formatOwnedPendingNotice(pending);
+			const level = pending.notifying > 0 ? "info" : "warning";
+			// An intentional turn-end notice, not a diagnostic: it belongs in the conversation.
+			if (currentCtx?.hasUI) currentCtx.ui.notify(message, level);
+			else emitDiagnostic(message, { level, ctx: currentCtx, dedupe: false });
 		}
 	});
 
@@ -4528,7 +4526,7 @@ Terse command-style prompts produce shallow, generic work.
 		collisionsChecked = true;
 
 		const warn = (message: string) => {
-			emitDiagnostic(message, { ctx, dedupe: false, legacy: true });
+			emitDiagnostic(message, { ctx, dedupe: false });
 		};
 
 		try {
@@ -4581,7 +4579,9 @@ Terse command-style prompts produce shallow, generic work.
 		workflowFlagHandled = true;
 
 		const report = (message: string, level: "info" | "warning") => {
-			emitDiagnostic(message, { level, ctx, dedupe: false, legacy: true });
+			// The answer to a flag the user typed, not a diagnostic.
+			if (ctx.hasUI) ctx.ui.notify(message, level);
+			else emitDiagnostic(message, { level, ctx, dedupe: false });
 		};
 
 		if (workflowsClosing) {

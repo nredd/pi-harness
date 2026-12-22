@@ -48,7 +48,8 @@ and memory labels state their measurement basis) are in
 
 Configuration warnings appear in stock widgets with recovery guidance, independent of the inspector
 and extension load order. They do not enter the transcript. They go to stderr in headless and RPC
-sessions, or if Pi exits before it binds a session.
+sessions, or if Pi exits before it binds a session. Monitor orphan-cleanup warnings also get a stock
+widget; RPC receives a notification and headless sessions write to stderr.
 
 ## Install and config
 

@@ -17,6 +17,7 @@ import { fauxAssistantMessage, type Harness } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { sandboxAgentDir } from "@nredd/pi-test-lib/sandbox";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { attachDiagnosticContext, emitDiagnostic, resetDiagnostics } from "../../src/diagnostics.ts";
 import { isolateStackHome, loadExtension, packageDir, startStack } from "./support.ts";
 
 function fakeUi(notifications: Array<{ message: string; level?: string }>, widgets: string[][]): ExtensionUIContext {
@@ -81,6 +82,37 @@ describe("mode-aware diagnostics on the real host", () => {
 			await host.settle();
 			expect(host.harness.session).not.toBe(previous);
 			assertWarnings();
+		} finally {
+			await host.dispose();
+		}
+	});
+
+	it("keeps every concurrent diagnostic on the stock TUI and drops repeats", async () => {
+		onTestFinished(resetDiagnostics);
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		const host = await createInteractiveHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_start", (_event, ctx) => attachDiagnosticContext(Symbol("stock"), ctx));
+				},
+			],
+			columns: 160,
+			rows: 50,
+		});
+		try {
+			const report = async (message: string) => {
+				await Promise.resolve();
+				return emitDiagnostic(message);
+			};
+			const messages = ["first failure", "second failure", "third failure"];
+			const shown = await Promise.all([...messages, ...messages].map(report));
+			expect(shown).toEqual([true, true, true, false, false, false]);
+			expect(await report("first failure")).toBe(false);
+			await host.settle();
+			const screen = host.viewport().join("\n");
+			for (const message of messages) expect(screen.split(`[WARN] subagents: ${message}`), screen).toHaveLength(2);
+			expect(JSON.stringify(host.harness.session.sessionManager.getEntries())).not.toContain("failure");
+			expect(stderr.mock.calls.join("")).not.toContain("failure");
 		} finally {
 			await host.dispose();
 		}

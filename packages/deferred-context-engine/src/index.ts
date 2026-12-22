@@ -1,7 +1,7 @@
 /** Factory-style deferred context for registered Pi tools and skills. */
 import type { AsyncLocalStorage } from "node:async_hooks";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createDeferredCommand } from "./commands.ts";
+import { CAUTION_WIDGET, createDeferredCommand } from "./commands.ts";
 import {
 	blockedToolsCautionWarnings,
 	classifyAlwaysActive,
@@ -134,7 +134,14 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 				...withheldPinCautionWarnings(controller.withheldPins()),
 			];
 
-			for (const warning of cautions) ctx.ui.notify(warning, "warning");
+			if (ctx.mode === "tui" && cautions.length)
+				ctx.ui.setWidget(
+					CAUTION_WIDGET,
+					cautions.map((warning) => `[WARN] ${warning}`),
+				);
+			else if (ctx.hasUI !== false) for (const warning of cautions) ctx.ui.notify(warning, "warning");
+			// A headless child shares its parent's terminal.
+			else if (!childSession) for (const warning of cautions) process.stderr.write(`${warning}\n`);
 		}
 	});
 	on("before_agent_start", async (event, ctx) => {

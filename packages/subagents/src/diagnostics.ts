@@ -23,7 +23,7 @@ export interface DiagnosticSink {
 	readonly mode?: string;
 	readonly ui: {
 		notify(message: string, type?: DiagnosticLevel): void;
-		setWidget?(key: string, content: string[]): void;
+		setWidget(key: string, content: string[]): void;
 	};
 }
 
@@ -37,8 +37,6 @@ export interface DiagnosticOptions {
 	dedupeKey?: string;
 	/** Deduplicate unchanged repeats within the active lifecycle (default: `true`). */
 	dedupe?: boolean;
-	/** Preserve the existing delivery surface for intentional workflow and completion notices. */
-	legacy?: boolean;
 }
 
 interface PendingDiagnostic {
@@ -88,7 +86,6 @@ function pruneStaleSinks(): void {
 
 function renderStandalone(message: string, level: DiagnosticLevel, sink: DiagnosticSink): boolean {
 	try {
-		if (!sink.ui.setWidget) return false;
 		// Stock Pi owns the map, shared by session, command and tool contexts.
 		sink.ui.setWidget(`subagents:diagnostic:${++nextWidget}`, [`[${LEVEL_TAG[level]}] subagents: ${message}`]);
 		return true;
@@ -97,9 +94,9 @@ function renderStandalone(message: string, level: DiagnosticLevel, sink: Diagnos
 	}
 }
 
-function deliver(message: string, level: DiagnosticLevel, sink?: DiagnosticSink, legacy = false): void {
+function deliver(message: string, level: DiagnosticLevel, sink?: DiagnosticSink): void {
 	if (sink && safeHasUI(sink) === true) {
-		if (legacy || sink.mode !== "tui") {
+		if (sink.mode !== "tui") {
 			try {
 				sink.ui.notify(message, level);
 				return;
@@ -184,12 +181,12 @@ export function emitDiagnostic(rawMessage: string, options?: DiagnosticOptions):
 		emittedKeys.add(key);
 	}
 	if (options?.ctx) {
-		deliver(message, level, options.ctx, options.legacy);
+		deliver(message, level, options.ctx);
 		return true;
 	}
 	const entry = activeSinkEntry();
 	if (entry) {
-		deliver(message, level, entry.ctx, options?.legacy);
+		deliver(message, level, entry.ctx);
 		return true;
 	}
 	if (buffering) {

@@ -1,11 +1,11 @@
-import { writeFileSync } from "node:fs";
+import { writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { agentDir } from "../src/agent-dir.ts";
 import { CHILD_ENTRY, isChildSession, isChildSessionName, registerChildIdentity } from "../src/child.ts";
-import { configPath, defaultConfig, FEATURES, loadConfig, parseConfig } from "../src/config.ts";
+import { configPath, defaultConfig, FEATURES, loadConfigWithDiagnostics, parseConfig } from "../src/config.ts";
 import { createSessionKit } from "../src/index.ts";
 import { createGoalHost } from "./fixtures/goal-host.ts";
 
@@ -15,6 +15,8 @@ vi.mock("node:os", async (importOriginal) => {
 });
 
 afterEach(() => vi.unstubAllEnvs());
+
+vi.mock("node:fs", async (original) => ({ ...(await original<typeof import("node:fs")>()), writeSync: vi.fn() }));
 
 describe("parseConfig", () => {
 	it("builds the config path from an injected agent directory", () => {
@@ -80,11 +82,14 @@ describe("parseConfig", () => {
 	it("loads the default path only under the explicitly disposable agent directory", () => {
 		const dir = makeTestTempDir("kit-default-config-", onTestFinished);
 		vi.stubEnv("PI_CODING_AGENT_DIR", dir);
-		expect(loadConfig()).toEqual(defaultConfig());
+		expect(loadConfigWithDiagnostics()).toEqual({ config: defaultConfig(), warnings: [] });
 	});
 	it("returns defaults for non-objects and a missing file", () => {
 		expect(parseConfig(null)).toEqual(defaultConfig());
-		expect(loadConfig("/nonexistent/pi-session-kit.json")).toEqual(defaultConfig());
+		expect(loadConfigWithDiagnostics("/nonexistent/pi-session-kit.json")).toEqual({
+			config: defaultConfig(),
+			warnings: [],
+		});
 	});
 });
 
@@ -114,21 +119,21 @@ describe("child identity", () => {
 	});
 });
 
-describe("loadConfig failure paths", () => {
-	it("reports invalid JSON on stderr and falls back to defaults", () => {
+describe("config failure paths", () => {
+	it("warns about invalid JSON and falls back to defaults", () => {
 		const dir = makeTestTempDir("kit-config-", onTestFinished);
 		const path = join(dir, "pi-session-kit.json");
 		writeFileSync(path, "{ not json");
-		const err = vi.spyOn(console, "error").mockImplementation(() => {});
-		expect(loadConfig(path)).toEqual(defaultConfig());
-		expect(err).toHaveBeenCalledWith(expect.stringContaining("not valid JSON"));
-		err.mockRestore();
+		expect(loadConfigWithDiagnostics(path)).toEqual({
+			config: defaultConfig(),
+			warnings: [expect.stringContaining("not valid JSON")],
+		});
 	});
-	it("reports an unreadable path (a directory) and falls back to defaults", () => {
-		const err = vi.spyOn(console, "error").mockImplementation(() => {});
-		expect(loadConfig(makeTestTempDir("kit-config-", onTestFinished))).toEqual(defaultConfig());
-		expect(err).toHaveBeenCalledWith(expect.stringContaining("cannot read"));
-		err.mockRestore();
+	it("warns about an unreadable path (a directory) and falls back to defaults", () => {
+		expect(loadConfigWithDiagnostics(makeTestTempDir("kit-config-", onTestFinished))).toEqual({
+			config: defaultConfig(),
+			warnings: [expect.stringContaining("cannot read")],
+		});
 	});
 });
 
@@ -144,6 +149,19 @@ describe("createSessionKit", () => {
 		expect(stderr.mock.calls.filter(([text]) => String(text).includes("not valid JSON"))).toHaveLength(2);
 		stderr.mockRestore();
 	});
+	it("writes malformed configuration to stderr when the process exits unbound", () => {
+		const dir = makeTestTempDir("kit-unbound-", onTestFinished);
+		writeFileSync(join(dir, "pi-session-kit.json"), "{invalid");
+		const before = process.listeners("exit");
+		createSessionKit({ agentDir: dir, monitorRoot: join(dir, "monitors") })(createGoalHost().pi);
+		const added = process.listeners("exit").filter((listener) => !before.includes(listener));
+		onTestFinished(() => {
+			for (const listener of added) process.removeListener("exit", listener);
+		});
+		for (const flush of added) flush(0);
+		expect(writeSync).toHaveBeenCalledWith(2, expect.stringContaining("not valid JSON"));
+	});
+
 	it("loads the agent directory's config when none is injected and registers only enabled features", () => {
 		const dir = makeTestTempDir("kit-agent-", onTestFinished);
 		const disabled = Object.fromEntries(FEATURES.map((feature) => [feature, { enabled: feature === "diff" }]));

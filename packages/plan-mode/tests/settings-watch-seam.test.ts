@@ -7,6 +7,31 @@ import planMode from "../src/plan-mode.ts";
 import { createFakeSettingsWatch } from "./fixtures/settings-watch-support.ts";
 import { createPlanContext, createPlanPi } from "./fixtures/support.ts";
 
+test("a watched fix clears the TUI settings warning and a watched break restores it", async () => {
+	const directory = makeTestTempDir("plan-watch-widget-", onTestFinished);
+	const settingsPath = join(directory, "settings.json");
+	const watch = createFakeSettingsWatch();
+	await writeFile(settingsPath, "{ malformed");
+	const mock = createPlanPi({ activeTools: ["read"] });
+	planMode(mock.pi, { settingsPath, watchSettingsDirectory: watch.watchSettingsDirectory });
+	const context = createPlanContext({ mode: "tui", hasUI: true });
+	const setWidget = vi.fn();
+	context.ctx.ui.setWidget = setWidget;
+	const warning = ["plan-mode:settings", [expect.stringContaining("settings ignored")]];
+	await mock.handlers.get("session_start")?.[0]?.({ reason: "startup" }, context.ctx);
+	expect(setWidget).toHaveBeenCalledWith(...warning);
+	for (const [content, expected] of [
+		[JSON.stringify({ thinkingLevel: "high" }), ["plan-mode:settings", undefined]],
+		["{ malformed", warning],
+	] as const) {
+		setWidget.mockClear();
+		await writeFile(settingsPath, content);
+		watch.trigger(settingsPath);
+		await vi.waitFor(() => expect(setWidget).toHaveBeenCalledWith(...expected));
+	}
+	await mock.handlers.get("session_shutdown")?.[0]?.({ reason: "quit" }, context.ctx);
+});
+
 test("an injected watcher delivers reloads and is closed on shutdown", async () => {
 	const directory = makeTestTempDir("plan-watch-seam-", onTestFinished);
 	const settingsPath = join(directory, "settings.json");

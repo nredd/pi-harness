@@ -46,10 +46,11 @@ export class ScenarioFixture {
 		options: HarnessOptions & {
 			kit?: SessionKitOptions;
 			ui?: Partial<ExtensionUIContext>;
+			mode?: "tui" | "rpc" | "print";
 			extra?: ExtensionFactory[];
 		} = {},
 	): Promise<Harness> {
-		const { kit, ui, extra = [], ...host } = options;
+		const { kit, ui, mode = "print", extra = [], ...host } = options;
 		const harness = await createHarness({
 			cwd: this.root,
 			sessionManager: SessionManager.create(this.root, this.sessions),
@@ -61,7 +62,7 @@ export class ScenarioFixture {
 			...host,
 		});
 		this.harnesses.push(harness);
-		await harness.session.bindExtensions({ mode: "print", uiContext: createTestUiContext(ui) });
+		await harness.session.bindExtensions({ mode, uiContext: createTestUiContext(ui) });
 		return harness;
 	}
 

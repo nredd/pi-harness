@@ -790,25 +790,24 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		showWarnings: boolean,
 	) => {
 		const loadedSettings = await readPlanModeRuntimeSettings();
-		if (generation !== menuGeneration || menuController.signal.aborted) {
+		if (generation !== menuGeneration || menuController.signal.aborted || !ctx) {
 			return undefined;
 		}
 		settings =
 			loadedSettings.kind === "loaded"
 				? loadedSettings.settings
 				: ({ thinkingLevel: "inherit" } satisfies PlanModeSettings);
-		if (!ctx || !showWarnings) return loadedSettings;
 		const warnings = [
 			...(loadedSettings.kind === "invalid" ? [`pi-plan-mode settings ignored: ${loadedSettings.reason}`] : []),
 			...(loadedSettings.notice ? [loadedSettings.notice] : []),
 		];
 		if (ctx.mode === "tui" && ctx.hasUI) {
-			if (warnings.length)
-				ctx.ui.setWidget(
-					"plan-mode:settings",
-					warnings.map((warning) => `[WARN] ${warning}`),
-				);
-		} else {
+			// Also on watched reloads, so a fixed file clears the warning.
+			ctx.ui.setWidget(
+				"plan-mode:settings",
+				warnings.length ? warnings.map((warning) => `[WARN] ${warning}`) : undefined,
+			);
+		} else if (showWarnings) {
 			for (const warning of warnings) {
 				if (ctx.mode === "rpc" && ctx.hasUI) ctx.ui.notify(warning, "warning");
 				else process.stderr.write(`${warning}\n`);
@@ -2109,6 +2108,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			onSaved: (saved) => {
 				if (!isCurrent()) return;
 				settings = saved;
+				if (ctx.mode === "tui") ctx.ui.setWidget("plan-mode:settings", undefined);
 			},
 			...(dependencies.readSettings ? { readSettings: readPlanModeRuntimeSettings } : {}),
 		});

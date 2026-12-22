@@ -73,6 +73,9 @@ function sessionSummary(session: { unblocked: string[]; already: string[]; notBl
 	};
 }
 
+/** The startup-caution widget; `/deferred reload` clears it and reports the current cautions itself. */
+export const CAUTION_WIDGET = "deferred-context-engine:cautions";
+
 export function createDeferredCommand(
 	pi: HostTools,
 	controller: Controller,
@@ -96,6 +99,7 @@ export function createDeferredCommand(
 		const config = loadConfig(userConfigPath(), { strict: true });
 
 		setConfig(config);
+		if (ctx.mode === "tui") ctx.ui.setWidget(CAUTION_WIDGET, undefined);
 		notices(ctx, emptyPinReplaceWarnings(config));
 		notices(ctx, blockedToolsCautionWarnings(config));
 		const state = await controller.setConfig(config, { resetPromotions: true, clearSessionUnblocks: true });

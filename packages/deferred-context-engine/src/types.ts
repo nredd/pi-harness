@@ -121,8 +121,11 @@ export type NotifyLevel = "info" | "warning" | "error";
 /** The slice of a host context the engine uses: UI notifications, confirmation and prompt inspection. */
 export interface HostContext {
 	hasUI?: boolean;
+	mode?: string;
 	ui?: {
 		notify(message: string, type?: NotifyLevel): void;
+		/** Called only when `mode` is `"tui"`. */
+		setWidget(key: string, content: string[] | undefined): void;
 		confirm?(title: string, message: string): Promise<boolean>;
 	};
 	isIdle?(): boolean;

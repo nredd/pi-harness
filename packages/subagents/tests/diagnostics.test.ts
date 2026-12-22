@@ -1,3 +1,4 @@
+import { writeSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	attachDiagnosticContext,
@@ -8,9 +9,11 @@ import {
 	resetDiagnostics,
 } from "../src/diagnostics.ts";
 
+vi.mock("node:fs", async (original) => ({ ...(await original<typeof import("node:fs")>()), writeSync: vi.fn() }));
+
 function makeSink(hasUI: boolean, notifyImpl?: DiagnosticSink["ui"]["notify"]) {
 	const notify = vi.fn(notifyImpl ?? (() => {}));
-	const setWidget = vi.fn<NonNullable<DiagnosticSink["ui"]["setWidget"]>>();
+	const setWidget = vi.fn<DiagnosticSink["ui"]["setWidget"]>();
 	return { hasUI, mode: "tui", ui: { notify, setWidget }, notify, setWidget };
 }
 
@@ -28,12 +31,27 @@ describe("diagnostics", () => {
 		]);
 	});
 
-	it("retains receipt delivery and uses stderr when its notify sink throws", () => {
+	it("notifies an RPC sink", () => {
+		const sink = makeSink(true);
+		emitDiagnostic("receipt", { ctx: { ...sink, mode: "rpc" } });
+		expect(sink.notify).toHaveBeenCalledWith("receipt", "warning");
+		expect(sink.setWidget).not.toHaveBeenCalled();
+	});
+
+	it("writes buffered diagnostics to stderr when the process exits unbound", () => {
+		const before = process.listeners("exit");
+		beginDiagnosticBuffering();
+		emitDiagnostic("never bound");
+		for (const flush of process.listeners("exit").filter((listener) => !before.includes(listener))) flush(0);
+		expect(vi.mocked(writeSync).mock.calls).toEqual([[2, "[pi-subagents] never bound\n"]]);
+	});
+
+	it("uses stderr when an RPC notify sink throws", () => {
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		const sink = makeSink(true, () => {
 			throw new Error("disposed");
 		});
-		emitDiagnostic("receipt", { ctx: sink, legacy: true });
+		emitDiagnostic("receipt", { ctx: { ...sink, mode: "rpc" } });
 		expect(stderr).toHaveBeenCalledWith("[pi-subagents] receipt\n");
 	});
 	afterEach(() => {
@@ -151,7 +169,7 @@ describe("diagnostics", () => {
 			get hasUI(): boolean {
 				throw new Error("ctx is stale");
 			},
-			ui: { notify: vi.fn() },
+			ui: { notify: vi.fn(), setWidget: vi.fn() },
 		};
 		attachDiagnosticContext(Symbol("stale"), stale);
 		beginDiagnosticBuffering();

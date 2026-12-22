@@ -26,7 +26,7 @@ import {
 	WAKEUP_ENQUEUE_EVENT,
 	type WakeupNotice,
 } from "../contracts.ts";
-import { report } from "../report.ts";
+import { notifyDiagnostic, report } from "../report.ts";
 import { coordination } from "../shared.ts";
 import { type ManagerOptions, MonitorError, MonitorManager, snapshotParams } from "./manager.ts";
 import { formatDuration, formatPendingMonitors } from "./messages.ts";
@@ -245,13 +245,22 @@ export function register(
 		if (shared.attachMonitorManager) shared.attachMonitorManager(m);
 		else publishMonitors();
 		if (child) return;
+		const warnSweep = (message: string) => {
+			try {
+				if (ctx.mode === "tui") ctx.ui.setWidget("session-kit:monitor-orphans", [`[WARN] ${message}`]);
+				else notifyDiagnostic(ctx, message, "warning");
+			} catch {
+				// The session was replaced while the sweep ran.
+				process.stderr.write(`${message}\n`);
+			}
+		};
 		// Fire and forget: never delay startup on the sweep, and never let it throw into pi.
 		sweepOrphans(root, sessionDirName(sessionId, process.pid))
 			.then((result) => {
 				if (result.failed.length)
-					ctx.ui.notify(`/monitor: retained uncertain or busy orphan records: ${result.failed.join(", ")}`, "warning");
+					warnSweep(`/monitor: retained uncertain or busy orphan records: ${result.failed.join(", ")}`);
 			})
-			.catch((error: unknown) => ctx.ui.notify(`/monitor: orphan cleanup failed: ${String(error)}`, "warning"));
+			.catch((error: unknown) => warnSweep(`/monitor: orphan cleanup failed: ${String(error)}`));
 	});
 
 	pi.on("session_shutdown", teardown);

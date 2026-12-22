@@ -322,6 +322,16 @@ describe("session_start", () => {
 		);
 		expect(notify).toHaveBeenCalledOnce();
 		await hooks.session_start({}, createCtx());
+		const setWidget = vi.fn();
+		await hooks.session_start(
+			{ reason: "reload" },
+			createCtx({ mode: "tui", hasUI: true, ui: { notify, setWidget, onTerminalInput: () => vi.fn() } }),
+		);
+		expect(notify).toHaveBeenCalledOnce();
+		const lines = setWidget.mock.calls[0]?.[1] as string[];
+		expect(lines[0]).toBe("memory_search requires qmd.");
+		expect(lines.at(-1)).toContain("qmd embed");
+		expect(lines.length).toBeLessThanOrEqual(10);
 	});
 
 	test("creates the collection when it is missing and starts the catch-up embed", async () => {

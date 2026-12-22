@@ -190,7 +190,7 @@ describe("standing down for another workflow tool", () => {
 
 		expect(b.pi.setActiveTools).not.toHaveBeenCalled();
 		expect(
-			context.ui.notify.mock.calls.some((c: any[]) => /already provides a "Workflow" tool/.test(String(c[0]))),
+			context.ui.setWidget.mock.calls.some((c: any[]) => /already provides a "Workflow" tool/.test(String(c[1]))),
 		).toBe(true);
 	});
 });

@@ -1,10 +1,11 @@
 // @ts-nocheck -- verbatim port of the upstream JavaScript `node:test` suite (assertions unchanged); it was never type-checked upstream.
 
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { onTestFinished } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import { formatSkillIndex } from "../src/context.ts";
 import { freshIndex, test } from "./fixtures/node-test.ts";
 
@@ -1031,7 +1032,7 @@ test("TUI lifecycle warnings use the event context and validation failures are e
 		const registered = new Map();
 		const handlers = new Map();
 		let active = ["read"];
-		extension({
+		const host = {
 			registerTool: (tool) => registered.set(tool.name, tool),
 			registerCommand() {},
 			on: (name, handler) => handlers.set(name, handler),
@@ -1040,12 +1041,30 @@ test("TUI lifecycle warnings use the event context and validation failures are e
 			setActiveTools: (names) => {
 				active = names;
 			},
-		});
+		};
+		extension(host);
 		const notices = [];
 		await handlers.get("session_start")({}, { ui: { notify: (text, level) => notices.push({ text, level }) } });
 		assert.equal(notices.length, 1);
 		assert.match(notices[0].text, /CAUTION.*read/);
 		assert.equal(notices[0].level, "warning");
+		const setWidget = vi.fn();
+		await handlers.get("session_start")({}, { mode: "tui", hasUI: true, ui: { notify: assert.fail, setWidget } });
+		expect(setWidget).toHaveBeenCalledWith("deferred-context-engine:cautions", [
+			expect.stringMatching(/^\[WARN\] CAUTION.*read/),
+		]);
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		await handlers.get("session_start")({}, { mode: "print", hasUI: false, ui: { notify: assert.fail } });
+		expect(stderr.mock.calls).toEqual([[expect.stringMatching(/^CAUTION.*read.*\n$/)]]);
+		const childHandlers = new Map();
+		const childContext = Symbol.for("pi-subagents:child-session-context");
+		const inChild = new AsyncLocalStorage();
+		globalThis[childContext] = inChild;
+		onTestFinished(() => Reflect.deleteProperty(globalThis, childContext));
+		inChild.run(true, () => extension({ ...host, on: (name, handler) => childHandlers.set(name, handler) }));
+		await childHandlers.get("session_start")({}, { mode: "print", hasUI: false, ui: { notify: assert.fail } });
+		expect(stderr).toHaveBeenCalledOnce();
+		stderr.mockRestore();
 
 		for (const [name, params, message] of [
 			["promote_tools", { names: [""] }, /names must be a non-empty array/],

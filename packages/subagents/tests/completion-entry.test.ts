@@ -75,6 +75,7 @@ async function boot(
 	const baseCtx = makeCtx();
 	subagentsExtension(booted.pi);
 	const notify = vi.fn();
+	const setWidget = vi.fn();
 	// The retained projection: every completion entry whose append succeeded.
 	const appendEntry = booted.pi.appendEntry.getMockImplementation();
 	const retained: unknown[] = [];
@@ -92,6 +93,7 @@ async function boot(
 		ui: {
 			...baseCtx.ui,
 			notify,
+			setWidget,
 			onTerminalInput: vi.fn(() => () => {}),
 			addAutocompleteProvider: vi.fn(),
 		},
@@ -141,7 +143,7 @@ async function boot(
 	}
 	settle();
 	await vi.advanceTimersByTimeAsync(200);
-	return { ...booted, visibleCheck, notify };
+	return { ...booted, visibleCheck, notify, setWidget };
 }
 
 describe("completion presentation entry", () => {
@@ -348,7 +350,7 @@ describe("completion presentation entry", () => {
 	});
 
 	it("isolates throwing appendEntry per entry, emits a diagnostic, and falls back to display:true without dropping delivery", async () => {
-		const { pi, handlers, notify } = await boot(true, 2, {
+		const { pi, handlers, setWidget } = await boot(true, 2, {
 			onAppendEntry: (_type, _data, idx) => {
 				throw idx === 0 ? new Error("ENOSPC: disk full") : "raw persistence error";
 			},
@@ -360,14 +362,14 @@ describe("completion presentation entry", () => {
 		expect(opts).toEqual({ deliverAs: "steer", triggerTurn: true });
 		expect(message).toMatchObject({ customType: "subagent-notification", display: true });
 		expect(message.content).toContain("2 background tasks finished");
-		expect(notify).toHaveBeenCalledWith(expect.stringContaining("ENOSPC: disk full"), "warning");
-		expect(notify).toHaveBeenCalledWith(expect.stringContaining("raw persistence error"), "warning");
+		expect(setWidget).toHaveBeenCalledWith(expect.any(String), [expect.stringContaining("ENOSPC: disk full")]);
+		expect(setWidget).toHaveBeenCalledWith(expect.any(String), [expect.stringContaining("raw persistence error")]);
 		await handlers.get("session_shutdown")?.({ reason: "quit" });
 	});
 
 	it("falls back to display:true and completes remaining entries on partial appendEntry write failure", async () => {
 		const attempted: unknown[] = [];
-		const { pi, handlers, notify } = await boot(true, 2, {
+		const { pi, handlers, setWidget } = await boot(true, 2, {
 			onAppendEntry: (_type, data, idx) => {
 				attempted.push(data);
 				if (idx === 0) throw new Error("transient write failure");
@@ -378,7 +380,7 @@ describe("completion presentation entry", () => {
 		const [message, opts] = pi.sendMessage.mock.calls[0];
 		expect(opts).toEqual({ deliverAs: "steer", triggerTurn: true });
 		expect(message).toMatchObject({ customType: "subagent-notification", display: true });
-		expect(notify).toHaveBeenCalledWith(expect.stringContaining("transient write failure"), "warning");
+		expect(setWidget).toHaveBeenCalledWith(expect.any(String), [expect.stringContaining("transient write failure")]);
 		await handlers.get("session_shutdown")?.({ reason: "quit" });
 	});
 

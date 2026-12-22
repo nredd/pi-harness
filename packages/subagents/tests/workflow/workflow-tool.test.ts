@@ -1492,7 +1492,7 @@ describe("collisions with another extension", () => {
 		});
 
 	const warnings = (context: any): string[] =>
-		context.ui.notify.mock.calls.filter((c: any[]) => c[1] === "warning").map((c: any[]) => String(c[0]));
+		context.ui.setWidget.mock.calls.map((c: any[]) => String(c[1])).filter((m: string) => m.startsWith("[WARN]"));
 
 	it("warns when another extension already owns the tool name", async () => {
 		// Pi keeps the FIRST registration per tool name, across extensions. Ours

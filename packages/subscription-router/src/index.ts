@@ -515,7 +515,9 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		pi.on("session_start", (_event, ctx) => {
 			stopReporting?.();
 			stopReporting = tracker.reportTo((message) => {
-				if (ctx.hasUI) ctx.ui.notify(message, "error");
+				// Keyed by message: a repeat replaces its own widget.
+				if (ctx.mode === "tui" && ctx.hasUI) ctx.ui.setWidget(`subscription-router:${message}`, [`[ERROR] ${message}`]);
+				else if (ctx.hasUI) ctx.ui.notify(message, "error");
 				else process.stderr.write(`${message}\n`);
 			});
 			registry = { modelRegistry: ctx.modelRegistry };
