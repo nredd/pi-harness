@@ -8,7 +8,8 @@ import * as load from "../../src/stats/load.ts";
 import * as snapshot from "../../src/stats/snapshot.ts";
 
 it("preserves every runtime binding from the original three export-star targets", () => {
-	const original = { ...aggregate, ...load, ...snapshot };
+	const { repairWatermark: _cliOnly, ...publicSnapshot } = snapshot;
+	const original = { ...aggregate, ...load, ...publicSnapshot };
 	expect(Object.keys(library).sort()).toEqual(Object.keys(original).sort());
 	for (const [name, binding] of Object.entries(original)) expect(Reflect.get(library, name)).toBe(binding);
 });
@@ -51,6 +52,7 @@ it("imports the same public namespace through real Node and Bun without Vitest t
 	const code = `import assert from 'node:assert/strict';
 const [library, ...targets] = await Promise.all(${JSON.stringify(modules)}.map(path => import(path)));
 const original = Object.assign({}, ...targets);
+delete original.repairWatermark;
 assert.deepEqual(Object.keys(library).sort(), Object.keys(original).sort());
 for (const [name, binding] of Object.entries(original)) assert.equal(library[name], binding);
 console.log(JSON.stringify(Object.keys(library).sort()));`;
