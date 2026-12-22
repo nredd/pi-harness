@@ -94,6 +94,25 @@ describe("WakeupOutbox", () => {
 		expect(message.content).toContain("second");
 	});
 
+	it("rejects a notice whose priority changes between validation and snapshot", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage });
+		outbox.bind("s1");
+		const changingNotice = () => {
+			let reads = 0;
+			const notice = makeNotice();
+			Object.defineProperty(notice, "priority", { get: () => (++reads <= 3 ? "high" : "invalid") });
+			return notice;
+		};
+		const handled = vi.fn();
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: changingNotice(), handled });
+		outbox.enqueue(changingNotice());
+		expect(handled).not.toHaveBeenCalled();
+		outbox.flush();
+		expect(sendMessage).not.toHaveBeenCalled();
+	});
+
 	it("holds burst wakeups during an active turn and flushes once at the turn boundary", () => {
 		const { pi } = createRecordingPi();
 		const sendMessage = vi.fn();
