@@ -3581,6 +3581,7 @@ Terse command-style prompts produce shallow, generic work.
 						);
 					}
 					const reopened = await reopenEvicted(ctx, entry, params.prompt, {
+						toolCallId,
 						maxTurns: resolveTurnCap(params.max_turns, getAgentConfig(entry.type)?.maxTurns),
 						requiredTools,
 					});
