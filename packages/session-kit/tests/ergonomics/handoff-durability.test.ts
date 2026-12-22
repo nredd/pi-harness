@@ -1,4 +1,13 @@
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	linkSync,
+	lstatSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import {
 	AgentSessionRuntime,
@@ -15,6 +24,16 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
 import { defaultConfig, FEATURES } from "../../src/config.ts";
 import { createSessionKit } from "../../src/index.ts";
+
+vi.mock("node:fs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs")>();
+	return { ...actual, linkSync: vi.fn(actual.linkSync), writeFileSync: vi.fn(actual.writeFileSync) };
+});
+
+/** What `linkSync` throws on a filesystem without hard links. */
+function unsupportedLink(): never {
+	throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
+}
 
 /** Session-kit with only `ergonomics`, the feature that registers `/handoff`. */
 function handoffKit(agentDir: string): ExtensionFactory {
@@ -158,9 +177,11 @@ test("A turn another extension starts at session_start cannot run before the bri
 }) => {
 	const held = deferred<void>();
 	const release = deferred<void>();
+	let savedAtStart = "";
 	const extension: ExtensionFactory = (pi) => {
-		pi.on("session_start", (event) => {
+		pi.on("session_start", (event, ctx) => {
 			if (event.reason !== "new") return;
+			savedAtStart = readFileSync(ctx.sessionManager.getSessionFile() ?? "", "utf8");
 			pi.sendMessage({ customType: "other:turn", content: "other", display: false }, { triggerTurn: true });
 		});
 		pi.on("context", async (_event, ctx) => {
@@ -174,6 +195,7 @@ test("A turn another extension starts at session_start cannot run before the bri
 		try {
 			await held.promise;
 			expect(host.harness.session.isStreaming).toBe(true);
+			expect(savedAtStart).toContain("approved-brief");
 			const resumed = SessionManager.continueRecent(root, join(root, "sessions"));
 			expect(JSON.stringify(resumed.buildSessionContext())).toContain("approved-brief");
 			await host.settle();
@@ -264,3 +286,53 @@ test("A handoff in stock print mode that cannot be saved reports on stderr", asy
 	expect(exitCode).toBe(0);
 	expect(stderr).toContain("handoff is not saved yet");
 });
+
+test("A handoff on a filesystem without hard links is still saved before its first turn", async ({
+	onTestFinished,
+}) => {
+	const root = makeTestTempDir("handoff-nolink-", onTestFinished);
+	const sessions = join(root, "sessions");
+	vi.mocked(linkSync).mockImplementationOnce(unsupportedLink);
+	const { stderr } = await printHandoff(root, "text");
+	expect(stderr).toBe("");
+	const resumed = SessionManager.continueRecent(root, sessions);
+	expect(JSON.stringify(resumed.buildSessionContext())).toContain("approved-brief");
+	expect(readdirSync(sessions).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+});
+
+test("A failed write without hard links leaves no session file", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("handoff-nolink-", onTestFinished);
+	const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+	vi.mocked(linkSync).mockImplementationOnce(() => {
+		vi.mocked(writeFileSync).mockImplementationOnce((descriptor) => {
+			actual.writeFileSync(descriptor, '{"type":"sess');
+			throw new Error("disk full");
+		});
+		return unsupportedLink();
+	});
+	const { stderr, session } = await printHandoff(root, "text");
+	expect(stderr).toContain("disk full");
+	expect(existsSync(session.sessionManager.getSessionFile() ?? "")).toBe(false);
+});
+
+test.for([
+	{ links: "with", afterwards: () => {} },
+	{ links: "without", afterwards: unsupportedLink },
+])(
+	"A symlink at the session path is not followed or replaced $links hard links",
+	async ({ afterwards }, { onTestFinished }) => {
+		const root = makeTestTempDir("handoff-symlink-", onTestFinished);
+		const sentinel = join(root, "sentinel");
+		writeFileSync(sentinel, "keep");
+		const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+		vi.mocked(linkSync).mockImplementationOnce((staged, file) => {
+			symlinkSync(sentinel, file);
+			afterwards();
+			actual.linkSync(staged, file);
+		});
+		const { stderr, session } = await printHandoff(root, "text");
+		expect(stderr).toContain("EEXIST");
+		expect(lstatSync(session.sessionManager.getSessionFile() ?? "").isSymbolicLink()).toBe(true);
+		expect(readFileSync(sentinel, "utf8")).toBe("keep");
+	},
+);

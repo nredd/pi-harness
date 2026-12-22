@@ -5,7 +5,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { linkSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, linkSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
 	buildSessionContext,
@@ -180,12 +180,36 @@ async function confirmBriefInOverlay(ctx: ExtensionCommandContext, initialBrief:
 }
 
 /**
+ * Put `staged` at `file` without replacing or following anything already there.
+ *
+ * A hard link publishes the complete file at once. Where links are unsupported, `file` is created
+ * exclusively and written in place: a failed write removes it, but a process killed mid-write
+ * leaves a partial session file.
+ */
+function publish(staged: string, file: string, content: string): void {
+	try {
+		linkSync(staged, file);
+		return;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "EEXIST") throw error;
+	}
+	const descriptor = openSync(file, "wx");
+	try {
+		writeFileSync(descriptor, content);
+	} catch (error) {
+		rmSync(file, { force: true });
+		throw error;
+	} finally {
+		closeSync(descriptor);
+	}
+}
+
+/**
  * Write a new session's file now, without adding a message to it.
  *
  * Pi creates the file only once a session holds a user or assistant message. Writing the manager's
  * entries in the documented JSONL format and reopening that file makes Pi append to it from then on.
- * The file is written and closed under a unique temporary name, then hard-linked into place: the
- * session's path never holds a partial file, and an existing file or symlink there is not touched.
+ * The file is written and closed under a unique temporary name, then put in place by {@link publish}.
  * A failure leaves no session file, so that Pi can still create it.
  * Does nothing for an in-memory session.
  */
@@ -196,8 +220,9 @@ function persistSession(sessionManager: SessionManager): void {
 	mkdirSync(dirname(file), { recursive: true });
 	const staged = `${file}.${randomUUID()}.tmp`;
 	try {
-		writeFileSync(staged, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""), { flag: "wx" });
-		linkSync(staged, file);
+		const content = entries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
+		writeFileSync(staged, content, { flag: "wx" });
+		publish(staged, file, content);
 		try {
 			sessionManager.setSessionFile(file);
 		} catch (error) {
