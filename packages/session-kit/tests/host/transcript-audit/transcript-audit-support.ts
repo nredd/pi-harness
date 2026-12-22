@@ -255,11 +255,6 @@ export async function runHeadlessMode(options: HeadlessRunOptions): Promise<Head
 	return { ...result, outgoing: result.requests };
 }
 
-/** Real session-kit with exactly the audited features on. */
-export function kitK3(root: string, ...on: Feature[]) {
-	return kit(root, on);
-}
-
 export function git(root: string, ...args: string[]): void {
 	execFileSync(
 		"git",
@@ -373,7 +368,7 @@ export async function tui(root: string, features: (typeof FEATURES)[number][]) {
 		cwd: root,
 		sessionManager: manager,
 		extensionFactories: [
-			kitK3(root, ...features),
+			kit(root, features),
 			(pi) => {
 				pi.on("session_start", (_event, ctx) => {
 					const custom = ctx.ui.custom.bind(ctx.ui);

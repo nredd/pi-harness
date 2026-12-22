@@ -6,7 +6,7 @@ import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import {
-	kitK3 as kit,
+	kit,
 	QUESTION,
 	runHeadlessK3 as runHeadless,
 	runRpcK3 as runRpc,
@@ -74,7 +74,7 @@ test("sk: non-customType report callers (/loop, /goal) across TUI, print, JSON, 
 		cwd: root,
 		sessionManager: manager,
 		extensionFactories: [
-			kit(root, "loop", "inspector"),
+			kit(root, ["loop", "inspector"]),
 			(pi) => {
 				pi.on("session_start", (_event, ctx) => {
 					const custom = ctx.ui.custom.bind(ctx.ui);
