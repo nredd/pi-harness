@@ -53,7 +53,7 @@ import {
 	Router,
 } from "./router.ts";
 import { closeRouterInspector, openRouterInspector as openInspector } from "./router-inspector.ts";
-import { providerRows, type RouterSection, renderRouterSections } from "./status-view.ts";
+import { providerRows, type RouterSection, relativeReset, renderRouterSections } from "./status-view.ts";
 import {
 	collectorIdFor,
 	type RegistryContext,
@@ -893,13 +893,21 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						),
 					);
 				}
+				const absoluteCooldownRows = [
+					...deniedProviders.map((provider) => `${provider}: denied · explicit reset required`),
+					...activeCooldowns.map(
+						({ provider, resetAt }) =>
+							`${provider}: ${resetAt === undefined ? "default cooldown" : `until ${isoSeconds(resetAt)}`}`,
+					),
+					...(deniedProviders.length || activeCooldowns.length ? [] : ["None"]),
+				];
 				sections.push({
 					title: "DENIALS & COOLDOWNS",
 					lines: [
 						...deniedProviders.map((provider) => `${provider}: denied · explicit reset required`),
 						...activeCooldowns.map(
 							({ provider, resetAt }) =>
-								`${provider}: ${resetAt === undefined ? "default cooldown" : `until ${isoSeconds(resetAt)}`}`,
+								`${provider}: ${resetAt === undefined ? "default cooldown" : relativeReset(resetAt, activeAt)}`,
 						),
 						...(deniedProviders.length || activeCooldowns.length ? [] : ["None"]),
 					],
@@ -947,7 +955,11 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 								...renderRouterSections(ctx.ui.theme, sections),
 								copyText: renderRouterSections(ctx.ui.theme, [
 									{ title: "PROVIDERS", lines: providerRows(snapshots) },
-									...sections.slice(1),
+									...sections
+										.slice(1)
+										.map((section) =>
+											section.title === "DENIALS & COOLDOWNS" ? { ...section, lines: absoluteCooldownRows } : section,
+										),
 								]).copyText,
 								tabs: [
 									{

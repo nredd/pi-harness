@@ -4,7 +4,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
 import { register } from "../../../session-kit/src/inspector/index.ts";
 import { registerCollector } from "../../src/collectors.ts";
-import { ProviderDenialLatch } from "../../src/exhaustion.ts";
+import { AllowanceCooldown, ProviderDenialLatch } from "../../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../../src/index.ts";
 import { CachedUsage, Clock } from "../fixtures/router.ts";
 
@@ -25,6 +25,8 @@ for (const shared of [true, false]) {
 			usage.set(provider, percent);
 		const tracker = new ProviderDenialLatch();
 		tracker.deny("sample-b");
+		const cooldowns = new AllowanceCooldown(() => 0);
+		cooldowns.record("sample-c", clock.now(), clock.now() + 3 * 60 * 60_000);
 		const profiles = [
 			{
 				id: "sample",
@@ -40,7 +42,7 @@ for (const shared of [true, false]) {
 			fauxProvider: faux,
 			extensionFactories: [
 				...(shared ? [(pi) => register(pi, copy)] : []),
-				createSubscriptionRouter({ config: { ok: true, profiles }, usage, tracker, now: clock.now }),
+				createSubscriptionRouter({ config: { ok: true, profiles }, usage, tracker, cooldowns, now: clock.now }),
 			],
 		});
 		try {
@@ -69,6 +71,7 @@ for (const shared of [true, false]) {
 			expect(screen80).toContain("Forecast");
 			expect(screen80).toContain("Decisions");
 			expect(screen80).toContain("DENIALS & COOLDOWNS");
+			expect(screen80).toContain("sample-c: in 3h");
 			console.log(`ROUTER_${shared ? "SHARED" : "STANDALONE"}_80\n${screen80}`);
 			host.resize(40, 40);
 			await host.settle();
@@ -86,6 +89,7 @@ for (const shared of [true, false]) {
 				await vi.waitFor(() => expect(copy).toHaveBeenCalledOnce());
 				const copied = copy.mock.calls[0]?.[0] as string;
 				expect(copied).toContain("2030-01-01T01:00:00Z");
+				expect(copied).toContain("sample-c: until 2030-01-01T03:00:00Z");
 				expect(copied).toContain("PROFILE FORECASTS");
 				expect(copied).toContain("LAST DECISIONS");
 			}
