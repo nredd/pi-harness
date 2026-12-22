@@ -40,6 +40,7 @@ import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION } from "../src/ui/fleet-state.ts
 import { createWorkflowHost } from "../src/workflow/host.ts";
 import { runWorkflow, type WorkflowControl } from "../src/workflow/runtime.ts";
 import { bootPi, flush, type Hermetic, hermeticDir, ctx as makeCtx, startSession } from "./fixtures/boot-extension.ts";
+import { OWNED_TRANSCRIPT } from "./fixtures/writer-claim.ts";
 
 vi.mock("node:fs", async (importOriginal) => {
 	const fs = await importOriginal<typeof import("node:fs")>();
@@ -176,7 +177,7 @@ disclosureTest.beforeEach(async ({ showFleetModel }) => {
 	vi.mocked(runner.resumeAgent).mockReset();
 	vi.mocked(runner.runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
 		const sessionFile = join(sandbox.dir, `${options.agentId}.jsonl`);
-		writeFileSync(sessionFile, "{}");
+		writeFileSync(sessionFile, OWNED_TRANSCRIPT);
 		const session = {
 			model: options.model,
 			dispose: vi.fn(),
