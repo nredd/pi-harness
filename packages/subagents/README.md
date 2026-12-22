@@ -302,7 +302,7 @@ With [`showModel`](#persistent-settings) on, each row names the model and thinki
 
 In fullscreen mode (pi's default), opening an agent from FleetView, `/agents`, or the workflow inspector fills the terminal. Regular mode keeps the centered floating viewer and keyboard controls. Neither mode replaces the main session or pauses either agent. Escape returns to the previous view; while composing, the first Escape cancels the draft.
 
-If the agent finishes while you type, or refuses the message when you send it, the viewer keeps your draft and marks it `✎ unsent`. `Enter` is no longer offered and leaves the draft in place; `Esc` discards it. In a narrow viewer the way out shortens before the mark does: the footer reads `✎ unsent` and `Esc discard` from 20 columns, `✎ unsent` and `Esc` from 12, `unsent Esc` from 10, and `Esc` alone below that (the fullscreen footer is two columns narrower than the terminal, the floating one four).
+If the agent finishes while you type, or refuses the message when you send it, the viewer keeps your draft and marks it `✎ unsent`. `Enter` is no longer offered and leaves the draft in place; `Esc` discards it. In a narrow viewer the way out shortens before the mark does: the footer reads `✎ unsent` and `Esc discard` from 20 columns, `✎ unsent` and `Esc` from 12, `unsent Esc` from 10, and `Esc` alone below that (the fullscreen footer is two columns narrower than the terminal, the floating one four). The `✎ steer` marker yields the same way: it shortens to `steer`, then leaves `Esc` alone on very narrow viewers.
 
 In pi's `/settings → TUI mode → fullscreen`, the observer supports:
 
