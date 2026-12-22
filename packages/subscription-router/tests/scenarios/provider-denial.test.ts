@@ -49,6 +49,10 @@ it.each([
 	["403: Service is disabled for this credential. Do not retry this model.", false],
 	["403: Service is disabled for this credential. Do not retry, the block lifts at noon.", false],
 	["403: Service is disabled for this credential. This lasts a fortnight.", false],
+	["403: Service is disabled for this credential. Duration: 24h.", false],
+	["403: Service is disabled for this credential. Duration: 1 month.", false],
+	["403: Service is disabled for this credential. This restriction lasts 3 months.", false],
+	["403: Service is disabled for this credential. Do not retry for 2 months.", false],
 	["403: Service is disabled for this credential. Don't retry until further notice.", true],
 ])("classifies synthetic %s as denied=%s", (text, denied) => {
 	expect(isProviderDenied(text)).toBe(denied);
