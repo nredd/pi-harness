@@ -1,6 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
-import { providerRows, relativeReset, renderRouterSections } from "../src/status-view.ts";
+import { cooldownRows, providerRows, relativeReset, renderRouterSections } from "../src/status-view.ts";
 
 it("rounds relative reset times up and never displays a negative duration", () => {
 	expect(relativeReset(-1, 0)).toBe("in 0m");
@@ -20,12 +20,35 @@ it("retains absolute reset times in the full plain-text report", () => {
 		},
 	];
 	const theme = { fg: (_: string, text: string) => text, bold: (text: string) => text } as unknown as Theme;
-	const screen = renderRouterSections(theme, [{ title: "PROVIDERS", lines: providerRows(snapshots, 0) }]);
-	const copy = renderRouterSections(theme, [
-		{ title: "PROVIDERS", lines: providerRows(snapshots) },
-		{ title: "DECISIONS", lines: ["sample decision"] },
+	const report = renderRouterSections(theme, [
+		{
+			title: "PROVIDERS",
+			tab: "Providers",
+			lines: providerRows(snapshots, 0),
+			copyLines: providerRows(snapshots),
+		},
+		{ title: "COOLDOWNS", tab: "Providers", lines: ["None"] },
+		{ title: "DECISIONS", tab: "Decisions", lines: ["sample decision"] },
 	]);
-	expect(screen.body).toContain("in 1h");
-	expect(copy.copyText).toContain("1970-01-01T01:00:00Z");
-	expect(copy.copyText).toContain("sample decision");
+	expect(report.body).toContain("in 1h");
+	expect(report.body).not.toContain("1970");
+	expect(report.copyText).toContain("1970-01-01T01:00:00Z");
+	expect(report.copyText).toContain("sample decision");
+	expect(report.tabs?.map(({ label }) => label)).toEqual(["Providers", "Decisions"]);
+	expect(report.tabs?.map(({ body }) => body).join("\n\n")).toBe(report.body);
+	expect(renderRouterSections(theme, [{ title: "DETAILS", lines: ["{}"] }])).toEqual({
+		body: "DETAILS\n{}",
+		copyText: "DETAILS\n{}",
+	});
+});
+
+it("builds cooldown rows with the caller's reset format", () => {
+	const cooldowns = [
+		{ provider: "sample-a", resetAt: undefined },
+		{ provider: "sample-b", resetAt: 3_600_000 },
+	];
+	expect(cooldownRows(cooldowns, (resetAt) => relativeReset(resetAt, 0))).toEqual([
+		"sample-a: default cooldown",
+		"sample-b: in 1h",
+	]);
 });

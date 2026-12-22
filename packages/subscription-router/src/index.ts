@@ -53,7 +53,7 @@ import {
 	type RouteEnv,
 	Router,
 } from "./router.ts";
-import { providerRows, type RouterSection, relativeReset, renderRouterSections } from "./status-view.ts";
+import { cooldownRows, providerRows, type RouterSection, relativeReset, renderRouterSections } from "./status-view.ts";
 import {
 	collectorIdFor,
 	type RegistryContext,
@@ -845,8 +845,14 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				if ((handle || tui) && superseded()) return;
 				const env = routeEnv(ctx, declarations);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
-				const providerSections: RouterSection[] = [{ title: "PROVIDERS", lines: providerRows(snapshots, now()) }];
-				const forecastSections: RouterSection[] = [];
+				const sections: RouterSection[] = [
+					{
+						title: "PROVIDERS",
+						tab: "Providers",
+						lines: providerRows(snapshots, now()),
+						copyLines: providerRows(snapshots),
+					},
+				];
 				// A subscription that states no limit: what the ledger learned from its refusals, or only what it was sent.
 				const subOAuth = subscriptionOAuthProviders(ctx.modelRegistry);
 				const learning = new Map<string, string>();
@@ -860,7 +866,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					learning.set(group, `${provider}: ${text}`);
 				}
 				lines.push(...learning.values());
-				if (learning.size) providerSections.push({ title: "LEARNED USAGE", lines: [...learning.values()] });
+				if (learning.size) sections.push({ title: "LEARNED USAGE", tab: "Providers", lines: [...learning.values()] });
 				const deniedProviders = [...allSessionProviders(ctx, profiles)]
 					.sort()
 					.filter((provider) => tracker.isDenied(provider));
@@ -877,34 +883,17 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				}
 				const activeCooldowns = [...mergedCooldowns.entries()]
 					.sort(([a], [b]) => a.localeCompare(b))
-					.map(([provider, resetAt]) => ({ provider, ...(resetAt !== undefined ? { resetAt } : {}) }));
-				if (activeCooldowns.length > 0) {
-					lines.push(
-						"active cooldowns:",
-						...activeCooldowns.map(
-							({ provider, resetAt }) =>
-								`  ${provider}: ${resetAt === undefined ? "default cooldown" : `until ${isoSeconds(resetAt)}`}`,
-						),
-					);
-				}
-				const absoluteCooldownRows = [
-					...deniedProviders.map((provider) => `${provider}: denied · explicit reset required`),
-					...activeCooldowns.map(
-						({ provider, resetAt }) =>
-							`${provider}: ${resetAt === undefined ? "default cooldown" : `until ${isoSeconds(resetAt)}`}`,
-					),
-					...(deniedProviders.length || activeCooldowns.length ? [] : ["None"]),
-				];
-				providerSections.push({
+					.map(([provider, resetAt]) => ({ provider, resetAt }));
+				const absoluteCooldowns = cooldownRows(activeCooldowns, (resetAt) => `until ${isoSeconds(resetAt)}`);
+				if (absoluteCooldowns.length > 0)
+					lines.push("active cooldowns:", ...absoluteCooldowns.map((row) => `  ${row}`));
+				const denials = deniedProviders.map((provider) => `${provider}: denied · explicit reset required`);
+				const none = denials.length || activeCooldowns.length ? [] : ["None"];
+				sections.push({
 					title: "DENIALS & COOLDOWNS",
-					lines: [
-						...deniedProviders.map((provider) => `${provider}: denied · explicit reset required`),
-						...activeCooldowns.map(
-							({ provider, resetAt }) =>
-								`${provider}: ${resetAt === undefined ? "default cooldown" : relativeReset(resetAt, activeAt)}`,
-						),
-						...(deniedProviders.length || activeCooldowns.length ? [] : ["None"]),
-					],
+					tab: "Providers",
+					lines: [...denials, ...cooldownRows(activeCooldowns, (resetAt) => relativeReset(resetAt, activeAt)), ...none],
+					copyLines: [...denials, ...absoluteCooldowns, ...none],
 				});
 				const profileStart = lines.length;
 				for (const profile of profiles) {
@@ -914,7 +903,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					}
 					lines.push(...formatProfile(router.decide(profile, env)));
 				}
-				forecastSections.push({ title: "PROFILE FORECASTS", lines: lines.slice(profileStart) });
+				sections.push({ title: "PROFILE FORECASTS", tab: "Forecast", lines: lines.slice(profileStart) });
 				const sessionStart = lines.length;
 				// The profile lines above forecast a NEW session. A session that already has a response keeps its
 				// model across continuations and within the switch margin, so say where ITS next request goes (#1861).
@@ -929,8 +918,9 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						}),
 					);
 				}
-				forecastSections.push({
+				sections.push({
 					title: "THIS SESSION",
+					tab: "Forecast",
 					lines: lines.length > sessionStart ? lines.slice(sessionStart) : ["No previous router response"],
 				});
 				const own = sessionDecisions(ctx.sessionManager).recent;
@@ -938,41 +928,13 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				if (decisions.length > 0) {
 					lines.push("last decisions (newest last):", ...decisions.map(formatDecision));
 				}
-				const decisionSections: RouterSection[] = [
-					{
-						title: "LAST DECISIONS",
-						lines: decisions.length ? decisions.map(formatDecision) : ["None yet"],
-					},
-				];
-				const sections = [...providerSections, ...forecastSections, ...decisionSections];
+				sections.push({
+					title: "LAST DECISIONS",
+					tab: "Decisions",
+					lines: decisions.length ? decisions.map(formatDecision) : ["None yet"],
+				});
 				const body = lines.join("\n");
-				const presentation =
-					ctx.mode === "tui"
-						? {
-								...renderRouterSections(ctx.ui.theme, sections),
-								copyText: renderRouterSections(ctx.ui.theme, [
-									{ title: "PROVIDERS", lines: providerRows(snapshots) },
-									...providerSections.slice(1, -1),
-									{ title: "DENIALS & COOLDOWNS", lines: absoluteCooldownRows },
-									...forecastSections,
-									...decisionSections,
-								]).copyText,
-								tabs: [
-									{
-										label: "Providers",
-										body: renderRouterSections(ctx.ui.theme, providerSections).body,
-									},
-									{
-										label: "Forecast",
-										body: renderRouterSections(ctx.ui.theme, forecastSections).body,
-									},
-									{
-										label: "Decisions",
-										body: renderRouterSections(ctx.ui.theme, decisionSections).body,
-									},
-								],
-							}
-						: { body, copyText: body };
+				const presentation = tui ? renderRouterSections(ctx.ui.theme, sections) : { body, copyText: body };
 				finalReport = { body, level: "info" };
 				if (handle && !mountFailed) handle.update(presentation);
 				else if (action === "refresh") fallback(body, "info");
