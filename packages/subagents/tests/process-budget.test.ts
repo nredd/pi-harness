@@ -749,8 +749,11 @@ describe("process budget and resumes", () => {
 		for (let i = 0; i < MAX_PENDING_SUBAGENTS; i++) bg(m);
 		const snapshot = { ...x };
 
-		await expect(m.resume(x.id, "fg")).rejects.toThrow(BUDGET_QUEUE_FULL_ERROR);
-		await expect(m.resume(x.id, "bg", undefined, { isBackground: true })).rejects.toThrow(BUDGET_QUEUE_FULL_ERROR);
+		await expect(m.resume(x.id, "fg", undefined, { toolCallId: "call-2" })).rejects.toThrow(BUDGET_QUEUE_FULL_ERROR);
+		expect(m.getRecord(x.id)).toEqual(snapshot);
+		await expect(m.resume(x.id, "bg", undefined, { isBackground: true, toolCallId: "call-2" })).rejects.toThrow(
+			BUDGET_QUEUE_FULL_ERROR,
+		);
 		expect(m.getRecord(x.id)).toEqual(snapshot);
 		expect(resumeAgent).not.toHaveBeenCalled();
 	});

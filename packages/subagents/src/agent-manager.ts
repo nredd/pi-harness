@@ -1876,8 +1876,6 @@ export class AgentManager {
 		// Decided per run: a resume after the parent left Plan gets its full surface back.
 		// `spawn` sets `planQuery` on every record this manager holds.
 		this.decidePlanGate(record, record.planQuery!);
-		if (options && "toolCallId" in options) record.toolCallId = options.toolCallId;
-
 		// Background resume: settle asynchronously and notify on completion exactly
 		// like a background spawn, returning immediately with the record still
 		// "running" — or "queued" when at the concurrency limit. Previously
@@ -1889,6 +1887,7 @@ export class AgentManager {
 			// before anything mutates the record, so a refusal leaves it untouched.
 			const pool: Pool | undefined = occupiesPoolSlot({ ...record, isBackground: true }) ? "background" : undefined;
 			const lease = this.admit(record, pool);
+			if (options && "toolCallId" in options) record.toolCallId = options.toolCallId;
 			record.runId = randomUUID();
 
 			record.isBackground = true;
@@ -1949,6 +1948,7 @@ export class AgentManager {
 		// its limit; the caller's signal (or `/agents` stop) releases the wait.
 		// No pool: the foreground pool does not cover resumes (see the README).
 		const lease = this.admit(record, undefined);
+		if (options && "toolCallId" in options) record.toolCallId = options.toolCallId;
 		record.runId = randomUUID();
 		record.ranThisRun = false;
 		record.noticeDelivered = undefined;
