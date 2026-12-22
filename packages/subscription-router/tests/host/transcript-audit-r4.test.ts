@@ -6,6 +6,7 @@ import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { runStockPrint, runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
+import { register as registerInspector } from "../../../session-kit/src/inspector/index.ts";
 import { registerCollector } from "../../src/collectors.ts";
 import type { ConfigResult, Profile } from "../../src/config.ts";
 import { ProviderDenialLatch } from "../../src/exhaustion.ts";
@@ -49,7 +50,7 @@ async function interactive(
 		sessionManager: manager,
 		fauxProvider: faux,
 		allowedToolNames: ["subscription_usage"],
-		extensionFactories: [factory],
+		extensionFactories: [(pi) => registerInspector(pi), factory],
 	});
 	// A tall terminal so whole notify rows stay inside the viewport.
 	host.resize(120, 400);

@@ -16,6 +16,7 @@ import { createTopLevelLaunch } from "../src/launch/top-level.ts";
 import { setModelTiers } from "../src/model-tiers.ts";
 import { createNestedSubagentTools } from "../src/nested-tools.ts";
 import { bootPi, ctx, flush, type Hermetic, hermeticDir, startSession, textOf } from "./fixtures/boot-extension.ts";
+import { OWNED_TRANSCRIPT } from "./fixtures/writer-claim.ts";
 
 const managerKey = Symbol.for("pi-subagents:manager");
 const registry = () => (globalThis as any)[managerKey];
@@ -247,10 +248,7 @@ describe("top-level Agent tool required_tools wiring (#1453)", () => {
 		hermetic = hermeticDir({ settings: { outputTranscript: false } });
 		const { pi } = bootPi();
 		const sessionFile = join(hermetic.dir, "saved-explore.jsonl");
-		writeFileSync(
-			sessionFile,
-			'{"type":"session"}\n{"type":"custom","customType":"subagents:writer-claim","data":{"version":1}}\n',
-		);
+		writeFileSync(sessionFile, OWNED_TRANSCRIPT);
 		const manager = new AgentManager();
 		const { reopenEvicted } = launchFor(pi, manager);
 

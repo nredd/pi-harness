@@ -10,6 +10,7 @@ import { createSubagentsExtension } from "../../src/index.ts";
 import { SubagentScheduler } from "../../src/schedule.ts";
 import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION } from "../../src/ui/fleet-state.ts";
 import { bootPi, ctx, flush, hermeticDir } from "./boot-extension.ts";
+import { OWNED_TRANSCRIPT } from "./writer-claim.ts";
 
 vi.mock("../../src/agent-runner.ts", async (original) => ({
 	...(await original<typeof import("../../src/agent-runner.ts")>()),
@@ -178,7 +179,7 @@ export async function bootLaunchStack(
 	vi.mocked(runAgent).mockImplementation(async (_ctx, type, prompt, options) => {
 		const id = options.agentId!;
 		const file = options.resumeSessionFile ?? join(env.dir, `${id}.jsonl`);
-		if (!options.resumeSessionFile) writeFileSync(file, "");
+		if (!options.resumeSessionFile) writeFileSync(file, OWNED_TRANSCRIPT);
 		const session = {
 			messages: [],
 			subscribe: () => () => {},

@@ -27,6 +27,7 @@ import { ADMIT_CHANNEL } from "../src/quota-admission.ts";
 import { bootPi, flush, startSession, textOf } from "./fixtures/boot-extension.ts";
 import subagentsExtension, { createSubagentsExtension } from "./fixtures/home-extension.ts";
 import { runnerResolution } from "./fixtures/runner-resolution.ts";
+import { OWNED_TRANSCRIPT } from "./fixtures/writer-claim.ts";
 
 const PARENT = { provider: "anthropic", id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" };
 const NOTE =
@@ -68,7 +69,7 @@ beforeEach(({ onTestFinished }) => {
 	mkdirSync(join(cwd, "agent-dir"), { recursive: true });
 	writeFileSync(join(cwd, "agent-dir", "subagents.json"), JSON.stringify({ agentMentions: "direct" }));
 	sessionFile = join(cwd, "session.jsonl");
-	writeFileSync(sessionFile, "");
+	writeFileSync(sessionFile, OWNED_TRANSCRIPT);
 	vi.mocked(runAgent).mockReset();
 	vi.mocked(resumeAgent).mockReset();
 });
