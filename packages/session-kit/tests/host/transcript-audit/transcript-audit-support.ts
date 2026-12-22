@@ -152,11 +152,17 @@ export async function runHeadless(mode: "text" | "json", options: HeadlessOption
 }
 
 /** Exercise feature commands in an isolated stock session followed by a provider request. */
-export async function stockScenario(mode: "text" | "json", root: string, features: Feature[], commands: string[]) {
+export async function stockScenario(
+	mode: "text" | "json",
+	root: string,
+	features: Feature[],
+	commands: string[],
+	options: Partial<SessionKitOptions> = {},
+) {
 	const result = await runHeadless(mode, {
 		root,
 		sessionDir: "own",
-		factories: [kit(root, features)],
+		factories: [kit(root, features, options)],
 		commands: [...commands, QUESTION],
 	});
 	expect(result.code).toBe(0);

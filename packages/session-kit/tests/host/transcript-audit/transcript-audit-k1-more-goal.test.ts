@@ -12,9 +12,9 @@ import {
 	readSession,
 	rpcAgentEnd,
 	rpcNotify,
-	runHeadless,
 	runRpc,
 	spyStderr,
+	stockScenario,
 } from "./transcript-audit-support.ts";
 
 test("goal syncUi, commit, settle nudge (display:false), reload restore and tool activation", async ({
@@ -152,12 +152,9 @@ test("goal delayed subagent wake fires sendUserMessage after WAKE_MS when subage
 test("goal kickoff fires immediately in RPC and defers in print text and print JSON", async ({ onTestFinished }) => {
 	// Print text: /goal sets state and defers kickoff (no extra kickoff turn before QUESTION)
 	const rootText = makeTestTempDir("audit-k1-goal-text-", onTestFinished);
-	const textRes = await runHeadless("text", {
-		root: rootText,
-		factories: [kit(rootText, ["goal"], { clock: new FakeClock() })],
-		commands: ["/goal synthetic-print-obj --turns 1", QUESTION],
+	const textRes = await stockScenario("text", rootText, ["goal"], ["/goal synthetic-print-obj --turns 1"], {
+		clock: new FakeClock(),
 	});
-	expect(textRes.code).toBe(0);
 	expect(textRes.requests.length).toBe(1);
 	expect(textRes.requests[0]).toContain(QUESTION);
 	expect(textRes.stderr).toBe("");
@@ -165,12 +162,9 @@ test("goal kickoff fires immediately in RPC and defers in print text and print J
 
 	// Print JSON: /goal sets state and defers kickoff
 	const rootJson = makeTestTempDir("audit-k1-goal-json-", onTestFinished);
-	const jsonRes = await runHeadless("json", {
-		root: rootJson,
-		factories: [kit(rootJson, ["goal"], { clock: new FakeClock() })],
-		commands: ["/goal synthetic-json-obj --turns 1", QUESTION],
+	const jsonRes = await stockScenario("json", rootJson, ["goal"], ["/goal synthetic-json-obj --turns 1"], {
+		clock: new FakeClock(),
 	});
-	expect(jsonRes.code).toBe(0);
 	expect(jsonRes.requests.length).toBe(1);
 	expect(jsonRes.stderr).toBe("");
 	expect(jsonRes.persisted).toContain('"customType":"session-kit:goal"');
@@ -409,22 +403,16 @@ test("goal command branches, child hiding and print/JSON/RPC reachability", asyn
 
 	// Print text, Print JSON and stock RPC for /goal status and parse error
 	const rootText = makeTestTempDir("audit-k1-goal-cmd-text-", onTestFinished);
-	const textRes = await runHeadless("text", {
-		root: rootText,
-		factories: [kit(rootText, ["goal"], { clock: new FakeClock() })],
-		commands: ["/goal status", "/goal --turns nope", QUESTION],
+	const textRes = await stockScenario("text", rootText, ["goal"], ["/goal status", "/goal --turns nope"], {
+		clock: new FakeClock(),
 	});
-	expect(textRes.code).toBe(0);
 	expect(textRes.stdout).not.toContain("no goal");
 	expect(textRes.stderr).toBe("");
 
 	const rootJson = makeTestTempDir("audit-k1-goal-cmd-json-", onTestFinished);
-	const jsonRes = await runHeadless("json", {
-		root: rootJson,
-		factories: [kit(rootJson, ["goal"], { clock: new FakeClock() })],
-		commands: ["/goal status", "/goal --turns nope", QUESTION],
+	const jsonRes = await stockScenario("json", rootJson, ["goal"], ["/goal status", "/goal --turns nope"], {
+		clock: new FakeClock(),
 	});
-	expect(jsonRes.code).toBe(0);
 	expect(jsonRes.stdout).not.toContain("no goal");
 	expect(jsonRes.stderr).toBe("");
 
