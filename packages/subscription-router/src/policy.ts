@@ -11,7 +11,7 @@ import {
 	type QuotaScore,
 	type RankMetric,
 	type Score,
-	score,
+	scoreKnowledge,
 	toQuotaScore,
 	type WindowSelector,
 } from "./selection.ts";
@@ -47,7 +47,6 @@ export interface PolicyContext {
 	caller?: "interactive" | "subagent" | "background" | "unknown";
 	/** Read-only snapshot of decaying dispatch heat per `quotaGroup`, for a spread metric. */
 	diversity?: ReadonlyMap<string, DiversityState>;
-	/** A transport retry is not a fresh allocation; confirmation is outside evaluation. */
 }
 
 /**
@@ -313,9 +312,9 @@ export function evaluateObservation(spec: PolicySpec, observation: Observation, 
 	const entries = members.map((member) => {
 		const { knowledge } = member;
 		const { reading, windows } = knowledge;
-		const pace = score(PACE, knowledge, now);
+		const pace = scoreKnowledge(PACE, knowledge, now);
 		const scored = own
-			? score(rank, knowledge, now, context.diversity?.get(member.quotaGroup ?? member.ref.provider))
+			? scoreKnowledge(rank, knowledge, now, context.diversity?.get(member.quotaGroup ?? member.ref.provider))
 			: pace;
 		// Serialized for byte compatibility: the pace score as `legacyScore`, the ranked one as `metric`.
 		const legacyScore = toQuotaScore(pace, knowledge.staleMs);
@@ -370,7 +369,7 @@ export function evaluateObservation(spec: PolicySpec, observation: Observation, 
 		eligible,
 		eligible.find(({ row }) => row.model === context.previous),
 		{ reason: context.reason, at: now, answeredAt: context.answeredAt, failedAt: context.failedAt },
-		rank.kind === "chain",
+		{ chain: rank.kind === "chain" },
 	);
 	const selected = settled?.chosen;
 	const moved = settled !== undefined && settled.chosen !== settled.best;

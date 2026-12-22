@@ -17,6 +17,7 @@ export function openRouterInspector(
 ): InspectorHandle | undefined {
 	if (ctx.hasUI && ctx.mode === "tui") active.get(pi)?.close();
 	const shared = openInspector(pi, ctx, report);
+	if (shared && ctx.mode === "tui") ctx.ui.setStatus?.("subscription-router-inspector", undefined);
 	if (shared || !ctx.hasUI || ctx.mode !== "tui") return shared;
 	const state = { report: { ...report, copyText: report.copyText ?? report.body } };
 	let done: (() => void) | undefined;
@@ -26,6 +27,7 @@ export function openRouterInspector(
 	const closed = ctx.ui
 		.custom<void>(
 			(tui, theme, _keys, finish) => {
+				if (!isClosed) ctx.ui.setStatus?.("subscription-router-inspector", undefined);
 				done = finish;
 				requestRender = () => tui.requestRender();
 				if (isClosed) queueMicrotask(finish);
@@ -44,7 +46,7 @@ export function openRouterInspector(
 			{ overlay: true, overlayOptions: { anchor: "top-left", width: "100%", maxHeight: "100%", margin: 0 } },
 		)
 		.catch(() => {
-			failure?.();
+			if (!isClosed && active.get(pi) === handle) failure?.();
 		})
 		.then(() => {
 			isClosed = true;

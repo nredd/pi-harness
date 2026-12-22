@@ -64,7 +64,7 @@ import {
 } from "./usage.ts";
 import type { ProviderDisplay } from "./view.ts";
 import { bindViewStore, type ViewStore } from "./view-store.ts";
-import { billableTokens, FileVirtualUsageStore, VIRTUAL_SNAPSHOT_TTL_MS, VirtualUsageLedger } from "./virtual-usage.ts";
+import { billableTokens, FileVirtualUsageStore, VirtualUsageLedger } from "./virtual-usage.ts";
 
 export {
 	type Collector,
@@ -360,16 +360,13 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			const declaredWindows = declarations[provider]?.windows;
 			if (declaredWindows === undefined && !subOAuth.has(provider)) return undefined;
 			const group = resolveQuotaGroup(provider, declarations, subOAuth);
-			const snapshot = virtualUsage.snapshotFor({
+			return virtualUsage.snapshotFor({
 				provider,
 				quotaGroup: group,
-				// A level stored before the provider got a collector, or before `auto` went off, is not its limit now:
-				// with no window declared the ledger then reports the clamp alone.
-				declaredWindows: declaredWindows ?? (learnsLimit(provider, subOAuth) ? undefined : []),
+				declaredWindows,
+				learns: learnsLimit(provider, subOAuth),
 				now: at,
 			});
-			// The ledger's reading lives for the ledger's TTL: stated on the snapshot, so a copy of it still says so.
-			return snapshot && { ...snapshot, ttlMs: VIRTUAL_SNAPSHOT_TTL_MS };
 		};
 
 		cache.setDenialGuard?.((provider) => tracker.isDenied(provider));
@@ -743,15 +740,23 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				refreshTiers(ctx);
 				const action = args.trim() || "status";
 				if (action.split(/\s+/)[0] === "explain") {
+					const explainError = (message: string): void => {
+						if (ctx.mode !== "tui") {
+							ctx.ui.notify(message, "error");
+							return;
+						}
+						const inspector = openInspector(pi, ctx, { title: "Router explain", body: message });
+						inspector?.onFailure?.(() => ctx.ui.setStatus("subscription-router-inspector", message));
+					};
 					const [, rawId, ...flags] = action.split(/\s+/);
 					if (!rawId || flags.length > 1 || (flags.length === 1 && flags[0] !== "--json")) {
-						ctx.ui.notify("subscription-router: expected explain <profile> [--json]", "error");
+						explainError("subscription-router: expected explain <profile> [--json]");
 						return;
 					}
 					const id = rawId.replace(/^(?:@|router\/)/, "");
 					const profile = profileById.get(id);
 					if (!profile) {
-						ctx.ui.notify(`subscription-router: unknown profile '${id}'`, "error");
+						explainError(`subscription-router: unknown profile '${id}'`);
 						return;
 					}
 					const evaluation = router.explain(profile, routeEnv(ctx, declarations));
@@ -812,8 +817,12 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				let finalReport: { body: string; level: "info" | "error" } | undefined;
 				handle?.onFailure?.(() => {
 					mountFailed = true;
-					if (ctx.mode === "tui") ctx.ui.setStatus("subscription-router-inspector", "Router inspector failed to open");
-					if (finalReport && reportEpochs.get(session) === epoch) {
+					if (ctx.mode === "tui")
+						ctx.ui.setStatus(
+							"subscription-router-inspector",
+							finalReport?.level === "error" ? finalReport.body : "Router inspector failed to open",
+						);
+					if (ctx.mode !== "tui" && finalReport && reportEpochs.get(session) === epoch) {
 						ctx.ui.notify(finalReport.body, finalReport.level);
 					}
 				});
@@ -831,8 +840,10 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					if (reportEpochs.get(session) === epoch) {
 						const body = `subscription-router: refresh failed: ${error instanceof Error ? error.message : String(error)}`;
 						finalReport = { body, level: "error" };
-						if (mountFailed) ctx.ui.notify(body, "error");
-						else handle.update({ body, copyText: body });
+						if (mountFailed) {
+							if (ctx.mode === "tui") ctx.ui.setStatus("subscription-router-inspector", body);
+							else ctx.ui.notify(body, "error");
+						} else handle.update({ body, copyText: body });
 					}
 					return;
 				}

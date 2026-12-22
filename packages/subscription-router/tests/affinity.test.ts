@@ -23,7 +23,7 @@ import {
 	type PolicyV1,
 } from "../src/policy.ts";
 import { lastAnswer, type RouteEnv, Router } from "../src/router.ts";
-import { type Score, score } from "../src/selection.ts";
+import { type Score, scoreKnowledge as score } from "../src/selection.ts";
 import { UsageService, type UsageSnapshot, type UsageWindow } from "../src/usage.ts";
 import { CachedUsage, Clock } from "./fixtures/router.ts";
 import { Seeded } from "./fixtures/seeded.ts";
@@ -84,7 +84,7 @@ describe("settle", () => {
 
 	it("returns nothing when nothing is open", () => {
 		expect(settle(affinity, [], undefined, user)).toBeUndefined();
-		expect(settle(affinity, [], undefined, user, true)).toBeUndefined();
+		expect(settle(affinity, [], undefined, user, { chain: true })).toBeUndefined();
 	});
 
 	it("keeps by rule without comparing, then a warm session inside the band, and places everything else", () => {
@@ -213,14 +213,14 @@ describe("settle", () => {
 
 	it("takes the first member under chain order, whatever the scores", () => {
 		const [first, better] = [scored("first", 0.1), scored("better", 1)];
-		expect(names(settle({ keep: [], margin: 0 }, [first, better], better, user, true))).toEqual({
+		expect(names(settle({ keep: [], margin: 0 }, [first, better], better, user, { chain: true }))).toEqual({
 			chosen: "first",
 			best: "first",
 			by: "placed",
 		});
-		expect(names(settle(affinity, [first, better], better, { ...user, reason: "continuation" }, true))?.by).toBe(
-			"kept-by-rule",
-		);
+		expect(
+			names(settle(affinity, [first, better], better, { ...user, reason: "continuation" }, { chain: true }))?.by,
+		).toBe("kept-by-rule");
 	});
 });
 

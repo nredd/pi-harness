@@ -5,8 +5,8 @@
  * limit. Never injected into the prompt.
  */
 import { refKey } from "./model-ref.ts";
-import type { DecisionCause, SpreadBasis, SpreadScore } from "./policy.ts";
-import { type Decision, isoSeconds, type RouteDecision } from "./router.ts";
+import type { DecisionCause, SpreadBasis } from "./policy.ts";
+import { type Candidate, type Decision, isoSeconds, type RouteDecision } from "./router.ts";
 import type { QuotaScore } from "./selection.ts";
 import type { Quantity, UsageSpanSource, UsageWindow } from "./usage.ts";
 import type { SentUsage } from "./virtual-usage.ts";
@@ -26,7 +26,11 @@ function figure(quota: QuotaScore): string {
  * One member's unspread score. A member whose usage cannot rank prints its reason and no number. Under a spread
  * metric the decision's `spread` follows in brackets: the heat factor and the spread value it leaves.
  */
-export function formatScore(quota: QuotaScore, spread?: SpreadScore): string {
+export function formatScore(
+	candidate: Pick<Candidate, "score" | "spread"> | Pick<RouteDecision["candidates"][number], "quota" | "spread">,
+): string {
+	const quota = "quota" in candidate ? candidate.quota : candidate.score;
+	const { spread } = candidate;
 	if (quota.kind === "fallback") return `fallback: ${quota.reason}`;
 	const prefix = quota.basis === "inferred" ? "~" : "";
 	const basis = quota.basis === "inferred" ? " (estimated)" : quota.basis === "observed" ? " (local)" : "";
@@ -62,7 +66,7 @@ export function formatDecision(decision: RouteDecision): string {
 	];
 	for (const c of decision.candidates) {
 		const age = c.ageMs === undefined ? "no data" : `data ${Math.floor(c.ageMs / 60_000)}m old`;
-		lines.push(`    ${c.model}: ${formatScore(c.quota, c.spread)}, ${age}`);
+		lines.push(`    ${c.model}: ${formatScore(c)}, ${age}`);
 	}
 	for (const b of decision.blocked) lines.push(`    ${b.model}: ${b.reason}`);
 	return lines.join("\n");
@@ -73,9 +77,7 @@ export function formatProfile(decision: Decision): string[] {
 	const { chosen } = decision;
 	return [
 		`router/${decision.profile} (${decision.strategy}) -> ${chosen ? refKey(chosen.entry) : "exhausted"}`,
-		...decision.candidates.map(
-			(candidate) => `  ${refKey(candidate.entry)}: ${formatScore(candidate.score, candidate.spread)}`,
-		),
+		...decision.candidates.map((candidate) => `  ${refKey(candidate.entry)}: ${formatScore(candidate)}`),
 		...decision.blocked.map((block) => `  ${refKey(block.entry)}: ${block.reason}`),
 	];
 }

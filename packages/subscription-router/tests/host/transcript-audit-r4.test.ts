@@ -202,6 +202,7 @@ test("/router subcommands: every notify is a transient row, nothing persisted or
 	try {
 		const cases: [string, string][] = [
 			["/router explain", "expected explain <profile>"],
+			["/router explain spike --bad", "expected explain <profile>"],
 			["/router explain nope", "unknown profile 'nope'"],
 			["/router explain spike", "FORECAST"],
 			["/router explain spike --json", '"chosen"'],
@@ -214,11 +215,7 @@ test("/router subcommands: every notify is a transient row, nothing persisted or
 			await new Promise((resolve) => setTimeout(resolve, 100));
 			await t.host.settle();
 			expect(t.screen(), command).toContain(expected);
-			if (
-				command === "/router explain spike" ||
-				command === "/router explain spike --json" ||
-				command === "/router refresh"
-			) {
+			if (command.startsWith("/router explain") || command === "/router refresh") {
 				t.host.input("\x1b");
 			}
 			await pending;

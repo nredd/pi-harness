@@ -269,14 +269,14 @@ describe("renderers", () => {
 
 	it("formatScore prints the unspread score, then the spread factor and value of a spread one", () => {
 		const spread = { value: 0.25, base: 0.5, factor: 0.5 };
-		expect(formatScore(measured(0.5))).toBe("score 0.500, limiting weekly");
-		expect(formatScore(measured(0.5), spread)).toBe("score 0.500 (x spread 0.500 = 0.250), limiting weekly");
-		expect(formatScore(measured(0.5, { basis: "inferred", stale: 6 * 60_000 }), spread)).toBe(
+		expect(formatScore({ quota: measured(0.5) })).toBe("score 0.500, limiting weekly");
+		expect(formatScore({ quota: measured(0.5), spread })).toBe("score 0.500 (x spread 0.500 = 0.250), limiting weekly");
+		expect(formatScore({ quota: measured(0.5, { basis: "inferred", stale: 6 * 60_000 }), spread })).toBe(
 			"~score 0.500 (x spread 0.500 = 0.250), limiting weekly (estimated), stale 6m",
 		);
-		expect(formatScore(measured(0.5, { basis: "observed" }))).toBe("score 0.500, limiting weekly (local)");
+		expect(formatScore({ quota: measured(0.5, { basis: "observed" }) })).toBe("score 0.500, limiting weekly (local)");
 		// No number for a member whose usage cannot rank, whatever else is passed.
-		expect(formatScore(unknown, spread)).toBe("fallback: usage missing");
+		expect(formatScore({ quota: unknown, spread })).toBe("fallback: usage missing");
 	});
 
 	it("formatUnobserved prints what was sent and no limit; formatLearned the share or the level being re-checked", () => {
