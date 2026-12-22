@@ -212,16 +212,6 @@ export const rpcAgentEnd =
 export const rpcResponse = (id: string) => (o: Readonly<StockRpcOutput>) =>
 	o.lines.some((line) => line.type === "response" && line.id === id);
 
-export const captureStreams = spyStreams;
-
-export function readSessionFile(manager: SessionManager): string {
-	try {
-		return readSession(manager);
-	} catch {
-		return "";
-	}
-}
-
 export interface HeadlessRunOptions {
 	root: string;
 	mode: "text" | "json";

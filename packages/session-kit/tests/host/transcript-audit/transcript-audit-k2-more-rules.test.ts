@@ -9,7 +9,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import { defaultConfig } from "../../../src/config.ts";
 import { register as registerRules } from "../../../src/rules/index.ts";
-import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-support.ts";
+import { readSession, runHeadlessMode, spyStreams } from "./transcript-audit-support.ts";
 
 const DEFAULT_CONFIG = defaultConfig();
 
@@ -38,7 +38,7 @@ test("rules skips unreadable/invalid files, failed/outside/unmatched/non-path to
 	}
 
 	const manager = SessionManager.create(root, join(root, "sessions"));
-	const streams = captureStreams();
+	const streams = spyStreams();
 	const host = await createInteractiveHarness({
 		cwd: root,
 		sessionManager: manager,
@@ -60,7 +60,7 @@ test("rules skips unreadable/invalid files, failed/outside/unmatched/non-path to
 		]);
 		await host.submit("exercise skipped rule branches");
 		expect(skippedCtx).not.toContain("SYNTHETIC-RULE-");
-		expect(readSessionFile(manager)).not.toContain("session-kit:rule-injected");
+		expect(readSession(manager)).not.toContain("session-kit:rule-injected");
 
 		// 2. First matching read hits per-turn cap (8 of 9 rules injected, r9 deferred to next turn)
 		let cappedCtx = "";
@@ -174,7 +174,7 @@ test("rules injects matching rule into tool_result across print, JSON, and RPC m
 		expect(rpcOutgoing).toContain("SYNTHETIC-MODE-RULE-rpc");
 		expect(out.stdout).toContain("SYNTHETIC-MODE-RULE-rpc");
 		expect(out.stderr).toBe("");
-		expect(readSessionFile(rpcManager)).toContain("session-kit:rule-injected");
+		expect(readSession(rpcManager)).toContain("session-kit:rule-injected");
 	} finally {
 		rpcHarness.cleanup();
 	}

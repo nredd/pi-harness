@@ -9,7 +9,7 @@ import { expect, test } from "vitest";
 import { defaultConfig } from "../../../src/config.ts";
 import { emitRouterOutcome, queryRouterAdmit } from "../../../src/router-admit.ts";
 import { register as registerTitles } from "../../../src/titles/index.ts";
-import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-support.ts";
+import { readSession, runHeadlessMode, spyStreams } from "./transcript-audit-support.ts";
 
 const DEFAULT_CONFIG = defaultConfig();
 
@@ -65,7 +65,7 @@ test("titles skips print, JSON, and RPC modes without calling nested model or wr
 		expect(rpcNested).toBe(0);
 		expect(rpcHarness.session.sessionName).toBeUndefined();
 		expect(out.stderr).toBe("");
-		expect(readSessionFile(rpcManager)).not.toContain('"type":"session_info"');
+		expect(readSession(rpcManager)).not.toContain('"type":"session_info"');
 	} finally {
 		rpcHarness.cleanup();
 	}
@@ -81,7 +81,7 @@ test("titles guards existing name, child session, missing model, error stopReaso
 		if (scenario === "named") manager.appendSessionInfo("Existing Synthetic Title");
 		if (scenario === "child") manager.appendSessionInfo("worker#12345678");
 		let calls = 0;
-		const streams = captureStreams();
+		const streams = spyStreams();
 		const host = await createInteractiveHarness({
 			cwd: root,
 			sessionManager: manager,
@@ -118,7 +118,7 @@ test("titles guards existing name, child session, missing model, error stopReaso
 	const errRoot = makeTestTempDir("transcript-k2-titles-err-", onTestFinished);
 	const errManager = SessionManager.create(errRoot, join(errRoot, "sessions"));
 	const outcomes: unknown[] = [];
-	const streams = captureStreams();
+	const streams = spyStreams();
 	const errHost = await createInteractiveHarness({
 		cwd: errRoot,
 		sessionManager: errManager,
@@ -144,7 +144,7 @@ test("titles guards existing name, child session, missing model, error stopReaso
 		expect(outcomes.length).toBeGreaterThanOrEqual(1);
 		expect(JSON.stringify(outcomes)).toContain("synthetic-upstream-fail");
 		expect(streams.stderr).toBe("");
-		expect(readSessionFile(errManager)).not.toContain("synthetic-error-text");
+		expect(readSession(errManager)).not.toContain("synthetic-error-text");
 	} finally {
 		streams.restore();
 		await errHost.dispose();
@@ -183,7 +183,7 @@ test("titles guards existing name, child session, missing model, error stopReaso
 		await turn;
 		await raceHost.settle();
 		expect(raceHost.harness.session.sessionName).toBe("Manual Synthetic Title");
-		expect(readSessionFile(raceManager)).not.toContain("Late Generated Title");
+		expect(readSession(raceManager)).not.toContain("Late Generated Title");
 	} finally {
 		releaseTitle.resolve();
 		await raceHost.dispose();
@@ -198,7 +198,7 @@ test("router-admit fails open on absent/malformed reply, emits router:outcome, s
 	const manager = SessionManager.create(root, join(root, "sessions"));
 	const outcomes: unknown[] = [];
 	let secondRequest = "";
-	const streams = captureStreams();
+	const streams = spyStreams();
 	const host = await createInteractiveHarness({
 		cwd: root,
 		sessionManager: manager,
@@ -235,7 +235,7 @@ test("router-admit fails open on absent/malformed reply, emits router:outcome, s
 
 		await host.submit("synthetic-q2");
 		expect(secondRequest).not.toContain("Admitted Synthetic Title");
-		const jsonl = readSessionFile(manager);
+		const jsonl = readSession(manager);
 		expect(jsonl).toContain("Admitted Synthetic Title");
 		expect(jsonl).toContain('"kind":"title"');
 		expect(streams.stderr).toBe("");
@@ -327,7 +327,7 @@ test("router-admit event bus calls emit no stdout, stderr, JSONL, or model-reque
 		]);
 		expect(out.stdout).not.toContain("router:outcome");
 		expect(out.stderr).toBe("");
-		expect(readSessionFile(rpcManager)).not.toContain("router:outcome");
+		expect(readSession(rpcManager)).not.toContain("router:outcome");
 		expect(rpcOutgoing).not.toContain("router:outcome");
 	} finally {
 		rpcHarness.cleanup();

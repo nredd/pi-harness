@@ -8,7 +8,7 @@ import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import { register as registerCompaction } from "../../../src/compaction/index.ts";
-import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-support.ts";
+import { readSession, runHeadlessMode, spyStreams } from "./transcript-audit-support.ts";
 
 test("compaction micro no-op preserves small and recent tool outputs without rewriting context or JSONL", async ({
 	onTestFinished,
@@ -16,7 +16,7 @@ test("compaction micro no-op preserves small and recent tool outputs without rew
 	const root = makeTestTempDir("transcript-k2-compact-noop-", onTestFinished);
 	writeFileSync(join(root, "small.txt"), "synthetic-small-output\n");
 	const manager = SessionManager.create(root, join(root, "sessions"));
-	const streams = captureStreams();
+	const streams = spyStreams();
 	const host = await createInteractiveHarness({
 		cwd: root,
 		sessionManager: manager,
@@ -35,7 +35,7 @@ test("compaction micro no-op preserves small and recent tool outputs without rew
 		await host.submit("read small file");
 		expect(outgoing).toContain("synthetic-small-output");
 		expect(outgoing).not.toContain("compacted tool output:");
-		expect(readSessionFile(manager)).toContain("synthetic-small-output");
+		expect(readSession(manager)).toContain("synthetic-small-output");
 		expect(streams.stderr).toBe("");
 	} finally {
 		streams.restore();
@@ -49,7 +49,7 @@ test("session_before_compact enriches successful runner result with spine and de
 	// 1. Successful custom runner result enriched with Orchestration Spine
 	const root = makeTestTempDir("transcript-k2-compact-ok-", onTestFinished);
 	const manager = SessionManager.create(root, join(root, "sessions"));
-	const streams = captureStreams();
+	const streams = spyStreams();
 	const host = await createInteractiveHarness({
 		cwd: root,
 		sessionManager: manager,
@@ -75,7 +75,7 @@ test("session_before_compact enriches successful runner result with spine and de
 
 		const compacted = await host.harness.session.compact();
 		expect(compacted.summary).toContain("SYNTHETIC-PRECOMPACT-SUMMARY");
-		const jsonl = readSessionFile(manager);
+		const jsonl = readSession(manager);
 		expect(jsonl).toContain('"type":"compaction"');
 		expect(jsonl).toContain("SYNTHETIC-PRECOMPACT-SUMMARY");
 
@@ -97,7 +97,7 @@ test("session_before_compact enriches successful runner result with spine and de
 	// 2. Throwing runner returns undefined and defers to stock host compaction without leaking error text
 	const errRoot = makeTestTempDir("transcript-k2-compact-throw-", onTestFinished);
 	const errManager = SessionManager.create(errRoot, join(errRoot, "sessions"));
-	const errStreams = captureStreams();
+	const errStreams = spyStreams();
 	const errHost = await createInteractiveHarness({
 		cwd: errRoot,
 		sessionManager: errManager,
@@ -123,7 +123,7 @@ test("session_before_compact enriches successful runner result with spine and de
 		const fallback = await errHost.harness.session.compact();
 		expect(fallback.summary).toContain("STOCK-FALLBACK-SUMMARY");
 		expect(errStreams.stderr).toBe("");
-		expect(readSessionFile(errManager)).not.toContain("synthetic-compact-boom");
+		expect(readSession(errManager)).not.toContain("synthetic-compact-boom");
 	} finally {
 		errStreams.restore();
 		await errHost.dispose();
@@ -213,7 +213,7 @@ test("microcompaction transforms outgoing context across print, JSON, and RPC wi
 		const out = await runStockRpc(rpcHarness, steps);
 		expect(rpcLastOutgoing).toContain("compacted tool output: read");
 		expect(rpcLastOutgoing).not.toContain("synthetic-bulk-marker");
-		expect(readSessionFile(rpcManager)).toContain("synthetic-bulk-marker");
+		expect(readSession(rpcManager)).toContain("synthetic-bulk-marker");
 		expect(out.stderr).toBe("");
 	} finally {
 		rpcHarness.cleanup();
