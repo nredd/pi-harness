@@ -637,6 +637,42 @@ describe("macOS writer recovery", () => {
 		claim.release();
 	});
 
+	it.each(["linux", "darwin"] as const)("refuses a malformed darwinStartTime from an exited pid on %s", (platform) => {
+		const { file, claimPath } = fixture();
+		claimHost.platform = platform;
+		if (platform === "linux") {
+			// Everything else about the claim would permit a Linux takeover.
+			const spies = [
+				vi.spyOn(claimHost, "pidDomain").mockReturnValue(VERIFIED_DOMAIN),
+				vi.spyOn(claimHost, "isNetworkFilesystem").mockReturnValue(false),
+			];
+			onTestFinished(() => {
+				for (const spy of spies) spy.mockRestore();
+			});
+		}
+		for (const darwinStartTime of [
+			42,
+			"",
+			"garbage",
+			"Tue Dec 22 10:00:00 2026\n",
+			"Mon Dec 22 10:00:00 2026",
+			"Mon Feb 30 10:00:00 2026",
+		]) {
+			writeHolder(claimPath, EXITED_PID, { darwinStartTime });
+			expect(() => claimTranscript(file), String(darwinStartTime)).toThrow(
+				`unreadable writer claim; remove ${claimPath}`,
+			);
+		}
+	});
+
+	it("still recovers a claim an earlier release wrote with a valid darwinStartTime", () => {
+		const { file, claimPath } = fixture();
+		writeHolder(claimPath, EXITED_PID, { darwinStartTime: "Tue Dec 22 10:00:00 2026" });
+		const claim = claimTranscript(file);
+		expect(JSON.parse(readFileSync(claimPath, "utf8"))).not.toHaveProperty("darwinStartTime");
+		claim.release();
+	});
+
 	it("never takes over a live PID, even one that may have been recycled", () => {
 		const { file, claimPath, probe } = fixture();
 		writeHolder(claimPath, process.pid);

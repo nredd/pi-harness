@@ -51,6 +51,8 @@ export const RETIRE_SUFFIX = ".retire";
 const CLAIM_MAX_BYTES = 4096;
 const DARWIN_DOMAIN_PREFIX = "darwin boot ";
 const DARWIN_BOOT_UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const DARWIN_LSTART =
+	/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( [1-9]|[12][0-9]|3[01]) (\d{2}:\d{2}:\d{2}) (\d{4})$/;
 /** `link` errors that mean the volume has no hard links (exFAT, some network shares), not a race. */
 const NO_HARD_LINKS = new Set(["EPERM", "ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EXDEV"]);
 /**
@@ -234,6 +236,15 @@ function probeDarwin(file: string, args: string[]): string | undefined {
 	}
 }
 
+/** Validate the C-locale `ps lstart` form and its calendar fields, including the weekday. */
+function validDarwinStartTime(value: string): boolean {
+	const parts = DARWIN_LSTART.exec(value);
+	if (parts?.[0] !== value) return false;
+	const [, weekday, month, day, clock, year] = parts;
+	const utc = `${weekday}, ${String(day).replace(" ", "0")} ${month} ${year} ${clock} GMT`;
+	return new Date(utc).toUTCString() === utc;
+}
+
 /** Confirm the actual directory's mount is local, including through APFS firmlinks and aliases. */
 function darwinLocalFilesystem(path: string): boolean {
 	// Prefix matching alone can miss a remote mount reached through a case alias or firmlink.
@@ -405,6 +416,13 @@ function parseHolder(raw: string): ClaimHolder | undefined {
 		if (
 			value.startTime !== undefined &&
 			(typeof value.startTime !== "string" || !isCanonicalUnsignedDecimal(value.startTime))
+		) {
+			return undefined;
+		}
+		// No longer written or used as identity, but a malformed value still marks a damaged claim.
+		if (
+			value.darwinStartTime !== undefined &&
+			(typeof value.darwinStartTime !== "string" || !validDarwinStartTime(value.darwinStartTime))
 		) {
 			return undefined;
 		}
