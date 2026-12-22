@@ -1787,6 +1787,23 @@ function captureTriggerAnchor(ctx: {
 	};
 }
 
+const UNREACHABLE_POSITION = Number.POSITIVE_INFINITY;
+
+function expectedTriggerIndex(
+	index: number,
+	anchor: PerTurnTriggerAnchor | null,
+	capturedPredecessor: number | undefined,
+	previous: number,
+	hasPredecessors: boolean,
+): number | null {
+	if (anchor === null) return null;
+	if (capturedPredecessor !== undefined) {
+		return index > capturedPredecessor ? capturedPredecessor + 1 : UNREACHABLE_POSITION;
+	}
+	if (previous >= 0) return previous + 1;
+	return hasPredecessors ? UNREACHABLE_POSITION : anchor.index;
+}
+
 function findPerTurnTriggerIndex(
 	messages: readonly PerTurnTriggerMessage[],
 	trigger: PerTurnTriggerMessage,
@@ -1795,36 +1812,21 @@ function findPerTurnTriggerIndex(
 	const triggerContent = JSON.stringify(trigger.content);
 	const identity: number[] = [];
 	for (const [i, candidate] of messages.entries()) if (matchesPerTurnIdentity(candidate, trigger)) identity.push(i);
-	const twinChain = anchor?.predecessor != null && matchesPerTurnIdentity(anchor.predecessor, trigger);
-	const predecessors = anchor?.predecessor
-		? messages.flatMap((message, i) =>
-				samePredecessor(message, anchor.predecessor as PerTurnTriggerMessage) ? [i] : [],
-			)
+	const predecessor = anchor?.predecessor ?? null;
+	const twinChain = predecessor !== null && matchesPerTurnIdentity(predecessor, trigger);
+	const predecessors = predecessor
+		? messages.flatMap((message, i) => (samePredecessor(message, predecessor) ? [i] : []))
 		: [];
-	const capturedPredecessor = twinChain
-		? predecessors[(anchor as PerTurnTriggerAnchor).predecessorOccurrence - 1]
-		: undefined;
-	const unreachableRank = Number.POSITIVE_INFINITY;
+	const capturedPredecessor = twinChain && anchor ? predecessors[anchor.predecessorOccurrence - 1] : undefined;
 	let cursor = 0;
 	let previous = -1;
 	let best = -1;
-	let bestRank = unreachableRank;
+	let bestRank = UNREACHABLE_POSITION;
 	for (const i of identity) {
 		while (cursor < predecessors.length && (predecessors[cursor] as number) < i) {
 			previous = predecessors[cursor++] as number;
 		}
-		const expected =
-			anchor === null
-				? null
-				: capturedPredecessor !== undefined
-					? i > capturedPredecessor
-						? capturedPredecessor + 1
-						: unreachableRank
-					: previous >= 0
-						? previous + 1
-						: predecessors.length > 0
-							? unreachableRank
-							: anchor.index;
+		const expected = expectedTriggerIndex(i, anchor, capturedPredecessor, previous, predecessors.length > 0);
 		const distance = expected === null ? 0 : Math.abs(i - expected);
 		const r = distance * 2 + (JSON.stringify(messages[i]?.content) === triggerContent ? 0 : 1);
 		if (best === -1 || (twinChain ? r < bestRank : r <= bestRank)) {
