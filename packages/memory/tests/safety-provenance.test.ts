@@ -5,6 +5,11 @@ import * as path from "node:path";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+vi.mock("node:fs", async (importOriginal) => {
+	const original = await importOriginal<typeof import("node:fs")>();
+	return { ...original, readdirSync: vi.fn(original.readdirSync) };
+});
+
 const { complete } = vi.hoisted(() => ({ complete: vi.fn() }));
 vi.mock("@earendil-works/pi-ai/compat", () => ({ complete }));
 
@@ -247,7 +252,13 @@ describe("quarantine store, hygiene state, tombstones, and trust ceiling", () =>
 			fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ ...base, id }), "utf-8");
 		}
 		fs.rmSync(path.join(dir, `${base.id}.json`));
-		expect(listQuarantineRecords(memory.dir).map((r) => r.id)).toEqual([...ids].sort());
+		const listing = vi.spyOn(fs, "readdirSync").mockReturnValue(ids.map((id) => `${id}.json`) as never);
+		try {
+			expect(listQuarantineRecords(memory.dir).map((r) => r.id)).toEqual([...ids].sort());
+			expect(listing).toHaveBeenCalledWith(dir);
+		} finally {
+			listing.mockRestore();
+		}
 	});
 
 	test("reads, updates, and recovers invalid .hygiene.json safely", () => {
