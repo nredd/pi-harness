@@ -183,7 +183,7 @@ async function confirmBriefInOverlay(ctx: ExtensionCommandContext, initialBrief:
  * Put `staged` at `file` without replacing or following anything already there.
  *
  * A hard link publishes the complete file at once. Where links are unsupported, `file` is created
- * exclusively and written in place: a failed write removes it, but a process killed mid-write
+ * exclusively and written in place: a failed write or close removes it, but a process killed mid-write
  * leaves a partial session file.
  */
 function publish(staged: string, file: string, content: string): void {
@@ -195,12 +195,14 @@ function publish(staged: string, file: string, content: string): void {
 	}
 	const descriptor = openSync(file, "wx");
 	try {
-		writeFileSync(descriptor, content);
+		try {
+			writeFileSync(descriptor, content);
+		} finally {
+			closeSync(descriptor);
+		}
 	} catch (error) {
 		rmSync(file, { force: true });
 		throw error;
-	} finally {
-		closeSync(descriptor);
 	}
 }
 
@@ -278,12 +280,12 @@ export function registerHandoff(pi: ExtensionAPI): void {
 			};
 			// JSON and RPC clients read the brief's message events, which Pi emits only for `sendMessage`.
 			const emitsEvents = ctx.mode === "json" || ctx.mode === "rpc";
-			let seeded: SessionManager | undefined;
+			let newSessionManager: SessionManager | undefined;
 			let saveFailure: string | undefined;
 			const result = await ctx.newSession({
 				parentSession: provenance.sessionFile,
 				setup: async (sessionManager) => {
-					seeded = sessionManager;
+					newSessionManager = sessionManager;
 					if (spine.steps?.some((s) => s.status !== "done" && s.status !== "skipped")) {
 						sessionManager.appendCustomEntry("pi-steps-state", {
 							version: 1,
@@ -305,7 +307,7 @@ export function registerHandoff(pi: ExtensionAPI): void {
 					if (emitsEvents) {
 						await nextCtx.sendMessage(message, { triggerTurn: false });
 						// `setup` always precedes `withSession`.
-						const sessionManager = seeded as SessionManager;
+						const sessionManager = newSessionManager as SessionManager;
 						// Pi holds the message back while another extension's turn is running.
 						const added = sessionManager
 							.getEntries()

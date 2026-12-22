@@ -1,4 +1,5 @@
 import {
+	closeSync,
 	existsSync,
 	linkSync,
 	lstatSync,
@@ -9,38 +10,28 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import {
-	AgentSessionRuntime,
-	type ExtensionContext,
-	type ExtensionFactory,
-	runPrintMode,
-	SessionManager,
-} from "@earendil-works/pi-coding-agent";
-import { captureStream } from "@nredd/pi-test-lib/capture";
+import { type ExtensionContext, type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { deferred } from "@nredd/pi-test-lib/deferred";
-import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
-import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
+import { runStockPrint, runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { defaultConfig, FEATURES } from "../../src/config.ts";
-import { createSessionKit } from "../../src/index.ts";
+import { handoffKit, openHandoffRuntime } from "../fixtures/handoff.ts";
 
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>();
-	return { ...actual, linkSync: vi.fn(actual.linkSync), writeFileSync: vi.fn(actual.writeFileSync) };
+	return {
+		...actual,
+		closeSync: vi.fn(actual.closeSync),
+		linkSync: vi.fn(actual.linkSync),
+		writeFileSync: vi.fn(actual.writeFileSync),
+	};
 });
 
 /** What `linkSync` throws on a filesystem without hard links. */
 function unsupportedLink(): never {
 	throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
-}
-
-/** Session-kit with only `ergonomics`, the feature that registers `/handoff`. */
-function handoffKit(agentDir: string): ExtensionFactory {
-	const config = defaultConfig();
-	for (const feature of FEATURES) config.features[feature] = feature === "ergonomics";
-	return createSessionKit({ config, agentDir });
 }
 
 /** Assert the session file holds the header and every entry exactly once. */
@@ -211,39 +202,6 @@ test("A turn another extension starts at session_start cannot run before the bri
 	});
 });
 
-/** A stock session runtime, which can replace its session, over faux model harnesses. */
-async function openRuntime(root: string, extension?: ExtensionFactory) {
-	const open = async (sessionManager: SessionManager) => {
-		const harness = await createHarness({
-			cwd: root,
-			sessionManager,
-			extensionFactories: [handoffKit(root), ...(extension ? [extension] : [])],
-		});
-		harness.setResponses([fauxAssistantMessage("before"), fauxAssistantMessage("approved-brief")]);
-		return harness;
-	};
-	const services = (harness: Awaited<ReturnType<typeof open>>) => ({
-		cwd: root,
-		agentDir: harness.tempDir,
-		settingsManager: harness.settingsManager,
-		modelRuntime: harness.session.modelRuntime,
-		resourceLoader: harness.session.resourceLoader,
-		diagnostics: [],
-	});
-	let harness = await open(SessionManager.create(root, join(root, "sessions")));
-	const runtime = new AgentSessionRuntime(harness.session, services(harness), async ({ sessionManager }) => {
-		harness.cleanup();
-		harness = await open(sessionManager);
-		return {
-			session: harness.session,
-			services: services(harness),
-			diagnostics: [],
-			extensionsResult: harness.session.resourceLoader.getExtensions(),
-		};
-	});
-	return { runtime, cleanup: () => harness.cleanup() };
-}
-
 /** Run `/handoff` through stock print mode. */
 async function printHandoff(
 	root: string,
@@ -251,27 +209,11 @@ async function printHandoff(
 	extension?: ExtensionFactory,
 	onStderr?: (text: string) => void,
 ) {
-	const { runtime, cleanup } = await openRuntime(root, extension);
-	let stdout = "";
-	let stderr = "";
-	const spies = [
-		vi.spyOn(process.stdout, "write").mockImplementation(
-			captureStream((text) => {
-				stdout += text;
-			}),
-		),
-		vi.spyOn(process.stderr, "write").mockImplementation(
-			captureStream((text) => {
-				stderr += text;
-				onStderr?.(text);
-			}),
-		),
-	];
+	const { runtime, cleanup } = await openHandoffRuntime(root, extension);
 	try {
-		const exitCode = await runPrintMode(runtime, { mode, initialMessage: "source", messages: ["/handoff focus"] });
-		return { exitCode, stdout, stderr, session: runtime.session };
+		const options = { mode, initialMessage: "source", messages: ["/handoff focus"] };
+		return { ...(await runStockPrint(runtime, options, onStderr)), session: runtime.session };
 	} finally {
-		for (const spy of spies) spy.mockRestore();
 		cleanup();
 	}
 }
@@ -296,7 +238,7 @@ test("A stock JSON client receives the brief's message events exactly once", asy
 
 test("A stock RPC client receives the brief's message events exactly once", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("handoff-rpc-", onTestFinished);
-	const { runtime, cleanup } = await openRuntime(root);
+	const { runtime, cleanup } = await openHandoffRuntime(root);
 	try {
 		const { lines } = await runStockRpc(
 			runtime,
@@ -413,6 +355,21 @@ test("A failed write without hard links leaves no session file", async ({ onTest
 	});
 	const { stderr, session } = await printHandoff(root, "text");
 	expect(stderr).toContain("disk full");
+	expect(existsSync(session.sessionManager.getSessionFile() ?? "")).toBe(false);
+});
+
+test("A failed close without hard links leaves no session file", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("handoff-nolink-", onTestFinished);
+	const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+	vi.mocked(linkSync).mockImplementationOnce(() => {
+		vi.mocked(closeSync).mockImplementationOnce((descriptor) => {
+			actual.closeSync(descriptor);
+			throw Object.assign(new Error("EIO: i/o error, close"), { code: "EIO" });
+		});
+		return unsupportedLink();
+	});
+	const { stderr, session } = await printHandoff(root, "text");
+	expect(stderr).toContain("EIO");
 	expect(existsSync(session.sessionManager.getSessionFile() ?? "")).toBe(false);
 });
 

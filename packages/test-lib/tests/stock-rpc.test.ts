@@ -189,7 +189,7 @@ test("asStockRpcUiRequest rejects malformed optional fields and accepts well-typ
 
 test("runStockRpc drives a session runtime it is given", async ({ onTestFinished }) => {
 	const harness = await createHarness({ cwd: makeTestTempDir("stock-rpc-runtime-", onTestFinished) });
-	onTestFinished(() => harness.session.dispose());
+	onTestFinished(harness.cleanup);
 	harness.setResponses([fauxAssistantMessage("RUNTIME_REPLY")]);
 	let rebound = false;
 	const runtime = {
@@ -207,4 +207,29 @@ test("runStockRpc drives a session runtime it is given", async ({ onTestFinished
 
 	expect(rebound).toBe(true);
 	expect(stdout).toContain("RUNTIME_REPLY");
+});
+
+test("runStockPrint drives a session runtime it is given and reports stderr as it arrives", async ({
+	onTestFinished,
+}) => {
+	const harness = await createHarness({ cwd: makeTestTempDir("stock-print-runtime-", onTestFinished) });
+	onTestFinished(harness.cleanup);
+	harness.setResponses([fauxAssistantMessage("RUNTIME_REPLY")]);
+	const runtime = {
+		session: harness.session,
+		newSession: async () => ({ cancelled: true }),
+		setRebindSession() {},
+		dispose: async () => {
+			process.stderr.write("disposed");
+		},
+	} as unknown as AgentSessionRuntime;
+	const seen: string[] = [];
+
+	const { stdout, stderr } = await runStockPrint(runtime, { mode: "text", initialMessage: "hello" }, (text) => {
+		seen.push(text);
+	});
+
+	expect(stdout).toContain("RUNTIME_REPLY");
+	expect(stderr).toBe("disposed");
+	expect(seen).toEqual(["disposed"]);
 });
