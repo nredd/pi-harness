@@ -8,6 +8,7 @@
  * Delivery never depends on this entry or its renderer.
  */
 
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { isTierDisclosure } from "./model-tiers.ts";
 import type { AgentRecord, NotificationDetails, NotificationViewDetails } from "./types.ts";
 
@@ -112,6 +113,32 @@ function isNotificationDetails(value: unknown, allowOthers = true): value is Not
 		}
 	}
 	return true;
+}
+
+/** Recover missing presentation entries for hidden notices retained by compaction. */
+export function missingCompletionEntries(entries: readonly SessionEntry[]): CompletionEntryData[] {
+	const presented = new Set<string>();
+	for (const entry of entries) {
+		if (entry.type === "custom" && entry.customType === COMPLETION_ENTRY_TYPE && isCompletionEntryData(entry.data)) {
+			presented.add(`${entry.data.completionId}\0${entry.data.agentId}`);
+		}
+	}
+	const missing: CompletionEntryData[] = [];
+	for (const entry of entries) {
+		if (entry.type !== "custom_message" || entry.customType !== "subagent-notification" || entry.display) continue;
+		const details = entry.details;
+		if (!isNotificationDetails(details)) continue;
+		const id = (details as NotificationDetails & { presentationId?: unknown }).presentationId;
+		if (typeof id !== "string") continue;
+		for (const completion of completionEntries(id, details)) {
+			const key = `${id}\0${completion.agentId}`;
+			if (!presented.has(key)) {
+				presented.add(key);
+				missing.push(completion);
+			}
+		}
+	}
+	return missing;
 }
 
 /** Narrow persisted entry data; a malformed entry is ignored rather than thrown on. */

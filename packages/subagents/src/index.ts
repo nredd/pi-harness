@@ -97,6 +97,7 @@ import {
 	CompletionPresentationRouter,
 	completionEntries,
 	isCompletionEntryData,
+	missingCompletionEntries,
 } from "./completion-entry.ts";
 import { CompletionOutbox, tryForwardWakeup } from "./completion-outbox.ts";
 import { agentNotFound, createStopActions, isLiveWorkflow, registerControlTools } from "./control-tools.ts";
@@ -858,6 +859,16 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	const completionRouter = new CompletionPresentationRouter((rowKey) => isAgentLaunchRetained(currentCtx, rowKey));
 	const canUseCompletionPresentation = (): boolean =>
 		isTuiMode && groupingAvailable && (checkGroupingEnabled?.() ?? true);
+	const recoverCompletionPresentation = (ctx: ExtensionContext): void => {
+		if (ctx.mode !== "tui") return;
+		if (typeof ctx.sessionManager.buildContextEntries !== "function") {
+			console.error("[subagents] Cannot recover completion presentation: session context entries are unavailable");
+			return;
+		}
+		for (const entry of missingCompletionEntries(ctx.sessionManager.buildContextEntries())) {
+			pi.appendEntry(COMPLETION_ENTRY_TYPE, entry);
+		}
+	};
 	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, renderOptions, theme) =>
 		renderWorkflowEntryCard(entry.data, theme, renderOptions.expanded),
 	);
@@ -1856,6 +1867,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// bound session_start, so a filtered-out activation never advertises (#142).
 	pi.on("session_start", async (_event, ctx) => {
 		currentCtx = ctx;
+		recoverCompletionPresentation(ctx);
 		isTuiMode = ctx.mode === "tui";
 		attachDiagnosticContext(diagnosticOwner, ctx);
 		warnedScopeMessages.clear();
@@ -2533,12 +2545,14 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	pi.on("session_tree", (_event, ctx) => {
 		// Committed branch navigation runs before Pi clears and replays the target branch.
 		completionRouter.clear();
+		recoverCompletionPresentation(ctx);
 		restoreFleetDisclosure(ctx);
 		syncExternalDeck(ctx);
 		fleet.update();
 	});
 	pi.on("session_compact", (_event, ctx) => {
 		completionRouter.clear();
+		recoverCompletionPresentation(ctx);
 		syncExternalDeck(ctx);
 		fleet.update();
 	});

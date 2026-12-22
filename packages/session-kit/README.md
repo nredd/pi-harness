@@ -105,6 +105,8 @@ Plan mode freezes its tool selection at `/plan`, so it reaches `monitor_read` on
 
 ## Tasks and wakeup outbox
 
+Queued wakeups belong to the session that received them: closing or replacing that session discards its pending batch and reports the undelivered notices on stderr rather than sending them to the replacement. A throwing `pi.sendMessage` is reported on stderr without retrying because the API gives no delivery acknowledgement; it may already have accepted the message. This is not an exactly-once delivery guarantee.
+
 Compatible with stock Pi `1.10.0`. The `tasks` module registers a unified per-session `TaskEngine` reusing `src/monitor/`'s process group isolation, pidfiles, ring buffer, and bounded regex matcher worker:
 
 - `bash`: extends stock `bash` with optional `waitMsBeforeAsync` (`500..60000` ms), `isDaemon`, `notificationTimeoutSeconds`, `wakePattern`, `pty` (stdin pipe), `toolSummary`, live foreground `onUpdate` progress streaming (last 5 lines), `ctrl+b` foreground-to-background promotion, and Plan Mode enforcement via `pi-plan-mode:state-query` (refusing `isDaemon: true` and `pty: true` when active).
