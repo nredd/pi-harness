@@ -1,3 +1,4 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -43,7 +44,7 @@ for (const shared of [true, false]) {
 			columns: 80,
 			fauxProvider: faux,
 			extensionFactories: [
-				...(shared ? [(pi) => register(pi, copy)] : []),
+				...(shared ? [(pi: ExtensionAPI) => register(pi, copy)] : []),
 				createSubscriptionRouter({ config: { ok: true, profiles }, usage, tracker, cooldowns, now: clock.now }),
 			],
 		});
