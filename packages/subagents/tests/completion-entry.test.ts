@@ -1006,6 +1006,7 @@ describe("completion presentation entry", () => {
 			vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
 				const session = {
 					dispose: vi.fn(),
+					subscribe: vi.fn(() => vi.fn()),
 					messages: [],
 					sessionManager: { getSessionFile: () => "/tmp/subagent-session.jsonl" },
 				};
@@ -1164,6 +1165,33 @@ describe("completion presentation entry", () => {
 			]);
 			await replay.handlers.get("session_start")?.({}, replay.sessionCtx);
 			expect(replay.row(agentId, "call-1").text()).not.toContain("ROWLESS-FAILURE");
+		});
+
+		it("replays a fresh foreground launch on its own Agent row", async () => {
+			const first = await bootResumable();
+			const result = await first.tool.execute(
+				"fg-call",
+				{
+					prompt: "x",
+					description: "child",
+					subagent_type: "general-purpose",
+					run_in_background: false,
+				},
+				undefined,
+				undefined,
+				first.sessionCtx,
+			);
+			const latest = first.pi.appendEntry.mock.calls
+				.filter(([type]: unknown[]) => type === "subagents:record")
+				.at(-1)![1];
+			expect(latest).toMatchObject({ id: result.details!.agentId, toolCallId: "fg-call" });
+			const replay = await bootResumable();
+			const manager = (replay.sessionCtx as { sessionManager: { getBranch: ReturnType<typeof vi.fn> } }).sessionManager;
+			manager.getBranch.mockReturnValue([
+				{ type: "custom", customType: "subagents:record", data: { ...latest, sessionFile: undefined } },
+			]);
+			await replay.handlers.get("session_start")?.({}, replay.sessionCtx);
+			expect(replay.row(result.details!.agentId!, "fg-call").text()).toContain("done");
 		});
 
 		it("replays a foreground resume on its own Agent row", async () => {

@@ -4023,6 +4023,7 @@ Terse command-style prompts produce shallow, generic work.
 							// onSpawned fires after the run promise exists, before onSessionCreated.
 							// Running, so the manager still holds it: only settled records are removed.
 							const fgRec = manager.getRecord(fgAgentId)!;
+							fgRec.toolCallId = toolCallId;
 							// Fires once the run promise exists, i.e. the agent is running. From
 							// here until this call returns, the run can be handed off.
 							handoffId = fgAgentId;
@@ -4030,7 +4031,6 @@ Terse command-style prompts produce shallow, generic work.
 								// What a background spawn sets up front: the notification names
 								// this tool call, and it reports alone — its spawn batch is long
 								// closed.
-								fgRec.toolCallId = toolCallId;
 								fgRec.joinMode = "async";
 								backgrounded = true;
 								wakeBackgrounded();
