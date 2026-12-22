@@ -67,6 +67,40 @@ describe("WakeupOutbox", () => {
 		expect(opts).toEqual({ triggerTurn: true, deliverAs: "followUp" });
 	});
 
+	it("reports an acknowledged notice if its handler replaces the binding", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const onNotice = vi.fn();
+		const diagnostic = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { onNotice, diagnostic });
+		outbox.bind("s1");
+		const handled = vi.fn(() => outbox.bind("s2"));
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: makeNotice(), handled });
+		expect(handled).toHaveBeenCalledOnce();
+		expect(onNotice).not.toHaveBeenCalled();
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("session closed or replaced"));
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("finished"));
+		outbox.flush();
+		expect(sendMessage).not.toHaveBeenCalled();
+		expect(outbox.pendingCount).toBe(0);
+	});
+
+	it.each(["bus", "direct"])("does not queue a %s notice when its callback replaces the binding", (path) => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const diagnostic = vi.fn();
+		const onNotice = vi.fn(() => outbox.bind("s2"));
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { onNotice, diagnostic });
+		outbox.bind("s1");
+		if (path === "bus") pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: makeNotice(), handled: vi.fn() });
+		else outbox.enqueue(makeNotice());
+		expect(onNotice).toHaveBeenCalledOnce();
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("session closed or replaced"));
+		outbox.flush();
+		expect(sendMessage).not.toHaveBeenCalled();
+		expect(outbox.pendingCount).toBe(0);
+	});
+
 	it("owns a snapshot before acknowledging and delivers it despite producer mutation", () => {
 		const { pi } = createRecordingPi();
 		const sendMessage = vi.fn();

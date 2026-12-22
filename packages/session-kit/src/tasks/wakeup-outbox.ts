@@ -97,6 +97,7 @@ export class WakeupOutbox {
 	private diagnostic?: (message: string) => void;
 	private readonly queue: WakeupNotice[] = [];
 	private sessionId: string | undefined;
+	private bindingVersion = 0;
 	private inTurn = false;
 	private timer: TimerHandle | undefined;
 	private detachEvent: (() => void) | undefined;
@@ -123,6 +124,7 @@ export class WakeupOutbox {
 		this.sessionId = sessionId;
 		this.detachEvent = this.pi.events.on(WAKEUP_ENQUEUE_EVENT, (raw) => {
 			if (!this.sessionId || typeof raw !== "object" || raw === null) return;
+			const bindingVersion = this.bindingVersion;
 			const payload = raw as Partial<WakeupEnqueuePayload>;
 			const producerNotice = payload.notice;
 			const notice =
@@ -137,7 +139,7 @@ export class WakeupOutbox {
 			if (notice.sessionId !== this.sessionId) return;
 			if (typeof payload.handled === "function") {
 				payload.handled();
-				this.enqueueSnapshot(notice);
+				this.enqueueSnapshot(notice, bindingVersion);
 			} else {
 				// Notify-only producers retain message delivery; timers still see the validated snapshot.
 				this.onNotice?.(notice);
@@ -147,6 +149,7 @@ export class WakeupOutbox {
 
 	/** Unbind from the current session, surfacing undelivered notices and cancelling any pending timer. */
 	unbind(): void {
+		this.bindingVersion++;
 		this.detachEvent?.();
 		this.detachEvent = undefined;
 		this.timer?.cancel();
@@ -170,6 +173,7 @@ export class WakeupOutbox {
 	/** Enqueue a notice directly (also invokes `onNotice` for schedule timerCondition cancellation). */
 	enqueue(notice: WakeupNotice): void {
 		if (!this.sessionId) return;
+		const bindingVersion = this.bindingVersion;
 		const snapshot = snapshotNotice(notice);
 		if (snapshot.sessionId !== this.sessionId) return;
 		if (!isValidTimestamp(snapshot.timestamp)) {
@@ -184,11 +188,19 @@ export class WakeupOutbox {
 			);
 			return;
 		}
-		this.enqueueSnapshot(snapshot);
+		this.enqueueSnapshot(snapshot, bindingVersion);
 	}
 
-	private enqueueSnapshot(snapshot: WakeupNotice): void {
+	private enqueueSnapshot(snapshot: WakeupNotice, bindingVersion: number): void {
+		if (bindingVersion !== this.bindingVersion) {
+			this.reportUndelivered([snapshot], "session closed or replaced");
+			return;
+		}
 		this.onNotice?.(snapshot);
+		if (bindingVersion !== this.bindingVersion) {
+			this.reportUndelivered([snapshot], "session closed or replaced");
+			return;
+		}
 		this.queue.push(snapshot);
 		if (this.inTurn) return;
 		if (this.coalesceMs <= 0) {
