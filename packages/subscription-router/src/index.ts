@@ -28,6 +28,7 @@ import {
 	resolveQuotaGroup,
 	THINKING_LEVELS,
 } from "./config.ts";
+import { ConsumerCollectors } from "./consumer-collectors.ts";
 import { DiversityQueue } from "./diversity.ts";
 import { AllowanceCooldown, PROVIDER_DENIED, ProviderDenialLatch } from "./exhaustion.ts";
 import {
@@ -57,10 +58,10 @@ import { cooldownRows, providerRows, type RouterSection, relativeReset, renderRo
 import {
 	collectorIdFor,
 	type RegistryContext,
-	resolveCollectorProvider,
 	UsageService,
 	type UsageSnapshot,
 	type UsageSpanSource,
+	unmeasured,
 } from "./usage.ts";
 import type { ProviderDisplay } from "./view.ts";
 import { bindViewStore, type ViewStore } from "./view-store.ts";
@@ -100,12 +101,7 @@ const RECENT_DECISIONS = 5;
 
 /** The usage cache surface consumed by the extension, including routing decisions. */
 export type RouterUsage = Pick<UsageService, "get" | "peek" | "decisionFor" | "format" | "formatForPrompt"> &
-	Partial<
-		Pick<
-			UsageService,
-			"invalidate" | "configureCollectors" | "stopReads" | "setDenialGuard" | "setSubscriptionOAuthProviders"
-		>
-	>;
+	Partial<Pick<UsageService, "invalidate" | "configureCollectors" | "stopReads" | "setDenialGuard">>;
 
 /** Explicit dependencies isolate embedded sessions from process-global quota and credentials. */
 export interface SubscriptionRouterOptions {
@@ -220,16 +216,16 @@ function routeEnv(ctx: RegistryContext, declarations: Readonly<Record<string, Pr
 	};
 }
 
-/** Resolve providers to the unique collected provider IDs that back them (including `quotaGroup` collector peers). */
+/** Resolve providers to the unique provider IDs whose collector may measure them (including `quotaGroup` peers). */
 function collectedOnly(
 	providers: Iterable<string>,
-	declarations: Readonly<Record<string, ProviderConfig>>,
+	collectors: ConsumerCollectors,
 	subOAuth: ReadonlySet<string>,
 ): string[] {
 	const resolved: string[] = [];
 	const seen = new Set<string>();
 	for (const provider of providers) {
-		const target = resolveCollectorProvider(provider, declarations, subOAuth);
+		const target = collectors.resolve(provider, subOAuth).binding?.target;
 		if (target && !seen.has(target)) {
 			seen.add(target);
 			resolved.push(target);
@@ -250,9 +246,9 @@ function allSessionProviders(ctx: ExtensionContext, profiles: readonly Profile[]
 function sessionProviders(
 	ctx: ExtensionContext,
 	profiles: readonly Profile[],
-	declarations: Readonly<Record<string, ProviderConfig>>,
+	collectors: ConsumerCollectors,
 ): string[] {
-	return collectedOnly(allSessionProviders(ctx, profiles), declarations, subscriptionOAuthProviders(ctx.modelRegistry));
+	return collectedOnly(allSessionProviders(ctx, profiles), collectors, subscriptionOAuthProviders(ctx.modelRegistry));
 }
 
 /** Name the usage tool only when this session can call it or discover it through tool search. */
@@ -286,7 +282,7 @@ type AdmitReply = Admission & {
 function admitProviders(
 	ref: string,
 	profiles: ReadonlyMap<string, Profile>,
-	declarations: Readonly<Record<string, ProviderConfig>>,
+	collectors: ConsumerCollectors,
 	subOAuth: ReadonlySet<string>,
 ): string[] {
 	const parsed = parseAdmitRef(ref);
@@ -295,7 +291,7 @@ function admitProviders(
 		parsed.provider === ROUTER_PROVIDER
 			? (profiles.get(parsed.id)?.chain.map((entry) => entry.provider) ?? [])
 			: [parsed.provider];
-	return collectedOnly(raw, declarations, subOAuth);
+	return collectedOnly(raw, collectors, subOAuth);
 }
 
 /** Warm cold usage caches in the background; never awaited on the hot path. */
@@ -343,11 +339,12 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		const { usage: cache, tracker, cooldowns, virtualUsage, diversity } = state;
 		const config = options?.config ?? (await loadConfig(getAgentDir()));
 		const declarations = (config.ok ? config.providers : undefined) ?? {};
+		const collectors = new ConsumerCollectors(declarations);
 		const autoEnabled = config.ok && config.auto === true;
 		let registry: RegistryContext | undefined;
 
 		const groupHasCollector = (provider: string, subOAuth: ReadonlySet<string>): boolean =>
-			resolveCollectorProvider(provider, declarations, subOAuth) !== undefined;
+			collectors.resolve(provider, subOAuth).binding !== undefined;
 
 		/**
 		 * A subscription whose limit can only be learned from its refusals: ledgered (`auto`), measured by no
@@ -375,34 +372,48 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		};
 
 		cache.setDenialGuard?.((provider) => tracker.isDenied(provider));
-		// All extension reads, including explicit tool/command/RPC refreshes, go through the same latch.
+		// All extension reads, including explicit tool/command/RPC refreshes, go through the same latch and the same
+		// collector consent: a collector no profile opted in to is never read, not even from the shared cache.
 		const usage: RouterUsage = {
-			get: (...args) => {
-				const [, provider] = args;
-				if (!tracker.isDenied(provider)) return cache.get(...args);
-				cache.stopReads?.(provider);
-				const at = now();
-				return Promise.resolve({
-					provider,
-					status: "unavailable",
-					message: PROVIDER_DENIED,
-					windows: [],
-					retrievedAt: at,
-					expiresAt: at,
-				});
+			get: (ctx, provider, options) => {
+				const unavailable = (message: string): Promise<UsageSnapshot> => {
+					const at = now();
+					return Promise.resolve({
+						provider,
+						status: "unavailable",
+						message,
+						windows: [],
+						retrievedAt: at,
+						expiresAt: at,
+					});
+				};
+				if (tracker.isDenied(provider)) {
+					cache.stopReads?.(provider);
+					return unavailable(PROVIDER_DENIED);
+				}
+				const { binding, withheld } = collectors.resolve(provider);
+				if (withheld) return unavailable(collectors.offNotice(withheld));
+				return binding
+					? cache.get(ctx, binding.target, { ...options, registration: binding.registration })
+					: Promise.resolve(unmeasured(provider, now()));
 			},
 			peek: (provider, at) => {
 				if (tracker.isDenied(provider)) return undefined;
-				return cache.peek(provider, at) ?? (virtualSnapshotFor(provider, at) as UsageSnapshot | undefined);
+				const { binding } = collectors.resolve(provider);
+				const reading = binding ? cache.peek(binding.target, at, binding.registration) : undefined;
+				return reading ?? (virtualSnapshotFor(provider, at) as UsageSnapshot | undefined);
 			},
 			// The reading and its verdict are judged at one instant: the decision's `at`.
-			decisionFor: (model, snapshot, at) => cache.decisionFor(model, snapshot ?? usage.peek(model.provider, at), at),
+			decisionFor: (model, snapshot, at) => {
+				const reading = snapshot ?? usage.peek(model.provider, at);
+				// Without a reading the cache would look for its own, past this router's resolution.
+				return reading ? cache.decisionFor(model, reading, at) : { block: false };
+			},
 			format: (snapshot) => cache.format(snapshot),
 			formatForPrompt: (snapshot) => cache.formatForPrompt(snapshot),
 			invalidate: cache.invalidate?.bind(cache),
 			configureCollectors: cache.configureCollectors?.bind(cache),
 			stopReads: cache.stopReads?.bind(cache),
-			setSubscriptionOAuthProviders: cache.setSubscriptionOAuthProviders?.bind(cache),
 		};
 		const registrantState: SessionDecisions = { recent: [], persisted: new Map() };
 		/**
@@ -437,16 +448,19 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			log(() => sessionDecisions(requester.session.sessionManager), requester.appendEntry, decision);
 		const router = new Router(usage, tracker, now, record, cooldowns, diversity);
 		const explicit = config.ok ? config.profiles : [];
-		const automatic = config.ok && config.auto ? automaticProfiles(explicit) : [];
+		const automatic = config.ok && config.auto ? automaticProfiles(explicit, config.tierCollectors) : [];
 		const profiles = [...explicit, ...automatic];
+		// Explicit chains are known before a session supplies sign-ins; `refreshFamilies` recomputes consent.
+		collectors.refresh(profiles, new Set());
 		const portable = new Map<string, Profile>();
 		let lastBroadcastTiersJson: string | undefined;
 		// Register virtual names before Pi selects the startup model. The catalog only
 		// becomes available at session start and can change after login or reload.
 		function refreshFamilies(ctx: RegistryContext): void {
-			usage.setSubscriptionOAuthProviders?.(subscriptionOAuthProviders(ctx.modelRegistry));
+			const subOAuth = subscriptionOAuthProviders(ctx.modelRegistry);
 			if (config.ok && automatic.length)
 				resolveFamilies(automatic, ctx.modelRegistry, config.providerOrder, declarations);
+			collectors.refresh(profiles, subOAuth);
 		}
 		function refreshTiers(ctx: RegistryContext, forceEmit = false): void {
 			refreshFamilies(ctx);
@@ -523,7 +537,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			if (automatic.length && !profiles.some((profile) => profile.chain.length)) {
 				ctx.ui.notify("No available models match the router tiers. Use /login, then check /router status.", "info");
 			}
-			warm(ctx, usage, sessionProviders(ctx, profiles, declarations));
+			warm(ctx, usage, sessionProviders(ctx, profiles, collectors));
 			void state.view?.schedule();
 		});
 
@@ -543,7 +557,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		// buckets keep the section stable so the prompt-cache prefix survives.
 		pi.on("before_agent_start", (event, ctx) => {
 			refreshTiers(ctx);
-			const providers = sessionProviders(ctx, profiles, declarations);
+			const providers = sessionProviders(ctx, profiles, collectors);
 			warm(ctx, usage, providers);
 			if (providers.length === 0) return;
 			const lines = providers.map((provider) => `- ${provider}: ${usage.formatForPrompt(usage.peek(provider))}`);
@@ -698,13 +712,21 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				refresh: Type.Optional(Type.Boolean({ description: "Request a live refresh. Limited to once per minute." })),
 			}),
 			async execute(_id, params, signal, _update, ctx) {
-				const providers = params.provider ? [params.provider] : sessionProviders(ctx, profiles, declarations);
+				const providers = params.provider ? [params.provider] : sessionProviders(ctx, profiles, collectors);
 				const snapshots = await Promise.all(
 					providers.map((provider) => usage.get(ctx, provider, { force: params.refresh, signal })),
 				);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
 				return {
-					content: [{ type: "text", text: lines.join("\n") || "No subscription providers in use." }],
+					content: [
+						{
+							type: "text",
+							text:
+								lines.join("\n") ||
+								collectors.notices(allSessionProviders(ctx, profiles)).join("\n") ||
+								"No subscription providers in use.",
+						},
+					],
 					details: { snapshots },
 				};
 			},
@@ -818,7 +840,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					deliver({ title: "Router", body }, "error");
 					return;
 				}
-				const providers = sessionProviders(ctx, profiles, declarations);
+				const providers = sessionProviders(ctx, profiles, collectors);
 				const handle =
 					action === "refresh"
 						? openInspector(pi, ctx, { title: "Router refresh", body: "Refreshing usage..." })
@@ -857,14 +879,19 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				if ((handle || tui) && superseded()) return;
 				const env = routeEnv(ctx, declarations);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
+				const notices = collectors.notices(allSessionProviders(ctx, profiles));
+				// With every collector off a refresh would read nothing, so do not suggest one.
+				const noneMeasured = notices.length > 0 && providers.length === 0;
 				const sections: RouterSection[] = [
 					{
 						title: "PROVIDERS",
 						tab: "Providers",
-						lines: providerRows(snapshots, now()),
-						copyLines: providerRows(snapshots),
+						lines: noneMeasured ? ["No measured providers."] : providerRows(snapshots, now()),
+						...(noneMeasured ? {} : { copyLines: providerRows(snapshots) }),
 					},
 				];
+				lines.push(...notices);
+				if (notices.length) sections.push({ title: "CONSUMER COLLECTORS", tab: "Providers", lines: notices });
 				// A subscription that states no limit: what the ledger learned from its refusals, or only what it was sent.
 				const subOAuth = subscriptionOAuthProviders(ctx.modelRegistry);
 				const learning = new Map<string, string>();
@@ -964,9 +991,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			if (!ctx) return { ok: true };
 			if (params.refresh === true) {
 				const subOAuth = subscriptionOAuthProviders(ctx.modelRegistry);
-				await Promise.all(
-					admitProviders(ref, pool, declarations, subOAuth).map((provider) => usage.get(ctx, provider)),
-				);
+				await Promise.all(admitProviders(ref, pool, collectors, subOAuth).map((provider) => usage.get(ctx, provider)));
 			}
 			const admission = router.admit(ref, pool, routeEnv(ctx, declarations));
 			if (admission.ok) {

@@ -99,6 +99,9 @@ instead of the one-row default; the footer reads it directly, so `/reload` is en
   Set `piHarness.router` to `false` to disable routing. Removing that preference restores
   automatic routing. A nonempty `profiles` map replaces the automatic set unless
   `auto` is true, in which case it overrides individual tiers.
+- Reading Claude or ChatGPT subscription quota is off by default. To balance on it, opt in with
+  `{"piHarness":{"router":{"auto":true,"profiles":{"default":{"consumerCollectors":["anthropic","openai-codex"]}}}}}`,
+  after reading [what the collectors do](packages/subscription-router/README.md#consumer-subscription-collectors).
 - On the first install over the old five profiles, only exact matches to generated
   profiles and their model list are retired. Edited or additional routes move into
   `piHarness.router`. A customized `enabledModels` list stays in place.

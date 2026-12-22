@@ -19,6 +19,7 @@ import { type RouteEnv, Router } from "../src/router.ts";
 import type { QuotaScore } from "../src/selection.ts";
 import { UsageService, type UsageSnapshot } from "../src/usage.ts";
 import { VirtualUsageLedger } from "../src/virtual-usage.ts";
+import { COLLECTING_TIERS } from "./fixtures/consumer-collectors.ts";
 import {
 	evaluatePolicy,
 	type PolicyMember,
@@ -584,7 +585,7 @@ describe("router integration with google-ai-ultra", () => {
 		});
 		const emitter = new EventEmitter();
 		await createSubscriptionRouter({
-			config: { ok: true, auto: true, profiles: [] },
+			config: { ok: true, auto: true, tierCollectors: COLLECTING_TIERS, profiles: [] },
 			usage,
 			tracker,
 			cooldowns,

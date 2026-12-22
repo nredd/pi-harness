@@ -7,7 +7,49 @@ import { register } from "../../../session-kit/src/inspector/index.ts";
 import { registerCollector } from "../../src/collectors.ts";
 import { AllowanceCooldown, ProviderDenialLatch } from "../../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../../src/index.ts";
+import { UsageService } from "../../src/usage.ts";
 import { CachedUsage, Clock } from "../fixtures/router.ts";
+
+test("consumer collector notice appears in the Providers tab and copied report", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("router-window-", onTestFinished);
+	const faux = registerFauxProvider({ provider: "anthropic", models: [{ id: "model" }] });
+	onTestFinished(() => faux.unregister());
+	const fetch = vi.fn();
+	const usage = new UsageService({ fetch, now: Date.now, getAccessToken: async () => "synthetic" });
+	const profiles = [{ id: "sample", name: "Sample", chain: [{ provider: "anthropic", id: "model" }] }];
+	const copy = vi.fn().mockResolvedValue(undefined);
+	const host = await createInteractiveHarness({
+		cwd: root,
+		columns: 80,
+		fauxProvider: faux,
+		extensionFactories: [
+			(pi: ExtensionAPI) => register(pi, copy),
+			createSubscriptionRouter({ config: { ok: true, profiles }, usage }),
+		],
+	});
+	try {
+		vi.spyOn(host.harness.session.modelRuntime, "isUsingOAuth").mockReturnValue(true);
+		const pending = host.submit("/router refresh");
+		await vi.waitFor(async () => {
+			await host.settle();
+			expect(host.viewport().join("\n")).toContain("CONSUMER COLLECTORS");
+		});
+		const screen = host.viewport().join("\n");
+		expect(screen).toContain("No measured providers.");
+		expect(screen).toContain("quota collector off");
+		host.input("y");
+		await vi.waitFor(() => expect(copy).toHaveBeenCalledOnce());
+		const copied = copy.mock.calls[0]?.[0] as string;
+		expect(copied).toContain("PROVIDERS\nNo measured providers.");
+		expect(copied).toContain("CONSUMER COLLECTORS\nanthropic: quota collector off");
+		expect(copied).not.toContain("Use /router refresh");
+		expect(fetch).not.toHaveBeenCalled();
+		host.input("\x1b");
+		await pending;
+	} finally {
+		await host.dispose();
+	}
+});
 
 for (const shared of [true, false]) {
 	test(`router transient window ${shared ? "with" : "without"} the session-kit inspector`, async ({

@@ -576,6 +576,17 @@ def test_automatic_tiers_are_validated_offline_without_asserting_model_availabil
     assert checks(home)["router-startup"] == "fail"
 
 
+def test_tier_collector_opt_in_needs_no_chain(home: Path) -> None:
+    config = {"auto": True, "profiles": {"deep": {"consumerCollectors": ["anthropic"]}}}
+    path = home / "subscription-router.json"
+    write(path, config)
+    assert doctor.profiles(home, {"subscription-router"}) == set(doctor.AUTO_TIERS)
+    del config["auto"]
+    write(path, config)
+    with pytest.raises(doctor.Finding, match="invalid subscription router configuration"):
+        doctor.profiles(home, {"subscription-router"})
+
+
 def test_explicit_profile_needs_no_copy_of_its_chain_in_subagents(home: Path) -> None:
     config = {"modelResolution": {"routerTiers": True}, "agentModels": {"*": "@work"}}
     write(home / "subagents.json", config)

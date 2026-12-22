@@ -1415,6 +1415,15 @@ def test_global_agent_bindings_replace_earlier_spellings(
         assert native["modelAliases"] == preferences["modelAliases"]
 
 
+def test_tier_collector_opt_in_keeps_automatic_routing(agent: Path) -> None:
+    router = {"auto": True, "profiles": {"default": {"consumerCollectors": ["anthropic"]}}}
+    put(agent / "settings.json", {"piHarness": {"router": router}})
+    for _ in range(2):
+        assert configure(agent) == 0
+        assert get(agent / "subscription-router.json") == router
+        assert get(agent / "settings.json")["defaultModel"] == "default"
+
+
 def test_work_first_keeps_personal_router_and_isolates_native_work_choices(agent: Path) -> None:
     choice = {"defaultProvider": "work", "defaultModel": "selected"}
     put(agent / "settings.json", choice)

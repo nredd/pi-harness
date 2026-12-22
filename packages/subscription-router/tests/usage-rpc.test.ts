@@ -7,6 +7,7 @@ import { AllowanceCooldown, PROVIDER_DENIED, ProviderDenialLatch } from "../src/
 import subscriptionRouter, { createSubscriptionRouter } from "../src/index.ts";
 import { isoSeconds } from "../src/router.ts";
 import { UsageService, type UsageSnapshot } from "../src/usage.ts";
+import { COLLECTING, COLLECTING_TIERS, optedIn } from "./fixtures/consumer-collectors.ts";
 
 vi.mock("../src/config.ts", async (original) => ({
 	...(await original<typeof import("../src/config.ts")>()),
@@ -21,7 +22,10 @@ const _EXHAUSTED_RESET = T0 + MINUTE;
 
 /** Exercise the registered event-bus RPC with the real cache and injected transport. */
 async function harness(startSession = true, profiles: Profile[] = [], config: ConfigResult = { ok: true, profiles }) {
-	vi.mocked(loadConfig).mockResolvedValue(config);
+	// These tests exercise readings, so every configured profile consents to the built-in collectors.
+	vi.mocked(loadConfig).mockResolvedValue(
+		config.ok ? { ...config, tierCollectors: COLLECTING_TIERS, profiles: config.profiles.map(optedIn) } : config,
+	);
 	let now = T0;
 	let elapsed = 0;
 	let fail = false;
@@ -719,7 +723,7 @@ describe("router usage RPC", () => {
 	});
 
 	it("stops collector reads on denial and resumes only after an explicit reset", async () => {
-		const h = await harness();
+		const h = await harness(true, [COLLECTING]);
 		const notify = vi.fn();
 		const ctx = { scopedModels: [], ui: { notify } } as unknown as ExtensionCommandContext;
 		const message = {
@@ -1161,9 +1165,10 @@ describe("router usage RPC", () => {
 		}
 	});
 	it("keeps omitted refresh cached-only, including expired snapshots", async () => {
-		const h = await harness();
-		expect((await h.rpc()).data).toEqual({ snapshots: [] });
-		expect(h.fetch).not.toHaveBeenCalled();
+		const cold = await harness(false, [COLLECTING]);
+		expect((await cold.rpc()).data).toEqual({ snapshots: [] });
+		expect(cold.fetch).not.toHaveBeenCalled();
+		const h = await harness(true, [COLLECTING]);
 		await h.rpc({ refresh: true });
 		h.advance(6 * MINUTE);
 		expect((await h.rpc()).data.snapshots.map((s) => s.status)).toEqual(["stale", "stale"]);
@@ -1171,7 +1176,7 @@ describe("router usage RPC", () => {
 	});
 
 	it("refreshes both providers through the normal five-minute cache", async () => {
-		const h = await harness();
+		const h = await harness(true, [COLLECTING]);
 		const result = await h.rpc({ refresh: true });
 		expect(result.success).toBe(true);
 		expect(result.data.snapshots.map((s) => s.provider)).toEqual(["anthropic", "openai-codex"]);
@@ -1191,14 +1196,14 @@ describe("router usage RPC", () => {
 	});
 
 	it("deduplicates concurrent footer refreshes", async () => {
-		const h = await harness();
+		const h = await harness(true, [COLLECTING]);
 		const results = await Promise.all([h.rpc({ refresh: true }), h.rpc({ refresh: true })]);
 		expect(results[0]).toEqual(results[1]);
 		expect(h.fetch).toHaveBeenCalledTimes(2);
 	});
 
 	it("retains stale figures and honors failure backoff", async () => {
-		const h = await harness();
+		const h = await harness(true, [COLLECTING]);
 		const initial = await h.rpc({ refresh: true });
 		h.advance(5 * MINUTE);
 		h.fail();
@@ -1216,13 +1221,16 @@ describe("router usage RPC", () => {
 		const cold = await harness(false);
 		expect((await cold.rpc({ refresh: true })).data.snapshots).toEqual([]);
 		expect(cold.fetch).not.toHaveBeenCalled();
-		const h = await harness();
+		const h = await harness(true, [COLLECTING]);
+		await h.rpc({ refresh: true });
+		h.advance(6 * MINUTE);
 		await h.rpc({ refresh: "true" });
-		expect(h.fetch).not.toHaveBeenCalled();
+		// Only the session warm-up read; the expired readings are not refreshed.
+		expect(h.fetch).toHaveBeenCalledTimes(2);
 	});
 
 	it("returns RPC errors without leaving callers waiting", async () => {
-		const h = await harness();
+		const h = await harness(true, [COLLECTING]);
 		vi.spyOn(h.usage, "get").mockRejectedValue(new Error("collector failed"));
 		expect(await h.rpc({ refresh: true })).toMatchObject({ success: false, error: "collector failed" });
 	});
@@ -1318,7 +1326,7 @@ describe("router usage RPC", () => {
 
 		// A cached block with no resetAt omits waitMs.
 		vi.setSystemTime(T0);
-		const noReset = await harness(true, []);
+		const noReset = await harness(true, [COLLECTING]);
 		noReset.fetch.mockResolvedValue(new Response(JSON.stringify({ five_hour: { utilization: 100 } })));
 		await noReset.usage.get(ctx, "anthropic");
 		expect((await noReset.admit({ model: "anthropic/sonnet" })).data).toEqual({
@@ -1408,7 +1416,7 @@ describe("router usage RPC", () => {
 	});
 
 	it("returns a non-Error rejection as its string form", async () => {
-		const h = await harness();
+		const h = await harness(true, [COLLECTING]);
 		vi.spyOn(h.usage, "get").mockRejectedValue("collector down");
 		expect(await h.rpc({ refresh: true })).toMatchObject({ success: false, error: "collector down" });
 	});
@@ -1428,8 +1436,7 @@ describe("router usage RPC", () => {
 		expect(await empty.tool({}, { scopedModels: [], ui: { notify } } as unknown as ExtensionContext)).toBe(
 			"No subscription providers in use.",
 		);
-		const profile: Profile = { id: "default", name: "Default", chain: [{ provider: "anthropic", id: "sonnet" }] };
-		const h = await harness(true, [profile]);
+		const h = await harness(true, [COLLECTING]);
 		const ctx = {
 			scopedModels: [{ model: { provider: "openai-codex" } }],
 			ui: { notify },

@@ -17,6 +17,7 @@ import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { forecastOf } from "../src/explain.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
 import { type RouteEnv, Router } from "../src/router.ts";
+import { optedIn } from "./fixtures/consumer-collectors.ts";
 import { CachedUsage, Clock } from "./fixtures/router.ts";
 
 const NEW = { provider: "anthropic", id: "claude-sonnet-5-5" };
@@ -48,7 +49,7 @@ async function continuingSession(record: (session: SessionManager) => void = (se
 	const registerVirtualModel = vi.fn();
 	const { pi, commands, handlers } = createRecordingPi({ overrides: { registerVirtualModel } });
 	await createSubscriptionRouter({
-		config: { ok: true, profiles: [profile, { id: "empty", name: "empty", chain: [] }] },
+		config: { ok: true, profiles: [optedIn(profile), { id: "empty", name: "empty", chain: [] }] },
 		usage,
 		now: clock.now,
 	})(pi);

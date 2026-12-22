@@ -20,6 +20,7 @@ import type { Profile, ProviderConfig } from "../../src/config.ts";
 import { AllowanceCooldown } from "../../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../../src/index.ts";
 import { VirtualUsageLedger, type VirtualUsagePersisted, type VirtualUsageStore } from "../../src/virtual-usage.ts";
+import { CONSUMER_COLLECTORS } from "./consumer-collectors.ts";
 import { CachedUsage, Clock } from "./router.ts";
 
 const MINUTE_MS = 60_000;
@@ -315,6 +316,7 @@ async function start(
 					name: "Hidden limit",
 					...(typeof strategy === "object" ? { policy: strategy } : { strategy }),
 					chain: members,
+					consumerCollectors: CONSUMER_COLLECTORS,
 				},
 			],
 		},

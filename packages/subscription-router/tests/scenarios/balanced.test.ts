@@ -44,6 +44,9 @@ describe("balanced router through a real session", () => {
 		return messages.map((message) => message.provider);
 	}
 
+	/** Reads that confirm quota for a decision, without the background warm-up of missing and stale readings. */
+	const confirmations = (usage: CachedUsage) => usage.reads.filter(({ options }) => options.fresh);
+
 	/** Force exactly one physical tool turn, then answer on every later request. */
 	function callQuotaTool(current: RouterScenario, index: number): void {
 		const provider = current.providers[index];
@@ -107,7 +110,7 @@ describe("balanced router through a real session", () => {
 		usage.set("spike-a", 1, "stale", 6 * 60_000);
 		usage.snapshots.delete("spike-c");
 		expect(await dispatched(scenario)).toEqual(["spike-a"]);
-		expect(usage.reads).toEqual([]);
+		expect(confirmations(usage)).toEqual([]);
 	});
 
 	it("long-expired stale A is fallback and fresh measured B wins", async () => {
@@ -115,7 +118,7 @@ describe("balanced router through a real session", () => {
 		usage.set("spike-a", 1, "stale", STALE_GRACE_MS + 1);
 		usage.snapshots.delete("spike-c");
 		expect(await dispatched(scenario)).toEqual(["spike-b"]);
-		expect(usage.reads).toEqual([]);
+		expect(confirmations(usage)).toEqual([]);
 	});
 
 	it("unmeasured fallback remains usable after B exhausts", async () => {
@@ -127,6 +130,6 @@ describe("balanced router through a real session", () => {
 		changed(scenario);
 		expect(usage.peek("spike-a")?.status).toBe("stale");
 		expect(usage.peek("spike-c")).toBeUndefined();
-		expect(usage.reads).toEqual([]);
+		expect(confirmations(usage)).toEqual([]);
 	});
 });

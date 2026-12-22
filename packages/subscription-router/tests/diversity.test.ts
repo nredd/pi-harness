@@ -13,8 +13,9 @@ import { toKnowledge } from "../src/observation.ts";
 import { compilePolicy } from "../src/policy.ts";
 import { type RouteEnv, Router } from "../src/router.ts";
 import { type Score, scoreKnowledge as score } from "../src/selection.ts";
-import { UsageService, type UsageSnapshot } from "../src/usage.ts";
+import { resolveCollectorProvider, UsageService, type UsageSnapshot } from "../src/usage.ts";
 import { VirtualUsageLedger } from "../src/virtual-usage.ts";
+import { COLLECTING_TIERS, optedIn } from "./fixtures/consumer-collectors.ts";
 import { evaluatePolicy, type PolicyMember, remainingMetric } from "./fixtures/hand-stated.ts";
 
 const T0 = 1_800_000_000_000;
@@ -308,38 +309,21 @@ describe("diversity-balanced policy and KV-cache stickiness", () => {
 });
 
 describe("quotaGroup unification, UsageService peer sharing, RPC v2 views, and outcome deduplication", () => {
-	it("resolves chatgpt quotaGroup for openai-codex and subscription OAuth openai while keeping API key separate", async () => {
+	it("resolves chatgpt quotaGroup for openai-codex and subscription OAuth openai while keeping API key separate", () => {
 		expect(resolveQuotaGroup("openai-codex")).toBe("chatgpt");
 		expect(resolveQuotaGroup("openai", {}, new Set(["openai"]))).toBe("chatgpt");
 		expect(resolveQuotaGroup("openai", {}, new Set())).toBe("openai");
 		expect(resolveQuotaGroup("openai", { openai: { quotaGroup: "custom" } }, new Set(["openai"]))).toBe("custom");
 
-		const fetch = vi.fn(async () =>
-			Response.json({
-				rate_limit: { secondary_window: { used_percent: 35, limit_window_seconds: 604800, reset_at: T0 + HOUR } },
-			}),
-		);
-		const usage = new UsageService({ fetch, now: () => T0, getAccessToken: async () => "token" });
-		usage.setSubscriptionOAuthProviders(new Set(["openai", "openai-codex"]));
-		const snapshot = await usage.get({} as never, "openai");
-		expect(snapshot.provider).toBe("openai-codex");
-		expect(usage.peek("openai")?.windows[0]?.usedPercent).toBe(35);
-		expect(fetch).toHaveBeenCalledTimes(1);
-
+		// Which reading answers for a provider is resolved with the caller's declarations and sign-ins.
+		const both = new Set(["openai", "openai-codex"]);
+		expect(resolveCollectorProvider("openai", {}, both)).toBe("openai-codex");
 		// Without subscription OAuth, openai does not share openai-codex's snapshot.
-		usage.setSubscriptionOAuthProviders(new Set(["openai-codex"]));
-		expect(usage.peek("openai")).toBeUndefined();
-
+		expect(resolveCollectorProvider("openai", {}, new Set(["openai-codex"]))).toBeUndefined();
 		// Explicit quotaGroup separation stops sharing; explicit custom quotaGroup shares with collected peer.
-		usage.setSubscriptionOAuthProviders(new Set(["openai", "openai-codex"]));
-		usage.configureCollectors({ "openai-codex": { quotaGroup: "separate" } });
-		expect(usage.peek("openai")).toBeUndefined();
-		usage.configureCollectors({
-			"openai-codex": { quotaGroup: "work" },
-			openai: { quotaGroup: "work" },
-		});
-		await usage.get({} as never, "openai-codex");
-		expect(usage.peek("openai")?.windows[0]?.usedPercent).toBe(35);
+		expect(resolveCollectorProvider("openai", { "openai-codex": { quotaGroup: "separate" } }, both)).toBeUndefined();
+		const work = { "openai-codex": { quotaGroup: "work" }, openai: { quotaGroup: "work" } };
+		expect(resolveCollectorProvider("openai", work, both)).toBe("openai-codex");
 	});
 
 	it("serves v2 deduplicated views over router:rpc:usage and deduplicates message_end + router:outcome via messageRef", async () => {
@@ -359,6 +343,7 @@ describe("quotaGroup unification, UsageService peer sharing, RPC v2 views, and o
 			config: {
 				ok: true,
 				auto: true,
+				tierCollectors: COLLECTING_TIERS,
 				profiles: [],
 				providers: {
 					"openai-codex": { label: { full: "Codex Custom", compact: "Cdx" } },
@@ -390,6 +375,7 @@ describe("quotaGroup unification, UsageService peer sharing, RPC v2 views, and o
 			modelOf("openai", "gpt-6.1-terra"),
 			modelOf("google-ai-ultra", "gemini-4-neon"),
 			modelOf("custom", "m1"),
+			modelOf("anthropic", "claude-sonnet-5-5"),
 		];
 		const ctx = {
 			scopedModels: [],
@@ -537,7 +523,7 @@ describe("quotaGroup unification, UsageService peer sharing, RPC v2 views, and o
 		await createSubscriptionRouter({
 			config: {
 				ok: true,
-				profiles: [{ id: "oai", name: "OAI", chain: [{ provider: "openai", id: "gpt-6.1-terra" }] }],
+				profiles: [optedIn({ id: "oai", name: "OAI", chain: [{ provider: "openai", id: "gpt-6.1-terra" }] })],
 			},
 			usage,
 			now: () => now,
@@ -567,10 +553,10 @@ describe("quotaGroup unification, UsageService peer sharing, RPC v2 views, and o
 			},
 		} as unknown as ExtensionCommandContext;
 
-		// session_start warms openai-codex via the shared "chatgpt" quotaGroup and populates usage.peek("openai").
+		// session_start warms openai-codex via the shared "chatgpt" quotaGroup and populates usage.peek("openai-codex").
 		await recording.handlers.get("session_start")?.[0]?.({ type: "session_start" }, ctx);
 		await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-		expect(usage.peek("openai")?.windows[0]?.usedPercent).toBe(40);
+		expect(usage.peek("openai-codex")?.windows[0]?.usedPercent).toBe(40);
 
 		// router:rpc:admit with refresh: true resolves openai -> openai-codex and refreshes it after invalidation.
 		usage.invalidate("openai-codex");
@@ -582,7 +568,7 @@ describe("quotaGroup unification, UsageService peer sharing, RPC v2 views, and o
 		);
 		expect(admitReply).toEqual({ success: true, data: { ok: true, resolvedModel: "openai/gpt-6.1-terra" } });
 		expect(fetch).toHaveBeenCalledTimes(2);
-		expect(usage.peek("openai")?.windows[0]?.usedPercent).toBe(40);
+		expect(usage.peek("openai-codex")?.windows[0]?.usedPercent).toBe(40);
 
 		// subscription_usage tool without an explicit provider reads the resolved openai-codex peer.
 		const toolReg = vi.mocked(recording.pi.registerTool).mock.calls.find(([t]) => t.name === "subscription_usage")?.[0];

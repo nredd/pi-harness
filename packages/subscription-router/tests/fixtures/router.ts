@@ -12,6 +12,7 @@ import type { Profile } from "../../src/config.ts";
 import { ProviderDenialLatch } from "../../src/exhaustion.ts";
 import { createSubscriptionRouter, type SubscriptionRouterOptions } from "../../src/index.ts";
 import { type UsageGetOptions, UsageService, type UsageSnapshot } from "../../src/usage.ts";
+import { measure } from "./measured.ts";
 
 /** Fixed quota time; core retry timing is separately disabled with `baseDelayMs: 0`. */
 export class Clock extends FakeClock {
@@ -40,6 +41,7 @@ export class CachedUsage extends UsageService {
 
 	/** Set one source-fixture window with the same reset/duration for every provider. */
 	set(provider: string, usedPercent: number, status: UsageSnapshot["status"] = "available", ageMs = 0): void {
+		measure(provider);
 		this.snapshots.set(provider, {
 			provider,
 			status,
