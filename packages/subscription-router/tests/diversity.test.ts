@@ -15,6 +15,7 @@ import { type RouteEnv, Router } from "../src/router.ts";
 import { type Score, scoreKnowledge as score } from "../src/selection.ts";
 import { UsageService, type UsageSnapshot } from "../src/usage.ts";
 import { VirtualUsageLedger } from "../src/virtual-usage.ts";
+import { COLLECTING_TIERS, optedIn } from "./fixtures/consumer-collectors.ts";
 import { evaluatePolicy, type PolicyMember, remainingMetric } from "./fixtures/hand-stated.ts";
 
 const T0 = 1_800_000_000_000;
@@ -359,6 +360,7 @@ describe("quotaGroup unification, UsageService peer sharing, RPC v2 views, and o
 			config: {
 				ok: true,
 				auto: true,
+				tierCollectors: COLLECTING_TIERS,
 				profiles: [],
 				providers: {
 					"openai-codex": { label: { full: "Codex Custom", compact: "Cdx" } },
@@ -390,6 +392,7 @@ describe("quotaGroup unification, UsageService peer sharing, RPC v2 views, and o
 			modelOf("openai", "gpt-6.1-terra"),
 			modelOf("google-ai-ultra", "gemini-4-neon"),
 			modelOf("custom", "m1"),
+			modelOf("anthropic", "claude-sonnet-5-5"),
 		];
 		const ctx = {
 			scopedModels: [],
@@ -537,7 +540,7 @@ describe("quotaGroup unification, UsageService peer sharing, RPC v2 views, and o
 		await createSubscriptionRouter({
 			config: {
 				ok: true,
-				profiles: [{ id: "oai", name: "OAI", chain: [{ provider: "openai", id: "gpt-6.1-terra" }] }],
+				profiles: [optedIn({ id: "oai", name: "OAI", chain: [{ provider: "openai", id: "gpt-6.1-terra" }] })],
 			},
 			usage,
 			now: () => now,

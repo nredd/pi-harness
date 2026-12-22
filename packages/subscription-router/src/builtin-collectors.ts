@@ -12,6 +12,14 @@ const ANTHROPIC_OAUTH_BETA = "oauth-2025-04-20";
 const ANTHROPIC_USER_AGENT = "claude-code/2.1";
 /** Anthropic console API keys have no subscription window to report. */
 const ANTHROPIC_API_KEY_PREFIX = "sk-ant-api";
+/**
+ * What each built-in collector does with a consumer subscription credential, shown by `/router status` next to
+ * its opt-in state. Audited in #1637: see "Consumer-subscription collectors" in the README.
+ */
+export const COLLECTOR_DISCLOSURES: Readonly<Record<string, string>> = Object.freeze({
+	anthropic: "calls an undocumented Anthropic endpoint and identifies itself with Claude Code's User-Agent",
+	"openai-codex": "calls an undocumented ChatGPT backend endpoint",
+});
 /** JWT claim namespace carrying the ChatGPT account id in Codex access tokens. */
 const CODEX_JWT_CLAIM_PATH = "https://api.openai.com/auth";
 

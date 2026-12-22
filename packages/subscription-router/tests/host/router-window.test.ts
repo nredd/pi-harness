@@ -1,3 +1,4 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -6,6 +7,7 @@ import { register } from "../../../session-kit/src/inspector/index.ts";
 import { registerCollector } from "../../src/collectors.ts";
 import { AllowanceCooldown, ProviderDenialLatch } from "../../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../../src/index.ts";
+import { UsageService } from "../../src/usage.ts";
 import { CachedUsage, Clock } from "../fixtures/router.ts";
 
 for (const shared of [true, false]) {
@@ -41,7 +43,7 @@ for (const shared of [true, false]) {
 			columns: 80,
 			fauxProvider: faux,
 			extensionFactories: [
-				...(shared ? [(pi) => register(pi, copy)] : []),
+				...(shared ? [(pi: ExtensionAPI) => register(pi, copy)] : []),
 				createSubscriptionRouter({ config: { ok: true, profiles }, usage, tracker, cooldowns, now: clock.now }),
 			],
 		});
@@ -126,3 +128,41 @@ for (const shared of [true, false]) {
 		}
 	});
 }
+
+test("router window shows which consumer collectors are off, wrapped and whole", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("router-window-", onTestFinished);
+	const faux = registerFauxProvider({ provider: "anthropic", models: [{ id: "model" }] });
+	onTestFinished(() => faux.unregister());
+	const fetch = vi.fn();
+	const usage = new UsageService({ fetch, now: Date.now, getAccessToken: async () => "synthetic" });
+	const profiles = [{ id: "sample", name: "Sample", chain: [{ provider: "anthropic", id: "model" }] }];
+	const host = await createInteractiveHarness({
+		cwd: root,
+		columns: 80,
+		fauxProvider: faux,
+		extensionFactories: [createSubscriptionRouter({ config: { ok: true, profiles }, usage })],
+	});
+	try {
+		// The harness signs in with a synthetic key; report it as a subscription sign-in.
+		vi.spyOn(host.harness.session.modelRuntime, "isUsingOAuth").mockReturnValue(true);
+		const pending = host.submit("/router refresh");
+		for (const columns of [80, 40]) {
+			host.resize(columns, 40);
+			await vi.waitFor(async () => {
+				await host.settle();
+				expect(host.viewport().join("\n")).toContain("CONSUMER COLLECTORS");
+			});
+			const screen = host.viewport().join("\n");
+			console.log(`ROUTER_CONSUMER_COLLECTORS_${columns}\n${screen}`);
+			expect(screen).toContain("No measured providers.");
+			const text = screen.replace(/[^\w.:<>"'[\]-]+/g, "");
+			expect(text).toContain("anthropic:quotacollectoroff");
+			expect(text).toContain('consumerCollectors:["anthropic"]');
+		}
+		expect(fetch).not.toHaveBeenCalled();
+		host.input("\x1b");
+		await pending;
+	} finally {
+		await host.dispose();
+	}
+});

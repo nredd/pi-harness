@@ -279,19 +279,21 @@ export function collectorIdFor(provider: string, providers: Readonly<Record<stri
  * Resolve `provider` to the provider ID whose collector reads its quota: `provider` itself
  * when directly collected, else a collected peer sharing its effective `quotaGroup` (for
  * example, subscription-OAuth `openai` -> `openai-codex`), or `undefined` when uncollected.
+ * Only providers `allowed` accepts are considered.
  */
 export function resolveCollectorProvider(
 	provider: string,
 	declarations: Readonly<Record<string, ProviderConfig>>,
 	subscriptionOAuthProviders: ReadonlySet<string>,
+	allowed: (provider: string) => boolean = () => true,
 ): string | undefined {
-	if (registrationFor(collectorIdFor(provider, declarations))) return provider;
+	if (registrationFor(collectorIdFor(provider, declarations))) return allowed(provider) ? provider : undefined;
 	const collected = [
 		...new Set([
 			...collectedProviders(),
 			...Object.keys(declarations).filter((id) => registrationFor(collectorIdFor(id, declarations))),
 		]),
-	];
+	].filter(allowed);
 	return findCollectorPeer(provider, declarations, subscriptionOAuthProviders, collected);
 }
 

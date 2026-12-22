@@ -9,6 +9,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { BUILTIN_COLLECTORS } from "./builtin-collectors.ts";
 import { parseRef, refKey } from "./model-ref.ts";
 import { type PolicyV1, parsePolicy } from "./policy.ts";
 
@@ -56,7 +57,24 @@ export interface Profile {
 	chain: ChainEntry[];
 	/** Only set when the profile configures `exhaustionPolicy` or `maxWaitMinutes`. */
 	exhaustion?: Exhaustion;
+	/** Built-in collectors this profile lets read the consumer subscriptions in its chain. Absent means none. */
+	consumerCollectors?: readonly string[];
 }
+
+/** Profile IDs that `auto: true` registers without an explicit chain. */
+export const AUTOMATIC_TIERS = [
+	"cheap",
+	"default",
+	"deep",
+	"frontier",
+	"review",
+	"review-standards",
+	"review-spec",
+	"review-coherence",
+] as const;
+
+/** One automatic tier ID. */
+export type AutomaticTier = (typeof AUTOMATIC_TIERS)[number];
 
 /** Days of the week for weekly calendar resets. */
 export const DAYS_OF_WEEK = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] as const;
@@ -122,6 +140,8 @@ interface ConfigDocument {
 	profiles: Profile[];
 	/** Add family-based tiers for names without explicit profiles. */
 	auto?: true;
+	/** Collector opt-ins of automatic tiers: `profiles` entries with `consumerCollectors` and no `chain`. */
+	tierCollectors?: Readonly<Partial<Record<AutomaticTier, readonly string[]>>>;
 	providerOrder?: string[];
 	/** Absent in legacy documents. Only explicit declarations are returned. */
 	providers?: Readonly<Record<string, ProviderConfig>>;
@@ -287,6 +307,33 @@ function parseExhaustion(policy: unknown, maxWaitMinutes: unknown, where: string
 	};
 }
 
+const CONSUMER_COLLECTORS: readonly string[] = BUILTIN_COLLECTORS.map(({ provider }) => provider);
+
+function parseConsumerCollectors(raw: unknown, where: string): readonly string[] {
+	if (!Array.isArray(raw)) throw new Error(`${where}: expected an array of collector ids`);
+	for (const id of raw) oneOf(id, CONSUMER_COLLECTORS, where);
+	if (new Set(raw).size !== raw.length) throw new Error(`${where}: expected distinct collector ids`);
+	return raw;
+}
+
+/** Take the entries that only opt an automatic tier in out of `profiles`; every other entry needs a chain. */
+function splitTierCollectors(profiles: unknown): Pick<ConfigDocument, "tierCollectors"> & { explicit: unknown } {
+	if (!profiles || typeof profiles !== "object" || Array.isArray(profiles)) return { explicit: profiles };
+	const tierCollectors: Partial<Record<AutomaticTier, readonly string[]>> = {};
+	const explicit = Object.entries(profiles).filter(([id, value]) => {
+		const tier = AUTOMATIC_TIERS.find((name) => name === id);
+		if (!tier || !value || typeof value !== "object" || "chain" in value || !("consumerCollectors" in value))
+			return true;
+		const { consumerCollectors } = object(value, `profiles.${id}`, ["consumerCollectors"]);
+		tierCollectors[tier] = parseConsumerCollectors(consumerCollectors, `profiles.${id}.consumerCollectors`);
+		return false;
+	});
+	return {
+		explicit: Object.fromEntries(explicit),
+		...(Object.keys(tierCollectors).length ? { tierCollectors } : {}),
+	};
+}
+
 function parseProfiles(profiles: unknown): Profile[] {
 	if (!profiles || typeof profiles !== "object" || Array.isArray(profiles)) {
 		throw new Error("profiles: expected an object of id -> profile");
@@ -295,10 +342,8 @@ function parseProfiles(profiles: unknown): Profile[] {
 		const where = `profiles.${id}`;
 		if (!PROFILE_ID.test(id)) throw new Error(`${where}: id must match ${PROFILE_ID}`);
 		if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${where}: expected an object`);
-		const { name, chain, exhaustionPolicy, maxWaitMinutes, strategy, policy, policyByCaller } = value as Record<
-			string,
-			unknown
-		>;
+		const { name, chain, exhaustionPolicy, maxWaitMinutes, strategy, policy, policyByCaller, consumerCollectors } =
+			value as Record<string, unknown>;
 		if (policy !== undefined && strategy !== undefined)
 			throw new Error(`${where}: policy and strategy are mutually exclusive`);
 		if (policy !== undefined && policyByCaller !== undefined)
@@ -323,6 +368,9 @@ function parseProfiles(profiles: unknown): Profile[] {
 			chain: entries,
 			...(strategy === undefined ? {} : { strategy }),
 			...(parsedPolicy === undefined ? {} : { policy: parsedPolicy }),
+			...(consumerCollectors === undefined
+				? {}
+				: { consumerCollectors: parseConsumerCollectors(consumerCollectors, `${where}.consumerCollectors`) }),
 		};
 		return exhaustion ? { ...base, exhaustion } : base;
 	});
@@ -333,7 +381,11 @@ export function parseConfigDocument(raw: unknown): ConfigDocument {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("expected a JSON object");
 	const { profiles, providers, auto, providerOrder } = raw as Record<string, unknown>;
 	if (auto !== undefined && typeof auto !== "boolean") throw new Error("auto: expected a boolean");
-	const result: ConfigDocument = { profiles: parseProfiles(auto && profiles === undefined ? {} : profiles) };
+	const { explicit, tierCollectors } = auto
+		? splitTierCollectors(profiles === undefined ? {} : profiles)
+		: { explicit: profiles, tierCollectors: undefined };
+	const result: ConfigDocument = { profiles: parseProfiles(explicit) };
+	if (tierCollectors) result.tierCollectors = tierCollectors;
 	if (providers !== undefined) result.providers = parseProviders(providers);
 	if (auto) result.auto = true;
 	if (providerOrder !== undefined) {

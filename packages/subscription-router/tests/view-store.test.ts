@@ -10,6 +10,7 @@ import { registerCollector } from "../src/collectors.ts";
 import subscriptionRouter from "../src/index.ts";
 import { type RegistryContext, UsageService } from "../src/usage.ts";
 import { bindViewStore, MAX_SIDECAR_BYTES, MAX_VIEW_BYTES, VIEW_RETENTION_MS } from "../src/view-store.ts";
+import { CONSUMER_COLLECTORS } from "./fixtures/consumer-collectors.ts";
 
 const race = vi.hoisted(() => ({ afterLstat: undefined as ((path: string) => Promise<void>) | undefined }));
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -42,6 +43,11 @@ afterEach(() => {
 it("matches the fresh writer fixture without changing usage RPC", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("router-quota-", onTestFinished);
 	vi.stubEnv("PI_CODING_AGENT_DIR", root);
+	const chain = [{ model: "anthropic/claude-sonnet-5-5" }, { model: "openai-codex/gpt-6.1-terra" }];
+	await writeFile(
+		join(root, "subscription-router.json"),
+		JSON.stringify({ profiles: { default: { chain, consumerCollectors: CONSUMER_COLLECTORS } } }),
+	);
 	vi.spyOn(Date, "now").mockReturnValue(NOW);
 	const display = { full: "Gemini", compact: "Gem", extra: "omit-display-extra" };
 	const unregister = registerCollector({
@@ -55,6 +61,7 @@ it("matches the fresh writer fixture without changing usage RPC", async ({ onTes
 		const events = new EventEmitter();
 		const { pi, handlers } = createRecordingPi({
 			overrides: {
+				registerVirtualModel: vi.fn(),
 				events: {
 					on: (name, handler) => {
 						events.on(name, handler);
@@ -497,10 +504,7 @@ it("never removes another writer's file before the cleanup age", async ({ onTest
 	}
 	meter("first", onTestFinished);
 	meter("second", onTestFinished);
-	await Promise.all([
-		publisher(root, { now: NOW }).read("first"),
-		publisher(root, { now: NOW }).read("second"),
-	]);
+	await Promise.all([publisher(root, { now: NOW }).read("first"), publisher(root, { now: NOW }).read("second")]);
 	expect(await readdir(viewsPath(root))).toEqual(expect.arrayContaining(names));
 });
 

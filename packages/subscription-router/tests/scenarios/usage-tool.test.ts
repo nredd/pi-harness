@@ -6,9 +6,10 @@ import {
 	getToolResult,
 	type Harness,
 } from "@nredd/pi-test-lib/harness";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSubscriptionRouter } from "../../src/index.ts";
 import { UsageService } from "../../src/usage.ts";
+import { COLLECTING } from "../fixtures/consumer-collectors.ts";
 
 const PRIVATE = "synthetic-private-token-and-response";
 const T0 = 1_700_000_000_000;
@@ -37,7 +38,7 @@ describe("subscription_usage tool", () => {
 			},
 		});
 		harness = await createHarness({
-			extensionFactories: [createSubscriptionRouter({ config: { ok: true, profiles: [] }, usage })],
+			extensionFactories: [createSubscriptionRouter({ config: { ok: true, profiles: [COLLECTING] }, usage })],
 		});
 		await harness.session.bindExtensions({ mode: "rpc" });
 		harness.setResponses([
@@ -46,6 +47,7 @@ describe("subscription_usage tool", () => {
 		]);
 		const running = harness.session.prompt("inspect synthetic usage");
 		await started;
+		await vi.waitFor(() => expect(harness?.eventsOfType("tool_execution_start")).toHaveLength(1));
 		const other = usage.get({} as never, "anthropic");
 		await harness.session.abort();
 		await running;
@@ -94,7 +96,9 @@ describe("subscription_usage tool", () => {
 				now += 300_000;
 			}
 			harness = await createHarness({
-				extensionFactories: [createSubscriptionRouter({ config: { ok: true, profiles: [] }, usage, now: () => now })],
+				extensionFactories: [
+					createSubscriptionRouter({ config: { ok: true, profiles: [COLLECTING] }, usage, now: () => now }),
+				],
 			});
 			await harness.session.bindExtensions({ mode: "rpc" });
 			harness.setResponses([

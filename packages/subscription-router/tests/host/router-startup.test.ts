@@ -31,6 +31,7 @@ import type { Profile } from "../../src/config.ts";
 import { loadConfig } from "../../src/config.ts";
 import { createSubscriptionRouter } from "../../src/index.ts";
 import type { UsageGetOptions } from "../../src/usage.ts";
+import { CONSUMER_COLLECTORS } from "../fixtures/consumer-collectors.ts";
 
 const CHAIN: Profile["chain"] = [
 	{ provider: "spike-a", id: "sonnet-a" },
@@ -151,7 +152,16 @@ describe("router/default startup, quota dispatch and resume", () => {
 			const entries = chain.map(({ provider, id }) => ({ model: `${provider}/${id}` }));
 			writeFileSync(
 				configPath,
-				JSON.stringify({ profiles: { default: { name: "Router default", strategy: "ordered", chain: entries } } }),
+				JSON.stringify({
+					profiles: {
+						default: {
+							name: "Router default",
+							strategy: "ordered",
+							chain: entries,
+							consumerCollectors: CONSUMER_COLLECTORS,
+						},
+					},
+				}),
 			);
 		}
 		const viaPackage = options.router === "package" || options.router === "package-disabled";

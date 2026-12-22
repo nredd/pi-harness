@@ -506,6 +506,44 @@ for API-key-backed and consumer-subscription-backed entries.
 - `thinking` pins that entry's level. Without it the selected level passes through
 - With `enabledModels` / scoped models, add `router/<profile>` there too
 
+### Consumer-subscription collectors
+
+The two built-in quota collectors send a consumer subscription's OAuth credential to an endpoint its
+provider does not document. Each is off until a profile names it in `consumerCollectors`:
+
+```json
+{
+  "auto": true,
+  "profiles": {
+    "default": { "consumerCollectors": ["anthropic", "openai-codex"] },
+    "mine": { "chain": [{ "model": "anthropic/claude-sonnet-5-5" }], "consumerCollectors": ["anthropic"] }
+  }
+}
+```
+
+- An automatic tier opts in with an entry that holds only `consumerCollectors`. It keeps its automatic
+  chain and needs `auto: true` in the same object. Every other profile lists it next to `chain`
+- Opting in covers the providers in that profile's chain, including an alias or `quotaGroup` peer
+  that reads through the collector. A name with no matching provider in the chain does nothing
+- A reading describes the account, not the profile. Once one profile opts in, every profile that
+  routes to the provider ranks with it
+- While a collector is off the router resolves no credential for it, sends no request and ignores any
+  cached reading. The provider ranks as unknown, like any
+  [unmeasured subscription](#unmeasured-subscriptions). `subscription_usage` says so when asked for it
+- `/router status` lists each built-in collector behind a signed-in subscription under `CONSUMER
+  COLLECTORS`: on and for which profiles, or off and how to turn it on
+- Collectors that other extensions register are not gated. Installing the extension is the consent
+
+What the audit for #1637 found (December 2026):
+
+| Collector | Endpoint | Client identification | Documented alternative |
+| --- | --- | --- | --- |
+| `anthropic` | `GET api.anthropic.com/api/oauth/usage`, undocumented | Borrowed: sends `User-Agent: claude-code/2.1`, because other clients are [rate limited sooner](https://github.com/anthropics/claude-code/issues/31637), and the `oauth-2025-04-20` beta header | Claude Code passes `rate_limits` to its own [status line](https://code.claude.com/docs/en/statusline); nothing for other clients |
+| `openai-codex` | `GET chatgpt.com/backend-api/wham/usage`, undocumented | None borrowed: no client name, only the account ID from the token | `account/rateLimits/read` in the [Codex app server](https://developers.openai.com/codex/app-server), which needs the Codex CLI |
+
+Either endpoint can change or refuse the router without notice. Whether your plan allows this use is
+between you and the provider: see [provider expectations](#chain-entry-provider-expectations).
+
 ### Provider declarations
 
 Optional top-level `providers` entries are keyed by Pi provider ID. `collector`, `label`, `quotaGroup`, and `windows` are validated and applied:

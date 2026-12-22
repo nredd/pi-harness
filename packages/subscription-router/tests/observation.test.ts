@@ -12,6 +12,7 @@ import { compilePolicy, evaluateObservation } from "../src/policy.ts";
 import { type RouteDecision, type RouteEnv, Router, type UsageDecider } from "../src/router.ts";
 import { UsageService, type UsageSnapshot, type UsageWindow } from "../src/usage.ts";
 import { VirtualUsageLedger } from "../src/virtual-usage.ts";
+import { optedIn } from "./fixtures/consumer-collectors.ts";
 import { remainingMetric, scoreQuota } from "./fixtures/hand-stated.ts";
 import { CachedUsage, Clock } from "./fixtures/router.ts";
 
@@ -458,7 +459,7 @@ describe("one clock read per decision, through the extension", () => {
 		await createSubscriptionRouter({
 			config: {
 				ok: true,
-				profiles: [{ id: "default", name: "default", chain: [first, B], ...profile }],
+				profiles: [optedIn({ id: "default", name: "default", chain: [first, B], ...profile })],
 				providers: { [LEDGERED.provider]: { windows: DAILY } },
 			},
 			usage,
