@@ -11,7 +11,8 @@ In the TUI, `/router`, `/router status`, `/router refresh`, and `/router explain
 transient inspector. Status and refresh have Providers (including denials), Forecast (including the
 current session), and Decisions tabs. Press Tab or Shift+Tab to switch, arrows, Page Up/Down or
 Home/End to scroll, `y` to copy the full report, and Escape or `q` to close. Reset times are relative
-on screen and absolute in the copied report. The inspector works with or without session-kit.
+on screen and absolute in the copied report. The inspector comes from
+`@nredd/pi-session-kit`; without it the TUI shows a one-line status instead of the report.
 
 `/router status` is a user-requested display, distinct from the cached subscription usage section
 added to the system prompt, which is persisted in session JSONL and included in JSON-mode system
@@ -1403,7 +1404,8 @@ Which figure is which under `diversity-balanced`:
 With the harness inspector available in an interactive session, `/router`, `/router status`,
 `/router refresh`, and `/router explain` open a scrollable report instead of a notification. Press
 `y` to copy the unwrapped report (the exact JSON for `--json`), or `q` or Escape to close it.
-Refresh shows progress in the inspector; without an inspector the existing notification behavior remains.
+Refresh shows progress in the inspector; without an inspector the TUI shows a one-line status, and RPC and
+headless modes keep their notifications.
 
 Where a decision shows:
 

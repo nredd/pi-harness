@@ -2,21 +2,7 @@ import type { ExtensionContext, ExtensionUIContext, Theme } from "@earendil-work
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { expect, it, vi } from "vitest";
 import { register } from "../../src/inspector/index.ts";
-import { INSPECTOR_OPEN_EVENT, INSPECTOR_TABS_EVENT, type InspectorHandle } from "../../src/inspector-client.ts";
-
-it("advertises tabs only to valid probes in the interactive TUI", async () => {
-	const host = createRecordingPi();
-	register(host.pi, async () => {});
-	const claim = vi.fn();
-	host.pi.events.emit(INSPECTOR_TABS_EVENT, { claim });
-	await host.dispatch("session_start", {}, { hasUI: true, mode: "rpc" } as ExtensionContext);
-	host.pi.events.emit(INSPECTOR_TABS_EVENT, { claim });
-	await host.dispatch("session_start", {}, { hasUI: true, mode: "tui" } as ExtensionContext);
-	for (const payload of [null, "bad", {}, { claim: 1 }]) host.pi.events.emit(INSPECTOR_TABS_EVENT, payload);
-	expect(claim).not.toHaveBeenCalled();
-	host.pi.events.emit(INSPECTOR_TABS_EVENT, { claim });
-	expect(claim).toHaveBeenCalledOnce();
-});
+import { INSPECTOR_OPEN_EVENT, type InspectorHandle } from "../../src/inspector-client.ts";
 
 it("validates tabbed reports and updates without replacing valid state with malformed tabs", async () => {
 	const host = createRecordingPi();

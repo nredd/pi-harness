@@ -41,6 +41,7 @@ import {
 } from "./explain.ts";
 import { isProviderDenied, parseAllowanceExhaustion } from "./failure.ts";
 import { automaticProfiles, resolveFamilies, subscriptionOAuthProviders } from "./families.ts";
+import { type InspectorReport, openInspector } from "./inspector-client.ts";
 import { parseAdmitRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
 import {
@@ -52,7 +53,6 @@ import {
 	type RouteEnv,
 	Router,
 } from "./router.ts";
-import { closeRouterInspector, openRouterInspector as openInspector } from "./router-inspector.ts";
 import { providerRows, type RouterSection, relativeReset, renderRouterSections } from "./status-view.ts";
 import {
 	collectorIdFor,
@@ -82,6 +82,9 @@ const RPC_ADMIT = "router:rpc:admit";
 const RPC_USAGE = "router:rpc:usage";
 const EVENT_OUTCOME = "router:outcome";
 const EVENT_SUBAGENTS_READY = "subagents:ready";
+const REPORT_STATUS_KEY = "subscription-router-inspector";
+/** Shown when no session-kit inspector claims a TUI report, or the one that did fails to mount. */
+const INSPECTOR_UNAVAILABLE = "Router report unavailable: the session-kit inspector did not open";
 const ROUTER_SUBCOMMANDS = ["status", "explain", "refresh", "reset"] as const;
 const PROMPT_SECTION = "subscription_usage";
 const USAGE_GUIDANCE =
@@ -673,7 +676,6 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		});
 
 		pi.on("session_shutdown", async () => {
-			closeRouterInspector(pi);
 			stopReporting?.();
 			stopReporting = undefined;
 			await state.view?.flush();
@@ -738,16 +740,25 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				const epoch = {};
 				reportEpochs.set(session, epoch);
 				refreshTiers(ctx);
+				const tui = ctx.mode === "tui";
+				if (tui) ctx.ui.setStatus(REPORT_STATUS_KEY, undefined);
+				const superseded = (): boolean => reportEpochs.get(session) !== epoch;
+				/** Without an inspector: a short status in the TUI, never chat; the full notice elsewhere. */
+				const fallback = (body: string, level: "info" | "error"): void => {
+					if (tui) ctx.ui.setStatus(REPORT_STATUS_KEY, level === "error" ? body : INSPECTOR_UNAVAILABLE);
+					else ctx.ui.notify(body, level);
+				};
+				const deliver = (report: InspectorReport, level: "info" | "error", body = report.body): void => {
+					const handle = openInspector(pi, ctx, report);
+					if (!handle) fallback(body, level);
+					else
+						handle.onFailure?.(() => {
+							if (!superseded()) fallback(body, level);
+						});
+				};
 				const action = args.trim() || "status";
 				if (action.split(/\s+/)[0] === "explain") {
-					const explainError = (message: string): void => {
-						if (ctx.mode !== "tui") {
-							ctx.ui.notify(message, "error");
-							return;
-						}
-						const inspector = openInspector(pi, ctx, { title: "Router explain", body: message });
-						inspector?.onFailure?.(() => ctx.ui.setStatus("subscription-router-inspector", message));
-					};
+					const explainError = (body: string): void => deliver({ title: "Router explain", body }, "error");
 					const [, rawId, ...flags] = action.split(/\s+/);
 					if (!rawId || flags.length > 1 || (flags.length === 1 && flags[0] !== "--json")) {
 						explainError("subscription-router: expected explain <profile> [--json]");
@@ -781,12 +792,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 									},
 									{ title: "DETAILS", lines: [json] },
 								]);
-					const inspector = openInspector(pi, ctx, { title: `Router explain ${id}`, ...presentation });
-					if (inspector)
-						inspector.onFailure?.(() =>
-							ctx.ui.setStatus("subscription-router-inspector", "Router inspector failed to open"),
-						);
-					else ctx.ui.notify(body, "info");
+					deliver({ title: `Router explain ${id}`, ...presentation }, "info", body);
 					return;
 				}
 				if (action === "reset") {
@@ -803,30 +809,20 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				}
 				if (action !== "status" && action !== "refresh") {
 					const body = `subscription-router: unknown action "${action}" (status, explain <profile> [--json], refresh, reset)`;
-					if (ctx.mode === "tui") {
-						const inspector = openInspector(pi, ctx, { title: "Router", body });
-						inspector?.onFailure?.(() => ctx.ui.setStatus("subscription-router-inspector", body));
-					} else ctx.ui.notify(body, "error");
+					deliver({ title: "Router", body }, "error");
 					return;
 				}
 				const providers = sessionProviders(ctx, profiles, declarations);
 				const handle =
 					action === "refresh"
-						? openInspector(pi, ctx, { title: "Router refresh", body: "Refreshing usage...", tabs: [] })
+						? openInspector(pi, ctx, { title: "Router refresh", body: "Refreshing usage..." })
 						: undefined;
 				let mountFailed = false;
 				let finalReport: { body: string; level: "info" | "error" } | undefined;
 				handle?.onFailure?.(() => {
-					if (reportEpochs.get(session) !== epoch) return;
+					if (superseded()) return;
 					mountFailed = true;
-					if (ctx.mode === "tui")
-						ctx.ui.setStatus(
-							"subscription-router-inspector",
-							finalReport?.level === "error" ? finalReport.body : "Router inspector failed to open",
-						);
-					if (ctx.mode !== "tui" && finalReport) {
-						ctx.ui.notify(finalReport.body, finalReport.level);
-					}
+					if (finalReport) fallback(finalReport.body, finalReport.level);
 				});
 				let snapshots: UsageSnapshot[];
 				try {
@@ -838,18 +834,15 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 									return snapshot ? [snapshot] : [];
 								});
 				} catch (error) {
-					if (!handle) throw error;
-					if (reportEpochs.get(session) === epoch) {
-						const body = `subscription-router: refresh failed: ${error instanceof Error ? error.message : String(error)}`;
-						finalReport = { body, level: "error" };
-						if (mountFailed) {
-							if (ctx.mode === "tui") ctx.ui.setStatus("subscription-router-inspector", body);
-							else ctx.ui.notify(body, "error");
-						} else handle.update({ body, copyText: body });
-					}
+					if (!handle && !tui) throw error;
+					if (superseded()) return;
+					const body = `subscription-router: refresh failed: ${error instanceof Error ? error.message : String(error)}`;
+					finalReport = { body, level: "error" };
+					if (handle && !mountFailed) handle.update({ body, copyText: body });
+					else fallback(body, "error");
 					return;
 				}
-				if (handle && reportEpochs.get(session) !== epoch) return;
+				if ((handle || tui) && superseded()) return;
 				const env = routeEnv(ctx, declarations);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
 				const providerSections: RouterSection[] = [{ title: "PROVIDERS", lines: providerRows(snapshots, now()) }];
@@ -982,15 +975,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						: { body, copyText: body };
 				finalReport = { body, level: "info" };
 				if (handle && !mountFailed) handle.update(presentation);
-				else if (!(action === "refresh" && ctx.mode === "tui")) {
-					const inspector =
-						action === "refresh" ? undefined : openInspector(pi, ctx, { title: "Router status", ...presentation });
-					if (inspector)
-						inspector.onFailure?.(() =>
-							ctx.ui.setStatus("subscription-router-inspector", "Router inspector failed to open"),
-						);
-					else ctx.ui.notify(body, "info");
-				}
+				else if (action === "refresh") fallback(body, "info");
+				else deliver({ title: "Router status", ...presentation }, "info", body);
 			},
 		});
 
