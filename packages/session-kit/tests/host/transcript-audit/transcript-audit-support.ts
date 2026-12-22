@@ -6,7 +6,7 @@ import { captureStream } from "@nredd/pi-test-lib/capture";
 import { createHarness, fauxAssistantMessage, type Harness } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { runStockPrint, runStockRpc, type StockRpcCommand, type StockRpcOutput } from "@nredd/pi-test-lib/stock-rpc";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import { defaultConfig, FEATURES, type Feature } from "../../../src/config.ts";
 import { createSessionKit, type SessionKitOptions } from "../../../src/index.ts";
 import { assistantLine, at, sessionFile } from "../../fixtures/stats/fixtures.ts";
@@ -149,6 +149,18 @@ export async function runHeadless(mode: "text" | "json", options: HeadlessOption
 	} finally {
 		harness.cleanup();
 	}
+}
+
+/** Exercise feature commands in an isolated stock session followed by a provider request. */
+export async function stockScenario(mode: "text" | "json", root: string, features: Feature[], commands: string[]) {
+	const result = await runHeadless(mode, {
+		root,
+		sessionDir: "own",
+		factories: [kit(root, features)],
+		commands: [...commands, QUESTION],
+	});
+	expect(result.code).toBe(0);
+	return { ...result, outgoing: result.requests.at(-1) ?? "" };
 }
 
 export interface RpcRunResult extends StockRpcOutput {
