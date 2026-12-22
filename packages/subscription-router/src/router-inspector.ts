@@ -24,7 +24,18 @@ export function openRouterInspector(
 			},
 		});
 	const shared = tabsSupported ? openInspector(pi, ctx, report) : undefined;
-	if (shared && ctx.mode === "tui") ctx.ui.setStatus?.("subscription-router-inspector", undefined);
+	if (shared && ctx.mode === "tui") {
+		ctx.ui.setStatus?.("subscription-router-inspector", undefined);
+		active.set(pi, shared);
+		void shared.closed.then(
+			() => {
+				if (active.get(pi) === shared) active.delete(pi);
+			},
+			() => {
+				if (active.get(pi) === shared) active.delete(pi);
+			},
+		);
+	}
 	if (shared || !ctx.hasUI || ctx.mode !== "tui") return shared;
 	const state = { report: { ...report, copyText: report.copyText ?? report.body } };
 	let done: (() => void) | undefined;

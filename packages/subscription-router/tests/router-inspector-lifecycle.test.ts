@@ -56,6 +56,77 @@ it.each(["close", "replace"])("ignores a mount rejection after %s", async (reaso
 	}
 });
 
+it("closes an owned legacy inspector before mounting a tabbed fallback", async () => {
+	let resolveShared = () => {};
+	const closeShared = vi.fn();
+	const shared = {
+		closed: new Promise<void>((resolve) => {
+			resolveShared = resolve;
+		}),
+		close: closeShared,
+		update: vi.fn(),
+	};
+	const emit = vi.fn((name: string, payload: { claim?: (handle: unknown) => void }) => {
+		if (name.endsWith(":open")) payload.claim?.(shared);
+	});
+	const custom = vi.fn(() => {
+		expect(closeShared).toHaveBeenCalledOnce();
+		return Promise.resolve();
+	});
+	const ctx = { hasUI: true, mode: "tui", ui: { custom } } as unknown as ExtensionContext;
+	const pi = { events: { emit } } as unknown as ExtensionAPI;
+	const first = openRouterInspector(pi, ctx, { title: "First", body: "body" });
+	expect(first).toBe(shared);
+	const second = openRouterInspector(pi, ctx, {
+		title: "Second",
+		body: "body",
+		tabs: [{ label: "One", body: "page" }],
+	});
+	resolveShared();
+	await Promise.all([first?.closed, second?.closed]);
+	expect(custom).toHaveBeenCalledOnce();
+});
+
+it.each([false, true])("handles a rejected shared handle after replacement=%s", async (replace) => {
+	let rejectShared!: (error: Error) => void;
+	let resolveLocal!: () => void;
+	const shared = {
+		closed: new Promise<void>((_resolve, reject) => {
+			rejectShared = reject;
+		}),
+		close: vi.fn(),
+		update: vi.fn(),
+	};
+	const pi = {
+		events: {
+			emit: (name: string, payload: { claim?: (handle: unknown) => void }) => {
+				if (name.endsWith(":open")) payload.claim?.(shared);
+			},
+		},
+	} as unknown as ExtensionAPI;
+	const ctx = {
+		hasUI: true,
+		mode: "tui",
+		ui: {
+			custom: () =>
+				new Promise<void>((resolve) => {
+					resolveLocal = resolve;
+				}),
+		},
+	} as unknown as ExtensionContext;
+	const first = openRouterInspector(pi, ctx, { title: "First", body: "body" });
+	const second = replace
+		? openRouterInspector(pi, ctx, { title: "Second", body: "body", tabs: [{ label: "One", body: "page" }] })
+		: undefined;
+	rejectShared(new Error("closed"));
+	await expect(first?.closed).rejects.toThrow("closed");
+	if (second) {
+		second.close();
+		resolveLocal();
+		await second.closed;
+	}
+});
+
 it("does not send tabbed reports to a legacy inspector", async () => {
 	const emit = vi.fn((name: string, payload: { claim?: (handle: unknown) => void }) => {
 		if (name.endsWith(":open")) payload.claim?.({ closed: Promise.resolve(), close: vi.fn(), update: vi.fn() });

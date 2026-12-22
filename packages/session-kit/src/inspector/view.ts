@@ -100,7 +100,11 @@ export class InspectorView implements Component {
 					i === this.tab ? this.o.theme.bg("selectedBg", this.o.theme.bold(` ${tab.label} `)) : ` ${tab.label} `,
 				)
 				.join(" ");
-			const visibleTabs = visibleWidth(tabRow) <= inner ? tabRow : `Tab: ${tabs.map((tab) => tab.label)[this.tab]}`;
+			const labels = tabs.map((tab) => truncateToWidth(tab.label, inner));
+			const currentLabel = labels.slice(this.tab, this.tab + 1).join("");
+			const ambiguous = labels.filter((label) => label === currentLabel).length > 1;
+			const compact = ambiguous ? `${this.tab + 1}/${tabs.length} ${currentLabel}` : currentLabel;
+			const visibleTabs = visibleWidth(tabRow) <= inner ? tabRow : compact;
 			rows.push(`${prefix}${truncateToWidth(visibleTabs, inner)}`);
 		}
 		for (const line of shown) rows.push(`${prefix}${truncateToWidth(line, inner)}`);
