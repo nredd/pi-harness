@@ -525,6 +525,59 @@ describe("session switch with a running background agent", () => {
 		await back.lifecycle.get("session_shutdown")!({ type: "session_shutdown", reason: "quit" }, ctx(sessionFile));
 	});
 
+	it.each([
+		{
+			kind: "unmarked",
+			lines: ['{"type":"session"}', '{"type":"message"}'],
+			refusal: "no writer-claim ownership marker",
+		},
+		{ kind: "malformed", lines: ['{"type":"session"}', "{nope"], refusal: "no writer-claim ownership marker" },
+		{ kind: "empty", lines: [], refusal: "no writer-claim ownership marker" },
+		{ kind: "directory", lines: undefined, refusal: "missing or unreadable" },
+		{
+			kind: "marked",
+			lines: ['{"type":"session"}', '{"type":"custom","customType":"subagents:writer-claim","data":{"version":1}}'],
+			refusal: undefined,
+		},
+	])(
+		"checks ownership of a $kind transcript spooled by an earlier process (#1661)",
+		async ({ kind, lines, refusal }) => {
+			const saved = join(tmpDir, `spooled-${kind}.jsonl`);
+			if (lines) writeFileSync(saved, lines.map((line) => `${line}\n`).join(""));
+			else mkdirSync(saved);
+			const id = `spooled-${kind}`;
+			spoolDetached(sessionFile, {
+				id,
+				content: "<task-notification>spooled</task-notification>",
+				details: { id },
+				evicted: [{ id, type: "general-purpose", description: "d", status: "completed", evictedAfterMin: 0 }],
+				tombstones: [
+					{ id, handle: "gp", type: "general-purpose", description: "d", sessionFile: saved, completedAt: 1 },
+				],
+			});
+			vi.mocked(runAgent).mockClear();
+			vi.mocked(runAgent).mockImplementation((() => new Promise(() => {})) as any);
+			const back = bootPi();
+			subagentsExtension(back.pi);
+			await back.lifecycle.get("session_start")!({ type: "session_start", reason: "resume" }, ctx(sessionFile));
+			const got = await back.tools
+				.get("steer_subagent")
+				.execute("s", { agent_id: id, message: "more" }, undefined, undefined, ctx(sessionFile));
+			if (refusal) {
+				expect(got.content[0].text).toContain(refusal);
+				expect(runAgent).not.toHaveBeenCalled();
+			} else {
+				expect(got.content[0].text).toContain("Agent resumed in background");
+				// The runner asks again under the writer claim, so a swap in between is refused.
+				const verify = vi.mocked(runAgent).mock.calls[0]![3].verifyResumeFile!;
+				expect(verify()).toBeUndefined();
+				writeFileSync(saved, '{"type":"session"}\n{"type":"message"}\n');
+				expect(verify()).toContain("no writer-claim ownership marker");
+			}
+			await back.lifecycle.get("session_shutdown")!({ type: "session_shutdown", reason: "quit" }, ctx(sessionFile));
+		},
+	);
+
 	it("a survivor with no saved session says so plainly after a detached finish (#330)", async () => {
 		const first = bootPi();
 		subagentsExtension(first.pi);
