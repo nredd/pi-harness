@@ -685,6 +685,19 @@ describe("process budget and resumes", () => {
 		);
 	});
 
+	it("keeps an omitted or undefined call id and clears an explicit null", async () => {
+		const m = newManager();
+		const x = await finishedAgent(m);
+		x.toolCallId = "call-1";
+		for (const options of [{}, { toolCallId: undefined }, { toolCallId: null }]) {
+			const pending = m.resume(x.id, "again", undefined, options);
+			await flush();
+			expect(x.toolCallId).toBe(options.toolCallId === null ? undefined : "call-1");
+			resumes.shift()!();
+			await pending;
+		}
+	});
+
 	it("queues a background resume at the cap and starts it on release", async () => {
 		setBudgetPolicy({ maxActive: 1, nestedReserve: 0, maxDepth: 1 });
 		const m = newManager();

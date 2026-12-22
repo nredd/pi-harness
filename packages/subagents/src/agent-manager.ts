@@ -647,10 +647,10 @@ interface ResumeOptions {
 	/**
 	 * The Agent tool call launching this run. Assigned only once the resume is
 	 * admitted, so a refused one leaves the previous run's id intact. Passing the
-	 * key with `undefined` clears it (a mention-resume has no call); omitting it
+	 * `null` clears it (a mention-resume has no call); `undefined` or omission
 	 * keeps the current id.
 	 */
-	toolCallId?: string | undefined;
+	toolCallId?: string | null;
 	/**
 	 * Run the resumed turn detached in the background: return immediately with
 	 * the record still "running" (or "queued" at the concurrency limit) and
@@ -1887,7 +1887,7 @@ export class AgentManager {
 			// before anything mutates the record, so a refusal leaves it untouched.
 			const pool: Pool | undefined = occupiesPoolSlot({ ...record, isBackground: true }) ? "background" : undefined;
 			const lease = this.admit(record, pool);
-			if (options && "toolCallId" in options) record.toolCallId = options.toolCallId;
+			if (options?.toolCallId !== undefined) record.toolCallId = options.toolCallId ?? undefined;
 			record.runId = randomUUID();
 
 			record.isBackground = true;
@@ -1948,7 +1948,7 @@ export class AgentManager {
 		// its limit; the caller's signal (or `/agents` stop) releases the wait.
 		// No pool: the foreground pool does not cover resumes (see the README).
 		const lease = this.admit(record, undefined);
-		if (options && "toolCallId" in options) record.toolCallId = options.toolCallId;
+		if (options?.toolCallId !== undefined) record.toolCallId = options.toolCallId ?? undefined;
 		record.runId = randomUUID();
 		record.ranThisRun = false;
 		record.noticeDelivered = undefined;
