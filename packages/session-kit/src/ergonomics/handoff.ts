@@ -4,7 +4,7 @@
  * and start a fresh session seeded with the edited brief and source session provenance.
  */
 
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
 	buildSessionContext,
@@ -18,6 +18,7 @@ import {
 import { isChildSession } from "../child.ts";
 import { extractFileOpsFromMessages } from "../compaction/precompact.ts";
 import { collectOrchestrationSpine, formatOrchestrationSpine, type OrchestrationSpine } from "../compaction/spine.ts";
+import { notifyDiagnostic } from "../report.ts";
 import { emitRouterOutcome } from "../router-admit.ts";
 import { contentText } from "../titles/logic.ts";
 import { type OverlayAction, TextOverlayComponent } from "./overlay.ts";
@@ -182,7 +183,7 @@ async function confirmBriefInOverlay(ctx: ExtensionCommandContext, initialBrief:
  *
  * Pi creates the file only once a session holds a user or assistant message. Writing the manager's
  * entries in the documented JSONL format and reopening that file makes Pi append to it from then on.
- * The rename keeps a partial file from ever holding the session's path.
+ * Like Pi, this creates the file exclusively; a failure removes it, so that Pi can still create it.
  * Does nothing for an in-memory session or a file that already exists.
  */
 function persistSession(sessionManager: SessionManager): void {
@@ -190,9 +191,16 @@ function persistSession(sessionManager: SessionManager): void {
 	if (!file || existsSync(file)) return;
 	const entries = [sessionManager.getHeader(), ...sessionManager.getEntries()];
 	mkdirSync(dirname(file), { recursive: true });
-	writeFileSync(`${file}.tmp`, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
-	renameSync(`${file}.tmp`, file);
-	sessionManager.setSessionFile(file);
+	const descriptor = openSync(file, "wx");
+	try {
+		writeFileSync(descriptor, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+		sessionManager.setSessionFile(file);
+	} catch (error) {
+		rmSync(file, { force: true });
+		throw error;
+	} finally {
+		closeSync(descriptor);
+	}
 }
 
 /** Register the `/handoff [focus]` slash command. */
@@ -244,10 +252,8 @@ export function registerHandoff(pi: ExtensionAPI): void {
 						// `setup` always precedes `withSession`.
 						persistSession(seeded as SessionManager);
 					} catch (error) {
-						// `pi` is stale after the session replacement, so report through the new context.
-						const warning = `handoff is not saved until the next turn: ${String(error)}`;
-						if (nextCtx.hasUI) nextCtx.ui.notify(warning, "warning");
-						else process.stderr.write(`${warning}\n`);
+						// `pi` is stale after the session replacement.
+						notifyDiagnostic(nextCtx, `handoff is not saved yet: ${String(error)}`, "warning");
 					}
 				},
 			});

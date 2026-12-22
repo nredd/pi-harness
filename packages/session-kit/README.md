@@ -138,7 +138,7 @@ Unclaimed reports retain their per-command notification or headless fallback; he
 - `/btw <question>`: runs one tool-free model call (including `pi-virtual` models) against the current session context, reports `router:outcome` and `pi.appendUsage({ kind: "btw", ... })`, and displays the answer in a dismissible TUI overlay without appending anything to the session transcript. Works while streaming and in Plan Mode.
 - `/handoff [focus]`: drafts a structured handoff brief from the Orchestration Spine (including extracted `fileOps`) plus model synthesis (including `pi-virtual` models, reporting `router:outcome` and `pi.appendUsage({ kind: "handoff", ... })`, with deterministic offline fallback), opens an editable confirmation overlay with OSC 7501 `blocked` status (`Enter` confirm, `Ctrl+G` edit, `Esc` cancel), seeds non-terminal steps into `pi-steps-state` in the fresh session, and attaches source session provenance. Cancel leaves both sessions untouched; works read-only in Plan Mode.
 
-The approved `/handoff` session is saved as soon as it is seeded, so it can be resumed before its first turn. Pi creates a session file only once it holds a user or assistant message, so `/handoff` writes the new session's header and entries itself, in Pi's documented session format, and reopens that file; no message is added. If the write fails, `/handoff` warns and Pi saves the session at the next turn.
+The approved `/handoff` session is saved as soon as it is seeded, so it can be resumed before its first turn; no message is added (`persistSession` in `src/ergonomics/handoff.ts`). If it cannot be saved, `/handoff` warns and leaves saving to Pi's next turn.
 
 ## Orchestrator watchdog
 

@@ -1,12 +1,22 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { type ExtensionContext, SessionManager } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { defaultConfig, FEATURES } from "../../src/config.ts";
 import { createSessionKit } from "../../src/index.ts";
+
+/** Assert the session file holds the header and every entry exactly once. */
+function expectWrittenOnce(path: string, sessionManager: ExtensionContext["sessionManager"]): void {
+	const written = readFileSync(path, "utf8")
+		.trim()
+		.split("\n")
+		.map((line): unknown => JSON.parse(line));
+	const entries = [sessionManager.getHeader(), ...sessionManager.getEntries()];
+	expect(written).toEqual(JSON.parse(JSON.stringify(entries)));
+}
 
 /** Run an approved `/handoff` in a real interactive host, then hand the host to `check`. */
 async function approveHandoff(
@@ -73,14 +83,20 @@ test("An approved handoff is resumable before the next turn and gains no message
 
 		host.harness.setResponses([fauxAssistantMessage("next response")]);
 		await host.submit("next turn");
-		// Pi appends to the file it did not create: every entry appears once.
-		const written = readFileSync(path, "utf8")
-			.trim()
-			.split("\n")
-			.map((line) => JSON.parse(line) as { type: string });
-		expect(written.slice(1)).toEqual(JSON.parse(JSON.stringify(sessionManager.getEntries())));
-		expect(written.filter((entry) => entry.type === "session")).toHaveLength(1);
+		expectWrittenOnce(path, sessionManager);
 	});
+});
+
+test("An approved handoff survives an exit right after approval", async ({ onTestFinished }) => {
+	let root = "";
+	let path = "";
+	await approveHandoff(onTestFinished, {}, async (host, hostRoot) => {
+		root = hostRoot;
+		path = host.harness.session.sessionManager.getSessionFile() ?? "";
+	});
+	const resumed = SessionManager.continueRecent(root, join(root, "sessions"));
+	expect(resumed.getSessionFile()).toBe(path);
+	expect(JSON.stringify(resumed.buildSessionContext())).toContain("approved-brief");
 });
 
 test("A handoff whose session file cannot be written warns and keeps the new session", async ({ onTestFinished }) => {
@@ -91,9 +107,34 @@ test("A handoff whose session file cannot be written warns and keeps the new ses
 	};
 	await approveHandoff(onTestFinished, { beforeApproval }, async (host) => {
 		const { sessionManager } = host.harness.session;
-		expect(existsSync(sessionManager.getSessionFile() as string)).toBe(false);
+		const path = sessionManager.getSessionFile();
+		if (!path) throw new Error("missing session path");
+		expect(existsSync(path)).toBe(false);
 		expect(JSON.stringify(sessionManager.buildSessionContext())).toContain("approved-brief");
 		await host.settle();
-		expect(host.viewport().join("\n")).toContain("handoff is not saved until the next turn");
+		expect(host.viewport().join("\n")).toContain("handoff is not saved yet");
 	});
+});
+
+test("A handoff file Pi cannot reopen is removed, so the next turn saves it", async ({ onTestFinished }) => {
+	const reopen = vi.spyOn(SessionManager.prototype, "setSessionFile");
+	const beforeApproval = () => {
+		reopen.mockImplementationOnce(() => {
+			throw new Error("reopen failed");
+		});
+	};
+	try {
+		await approveHandoff(onTestFinished, { beforeApproval }, async (host) => {
+			const { sessionManager } = host.harness.session;
+			const path = sessionManager.getSessionFile();
+			if (!path) throw new Error("missing session path");
+			expect(existsSync(path)).toBe(false);
+
+			host.harness.setResponses([fauxAssistantMessage("next response")]);
+			await host.submit("next turn");
+			expectWrittenOnce(path, sessionManager);
+		});
+	} finally {
+		reopen.mockRestore();
+	}
 });
