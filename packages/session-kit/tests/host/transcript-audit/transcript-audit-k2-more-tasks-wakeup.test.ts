@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { captureStream } from "@nredd/pi-test-lib/capture";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
@@ -8,7 +9,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
 import { WAKEUP_ENQUEUE_EVENT } from "../../../src/contracts.ts";
 import { register as registerTasks } from "../../../src/tasks/index.ts";
-import { readSessionFile, runHeadlessMode } from "./transcript-audit-k2-more-support.ts";
+import { readSessionFile, runHeadlessMode } from "./transcript-audit-support.ts";
 
 test("wakeup outbox ignores invalid, wrong-session, and notify-only payloads without transcript or stderr output", async ({
 	onTestFinished,
@@ -195,9 +196,9 @@ test("wakeup outbox logs to stderr on child-denied delivery, unbind with queued 
 	const unbindRoot = makeTestTempDir("transcript-k2-wake-unbind-", onTestFinished);
 	const unbindManager = SessionManager.create(unbindRoot, join(unbindRoot, "sessions"));
 	const unbindLogs: string[] = [];
-	errSpy.mockImplementation((...args) => {
-		unbindLogs.push(args.map(String).join(" "));
-	});
+	const unbindStderr = vi
+		.spyOn(process.stderr, "write")
+		.mockImplementation(captureStream((text) => unbindLogs.push(text)));
 	const unbindHost = await createInteractiveHarness({
 		cwd: unbindRoot,
 		sessionManager: unbindManager,
@@ -233,6 +234,7 @@ test("wakeup outbox logs to stderr on child-denied delivery, unbind with queued 
 	} finally {
 		errSpy.mockRestore();
 		await unbindHost.dispose();
+		unbindStderr.mockRestore();
 	}
 });
 

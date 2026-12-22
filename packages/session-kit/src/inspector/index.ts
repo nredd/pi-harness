@@ -115,7 +115,8 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 					("title" in next && typeof next.title !== "string") ||
 					("body" in next && typeof next.body !== "string") ||
 					("copyText" in next && typeof next.copyText !== "string")
-				) return;
+				)
+					return;
 				const merged = { ...current.state.report };
 				if (next.title !== undefined) merged.title = next.title;
 				if (next.body !== undefined) {

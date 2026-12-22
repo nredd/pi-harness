@@ -17,7 +17,7 @@ import {
 	runHeadless,
 	runRpc,
 	spyStderr,
-} from "./transcript-audit-k1-support.ts";
+} from "./transcript-audit-support.ts";
 
 test("loop pauseLoops notifies on quota park and provider error, stays out of session and request", async ({
 	onTestFinished,

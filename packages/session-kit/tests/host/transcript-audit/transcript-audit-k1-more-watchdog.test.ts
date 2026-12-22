@@ -22,7 +22,7 @@ import {
 	runHeadless,
 	runRpc,
 	spyStderr,
-} from "./transcript-audit-k1-support.ts";
+} from "./transcript-audit-support.ts";
 
 async function makeOrchestratorLoader(root: string, extensionFactories: ExtensionFactory[]) {
 	const agentDir = join(root, "agent");

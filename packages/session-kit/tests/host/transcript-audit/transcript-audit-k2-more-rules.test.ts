@@ -9,7 +9,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import { defaultConfig } from "../../../src/config.ts";
 import { register as registerRules } from "../../../src/rules/index.ts";
-import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-k2-more-support.ts";
+import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-support.ts";
 
 const DEFAULT_CONFIG = defaultConfig();
 

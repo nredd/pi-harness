@@ -9,7 +9,7 @@ import { expect, test } from "vitest";
 import { defaultConfig } from "../../../src/config.ts";
 import { emitRouterOutcome, queryRouterAdmit } from "../../../src/router-admit.ts";
 import { register as registerTitles } from "../../../src/titles/index.ts";
-import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-k2-more-support.ts";
+import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-support.ts";
 
 const DEFAULT_CONFIG = defaultConfig();
 

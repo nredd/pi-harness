@@ -15,7 +15,7 @@ import {
 	runHeadless,
 	runRpc,
 	spyStderr,
-} from "./transcript-audit-k1-support.ts";
+} from "./transcript-audit-support.ts";
 
 test("goal syncUi, commit, settle nudge (display:false), reload restore and tool activation", async ({
 	onTestFinished,

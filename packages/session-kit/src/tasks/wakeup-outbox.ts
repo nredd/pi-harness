@@ -48,7 +48,10 @@ function formatTimestamp(timestamp: number): string {
 function describeRejected(value: unknown): string {
 	const n = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
 	const field = (v: unknown) => (typeof v === "string" ? v : "<invalid>");
-	const kind = n.kind === "command" || n.kind === "monitor" || n.kind === "schedule" || n.kind === "subagent" ? n.kind : "<invalid>";
+	const kind =
+		n.kind === "command" || n.kind === "monitor" || n.kind === "schedule" || n.kind === "subagent"
+			? n.kind
+			: "<invalid>";
 	const timestamp = isValidTimestamp(n.timestamp) ? String(n.timestamp) : "<invalid>";
 	return `sender=${field(n.senderId)} kind=${kind} session=${field(n.sessionId)} timestamp=${timestamp}\n${field(n.content)}`;
 }

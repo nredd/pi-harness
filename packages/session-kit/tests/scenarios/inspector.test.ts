@@ -159,6 +159,8 @@ it("ignores invalid updates without changing the report", async () => {
 	const rig = await start();
 	const handle = await open(rig, { title: "Original", body: "original body", copyText: "original copy" });
 	for (const patch of [
+		null,
+		"invalid",
 		{ title: 1, body: "changed" },
 		{ body: null },
 		{ copyText: 1, body: "changed" },

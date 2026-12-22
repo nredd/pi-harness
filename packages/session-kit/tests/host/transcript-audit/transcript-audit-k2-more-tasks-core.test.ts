@@ -9,7 +9,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import { UI_OPEN_EVENT } from "../../../src/contracts.ts";
 import { register as registerTasks } from "../../../src/tasks/index.ts";
-import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-k2-more-support.ts";
+import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-support.ts";
 
 test("tasks startup root-creation failure warns parent in TUI/RPC, stays silent in print/JSON and child sessions", async ({
 	onTestFinished,

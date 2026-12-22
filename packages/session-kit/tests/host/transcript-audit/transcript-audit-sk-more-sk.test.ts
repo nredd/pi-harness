@@ -5,7 +5,14 @@ import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { kit, QUESTION, runHeadless, runRpc, seedUsage, tui } from "./transcript-audit-k3-support.ts";
+import {
+	kitK3 as kit,
+	QUESTION,
+	runHeadlessK3 as runHeadless,
+	runRpcK3 as runRpc,
+	seedUsage,
+	tui,
+} from "./transcript-audit-support.ts";
 
 test("sk: other report/say customType caller (/stats) across print, JSON, and RPC with reload", async ({
 	onTestFinished,
