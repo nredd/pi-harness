@@ -885,7 +885,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			const { failed } = resolveAgentRowState(
 				context.result?.details ?? state?.agentRowDetails,
 				context.isError,
-				agentRowLive,
+				rowLiveFor(context.toolCallId),
 			);
 			return isQuietAgentRow({ expanded: context.expanded, isError: failed });
 		});

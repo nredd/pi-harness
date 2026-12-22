@@ -823,7 +823,7 @@ describe("completion presentation entry", () => {
 	});
 
 	it("answers BLOCK_ROWS_QUERY_EVENT with a joinable predicate for Agent", async () => {
-		const { busHandlers, handlers } = await boot(true, 1);
+		const { busHandlers, handlers, pi, entryRenderers, tools } = await boot(true, 1);
 		const listener = busHandlers.get(BLOCK_ROWS_QUERY_EVENT);
 		expect(listener).toBeDefined();
 
@@ -844,6 +844,30 @@ describe("completion presentation entry", () => {
 		expect(joinable?.({ toolName: "Agent", isError: false, expanded: true })).toBe(false);
 		expect(joinable?.({ toolName: "Agent", isError: true })).toBe(false);
 		expect(joinable?.({ toolName: "Agent", isError: false, state: { exportSnapshot: true } })).toBe(false);
+		const entry = pi.appendEntry.mock.calls.find(
+			([type]: [string]) => type === COMPLETION_ENTRY_TYPE,
+		)![1] as CompletionEntryData;
+		expect(entry.toolCallId).toBe("c0");
+		const tool = tools.get("Agent") as { renderResult: (...args: any[]) => unknown };
+		tool.renderResult(
+			{ details: { agentId: entry.agentId, status: "background", displayName: "agent" }, content: [] },
+			{ expanded: false, isPartial: false },
+			{ fg: (_c: string, s: string) => s, bold: (s: string) => s },
+			{ invalidate: vi.fn(), state: {}, toolCallId: "c0" },
+		);
+		entryRenderers.get(COMPLETION_ENTRY_TYPE)!(
+			{ data: { ...entry, details: { ...entry.details, status: "error" } } },
+			{ expanded: false },
+			{},
+		);
+		expect(
+			joinable?.({
+				toolName: "Agent",
+				toolCallId: "c0",
+				isError: false,
+				result: { details: { agentId: entry.agentId, status: "background", displayName: "agent" } },
+			}),
+		).toBe(false);
 		expect(
 			joinable?.({
 				toolName: "Agent",
