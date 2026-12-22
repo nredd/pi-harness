@@ -4,6 +4,8 @@
  */
 
 import type { Theme } from "@earendil-works/pi-coding-agent";
+// Vendored from session-kit/src/inspector/view.ts: the router must also run without session-kit.
+// Keep behavior and inspector-view tests in sync when changing either copy.
 import { type Component, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { InspectorReport } from "./inspector-client.ts";
 

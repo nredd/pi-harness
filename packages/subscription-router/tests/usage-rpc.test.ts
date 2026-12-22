@@ -233,6 +233,33 @@ describe("router inspector", () => {
 		expect(notify).toHaveBeenCalledWith(expect.stringContaining("router/new"), "info");
 	});
 
+	it("reports status and explain mount failures outside the transcript", async () => {
+		const h = await harness(false, [{ id: "new", name: "New", chain: [{ provider: "anthropic", id: "sonnet" }] }]);
+		const setStatus = vi.fn();
+		const notify = vi.fn();
+		h.events.on("pi-harness:inspector:v1:open", (payload) => {
+			(payload as { claim: (handle: unknown) => void }).claim({
+				closed: Promise.resolve(),
+				update: vi.fn(),
+				close: vi.fn(),
+				onFailure: (cb: () => void) => cb(),
+			});
+		});
+		const ctx = {
+			hasUI: true,
+			mode: "tui",
+			ui: { notify, setStatus, theme: { fg: (_: string, text: string) => text, bold: (text: string) => text } },
+			scopedModels: [],
+			modelRegistry: { getAll: () => [] },
+			sessionManager: SessionManager.inMemory(),
+		} as unknown as ExtensionCommandContext;
+		await h.status(ctx, "status");
+		await h.status(ctx, "explain new");
+		await h.status(ctx, "refresh");
+		expect(setStatus).toHaveBeenCalledTimes(3);
+		expect(notify).not.toHaveBeenCalled();
+	});
+
 	it("delivers final refresh result via notify when the claimed inspector fails to mount while fetch is pending", async () => {
 		const profile: Profile = { id: "new", name: "New", chain: [{ provider: "anthropic", id: "sonnet" }] };
 		const h = await harness(false, [profile]);

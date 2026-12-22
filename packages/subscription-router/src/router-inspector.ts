@@ -2,31 +2,42 @@ import { copyToClipboard, type ExtensionAPI, type ExtensionContext } from "@eare
 import { type InspectorHandle, type InspectorReport, openInspector } from "./inspector-client.ts";
 import { InspectorView } from "./inspector-view.ts";
 
+const active = new WeakMap<ExtensionAPI, InspectorHandle>();
+
+/** Close the local fallback when its owning session shuts down. */
+export function closeRouterInspector(pi: ExtensionAPI): void {
+	active.get(pi)?.close();
+}
+
 /** Use the shared inspector when available, otherwise mount the same view locally in the interactive TUI. */
 export function openRouterInspector(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	report: InspectorReport,
 ): InspectorHandle | undefined {
+	if (ctx.hasUI && ctx.mode === "tui") active.get(pi)?.close();
 	const shared = openInspector(pi, ctx, report);
 	if (shared || !ctx.hasUI || ctx.mode !== "tui") return shared;
 	const state = { report: { ...report, copyText: report.copyText ?? report.body } };
 	let done: (() => void) | undefined;
 	let requestRender: (() => void) | undefined;
-	let closedBeforeMount = false;
+	let isClosed = false;
 	let failure: (() => void) | undefined;
 	const closed = ctx.ui
 		.custom<void>(
 			(tui, theme, _keys, finish) => {
 				done = finish;
 				requestRender = () => tui.requestRender();
-				if (closedBeforeMount) queueMicrotask(finish);
+				if (isClosed) queueMicrotask(finish);
 				return new InspectorView({
 					state,
 					theme,
 					rows: () => tui.terminal.rows,
 					requestRender,
-					onClose: finish,
+					onClose: () => {
+						isClosed = true;
+						finish();
+					},
 					onCopy: copyToClipboard,
 				});
 			},
@@ -35,19 +46,26 @@ export function openRouterInspector(
 		.catch(() => {
 			failure?.();
 		})
-		.then(() => {});
-	return {
+		.then(() => {
+			isClosed = true;
+			if (active.get(pi) === handle) active.delete(pi);
+		});
+	const handle: InspectorHandle = {
 		closed,
 		update(next) {
+			if (isClosed) return;
 			state.report = { ...state.report, ...next };
 			requestRender?.();
 		},
 		close() {
-			closedBeforeMount = true;
+			if (isClosed) return;
+			isClosed = true;
 			done?.();
 		},
 		onFailure(handler) {
 			failure = handler;
 		},
 	};
+	active.set(pi, handle);
+	return handle;
 }

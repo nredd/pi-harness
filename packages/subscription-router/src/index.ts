@@ -52,7 +52,7 @@ import {
 	type RouteEnv,
 	Router,
 } from "./router.ts";
-import { openRouterInspector as openInspector } from "./router-inspector.ts";
+import { closeRouterInspector, openRouterInspector as openInspector } from "./router-inspector.ts";
 import { providerRows, type RouterSection, renderRouterSections } from "./status-view.ts";
 import {
 	collectorIdFor,
@@ -676,6 +676,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		});
 
 		pi.on("session_shutdown", async () => {
+			closeRouterInspector(pi);
 			stopReporting?.();
 			stopReporting = undefined;
 			await state.view?.flush();
@@ -775,9 +776,12 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 									},
 									{ title: "DETAILS", lines: [json] },
 								]);
-					if (!openInspector(pi, ctx, { title: `Router explain ${id}`, ...presentation })) {
-						ctx.ui.notify(body, "info");
-					}
+					const inspector = openInspector(pi, ctx, { title: `Router explain ${id}`, ...presentation });
+					if (inspector)
+						inspector.onFailure?.(() =>
+							ctx.ui.setStatus("subscription-router-inspector", "Router inspector failed to open"),
+						);
+					else ctx.ui.notify(body, "info");
 					return;
 				}
 				if (action === "reset") {
@@ -808,6 +812,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				let finalReport: { body: string; level: "info" | "error" } | undefined;
 				handle?.onFailure?.(() => {
 					mountFailed = true;
+					if (ctx.mode === "tui") ctx.ui.setStatus("subscription-router-inspector", "Router inspector failed to open");
 					if (finalReport && reportEpochs.get(session) === epoch) {
 						ctx.ui.notify(finalReport.body, finalReport.level);
 					}
@@ -927,8 +932,14 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					ctx.mode === "tui" ? renderRouterSections(ctx.ui.theme, sections) : { body, copyText: body };
 				finalReport = { body, level: "info" };
 				if (handle && !mountFailed) handle.update(presentation);
-				else if (action === "refresh" || !openInspector(pi, ctx, { title: "Router status", ...presentation })) {
-					ctx.ui.notify(body, "info");
+				else if (!(action === "refresh" && ctx.mode === "tui")) {
+					const inspector =
+						action === "refresh" ? undefined : openInspector(pi, ctx, { title: "Router status", ...presentation });
+					if (inspector)
+						inspector.onFailure?.(() =>
+							ctx.ui.setStatus("subscription-router-inspector", "Router inspector failed to open"),
+						);
+					else ctx.ui.notify(body, "info");
 				}
 			},
 		});

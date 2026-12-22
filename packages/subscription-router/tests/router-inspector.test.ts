@@ -27,8 +27,8 @@ it("updates and closes a standalone view before mount", async () => {
 	expect(finish).toHaveBeenCalledOnce();
 	handle?.update({ body: "again" });
 	handle?.close();
-	expect(requestRender).toHaveBeenCalledOnce();
-	expect(finish).toHaveBeenCalledTimes(2);
+	expect(requestRender).not.toHaveBeenCalled();
+	expect(finish).toHaveBeenCalledOnce();
 	await handle?.closed;
 });
 
