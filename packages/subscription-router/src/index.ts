@@ -41,7 +41,6 @@ import {
 } from "./explain.ts";
 import { isProviderDenied, parseAllowanceExhaustion } from "./failure.ts";
 import { automaticProfiles, resolveFamilies, subscriptionOAuthProviders } from "./families.ts";
-import { openInspector } from "./inspector-client.ts";
 import { parseAdmitRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
 import {
@@ -53,6 +52,8 @@ import {
 	type RouteEnv,
 	Router,
 } from "./router.ts";
+import { openRouterInspector as openInspector } from "./router-inspector.ts";
+import { providerRows, type RouterSection, renderRouterSections } from "./status-view.ts";
 import {
 	collectorIdFor,
 	type RegistryContext,
@@ -757,7 +758,24 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					const body = flags.length
 						? json
 						: `Cached fresh-dispatch forecast router/${id} -> ${evaluation.chosen ?? "exhausted"} (${formatCause(evaluation.cause)})\n${json}`;
-					if (!openInspector(pi, ctx, { title: `Router explain ${id}`, body, copyText: flags.length ? json : body })) {
+					const presentation =
+						flags.length || ctx.mode !== "tui"
+							? { body, copyText: flags.length ? json : body }
+							: renderRouterSections(ctx.ui.theme, [
+									{
+										title: "FORECAST",
+										lines: [`router/${id} → ${evaluation.chosen ?? "exhausted"}`, formatCause(evaluation.cause)],
+									},
+									{
+										title: "CANDIDATES",
+										lines: evaluation.members.map(
+											(member) =>
+												`${member.model}  ·  ${member.eligible ? "eligible" : "blocked"}  ·  ${member.snapshot.status}`,
+										),
+									},
+									{ title: "DETAILS", lines: [json] },
+								]);
+					if (!openInspector(pi, ctx, { title: `Router explain ${id}`, ...presentation })) {
 						ctx.ui.notify(body, "info");
 					}
 					return;
@@ -816,6 +834,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				if (handle && reportEpochs.get(session) !== epoch) return;
 				const env = routeEnv(ctx, declarations);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
+				const sections: RouterSection[] = [{ title: "PROVIDERS", lines: providerRows(snapshots) }];
 				// A subscription that states no limit: what the ledger learned from its refusals, or only what it was sent.
 				const subOAuth = subscriptionOAuthProviders(ctx.modelRegistry);
 				const learning = new Map<string, string>();
@@ -829,6 +848,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					learning.set(group, `${provider}: ${text}`);
 				}
 				lines.push(...learning.values());
+				if (learning.size) sections.push({ title: "LEARNED USAGE", lines: [...learning.values()] });
 				const deniedProviders = [...allSessionProviders(ctx, profiles)]
 					.sort()
 					.filter((provider) => tracker.isDenied(provider));
@@ -855,6 +875,18 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						),
 					);
 				}
+				sections.push({
+					title: "DENIALS & COOLDOWNS",
+					lines: [
+						...deniedProviders.map((provider) => `${provider}: denied · explicit reset required`),
+						...activeCooldowns.map(
+							({ provider, resetAt }) =>
+								`${provider}: ${resetAt === undefined ? "default cooldown" : `until ${isoSeconds(resetAt)}`}`,
+						),
+						...(deniedProviders.length || activeCooldowns.length ? [] : ["None"]),
+					],
+				});
+				const profileStart = lines.length;
 				for (const profile of profiles) {
 					if (!profile.chain.length) {
 						lines.push(`router/${profile.id}: no available model matches this tier`);
@@ -862,6 +894,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					}
 					lines.push(...formatProfile(router.decide(profile, env)));
 				}
+				sections.push({ title: "PROFILE FORECASTS", lines: lines.slice(profileStart) });
+				const sessionStart = lines.length;
 				// The profile lines above forecast a NEW session. A session that already has a response keeps its
 				// model across continuations and within the switch margin, so say where ITS next request goes (#1861).
 				const active = ctx.model?.provider === ROUTER_PROVIDER ? profileById.get(ctx.model.id) : undefined;
@@ -875,15 +909,25 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						}),
 					);
 				}
+				sections.push({
+					title: "THIS SESSION",
+					lines: lines.length > sessionStart ? lines.slice(sessionStart) : ["No previous router response"],
+				});
 				const own = sessionDecisions(ctx.sessionManager).recent;
 				const decisions = own.length > 0 ? own : registrantState.recent;
 				if (decisions.length > 0) {
 					lines.push("last decisions (newest last):", ...decisions.map(formatDecision));
 				}
+				sections.push({
+					title: "LAST DECISIONS",
+					lines: decisions.length ? decisions.map(formatDecision) : ["None yet"],
+				});
 				const body = lines.join("\n");
+				const presentation =
+					ctx.mode === "tui" ? renderRouterSections(ctx.ui.theme, sections) : { body, copyText: body };
 				finalReport = { body, level: "info" };
-				if (handle && !mountFailed) handle.update({ body, copyText: body });
-				else if (action === "refresh" || !openInspector(pi, ctx, { title: "Router status", body, copyText: body })) {
+				if (handle && !mountFailed) handle.update(presentation);
+				else if (action === "refresh" || !openInspector(pi, ctx, { title: "Router status", ...presentation })) {
 					ctx.ui.notify(body, "info");
 				}
 			},

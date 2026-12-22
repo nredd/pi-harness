@@ -126,18 +126,22 @@ test.each(["text", "json"] as const)("buffered denial diagnostics use stderr in 
 	}
 });
 
-test("/router status: notify row is transient, survives resize, never persisted, never requested", async ({
+test("/router status: inspector is transient, survives resize, never persisted, never requested", async ({
 	onTestFinished,
 }) => {
 	const t = await interactive(onTestFinished);
 	try {
-		await t.host.submit("/router status");
+		const status = t.host.submit("/router status");
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		await t.host.settle();
 		expect(t.screen()).toContain("spike-a");
 		expect(t.screen()).toContain("router/spike");
 		t.host.resize(90, 30);
 		await t.host.settle();
 		expect(t.screen()).toContain("spike-a");
-		await t.host.submit("/router status");
+		t.host.input("\x1b");
+		await status;
+		await t.host.settle();
 		t.host.harness.setResponses([t.answer("synthetic-r4-answer")]);
 		await t.host.submit("synthetic-r4-question");
 		expect(t.screen()).toContain("synthetic-r4-answer");
@@ -149,8 +153,7 @@ test("/router status: notify row is transient, survives resize, never persisted,
 		await t.host.harness.session.reload();
 		await t.host.settle();
 		expect(t.screen()).toContain("synthetic-r4-answer");
-		// Observed: stock reload keeps live notification rows (they are not session-derived).
-		expect(t.screen()).toContain("router/spike");
+		expect(t.screen()).not.toContain("router/spike");
 	} finally {
 		await t.host.dispose();
 	}
@@ -200,15 +203,25 @@ test("/router subcommands: every notify is a transient row, nothing persisted or
 		const cases: [string, string][] = [
 			["/router explain", "expected explain <profile>"],
 			["/router explain nope", "unknown profile 'nope'"],
-			["/router explain spike", "Cached fresh-dispatch forecast router/spike"],
+			["/router explain spike", "FORECAST"],
 			["/router explain spike --json", '"chosen"'],
 			["/router reset", "cleared LOCAL provider denials"],
 			["/router bogus", 'unknown action "bogus"'],
-			["/router refresh", "spike-a: weekly"],
+			["/router refresh", "PROVIDERS"],
 		];
 		for (const [command, expected] of cases) {
-			await t.host.submit(command);
+			const pending = t.host.submit(command);
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			await t.host.settle();
 			expect(t.screen(), command).toContain(expected);
+			if (
+				command === "/router explain spike" ||
+				command === "/router explain spike --json" ||
+				command === "/router refresh"
+			) {
+				t.host.input("\x1b");
+			}
+			await pending;
 		}
 		t.host.resize(60, 24);
 		await t.host.settle();
@@ -296,8 +309,12 @@ test("denial store failure: notifications are transient and routing stays fail-c
 		expect(tracker.isDenied("spike-a")).toBe(true);
 		expect(warn).not.toHaveBeenCalled();
 		expect(t.screen()).toContain("subscription-router: denial store unavailable; routing blocked.");
-		await t.host.submit("/router status");
-		expect(t.screen()).toContain("denied providers: spike-a");
+		const status = t.host.submit("/router status");
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		await t.host.settle();
+		expect(t.screen()).toContain("spike-a: denied");
+		t.host.input("\x1b");
+		await status;
 		expect(t.file()).not.toContain("denial store");
 		expect(tracker.deny("never-seen")).toBe(true);
 		await t.host.settle();

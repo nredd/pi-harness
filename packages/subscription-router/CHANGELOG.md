@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- Show router reports in a themed, scrollable TUI inspector, including when session-kit is absent. (#1933)
+
 ## [0.8.0] - 2026-12-07
 
 ### Added
