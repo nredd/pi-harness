@@ -130,6 +130,19 @@ describe("WakeupOutbox", () => {
 		expect(outbox.pendingCount).toBe(0);
 	});
 
+	it("reports a batch when the thrown transport value cannot be formatted", () => {
+		const { pi } = createRecordingPi();
+		const diagnostic = vi.fn();
+		const sendMessage = vi.fn(() => {
+			throw { toString: null, valueOf: null };
+		});
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { coalesceMs: 0, diagnostic });
+		outbox.bind("s1");
+		expect(() => outbox.enqueue(makeNotice({ content: "still reported" }))).not.toThrow();
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("still reported"));
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("delivery uncertain: <unprintable>"));
+	});
+
 	it("reports the full queued batch when the bound session becomes unavailable", () => {
 		const { pi } = createRecordingPi();
 		const sendMessage = vi.fn();
@@ -208,6 +221,36 @@ describe("WakeupOutbox", () => {
 		expect(diagnostic).toHaveBeenCalledTimes(8);
 		expect(sendMessage).not.toHaveBeenCalled();
 		expect(outbox.pendingCount).toBe(0);
+	});
+
+	it("rejects hostile priorities without losing a valid queued wakeup", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const diagnostic = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { diagnostic });
+		outbox.bind("s1");
+		outbox.setInTurn(true);
+		const validHandled = vi.fn();
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: makeNotice({ content: "valid wakeup" }), handled: validHandled });
+		for (const priority of [{ toString: null, valueOf: null }, Symbol("bad"), {}, "urgent", null]) {
+			const handled = vi.fn();
+			pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: { ...makeNotice(), priority }, handled });
+			expect(handled).not.toHaveBeenCalled();
+		}
+		expect(validHandled).toHaveBeenCalledOnce();
+		expect(diagnostic).toHaveBeenCalledTimes(5);
+		outbox.enqueue({ ...makeNotice(), priority: {} } as unknown as WakeupNotice);
+		expect(diagnostic).toHaveBeenCalledTimes(6);
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("priority=<invalid>"));
+		outbox.setInTurn(false);
+		expect(sendMessage).toHaveBeenCalledOnce();
+		expect(sendMessage.mock.calls[0]?.[0]?.content).toContain("valid wakeup");
+		outbox.setInTurn(true);
+		outbox.enqueue(makeNotice({ priority: "normal" }));
+		outbox.enqueue(makeNotice({ priority: "high" }));
+		outbox.unbind();
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("priority=normal"));
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("priority=high"));
 	});
 
 	it("refuses a direct enqueue with an invalid timestamp and reports it", () => {

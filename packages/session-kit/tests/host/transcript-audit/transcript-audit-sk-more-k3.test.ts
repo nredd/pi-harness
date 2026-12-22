@@ -10,7 +10,7 @@ import { expect, test, vi } from "vitest";
 import { type Clock, realClock } from "../../../src/clock.ts";
 import { defaultConfig, FEATURES } from "../../../src/config.ts";
 import { createSessionKit } from "../../../src/index.ts";
-import { kitK3 as kit, QUESTION, repo, seedUsage, tui } from "./transcript-audit-support.ts";
+import { kit, QUESTION, repo, seedUsage, tui } from "./transcript-audit-support.ts";
 
 function throwingClock(message: string): Clock {
 	return {
@@ -75,7 +75,7 @@ test("k3 P10 cross-mode resume: JSON-mode /diff and /stats custom messages rende
 	const harness = await createHarness({
 		cwd: root,
 		sessionManager: manager,
-		extensionFactories: [kit(root, "diff", "stats")],
+		extensionFactories: [kit(root, ["diff", "stats"])],
 	});
 	harness.setResponses([() => fauxAssistantMessage("flush-session")]);
 	let sessionFile: string;
@@ -105,7 +105,7 @@ test("k3 P10 cross-mode resume: JSON-mode /diff and /stats custom messages rende
 	const host = await createInteractiveHarness({
 		cwd: root,
 		sessionManager: resumedManager,
-		extensionFactories: [kit(root, "diff", "stats")],
+		extensionFactories: [kit(root, ["diff", "stats"])],
 	});
 	try {
 		await host.settle();

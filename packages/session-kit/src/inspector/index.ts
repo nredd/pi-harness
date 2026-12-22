@@ -190,13 +190,21 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 					// Detach first so a fallback inspector opened by the callback mounts fresh
 					// instead of replacing this failed owner.
 					detach(current);
-					onFailure();
+					try {
+						onFailure();
+					} catch {
+						// A stale producer sink must not turn mount failure into an unhandled rejection.
+					}
 					return;
 				}
 				const { title, body } = current.state.report;
 				const text = body ? `${title}\n${body}` : title;
-				if (ctx?.hasUI) ctx.ui.notify(text, "info");
-				else process.stderr.write(`${text}\n`);
+				try {
+					if (ctx?.hasUI) ctx.ui.notify(text, "info");
+					else process.stderr.write(`${text}\n`);
+				} catch {
+					// The fallback sink may have closed with the failed overlay.
+				}
 			})
 			.finally(() => {
 				current.onFailure = undefined;

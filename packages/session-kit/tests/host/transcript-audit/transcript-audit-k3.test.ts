@@ -2,7 +2,7 @@ import { deferred } from "@nredd/pi-test-lib/deferred";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, expect, test } from "vitest";
-import { repo, runHeadlessK3 as runHeadless, runRpcK3 as runRpc, seedUsage, tui } from "./transcript-audit-support.ts";
+import { kit, QUESTION, repo, runHeadless, runRpcK3 as runRpc, seedUsage, tui } from "./transcript-audit-support.ts";
 
 const DIFF = "unique-synthetic-diff-content";
 const STAT = "synthetic-model";
@@ -239,7 +239,14 @@ for (const mode of ["text", "json"] as const) {
 		}) => {
 			const root = makeTestTempDir(`k3-diff-${mode}-`, onTestFinished);
 			repo(root, true);
-			const o = await runHeadless(mode, { root, features: ["diff"], commands: ["/diff"] });
+			const oResult = await runHeadless(mode, {
+				root,
+				factories: [kit(root, ["diff"])],
+				commands: [...["/diff"], QUESTION],
+				sessionDir: "own",
+			});
+			expect(oResult.code).toBe(0);
+			const o = { ...oResult, outgoing: oResult.requests.at(-1) ?? "", lines: [] };
 			if (mode === "text") {
 				expect(o.stdout).toContain("synthetic.txt");
 				expect(o.stdout).toContain("?? untracked-synthetic.txt");
@@ -254,7 +261,14 @@ for (const mode of ["text", "json"] as const) {
 		test("/diff clean says no changes", async ({ onTestFinished }) => {
 			const root = makeTestTempDir(`k3-diff-clean-${mode}-`, onTestFinished);
 			repo(root, false);
-			const o = await runHeadless(mode, { root, features: ["diff"], commands: ["/diff"] });
+			const oResult = await runHeadless(mode, {
+				root,
+				factories: [kit(root, ["diff"])],
+				commands: [...["/diff"], QUESTION],
+				sessionDir: "own",
+			});
+			expect(oResult.code).toBe(0);
+			const o = { ...oResult, outgoing: oResult.requests.at(-1) ?? "", lines: [] };
 			if (mode === "text") {
 				expect(o.stdout).toContain("/diff: no changes");
 				absent("/diff: no changes", o);
@@ -267,7 +281,14 @@ for (const mode of ["text", "json"] as const) {
 		test("/diff bad ref is an error: stderr in text, message in json", async ({ onTestFinished }) => {
 			const root = makeTestTempDir(`k3-diff-badref-${mode}-`, onTestFinished);
 			repo(root, true);
-			const o = await runHeadless(mode, { root, features: ["diff"], commands: ["/diff no-such-ref"] });
+			const oResult = await runHeadless(mode, {
+				root,
+				factories: [kit(root, ["diff"])],
+				commands: [...["/diff no-such-ref"], QUESTION],
+				sessionDir: "own",
+			});
+			expect(oResult.code).toBe(0);
+			const o = { ...oResult, outgoing: oResult.requests.at(-1) ?? "", lines: [] };
 			if (mode === "text") {
 				expect(o.stderr).toContain('bad ref "no-such-ref"');
 				expect(o.stdout).not.toContain("bad ref");
@@ -281,18 +302,28 @@ for (const mode of ["text", "json"] as const) {
 		test("/diff repeat adds one message per run in json", async ({ onTestFinished }) => {
 			const root = makeTestTempDir(`k3-diff-repeat-${mode}-`, onTestFinished);
 			repo(root, true);
-			const o = await runHeadless(mode, { root, features: ["diff"], commands: ["/diff", "/diff"] });
+			const oResult = await runHeadless(mode, {
+				root,
+				factories: [kit(root, ["diff"])],
+				commands: [...["/diff", "/diff"], QUESTION],
+				sessionDir: "own",
+			});
+			expect(oResult.code).toBe(0);
+			const o = { ...oResult, outgoing: oResult.requests.at(-1) ?? "", lines: [] };
 			const count = o.persisted.split("session-kit:diff").length - 1;
 			expect(count).toBe(mode === "json" ? 2 : 0);
 		});
 
 		test("/diff and /stats usage warnings are silent (ui.notify is a no-op without UI)", async ({ onTestFinished }) => {
 			const root = makeTestTempDir(`k3-usage-${mode}-`, onTestFinished);
-			const o = await runHeadless(mode, {
+			const oResult = await runHeadless(mode, {
 				root,
-				features: ["diff", "stats"],
-				commands: ["/diff a b", "/stats x"],
+				factories: [kit(root, ["diff", "stats"])],
+				commands: [...["/diff a b", "/stats x"], QUESTION],
+				sessionDir: "own",
 			});
+			expect(oResult.code).toBe(0);
+			const o = { ...oResult, outgoing: oResult.requests.at(-1) ?? "", lines: [] };
 			expect(o.stderr).not.toContain("usage:");
 			expect(o.stdout).not.toContain("usage:");
 			absent("usage:", o);
@@ -301,7 +332,14 @@ for (const mode of ["text", "json"] as const) {
 		test("/stats prints the table; json persists it and the next request carries it", async ({ onTestFinished }) => {
 			const root = makeTestTempDir(`k3-stats-${mode}-`, onTestFinished);
 			seedUsage(root);
-			const o = await runHeadless(mode, { root, features: ["stats"], commands: ["/stats"] });
+			const oResult = await runHeadless(mode, {
+				root,
+				factories: [kit(root, ["stats"])],
+				commands: [...["/stats"], QUESTION],
+				sessionDir: "own",
+			});
+			expect(oResult.code).toBe(0);
+			const o = { ...oResult, outgoing: oResult.requests.at(-1) ?? "", lines: [] };
 			if (mode === "text") {
 				expect(o.stdout).toContain(STAT);
 				absent(STAT, o);
@@ -314,7 +352,14 @@ for (const mode of ["text", "json"] as const) {
 
 		test("/stats with no sessions says no usage recorded", async ({ onTestFinished }) => {
 			const root = makeTestTempDir(`k3-stats-empty-${mode}-`, onTestFinished);
-			const o = await runHeadless(mode, { root, features: ["stats"], commands: ["/stats"] });
+			const oResult = await runHeadless(mode, {
+				root,
+				factories: [kit(root, ["stats"])],
+				commands: [...["/stats"], QUESTION],
+				sessionDir: "own",
+			});
+			expect(oResult.code).toBe(0);
+			const o = { ...oResult, outgoing: oResult.requests.at(-1) ?? "", lines: [] };
 			if (mode === "text") expect(o.stdout).toContain("/stats: no usage recorded yet");
 			else expect(o.persisted).toContain("/stats: no usage recorded yet");
 		});
@@ -322,7 +367,14 @@ for (const mode of ["text", "json"] as const) {
 		test("/stats damage goes to the same single message", async ({ onTestFinished }) => {
 			const root = makeTestTempDir(`k3-stats-bad-${mode}-`, onTestFinished);
 			seedUsage(root, ["{not json"]);
-			const o = await runHeadless(mode, { root, features: ["stats"], commands: ["/stats"] });
+			const oResult = await runHeadless(mode, {
+				root,
+				factories: [kit(root, ["stats"])],
+				commands: [...["/stats"], QUESTION],
+				sessionDir: "own",
+			});
+			expect(oResult.code).toBe(0);
+			const o = { ...oResult, outgoing: oResult.requests.at(-1) ?? "", lines: [] };
 			if (mode === "text") expect(o.stdout).toContain("unreadable lines");
 			else expect(o.persisted).toContain("unreadable lines");
 		});

@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { toolCall } from "@nredd/pi-test-lib/faux";
@@ -9,7 +9,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import { UI_OPEN_EVENT } from "../../../src/contracts.ts";
 import { register as registerTasks } from "../../../src/tasks/index.ts";
-import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-support.ts";
+import { readSession, runHeadless, spyStreams } from "./transcript-audit-support.ts";
 
 test("tasks startup root-creation failure warns parent in TUI/RPC, stays silent in print/JSON and child sessions", async ({
 	onTestFinished,
@@ -19,7 +19,7 @@ test("tasks startup root-creation failure warns parent in TUI/RPC, stays silent 
 	const blocked = join(root, "not-a-dir");
 	writeFileSync(blocked, "blocker");
 	const manager = SessionManager.create(root, join(root, "sessions"));
-	const streams = captureStreams();
+	const streams = spyStreams();
 	const host = await createInteractiveHarness({
 		cwd: root,
 		sessionManager: manager,
@@ -29,7 +29,8 @@ test("tasks startup root-creation failure warns parent in TUI/RPC, stays silent 
 		await host.settle();
 		expect(host.viewport().join("\n")).toContain("tasks: cannot create");
 		expect(streams.stderr).toBe("");
-		expect(readSessionFile(manager)).not.toContain("tasks: cannot create");
+		const file = manager.getSessionFile();
+		expect(file && existsSync(file) ? readSession(manager) : "").not.toContain("tasks: cannot create");
 	} finally {
 		streams.restore();
 		await host.dispose();
@@ -58,12 +59,13 @@ test("tasks startup root-creation failure warns parent in TUI/RPC, stays silent 
 		const hRoot = makeTestTempDir(`transcript-k2-tasks-init-${mode}-`, onTestFinished);
 		const hBlocked = join(hRoot, "not-a-dir");
 		writeFileSync(hBlocked, "blocker");
-		const obs = await runHeadlessMode({
+		const obsResult = await runHeadless(mode, {
 			root: hRoot,
-			mode,
-			extensionFactories: [(pi) => registerTasks(pi, { monitorRoot: hBlocked })],
+			factories: [(pi) => registerTasks(pi, { monitorRoot: hBlocked })],
 			commands: ["synthetic-question"],
 		});
+		expect(obsResult.code).toBe(0);
+		const obs = { ...obsResult, outgoing: obsResult.requests };
 		expect(obs.stdout).not.toContain("tasks: cannot create");
 		expect(obs.stderr).toBe("");
 	}
@@ -106,7 +108,7 @@ test("tasks tools bash, manage_task, and schedule execute, persist schedule stat
 }) => {
 	const root = makeTestTempDir("transcript-k2-tasks-tools-", onTestFinished);
 	const manager = SessionManager.create(root, join(root, "sessions"));
-	const streams = captureStreams();
+	const streams = spyStreams();
 	const host = await createInteractiveHarness({
 		cwd: root,
 		sessionManager: manager,
@@ -129,7 +131,7 @@ test("tasks tools bash, manage_task, and schedule execute, persist schedule stat
 		expect(afterToolsContext).toContain("synthetic-bash-out");
 		expect(afterToolsContext).toContain('No task \\"missing-task\\"');
 		expect(afterToolsContext).toContain("Scheduled ");
-		const jsonl = readSessionFile(manager);
+		const jsonl = readSession(manager);
 		expect(jsonl).toContain("synthetic-bash-out");
 		expect(jsonl).toContain("session-kit:schedules:v1");
 		expect(jsonl).toContain("synthetic-sched-prompt");
@@ -194,7 +196,8 @@ test("/tasks and /tasks stop route through inspector claim, notify fallback, chi
 		claimNext = true;
 		await host.harness.session.prompt("/tasks");
 		expect(claimedTarget).toBe("tasks");
-		expect(readSessionFile(manager)).not.toContain("No tasks.");
+		const file = manager.getSessionFile();
+		expect(file && existsSync(file) ? readSession(manager) : "").not.toContain("No tasks.");
 	} finally {
 		await host.dispose();
 	}
@@ -219,12 +222,13 @@ test("/tasks and /tasks stop route through inspector claim, notify fallback, chi
 	// 3. Print and JSON modes silently drop /tasks notify (no customType passed to report())
 	for (const mode of ["text", "json"] as const) {
 		const hRoot = makeTestTempDir(`transcript-k2-tasks-cmd-${mode}-`, onTestFinished);
-		const obs = await runHeadlessMode({
+		const obsResult = await runHeadless(mode, {
 			root: hRoot,
-			mode,
-			extensionFactories: [(pi) => registerTasks(pi, { monitorRoot: join(hRoot, "monitor") })],
+			factories: [(pi) => registerTasks(pi, { monitorRoot: join(hRoot, "monitor") })],
 			commands: ["/tasks", "/tasks stop", "synthetic-question"],
 		});
+		expect(obsResult.code).toBe(0);
+		const obs = { ...obsResult, outgoing: obsResult.requests };
 		expect(obs.stdout).not.toContain("No tasks.");
 		expect(obs.stdout).not.toContain("usage: /tasks stop <id>");
 		expect(obs.stderr).toBe("");
@@ -252,7 +256,8 @@ test("/tasks and /tasks stop route through inspector claim, notify fallback, chi
 			},
 		]);
 		expect(out.stderr).toBe("");
-		expect(readSessionFile(rpcManager)).not.toContain("No tasks.");
+		const file = rpcManager.getSessionFile();
+		expect(file && existsSync(file) ? readSession(rpcManager) : "").not.toContain("No tasks.");
 	} finally {
 		rpcHarness.cleanup();
 	}

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { captureStream } from "@nredd/pi-test-lib/capture";
@@ -9,7 +10,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
 import { WAKEUP_ENQUEUE_EVENT } from "../../../src/contracts.ts";
 import { register as registerTasks } from "../../../src/tasks/index.ts";
-import { readSessionFile, runHeadlessMode } from "./transcript-audit-support.ts";
+import { readSession, runHeadless } from "./transcript-audit-support.ts";
 
 test("wakeup outbox ignores invalid, wrong-session, and notify-only payloads without transcript or stderr output", async ({
 	onTestFinished,
@@ -82,7 +83,7 @@ test("wakeup outbox ignores invalid, wrong-session, and notify-only payloads wit
 		await host.submit("synthetic-question");
 		expect(acknowledged).toBe(0);
 		expect(errSpy).not.toHaveBeenCalled();
-		const jsonl = readSessionFile(manager);
+		const jsonl = readSession(manager);
 		expect(jsonl).not.toContain("wrong-body");
 		expect(jsonl).not.toContain("notify-only-body");
 		expect(outgoing).not.toContain("wrong-body");
@@ -139,7 +140,8 @@ test("wakeup outbox logs to stderr on child-denied delivery, unbind with queued 
 		expect(childAck).toBe(true);
 		expect(childErrors.join("\n")).toContain("wakeup delivery session unavailable");
 		expect(childErrors.join("\n")).toContain("child-denied-body");
-		expect(readSessionFile(childManager)).not.toContain("child-denied-body");
+		const file = childManager.getSessionFile();
+		expect(file && existsSync(file) ? readSession(childManager) : "").not.toContain("child-denied-body");
 	} finally {
 		await childHost.dispose();
 	}
@@ -187,7 +189,8 @@ test("wakeup outbox logs to stderr on child-denied delivery, unbind with queued 
 		await errHost.settle();
 		expect(errLogs.join("\n")).toContain("delivery uncertain: Error: synthetic-send-boom");
 		expect(errLogs.join("\n")).toContain("boom-body");
-		expect(readSessionFile(errManager)).not.toContain("boom-body");
+		const file = errManager.getSessionFile();
+		expect(file && existsSync(file) ? readSession(errManager) : "").not.toContain("boom-body");
 	} finally {
 		await errHost.dispose();
 	}
@@ -230,7 +233,8 @@ test("wakeup outbox logs to stderr on child-denied delivery, unbind with queued 
 		await unbindHost.harness.session.reload();
 		expect(unbindLogs.join("\n")).toContain("session closed or replaced");
 		expect(unbindLogs.join("\n")).toContain("unbind-pending-body");
-		expect(readSessionFile(unbindManager)).not.toContain("unbind-pending-body");
+		const file = unbindManager.getSessionFile();
+		expect(file && existsSync(file) ? readSession(unbindManager) : "").not.toContain("unbind-pending-body");
 	} finally {
 		errSpy.mockRestore();
 		await unbindHost.dispose();
@@ -296,7 +300,7 @@ test("streaming TUI holds mid-turn wakeup until turn boundary and delivers it as
 		expect(firstRequest).not.toContain("stream-wakeup-body");
 		expect(secondRequest).toContain("stream-wakeup-body");
 		expect(host.viewport().join("\n")).toContain("stream-sender");
-		expect(readSessionFile(manager)).toContain("stream-wakeup-body");
+		expect(readSession(manager)).toContain("stream-wakeup-body");
 	} finally {
 		release.resolve();
 		await host.dispose();
@@ -306,10 +310,9 @@ test("streaming TUI holds mid-turn wakeup until turn boundary and delivers it as
 test("wakeup outbox delivers in print text, JSON, and RPC modes", async ({ onTestFinished }) => {
 	// Print text mode
 	const printRoot = makeTestTempDir("transcript-k2-wake-print-", onTestFinished);
-	const printObs = await runHeadlessMode({
+	const printObsResult = await runHeadless("text", {
 		root: printRoot,
-		mode: "text",
-		extensionFactories: [
+		factories: [
 			(pi) => registerTasks(pi, { monitorRoot: join(printRoot, "monitor"), coalesceMs: 0 }),
 			(pi) =>
 				pi.registerCommand("wake", {
@@ -333,6 +336,8 @@ test("wakeup outbox delivers in print text, JSON, and RPC modes", async ({ onTes
 		],
 		commands: ["/wake"],
 	});
+	expect(printObsResult.code).toBe(0);
+	const printObs = { ...printObsResult, outgoing: printObsResult.requests };
 	expect(printObs.stdout).toContain("synthetic-answer");
 	expect(printObs.stdout).not.toContain("print-wakeup-body");
 	expect(printObs.stderr).toBe("");
@@ -341,10 +346,9 @@ test("wakeup outbox delivers in print text, JSON, and RPC modes", async ({ onTes
 
 	// JSON mode
 	const jsonRoot = makeTestTempDir("transcript-k2-wake-json-", onTestFinished);
-	const jsonObs = await runHeadlessMode({
+	const jsonObsResult = await runHeadless("json", {
 		root: jsonRoot,
-		mode: "json",
-		extensionFactories: [
+		factories: [
 			(pi) => registerTasks(pi, { monitorRoot: join(jsonRoot, "monitor"), coalesceMs: 0 }),
 			(pi) =>
 				pi.registerCommand("wake", {
@@ -368,6 +372,8 @@ test("wakeup outbox delivers in print text, JSON, and RPC modes", async ({ onTes
 		],
 		commands: ["/wake"],
 	});
+	expect(jsonObsResult.code).toBe(0);
+	const jsonObs = { ...jsonObsResult, outgoing: jsonObsResult.requests };
 	expect(jsonObs.stdout).toContain("session-kit:wakeup");
 	expect(jsonObs.stdout).toContain("json-wakeup-body");
 	expect(jsonObs.stderr).toBe("");
@@ -418,7 +424,7 @@ test("wakeup outbox delivers in print text, JSON, and RPC modes", async ({ onTes
 		expect(out.stdout).toContain("session-kit:wakeup");
 		expect(out.stdout).toContain("rpc-wakeup-body");
 		expect(out.stderr).toBe("");
-		expect(readSessionFile(rpcManager)).toContain("rpc-wakeup-body");
+		expect(readSession(rpcManager)).toContain("rpc-wakeup-body");
 		expect(rpcOutgoing).toContain("rpc-wakeup-body");
 	} finally {
 		harness.cleanup();

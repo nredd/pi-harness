@@ -53,7 +53,9 @@ function describeRejected(value: unknown): string {
 			? n.kind
 			: "<invalid>";
 	const timestamp = isValidTimestamp(n.timestamp) ? String(n.timestamp) : "<invalid>";
-	return `sender=${field(n.senderId)} kind=${kind} session=${field(n.sessionId)} timestamp=${timestamp}\n${field(n.content)}`;
+	const priority =
+		n.priority === undefined ? "normal" : n.priority === "normal" || n.priority === "high" ? n.priority : "<invalid>";
+	return `sender=${field(n.senderId)} kind=${kind} priority=${priority} session=${field(n.sessionId)} timestamp=${timestamp}\n${field(n.content)}`;
 }
 
 /** Format one or more coalesced wakeup notices into a structured `[Message]` block. */
@@ -76,6 +78,7 @@ function isWakeupNotice(value: unknown): value is WakeupNotice {
 		typeof n.senderId === "string" &&
 		typeof n.content === "string" &&
 		isValidTimestamp(n.timestamp) &&
+		(n.priority === undefined || n.priority === "normal" || n.priority === "high") &&
 		(n.kind === "command" || n.kind === "monitor" || n.kind === "schedule" || n.kind === "subagent")
 	);
 }
@@ -166,6 +169,12 @@ export class WakeupOutbox {
 			);
 			return;
 		}
+		if (!isWakeupNotice(notice)) {
+			this.emitDiagnostic(
+				`pi-session-kit: wakeup notice rejected (malformed); notice follows:\n${describeRejected(notice)}`,
+			);
+			return;
+		}
 		this.onNotice?.(notice);
 		this.queue.push(notice);
 		if (this.inTurn) return;
@@ -209,12 +218,20 @@ export class WakeupOutbox {
 			);
 		} catch (error) {
 			// A throwing transport may have accepted the message before throwing: do not retry blindly.
-			this.reportUndelivered(batch, `delivery uncertain: ${String(error)}`);
+			let detail: string;
+			try {
+				detail = String(error);
+			} catch {
+				detail = "<unprintable>";
+			}
+			this.reportUndelivered(batch, `delivery uncertain: ${detail}`);
 		}
 	}
 
 	private reportUndelivered(batch: readonly WakeupNotice[], reason: string): void {
-		this.emitDiagnostic(`pi-session-kit: wakeup delivery ${reason}; notices follow:\n${formatWakeupBatch(batch)}`);
+		this.emitDiagnostic(
+			`pi-session-kit: wakeup delivery ${reason}; notices follow:\n${batch.map(describeRejected).join("\n\n")}`,
+		);
 	}
 
 	private emitDiagnostic(message: string): void {

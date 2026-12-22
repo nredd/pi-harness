@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { deferred } from "@nredd/pi-test-lib/deferred";
@@ -7,7 +8,7 @@ import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import { registerMon } from "../../../src/mon/index.ts";
-import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-support.ts";
+import { readSession, runHeadless, spyStreams } from "./transcript-audit-support.ts";
 
 const WARNING = "/mon requires an interactive terminal";
 const RETRY_NOTICE = "Sampling stopped. Close and reopen to retry.";
@@ -15,10 +16,9 @@ const RETRY_NOTICE = "Sampling stopped. Close and reopen to retry.";
 test("mon in print text mode silently drops the warning notify without calling sampler", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-k2-mon-print-", onTestFinished);
 	let created = 0;
-	const obs = await runHeadlessMode({
+	const obsResult = await runHeadless("text", {
 		root,
-		mode: "text",
-		extensionFactories: [
+		factories: [
 			(pi) =>
 				registerMon(pi, {
 					createSource: () => {
@@ -34,6 +34,8 @@ test("mon in print text mode silently drops the warning notify without calling s
 		],
 		commands: ["/mon", "synthetic-question"],
 	});
+	expect(obsResult.code).toBe(0);
+	const obs = { ...obsResult, outgoing: obsResult.requests };
 	expect(created).toBe(0);
 	expect(obs.stdout).not.toContain(WARNING);
 	expect(obs.stdout).toContain("synthetic-answer");
@@ -45,10 +47,9 @@ test("mon in print text mode silently drops the warning notify without calling s
 test("mon in JSON mode silently drops the warning notify without calling sampler", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-k2-mon-json-", onTestFinished);
 	let created = 0;
-	const obs = await runHeadlessMode({
+	const obsResult = await runHeadless("json", {
 		root,
-		mode: "json",
-		extensionFactories: [
+		factories: [
 			(pi) =>
 				registerMon(pi, {
 					createSource: () => {
@@ -64,6 +65,8 @@ test("mon in JSON mode silently drops the warning notify without calling sampler
 		],
 		commands: ["/mon", "synthetic-question"],
 	});
+	expect(obsResult.code).toBe(0);
+	const obs = { ...obsResult, outgoing: obsResult.requests };
 	expect(created).toBe(0);
 	expect(obs.stdout).not.toContain(WARNING);
 	expect(obs.stderr).toBe("");
@@ -124,7 +127,7 @@ test("mon in RPC mode emits extension_ui_request notify warning and keeps sessio
 			),
 		).toBe(true);
 		expect(out.stderr).toBe("");
-		expect(readSessionFile(manager)).not.toContain(WARNING);
+		expect(readSession(manager)).not.toContain(WARNING);
 		expect(outgoing).not.toContain(WARNING);
 	} finally {
 		harness.cleanup();
@@ -138,7 +141,7 @@ test("mon collector rejection converts to stale retry notice, disposes source, a
 	const manager = SessionManager.create(root, join(root, "sessions"));
 	const disposed = deferred();
 	let disposeCount = 0;
-	const streams = captureStreams();
+	const streams = spyStreams();
 	const host = await createInteractiveHarness({
 		cwd: root,
 		sessionManager: manager,
@@ -174,8 +177,8 @@ test("mon collector rejection converts to stale retry notice, disposes source, a
 		]);
 		await host.submit("synthetic-question");
 		expect(streams.stderr).toBe("");
-		expect(readSessionFile(manager)).not.toContain("synthetic-collector-boom");
-		expect(readSessionFile(manager)).not.toContain(RETRY_NOTICE);
+		expect(readSession(manager)).not.toContain("synthetic-collector-boom");
+		expect(readSession(manager)).not.toContain(RETRY_NOTICE);
 		expect(outgoing).not.toContain("synthetic-collector-boom");
 		expect(outgoing).not.toContain(RETRY_NOTICE);
 		await host.harness.session.reload();
@@ -193,7 +196,7 @@ test("mon lifecycle reset on session_shutdown closes active overlay and disposes
 	const manager = SessionManager.create(root, join(root, "sessions"));
 	const mounted = deferred();
 	let disposeCount = 0;
-	const streams = captureStreams();
+	const streams = spyStreams();
 	const host = await createInteractiveHarness({
 		cwd: root,
 		sessionManager: manager,
@@ -239,7 +242,8 @@ test("mon lifecycle reset on session_shutdown closes active overlay and disposes
 		await command;
 		expect(disposeCount).toBe(1);
 		expect(streams.stderr).toBe("");
-		expect(readSessionFile(manager)).not.toContain("syntheticreset");
+		const file = manager.getSessionFile();
+		expect(file && existsSync(file) ? readSession(manager) : "").not.toContain("syntheticreset");
 	} finally {
 		streams.restore();
 		await host.dispose();
@@ -312,7 +316,7 @@ test("mon can open and close as an overlay while a streaming TUI turn is in flig
 		await host.submit("synthetic-stream-q2");
 		expect(host.viewport().join("\n")).toContain("synthetic-stream-first");
 		expect(secondRequest).not.toContain("syntheticstreammon");
-		expect(readSessionFile(manager)).not.toContain("syntheticstreammon");
+		expect(readSession(manager)).not.toContain("syntheticstreammon");
 	} finally {
 		release.resolve();
 		await host.dispose();

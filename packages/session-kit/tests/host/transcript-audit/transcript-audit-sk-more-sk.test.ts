@@ -5,14 +5,7 @@ import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import {
-	kitK3 as kit,
-	QUESTION,
-	runHeadlessK3 as runHeadless,
-	runRpcK3 as runRpc,
-	seedUsage,
-	tui,
-} from "./transcript-audit-support.ts";
+import { kit, QUESTION, runHeadless, runRpcK3 as runRpc, seedUsage, tui } from "./transcript-audit-support.ts";
 
 test("sk: other report/say customType caller (/stats) across print, JSON, and RPC with reload", async ({
 	onTestFinished,
@@ -20,13 +13,27 @@ test("sk: other report/say customType caller (/stats) across print, JSON, and RP
 	const root = makeTestTempDir("transcript-sk-more-stats-", onTestFinished);
 	seedUsage(root);
 
-	const printOut = await runHeadless("text", { root, features: ["stats"], commands: ["/stats"] });
+	const printOutResult = await runHeadless("text", {
+		root,
+		factories: [kit(root, ["stats"])],
+		commands: [...["/stats"], QUESTION],
+		sessionDir: "own",
+	});
+	expect(printOutResult.code).toBe(0);
+	const printOut = { ...printOutResult, outgoing: printOutResult.requests.at(-1) ?? "", lines: [] };
 	expect(printOut.stdout).toContain("synthetic-model");
 	expect(printOut.stderr).toBe("");
 	expect(printOut.persisted).not.toContain("synthetic-model");
 	expect(printOut.outgoing).not.toContain("synthetic-model");
 
-	const jsonOut = await runHeadless("json", { root, features: ["stats"], commands: ["/stats"] });
+	const jsonOutResult = await runHeadless("json", {
+		root,
+		factories: [kit(root, ["stats"])],
+		commands: [...["/stats"], QUESTION],
+		sessionDir: "own",
+	});
+	expect(jsonOutResult.code).toBe(0);
+	const jsonOut = { ...jsonOutResult, outgoing: jsonOutResult.requests.at(-1) ?? "", lines: [] };
 	expect(jsonOut.stdout).toContain("session-kit:stats");
 	expect(jsonOut.persisted).toContain("session-kit:stats");
 	expect(jsonOut.outgoing).toContain("synthetic-model");
@@ -74,7 +81,7 @@ test("sk: non-customType report callers (/loop, /goal) across TUI, print, JSON, 
 		cwd: root,
 		sessionManager: manager,
 		extensionFactories: [
-			kit(root, "loop", "inspector"),
+			kit(root, ["loop", "inspector"]),
 			(pi) => {
 				pi.on("session_start", (_event, ctx) => {
 					const custom = ctx.ui.custom.bind(ctx.ui);
@@ -112,7 +119,14 @@ test("sk: non-customType report callers (/loop, /goal) across TUI, print, JSON, 
 
 	// Print text & JSON: notify-only report without customType is silent and absent from session/request.
 	for (const mode of ["text", "json"] as const) {
-		const out = await runHeadless(mode, { root, features: ["loop"], commands: ["/loop"] });
+		const outResult = await runHeadless(mode, {
+			root,
+			factories: [kit(root, ["loop"])],
+			commands: [...["/loop"], QUESTION],
+			sessionDir: "own",
+		});
+		expect(outResult.code).toBe(0);
+		const out = { ...outResult, outgoing: outResult.requests.at(-1) ?? "", lines: [] };
 		expect(out.stdout).not.toContain("no loops");
 		expect(out.stderr).toBe("");
 		expect(out.persisted).not.toContain("no loops");

@@ -212,54 +212,6 @@ export const rpcAgentEnd =
 export const rpcResponse = (id: string) => (o: Readonly<StockRpcOutput>) =>
 	o.lines.some((line) => line.type === "response" && line.id === id);
 
-export const captureStreams = spyStreams;
-
-export function readSessionFile(manager: SessionManager): string {
-	try {
-		return readSession(manager);
-	} catch {
-		return "";
-	}
-}
-
-export interface HeadlessRunOptions {
-	root: string;
-	mode: "text" | "json";
-	extensionFactories: ExtensionFactory[];
-	commands: string[];
-	models?: Array<{ id: string }>;
-	initialActiveToolNames?: string[];
-	setupHarness?: (harness: Harness) => void;
-	sessionDir?: string;
-}
-
-export interface HeadlessObserved {
-	stdout: string;
-	stderr: string;
-	persisted: string;
-	outgoing: string[];
-	sessionName: string | undefined;
-}
-
-export async function runHeadlessMode(options: HeadlessRunOptions): Promise<HeadlessObserved> {
-	const result = await runHeadless(options.mode, {
-		root: options.root,
-		factories: options.extensionFactories,
-		commands: options.commands,
-		models: options.models,
-		initialActiveToolNames: options.initialActiveToolNames,
-		setup: options.setupHarness,
-		sessionDir: options.sessionDir,
-	});
-	if (result.code !== 0) throw new Error(`print mode exited ${result.code}`);
-	return { ...result, outgoing: result.requests };
-}
-
-/** Real session-kit with exactly the audited features on. */
-export function kitK3(root: string, ...on: Feature[]) {
-	return kit(root, on);
-}
-
 export function git(root: string, ...args: string[]): void {
 	execFileSync(
 		"git",
@@ -320,27 +272,6 @@ export interface RunOptions {
 	commands: string[];
 }
 
-/** Stock print / JSON host with the real extension; the question after the commands exposes the next request. */
-export async function runHeadlessK3(
-	mode: "text" | "json",
-	{ root, features, commands }: RunOptions,
-): Promise<Observed> {
-	const result = await runHeadlessMode({
-		root,
-		mode,
-		extensionFactories: [kit(root, features)],
-		commands: [...commands, QUESTION],
-		sessionDir: "own",
-	});
-	return {
-		stdout: result.stdout,
-		stderr: result.stderr,
-		persisted: result.persisted,
-		outgoing: result.outgoing.at(-1) ?? "",
-		lines: [],
-	};
-}
-
 /** Run stock RPC commands followed by a model request, retaining all three evidence channels. */
 export async function runRpcK3(
 	{ root, features, commands }: RunOptions,
@@ -373,7 +304,7 @@ export async function tui(root: string, features: (typeof FEATURES)[number][]) {
 		cwd: root,
 		sessionManager: manager,
 		extensionFactories: [
-			kitK3(root, ...features),
+			kit(root, features),
 			(pi) => {
 				pi.on("session_start", (_event, ctx) => {
 					const custom = ctx.ui.custom.bind(ctx.ui);
