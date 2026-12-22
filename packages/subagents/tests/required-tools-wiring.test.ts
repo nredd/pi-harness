@@ -219,11 +219,38 @@ describe("top-level Agent tool required_tools wiring (#1453)", () => {
 		expect(vi.mocked(resumeAgent).mock.calls[1]?.[2]?.requiredTools).toEqual(["grep"]);
 	});
 
+	it("refuses an evicted session without the writer ownership marker", async () => {
+		hermetic = hermeticDir({ settings: { outputTranscript: false } });
+		const { pi } = bootPi();
+		const sessionFile = join(hermetic.dir, "unclaimed.jsonl");
+		writeFileSync(sessionFile, '{"type":"session"}\n');
+		const manager = new AgentManager();
+		const entry = {
+			id: "evicted-1",
+			type: "Explore",
+			handle: "explore-1",
+			description: "old",
+			sessionFile,
+			completedAt: Date.now(),
+		};
+		manager.rememberTombstone(entry);
+		const result = await launchFor(pi, manager).reopenEvicted(ctx(), entry, "continue");
+		expect(result).toMatchObject({
+			ok: false,
+			failure: { reason: "spawn-failed", message: expect.stringContaining("no writer-claim ownership marker") },
+		});
+		expect(runAgent).not.toHaveBeenCalled();
+		manager.dispose();
+	});
+
 	it("reopenEvicted refuses when requiredTools is missing and keeps the tombstone intact", async () => {
 		hermetic = hermeticDir({ settings: { outputTranscript: false } });
 		const { pi } = bootPi();
 		const sessionFile = join(hermetic.dir, "saved-explore.jsonl");
-		writeFileSync(sessionFile, '{"type":"session"}\n');
+		writeFileSync(
+			sessionFile,
+			'{"type":"session"}\n{"type":"custom","customType":"subagents:writer-claim","data":{"version":1}}\n',
+		);
 		const manager = new AgentManager();
 		const { reopenEvicted } = launchFor(pi, manager);
 
