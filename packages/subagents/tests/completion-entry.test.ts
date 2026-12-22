@@ -578,7 +578,13 @@ describe("completion presentation entry", () => {
 		expect(multiText).toContain("third-failed");
 
 		// The fully presented original delivery is suppressed, but not a later identical one.
-		expect(msgRenderer({ details: persisted[0]!.details }, { expanded: false }, theme)).toBeUndefined();
+		expect(
+			msgRenderer(
+				{ details: { ...persisted[0]!.details, presentationId: persisted[0]!.completionId } },
+				{ expanded: false },
+				theme,
+			),
+		).toBeUndefined();
 		const later = { ...persisted[0]!.details, presentationId: "later-delivery" };
 		expect(msgRenderer({ details: later }, { expanded: false }, theme)?.render(120).join("\n")).toContain(
 			succeededDesc,
