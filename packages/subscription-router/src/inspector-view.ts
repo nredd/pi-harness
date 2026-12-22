@@ -102,7 +102,7 @@ export class InspectorView implements Component {
 					i === this.tab ? this.o.theme.bg("selectedBg", this.o.theme.bold(` ${tab.label} `)) : ` ${tab.label} `,
 				)
 				.join(" ");
-			const visibleTabs = visibleWidth(tabRow) <= inner ? tabRow : `Tab: ${tabs[this.tab]?.label ?? ""}`;
+			const visibleTabs = visibleWidth(tabRow) <= inner ? tabRow : `Tab: ${tabs.map((tab) => tab.label)[this.tab]}`;
 			rows.push(`${prefix}${truncateToWidth(visibleTabs, inner)}`);
 		}
 		for (const line of shown) rows.push(`${prefix}${truncateToWidth(line, inner)}`);

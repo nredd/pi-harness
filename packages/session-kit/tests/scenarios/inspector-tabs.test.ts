@@ -39,6 +39,7 @@ it("switches tab pages and copies the complete unwrapped report", async () => {
 	const narrow = view.render(20).join("\n");
 	expect(narrow).toContain("Tab: Decisions");
 	expect(narrow).toContain("Tab switch");
+	expect(view.render(5).length).toBeGreaterThan(2);
 	view.handleInput("y");
 	await vi.waitFor(() => expect(onCopy).toHaveBeenCalledWith("all pages with absolute resets"));
 	expect(requestRender).toHaveBeenCalled();
