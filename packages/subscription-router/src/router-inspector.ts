@@ -1,5 +1,5 @@
 import { copyToClipboard, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { type InspectorHandle, type InspectorReport, openInspector } from "./inspector-client.ts";
+import { INSPECTOR_TABS_EVENT, type InspectorHandle, type InspectorReport, openInspector } from "./inspector-client.ts";
 import { InspectorView } from "./inspector-view.ts";
 
 const active = new WeakMap<ExtensionAPI, InspectorHandle>();
@@ -16,7 +16,14 @@ export function openRouterInspector(
 	report: InspectorReport,
 ): InspectorHandle | undefined {
 	if (ctx.hasUI && ctx.mode === "tui") active.get(pi)?.close();
-	const shared = openInspector(pi, ctx, report);
+	let tabsSupported = report.tabs === undefined || ctx.mode !== "tui";
+	if (!tabsSupported && ctx.hasUI && ctx.mode === "tui")
+		pi.events.emit(INSPECTOR_TABS_EVENT, {
+			claim: () => {
+				tabsSupported = true;
+			},
+		});
+	const shared = tabsSupported ? openInspector(pi, ctx, report) : undefined;
 	if (shared && ctx.mode === "tui") ctx.ui.setStatus?.("subscription-router-inspector", undefined);
 	if (shared || !ctx.hasUI || ctx.mode !== "tui") return shared;
 	const state = { report: { ...report, copyText: report.copyText ?? report.body } };

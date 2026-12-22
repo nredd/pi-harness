@@ -8,6 +8,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 /** Event name emitted on `pi.events` to request an interactive transient inspector overlay. */
 export const INSPECTOR_OPEN_EVENT = "pi-harness:inspector:v1:open";
+/** Capability probe for optional tabbed inspector reports. */
+export const INSPECTOR_TABS_EVENT = "pi-harness:inspector:v1:tabs";
 
 /** Live handle returned to the emitter by the claiming inspector. */
 export interface InspectorHandle {

@@ -812,7 +812,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				const providers = sessionProviders(ctx, profiles, declarations);
 				const handle =
 					action === "refresh"
-						? openInspector(pi, ctx, { title: "Router refresh", body: "Refreshing usage..." })
+						? openInspector(pi, ctx, { title: "Router refresh", body: "Refreshing usage...", tabs: [] })
 						: undefined;
 				let mountFailed = false;
 				let finalReport: { body: string; level: "info" | "error" } | undefined;

@@ -40,6 +40,7 @@ async function harness(startSession = true, profiles: Profile[] = [], config: Co
 	const tracker = new ProviderDenialLatch();
 	host[SHARED_KEY] = { usage, tracker };
 	const events = new EventEmitter();
+	events.on("pi-harness:inspector:v1:tabs", (payload: { claim: () => void }) => payload.claim());
 	const recording = createRecordingPi({
 		overrides: {
 			registerVirtualModel: vi.fn(),

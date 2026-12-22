@@ -7,6 +7,7 @@
 import { copyToClipboard, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	INSPECTOR_OPEN_EVENT,
+	INSPECTOR_TABS_EVENT,
 	type InspectorHandle,
 	type InspectorOpenPayload,
 	type InspectorReport,
@@ -227,6 +228,17 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 	pi.on("session_shutdown", () => {
 		if (live) closeLive(live, "shutdown");
 		ctx = undefined;
+	});
+	pi.events.on(INSPECTOR_TABS_EVENT, (payload: unknown) => {
+		if (
+			ctx?.hasUI &&
+			ctx.mode === "tui" &&
+			payload &&
+			typeof payload === "object" &&
+			"claim" in payload &&
+			typeof payload.claim === "function"
+		)
+			payload.claim();
 	});
 	pi.events.on(INSPECTOR_OPEN_EVENT, (payload) => {
 		if (isPayload(payload)) open(payload);

@@ -56,6 +56,23 @@ it.each(["close", "replace"])("ignores a mount rejection after %s", async (reaso
 	}
 });
 
+it("does not send tabbed reports to a legacy inspector", async () => {
+	const emit = vi.fn((name: string, payload: { claim?: (handle: unknown) => void }) => {
+		if (name.endsWith(":open")) payload.claim?.({ closed: Promise.resolve(), close: vi.fn(), update: vi.fn() });
+	});
+	const custom = vi.fn(() => Promise.resolve());
+	const ctx = { hasUI: true, mode: "tui", ui: { custom } } as unknown as ExtensionContext;
+	const pi = { events: { emit } } as unknown as ExtensionAPI;
+	const handle = openRouterInspector(pi, ctx, {
+		title: "Report",
+		body: "body",
+		tabs: [{ label: "One", body: "page" }],
+	});
+	await handle?.closed;
+	expect(emit.mock.calls.map(([name]) => name)).toEqual(["pi-harness:inspector:v1:tabs"]);
+	expect(custom).toHaveBeenCalledOnce();
+});
+
 it("clears a prior failure status when a retry mounts", async () => {
 	const setStatus = vi.fn();
 	const ctx = {
