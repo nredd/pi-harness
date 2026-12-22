@@ -128,7 +128,7 @@ export const unitQuote = (value: string): string =>
 		.replaceAll("$", () => "$$")}"`;
 
 /** Private scheduler state only; never follow links or accept shared/non-owner entries. */
-function privateEntry(path: string, directory: boolean): void {
+function privateEntry(path: string, directory: boolean): boolean {
 	try {
 		const info = lstatSync(path);
 		if (
@@ -139,8 +139,10 @@ function privateEntry(path: string, directory: boolean): void {
 		) {
 			throw new Error("Unsafe usage scheduler state");
 		}
+		return true;
 	} catch (error) {
 		if (!hasErrnoCode(error, "ENOENT")) throw error;
+		return false;
 	}
 }
 
@@ -148,34 +150,34 @@ const installedExporter = (home: string): string => join(home, ".local/lib/pi-st
 const statePath = (home: string): string => join(home, ".local/state/pi-usage-sync");
 const configPath = (state: string): string => join(state, "config.json");
 
+function rejectSchedulerSymlink(path: string): void {
+	if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe usage scheduler state");
+}
+
+function checkedStateDirectory(home: string): string {
+	rejectSchedulerSymlink(join(home, ".local"));
+	rejectSchedulerSymlink(join(home, ".local/state"));
+	const state = statePath(home);
+	privateEntry(state, true);
+	return state;
+}
+
 /** Replace the stable exporter copy only for an existing installation; leave scheduler state and jobs alone. */
 export function refreshScheduleExporter(home: string, entrypoint: string): void {
 	const exporter = installedExporter(home);
+	rejectSchedulerSymlink(join(home, ".local"));
+	rejectSchedulerSymlink(dirname(exporter));
 	if (
-		!lstatSync(exporter, { throwIfNoEntry: false }) &&
-		!statSync(configPath(statePath(home)), { throwIfNoEntry: false })?.isFile()
+		!lstatSync(exporter, { throwIfNoEntry: false })?.isFile() &&
+		!privateEntry(configPath(checkedStateDirectory(home)), false)
 	)
 		return;
 	mkdirSync(dirname(exporter), { recursive: true });
-	const temporary = `${exporter}.${randomUUID()}.tmp`;
-	try {
-		copyFileSync(entrypoint, temporary, constants.COPYFILE_EXCL);
-		renameSync(temporary, exporter);
-	} finally {
-		rmSync(temporary, { force: true });
-	}
+	replaceAtomic(exporter, (temporary) => copyFileSync(entrypoint, temporary, constants.COPYFILE_EXCL));
 }
 
 export function scheduleStateDirectory(home: string): string {
-	const state = statePath(home);
-	for (const directory of [join(home, ".local"), join(home, ".local/state")]) {
-		try {
-			if (lstatSync(directory).isSymbolicLink()) throw new Error("Unsafe usage scheduler state");
-		} catch (error) {
-			if (!hasErrnoCode(error, "ENOENT")) throw error;
-		}
-	}
-	privateEntry(state, true);
+	const state = checkedStateDirectory(home);
 	mkdirSync(state, { recursive: true, mode: 0o700 });
 	return state;
 }
@@ -265,14 +267,18 @@ function writeAtomic(path: string, text: string): boolean {
 	} catch (error) {
 		if (!hasErrnoCode(error, "ENOENT")) throw error;
 	}
+	replaceAtomic(path, (temporary) => writeFileSync(temporary, text, { mode: 0o600, flag: "wx" }));
+	return true;
+}
+
+function replaceAtomic(path: string, stage: (temporary: string) => void): void {
 	const temporary = `${path}.${randomUUID()}.tmp`;
 	try {
-		writeFileSync(temporary, text, { mode: 0o600, flag: "wx" });
+		stage(temporary);
 		renameSync(temporary, path);
 	} finally {
 		rmSync(temporary, { force: true });
 	}
-	return true;
 }
 
 function defaultManager(command: string, args: string[]): boolean {

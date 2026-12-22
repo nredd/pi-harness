@@ -51,7 +51,7 @@ make -s -C "$candidate" harness-config AGENT_DIR="$agent" PLAN_ACCESS="$access_f
 ```
 
 After applying the preset, `harness-config` atomically refreshes `~/.local/lib/pi-stats-export.mjs`
-from the checkout if that copy or the usage schedule config already exists. If the build is missing
+from the checkout if a regular exporter file or private schedule config already exists. If the build is missing
 or the copy fails, it warns and keeps the old exporter. It never changes launchd or systemd jobs.
 On a fresh machine, create `~/.local/lib/` and copy `packages/session-kit/dist/pi-stats-export.mjs` there.
 Then run `CHEZMOI_SOURCE_DIR=/path/to/source node ~/.local/lib/pi-stats-export.mjs schedule install`.

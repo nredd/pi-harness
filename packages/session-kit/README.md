@@ -657,8 +657,8 @@ node ARTIFACT schedule status
 node ARTIFACT schedule reset
 ```
 
-`schedule refresh` atomically replaces the stable exporter copy from `ARTIFACT` if the copy or
-scheduler config already exists. It does not install a schedule or write config.
+`schedule refresh` atomically replaces the stable exporter copy from `ARTIFACT` if a regular
+exporter file or private scheduler config already exists. It does not install a schedule or write config.
 
 `--replace-harnesses` publishes this scan as a replacement generation. It bypasses the
 narrower-set, unreadable-history, missing-manifest and later-month safeguards below and unfreezes recovery files,

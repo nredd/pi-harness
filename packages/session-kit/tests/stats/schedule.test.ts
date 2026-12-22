@@ -88,42 +88,74 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-it.each(["fresh", "copy", "schedule", "missing build"])("refreshes only eligible exporters (%s)", async (existing) => {
+const REFRESH_CONFIG = ".local/state/pi-usage-sync/config.json";
+const REFRESH_EXPORTER = ".local/lib/pi-stats-export.mjs";
+
+it.each([
+	{ name: "fresh" },
+	{ name: "existing copy", copy: "old", expected: "built" },
+	{ name: "private config", config: true, expected: "built" },
+	{ name: "missing build", copy: "old", missing: true, error: /ENOENT/, expected: "old" },
+])("refreshes only eligible exporters ($name)", async ({ copy, config, missing, error, expected }) => {
 	const home = join(dir, "home");
 	const artifact = join(dir, "built.mjs");
-	const exporter = join(home, ".local/lib/pi-stats-export.mjs");
-	const config = join(home, ".local/state/pi-usage-sync/config.json");
-	const built = "// new exporter\n";
-	const old = "// old exporter\n";
-	if (existing === "copy" || existing === "missing build") {
+	const exporter = join(home, REFRESH_EXPORTER);
+	const configFile = join(home, REFRESH_CONFIG);
+	if (copy) {
 		mkdirSync(join(exporter, ".."), { recursive: true });
-		writeFileSync(exporter, old);
+		writeFileSync(exporter, copy);
 	}
-	if (existing === "schedule") {
-		mkdirSync(join(config, ".."), { recursive: true });
-		writeFileSync(config, "existing config");
+	if (config) {
+		mkdirSync(join(configFile, ".."), { recursive: true, mode: 0o700 });
+		writeFileSync(configFile, "existing config", { mode: 0o600 });
 	}
-	if (existing !== "missing build") writeFileSync(artifact, built);
+	if (!missing) writeFileSync(artifact, "built");
 	process.argv = ["node", artifact, "schedule", "refresh"];
-	if (existing === "fresh") delete process.argv[1];
+	if (!expected) delete process.argv[1];
 	const manager = vi.fn();
-	if (existing === "missing build") {
-		await expect(main(home, manager)).rejects.toThrow(/ENOENT/);
-	} else {
-		await main(home, manager);
-	}
+	if (error) await expect(main(home, manager)).rejects.toThrow(error);
+	else await main(home, manager);
 	expect(manager).not.toHaveBeenCalled();
-	if (existing === "fresh") {
-		expect(() => lstatSync(home)).toThrow(/ENOENT/);
-		return;
+	if (expected) {
+		expect(readFileSync(exporter, "utf8")).toBe(expected);
+		expect(readdirSync(join(exporter, ".."))).toEqual(["pi-stats-export.mjs"]);
+	} else expect(lstatSync(home, { throwIfNoEntry: false })).toBeUndefined();
+	if (config) expect(readFileSync(configFile, "utf8")).toBe("existing config");
+	else expect(lstatSync(join(home, ".local/state"), { throwIfNoEntry: false })).toBeUndefined();
+	for (const schedulerDir of ["Library", ".config"]) {
+		expect(lstatSync(join(home, schedulerDir), { throwIfNoEntry: false })).toBeUndefined();
 	}
-	expect(readFileSync(exporter, "utf8")).toBe(existing === "missing build" ? old : built);
-	expect(readdirSync(join(exporter, ".."))).toEqual(["pi-stats-export.mjs"]);
-	if (existing === "schedule") expect(readFileSync(config, "utf8")).toBe("existing config");
-	else expect(() => lstatSync(config)).toThrow(/ENOENT/);
-	expect(() => lstatSync(join(home, "Library"))).toThrow(/ENOENT/);
-	expect(() => lstatSync(join(home, ".config"))).toThrow(/ENOENT/);
 });
+
+it.each([
+	{ path: REFRESH_EXPORTER, link: true },
+	{ path: REFRESH_EXPORTER },
+	{ path: REFRESH_CONFIG, link: true, unsafe: true },
+	{ path: REFRESH_CONFIG, mode: 0o644, unsafe: true },
+	{ path: ".local/state/pi-usage-sync", mode: 0o755, unsafe: true },
+	{ path: ".local/state", link: true, unsafe: true },
+	{ path: ".local/lib", link: true, unsafe: true },
+	{ path: ".local", link: true, unsafe: true },
+])(
+	"does not refresh through an ineligible entry ($path, link=$link, mode=$mode)",
+	async ({ path, link, mode, unsafe }) => {
+		const home = join(dir, "home");
+		const artifact = join(dir, "built.mjs");
+		const entry = join(home, path);
+		mkdirSync(join(entry, ".."), { recursive: true, mode: 0o700 });
+		writeFileSync(artifact, "unchanged");
+		if (link) symlinkSync(artifact, entry);
+		else if (path === REFRESH_CONFIG) writeFileSync(entry, "unchanged", { mode });
+		else mkdirSync(entry, { mode });
+		const before = lstatSync(entry);
+		process.argv = ["node", artifact, "schedule", "refresh"];
+		if (unsafe) await expect(main(home)).rejects.toThrow("Unsafe usage scheduler state");
+		else await main(home);
+		expect(lstatSync(entry).ino).toBe(before.ino);
+		expect(readdirSync(join(entry, ".."))).toEqual([entry.split("/").at(-1)]);
+		expect(readFileSync(artifact, "utf8")).toBe("unchanged");
+	},
+);
 
 it("rejects refresh arguments before touching the home directory", async () => {
 	const home = join(dir, "home");
