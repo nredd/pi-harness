@@ -864,7 +864,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	);
 	pi.registerEntryRenderer<CompletionEntryData>(COMPLETION_ENTRY_TYPE, (entry, renderOptions, theme) => {
 		if (!isCompletionEntryData(entry.data)) return undefined;
-		completionRouter.markPresented(entry.data.details);
+		completionRouter.markPresented(entry.data);
 		if (completionRouter.route(entry.data)) return undefined;
 		const view = entry.data.stoppedBy ? { ...entry.data.details, stoppedBy: entry.data.stoppedBy } : entry.data.details;
 		return renderNotification(view, renderOptions.expanded, theme, showCost);
@@ -1013,8 +1013,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			// message paints it, so that message must stay visible.
 			let unrouted = false;
 			const usePresentationEntries = canUseCompletionPresentation();
-			if (usePresentationEntries) {
-				const completionId = `${clock.now()}-${++completionSeq}`;
+			const completionId = usePresentationEntries ? `${clock.now()}-${++completionSeq}` : undefined;
+			if (completionId) {
 				for (const data of completionEntries(
 					completionId,
 					message.details,
@@ -1027,7 +1027,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 					}
 					try {
 						pi.appendEntry<CompletionEntryData>(COMPLETION_ENTRY_TYPE, data);
-						completionRouter.markPresented(data.details);
+						completionRouter.markPresented(data);
 					} catch (err) {
 						presentationFailed = true;
 						emitDiagnostic(
@@ -1042,7 +1042,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 					customType: "subagent-notification",
 					content: message.content,
 					display: !usePresentationEntries || presentationFailed || unrouted,
-					details: message.details,
+					details: completionId ? { ...message.details, presentationId: completionId } : message.details,
 				},
 				{ deliverAs: "steer", triggerTurn: true },
 			);

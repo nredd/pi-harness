@@ -32,6 +32,7 @@ async function boot(
 		onAppendEntry?: (type: string, data: unknown, callIndex: number) => void;
 		/** Render a retained background row per launch before it finishes (default true). */
 		rows?: boolean;
+		rowCount?: number;
 	},
 ) {
 	vi.useFakeTimers();
@@ -100,6 +101,7 @@ async function boot(
 	if (options?.rows !== false) {
 		const theme = { fg: (_c: string, text: string) => text, bold: (text: string) => text };
 		spawned.forEach((result: { details?: { agentId?: string } }, i: number) => {
+			if (i >= (options?.rowCount ?? count)) return;
 			(tool as { renderResult: (...a: unknown[]) => unknown }).renderResult(
 				{
 					content: [{ type: "text", text: "" }],
@@ -575,8 +577,11 @@ describe("completion presentation entry", () => {
 		expect(multiText).toContain(failedDesc);
 		expect(multiText).toContain("third-failed");
 
-		// When all items in a message were already presented, fallback returns undefined.
-		expect(msgRenderer({ details: persisted[0]!.details }, { expanded: false }, theme)).toBeUndefined();
+		// A later standalone delivery with identical metrics must not be suppressed by the first.
+		const later = { ...persisted[0]!.details, presentationId: "later-delivery" };
+		expect(msgRenderer({ details: later }, { expanded: false }, theme)?.render(120).join("\n")).toContain(
+			succeededDesc,
+		);
 
 		// Replay: session_switch clears live state; persisted entry renders first, then message renders only the failed item.
 		await handlers.get("session_tree")?.({}, { hasUI: false, sessionManager: { getBranch: () => [] } });
@@ -587,6 +592,26 @@ describe("completion presentation entry", () => {
 		expect(replayText).not.toContain(succeededDesc);
 		expect(replayText).toContain(failedDesc);
 
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
+	});
+
+	it("does not duplicate routed details in a mixed routed and unrouted batch", async () => {
+		const { pi, handlers, entryRenderers } = await boot(true, 2, { rowCount: 1 });
+		const [sent] = pi.sendMessage.mock.calls[0] as [
+			{ details: NotificationDetails; content: string; display: boolean },
+		];
+		const entry = pi.appendEntry.mock.calls.find(
+			([type]: [string]) => type === COMPLETION_ENTRY_TYPE,
+		)![1] as CompletionEntryData;
+		expect(sent.display).toBe(true);
+		const renderer = pi.registerMessageRenderer.mock.calls.find(
+			([type]: [string]) => type === "subagent-notification",
+		)![1];
+		const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
+		const text = renderer(sent, { expanded: true }, theme).render(120).join("\n") as string;
+		expect(text).not.toContain(entry.details.description);
+		expect(text).toContain(sent.details.others![0]!.description);
+		expect(entryRenderers.get(COMPLETION_ENTRY_TYPE)!({ data: entry }, { expanded: true }, theme)).toBeUndefined();
 		await handlers.get("session_shutdown")?.({ reason: "quit" });
 	});
 
