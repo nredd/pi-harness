@@ -186,6 +186,8 @@ To keep the prefix byte-stable, the extension snapshots the memory context at de
 
 `memory_write` with `target: daily` and `scratchpad` writes do **not** mark dirty — they're high-frequency and the write content is already echoed via tool-call args. The model can always call `memory_read` / `memory_search` for the authoritative latest state.
 
+In `stable` and `refresh` modes the loaded memory block is saved in the session file. `memory_forget` does not rewrite earlier session files, so a forgotten note stays in them.
+
 Set `PI_MEMORY_SNAPSHOT=per-turn` to opt out and restore the old per-turn rebuild behavior, including automatic per-prompt qmd search injection.
 
 #### Where the `per-turn` block goes
