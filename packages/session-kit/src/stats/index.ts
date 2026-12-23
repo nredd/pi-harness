@@ -106,6 +106,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, options: AgentDir
 			if (nothing) {
 				const empty = `/stats: no usage recorded yet\n${coverage}\n${freshness.join("\n")}`;
 				report(pi, ctx, "/stats", [...damage, empty].join("\n"), damage.length > 0 ? "warning" : "info", {
+					tuiFallback: damage.length > 0 ? "notify" : undefined,
 					fallback: [...damage.map((line) => [line, "warning"] as const), [empty, "info"]],
 				});
 				return;
