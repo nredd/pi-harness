@@ -21,11 +21,10 @@ import {
 import { loadStoredOutline, saveStoredOutline } from "../src/outline-store.ts";
 import { changesBetween, renderChanges, stabilizeRefs } from "../src/view.ts";
 import { desktopRoot, installFakeDesktop, lookPayload, wireButton, wireNode } from "./support/fake-desktop.mjs";
-
-type WireNodeLike = ReturnType<typeof wireNode>;
-
 import { outlineNode, outlineOf } from "./support/outline-nodes.mjs";
 import { desktopDetails, observationDetails } from "./support/tool-details.ts";
+
+type WireNodeLike = ReturnType<typeof wireNode>;
 
 vi.mock("../src/cdp.ts", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../src/cdp.ts")>()),

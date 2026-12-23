@@ -145,9 +145,7 @@ The native source is `native/windows/bridge-rs/`. This source change is a siblin
 opt-in WSL transport (#981), not a second transport. It does not enable WSL interop,
 install a helper, change accessibility settings or grant privileges. #673 remains release-gating.
 
-- Protocol `6` (from `5`: native root refs are per window instance and `uiaWaitFor` without a look
-  requires `rootRef`; protocol `5` added the admitted `pid` and `windowId` to `uiaReadText` and
-  `uiaWaitFor`. An older helper or client fails the version check) and architecture `1`. Diagnostics advertise
+- Protocol `7` (from `6`: adds explicit `isPassword` protected-node outline signaling; `6` made native root refs per window instance and required `rootRef` on `uiaWaitFor` without a look; `5` added admitted `pid` and `windowId` to `uiaReadText` and `uiaWaitFor`; older helpers or clients fail the version check) and architecture `1`. Diagnostics advertise
   `capabilities: ["fail-closed-live-target-v1"]`. The coordinated WSL client must require this
   capability before accepting a helper; an owner-pinned SHA alone does not make an older executable safe.
   Native Windows diagnostics also advertise `read-only-session-diagnostics-v1` and return `pid`,
@@ -237,7 +235,8 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   have run, and a forced stop can leave key/button state uncertain. The owner must verify the stopped
   process and input/app state before clearing the retained WSL lease.
 
-Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1`.
+Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
+`read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.
 Before sending `look`, `screenshot`, `focusWindow`, `act`, `actBatch`, or `openBrowserLocation`, a client
 must require both capabilities from the same helper process and attach `args.blockedApps: string[]` with
 its effective Windows executable basenames, including mandatory entries. Missing, empty or malformed lists
