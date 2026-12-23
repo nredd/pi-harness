@@ -33,6 +33,7 @@ export const PROTOCOL_VERSION = 2;
 
 /** Minimal AgentManager interface needed by the spawn/stop/consume RPCs. */
 export interface SpawnCapable {
+	hasRouterPin?: (tier: string) => boolean;
 	spawn(pi: unknown, ctx: unknown, type: string, prompt: string, options: any): string;
 	/** Resolves once the spawned agent is running; rejects on a startup failure. */
 	awaitStartup(id: string): Promise<void>;
@@ -142,6 +143,7 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
 					homeDir: deps.homeDir,
 					agentType: type,
 					paramModel: override,
+					hasRouterPin: manager.hasRouterPin,
 					parentModel: undefined,
 					registry: modelRegistry,
 					cwd: cwd ?? process.cwd(),

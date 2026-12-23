@@ -163,6 +163,42 @@ describe("parkPlan", () => {
 });
 
 describe("admissionOutcome", () => {
+	it.each([
+		[{ success: false }, "no valid admission reply"],
+		[{ success: true, data: { ok: true, resolvedModel: "fixture/model" } }, "admission did not bind the pinned model"],
+		[
+			{ success: true, data: { ok: true, binding: true, resolvedModel: "fixture/other" } },
+			"admission did not bind the pinned model",
+		],
+	])("does not substitute after acknowledgement when the final reply is %j", async (reply, reason) => {
+		const { events } = routerBus(() => "silent");
+		events.on(ADMIT_CHANNEL, (raw) => {
+			const { requestId } = raw as { requestId: string };
+			events.emit(`${ADMIT_CHANNEL}:pin:${requestId}`, { tier: "cheap", model: "fixture/model" });
+			events.emit(`${ADMIT_CHANNEL}:reply:${requestId}`, reply);
+		});
+		await expect(admissionOutcome(events, "router/cheap")).resolves.toEqual({
+			quotaSignal: true,
+			block: { model: "router/cheap", wait: false, refusal: `Pinned tier @cheap -> fixture/model: ${reason}.` },
+		});
+	});
+
+	it.each([
+		undefined,
+		{ tier: 0, model: "fixture/model" },
+		{ tier: "cheap", model: 1 },
+		{ tier: "other", model: "fixture/model" },
+	])("ignores a malformed or mismatched pin acknowledgement (%j)", (ack) => {
+		const { events } = routerBus(() => "silent");
+		const clock = new FakeClock();
+		events.on(ADMIT_CHANNEL, (raw) => {
+			events.emit(`${ADMIT_CHANNEL}:pin:${(raw as { requestId: string }).requestId}`, ack);
+		});
+		const pending = admissionOutcome(events, "router/cheap", { clock });
+		clock.advance(100);
+		return expect(pending).resolves.toEqual({ quotaSignal: false });
+	});
+
 	it("uses the real clock and timeout when only events and a model are given", async () => {
 		const { events } = routerBus(() => ({ ok: true }));
 		expect(await admissionOutcome(events, "anthropic/x")).toEqual({ quotaSignal: true, resolvedModel: undefined });

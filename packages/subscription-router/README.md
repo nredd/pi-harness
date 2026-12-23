@@ -982,7 +982,11 @@ decided by truthiness.
   may park again. No policy borrows another profile's chain, and listing more models of one
   provider creates no capacity.
 - Admission (`router:rpc:admit`) is the same decision for a new session. It is a forecast, not a
-  reservation: a simultaneous fan-out can pass admission on the same cached reading.
+  reservation: a simultaneous fan-out can pass admission on the same cached reading. For a
+  pinned tier, the router emits `router:rpc:admit:pin:<requestId>` with `{ tier, model }` (bare
+  profile name and exact `provider/id`) before any quota refresh. This optional acknowledgement
+  does not grant admission; the final reply still decides. A child that times out after the
+  acknowledgement refuses rather than substituting.
 
 Blocks are per `(provider, family)`: the Anthropic `seven_day_sonnet` window blocks Sonnet and
 leaves Opus eligible. Anthropic reports some model caps only in its `limits` list, e.g. Fable as

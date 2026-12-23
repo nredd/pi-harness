@@ -6,8 +6,11 @@
  * emit `router:rpc:admit` `{ requestId, model, refresh?, portable? }`, reply on
  * `router:rpc:admit:reply:<requestId>` as `{ success, data?: { ok, resolvedModel?, resetAt?, waitMs?, wait? } }` (`resolvedModel` labels the admitted physical model; `waitMs` carries the relative wait budget).
  *
- * Admission fails open. No router installed, a slow router, a malformed reply
- * or a router error all admit the dispatch. Virtual models still route inside
+ * An optional `router:rpc:admit:pin:<requestId>` acknowledgement `{ tier, model }`
+ * names the pin without granting admission. It makes a timeout fail closed.
+ * An acknowledged pin also requires an exact binding in any successful reply.
+ * Without an acknowledgement, no router, a slow router, a malformed reply or
+ * a router error admits the dispatch. Virtual models still route inside
  * the child. Restricted children fall back to the available physical members
  * in preview order. This applies to fresh dispatches, a live-wait fire and a
  * spent-wait revalidation (`floored: false`).
@@ -115,6 +118,7 @@ export function admissionOutcome(
 		const cleanup = () => {
 			timer.cancel();
 			unsubscribe();
+			unsubscribePin();
 			signal?.removeEventListener("abort", abort);
 		};
 		const abort = () => {
@@ -125,6 +129,19 @@ export function admissionOutcome(
 			cleanup();
 			resolve(outcome);
 		};
+		let pin: { tier: string; model: string } | undefined;
+		const unsubscribePin = events.on(`${ADMIT_CHANNEL}:pin:${requestId}`, (raw) => {
+			const ack = raw as { tier?: unknown; model?: unknown } | undefined;
+			if (typeof ack?.tier === "string" && typeof ack.model === "string" && model === `router/${ack.tier}`)
+				pin = { tier: ack.tier, model: ack.model };
+		});
+		const noDecision = (reason: string): TierAdmission =>
+			pin
+				? {
+						quotaSignal: true,
+						block: { model, wait: false, refusal: `Pinned tier @${pin.tier} -> ${pin.model}: ${reason}.` },
+					}
+				: { quotaSignal: false };
 		const unsubscribe = events.on(`${ADMIT_CHANNEL}:reply:${requestId}`, (raw) => {
 			const reply = raw as
 				| {
@@ -141,7 +158,10 @@ export function admissionOutcome(
 						};
 				  }
 				| undefined;
-			if (reply?.success !== true || typeof reply.data?.ok !== "boolean") return finish({ quotaSignal: false });
+			if (reply?.success !== true || typeof reply.data?.ok !== "boolean")
+				return finish(noDecision("no valid admission reply"));
+			if (reply.data.ok && pin && (reply.data.binding !== true || reply.data.resolvedModel !== pin.model))
+				return finish(noDecision("admission did not bind the pinned model"));
 			if (reply.data.ok)
 				return finish({
 					quotaSignal: true,
@@ -165,7 +185,7 @@ export function admissionOutcome(
 				},
 			});
 		});
-		const timer = clock.setTimeout(() => finish({ quotaSignal: false }), effectiveTimeout);
+		const timer = clock.setTimeout(() => finish(noDecision("admission timed out")), effectiveTimeout);
 		signal?.addEventListener("abort", abort, { once: true });
 		events.emit(ADMIT_CHANNEL, { requestId, model, ...(refresh && { refresh }), ...(portable && { portable }) });
 	});

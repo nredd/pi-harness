@@ -174,6 +174,7 @@ import { isScopeModelsEnabled, notifyScopeWarning, setScopeModelsEnabled } from 
 import {
 	admitModelSelection,
 	describeSelection,
+	hasSessionRouterPin,
 	modelIdentityNote,
 	modelSelectionNote,
 	modelShadowNote,
@@ -1748,6 +1749,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 
 	// --- Cross-extension RPC via pi.events ---
 	let currentCtx: ExtensionContext | undefined;
+	manager.hasRouterPin = (tier) => hasSessionRouterPin(currentCtx?.sessionManager, tier);
 	let unwatchFleetSchedules: (() => void) | undefined;
 	let unwatchExternalSteps: (() => void) | undefined;
 	let unwatchExternalTasks: (() => void) | undefined;
@@ -1998,6 +2000,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				getCtx: () => currentCtx,
 				manager: {
 					spawn: spawnTopLevel,
+					hasRouterPin: manager.hasRouterPin,
 					awaitStartup: (id) => manager.awaitStartup(id),
 					resolve: (id) => resolveSessionRef(id, "none"),
 					hasRecord: (id) => manager.getRecord(id) !== undefined,
@@ -3329,6 +3332,7 @@ Terse command-style prompts produce shallow, generic work.
 						agentType: subagentType,
 						definitionModel: customConfig?.model,
 						paramModel: params.model,
+						hasRouterPin: manager.hasRouterPin,
 						parentModel: ctx.model,
 						registry: ctx.modelRegistry,
 						cwd: ctx.cwd,

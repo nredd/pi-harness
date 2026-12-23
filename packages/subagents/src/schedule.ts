@@ -698,6 +698,7 @@ export class SubagentScheduler {
 					agentType: dispatch.type,
 					definitionModel: config?.model,
 					agentLabel: config?.displayName,
+					hasRouterPin: this.manager?.hasRouterPin,
 					paramModel: job.model,
 					parentModel: ctx.model,
 					registry: ctx.modelRegistry,

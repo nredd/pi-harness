@@ -1,5 +1,6 @@
 /** One selection policy for every dispatch, independent of its transport. */
 import type { Api, Model } from "@earendil-works/pi-ai";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	describeModel,
 	describeVirtualModel,
@@ -90,6 +91,8 @@ export interface ModelSelection {
 	/** A prepared binding is resolved with admission before starting the child. */
 	tierBinding?: TierBinding;
 	tierAdmitted?: boolean;
+	/** A literal request promoted to a routed binding only for a session pin. */
+	pinnedLiteral?: boolean;
 	/** Startup-only parent floor if credentials/profile disappear between preflight and admission. */
 	tierParent?: Model<Api>;
 	/** Startup-only enabledModels allowlist carried from preflight into tier admission. */
@@ -152,6 +155,21 @@ export interface ModelSelectionRequest {
 	registry: ModelRegistry;
 	cwd: string;
 	agentLabel?: string;
+	hasRouterPin?: (tier: string) => boolean;
+}
+
+/** Check the owning session's saved pin, never a copied fork entry. */
+export function hasSessionRouterPin(manager: ExtensionContext["sessionManager"] | undefined, tier: string): boolean {
+	const sessionId = manager?.getSessionId?.();
+	if (!sessionId) return false;
+	let pinned = false;
+	for (const entry of manager?.getEntries?.() ?? []) {
+		if (entry.type !== "custom" || entry.customType !== "router:pin") continue;
+		const data = entry.data as { sessionId?: unknown; tier?: unknown; model?: unknown } | undefined;
+		if (data?.sessionId !== sessionId || data.tier !== tier) continue;
+		if (data.model === null || typeof data.model === "string") pinned = data.model !== null;
+	}
+	return pinned;
 }
 
 /** Shared resolution before scope checking; structural validation must not populate live scope caches. */
@@ -163,12 +181,12 @@ function prepareModelSelection(request: ModelSelectionRequest, allowed?: Readonl
 		const legacy = getModelAliases().get(requested.toLowerCase());
 		const binding = modelInputBinding(input, request.agentType);
 		const literalTier = requested.startsWith("router/") ? requested.slice("router/".length) : undefined;
-		const literalModel = literalTier ? exactTierModel(requested, request.registry) : undefined;
-		if (literalTier && (isVirtualModel(literalModel) || hasRouterTier(literalTier))) {
+		if (literalTier && request.hasRouterPin?.(literalTier)) {
 			selection = {
 				...input,
-				model: literalModel,
+				model: exactTierModel(requested, request.registry),
 				outcome: "resolved",
+				pinnedLiteral: true,
 				tierBinding: { kind: "routed", tier: literalTier, profile: requested },
 			};
 		} else if (requested.startsWith("@") || legacy) {
@@ -239,9 +257,7 @@ export function selectModel(request: ModelSelectionRequest): ModelSelection | st
 		cwd: request.cwd,
 		modelRegistry: request.registry,
 		callerSupplied:
-			selection.source === "param" &&
-			(!selection.tierBinding || !!selection.requested?.trim().startsWith("router/")) &&
-			!selection.tier,
+			selection.source === "param" && (!selection.tierBinding || selection.pinnedLiteral === true) && !selection.tier,
 		agentLabel: request.agentLabel ?? request.agentType,
 		modelInput: selection.requested,
 		homeDir: request.homeDir,
@@ -346,18 +362,16 @@ export async function admitModelSelection(
 	selection.tierAdmitted = true;
 	if (selection.tier.kind === "routed" || selection.tier.kind === "static") selection.model = selection.tier.model;
 	if (selection.tier.kind === "exhausted") return selection.tier.block;
-	const literal =
-		selection.requested?.trim() === (selection.tierBinding.kind === "routed" && selection.tierBinding.profile);
 	// The binding is handed to `resolveTier`, so it is never `unmapped` here.
 	if (selection.tier.kind === "unavailable") {
-		if (literal || getModelResolution().onUnavailable === "error")
+		if (selection.pinnedLiteral || getModelResolution().onUnavailable === "error")
 			throw new Error(`Model tier @${selection.tier.tier} is unavailable.`);
 		selection.model = selection.tierParent;
 		selection.outcome = "fallback";
 		selection.fallback = modelFallbackTo(selection.requested ?? `@${selection.tier.tier}`, selection.tierParent);
 		delete selection.tierBinding;
-	} else if (literal && selection.tier.kind === "routed") {
-		// Preserve the existing identity disclosure for unpinned literal models.
+	} else if (selection.pinnedLiteral && selection.tier.kind === "routed") {
+		// The pin was removed after selection; retain ordinary literal identity.
 		delete selection.tier;
 	}
 	delete selection.tierParent;

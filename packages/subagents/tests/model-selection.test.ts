@@ -1,13 +1,21 @@
 /** Selection policy through Pi's real credential-aware registry, never a resolver mock. */
+
+import { EventEmitter } from "node:events";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { ModelRegistry, ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { explainModel, modelConfigurationWarnings } from "../src/model-explanation.ts";
 import { setAgentModels, setModelAliases, setModelScopeProvider } from "../src/model-resolver.ts";
 import { setScopeModelsEnabled } from "../src/model-scope.ts";
-import { admitModelSelection, describeSelection, type ModelSelection, selectModel } from "../src/model-selection.ts";
+import {
+	admitModelSelection,
+	describeSelection,
+	hasSessionRouterPin,
+	type ModelSelection,
+	selectModel,
+} from "../src/model-selection.ts";
 import { setModelTiers, setRouterTiers } from "../src/model-tiers.ts";
 import { loadSettings } from "../src/settings.ts";
 
@@ -66,6 +74,52 @@ function select(definitionModel?: string, paramModel?: string) {
 }
 
 describe("selectModel", () => {
+	it("does not assume a pin without an owning session", () => {
+		expect(hasSessionRouterPin(undefined, "default")).toBe(false);
+	});
+
+	it("ignores invalid pin entries and respects an explicit unpin", () => {
+		const manager = SessionManager.inMemory(dir);
+		const sessionId = manager.getSessionId();
+		manager.appendCustomEntry("router:pin", { sessionId, tier: "default", model: "fixture/chosen" });
+		manager.appendCustomEntry("router:pin", { sessionId, tier: "default", model: 42 });
+		expect(hasSessionRouterPin(manager, "default")).toBe(true);
+		manager.appendCustomEntry("router:pin", { sessionId, tier: "default", model: null });
+		expect(hasSessionRouterPin(manager, "default")).toBe(false);
+	});
+
+	it("keeps ordinary literal identity if a pin is removed before admission", async () => {
+		const selection = selectModel({
+			agentType: "Scout",
+			paramModel: "router/default",
+			parentModel: registry.find("selection-test", "parent"),
+			registry,
+			cwd: dir,
+			hasRouterPin: () => true,
+		});
+		if (typeof selection === "string") throw new Error(selection);
+		expect(selection).toHaveProperty("tierBinding");
+		const bus = new EventEmitter();
+		bus.on("router:rpc:admit", ({ requestId }: { requestId: string }) => {
+			bus.emit(`router:rpc:admit:reply:${requestId}`, { success: true, data: { ok: true } });
+		});
+		await expect(
+			admitModelSelection(selection, registry, {
+				on(channel, handler) {
+					bus.on(channel, handler);
+					return () => {
+						bus.off(channel, handler);
+					};
+				},
+				emit: (channel, data) => {
+					bus.emit(channel, data);
+				},
+			}),
+		).resolves.toBeUndefined();
+		expect(selection.model).toMatchObject({ provider: "router", id: "default" });
+		expect(selection).not.toHaveProperty("tier");
+	});
+
 	it("checks injected-home scope while retaining trusted tier policy", async () => {
 		vi.stubEnv("PI_CODING_AGENT_DIR", "");
 		const homeDir = join(dir, "home");

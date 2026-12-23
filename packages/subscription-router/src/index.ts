@@ -493,7 +493,9 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				}),
 			);
 			// Retain removed pinned tiers as empty previews so dispatch can reach admission.
-			for (const tier of pins.keys()) tiers[tier] ??= [];
+			for (const tier of pins.keys()) {
+				if (!Object.hasOwn(tiers, tier)) Object.defineProperty(tiers, tier, { value: [], enumerable: true });
+			}
 			const serialized = JSON.stringify(tiers);
 			if (forceEmit || serialized !== lastBroadcastTiersJson) {
 				lastBroadcastTiersJson = serialized;
@@ -850,20 +852,17 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					const profile = profileById.get(id);
 					const env = routeEnv(ctx, declarations);
 					const pin = pins.get(id);
-					const pinDetails = pin ? pinRows(id, pin, env) : [];
+					const subagentPin = pin ? { model: pin, details: pinRows(id, pin, env) } : undefined;
+					const pinDetails = subagentPin?.details ?? [];
 					if (!profile) {
-						if (pin && flags.length) {
-							const body = JSON.stringify({ subagentPin: { model: pin, details: pinDetails } }, null, 2);
+						if (subagentPin && flags.length) {
+							const body = JSON.stringify({ subagentPin }, null, 2);
 							deliver({ title: "Router explain", body, copyText: body }, "error");
-						} else explainError(pin ? pinDetails.join("\n") : `subscription-router: unknown profile '${id}'`);
+						} else explainError(subagentPin ? pinDetails.join("\n") : `subscription-router: unknown profile '${id}'`);
 						return;
 					}
 					const evaluation = router.explain(profile, env);
-					const json = JSON.stringify(
-						pin ? { ...evaluation, subagentPin: { model: pin, details: pinDetails } } : evaluation,
-						null,
-						2,
-					);
+					const json = JSON.stringify(subagentPin ? { ...evaluation, subagentPin } : evaluation, null, 2);
 					const body = flags.length
 						? json
 						: `Cached fresh-dispatch forecast router/${id} -> ${evaluation.chosen ?? "exhausted"} (${formatCause(evaluation.cause)})\n${[...pinDetails, json].join("\n")}`;
@@ -1067,6 +1066,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				if (denied) return denied;
 			}
 			if (!ctx) return { ok: true };
+			if (tier !== undefined && pin !== undefined)
+				pi.events.emit(`${RPC_ADMIT}:pin:${params.requestId}`, { tier, model: pin });
 			if (params.refresh === true) {
 				const subOAuth = subscriptionOAuthProviders(ctx.modelRegistry);
 				await Promise.all(

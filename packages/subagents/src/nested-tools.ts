@@ -119,6 +119,7 @@ interface NestedSpawnOptions {
 }
 
 export interface NestedAgentManager extends RefManager {
+	hasRouterPin?: (tier: string) => boolean;
 	/** Optional on hosts without root-scoped discovery; callers fail closed. */
 	readonly roster?: AgentRoster;
 	spawn(pi: ExtensionAPI, ctx: ExtensionContext, type: string, prompt: string, options: NestedSpawnOptions): string;
@@ -424,6 +425,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 				registry: ctx.modelRegistry,
 				cwd: context.configCwd,
 				agentLabel: config?.displayName,
+				hasRouterPin: context.manager.hasRouterPin,
 			});
 			if (typeof selection === "string") return textResult(selection, true);
 			const model = selection.model;

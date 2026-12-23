@@ -240,6 +240,7 @@ export function createWorkflowHost(deps: WorkflowHostOptions): WorkflowHost {
 				registry: ctx.modelRegistry,
 				cwd: ctx.cwd,
 				agentLabel: config?.displayName,
+				hasRouterPin: manager.hasRouterPin,
 			});
 			if (typeof selection === "string") return { ok: false, error: selection };
 			const model = selection.model;

@@ -325,7 +325,7 @@ describe("scheduler branches", () => {
 		const f = setup();
 		const job = f.scheduler.addJob({ ...input, model, quotaParked: true });
 		f.clock.advance(1000);
-		expect(f.handlers.size).toBe(1);
+		expect(f.handlers.size).toBe(2); // admission reply and pin acknowledgement
 		expect(f.clock.pending).toBe(3); // interval, admission timeout, lease renewal
 		f.scheduler.updateJob(job.id, { enabled: false });
 		expect(f.handlers.size).toBe(0);
@@ -517,7 +517,7 @@ describe("scheduler branches", () => {
 		f.scheduler.addJob({ ...input, name: "pending-b", model: "fixture/model", quotaParked: true });
 		f.clock.advance(1000);
 		expect(f.spawn).toHaveBeenCalledTimes(1);
-		expect(f.handlers.size).toBe(2);
+		expect(f.handlers.size).toBe(4); // two listeners per pending admission
 		expect(f.clock.pending).toBe(8); // adds the lease renewal of each of the three claimed fires
 		f.scheduler.stop();
 		expect(f.handlers.size).toBe(0);

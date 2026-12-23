@@ -8,6 +8,7 @@ import {
 	ModelRegistry,
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
+import { deferred } from "@nredd/pi-test-lib/deferred";
 import { toolCalls } from "@nredd/pi-test-lib/faux";
 import { createTestUiContext, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -17,6 +18,8 @@ import { automaticProfiles } from "../../../subscription-router/src/families.ts"
 import { createSubscriptionRouter, type SubscriptionRouterOptions } from "../../../subscription-router/src/index.ts";
 import { Router } from "../../../subscription-router/src/router.ts";
 import { CONSUMER_COLLECTORS, optedIn } from "../../../subscription-router/tests/fixtures/consumer-collectors.ts";
+import { measure } from "../../../subscription-router/tests/fixtures/measured.ts";
+import { realClock } from "../../src/clock.ts";
 import { DEFAULT_AGENTS } from "../../src/default-agents.ts";
 import { explainModel } from "../../src/model-explanation.ts";
 import { setAgentModels } from "../../src/model-resolver.ts";
@@ -63,8 +66,11 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 	}
 
 	/** Exercise the real tier policy with the two local fixture providers. */
-	function router(policy: "wait" | "fail" = "wait", id: "cheap" | "frontier" = "cheap"): ExtensionFactory {
-		const profile = automaticProfiles([]).find((entry) => entry.id === id);
+	function router(
+		policy: "wait" | "fail" = "wait",
+		id: "cheap" | "frontier" | "constructor" = "cheap",
+	): ExtensionFactory {
+		const profile = automaticProfiles([]).find((entry) => entry.id === (id === "constructor" ? "cheap" : id));
 		if (!profile) throw new Error(`Missing automatic ${id} profile`);
 		const options: SubscriptionRouterOptions = {
 			config: {
@@ -72,6 +78,7 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 				profiles: [
 					{
 						...profile,
+						id,
 						chain: CHAIN,
 						exhaustion: { policy },
 					},
@@ -308,7 +315,7 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 		expect(physical.map((provider) => provider.state.callCount)).toEqual([1, 1]);
 	});
 
-	it("refuses a resumed pin whose profile was removed, even with inheritance enabled", async () => {
+	it.each(["cheap", "constructor"] as const)("refuses a resumed pin for the removed profile %s", async (tier) => {
 		stack = await GoalStack.create();
 		configure([], {
 			modelTiers: {},
@@ -316,8 +323,8 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 		});
 		const physical = stack.registerPhysical(CHAIN);
 		const sessionManager = SessionManager.create(stack.home.root, stack.home.root);
-		const owned = await stack.start([await stack.subagents(), router()], { sessionManager });
-		await owned.session.prompt(`/router pin cheap ${ref(1)}`);
+		const owned = await stack.start([await stack.subagents(), router("wait", tier)], { sessionManager });
+		await owned.session.prompt(`/router pin ${tier} ${ref(1)}`);
 		owned.setResponses([fauxAssistantMessage("saved")]);
 		await owned.session.prompt("persist the pin");
 		const file = sessionManager.getSessionFile();
@@ -326,13 +333,13 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 			sessionManager: SessionManager.open(file),
 			useModelRuntimeStream: true,
 		});
-		const refusal = `Pinned tier @cheap -> ${ref(1)}: not in the available chain.`;
-		for (const command of ["/router status", "/router explain cheap --json"]) {
+		const refusal = `Pinned tier @${tier} -> ${ref(1)}: not in the available chain.`;
+		for (const command of ["/router status", `/router explain ${tier} --json`]) {
 			stack.notifications.length = 0;
 			await resumed.session.prompt(command);
 			expect(stack.notifications.join("\n")).toContain(refusal);
 		}
-		for (const model of ["@cheap", "router/cheap"]) {
+		for (const model of [`@${tier}`, `router/${tier}`]) {
 			resumed.setResponses([
 				tool("Agent", { subagent_type: "general-purpose", description: "stale pin", prompt: "answer", model }),
 				fauxAssistantMessage("done"),
@@ -340,6 +347,94 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 			await resumed.session.prompt(`dispatch ${model}`);
 			expect(outcomes(resumed, "Agent").at(-1)?.text).toContain(refusal);
 		}
+		expect(physical.map((provider) => provider.state.callCount)).toEqual([0, 0]);
+	});
+
+	it("keeps an unpinned literal RPC dispatch out of preflight admission", async () => {
+		stack = await GoalStack.create();
+		configure();
+		const physical = stack.registerPhysical(CHAIN);
+		let events!: ExtensionAPI["events"];
+		const admit = vi.fn((raw: unknown) => {
+			const { requestId } = raw as { requestId: string };
+			events.emit(`router:rpc:admit:reply:${requestId}`, { success: true, data: { ok: false, wait: false } });
+		});
+		await stack.start(
+			[
+				await stack.subagents(),
+				(pi) => {
+					events = pi.events;
+					events.on("router:rpc:admit", admit);
+				},
+				router(),
+			],
+			{ useModelRuntimeStream: true },
+		);
+		physical[0]?.setResponses([fauxAssistantMessage("UNPINNED ANSWER")]);
+		const requestId = "unpinned-literal";
+		const reply = new Promise<unknown>((resolve) => events.on(`subagents:rpc:spawn:reply:${requestId}`, resolve));
+		events.emit("subagents:rpc:spawn", {
+			requestId,
+			type: "general-purpose",
+			prompt: "answer",
+			options: { model: "router/cheap" },
+		});
+		expect(await reply).toMatchObject({ success: true });
+		await manager().waitForAll();
+		expect(admit).not.toHaveBeenCalled();
+		expect(physical.map((provider) => provider.state.callCount)).toEqual([1, 0]);
+	});
+
+	it("refuses an acknowledged pin if its quota refresh outlasts admission", async () => {
+		stack = await GoalStack.create();
+		configure();
+		const physical = stack.registerPhysical(CHAIN);
+		measure(CHAIN[1].provider);
+		const h = await stack.start(
+			[
+				await stack.subagents(),
+				(pi) => {
+					// Stall the real router refresh while using the fresh dispatch's short deadline.
+					pi.events.on("router:rpc:admit", (raw) => {
+						(raw as { refresh?: boolean }).refresh = true;
+					});
+				},
+				router(),
+			],
+			{ useModelRuntimeStream: true },
+		);
+		await h.session.prompt(`/router pin cheap ${ref(1)}`);
+		const originalGet = stack.usage.get.bind(stack.usage);
+		const gate = deferred();
+		const entered = deferred();
+		const refresh = vi.spyOn(stack.usage, "get").mockImplementation(async (ctx, provider, options) => {
+			if (provider === CHAIN[1].provider) {
+				entered.resolve();
+				await gate.promise;
+			}
+			return originalGet(ctx, provider, options);
+		});
+		vi.spyOn(realClock, "setTimeout").mockImplementation(stack.clock.setTimeout.bind(stack.clock));
+		h.setResponses([
+			tool("Agent", {
+				subagent_type: "general-purpose",
+				description: "timeout",
+				prompt: "answer",
+				model: "router/cheap",
+				run_in_background: false,
+			}),
+			fauxAssistantMessage("done"),
+		]);
+		try {
+			const pending = h.session.prompt("dispatch the pinned tier");
+			await Promise.race([entered.promise, pending]);
+			stack.clock.advance(100);
+			await pending;
+		} finally {
+			gate.resolve();
+		}
+		expect(refresh.mock.calls.map(([, provider]) => provider)).toContain(CHAIN[1].provider);
+		expect(outcomes(h, "Agent").at(-1)?.text).toContain(`Pinned tier @cheap -> ${ref(1)}: admission timed out.`);
 		expect(physical.map((provider) => provider.state.callCount)).toEqual([0, 0]);
 	});
 

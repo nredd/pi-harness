@@ -750,6 +750,8 @@ export class AgentManager {
 	private worktreeRepos = new Set<string>();
 	/** Per-session dedup set for `scopeWarning` notifications; shared with the extension when wired. */
 	warnedScopeMessages = new Set<string>();
+	/** Check the root session even for nested dispatches. */
+	hasRouterPin?: (tier: string) => boolean;
 
 	private messageObserver(record: AgentRecord): ((message: AssistantMessageInfo) => void) | undefined {
 		const onMessage = this.onMessage;
@@ -958,6 +960,7 @@ export class AgentManager {
 				registry: ctx.modelRegistry,
 				cwd: options.configCwd ?? ctx.cwd,
 				agentLabel: getAgentConfig(type)?.displayName,
+				hasRouterPin: this.hasRouterPin,
 			});
 		if (typeof selection === "string") throw new Error(selection);
 		if (!options.modelSelection) notifyScopeWarning(ctx, selection.scopeWarning, this.warnedScopeMessages);
