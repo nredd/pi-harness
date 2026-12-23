@@ -105,7 +105,7 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetMessageW, GetPropW, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, SetForegroundWindow, SetPropW, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
     EVENT_OBJECT_HIDE, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GWL_EXSTYLE, GW_OWNER, MSG,
     WINEVENT_OUTOFCONTEXT, WS_EX_DLGMODALFRAME,
@@ -383,88 +383,159 @@ unsafe fn get_process_name_by_pid(pid: u32) -> String {
 }
 
 #[cfg(windows)]
-unsafe fn get_window_bounds_json(hwnd: HWND) -> Value {
+unsafe fn get_window_bounds_json(hwnd: HWND) -> Result<Value, ()> {
     let mut rect = RECT::default();
     if GetWindowRect(hwnd, &mut rect).is_err() {
-        return json!({ "x": 0, "y": 0, "width": 0, "height": 0 });
+        return Err(());
     }
-    json!({
+    Ok(json!({
         "x": rect.left,
         "y": rect.top,
         "width": rect.right - rect.left,
         "height": rect.bottom - rect.top,
-    })
+    }))
 }
 
-#[cfg(windows)]
-fn list_windows_impl(
-    store: &mut RefStore,
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq)]
+struct WindowEnumeration {
+    windows: Vec<Value>,
+    complete: bool,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq)]
+enum WindowRead {
+    Entry { value: Value, complete: bool },
+    Closed,
+}
+
+#[cfg(any(windows, test))]
+fn enumerate_windows_with<H: Copy>(
+    hwnds: &[H],
     filter_pid: Option<u64>,
-) -> Result<Value, ProtocolError> {
-    let mut hwnds: Vec<HWND> = Vec::new();
-    unsafe {
-        EnumWindows(
-            Some(enum_windows_proc),
-            LPARAM(&mut hwnds as *mut Vec<HWND> as isize),
-        )
-        .map_err(|e| {
-            ProtocolError::new(format!("EnumWindows failed: {e}"), ErrorCode::InternalError)
-        })?;
-    }
-
-    let foreground = unsafe { GetForegroundWindow() };
-    let mut windows_info = Vec::new();
-
-    for hwnd in hwnds {
-        if !unsafe { IsWindowVisible(hwnd).as_bool() } {
+    mut is_visible: impl FnMut(H) -> bool,
+    mut is_live: impl FnMut(H) -> bool,
+    mut thread_pid: impl FnMut(H) -> Option<u64>,
+    mut read_window: impl FnMut(H, u64, usize) -> WindowRead,
+) -> WindowEnumeration {
+    let mut windows = Vec::new();
+    let mut complete = true;
+    for &hwnd in hwnds {
+        if !is_visible(hwnd) {
             continue;
         }
-
-        let title = unsafe { get_window_title(hwnd) };
-        let mut pid = 0u32;
-        unsafe {
-            GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        }
-
+        let Some(pid) = thread_pid(hwnd) else {
+            // A still-live visible window whose PID could not be read may belong
+            // to the requested PID; only a closed window is safely omitted.
+            if is_live(hwnd) {
+                complete = false;
+            }
+            continue;
+        };
         if let Some(requested_pid) = filter_pid {
-            if u64::from(pid) != requested_pid {
+            if pid != requested_pid {
                 continue;
             }
         }
+        match read_window(hwnd, pid, windows.len()) {
+            WindowRead::Entry {
+                value,
+                complete: entry_complete,
+            } => {
+                if !entry_complete {
+                    complete = false;
+                }
+                windows.push(value);
+            }
+            WindowRead::Closed => {}
+        }
+    }
+    WindowEnumeration { windows, complete }
+}
 
-        let process_name = if pid != 0 {
-            unsafe { get_process_name_by_pid(pid) }
-        } else {
-            String::new()
-        };
-        let bounds = unsafe { get_window_bounds_json(hwnd) };
-        let class_name = unsafe { get_window_class(hwnd) };
-        let (is_browser, browser_family) = classify_browser(&process_name);
-        // A root is bound only to an instance admitted for its listed owner. The ref
-        // is per instance, so a replacement reusing this HWND gets a new ref.
-        let (bound, generation) = match admit_window_instance(hwnd.0 as isize) {
-            Some(instance) if instance.pid == u64::from(pid) => (true, instance.token),
-            _ => (false, 0),
-        };
-        let wref = store.insert_window(NativeHandle::new(hwnd.0 as isize), generation);
-        let dpi = unsafe { GetDpiForWindow(hwnd) };
-        let scale_factor = if dpi > 0 { f64::from(dpi) / 96.0 } else { 1.0 };
-        let owner = unsafe { GetWindow(hwnd, GW_OWNER).ok() };
-        let is_minimized = unsafe { IsIconic(hwnd).as_bool() };
-        let kind = if class_name == "#32768" {
-            "menu"
-        } else if class_name == "#32770" {
-            "dialog"
-        } else if owner.map(|hwnd| !hwnd.0.is_null()).unwrap_or(false) {
-            "popover"
-        } else {
-            "window"
-        };
-        let role = if kind == "menu" { "Menu" } else { "Window" };
-        let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
-        let is_modal = class_name == "#32770" || (ex_style & WS_EX_DLGMODALFRAME.0) != 0;
+#[cfg(windows)]
+unsafe fn mark_live_incomplete(hwnd: HWND, entry_complete: &mut bool) -> bool {
+    if !IsWindow(hwnd).as_bool() {
+        return false;
+    }
+    *entry_complete = false;
+    true
+}
 
-        windows_info.push(json!({
+#[cfg(windows)]
+unsafe fn read_listed_window(
+    store: &mut RefStore,
+    hwnd: HWND,
+    pid: u64,
+    z_order: usize,
+    foreground: HWND,
+) -> WindowRead {
+    let mut entry_complete = true;
+    let title = get_window_title(hwnd);
+    let process_name = u32::try_from(pid)
+        .ok()
+        .map(|pid32| get_process_name_by_pid(pid32))
+        .unwrap_or_default();
+    if process_name.is_empty() && !mark_live_incomplete(hwnd, &mut entry_complete) {
+        return WindowRead::Closed;
+    }
+    let bounds = match get_window_bounds_json(hwnd) {
+        Ok(bounds) => bounds,
+        Err(()) => {
+            if !mark_live_incomplete(hwnd, &mut entry_complete) {
+                return WindowRead::Closed;
+            }
+            json!({ "x": 0, "y": 0, "width": 0, "height": 0 })
+        }
+    };
+    let class_name = get_window_class(hwnd);
+    if class_name.is_empty() && !mark_live_incomplete(hwnd, &mut entry_complete) {
+        return WindowRead::Closed;
+    }
+    let (is_browser, browser_family) = classify_browser(&process_name);
+    // A root is bound only to an instance admitted for its listed owner. The ref
+    // is per instance, so a replacement reusing this HWND gets a new ref.
+    let (bound, generation) = match admit_window_instance(hwnd.0 as isize) {
+        Some(instance) if instance.pid == pid => (true, instance.token),
+        Some(_) => {
+            entry_complete = false;
+            (false, 0)
+        }
+        None => {
+            if !mark_live_incomplete(hwnd, &mut entry_complete) {
+                return WindowRead::Closed;
+            }
+            (false, 0)
+        }
+    };
+    let dpi = GetDpiForWindow(hwnd);
+    let scale_factor = if dpi > 0 {
+        f64::from(dpi) / 96.0
+    } else {
+        if !mark_live_incomplete(hwnd, &mut entry_complete) {
+            return WindowRead::Closed;
+        }
+        1.0
+    };
+    let wref = store.insert_window(NativeHandle::new(hwnd.0 as isize), generation);
+    let owner = GetWindow(hwnd, GW_OWNER).ok();
+    let is_minimized = IsIconic(hwnd).as_bool();
+    let kind = if class_name == "#32768" {
+        "menu"
+    } else if class_name == "#32770" {
+        "dialog"
+    } else if owner.map(|hwnd| !hwnd.0.is_null()).unwrap_or(false) {
+        "popover"
+    } else {
+        "window"
+    };
+    let role = if kind == "menu" { "Menu" } else { "Window" };
+    let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+    let is_modal = class_name == "#32770" || (ex_style & WS_EX_DLGMODALFRAME.0) != 0;
+
+    WindowRead::Entry {
+        value: json!({
             "kind": kind,
             "rootRef": wref.to_string(),
             "windowRef": wref.to_string(),
@@ -476,7 +547,7 @@ fn list_windows_impl(
             "processName": process_name,
             "role": role,
             "subrole": class_name,
-            "zOrder": windows_info.len(),
+            "zOrder": z_order,
             "framePoints": bounds,
             "bounds": bounds,
             "scaleFactor": scale_factor,
@@ -489,19 +560,55 @@ fn list_windows_impl(
             "isBrowser": is_browser,
             "browserFamily": browser_family,
             "instanceUnavailable": !bound,
-        }));
+        }),
+        complete: entry_complete,
+    }
+}
+
+#[cfg(windows)]
+fn list_windows_impl(
+    store: &mut RefStore,
+    filter_pid: Option<u64>,
+) -> Result<Value, ProtocolError> {
+    let mut hwnds: Vec<HWND> = Vec::new();
+    // SAFETY: EnumWindows borrows the Vec pointer synchronously for this call only.
+    unsafe {
+        EnumWindows(
+            Some(enum_windows_proc),
+            LPARAM(&mut hwnds as *mut Vec<HWND> as isize),
+        )
+        .map_err(|e| {
+            ProtocolError::new(format!("EnumWindows failed: {e}"), ErrorCode::InternalError)
+        })?;
     }
 
-    Ok(window_list_response(windows_info))
+    // SAFETY: GetForegroundWindow takes no pointers and returns a borrowed HWND.
+    let foreground = unsafe { GetForegroundWindow() };
+    let enumeration = enumerate_windows_with(
+        &hwnds,
+        filter_pid,
+        // SAFETY: hwnds came from EnumWindows; IsWindowVisible/IsWindow accept arbitrary HWNDs safely.
+        |hwnd| unsafe { IsWindowVisible(hwnd).as_bool() },
+        |hwnd| unsafe { IsWindow(hwnd).as_bool() },
+        |hwnd| owner_pid(hwnd.0 as isize),
+        // SAFETY: enumerated HWND read synchronously inside this helper thread.
+        |hwnd, pid, z_order| unsafe { read_listed_window(store, hwnd, pid, z_order, foreground) },
+    );
+
+    Ok(window_list_response(
+        enumeration.windows,
+        enumeration.complete,
+    ))
 }
 
 /// Serialize an enumeration without requiring an interactive desktop in tests.
 #[cfg(any(windows, test))]
-fn window_list_response(windows_info: Vec<Value>) -> Value {
+fn window_list_response(windows_info: Vec<Value>, complete: bool) -> Value {
     json!({
         "stateId": StateId::fresh("w"),
         "windows": windows_info,
         "roots": windows_info,
+        "complete": complete,
     })
 }
 
@@ -1391,18 +1498,21 @@ mod unit_tests {
     fn test_list_windows_response_preserves_the_enumerated_roots() {
         // Synthetic metadata, not enumeration of the CI worker's desktop.
         let windows = vec![json!({"ref":"@w1", "windowId":42, "title":"Fixture"})];
-        let response = window_list_response(windows.clone());
+        let response = window_list_response(windows.clone(), true);
         assert_eq!(response["windows"], json!(windows));
         assert_eq!(response["roots"], response["windows"]);
+        assert_eq!(response["complete"], json!(true));
         assert!(response["stateId"].as_str().unwrap().starts_with("w-"));
+        let incomplete = window_list_response(windows, false);
+        assert_eq!(incomplete["complete"], json!(false));
     }
 
     // -- Window refs and state IDs are fresh (Windows-only) -----------------
 
     #[test]
     fn test_list_windows_produces_unique_state_ids() {
-        let result_a = window_list_response(vec![]);
-        let result_b = window_list_response(vec![]);
+        let result_a = window_list_response(vec![], true);
+        let result_b = window_list_response(vec![], true);
 
         let id_a = result_a["stateId"].as_str().unwrap().to_owned();
         let id_b = result_b["stateId"].as_str().unwrap().to_owned();
@@ -1416,7 +1526,7 @@ mod unit_tests {
     fn test_list_windows_window_ref_prefix() {
         let mut store = RefStore::new();
         let reference = store.insert_window(crate::refs::NativeHandle::new(42), 0);
-        let result = window_list_response(vec![json!({"ref":reference.to_string()})]);
+        let result = window_list_response(vec![json!({"ref":reference.to_string()})], true);
         if let Some(windows) = result["windows"].as_array() {
             for w in windows {
                 let wref = w["ref"].as_str().unwrap();
@@ -1752,5 +1862,64 @@ mod unit_tests {
         )
         .unwrap();
         assert!(raised);
+    }
+
+    #[test]
+    fn window_enumeration_reports_incomplete_live_reads_and_preserves_pid_isolation() {
+        // 1: visible, live, PID 7, complete
+        // 2: invisible (skipped cleanly)
+        // 3: visible, live, unreadable PID (taints both unfiltered and PID-scoped listings)
+        // 4: visible, destroyed, unreadable PID (closed mid-scan, stays complete)
+        // 5: visible, live, PID 8, incomplete per-window read (ignored when scoped to PID 7)
+        // 6: visible, live, PID 7, closed mid-read
+        let hwnds = [1isize, 2, 3, 4, 5, 6];
+        let run = |filter_pid: Option<u64>, skip_unreadable_pid: bool| {
+            let active: Vec<isize> = hwnds
+                .iter()
+                .copied()
+                .filter(|&h| !(skip_unreadable_pid && h == 3))
+                .collect();
+            enumerate_windows_with(
+                &active,
+                filter_pid,
+                |h| h != 2,
+                |h| h != 4,
+                |h| match h {
+                    1 | 6 => Some(7),
+                    5 => Some(8),
+                    _ => None,
+                },
+                |h, pid, z_order| match h {
+                    1 => WindowRead::Entry {
+                        value: json!({ "windowId": h, "pid": pid, "zOrder": z_order }),
+                        complete: true,
+                    },
+                    5 => WindowRead::Entry {
+                        value: json!({ "windowId": h, "pid": pid, "zOrder": z_order }),
+                        complete: false,
+                    },
+                    other => {
+                        assert_eq!(other, 6);
+                        WindowRead::Closed
+                    }
+                },
+            )
+        };
+
+        // Unreadable PID on live hwnd 3 marks PID-7 listing incomplete.
+        let tainted_pid7 = run(Some(7), false);
+        assert!(!tainted_pid7.complete);
+        assert_eq!(tainted_pid7.windows.len(), 1);
+        assert_eq!(tainted_pid7.windows[0]["windowId"], 1);
+
+        // Once hwnd 3 is absent, PID-8's per-window failure does not taint PID-7.
+        let clean_pid7 = run(Some(7), true);
+        assert!(clean_pid7.complete);
+        assert_eq!(clean_pid7.windows.len(), 1);
+
+        // Unfiltered listing still sees PID-8's incomplete per-window read.
+        let unfiltered = run(None, true);
+        assert!(!unfiltered.complete);
+        assert_eq!(unfiltered.windows.len(), 2);
     }
 }

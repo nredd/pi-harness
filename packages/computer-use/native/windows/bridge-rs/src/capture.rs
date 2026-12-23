@@ -39,7 +39,8 @@ use serde_json::json;
 ///   Also receives inserted element refs when `include_elements` is true.
 /// * `target_ref` - Reference to the window to capture.
 /// * `include_elements` - When true, also extracts UIA elements and includes
-///   them in the response as an `axTargets` array.
+///   `axComplete` (whether extraction finished without truncation or COM errors)
+///   and `axTargets` (when elements were found) in the response.
 /// * `expected_instance` - Admitted window instance recorded during root discovery;
 ///   revalidated before baseline render, before and after foreground raise, and around
 ///   every completed render and UIA read.
@@ -53,11 +54,12 @@ use serde_json::json;
 ///   "target": "@w1",
 ///   "capture": { ... },
 ///   "warnings": [],
+///   "axComplete": true,
 ///   "axTargets": []
 /// }
 /// ```
-/// The `axTargets` field is only present when `include_elements` is true
-/// and at least one element was found.
+/// The `axComplete` field is present whenever `include_elements` is true, and
+/// `axTargets` is present when at least one element was found.
 ///
 /// On non-Windows this always returns `UnsupportedPlatform`.
 pub fn screenshot(
@@ -357,17 +359,20 @@ fn screenshot_impl(
 
             // 5. Optionally extract UIA accessibility elements.
             if include_elements {
-                let elements = crate::uia::live_elements_owned(hwnd.0 as isize, expected_instance)
-                    .map_err(|message| {
-                        if message == crate::window::STALE_INSTANCE {
-                            crate::window::unverified_instance(true)
-                        } else {
-                            ProtocolError::new(message, ErrorCode::CapabilityDeferred)
-                        }
-                    })?;
-                if !elements.is_empty() {
-                    if let Some(obj) = result.as_object_mut() {
-                        obj.insert("axTargets".to_owned(), Value::Array(elements));
+                let extraction =
+                    crate::uia::live_elements_owned(hwnd.0 as isize, expected_instance).map_err(
+                        |message| {
+                            if message == crate::window::STALE_INSTANCE {
+                                crate::window::unverified_instance(true)
+                            } else {
+                                ProtocolError::new(message, ErrorCode::CapabilityDeferred)
+                            }
+                        },
+                    )?;
+                if let Some(obj) = result.as_object_mut() {
+                    obj.insert("axComplete".to_owned(), Value::Bool(extraction.complete));
+                    if !extraction.elements.is_empty() {
+                        obj.insert("axTargets".to_owned(), Value::Array(extraction.elements));
                     }
                 }
             }

@@ -470,8 +470,60 @@ describe("Windows backend", () => {
 		}
 		for (const bad of [undefined, {}, { roots: 0 }]) {
 			fakes.windows.command.mockResolvedValueOnce(bad);
-			assert.deepEqual(await backend.listRoots({}), []);
+			assert.deepEqual(await backend.listRoots({}), Object.assign([], { complete: false }));
 		}
+	});
+
+	test("an authoritative listRoots needs the helper's complete field; a partial listing still resolves roots", async () => {
+		const roots = Array.from({ length: 5 }, (_, index) => ({
+			kind: "window",
+			rootRef: `@w${index}`,
+			title: `Win ${index}`,
+			pid: 42,
+		}));
+		fakes.windows.command.mockResolvedValue({ roots, complete: false });
+		const positive = await backend.listRoots({ pid: 42 });
+		assert.equal(positive.length, 5);
+		assert.equal(positive.complete, false);
+		assert.equal((await backend.listRoots({ pid: 42, title: "win 2" })).complete, false);
+		for (const reply of [{ roots, complete: false }, { roots: [] }, [], { roots: [], complete: "true" }]) {
+			fakes.windows.command.mockResolvedValueOnce(reply);
+			await assert.rejects(backend.listRoots({ pid: 42, authoritative: true }), (error) => {
+				assert.equal(error.code, "inventory_incomplete");
+				assert.match(error.message, /of pid 42 is not known to be complete; its missing roots are unknown, not closed/);
+				return true;
+			});
+		}
+		assert.deepEqual(lastCall(fakes.windows)[1], { pid: 42 }, "the flag never reaches the helper");
+		fakes.windows.command.mockResolvedValueOnce({ roots: [], complete: false });
+		await assert.rejects(
+			backend.listRoots({ authoritative: true }),
+			/The Windows root inventory is not known to be complete/,
+		);
+		fakes.windows.command.mockResolvedValueOnce({ roots: [roots[0]], complete: true });
+		assert.equal((await backend.listRoots({ pid: 42, authoritative: true })).length, 1);
+		fakes.windows.command.mockResolvedValue({ roots: [], complete: true });
+		for (const pid of [undefined, Number.NaN, Number.POSITIVE_INFINITY]) {
+			await backend.listRoots({ pid });
+			assert.deepEqual(lastCall(fakes.windows)[1], {});
+		}
+	});
+
+	test("a gone waitFor reply without the helper's complete field fails closed", async () => {
+		const gone = { pid: 1, rootRef: "@w1", text: "Go", gone: true, timeoutMs: 250 };
+		fakes.windows.command.mockResolvedValueOnce({ found: true, gone: true, nodeCount: 3 });
+		assert.deepEqual(await backend.waitFor(gone), { found: false, incomplete: true, nodeCount: 3 });
+		fakes.windows.command.mockResolvedValueOnce({ found: true, gone: true, complete: "yes", nodeCount: 3 });
+		assert.equal((await backend.waitFor(gone)).incomplete, true);
+		const complete = { found: true, gone: true, complete: true, nodeCount: 3 };
+		fakes.windows.command.mockResolvedValueOnce(complete);
+		assert.deepEqual(await backend.waitFor(gone), complete);
+		const timedOut = { found: false, timedOut: true, complete: false, incomplete: true, nodeCount: 200 };
+		fakes.windows.command.mockResolvedValueOnce(timedOut);
+		assert.deepEqual(await backend.waitFor(gone), timedOut);
+		const present = { found: true, nodeCount: 3 };
+		fakes.windows.command.mockResolvedValueOnce(present);
+		assert.deepEqual(await backend.waitFor({ ...gone, gone: false }), present);
 	});
 
 	test("listApps dedupes by pid and getFrontmost picks the focused root", async () => {
@@ -494,9 +546,27 @@ describe("Windows backend", () => {
 			windowId: 8,
 			rootRef: "r2",
 		});
-		fakes.windows.command.mockResolvedValue([{ pid: 3, appName: "First", title: "x" }]);
+		fakes.windows.command.mockResolvedValue({ roots: [{ pid: 3, appName: "First", title: "x" }], complete: true });
 		assert.equal((await backend.getFrontmost()).appName, "First");
-		for (const roots of [[], [{ title: "no pid" }]]) {
+		// A partial listing still resolves an explicit focused root, but refuses unfocused fallback or empty absence.
+		fakes.windows.command.mockResolvedValueOnce({
+			roots: [{ pid: 1 }, { pid: 2, isFocused: true, appName: "Focused", title: "f" }],
+			complete: false,
+		});
+		assert.equal((await backend.getFrontmost()).pid, 2);
+		for (const partial of [
+			{ roots: [{ pid: 3, appName: "First", title: "x" }], complete: false },
+			{ roots: [{ isFocused: true }], complete: false },
+			{ roots: [], complete: false },
+			[],
+		]) {
+			fakes.windows.command.mockResolvedValueOnce(partial);
+			await assert.rejects(backend.getFrontmost(), { code: "inventory_incomplete" });
+		}
+		for (const roots of [
+			{ roots: [], complete: true },
+			{ roots: [{ title: "no pid" }], complete: true },
+		]) {
 			fakes.windows.command.mockResolvedValue(roots);
 			await rejectsWith(backend.getFrontmost(), /No frontmost window was available\./);
 		}

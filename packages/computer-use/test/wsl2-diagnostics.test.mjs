@@ -1129,10 +1129,12 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 });
 
 test("createWslWindowsBackend recycles clean-idle transports across shutdown while tainted ones stay closed", async () => {
-	const hangFocusSource = fixture.replace(
-		"if (r.cmd === 'hang') return;",
-		"if (r.cmd === 'hang' || r.cmd === 'focusWindow') return;",
-	);
+	const hangFocusSource = fixture
+		.replace("if (r.cmd === 'hang') return;", "if (r.cmd === 'hang' || r.cmd === 'focusWindow') return;")
+		.replace(
+			"if (r.cmd === 'wrongId') reply.id = 'foreign';",
+			"if (r.cmd === 'listRoots') reply.result = { roots: [], complete: true };\n if (r.cmd === 'wrongId') reply.id = 'foreign';",
+		);
 	await withClient(async (_client, config) => {
 		const backend = createWslWindowsBackend(config);
 		try {

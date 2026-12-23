@@ -326,7 +326,9 @@ mod native {
         assert!(validated_bounds(0, None).is_err());
         assert!(validated_bounds(fixture.hwnd, Some(u64::MAX)).is_err());
 
-        let elements = live_elements(fixture.hwnd).expect("read actual UIA provider");
+        let elements = live_elements(fixture.hwnd)
+            .expect("read actual UIA provider")
+            .elements;
         let mut screen_reader_after = windows::Win32::Foundation::BOOL(0);
         unsafe {
             SystemParametersInfoW(

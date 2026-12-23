@@ -699,8 +699,7 @@ text with its `execution` trace. The result is also:
   explicit boolean `false` and the focused, main and onscreen bonuses only for an explicit boolean `true` (a menu's
   stamped focus and a sheet's inherited focus count), `find_roots` orders a root by focus only when it is an explicit
   `true`, and a modal takes over the target only when it is explicitly onscreen, not explicitly minimized and in front
-  by explicit focus or z-order. An unknown minimized state alone never costs such a modal the takeover. Windows listings carry no completeness information, so an empty listing from
-  them is still read as closure.
+  by explicit focus or z-order. An unknown minimized state alone never costs such a modal the takeover. Every Windows `listRoots` reply likewise carries `complete`, and the Windows TS client applies the same partial-listing and `authoritative` `inventory_incomplete` rules as macOS.
 
 ### Ref lifecycle
 
@@ -2031,7 +2030,7 @@ subtree; role-only conditions must be scoped, and value checks require an exact
 
 An `absent` condition holds only on complete evidence. The helper must walk the
 whole scope and read every field the condition tests (the macOS walk stops at
-depth 12 and 2,000 nodes) and say so: the macOS client reads a `gone` reply
+depth 12 and 2,000 nodes; the Windows UIA walk stops at depth 64, 200 nodes or 1.5s) and say so: the macOS and Windows clients read a `gone` reply
 without the helper's `complete: true`, e.g. from an older external helper, as
 incomplete. The successor observation, captured from the exact root the wait read
 (its native ref or window id, never a same-title window and never a foreground
@@ -2049,8 +2048,6 @@ identity afterward, `wait_for` returns `inconclusive: true` with `observationErr
 state. A `wait_for` that timed out while the helper still saw the condition is a
 failed wait (`found: false`, `timedOut: true`), not an inconclusive one, and a
 failed successor observation after it, or after any presence wait, is an error.
-The Windows UIA wait still answers `gone` from a truncated walk; only the
-successor's `truncated` root catches that.
 Known gap: `truncated` does not say whether a node's own fields or only its
 descendants are unread, so an exact `ref` scope whose own `AXChildren` read keeps
 failing on macOS stays `inconclusive`, though nothing below it can hold the
@@ -3180,8 +3177,7 @@ Terminal `act_ui` results say the action was delivered, or say its delivery is u
   explicit boolean `false` and the focused, main and onscreen bonuses only for an explicit boolean `true` (a menu's
   stamped focus and a sheet's inherited focus count), `find_roots` orders a root by focus only when it is an explicit
   `true`, and a modal takes over the target only when it is explicitly onscreen, not explicitly minimized and in front
-  by explicit focus or z-order. An unknown minimized state alone never costs such a modal the takeover. Windows listings carry no completeness information, so an empty listing from
-  them is still read as closure.
+  by explicit focus or z-order. An unknown minimized state alone never costs such a modal the takeover. Every Windows `listRoots` reply likewise carries `complete`, and the Windows TS client applies the same partial-listing and `authoritative` `inventory_incomplete` rules as macOS.
 
 ## Ref lifecycle
 
@@ -3212,7 +3208,7 @@ description: 'Windows backend contract, UIA behavior, refs, actions, deltas, pro
 
 The TypeScript Windows backend is intentionally stateless. It forwards root-forest seam calls to the Rust helper:
 
-- `listRoots({ pid? })`: cheap HWND metadata only, plus `instanceUnavailable` when the window could not be bound to a verifiable instance. `rootRef` is issued per HWND and instance tag. Roots do not fabricate pairing or sheet counts; HWND/class/style diagnostics live under `metadata` when useful.
+- `listRoots({ pid? })`: cheap HWND metadata only, plus `instanceUnavailable` when the window could not be bound to a verifiable instance, and `complete` indicating whether every visible window (or PID-scoped window) could be enumerated and read completely. `rootRef` is issued per HWND and instance tag. Roots do not fabricate pairing or sheet counts; HWND/class/style diagnostics live under `metadata` when useful.
 - `look`: atomic observe result with `lookId`, outline, window payload (`rootRef`, `kind`, frame, scale), and optional image. Menu/outline-only roots omit `image`; coordinate acts against those roots fail with `coordinate_unavailable_for_root`.
 - `act`: forwards the typed `PlatformActRequest` whole. The helper validates `lookId`, resolves refs from helper-owned look state, applies policy, executes, and returns honest outcome/evidence plus `performed.deltaSource` and shallow `rootDelta`.
 - `uiaReadText` / `uiaWaitFor`: helper-side live UIA reads/polls. No TypeScript screenshot polling or module-level element state is used.
@@ -3237,7 +3233,7 @@ Observed `@e` refs store UIA RuntimeId and AutomationId metadata. RuntimeId is a
 - `scroll`: `ScrollPattern` where exposed; wheel fallback is raw input and policy-gated.
 - `typeText`, `keypress`, `drag`, `moveMouse`, and coordinate targets remain raw input and report `unknown` unless verified.
 
-`readText` resolves the live element and reads TextPattern → ValuePattern → CurrentName. `waitFor` polls the live UIA subtree at about 150ms intervals. Both require the admitted `pid` and `windowId`, and `waitFor` without `lookId` also requires the exact `rootRef`; each read and poll checks that the HWND is still the window instance that ref or the owning look was issued for (PID, process creation time and instance tag) before acquiring the UIA root, after acquiring it and after the walk, and returns `root_stale` otherwise.
+`readText` resolves the live element and reads TextPattern → ValuePattern → CurrentName. `waitFor` polls the live UIA subtree at about 150ms intervals and reports `complete: true` only when a `gone` walk finished without truncation or unread nodes (or `complete: false, incomplete: true` on an undecided timeout). Both require the admitted `pid` and `windowId`, and `waitFor` without `lookId` also requires the exact `rootRef`; each read and poll checks that the HWND is still the window instance that ref or the owning look was issued for (PID, process creation time and instance tag) before acquiring the UIA root, after acquiring it and after the walk, and returns `root_stale` otherwise.
 
 Discovery uses a selected-subtree UIA event registration and a bounded raw-view walk (at most 200 nodes and 64 levels within a 1.5-second traversal budget), never provider-side `FindAll(Subtree)` or a global screen-reader setting change. UIA connections/transactions have 500-ms limits. Foreground `look` passes the admitted `WindowInstance` into `capture::screenshot` and `window::request_foreground` (`foreground_transition`), rechecking the instance before and after every restore/raise, transfer, hint, retry, and UIA read while preserving `outcome_uncertain` (`reply_lost` in TypeScript) when state may have changed. Coordinate fallback (`main.rs` `coordinate_fallback`) derives its points from a live UIA snapshot of the target, checks `ensure_point_owned` and `uia::occlusion_ok` (resampling `WindowInstance` after `ElementFromPoint` and `RuntimeId` hit-testing), revalidates before input, clears `resolvedPoint` after `focus_for_input` on keyboard/text actions, and binds `input::with_target` (`InputPolicy`) to `(HWND, WindowInstance)` so `input::post_input_on_sink` resamples `WindowInstance` directly before every `SetCursorPos`/`SendInput` post while unblocked cleanup releases (`MouseUp`, reverse `KeyUp`, `UnicodeUp`) remain guaranteed. Unit tests in `window::unit_tests`, `capture::unit_tests`, `input::tests`, `main::tests`, and `tests/guard_tests.rs` cover these transition, resampling, cleanup, and fallback paths headlessly; Win32 handle/UIA/GDI/SendInput APIs themselves remain compile-checked off Windows and covered on Windows runners. A readable fixture label does not establish screen-reader-dependent discovery: the scoped event registration and bounded walk exist in source, but no rich-app run shows they surface labels that need a screen reader.
 
