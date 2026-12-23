@@ -76,16 +76,21 @@ repos:
         language: system
         entry: >-
           sh -eu -c 'rustc_bin="${RUSTC:-rustc}";
-          host="$("$rustc_bin" -vV 2>/dev/null | sed -n "s/^host: //p" || true)";
+          vv="$("$rustc_bin" -vV)";
+          host="$(printf "%s\n" "$vv" | sed -n "s/^host: //p")";
+          if [ -z "$host" ]; then
+          printf "Windows bridge Clippy failed: could not determine host from %s -vV\n" "$rustc_bin" >&2;
+          exit 1;
+          fi;
           case "$host" in *-windows-*)
           exec cargo clippy --locked --manifest-path packages/computer-use/native/windows/bridge-rs/Cargo.toml --all-targets -- -D warnings ;;
           esac;
-          libdir="$("$rustc_bin" --print target-libdir --target x86_64-pc-windows-gnu 2>/dev/null || true)";
+          libdir="$("$rustc_bin" --print target-libdir --target x86_64-pc-windows-gnu)";
           if [ -n "$libdir" ] && [ -d "$libdir" ]; then
           exec cargo clippy --locked --manifest-path packages/computer-use/native/windows/bridge-rs/Cargo.toml --target x86_64-pc-windows-gnu --all-targets -- -D warnings;
           fi;
           printf "NOT RUN Windows bridge Clippy: target x86_64-pc-windows-gnu unavailable for %s\n"
-          "$(command -v "$rustc_bin" 2>/dev/null || printf "%s" "$rustc_bin")"'
+          "$(command -v "$rustc_bin")"'
         files: '^packages/computer-use/native/windows/bridge-rs/.*(\.rs|Cargo\.(toml|lock))$'
         pass_filenames: false
         verbose: true
