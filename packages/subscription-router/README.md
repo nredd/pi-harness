@@ -538,17 +538,12 @@ provider does not document. Each is off until a profile names it in `consumerCol
   without starting a new collector request
 - Collectors that other extensions register are not gated. Installing the extension is the consent
 
-What the audit for #1637 found (December 2026):
+What each collector sends:
 
-| Collector | Endpoint | Client identification | Documented alternative |
-| --- | --- | --- | --- |
-| `anthropic` | `GET api.anthropic.com/api/oauth/usage`, undocumented | Borrowed: sends `User-Agent: claude-code/2.1`, because other clients are [rate limited sooner](https://github.com/anthropics/claude-code/issues/31637), and the `oauth-2025-04-20` beta header | Claude Code passes `rate_limits` to its own [status line](https://code.claude.com/docs/en/statusline); nothing for other clients |
-| `openai-codex` | `GET chatgpt.com/backend-api/wham/usage`, undocumented | None borrowed: no client name, only the account ID from the token | `account/rateLimits/read` in the [Codex app server](https://developers.openai.com/codex/app-server), which needs the Codex CLI |
-
-Decision for each, by the repository owner (December 2026):
-
-- `anthropic`: keep, off by default, opt-in per profile
-- `openai-codex`: keep, off by default, opt-in per profile
+- `anthropic`: `GET api.anthropic.com/api/oauth/usage`, undocumented. The request identifies itself as
+  Claude Code (`User-Agent: claude-code/2.1` and the `oauth-2025-04-20` beta header), not as this router
+- `openai-codex`: `GET chatgpt.com/backend-api/wham/usage`, undocumented. The request sends the account ID
+  from the token and no client name
 
 Either endpoint can change or refuse the router without notice. Whether your plan allows this use is
 between you and the provider: see [provider expectations](#chain-entry-provider-expectations).

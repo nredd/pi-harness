@@ -188,18 +188,10 @@ test("k3 P14: /stats loader throw across TUI, print, JSON, and RPC", async ({ on
 			expect(exitCode).toBe(0);
 			const file = manager.getSessionFile();
 			const persisted = file ? readFileSync(file, "utf8") : "";
-			if (mode === "text") {
-				expect(stderr).toContain(`/stats: ${marker}`);
-				expect(stdout).not.toContain(marker);
-				expect(persisted).not.toContain(marker);
-				expect(outgoing).not.toContain(marker);
-			} else {
-				expect(stderr).toContain(`/stats: ${marker}`);
-				expect(stderr).toContain(`/stats: ${marker}`);
-				expect(stdout).not.toContain(marker);
-				expect(persisted).not.toContain(marker);
-				expect(outgoing).not.toContain(marker);
-			}
+			expect(stderr).toContain(`/stats: ${marker}`);
+			expect(stdout).not.toContain(marker);
+			expect(persisted).not.toContain(marker);
+			expect(outgoing).not.toContain(marker);
 		} finally {
 			harness.cleanup();
 		}
