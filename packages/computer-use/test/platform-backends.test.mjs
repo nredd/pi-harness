@@ -502,6 +502,11 @@ describe("Windows backend", () => {
 		);
 		fakes.windows.command.mockResolvedValueOnce({ roots: [roots[0]], complete: true });
 		assert.equal((await backend.listRoots({ pid: 42, authoritative: true })).length, 1);
+		fakes.windows.command.mockResolvedValue({ roots: [], complete: true });
+		for (const pid of [undefined, Number.NaN, Number.POSITIVE_INFINITY]) {
+			await backend.listRoots({ pid });
+			assert.deepEqual(lastCall(fakes.windows)[1], {});
+		}
 	});
 
 	test("a gone waitFor reply without the helper's complete field fails closed", async () => {
@@ -541,9 +546,27 @@ describe("Windows backend", () => {
 			windowId: 8,
 			rootRef: "r2",
 		});
-		fakes.windows.command.mockResolvedValue([{ pid: 3, appName: "First", title: "x" }]);
+		fakes.windows.command.mockResolvedValue({ roots: [{ pid: 3, appName: "First", title: "x" }], complete: true });
 		assert.equal((await backend.getFrontmost()).appName, "First");
-		for (const roots of [[], [{ title: "no pid" }]]) {
+		// A partial listing still resolves an explicit focused root, but refuses unfocused fallback or empty absence.
+		fakes.windows.command.mockResolvedValueOnce({
+			roots: [{ pid: 1 }, { pid: 2, isFocused: true, appName: "Focused", title: "f" }],
+			complete: false,
+		});
+		assert.equal((await backend.getFrontmost()).pid, 2);
+		for (const partial of [
+			{ roots: [{ pid: 3, appName: "First", title: "x" }], complete: false },
+			{ roots: [{ isFocused: true }], complete: false },
+			{ roots: [], complete: false },
+			[],
+		]) {
+			fakes.windows.command.mockResolvedValueOnce(partial);
+			await assert.rejects(backend.getFrontmost(), { code: "inventory_incomplete" });
+		}
+		for (const roots of [
+			{ roots: [], complete: true },
+			{ roots: [{ title: "no pid" }], complete: true },
+		]) {
 			fakes.windows.command.mockResolvedValue(roots);
 			await rejectsWith(backend.getFrontmost(), /No frontmost window was available\./);
 		}

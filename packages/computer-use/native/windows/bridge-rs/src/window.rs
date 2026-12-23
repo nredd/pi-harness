@@ -509,7 +509,6 @@ unsafe fn read_listed_window(
             (false, 0)
         }
     };
-    let wref = store.insert_window(NativeHandle::new(hwnd.0 as isize), generation);
     let dpi = GetDpiForWindow(hwnd);
     let scale_factor = if dpi > 0 {
         f64::from(dpi) / 96.0
@@ -519,6 +518,7 @@ unsafe fn read_listed_window(
         }
         1.0
     };
+    let wref = store.insert_window(NativeHandle::new(hwnd.0 as isize), generation);
     let owner = GetWindow(hwnd, GW_OWNER).ok();
     let is_minimized = IsIconic(hwnd).as_bool();
     let kind = if class_name == "#32768" {

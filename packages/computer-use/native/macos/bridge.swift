@@ -6370,8 +6370,7 @@ Terminal `act_ui` results say the action was delivered, or say its delivery is u
   explicit boolean `false` and the focused, main and onscreen bonuses only for an explicit boolean `true` (a menu's
   stamped focus and a sheet's inherited focus count), `find_roots` orders a root by focus only when it is an explicit
   `true`, and a modal takes over the target only when it is explicitly onscreen, not explicitly minimized and in front
-  by explicit focus or z-order. An unknown minimized state alone never costs such a modal the takeover. Windows listings carry no completeness information, so an empty listing from
-  them is still read as closure.
+  by explicit focus or z-order. An unknown minimized state alone never costs such a modal the takeover. Windows listings now carry the same `complete` signal through `listRoots`, so a partial Windows listing likewise rejects authoritative lookups with `inventory_incomplete` and never proves closure.
 
 ## Ref lifecycle
 

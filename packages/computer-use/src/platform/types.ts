@@ -255,6 +255,8 @@ export interface PlatformWaitForResponse {
 	 * for a `gone` reply without the helper's `complete` field, e.g. from an older external helper.
 	 */
 	incomplete?: boolean;
+	/** Whether the helper walked and read the whole wait scope without truncation or error. */
+	complete?: boolean;
 	nodeCount?: number;
 }
 

@@ -123,8 +123,8 @@ pub fn build_element_json<S: ElementSource>(
     let rect_res = source.bounding_rect();
     let bounds = match rect_res {
         Ok((left, top, right, bottom)) => {
-            let w = right - left;
-            let h = bottom - top;
+            let w = right.saturating_sub(left);
+            let h = bottom.saturating_sub(top);
             if w <= 0 || h <= 0 {
                 return ElementRead::Filtered;
             }

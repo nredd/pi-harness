@@ -148,7 +148,7 @@ export function createWindowsBackend(windowsHelper: WindowsHelperTransport): Com
 			return appsFromRoots(parseRoots(await windowsHelper.command("listRoots", {}, { signal })));
 		},
 		async listRoots(query: PlatformRootQuery, signal?: AbortSignal): Promise<PlatformRootList> {
-			const pid = typeof query.pid === "number" && Number.isFinite(query.pid) ? Math.trunc(query.pid) : undefined;
+			const pid = Number.isFinite(query.pid) ? Math.trunc(Number(query.pid)) : undefined;
 			const reply = await windowsHelper.command<unknown>("listRoots", pid === undefined ? {} : { pid }, { signal });
 			const parsed = parseRoots(reply);
 			const title = query.title?.trim().toLowerCase();
@@ -163,16 +163,26 @@ export function createWindowsBackend(windowsHelper: WindowsHelperTransport): Com
 			});
 		},
 		async getFrontmost(signal?: AbortSignal): Promise<PlatformFrontmostResult> {
-			const roots = parseRoots(await windowsHelper.command("listRoots", {}, { signal }));
-			const focused = roots.find((root) => root.isFocused) ?? roots[0];
-			if (!focused?.pid) throw new Error("No frontmost window was available.");
+			const reply = await windowsHelper.command<unknown>("listRoots", {}, { signal });
+			const roots = parseRoots(reply);
+			const focused = roots.find((root) => root.isFocused && root.pid);
+			// Partial scans still resolve an explicit focused root; otherwise only a complete listing can justify fallback or absence.
+			if (!focused) {
+				applyRootsCompleteness(roots, reply, {
+					pid: undefined,
+					authoritative: true,
+					inventoryLabel: "Windows",
+				});
+			}
+			const selected = focused ?? roots[0];
+			if (!selected?.pid) throw new Error("No frontmost window was available.");
 			return {
-				appName: focused.appName ?? "Unknown",
-				appId: focused.appId,
-				pid: focused.pid,
-				windowTitle: focused.title,
-				windowId: focused.windowId,
-				rootRef: focused.rootRef,
+				appName: selected.appName ?? "Unknown",
+				appId: selected.appId,
+				pid: selected.pid,
+				windowTitle: selected.title,
+				windowId: selected.windowId,
+				rootRef: selected.rootRef,
 			};
 		},
 		async focusWindow(target: PlatformTarget, signal?: AbortSignal): Promise<PlatformFocusWindowResult> {

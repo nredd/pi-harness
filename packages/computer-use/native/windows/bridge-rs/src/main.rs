@@ -141,12 +141,10 @@ impl HelperState {
         }
         for root in discovered {
             let key = root_identity(&root);
-            if !complete {
-                if let Some(previous) = self.roots.get(&key) {
-                    if let Some(old_ref) = previous.get("rootRef").and_then(Value::as_str) {
-                        if Some(old_ref) != root.get("rootRef").and_then(Value::as_str) {
-                            self.root_instances.remove(old_ref);
-                        }
+            if let Some(previous) = self.roots.get(&key) {
+                if let Some(old_ref) = previous.get("rootRef").and_then(Value::as_str) {
+                    if Some(old_ref) != root.get("rootRef").and_then(Value::as_str) {
+                        self.root_instances.remove(old_ref);
                     }
                 }
             }
@@ -603,7 +601,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
     };
     let mut image_payload = None;
     let mut elements = Vec::new();
-    let mut elements_complete = true;
+    let mut elements_complete = cfg!(not(windows));
     let mut image_w = fw;
     let mut image_h = fh;
 
@@ -960,7 +958,7 @@ fn nest_outline_nodes(nodes: &[(String, String, Value)]) -> Vec<Value> {
         path: &mut Vec<usize>,
     ) -> Value {
         let mut node = nodes[node_index].2.clone();
-        if path.len() >= 64 || path.contains(&node_index) {
+        if path.contains(&node_index) || (path.len() >= 64 && !children[node_index].is_empty()) {
             node["truncated"] = json!(true);
             return node;
         }
@@ -1584,7 +1582,7 @@ fn await_delta_snapshot(
     let mut after = snapshot_roots(pid)?;
     while Instant::now() < deadline {
         after = snapshot_roots(pid)?;
-        if (after.complete && root_signature(&after) != before_sig)
+        if (before.complete && after.complete && root_signature(&after) != before_sig)
             || !window::root_events_since(event_cursor, pid).is_empty()
         {
             signaled = true;
@@ -1651,15 +1649,15 @@ fn root_delta(before: &RootSnapshot, after: &RootSnapshot, target_pid: u64) -> V
         }
     }
     for (key, root) in &after.roots {
-        if root.get("isFocused").and_then(Value::as_bool) == Some(true)
-            && before
-                .roots
-                .get(key)
-                .and_then(|r| r.get("isFocused"))
-                .and_then(Value::as_bool)
-                != Some(true)
-        {
-            delta.push(delta_item("focused", root));
+        if root.get("isFocused").and_then(Value::as_bool) == Some(true) {
+            let was_focused = match before.roots.get(key) {
+                Some(prev) => prev.get("isFocused").and_then(Value::as_bool) == Some(true),
+                // Omitted from a partial before-snapshot might already have been focused.
+                None => !before.complete,
+            };
+            if !was_focused {
+                delta.push(delta_item("focused", root));
+            }
         }
     }
     if before.foreground_pid != after.foreground_pid && after.foreground_pid != Some(target_pid) {
@@ -2290,13 +2288,13 @@ mod tests {
     #[test]
     fn partial_root_snapshots_never_fabricate_appeared_or_closed_deltas() {
         let one = root(1, 1, "Editor", true);
-        let two = root(2, 1, "Palette", false);
+        let two = root(2, 1, "Palette", true);
         let mut partial_before = snap(vec![one.clone()], Some(1));
         partial_before.complete = false;
         let full_after = snap(vec![one.clone(), two.clone()], Some(1));
         assert!(
             root_delta(&partial_before, &full_after, 1).is_empty(),
-            "omission in partial before-snapshot must not report appeared"
+            "omission in partial before-snapshot must not report appeared or focused"
         );
 
         let full_before = snap(vec![one.clone(), two], Some(1));

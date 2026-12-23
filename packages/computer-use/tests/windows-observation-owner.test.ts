@@ -331,6 +331,10 @@ test("Windows partial listings and incomplete UIA waits fail closed instead of p
 					},
 					readText: { requested: false, executed: false },
 				};
+			case "act":
+				return { outcome: "worked", rootDelta: [] };
+			case "actBatch":
+				return { outcome: "worked", results: [{ outcome: "worked" }], rootDelta: [] };
 			case "uiaWaitFor":
 				return waitReply;
 			default:
@@ -376,6 +380,17 @@ test("Windows partial listings and incomplete UIA waits fail closed instead of p
 		code: "inventory_incomplete",
 	});
 
+	// Partial listings during frontmost lookup fail closed with inventory_incomplete unless an explicit focused root is present.
+	for (const partialFirst of [
+		{ roots: [], complete: false },
+		{ roots: [{ ...root, isFocused: false }], complete: false },
+	]) {
+		rootsReply = partialFirst;
+		await expect(executeObserve("t", { mode: "semantic" }, undefined, undefined, ctx)).rejects.toMatchObject({
+			code: "inventory_incomplete",
+		});
+	}
+
 	// An empty partial per-PID listing during frontmost observation also fails closed with inventory_incomplete.
 	rootsReply = { roots: [root], complete: false };
 	pidScopedEmpty = true;
@@ -385,6 +400,30 @@ test("Windows partial listings and incomplete UIA waits fail closed instead of p
 	});
 	expect(listCalls - callsBefore).toBe(3);
 	pidScopedEmpty = false;
+	rootsReply = { roots: [], complete: false };
+
+	// executeAct expect with until: "absent" also fails closed on incomplete or unconfirmed gone waits.
+	rootsReply = { roots: [root], complete: true };
+	for (const reply of [
+		{ found: false, timedOut: true, complete: false, incomplete: true, nodeCount: 200 },
+		{ found: true, gone: true, nodeCount: 2 },
+	]) {
+		const fresh = await executeObserve("t", { root: rootRef, mode: "semantic" }, undefined, undefined, ctx);
+		waitReply = reply;
+		const acted = await executeAct(
+			"t",
+			{
+				stateId: desktopDetails(fresh).capture.stateId,
+				actions: [{ action: "press", ref: "@e2" }],
+				expect: { text: "Save", until: "absent", timeoutMs: 250 },
+			},
+			undefined,
+			undefined,
+			ctx,
+		);
+		expect(desktopDetails(acted).execution.verification?.status).toBe("inconclusive");
+		expect(desktopDetails(acted).execution.error?.code).toBe("postcondition_inconclusive");
+	}
 	rootsReply = { roots: [], complete: false };
 
 	// Authoritative closure probe refuses a partial listing rather than claiming target_closed.
