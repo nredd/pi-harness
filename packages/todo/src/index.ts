@@ -211,7 +211,11 @@ export default function registerSteps(pi: ExtensionAPI): void {
 		if (!claimed) {
 			const state = getStepsState(sessionId);
 			const body = formatStepsChecklist(state.steps);
-			if (!openInspector(pi, ctx, { title: "Steps checklist", body })) ctx.ui.notify(body, "info");
+			const title = "Steps checklist";
+			if (openInspector(pi, ctx, { title, body })) return;
+			if (ctx.mode === "tui" && ctx.hasUI && body.includes("\n"))
+				void ctx.ui.editor(`${title} (inspector unavailable)`, body);
+			else ctx.ui.notify(body, "info");
 		}
 	};
 

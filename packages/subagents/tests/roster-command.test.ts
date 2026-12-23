@@ -23,7 +23,8 @@ it("reads and audits the parent roster without sending a message or registering 
 	const context = ctx({ hasUI: true });
 	const handler = boot.commands.get("agents").handler;
 	await handler("roster", context);
-	const rows = JSON.parse(context.ui.notify.mock.calls.at(-1)[0]);
+	expect(context.ui.notify).not.toHaveBeenCalled();
+	const rows = JSON.parse(context.ui.editor.mock.calls.at(-1)[1]);
 	expect(rows).toEqual({
 		agents: [
 			{ id: "root:s1", run: "root:s1", handle: "parent", type: "orchestrator", status: "running", assignment: "" },
@@ -31,7 +32,7 @@ it("reads and audits the parent roster without sending a message or registering 
 		truncated: false,
 	});
 	await handler("audit", context);
-	const audit = JSON.parse(context.ui.notify.mock.calls.at(-1)[0]);
+	const audit = JSON.parse(context.ui.editor.mock.calls.at(-1)[1]);
 	expect(audit.truncated).toBe(false);
 	expect(audit.events).toMatchObject([
 		{ caller: "root:s1", run: "root:s1", kind: "roster.read", sequence: 1, data: { count: 1 } },
@@ -99,6 +100,23 @@ it("writes explicit headless inspection output without a session message or infe
 	expect(boot.pi.sendMessage).not.toHaveBeenCalled();
 	expect(boot.pi.sendUserMessage).not.toHaveBeenCalled();
 	vi.restoreAllMocks();
+});
+
+it("keeps a multiline roster failure out of the TUI transcript", async () => {
+	const context = ctx({
+		hasUI: true,
+		sessionManager: {
+			getSessionId: () => {
+				throw new Error("fixture error\nadditional detail");
+			},
+		},
+	});
+	await boot.commands.get("agents").handler("roster", context);
+	expect(context.ui.notify).not.toHaveBeenCalled();
+	expect(context.ui.editor).toHaveBeenCalledExactlyOnceWith(
+		"Agent roster (inspector unavailable)",
+		"Error: fixture error\nadditional detail",
+	);
 });
 
 it("reports missing SDK root identity for audit as an error, not an empty log", async () => {

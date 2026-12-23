@@ -1,4 +1,5 @@
 /** r2 transcript audit: memory slash command typed while a turn streams in the stock TUI. */
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
@@ -19,7 +20,7 @@ import registerMemory, {
 
 vi.setConfig({ testTimeout: 60_000 });
 
-test("memory: /memory entries typed mid-stream notifies without joining the running turn, session or next request", async ({
+test("memory: /memory entries typed mid-stream opens the report without joining the running turn, session or next request", async ({
 	onTestFinished,
 }) => {
 	const { dir, remove } = makeOwnedTempDir("pi-memory-r2-stream-");
@@ -37,6 +38,7 @@ test("memory: /memory entries typed mid-stream notifies without joining the runn
 		_resetBaseDir();
 		remove();
 	});
+	writeFileSync(join(dir, "MEMORY.md"), "# Synthetic memory\n\n- Remember a synthetic detail.\n");
 	const probe = await openProbe(onTestFinished, [registerMemory], { cwd: join(dir, "..") });
 	await probe.host.settle();
 	const started = deferred();
@@ -54,18 +56,21 @@ test("memory: /memory entries typed mid-stream notifies without joining the runn
 			return fauxAssistantMessage("second-answer");
 		},
 	]);
-	const expected = /MEMORY\.md has no active entries/;
+	const expected = /Active MEMORY\.md entries/;
 	const turn = probe.host.submit("question-r2");
 	await started.promise;
 	// the stock editor refuses submit while streaming; the session's own prompt path runs extension commands at once
 	onTestFinished(() => release.resolve());
 	await probe.host.harness.session.prompt("/memory entries");
 	await probe.host.settle();
-	// (a)/(b): the notice is painted while the turn is still running
+	// The report opens while the turn is still running.
 	expect(probe.flat()).toMatch(expected);
 	release.resolve();
 	await turn;
 	expect(seen[0]).not.toMatch(expected);
+	probe.host.input("\x1b");
+	await probe.host.settle();
+	expect(probe.flat()).not.toMatch(expected);
 	await probe.host.submit("follow-up-r2");
 	expect(seen[1]).not.toMatch(expected);
 	expect(probe.session()).not.toMatch(expected);

@@ -76,6 +76,8 @@ test("deferred-context-engine session_start cautions and all /deferred subcomman
 		// /deferred blocked (populated)
 		await host.submit("/deferred blocked");
 		expect(host.viewport().join("\n")).toContain("synth_blocked");
+		host.input("\x1b");
+		await host.settle();
 
 		// /deferred apply
 		await host.submit("/deferred apply");
@@ -88,6 +90,8 @@ test("deferred-context-engine session_start cautions and all /deferred subcomman
 		expect(host.viewport().join("\n")).toContain("session unblock");
 		await host.submit("/deferred blocked");
 		expect(host.viewport().join("\n")).toContain("session-unblocked");
+		host.input("\x1b");
+		await host.settle();
 		await host.submit("/deferred unblock synth_blocked --persist");
 		expect(host.viewport().join("\n")).toContain("persist removed from blockedTools: synth_blocked");
 		expect(readFileSync(configPath, "utf8")).not.toContain("synth_blocked");

@@ -22,6 +22,23 @@ describe("report fallback routing", () => {
 		expect(stderr.mock.calls).toEqual(mode === "print" || mode === "json" ? [["body\n"]] : []);
 	});
 
+	it.each(["tui", "rpc"])("routes an unclaimed multiline report in %s", (mode) => {
+		const notify = vi.fn();
+		const editor = vi.fn(async () => {
+			throw new Error("stale UI");
+		});
+		const pi = { events: { emit: vi.fn() } } as unknown as ExtensionAPI;
+		const ctx = { mode, hasUI: true, ui: { notify, editor } } as unknown as ExtensionContext;
+		report(pi, ctx, "title", "first\nsecond", "warning");
+		if (mode === "tui") {
+			expect(editor).toHaveBeenCalledExactlyOnceWith("title (inspector unavailable)", "first\nsecond");
+			expect(notify).not.toHaveBeenCalled();
+		} else {
+			expect(notify).toHaveBeenCalledExactlyOnceWith("first\nsecond", "warning");
+			expect(editor).not.toHaveBeenCalled();
+		}
+	});
+
 	it("routes print errors and warnings to stderr and preserves ordered fallback notices", () => {
 		const notify = vi.fn();
 		const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);

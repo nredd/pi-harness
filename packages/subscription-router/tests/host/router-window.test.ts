@@ -110,7 +110,11 @@ for (const shared of [true, false]) {
 					await host.settle();
 					const screen = host.viewport().join("\n");
 					expect(screen, command).toContain("Router report unavailable");
-					expect(screen, command).not.toContain("router/sample ->");
+					if (command.startsWith("explain")) expect(screen, command).toContain('"chosen": "sample-a/model"');
+					else expect(screen, command).toContain("LAST DECISIONS");
+					host.input("\x1b");
+					await host.settle();
+					expect(host.viewport().join("\n"), command).not.toContain("router/sample ->");
 				}
 				await host.submit("/router explain nope");
 				await host.settle();

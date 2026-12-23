@@ -34,7 +34,7 @@ update_steps({
 
 ## Commands
 
-- `/steps` (alias `/todos`): in interactive mode, emits `pi-harness:ui:v1:open` (`{ version: 1, sessionId, target: "steps", handled }`) so an attached UI can open its Steps view; tries the transient inspector if unclaimed, then falls back to printing the current session's checklist via `ctx.ui.notify` if no inspector claims it. In headless print/JSON modes, writes `Steps command requires an interactive session.` as one line to stderr.
+- `/steps` (alias `/todos`): in interactive mode, emits `pi-harness:ui:v1:open` (`{ version: 1, sessionId, target: "steps", handled }`) so an attached UI can open its Steps view; tries the transient inspector if unclaimed, then opens the checklist in Pi's editor if the TUI inspector is unavailable. RPC keeps its notification fallback. In headless print/JSON modes, writes `Steps command requires an interactive session.` as one line to stderr.
 
 ## Persistence & Replay
 

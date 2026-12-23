@@ -767,22 +767,26 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				const tui = ctx.mode === "tui";
 				if (tui) ctx.ui.setStatus(REPORT_STATUS_KEY, undefined);
 				const superseded = (): boolean => reportEpochs.get(session) !== epoch;
-				/** Without an inspector: a short status in the TUI, never chat; the full notice elsewhere. */
+				/** Keep TUI reports in the editor and leave the original notice sink for other modes. */
 				const fallback = (
 					body: string,
 					level: "info" | "error",
 					status = level === "error" ? body : INSPECTOR_UNAVAILABLE,
+					editorText?: string,
 				): void => {
-					if (tui) ctx.ui.setStatus(REPORT_STATUS_KEY, status);
-					else ctx.ui.notify(body, level);
+					if (!tui) ctx.ui.notify(body, level);
+					else {
+						ctx.ui.setStatus(REPORT_STATUS_KEY, status);
+						if (editorText !== undefined) void ctx.ui.editor(status, editorText);
+					}
 				};
 				const deliver = (report: InspectorReport, level: "info" | "error", body = report.body): void => {
 					const handle = openInspector(pi, ctx, report);
-					if (!handle) fallback(body, level);
-					else
-						handle.onFailure?.(() => {
-							if (!superseded()) fallback(body, level);
-						});
+					const show = () => {
+						if (!superseded()) fallback(body, level, undefined, report.copyText);
+					};
+					if (handle) handle.onFailure?.(show);
+					else show();
 				};
 				const action = args.trim() || "status";
 				if (action.split(/\s+/)[0] === "explain") {
@@ -854,9 +858,11 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				});
 				const completeRefresh = (
 					content: Omit<InspectorReport, "title">,
-					...notice: Parameters<typeof fallback>
+					body: string,
+					level: "info" | "error",
+					status?: string,
 				): void => {
-					showFallback = () => fallback(...notice);
+					showFallback = () => fallback(body, level, status, content.copyText);
 					if (handle && !mountFailed) handle.update(content);
 					else showFallback();
 				};

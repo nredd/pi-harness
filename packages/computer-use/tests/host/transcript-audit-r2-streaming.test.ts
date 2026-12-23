@@ -14,7 +14,7 @@ const { installFakeDesktop } = (await import(new URL("../support/fake-desktop.mj
 
 vi.setConfig({ testTimeout: 60_000 });
 
-test("computer-use: /computer-use typed mid-stream notifies without joining the running turn, session or next request", async ({
+test("computer-use: /computer-use typed mid-stream opens the report without joining the running turn, session or next request", async ({
 	onTestFinished,
 }) => {
 	await installFakeDesktop(onTestFinished);
@@ -42,11 +42,14 @@ test("computer-use: /computer-use typed mid-stream notifies without joining the 
 	onTestFinished(() => release.resolve());
 	await probe.host.harness.session.prompt("/computer-use");
 	await probe.host.settle();
-	// (a)/(b): the notice is painted while the turn is still running
+	// The report opens while the turn is still running. Dismiss it after the turn ends.
 	expect(probe.flat()).toMatch(expected);
 	release.resolve();
 	await turn;
 	expect(seen[0]).not.toMatch(expected);
+	probe.host.input("\x1b");
+	await probe.host.settle();
+	expect(probe.flat()).not.toMatch(expected);
 	await probe.host.submit("follow-up-r2");
 	expect(seen[1]).not.toMatch(expected);
 	expect(probe.session()).not.toMatch(expected);

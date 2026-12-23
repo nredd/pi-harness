@@ -100,6 +100,7 @@ export function makeCtx(overrides: Record<string, any> = {}): Record<string, any
 		ui: {
 			theme,
 			notify: vi.fn(),
+			editor: vi.fn(async () => undefined),
 			setWidget: vi.fn(),
 			select: vi.fn(async () => undefined),
 		},

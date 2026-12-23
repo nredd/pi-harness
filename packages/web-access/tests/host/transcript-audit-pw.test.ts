@@ -69,7 +69,11 @@ test("real web empty search diagnostics stay out of the next request", async ({ 
 			},
 		]);
 		await host.submit("/google-account");
+		expect(host.viewport().join("\n")).toContain("Google account (inspector unavailable)");
 		expect(host.viewport().join("\n")).toContain("browser cookie access is disabled");
+		host.input("\x1b");
+		await host.settle();
+		expect(host.viewport().join("\n")).not.toContain("browser cookie access is disabled");
 		expect(accountRequest).toBe("");
 		expect(readFileSync(file, "utf8")).not.toContain("google-account");
 		let retrievalRequest = "";

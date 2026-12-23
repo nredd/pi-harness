@@ -1594,7 +1594,10 @@ function notifyCommand(ctx: ExtensionContext, message: string, level: "info" | "
 /** Handle the `/memory` slash command for local journal status, entry inspection, sync, consolidation, and quarantine management. */
 export async function handleMemoryCommand(args: string, ctx: ExtensionContext, pi?: ExtensionAPI): Promise<string> {
 	const report = (title: string, message: string) => {
-		if (!pi || !openInspector(pi, ctx, { title, body: message })) notifyCommand(ctx, message);
+		if (pi && openInspector(pi, ctx, { title, body: message })) return;
+		if (ctx.mode === "tui" && ctx.hasUI && message.includes("\n"))
+			void ctx.ui.editor(`${title} (inspector unavailable)`, message);
+		else notifyCommand(ctx, message);
 	};
 	const trimmed = args.trim();
 	const spaceIdx = trimmed.indexOf(" ");

@@ -8,8 +8,10 @@ export type Level = "info" | "warning" | "error";
 
 /** Optional delivery of a {@link report} when no inspector claims it. */
 export interface ReportOptions {
-	/** Per-line `[message, level]` notifications replacing the single body notification. */
+	/** Per-line `[message, level]` notifications replacing the single body notification when using the notice sink. */
 	fallback?: readonly (readonly [string, Level])[];
+	/** Use the notice sink for diagnostics that should not open a fallback editor. */
+	tuiFallback?: "notify";
 	/** Print and JSON delivery without a UI. Default `notify`, which stock Pi drops there; `stderr` writes the body. */
 	headless?: "notify" | "stderr";
 }
@@ -52,8 +54,9 @@ export function notifyDiagnostic(ctx: ExtensionContext, body: string, level: Lev
 }
 
 /**
- * Open an inspector when claimed, otherwise notify. Never sends a session message. With `headless: "stderr"`, print
- * and JSON modes without a UI write the body to stderr; by default they stay silent, as for usage warnings.
+ * Open an inspector when claimed, otherwise use Pi's editor for multiline TUI reports.
+ * Other reports keep the existing notice delivery. Never sends a session message.
+ * With `headless: "stderr"`, print and JSON modes write the body to stderr; by default they stay silent.
  *
  * @param pi - Extension API used to emit inspector events.
  * @param ctx - Active extension context supplying the session mode and UI notification sink.
@@ -71,13 +74,19 @@ export function report(
 	level: Level = "info",
 	options: ReportOptions = {},
 ): InspectorHandle | undefined {
+	const fallback = () => {
+		if (ctx.mode === "tui" && ctx.hasUI && body.includes("\n") && options.tuiFallback !== "notify") {
+			void ctx.ui.editor(`${title} (inspector unavailable)`, body).catch(() => {
+				// The UI may have closed after the inspector failed.
+			});
+			return;
+		}
+		deliverFallback(ctx, body, level, options);
+	};
 	const handle = openInspector(pi, ctx, { title, body });
-	if (handle) {
-		handle.onFailure?.(() => deliverFallback(ctx, body, level, options));
-		return handle;
-	}
-	deliverFallback(ctx, body, level, options);
-	return undefined;
+	if (handle) handle.onFailure?.(fallback);
+	else fallback();
+	return handle;
 }
 
 /**

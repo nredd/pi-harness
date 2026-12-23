@@ -105,7 +105,7 @@ describe("/loop list, stop, resume", () => {
 		await loopCmd(fake, "30s one");
 		await loopCmd(fake, "1m two");
 		await loopCmd(fake, "list");
-		expect(last(fake).split("\n")).toHaveLength(2);
+		expect(fake.reports.at(-1)?.split("\n")).toHaveLength(2);
 		await loopCmd(fake, "stop 1");
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(fake.sent.map((s) => s.text)).toEqual(["two"]);
