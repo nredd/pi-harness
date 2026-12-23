@@ -54,12 +54,41 @@ repos:
         language: system
         entry: rustfmt --check --edition 2021 --config skip_children=true
         files: '\.rs$'
+        exclude: '^packages/computer-use/native/(linux|windows)/bridge-rs/'
+      - id: rustfmt-linux
+        name: Linux bridge Rust formatting
+        language: system
+        entry: rustfmt --check --config-path packages/computer-use/native/linux/bridge-rs/rustfmt.toml --config skip_children=true
+        files: '^packages/computer-use/native/linux/bridge-rs/.*\.rs$'
+      - id: rustfmt-windows
+        name: Windows bridge Rust formatting
+        language: system
+        entry: rustfmt --check --config-path packages/computer-use/native/windows/bridge-rs/rustfmt.toml --config skip_children=true
+        files: '^packages/computer-use/native/windows/bridge-rs/.*\.rs$'
       - id: clippy
         name: Linux bridge Clippy
         language: system
         entry: cargo clippy --locked --manifest-path packages/computer-use/native/linux/bridge-rs/Cargo.toml --all-targets -- -D warnings
         files: '^packages/computer-use/native/linux/bridge-rs/.*(\.rs|Cargo\.(toml|lock))$'
         pass_filenames: false
+      - id: clippy-windows
+        name: Windows bridge Clippy
+        language: system
+        entry: >-
+          sh -eu -c 'rustc_bin="${RUSTC:-rustc}";
+          host="$("$rustc_bin" -vV 2>/dev/null | sed -n "s/^host: //p" || true)";
+          case "$host" in *-windows-*)
+          exec cargo clippy --locked --manifest-path packages/computer-use/native/windows/bridge-rs/Cargo.toml --all-targets -- -D warnings ;;
+          esac;
+          libdir="$("$rustc_bin" --print target-libdir --target x86_64-pc-windows-gnu 2>/dev/null || true)";
+          if [ -n "$libdir" ] && [ -d "$libdir" ]; then
+          exec cargo clippy --locked --manifest-path packages/computer-use/native/windows/bridge-rs/Cargo.toml --target x86_64-pc-windows-gnu --all-targets -- -D warnings;
+          fi;
+          printf "NOT RUN Windows bridge Clippy: target x86_64-pc-windows-gnu unavailable for %s\n"
+          "$(command -v "$rustc_bin" 2>/dev/null || printf "%s" "$rustc_bin")"'
+        files: '^packages/computer-use/native/windows/bridge-rs/.*(\.rs|Cargo\.(toml|lock))$'
+        pass_filenames: false
+        verbose: true
       - id: actionlint
         name: Actions syntax and inline shell
         language: system
