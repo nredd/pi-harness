@@ -318,7 +318,7 @@ export function agentFileWarnings(): ReadonlySet<string> {
 function warnIfNew(message: string): void {
 	warnedThisLoad.add(message);
 	if (warnedLastLoad.has(message)) return;
-	emitDiagnostic(message, { dedupe: false });
+	emitDiagnostic(message, { dedupe: false, source: "config-file" });
 }
 
 // ---- Field parsers ----

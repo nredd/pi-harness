@@ -14,9 +14,14 @@
 /** Severity of a non-fatal diagnostic. */
 export type DiagnosticLevel = "info" | "warning" | "error";
 
+/** Config warning origin, including the layer rewritten by a project settings save. */
+export type ConfigWarningSource = "config-file" | "project-settings";
+
 /** Host context used to deliver diagnostics. */
 export interface DiagnosticSink {
 	readonly hasUI: boolean;
+	/** Optional startup widget route for file-backed warnings only. */
+	configWarning?(message: string, source: ConfigWarningSource): void;
 	readonly ui: {
 		notify(message: string, type?: DiagnosticLevel): void;
 	};
@@ -32,11 +37,14 @@ export interface DiagnosticOptions {
 	dedupeKey?: string;
 	/** Deduplicate unchanged repeats within the active lifecycle (default: `true`). */
 	dedupe?: boolean;
+	/** Warn about a config file, rather than an environment or runtime diagnostic. */
+	source?: ConfigWarningSource;
 }
 
 interface PendingDiagnostic {
 	readonly message: string;
 	readonly level: DiagnosticLevel;
+	readonly source?: ConfigWarningSource;
 }
 
 interface SinkEntry {
@@ -72,10 +80,11 @@ function pruneStaleSinks(): void {
 	}
 }
 
-function deliver(message: string, level: DiagnosticLevel, sink?: DiagnosticSink): void {
+function deliver({ message, level, source }: PendingDiagnostic, sink?: DiagnosticSink): void {
 	if (sink && safeHasUI(sink) === true) {
 		try {
-			sink.ui.notify(message, level);
+			if (source && sink.configWarning) sink.configWarning(message, source);
+			else sink.ui.notify(message, level);
 			return;
 		} catch {
 			// Fall through to stderr if the UI context is stale or unusable.
@@ -113,7 +122,7 @@ export function attachDiagnosticContext(owner: symbol, ctx: DiagnosticSink): voi
 	if (pendingBuffer.length > 0) {
 		const queued = pendingBuffer;
 		pendingBuffer = [];
-		for (const item of queued) deliver(item.message, item.level, target);
+		for (const item of queued) deliver(item, target);
 	}
 }
 
@@ -141,21 +150,23 @@ export function emitDiagnostic(rawMessage: string, options?: DiagnosticOptions):
 	const level = options?.level ?? "warning";
 	const dedupe = options?.dedupe ?? true;
 	if (dedupe) {
-		const key = `${level}:${options?.dedupeKey ?? message}`;
+		// The same pathless warning can apply to two settings layers; saving one must not clear the other.
+		const key = `${options?.source ?? ""}:${level}:${options?.dedupeKey ?? message}`;
 		if (emittedKeys.has(key)) return false;
 		emittedKeys.add(key);
 	}
+	const item = { message, level, source: options?.source };
 	if (options?.ctx) {
-		deliver(message, level, options.ctx);
+		deliver(item, options.ctx);
 		return true;
 	}
 	const sink = activeSink();
 	if (sink) {
-		deliver(message, level, sink);
+		deliver(item, sink);
 		return true;
 	}
 	if (buffering) {
-		pendingBuffer.push({ message, level });
+		pendingBuffer.push(item);
 		return true;
 	}
 	writeStderr(message);

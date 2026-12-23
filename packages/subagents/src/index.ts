@@ -119,6 +119,7 @@ import {
 import {
 	attachDiagnosticContext,
 	beginDiagnosticBuffering,
+	type ConfigWarningSource,
 	detachDiagnosticContext,
 	emitDiagnostic,
 } from "./diagnostics.ts";
@@ -1852,20 +1853,16 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		};
 	}
 
-	/** Startup config warnings of a TUI session, shown together in one widget. Empty in every other mode. */
 	const configWarnings = new Set<string>();
+	const projectSettingsWarnings = new Set<string>();
 	const paintConfigWarnings = (ctx: ExtensionContext): void => {
+		const warnings = new Set([...configWarnings, ...projectSettingsWarnings]);
 		// One element: stock truncates a widget after ten.
-		const lines = configWarnings.size > 0 ? [[...configWarnings].join("\n")] : undefined;
-		ctx.ui.setWidget("subagents-config-warnings", lines);
+		ctx.ui.setWidget("subagents-config-warnings", warnings.size > 0 ? [[...warnings].join("\n")] : undefined);
 	};
-	/** A saved project settings file replaces the one these warnings were about. */
 	const dropSavedConfigWarnings = (ctx: ExtensionContext | undefined): void => {
-		if (!ctx || configWarnings.size === 0) return;
-		const path = join(ctx.cwd, ".pi", "subagents.json");
-		for (const warning of configWarnings) {
-			if (warning.includes(path) || warning.includes("in project .pi/subagents.json")) configWarnings.delete(warning);
-		}
+		if (!ctx || projectSettingsWarnings.size === 0) return;
+		projectSettingsWarnings.clear();
 		paintConfigWarnings(ctx);
 	};
 	// Capture ctx from session_start for RPC spawn handler + start the scheduler.
@@ -1876,16 +1873,15 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		recoverCompletionPresentation(ctx);
 		isTuiMode = ctx.mode === "tui";
 		configWarnings.clear();
-		const warnConfig = (message: string): void => {
-			if (!isTuiMode) {
-				ctx.ui.notify(message, "warning");
-				return;
-			}
-			configWarnings.add(`pi-subagents: ${message}`);
+		projectSettingsWarnings.clear();
+		const warnConfig = (message: string, source: ConfigWarningSource): void => {
+			(source === "project-settings" ? projectSettingsWarnings : configWarnings).add(`pi-subagents: ${message}`);
 			paintConfigWarnings(ctx);
 		};
-		// Until the config checks below finish, a TUI's diagnostics are config warnings; the real context follows them.
-		attachDiagnosticContext(diagnosticOwner, isTuiMode ? { hasUI: ctx.hasUI, ui: { notify: warnConfig } } : ctx);
+		attachDiagnosticContext(
+			diagnosticOwner,
+			isTuiMode ? { hasUI: ctx.hasUI, ui: ctx.ui, configWarning: warnConfig } : ctx,
+		);
 		warnedScopeMessages.clear();
 		restoreFleetDisclosure(ctx);
 		// Pi resolves project trust before the first session starts, so this is the
@@ -1898,7 +1894,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		invalidatePackageCache();
 		reloadCustomAgents();
 		// A cached module does not repeat a problem it reported to the previous session, but the new widget must show it.
-		if (isTuiMode) for (const warning of agentFileWarnings()) warnConfig(warning);
+		if (isTuiMode) for (const warning of agentFileWarnings()) warnConfig(warning, "config-file");
 		// Factories have registered models and canonical discovery has applied trust.
 		// Report structural mistakes only; dispatch still owns the configured failure policy.
 		for (const warning of modelConfigurationWarnings(
@@ -1919,7 +1915,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 						];
 			}),
 		))
-			warnConfig(warning);
+			ctx.ui.notify(warning, "warning");
 		// The type list in the `Agent` description and parameters was built from the
 		// activation load; rebuild it from the canonical one before any provider turn.
 		refreshAgentTool();
@@ -3060,7 +3056,7 @@ Terse command-style prompts produce shallow, generic work.
 		// Replacement callback (not a string) — agent descriptions may contain `$&` etc.
 		return template.replace(/\{\{(\w+)\}\}/g, (raw, name: string) => {
 			if (vars[name]) return vars[name]();
-			emitDiagnostic(`agent-tool-description.md: unknown placeholder ${raw} left as-is`);
+			emitDiagnostic(`agent-tool-description.md: unknown placeholder ${raw} left as-is`, { source: "config-file" });
 			return raw;
 		});
 	};
@@ -3075,9 +3071,9 @@ Terse command-style prompts produce shallow, generic work.
 				if (!existsSync(path)) continue;
 				const text = readFileSync(path, "utf-8").trim();
 				if (text) return renderToolDescriptionTemplate(text);
-				emitDiagnostic(`${path} is empty — ignoring`);
+				emitDiagnostic(`${path} is empty — ignoring`, { source: "config-file" });
 			} catch (err) {
-				emitDiagnostic(`failed to read ${path}: ${errorMessage(err)}`);
+				emitDiagnostic(`failed to read ${path}: ${errorMessage(err)}`, { source: "config-file" });
 			}
 		}
 		return undefined;

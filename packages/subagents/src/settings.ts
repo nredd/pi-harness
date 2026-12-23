@@ -476,7 +476,7 @@ function sanitizePackageGate(val: unknown): boolean | string[] | undefined {
 }
 
 /** Drop fields that don't match the expected shape. Silent — garbage becomes absent. */
-function sanitize(raw: unknown): SubagentsSettings {
+function sanitize(raw: unknown, warn = warnSettingsFile): SubagentsSettings {
 	if (!raw || typeof raw !== "object") return {};
 	const r = raw as Record<string, unknown>;
 	const out: SubagentsSettings = {};
@@ -613,9 +613,9 @@ function sanitize(raw: unknown): SubagentsSettings {
 			for (const [tier, members] of Object.entries(r.modelTiers)) {
 				const binding = parseTierBinding(tier, members);
 				if (binding) out.modelTiers[tier] = binding.kind === "routed" ? [binding.profile] : binding.members;
-				else emitDiagnostic(`Ignoring invalid modelTiers entry "${tier}".`);
+				else warn(`Ignoring invalid modelTiers entry "${tier}".`);
 			}
-		} else emitDiagnostic("Ignoring modelTiers: expected an object of tier -> model list.");
+		} else warn("Ignoring modelTiers: expected an object of tier -> model list.");
 	}
 	if (r.modelResolution && typeof r.modelResolution === "object" && !Array.isArray(r.modelResolution)) {
 		out.modelResolution = {};
@@ -623,31 +623,31 @@ function sanitize(raw: unknown): SubagentsSettings {
 		for (const key of ["onUnmapped", "onUnavailable"] as const) {
 			const mode = (r.modelResolution as Record<string, unknown>)[key];
 			if (mode === "error" || mode === "inherit") out.modelResolution[key] = mode;
-			else if (mode !== undefined) emitDiagnostic(`Ignoring invalid modelResolution.${key}.`);
+			else if (mode !== undefined) warn(`Ignoring invalid modelResolution.${key}.`);
 		}
 	}
 	if (r.modelAliases !== undefined) {
-		const aliases = sanitizeModelAliases(r.modelAliases);
+		const aliases = sanitizeModelAliases(r.modelAliases, warn);
 		if (aliases) out.modelAliases = aliases;
 	}
 	if (r.agentModels !== undefined) {
-		const models = sanitizeAgentModels(r.agentModels);
+		const models = sanitizeAgentModels(r.agentModels, warn);
 		if (models) out.agentModels = models;
 	}
 	return out;
 }
 
 /** Validate the `agentModels` map: non-empty string keys and non-empty string values. */
-function sanitizeAgentModels(raw: unknown): Record<string, string> | undefined {
+function sanitizeAgentModels(raw: unknown, warn: (message: string) => void): Record<string, string> | undefined {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-		emitDiagnostic("Ignoring agentModels: expected an object of agent type -> model.");
+		warn("Ignoring agentModels: expected an object of agent type -> model.");
 		return undefined;
 	}
 	const models: Record<string, string> = {};
 	for (const [type, model] of Object.entries(raw)) {
 		const key = type.trim();
 		if (!key || typeof model !== "string" || !model.trim()) {
-			emitDiagnostic(`Ignoring invalid agentModels entry "${type}".`);
+			warn(`Ignoring invalid agentModels entry "${type}".`);
 			continue;
 		}
 		models[key] = model.trim();
@@ -656,9 +656,9 @@ function sanitizeAgentModels(raw: unknown): Record<string, string> | undefined {
 }
 
 /** Validate one-way logical aliases without interpreting provider details. */
-function sanitizeModelAliases(raw: unknown): Record<string, string[]> | undefined {
+function sanitizeModelAliases(raw: unknown, warn: (message: string) => void): Record<string, string[]> | undefined {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-		emitDiagnostic("Ignoring modelAliases: expected an object of alias -> provider/model candidates.");
+		warn("Ignoring modelAliases: expected an object of alias -> provider/model candidates.");
 		return undefined;
 	}
 	const aliases: Record<string, string[]> = {};
@@ -678,7 +678,7 @@ function sanitizeModelAliases(raw: unknown): Record<string, string[]> | undefine
 			candidates.length === 0 ||
 			candidates.some((candidate) => !candidate.includes("/"))
 		) {
-			emitDiagnostic(`Ignoring invalid modelAliases entry "${alias}".`);
+			warn(`Ignoring invalid modelAliases entry "${alias}".`);
 			continue;
 		}
 		seen.add(normalized);
@@ -695,18 +695,26 @@ function projectPath(cwd: string): string {
 	return join(cwd, ".pi", "subagents.json");
 }
 
+function warnSettingsFile(message: string): void {
+	emitDiagnostic(message, { source: "config-file" });
+}
+
+function warnProjectSettings(message: string): void {
+	emitDiagnostic(message, { source: "project-settings" });
+}
+
 /**
  * Read a settings file. Missing file is silent (returns `{}`). A file that
  * exists but can't be parsed emits a mode-aware diagnostic so users aren't
  * silently reverted to defaults — and still returns `{}` so startup proceeds.
  */
-function readSettingsFile(path: string): SubagentsSettings {
+function readSettingsFile(path: string, warn = warnSettingsFile): SubagentsSettings {
 	if (!existsSync(path)) return {};
 	try {
-		return sanitize(JSON.parse(readFileSync(path, "utf-8")));
+		return sanitize(JSON.parse(readFileSync(path, "utf-8")), warn);
 	} catch (err) {
 		const reason = errorMessage(err);
-		emitDiagnostic(`Ignoring malformed settings at ${path}: ${reason}`);
+		warn(`Ignoring malformed settings at ${path}: ${reason}`);
 		return {};
 	}
 }
@@ -723,26 +731,26 @@ export function loadSettings(cwd: string = process.cwd(), homeDir?: string): Sub
 		maxActiveSubagents: projectMaxActive,
 		nestedSubagentReserve: projectReserve,
 		...project
-	} = readSettingsFile(projectPath(cwd));
+	} = readSettingsFile(projectPath(cwd), warnProjectSettings);
 	if (projectModelTiers !== undefined || projectModelResolution !== undefined) {
-		emitDiagnostic(
+		warnProjectSettings(
 			"Ignoring modelTiers/modelResolution in project .pi/subagents.json: model policy is read from trusted global configuration only.",
 		);
 	}
 	if (projectModelAliases !== undefined) {
-		emitDiagnostic(
+		warnProjectSettings(
 			"Ignoring modelAliases in project .pi/subagents.json: aliases are read from trusted global configuration only.",
 		);
 	}
 	if (projectAgentModels !== undefined) {
-		emitDiagnostic(
+		warnProjectSettings(
 			"Ignoring agentModels in project .pi/subagents.json: per-agent models are read from trusted global configuration only.",
 		);
 	}
 	// The process budget spans every session in the process, so no one
 	// project's file may set it, least of all a cloned one lifting the cap.
 	if (projectMaxActive !== undefined || projectReserve !== undefined) {
-		emitDiagnostic(
+		warnProjectSettings(
 			"Ignoring maxActiveSubagents/nestedSubagentReserve in project .pi/subagents.json: the process-wide budget is read from global configuration only.",
 		);
 	}

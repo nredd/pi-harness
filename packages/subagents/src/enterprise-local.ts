@@ -62,7 +62,7 @@ export function readEnterpriseLocalManifest(homeDir?: string): EnterpriseLocalMa
 		return parseManifest(readManifestText(path));
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-		emitDiagnostic(`Ignoring invalid ${path}: ${reasonOf(error)}`);
+		emitDiagnostic(`Ignoring invalid ${path}: ${reasonOf(error)}`, { source: "config-file" });
 		return undefined;
 	}
 }

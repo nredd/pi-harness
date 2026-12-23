@@ -24,10 +24,6 @@ let menuRows: string[][];
 let beforePick: (() => void) | undefined;
 let beforeAction: (() => void) | undefined;
 const notify = vi.fn();
-const setWidget = vi.fn();
-/** The config warnings on screen: the last thing the extension put in their widget. */
-const configWarnings = () =>
-	String(setWidget.mock.calls.filter(([key]) => key === "subagents-config-warnings").at(-1)?.[1] ?? "");
 const original = "---\nname: auditor\ndescription: Original audit\ntools: read\n---\nAudit privately.\n";
 
 function path(name = "auditor") {
@@ -60,7 +56,6 @@ beforeEach(async () => {
 	agentSelections = [];
 	menuRows = [];
 	notify.mockReset();
-	setWidget.mockReset();
 	beforePick = undefined;
 	beforeAction = undefined;
 	const packageRoot = join(env.dir, "fixture-package");
@@ -80,7 +75,6 @@ beforeEach(async () => {
 	const ui = {
 		...ctx().ui,
 		notify,
-		setWidget,
 		select: vi.fn(async (_title: string, choices: string[]) => {
 			menuRows.push(choices);
 			if (_title === "auditor") {
@@ -285,8 +279,7 @@ describe("menu edges", () => {
 		const model = { provider: "router", id: "work", api: "pi-virtual" };
 		notify.mockClear();
 		await startSession(boot.lifecycle, true, { ...context, model });
-		const warnings = configWarnings().split("\n");
-		expect(notify).not.toHaveBeenCalledWith(expect.anything(), "warning");
+		const warnings = notify.mock.calls.filter(([, level]) => level === "warning").map(([message]) => message);
 		for (const name of ["Plan", "Explore", "auditor"])
 			expect(warnings).toContainEqual(expect.stringContaining(`Model configuration for ${name}: virtual model`));
 		expect(warnings.join("\n")).not.toContain("general-purpose");
@@ -296,10 +289,13 @@ describe("menu edges", () => {
 		writeFileSync(path(), original.replace("tools: read", "tools: read\nmodel: '@absent'"));
 		setModelTiers({}, { onUnmapped: "error", onUnavailable: "error" });
 		await startSession(boot.lifecycle, false, { ...context, isProjectTrusted: () => false });
-		expect(configWarnings()).not.toContain("Model configuration for auditor");
+		expect(notify).not.toHaveBeenCalledWith(expect.stringContaining("Model configuration for auditor"), "warning");
 		notify.mockClear();
 		await startSession(boot.lifecycle, true, context);
-		expect(configWarnings()).toContain("Model configuration for auditor: definition: @absent (error; no dispatch)");
+		expect(notify).toHaveBeenCalledWith(
+			expect.stringContaining("Model configuration for auditor: definition: @absent (error; no dispatch)"),
+			"warning",
+		);
 		expect(getAgentConfig("auditor")?.model).toBe("@absent");
 		await detail("auditor", "Explain model");
 		expect(notify).toHaveBeenCalledWith(expect.stringContaining("error; no dispatch"), "info");

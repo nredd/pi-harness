@@ -44,17 +44,13 @@ export interface SessionKitOptions {
 const CONFIG_WIDGET_KEY = "session-kit-config-warnings";
 
 /**
- * Show a config warning in one TUI widget. Before a TUI owns the terminal, stderr carries it at load as well, because
- * the mode is unknown until `session_start`. Raw stdin means a live TUI (`/reload`, `/new`): stderr would paint over it,
- * so it waits for `session_start`, which still reports to stderr for a non-TUI session in that process.
- * Stock clears widgets on reload and session replacement, so only a warning needs a handler.
+ * Keep the load-time stderr warning: the loader has no mode, and an SDK caller may never bind a session.
+ * Only the bound TUI gets a widget. Stock clears widgets on reload and session replacement.
  */
 function reportConfigWarning(pi: ExtensionAPI, warning: string): void {
-	const live = process.stdin.isRaw === true;
-	if (!live) console.error(warning);
+	console.error(warning);
 	pi.on("session_start", (_event, ctx) => {
 		if (ctx.mode === "tui") ctx.ui.setWidget(CONFIG_WIDGET_KEY, [warning]);
-		else if (live) console.error(warning);
 	});
 }
 

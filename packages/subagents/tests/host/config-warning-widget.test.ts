@@ -9,13 +9,15 @@ import { isolateStackHome } from "./support.ts";
 
 test("settings and agent-file warnings share one widget until a save, reload or new session fixes them", async () => {
 	const home = isolateStackHome();
-	const sandbox = sandboxAgentDir();
 	const cwd = join(home.root, "repo");
+	// An unrelated agent path containing the entire project settings path as a prefix.
+	const sandboxParent = join(cwd, ".pi", "subagents.json-agent-dir");
+	mkdirSync(sandboxParent, { recursive: true });
+	const sandbox = sandboxAgentDir(sandboxParent);
 	const agents = join(sandbox.dir, "agents");
-	mkdirSync(join(cwd, ".pi"), { recursive: true });
 	mkdirSync(agents, { recursive: true });
 	const settings = join(cwd, ".pi", "subagents.json");
-	writeFileSync(settings, "{synthetic-invalid");
+	writeFileSync(settings, '{"modelTiers":42}');
 	const broken = join(agents, "broken.md");
 	writeFileSync(broken, "---\nname: [unclosed\n---\nbody\n");
 	const prevCwd = process.cwd();
@@ -29,7 +31,7 @@ test("settings and agent-file warnings share one widget until a save, reload or 
 		extensionFactories: [createSubagentsExtension()],
 	});
 	const screen = () => host.viewport().join("\n");
-	const counts = () => ["Ignoring malformed settings", "Skipping agent file"].map((t) => screen().split(t).length - 1);
+	const counts = () => ["Ignoring modelTiers:", "Skipping agent file"].map((t) => screen().split(t).length - 1);
 	const select = async (label: string) => {
 		await vi.waitFor(async () => {
 			await host.settle();
@@ -72,12 +74,12 @@ test("settings and agent-file warnings share one widget until a save, reload or 
 		await host.settle();
 		expect(counts()).toEqual([1, 1]);
 
-		// Saving from the menu rewrites the malformed project file, but not the agent file.
+		// Saving clears the pathless project warning, but not the unrelated warning with a similar path.
 		await saveSetting();
 		expect(counts()).toEqual([0, 1]);
 
 		rmSync(broken);
-		writeFileSync(settings, "{synthetic-invalid");
+		writeFileSync(settings, '{"modelTiers":42}');
 		host.input("/reload");
 		host.input("\r");
 		await host.settle();

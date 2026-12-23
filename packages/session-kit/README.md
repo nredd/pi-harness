@@ -85,7 +85,7 @@ Optional `~/.pi/agent/pi-session-kit.json` (respects `PI_CODING_AGENT_DIR`):
 }
 ```
 
-Every module defaults on. Malformed config reports a diagnostic and uses defaults: the TUI shows it in one widget until a reload finds the file fixed, and stderr carries it at first start and in other modes. Config, rules,
+Every module defaults on. Malformed config reports a diagnostic and uses defaults: the TUI shows it in one widget until a reload finds the file fixed, and the loader still reports it to stderr even when no session is bound. Config, rules,
 title aliases and stats share one call-time agent-directory resolver, preserving the environment override.
 SDK hosts can use
 `createSessionKit({ config, agentDir, homeDir, monitorRoot })` from `src/index.ts`: explicit `config` avoids

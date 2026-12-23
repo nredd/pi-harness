@@ -32,6 +32,7 @@ describe("mode-aware diagnostics on the real host", () => {
 
 	afterEach(async () => {
 		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
 		if (harness) {
 			await harness.session.dispose();
 			harness.cleanup();
@@ -50,6 +51,7 @@ describe("mode-aware diagnostics on the real host", () => {
 			mkdirSync(join(projectDir, ".pi"), { recursive: true });
 			writeFileSync(join(projectDir, ".pi", "subagents.json"), "{ malformed json");
 
+			vi.stubEnv("PI_SUBAGENTS_CONSUMED_TTL_MIN", "invalid");
 			const notifications: Array<{ message: string; level?: string }> = [];
 			const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -73,6 +75,10 @@ describe("mode-aware diagnostics on the real host", () => {
 
 			const levels = notifications.filter((n) => n.message.includes("Ignoring malformed settings")).map((n) => n.level);
 			expect(new Set(levels)).toEqual(new Set([mode === "tui" ? "widget" : "warning"]));
+			const envLevels = notifications
+				.filter((n) => n.message.includes("PI_SUBAGENTS_CONSUMED_TTL_MIN"))
+				.map((n) => n.level);
+			expect(envLevels).toEqual(["warning"]);
 			expect(warn).not.toHaveBeenCalled();
 			expect(stderr.mock.calls.map(([c]) => String(c)).join("")).not.toContain("Ignoring malformed settings");
 			expect(JSON.stringify(harness.session.sessionManager.getEntries())).not.toContain("Ignoring malformed settings");
