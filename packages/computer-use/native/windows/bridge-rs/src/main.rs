@@ -581,6 +581,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
     };
     let mut image_payload = None;
     let mut elements = Vec::new();
+    let mut elements_complete = true;
     let mut image_w = fw;
     let mut image_h = fh;
 
@@ -622,6 +623,10 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
                 );
             }
         }
+        elements_complete = shot
+            .get("axComplete")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         elements = shot
             .get("axTargets")
             .and_then(Value::as_array)
@@ -632,12 +637,14 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
         {
             if let Some(wref) = windows_bridge::refs::WindowRef::parse(&root_ref) {
                 if let Some(native) = store.get_window(&wref) {
-                    elements = window::ensure_instance(
+                    let extraction = window::ensure_instance(
                         root_hwnd,
                         instance,
                         windows_bridge::uia::live_elements(native.raw())
                             .map_err(stale_ref_from_uia),
                     )?;
+                    elements = extraction.elements;
+                    elements_complete = extraction.complete;
                 }
             }
         }
@@ -659,7 +666,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
                 ErrorCode::StaleRef,
             ));
         }
-        elements = windows_bridge::uia::extract_elements_from(
+        let extraction = windows_bridge::uia::extract_elements_from(
             &mut store,
             scope.hwnd,
             instance,
@@ -667,6 +674,8 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
             &scope.automation_id,
         )
         .map_err(stale_ref_from_uia)?;
+        elements = extraction.elements;
+        elements_complete = extraction.complete;
         base_look = Some(owning_look);
     }
     // Discard elements captured across a replacement of the observed instance.
@@ -680,6 +689,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
         kind,
         &root,
         &elements,
+        elements_complete,
         fx,
         fy,
         image_w,
@@ -751,6 +761,7 @@ fn outline_from_elements(
     kind: &str,
     root: &Value,
     elements: &[Value],
+    elements_complete: bool,
     fx: f64,
     fy: f64,
     image_w: f64,
@@ -834,7 +845,7 @@ fn outline_from_elements(
             "focused": root.get("isFocused").and_then(Value::as_bool).unwrap_or(false),
             "offscreen": false,
             "pictureOnly": false,
-            "truncated": false,
+            "truncated": !elements_complete,
             "text": [],
             "children": children
         }),
@@ -968,7 +979,6 @@ fn scoped_outline_root(mut outline: Value, scope_ref: &str) -> Value {
         .unwrap_or_default();
     if roots.is_empty() {
         outline["ref"] = json!(scope_ref);
-        outline["truncated"] = json!(false);
         return outline;
     }
     let mut scoped = roots.remove(0);
@@ -1815,7 +1825,7 @@ fn handle_wait_for_with<Root>(
     mut next_poll: impl FnMut() -> bool,
     mut owner: impl FnMut(isize) -> Option<WindowInstance>,
     mut acquire_root: impl FnMut(isize) -> Result<Root, String>,
-    mut root_elements: impl FnMut(Root) -> Result<Vec<Value>, String>,
+    mut root_elements: impl FnMut(Root) -> Result<windows_bridge::uia::UiaExtraction, String>,
 ) -> Result<Value, ProtocolError> {
     let root = AdmittedRoot::parse(args)?;
     let text = args
@@ -1861,8 +1871,11 @@ fn handle_wait_for_with<Root>(
         (instance, scope_runtime_id)
     };
     let mut node_count = 0;
+    let mut walked = false;
+    let mut last_undecided = false;
     while next_poll() {
-        let elements = windows_bridge::uia::walk_owned_root(
+        walked = true;
+        let extraction = windows_bridge::uia::walk_owned_root(
             root.hwnd,
             instance,
             &mut owner,
@@ -1870,6 +1883,11 @@ fn handle_wait_for_with<Root>(
             &mut root_elements,
         )
         .map_err(|error| owned_walk_error(error, "Wait", internal))?;
+        let elements = extraction.elements;
+        let walk_complete = extraction.complete
+            && !elements
+                .iter()
+                .any(|element| element.get("truncated").and_then(Value::as_bool) == Some(true));
         node_count = elements.len();
         let parents: HashMap<String, String> = elements
             .iter()
@@ -1937,13 +1955,34 @@ fn handle_wait_for_with<Root>(
                     .map(|value| candidate_value == *value)
                     .unwrap_or(true)
         });
-        if found != gone {
-            return Ok(
-                json!({ "found": true, "gone": if gone { Some(true) } else { None::<bool> }, "nodeCount": node_count }),
-            );
+        if found {
+            if !gone {
+                return Ok(json!({ "found": true, "nodeCount": node_count }));
+            }
+            last_undecided = false;
+        } else if gone {
+            if walk_complete {
+                return Ok(json!({
+                    "found": true,
+                    "gone": true,
+                    "complete": true,
+                    "nodeCount": node_count,
+                }));
+            }
+            last_undecided = true;
         }
     }
-    Ok(json!({ "found": false, "timedOut": true, "nodeCount": node_count }))
+    if gone && (last_undecided || !walked) {
+        Ok(json!({
+            "found": false,
+            "timedOut": true,
+            "complete": false,
+            "incomplete": true,
+            "nodeCount": node_count,
+        }))
+    } else {
+        Ok(json!({ "found": false, "timedOut": true, "nodeCount": node_count }))
+    }
 }
 
 fn handle_open_browser_location(args: &Value) -> Result<Value, ProtocolError> {
@@ -2638,6 +2677,21 @@ mod tests {
         owners: &[Option<WindowInstance>],
         mut walk: impl FnMut() -> Result<Vec<Value>, String>,
     ) -> (Result<Value, ProtocolError>, usize) {
+        scripted_extraction_wait(state, args, owners, || {
+            Ok(windows_bridge::uia::UiaExtraction {
+                elements: walk()?,
+                complete: true,
+            })
+        })
+    }
+
+    /// Run one owner-bound wait with explicit completeness metadata and poll budget.
+    fn scripted_extraction_wait(
+        state: HelperState,
+        args: Value,
+        owners: &[Option<WindowInstance>],
+        mut walk: impl FnMut() -> Result<windows_bridge::uia::UiaExtraction, String>,
+    ) -> (Result<Value, ProtocolError>, usize) {
         let mut owners = owners.iter().copied();
         let mut walks = 0;
         let result = handle_wait_for_with(
@@ -3106,5 +3160,209 @@ mod tests {
         assert_eq!(delta.len(), 2);
         assert_eq!(delta[0]["change"], "appeared");
         assert_eq!(delta[1]["change"], "closed");
+    }
+
+    #[test]
+    fn wait_for_never_confirms_gone_from_incomplete_or_truncated_walks() {
+        use windows_bridge::uia::UiaExtraction;
+        let gone_args =
+            json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "text": "Target", "gone": true});
+
+        // Depth-13 / over-budget truncated walk (`complete: false` + truncated element): must NOT return gone: true.
+        let depth_13_elements: Vec<Value> = (0..13)
+            .map(|depth| {
+                json!({
+                    "runtimeId": [depth + 1],
+                    "parentRuntimeId": if depth == 0 { vec![] } else { vec![depth] },
+                    "name": format!("Node {depth}"),
+                    "truncated": depth == 0,
+                })
+            })
+            .collect();
+        for extraction in [
+            UiaExtraction {
+                elements: depth_13_elements.clone(),
+                complete: false,
+            },
+            UiaExtraction {
+                elements: vec![json!({"name": "Other", "truncated": true})],
+                complete: true,
+            },
+            UiaExtraction {
+                elements: vec![],
+                complete: false,
+            },
+        ] {
+            let expected_count = extraction.elements.len();
+            let mut polls = 0;
+            let mut owners = [Some(owned_by(7)); 6].into_iter();
+            let result = handle_wait_for_with(
+                &gone_args,
+                &Mutex::new(wait_state(Some(owned_by(7)))),
+                || {
+                    polls += 1;
+                    polls <= 2
+                },
+                |_| owners.next().unwrap(),
+                |_| Ok(()),
+                |()| Ok(extraction.clone()),
+            )
+            .unwrap();
+            assert_eq!(result["found"], json!(false));
+            assert!(result.get("gone").is_none());
+            assert_eq!(result["timedOut"], json!(true));
+            assert_eq!(result["complete"], json!(false));
+            assert_eq!(result["incomplete"], json!(true));
+            assert_eq!(result["nodeCount"], json!(expected_count));
+        }
+
+        // Complete walk with no match confirms gone: true and complete: true.
+        let (complete_gone, walks) = scripted_extraction_wait(
+            wait_state(Some(owned_by(7))),
+            gone_args.clone(),
+            &[Some(owned_by(7)); 3],
+            || {
+                Ok(UiaExtraction {
+                    elements: vec![json!({"name": "Other"})],
+                    complete: true,
+                })
+            },
+        );
+        let complete_gone = complete_gone.unwrap();
+        assert_eq!(complete_gone["found"], json!(true));
+        assert_eq!(complete_gone["gone"], json!(true));
+        assert_eq!(complete_gone["complete"], json!(true));
+        assert_eq!(walks, 1);
+
+        // Poll 1 incomplete -> poll 2 complete absent: recovers and confirms gone: true.
+        let mut attempt = 0;
+        let mut owners = [Some(owned_by(7)); 6].into_iter();
+        let recovered = handle_wait_for_with(
+            &gone_args,
+            &Mutex::new(wait_state(Some(owned_by(7)))),
+            || true,
+            |_| owners.next().unwrap(),
+            |_| Ok(()),
+            |()| {
+                attempt += 1;
+                Ok(if attempt == 1 {
+                    UiaExtraction {
+                        elements: vec![],
+                        complete: false,
+                    }
+                } else {
+                    UiaExtraction {
+                        elements: vec![json!({"name": "Other"})],
+                        complete: true,
+                    }
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(recovered["gone"], json!(true));
+        assert_eq!(recovered["complete"], json!(true));
+
+        // Presence wait (`gone: false`) still succeeds when the condition matches in an incomplete walk.
+        let present_args = json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "text": "Node 12"});
+        let (present, _) = scripted_extraction_wait(
+            wait_state(Some(owned_by(7))),
+            present_args,
+            &[Some(owned_by(7)); 3],
+            || {
+                Ok(UiaExtraction {
+                    elements: depth_13_elements.clone(),
+                    complete: false,
+                })
+            },
+        );
+        assert_eq!(present.unwrap()["found"], json!(true));
+
+        // Condition still present on timeout does not claim `incomplete`.
+        let mut polls = 0;
+        let mut owners = [Some(owned_by(7)); 3].into_iter();
+        let still_there = handle_wait_for_with(
+            &gone_args,
+            &Mutex::new(wait_state(Some(owned_by(7)))),
+            || {
+                polls += 1;
+                polls == 1
+            },
+            |_| owners.next().unwrap(),
+            |_| Ok(()),
+            |()| {
+                Ok(UiaExtraction {
+                    elements: vec![json!({"name": "Target"})],
+                    complete: true,
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(still_there["found"], json!(false));
+        assert_eq!(still_there["timedOut"], json!(true));
+        assert!(still_there.get("incomplete").is_none());
+
+        // Zero-poll timeout on gone fails closed as incomplete without touching UIA.
+        let mut polls = 0;
+        let touched = std::cell::Cell::new(false);
+        let check_owner = |_: isize| {
+            touched.set(true);
+            Some(owned_by(7))
+        };
+        let acquire = |_: isize| -> Result<(), String> {
+            touched.set(true);
+            Ok(())
+        };
+        let walk = |()| -> Result<UiaExtraction, String> {
+            touched.set(true);
+            Ok(UiaExtraction {
+                elements: vec![json!({"name": "Target"})],
+                complete: true,
+            })
+        };
+        let zero_poll = handle_wait_for_with(
+            &gone_args,
+            &Mutex::new(wait_state(Some(owned_by(7)))),
+            || {
+                polls += 1;
+                false
+            },
+            check_owner,
+            acquire,
+            walk,
+        )
+        .unwrap();
+        assert_eq!(polls, 1);
+        assert!(!touched.get());
+        assert_eq!(zero_poll["found"], json!(false));
+        assert_eq!(zero_poll["complete"], json!(false));
+        assert_eq!(zero_poll["incomplete"], json!(true));
+        // Exercise the shared closures so coverage measures zero uninvoked branches.
+        assert!(check_owner(22).is_some());
+        assert!(acquire(22).is_ok());
+        assert!(walk(()).unwrap().complete);
+        assert!(touched.get());
+    }
+
+    #[test]
+    fn incomplete_outline_preserves_truncation_even_when_empty() {
+        let (outline, _) = outline_from_elements(
+            "@w1",
+            "look_1",
+            "window",
+            &json!({"windowId": 1, "title": "Win"}),
+            &[],
+            false,
+            0.0,
+            0.0,
+            100.0,
+            100.0,
+            100.0,
+            100.0,
+        )
+        .unwrap();
+        assert_eq!(outline["truncated"], json!(true));
+        let scoped = scoped_outline_root(outline, "win:look_0:@e1");
+        assert_eq!(scoped["ref"], json!("win:look_0:@e1"));
+        assert_eq!(scoped["truncated"], json!(true));
     }
 }

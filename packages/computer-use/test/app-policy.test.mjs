@@ -748,7 +748,10 @@ async function useRootPolicyFixture(platform, helper, roots, onTestFinished) {
 		if (name === "uiaReadText") return { text: "safe", offset: 0, limit: 4, totalChars: 4, hasMore: false };
 		assert.equal(name, "listRoots");
 		assert.deepEqual(Object.keys(args), args.pid ? ["pid"] : [], "never forward the blocklist");
-		return { roots: args.pid ? roots.filter((root) => root.pid === args.pid) : roots };
+		return {
+			roots: args.pid ? roots.filter((root) => root.pid === args.pid) : roots,
+			complete: true,
+		};
 	};
 	mkdirSync(path.join(cwd, "extensions"));
 	const userFile = path.join(cwd, "extensions", "pi-computer-use.json");

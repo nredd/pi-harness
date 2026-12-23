@@ -1051,6 +1051,11 @@ async function resolveExactRoot(
 			window.windowRef === saved.nativeWindowRef &&
 			(!saved.windowId || window.windowId === saved.windowId),
 	);
+	if (!match && windows.complete === false)
+		throw new ComputerUseError(
+			"inventory_incomplete",
+			"Saved Windows root could not be verified: the window listing was incomplete and does not name it; it may still be open. Call find_roots again, or observe_ui it later.",
+		);
 	if (!match)
 		throw new ComputerUseError(
 			"root_stale",
@@ -2118,8 +2123,8 @@ interface AbsenceUnproven {
 
 /**
  * Why a successor outline cannot corroborate a `gone` condition: it still shows the condition, or a node that is
- * the condition's scope, above it, or (unless exact) inside it is unread (`truncated`). The Windows UIA wait does
- * not report its own truncation, so absence is checked here on every platform. Element wire refs are look-local and
+ * the condition's scope, above it, or (unless exact) inside it is unread (`truncated`). Absence is corroborated here on
+ * every platform. Element wire refs are look-local and
  * public refs carry over structurally, so a moved scope can arrive under a fresh ref: a scope ref missing from the
  * successor proves nothing while the condition shows anywhere in it. `undefined` when corroborated.
  */
@@ -4584,7 +4589,7 @@ subtree; role-only conditions must be scoped, and value checks require an exact
 
 An `absent` condition holds only on complete evidence. The helper must walk the
 whole scope and read every field the condition tests (the macOS walk stops at
-depth 12 and 2,000 nodes) and say so: the macOS client reads a `gone` reply
+depth 12 and 2,000 nodes; the Windows UIA walk stops at depth 64, 200 nodes or 1.5s) and say so: the macOS and Windows clients read a `gone` reply
 without the helper's `complete: true`, e.g. from an older external helper, as
 incomplete. The successor observation, captured from the exact root the wait read
 (its native ref or window id, never a same-title window and never a foreground
@@ -4602,8 +4607,6 @@ identity afterward, `wait_for` returns `inconclusive: true` with `observationErr
 state. A `wait_for` that timed out while the helper still saw the condition is a
 failed wait (`found: false`, `timedOut: true`), not an inconclusive one, and a
 failed successor observation after it, or after any presence wait, is an error.
-The Windows UIA wait still answers `gone` from a truncated walk; only the
-successor's `truncated` root catches that.
 
 Batch steps only when the second step does not need to inspect the result of the first:
 

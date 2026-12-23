@@ -44,7 +44,7 @@ test("Windows live observation commands carry the admitted PID and HWND", async 
 	const command = vi.spyOn(windowsHelper, "command").mockImplementation(async (name, args) => {
 		switch (name) {
 			case "listRoots":
-				return { roots: ownerPresent ? [root] : [] };
+				return { roots: ownerPresent ? [root] : [], complete: true };
 			case "look":
 				return {
 					lookId: "notes-look",
@@ -135,7 +135,7 @@ test("A Windows root ref denotes one window instance, never a same-HWND replacem
 	const command = vi.spyOn(windowsHelper, "command").mockImplementation(async (name, args) => {
 		switch (name) {
 			case "listRoots":
-				return { roots: [listed] };
+				return { roots: [listed], complete: true };
 			case "look":
 				return {
 					lookId: `look-${String(args?.rootRef)}`,
@@ -208,7 +208,7 @@ test("A Windows root ref from an earlier helper lifetime never observes a same-H
 	const command = vi.spyOn(windowsHelper, "command").mockImplementation(async (name, args) => {
 		switch (name) {
 			case "listRoots":
-				return { roots: [listed] };
+				return { roots: [listed], complete: true };
 			case "look":
 				return {
 					lookId: `look-${String(args?.rootRef)}`,
@@ -271,7 +271,7 @@ test("Windows root identity is the instance native ref, never the HWND", async (
 
 	// Terminal probe: only the replacement is listed under the same HWND, so the target closed.
 	let listed: Record<string, unknown>[] = [{ ...root, rootRef: "@w2" }];
-	vi.spyOn(windowsHelper, "command").mockImplementation(async () => ({ roots: listed }));
+	vi.spyOn(windowsHelper, "command").mockImplementation(async () => ({ roots: listed, complete: true }));
 	const terminal = async () =>
 		await testing.runInOperation(
 			async () => await terminalDesktopActionResult(target, "s1", { strategy: "act", rootDelta: [] }, new Error("x")),
@@ -283,4 +283,107 @@ test("Windows root identity is the instance native ref, never the HWND", async (
 	);
 	listed = [{ ...root, rootRef: "@w1" }];
 	expect((await terminal()).details.status).not.toBe("target_closed");
+});
+
+test("Windows partial listings and incomplete UIA waits fail closed instead of proving absence", async ({
+	onTestFinished,
+}) => {
+	const original = { ...currentPlatformBackend };
+	const cwd = makeTestTempDir("cu-windows-incomplete-", onTestFinished);
+	onTestFinished(() => {
+		Object.assign(currentPlatformBackend, original);
+		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
+	});
+	vi.stubEnv("PI_CODING_AGENT_DIR", cwd);
+	vi.stubEnv("PI_COMPUTER_USE_BLOCKED_APPS", undefined);
+	vi.stubEnv("PI_COMPUTER_USE_CDP_PORT", undefined);
+	Object.assign(currentPlatformBackend, platformBackendForRuntime("win32"), {
+		ensureReady: async (_ctx: unknown, state: unknown) => state,
+	});
+	let rootsReply: Record<string, unknown> = { roots: [root], complete: true };
+	let waitReply: Record<string, unknown> = {
+		found: false,
+		timedOut: true,
+		complete: false,
+		incomplete: true,
+		nodeCount: 200,
+	};
+	vi.spyOn(windowsHelper, "command").mockImplementation(async (name) => {
+		switch (name) {
+			case "listRoots":
+				return rootsReply;
+			case "look":
+				return {
+					lookId: "notes-look",
+					window: { rootRef: root.rootRef, framePoints: { x: 0, y: 0, w: 100, h: 100 }, scaleFactor: 1 },
+					outline: {
+						ref: "native-window",
+						role: "window",
+						title: "Notes",
+						children: [{ ref: "native-save", role: "button", title: "Save", actions: ["press"] }],
+					},
+					readText: { requested: false, executed: false },
+				};
+			case "uiaWaitFor":
+				return waitReply;
+			default:
+				throw new Error(`Unexpected helper command ${name}`);
+		}
+	});
+	const ctx = {
+		cwd,
+		hasUI: false,
+		ui: { notify() {} },
+		sessionManager: { getBranch: () => [] },
+	} as unknown as Parameters<typeof executeFind>[4];
+	const found = await executeFind("t", {}, undefined, undefined, ctx);
+	const rootRef = found.details.windows[0].windowRef;
+	const observed = await executeObserve("t", { root: rootRef, mode: "semantic" }, undefined, undefined, ctx);
+	const stateId = desktopDetails(observed).capture.stateId;
+
+	// An incomplete wait_for (or an unconfirmed gone without complete: true) stays inconclusive.
+	for (const reply of [
+		{ found: false, timedOut: true, complete: false, incomplete: true, nodeCount: 200 },
+		{ found: true, gone: true, nodeCount: 2 },
+	]) {
+		waitReply = reply;
+		const waited = await executeWaitFor(
+			"t",
+			{ stateId, text: "Save", until: "absent", timeoutMs: 250 },
+			undefined,
+			undefined,
+			ctx,
+		);
+		expect(waited.details).toMatchObject({ found: false, inconclusive: true });
+		expect(waited.details.gone).toBeUndefined();
+	}
+
+	// A partial listing that still names the root resolves it; one that omits it fails with inventory_incomplete.
+	rootsReply = { roots: [root], complete: false };
+	await executeObserve("t", { root: rootRef, mode: "semantic" }, undefined, undefined, ctx);
+
+	rootsReply = { roots: [], complete: false };
+	await expect(
+		executeObserve("t", { root: rootRef, mode: "semantic" }, undefined, undefined, ctx),
+	).rejects.toMatchObject({
+		code: "inventory_incomplete",
+	});
+
+	// Authoritative closure probe refuses a partial listing rather than claiming target_closed.
+	const target = {
+		appName: "Notes",
+		appId: "notes.exe",
+		pid: root.pid,
+		windowTitle: "Notes",
+		windowId: root.windowId,
+		windowRef: rootRef,
+		nativeWindowRef: root.rootRef,
+		framePoints: { x: 0, y: 0, w: 100, h: 100 },
+		scaleFactor: 1,
+	};
+	const terminal = await testing.runInOperation(
+		async () => await terminalDesktopActionResult(target, "s1", { strategy: "act", rootDelta: [] }, new Error("x")),
+	);
+	expect(terminalDetails(terminal).status).toBe("post_action_observation_failed");
 });

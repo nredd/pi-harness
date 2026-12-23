@@ -311,11 +311,12 @@ fn screenshot_impl(
 
         // 5. Optionally extract UIA accessibility elements.
         if include_elements {
-            let elements = crate::uia::live_elements(hwnd.0 as isize)
+            let extraction = crate::uia::live_elements(hwnd.0 as isize)
                 .map_err(|message| ProtocolError::new(message, ErrorCode::CapabilityDeferred))?;
-            if !elements.is_empty() {
-                if let Some(obj) = result.as_object_mut() {
-                    obj.insert("axTargets".to_owned(), Value::Array(elements));
+            if let Some(obj) = result.as_object_mut() {
+                obj.insert("axComplete".to_owned(), Value::Bool(extraction.complete));
+                if !extraction.elements.is_empty() {
+                    obj.insert("axTargets".to_owned(), Value::Array(extraction.elements));
                 }
             }
         }
