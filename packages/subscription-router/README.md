@@ -541,7 +541,7 @@ provider does not document. Each is off until a profile names it in `consumerCol
 What each collector sends:
 
 - `anthropic`: `GET api.anthropic.com/api/oauth/usage`, undocumented. The request identifies itself as
-  Claude Code (`User-Agent: claude-code/2.1`), not as this router
+  Claude Code (`User-Agent: claude-code/2.1` and the `oauth-2025-04-20` beta header), not as this router
 - `openai-codex`: `GET chatgpt.com/backend-api/wham/usage`, undocumented. The request sends the account ID
   from the token and no client name
 
