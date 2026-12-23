@@ -309,8 +309,6 @@ export interface AgentRecord {
 	 * excluded — see issue #38). Initialized to zeros at spawn.
 	 */
 	lifetimeUsage: LifetimeUsage;
-	/** Cumulative usage already reported to the parent session (via tool result or `pi.appendUsage`). */
-	reportedUsage?: LifetimeUsage;
 	/** True while a foreground `resume()` call is awaiting this record inline (reports via tool result). */
 	inlineResume?: boolean;
 	/** Number of times this agent's session has compacted. Initialized to 0 at spawn. */

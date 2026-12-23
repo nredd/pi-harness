@@ -133,51 +133,15 @@ export function toReportedUsage(u: LifetimeUsage): ReportedUsage | undefined {
 	};
 }
 
-/** Return a shallow copy of a `LifetimeUsage` accumulator. */
-export function cloneUsage(u: LifetimeUsage): LifetimeUsage {
-	return { ...u };
-}
-
-function unpricedCount(u: LifetimeUsage): number {
-	return u.unpricedCalls ?? (u.unpriced ? 1 : 0);
-}
-
 /**
- * Compute the unreported usage delta (`lifetime - reported`) as a pi `Usage`,
- * or `undefined` when nothing remains to report.
- */
-export function subtractUsage(lifetime: LifetimeUsage, reported?: LifetimeUsage): ReportedUsage | undefined {
-	if (!reported) return toReportedUsage(lifetime);
-	const input = Math.max(0, lifetime.input - reported.input);
-	const output = Math.max(0, lifetime.output - reported.output);
-	const cacheWrite = Math.max(0, lifetime.cacheWrite - reported.cacheWrite);
-	const cacheRead = Math.max(0, (lifetime.cacheRead ?? 0) - (reported.cacheRead ?? 0));
-	const cost = Math.max(0, (lifetime.cost ?? 0) - (reported.cost ?? 0));
-	const unpricedCalls = Math.max(0, unpricedCount(lifetime) - unpricedCount(reported));
-	const deltaPricedCalls = Math.max(
-		0,
-		(lifetime.pricedCalls ?? pricedCalls(lifetime)) - (reported.pricedCalls ?? pricedCalls(reported)),
-	);
-	return toReportedUsage({
-		input,
-		output,
-		cacheWrite,
-		...(cacheRead > 0 ? { cacheRead } : {}),
-		...(cost > 0 ? { cost } : {}),
-		...(unpricedCalls > 0 ? { unpriced: true as const, unpricedCalls, pricedCalls: deltaPricedCalls } : {}),
-	});
-}
-
-/**
- * Subagent spend that the parent session has not been told about yet.
+ * Foreground subagent spend that the parent session has not been told about yet.
  *
  * Subagents run in their own pi sessions, so none of what they spend appears in
  * the parent's `getSessionStats()`. Pi does aggregate `toolResult.usage` into
  * those stats, though — so the way back into the parent's footer and `/cost` is
- * to hang the spend on a tool result. Background and scheduled agents finish
- * between tool calls with nothing to hang it on, hence a pool: every assistant
- * message lands here as it happens, and the next tool result we return carries
- * whatever has accumulated.
+ * to hang the spend on a tool result: every foreground assistant message lands
+ * here as it happens, and the next tool result we return carries whatever has
+ * accumulated. Runs with no tool result to wait for use `pi.appendUsage()`.
  *
  * Drain empties it, so each message is reported exactly once no matter how many
  * results are returned or how many agents were running.

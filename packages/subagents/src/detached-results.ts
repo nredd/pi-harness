@@ -20,7 +20,7 @@ import type { AgentRecord, AgentTombstone } from "./types.ts";
 import type { AgentActivity } from "./ui/agent-widget.ts";
 import type { ReportedUsage } from "./usage.ts";
 
-/** Unreported usage delta carried by a detached survivor until delivered to the reloaded session. */
+/** One message's spend by a detached survivor, held until delivered to the reloaded session. */
 export interface DetachedUsage {
 	provider: string;
 	model: string;
@@ -48,8 +48,8 @@ export interface DetachedResult {
 	tombstones?: AgentTombstone[];
 	/** A full-result notice's parts, so delivery clips it against its batch's budget; `content` is the fallback. */
 	notice?: NoticeParts & { footer: string };
-	/** Unreported usage delta to record via `pi.appendUsage()` when the detached result is delivered. */
-	usage?: DetachedUsage;
+	/** Spend since the switch, recorded via `pi.appendUsage()` when the detached result is delivered. */
+	usage?: DetachedUsage[];
 }
 
 const SINK_KEY = Symbol.for("pi-subagents:detached-sink");

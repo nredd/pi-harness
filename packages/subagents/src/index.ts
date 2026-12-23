@@ -310,13 +310,12 @@ import { hasWorkflowCard, renderWorkflowCard, renderWorkflowEntryCard } from "./
 import { openWorkflowFromFleet, showWorkflowsMenu, type WorkflowMenuDeps } from "./ui/workflow-menu.ts";
 import {
 	addUsage,
-	cloneUsage,
 	getLifetimeCost,
 	getLifetimeTotal,
 	getSessionContextPercent,
 	type LifetimeUsage,
 	PendingUsagePool,
-	subtractUsage,
+	type ReportedUsage,
 	toReportedUsage,
 } from "./usage.ts";
 import { decideWorkflowCollision, FOREIGN_WORKFLOW_TOOL_NAMES } from "./workflow/collisions.ts";
@@ -1246,6 +1245,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	 * orphaned) instance; their results are spooled for that session to pick up.
 	 */
 	let detachedSessionFile: string | undefined;
+	/** Spend since the switch by top-level agent id, spooled with its result: this closure's `pi` is stale. */
+	const detachedUsage = new Map<string, DetachedUsage[]>();
 	/** Set once this activation's `session_shutdown` finished disposing: late completions must not touch its stale `pi`. */
 	let tornDown = false;
 
@@ -1363,28 +1364,20 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			: SUBAGENT_COMPLETED_EVENT;
 	}
 
-	function usageModelIdentity(record: AgentRecord): { provider: string; model: string } {
-		const modelId = record.invocation?.modelId;
-		if (!modelId) return { provider: "unknown", model: "unknown" };
+	/** One message's spend, attributed to the agent and physical model that spent it. */
+	function usageEntry(record: AgentRecord, usage: ReportedUsage): DetachedUsage {
+		const modelId = record.invocation?.modelId ?? "unknown/unknown";
 		const slash = modelId.indexOf("/");
-		return { provider: modelId.slice(0, slash), model: modelId.slice(slash + 1) };
-	}
-
-	function takeUnreportedUsage(record: AgentRecord): DetachedUsage | undefined {
-		const delta = subtractUsage(record.lifetimeUsage, record.reportedUsage);
-		if (!delta || delta.totalTokens <= 0) return undefined;
-		record.reportedUsage = cloneUsage(record.lifetimeUsage);
-		const { provider, model } = usageModelIdentity(record);
 		return {
-			provider,
-			model,
-			usage: delta,
+			provider: modelId.slice(0, slash),
+			model: modelId.slice(slash + 1),
+			usage,
 			note: `${record.type} (${record.id})`,
 		};
 	}
 
-	function appendOutOfBandUsage(entry: DetachedUsage | undefined): void {
-		if (!reportUsage || !entry || typeof pi.appendUsage !== "function") return;
+	function appendOutOfBandUsage(entry: DetachedUsage): void {
+		if (!reportUsage || typeof pi.appendUsage !== "function") return;
 		pi.appendUsage({
 			kind: "subagent",
 			provider: entry.provider,
@@ -1399,7 +1392,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		const footer = record.outputFile ? `\nFull transcript available at: ${record.outputFile}` : "";
 		try {
 			const notice = snapshotNotice(record, PREVIEW_RESULT_CHARS);
-			const usage = takeUnreportedUsage(record);
+			const usage = detachedUsage.get(record.id);
 			spoolDetached(sessionFile, {
 				id: record.id,
 				content: notice.render().text + footer,
@@ -1464,7 +1457,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				fleet.ingestFailure(result.record);
 				fleet.update();
 			}
-			appendOutOfBandUsage(result.usage);
+			// `flat`: an older version spooled one entry instead of a list.
+			for (const entry of [result.usage ?? []].flat()) appendOutOfBandUsage(entry);
 			const details = result.details as NotificationDetails;
 			// Re-clipped here, so it shares the budget of whatever lands with it. Its
 			// record lives in the orphaned manager, so nothing is marked read.
@@ -1509,8 +1503,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				spoolDetachedResult(detachedSessionFile, record);
 				return;
 			}
-
-			if (reportUsage) appendOutOfBandUsage(takeUnreportedUsage(record));
 
 			if (!record.resultConsumed) fleet.ingestFailure(record);
 			// Emit lifecycle event based on terminal status
@@ -1582,19 +1574,25 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			});
 		},
 		(record, usage) => {
-			// Partition strictly by blocking state: synchronous foreground runs
-			// (and their nested children) report once via `AgentToolResult.usage`;
-			// non-blocking runs (background, scheduled, ctrl+b handoff, detached)
-			// report their unreported delta once via `pi.appendUsage()` on settle.
+			const reported = toReportedUsage(usage);
+			if (!reported) return;
+			// Each message is reported once. A foreground `Agent` run (and its nested
+			// children) reports via its own tool result. Everything else has none to
+			// wait for, so it is recorded now, or spooled after a session switch. A
+			// workflow's agents are awaited by the workflow, not by a tool call. Runs
+			// before the emit below, which throws on a stale `pi` after a switch.
 			if (reportUsage) {
 				let target = record;
 				while (target.parentAgentId) {
 					target = manager.getRecord(target.parentAgentId) as AgentRecord;
 				}
-				if (target.blocking || target.inlineResume) {
+				if ((target.blocking || target.inlineResume) && target.workflowId === undefined) {
 					pendingUsage.add(usage);
-					if (!target.reportedUsage) target.reportedUsage = { input: 0, output: 0, cacheWrite: 0 };
-					addUsage(target.reportedUsage, usage);
+				} else if (detachedSessionFile !== undefined) {
+					const spooled = detachedUsage.get(target.id) ?? [];
+					detachedUsage.set(target.id, [...spooled, usageEntry(record, reported)]);
+				} else {
+					appendOutOfBandUsage(usageEntry(record, reported));
 				}
 			}
 			// The same message, live, for anyone keeping their own ledger — a footer
@@ -1609,8 +1607,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			// `model` and `thinking` are read off the record per message, not captured
 			// at spawn: the record is authoritative only once the session exists and pi
 			// has clamped the level to the model (see `onSessionCreated`).
-			const reported = toReportedUsage(usage);
-			if (!reported) return;
 			// A key whose value is unknown is omitted, never `undefined`: `model` and
 			// `thinking` until the session has reported them, `parentAgentId` and
 			// `workflowId` on a top-level agent.

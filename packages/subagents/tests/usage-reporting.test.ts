@@ -212,8 +212,8 @@ describe("reporting subagent usage back to the parent session", () => {
 	});
 
 	it("reports what a background resume spends once via pi.appendUsage without double-counting", async () => {
-		// Resuming detached settles out-of-band, so its spend goes through
-		// `pi.appendUsage()` once on completion and never piggybacks on tool results.
+		// A detached resume has no tool result of its own, so its spend goes through
+		// `pi.appendUsage()` once and never piggybacks on later tool results.
 		const { pi, tools, recording } = boot({ reportUsage: true });
 		runSpending({ input: 100, output: 50, cacheWrite: 0, cost: 0.01 });
 		const first = await spawn(tools, "tc-1");
@@ -422,10 +422,15 @@ describe("reporting subagent usage back to the parent session", () => {
 			let releaseSurvivor!: () => void;
 			const started = new Promise<void>((resolve) => {
 				vi.mocked(runAgent).mockImplementation(async (_c: any, _t: any, _p: any, opts: any) => {
+					opts.onAssistantUsage?.({ input: 1, output: 0, cacheWrite: 0, cost: 0.001 });
 					resolve();
 					await new Promise<void>((r) => {
 						releaseSurvivor = r;
 					});
+					opts.onAssistantUsage?.(
+						{ input: 3, output: 0, cacheWrite: 0, unpriced: true },
+						{ role: "assistant", provider: "faux", model: "unpriced" },
+					);
 					opts.onAssistantUsage?.({ input: 88, output: 12, cacheWrite: 0, cost: 0.009 });
 					return {
 						responseText: "survived",
@@ -449,24 +454,33 @@ describe("reporting subagent usage back to the parent session", () => {
 
 			// Reload: first extension instance shuts down, leaving the running agent detached.
 			await first.lifecycle.get("session_shutdown")?.({ type: "session_shutdown", reason: "reload" }, sessionCtx());
-			expect(first.recording.usages).toHaveLength(0);
+			expect(first.recording.usages.map((entry) => entry.usage.input)).toEqual([1]);
 
-			// Survivor finishes while orphaned -> spools result + unreported usage delta.
+			// Survivor finishes while orphaned -> spools its result and the spend since the switch.
+			// Stock pi refuses every call through a replaced session's `pi`.
+			vi.spyOn(first.pi.events, "emit").mockImplementation(() => {
+				throw new Error("This extension ctx is stale after session replacement or reload.");
+			});
 			releaseSurvivor();
 			await flush();
-			expect(first.recording.usages).toHaveLength(0);
+			expect(first.recording.usages).toHaveLength(1);
 
-			// New extension instance boots on the same sessionFile -> drains spool and calls pi.appendUsage once.
+			// New extension instance boots on the same sessionFile -> drains the spool and records each message once.
 			const second = bootPi();
 			subagentsExtension(second.pi);
 			await second.lifecycle.get("session_start")?.({ type: "session_start" }, sessionCtx());
 			await flush();
 
-			expect(second.recording.usages).toHaveLength(1);
+			expect(second.recording.usages).toHaveLength(2);
 			expect(second.recording.usages[0]).toMatchObject({
+				provider: "faux",
+				model: "unpriced",
+				usage: { input: 3, cost: { total: 0, unpriced: true, unpricedCalls: 1 } },
+			});
+			expect(second.recording.usages[1]).toMatchObject({
 				kind: "subagent",
-				provider: "unknown",
-				model: "unknown",
+				provider: "faux",
+				model: "unpriced",
 				usage: {
 					input: 88,
 					output: 12,
@@ -479,6 +493,89 @@ describe("reporting subagent usage back to the parent session", () => {
 			// Spool is empty on a third reload -> zero double-counting.
 			expect(drainDetached(sessionFile)).toEqual([]);
 			await second.lifecycle.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, sessionCtx());
+		});
+
+		it("records each message at once under the agent and physical model that spent it", async () => {
+			const { pi, tools, recording } = boot({ reportUsage: true });
+			let settle!: () => void;
+			const response = (model: string) => ({ role: "assistant", provider: "faux", model });
+			vi.mocked(runAgent).mockImplementation(async (_c: any, _t: any, prompt: any, opts: any) => {
+				const spend = (input: number, model: string) =>
+					opts.onAssistantUsage?.({ input, output: 0, cacheWrite: 0, cost: 0.001 }, response(model));
+				if (prompt === "sub") spend(5, "child");
+				else {
+					spend(10, "first");
+					const { manager, parentAgentId } = opts.nestedRuntime;
+					const childId = manager.spawn(pi, ctx(), "general-purpose", "sub", {
+						description: "nested",
+						parentAgentId,
+						onAssistantUsage: (u: any) => addUsage(manager.getRecord(parentAgentId).lifetimeUsage, u),
+					});
+					await manager.getRecord(childId).promise;
+					spend(20, "failover");
+					await new Promise<void>((resolve) => {
+						settle = resolve;
+					});
+				}
+				return {
+					responseText: "done",
+					session: { dispose: vi.fn(), messages: [] } as any,
+					aborted: false,
+					steered: false,
+				};
+			});
+
+			await tools
+				.get("Agent")
+				.execute(
+					"tc-live",
+					{ prompt: "go", description: "bg", subagent_type: "general-purpose", run_in_background: true },
+					undefined,
+					undefined,
+					ctx(),
+				);
+			await flush();
+
+			const rows = () => recording.usages.map((entry) => [entry.provider, entry.model, entry.usage.input]);
+			const expected = [
+				["faux", "first", 10],
+				["faux", "child", 5],
+				["faux", "failover", 20],
+			];
+			// Still running: the footer does not wait for the run to settle.
+			expect(rows()).toEqual(expected);
+			settle();
+			await flush();
+			expect(rows()).toEqual(expected);
+		});
+
+		it("records a workflow agent's run and resume without waiting for a tool result", async () => {
+			const { pi, tools, recording } = boot({ reportUsage: true });
+			let manager: any;
+			vi.mocked(runAgent).mockImplementation(async (_c: any, _t: any, _p: any, opts: any) => {
+				manager = opts.nestedRuntime.manager;
+				const session = { dispose: vi.fn(), messages: [] } as any;
+				opts.onSessionCreated?.(session);
+				opts.onAssistantUsage?.({ input: 10, output: 0, cacheWrite: 0, cost: 0.001 });
+				return { responseText: "done", session, aborted: false, steered: false };
+			});
+			await spawn(tools, "tc-1");
+			expect(recording.usages).toHaveLength(0);
+
+			const { id } = await manager.spawnAndWait(pi, ctx(), "general-purpose", "go", {
+				description: "step",
+				workflowId: "wf_1",
+			});
+			expect(recording.usages.map((entry) => entry.usage.input)).toEqual([10]);
+			vi.mocked(resumeAgent).mockImplementation(async (_session: any, _prompt: any, opts: any) => {
+				opts.onAssistantUsage?.({ input: 7, output: 0, cacheWrite: 0, cost: 0.002 });
+				return { text: "resumed", aborted: false, steered: false };
+			});
+			await manager.resume(id, "more");
+			expect(recording.usages.map((entry) => entry.usage.input)).toEqual([10, 7]);
+
+			runSpendingNothing();
+			expect((await spawn(tools, "tc-2")).usage).toBeUndefined();
 		});
 
 		it("skips pi.appendUsage when reportUsage is off or host lacks appendUsage", async () => {
