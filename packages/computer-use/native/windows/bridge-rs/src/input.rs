@@ -56,16 +56,8 @@ pub fn with_blocklist<T>(
     let result = work();
     let policy = INPUT_POLICY.with(|slot| slot.borrow_mut().take());
     match (result, policy) {
-        (Err(error), Some(policy)) => Err(uncertain_if(policy.delivered, error)),
+        (Err(error), Some(policy)) => Err(crate::guard::uncertain_if(policy.delivered, error)),
         (result, _) => result,
-    }
-}
-
-fn uncertain_if(delivered: bool, error: ProtocolError) -> ProtocolError {
-    if delivered && !error.outcome_uncertain() {
-        ProtocolError::uncertain(error.message, error.code)
-    } else {
-        error
     }
 }
 
@@ -76,7 +68,7 @@ pub fn uncertain_if_posted(error: ProtocolError) -> ProtocolError {
             .as_ref()
             .is_some_and(|policy| policy.delivered)
     });
-    uncertain_if(delivered, error)
+    crate::guard::uncertain_if(delivered, error)
 }
 
 /// Refuse missing, blocked or unreadable identities before posting an input unit.
@@ -163,6 +155,7 @@ pub fn with_target<T>(
 /// Gate one raw OS input step: confirm the admitted `WindowInstance` before and after
 /// owner/foreground admission, mark physical delivery before posting, and preserve uncertainty.
 #[cfg(any(windows, test))]
+// Only exercised under #[cfg(test)] on non-Windows targets.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn post_input_on_sink<S: delivery::RawInputSink, T>(
     sink: &S,
@@ -181,29 +174,25 @@ fn post_input_on_sink<S: delivery::RawInputSink, T>(
         })?;
         Ok::<_, ProtocolError>((target, policy.blocked.clone(), policy.delivered))
     })?;
-    if sink.read_instance(target.hwnd) != Some(target.instance) {
-        return Err(uncertain_if(
-            delivered,
-            crate::window::unverified_instance(true),
-        ));
-    }
+    let check_instance = || -> Result<(), ProtocolError> {
+        if sink.read_instance(target.hwnd) == Some(target.instance) {
+            Ok(())
+        } else {
+            Err(crate::guard::uncertain_if(
+                delivered,
+                crate::window::unverified_instance(true),
+            ))
+        }
+    };
+    check_instance()?;
     let owners = sink.owners(target.hwnd, point, current_pointer, allow_no_foreground);
     if let Err(error) = admit_owners(blocked.as_deref(), &owners) {
-        let refusal = if sink.read_instance(target.hwnd) != Some(target.instance) {
-            crate::window::unverified_instance(true)
-        } else {
-            error
-        };
-        return Err(uncertain_if(delivered, refusal));
+        check_instance()?;
+        return Err(crate::guard::uncertain_if(delivered, error));
     }
     // Resample the admitted WindowInstance directly before posting so a replacement
     // arriving during owner, foreground, or pointer checks cannot receive raw input.
-    if sink.read_instance(target.hwnd) != Some(target.instance) {
-        return Err(uncertain_if(
-            delivered,
-            crate::window::unverified_instance(true),
-        ));
-    }
+    check_instance()?;
     // A failing OS post may have partially delivered; preserve that uncertainty.
     INPUT_POLICY.with(|slot| {
         if let Some(policy) = slot.borrow_mut().as_mut() {
@@ -479,6 +468,7 @@ fn invalid(message: impl Into<String>) -> ProtocolError {
 }
 
 #[cfg(any(windows, test))]
+// Only exercised under #[cfg(test)] on non-Windows targets.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod delivery {
     use super::*;

@@ -718,6 +718,7 @@ pub fn foreground_pid() -> Option<u64> {
 
 /// Seam for foreground raise/restore transitions so instance checks around each step can be tested.
 #[cfg(any(windows, test))]
+// Only exercised under #[cfg(test)] on non-Windows targets.
 #[cfg_attr(not(windows), allow(dead_code))]
 struct ForegroundOps<'a> {
     pre_check: &'a mut dyn FnMut() -> Result<(), ProtocolError>,
@@ -734,6 +735,7 @@ struct ForegroundOps<'a> {
 
 /// Build an instance-stale error, marking uncertainty once a raise step may have altered state.
 #[cfg(any(windows, test))]
+// Only exercised under #[cfg(test)] on non-Windows targets.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn instance_lost_error(raised: bool) -> ProtocolError {
     if raised {
@@ -746,6 +748,7 @@ fn instance_lost_error(raised: bool) -> ProtocolError {
 /// Run the restore, foreground transfer, input hint, and verification retries while verifying the
 /// admitted instance before and after every step that can alter focus state.
 #[cfg(any(windows, test))]
+// Only exercised under #[cfg(test)] on non-Windows targets.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn foreground_transition(
     allow_input_hint: bool,
@@ -781,9 +784,8 @@ fn foreground_transition(
             check(raised, ops.is_admitted)?;
             if let Err(error) = (ops.send_input_hint)() {
                 check(raised, ops.is_admitted)?;
-                return crate::guard::observe_capture(raised, || Err(error));
+                return Err(crate::guard::uncertain_if(true, error));
             }
-            raised = true;
             check(raised, ops.is_admitted)?;
             if (ops.bring_to_top)().is_err() {
                 check(raised, ops.is_admitted)?;
@@ -848,6 +850,18 @@ pub fn focus_window(
     }
 }
 
+/// Read physical bounds for `hwnd` and refuse unless `hwnd` still belongs to `instance`.
+pub fn validated_instance_bounds(
+    hwnd: isize,
+    instance: WindowInstance,
+) -> Result<crate::guard::Bounds, ProtocolError> {
+    ensure_instance(
+        hwnd,
+        instance,
+        crate::desktop::validated_bounds(hwnd, Some(instance.pid)),
+    )
+}
+
 /// Read-only foreground admission. Only explicit focus/capture may raise/restore.
 pub fn ensure_foreground(hwnd: isize) -> Result<(), ProtocolError> {
     crate::desktop::validated_bounds(hwnd, None)?;
@@ -892,11 +906,7 @@ fn foreground_impl(
             allow_input_hint,
             ForegroundOps {
                 pre_check: &mut || {
-                    ensure_instance(
-                        hwnd,
-                        instance,
-                        crate::desktop::validated_bounds(hwnd, Some(instance.pid)),
-                    )?;
+                    validated_instance_bounds(hwnd, instance)?;
                     crate::input::admit_target(hwnd, instance)
                 },
                 is_admitted: &mut || window_instance(hwnd) == Some(instance),

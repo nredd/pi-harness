@@ -443,11 +443,7 @@ fn handle_focus_window(args: &Value) -> Result<Value, ProtocolError> {
     };
     with_physical_input(|| {
         // Checked after the lease wait: never raise a replacement reusing the HWND.
-        window::ensure_instance(
-            hwnd,
-            instance,
-            windows_bridge::desktop::validated_bounds(hwnd, Some(instance.pid)),
-        )?;
+        window::validated_instance_bounds(hwnd, instance)?;
         window::focus_window(&store, &wref, instance)
     })
 }
@@ -534,11 +530,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
         .to_owned();
     let root_hwnd = root.get("windowId").and_then(Value::as_i64).unwrap_or(0) as isize;
     // A closed or replaced window reports root_stale, not the desktop refusal.
-    let live_frame = window::ensure_instance(
-        root_hwnd,
-        instance,
-        windows_bridge::desktop::validated_bounds(root_hwnd, Some(instance.pid)),
-    )?;
+    let live_frame = window::validated_instance_bounds(root_hwnd, instance)?;
     #[cfg(windows)]
     input::admit_target(root_hwnd, instance)?;
     let kind = root.get("kind").and_then(Value::as_str).unwrap_or("window");
@@ -591,11 +583,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
             .ok_or_else(|| invalid(format!("Invalid root ref '{root_ref}'")))?;
         let (shot, raised) = with_physical_input(|| {
             // Rechecked after the lease wait, before foreground capture may restore or raise.
-            window::ensure_instance(
-                root_hwnd,
-                instance,
-                windows_bridge::desktop::validated_bounds(root_hwnd, Some(instance.pid)),
-            )?;
+            window::validated_instance_bounds(root_hwnd, instance)?;
             capture::screenshot(
                 &mut store,
                 &wref,
@@ -1004,11 +992,7 @@ fn handle_act(args: &Value) -> Result<Value, ProtocolError> {
     }
     parsed.pid = Some(record.pid);
     // A closed or replaced window reports root_stale, not the desktop refusal.
-    window::ensure_instance(
-        record.hwnd,
-        record.instance,
-        windows_bridge::desktop::validated_bounds(record.hwnd, Some(record.pid)),
-    )?;
+    window::validated_instance_bounds(record.hwnd, record.instance)?;
     let target_pid = parsed
         .pid
         .or((record.pid != 0).then_some(record.pid))
@@ -1037,11 +1021,7 @@ fn handle_act(args: &Value) -> Result<Value, ProtocolError> {
                 }
                 with_physical_input(|| {
                     // Rechecked after the lease wait, immediately before delivery.
-                    let current = window::ensure_instance(
-                        record.hwnd,
-                        record.instance,
-                        windows_bridge::desktop::validated_bounds(record.hwnd, Some(record.pid)),
-                    )?;
+                    let current = window::validated_instance_bounds(record.hwnd, record.instance)?;
                     if (current.x, current.y, current.width, current.height)
                         != (
                             record.frame_x,
@@ -1172,19 +1152,7 @@ fn handle_act_batch(args: &Value) -> Result<Value, ProtocolError> {
         execute()
     };
     let (steps, stopped_at) = executed?;
-    let outcome = if steps
-        .iter()
-        .any(|step| step.get("outcome").and_then(Value::as_str) == Some("didnt"))
-    {
-        "didnt"
-    } else if steps
-        .iter()
-        .any(|step| step.get("outcome").and_then(Value::as_str) == Some("unknown"))
-    {
-        "unknown"
-    } else {
-        "worked"
-    };
+    let outcome = batch_outcome(&steps, stopped_at.is_some());
     let mut response = json!({ "outcome": outcome, "performed": { "transaction": true, "actionCount": steps.len() }, "steps": steps });
     if let Some(index) = stopped_at {
         response["stoppedAt"] = json!(index);
@@ -1198,6 +1166,25 @@ fn handle_act_batch(args: &Value) -> Result<Value, ProtocolError> {
         combined_root_delta(&before, &after, target_pid, events),
     );
     Ok(response)
+}
+
+/// A stopped batch is `didnt` only when its first step stopped cleanly (`stoppedAt == 0`).
+/// Any step before a stop ran and may have delivered input, so later stops stay `unknown`.
+fn batch_outcome(steps: &[Value], stopped: bool) -> &'static str {
+    fn step_outcome(step: &Value) -> Option<&str> {
+        step.get("outcome").and_then(Value::as_str)
+    }
+    if stopped && steps.len() == 1 && step_outcome(&steps[0]) == Some("didnt") {
+        "didnt"
+    } else if stopped
+        || steps
+            .iter()
+            .any(|step| step_outcome(step) == Some("unknown"))
+    {
+        "unknown"
+    } else {
+        "worked"
+    }
 }
 
 fn action_may_use_physical_input(action: &Value) -> bool {
@@ -1375,10 +1362,9 @@ fn coordinate_fallback_with(
         if matches!(parsed.action.as_str(), "setText" | "typeText" | "keypress") {
             focus(parsed.action != "keypress")?;
             executable["resolvedPoint"] = Value::Null;
-            return windows_bridge::guard::observe_after_delivery(|| {
-                validate()?; // Focus may have changed layout or ownership.
-                deliver(&executable)
-            });
+            windows_bridge::guard::observe_after_delivery(validate)?; // Focus may have changed layout or ownership.
+            return deliver(&executable)
+                .map_err(|err| windows_bridge::guard::uncertain_if(true, err));
         }
         deliver(&executable)
     })
@@ -1395,11 +1381,7 @@ fn live_ref_target(
     ),
     ProtocolError,
 > {
-    let window = window::ensure_instance(
-        element.hwnd,
-        instance,
-        windows_bridge::desktop::validated_bounds(element.hwnd, Some(instance.pid)),
-    )?;
+    let window = window::validated_instance_bounds(element.hwnd, instance)?;
     // The RuntimeId and AutomationId could match an element of a replacement window;
     // `snapshot` refuses one by rechecking the instance after its resolution.
     let snapshot = windows_bridge::uia::snapshot(
@@ -2002,16 +1984,13 @@ fn handle_open_browser_location(args: &Value) -> Result<Value, ProtocolError> {
             AdmittedRoot { hwnd, pid }.admitted_instance(&state, None, root_ref)?
         };
         with_physical_input(|| {
-            window::ensure_instance(
-                hwnd,
-                instance,
-                windows_bridge::desktop::validated_bounds(hwnd, Some(instance.pid)),
-            )?;
+            window::validated_instance_bounds(hwnd, instance)?;
             let raised = window::request_foreground(hwnd, instance)?;
             windows_bridge::guard::observe_capture(raised, || {
-                window::ensure_instance(hwnd, instance, Ok(()))?;
-                input::with_target(hwnd, instance, || input::open_browser_location(url))
-            })
+                window::ensure_instance(hwnd, instance, Ok(()))
+            })?;
+            input::with_target(hwnd, instance, || input::open_browser_location(url))
+                .map_err(|err| windows_bridge::guard::uncertain_if(raised, err))
         })?;
         Ok(json!({ "opened": true }))
     } else {
@@ -3310,5 +3289,28 @@ mod tests {
             assert!(!err.outcome_uncertain());
             assert!(!mutated.get());
         }
+    }
+
+    #[test]
+    fn batch_outcome_preserves_unknown_after_first_step() {
+        assert_eq!(batch_outcome(&[json!({"outcome": "didnt"})], true), "didnt");
+        assert_eq!(
+            batch_outcome(
+                &[json!({"outcome": "worked"}), json!({"outcome": "didnt"})],
+                true
+            ),
+            "unknown"
+        );
+        assert_eq!(
+            batch_outcome(
+                &[json!({"outcome": "worked"}), json!({"outcome": "unknown"})],
+                false
+            ),
+            "unknown"
+        );
+        assert_eq!(
+            batch_outcome(&[json!({"outcome": "worked"})], false),
+            "worked"
+        );
     }
 }

@@ -380,7 +380,11 @@ mod native {
         automation_id: &str,
     ) -> Result<Vec<Value>, String> {
         let (_com, uia, root) = resolve(hwnd, instance, runtime_id_target, automation_id)?;
-        extract_from_root(store, &uia, &root)
+        let extracted = extract_from_root(store, &uia, &root);
+        if crate::window::window_instance(hwnd) != Some(instance) {
+            return Err(crate::window::STALE_INSTANCE.to_owned());
+        }
+        extracted
     }
 
     /// windows-rs represents an S_OK/null tree-walker result as Error::empty.
@@ -686,6 +690,7 @@ mod native {
         uia_extract(&mut store, hwnd)
     }
 
+    /// Extract live UIA elements for `hwnd` only while its window instance stays `instance`.
     pub fn live_elements_owned(
         hwnd: isize,
         instance: WindowInstance,
@@ -1307,6 +1312,7 @@ pub fn root_elements(root: UiaRoot) -> Result<Vec<Value>, String> {
 pub fn live_elements(_hwnd: isize) -> Result<Vec<Value>, String> {
     Ok(Vec::new())
 }
+/// Extract live UIA elements for `hwnd` only while its window instance stays `instance`.
 #[cfg(not(windows))]
 pub fn live_elements_owned(
     _hwnd: isize,

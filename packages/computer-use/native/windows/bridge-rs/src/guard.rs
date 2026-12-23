@@ -5,16 +5,29 @@
 
 use crate::{ErrorCode, ProtocolError};
 
+/// Mark `error` uncertain when a state-changing transition already ran.
+pub fn uncertain_if(uncertain: bool, error: ProtocolError) -> ProtocolError {
+    if uncertain && !error.outcome_uncertain() {
+        ProtocolError::uncertain(error.message, error.code)
+    } else {
+        error
+    }
+}
+
 /// Observe the result of an already delivered mutation exactly once.
 /// Post-delivery read failures cannot acknowledge that no action happened.
 pub fn observe_after_delivery<T>(
     read: impl FnOnce() -> Result<T, ProtocolError>,
 ) -> Result<T, ProtocolError> {
     read().map_err(|error| {
-        ProtocolError::uncertain(
-            format!("Post-delivery observation failed: {error}"),
-            error.code,
-        )
+        if error.outcome_uncertain() {
+            error
+        } else {
+            ProtocolError::uncertain(
+                format!("Post-delivery observation failed: {error}"),
+                error.code,
+            )
+        }
     })
 }
 

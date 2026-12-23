@@ -30,8 +30,8 @@ use serde_json::json;
 // Public interface
 // ---------------------------------------------------------------------------
 
-/// Capture a screenshot of the target window, optionally extracting UIA
-/// accessibility elements from the same window.
+/// Capture a screenshot of the target window, report whether foreground activation
+/// raised or restored it, and optionally extract UIA accessibility elements.
 ///
 /// # Arguments
 ///
@@ -46,7 +46,8 @@ use serde_json::json;
 ///
 /// # Returns
 ///
-/// On success, a JSON value with shape:
+/// `(value, raised)` where `raised` reports whether foreground activation raised or
+/// restored the window, and `value` has shape:
 /// ```json
 /// {
 ///   "target": "@w1",
@@ -57,9 +58,6 @@ use serde_json::json;
 /// ```
 /// The `axTargets` field is only present when `include_elements` is true
 /// and at least one element was found.
-///
-/// On non-Windows this always returns `UnsupportedPlatform`.
-/// Capture a screenshot and report whether foreground activation raised or restored the window.
 ///
 /// On non-Windows this always returns `UnsupportedPlatform`.
 pub fn screenshot(
@@ -96,6 +94,7 @@ pub fn screenshot(
 /// Coordinate baseline preparation, foreground raise, and post-raise capture without
 /// collapsing post-focus uncertainty into plain `root_stale`.
 #[cfg(any(windows, test))]
+// Only exercised under #[cfg(test)] on non-Windows targets.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn capture_sequence<B, R>(
     prepare_baseline: impl FnOnce() -> Result<B, ProtocolError>,
@@ -166,13 +165,8 @@ fn screenshot_impl(
         ));
     }
     let hwnd = HWND(native.raw() as *mut _);
-    let check_instance = || {
-        crate::window::ensure_instance(
-            native.raw(),
-            expected_instance,
-            crate::desktop::validated_bounds(native.raw(), Some(expected_instance.pid)),
-        )
-    };
+    let check_instance =
+        || crate::window::validated_instance_bounds(native.raw(), expected_instance);
     check_instance()?;
 
     capture_sequence(
