@@ -65,8 +65,12 @@ async function findWindowsTempRoot() {
 	return undefined;
 }
 
-/** @typedef {{ session_id: number; window_station: string; input_desktop: string; integrity_level: string | number; capabilities: string[]; roots?: SmokeRecord[] }} BridgeDiagnostics */
-/** @typedef {{ ok?: boolean; result?: BridgeDiagnostics }} BridgeReply */
+/**
+ * @typedef {{ session_id: number; window_station: string; input_desktop: string; integrity_level: string | number; capabilities: string[] }} BridgeDiagnostics
+ * @typedef {{ windowId?: number; isMinimized?: boolean }} BridgeRoot
+ * @typedef {BridgeDiagnostics & { roots?: BridgeRoot[] }} BridgeResult
+ * @typedef {{ ok?: boolean; result?: BridgeResult }} BridgeReply
+ */
 
 /**
  * @param {string} bridgeExe Staged bridge executable.
@@ -165,8 +169,10 @@ const bridgeExe = path.join(winStageDir, "windows-bridge.exe");
 const fixtureExe = path.join(winStageDir, "wsl_windows_synthetic_app.exe");
 const lockDir = path.join(winStageDir, "shared-input-lease");
 /**
- * One tool-result record the stock-Pi extension logged; `details` is the tool's own untyped payload.
- * @typedef {Record<string, any>} SmokeRecord
+ * @typedef {{ windowTitle?: string; windowId: number; blocked?: boolean }} SmokeWindow
+ * @typedef {{ delivery?: string; performed?: { delivery?: string } }} SmokeStep
+ * @typedef {{ windows?: SmokeWindow[]; capture?: { width: number; height: number }; execution?: { outcome?: string; steps?: SmokeStep[] }; renderedOutline?: string }} SmokeDetails
+ * @typedef {{ tool?: string; isError?: boolean; text: string; images: number; details?: SmokeDetails }} SmokeRecord
  */
 /** @type {import("node:child_process").ChildProcess[]} */
 const owned = [];
@@ -340,10 +346,12 @@ try {
 				child.kill("SIGKILL");
 				throw new Error(`stock Pi (${phase}) exited with ${code}: ${piOut}`);
 			}
-			return (await fs.readFile(targetLog, "utf8"))
-				.trim()
-				.split("\n")
-				.map((line) => JSON.parse(line));
+			return /** @type {SmokeRecord[]} */ (
+				(await fs.readFile(targetLog, "utf8"))
+					.trim()
+					.split("\n")
+					.map((line) => JSON.parse(line))
+			);
 		};
 
 		const app = await launchSyntheticApp();
@@ -365,16 +373,17 @@ try {
 		);
 		const [findRec, visualRec, readRec, setPressRec, afterApplyRec, clickRec, afterClickRec] = mainRecords;
 		const foundWin = findRec.details?.windows?.find(
-			(/** @type {SmokeRecord} */ w) => w.windowTitle === "Pi WSL Windows Synthetic App",
+			(/** @type {SmokeWindow} */ w) => w.windowTitle === "Pi WSL Windows Synthetic App",
 		);
 		assert(foundWin && foundWin.windowId > 0, "Windows synthetic fixture must be discovered");
 		assert.equal(foundWin.blocked, false);
+		const visualCapture = visualRec.details?.capture;
 		assert(visualRec.images > 0, "visual observe_ui must return screenshot");
-		assert(visualRec.details?.capture?.width > 0 && visualRec.details?.capture?.height > 0);
+		assert(visualCapture && visualCapture.width > 0 && visualCapture.height > 0);
 		assert.match(readRec.text, /Unread message complete synthetic label/);
 		pass(
 			"discovery, capture, and unread label",
-			`hwnd=${foundWin.windowId}, ${visualRec.details.capture.width}x${visualRec.details.capture.height}`,
+			`hwnd=${foundWin.windowId}, ${visualCapture.width}x${visualCapture.height}`,
 		);
 
 		assert.equal(setPressRec.details?.execution?.outcome, "worked");
@@ -402,7 +411,7 @@ try {
 				{ ...process.env, WSL_INTEROP: interop },
 			);
 			if (
-				listed?.result?.roots?.some((/** @type {SmokeRecord} */ root) => root.windowId === app.hwnd && root.isMinimized)
+				listed?.result?.roots?.some((/** @type {BridgeRoot} */ root) => root.windowId === app.hwnd && root.isMinimized)
 			) {
 				minimized = true;
 				break;
@@ -414,13 +423,14 @@ try {
 		const failedRestore = restoreRecords.find((record) => record.isError);
 		assert(!failedRestore, `restore tool error: ${failedRestore?.text}`);
 		const restoreObserve = restoreRecords[1];
-		assert(restoreObserve.images > 0 && restoreObserve.details?.capture?.width > 0);
+		const restoreCapture = restoreObserve.details?.capture;
+		assert(restoreObserve.images > 0 && restoreCapture && restoreCapture.width > 0);
 		pass("minimize restore capture", "minimized window restored and captured");
 
 		// 6: blocked_apps refusal.
 		const blockedRecords = await runPi("blocked", { PI_COMPUTER_USE_BLOCKED_APPS: "wsl_windows_synthetic_app.exe" });
 		assert.equal(
-			blockedRecords[0].details?.windows?.find((/** @type {SmokeRecord} */ w) => w.windowId === app.hwnd)?.blocked,
+			blockedRecords[0].details?.windows?.find((/** @type {SmokeWindow} */ w) => w.windowId === app.hwnd)?.blocked,
 			true,
 		);
 		assert.equal(blockedRecords[1].isError, true);

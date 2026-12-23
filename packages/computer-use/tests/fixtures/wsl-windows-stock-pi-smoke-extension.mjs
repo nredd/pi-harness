@@ -6,7 +6,7 @@ import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 
 /** @typedef {import("@earendil-works/pi-ai").AssistantMessage} AssistantMessage */
 /**
- * @typedef {{ capture?: { stateId?: string }; renderedOutline?: string }} SmokeDetails
+ * @typedef {{ capture?: { stateId?: string } }} SmokeDetails
  * @typedef {{ role?: string; toolName?: string; content?: { type: string; text?: string }[]; details?: unknown }} ScriptMessage
  */
 

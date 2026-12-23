@@ -61,8 +61,10 @@ const env = {
 delete env.WAYLAND_DISPLAY;
 
 /**
- * One tool-result record the stock-Pi extension logged; `details` is the tool's own untyped payload.
- * @typedef {Record<string, any>} SmokeRecord
+ * @typedef {{ windowTitle?: string; windowId: number; blocked?: boolean; isFocused?: boolean }} SmokeWindow
+ * @typedef {{ delivery?: string; outcome?: string; performed?: { delivery?: string; mechanism?: string } }} SmokeStep
+ * @typedef {{ windows?: SmokeWindow[]; capture?: { width: number; height: number }; execution?: { outcome?: string; error?: { code?: string }; steps: SmokeStep[] }; renderedOutline?: string }} SmokeDetails
+ * @typedef {{ tool?: string; isError?: boolean; text: string; images: number; details?: SmokeDetails }} SmokeRecord
  */
 /** @type {import("node:child_process").ChildProcess[]} */
 const owned = [];
@@ -185,17 +187,18 @@ try {
 	const semanticRecords = await runPi("semantic");
 	const [findRes, visualRes, , headlessClickRes, , axTypeRes, , readRes, axPressRes] = semanticRecords;
 	const foundWin = findRes.details?.windows?.find(
-		(/** @type {SmokeRecord} */ w) => w.windowTitle === "PI CU WSLG FIXTURE",
+		(/** @type {SmokeWindow} */ w) => w.windowTitle === "PI CU WSLG FIXTURE",
 	);
-	assert(foundWin?.windowId > 0, "WSLg window must pair with X11 windowId");
+	assert(foundWin && foundWin.windowId > 0, "WSLg window must pair with X11 windowId");
 	assert.equal(foundWin.blocked, false);
+	const visualCapture = visualRes.details?.capture;
 	assert(visualRes.images > 0, "visual observation returned no image");
-	assert(visualRes.details?.capture?.width > 0 && visualRes.details?.capture?.height > 0);
+	assert(visualCapture && visualCapture.width > 0 && visualCapture.height > 0);
 	assert.match(visualRes.text, /Synthetic entry/);
 	assert.match(visualRes.text, /Apply/);
 	pass(
 		"WSLg discovery and capture",
-		`windowId=${foundWin.windowId}, ${visualRes.details.capture.width}x${visualRes.details.capture.height}; labels Synthetic entry, Apply`,
+		`windowId=${foundWin.windowId}, ${visualCapture.width}x${visualCapture.height}; labels Synthetic entry, Apply`,
 	);
 
 	assert.equal(headlessClickRes.details?.execution?.outcome, "didnt", "headless coordinate click must fail closed");
@@ -214,7 +217,7 @@ try {
 	// Phase 2: blocked_apps refusal via paired WM_CLASS (`PiCuWslgFixture`).
 	const blockedRecords = await runPi("blocked", { PI_COMPUTER_USE_BLOCKED_APPS: "PiCuWslgFixture" });
 	assert.equal(
-		blockedRecords[0].details?.windows?.find((/** @type {SmokeRecord} */ w) => w.windowTitle === "PI CU WSLG FIXTURE")
+		blockedRecords[0].details?.windows?.find((/** @type {SmokeWindow} */ w) => w.windowTitle === "PI CU WSLG FIXTURE")
 			?.blocked,
 		true,
 		"PiCuWslgFixture must be flagged blocked",
@@ -231,7 +234,7 @@ try {
 	assert.match(unfocusedClick.text, /Window manager did not activate the owning X11 window; refusing XTEST delivery/);
 	assert.equal(
 		unfocusedRecords[4].details?.windows?.find(
-			(/** @type {SmokeRecord} */ w) => w.windowTitle === "PI CU WSLG SENTINEL",
+			(/** @type {SmokeWindow} */ w) => w.windowTitle === "PI CU WSLG SENTINEL",
 		)?.isFocused,
 		true,
 		"sentinel must retain focus after refused background click",
@@ -250,12 +253,12 @@ try {
 	assert(!failedPhysical, `physical tool error: ${failedPhysical?.text}`);
 	const [typeBatch, applyBatch] = physicalRecords.filter((record) => record.tool === "act_ui");
 	assert(typeBatch && applyBatch, "both physical batches must run");
-	for (const step of [typeBatch, applyBatch].flatMap((act) => act.details.execution.steps)) {
+	for (const step of [typeBatch, applyBatch].flatMap((act) => act.details?.execution?.steps ?? [])) {
 		assert.equal(step.performed?.delivery, "hid", `step was not hid: ${JSON.stringify(step)}`);
 		assert.equal(step.performed?.mechanism, "xtest", `step was not xtest: ${JSON.stringify(step)}`);
 		assert.notEqual(step.outcome, "didnt");
 	}
-	assert.match(physicalRecords.find((record) => record.tool === "read_text")?.text, new RegExp(PHYSICAL_TEXT));
+	assert.match(physicalRecords.find((record) => record.tool === "read_text")?.text ?? "", new RegExp(PHYSICAL_TEXT));
 	assert.match(
 		physicalRecords.filter((record) => record.tool === "observe_ui").at(-1)?.details?.renderedOutline ?? "",
 		new RegExp(`label "Applied: ${PHYSICAL_TEXT}"`),

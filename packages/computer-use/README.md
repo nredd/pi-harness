@@ -456,20 +456,17 @@ are shared across packages.
 
 ## Checks and release
 
-`npm run check` runs the deterministic package checks, including the same JS/TS runtime suite on Node
-(`coverage/primary/`), the async verification suite on Node (`coverage/async/`), and the runtime
-suite on Bun (`coverage/bun/`). Neither Node nor Bun applies Vitest `coverage.thresholds`; the
-historical `coverage/policy.json` `goal: "excluded"` setting and per-file pins (which omitted
-`src/platform/macos/helper-build.mjs` and `scripts/swift-coverage.mjs`) are retired. Instead,
-[repository coverage accounting](../../scripts/coverage.py) ([docs/coverage.md](../../docs/coverage.md))
-enforces zero uncovered lines, functions, branches, and statements across the complete JS/TS
-inventory (`src/` non-declaration files and `scripts/*.mjs`, including `helper-build.mjs` and
-`swift-coverage.mjs`) on both Node and Bun, alongside `tests/fixtures/check-async.mjs` and the
-Python fixtures, on every CI host (`linux-x64`, `linux-arm64`, `macos-arm64`) (#645, #1274, #1915).
-Under WSL2, Node and Bun report `process.platform === "linux"`, so local `make check-coverage` records
-WSL2 runs under `linux-<arch>` rather than a separate WSL2 or Windows target; CI runs no WSL2 or
-Windows producer, WSL2 receipts do not count as Windows receipts, and opt-in `test:wslg-smoke` and
-`test:wsl-windows-smoke` stay outside deterministic coverage accounting.
+`npm run check` runs the deterministic JS/TS suites on Node (`coverage/primary/`), the async
+verification suite on Node (`coverage/async/`), and the same runtime suite on Bun
+(`coverage/bun/`). Neither Node nor Bun applies Vitest `coverage.thresholds`; the historical
+`coverage/policy.json` `goal: "excluded"` setting and per-file pins (which omitted
+`src/platform/macos/helper-build.mjs` and `scripts/swift-coverage.mjs`) are retired.
+[Repository coverage accounting](../../scripts/coverage.py) ([docs/coverage.md](../../docs/coverage.md))
+enforces zero misses over `computer-use`'s full JS/TS inventory (`src/` non-declaration files
+and `scripts/*.mjs`, including those two files), `tests/fixtures/check-async.mjs`, and the
+Python fixtures (#645, #1274, #1915). Under WSL2, Node and Bun report `process.platform === "linux"`,
+so local runs account as `linux-<arch>` rather than a separate WSL2 or Windows receipt; opt-in
+`test:wslg-smoke` and `test:wsl-windows-smoke` stay outside deterministic coverage accounting.
 Vitest reports native and live suites off their platform or opt-in as skipped. Never run
 `test/macos-helper-live.test.mjs` on an occupied desktop: it manipulates fixture windows, apps, and the clipboard. It
 starts the helper executable as a directly owned child on a private `cu-owned-*` socket, restarts that child, and stops it and removes its socket in teardown; it never stops the shared daemon. Direct launch attributes permissions to the caller, so the launching terminal needs Accessibility and Screen Recording grants.
