@@ -2,6 +2,7 @@ import { closeSync, mkdtempSync, openSync, readSync, rmSync, unlinkSync, writeFi
 import os from "node:os";
 import path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
+import { type DeliveryProvenance, revocation } from "./revocation.ts";
 
 export const MODEL_TEXT_MAX_BYTES = 48 * 1024;
 export const MODEL_TEXT_MAX_LINES = 2_000;
@@ -17,12 +18,41 @@ interface StoredOutput {
 	storedBytes: number;
 	totalBytes: number;
 	complete: boolean;
+	provenance: DeliveryProvenance;
+}
+
+/** Page slice returned from a stored `@o` output entry. */
+export interface StoredOutputPage {
+	text: string;
+	offset: number;
+	limit: number;
+	totalBytes: number;
+	hasMore: boolean;
+	complete: boolean;
 }
 
 const outputs = new Map<string, StoredOutput>();
 let outputDirectory: string | undefined;
 let outputBytes = 0;
 let nextOutputId = 1;
+
+function deleteOutputEntry(ref: string, entry: StoredOutput): void {
+	outputs.delete(ref);
+	outputBytes -= entry.storedBytes;
+	try {
+		unlinkSync(entry.filePath);
+	} catch {
+		/* already removed */
+	}
+}
+
+function purgeRevokedOutputs(): void {
+	for (const [ref, entry] of outputs) {
+		if (!revocation.isAllowed(entry.provenance)) deleteOutputEntry(ref, entry);
+	}
+}
+
+revocation.onRevoke(purgeRevokedOutputs);
 
 function utf8Prefix(bytes: Uint8Array, maxBytes: number): Uint8Array {
 	if (bytes.byteLength <= maxBytes) return bytes;
@@ -37,7 +67,8 @@ function boundedPrefix(value: string, maxBytes: number, maxLines: number): strin
 	return new TextDecoder().decode(utf8Prefix(new TextEncoder().encode(lineBounded), maxBytes));
 }
 
-function storeOutput(value: string): StoredOutput {
+function storeOutput(value: string, provenance: DeliveryProvenance | undefined): StoredOutput {
+	const validated = revocation.assertAllowed(provenance);
 	const encoded = new TextEncoder().encode(value);
 	const stored = encoded.byteLength > OUTPUT_ENTRY_MAX_BYTES ? utf8Prefix(encoded, OUTPUT_ENTRY_MAX_BYTES) : encoded;
 	outputDirectory ??= mkdtempSync(path.join(os.tmpdir(), "pi-computer-use-output-"));
@@ -50,18 +81,13 @@ function storeOutput(value: string): StoredOutput {
 		storedBytes: stored.byteLength,
 		totalBytes: encoded.byteLength,
 		complete: stored.byteLength === encoded.byteLength,
+		provenance: validated,
 	};
 	outputs.set(entry.ref, entry);
 	outputBytes += entry.storedBytes;
 	while (outputBytes > OUTPUT_STORE_MAX_BYTES && outputs.size > 1) {
 		const [oldestRef, oldest] = outputs.entries().next().value!;
-		outputs.delete(oldestRef);
-		outputBytes -= oldest.storedBytes;
-		try {
-			unlinkSync(oldest.filePath);
-		} catch {
-			/* already removed */
-		}
+		deleteOutputEntry(oldestRef, oldest);
 	}
 	return entry;
 }
@@ -74,7 +100,16 @@ function refinementFor(tool: string): string {
 	return "request a smaller or more focused result";
 }
 
-export function applyOutputEnvelope<T>(tool: string, result: AgentToolResult<T>): AgentToolResult<T> {
+/**
+ * Apply the model-facing output size ceiling and bind any stored `@o` continuation to `provenance`.
+ * Fails closed with `StateRevokedError` when `provenance` is missing or revoked.
+ */
+export function applyOutputEnvelope<T>(
+	tool: string,
+	result: AgentToolResult<T>,
+	provenance?: DeliveryProvenance,
+): AgentToolResult<T> {
+	const validated = revocation.assertAllowed(provenance);
 	const textParts = result.content.filter(
 		(part): part is Extract<(typeof result.content)[number], { type: "text" }> => part.type === "text",
 	);
@@ -83,7 +118,7 @@ export function applyOutputEnvelope<T>(tool: string, result: AgentToolResult<T>)
 	const lines = combined === "" ? 0 : combined.split("\n").length;
 	if (bytes <= MODEL_TEXT_MAX_BYTES && lines <= MODEL_TEXT_MAX_LINES) return result;
 
-	const entry = storeOutput(combined);
+	const entry = storeOutput(combined, validated);
 	const preview = boundedPrefix(combined, MODEL_PREVIEW_BYTES, MODEL_TEXT_MAX_LINES - 4);
 	const returnedBytes = new TextEncoder().encode(preview).byteLength;
 	const availability = entry.complete
@@ -98,13 +133,18 @@ export function applyOutputEnvelope<T>(tool: string, result: AgentToolResult<T>)
 	return { ...result, content: [{ type: "text", text: `${preview}\n\n${trailer}` }, ...images] };
 }
 
-export function boundToolError(tool: string, error: unknown): Error {
+/**
+ * Bound a tool error message to the model ceiling and bind any stored `@o` overflow to `provenance`.
+ * Fails closed with `StateRevokedError` when `provenance` is missing or revoked.
+ */
+export function boundToolError(tool: string, error: unknown, provenance?: DeliveryProvenance): Error {
+	const validated = revocation.assertAllowed(provenance);
 	const message = error instanceof Error ? error.message : String(error);
 	const bytes = new TextEncoder().encode(message).byteLength;
 	const lines = message.split("\n").length;
 	if (bytes <= MODEL_TEXT_MAX_BYTES && lines <= MODEL_TEXT_MAX_LINES)
 		return error instanceof Error ? error : new Error(message);
-	const entry = storeOutput(message);
+	const entry = storeOutput(message, validated);
 	const preview = boundedPrefix(message, MODEL_PREVIEW_BYTES, MODEL_TEXT_MAX_LINES - 4);
 	const returnedBytes = new TextEncoder().encode(preview).byteLength;
 	const storageNote = entry.complete ? "" : `; only the first ${entry.storedBytes} bytes were stored`;
@@ -113,12 +153,15 @@ export function boundToolError(tool: string, error: unknown): Error {
 	);
 }
 
-export function readStoredOutput(
+/**
+ * Read one UTF-8-aligned page of a stored `@o` output ref together with its validated provenance.
+ * Purges revoked or unprovenanced entries before opening any file on disk.
+ */
+export function readStoredOutputWithProvenance(
 	ref: string,
 	offsetValue: unknown,
-):
-	| { text: string; offset: number; limit: number; totalBytes: number; hasMore: boolean; complete: boolean }
-	| undefined {
+): { page: StoredOutputPage; provenance: DeliveryProvenance } | undefined {
+	purgeRevokedOutputs();
 	const entry = outputs.get(ref);
 	if (!entry) return undefined;
 	let offset = Math.min(
@@ -139,13 +182,21 @@ export function readStoredOutput(
 	const slice = utf8Prefix(buffer.subarray(start), OUTPUT_PAGE_BYTES);
 	const actualEnd = offset + slice.byteLength;
 	return {
-		text: new TextDecoder().decode(slice),
-		offset,
-		limit: slice.byteLength,
-		totalBytes: entry.totalBytes,
-		hasMore: actualEnd < entry.storedBytes,
-		complete: entry.complete,
+		page: {
+			text: new TextDecoder().decode(slice),
+			offset,
+			limit: slice.byteLength,
+			totalBytes: entry.totalBytes,
+			hasMore: actualEnd < entry.storedBytes,
+			complete: entry.complete,
+		},
+		provenance: entry.provenance,
 	};
+}
+
+/** Read one UTF-8-aligned page of a stored `@o` output ref, returning `undefined` when missing or revoked. */
+export function readStoredOutput(ref: string, offsetValue: unknown): StoredOutputPage | undefined {
+	return readStoredOutputWithProvenance(ref, offsetValue)?.page;
 }
 
 export function clearStoredOutputs(): void {

@@ -333,6 +333,42 @@ target fails with `invalid_args` rather than sending absent coordinates. Browser
 a non-empty `keys` array (`invalid_args`). Both checks run before any batch step is delivered or
 the observation epoch advances. Desktop ref movement is unchanged.
 
+## In-process retained-state revocation
+
+Desktop observation, query, action, and continuation paths enforce an in-process retained-state
+revocation core (`src/revocation.ts`) at a single synchronous delivery boundary after all awaits:
+
+- Live desktop looks are ordered on `desktop-pid:<pid>` by `ResourceScheduler`, and protection is
+  recorded immediately on receipt (before target-drift, abort, staleness, or graft refusals run).
+  A protected look includes any node matching `isProtectedNode` (macOS secure fields, Linux
+  `password text`/`unknown`, Windows `isPassword` from protocol `7`, missing/blank roles, or
+  `[protected]` markers), a withheld visual reason (`protected_ax_identity_changed` or
+  `protected_ax_unconfirmed`), or a missing outline.
+- Protection advances a monotone process-local generation for `desktop-pid:<pid>` (or `"global"`
+  when a target lacks a valid positive integer PID) and synchronously purges older desktop states
+  from `SavedStates` and derived `@o` output files from `output.ts`. Unrelated PIDs remain readable.
+  Renumbered `@e` refs, titles, transient Linux `@w` handles, and heuristic X11 pairing are never
+  treated as identity proof.
+- A protected scoped `expand_ui` graft refuses with `protected_graft_refused` and requires a fresh
+  `observe_ui` look after revoking all unsafe older states and derived `@o` pages on that scope
+  (including copies outside the expanded subtree). A protected scoped reply that is rejected as
+  stale or aborted still revokes unsafe peer states and derived `@o` pages first.
+- Success results, errors (including `boundToolError` overflow pages), `@o` reads/stores,
+  `SavedStates` writes, and `outline-store` commits all pass through the final delivery check.
+  Missing, malformed, future, or revoked provenance fails closed. Full-capture persistence is
+  deferred until the final delivery check passes, and cached queries (`search_ui` without OCR
+  escalation, cached `expand_ui`, `inspect_ui`, and `read_text`) never write `SavedStates` or
+  `outline-store`.
+- The revocation registry survives same-process session resets (`shutdownComputerUseSession` and
+  `reconstructStateFromBranch`), so pre-revocation branch history cannot be restored after a
+  same-process revocation on the same scope.
+
+Scope limits (tracked separately from `#1921`): this guarantee is **in-process only**. It does not
+provide durable cross-process revocation ledgers or serialized shared-store writes (`#1922`),
+browser/CDP protection revocation and full browser/error provenance (`#1923`), proven cross-look
+node identity narrowing (`#1924`), or platform root-identity proofs for narrowing same-PID
+revocation (`#1925`).
+
 ## Input delivery safety contract
 
 These rules apply to every OS and transport. They describe required behavior, not current parity.

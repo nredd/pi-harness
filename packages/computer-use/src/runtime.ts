@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
+import type { DeliveryProvenance } from "./revocation.ts";
 
 export interface StoredState<T> {
 	stateId: string;
 	resourceKey: string;
 	epoch: number;
+	provenance?: DeliveryProvenance;
 	value: T;
 }
 
@@ -44,6 +46,12 @@ export class StateStore<T> {
 
 	clear(): void {
 		this.records.clear();
+	}
+
+	purge(keep: (record: StoredState<T>) => boolean): void {
+		for (const [stateId, record] of this.records) {
+			if (!keep(record)) this.records.delete(stateId);
+		}
 	}
 
 	get size(): number {

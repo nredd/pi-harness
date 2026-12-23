@@ -79,25 +79,57 @@ function assertNoSecret(result: { details?: unknown }, text: string, what: strin
 	}
 }
 
-async function desktop(shape: Shape) {
+async function desktop(shape: Shape, pid = 1) {
 	const fake = await installFakeDesktop(onTestFinished, { platform: shape.platform });
-	if (shape.platform === "windows" || shape.platform === "linux") {
-		// Windows and Linux admit a root only by its executable identity.
-		const root = desktopRoot({ appId: shape.platform === "windows" ? "notes.exe" : "notes" });
-		fake.roots = [root];
-		fake.apps = [{ appName: root.appName ?? "", appId: root.appId, pid: root.pid ?? 0, isFrontmost: true }];
-		fake.frontmost = { appName: root.appName ?? "", appId: root.appId, pid: root.pid ?? 0, windowId: root.windowId };
-	}
+	const root = desktopRoot({
+		pid,
+		...(shape.platform === "windows" || shape.platform === "linux"
+			? { appId: shape.platform === "windows" ? "notes.exe" : "notes" }
+			: {}),
+	});
+	fake.roots = [root];
+	fake.frontmostPid = pid;
+	fake.apps = [
+		{
+			appName: root.appName ?? "",
+			appId: root.appId,
+			bundleId: root.bundleId,
+			pid,
+			isFrontmost: true,
+		},
+	];
+	fake.frontmost = {
+		appName: root.appName ?? "",
+		appId: root.appId,
+		bundleId: root.bundleId,
+		pid,
+		windowId: root.windowId,
+	};
 	const { executeExpandUi, executeInspectUi, executeSearchUi } = fake.bridge;
+	/** Every read-only query surface for `stateId` fails closed once protection revoked it. */
+	const assertStateRevoked = async (stateId: string, ref: string) => {
+		for (const [tool, params] of [
+			[executeSearchUi, { stateId, text: SECRET }],
+			[executeExpandUi, { stateId, ref, depth: 3 }],
+			[executeInspectUi, { stateId, ref }],
+		] as const) {
+			await assert.rejects(
+				fake.call(tool as typeof executeSearchUi, params as Parameters<typeof executeSearchUi>[1]),
+				/unavailable or was evicted|revoked/,
+			);
+		}
+	};
 	/** Every read-only query surface for `ref`, checked against the secret. */
 	const assertQueriesClean = async (stateId: string, ref: string) => {
+		let current = stateId;
 		for (const text of [SECRET, SECRET_VALUE, "private", "hunter2"]) {
-			const found = await fake.call(executeSearchUi, { stateId, text });
+			const found = await fake.call(executeSearchUi, { stateId: current, text });
 			assertNoSecret(found, fake.text(found), `search_ui(${text})`);
+			current = found.details.stateId ?? current;
 		}
-		const expanded = await fake.call(executeExpandUi, { stateId, ref, depth: 3 });
+		const expanded = await fake.call(executeExpandUi, { stateId: current, ref, depth: 3 });
 		assertNoSecret(expanded, fake.text(expanded), "expand_ui");
-		const inspected = await fake.call(executeInspectUi, { stateId, ref });
+		const inspected = await fake.call(executeInspectUi, { stateId: current, ref });
 		assertNoSecret(inspected, fake.text(inspected), "inspect_ui");
 	};
 	/** Press `Keep` (`@e3`) while the live tree turns into `next`; act_ui chains the note from `stateId`. */
@@ -138,12 +170,12 @@ async function desktop(shape: Shape) {
 			},
 		} as unknown as ExtensionContext);
 	};
-	return { fake, assertQueriesClean, actWhile, restart };
+	return { fake, assertQueriesClean, assertStateRevoked, actWhile, restart };
 }
 
 describe.each(Object.entries(PROTECTED_SHAPES))("a readable node that turns %s", (_name, shape) => {
-	test("expand_ui grafts the protection into the note, search, expand and inspect", async () => {
-		const { fake, assertQueriesClean } = await desktop(shape);
+	test("expand_ui refuses a protected graft, revokes the older state, and requires a fresh observe_ui", async () => {
+		const { fake, assertQueriesClean, assertStateRevoked } = await desktop(shape);
 		const readable = { title: SECRET, label: SECRET, value: SECRET_VALUE, truncated: true, children: [] };
 		let live: Wire = readable;
 		fake.lookPayload = (request: { scopeRef?: string }) =>
@@ -153,15 +185,20 @@ describe.each(Object.entries(PROTECTED_SHAPES))("a readable node that turns %s",
 		const { stateId, text } = await fake.observe();
 		assert.match(text, new RegExp(SECRET), "precondition: the readable look shows the label");
 		live = { ...shape.fields, truncated: false, children: [] };
-		const expanded = await fake.call(fake.bridge.executeExpandUi, { stateId, ref: "@e2" });
+		await assert.rejects(
+			fake.call(fake.bridge.executeExpandUi, { stateId, ref: "@e2" }),
+			/Scoped expansion encountered protected content.*observe_ui/,
+		);
 		assert.equal(fake.looks.at(-1)?.scopeRef, "c", "the truncated node took a scoped look");
-		assertNoSecret(expanded, fake.text(expanded), "expand_ui");
-		assert.match(renderNote(desktopDetails(expanded).note), /keep +seen/, "readable regions keep their labels");
-		await assertQueriesClean(stateId, "@e2");
+		await assertStateRevoked(stateId, "@e2");
+		const fresh = await fake.observe();
+		assertNoSecret(fresh.result, fresh.text, "fresh observe_ui");
+		assert.match(renderNote(desktopDetails(fresh.result).note), /keep +seen/, "readable regions keep their labels");
+		await assertQueriesClean(fresh.stateId, "@e2");
 	});
 
-	test("act_ui drops the earlier label from retained note regions and diffs", async () => {
-		const { fake, assertQueriesClean, actWhile } = await desktop(shape);
+	test("act_ui drops the earlier label from retained note regions and diffs and revokes the earlier state", async () => {
+		const { fake, assertQueriesClean, assertStateRevoked, actWhile } = await desktop(shape);
 		fake.tree = [wireNode("c", "AXGroup", SECRET, { value: SECRET_VALUE }), wireButton("b", "Keep")];
 		const first = await fake.observe();
 		assert.match(first.text, new RegExp(SECRET));
@@ -173,9 +210,8 @@ describe.each(Object.entries(PROTECTED_SHAPES))("a readable node that turns %s",
 		assertNoSecret(second.acted, second.text, "act_ui");
 		assert.match(second.text, /\[redacted\] +changed +\(not matched in latest look\)/);
 		await assertQueriesClean(second.stateId, "@e2");
-		// The earlier state still answers for its own look (#1263, #1279); only later states consult the new classification.
-		const earlier = await fake.call(fake.bridge.executeInspectUi, { stateId: first.stateId, ref: "@e2" });
-		assert.match(fake.text(earlier), new RegExp(SECRET));
+		// Once the successor look sees protection, the earlier state is revoked in-process (#1921).
+		await assertStateRevoked(first.stateId, "@e2");
 	});
 });
 
@@ -192,28 +228,28 @@ test("a removed node's retained region is redacted: its classification is unknow
 // macOS and Windows redact a preserved, unconfirmed child; a Linux scoped reply is the whole live subtree, so the
 // graft drops it instead (#1349).
 for (const shape of ["windows missing role", "linux password"] as const)
-	test(`a scoped look with a protected node redacts or drops preserved, unconfirmed children (${shape})`, async () => {
-		const { fake, assertQueriesClean } = await desktop(PROTECTED_SHAPES[shape]);
+	test(`a scoped look with a protected node refuses the graft and revokes the prior state (${shape})`, async () => {
+		const { fake, assertQueriesClean, assertStateRevoked } = await desktop(PROTECTED_SHAPES[shape]);
 		const group = (children: Wire[], extra = {}) => wireNode("g", "AXGroup", "Group", { children, ...extra });
 		let kid = wireNode("kid", "AXStaticText", SECRET);
+		let freshFull = false;
 		fake.lookPayload = (request: { scopeRef?: string }) =>
 			request.scopeRef === "g"
 				? { ...lookPayload({ lookId: "scoped", image: false }), outline: group([kid]) }
-				: lookPayload({ children: [group([kid], { truncated: request.scopeRef === undefined })] });
+				: lookPayload({ children: [group([kid], { truncated: !freshFull && request.scopeRef === undefined })] });
 		const { stateId, text } = await fake.observe({ detail: "outline" });
 		assert.match(text, new RegExp(SECRET));
-		// The old child reappears under a new wire ref once protected, so the graft cannot reuse it.
+		// The old child reappears under a new wire ref once protected: refuse the graft and revoke the prior state.
 		kid = wireNode("kid2", "password text", PROTECTED_LABEL, { label: "" });
-		const expanded = await fake.call(fake.bridge.executeExpandUi, { stateId, ref: "@e2" });
-		assertNoSecret(expanded, fake.text(expanded), "expand_ui");
-		if (shape === "linux password") {
-			assert.doesNotMatch(fake.text(expanded), /@e3/);
-			await assert.rejects(fake.call(fake.bridge.executeInspectUi, { stateId, ref: "@e3" }), /not available/);
-			await assertQueriesClean(stateId, "@e2");
-		} else {
-			assert.match(fake.text(expanded), /@e3 AXStaticText "\[redacted\]"/);
-			await assertQueriesClean(stateId, "@e3");
-		}
+		await assert.rejects(
+			fake.call(fake.bridge.executeExpandUi, { stateId, ref: "@e2" }),
+			/Scoped expansion encountered protected content.*observe_ui/,
+		);
+		await assertStateRevoked(stateId, "@e2");
+		freshFull = true;
+		const fresh = await fake.observe({ detail: "outline" });
+		assertNoSecret(fresh.result, fresh.text, "fresh observe_ui");
+		await assertQueriesClean(fresh.stateId, "@e2");
 	});
 
 test("a scoped look that leaves a child unread never brings its cached text or ref back (#1349)", async () => {
@@ -269,7 +305,8 @@ test("a complete Linux scoped look that omits a moved child drops its cached tex
 });
 
 test("a restored session note from before the fix is redacted by every cached query", async () => {
-	const { fake, assertQueriesClean } = await desktop(PROTECTED_SHAPES["linux password"]);
+	// Use a dedicated PID so earlier tests' protected looks on pid 1 do not legitimately block restore.
+	const { fake, assertQueriesClean } = await desktop(PROTECTED_SHAPES["linux password"], 9101);
 	fake.tree = [wireButton("b", "Keep")];
 	const observed = await fake.observe();
 	const details = JSON.parse(JSON.stringify(observed.result.details));
@@ -311,10 +348,10 @@ test("a restored session note from before the fix is redacted by every cached qu
 
 // macOS and Windows keep the old field redacted; Linux drops it (#1349). Its region is redacted either way.
 for (const shape of ["windows missing role", "linux password"] as const)
-	test(`a redacted top-level graft never echoes the old region label (${shape})`, async () => {
-		const { fake, assertQueriesClean } = await desktop(PROTECTED_SHAPES[shape]);
+	test(`a protected top-level graft refuses and revokes the prior state (${shape})`, async () => {
+		const { fake, assertQueriesClean, assertStateRevoked } = await desktop(PROTECTED_SHAPES[shape]);
 		const keep = wireButton("b", "Keep");
-		// The field turns protected and comes back under a new wire ref, so the graft keeps the old one unconfirmed.
+		// The field turns protected and comes back under a new wire ref: refuse the graft and revoke the prior state.
 		const protectedField = wireNode("a2", "password text", PROTECTED_LABEL, { label: "" });
 		let turned = false;
 		fake.lookPayload = (request: { scopeRef?: string }) => {
@@ -330,23 +367,20 @@ for (const shape of ["windows missing role", "linux password"] as const)
 			"precondition: the top-level field has its own note region",
 		);
 		turned = true;
-		const expanded = await fake.call(fake.bridge.executeExpandUi, { stateId, ref: "@e1" });
-		assert.equal(fake.looks.at(-1)?.scopeRef, "w", "the truncated root took a scoped look");
-		assertNoSecret(expanded, fake.text(expanded), "expand_ui");
-		const found = await fake.call(fake.bridge.executeSearchUi, { stateId, text: "Keep" });
-		assertNoSecret(found, fake.text(found), "search_ui");
-		assert.ok(
-			desktopDetails(found).note?.regions.some((region: { label: string }) => region.label === REDACTED_LABEL),
-			"the preserved field's region is redacted",
+		await assert.rejects(
+			fake.call(fake.bridge.executeExpandUi, { stateId, ref: "@e1" }),
+			/Scoped expansion encountered protected content.*observe_ui/,
 		);
-		if (shape === "linux password") {
-			await assert.rejects(fake.call(fake.bridge.executeInspectUi, { stateId, ref: "@e2" }), /not available/);
-			await assertQueriesClean(stateId, "@e1");
-		} else await assertQueriesClean(stateId, "@e2");
+		assert.equal(fake.looks.at(-1)?.scopeRef, "w", "the truncated root took a scoped look");
+		await assertStateRevoked(stateId, "@e1");
+		const fresh = await fake.observe();
+		assertNoSecret(fresh.result, fresh.text, "fresh observe_ui");
+		await assertQueriesClean(fresh.stateId, "@e2");
 	});
 
 test("a restored node without a role expands as protected, not as a crash", async () => {
-	const { fake, restart } = await desktop(PROTECTED_SHAPES["linux password"]);
+	// Use a dedicated PID so earlier tests' protected looks on pid 1 do not legitimately block restore.
+	const { fake, restart } = await desktop(PROTECTED_SHAPES["linux password"], 9102);
 	fake.tree = [wireNode("c", "AXGroup", "Group", { children: [wireNode("k", "AXStaticText", SECRET)] })];
 	const observed = await fake.observe();
 	// An older writer or a damaged file: untyped JSON whose node omits `role` and `subrole`.
@@ -1319,9 +1353,11 @@ describe("OCR text over a protected node (#1263)", () => {
 			});
 		const { stateId, text, result } = await fake.observe({ detail: "outline" });
 		assertNoSecret(result, text, "observe_ui");
+		let current = stateId;
 		for (const query of [SECRET, "private"]) {
-			const found = await fake.call(fake.bridge.executeSearchUi, { stateId, text: query });
+			const found = await fake.call(fake.bridge.executeSearchUi, { stateId: current, text: query });
 			assertNoSecret(found, fake.text(found), `search_ui(${query})`);
+			current = found.details.stateId ?? current;
 		}
 	});
 });

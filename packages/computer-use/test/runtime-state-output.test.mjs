@@ -309,14 +309,15 @@ describe("assertPlatformArchitecture", () => {
 
 describe("bounded output store", () => {
 	afterEach(() => clearStoredOutputs());
+	const prov = { kind: "browser", scopeKey: "cdp:test", generation: 0 };
 	const result = (text) => ({ content: [{ type: "text", text }], details: {} });
 	const textOf = (value) => value.content[0].text;
 
 	test("small results pass through untouched, including image-only ones", () => {
 		const small = result("hello");
-		assert.equal(applyOutputEnvelope("observe_ui", small), small);
+		assert.equal(applyOutputEnvelope("observe_ui", small, prov), small);
 		const image = { content: [{ type: "image", data: "x", mimeType: "image/png" }], details: {} };
-		assert.equal(applyOutputEnvelope("observe_ui", image), image);
+		assert.equal(applyOutputEnvelope("observe_ui", image, prov), image);
 	});
 
 	test.each([
@@ -328,10 +329,14 @@ describe("bounded output store", () => {
 		["act_ui", "request a smaller or more focused result"],
 	])("%s truncation names its refinement", (tool, refinement) => {
 		const image = { type: "image", data: "i", mimeType: "image/png" };
-		const out = applyOutputEnvelope(tool, {
-			content: [{ type: "text", text: "x".repeat(MODEL_TEXT_MAX_BYTES + 1) }, image],
-			details: { keep: 1 },
-		});
+		const out = applyOutputEnvelope(
+			tool,
+			{
+				content: [{ type: "text", text: "x".repeat(MODEL_TEXT_MAX_BYTES + 1) }, image],
+				details: { keep: 1 },
+			},
+			prov,
+		);
 		assert.match(textOf(out), new RegExp(`\\nrefine: ${refinement}\\n`));
 		assert.deepEqual(out.content[1], image, "images survive");
 		assert.deepEqual(out.details, { keep: 1 });
@@ -340,14 +345,14 @@ describe("bounded output store", () => {
 	});
 
 	test("too many lines truncate even when the bytes fit", () => {
-		const out = applyOutputEnvelope("observe_ui", result("x\n".repeat(2500)));
+		const out = applyOutputEnvelope("observe_ui", result("x\n".repeat(2500)), prov);
 		assert.match(textOf(out), /output truncated: returned 3991 of 5000 utf-8 bytes/);
 		assert.equal(textOf(out).split("\n\n")[0].split("\n").length, 1996);
 	});
 
 	test("stored output pages back out, resuming on character boundaries", () => {
 		const text = "é".repeat(30_000);
-		const out = applyOutputEnvelope("observe_ui", result(text));
+		const out = applyOutputEnvelope("observe_ui", result(text), prov);
 		const ref = "@o1";
 		assert.match(textOf(out), /output truncated: returned 16384 of 60000 utf-8 bytes/);
 		const page = readStoredOutput(ref, 16_384);
@@ -368,24 +373,27 @@ describe("bounded output store", () => {
 	});
 
 	test("the preview never ends inside a multi-byte character", () => {
-		const out = applyOutputEnvelope("observe_ui", result(`a${"é".repeat(30_000)}`));
+		const out = applyOutputEnvelope("observe_ui", result(`a${"é".repeat(30_000)}`), prov);
 		assert.match(textOf(out), /output truncated: returned 16383 of 60001 utf-8 bytes/);
 		assert.equal(textOf(out).includes("\uFFFD"), false);
 		assert.match(textOf(out), /continue: read_text\(\{ ref: "@o1", offset: 16383 \}\)$/);
 	});
 
 	test("clearing forgets stored output and restarts numbering", () => {
-		applyOutputEnvelope("observe_ui", result("x".repeat(MODEL_TEXT_MAX_BYTES + 1)));
+		applyOutputEnvelope("observe_ui", result("x".repeat(MODEL_TEXT_MAX_BYTES + 1)), prov);
 		clearStoredOutputs();
 		assert.equal(readStoredOutput("@o1", 0), undefined);
-		assert.match(textOf(applyOutputEnvelope("observe_ui", result("x".repeat(MODEL_TEXT_MAX_BYTES + 1)))), /ref: "@o1"/);
+		assert.match(
+			textOf(applyOutputEnvelope("observe_ui", result("x".repeat(MODEL_TEXT_MAX_BYTES + 1)), prov)),
+			/ref: "@o1"/,
+		);
 		clearStoredOutputs();
 		clearStoredOutputs();
 	});
 
 	test("an entry over 16 MiB keeps only its prefix and says so; the store evicts oldest past 64 MiB", () => {
 		const huge = "y".repeat(16 * 1024 * 1024 + 10);
-		const outs = Array.from({ length: 5 }, () => applyOutputEnvelope("evaluate_browser", result(huge)));
+		const outs = Array.from({ length: 5 }, () => applyOutputEnvelope("evaluate_browser", result(huge), prov));
 		const last = textOf(outs[0]);
 		assert.match(last, /only the first 16777216 bytes were stored, so refine for the remainder/);
 		assert.match(last, /returned 16384 of 16777226 utf-8 bytes/);
@@ -397,29 +405,30 @@ describe("bounded output store", () => {
 
 describe("boundToolError", () => {
 	afterEach(() => clearStoredOutputs());
+	const prov = { kind: "browser", scopeKey: "cdp:test", generation: 0 };
 
 	test("small errors keep their identity, strings are wrapped", () => {
 		const error = new Error("nope");
-		assert.equal(boundToolError("act_ui", error), error);
-		const wrapped = boundToolError("act_ui", "plain");
+		assert.equal(boundToolError("act_ui", error, prov), error);
+		const wrapped = boundToolError("act_ui", "plain", prov);
 		assert.ok(wrapped instanceof Error);
 		assert.equal(wrapped.message, "plain");
-		assert.equal(boundToolError("act_ui", 42).message, "42");
+		assert.equal(boundToolError("act_ui", 42, prov).message, "42");
 	});
 
 	test("large errors are previewed and stored for read_text", () => {
-		const bounded = boundToolError("search_ui", new Error("z".repeat(MODEL_TEXT_MAX_BYTES + 1)));
+		const bounded = boundToolError("search_ui", new Error("z".repeat(MODEL_TEXT_MAX_BYTES + 1)), prov);
 		assert.match(
 			bounded.message,
 			/\n\nerror truncated: returned 16384 of 49153 utf-8 bytes\nrefine: use a more selective text, role, or capability predicate\ncontinue: read_text\(\{ ref: "@o1", offset: 16384 \}\)$/,
 		);
 		assert.equal(readStoredOutput("@o1", 0).complete, true);
-		const lines = boundToolError("act_ui", "l\n".repeat(2500));
+		const lines = boundToolError("act_ui", "l\n".repeat(2500), prov);
 		assert.match(lines.message, /error truncated: returned 3991 of 5000/);
 	});
 
 	test("an error over 16 MiB notes the partial store", () => {
-		const bounded = boundToolError("act_ui", "q".repeat(16 * 1024 * 1024 + 1));
+		const bounded = boundToolError("act_ui", "q".repeat(16 * 1024 * 1024 + 1), prov);
 		assert.match(bounded.message, /offset: 16384 \}\); only the first 16777216 bytes were stored$/);
 	});
 });

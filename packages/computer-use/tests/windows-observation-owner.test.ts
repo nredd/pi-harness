@@ -369,7 +369,7 @@ test("Windows password edits redact through observe_ui, search_ui, expand_ui, in
 								},
 							],
 						},
-						readText: { requested: "auto", executed: false },
+						readText: { requested: (args as { readText?: string } | undefined)?.readText ?? "auto", executed: false },
 					};
 				}
 				return {
@@ -421,7 +421,7 @@ test("Windows password edits redact through observe_ui, search_ui, expand_ui, in
 							},
 						],
 					},
-					readText: { requested: "auto", executed: false },
+					readText: { requested: (args as { readText?: string } | undefined)?.readText ?? "auto", executed: false },
 				};
 			default:
 				throw new Error(`Unexpected helper command ${name}`);
@@ -467,17 +467,15 @@ test("Windows password edits redact through observe_ui, search_ui, expand_ui, in
 		text: [],
 	});
 
-	const expandedPanel = await executeExpandUi("t", { stateId, ref: "@e4", depth: 3 }, undefined, undefined, ctx);
-	noSecret(expandedPanel, "expand_ui(graft)");
-	const expandedText = expandedPanel.content.map((p) => (p.type === "text" ? p.text : "")).join("\n");
-	expect(expandedText).toContain('edit/PasswordBox "[protected]"');
-	expect(expandedText).toContain('edit/TextBox "Token hint"');
-
-	const hintSearch = await executeSearchUi("t", { stateId, text: "Token hint" }, undefined, undefined, ctx);
-	expect(hintSearch.details.matches).toHaveLength(1);
-	const scopedPwdSearch = await executeSearchUi("t", { stateId, text: scopedSecret }, undefined, undefined, ctx);
-	noSecret(scopedPwdSearch, "search_ui(scopedSecret)");
-	expect(scopedPwdSearch.details.totalMatches).toBe(0);
+	await expect(executeExpandUi("t", { stateId, ref: "@e4", depth: 3 }, undefined, undefined, ctx)).rejects.toThrow(
+		/Scoped expansion encountered protected content.*observe_ui/,
+	);
+	await expect(executeSearchUi("t", { stateId, text: "Token hint" }, undefined, undefined, ctx)).rejects.toThrow(
+		/unavailable or was evicted|revoked/,
+	);
+	await expect(executeSearchUi("t", { stateId, text: scopedSecret }, undefined, undefined, ctx)).rejects.toThrow(
+		/unavailable or was evicted|revoked/,
+	);
 });
 
 test("Windows root_stale after a delivered step stops the transaction instead of losing the prefix", async ({

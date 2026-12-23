@@ -542,7 +542,9 @@ test("wait_for with a blank stateId returns the coded error instead of a TypeErr
 test("wait_for, search_ui and expand_ui work on a state evicted and reconstructed from the session branch", async ({
 	onTestFinished,
 }) => {
-	const fake = await installFakeDesktop(onTestFinished);
+	// Use a dedicated PID so earlier tests' protected looks on pid 1 do not legitimately block restore.
+	const fake = await installFakeDesktop(onTestFinished, { roots: [desktopRoot({ pid: 9201 })] });
+	fake.frontmostPid = 9201;
 	const { executeWaitFor, executeSearchUi, executeExpandUi, reconstructStateFromBranch } = fake.bridge;
 	fake.tree = [wireNode("grp", "AXGroup", "Panel", { children: [wireButton("go", "Go")] })];
 	const { result, stateId } = await fake.observe();
