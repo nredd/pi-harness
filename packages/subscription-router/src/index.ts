@@ -88,7 +88,8 @@ const REPORT_STATUS_KEY = "subscription-router-inspector";
 const INSPECTOR_UNAVAILABLE = "Router report unavailable: the session-kit inspector did not open";
 /** The TUI status for a failed refresh; the exception text may be long or span lines. */
 const REFRESH_FAILED = "Router usage refresh failed";
-const ROUTER_SUBCOMMANDS = ["status", "explain", "refresh", "reset"] as const;
+const ROUTER_SUBCOMMANDS = ["status", "explain", "pin", "unpin", "refresh", "reset"] as const;
+const PIN_ENTRY = "router:pin";
 const PROMPT_SECTION = "subscription_usage";
 const USAGE_GUIDANCE =
 	"- Treat usage as decision support. Prefer cheaper models for bounded reconnaissance when capacity is low.";
@@ -493,6 +494,17 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		usage.configureCollectors?.(declarations);
 		const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
 
+		// The admission bus belongs to this extension instance's owning session.
+		const pins = new Map<string, string>();
+		const pinRows = (tier: string, model: string, env: RouteEnv): string[] => {
+			const bound = router.admitPin(tier, model, profileById.get(tier), env);
+			const restricted = router.admitPin(tier, model, portable.get(tier), env);
+			return [
+				bound.refusal ?? `Pinned tier @${tier} -> ${model}: eligible.`,
+				...(restricted.refusal && restricted.refusal !== bound.refusal ? [`Portable: ${restricted.refusal}`] : []),
+			];
+		};
+
 		for (const profile of profiles) {
 			compilePolicy(profile);
 			pi.registerVirtualModel({
@@ -522,7 +534,19 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		}
 
 		let stopReporting: (() => void) | undefined;
-		pi.on("session_start", (_event, ctx) => {
+		pi.on("session_start", (event, ctx) => {
+			pins.clear();
+			if (event?.reason === "startup" || event?.reason === "resume" || event?.reason === "reload") {
+				// A fork can copy custom entries; only the session that wrote them may replay them.
+				const sessionId = ctx.sessionManager?.getSessionId?.();
+				for (const entry of ctx.sessionManager?.getEntries?.() ?? []) {
+					if (entry.type !== "custom" || entry.customType !== PIN_ENTRY) continue;
+					const data = entry.data as { sessionId?: string; tier?: string; model?: string | null } | undefined;
+					if (!data || !sessionId || data.sessionId !== sessionId || typeof data.tier !== "string") continue;
+					if (data.model === null) pins.delete(data.tier);
+					else if (typeof data.model === "string") pins.set(data.tier, data.model);
+				}
+			}
 			stopReporting?.();
 			stopReporting = tracker.reportTo((message) => {
 				if (ctx.hasUI) ctx.ui.notify(message, "error");
@@ -735,7 +759,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		const reportEpochs = new WeakMap<object, object>();
 		pi.registerCommand("router", {
 			description:
-				"Subscription router: status, explain <profile> [--json], refresh, or reset LOCAL provider denials, cooldowns and learned limits",
+				"Subscription router: status, explain, pin, unpin, refresh, or reset LOCAL provider denials, cooldowns and learned limits",
 			getArgumentCompletions: (argumentPrefix) => {
 				const firstSpace = argumentPrefix.indexOf(" ");
 				if (firstSpace === -1) {
@@ -785,7 +809,32 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						});
 				};
 				const action = args.trim() || "status";
-				if (action.split(/\s+/)[0] === "explain") {
+				const [verb, tier, model, ...extra] = action.split(/\s+/);
+				if (verb === "pin" || verb === "unpin") {
+					if (!tier || extra.length || (verb === "pin" ? !model : model !== undefined)) {
+						ctx.ui.notify("Expected pin <tier> <provider/model> or unpin <tier>.", "error");
+						return;
+					}
+					const id = tier.replace(/^(?:@|router\/)/, "");
+					if (model && !profileById.get(id)?.chain.some((entry) => refKey(entry) === model)) {
+						ctx.ui.notify(`${model} is not a chain member of tier @${id}.`, "error");
+						return;
+					}
+					if (!model && !pins.has(id)) {
+						ctx.ui.notify(`Tier @${id} is not pinned.`, "info");
+						return;
+					}
+					pi.appendEntry(PIN_ENTRY, { sessionId: ctx.sessionManager.getSessionId(), tier: id, model: model ?? null });
+					if (model) {
+						pins.set(id, model);
+						ctx.ui.notify(pinRows(id, model, routeEnv(ctx, declarations)).join("\n"), "info");
+					} else {
+						pins.delete(id);
+						ctx.ui.notify(`Unpinned tier @${id}.`, "info");
+					}
+					return;
+				}
+				if (verb === "explain") {
 					const explainError = (body: string): void => deliver({ title: "Router explain", body }, "error");
 					const [, rawId, ...flags] = action.split(/\s+/);
 					if (!rawId || flags.length > 1 || (flags.length === 1 && flags[0] !== "--json")) {
@@ -798,18 +847,29 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						explainError(`subscription-router: unknown profile '${id}'`);
 						return;
 					}
-					const evaluation = router.explain(profile, routeEnv(ctx, declarations));
-					const json = JSON.stringify(evaluation, null, 2);
+					const env = routeEnv(ctx, declarations);
+					const evaluation = router.explain(profile, env);
+					const pin = pins.get(id);
+					const pinDetails = pin ? pinRows(id, pin, env) : [];
+					const json = JSON.stringify(
+						pin ? { ...evaluation, subagentPin: { model: pin, details: pinDetails } } : evaluation,
+						null,
+						2,
+					);
 					const body = flags.length
 						? json
-						: `Cached fresh-dispatch forecast router/${id} -> ${evaluation.chosen ?? "exhausted"} (${formatCause(evaluation.cause)})\n${json}`;
+						: `Cached fresh-dispatch forecast router/${id} -> ${evaluation.chosen ?? "exhausted"} (${formatCause(evaluation.cause)})\n${[...pinDetails, json].join("\n")}`;
 					const presentation =
 						flags.length || ctx.mode !== "tui"
 							? { body, copyText: flags.length ? json : body }
 							: renderRouterSections(ctx.ui.theme, [
 									{
 										title: "FORECAST",
-										lines: [`router/${id} → ${evaluation.chosen ?? "exhausted"}`, formatCause(evaluation.cause)],
+										lines: [
+											`router/${id} → ${evaluation.chosen ?? "exhausted"}`,
+											formatCause(evaluation.cause),
+											...pinDetails,
+										],
 									},
 									{
 										title: "CANDIDATES",
@@ -836,7 +896,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					return;
 				}
 				if (action !== "status" && action !== "refresh") {
-					const body = `subscription-router: unknown action "${action}" (status, explain <profile> [--json], refresh, reset)`;
+					const body = `subscription-router: unknown action "${action}" (status, explain, pin, unpin, refresh, reset)`;
 					deliver({ title: "Router", body }, "error");
 					return;
 				}
@@ -943,6 +1003,11 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					lines.push(...formatProfile(router.decide(profile, env)));
 				}
 				sections.push({ title: "PROFILE FORECASTS", tab: "Forecast", lines: lines.slice(profileStart) });
+				if (pins.size) {
+					const pinned = [...pins].flatMap(([tier, model]) => pinRows(tier, model, env));
+					lines.push(...pinned);
+					sections.push({ title: "SUBAGENT PINS", tab: "Forecast", lines: pinned });
+				}
 				const sessionStart = lines.length;
 				// The profile lines above forecast a NEW session. A session that already has a response keeps its
 				// model across continuations and within the switch margin, so say where ITS next request goes (#1861).
@@ -986,21 +1051,29 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			const ref = typeof params.model === "string" ? params.model : "";
 			if (ctx) refreshTiers(ctx);
 			const pool = params.portable === true ? portable : profileById;
-			const denied = router.admitDenial(ref, pool);
-			if (denied) return denied;
+			const requested = parseAdmitRef(ref);
+			const tier = requested?.provider === ROUTER_PROVIDER ? requested.id : undefined;
+			const pin = tier === undefined ? undefined : pins.get(tier);
+			if (!pin) {
+				const denied = router.admitDenial(ref, pool);
+				if (denied) return denied;
+			}
 			if (!ctx) return { ok: true };
 			if (params.refresh === true) {
 				const subOAuth = subscriptionOAuthProviders(ctx.modelRegistry);
-				await Promise.all(admitProviders(ref, pool, collectors, subOAuth).map((provider) => usage.get(ctx, provider)));
+				await Promise.all(
+					admitProviders(pin ?? ref, pool, collectors, subOAuth).map((provider) => usage.get(ctx, provider)),
+				);
 			}
-			const admission = router.admit(ref, pool, routeEnv(ctx, declarations));
+			const env = routeEnv(ctx, declarations);
+			if (tier !== undefined && pin !== undefined) return router.admitPin(tier, pin, pool.get(tier), env);
+			const admission = router.admit(ref, pool, env);
 			if (admission.ok) {
 				if (params.portable === true && admission.resolvedModel) {
 					const resolved = parseAdmitRef(admission.resolvedModel) as { provider: string; id: string };
 					const subOAuth = subscriptionOAuthProviders(ctx.modelRegistry);
 					const group = resolveQuotaGroup(resolved.provider, declarations, subOAuth);
-					const requested = parseAdmitRef(ref);
-					const admittedProfile = requested?.provider === ROUTER_PROVIDER ? pool.get(requested.id) : undefined;
+					const admittedProfile = tier === undefined ? undefined : pool.get(tier);
 					router.commit(admittedProfile, group, now());
 				}
 				return admission;

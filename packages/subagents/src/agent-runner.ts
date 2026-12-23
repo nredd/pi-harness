@@ -1564,11 +1564,19 @@ async function runClaimedAgent(
 	}
 
 	const model = selection.expected;
-	const childModel = await childModelFor(ctx.modelRegistry, services.modelRuntime, model);
+	const tier = options.modelSelection.tier;
+	const pin = tier?.kind === "static" ? tier.pin : undefined;
+	const childModel = await childModelFor(ctx.modelRegistry, services.modelRuntime, model).catch((cause: unknown) => {
+		if (tier?.kind !== "static" || !pin) throw cause;
+		throw new Error(`Pinned tier @${pin.tier} -> ${tier.member}: physical model unavailable in the child.`, { cause });
+	});
 	if (options.modelSelection.fallback) options.onModelFallback?.(options.modelSelection.fallback);
 
 	const thinkingLevel =
-		options.thinkingLevel ?? tierThinking(options.modelSelection.tierBinding, childModel) ?? agentConfig?.thinking;
+		pin?.thinking ??
+		options.thinkingLevel ??
+		tierThinking(options.modelSelection.tierBinding, childModel) ??
+		agentConfig?.thinking;
 
 	const disallowedSet = agentConfig?.disallowedTools ? new Set(agentConfig.disallowedTools) : undefined;
 

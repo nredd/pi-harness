@@ -18,7 +18,7 @@
 
 import { nanoid } from "nanoid";
 import { type Clock, realClock } from "./clock.ts";
-import type { TierAdmission } from "./model-tiers.ts";
+import { THINKING_LEVELS, type TierAdmission } from "./model-tiers.ts";
 
 export const ADMIT_CHANNEL = "router:rpc:admit";
 
@@ -43,6 +43,8 @@ export interface AdmissionEvents {
 /** A dispatch the router refused, with the earliest known reset (epoch ms). */
 export interface QuotaBlock {
 	model: string;
+	/** A pinned-tier refusal names the exact model and reason instead of assuming quota exhaustion. */
+	refusal?: string;
 	resetAt?: number;
 	/** Relative wait budget in milliseconds until `resetAt`, when supplied by the router. */
 	waitMs?: number;
@@ -127,7 +129,16 @@ export function admissionOutcome(
 			const reply = raw as
 				| {
 						success?: unknown;
-						data?: { ok?: unknown; resolvedModel?: unknown; resetAt?: unknown; waitMs?: unknown; wait?: unknown };
+						data?: {
+							ok?: unknown;
+							resolvedModel?: unknown;
+							binding?: unknown;
+							thinking?: TierAdmission["thinking"];
+							refusal?: unknown;
+							resetAt?: unknown;
+							waitMs?: unknown;
+							wait?: unknown;
+						};
 				  }
 				| undefined;
 			if (reply?.success !== true || typeof reply.data?.ok !== "boolean") return finish({ quotaSignal: false });
@@ -135,6 +146,10 @@ export function admissionOutcome(
 				return finish({
 					quotaSignal: true,
 					resolvedModel: typeof reply.data.resolvedModel === "string" ? reply.data.resolvedModel : undefined,
+					...(reply.data.binding === true && {
+						binding: true,
+						thinking: THINKING_LEVELS.find((level) => level === reply.data?.thinking),
+					}),
 				});
 			const resetAt = reply.data.resetAt;
 			const waitMs = reply.data.waitMs;
@@ -143,6 +158,7 @@ export function admissionOutcome(
 				quotaSignal: true,
 				block: {
 					model,
+					...(typeof reply.data.refusal === "string" && { refusal: reply.data.refusal }),
 					resetAt: typeof resetAt === "number" && Number.isFinite(resetAt) ? resetAt : undefined,
 					...(typeof waitMs === "number" && Number.isFinite(waitMs) && waitMs >= 0 ? { waitMs } : {}),
 					...(typeof wait === "boolean" ? { wait } : {}),
@@ -157,6 +173,7 @@ export function admissionOutcome(
 
 /** One-line reason for a refused dispatch. */
 export function describeBlock(block: QuotaBlock): string {
+	if (block.refusal) return block.refusal;
 	const when = block.resetAt === undefined ? "an unknown time" : new Date(block.resetAt).toISOString();
 	return `Subscription quota for ${block.model} is exhausted; it resets at ${when}.`;
 }

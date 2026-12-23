@@ -33,6 +33,7 @@ export type TierOutcome =
 			member: string;
 			skipped: TierSkip[];
 			quotaSignal: boolean;
+			pin?: { tier: string; thinking?: ModelThinkingLevel };
 			answered?: string;
 	  }
 	| { kind: "unmapped"; tier: string }
@@ -65,6 +66,8 @@ export interface ModelResolution {
 export interface TierAdmission {
 	block?: QuotaBlock;
 	resolvedModel?: string;
+	binding?: true;
+	thinking?: ModelThinkingLevel;
 	quotaSignal: boolean;
 }
 
@@ -114,7 +117,7 @@ export function setRouterTiers(data: unknown): void {
 		if (!Array.isArray(entries) || !isTierName(tier)) continue;
 		if (entries.length === 0) {
 			// A known tier can have no candidates until the user signs in.
-			published.set(tier, { kind: "static", tier, members: [] });
+			published.set(tier, { kind: "static", tier, members: [], routerThinking: {} });
 			continue;
 		}
 		const binding = parseTierBinding(
@@ -172,6 +175,33 @@ export function orderTierRefs(refs: readonly string[], allowed?: ReadonlySet<str
 	return [...inScope, ...outOfScope];
 }
 
+/** Turn a binding admission into a physical child selection even for a virtual alias. */
+function pinnedOutcome(
+	tier: string,
+	profileTier: string,
+	admission: TierAdmission,
+	registry: ModelRegistry,
+	allowed?: ReadonlySet<string>,
+): TierOutcome {
+	const member = admission.resolvedModel;
+	if (member && allowed?.size && !allowed.has(member.toLowerCase()) && !allowed.has(`router/${profileTier}`)) {
+		throw new Error(`Pinned tier @${profileTier} -> ${member}: outside the allowed model scope.`);
+	}
+	const model = member && exactTierModel(member, registry);
+	if (!model || !member) {
+		throw new Error(`Pinned tier @${profileTier} -> ${member ?? "unknown"}: physical model unavailable.`);
+	}
+	return {
+		kind: "static",
+		tier,
+		model,
+		member,
+		skipped: [],
+		quotaSignal: true,
+		pin: { tier: profileTier, thinking: admission.thinking },
+	};
+}
+
 /** Resolve once per dispatch; a refused routed tier never tries another profile. */
 export async function resolveTier(
 	tier: string,
@@ -189,14 +219,18 @@ export async function resolveTier(
 		if (!model) return { kind: "unavailable", tier, tried: [binding.profile] };
 		const admission = await deps.admit(binding.profile);
 		if (admission.block) return { kind: "exhausted", tier, block: admission.block, skipped: [] };
+		if (admission.binding)
+			return pinnedOutcome(tier, binding.profile.slice("router/".length), admission, deps.registry, deps.allowed);
 		return { kind: "routed", tier, model, profile: binding.profile, admitted: admission.resolvedModel };
 	}
 	const allowed = deps.allowed;
 	const orderedMembers = orderTierRefs(binding.members, allowed);
 	if (binding.routerThinking) {
 		// The preview may predate the last quota refresh. Admit the whole portable tier once.
-		const { block, resolvedModel: member, quotaSignal } = await deps.admit(`router/${tier}`, true);
+		const admission = await deps.admit(`router/${tier}`, true);
+		const { block, resolvedModel: member, quotaSignal } = admission;
 		if (block) return { kind: "exhausted", tier, block, skipped: [] };
+		if (admission.binding) return pinnedOutcome(tier, tier, admission, deps.registry, deps.allowed);
 		if (quotaSignal) {
 			const hasInScope =
 				allowed !== undefined &&

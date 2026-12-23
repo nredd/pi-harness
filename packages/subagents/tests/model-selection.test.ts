@@ -362,7 +362,8 @@ describe("effective model explanation", () => {
 		setRouterTiers({ cheap: [] });
 		const request = { agentType: "Scout", definitionModel: "@cheap", parentModel: undefined, registry, cwd: dir };
 		expect(modelConfigurationWarnings([request])).toEqual([]);
-		expect(selectModel(request)).toBe("Model tier @cheap is unavailable.");
+		// Admission still needs to check an owning-session pin even when discovery found no members.
+		expect(selectModel(request)).toMatchObject({ model: undefined, tierBinding: { tier: "cheap", members: [] } });
 		expect(modelConfigurationWarnings([{ ...request, definitionModel: "@typo" }])).toEqual([
 			expect.stringContaining("@typo"),
 		]);

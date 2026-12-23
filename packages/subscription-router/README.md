@@ -14,6 +14,11 @@ Home/End to scroll, `y` to copy the full report, and Escape or `q` to close. Res
 on screen and absolute in the copied report. The inspector comes from
 `@nredd/pi-session-kit`; without it the TUI shows a one-line status instead of the report.
 
+`/router pin <tier> <provider/model>` fixes one exact chain member for subagent dispatches in this session.
+`/router unpin <tier>` restores the configured policy. A blocked or unavailable pin refuses the dispatch
+without trying another member. Pins survive resume, not new or forked sessions, and never affect direct
+`router/<tier>` turns. Status and explain show the pin and its eligibility.
+
 `/router status` is a user-requested display, distinct from the cached subscription usage section
 added to the system prompt, which is persisted in session JSONL and included in JSON-mode system
 events. Denial-store failures remain fail-closed: when a session surface is available, diagnostics

@@ -1382,7 +1382,7 @@ describe("router usage RPC", () => {
 		await h.status(ctx, "reset");
 		await h.status(ctx, "invalid");
 		expect(vi.mocked(ctx.ui.notify)).toHaveBeenLastCalledWith(
-			'subscription-router: unknown action "invalid" (status, explain <profile> [--json], refresh, reset)',
+			'subscription-router: unknown action "invalid" (status, explain, pin, unpin, refresh, reset)',
 			"error",
 		);
 	});
@@ -1692,6 +1692,8 @@ describe("@<tier> shorthand, /router UX, cooldown visibility and lifecycle hygie
 		expect(command.getArgumentCompletions("")).toEqual([
 			{ value: "status", label: "status" },
 			{ value: "explain", label: "explain" },
+			{ value: "pin", label: "pin" },
+			{ value: "unpin", label: "unpin" },
 			{ value: "refresh", label: "refresh" },
 			{ value: "reset", label: "reset" },
 		]);

@@ -2,7 +2,13 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type ExtensionAPI, type ExtensionFactory, ModelRegistry } from "@earendil-works/pi-coding-agent";
+import {
+	type ExtensionAPI,
+	type ExtensionFactory,
+	ModelRegistry,
+	SessionManager,
+} from "@earendil-works/pi-coding-agent";
+import { toolCalls } from "@nredd/pi-test-lib/faux";
 import { createTestUiContext, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GoalStack, outcomes, tool } from "../../../session-kit/tests/host/goal-support.ts";
@@ -192,6 +198,72 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 				expect(result?.text).toContain("EXPLORE CHEAP ANSWER");
 				expect(physical.map((p) => p.state.callCount)).toEqual([1, 0]);
 			}
+		},
+	);
+
+	it.each(["bound", "portable"] as const)(
+		"pins parallel children in the owning stock Pi session (%s)",
+		async (kind) => {
+			stack = await GoalStack.create();
+			configure(undefined, {
+				modelTiers: kind === "bound" ? { cheap: ["router/cheap"] } : {},
+				modelResolution: { routerTiers: true, onUnmapped: "error", onUnavailable: "error" },
+			});
+			const physical = stack.registerPhysical(CHAIN);
+			const start = async (sessionManager?: SessionManager) =>
+				stack.start([await stack.subagents(), router()], { sessionManager, useModelRuntimeStream: true });
+			const owned = await start(SessionManager.create(stack.home.root, stack.home.root));
+			const child = {
+				name: "Agent",
+				args: {
+					subagent_type: "general-purpose",
+					description: "pin proof",
+					prompt: "answer",
+					run_in_background: false,
+				},
+			};
+			await owned.session.prompt(`/router pin cheap ${ref(1)}`);
+			await owned.session.prompt("/router status");
+			expect(stack.notifications.some((notice) => notice.includes(`Pinned tier @cheap -> ${ref(1)}: eligible`))).toBe(
+				true,
+			);
+			await owned.session.prompt("/router explain cheap --json");
+			expect(stack.notifications.some((notice) => notice.includes("subagentPin") && notice.includes(ref(1)))).toBe(
+				true,
+			);
+			physical[1]?.setResponses([fauxAssistantMessage("PINNED ONE"), fauxAssistantMessage("PINNED TWO")]);
+			owned.setResponses([toolCalls(child, child), fauxAssistantMessage("DONE")]);
+			await owned.session.prompt("launch two children");
+			const replies = outcomes(owned, "Agent").map(({ text }) => text);
+			expect(replies).toHaveLength(2);
+			expect(replies).toEqual(
+				expect.arrayContaining([expect.stringContaining("PINNED ONE"), expect.stringContaining("PINNED TWO")]),
+			);
+			expect(physical.map((provider) => provider.state.callCount)).toEqual([0, 2]);
+
+			const file = owned.session.sessionManager.getSessionFile();
+			if (!file) throw new Error("Pin proof session did not persist");
+			const resumed = await start(SessionManager.open(file));
+			const independent = await start();
+			const fork = await start(SessionManager.forkFrom(file, stack.home.root, stack.home.root));
+			for (const unpinned of [independent, fork]) {
+				physical[0]?.setResponses([fauxAssistantMessage("UNPINNED")]);
+				unpinned.setResponses([toolCalls(child), fauxAssistantMessage("DONE")]);
+				await unpinned.session.prompt("launch without a pin");
+				expect(outcomes(unpinned, "Agent").at(-1)?.text).toContain("UNPINNED");
+			}
+			stack.usage.set(CHAIN[1].provider, 100);
+			resumed.setResponses([toolCalls(child), fauxAssistantMessage("DONE")]);
+			await resumed.session.prompt("try the blocked pin");
+			const refused = outcomes(resumed, "Agent").at(-1)?.text;
+			expect(refused).toContain(`Pinned tier @cheap -> ${ref(1)}`);
+			expect(refused).toContain("exhausted");
+			expect(physical.map((provider) => provider.state.callCount)).toEqual([2, 2]);
+			await resumed.session.prompt("/router unpin cheap");
+			physical[0]?.setResponses([fauxAssistantMessage("UNPINNED AGAIN")]);
+			resumed.setResponses([toolCalls(child), fauxAssistantMessage("DONE")]);
+			await resumed.session.prompt("try after removing the pin");
+			expect(outcomes(resumed, "Agent").at(-1)?.text).toContain("UNPINNED AGAIN");
 		},
 	);
 

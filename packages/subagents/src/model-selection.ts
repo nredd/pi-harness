@@ -165,7 +165,7 @@ function prepareModelSelection(request: ModelSelectionRequest, allowed?: Readonl
 			const tier = requested.startsWith("@") ? requested.slice(1) : requested;
 			const refs = binding?.kind === "routed" ? [binding.profile] : orderTierRefs(binding?.members ?? [], allowed);
 			const model = refs.map((ref) => exactTierModel(ref, request.registry)).find(Boolean);
-			if (!binding || !model) {
+			if (!binding || (!model && (binding.kind === "routed" || !binding.routerThinking))) {
 				const outcome: TierOutcome = binding ? { kind: "unavailable", tier, tried: refs } : { kind: "unmapped", tier };
 				const mode = outcome.kind === "unmapped" ? getModelResolution().onUnmapped : getModelResolution().onUnavailable;
 				if (mode === "error") return `Model tier @${tier} is ${outcome.kind}.`;

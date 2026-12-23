@@ -285,6 +285,10 @@ export interface Admission {
 	ok: boolean;
 	/** The physical model the dispatch would start on. */
 	resolvedModel?: string;
+	/** A session pin requires launching this exact physical model, not the requested alias. */
+	binding?: true;
+	thinking?: ModelThinkingLevel;
+	refusal?: string;
 	/** Earliest known reset when refused. */
 	resetAt?: number;
 	/**
@@ -378,6 +382,20 @@ export class Router {
 					: { outcome: "pass" },
 			},
 		];
+	}
+
+	/** A strict-priority PolicySpec over exactly one member, with the usual observation and safety filters. */
+	admitPin(tier: string, pin: string, profile: Profile | undefined, env: RouteEnv): Admission {
+		const refuse = (reason: string): Admission => ({
+			ok: false,
+			wait: false,
+			refusal: `Pinned tier @${tier} -> ${pin}: ${reason}.`,
+		});
+		const entry = profile?.chain.find((member) => refKey(member) === pin);
+		if (!profile || !entry) return refuse("not in the available chain");
+		const decision = this.decide({ ...profile, chain: [entry], policy: { version: 1, kind: "strict-priority" } }, env);
+		if (!decision.chosen) return refuse(decision.blocked[0]?.reason ?? "no eligible model");
+		return { ok: true, resolvedModel: pin, binding: true, ...(entry.thinking && { thinking: entry.thinking }) };
 	}
 
 	/** Registry-independent terminal boundary for both cold and warm admission. */
