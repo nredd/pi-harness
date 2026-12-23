@@ -284,3 +284,194 @@ test("Windows root identity is the instance native ref, never the HWND", async (
 	listed = [{ ...root, rootRef: "@w1" }];
 	expect((await terminal()).details.status).not.toBe("target_closed");
 });
+
+test("Windows password edits redact through observe_ui, search_ui, expand_ui, inspect_ui, and graft while non-password edits stay available", async ({
+	onTestFinished,
+}) => {
+	const original = { ...currentPlatformBackend };
+	const cwd = makeTestTempDir("cu-win-password-", onTestFinished);
+	onTestFinished(() => {
+		Object.assign(currentPlatformBackend, original);
+		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
+	});
+	vi.stubEnv("PI_CODING_AGENT_DIR", cwd);
+	vi.stubEnv("PI_COMPUTER_USE_BLOCKED_APPS", undefined);
+	vi.stubEnv("PI_COMPUTER_USE_CDP_PORT", undefined);
+	Object.assign(currentPlatformBackend, platformBackendForRuntime("win32"), {
+		ensureReady: async (_ctx: unknown, state: unknown) => state,
+	});
+	const secretLabel = "Master passphrase";
+	const secretDesc = "SecretClass";
+	const secretId = "secret-pwd-id";
+	const secretValue = "correct horse battery staple";
+	const scopedSecret = "Scoped API token";
+	const noSecret = (result: { content: Array<{ type: string; text?: string }>; details: unknown }, label: string) => {
+		const text = result.content.map((part) => (part.type === "text" ? (part.text ?? "") : "")).join("\n");
+		const serialized = JSON.stringify(result.details);
+		for (const forbidden of [secretLabel, secretDesc, secretId, secretValue, scopedSecret]) {
+			expect(text, `${label} text leaked ${forbidden}`).not.toContain(forbidden);
+			expect(serialized, `${label} details leaked ${forbidden}`).not.toContain(forbidden);
+		}
+	};
+	vi.spyOn(windowsHelper, "command").mockImplementation(async (name, args) => {
+		switch (name) {
+			case "listRoots":
+				return { roots: [root] };
+			case "look":
+				if (args?.scopeRef === "native-panel") {
+					return {
+						lookId: "notes-scoped",
+						window: { rootRef: root.rootRef, framePoints: { x: 0, y: 0, w: 300, h: 200 }, scaleFactor: 1 },
+						outline: {
+							ref: "native-panel",
+							role: "pane",
+							title: "Credentials",
+							isPassword: false,
+							children: [
+								{
+									ref: "native-scoped-pwd",
+									role: "edit",
+									subrole: "PasswordBox",
+									isPassword: true,
+									title: scopedSecret,
+									description: secretDesc,
+									identifier: secretId,
+									value: secretValue,
+									text: [{ string: scopedSecret, confidence: 1 }],
+									isTextInput: true,
+									canSetValue: true,
+									canFocus: true,
+								},
+								{
+									ref: "native-scoped-plain",
+									role: "edit",
+									subrole: "TextBox",
+									isPassword: false,
+									title: "Token hint",
+									description: "TextBox",
+									identifier: "hint-box",
+									value: "personal",
+									text: [{ string: "personal", confidence: 1 }],
+									isTextInput: true,
+									canSetValue: true,
+									canFocus: true,
+								},
+							],
+						},
+						readText: { requested: "auto", executed: false },
+					};
+				}
+				return {
+					lookId: "notes-look",
+					window: { rootRef: root.rootRef, framePoints: { x: 0, y: 0, w: 300, h: 200 }, scaleFactor: 1 },
+					outline: {
+						ref: "native-window",
+						role: "window",
+						title: "Notes",
+						isPassword: false,
+						children: [
+							{
+								ref: "native-pwd",
+								role: "edit",
+								subrole: "PasswordBox",
+								isPassword: true,
+								title: secretLabel,
+								description: secretDesc,
+								identifier: secretId,
+								value: secretValue,
+								text: [{ string: secretValue, confidence: 1, rect: { x: 10, y: 10, w: 120, h: 24 } }],
+								rect: { x: 10, y: 10, w: 120, h: 24 },
+								isTextInput: true,
+								canSetValue: true,
+								canFocus: true,
+							},
+							{
+								ref: "native-user",
+								role: "edit",
+								subrole: "TextBox",
+								isPassword: false,
+								title: "Username",
+								description: "TextBox",
+								identifier: "user-box",
+								value: "alice",
+								text: [{ string: "alice", confidence: 1, rect: { x: 10, y: 40, w: 120, h: 24 } }],
+								rect: { x: 10, y: 40, w: 120, h: 24 },
+								isTextInput: true,
+								canSetValue: true,
+								canFocus: true,
+							},
+							{
+								ref: "native-panel",
+								role: "pane",
+								title: "Credentials",
+								isPassword: false,
+								truncated: true,
+								rect: { x: 10, y: 70, w: 200, h: 80 },
+							},
+						],
+					},
+					readText: { requested: "auto", executed: false },
+				};
+			default:
+				throw new Error(`Unexpected helper command ${name}`);
+		}
+	});
+	const ctx = {
+		cwd,
+		hasUI: false,
+		ui: { notify() {} },
+		sessionManager: { getBranch: () => [] },
+	} as unknown as Parameters<typeof executeFind>[4];
+	const { executeExpandUi, executeInspectUi } = await import("../src/bridge.ts");
+
+	const found = await executeFind("t", {}, undefined, undefined, ctx);
+	const observed = await executeObserve(
+		"t",
+		{ root: found.details.windows[0].windowRef, mode: "semantic", detail: "outline" },
+		undefined,
+		undefined,
+		ctx,
+	);
+	noSecret(observed, "observe_ui");
+	const obsText = observed.content.map((p) => (p.type === "text" ? p.text : "")).join("\n");
+	expect(obsText).toContain('edit/PasswordBox "[protected]"');
+	expect(obsText).toContain('edit/TextBox "Username"');
+
+	const stateId = desktopDetails(observed).capture.stateId;
+	for (const query of [secretLabel, secretDesc, secretId, secretValue]) {
+		const missed = await executeSearchUi("t", { stateId, text: query }, undefined, undefined, ctx);
+		noSecret(missed, `search_ui(${query})`);
+		expect(missed.details.totalMatches).toBe(0);
+	}
+	const userSearch = await executeSearchUi("t", { stateId, text: "alice" }, undefined, undefined, ctx);
+	expect(userSearch.details.matches).toHaveLength(1);
+	expect(userSearch.details.matches?.[0]).toMatchObject({ role: "edit", label: "Username" });
+	const editSearch = await executeSearchUi("t", { stateId, role: "edit" }, undefined, undefined, ctx);
+	expect(editSearch.details.matches?.map((m) => m.label)).toEqual(["[protected]", "Username"]);
+
+	const pwdRef = editSearch.details.matches?.[0]?.ref ?? "";
+	const inspectedPwd = await executeInspectUi("t", { stateId, ref: pwdRef }, undefined, undefined, ctx);
+	noSecret(inspectedPwd, "inspect_ui(pwd)");
+	expect(inspectedPwd.details.target).toMatchObject({
+		role: "edit",
+		isPassword: true,
+		title: "[protected]",
+		description: "",
+		identifier: "",
+		value: "",
+		text: [],
+	});
+
+	const expandedPanel = await executeExpandUi("t", { stateId, ref: "@e4", depth: 3 }, undefined, undefined, ctx);
+	noSecret(expandedPanel, "expand_ui(graft)");
+	const expandedText = expandedPanel.content.map((p) => (p.type === "text" ? p.text : "")).join("\n");
+	expect(expandedText).toContain('edit/PasswordBox "[protected]"');
+	expect(expandedText).toContain('edit/TextBox "Token hint"');
+
+	const hintSearch = await executeSearchUi("t", { stateId, text: "Token hint" }, undefined, undefined, ctx);
+	expect(hintSearch.details.matches).toHaveLength(1);
+	const scopedPwdSearch = await executeSearchUi("t", { stateId, text: scopedSecret }, undefined, undefined, ctx);
+	noSecret(scopedPwdSearch, "search_ui(scopedSecret)");
+	expect(scopedPwdSearch.details.totalMatches).toBe(0);
+});

@@ -149,7 +149,7 @@ function runBridgeOnce(bridgeExe, request, env) {
 			clearTimeout(timer);
 			if (!out.includes("\n")) reject(new Error(`windows-bridge exited (${code}): ${err}`));
 		});
-		child.stdin.write(`${JSON.stringify({ protocolVersion: 6, id: "probe-1", ...request })}\n`);
+		child.stdin.write(`${JSON.stringify({ protocolVersion: 7, id: "probe-1", ...request })}\n`);
 	});
 }
 

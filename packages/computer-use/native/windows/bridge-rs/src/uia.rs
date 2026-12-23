@@ -541,7 +541,18 @@ mod native {
         let role = control_type_to_role(ctrl_type.0 as u32);
 
         // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-        let name = unsafe { element.CurrentName().unwrap_or_default().to_string() };
+        let is_password = unsafe {
+            element
+                .CurrentIsPassword()
+                .map(|value| value.as_bool())
+                .unwrap_or(true)
+        };
+        // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
+        let name = if is_password {
+            String::new()
+        } else {
+            unsafe { element.CurrentName().unwrap_or_default().to_string() }
+        };
         // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
         let automation_id = unsafe {
             element
@@ -590,24 +601,21 @@ mod native {
                 .unwrap_or(false)
         };
         // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-        let is_password = unsafe {
-            element
-                .CurrentIsPassword()
-                .map(|value| value.as_bool())
-                .unwrap_or(false)
-        };
-        // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
         let value_pattern = unsafe {
             element
                 .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                 .ok()
         };
-        let value = value_pattern
-            .as_ref()
-            // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-            .and_then(|pattern| unsafe { pattern.CurrentValue().ok() })
-            .map(|value| value.to_string())
-            .unwrap_or_default();
+        let value = if is_password {
+            String::new()
+        } else {
+            value_pattern
+                .as_ref()
+                // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
+                .and_then(|pattern| unsafe { pattern.CurrentValue().ok() })
+                .map(|value| value.to_string())
+                .unwrap_or_default()
+        };
         let value_read_only = value_pattern
             .as_ref()
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.

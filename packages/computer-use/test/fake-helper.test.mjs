@@ -67,14 +67,14 @@ describe("envelope profile over a fake child's stdio", () => {
 	test("serves requests, scripted errors with codes, and unknown commands", async () => {
 		const engine = createHelperEngine({
 			profile: "envelope",
-			protocolVersion: 6,
+			protocolVersion: 7,
 			handlers: { look: ok({ roots: [] }), click: fail("denied", "permission_denied") },
 		});
 		const { client } = await windowsClient(engine);
 		assert.deepEqual(await client.command("look", { app: "x" }), { roots: [] });
 		const { effectiveWindowsBlockedApps } = await import("../src/config.ts");
 		assert.deepEqual(engine.requests[1].args, { app: "x", blockedApps: effectiveWindowsBlockedApps() });
-		assert.equal(engine.requests[1].raw.protocolVersion, 6);
+		assert.equal(engine.requests[1].raw.protocolVersion, 7);
 		await assert.rejects(
 			client.command("click"),
 			(error) => error.code === "permission_denied" && error.message === "denied",
@@ -83,18 +83,18 @@ describe("envelope profile over a fake child's stdio", () => {
 			client.command("nope"),
 			(error) => error.code === "unsupported_command" && error.message === "Unknown command 'nope'",
 		);
-		assert.equal((await client.command("diagnostics")).protocolVersion, 6);
+		assert.equal((await client.command("diagnostics")).protocolVersion, 7);
 		client.dispose();
 	});
 
 	test("withProtocol makes the client reject a protocol mismatch; body() sends arbitrary replies", async () => {
 		const engine = createHelperEngine({
 			profile: "envelope",
-			protocolVersion: 6,
-			handlers: { old: withProtocol(5), weird: body({ ok: false }) },
+			protocolVersion: 7,
+			handlers: { old: withProtocol(6), weird: body({ ok: false }) },
 		});
 		const { client } = await windowsClient(engine);
-		await assert.rejects(client.command("old"), /protocol mismatch: expected 6, got 5/);
+		await assert.rejects(client.command("old"), /protocol mismatch: expected 7, got 6/);
 		await assert.rejects(client.command("weird"), /Windows helper command failed\./);
 		client.dispose();
 	});
