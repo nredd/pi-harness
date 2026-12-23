@@ -1187,12 +1187,13 @@ When on, each subagent spawn's effective model is validated against pi's own `en
 
 | Model source | Out-of-scope behavior |
 |---|---|
-| Caller-supplied via `Agent({ model: "..." })` | Hard error returned to the orchestrator, listing allowed models |
-| Caller-supplied via cross-extension RPC (`subagents:rpc:spawn`, e.g. pi-tasks `TaskExecute`) | Hard error returned to the calling extension, listing allowed models |
+| Direct override via `Agent({ model: "..." })` | Hard error returned to the orchestrator, listing allowed models |
+| Explicit trusted tier via `Agent({ model: "@cheap" })` | Warning toast + the selected tier can run |
+| Direct override via cross-extension RPC (`subagents:rpc:spawn`, e.g. pi-tasks `TaskExecute`) | Hard error returned to the calling extension, listing allowed models |
 | Agent-frontmatter default (no caller model) | Warning toast + the configured default runs |
 | Parent-inherited (neither set) | Warning toast + parent's model runs |
 
-**Design:** `scopeModels` is a guardrail against the orchestrator picking unexpected models at runtime, not a hard policy against user-level config. An explicit caller model is an orchestrator-level choice and is therefore refused when out of scope; an agent's default or an inherited parent model warns and proceeds (deduplicated once per session per warning message across top-level spawns, manager spawns, and scheduled fires). When resolving `@<tier>` or `router:tiers` with `scopeModels` enabled, in-scope candidates are preferred before falling back to out-of-scope candidates, and listing `router/<tier>` in `enabledModels` authorizes that tier's resolved members without false warnings. This preserves portable agent definitions while letting an orchestrator deliberately select a target-local logical alias.
+**Design:** `scopeModels` is a guardrail against the orchestrator picking unexpected models at runtime, not a hard policy against user-level config. A direct caller override is refused when out of scope. An explicit configured tier, an agent's default, or an inherited parent model warns and proceeds (deduplicated once per session per warning message across top-level spawns, manager spawns, and scheduled fires). For a routed selection, scope checks the selected virtual identity (for example, `router/cheap`), not the physical model the router later picks. For tiers that resolve to physical candidates, in-scope candidates are preferred before falling back to out-of-scope ones, and listing `router/<tier>` in `enabledModels` authorizes that tier's resolved members. This preserves portable agent definitions while letting an orchestrator deliberately select a target-local logical alias.
 
 **Nested spawns** ([nested subagents](#nested-subagents)) apply the same table against the parent's config root. The hard-error case is identical; the warning cases proceed silently, since a subagent session has no UI to toast to.
 
