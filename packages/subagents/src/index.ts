@@ -11,6 +11,7 @@
  *   /agents                 — Interactive agent management menu
  */
 
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import {
@@ -107,11 +108,11 @@ import { type RpcHandle, registerRpcHandlers } from "./cross-extension-rpc.ts";
 import { loadCustomAgents } from "./custom-agents.ts";
 import {
 	type DetachedResult,
-	type DetachedUsage,
 	drainDetached,
 	listAllRunningDetached,
 	listRunningDetached,
 	registerRunningDetached,
+	type SubagentUsageEntry,
 	spoolDetached,
 	unregisterRunningDetached,
 	watchDetached,
@@ -309,7 +310,6 @@ import { selectItem } from "./ui/select-item.ts";
 import { hasWorkflowCard, renderWorkflowCard, renderWorkflowEntryCard } from "./ui/workflow-card.ts";
 import { openWorkflowFromFleet, showWorkflowsMenu, type WorkflowMenuDeps } from "./ui/workflow-menu.ts";
 import {
-	addUsage,
 	getLifetimeCost,
 	getLifetimeTotal,
 	getSessionContextPercent,
@@ -1245,8 +1245,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	 * orphaned) instance; their results are spooled for that session to pick up.
 	 */
 	let detachedSessionFile: string | undefined;
-	/** Spend since the switch by top-level agent id, spooled with its result: this closure's `pi` is stale. */
-	const detachedUsage = new Map<string, DetachedUsage[]>();
+	/** Unreported background spend by top-level agent id, reported when that agent settles. */
+	const unsettledUsage = new Map<string, SubagentUsageEntry[]>();
 	/** Set once this activation's `session_shutdown` finished disposing: late completions must not touch its stale `pi`. */
 	let tornDown = false;
 
@@ -1365,18 +1365,18 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	}
 
 	/** One message's spend, attributed to the agent and physical model that spent it. */
-	function usageEntry(record: AgentRecord, usage: ReportedUsage): DetachedUsage {
+	function usageEntry(record: AgentRecord, usage: ReportedUsage, responseModel?: string): SubagentUsageEntry {
 		const modelId = record.invocation?.modelId ?? "unknown/unknown";
 		const slash = modelId.indexOf("/");
 		return {
 			provider: modelId.slice(0, slash),
-			model: modelId.slice(slash + 1),
+			model: responseModel ?? modelId.slice(slash + 1),
 			usage,
 			note: `${record.type} (${record.id})`,
 		};
 	}
 
-	function appendOutOfBandUsage(entry: DetachedUsage): void {
+	function appendOutOfBandUsage(entry: SubagentUsageEntry): void {
 		if (!reportUsage || typeof pi.appendUsage !== "function") return;
 		pi.appendUsage({
 			kind: "subagent",
@@ -1387,12 +1387,26 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		});
 	}
 
+	/** Record settled spend here or, once orphaned by a session switch, in the session it belongs to. */
+	function reportSettledUsage(usage: SubagentUsageEntry[]): void {
+		if (usage.length === 0) return;
+		if (detachedSessionFile === undefined) {
+			for (const entry of usage) appendOutOfBandUsage(entry);
+			return;
+		}
+		try {
+			// Its own id: a spool file is named by time and id, and must not replace the result's.
+			spoolDetached(detachedSessionFile, { id: `usage-${randomUUID()}`, content: "", details: undefined, usage });
+		} catch {
+			/* spool unwritable: the child's transcript still has the spend */
+		}
+	}
+
 	function spoolDetachedResult(sessionFile: string, record: AgentRecord) {
 		if (record.resultConsumed) return;
 		const footer = record.outputFile ? `\nFull transcript available at: ${record.outputFile}` : "";
 		try {
 			const notice = snapshotNotice(record, PREVIEW_RESULT_CHARS);
-			const usage = detachedUsage.get(record.id);
 			spoolDetached(sessionFile, {
 				id: record.id,
 				content: notice.render().text + footer,
@@ -1405,7 +1419,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 					data: survivorEventData(buildEventData(record)),
 				},
 				...(notice.parts ? { notice: { ...notice.parts, footer } } : {}),
-				...(usage ? { usage } : {}),
 			});
 		} catch {
 			/* spool unwritable: the transcript file still has the result */
@@ -1459,6 +1472,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			}
 			// `flat`: an older version spooled one entry instead of a list.
 			for (const entry of [result.usage ?? []].flat()) appendOutOfBandUsage(entry);
+			if (!result.details) return;
 			const details = result.details as NotificationDetails;
 			// Re-clipped here, so it shares the budget of whatever lands with it. Its
 			// record lives in the orphaned manager, so nothing is marked read.
@@ -1485,6 +1499,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// Background completion: route through group join or send individual nudge
 	const manager = new AgentManager(
 		(record) => {
+			if (!tornDown) reportSettledUsage(unsettledUsage.get(record.id) ?? []);
+			unsettledUsage.delete(record.id);
+
 			// Owned children — nested, or a workflow's — report only through their
 			// owner: the parent's scoped tools, or the workflow's card, notification
 			// and dialog. Keep them out of top-level lifecycle, transcript,
@@ -1573,26 +1590,29 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				...eventFields(record),
 			});
 		},
-		(record, usage) => {
+		(record, usage, message) => {
 			const reported = toReportedUsage(usage);
 			if (!reported) return;
-			// Each message is reported once. A foreground `Agent` run (and its nested
-			// children) reports via its own tool result. Everything else has none to
-			// wait for, so it is recorded now, or spooled after a session switch. A
-			// workflow's agents are awaited by the workflow, not by a tool call. Runs
+			// Each message is reported once. A run some tool call awaits (and its nested
+			// children) reports via the result, any other when its top-level agent
+			// settles; a workflow's spawns are awaited by the workflow instead. Stock usage entries land on the current leaf, so recording a running
+			// agent's spend would scatter it over every branch visited meanwhile. A
+			// child stopped with its owner can bill one more message after that. Runs
 			// before the emit below, which throws on a stale `pi` after a switch.
 			if (reportUsage) {
 				let target = record;
 				while (target.parentAgentId) {
 					target = manager.getRecord(target.parentAgentId) as AgentRecord;
 				}
-				if ((target.blocking || target.inlineResume) && target.workflowId === undefined) {
+				const entry = usageEntry(record, reported, message?.responseModel);
+				if ((target.blocking && target.workflowId === undefined) || target.inlineResume) {
 					pendingUsage.add(usage);
-				} else if (detachedSessionFile !== undefined) {
-					const spooled = detachedUsage.get(target.id) ?? [];
-					detachedUsage.set(target.id, [...spooled, usageEntry(record, reported)]);
+				} else if (target.status === "running") {
+					const entries = unsettledUsage.get(target.id) ?? [];
+					entries.push(entry);
+					unsettledUsage.set(target.id, entries);
 				} else {
-					appendOutOfBandUsage(usageEntry(record, reported));
+					reportSettledUsage([entry]);
 				}
 			}
 			// The same message, live, for anyone keeping their own ledger — a footer

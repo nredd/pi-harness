@@ -20,8 +20,8 @@ import type { AgentRecord, AgentTombstone } from "./types.ts";
 import type { AgentActivity } from "./ui/agent-widget.ts";
 import type { ReportedUsage } from "./usage.ts";
 
-/** One message's spend by a detached survivor, held until delivered to the reloaded session. */
-export interface DetachedUsage {
+/** One subagent message's spend, as recorded in the parent session via `pi.appendUsage()`. */
+export interface SubagentUsageEntry {
 	provider: string;
 	model: string;
 	usage: ReportedUsage;
@@ -33,7 +33,7 @@ export interface DetachedResult {
 	id: string;
 	/** Pre-rendered `<task-notification>` text for the LLM. */
 	content: string;
-	/** `subagent-notification` renderer details. */
+	/** `subagent-notification` renderer details; absent on a `usage` file, which announces nothing. */
 	details: unknown;
 	/** History entry for a result that finished detached; absent if already appended. */
 	record?: Record<string, unknown>;
@@ -48,8 +48,8 @@ export interface DetachedResult {
 	tombstones?: AgentTombstone[];
 	/** A full-result notice's parts, so delivery clips it against its batch's budget; `content` is the fallback. */
 	notice?: NoticeParts & { footer: string };
-	/** Spend since the switch, recorded via `pi.appendUsage()` when the detached result is delivered. */
-	usage?: DetachedUsage[];
+	/** Spend not yet reported, recorded via `pi.appendUsage()` on delivery. Spooled apart from the result. */
+	usage?: SubagentUsageEntry[];
 }
 
 const SINK_KEY = Symbol.for("pi-subagents:detached-sink");

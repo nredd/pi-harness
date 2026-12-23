@@ -620,6 +620,8 @@ export interface AssistantMessageInfo {
 	api?: string;
 	provider?: string;
 	model?: string;
+	/** Concrete model that answered, when the requested id was an alias or router. */
+	responseModel?: string;
 	stopReason?: string;
 	errorMessage?: string;
 	/** Effective level of that request, after core clamped it to the physical model. Absent on legacy messages. */

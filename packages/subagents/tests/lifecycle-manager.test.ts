@@ -276,7 +276,7 @@ describe("resumed-turn lifecycle", () => {
 		expect(onToolActivity).toHaveBeenCalledWith(activity);
 		expect(onAssistantUsage).toHaveBeenCalledWith(usage);
 		expect(onCompaction).toHaveBeenCalledWith(compact);
-		expect(f.onUsage).toHaveBeenCalledWith(record, usage);
+		expect(f.onUsage).toHaveBeenCalledWith(record, usage, expect.anything());
 		expect(f.onCompact).toHaveBeenCalledWith(record, compact);
 		held.resolve({ text: "resumed", aborted: false, steered: false });
 		await record.promise;

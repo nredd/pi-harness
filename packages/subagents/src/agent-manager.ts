@@ -160,7 +160,7 @@ export type OnAgentCompact = (record: AgentRecord, info: CompactionInfo) => void
  * a basis for anything that must not count a message twice — parent-session
  * accounting above all.
  */
-export type OnAgentUsage = (record: AgentRecord, usage: LifetimeUsage) => void;
+export type OnAgentUsage = (record: AgentRecord, usage: LifetimeUsage, message?: AssistantMessageInfo) => void;
 /** Fired once per assistant message_end for every agent this manager owns. */
 export type OnAgentMessage = (record: AgentRecord, message: AssistantMessageInfo) => void;
 export type CompactionInfo = { reason: "manual" | "threshold" | "overflow"; tokensBefore: number };
@@ -1480,7 +1480,7 @@ export class AgentManager {
 			onAssistantUsage: (usage, message) => {
 				relabelFromResponse(record, message);
 				addUsage(record.lifetimeUsage, usage);
-				this.onUsage?.(record, usage);
+				this.onUsage?.(record, usage, message);
 				options.onAssistantUsage?.(usage);
 			},
 			onCompaction: (info) => {
@@ -2030,7 +2030,7 @@ export class AgentManager {
 					onAssistantUsage: (usage, message) => {
 						relabelFromResponse(record, message);
 						addUsage(record.lifetimeUsage, usage);
-						this.onUsage?.(record, usage);
+						this.onUsage?.(record, usage, message);
 						options?.onAssistantUsage?.(usage);
 					},
 					onCompaction: (info) => {
@@ -2189,7 +2189,7 @@ export class AgentManager {
 			onAssistantUsage: (usage, message) => {
 				relabelFromResponse(record, message);
 				addUsage(record.lifetimeUsage, usage);
-				this.onUsage?.(record, usage);
+				this.onUsage?.(record, usage, message);
 				options.onAssistantUsage?.(usage);
 			},
 			onCompaction: (info) => {
