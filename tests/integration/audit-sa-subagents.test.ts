@@ -289,6 +289,7 @@ test("real subagents: TUI /agents roster is a dismissible editor: not persisted,
 	await host?.submit("/agents roster");
 	await dismiss();
 	await host?.submit("/agents audit");
+	expect(host?.viewport().join("\n")).toContain("inspector unavailable");
 	await dismiss();
 	// reload rebuilds the transcript from the session, which never held the report
 	host?.resize(80, 30);
