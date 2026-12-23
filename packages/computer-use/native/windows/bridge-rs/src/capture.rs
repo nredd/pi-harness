@@ -38,7 +38,8 @@ use serde_json::json;
 ///   Also receives inserted element refs when `include_elements` is true.
 /// * `target_ref` - Reference to the window to capture.
 /// * `include_elements` - When true, also extracts UIA elements and includes
-///   them in the response as an `axTargets` array.
+///   `axComplete` (whether extraction finished without truncation or COM errors)
+///   and `axTargets` (when elements were found) in the response.
 /// * `expected_pid` - Owning process recorded during root discovery; revalidated
 ///   before focus and around every completed render.
 ///
@@ -50,11 +51,12 @@ use serde_json::json;
 ///   "target": "@w1",
 ///   "capture": { ... },
 ///   "warnings": [],
+///   "axComplete": true,
 ///   "axTargets": []
 /// }
 /// ```
-/// The `axTargets` field is only present when `include_elements` is true
-/// and at least one element was found.
+/// The `axComplete` field is present whenever `include_elements` is true, and
+/// `axTargets` is present when at least one element was found.
 ///
 /// On non-Windows this always returns `UnsupportedPlatform`.
 pub fn screenshot(

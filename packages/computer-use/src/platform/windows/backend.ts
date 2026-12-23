@@ -1,6 +1,7 @@
 import { type LookResponse, parseLookResponse } from "../../outline.ts";
 import { assertPlatformArchitecture } from "../architecture.ts";
 import { toBoolean, toFiniteNumber, toOptionalString } from "../coerce.ts";
+import { applyGoneWaitCompleteness, applyRootsCompleteness } from "../completeness.ts";
 import type {
 	BrowserAppIdentity,
 	ComputerUsePlatformBackend,
@@ -149,23 +150,17 @@ export function createWindowsBackend(windowsHelper: WindowsHelperTransport): Com
 		async listRoots(query: PlatformRootQuery, signal?: AbortSignal): Promise<PlatformRootList> {
 			const pid = typeof query.pid === "number" && Number.isFinite(query.pid) ? Math.trunc(query.pid) : undefined;
 			const reply = await windowsHelper.command<unknown>("listRoots", pid === undefined ? {} : { pid }, { signal });
-			// A partial listing still resolves the roots it names by identity, but its omissions never prove closure.
-			const complete = (reply as { complete?: unknown } | undefined)?.complete === true;
-			if (query.authoritative && !complete)
-				throw Object.assign(
-					new Error(
-						`The Windows root inventory${pid === undefined ? "" : ` of pid ${pid}`} is not known to be complete; its missing roots are unknown, not closed.`,
-					),
-					{ code: "inventory_incomplete" },
-				);
 			const parsed = parseRoots(reply);
 			const title = query.title?.trim().toLowerCase();
 			const roots: PlatformRootList = title
 				? parsed.filter((root) => root.title.trim().toLowerCase().includes(title))
 				: parsed;
-			// A reply without `complete: true`, e.g. from an older external helper, is partial.
-			if (!complete) roots.complete = false;
-			return roots;
+			// A partial listing still resolves the roots it names by identity, but its omissions never prove closure.
+			return applyRootsCompleteness(roots, reply, {
+				pid,
+				authoritative: query.authoritative,
+				inventoryLabel: "Windows",
+			});
 		},
 		async getFrontmost(signal?: AbortSignal): Promise<PlatformFrontmostResult> {
 			const roots = parseRoots(await windowsHelper.command("listRoots", {}, { signal }));
@@ -230,11 +225,7 @@ export function createWindowsBackend(windowsHelper: WindowsHelperTransport): Com
 				options,
 			);
 			// Only a helper that reports `complete` walked and read the whole scope; anything else fails closed.
-			if (args.gone && reply?.found && reply.complete !== true) {
-				const { gone: _gone, ...rest } = reply;
-				return { ...rest, found: false, incomplete: true };
-			}
-			return reply;
+			return applyGoneWaitCompleteness(args, reply);
 		},
 		isBrowserApp({ appName }: BrowserAppIdentity): boolean {
 			return classifyBrowser(appName) !== false;

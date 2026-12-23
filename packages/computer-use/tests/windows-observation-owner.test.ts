@@ -309,9 +309,15 @@ test("Windows partial listings and incomplete UIA waits fail closed instead of p
 		incomplete: true,
 		nodeCount: 200,
 	};
-	vi.spyOn(windowsHelper, "command").mockImplementation(async (name) => {
+	let pidScopedEmpty = false;
+	let listCalls = 0;
+	vi.spyOn(windowsHelper, "command").mockImplementation(async (name, args) => {
 		switch (name) {
 			case "listRoots":
+				listCalls += 1;
+				if (pidScopedEmpty && (args as { pid?: number } | undefined)?.pid === root.pid) {
+					return { roots: [], complete: false };
+				}
 				return rootsReply;
 			case "look":
 				return {
@@ -369,6 +375,17 @@ test("Windows partial listings and incomplete UIA waits fail closed instead of p
 	).rejects.toMatchObject({
 		code: "inventory_incomplete",
 	});
+
+	// An empty partial per-PID listing during frontmost observation also fails closed with inventory_incomplete.
+	rootsReply = { roots: [root], complete: false };
+	pidScopedEmpty = true;
+	const callsBefore = listCalls;
+	await expect(executeObserve("t", { mode: "semantic" }, undefined, undefined, ctx)).rejects.toMatchObject({
+		code: "inventory_incomplete",
+	});
+	expect(listCalls - callsBefore).toBe(3);
+	pidScopedEmpty = false;
+	rootsReply = { roots: [], complete: false };
 
 	// Authoritative closure probe refuses a partial listing rather than claiming target_closed.
 	const target = {

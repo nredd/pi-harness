@@ -1250,6 +1250,12 @@ async function resolveFrontmostTarget(signal?: AbortSignal): Promise<ResolvedTar
 
 	const windows = await listWindows(frontmost.pid, signal);
 	if (!windows.length) {
+		if (windows.complete === false) {
+			throw new ComputerUseError(
+				"inventory_incomplete",
+				"The frontmost window could not be verified: the window listing was incomplete and reported no windows; it may still be open. Call observe_ui again, or find_roots to choose a root.",
+			);
+		}
 		throw new Error("No frontmost controllable root was found. Open an app window and call observe_ui again.");
 	}
 

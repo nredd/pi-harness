@@ -14,14 +14,18 @@ use crate::refs::{NativeHandle, RefStore};
 /// Result of extracting UIA elements from a window or scope root.
 #[derive(Debug, Clone)]
 pub struct UiaExtraction {
+    /// Serialized element payloads discovered during the walk.
     pub elements: Vec<Value>,
+    /// Whether the walk and serialization completed without truncation, deadline expiry, or COM read failures.
     pub complete: bool,
 }
 
 /// Result of a bounded breadth-first tree walk.
 #[derive(Debug, Clone)]
 pub struct BoundedWalk<T> {
+    /// Elements visited in breadth-first order before any bound stopped traversal.
     pub elements: Vec<T>,
+    /// Whether traversal hit a depth, node, or deadline bound.
     pub truncated: bool,
 }
 
@@ -38,16 +42,27 @@ pub enum ElementRead {
 
 /// Property reads needed to serialize or filter one UIA element.
 pub trait ElementSource {
+    /// Read the UIA `ControlType` identifier.
     fn control_type(&self) -> Result<u32, String>;
+    /// Read the screen-coordinate bounding rectangle `(left, top, right, bottom)`.
     fn bounding_rect(&self) -> Result<(i32, i32, i32, i32), String>;
+    /// Read whether the element reports `IsOffscreen`.
     fn is_offscreen(&self) -> Result<bool, String>;
+    /// Read the accessible element name.
     fn name(&self) -> Result<String, String>;
+    /// Read the UIA `AutomationId`.
     fn automation_id(&self) -> Result<String, String>;
+    /// Read the native window class name.
     fn class_name(&self) -> Result<String, String>;
+    /// Read whether the element is enabled.
     fn is_enabled(&self) -> Result<bool, String>;
+    /// Read whether the element can accept keyboard focus.
     fn is_keyboard_focusable(&self) -> Result<bool, String>;
+    /// Read whether the element holds a password value.
     fn is_password(&self) -> Result<bool, String>;
+    /// Read `(value, is_read_only)` when ValuePattern is available.
     fn value_and_read_only(&self) -> Result<(String, Option<bool>), String>;
+    /// Compute pattern annotation signals and whether ScrollPattern is available.
     fn annotation_signals(
         &self,
         value_read_only: Option<bool>,
@@ -106,22 +121,21 @@ pub fn build_element_json<S: ElementSource>(
     runtime_id: Vec<i32>,
 ) -> ElementRead {
     let rect_res = source.bounding_rect();
-    let bounds_ok = rect_res.is_ok();
-    let (left, top, w, h) = match rect_res {
+    let bounds = match rect_res {
         Ok((left, top, right, bottom)) => {
             let w = right - left;
             let h = bottom - top;
             if w <= 0 || h <= 0 {
                 return ElementRead::Filtered;
             }
-            (left, top, w, h)
+            Some((left, top, w, h))
         }
-        Err(_) => (0, 0, 0, 0),
+        Err(_) => None,
     };
 
     let offscreen_res = source.is_offscreen();
     let is_offscreen = match offscreen_res {
-        Ok(true) if bounds_ok => return ElementRead::Filtered,
+        Ok(true) if bounds.is_some() => return ElementRead::Filtered,
         Ok(value) => value,
         Err(_) => false,
     };
@@ -137,7 +151,7 @@ pub fn build_element_json<S: ElementSource>(
     let value_read_only = value_res.as_ref().ok().and_then(|(_, ro)| *ro);
     let signals_res = source.annotation_signals(value_read_only);
 
-    let unread = !bounds_ok
+    let unread = bounds.is_none()
         || offscreen_res.is_err()
         || ctrl_res.is_err()
         || name_res.is_err()
@@ -168,6 +182,16 @@ pub fn build_element_json<S: ElementSource>(
     let can_set_value = annotation_can_set_text(&signals);
     let eref = store.insert_element(NativeHandle::new(0));
 
+    let bounds_json = match bounds {
+        Some((left, top, w, h)) => json!({
+            "x": left,
+            "y": top,
+            "width": w,
+            "height": h,
+        }),
+        // Never invent origin bounds when CurrentBoundingRectangle failed; outline consumers treat null as unknown area.
+        None => Value::Null,
+    };
     let mut payload = json!({
         "ref": eref.to_string(),
         "role": role,
@@ -178,12 +202,7 @@ pub fn build_element_json<S: ElementSource>(
         "className": class_name,
         "value": value,
         "isPassword": is_password,
-        "bounds": {
-            "x": left,
-            "y": top,
-            "width": w,
-            "height": h,
-        },
+        "bounds": bounds_json,
         "capabilities": {
             "isEnabled": is_enabled,
             "isOffscreen": is_offscreen,
@@ -663,6 +682,7 @@ mod native {
                 truncated,
             },
             || std::time::Instant::now() >= deadline,
+            // SAFETY: walker and element are live COM interfaces on this STA-initialized thread.
             |element| match optional_element(unsafe { walker.GetParentElement(element) })? {
                 Some(parent) => runtime_id(&parent),
                 None => Ok(Vec::new()),
@@ -804,9 +824,11 @@ mod native {
                     .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
             }
             .map_err(|e| format!("GetCurrentPatternAs(Value): {e}"))?;
+            // SAFETY: pattern is an owned live IUIAutomationValuePattern on this COM-initialized thread.
             let value = unsafe { pattern.CurrentValue() }
                 .map_err(|e| format!("CurrentValue: {e}"))?
                 .to_string();
+            // SAFETY: pattern is an owned live IUIAutomationValuePattern on this COM-initialized thread.
             let read_only = unsafe { pattern.CurrentIsReadOnly() }
                 .map_err(|e| format!("CurrentIsReadOnly: {e}"))?
                 .as_bool();
@@ -1072,6 +1094,7 @@ mod native {
         element: &IUIAutomationElement,
         property_id: UIA_PROPERTY_ID,
     ) -> Result<bool, String> {
+        // SAFETY: element is an owned live COM interface on this COM-initialized thread.
         let value = unsafe { element.GetCurrentPropertyValue(property_id) }
             .map_err(|e| format!("GetCurrentPropertyValue({}): {e}", property_id.0))?;
         bool::try_from(&value).map_err(|e| format!("Property value type: {e}"))
@@ -1081,12 +1104,14 @@ mod native {
         if !try_pattern_available(element, UIA_IsLegacyIAccessiblePatternAvailablePropertyId)? {
             return Ok(false);
         }
+        // SAFETY: element is an owned live COM interface on this COM-initialized thread.
         let pattern = unsafe {
             element.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
                 UIA_LegacyIAccessiblePatternId,
             )
         }
         .map_err(|e| format!("GetCurrentPatternAs(LegacyIAccessible): {e}"))?;
+        // SAFETY: pattern is an owned live LegacyIAccessible COM interface on this thread.
         let action = unsafe { pattern.CurrentDefaultAction() }
             .map_err(|e| format!("CurrentDefaultAction: {e}"))?;
         Ok(!action.to_string().trim().is_empty())
@@ -2100,6 +2125,14 @@ mod unit_tests {
             assert!(matches!(read, ElementRead::Unread(_)));
             if let ElementRead::Unread(unread) = read {
                 assert_eq!(unread["truncated"], json!(true));
+                if idx == 0 {
+                    assert!(
+                        unread["bounds"].is_null(),
+                        "unreadable bounds must remain null instead of inventing screen origin"
+                    );
+                } else {
+                    assert!(unread["bounds"].is_object());
+                }
                 if idx == 4 {
                     assert_eq!(
                         unread["value"], "",

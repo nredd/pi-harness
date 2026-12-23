@@ -455,11 +455,123 @@ fn enumerate_windows_with<H: Copy>(
 }
 
 #[cfg(windows)]
+unsafe fn mark_live_incomplete(hwnd: HWND, entry_complete: &mut bool) -> bool {
+    if !IsWindow(hwnd).as_bool() {
+        return false;
+    }
+    *entry_complete = false;
+    true
+}
+
+#[cfg(windows)]
+unsafe fn read_listed_window(
+    store: &mut RefStore,
+    hwnd: HWND,
+    pid: u64,
+    z_order: usize,
+    foreground: HWND,
+) -> WindowRead {
+    let mut entry_complete = true;
+    let title = get_window_title(hwnd);
+    let process_name = u32::try_from(pid)
+        .ok()
+        .map(|pid32| get_process_name_by_pid(pid32))
+        .unwrap_or_default();
+    if process_name.is_empty() && !mark_live_incomplete(hwnd, &mut entry_complete) {
+        return WindowRead::Closed;
+    }
+    let bounds = match get_window_bounds_json(hwnd) {
+        Ok(bounds) => bounds,
+        Err(()) => {
+            if !mark_live_incomplete(hwnd, &mut entry_complete) {
+                return WindowRead::Closed;
+            }
+            json!({ "x": 0, "y": 0, "width": 0, "height": 0 })
+        }
+    };
+    let class_name = get_window_class(hwnd);
+    if class_name.is_empty() && !mark_live_incomplete(hwnd, &mut entry_complete) {
+        return WindowRead::Closed;
+    }
+    let (is_browser, browser_family) = classify_browser(&process_name);
+    // A root is bound only to an instance admitted for its listed owner. The ref
+    // is per instance, so a replacement reusing this HWND gets a new ref.
+    let (bound, generation) = match admit_window_instance(hwnd.0 as isize) {
+        Some(instance) if instance.pid == pid => (true, instance.token),
+        Some(_) => {
+            entry_complete = false;
+            (false, 0)
+        }
+        None => {
+            if !mark_live_incomplete(hwnd, &mut entry_complete) {
+                return WindowRead::Closed;
+            }
+            (false, 0)
+        }
+    };
+    let wref = store.insert_window(NativeHandle::new(hwnd.0 as isize), generation);
+    let dpi = GetDpiForWindow(hwnd);
+    let scale_factor = if dpi > 0 {
+        f64::from(dpi) / 96.0
+    } else {
+        if !mark_live_incomplete(hwnd, &mut entry_complete) {
+            return WindowRead::Closed;
+        }
+        1.0
+    };
+    let owner = GetWindow(hwnd, GW_OWNER).ok();
+    let is_minimized = IsIconic(hwnd).as_bool();
+    let kind = if class_name == "#32768" {
+        "menu"
+    } else if class_name == "#32770" {
+        "dialog"
+    } else if owner.map(|hwnd| !hwnd.0.is_null()).unwrap_or(false) {
+        "popover"
+    } else {
+        "window"
+    };
+    let role = if kind == "menu" { "Menu" } else { "Window" };
+    let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+    let is_modal = class_name == "#32770" || (ex_style & WS_EX_DLGMODALFRAME.0) != 0;
+
+    WindowRead::Entry {
+        value: json!({
+            "kind": kind,
+            "rootRef": wref.to_string(),
+            "windowRef": wref.to_string(),
+            "ref": wref.to_string(),
+            "windowId": hwnd.0 as isize,
+            "title": title,
+            "pid": pid,
+            "appName": process_name.trim_end_matches(".exe"),
+            "processName": process_name,
+            "role": role,
+            "subrole": class_name,
+            "zOrder": z_order,
+            "framePoints": bounds,
+            "bounds": bounds,
+            "scaleFactor": scale_factor,
+            "isFocused": hwnd == foreground,
+            "isMain": hwnd == foreground,
+            "isMinimized": is_minimized,
+            "isOnscreen": !is_minimized,
+            "isModal": is_modal,
+            "metadata": { "className": class_name, "exStyle": ex_style, "isBrowser": is_browser, "browserFamily": browser_family },
+            "isBrowser": is_browser,
+            "browserFamily": browser_family,
+            "instanceUnavailable": !bound,
+        }),
+        complete: entry_complete,
+    }
+}
+
+#[cfg(windows)]
 fn list_windows_impl(
     store: &mut RefStore,
     filter_pid: Option<u64>,
 ) -> Result<Value, ProtocolError> {
     let mut hwnds: Vec<HWND> = Vec::new();
+    // SAFETY: EnumWindows borrows the Vec pointer synchronously for this call only.
     unsafe {
         EnumWindows(
             Some(enum_windows_proc),
@@ -470,110 +582,17 @@ fn list_windows_impl(
         })?;
     }
 
+    // SAFETY: GetForegroundWindow takes no pointers and returns a borrowed HWND.
     let foreground = unsafe { GetForegroundWindow() };
     let enumeration = enumerate_windows_with(
         &hwnds,
         filter_pid,
+        // SAFETY: hwnds came from EnumWindows; IsWindowVisible/IsWindow accept arbitrary HWNDs safely.
         |hwnd| unsafe { IsWindowVisible(hwnd).as_bool() },
         |hwnd| unsafe { IsWindow(hwnd).as_bool() },
         |hwnd| owner_pid(hwnd.0 as isize),
-        |hwnd, pid, z_order| {
-            let mut entry_complete = true;
-            let title = unsafe { get_window_title(hwnd) };
-            let process_name = u32::try_from(pid)
-                .ok()
-                .map(|pid32| unsafe { get_process_name_by_pid(pid32) })
-                .unwrap_or_default();
-            let bounds = match unsafe { get_window_bounds_json(hwnd) } {
-                Ok(bounds) => bounds,
-                Err(()) => {
-                    if !unsafe { IsWindow(hwnd).as_bool() } {
-                        return WindowRead::Closed;
-                    }
-                    entry_complete = false;
-                    json!({ "x": 0, "y": 0, "width": 0, "height": 0 })
-                }
-            };
-            let class_name = unsafe { get_window_class(hwnd) };
-            if class_name.is_empty() {
-                if !unsafe { IsWindow(hwnd).as_bool() } {
-                    return WindowRead::Closed;
-                }
-                entry_complete = false;
-            }
-            let (is_browser, browser_family) = classify_browser(&process_name);
-            // A root is bound only to an instance admitted for its listed owner. The ref
-            // is per instance, so a replacement reusing this HWND gets a new ref.
-            let (bound, generation) = match admit_window_instance(hwnd.0 as isize) {
-                Some(instance) if instance.pid == pid => (true, instance.token),
-                Some(_) => {
-                    entry_complete = false;
-                    (false, 0)
-                }
-                None => {
-                    if !unsafe { IsWindow(hwnd).as_bool() } {
-                        return WindowRead::Closed;
-                    }
-                    entry_complete = false;
-                    (false, 0)
-                }
-            };
-            let wref = store.insert_window(NativeHandle::new(hwnd.0 as isize), generation);
-            let dpi = unsafe { GetDpiForWindow(hwnd) };
-            let scale_factor = if dpi > 0 {
-                f64::from(dpi) / 96.0
-            } else {
-                if !unsafe { IsWindow(hwnd).as_bool() } {
-                    return WindowRead::Closed;
-                }
-                entry_complete = false;
-                1.0
-            };
-            let owner = unsafe { GetWindow(hwnd, GW_OWNER).ok() };
-            let is_minimized = unsafe { IsIconic(hwnd).as_bool() };
-            let kind = if class_name == "#32768" {
-                "menu"
-            } else if class_name == "#32770" {
-                "dialog"
-            } else if owner.map(|hwnd| !hwnd.0.is_null()).unwrap_or(false) {
-                "popover"
-            } else {
-                "window"
-            };
-            let role = if kind == "menu" { "Menu" } else { "Window" };
-            let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
-            let is_modal = class_name == "#32770" || (ex_style & WS_EX_DLGMODALFRAME.0) != 0;
-
-            WindowRead::Entry {
-                value: json!({
-                    "kind": kind,
-                    "rootRef": wref.to_string(),
-                    "windowRef": wref.to_string(),
-                    "ref": wref.to_string(),
-                    "windowId": hwnd.0 as isize,
-                    "title": title,
-                    "pid": pid,
-                    "appName": process_name.trim_end_matches(".exe"),
-                    "processName": process_name,
-                    "role": role,
-                    "subrole": class_name,
-                    "zOrder": z_order,
-                    "framePoints": bounds,
-                    "bounds": bounds,
-                    "scaleFactor": scale_factor,
-                    "isFocused": hwnd == foreground,
-                    "isMain": hwnd == foreground,
-                    "isMinimized": is_minimized,
-                    "isOnscreen": !is_minimized,
-                    "isModal": is_modal,
-                    "metadata": { "className": class_name, "exStyle": ex_style, "isBrowser": is_browser, "browserFamily": browser_family },
-                    "isBrowser": is_browser,
-                    "browserFamily": browser_family,
-                    "instanceUnavailable": !bound,
-                }),
-                complete: entry_complete,
-            }
-        },
+        // SAFETY: enumerated HWND read synchronously inside this helper thread.
+        |hwnd, pid, z_order| unsafe { read_listed_window(store, hwnd, pid, z_order, foreground) },
     );
 
     Ok(window_list_response(
