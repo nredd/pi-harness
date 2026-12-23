@@ -139,7 +139,12 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 						withRuntime(runtime, () =>
 							options.handler(args, {
 								...ctx,
-								openInspector: (report) => Boolean(openInspector(pi, ctx, report)),
+								openInspector: (report) => {
+									if (openInspector(pi, ctx, report)) return true;
+									if (!isTuiSession(ctx)) return false;
+									void ctx.ui.editor(`${report.title} (inspector unavailable)`, report.copyText);
+									return true;
+								},
 							}),
 						),
 					),

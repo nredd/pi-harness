@@ -116,6 +116,8 @@ test("todo T14: session_tree navigation replays branch steps without emitting tr
 		await host.submit("add-steps");
 		await host.submit("/steps");
 		expect(host.viewport().join("\n")).toContain("branch-only-step");
+		host.input("\x1b");
+		await host.settle();
 
 		// Navigate back to the leaf before update_steps -> session_tree replays empty state.
 		await host.harness.session.navigateTree(leafBeforeSteps as string, { summarize: false });

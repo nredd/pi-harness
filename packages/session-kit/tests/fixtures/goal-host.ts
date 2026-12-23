@@ -53,7 +53,14 @@ export function createGoalHost(options: FakeOptions = {}) {
 		},
 	});
 	created.push(recording);
+	const reports: string[] = [];
 	const context = createRecordingContext({
+		ui: {
+			editor: async (_title, body) => {
+				if (body !== undefined) reports.push(body);
+				return undefined;
+			},
+		},
 		hasUI: true,
 		mode: options.mode ?? "tui",
 		overrides: {
@@ -118,6 +125,7 @@ export function createGoalHost(options: FakeOptions = {}) {
 		handlers: recording.handlers,
 		events: recording.bus,
 		status: context.statuses,
+		reports,
 		/** `ui.notify` calls, with the level as `type`. */
 		get notices() {
 			return context.notifications.map(({ message, level }) => ({ message, type: level }));

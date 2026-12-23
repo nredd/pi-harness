@@ -61,9 +61,13 @@ test("tasks schedule/manage_task tools, /tasks list/inspect/stop/errors, and wak
 		// 2. /tasks command: list active, inspect id, stop usage error, stop missing id, stop cronId
 		await host.submit("/tasks");
 		expect(host.viewport().join("\n")).toContain(scheduleId);
+		host.input("\x1b");
+		await host.settle();
 
 		await host.submit(`/tasks ${scheduleId}`);
 		expect(host.viewport().join("\n")).toContain(scheduleId);
+		host.input("\x1b");
+		await host.settle();
 
 		await host.submit("/tasks stop");
 		expect(host.viewport().join("\n")).toContain("usage: /tasks stop <id>");
@@ -162,6 +166,8 @@ test("goal lifecycle: start, status chip, settle nudge (display:false), goal_upd
 
 		await host.submit("/goal status");
 		expect(host.viewport().join("\n")).toContain("second synthetic objective");
+		host.input("\x1b");
+		await host.settle();
 
 		await host.submit("/goal clear");
 		expect(host.viewport().join("\n")).toContain("goal cleared");
@@ -187,6 +193,9 @@ test("stats TUI empty, populated overlay with resize/dismiss, and RPC notify; ab
 	try {
 		await emptyHost.submit("/stats");
 		expect(emptyHost.viewport().join("\n")).toContain("/stats: no usage recorded yet");
+		emptyHost.input("\x1b");
+		await emptyHost.settle();
+		expect(emptyHost.viewport().join("\n")).not.toContain("/stats: no usage recorded yet");
 		let req = "";
 		emptyHost.harness.setResponses([
 			(ctx) => {

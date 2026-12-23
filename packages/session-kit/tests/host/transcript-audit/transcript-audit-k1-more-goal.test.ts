@@ -365,6 +365,8 @@ test("goal command branches, child hiding and print/JSON/RPC reachability", asyn
 
 		await host.submit("/goal status");
 		expect(host.viewport().join("\n")).toContain("synthetic-cmd-obj");
+		host.input("\x1b");
+		await host.settle();
 		await host.submit("/goal resume");
 		expect(host.viewport().join("\n")).toContain("already active");
 		await host.submit("/goal pause");

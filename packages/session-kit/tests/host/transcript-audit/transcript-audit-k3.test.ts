@@ -182,7 +182,7 @@ describe("TUI /stats", () => {
 		}
 	});
 
-	test("no usage recorded is a transient info notification", async ({ onTestFinished }) => {
+	test("no usage report opens in the stock editor without an inspector", async ({ onTestFinished }) => {
 		const root = makeTestTempDir("k3-stats-empty-", onTestFinished);
 		const t = await tui(root, ["stats"]);
 		try {
@@ -190,6 +190,9 @@ describe("TUI /stats", () => {
 			await t.host.settle();
 			expect(t.host.viewport().join("\n")).toContain("/stats: no usage recorded yet");
 			expect(t.mounts).toBe(0);
+			t.host.input("\x1b");
+			await t.host.settle();
+			expect(t.host.viewport().join("\n")).not.toContain("/stats: no usage recorded yet");
 			const { outgoing, persisted } = await t.next();
 			absent("no usage recorded", { outgoing, persisted });
 		} finally {

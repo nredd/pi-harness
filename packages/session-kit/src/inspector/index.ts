@@ -71,7 +71,7 @@ const isPayload = (value: unknown): value is InspectorOpenPayload => {
  * Register the transient inspector listener on `pi-harness:inspector:v1:open` and bind it to
  * `session_start` / `session_shutdown`. Claims reports only when an interactive TUI session is
  * active, replaces any mounted overlay in place on repeated opens, and falls back to
- * `ctx.ui.notify` (or `process.stderr` if no UI is active) if `ui.custom` rejects.
+ * Pi's editor if `ui.custom` rejects in an active TUI.
  *
  * @param pi - Extension API whose event bus and session lifecycle hooks are subscribed.
  * @param copy - Clipboard writer invoked when the user presses `y` in the overlay; defaults to Pi's `copyToClipboard`.
@@ -204,10 +204,14 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 					}
 					return;
 				}
-				const { title, body } = current.state.report;
+				const { title, body, copyText } = current.state.report;
 				const text = body ? `${title}\n${body}` : title;
 				try {
-					if (ctx?.hasUI) ctx.ui.notify(text, "info");
+					if (ctx?.mode === "tui" && ctx.hasUI)
+						void ctx.ui.editor(`${title} (inspector unavailable)`, copyText).catch(() => {
+							// The fallback editor may have closed with the failed overlay.
+						});
+					else if (ctx?.hasUI) ctx.ui.notify(text, "info");
 					else process.stderr.write(`${text}\n`);
 				} catch {
 					// The fallback sink may have closed with the failed overlay.

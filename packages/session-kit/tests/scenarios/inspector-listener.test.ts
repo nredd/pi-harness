@@ -59,7 +59,7 @@ it("updates an unmounted report and honors close requested before mount", async 
 	expect(host.bus.errors).toEqual([]);
 });
 
-it("falls back to ctx.ui.notify with the latest report when the host rejects an overlay", async () => {
+it.each([false, true])("opens the latest full report on mount failure (fallback rejects: %s)", async (rejectEditor) => {
 	const host = createRecordingPi();
 	let rejectOverlay!: (error: Error) => void;
 	const custom = vi.fn(
@@ -69,7 +69,8 @@ it("falls back to ctx.ui.notify with the latest report when the host rejects an 
 			}),
 	);
 	const notify = vi.fn();
-	const ctx = { hasUI: true, mode: "tui", ui: { custom, notify } } as unknown as ExtensionContext;
+	const editor = vi.fn(() => (rejectEditor ? Promise.reject(new Error("stale UI")) : new Promise<undefined>(() => {})));
+	const ctx = { hasUI: true, mode: "tui", ui: { custom, notify, editor } } as unknown as ExtensionContext;
 	register(host.pi, async () => {});
 	await host.dispatch("session_start", {}, ctx);
 	let handle: InspectorHandle | undefined;
@@ -82,16 +83,17 @@ it("falls back to ctx.ui.notify with the latest report when the host rejects an 
 		},
 	});
 	if (!handle) throw new Error("inspector was not claimed");
-	handle.update({ title: "latest title", body: "latest body" });
+	handle.update({ title: "latest title", body: "latest body", copyText: "line one\nline two" });
 	rejectOverlay(new Error("overlay failed"));
 	await handle.closed;
 	expect(custom).toHaveBeenCalledOnce();
-	expect(notify).toHaveBeenCalledExactlyOnceWith("latest title\nlatest body", "info");
+	expect(editor).toHaveBeenCalledExactlyOnceWith("latest title (inspector unavailable)", "line one\nline two");
+	expect(notify).not.toHaveBeenCalled();
 	expect(inspectorCloseReason(handle)).toBe("failed");
 	expect(host.bus.errors).toEqual([]);
 });
 
-it("falls back to stderr when the host rejects an overlay after UI is gone", async () => {
+it.each([false, true])("keeps the old mount-failure sink outside TUI (has UI: %s)", async (hasUI) => {
 	const host = createRecordingPi();
 	let rejectOverlay!: (error: Error) => void;
 	const custom = vi.fn(
@@ -114,13 +116,18 @@ it("falls back to stderr when the host rejects an overlay after UI is gone", asy
 		},
 	});
 	if (!handle) throw new Error("inspector was not claimed");
-	(ctx as { hasUI: boolean }).hasUI = false;
+	Object.assign(ctx, { mode: "rpc", hasUI });
 	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 	try {
 		rejectOverlay(new Error("overlay failed"));
 		await handle.closed;
-		expect(notify).not.toHaveBeenCalled();
-		expect(stderr).toHaveBeenCalledExactlyOnceWith("only title\n");
+		if (hasUI) {
+			expect(notify).toHaveBeenCalledExactlyOnceWith("only title", "info");
+			expect(stderr).not.toHaveBeenCalled();
+		} else {
+			expect(notify).not.toHaveBeenCalled();
+			expect(stderr).toHaveBeenCalledExactlyOnceWith("only title\n");
+		}
 		expect(inspectorCloseReason(handle)).toBe("failed");
 	} finally {
 		stderr.mockRestore();
@@ -324,43 +331,48 @@ it("distinguishes dismissed, closed and replaced close reasons", async () => {
 	expect(inspectorCloseReason(fourth)).toBe("closed");
 });
 
-it("replays the caller's ordered severity-aware fallback once on active-session mount failure", async () => {
-	const host = createRecordingPi();
-	register(host.pi);
-	const notify = vi.fn();
-	let rejectOverlay!: (error: Error) => void;
-	const ctx = {
-		hasUI: true,
-		mode: "tui",
-		ui: {
-			notify,
-			custom: vi.fn(
-				() =>
-					new Promise<undefined>((_resolve, reject) => {
-						rejectOverlay = reject;
-					}),
-			),
-		} as unknown as ExtensionUIContext,
-	} as unknown as ExtensionContext;
-	await host.dispatch("session_start", {}, ctx);
+it.each([false, true])(
+	"opens the report outside chat on mount failure (fallback rejects: %s)",
+	async (rejectEditor) => {
+		const host = createRecordingPi();
+		register(host.pi);
+		const notify = vi.fn();
+		const editor = vi.fn(async () => {
+			if (rejectEditor) throw new Error("stale UI");
+		});
+		let rejectOverlay!: (error: Error) => void;
+		const ctx = {
+			hasUI: true,
+			mode: "tui",
+			ui: {
+				notify,
+				editor,
+				custom: vi.fn(
+					() =>
+						new Promise<undefined>((_resolve, reject) => {
+							rejectOverlay = reject;
+						}),
+				),
+			} as unknown as ExtensionUIContext,
+		} as unknown as ExtensionContext;
+		await host.dispatch("session_start", {}, ctx);
 
-	const handle = report(host.pi, ctx, "Problems", "first\nsecond", "error", {
-		fallback: [
-			["first", "error"],
-			["second", "warning"],
-		],
-	});
-	if (!handle) throw new Error("expected inspector claim");
-	expect(notify).not.toHaveBeenCalled();
+		const handle = report(host.pi, ctx, "Problems", "first\nsecond", "error", {
+			fallback: [
+				["first", "error"],
+				["second", "warning"],
+			],
+		});
+		if (!handle) throw new Error("expected inspector claim");
+		expect(notify).not.toHaveBeenCalled();
 
-	rejectOverlay(new Error("overlay failed"));
-	await handle.closed;
-	expect(notify.mock.calls).toEqual([
-		["first", "error"],
-		["second", "warning"],
-	]);
-	expect(inspectorCloseReason(handle)).toBe("failed");
-});
+		rejectOverlay(new Error("overlay failed"));
+		await handle.closed;
+		expect(notify).not.toHaveBeenCalled();
+		expect(editor.mock.calls).toEqual([["Problems (inspector unavailable)", "first\nsecond"]]);
+		expect(inspectorCloseReason(handle)).toBe("failed");
+	},
+);
 
 it("replays reportDiagnostic fallback with original severity and falls back to stderr if notify throws", async () => {
 	const host = createRecordingPi();
@@ -563,14 +575,14 @@ it("isolates a throwing failure callback and finalizes the handle", async () => 
 	await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
-it("finalizes when the fallback notification throws", async () => {
+it("finalizes when the fallback editor rejects", async () => {
 	const host = createRecordingPi();
 	register(host.pi);
 	const ctx = {
 		hasUI: true,
 		mode: "tui",
 		ui: {
-			notify: vi.fn(() => {
+			editor: vi.fn(async () => {
 				throw new Error("stale sink");
 			}),
 			custom: vi.fn(async () => {

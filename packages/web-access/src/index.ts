@@ -152,7 +152,7 @@ function isHeadless(ctx: ExtensionContext): boolean {
 
 /**
  * Deliver a command report without a session entry or model turn: plain stderr text without a UI,
- * otherwise the inspector with a notification fallback.
+ * otherwise the inspector, with the stock editor as a TUI fallback and notifications in other UI modes.
  */
 function presentReport(
 	pi: ExtensionAPI,
@@ -165,7 +165,15 @@ function presentReport(
 		process.stderr.write(`${body}\n`);
 		return;
 	}
-	const fallback = () => ctx.ui.notify(body, level);
+	const fallback = () => {
+		if (ctx.mode === "tui" && ctx.hasUI && (body.includes("\n") || title === "Google account")) {
+			void ctx.ui.editor(`${title} (inspector unavailable)`, body).catch(() => {
+				// The UI may have closed after the inspector failed.
+			});
+			return;
+		}
+		ctx.ui.notify(body, level);
+	};
 	const handle = openInspector(pi, ctx, { title, body });
 	if (handle) handle.onFailure?.(fallback);
 	else fallback();
@@ -2865,7 +2873,10 @@ export default function (pi: ExtensionAPI) {
 							info += `... and ${urlItems.length - 10} more\n`;
 						}
 					}
-					if (!openInspector(pi, ctx, { title: "Search result details", body: info })) ctx.ui.notify(info, "info");
+					const title = "Search result details";
+					if (openInspector(pi, ctx, { title, body: info })) return;
+					if (ctx.mode === "tui" && ctx.hasUI) await ctx.ui.editor(`${title} (inspector unavailable)`, info);
+					else ctx.ui.notify(info, "info");
 				}
 			},
 		});

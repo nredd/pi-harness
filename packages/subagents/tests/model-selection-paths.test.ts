@@ -26,6 +26,7 @@ import { registerAgents } from "../src/agent-types.ts";
 import { NOTIFICATION_HOLD_MS } from "../src/completion-outbox.ts";
 import { loadCustomAgents } from "../src/custom-agents.ts";
 import { createSubagentsExtension } from "../src/index.ts";
+import { INSPECTOR_OPEN_EVENT, type InspectorOpenPayload } from "../src/inspector-client.ts";
 import { explainModel } from "../src/model-explanation.ts";
 import { setAgentModels, setModelAliases } from "../src/model-resolver.ts";
 import { setScopeModelsEnabled } from "../src/model-scope.ts";
@@ -224,26 +225,30 @@ describe("/agents tier proposals", () => {
 		const roots = [agentDir(), sandbox.dir];
 		const before = roots.map(snapshot);
 		const notify = vi.fn<(message: string, level: string) => void>();
+		const editor = vi.fn<(title: string, body: string) => Promise<undefined>>(async () => undefined);
 		await boot.commands
 			.get("agents")
-			.handler(" propose-tiers ", makeCtx({ hasUI, modelRegistry: registry, ui: { notify } }));
+			.handler(" propose-tiers ", makeCtx({ hasUI, modelRegistry: registry, ui: { notify, editor } }));
 		expect(roots.map(snapshot)).toEqual(before);
 		expect(admissionModels).toEqual([]);
 		expect(boot.pi.sendMessage).not.toHaveBeenCalled();
-		return notify;
+		return { notify, editor };
 	}
 
 	async function preview() {
-		const notify = await runProposal();
-		expect(notify).toHaveBeenCalledExactlyOnceWith(expect.any(String), "info");
-		return notify.mock.calls[0]![0];
+		const { notify, editor } = await runProposal();
+		expect(notify).not.toHaveBeenCalled();
+		expect(editor).toHaveBeenCalledExactlyOnceWith("Model tier proposal (inspector unavailable)", expect.any(String));
+		return editor.mock.calls[0]![1];
 	}
 
 	it("returns headless without reading settings or profiles or emitting output", async () => {
 		const load = vi.spyOn(settings, "loadTierProposalSettings");
 		const list = vi.spyOn(registry, "getAll");
 		try {
-			expect(await runProposal(false)).not.toHaveBeenCalled();
+			const { notify, editor } = await runProposal(false);
+			expect(notify).not.toHaveBeenCalled();
+			expect(editor).not.toHaveBeenCalled();
 			expect(load).not.toHaveBeenCalled();
 			expect(list).not.toHaveBeenCalled();
 		} finally {
@@ -257,13 +262,45 @@ describe("/agents tier proposals", () => {
 			throw new Error("synthetic private read failure");
 		});
 		try {
-			expect(await runProposal()).toHaveBeenCalledExactlyOnceWith(
+			expect((await runProposal()).notify).toHaveBeenCalledExactlyOnceWith(
 				"Could not read trusted settings or registered router profiles for the tier proposal.",
 				"error",
 			);
 		} finally {
 			load.mockRestore();
 		}
+	});
+
+	it.each([false, true])("opens the report after a claimed inspector fails (editor rejects: %s)", async (reject) => {
+		const editor = vi.fn(async () => {
+			if (reject) throw new Error("stale UI");
+		});
+		const notify = vi.fn();
+		let failure: (() => void) | undefined;
+		let close!: () => void;
+		const closed = new Promise<void>((resolve) => {
+			close = resolve;
+		});
+		boot.pi.events.on(INSPECTOR_OPEN_EVENT, (payload: InspectorOpenPayload) => {
+			payload.claim({
+				update() {},
+				close,
+				closed,
+				onFailure: (callback: () => void) => {
+					failure = callback;
+				},
+			});
+		});
+		const command = boot.commands
+			.get("agents")
+			.handler("propose-tiers", makeCtx({ hasUI: true, modelRegistry: registry, ui: { notify, editor } }));
+		expect(editor).not.toHaveBeenCalled();
+		expect(failure).toBeTypeOf("function");
+		failure?.();
+		close();
+		await command;
+		expect(editor).toHaveBeenCalledExactlyOnceWith("Model tier proposal (inspector unavailable)", expect.any(String));
+		expect(notify).not.toHaveBeenCalled();
 	});
 
 	it("lists registered profiles in order and proposes only exact matches without applying or writing", async () => {
@@ -354,18 +391,19 @@ describe("/agents tier proposals", () => {
 		hasUI = true,
 	) {
 		const notify = vi.fn<(message: string, level: string) => void>();
+		const editor = vi.fn(async () => undefined);
 		await boot.commands.get("agents").handler(
 			" apply-tiers ",
 			makeCtx({
 				hasUI,
 				cwd: sandbox.dir,
 				modelRegistry: registry,
-				ui: { notify, confirm },
+				ui: { notify, confirm, editor },
 			}),
 		);
 		expect(admissionModels).toEqual([]);
 		expect(boot.pi.sendMessage).not.toHaveBeenCalled();
-		return { confirm, notify };
+		return { confirm, notify, editor };
 	}
 
 	it("declining the exact proposal leaves settings and routing untouched", async () => {
@@ -435,9 +473,13 @@ describe("/agents tier proposals", () => {
 	it("does not request approval or create settings without matching profiles", async () => {
 		registry.unregisterVirtualModel("router", "default");
 		const before = snapshot(agentDir());
-		const { confirm, notify } = await apply();
+		const { confirm, notify, editor } = await apply();
 		expect(confirm).not.toHaveBeenCalled();
-		expect(notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("No bindings proposed."), "info");
+		expect(notify).not.toHaveBeenCalled();
+		expect(editor).toHaveBeenCalledExactlyOnceWith(
+			"Model tier proposal (inspector unavailable)",
+			expect.stringContaining("No bindings proposed."),
+		);
 		expect(snapshot(agentDir())).toEqual(before);
 	});
 

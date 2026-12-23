@@ -124,10 +124,16 @@ describe("router inspector", () => {
 		const h = await harness(false, [{ id: "new", name: "New", chain: [{ provider: "anthropic", id: "sonnet" }] }]);
 		const notify = vi.fn();
 		const setStatus = vi.fn();
+		const editor = vi.fn(async () => undefined);
 		const ctx = {
 			hasUI: true,
 			mode: "tui",
-			ui: { notify, setStatus, theme: { fg: (_: string, text: string) => text, bold: (text: string) => text } },
+			ui: {
+				notify,
+				setStatus,
+				editor,
+				theme: { fg: (_: string, text: string) => text, bold: (text: string) => text },
+			},
 			scopedModels: [],
 			modelRegistry: { find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: () => true },
 			sessionManager: SessionManager.inMemory(),
@@ -150,6 +156,7 @@ describe("router inspector", () => {
 		expect(await shown("explain nope")).toEqual([undefined, "subscription-router: unknown profile 'nope'"]);
 		get.mockRejectedValueOnce(new Error("offline\nstack line"));
 		expect(await shown("refresh")).toEqual([undefined, REFRESH_FAILED]);
+		expect(editor).toHaveBeenLastCalledWith(REFRESH_FAILED, "subscription-router: refresh failed: offline\nstack line");
 		let finish: (error: Error) => void = () => {};
 		get.mockImplementationOnce(() => new Promise((_resolve, reject) => (finish = reject)));
 		const stale = h.status(ctx, "refresh");
@@ -299,7 +306,12 @@ describe("router inspector", () => {
 		const ctx = {
 			hasUI: true,
 			mode: "tui",
-			ui: { notify, setStatus, theme: { fg: (_: string, text: string) => text, bold: (text: string) => text } },
+			ui: {
+				notify,
+				setStatus,
+				editor: vi.fn(async () => undefined),
+				theme: { fg: (_: string, text: string) => text, bold: (text: string) => text },
+			},
 			scopedModels: [],
 			modelRegistry: { getAll: () => [] },
 			sessionManager: SessionManager.inMemory(),
@@ -310,6 +322,8 @@ describe("router inspector", () => {
 		await h.status(ctx, "bogus");
 		await h.status(ctx, "refresh");
 		expect(setStatus.mock.calls.filter(([, message]) => message === INSPECTOR_UNAVAILABLE)).toHaveLength(3);
+		expect(ctx.ui.editor).toHaveBeenCalledTimes(3);
+		expect(ctx.ui.editor).toHaveBeenCalledWith(INSPECTOR_UNAVAILABLE, expect.stringContaining("FORECAST"));
 		expect(setStatus).toHaveBeenCalledWith(
 			"subscription-router-inspector",
 			"subscription-router: expected explain <profile> [--json]",
@@ -383,7 +397,12 @@ describe("router inspector", () => {
 		const ctx = {
 			hasUI: true,
 			mode: "tui",
-			ui: { notify, setStatus, theme: { fg: (_: string, text: string) => text, bold: (text: string) => text } },
+			ui: {
+				notify,
+				setStatus,
+				editor: vi.fn(async () => undefined),
+				theme: { fg: (_: string, text: string) => text, bold: (text: string) => text },
+			},
 			scopedModels: [],
 			modelRegistry: { getAll: () => [] },
 			sessionManager: SessionManager.inMemory(),

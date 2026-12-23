@@ -4893,7 +4893,17 @@ Terse command-style prompts produce shallow, generic work.
 
 	async function showMenuReport(ctx: ExtensionCommandContext, title: string, body: string): Promise<void> {
 		const inspector = openInspector(pi, ctx, { title, body });
-		if (inspector) await inspector.closed;
+		const useEditor = ctx.mode === "tui" && ctx.hasUI && body.includes("\n");
+		let fallback: Promise<string | undefined> | undefined;
+		if (inspector) {
+			if (useEditor) {
+				inspector.onFailure?.(() => {
+					fallback = ctx.ui.editor(`${title} (inspector unavailable)`, body).catch(() => undefined);
+				});
+			}
+			await inspector.closed;
+			await fallback;
+		} else if (useEditor) await ctx.ui.editor(`${title} (inspector unavailable)`, body);
 		else ctx.ui.notify(body, "info");
 	}
 
@@ -5924,9 +5934,11 @@ Write the file using the write tool. Only write the file, nothing else.`;
 	/** Explicit inspection output only: headless hosts have no notification UI. */
 	function presentRoster(ctx: ExtensionCommandContext, content: string, level: "info" | "error") {
 		if (ctx.hasUI) {
-			if (!openInspector(pi, ctx, { title: "Agent roster", body: content, copyText: content })) {
-				ctx.ui.notify(content, level);
-			}
+			const title = "Agent roster";
+			if (openInspector(pi, ctx, { title, body: content, copyText: content })) return;
+			if (ctx.mode === "tui" && (level === "info" || content.includes("\n")))
+				void ctx.ui.editor(`${title} (inspector unavailable)`, content);
+			else ctx.ui.notify(content, level);
 		} else process.stderr.write(`${content}\n`);
 	}
 

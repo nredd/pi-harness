@@ -442,7 +442,10 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
 		handler: async (_args, ctx) => {
 			loadComputerUseConfig(ctx.cwd, platformNameForRuntime());
 			const body = formatConfigStatus();
-			if (!openInspector(pi, ctx, { title: "Computer use configuration", body })) ctx.ui.notify(body, "info");
+			const title = "Computer use configuration";
+			if (openInspector(pi, ctx, { title, body })) return;
+			if (ctx.mode === "tui" && ctx.hasUI) void ctx.ui.editor(`${title} (inspector unavailable)`, body);
+			else ctx.ui.notify(body, "info");
 		},
 	});
 
