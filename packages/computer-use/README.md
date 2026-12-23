@@ -134,8 +134,9 @@ reports `reply_lost` and closes the transport; no uncertain action is replayed. 
 closes it, so a new helper cannot silently reuse old observations. Focus transfer checks the target
 against `blockedApps` before restoring or raising it and tries a zero-input `AttachThreadInput`
 handoff before falling back to the guarded `VK_MENU` hint (which still refuses posting `Alt`
-while a blocked app holds foreground, and without a prior restore returns structured `app_blocked`
-without terminating the helper).
+while a blocked app holds foreground; because it runs after an attempted `set_foreground` raise,
+any refusal fails closed as uncertain and terminates the helper without acknowledging the request,
+keeping the WSL lease fenced).
 
 Never steal or age out a lease. Killing the WSL interop proxy does not prove the Windows helper
 stopped. Before manually removing a retained lease, stop all relevant host helpers and verify they

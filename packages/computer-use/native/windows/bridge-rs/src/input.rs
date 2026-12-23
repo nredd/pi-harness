@@ -814,9 +814,7 @@ mod delivery {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 send_text(sink, text)?;
-                Ok(
-                    json!({ "outcome": "unknown", "performed": { "grounding": grounding, "delivery": "hid" }, "evidence": { "value": text } }),
-                )
+                ok("unknown", grounding, "hid")
             }
             "keypress" => {
                 let keys = request
@@ -1277,6 +1275,18 @@ mod tests {
                 act_with_sink(sink, &parsed, args, grounding)
             })
         })
+    }
+
+    #[test]
+    fn raw_set_text_omits_unverified_value_evidence() {
+        let args = json!({"lookId":"l","action":"setText","policy":"foreground","target":{"ref":"@e1"},"params":{"text":"s3cr3t"}});
+        let sink = ScriptedSink::new(vec![Some(admitted()); 20], []);
+        let result = run_act(&sink, &args, "coordinates").unwrap();
+        assert_eq!(result["outcome"], "unknown");
+        assert!(
+            result.get("evidence").is_none(),
+            "raw HID setText must not echo unverified or password text in evidence: {result}"
+        );
     }
 
     #[test]

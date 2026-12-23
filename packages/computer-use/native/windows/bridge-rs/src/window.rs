@@ -1429,7 +1429,7 @@ mod unit_tests {
     }
 
     #[test]
-    fn foreground_hint_preserves_pre_delivery_refusal_unless_restored() {
+    fn observe_capture_preserves_pre_delivery_refusal_unless_raised() {
         let refused_no_restore: Result<(), ProtocolError> =
             crate::guard::observe_capture(false, || {
                 Err(ProtocolError::new("blocked", ErrorCode::AppBlocked))
