@@ -108,8 +108,8 @@ describe("/diff command", () => {
 		});
 		afterEach(() => vi.restoreAllMocks());
 
-		it("print mode writes the --stat to stdout (notify is a no-op there)", async () => {
-			const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+		it("print mode writes the --stat to stderr (notify is a no-op there)", async () => {
+			const out = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 			const { run, ctx, custom } = setup("print");
 			await run("");
 			expect(custom).not.toHaveBeenCalled();
@@ -126,16 +126,15 @@ describe("/diff command", () => {
 			expect(String(err.mock.calls[0]?.[0])).toMatch(/^\/diff: /);
 		});
 
-		it("json mode adds one display message instead of corrupting the event stream", async () => {
+		it("json mode writes plain text to stderr, without a session message or stdout", async () => {
 			const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+			const err = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 			const { run, sendMessage } = setup("json");
 			await run("");
 			expect(out).not.toHaveBeenCalled();
-			const [message, options] = sendMessage.mock.calls[0] as [Any, Any];
-			expect(message.customType).toBe("session-kit:diff");
-			expect(message.display).toBe(true);
-			expect(message.content).toContain("?? new.txt");
-			expect(options).toEqual({ triggerTurn: false });
+			expect(sendMessage).not.toHaveBeenCalled();
+			expect(err).toHaveBeenCalledTimes(1);
+			expect(String(err.mock.calls[0]?.[0])).toContain("?? new.txt");
 		});
 
 		it("rpc mode notifies", async () => {

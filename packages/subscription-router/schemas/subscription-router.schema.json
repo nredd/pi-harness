@@ -5,6 +5,12 @@
 	"anyOf": [{ "required": ["profiles"] }, { "required": ["auto"], "properties": { "auto": { "const": true } } }],
 	"if": { "required": ["providerOrder"] },
 	"then": { "required": ["auto"], "properties": { "auto": { "const": true } } },
+	"allOf": [
+		{
+			"if": { "not": { "required": ["auto"], "properties": { "auto": { "const": true } } } },
+			"then": { "properties": { "profiles": { "additionalProperties": { "required": ["chain"] } } } }
+		}
+	],
 	"properties": {
 		"auto": { "type": "boolean" },
 		"providerOrder": {
@@ -16,6 +22,11 @@
 		"profiles": {
 			"type": "object",
 			"propertyNames": { "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+			"patternProperties": {
+				"^(?:cheap|default|deep|frontier|review|review-standards|review-spec|review-coherence)$": {
+					"anyOf": [{ "$ref": "#/definitions/profile" }, { "$ref": "#/definitions/tierCollectors" }]
+				}
+			},
 			"additionalProperties": { "$ref": "#/definitions/profile" }
 		},
 		"providers": {
@@ -216,10 +227,24 @@
 				}
 			]
 		},
+		"consumerCollectors": {
+			"description": "Built-in collectors this profile lets read the consumer subscriptions in its chain. They send the subscription credential to undocumented endpoints, so none runs unless named here.",
+			"type": "array",
+			"items": { "enum": ["anthropic", "openai-codex"] },
+			"uniqueItems": true
+		},
+		"tierCollectors": {
+			"description": "Opts an automatic tier in without replacing its chain. Needs auto: true.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["consumerCollectors"],
+			"properties": { "consumerCollectors": { "$ref": "#/definitions/consumerCollectors" } }
+		},
 		"profile": {
 			"type": "object",
 			"required": ["chain"],
 			"properties": {
+				"consumerCollectors": { "$ref": "#/definitions/consumerCollectors" },
 				"name": { "type": "string" },
 				"strategy": {
 					"description": "Legacy strategy, mutually exclusive with policy. Compiles to the same kind of rule as a policy: ordered ranks by chain order, balanced by remaining fraction per share of time left to a fixed reset.",

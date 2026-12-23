@@ -1,4 +1,4 @@
-import { copyFile, mkdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, it } from "vitest";
@@ -39,4 +39,17 @@ it("accepts exactly the 1 MiB the router writer caps at and rejects one byte mor
 	expect(await readRouterQuota(root, NOW)).toHaveLength(1);
 	await writeFile(path, `${atLimit} `);
 	expect(await readRouterQuota(root, NOW)).toEqual([]);
+});
+
+it("reads nothing through a symlinked state directory, as the writer publishes nothing there", async ({
+	onTestFinished,
+}) => {
+	for (const depth of [["router-state"], ["router-state", "v1"]]) {
+		const target = makeTestTempDir("kit-router-view-", onTestFinished);
+		await place(target);
+		const root = makeTestTempDir("kit-router-view-", onTestFinished);
+		await mkdir(join(root, ...depth.slice(0, -1)), { recursive: true });
+		await symlink(join(target, ...depth), join(root, ...depth));
+		expect(await readRouterQuota(root, NOW)).toEqual([]);
+	}
 });

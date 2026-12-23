@@ -12,6 +12,7 @@ import type { Profile } from "../../src/config.ts";
 import { ProviderDenialLatch } from "../../src/exhaustion.ts";
 import { createSubscriptionRouter, type SubscriptionRouterOptions } from "../../src/index.ts";
 import { type UsageGetOptions, UsageService, type UsageSnapshot } from "../../src/usage.ts";
+import { measure } from "./measured.ts";
 
 /** Fixed quota time; core retry timing is separately disabled with `baseDelayMs: 0`. */
 export class Clock extends FakeClock {
@@ -40,6 +41,7 @@ export class CachedUsage extends UsageService {
 
 	/** Set one source-fixture window with the same reset/duration for every provider. */
 	set(provider: string, usedPercent: number, status: UsageSnapshot["status"] = "available", ageMs = 0): void {
+		measure(provider);
 		this.snapshots.set(provider, {
 			provider,
 			status,
@@ -97,7 +99,7 @@ export interface RouterScenario<P extends readonly FauxProviderRegistration[] = 
 }
 
 /** What one session replaces in `startRouter`: its physical providers and the router's own dependencies. */
-export interface RouterSetup extends Pick<SubscriptionRouterOptions, "virtualUsage" | "cooldowns"> {
+export interface RouterSetup extends Pick<SubscriptionRouterOptions, "virtualUsage" | "cooldowns" | "diversity"> {
 	/**
 	 * The whole chain, in order, instead of the `spike-*` providers. A `subscription` one registers a stock OAuth
 	 * login marked `isSubscription` and stores an OAuth credential for it, in place of an API key.
@@ -164,6 +166,7 @@ export async function startRouter(
 					tracker,
 					...(setup?.virtualUsage ? { virtualUsage: setup.virtualUsage } : {}),
 					...(setup?.cooldowns ? { cooldowns: setup.cooldowns } : {}),
+					...(setup?.diversity ? { diversity: setup.diversity } : {}),
 					now: usage.clock.now,
 				}),
 			],

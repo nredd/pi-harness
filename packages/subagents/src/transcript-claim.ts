@@ -12,12 +12,12 @@
  * whole run and removes it when the run settles, recording a size/identity
  * watermark on the in-memory session so a later in-process resume detects
  * foreign writes. A claim or takeover lock left by a crash is taken over or
- * retired only on a local Linux filesystem when its holder is verifiably gone:
- * same host, same verified PID domain, and either `kill(pid, 0)` reports
- * `ESRCH` or `/proc/<pid>/stat` proves the pid was reused (verified PID
- * namespace, time namespace, `/proc` namespace binding, and canonical unsigned
- * decimal start time). Anything else refuses the run: in doubt, nobody writes.
+ * retired only on a local Linux or macOS filesystem when its holder is
+ * verifiably gone: same host, same verified PID domain, and either
+ * `kill(pid, 0)` reports `ESRCH` or, on Linux only, the start time proves PID
+ * reuse. Anything else refuses the run: in doubt, nobody writes.
  */
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
 	closeSync,
@@ -49,6 +49,10 @@ export const TAKEOVER_SUFFIX = ".takeover";
 export const RETIRE_SUFFIX = ".retire";
 /** A claim is a few dozen bytes; anything larger is not one this code wrote. */
 const CLAIM_MAX_BYTES = 4096;
+const DARWIN_DOMAIN_PREFIX = "darwin boot ";
+const DARWIN_BOOT_UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const DARWIN_LSTART =
+	/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( [1-9]|[12][0-9]|3[01]) (\d{2}:\d{2}:\d{2}) (\d{4})$/;
 /** `link` errors that mean the volume has no hard links (exFAT, some network shares), not a race. */
 const NO_HARD_LINKS = new Set(["EPERM", "ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EXDEV"]);
 /**
@@ -194,10 +198,8 @@ export function isNetworkFilesystemOf(
  * What a pid is relative to, verified: on Linux the PID namespace plus the
  * boot id (two containers sharing a host name and a session directory see
  * different pids; two hosts can share a namespace number, never a boot id).
- * Undefined everywhere else, and on Linux when either cannot be read: a
- * platform name does not identify a PID domain (two Macs with one host name
- * sharing a sessions volume both say `darwin`), and a claim from an unknown
- * domain is never taken over automatically.
+ * Undefined outside Linux or when either component cannot be read. macOS
+ * instead identifies its PID domain with the boot-session UUID.
  */
 export function pidDomainOf(
 	platform: NodeJS.Platform,
@@ -214,14 +216,69 @@ export function pidDomainOf(
 	}
 }
 
-/** This process's host/PID-domain probes; an object so tests can stand in for Linux/other namespaces. */
+/** Run a bounded, shell-free macOS probe and read only its stdout. */
+function runDarwinProbe(file: string, args: string[]): string {
+	return execFileSync(file, args, {
+		encoding: "utf8",
+		env: { LC_ALL: "C", TZ: "UTC" },
+		killSignal: "SIGKILL",
+		timeout: 500,
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+}
+
+/** Return stdout only for a successful macOS probe. */
+function probeDarwin(file: string, args: string[]): string | undefined {
+	try {
+		return claimHost.runDarwinProbe(file, args);
+	} catch {
+		return undefined;
+	}
+}
+
+/** Validate the C-locale `ps lstart` form and its calendar fields, including the weekday. */
+function validDarwinStartTime(value: string): boolean {
+	const parts = DARWIN_LSTART.exec(value);
+	if (parts?.[0] !== value) return false;
+	const [, weekday, month, day, clock, year] = parts;
+	const utc = `${weekday}, ${String(day).replace(" ", "0")} ${month} ${year} ${clock} GMT`;
+	return new Date(utc).toUTCString() === utc;
+}
+
+/** Confirm the actual directory's mount is local, including through APFS firmlinks and aliases. */
+function darwinLocalFilesystem(path: string): boolean {
+	// Prefix matching alone can miss a remote mount reached through a case alias or firmlink.
+	const df = probeDarwin("/bin/df", ["-P", "-l", path]);
+	const mount = /^Filesystem[^\n]+Mounted on\n(.+?) +\d+ +\d+ +-?\d+ +\d+% +(\/[^\n]*)\n?$/.exec(df ?? "");
+	if (!mount) return false;
+	const prefix = `${mount[1]} on ${mount[2]} (`;
+	const table = probeDarwin("/sbin/mount", []);
+	if (table === undefined) return false;
+	const [entry, ...duplicates] = table.split("\n").filter((line) => line.startsWith(prefix));
+	if (entry === undefined || duplicates.length > 0) return false;
+	const options = /^([^()]+)\)$/.exec(entry.slice(prefix.length))?.[1]?.split(", ");
+	return (
+		options?.every((option) => option.length > 0 && option.trim() === option && !option.includes(",")) === true &&
+		options.includes("local", 1)
+	);
+}
+
+/** This process's host/PID-domain probes; injectable for platform and failure tests. */
 export const claimHost = {
-	pidDomain: (): string | undefined => pidDomainOf(process.platform, readlinkSync, readFileSync),
+	platform: process.platform,
+	runDarwinProbe,
+	pidDomain(): string | undefined {
+		if (claimHost.platform !== "darwin") return pidDomainOf(claimHost.platform, readlinkSync, readFileSync);
+		const uuid = probeDarwin("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"])?.trim();
+		return uuid !== undefined && DARWIN_BOOT_UUID.test(uuid)
+			? `${DARWIN_DOMAIN_PREFIX}${uuid.toLowerCase()}`
+			: undefined;
+	},
 	reuseIdentity: (): ProcReuseIdentity | undefined =>
-		procReuseIdentityOf(process.platform, process.pid, readlinkSync, readFileSync),
+		procReuseIdentityOf(claimHost.platform, process.pid, readlinkSync, readFileSync),
 	processStartTime: (pid: number): ProcReuseIdentity | undefined =>
-		procStartTimeOf(process.platform, process.pid, pid, readlinkSync, readFileSync),
-	isNetworkFilesystem: (path: string): boolean => isNetworkFilesystemOf(process.platform, path, statfsSync),
+		procStartTimeOf(claimHost.platform, process.pid, pid, readlinkSync, readFileSync),
+	isNetworkFilesystem: (path: string): boolean => isNetworkFilesystemOf(claimHost.platform, path, statfsSync),
 };
 
 function errorCode(error: unknown): unknown {
@@ -348,7 +405,9 @@ function parseHolder(raw: string): ClaimHolder | undefined {
 	try {
 		const value = JSON.parse(raw) as Record<string, unknown> | null;
 		if (!value || typeof value !== "object") return undefined;
-		if (typeof value.pid !== "number" || !Number.isSafeInteger(value.pid) || value.pid <= 0) return undefined;
+		if (typeof value.pid !== "number" || !Number.isInteger(value.pid) || value.pid <= 0 || value.pid > 0x7fffffff) {
+			return undefined;
+		}
 		if (typeof value.host !== "string") return undefined;
 		if (value.domain !== undefined && typeof value.domain !== "string") return undefined;
 		if (value.timeNs !== undefined && (typeof value.timeNs !== "string" || !/^time:\[\d+\]$/.test(value.timeNs))) {
@@ -357,6 +416,13 @@ function parseHolder(raw: string): ClaimHolder | undefined {
 		if (
 			value.startTime !== undefined &&
 			(typeof value.startTime !== "string" || !isCanonicalUnsignedDecimal(value.startTime))
+		) {
+			return undefined;
+		}
+		// No longer written or used as identity, but a malformed value still marks a damaged claim.
+		if (
+			value.darwinStartTime !== undefined &&
+			(typeof value.darwinStartTime !== "string" || !validDarwinStartTime(value.darwinStartTime))
 		) {
 			return undefined;
 		}
@@ -383,7 +449,7 @@ function processAlive(pid: number): boolean {
 	}
 }
 
-/** Whether a live PID in the same verified domain and time namespace is provably a reused PID. */
+/** Whether a live PID in the same verified Linux domain and time namespace is provably a reused PID. */
 function isReusedPid(holder: ClaimHolder, domain: string | undefined): boolean {
 	if (domain === undefined || holder.domain !== domain) return false;
 	if (holder.timeNs === undefined || holder.startTime === undefined) return false;
@@ -392,39 +458,36 @@ function isReusedPid(holder: ClaimHolder, domain: string | undefined): boolean {
 }
 
 /** Why `raw` still holds the transcript, or undefined when its holder is verifiably gone. */
-function holderReason(raw: string, claimPath: string, networkFs: boolean): string | undefined {
+function holderReason(
+	raw: string,
+	claimPath: string,
+	domain: string | undefined = claimHost.pidDomain(),
+): string | undefined {
 	const holder = parseHolder(raw);
 	if (holder === undefined) return `unreadable writer claim; remove ${claimPath} once no pi process writes it`;
 	if (holder.host !== hostname()) {
 		return `writer claim held by pid ${holder.pid} on host ${holder.host}; remove ${claimPath} once it has exited`;
 	}
-	// A pid from another PID namespace says nothing about this one's.
-	const domain = claimHost.pidDomain();
+	// A pid from another PID namespace or boot says nothing about this one's.
 	if (domain !== undefined && holder.domain !== undefined && holder.domain !== domain) {
-		return `writer claim held by pid ${holder.pid} in another PID namespace; remove ${claimPath} once it has exited`;
+		return `writer claim held by pid ${holder.pid} in another PID namespace or boot; remove ${claimPath} once it has exited`;
 	}
-	if (processAlive(holder.pid)) {
-		if (!isReusedPid(holder, domain)) {
-			return `writer claim held by pid ${holder.pid}${holder.pid === process.pid ? " (this process)" : ""}; remove ${claimPath} once it has exited`;
-		}
-		if (networkFs) {
-			return networkFsRefusal(holder.pid, claimPath);
-		}
-		return undefined;
+	if (processAlive(holder.pid) && !isReusedPid(holder, domain)) {
+		return `writer claim held by pid ${holder.pid}${holder.pid === process.pid ? " (this process)" : ""}; remove ${claimPath} once it has exited`;
 	}
-	// Gone here (`ESRCH` path, independent of time namespace / startTime), but without
-	// a verified domain on both sides "here" may not be where it ran.
+	// Gone here, but without a verified domain on both sides "here" may not be where it ran.
 	if (domain === undefined || holder.domain !== domain) {
-		return `writer claim held by pid ${holder.pid} in an unverified PID namespace (automatic takeover needs Linux); remove ${claimPath} once it has exited`;
+		return `writer claim held by pid ${holder.pid} in an unverified PID namespace or boot (automatic takeover refused); remove ${claimPath} once it has exited`;
 	}
-	if (networkFs) {
-		return networkFsRefusal(holder.pid, claimPath);
+	const dir = dirname(claimPath);
+	if (domain.startsWith(DARWIN_DOMAIN_PREFIX)) {
+		if (!darwinLocalFilesystem(dir)) {
+			return `writer claim held by exited pid ${holder.pid} on a non-local or unverified filesystem (automatic takeover refused); remove ${claimPath} once it has exited`;
+		}
+	} else if (claimHost.isNetworkFilesystem(dir)) {
+		return `writer claim held by exited pid ${holder.pid} on a network filesystem (automatic takeover refused); remove ${claimPath} once it has exited`;
 	}
 	return undefined;
-}
-
-function networkFsRefusal(pid: number, claimPath: string): string {
-	return `writer claim held by exited pid ${pid} on a network filesystem (automatic takeover refused); remove ${claimPath} once it has exited`;
 }
 
 function inUse(reason: string, file: string): string {
@@ -455,11 +518,11 @@ function retireTag(raw: string): string {
  * Acquire the claim serialization lock (`<transcript>.writer.takeover`).
  * Both fresh publication and stale takeover hold this lock, so a split rename
  * on a network mount cannot expose a vacant claim path to a concurrent writer.
- * A lock whose holder is verifiably gone on a local Linux filesystem is retired
+ * A lock whose holder is verifiably gone on a local filesystem is retired
  * safely under a per-lock-body retire lock and replaced atomically, so two
  * rescuers cannot race and a newly acquired live lock is never overwritten.
  */
-function acquireLock(lockPath: string, body: string, file: string, networkFs: boolean): void {
+function acquireLock(lockPath: string, body: string, file: string, domain: string | undefined): void {
 	if (createExclusive(lockPath, body)) return;
 	const held = readClaim(lockPath);
 	if (held === undefined) {
@@ -467,7 +530,7 @@ function acquireLock(lockPath: string, body: string, file: string, networkFs: bo
 		throw takeoverRefusal(lockPath, file);
 	}
 	// A live holder is plain contention: name it as `claimTranscript` names any holder.
-	const reason = holderReason(held, lockPath, networkFs);
+	const reason = holderReason(held, lockPath, domain);
 	if (reason !== undefined) throw new Error(inUse(reason, file));
 	const retirePath = `${lockPath}${RETIRE_SUFFIX}.${retireTag(held)}`;
 	if (!createExclusive(retirePath, body)) throw takeoverRefusal(lockPath, file);
@@ -515,16 +578,16 @@ export function claimTranscript(file: string): TranscriptClaim {
 	}
 	const claimPath = `${canonical}${WRITER_CLAIM_SUFFIX}`;
 	const lockPath = `${claimPath}${TAKEOVER_SUFFIX}`;
+	const domain = claimHost.pidDomain();
 	const reuse = claimHost.reuseIdentity();
 	const body = JSON.stringify({
 		pid: process.pid,
 		host: hostname(),
-		domain: claimHost.pidDomain(),
+		domain,
 		...(reuse !== undefined ? { timeNs: reuse.timeNs, startTime: reuse.startTime } : {}),
 		token: randomUUID(),
 	});
-	const networkFs = claimHost.isNetworkFilesystem(dirname(canonical));
-	acquireLock(lockPath, body, file, networkFs);
+	acquireLock(lockPath, body, file, domain);
 	try {
 		if (!createExclusive(claimPath, body)) {
 			const held = readClaim(claimPath);
@@ -534,7 +597,7 @@ export function claimTranscript(file: string): TranscriptClaim {
 					throw new Error(`child session was claimed by another process; retry: ${file}`);
 				}
 			} else {
-				const reason = holderReason(held, claimPath, networkFs);
+				const reason = holderReason(held, claimPath, domain);
 				if (reason !== undefined) throw new Error(inUse(reason, file));
 				// Keep the path occupied while holding `lockPath`: neither a concurrent
 				// fresh publisher nor another taker can enter until `lockPath` releases.
@@ -549,7 +612,7 @@ export function claimTranscript(file: string): TranscriptClaim {
 		file: canonical,
 		release() {
 			// Best effort: a claim left behind names this pid, so it refuses until
-			// this process exits and is then taken over as stale (Linux) or removed.
+			// this process exits and is then taken over if provably stale or removed.
 			releaseOwn(claimPath, body);
 		},
 	};
@@ -564,9 +627,7 @@ export function claimTranscript(file: string): TranscriptClaim {
 export function writerClaimHolder(canonicalFile: string): string | undefined {
 	const claimPath = `${canonicalFile}${WRITER_CLAIM_SUFFIX}`;
 	const held = readClaim(claimPath);
-	return held === undefined
-		? undefined
-		: holderReason(held, claimPath, claimHost.isNetworkFilesystem(dirname(canonicalFile)));
+	return held === undefined ? undefined : holderReason(held, claimPath);
 }
 
 /** `writerClaimHolder` for any spelling of `file`, as the refusal `claimTranscript` would throw. */

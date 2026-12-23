@@ -12,7 +12,7 @@ export const INSPECTOR_OPEN_EVENT = "pi-harness:inspector:v1:open";
 /** Live handle returned to the emitter by the claiming inspector. */
 export interface InspectorHandle {
 	/** Replace title/body/copy text of the open inspector (refresh progress, async completion). No-op once closed. */
-	update(next: { title?: string; body?: string; copyText?: string }): void;
+	update(next: { title?: string; body?: string; copyText?: string; tabs?: InspectorTab[] }): void;
 	/** Close the inspector programmatically. Idempotent. */
 	close(): void;
 	/**
@@ -25,6 +25,12 @@ export interface InspectorHandle {
 	readonly closed: Promise<void>;
 }
 
+/** One optional independently scrollable inspector page. */
+export interface InspectorTab {
+	label: string;
+	body: string;
+}
+
 /** Content displayed in the transient inspector overlay. */
 export interface InspectorReport {
 	/** Short heading displayed in the inspector header. */
@@ -33,6 +39,8 @@ export interface InspectorReport {
 	body: string;
 	/** Exact unwrapped text copied by the copy key (e.g. raw JSON). Defaults to `body`. */
 	copyText?: string;
+	/** Optional tab pages; copy still uses the full report's copyText. */
+	tabs?: InspectorTab[];
 }
 
 /** Versioned payload emitted on {@link INSPECTOR_OPEN_EVENT}. */

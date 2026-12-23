@@ -14,6 +14,7 @@ import {
 	installSchedule,
 	MIGRATION_ERROR,
 	readScheduleConfiguration,
+	refreshScheduleExporter,
 	resetSchedule,
 	SCHEDULE_LABEL,
 	scheduleStateDirectory,
@@ -45,7 +46,7 @@ const USAGE =
 	"restore --agent-dir DIR --input SRC --output OUT | " +
 	"clean-recovery --agent-dir DIR --output OUT | subagents [--agent-dir DIR] [--sessions-dir DIR] | " +
 	"sync [--harness pi,claude,codex,opencode] [--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE] | " +
-	"schedule install [--harness pi,claude,codex,opencode] [--node PATH] | schedule run | schedule status | schedule reset\n" +
+	"schedule install [--harness pi,claude,codex,opencode] [--node PATH] | schedule refresh | schedule run | schedule status | schedule reset\n" +
 	"  restore: restore this machine's manifest and referenced shards from SRC into OUT under the export lock\n" +
 	"  clean-recovery: remove frozen recovery shard files the active snapshot fully covers; never part of an export\n" +
 	"  --replace-harnesses: publish this scan as a replacement generation, bypassing the narrower-set, " +
@@ -72,12 +73,17 @@ const FLAGS = [
 	"--codex-dir",
 	"--opencode-db",
 ];
-/** Flags without a value. */
-const SWITCHES = ["--replace-harnesses"];
 /** The only flags the read-only `subagents` report accepts. */
 const SUBAGENTS_FLAGS = ["--agent-dir", "--sessions-dir"];
 /** Flags that only an export accepts. */
-const EXPORT_ONLY = [...SWITCHES, "--sessions-dir", "--harness", "--claude-dir", "--codex-dir", "--opencode-db"];
+const EXPORT_ONLY = [
+	"--replace-harnesses",
+	"--sessions-dir",
+	"--harness",
+	"--claude-dir",
+	"--codex-dir",
+	"--opencode-db",
+];
 
 /** `pi,claude` -> harness names; anything unknown or repeated is a usage error. */
 function harnessList(value: string): Harness[] {
@@ -139,6 +145,10 @@ export async function main(homeDir?: string, installRun?: (command: string, args
 			if (warning) console.error(warning);
 			return;
 		}
+		if (subcommand === "refresh" && rest.length === 0) {
+			refreshScheduleExporter(home, resolve(process.argv[1] ?? ""));
+			return;
+		}
 		if (subcommand === "reset" && rest.length === 0) {
 			const cleared = resetSchedule(home);
 			console.log(cleared ? `latch cleared: ${cleared}` : "no latch");
@@ -166,7 +176,7 @@ export async function main(homeDir?: string, installRun?: (command: string, args
 		if (!flag || options.has(flag)) throw new Error(USAGE);
 		if (command === "subagents" && !SUBAGENTS_FLAGS.includes(flag))
 			throw new Error(`usage: flag '${flag}' is not valid for subagents; valid flags: ${SUBAGENTS_FLAGS.join(", ")}`);
-		if (SWITCHES.includes(flag)) {
+		if (flag === "--replace-harnesses") {
 			options.set(flag, "");
 			continue;
 		}

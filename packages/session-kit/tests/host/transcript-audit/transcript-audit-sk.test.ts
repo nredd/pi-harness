@@ -114,9 +114,10 @@ for (const mode of ["text", "json"] as const) {
 			if (!file) throw new Error("session file missing");
 			const persisted = readFileSync(file, "utf8");
 			if (mode === "json") {
-				expect(stdout).toContain("session-kit:diff");
-				expect(persisted).toContain("session-kit:diff");
-				expect(outgoing).toContain("/diff: not a git repository");
+				expect(stderr).toContain("/diff: not a git repository");
+				expect(stdout).not.toContain("session-kit:diff");
+				expect(persisted).not.toContain("/diff:");
+				expect(outgoing).not.toContain("/diff:");
 			} else {
 				expect(stderr).toContain("/diff:");
 				expect(persisted).not.toContain("/diff:");

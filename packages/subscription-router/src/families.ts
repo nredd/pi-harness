@@ -1,6 +1,13 @@
 /** Resolve the current Pi catalog at runtime. No model IDs are persisted. */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { type ChainEntry, type Profile, type ProviderConfig, resolveQuotaGroup } from "./config.ts";
+import {
+	AUTOMATIC_TIERS,
+	type AutomaticTier,
+	type ChainEntry,
+	type Profile,
+	type ProviderConfig,
+	resolveQuotaGroup,
+} from "./config.ts";
 import { modelMatchesFamily } from "./usage.ts";
 
 const vendors = new Map<string, readonly string[]>([
@@ -15,7 +22,7 @@ const vendors = new Map<string, readonly string[]>([
 ]);
 type Rule = { family: string; thinking?: ChainEntry["thinking"] };
 const neon = { family: "neon", thinking: "xhigh" } as const;
-const rules: Record<string, Record<string, Rule>> = {
+const rules: Record<AutomaticTier, Record<string, Rule>> = {
 	cheap: { claude: { family: "haiku" }, gpt: { family: "luna" }, gemini: { family: "hydrogen" } },
 	default: {
 		claude: { family: "sonnet" },
@@ -32,16 +39,21 @@ const rules: Record<string, Record<string, Rule>> = {
 };
 
 /** Fill only missing tier names and give each the diversity-balanced quota policy. */
-export function automaticProfiles(explicit: readonly Profile[]): Profile[] {
-	return Object.keys(rules)
-		.filter((id) => !explicit.some((p) => p.id === id))
-		.map((id) => ({
+export function automaticProfiles(
+	explicit: readonly Profile[],
+	tierCollectors: Readonly<Partial<Record<AutomaticTier, readonly string[]>>> = {},
+): Profile[] {
+	return AUTOMATIC_TIERS.filter((id) => !explicit.some((p) => p.id === id)).map((id) => {
+		const consumerCollectors = tierCollectors[id];
+		return {
 			id,
 			name: `Router ${id}`,
 			policy: { version: 1, kind: "diversity-balanced", stickiness: "continuation" },
 			exhaustion: { policy: "wait" },
 			chain: [],
-		}));
+			...(consumerCollectors ? { consumerCollectors } : {}),
+		};
+	});
 }
 
 const releases = new Intl.Collator("en", { numeric: true });
@@ -98,7 +110,7 @@ export function resolveFamilies(
 			if (!providerVendors) continue;
 			let newest: { id: string; thinking?: ChainEntry["thinking"] } | undefined;
 			for (const vendor of providerVendors) {
-				const rule = rules[profile.id]?.[vendor];
+				const rule = rules[profile.id as AutomaticTier]?.[vendor];
 				if (!rule) continue;
 				for (const model of available) {
 					if (model.provider !== provider || !modelMatchesFamily(model.id, rule.family)) continue;

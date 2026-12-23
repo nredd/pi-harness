@@ -31,6 +31,8 @@ test("compact-tools commands (show, reload, group, verbosity, thinking, preset, 
 		// show
 		await host.submit("/compact-tools show");
 		expect(host.viewport().join("\n")).toContain("verbosity");
+		host.input("\x1b");
+		await host.settle();
 
 		// group invalid, off, on
 		await host.submit("/compact-tools group bogus");
@@ -184,15 +186,19 @@ test("compact-tools session_start warns on malformed config in TUI and config-pa
 	try {
 		const cmd = headless.session.extensionRunner.getCommand("compact-tools");
 		if (!cmd) throw new Error("Missing compact-tools command");
-		await cmd.handler("config", {
-			...headless.session.extensionRunner.createCommandContext(),
+		const ctx = headless.session.extensionRunner.createCommandContext();
+		const recording = {
+			...ctx,
 			ui: {
-				...headless.session.extensionRunner.createCommandContext().ui,
+				...ctx.ui,
 				notify: (msg: string) => notifications.push(msg),
 				custom: (async () => undefined) as never,
 			},
-		});
+		};
+		await cmd.handler("config", recording);
 		expect(notifications.some((n) => n.includes("settings page is unsupported in this mode"))).toBe(true);
+		await cmd.handler("show", recording);
+		expect(notifications.at(-1)).toContain("pi-compact-tools · grouping");
 	} finally {
 		headless.cleanup();
 		vi.unstubAllEnvs();

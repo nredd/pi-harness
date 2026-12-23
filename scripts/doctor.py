@@ -267,7 +267,8 @@ def profiles(agent: Path, enabled: set[str]) -> set[str]:
             if window["kind"] == "calendar":
                 ZoneInfo(window["resetRule"]["timeZone"])
     for profile in config.get("profiles", {}).values():
-        models = [step["model"] for step in profile["chain"]]
+        # An entry without a chain only opts an automatic tier in to consumer collectors.
+        models = [step["model"] for step in profile.get("chain", [])]
         require(len(set(models)) == len(models), "duplicate model in router chain")
     return set(config.get("profiles", {})) | (set(AUTO_TIERS) if config.get("auto") else set())
 

@@ -105,11 +105,13 @@ Plan mode freezes its tool selection at `/plan`, so it reaches `monitor_read` on
 
 ## Tasks and wakeup outbox
 
+Queued wakeups belong to the session that received them: closing or replacing that session discards its pending batch and reports the undelivered notices on stderr rather than sending them to the replacement. A throwing `pi.sendMessage` is reported through the bound mode-aware diagnostic sink (or stderr when no sink is bound), without retrying because the API gives no delivery acknowledgement; it may already have accepted the message. This is not an exactly-once delivery guarantee. Diagnostics are best-effort: a failing timer cancellation or diagnostic sink never drops an acknowledged wakeup.
+
 Compatible with stock Pi `1.10.0`. The `tasks` module registers a unified per-session `TaskEngine` reusing `src/monitor/`'s process group isolation, pidfiles, ring buffer, and bounded regex matcher worker:
 
 - `bash`: extends stock `bash` with optional `waitMsBeforeAsync` (`500..60000` ms), `isDaemon`, `notificationTimeoutSeconds`, `wakePattern`, `pty` (stdin pipe), `toolSummary`, live foreground `onUpdate` progress streaming (last 5 lines), `ctrl+b` foreground-to-background promotion, and Plan Mode enforcement via `pi-plan-mode:state-query` (refusing `isDaemon: true` and `pty: true` when active).
 - `manage_task`: `list`, `status`, `send_input`, and `kill` across commands, bridged monitors, and schedules (read-only `list`/`status` admitted in Plan Mode).
-- `/tasks [id | stop <id>]`: offers `pi-harness:ui:v1:open` when the host has UI. If unclaimed, a nonempty task list or existing task detail uses the inspector when available, then `ctx.ui.notify`; empty lists, unknown IDs and stop results use notifications directly. `/tasks stop <id>` stops a task.
+- `/tasks [id | stop <id>]`: offers `pi-harness:ui:v1:open` when the host has UI. If unclaimed, the task list, even when empty, or an existing task's detail uses the inspector when available, then Pi's editor for multiline reports in the TUI, stderr in print and JSON modes without a bound UI, or `ctx.ui.notify` elsewhere. Usage errors, unknown IDs, stop results and an unavailable task engine use notifications directly. `/tasks stop <id>` stops a task.
 - `schedule`: pure TypeScript one-shot timers (`durationSeconds`, optional `timerCondition` early cancellation on `"any"` or `<senderId>`) and recurring 5-field cron jobs (`cronExpression`, optional `maxIterations`). Active schedules persist to `session-kit:schedules:v1` entries and recover across `session_start` and `session_tree` (overdue one-shot timers fire once immediately; overdue cron schedules emit at most one catch-up wakeup and re-arm for the next strictly future slot).
 - Unified reactive wakeup outbox (`pi-harness:wakeup:v1:enqueue`): acknowledges `handled?.()` synchronously when bound, cancels matching `schedule` timers, and coalesces burst wakeups at turn boundaries into one structured `[Message]` follow-up (`session-kit:wakeup`), rendered via `src/tasks/wakeup-view.ts` as a compact 1-line collapsible pill (`⚡ Wakeup · <sender> (<kind>)` / `⚡ N wakeups · ...`) that expands to the full `[Message]` details and output. The pill lists each sender and kind once, with a repeat count (`×N`) for a source that recurs in a mixed batch. When the list does not fit, it shortens to the first sender and the number of other sources (`⚡ 5 wakeups · cmd-5 +1`), then to the total alone. Expanded headers and output wrap under the notice body, indented below the summary.
 - If the session closes or is replaced with notices still queued, the outbox reports the batch and reason to stderr. If the session is unavailable at flush or `pi.sendMessage` throws synchronously, the bound outbox reports through the inspector or a UI notification when available, otherwise stderr. It does not retry a synchronous failure because delivery may already have occurred. Diagnostics are not durable storage.
@@ -131,14 +133,25 @@ The `compaction` module adds three layers on top of stock Pi `1.10.0` compaction
 entries or model context. Interactive reports include `/diff` and `/stats` usage, error and empty-state messages,
 `/stats` load errors, `/goal` status, `/loop list`, `/monitor list`, task lists and details when the task UI does not
 claim them, and `/orchestrator-watchdog` status. Other command notifications continue to use their existing surfaces.
-Unclaimed reports retain their per-command notification or headless fallback; headless modes are unchanged.
+If the inspector does not open, multiline TUI reports open in Pi's editor with an unavailable status in the title. Esc dismisses the report without adding a transcript row. When the inspector does not open, load warnings, including an empty history that has them, fall back to notifications instead of the editor. If the warning inspector cannot open before Stats, its data-load warnings still use notifications before the Stats overlay opens. Short notices and non-TUI delivery keep their existing paths.
+
+### Headless report delivery
+
+`/diff`, `/stats`, `/goal`, `/loop list`, `/monitor list` and `/tasks` (and `/agents roster|audit` in
+pi-subagents) never write a session entry and never
+reach model context:
+
+- Print and JSON modes: the plain report text on stderr; stdout carries no report.
+  Stock Pi has no public extension API for a JSON stdout report that both avoids a session write and
+  stays out of model context. Stderr can also carry Pi diagnostics.
+- RPC mode: an `extension_ui_request` with `method: "notify"`.
 
 ## Session ergonomics
 
 - `/btw <question>`: runs one tool-free model call (including `pi-virtual` models) against the current session context, reports `router:outcome` and `pi.appendUsage({ kind: "btw", ... })`, and displays the answer in a dismissible TUI overlay without appending anything to the session transcript. Works while streaming and in Plan Mode.
 - `/handoff [focus]`: drafts a structured handoff brief from the Orchestration Spine (including extracted `fileOps`) plus model synthesis (including `pi-virtual` models, reporting `router:outcome` and `pi.appendUsage({ kind: "handoff", ... })`, with deterministic offline fallback), opens an editable confirmation overlay with OSC 7501 `blocked` status (`Enter` confirm, `Ctrl+G` edit, `Esc` cancel), seeds non-terminal steps into `pi-steps-state` in the fresh session, and attaches source session provenance. Cancel leaves both sessions untouched; works read-only in Plan Mode.
 
-The approved `/handoff` session is not crash-durable until its next user or assistant turn: stock Pi keeps the new session and its handoff entry in memory without creating the session file. If the process exits first, the new session cannot be resumed; fixing this requires a host persistence change.
+The approved `/handoff` session is saved as soon as it is seeded, so it can be resumed before its first turn; no message is added (`persistSession` in `src/ergonomics/handoff.ts`). If it cannot be saved, `/handoff` warns and leaves saving to Pi's next turn. In JSON and RPC modes the brief is sent as a message, so clients receive its `message_start` and `message_end` events; if another extension has already started a turn in the new session, Pi queues the brief until it can append it safely, and writing a new session file also needs a user or assistant entry, so `/handoff` warns.
 
 ## Orchestrator watchdog
 
@@ -300,8 +313,8 @@ remains visible outside an assignment, where calls return an error; it is not a 
 `/diff [ref]` opens a read-only file/patch overlay. Default: staged and working changes against HEAD,
 with untracked files listed. `j/k` or arrows scroll, `n/p` select files, `g/G` and PageUp/PageDown
 navigate, `q` or Escape closes. Output is capped. Invalid refs and non-repositories produce clear
-errors. Print mode emits a stat (pi currently redirects extension stdout to stderr); JSON emits a
-non-triggering display message. The overlay is TUI-only and works in Plan mode.
+errors. Print mode emits a stat (pi currently redirects extension stdout to stderr). JSON mode writes
+the report as [plain text on stderr](#headless-report-delivery). The overlay is TUI-only and works in Plan mode.
 
 ## Local subagent usage report
 
@@ -356,7 +369,7 @@ not installed, last event, unreadable-line counts locally; last clean read and `
 machines) and remote exported-at UTC instant plus age at opening. Old exports stay old after a fresh import; future clocks are flagged.
 Unknown/rejected sources and retained last-good snapshots are explicit. This lists known sources,
 not undiscovered machines. Invalid or missing snapshots show `incomplete coverage`.
-Print/JSON output includes the same provenance. Recorded costs stay unchanged; a separate offline current-rate API-equivalent estimate shows priced/unpriced coverage, never presenting a partial sum as complete. Details: [here](#offline-stats-and-portable-snapshots).
+Print/JSON output includes the same provenance (delivery: [headless reports](#headless-report-delivery)). Recorded costs stay unchanged; a separate offline current-rate API-equivalent estimate shows priced/unpriced coverage, never presenting a partial sum as complete. Details: [here](#offline-stats-and-portable-snapshots).
 
 Pinned header: tabs and the coverage note, then the date ranges, the harness and the model filter, then a rule.
 Overview: an activity heatmap (one column per week) with the headline numbers (favorite model,
@@ -392,7 +405,8 @@ harness lacks the model), `j/k` or arrows scroll, `q` or Escape closes.
   columns with `…` in both outputs; router provider, family and bucket names stop at 40 each, so
   span and `(stale)` qualifiers always show.
   A quota read error the router reports is a row, `quota read error`. The view file itself fails
-  open: a missing, non-regular, symlinked, unreadable or malformed file, or one over 1 MiB, adds no
+  open: a missing, non-regular, symlinked, unreadable or malformed file, one under a symlinked `router-state`
+  or `v1` directory, or one over 1 MiB, adds no
   router rows and no warning, and the rest of `/stats` renders as usual. The router view is read
   locally and never included in portable stats snapshots. Test-only cut: owner-approved router D4 removed marks, so the router view test no longer asserts an observed `blocked until` mark.
 
@@ -651,10 +665,14 @@ node ARTIFACT clean-recovery --agent-dir DIR --output OUT
 node ARTIFACT sync [--harness pi,claude,codex,opencode]
   [--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE]
 node ARTIFACT schedule install [--harness pi,claude,codex,opencode] [--node PATH]
+node ARTIFACT schedule refresh
 node ARTIFACT schedule run
 node ARTIFACT schedule status
 node ARTIFACT schedule reset
 ```
+
+`schedule refresh` atomically replaces the stable exporter copy from `ARTIFACT` if a regular
+exporter file or private scheduler config already exists. It does not install a schedule or write config.
 
 `--replace-harnesses` publishes this scan as a replacement generation. It bypasses the
 narrower-set, unreadable-history, missing-manifest and later-month safeguards below and unfreezes recovery files,
@@ -1012,6 +1030,14 @@ Installation state, never synced:
   clock-behind rules under "Offline stats and portable snapshots"). It is a separate file because
   older kits refuse any extra bookkeeping field. It never counts as an earlier publication for the
   missing-manifest check above, and older kits neither read nor advance it.
+
+  The far-future and later-month errors suggest deleting the named sidecar only if it is later than
+  the intact published manifest, its history is intact, and the manifest on its own would not block
+  publication for either clock error. Follow that advice only if
+  you know the export that recorded the later timestamp never published: fix the clock, make sure
+  no export is running, delete only that sidecar, and retry. An older restored manifest can look the
+  same; if viewers saw the later generation, they will reject lower timestamps. If unsure, leave
+  the sidecar in place. Never roll back a published manifest.
 - `DIR/pi-session-kit/stats-global.json`: one atomically replaced document containing validated
   last-good machine snapshots, last successful import time and coverage problems. Imports do not
   mutate local usage or installation identity. A wholly failed import does not advance the sync
@@ -1035,10 +1061,8 @@ Manifest exact keys:
 - `version`: `3`.
 - `machineId`: persistent UUID v4, matching its directory.
 - `label`: installation label, maximum 1024 characters. Not a session name.
-- `exportedAt`: positive UTC Unix milliseconds. Monotonic per outbox: `max(now, bound + 1)` against
-  the later of the readable published manifest (including one whose shards are unreadable) and the
-  outbox's recorded watermark `outboxes/<sha256>.published.json` (which can also hold an unpublished
-  instant from an earlier failed publication), so it can run ahead of a clock that is behind.
+- `exportedAt`: positive UTC Unix milliseconds. Monotonic per outbox; see
+  [Publication clock and watermark](#publication-clock-and-watermark).
   `restore` preserves the backup's `exportedAt`; viewers holding a newer snapshot keep their copy
   until a later export passes it.
 - `lastGoodAt`: per harness in the snapshot (`pi`, `claude`, ...), when it was last read
@@ -1248,9 +1272,12 @@ rewritten transcript that puts a new call at a published call's origin, same mon
 the old row (kept in `retired`, so the double count turns into a recorded replacement, never a loss).
 `--replace-harnesses` rebuilds from the scan and drops retired rows with the rest of the history.
 Sealed event prices are not retroactively repriced. Explicit `--replace-harnesses` starts a new generation.
+
+### Publication clock and watermark
+
 Every manifest seals exactly the months before its `exportedAt` month; that is the only record of what
 was sealed. The wall clock is read once, before the published manifest is read; the export publishes at
-`max(now, bound + 1)` against the publication bound below, so viewers holding a recorded snapshot
+`max(now, floor(bound) + 1)` against the publication bound below, so viewers holding a recorded snapshot
 import it as newer. A clock behind that bound within the same UTC month (e.g. a small rollback) therefore still
 publishes and exits 0, strictly after it, and nothing sealed reopens. The export warns `clock is behind
 the last published export (<now> < <published>); published at <exportedAt> instead` (kept verbatim when
@@ -1265,8 +1292,9 @@ refusal runs under the outbox's `.export.lock` directory, which is released afte
 basis): `Clock
 (<now>) is in an earlier month than the next export after the last published one (<published>);
 publishing would seal months this clock has not left. Fix the clock or wait until <YYYY-MM>, or pass
---replace-harnesses to publish without published history absent from this scan` (no refusal code: it
-clears with time, so wrappers retry it). Publishing would seal
+--replace-harnesses to publish without published history absent from this scan`. When the sidecar is
+later than the manifest, the error says `recorded bound` instead of `last published one`. There is no
+refusal code: it clears with time, so wrappers retry it. Publishing would seal
 the clock's own month (and any between) while it is still in it, so later deletions and corrections
 there could never apply, and the next export could not tell those months from ones a clock-ahead
 export sealed. Waiting keeps all history. `--replace-harnesses` publishes just after the published
@@ -1318,17 +1346,10 @@ year 10000 to publish after it ("<dir>/manifest.json"); there is no supported in
 (https://github.com/nredd/pi-harness/issues/1327): back up this outbox and publish into a fresh one.
 --replace-harnesses does not bypass this` (refusal code `watermark-ahead`); when the recorded watermark is
 the later one, the message starts `Recorded usage publication watermark exportedAt` and names
-`outboxes/<sha256>.published.json` instead of the manifest (a fresh outbox has its own key, so the
-same advice applies). Do not lower or remove `exportedAt` by hand: that can lose
-history, can invalidate the manifest (`lastGoodAt` must be at most `exportedAt`), and viewers holding
-the original timestamp reject the lower one (at the year ceiling, waiting cannot work either). The safe
-manual route is to copy `<OUT>/machines/<UUID>` somewhere safe, remove it from the outbox, remove
-its recorded watermark `outboxes/<sha256>.published.json` (it would bound the export just the same)
-and export again with `--replace-harnesses` (the missing manifest needs it): history is re-derived from this
-machine's transcripts, so history that only lived in deleted transcripts is lost, and viewers holding
-the original timestamp keep their copy until that machine's last-good snapshot is reset by hand. A
-supported repair (shard references and sealing state preserved, `lastGoodAt` updated consistently,
-viewer watermark reset) is tracked in [#1327](https://github.com/nredd/pi-harness/issues/1327).
+`outboxes/<sha256>.published.json` instead of the manifest. Follow the sidecar guidance above only
+for a known never-published export. A far-future date in a published manifest has no supported in-place
+repair ([#1327](https://github.com/nredd/pi-harness/issues/1327)). Do not lower or remove a published
+`exportedAt`: that can lose history, invalidate the manifest, and cause viewers to reject the lower timestamp.
 
 New exports cap each sealed v3 month at 32 manifest references. When a late update would exceed
 that limit, or an older manifest already exceeds it, the exporter keeps the first shard byte-for-byte

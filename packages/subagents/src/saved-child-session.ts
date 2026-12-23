@@ -1,4 +1,4 @@
-import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import type { AgentRecord } from "./types.ts";
 
@@ -171,6 +171,26 @@ function hasWriterClaimMarker(line: string | undefined): boolean {
 }
 
 /**
+ * Why `file` carries no evidence of a claim-aware writer, or undefined when its
+ * second line is the ownership marker. For an evicted transcript with no parent journal row.
+ */
+export function writerClaimMarkerRefusal(file: string): string | undefined {
+	try {
+		const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+		try {
+			if (!fstatSync(fd).isFile()) throw new Error("not a regular file");
+			const first = readHeaderLine(fd);
+			if (first && hasWriterClaimMarker(readMarkerLine(fd, first.nextOffset, first.buffered))) return undefined;
+		} finally {
+			closeSync(fd);
+		}
+	} catch {
+		return `child session is missing or unreadable: ${file}`;
+	}
+	return `child session has no writer-claim ownership marker (legacy or unclaimed transcript): ${file}`;
+}
+
+/**
  * When a transcript was written too recently (or in the future) to rule out a
  * live writer: the write's age and how long to wait. Undefined once it is old enough.
  */
@@ -236,12 +256,18 @@ export function checkSavedChild(options: SavedChildCheckOptions): SavedChildChec
 		if (options.boundFile !== undefined && canonicalFile !== options.boundFile) {
 			return { refusal: `child session no longer resolves to its recorded transcript: ${file}` };
 		}
-		const stats = statSync(canonicalFile);
+		let stats = statSync(canonicalFile);
 		if (!stats.isFile()) return { refusal: `child session is not a regular file: ${file}` };
-		const fd = openSync(canonicalFile, "r");
+		const fd = openSync(canonicalFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 		let header: { type?: string; parentSession?: string; cwd?: string } | null;
 		let markerLine: string | undefined;
 		try {
+			// Validate the file we opened, not a different inode swapped in after stat.
+			const opened = fstatSync(fd);
+			if (opened.dev !== stats.dev || opened.ino !== stats.ino || !opened.isFile()) {
+				return { refusal: `child session changed while opening: ${file}` };
+			}
+			stats = opened;
 			const first = readHeaderLine(fd);
 			if (first === undefined) return { refusal: `child session has no readable header: ${file}` };
 			header = JSON.parse(first.line);

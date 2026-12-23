@@ -19,7 +19,6 @@ import { readRouterQuota } from "./router-quota.ts";
 import { type Combined, coverageLabel, loadCombined } from "./snapshot.ts";
 
 const STATUS_KEY = "session-kit:stats";
-export const MESSAGE_TYPE = "session-kit:stats";
 
 /**
  * Other harnesses are read from the native home, or an explicit `homeDir`. An explicit `agentDir` alone is an
@@ -67,7 +66,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, options: AgentDir
 				routerQuota = await readRouterQuota(agentDir, now);
 			} catch (error) {
 				const message = `/stats: ${(error as Error).message}`;
-				report(pi, ctx, "/stats", message, "error", undefined, MESSAGE_TYPE);
+				report(pi, ctx, "/stats", message, "error", { headless: "stderr" });
 				return;
 			} finally {
 				if (tui) ctx.ui.setStatus(STATUS_KEY, undefined);
@@ -99,30 +98,25 @@ export function register(pi: ExtensionAPI, _config: KitConfig, options: AgentDir
 						...damage,
 					].join("\n"),
 					"info",
-					undefined,
-					MESSAGE_TYPE,
+					{ headless: "stderr" },
 				);
 				return;
 			}
 			const nothing = loaded.calls.length === 0 && loaded.quota.length === 0 && routerQuota.length === 0;
 			if (nothing) {
 				const empty = `/stats: no usage recorded yet\n${coverage}\n${freshness.join("\n")}`;
-				report(pi, ctx, "/stats", [...damage, empty].join("\n"), damage.length > 0 ? "warning" : "info", [
-					...damage.map((line) => [line, "warning"] as const),
-					[empty, "info"],
-				]);
+				report(pi, ctx, "/stats", [...damage, empty].join("\n"), damage.length > 0 ? "warning" : "info", {
+					tuiFallback: damage.length > 0 ? "notify" : undefined,
+					fallback: [...damage.map((line) => [line, "warning"] as const), [empty, "info"]],
+				});
 				return;
 			}
 			if (damage.length > 0) {
 				// Read the warnings first; open Stats only after the user dismisses the inspector.
-				const handle = report(
-					pi,
-					ctx,
-					"/stats warnings",
-					damage.join("\n"),
-					"warning",
-					damage.map((line) => [line, "warning"] as const),
-				);
+				const handle = report(pi, ctx, "/stats warnings", damage.join("\n"), "warning", {
+					tuiFallback: "notify",
+					fallback: damage.map((line) => [line, "warning"] as const),
+				});
 				if (handle) {
 					await handle.closed;
 					const reason = inspectorCloseReason(handle);

@@ -96,7 +96,10 @@ import {
 	type CompletionEntryData,
 	CompletionPresentationRouter,
 	completionEntries,
+	deriveStoppedByFromContent,
 	isCompletionEntryData,
+	missingCompletionEntries,
+	unpresentedCompletions,
 } from "./completion-entry.ts";
 import { CompletionOutbox, tryForwardWakeup } from "./completion-outbox.ts";
 import { agentNotFound, createStopActions, isLiveWorkflow, registerControlTools } from "./control-tools.ts";
@@ -751,16 +754,6 @@ function isAgentLaunchRetained(ctx: ExtensionContext | undefined, rowKey: string
 	return false;
 }
 
-/** Derive TUI stopper metadata from a notification's XML summary without adding fields to JSON/RPC `details`. */
-function deriveStoppedByFromContent(content: unknown, id: string): AgentRecord["stoppedBy"] | undefined {
-	if (typeof content !== "string") return undefined;
-	const marker = `<task-id>${id}</task-id>`;
-	const start = content.indexOf(marker);
-	const end = start >= 0 ? content.indexOf("</task-notification>", start) : -1;
-	const segment = start >= 0 ? content.slice(start, end >= 0 ? end : undefined) : content;
-	return segment.includes("stopped by the parent with stop_subagent") ? "parent" : undefined;
-}
-
 /** Attach derived TUI stopper metadata to a view copy of `NotificationDetails` without mutating the payload. */
 function hydrateNotificationView(details: NotificationDetails, content: unknown): NotificationViewDetails {
 	const apply = (item: NotificationDetails): NotificationViewDetails => {
@@ -832,7 +825,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	pi.registerMessageRenderer<NotificationDetails>("subagent-notification", (message, { expanded }, theme) => {
 		const raw = message.details;
 		if (!raw) return undefined;
-		const filtered = completionRouter.filterUnpresented(raw);
+		const filtered = unpresentedCompletions(raw, () => currentCtx?.sessionManager?.buildContextEntries?.() ?? []);
 		if (!filtered) return undefined;
 		const d = hydrateNotificationView(filtered, message.content);
 		if (!expanded && !d.others?.length) {
@@ -858,12 +851,21 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	const completionRouter = new CompletionPresentationRouter((rowKey) => isAgentLaunchRetained(currentCtx, rowKey));
 	const canUseCompletionPresentation = (): boolean =>
 		isTuiMode && groupingAvailable && (checkGroupingEnabled?.() ?? true);
+	const recoverCompletionPresentation = (ctx: ExtensionContext): void => {
+		if (ctx.mode !== "tui") return;
+		if (typeof ctx.sessionManager.buildContextEntries !== "function") {
+			console.error("[subagents] Cannot recover completion presentation: session context entries are unavailable");
+			return;
+		}
+		for (const entry of missingCompletionEntries(ctx.sessionManager.buildContextEntries())) {
+			pi.appendEntry(COMPLETION_ENTRY_TYPE, entry);
+		}
+	};
 	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, renderOptions, theme) =>
 		renderWorkflowEntryCard(entry.data, theme, renderOptions.expanded),
 	);
 	pi.registerEntryRenderer<CompletionEntryData>(COMPLETION_ENTRY_TYPE, (entry, renderOptions, theme) => {
 		if (!isCompletionEntryData(entry.data)) return undefined;
-		completionRouter.markPresented(entry.data);
 		if (completionRouter.route(entry.data)) return undefined;
 		const view = entry.data.stoppedBy ? { ...entry.data.details, stoppedBy: entry.data.stoppedBy } : entry.data.details;
 		return renderNotification(view, renderOptions.expanded, theme, showCost);
@@ -1026,7 +1028,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 					}
 					try {
 						pi.appendEntry<CompletionEntryData>(COMPLETION_ENTRY_TYPE, data);
-						completionRouter.markPresented(data);
 					} catch (err) {
 						presentationFailed = true;
 						emitDiagnostic(
@@ -1856,6 +1857,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// bound session_start, so a filtered-out activation never advertises (#142).
 	pi.on("session_start", async (_event, ctx) => {
 		currentCtx = ctx;
+		recoverCompletionPresentation(ctx);
 		isTuiMode = ctx.mode === "tui";
 		attachDiagnosticContext(diagnosticOwner, ctx);
 		warnedScopeMessages.clear();
@@ -2533,15 +2535,20 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	pi.on("session_tree", (_event, ctx) => {
 		// Committed branch navigation runs before Pi clears and replays the target branch.
 		completionRouter.clear();
+		recoverCompletionPresentation(ctx);
 		restoreFleetDisclosure(ctx);
 		syncExternalDeck(ctx);
 		fleet.update();
 	});
 	pi.on("session_compact", (_event, ctx) => {
 		completionRouter.clear();
+		recoverCompletionPresentation(ctx);
 		syncExternalDeck(ctx);
 		fleet.update();
 	});
+	// Boundary drafts can compact without session_compact; these run after commit.
+	pi.on("turn_start", (_event, ctx) => recoverCompletionPresentation(ctx));
+	pi.on("agent_settled", (_event, ctx) => recoverCompletionPresentation(ctx));
 	/**
 	 * What the Agent tool row reads at render time, so its summary stays live. A reload leaves
 	 * this activation's manager empty while the agents it started keep running in the previous
@@ -4886,7 +4893,17 @@ Terse command-style prompts produce shallow, generic work.
 
 	async function showMenuReport(ctx: ExtensionCommandContext, title: string, body: string): Promise<void> {
 		const inspector = openInspector(pi, ctx, { title, body });
-		if (inspector) await inspector.closed;
+		const useEditor = ctx.mode === "tui" && ctx.hasUI && body.includes("\n");
+		let fallback: Promise<string | undefined> | undefined;
+		if (inspector) {
+			if (useEditor) {
+				inspector.onFailure?.(() => {
+					fallback = ctx.ui.editor(`${title} (inspector unavailable)`, body).catch(() => undefined);
+				});
+			}
+			await inspector.closed;
+			await fallback;
+		} else if (useEditor) await ctx.ui.editor(`${title} (inspector unavailable)`, body);
 		else ctx.ui.notify(body, "info");
 	}
 
@@ -5917,10 +5934,12 @@ Write the file using the write tool. Only write the file, nothing else.`;
 	/** Explicit inspection output only: headless hosts have no notification UI. */
 	function presentRoster(ctx: ExtensionCommandContext, content: string, level: "info" | "error") {
 		if (ctx.hasUI) {
-			if (!openInspector(pi, ctx, { title: "Agent roster", body: content, copyText: content })) {
-				ctx.ui.notify(content, level);
-			}
-		} else pi.sendMessage({ customType: "subagents-roster", content, display: true }, { triggerTurn: false });
+			const title = "Agent roster";
+			if (openInspector(pi, ctx, { title, body: content, copyText: content })) return;
+			if (ctx.mode === "tui" && (level === "info" || content.includes("\n")))
+				void ctx.ui.editor(`${title} (inspector unavailable)`, content);
+			else ctx.ui.notify(content, level);
+		} else process.stderr.write(`${content}\n`);
 	}
 
 	/** Preview or confirm an exact proposal without sending it to the session or model. */

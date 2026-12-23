@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { lstat, open } from "node:fs/promises";
 import { join } from "node:path";
 import { duration } from "./format.ts";
 import { asRecordOf } from "./harness/common.ts";
@@ -153,10 +153,11 @@ function projectViews(value: unknown, now: number): QuotaRow[] {
 /** Optional local view. Missing, oversized, unreadable and malformed files contribute no rows. */
 export async function readRouterQuota(agentDir: string, now: number): Promise<readonly QuotaRow[]> {
 	try {
-		const file = await open(
-			join(agentDir, "router-state", "v1", "view.json"),
-			constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-		);
+		const root = join(agentDir, "router-state");
+		const dir = join(root, "v1");
+		// The router publishes nothing through a linked state directory, so read nothing there either.
+		for (const path of [root, dir]) if (!(await lstat(path)).isDirectory()) return [];
+		const file = await open(join(dir, "view.json"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 		try {
 			const info = await file.stat();
 			if (!info.isFile() || info.size > MAX_VIEW_BYTES) return [];

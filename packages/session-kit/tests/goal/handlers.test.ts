@@ -537,7 +537,7 @@ describe("background subagents", () => {
 		await goalCmd(fake, "ship it");
 		fake.events.emit("subagents:started", { id: "a" });
 		await goalCmd(fake, "status");
-		expect(fake.notices.at(-1)?.message).toMatch(/\nwaiting on 1 subagent\(s\)$/);
+		expect(fake.reports.at(-1)).toMatch(/\nwaiting on 1 subagent\(s\)$/);
 	});
 	it("cancels the wake when a run starts", async () => {
 		const fake = await boot();

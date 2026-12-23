@@ -198,6 +198,8 @@ test("monitor start/read/stop tools, /monitor list & stop, and controlled proces
 		// /monitor list shows running synth-long, then /monitor stop synth-long stops it
 		await host.submit("/monitor list");
 		expect(host.viewport().join("\n")).toContain("synth-long");
+		host.input("\x1b");
+		await host.settle();
 
 		await host.submit("/monitor stop synth-long");
 		expect(host.viewport().join("\n")).toContain("synth-long");

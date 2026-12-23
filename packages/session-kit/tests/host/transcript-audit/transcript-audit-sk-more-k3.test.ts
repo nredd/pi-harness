@@ -64,7 +64,7 @@ test("k3 P1 streaming: /diff usage warning mid-stream stays transient and out of
 	}
 });
 
-test("k3 P10 cross-mode resume: JSON-mode /diff and /stats custom messages render with stock default renderer in TUI", async ({
+test("k3 P10 cross-mode resume: JSON-mode /diff and /stats reports stay out of the resumed session", async ({
 	onTestFinished,
 }) => {
 	const root = makeTestTempDir("transcript-k3-p10-resume-", onTestFinished);
@@ -97,8 +97,8 @@ test("k3 P10 cross-mode resume: JSON-mode /diff and /stats custom messages rende
 	const stderrChunks = stderrText ? [stderrText] : [];
 
 	const persisted = readFileSync(sessionFile, "utf8");
-	expect(persisted).toContain("session-kit:diff");
-	expect(persisted).toContain("session-kit:stats");
+	expect(persisted).not.toContain("session-kit:diff");
+	expect(persisted).not.toContain("session-kit:stats");
 
 	// Resume the JSON-mode session in the stock TUI host.
 	const resumedManager = SessionManager.open(sessionFile, sessionDir);
@@ -109,13 +109,11 @@ test("k3 P10 cross-mode resume: JSON-mode /diff and /stats custom messages rende
 	});
 	try {
 		await host.settle();
-		const viewport = host.viewport().join("\n");
-		// Stock default custom-message renderer paints the persisted custom_message content.
-		expect(viewport).toContain("synthetic-model");
-		expect(stderrChunks.join("")).toBe("");
+		expect(host.viewport().join("\n")).not.toContain("synthetic-model");
+		expect(stderrChunks.join("")).toContain("synthetic-model");
 		const resumedMessages = JSON.stringify(resumedManager.buildSessionContext().messages);
-		expect(resumedMessages).toContain("untracked-synthetic.txt");
-		expect(resumedMessages).toContain("synthetic-model");
+		expect(resumedMessages).not.toContain("untracked-synthetic.txt");
+		expect(resumedMessages).not.toContain("synthetic-model");
 
 		let outgoing = "";
 		host.harness.setResponses([
@@ -125,8 +123,9 @@ test("k3 P10 cross-mode resume: JSON-mode /diff and /stats custom messages rende
 			},
 		]);
 		await host.submit(QUESTION);
-		expect(outgoing).toContain("untracked-synthetic.txt");
-		expect(outgoing).toContain("synthetic-model");
+		expect(outgoing).not.toBe("");
+		expect(outgoing).not.toContain("untracked-synthetic.txt");
+		expect(outgoing).not.toContain("synthetic-model");
 	} finally {
 		await host.dispose();
 	}
@@ -189,19 +188,10 @@ test("k3 P14: /stats loader throw across TUI, print, JSON, and RPC", async ({ on
 			expect(exitCode).toBe(0);
 			const file = manager.getSessionFile();
 			const persisted = file ? readFileSync(file, "utf8") : "";
-			if (mode === "text") {
-				expect(stderr).toContain(`/stats: ${marker}`);
-				expect(stdout).not.toContain(marker);
-				expect(persisted).not.toContain(marker);
-				expect(outgoing).not.toContain(marker);
-			} else {
-				expect(stdout).toContain("session-kit:stats");
-				expect(stdout).toContain(marker);
-				expect(stderr).toBe("");
-				expect(persisted).toContain("session-kit:stats");
-				expect(persisted).toContain(marker);
-				expect(outgoing).toContain(marker);
-			}
+			expect(stderr).toContain(`/stats: ${marker}`);
+			expect(stdout).not.toContain(marker);
+			expect(persisted).not.toContain(marker);
+			expect(outgoing).not.toContain(marker);
 		} finally {
 			harness.cleanup();
 		}

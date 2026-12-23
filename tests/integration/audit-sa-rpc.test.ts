@@ -9,7 +9,7 @@ import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness"
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { runStockPrint, runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { createSubagentsExtension } from "../../packages/subagents/src/index.ts";
 import { deferred, IntegrationStack as GoalStack, tool } from "./support.ts";
 
@@ -155,7 +155,7 @@ test("subagents S14 in stock RPC: SubagentWorkflow runs, persists, and delivers 
 	}
 }, 15_000);
 
-test("subagents S9 (/agents propose-tiers) TUI: notify row only, not persisted, not in next request", async ({
+test("subagents S9 (/agents propose-tiers) TUI: dismissible editor only, not persisted, not in next request", async ({
 	onTestFinished,
 }) => {
 	const tuiRoot = makeTestTempDir("sa-more-s9-tui-", onTestFinished);
@@ -167,9 +167,13 @@ test("subagents S9 (/agents propose-tiers) TUI: notify row only, not persisted, 
 	});
 	const tuiRequests: string[] = [];
 	try {
-		await host.submit("/agents propose-tiers");
-		const screen = host.viewport().join("\n");
-		expect(screen).toMatch(/tier|model|subagents|router|profile/i);
+		// The command stays open until the view is dismissed, so Esc is sent while it runs.
+		const pending = host.submit("/agents propose-tiers");
+		await vi.waitFor(() => expect(host.viewport().join("\n")).toContain("inspector unavailable"), { timeout: 10_000 });
+		expect(host.viewport().join("\n")).toMatch(/tier|model|subagents|router|profile/i);
+		host.input("\x1b");
+		await pending;
+		expect(host.viewport().join("\n")).not.toContain("inspector unavailable");
 
 		host.harness.setResponses([
 			(context) => {

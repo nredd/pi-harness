@@ -149,7 +149,13 @@ export function ctx(overrides: Record<string, unknown> = {}) {
 		overrides: {
 			// Replaced wholesale, never merged: the extension feature-detects members, so a fuller
 			// default changes which paths it takes.
-			ui: { setStatus: vi.fn(), setWidget: vi.fn(mountWidget), notify: vi.fn(), addAutocompleteProvider: vi.fn() },
+			ui: {
+				setStatus: vi.fn(),
+				setWidget: vi.fn(mountWidget),
+				notify: vi.fn(),
+				editor: vi.fn(async () => undefined),
+				addAutocompleteProvider: vi.fn(),
+			},
 			modelRegistry: { find: vi.fn(), getAvailable: vi.fn(() => []) },
 			sessionManager: { getSessionId: vi.fn(() => "s1"), getBranch: vi.fn(() => []) },
 			...overrides,

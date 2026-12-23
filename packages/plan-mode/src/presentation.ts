@@ -19,7 +19,7 @@ export interface MenuLifecycle {
 
 const STATUS_KEY = "plan-mode";
 
-/** `customType` of the transcript message that shows a proposed, saved, or active plan. */
+/** `customType` of the plan messages stored by earlier versions. No longer sent; kept to render and filter old sessions. */
 export const PLAN_MESSAGE_TYPE = "proposed-plan";
 /** `customType` of the steering message that hands off an approved `/plan auto` plan to execution. */
 export const AUTO_HANDOFF_MESSAGE_TYPE = "plan-mode-auto-handoff";
@@ -96,7 +96,7 @@ export function clearPlanModeUi(ctx: ExtensionContext) {
 
 /**
  * Show the ready, saved or active plan without a model turn. The TUI opens a scrollable
- * read-only viewer and leaves the transcript alone; other modes send a `proposed-plan` message.
+ * read-only viewer and leaves the transcript alone; other modes use stderr or an RPC notification.
  */
 export async function showStoredPlan(
 	pi: ExtensionAPI,
@@ -106,14 +106,11 @@ export async function showStoredPlan(
 ) {
 	const readyPlan = state.enabled ? state.latestPlan?.trim() : undefined;
 	const savedPlan = state.savedPlan?.plan.trim();
-	if (savedPlan && (ctx.mode === "print" || ctx.mode === "json")) {
-		throw new Error("Saved plan display is unavailable in print/JSON mode. Use TUI or RPC.");
-	}
 	const activePlan = state.activeImplementation?.plan.trim();
 	const plan = readyPlan ?? savedPlan ?? activePlan;
 	if (!plan) {
 		const body = "No completed plan is available. Use /plan finalize when planning is complete.";
-		if (!openInspector(pi, ctx, { title: "Plan", body })) ctx.ui.notify(body, "info");
+		if (!openInspector(pi, ctx, { title: "Plan", body })) deliverText(ctx, body);
 		return;
 	}
 	const title = readyPlan ? "Proposed Plan" : savedPlan ? "Saved Plan" : "Active Implementation Plan";
@@ -132,24 +129,13 @@ export async function showStoredPlan(
 		});
 		return;
 	}
-	showPlanModePlan(pi, ctx, title, plan);
+	deliverText(ctx, planMessageMarkdown(title, plan));
 }
 
-export function showPlanModePlan(pi: ExtensionAPI, ctx: ExtensionContext, title: string, plan: string) {
-	try {
-		pi.sendMessage(
-			{
-				customType: PLAN_MESSAGE_TYPE,
-				content: planMessageMarkdown(title, plan),
-				display: true,
-				details: { version: PLAN_MESSAGE_VERSION, title, plan } satisfies PlanMessageDetails,
-			},
-			{ triggerTurn: false },
-		);
-	} catch (error: unknown) {
-		const detail = error instanceof Error ? error.message : String(error);
-		ctx.ui.notify(`Unable to show completed plan: ${detail}`, "error");
-	}
+/** Show text without a session message: stderr when no UI is bound in print or JSON mode, otherwise a notification. */
+function deliverText(ctx: ExtensionContext, body: string) {
+	if ((ctx.mode === "print" || ctx.mode === "json") && !ctx.hasUI) process.stderr.write(`${body}\n`);
+	else ctx.ui.notify(body, "info");
 }
 
 export function planMessageMarkdown(title: string, plan: string) {

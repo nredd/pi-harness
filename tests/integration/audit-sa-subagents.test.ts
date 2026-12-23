@@ -264,14 +264,20 @@ test("real subagents: streaming widget/status are transient, record entry persis
 	expect(host?.viewport().join("\n")).toContain("held-child");
 });
 
-test("real subagents: TUI /agents roster is a notify row only: not persisted, not in the next request, gone after reload", async () => {
+test("real subagents: TUI /agents roster is a dismissible editor: not persisted, not in the next request, gone after reload", async () => {
 	stack = await GoalStack.create();
 	seen.length = 0;
 	stack.registerPhysical([{ provider: "kid", id: "child" }]);
 	const { h, manager } = await open([await stack.subagents(), stack.router([{ provider: "kid", id: "child" }])]);
 	await host?.submit("/agents roster");
-	// (a) live row carries the roster JSON; no model turn was triggered
+	const dismiss = async () => {
+		host?.input("\x1b");
+		await host?.settle();
+		expect(host?.viewport().join("\n")).not.toContain('"handle":"parent"');
+	};
+	// (a) the editor carries the roster JSON; Esc leaves no row, and no model turn was triggered
 	expect(host?.viewport().join("\n")).toContain('"handle":"parent"');
+	await dismiss();
 	expect(seen).toHaveLength(0);
 	h.setResponses([spy(fauxAssistantMessage("AFTER-ROSTER"))]);
 	await host?.submit("next");
@@ -279,11 +285,13 @@ test("real subagents: TUI /agents roster is a notify row only: not persisted, no
 	const rows = entries(manager.getSessionFile() as string);
 	expect(rows.filter((r) => r.customType === "subagents-roster")).toHaveLength(0);
 	expect(json(seen[0]?.messages)).not.toContain('"handle":"parent"');
-	// repeated call: another transient row
+	// repeated calls: each is its own dismissible view
 	await host?.submit("/agents roster");
+	await dismiss();
 	await host?.submit("/agents audit");
-	expect(host?.viewport().join("\n")).toContain('"handle":"parent"');
-	// resize keeps it; reload rebuilds the transcript from the session and drops it
+	expect(host?.viewport().join("\n")).toContain("inspector unavailable");
+	await dismiss();
+	// reload rebuilds the transcript from the session, which never held the report
 	host?.resize(80, 30);
 	await host?.settle();
 	host?.input("/reload");

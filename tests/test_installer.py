@@ -211,6 +211,29 @@ def get(path: Path) -> dict:
     return json.loads(path.read_text())
 
 
+@pytest.mark.parametrize("failure", [None, "node", "refresh"])
+def test_configure_refreshes_exporter_after_publication(
+    agent: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failure: str | None
+) -> None:
+    calls: list[list[str]] = []
+    artifact = Path.cwd() / "packages/session-kit/dist/pi-stats-export.mjs"
+
+    def run(args: list[str], **options: object) -> subprocess.CompletedProcess:
+        assert (agent / "settings.json").is_file()
+        assert options == {"check": True, "capture_output": True}
+        calls.append(args)
+        if failure == "node":
+            raise FileNotFoundError("node")
+        if failure == "refresh":
+            raise subprocess.CalledProcessError(1, args)
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(installer.subprocess, "run", run)
+    assert configure(agent) == 0
+    assert calls == [["node", str(artifact), "schedule", "refresh"]]
+    assert ("Usage exporter update failed" in caplog.text) == (failure is not None)
+
+
 @pytest.fixture
 def agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "agent"
@@ -1390,6 +1413,15 @@ def test_global_agent_bindings_replace_earlier_spellings(
         assert [key for key in native["agentModels"] if key.strip().lower() == "explore"] == [role]
         assert native["agentModels"][role] == "demo/desired"
         assert native["modelAliases"] == preferences["modelAliases"]
+
+
+def test_tier_collector_opt_in_keeps_automatic_routing(agent: Path) -> None:
+    router = {"auto": True, "profiles": {"default": {"consumerCollectors": ["anthropic"]}}}
+    put(agent / "settings.json", {"piHarness": {"router": router}})
+    for _ in range(2):
+        assert configure(agent) == 0
+        assert get(agent / "subscription-router.json") == router
+        assert get(agent / "settings.json")["defaultModel"] == "default"
 
 
 def test_work_first_keeps_personal_router_and_isolates_native_work_choices(agent: Path) -> None:

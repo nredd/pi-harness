@@ -472,7 +472,7 @@ Open the search curator directly. Runs searches and lets you review, add, select
 /websearch react hooks, next.js caching                  # pre-fill with comma-separated queries
 ```
 
-Results get injected into the conversation when you approve the summary or click "Send selected results without summary". On timeout, the curator auto-submits and falls back to a deterministic summary if no approved draft is present.
+Results get injected into the conversation when you approve the summary or click "Send selected results without summary". On timeout, the curator auto-submits and falls back to a deterministic summary if no approved draft is present. A curator that is submitted, times out, is cancelled or loses its browser with no results only notifies: it sends no message and starts no model turn.
 
 In summary review, **Approve + auto-summary remaining searches for this prompt** approves the current draft and makes later searches that inherit `summary-review` use `auto-summary` until the run settles. Explicit workflows still win; the choice stays in memory and does not affect open curator windows.
 
@@ -487,15 +487,15 @@ Toggle or configure the curator workflow at runtime.
 /curator summary-review     # explicit workflow
 ```
 
-Persists to `~/.pi/agent/web-search.json` and takes effect on the next `web_search` call. When disabled, `web_search` returns raw results without opening the curator window. The resulting settings report and command errors use the transient inspector when available, with a notification fallback in interactive TUI and the existing message delivery in print, JSON, and RPC modes.
+Persists to `~/.pi/agent/web-search.json` and takes effect on the next `web_search` call. When disabled, `web_search` returns raw results without opening the curator window. The resulting settings report and command errors use the transient inspector when available, with Pi's editor as the TUI fallback for multiline reports. RPC mode receives a `notify` request; print and JSON modes write the plain text to stderr. No mode adds a session message or model context.
 
 ### /search
 
-Browse stored search results interactively. Lists all results from the current session with their response IDs for easy retrieval. Empty-list and detail reports use the transient inspector when available, with the existing notification fallback. Deletion confirmations, curator status, errors and search handoffs remain visible because they report actions, failures or ongoing work. The startup upgrade notice and asynchronous fetch completion/error messages are unchanged: they are lifecycle notices or model handoffs, not command inspections.
+Browse stored search results interactively. Lists all results from the current session with their response IDs for easy retrieval. Empty-list and detail reports use the transient inspector when available. Without it, the TUI opens detail reports in Pi's editor and keeps the short empty-list notice. Deletion confirmations, curator status, errors and search handoffs remain visible because they report actions, failures or ongoing work. The startup upgrade notice and asynchronous fetch completion/error messages are unchanged: they are lifecycle notices or model handoffs, not command inspections.
 
 ### /google-account
 
-Show the active Google account currently authenticated for Gemini Web. If cookie extraction fails, it reports sanitized attempted browser/profile entries and whether the failure was missing required cookies, password-store access, decryption, SQLite, or profile lookup. The interactive summary uses the transient inspector when available, while the model-bound follow-up message always remains visible in the transcript (including in RPC and headless hosts).
+Show the active Google account currently authenticated for Gemini Web. If cookie extraction fails, it reports sanitized attempted browser/profile entries and whether the failure was missing required cookies, password-store access, decryption, SQLite, or profile lookup. The report uses the transient inspector when available, otherwise Pi's editor in the TUI (`notify` in RPC mode, plain text on stderr in print and JSON modes). It never adds a session message or starts a model turn.
 
 ## Activity Monitor
 

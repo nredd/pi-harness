@@ -20,7 +20,7 @@ import { createSessionKit } from "../src/index.ts";
 import { INSPECTOR_OPEN_EVENT, type InspectorOpenPayload } from "../src/inspector-client.ts";
 import { configFor } from "./fixtures/session.ts";
 
-/** Reports go to the inspector when one claims them, and to the unchanged notify otherwise. */
+/** Reports go to the inspector, the stock TUI editor, or the unchanged notice sink. */
 describe("report-style commands", () => {
 	let harness: Harness | undefined;
 	afterEach(async () => {
@@ -35,6 +35,7 @@ describe("report-style commands", () => {
 		const root = makeTestTempDir("report-cmd-", onTestFinished);
 		const agentDir = join(root, "agent");
 		const notices: string[] = [];
+		const edited: string[] = [];
 		const opened: { title: string; body: string }[] = [];
 		const listener: ExtensionFactory = (pi) => {
 			pi.events.on(INSPECTOR_OPEN_EVENT, (raw) => {
@@ -73,7 +74,13 @@ describe("report-style commands", () => {
 		});
 		await harness.session.bindExtensions({
 			mode,
-			uiContext: createTestUiContext({ notify: (text) => notices.push(text) }),
+			uiContext: createTestUiContext({
+				notify: (text) => notices.push(text),
+				editor: async (title) => {
+					edited.push(title);
+					return undefined;
+				},
+			}),
 		});
 		// Seed an active watchdog assignment and a scheduled task so /orchestrator-watchdog, /tasks, and /tasks <id> emit reports.
 		harness.setResponses([
@@ -86,7 +93,7 @@ describe("report-style commands", () => {
 		notices.length = 0;
 		opened.length = 0;
 		for (const command of commands) await harness.session.prompt(command);
-		return { notices, opened };
+		return { notices, opened, edited };
 	}
 
 	const commands = [
@@ -111,10 +118,12 @@ describe("report-style commands", () => {
 		expect(notices).toEqual([]);
 	});
 
-	it("falls back to notify when nothing claims the report", async () => {
-		const { notices, opened } = await run(false, commands);
+	it("opens multiline reports in the editor when nothing claims them", async () => {
+		const { notices, opened, edited } = await run(false, commands);
 		expect(opened).toEqual([]);
-		expect(notices.length).toBe(commands.length);
+		expect(edited).toContain("Task sched-1 (inspector unavailable)");
+		expect(notices.length + edited.length).toBe(commands.length);
+		expect(notices.every((notice) => !notice.includes("\n"))).toBe(true);
 	});
 
 	it("keeps RPC reports on notify without emitting to the inspector", async () => {

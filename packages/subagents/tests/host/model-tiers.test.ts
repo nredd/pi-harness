@@ -9,6 +9,7 @@ import { GoalStack, outcomes, tool } from "../../../session-kit/tests/host/goal-
 import type { ChainEntry } from "../../../subscription-router/src/config.ts";
 import { automaticProfiles } from "../../../subscription-router/src/families.ts";
 import { createSubscriptionRouter, type SubscriptionRouterOptions } from "../../../subscription-router/src/index.ts";
+import { CONSUMER_COLLECTORS, optedIn } from "../../../subscription-router/tests/fixtures/consumer-collectors.ts";
 import { DEFAULT_AGENTS } from "../../src/default-agents.ts";
 import { explainModel } from "../../src/model-explanation.ts";
 import { setAgentModels } from "../../src/model-resolver.ts";
@@ -112,8 +113,8 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 			const extension = createSubscriptionRouter({
 				config:
 					kind === "automatic"
-						? { ok: true, profiles: [], auto: true }
-						: { ok: true, profiles: [{ id: "cheap", name: "Custom", strategy: "balanced", chain }] },
+						? { ok: true, profiles: [], auto: true, tierCollectors: { cheap: CONSUMER_COLLECTORS } }
+						: { ok: true, profiles: [optedIn({ id: "cheap", name: "Custom", strategy: "balanced", chain })] },
 				usage: stack.usage,
 				tracker: stack.tracker,
 				now: () => stack.clock.now(),
@@ -792,7 +793,7 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 			{ provider: "google-ai-ultra", id: "gemini-4-hydrogen" },
 			{ provider: "anthropic", id: "claude-haiku-99" },
 		]);
-		stack.usage.snapshots.delete("google-ai-ultra");
+		stack.usage.unmeasure("google-ai-ultra");
 		stack.usage.set("anthropic", 10);
 		const admissions: string[] = [];
 		const h = await stack.start(

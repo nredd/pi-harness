@@ -10,6 +10,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { CONFIG_FILE, loadConfig } from "../src/config.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
 import { type UsageBucket, VirtualUsageLedger, type VirtualUsagePersisted } from "../src/virtual-usage.ts";
+import { CONSUMER_COLLECTORS } from "./fixtures/consumer-collectors.ts";
 import { CachedUsage, Clock } from "./fixtures/router.ts";
 
 const ULTRA = { provider: "google-ai-ultra", id: "gemini-4-neon" };
@@ -30,7 +31,7 @@ async function router(providers?: Record<string, unknown>) {
 			auto: true,
 			...(providers ? { providers } : {}),
 			profiles: {
-				legacy: { strategy: "balanced", chain },
+				legacy: { consumerCollectors: CONSUMER_COLLECTORS, strategy: "balanced", chain },
 				policy: { chain, policy: { version: 1, kind: "diversity-balanced" } },
 				keyfirst: { strategy: "balanced", chain: chainOf(API_KEY, ULTRA, SONNET) },
 			},

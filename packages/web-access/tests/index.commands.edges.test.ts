@@ -201,6 +201,60 @@ test("/websearch raw submissions, empty selections and timeouts", async () => {
 	user.server.callbacks.onCancel("user");
 	assert.equal(user.fake.messages.length, 0);
 	expect(user.server.handle.close).toHaveBeenCalled();
+	expect(user.ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("no results"), expect.anything());
+});
+
+test("/websearch abandoned without results notifies and never starts a model turn", async () => {
+	const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+	try {
+		for (const reason of ["timeout", "user", "stale"] as const) {
+			const text = `Web search ${reason === "timeout" ? "timed out" : "closed"} with no results.`;
+			const idle = await websearch({}, "");
+			idle.server.callbacks.onCancel(reason);
+			expect(idle.ctx.ui.notify).toHaveBeenCalledWith(text, "info");
+			expect(idle.server.handle.close).toHaveBeenCalled();
+			assert.equal(idle.fake.messages.length, 0);
+
+			const headless = await websearch({}, "", makeCtx({ mode: "print", hasUI: false }));
+			headless.server.callbacks.onCancel(reason);
+			expect(stderr).toHaveBeenLastCalledWith(`${text}\n`);
+			assert.equal(headless.fake.messages.length, 0);
+		}
+		// The curator page's idle timer submits an empty selection. No submit path may start a turn without results.
+		for (const payload of [
+			{ selectedQueryIndices: [] },
+			{ selectedQueryIndices: [], rawResults: true },
+			{ selectedQueryIndices: [], summary: "draft" },
+			{ selectedQueryIndices: [7] },
+		]) {
+			const idle = await websearch({}, "");
+			idle.server.callbacks.onSubmit(payload);
+			expect(idle.ctx.ui.notify).toHaveBeenCalledWith("Web search submitted with no results.", "info");
+			expect(idle.server.handle.close).toHaveBeenCalled();
+			assert.equal(idle.fake.messages.length, 0);
+		}
+		// Failed and blank searches are not results; an answer without sources is.
+		for (const [outcome, messages] of [
+			[new Error("search failed"), 0],
+			[{ answer: " ", results: [], provider: "exa" }, 0],
+			[{ answer: "answer only", results: [], provider: "exa" }, 1],
+		] as const) {
+			h.search.mockImplementation(async () => {
+				if (outcome instanceof Error) throw outcome;
+				return outcome;
+			});
+			const run = await websearch({}, "a");
+			await vi.waitFor(() => expect(run.server.handle.searchesDone).toHaveBeenCalled());
+			run.server.callbacks.onCancel("timeout");
+			assert.equal(run.fake.messages.length, messages);
+			const submitted = await websearch({}, "a");
+			await vi.waitFor(() => expect(submitted.server.handle.searchesDone).toHaveBeenCalled());
+			submitted.server.callbacks.onSubmit({ selectedQueryIndices: [0] });
+			assert.equal(submitted.fake.messages.length, messages);
+		}
+	} finally {
+		stderr.mockRestore();
+	}
 });
 
 test("/websearch with no queries finishes streaming immediately and honours configured providers", async () => {
@@ -306,7 +360,7 @@ test("/websearch callbacks run before the handle is assigned", async () => {
 	await fake.commands.get("websearch").handler("", makeCtx());
 });
 
-test("claimed inspector mount failures retain command error severity", async () => {
+test("claimed inspector mount failures retain single-line command error severity", async () => {
 	const { fake } = await setup({});
 	let failure: (() => void) | undefined;
 	fake.pi.events.emit = (_event: string, payload: { claim: (handle: unknown) => void }) => {
@@ -363,72 +417,59 @@ test("curator and google reports use the inspector while retaining RPC and headl
 	h.cookieAccess.mockReturnValue(false);
 	await fake.commands.get("google-account").handler("", tui);
 	expect(reports.at(-1)?.body).toContain("cookie access is disabled");
-	expect(sent(fake).display).toBe(true);
-	expect(fake.messages.at(-1)?.options.triggerTurn).toBe(true);
 	h.cookieAccess.mockReturnValue(true);
 	await fake.commands.get("google-account").handler("", tui);
 	expect(reports.at(-1)?.body).toContain("Gemini Web is unavailable");
-	expect(sent(fake).display).toBe(true);
-	expect(fake.messages.at(-1)?.options.triggerTurn).toBe(true);
 	h.isGeminiWebAvailable.mockResolvedValue({ cookie: "x" });
 	h.getActiveGoogleEmail.mockResolvedValue("me@example.test");
 	await fake.commands.get("google-account").handler("", tui);
 	expect(reports.at(-1)?.body).toBe("Active Google account: me@example.test");
-	expect(sent(fake)).toMatchObject({
-		customType: "google-account",
-		display: true,
-		details: { available: true, email: "me@example.test" },
-	});
-	expect(fake.messages.at(-1)?.options.triggerTurn).toBe(true);
+	const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 	for (const mode of ["rpc", "print", "json"]) {
-		const ctx = makeCtx({ mode, hasUI: mode === "rpc" });
+		const ctx = makeCtx({ mode, hasUI: false });
 		await fake.commands.get("google-account").handler("", ctx);
-		expect(sent(fake)).toMatchObject({ customType: "google-account", display: true });
 		await fake.commands.get("curator").handler("off", ctx);
-		expect(sent(fake)).toMatchObject({ customType: "curator-config", display: true });
 		await fake.commands.get("curator").handler("unknown", ctx);
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Unknown option"), "error");
+		if (mode === "rpc") expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Unknown option"), "error");
+		else expect(stderr).toHaveBeenCalledWith(expect.stringContaining("Unknown option"));
 	}
+	expect(fake.messages).toHaveLength(0);
+	stderr.mockRestore();
 	const unclaimed = await setup({});
 	const unclaimedTui = makeCtx({ mode: "tui", hasUI: true });
 	await unclaimed.fake.commands.get("curator").handler("off", unclaimedTui);
 	expect(unclaimedTui.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Curator disabled"), "info");
+	unclaimedTui.ui.notify.mockClear();
+	unclaimedTui.ui.editor.mockRejectedValueOnce(new Error("stale UI"));
+	await unclaimed.fake.commands.get("google-account").handler("", unclaimedTui);
+	expect(unclaimedTui.ui.editor).toHaveBeenLastCalledWith("Google account (inspector unavailable)", expect.any(String));
+	expect(unclaimedTui.ui.notify).not.toHaveBeenCalled();
 	expect(unclaimed.fake.messages).toHaveLength(0);
 });
 
-test("/google-account reports each Gemini Web state", async () => {
+test("/google-account reports each Gemini Web state without a message", async () => {
 	const { fake } = await setup({});
 	const command = fake.commands.get("google-account");
+	const ctx = makeCtx();
 	h.cookieAccess.mockReturnValue(false);
-	await command.handler("", makeCtx());
-	assert.match(sent(fake).content[0].text, /cookie access is disabled/);
-	assert.equal(sent(fake).details.cookieAccessAllowed, false);
-
+	await command.handler("", ctx);
+	expect(ctx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("cookie access is disabled"), "info");
 	h.cookieAccess.mockReturnValue(true);
-	await command.handler("", makeCtx());
-	assert.match(sent(fake).content[0].text, /Sign into gemini\.google\.com/);
+	await command.handler("", ctx);
+	expect(ctx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("Sign into gemini.google.com"), "info");
 	h.diagnostic.mockReturnValue("no profile");
-	await command.handler("", makeCtx());
-	assert.equal(sent(fake).content[0].text, "Gemini Web is unavailable: no profile");
-	h.diagnosticDetails.mockReturnValue({
-		attempts: [
-			{ browser: "chrome", profile: "Default", status: "locked" },
-			{ browser: "edge", profile: "P1", status: "missing" },
-		],
-	});
-	await command.handler("", makeCtx());
-	assert.match(sent(fake).content[0].text, /chrome\/Default \(locked\), edge\/P1 \(missing\)/);
-	h.diagnosticDetails.mockReturnValue({ attempts: [] });
-	await command.handler("", makeCtx());
-	assert.doesNotMatch(sent(fake).content[0].text, /Attempted/);
-
+	await command.handler("", ctx);
+	expect(ctx.ui.notify).toHaveBeenLastCalledWith("Gemini Web is unavailable: no profile", "info");
+	h.diagnosticDetails.mockReturnValue({ attempts: [{ browser: "chrome", profile: "Default", status: "locked" }] });
+	await command.handler("", ctx);
+	expect(ctx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("chrome/Default (locked)"), "info");
 	h.isGeminiWebAvailable.mockResolvedValue({ cookie: "x" });
-	await command.handler("", makeCtx());
-	assert.match(sent(fake).content[0].text, /could not be determined/);
-	assert.equal(sent(fake).details.email, null);
+	await command.handler("", ctx);
+	expect(ctx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("could not be determined"), "info");
 	h.getActiveGoogleEmail.mockResolvedValue("me@example.test");
-	await command.handler("", makeCtx());
-	assert.equal(sent(fake).content[0].text, "Active Google account: me@example.test");
+	await command.handler("", ctx);
+	expect(ctx.ui.notify).toHaveBeenLastCalledWith("Active Google account: me@example.test", "info");
+	expect(fake.messages).toHaveLength(0);
 });
 
 const iso = () => Date.now();
@@ -510,19 +551,26 @@ test("/search lists, views and deletes the results this session owns", async () 
 	await fake.emit("session_start", {}, ctx);
 	const select = ctx.ui.select as ReturnType<typeof vi.fn>;
 
-	const pick = async (prefix: string, action: string | undefined) => {
+	const pick = async (prefix: string, action: string | undefined, context = ctx) => {
 		select.mockReset();
 		select.mockImplementationOnce(async (_title: string, options: string[]) =>
 			options.find((o) => o.startsWith(`[${prefix}`)),
 		);
 		select.mockImplementationOnce(async () => action);
-		await command.handler("", ctx);
+		await command.handler("", context);
 	};
 	const notify = ctx.ui.notify as ReturnType<typeof vi.fn>;
 	const lastNotify = () => String(notify.mock.calls.at(-1)?.[0] ?? "");
 	await pick("sea111", "View details");
 	let info = lastNotify();
 	assert.match(info, /Queries:/);
+	const tui = makeCtx({ mode: "tui", hasUI: true, ui: ctx.ui });
+	const previousNotices = notify.mock.calls.length;
+	await pick("sea111", "View details", tui);
+	expect(tui.ui.editor).toHaveBeenLastCalledWith("Search result details (inspector unavailable)", info);
+	expect(notify.mock.calls).toHaveLength(previousNotices);
+	await pick("sea111", "View details", { ...ctx, mode: "print", hasUI: false });
+	expect(notify).toHaveBeenLastCalledWith(info, "info");
 	assert.match(info, /and 2 more/);
 	let detail: { title: string; body: string } | undefined;
 	fake.pi.events.emit = (

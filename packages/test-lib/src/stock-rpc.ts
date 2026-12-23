@@ -33,10 +33,9 @@ export interface StockRpcOutput {
 }
 
 /** One RPC input and a predicate identifying its completion in the accumulated output. */
-export interface StockRpcCommand {
-	message: string;
+export type StockRpcCommand = ({ type?: "prompt"; message: string } | { type: "get_commands"; message?: never }) & {
 	settled: (output: Readonly<StockRpcOutput>) => boolean;
-}
+};
 
 /** Optional UI response handler for interactive `extension_ui_request` frames. */
 export interface StockRpcOptions {
@@ -139,10 +138,25 @@ export interface StockPrintOutput {
 	stderr: string;
 }
 
-/** Run stock print mode (`text` or `json`) in-process while capturing stdout and stderr. */
+/** The runtime a stock mode drives: a given one, which can replace its session, or a stub over `host`'s. */
+function toRuntime(host: Harness | Harness["session"] | AgentSessionRuntime): AgentSessionRuntime {
+	if ("newSession" in host) return host as AgentSessionRuntime;
+	return {
+		session: "session" in host ? host.session : host,
+		setRebindSession() {},
+		dispose: async () => {},
+	} as unknown as AgentSessionRuntime;
+}
+
+/**
+ * Run stock print mode (`text` or `json`) in-process while capturing stdout and stderr.
+ *
+ * `onStderr` sees each stderr write as it arrives, for a test that must act mid-run.
+ */
 export async function runStockPrint(
-	harnessOrSession: Harness | Harness["session"],
+	host: Harness | Harness["session"] | AgentSessionRuntime,
 	options: PrintModeOptions,
+	onStderr?: (text: string) => void,
 ): Promise<StockPrintOutput> {
 	let stdout = "";
 	let stderr = "";
@@ -154,16 +168,11 @@ export async function runStockPrint(
 	const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(
 		captureStream((text) => {
 			stderr += text;
+			onStderr?.(text);
 		}),
 	);
-	const session = "session" in harnessOrSession ? harnessOrSession.session : harnessOrSession;
-	const runtime = {
-		session,
-		setRebindSession() {},
-		dispose: async () => {},
-	} as unknown as AgentSessionRuntime;
 	try {
-		const exitCode = await runPrintMode(runtime, options);
+		const exitCode = await runPrintMode(toRuntime(host), options);
 		return { exitCode, stdout, stderr };
 	} finally {
 		outSpy.mockRestore();
@@ -173,7 +182,7 @@ export async function runStockPrint(
 
 /** Run stock RPC over fake stdin. This owns process streams and cannot run concurrently in one process. */
 export async function runStockRpc(
-	harness: Harness,
+	host: Harness | Harness["session"] | AgentSessionRuntime,
 	commands: StockRpcCommand[],
 	options: StockRpcOptions = {},
 ): Promise<StockRpcOutput> {
@@ -196,11 +205,7 @@ export async function runStockRpc(
 	Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
 	const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
 	const listeners = new Map(["SIGTERM", "SIGHUP"].map((name) => [name, new Set(process.listeners(name))]));
-	const runtime = {
-		session: harness.session,
-		setRebindSession() {},
-		dispose: async () => {},
-	} as unknown as AgentSessionRuntime;
+	const runtime = toRuntime(host);
 	const refresh = () => {
 		output.lines = output.stdout.split("\n").filter(Boolean).map(decodeStockRpcLine);
 		for (const line of output.lines) {
@@ -216,12 +221,12 @@ export async function runStockRpc(
 	try {
 		void runRpcMode(runtime);
 		stdoutGuardPrimed = true;
-		for (const [index, command] of commands.entries()) {
-			stdin.write(`${JSON.stringify({ id: `c${index}`, type: "prompt", message: command.message })}\n`);
+		for (const [index, { type = "prompt", message, settled }] of commands.entries()) {
+			stdin.write(`${JSON.stringify({ id: `c${index}`, type, message })}\n`);
 			await vi.waitFor(
 				() => {
 					refresh();
-					if (!command.settled(output)) throw new Error(`Waiting for RPC output of '${command.message}'`);
+					if (!settled(output)) throw new Error(`Waiting for RPC output of '${message ?? type}'`);
 				},
 				{ timeout: 15000, interval: 10 },
 			);

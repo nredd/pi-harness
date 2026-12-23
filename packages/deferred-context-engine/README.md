@@ -26,7 +26,7 @@ omp install ./packages/deferred-context-engine
 /deferred audit
 ```
 
-Status, blocked, audit and config reports use the transient inspector when available and retain host notifications as a fallback. Apply, reload and unblock outcomes, host-update failures, configuration cautions and lifecycle promotion notices remain visible because they report changes or require attention.
+Status, blocked, audit and config reports use the transient inspector when available, Pi's editor as the TUI fallback, and host notifications outside the TUI. Apply, reload and unblock outcomes, host-update failures, configuration cautions and lifecycle promotion notices remain visible because they report changes or require attention.
 
 ---
 

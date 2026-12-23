@@ -203,6 +203,9 @@ test("/computer-use prints config status as a transient notice, not in session o
 	expect(probe.requests).toHaveLength(0);
 	expect(probe.flat()).toContain("pi-computer-use configuration");
 	expect(probe.session()).not.toContain("pi-computer-use configuration");
+	probe.host.input("\x1b");
+	await probe.host.settle();
+	expect(probe.flat()).not.toContain("pi-computer-use configuration");
 	await probe.host.submit("next");
 	expect(probe.requests.join("")).not.toContain("pi-computer-use configuration");
 	probe.host.resize(50, 30);

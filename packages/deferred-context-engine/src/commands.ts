@@ -84,7 +84,9 @@ export function createDeferredCommand(
 			!(pi as Partial<ExtensionAPI>).events?.emit ||
 			!openInspector(pi as ExtensionAPI, ctx as ExtensionContext, { title, body })
 		) {
-			ctx.ui.notify(body, level);
+			const { mode, hasUI, ui } = ctx as ExtensionContext;
+			if (mode === "tui" && hasUI && body.includes("\n")) void ui.editor(`${title} (inspector unavailable)`, body);
+			else ctx.ui.notify(body, level);
 		}
 	}
 

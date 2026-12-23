@@ -437,10 +437,7 @@ test("active plans can be shown and cleared through existing direct routes", asy
 	await mock.commands.get("plan")?.handler("implement", context.ctx);
 
 	await mock.commands.get("plan")?.handler("show", context.ctx);
-	assert.match(
-		String((mock.sentMessages.at(-1)?.message as { content?: string })?.content),
-		/Active Implementation Plan.*PLAN-PERSIST-TEST-42/is,
-	);
+	assert.match(context.notifications.at(-1)?.message ?? "", /Active Implementation Plan.*PLAN-PERSIST-TEST-42/is);
 
 	await mock.commands.get("plan")?.handler("exit", context.ctx);
 	assert.equal(context.statuses.get("plan-mode"), undefined);

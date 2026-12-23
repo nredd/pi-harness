@@ -44,11 +44,13 @@ import {
 } from "@nredd/pi-test-lib/harness";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { answer, ScenarioSession, spawn } from "../../../subagents/tests/fixtures/scenario-session.ts";
+import { DiversityQueue } from "../../src/diversity.ts";
 import { AllowanceCooldown, ProviderDenialLatch } from "../../src/exhaustion.ts";
 import { parseAllowanceExhaustion } from "../../src/failure.ts";
 import { createSubscriptionRouter, type SubscriptionRouterOptions } from "../../src/index.ts";
 import { VirtualUsageLedger } from "../../src/virtual-usage.ts";
 import { HIDDEN, type HiddenAdmission, HiddenLimit, LedgerFile, PAID } from "../fixtures/hidden-limit.ts";
+import { ledgerHeadroom } from "../fixtures/measured.ts";
 import { CachedUsage, Clock, prompt, type RouterScenario, startRouter } from "../fixtures/router.ts";
 
 const MINUTE_MS = 60_000;
@@ -432,46 +434,68 @@ async function childWorld(limit: number, count: number) {
 
 describe("diversity-balanced behind real sessions", () => {
 	it("keeps a warm session on a member through its refusal, then moves it to the other subscription within five minutes", async () => {
-		const clock = new Clock();
-		const hidden = new HiddenLimit({ unit: "requests", limit: 1, window: "rolling", periodMs: DAY_MS, now: clock.now });
-		const virtualUsage = new VirtualUsageLedger(new LedgerFile(), clock.now);
 		const other = { provider: "provider-c", id: "model-x" };
-		const session = await startRouter(
-			new CachedUsage(clock),
-			{ version: 1, kind: "diversity-balanced" },
-			[],
-			{},
-			{
-				physical: [{ ...HIDDEN, subscription: true }, { ...other, subscription: true }, PAID],
-				auto: true,
-				virtualUsage,
-			},
-		);
-		sessions.push(session);
-		const [subscription, second, paid] = session.providers;
-		if (!subscription || !second || !paid) throw new Error("startRouter registered no physical providers");
-		serve(subscription, () => {
-			const verdict = hidden.admit();
-			return verdict.ok
-				? fauxAssistantMessage("answered", { timestamp: clock.now() })
-				: fauxAssistantMessage([], { stopReason: "error", errorMessage: verdict.refusal, timestamp: clock.now() });
-		});
-		serve(second, () => fauxAssistantMessage("second", { timestamp: clock.now() }));
-		serve(paid, () => fauxAssistantMessage("paid", { timestamp: clock.now() }));
-		const ask = async () => {
-			const replies = await prompt(session);
-			clock.advance(MINUTE_MS);
-			return replies.map((reply) => `${reply.provider}:${reply.stopReason}`);
-		};
+		async function world() {
+			const clock = new Clock();
+			const hidden = new HiddenLimit({
+				unit: "requests",
+				limit: 1,
+				window: "rolling",
+				periodMs: DAY_MS,
+				now: clock.now,
+			});
+			const virtualUsage = new VirtualUsageLedger(new LedgerFile(), clock.now);
+			const diversity = new DiversityQueue(clock.now);
+			const usage = new CachedUsage(clock);
+			usage.set(other.provider, 20);
+			async function join() {
+				const session = await startRouter(
+					usage,
+					{ version: 1, kind: "diversity-balanced" },
+					[],
+					{},
+					{
+						physical: [{ ...HIDDEN, subscription: true }, { ...other, subscription: true }, PAID],
+						auto: true,
+						virtualUsage,
+						diversity,
+					},
+				);
+				sessions.push(session);
+				const [subscription, second, paid] = session.providers;
+				if (!subscription || !second || !paid) throw new Error("startRouter registered no physical providers");
+				serve(subscription, () => {
+					const verdict = hidden.admit();
+					return verdict.ok
+						? fauxAssistantMessage("answered", { timestamp: clock.now() })
+						: fauxAssistantMessage([], { stopReason: "error", errorMessage: verdict.refusal, timestamp: clock.now() });
+				});
+				serve(second, () => fauxAssistantMessage("second", { timestamp: clock.now() }));
+				serve(paid, () => fauxAssistantMessage("paid", { timestamp: clock.now() }));
+				return { session, subscription, second, paid };
+			}
+			const warm = await join();
+			const fresh = await join();
+			const ask = async (actor: typeof warm) => {
+				const replies = await prompt(actor.session);
+				clock.advance(MINUTE_MS);
+				return replies.map((reply) => `${reply.provider}:${reply.stopReason}`);
+			};
+			return { hidden, warm, fresh, ask };
+		}
 
-		expect(await ask()).toEqual([`${HIDDEN.provider}:stop`]);
-		// The second prompt of the warm session is the stock refusal, on the member that answered the first.
-		expect(await ask()).toEqual([`${HIDDEN.provider}:error`]);
-		// A minute later the learned level is full: the session leaves it though still warm, for the other
-		// subscription ahead of the paid key.
-		expect(await ask()).toEqual([`${other.provider}:stop`]);
-		expect(hidden.admit().ok).toBe(false);
-		expect([subscription, second, paid].map((provider) => provider.state.callCount)).toEqual([2, 1, 0]);
+		ledgerHeadroom(HIDDEN.provider, 20);
+		const warmWorld = await world();
+		const control = await world();
+		for (const w of [warmWorld, control]) expect(await w.ask(w.warm)).toEqual([`${HIDDEN.provider}:stop`]);
+		// Same clock, headroom, ledger and dispatch heat; only the control's stock-Pi session has no history.
+		expect(await control.ask(control.fresh)).toEqual([`${other.provider}:stop`]);
+		expect(await warmWorld.ask(warmWorld.warm)).toEqual([`${HIDDEN.provider}:error`]);
+		expect(await warmWorld.ask(warmWorld.warm)).toEqual([`${other.provider}:stop`]);
+		expect(warmWorld.hidden.admit().ok).toBe(false);
+		expect(
+			[warmWorld.warm.subscription, warmWorld.warm.second, warmWorld.warm.paid].map((p) => p.state.callCount),
+		).toEqual([2, 1, 0]);
 	});
 });
 

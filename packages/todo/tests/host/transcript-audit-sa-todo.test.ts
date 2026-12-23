@@ -88,11 +88,15 @@ test("real todo extension: tool row, state entry, settle reminder, /steps, reloa
 		// persisted reminder holds the short marker, not the expanded text
 		expect(persisted).not.toContain("These steps are still marked");
 
-		// Streaming a second /steps after state -> notify with checklist (unclaimed).
+		// An unclaimed multiline checklist opens in the stock editor.
 		await host.submit("/steps");
 		expect(host.viewport().join("\n")).toContain("beta-step");
+		host.input("\x1b");
+		await host.settle();
 		await host.submit("/todos");
 		expect(host.viewport().join("\n")).toContain("beta-step");
+		host.input("\x1b");
+		await host.settle();
 
 		// Error path: too many steps -> error result row, no state entry added.
 		const before = persisted.split("pi-steps-state").length;

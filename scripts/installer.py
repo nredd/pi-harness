@@ -753,6 +753,19 @@ def render(
     return files, specs, extras
 
 
+def refresh_usage_exporter(root: Path) -> None:
+    """Ask the activated checkout's exporter to refresh its installed copy.
+
+    Parameters:
+        root (Path): Root of the activated checkout.
+    """
+    artifact = root / "packages/session-kit/dist/pi-stats-export.mjs"
+    try:
+        subprocess.run(["node", str(artifact), "schedule", "refresh"], check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError) as error:
+        LOGGER.warning(f"Usage exporter update failed: {error}")
+
+
 def configure(agent: Path, access: dict, link: str, *, wsl_host: dict | None = None) -> None:
     """Validate the candidate before replacing files on the same volume.
 
@@ -823,6 +836,7 @@ def configure(agent: Path, access: dict, link: str, *, wsl_host: dict | None = N
             now = path.lstat().st_mtime_ns if path.exists(follow_symlinks=False) else None
             require(before.get(path) == now, "settings changed during validation, retry")
         replace_files(agent, stage, files)
+    refresh_usage_exporter(Path.cwd())
 
 
 def replace_files(agent: Path, stage: Path, files: dict) -> None:

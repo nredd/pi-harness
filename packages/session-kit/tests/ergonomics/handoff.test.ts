@@ -50,24 +50,21 @@ function makeHandoffHost(
 	const newSession = vi.fn(
 		async (opts?: {
 			parentSession?: string;
-			setup?: (sessionManager: { appendCustomEntry: (customType: string, data?: unknown) => void }) => Promise<void>;
-			withSession?: (nextCtx: { sendMessage: (m: unknown, o: unknown) => Promise<void> }) => Promise<void>;
+			setup?: (sessionManager: object) => Promise<void>;
+			withSession?: (nextCtx: object) => Promise<void>;
 		}) => {
 			if (options.newSessionCancelled) return { cancelled: true };
-			if (opts?.setup) {
-				await opts.setup({
-					appendCustomEntry: (customType, data) => {
-						customEntries.push({ customType, data });
-					},
-				});
-			}
-			if (opts?.withSession) {
-				await opts.withSession({
-					sendMessage: async (msg, sendOpts) => {
-						seededMessages.push({ msg, sendOpts });
-					},
-				});
-			}
+			await opts?.setup?.({
+				appendCustomEntry: (customType: string, data?: unknown) => {
+					customEntries.push({ customType, data });
+				},
+				appendCustomMessageEntry: (customType: string, content: string, display: boolean, details: unknown) => {
+					seededMessages.push({ msg: { customType, content, display, details } });
+				},
+				getSessionFile: () => undefined,
+				getEntries: () => [],
+			});
+			await opts?.withSession?.({});
 			return { cancelled: false };
 		},
 	);
@@ -156,6 +153,7 @@ function makeHandoffHost(
 
 	const ctx = {
 		hasUI: options.hasUI ?? true,
+		mode: options.hasUI === false ? "print" : "tui",
 		model:
 			options.hasModel === false
 				? undefined
@@ -197,12 +195,10 @@ describe("/handoff", () => {
 		expect(host.seededMessages).toHaveLength(1);
 		const seeded = host.seededMessages[0] as {
 			msg: { customType: string; content: string };
-			sendOpts: { triggerTurn: boolean };
 		};
 		expect(seeded.msg.customType).toBe(HANDOFF_MESSAGE_TYPE);
 		expect(seeded.msg.content).toContain("Edited handoff brief");
 		expect(seeded.msg.content).toContain("src-sess-42");
-		expect(seeded.sendOpts.triggerTurn).toBe(false);
 	});
 
 	it("falls back deterministically offline when model/auth is unavailable or streaming fails", async () => {

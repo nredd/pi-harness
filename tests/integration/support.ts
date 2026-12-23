@@ -15,6 +15,7 @@ import {
 	UsageService,
 	type UsageSnapshot,
 } from "../../packages/subscription-router/src/usage.ts";
+import { measure, quotaSeed } from "../../packages/subscription-router/tests/fixtures/measured.ts";
 
 export { deferred } from "@nredd/pi-test-lib/deferred";
 export { toolCall as tool } from "@nredd/pi-test-lib/faux";
@@ -35,21 +36,8 @@ class StackUsage extends UsageService {
 	}
 
 	set(provider: string, usedPercent: number): void {
-		this.snapshots.set(provider, {
-			provider,
-			status: "available",
-			windows: [
-				{
-					name: "weekly",
-					usedPercent,
-					scope: "provider",
-					resetAt: this.clock.now() + 3_600_000,
-					durationMs: 3_600_000,
-				},
-			],
-			retrievedAt: this.clock.now(),
-			expiresAt: this.clock.now() + 3_600_000,
-		});
+		measure(provider);
+		this.snapshots.set(provider, quotaSeed(provider, usedPercent, this.clock.now()));
 	}
 
 	override peek(provider: string): UsageSnapshot | undefined {

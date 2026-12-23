@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdir, readdir, readFile, rmdir, symlink } from "node:fs/promises";
+import { mkdir, readdir, readFile, rmdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
@@ -10,6 +10,7 @@ import { registerCollector } from "../src/collectors.ts";
 import subscriptionRouter from "../src/index.ts";
 import { type RegistryContext, UsageService } from "../src/usage.ts";
 import { bindViewStore, MAX_VIEW_BYTES } from "../src/view-store.ts";
+import { CONSUMER_COLLECTORS } from "./fixtures/consumer-collectors.ts";
 
 const SHARED_KEY = Symbol.for("pi-subscription-router.shared");
 const host = globalThis as typeof globalThis & { [SHARED_KEY]?: unknown };
@@ -31,6 +32,11 @@ afterEach(() => {
 it("matches the fresh writer fixture without changing usage RPC", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("router-quota-", onTestFinished);
 	vi.stubEnv("PI_CODING_AGENT_DIR", root);
+	const chain = [{ model: "anthropic/claude-sonnet-5-5" }, { model: "openai-codex/gpt-6.1-terra" }];
+	await writeFile(
+		join(root, "subscription-router.json"),
+		JSON.stringify({ profiles: { default: { chain, consumerCollectors: CONSUMER_COLLECTORS } } }),
+	);
 	vi.spyOn(Date, "now").mockReturnValue(NOW);
 	const display = { full: "Gemini", compact: "Gem", extra: "omit-display-extra" };
 	const unregister = registerCollector({
@@ -44,6 +50,7 @@ it("matches the fresh writer fixture without changing usage RPC", async ({ onTes
 		const events = new EventEmitter();
 		const { pi, handlers } = createRecordingPi({
 			overrides: {
+				registerVirtualModel: vi.fn(),
 				events: {
 					on: (name, handler) => {
 						events.on(name, handler);

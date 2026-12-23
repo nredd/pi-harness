@@ -7,6 +7,7 @@ import { AllowanceCooldown, PROVIDER_DENIED, ProviderDenialLatch } from "../src/
 import subscriptionRouter, { createSubscriptionRouter } from "../src/index.ts";
 import { isoSeconds } from "../src/router.ts";
 import { UsageService, type UsageSnapshot } from "../src/usage.ts";
+import { COLLECTING, COLLECTING_TIERS, optedIn } from "./fixtures/consumer-collectors.ts";
 
 vi.mock("../src/config.ts", async (original) => ({
 	...(await original<typeof import("../src/config.ts")>()),
@@ -21,7 +22,10 @@ const _EXHAUSTED_RESET = T0 + MINUTE;
 
 /** Exercise the registered event-bus RPC with the real cache and injected transport. */
 async function harness(startSession = true, profiles: Profile[] = [], config: ConfigResult = { ok: true, profiles }) {
-	vi.mocked(loadConfig).mockResolvedValue(config);
+	// These tests exercise readings, so every configured profile consents to the built-in collectors.
+	vi.mocked(loadConfig).mockResolvedValue(
+		config.ok ? { ...config, tierCollectors: COLLECTING_TIERS, profiles: config.profiles.map(optedIn) } : config,
+	);
 	let now = T0;
 	let elapsed = 0;
 	let fail = false;
@@ -116,7 +120,65 @@ afterEach(() => {
 	delete host[SHARED_KEY];
 });
 
+const INSPECTOR_UNAVAILABLE = "Router report unavailable: the session-kit inspector did not open";
+const REFRESH_FAILED = "Router usage refresh failed";
+
 describe("router inspector", () => {
+	it("shows one status line, never chat, when nothing claims a TUI report", async () => {
+		const h = await harness(false, [{ id: "new", name: "New", chain: [{ provider: "anthropic", id: "sonnet" }] }]);
+		const notify = vi.fn();
+		const setStatus = vi.fn();
+		const editor = vi.fn(async () => undefined);
+		const ctx = {
+			hasUI: true,
+			mode: "tui",
+			ui: {
+				notify,
+				setStatus,
+				editor,
+				theme: { fg: (_: string, text: string) => text, bold: (text: string) => text },
+			},
+			scopedModels: [],
+			modelRegistry: { find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: () => true },
+			sessionManager: SessionManager.inMemory(),
+		} as unknown as ExtensionCommandContext;
+		const get = vi.spyOn(h.usage, "get").mockResolvedValue({
+			provider: "anthropic",
+			status: "available",
+			windows: [],
+			retrievedAt: T0,
+			expiresAt: T0 + 60_000,
+		});
+		const shown = async (action: string) => {
+			setStatus.mockClear();
+			await h.status(ctx, action);
+			return setStatus.mock.calls.map(([, text]) => text);
+		};
+		for (const action of ["status", "refresh", "explain new"]) {
+			expect(await shown(action), action).toEqual([undefined, INSPECTOR_UNAVAILABLE]);
+		}
+		expect(await shown("explain nope")).toEqual([undefined, "subscription-router: unknown profile 'nope'"]);
+		get.mockRejectedValueOnce(new Error("offline\nstack line"));
+		expect(await shown("refresh")).toEqual([undefined, REFRESH_FAILED]);
+		expect(editor).toHaveBeenLastCalledWith(REFRESH_FAILED, "subscription-router: refresh failed: offline\nstack line");
+		let finish: (error: Error) => void = () => {};
+		get.mockImplementationOnce(() => new Promise((_resolve, reject) => (finish = reject)));
+		const stale = h.status(ctx, "refresh");
+		await shown("status");
+		setStatus.mockClear();
+		finish(new Error("late"));
+		await stale;
+		let resolve: (snapshot: UsageSnapshot) => void = () => {};
+		get.mockImplementationOnce(() => new Promise((done) => (resolve = done)));
+		const old = h.status(ctx, "refresh");
+		await shown("explain nope");
+		setStatus.mockClear();
+		resolve({ provider: "anthropic", status: "available", windows: [], retrievedAt: T0, expiresAt: T0 + 60_000 });
+		await old;
+		expect(setStatus).not.toHaveBeenCalled();
+		expect(notify).not.toHaveBeenCalled();
+	});
+
 	it("opens exact reports, updates refresh, and ignores superseded completions", async () => {
 		const profile: Profile = { id: "new", name: "New", chain: [{ provider: "anthropic", id: "sonnet" }] };
 		const h = await harness(false, [profile]);
@@ -231,6 +293,157 @@ describe("router inspector", () => {
 		await h.status(ctx, "refresh");
 		expect(opened).toEqual([{ title: "Router refresh" }]);
 		expect(notify).toHaveBeenCalledWith(expect.stringContaining("router/new"), "info");
+	});
+
+	it("reports status and explain mount failures outside the transcript", async () => {
+		const h = await harness(false, [{ id: "new", name: "New", chain: [{ provider: "anthropic", id: "sonnet" }] }]);
+		const setStatus = vi.fn();
+		const notify = vi.fn();
+		h.events.on("pi-harness:inspector:v1:open", (payload) => {
+			(payload as { claim: (handle: unknown) => void }).claim({
+				closed: Promise.resolve(),
+				update: vi.fn(),
+				close: vi.fn(),
+				onFailure: (cb: () => void) => cb(),
+			});
+		});
+		const ctx = {
+			hasUI: true,
+			mode: "tui",
+			ui: {
+				notify,
+				setStatus,
+				editor: vi.fn(async () => undefined),
+				theme: { fg: (_: string, text: string) => text, bold: (text: string) => text },
+			},
+			scopedModels: [],
+			modelRegistry: { getAll: () => [] },
+			sessionManager: SessionManager.inMemory(),
+		} as unknown as ExtensionCommandContext;
+		await h.status(ctx, "status");
+		await h.status(ctx, "explain new");
+		await h.status(ctx, "explain");
+		await h.status(ctx, "bogus");
+		await h.status(ctx, "refresh");
+		expect(setStatus.mock.calls.filter(([, message]) => message === INSPECTOR_UNAVAILABLE)).toHaveLength(3);
+		expect(ctx.ui.editor).toHaveBeenCalledTimes(3);
+		expect(ctx.ui.editor).toHaveBeenCalledWith(INSPECTOR_UNAVAILABLE, expect.stringContaining("FORECAST"));
+		expect(setStatus).toHaveBeenCalledWith(
+			"subscription-router-inspector",
+			"subscription-router: expected explain <profile> [--json]",
+		);
+		expect(setStatus).toHaveBeenCalledWith(
+			"subscription-router-inspector",
+			expect.stringContaining('unknown action "bogus"'),
+		);
+		expect(notify).not.toHaveBeenCalled();
+	});
+
+	it("ignores late TUI mount failures after a newer command", async () => {
+		const h = await harness(false, [{ id: "new", name: "New", chain: [{ provider: "anthropic", id: "sonnet" }] }]);
+		let fail = () => {};
+		h.events.on("pi-harness:inspector:v1:open", (payload) => {
+			(payload as { claim: (handle: unknown) => void }).claim({
+				closed: Promise.resolve(),
+				close: vi.fn(),
+				update: vi.fn(),
+				onFailure: (cb: () => void) => {
+					fail = cb;
+				},
+			});
+		});
+		const setStatus = vi.fn();
+		const ctx = {
+			hasUI: true,
+			mode: "tui",
+			ui: {
+				notify: vi.fn(),
+				setStatus,
+				theme: { fg: (_: string, text: string) => text, bold: (text: string) => text },
+			},
+			scopedModels: [],
+			modelRegistry: { getAll: () => [] },
+			sessionManager: SessionManager.inMemory(),
+		} as unknown as ExtensionCommandContext;
+		await h.status(ctx, "refresh");
+		const staleFailure = fail;
+		await h.status(ctx, "status");
+		const staleStatus = fail;
+		await h.status(ctx, "explain new");
+		setStatus.mockClear();
+		staleFailure();
+		staleStatus();
+		expect(setStatus).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["failure before successful fetch", true, false],
+		["failure after successful fetch", false, false],
+		["failure before failed fetch", true, true],
+		["failure after failed fetch", false, true],
+	])("keeps TUI refresh %s out of chat", async (_label, mountFirst, fetchFails) => {
+		const profile: Profile = { id: "new", name: "New", chain: [{ provider: "anthropic", id: "sonnet" }] };
+		const h = await harness(false, [profile]);
+		const notify = vi.fn();
+		const setStatus = vi.fn();
+		const update = vi.fn();
+		let failMount = () => {};
+		h.events.on("pi-harness:inspector:v1:open", (payload) => {
+			(payload as { claim: (handle: unknown) => void }).claim({
+				closed: Promise.resolve(),
+				close: vi.fn(),
+				update,
+				onFailure: (cb: () => void) => {
+					failMount = cb;
+				},
+			});
+		});
+		const ctx = {
+			hasUI: true,
+			mode: "tui",
+			ui: {
+				notify,
+				setStatus,
+				editor: vi.fn(async () => undefined),
+				theme: { fg: (_: string, text: string) => text, bold: (text: string) => text },
+			},
+			scopedModels: [],
+			modelRegistry: { getAll: () => [] },
+			sessionManager: SessionManager.inMemory(),
+		} as unknown as ExtensionCommandContext;
+		let resolveUsage!: (value: {
+			provider: string;
+			status: "available";
+			windows: [];
+			retrievedAt: number;
+			expiresAt: number;
+		}) => void;
+		let rejectUsage!: (error: Error) => void;
+		vi.spyOn(h.usage, "get").mockImplementation(
+			() =>
+				new Promise((resolve, reject) => {
+					resolveUsage = resolve;
+					rejectUsage = reject;
+				}),
+		);
+		const pending = h.status(ctx, "refresh");
+		if (mountFirst) failMount();
+		if (fetchFails) rejectUsage(new Error("boom"));
+		else
+			resolveUsage({
+				provider: "anthropic",
+				status: "available",
+				windows: [],
+				retrievedAt: T0,
+				expiresAt: T0 + 60_000,
+			});
+		await pending;
+		if (!mountFirst) failMount();
+		expect(notify).not.toHaveBeenCalled();
+		expect(setStatus).toHaveBeenLastCalledWith(
+			"subscription-router-inspector",
+			fetchFails ? REFRESH_FAILED : INSPECTOR_UNAVAILABLE,
+		);
 	});
 
 	it("delivers final refresh result via notify when the claimed inspector fails to mount while fetch is pending", async () => {
@@ -529,7 +742,7 @@ describe("router usage RPC", () => {
 	});
 
 	it("stops collector reads on denial and resumes only after an explicit reset", async () => {
-		const h = await harness();
+		const h = await harness(true, [COLLECTING]);
 		const notify = vi.fn();
 		const ctx = { scopedModels: [], ui: { notify } } as unknown as ExtensionCommandContext;
 		const message = {
@@ -971,9 +1184,10 @@ describe("router usage RPC", () => {
 		}
 	});
 	it("keeps omitted refresh cached-only, including expired snapshots", async () => {
-		const h = await harness();
-		expect((await h.rpc()).data).toEqual({ snapshots: [] });
-		expect(h.fetch).not.toHaveBeenCalled();
+		const cold = await harness(false, [COLLECTING]);
+		expect((await cold.rpc()).data).toEqual({ snapshots: [] });
+		expect(cold.fetch).not.toHaveBeenCalled();
+		const h = await harness(true, [COLLECTING]);
 		await h.rpc({ refresh: true });
 		h.advance(6 * MINUTE);
 		expect((await h.rpc()).data.snapshots.map((s) => s.status)).toEqual(["stale", "stale"]);
@@ -981,7 +1195,7 @@ describe("router usage RPC", () => {
 	});
 
 	it("refreshes both providers through the normal five-minute cache", async () => {
-		const h = await harness();
+		const h = await harness(true, [COLLECTING]);
 		const result = await h.rpc({ refresh: true });
 		expect(result.success).toBe(true);
 		expect(result.data.snapshots.map((s) => s.provider)).toEqual(["anthropic", "openai-codex"]);
@@ -1001,14 +1215,14 @@ describe("router usage RPC", () => {
 	});
 
 	it("deduplicates concurrent footer refreshes", async () => {
-		const h = await harness();
+		const h = await harness(true, [COLLECTING]);
 		const results = await Promise.all([h.rpc({ refresh: true }), h.rpc({ refresh: true })]);
 		expect(results[0]).toEqual(results[1]);
 		expect(h.fetch).toHaveBeenCalledTimes(2);
 	});
 
 	it("retains stale figures and honors failure backoff", async () => {
-		const h = await harness();
+		const h = await harness(true, [COLLECTING]);
 		const initial = await h.rpc({ refresh: true });
 		h.advance(5 * MINUTE);
 		h.fail();
@@ -1026,13 +1240,16 @@ describe("router usage RPC", () => {
 		const cold = await harness(false);
 		expect((await cold.rpc({ refresh: true })).data.snapshots).toEqual([]);
 		expect(cold.fetch).not.toHaveBeenCalled();
-		const h = await harness();
+		const h = await harness(true, [COLLECTING]);
+		await h.rpc({ refresh: true });
+		h.advance(6 * MINUTE);
 		await h.rpc({ refresh: "true" });
-		expect(h.fetch).not.toHaveBeenCalled();
+		// Only the session warm-up read; the expired readings are not refreshed.
+		expect(h.fetch).toHaveBeenCalledTimes(2);
 	});
 
 	it("returns RPC errors without leaving callers waiting", async () => {
-		const h = await harness();
+		const h = await harness(true, [COLLECTING]);
 		vi.spyOn(h.usage, "get").mockRejectedValue(new Error("collector failed"));
 		expect(await h.rpc({ refresh: true })).toMatchObject({ success: false, error: "collector failed" });
 	});
@@ -1128,7 +1345,7 @@ describe("router usage RPC", () => {
 
 		// A cached block with no resetAt omits waitMs.
 		vi.setSystemTime(T0);
-		const noReset = await harness(true, []);
+		const noReset = await harness(true, [COLLECTING]);
 		noReset.fetch.mockResolvedValue(new Response(JSON.stringify({ five_hour: { utilization: 100 } })));
 		await noReset.usage.get(ctx, "anthropic");
 		expect((await noReset.admit({ model: "anthropic/sonnet" })).data).toEqual({
@@ -1218,7 +1435,7 @@ describe("router usage RPC", () => {
 	});
 
 	it("returns a non-Error rejection as its string form", async () => {
-		const h = await harness();
+		const h = await harness(true, [COLLECTING]);
 		vi.spyOn(h.usage, "get").mockRejectedValue("collector down");
 		expect(await h.rpc({ refresh: true })).toMatchObject({ success: false, error: "collector down" });
 	});
@@ -1238,8 +1455,7 @@ describe("router usage RPC", () => {
 		expect(await empty.tool({}, { scopedModels: [], ui: { notify } } as unknown as ExtensionContext)).toBe(
 			"No subscription providers in use.",
 		);
-		const profile: Profile = { id: "default", name: "Default", chain: [{ provider: "anthropic", id: "sonnet" }] };
-		const h = await harness(true, [profile]);
+		const h = await harness(true, [COLLECTING]);
 		const ctx = {
 			scopedModels: [{ model: { provider: "openai-codex" } }],
 			ui: { notify },

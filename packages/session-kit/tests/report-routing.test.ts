@@ -13,17 +13,30 @@ describe("report fallback routing", () => {
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		const pi = { events: { emit: vi.fn() }, sendMessage } as unknown as ExtensionAPI;
 		const ctx = { mode, hasUI: false, ui: { notify } } as unknown as ExtensionContext;
-		report(pi, ctx, "title", "body", "info", undefined, "example");
+		report(pi, ctx, "title", "body", "info", { headless: "stderr" });
 		report(pi, ctx, "title", "usage", "warning");
-		if (mode === "print") expect(stdout).toHaveBeenCalledWith("body\n");
-		else if (mode === "json")
-			expect(sendMessage).toHaveBeenCalledWith(
-				{ customType: "example", content: "body", display: true },
-				{ triggerTurn: false },
-			);
-		else expect(notify).toHaveBeenCalledWith("body", "info");
+		if (mode !== "print" && mode !== "json") expect(notify).toHaveBeenCalledWith("body", "info");
 		expect(notify).toHaveBeenCalledWith("usage", "warning");
-		expect(stderr).not.toHaveBeenCalled();
+		expect(sendMessage).not.toHaveBeenCalled();
+		expect(stdout).not.toHaveBeenCalled();
+		expect(stderr.mock.calls).toEqual(mode === "print" || mode === "json" ? [["body\n"]] : []);
+	});
+
+	it.each(["tui", "rpc"])("routes an unclaimed multiline report in %s", (mode) => {
+		const notify = vi.fn();
+		const editor = vi.fn(async () => {
+			throw new Error("stale UI");
+		});
+		const pi = { events: { emit: vi.fn() } } as unknown as ExtensionAPI;
+		const ctx = { mode, hasUI: true, ui: { notify, editor } } as unknown as ExtensionContext;
+		report(pi, ctx, "title", "first\nsecond", "warning");
+		if (mode === "tui") {
+			expect(editor).toHaveBeenCalledExactlyOnceWith("title (inspector unavailable)", "first\nsecond");
+			expect(notify).not.toHaveBeenCalled();
+		} else {
+			expect(notify).toHaveBeenCalledExactlyOnceWith("first\nsecond", "warning");
+			expect(editor).not.toHaveBeenCalled();
+		}
 	});
 
 	it("routes print errors and warnings to stderr and preserves ordered fallback notices", () => {
@@ -32,12 +45,14 @@ describe("report fallback routing", () => {
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		const pi = { events: { emit: vi.fn() } } as unknown as ExtensionAPI;
 		const ctx = { mode: "print", hasUI: false, ui: { notify } } as unknown as ExtensionContext;
-		report(pi, ctx, "title", "error", "error", undefined, "example");
-		report(pi, ctx, "title", "warn", "warning", undefined, "example");
-		report(pi, ctx, "title", "combined", "warning", [
-			["first", "warning"],
-			["second", "info"],
-		]);
+		report(pi, ctx, "title", "error", "error", { headless: "stderr" });
+		report(pi, ctx, "title", "warn", "warning", { headless: "stderr" });
+		report(pi, ctx, "title", "combined", "warning", {
+			fallback: [
+				["first", "warning"],
+				["second", "info"],
+			],
+		});
 		expect(stderr.mock.calls).toEqual([["error\n"], ["warn\n"]]);
 		expect(stdout).not.toHaveBeenCalled();
 		expect(notify.mock.calls).toEqual([

@@ -20,6 +20,7 @@ import type { Profile, ProviderConfig } from "../../src/config.ts";
 import { AllowanceCooldown } from "../../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../../src/index.ts";
 import { VirtualUsageLedger, type VirtualUsagePersisted, type VirtualUsageStore } from "../../src/virtual-usage.ts";
+import { CONSUMER_COLLECTORS } from "./consumer-collectors.ts";
 import { CachedUsage, Clock } from "./router.ts";
 
 const MINUTE_MS = 60_000;
@@ -268,6 +269,22 @@ export function hiddenLimitPeer(
 	return start({ clock, hidden: first.hidden, file: first.file }, strategy);
 }
 
+/** Request the footer reading, rejecting and unsubscribing if no reply arrives. */
+export function usageReply(bus: ReturnType<typeof createRecordingPi>["bus"]): Promise<unknown> {
+	return new Promise((resolve, reject) => {
+		const timeout = setTimeout(() => {
+			off();
+			reject(new Error("router did not answer router:rpc:usage"));
+		}, 1_000);
+		const off = bus.on("router:rpc:usage:reply:hidden", (reply) => {
+			clearTimeout(timeout);
+			off();
+			resolve((reply as { data: unknown }).data);
+		});
+		bus.emit("router:rpc:usage", { requestId: "hidden", version: 2 });
+	});
+}
+
 async function start(
 	{ clock, hidden, file }: HiddenWorld,
 	strategy: Profile["strategy"] | Profile["policy"],
@@ -299,6 +316,7 @@ async function start(
 					name: "Hidden limit",
 					...(typeof strategy === "object" ? { policy: strategy } : { strategy }),
 					chain: members,
+					consumerCollectors: CONSUMER_COLLECTORS,
 				},
 			],
 		},
@@ -365,14 +383,7 @@ async function start(
 		/** `/router reset`: its notice. */
 		reset: (): Promise<string> => command("reset"),
 		/** The `router:rpc:usage` reply the preset footer polls. */
-		usageReply: (): Promise<unknown> =>
-			new Promise((resolve) => {
-				const off = bus.on("router:rpc:usage:reply:hidden", (reply) => {
-					off();
-					resolve((reply as { data: unknown }).data);
-				});
-				bus.emit("router:rpc:usage", { requestId: "hidden", version: 2 });
-			}),
+		usageReply: (): Promise<unknown> => usageReply(bus),
 		/** An answer of the subscription with `tokens` billable tokens, reported without asking the hidden limit. */
 		answered: (tokens: number): Promise<void> =>
 			report({ usage: { ...fauxAssistantMessage("ok").usage, input: tokens } }),

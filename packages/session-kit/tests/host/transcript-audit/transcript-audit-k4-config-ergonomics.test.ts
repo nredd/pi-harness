@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { toolCall } from "@nredd/pi-test-lib/faux";
@@ -286,7 +286,7 @@ test("ergonomics overlay scrolling (j/k/PageDown/PageUp) and handoff edit/offlin
 		host.input("\x1b"); // Esc dismiss
 		await btwCmd;
 
-		// 2. /handoff with offline fallback (synthesis error) + edit key ('e') + pre-turn durability + pending steps
+		// 2. /handoff with offline fallback (synthesis error) + edit key ('e') + pre-turn durability + pending steps (#1939)
 		host.harness.setResponses([fauxAssistantMessage("seed-turn-answer")]);
 		await host.submit("seed-turn-question");
 		host.harness.setResponses([
@@ -322,8 +322,8 @@ test("ergonomics overlay scrolling (j/k/PageDown/PageUp) and handoff edit/offlin
 		await host.settle();
 
 		const newFile = host.harness.session.sessionManager.getSessionFile() as string;
-		// Pre-turn durability finding: new session file is NOT written until the next turn!
-		expect(existsSync(newFile)).toBe(false);
+		// The seeded session is on disk before its first turn.
+		expect(readFileSync(newFile, "utf8")).toContain("EDITED_BY_USER_LINE");
 
 		let nextReq = "";
 		host.harness.setResponses([
@@ -333,7 +333,6 @@ test("ergonomics overlay scrolling (j/k/PageDown/PageUp) and handoff edit/offlin
 			},
 		]);
 		await host.submit("post-handoff-turn");
-		expect(existsSync(newFile)).toBe(true);
 		const newLog = readFileSync(newFile, "utf8");
 		expect(newLog).toContain("session-kit:handoff");
 		expect(newLog).toContain("EDITED_BY_USER_LINE");
@@ -427,6 +426,7 @@ test("report.ts (formerly output.ts) routes /diff across TUI inspector, TUI noti
 		]);
 		await tuiHost.submit("after-diff-q");
 		expect(readFileSync(tuiManager.getSessionFile() as string, "utf8")).not.toContain("/diff:");
+		expect(req).not.toBe("");
 		expect(req).not.toContain("/diff:");
 	} finally {
 		await tuiHost.dispose();
@@ -454,12 +454,13 @@ test("report.ts (formerly output.ts) routes /diff across TUI inspector, TUI noti
 		]);
 		await printHarness.session.prompt("after-print-q");
 		expect(readFileSync(printManager.getSessionFile() as string, "utf8")).not.toContain("session-kit:diff");
+		expect(req).not.toBe("");
 		expect(req).not.toContain("/diff:");
 	} finally {
 		printHarness.cleanup();
 	}
 
-	// 3. JSON mode -> sends displayed custom_message, persisted & enters next request
+	// 3. JSON mode -> writes to stderr, absent from session & next request
 	const jsonRoot = makeTestTempDir("transcript-k4-more-report-json-", onTestFinished);
 	const jsonManager = SessionManager.create(jsonRoot, join(jsonRoot, "sessions"));
 	const jsonHarness = await createHarness({
@@ -470,7 +471,8 @@ test("report.ts (formerly output.ts) routes /diff across TUI inspector, TUI noti
 	try {
 		const res = await runPrintCapture(jsonHarness, "json", "/diff");
 		expect(res.exitCode).toBe(0);
-		expect(res.stdout).toContain("session-kit:diff");
+		expect(res.stderr).toContain("/diff:");
+		expect(res.stdout).not.toContain("session-kit:diff");
 		let req = "";
 		jsonHarness.setResponses([
 			(ctx) => {
@@ -479,8 +481,9 @@ test("report.ts (formerly output.ts) routes /diff across TUI inspector, TUI noti
 			},
 		]);
 		await jsonHarness.session.prompt("after-json-q");
-		expect(readFileSync(jsonManager.getSessionFile() as string, "utf8")).toContain("session-kit:diff");
-		expect(req).toContain("/diff:");
+		expect(readFileSync(jsonManager.getSessionFile() as string, "utf8")).not.toContain("session-kit:diff");
+		expect(req).not.toBe("");
+		expect(req).not.toContain("/diff:");
 	} finally {
 		jsonHarness.cleanup();
 	}

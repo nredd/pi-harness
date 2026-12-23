@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { outcomes, settled, text, toolCall, toolCalls } from "@nredd/pi-test-lib/faux";
 import { createHarness, createTestUiContext, type Harness } from "@nredd/pi-test-lib/harness";
+import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
 import { afterEach, expect, it, vi } from "vitest";
 import planMode from "../../../plan-mode/src/plan-mode.ts";
 import { AgentManager } from "../../src/agent-manager.ts";
@@ -59,18 +60,42 @@ async function observeCommands(h: Pick<Harness, "session">) {
 	};
 }
 
-it("makes explicit parent inspection visible with no UI and no inference", async () => {
+it.each(["text", "json"] as const)("%s mode reports only to stderr, not the session or next request", async (mode) => {
+	fixture = new ScenarioSession({ outputTranscript: false });
+	const h = await fixture.start();
+	const run = await runStockPrint(h, { mode, messages: ["/agents roster", "/agents audit"] });
+	expect(run.exitCode).toBe(0);
+	for (const marker of ['"agents":', '"orchestrator"', '"events":', '"truncated"']) {
+		expect(run.stderr).toContain(marker);
+		expect(run.stdout).not.toContain(marker);
+	}
+	expect(h.session.messages).toEqual([]);
+	let request = "";
+	h.setResponses([
+		(context) => {
+			request = JSON.stringify(context.messages);
+			return answer("after report");
+		},
+	]);
+	await h.session.prompt("synthetic question");
+	expect(request).toContain("synthetic question");
+	expect(request).not.toContain("orchestrator");
+	expect(request).not.toContain("roster.read");
+});
+
+it("makes explicit parent inspection visible with no UI, no session message and no inference", async () => {
 	fixture = new ScenarioSession({ outputTranscript: false });
 	const h = await fixture.start();
 	h.setResponses([answer("UNUSED headless sentinel")]);
+	const out = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 	await h.session.prompt("/agents roster");
-	const snapshot = h.session.messages.find((m) => m.role === "custom" && m.customType === "subagents-roster");
-	expect(JSON.parse(text(snapshot)).agents).toMatchObject([{ type: "orchestrator", handle: "parent" }]);
+	expect(JSON.parse(String(out.mock.lastCall?.[0])).agents).toMatchObject([{ type: "orchestrator", handle: "parent" }]);
 	await h.session.prompt("/agents audit");
-	const audit = h.session.messages.filter((m) => m.role === "custom" && m.customType === "subagents-roster").at(-1);
-	expect(JSON.parse(text(audit)).events).toMatchObject([{ kind: "roster.read", data: { count: 1 } }]);
+	expect(JSON.parse(String(out.mock.lastCall?.[0])).events).toMatchObject([
+		{ kind: "roster.read", data: { count: 1 } },
+	]);
+	expect(h.session.messages).toEqual([]);
 	expect(h.getPendingResponseCount()).toBe(1);
-	expect(h.session.messages.some((m) => m.role === "assistant")).toBe(false);
 });
 
 it("shows running and queued authorized siblings, then settled status, without fetching their results", async () => {

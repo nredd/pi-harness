@@ -50,6 +50,13 @@ destination before switching the launcher.
 make -s -C "$candidate" harness-config AGENT_DIR="$agent" PLAN_ACCESS="$access_file" LINK="$current"
 ```
 
+After applying the preset, `harness-config` atomically refreshes `~/.local/lib/pi-stats-export.mjs`
+from the checkout if a regular exporter file or private schedule config already exists. If the build is missing
+or the copy fails, it warns and keeps the old exporter. It never changes launchd or systemd jobs.
+On a fresh machine, create `~/.local/lib/` and copy `packages/session-kit/dist/pi-stats-export.mjs` there.
+Then run `CHEZMOI_SOURCE_DIR=/path/to/source node ~/.local/lib/pi-stats-export.mjs schedule install`.
+`make -n harness-config` makes no changes.
+
 On WSL2 with Windows host control enabled, dotfiles can first provision and pin the Windows
 helper through `packages/computer-use`, then pass the resulting descriptor to `harness-config`:
 
@@ -92,6 +99,9 @@ instead of the one-row default; the footer reads it directly, so `/reload` is en
   Set `piHarness.router` to `false` to disable routing. Removing that preference restores
   automatic routing. A nonempty `profiles` map replaces the automatic set unless
   `auto` is true, in which case it overrides individual tiers.
+- Reading Claude or ChatGPT subscription quota is off by default. To balance on it, opt in with
+  `{"piHarness":{"router":{"auto":true,"profiles":{"default":{"consumerCollectors":["anthropic","openai-codex"]}}}}}`,
+  after reading [what the collectors do](packages/subscription-router/README.md#consumer-subscription-collectors).
 - On the first install over the old five profiles, only exact matches to generated
   profiles and their model list are retired. Edited or additional routes move into
   `piHarness.router`. A customized `enabledModels` list stays in place.
@@ -147,6 +157,8 @@ override the installed settings schema and optional private manifest.
 ## Development
 
 Use the same commands on macOS arm64, Linux x64 and Linux arm64, including arm64 WSL2. Use the Node and Bun versions from `engines` and npm from `packageManager` in [package.json](package.json). Use the uv version from `[tool.uv]` in [pyproject.toml](pyproject.toml). uv selects Python and installs the pinned test, lint and type tools. The local uv lock is generated and ignored.
+
+If a host package manager installs newer versions, check `command -v node npm bun uv` and each tool's `--version`. Put the pinned binaries first on `PATH` before running Make; you don't need to replace the host installations. uv refuses a version that doesn't match `required-version`, while npm can warn about an engine mismatch and continue.
 
 Install Git, Make, tar, ripgrep, fd, prek, actionlint, ShellCheck, Rust with rustfmt and Clippy, and cargo-nextest. The macOS desktop helper uses the Swift and macOS SDK tools from Xcode. Linux x64 coverage also needs llvm-tools-preview and cargo-llvm-cov. The Linux desktop scenario runs in CI with Xvfb, D-Bus, AT-SPI and XFCE. It never drives a developer's desktop as part of `make check`.
 

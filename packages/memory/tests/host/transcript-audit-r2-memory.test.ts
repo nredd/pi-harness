@@ -157,6 +157,10 @@ for (const [line, expected] of COMMANDS) {
 		const session = probe.session();
 		expect(session).not.toMatch(expected);
 		// next request does not carry the command output
+		if (probe.flat().includes("(inspector unavailable)")) {
+			probe.host.input("\x1b");
+			await probe.host.settle();
+		}
 		await probe.host.submit("follow-up");
 		expect(probe.requests.join("")).not.toMatch(expected);
 		expect(probe.requests.join("")).not.toContain("/memory");

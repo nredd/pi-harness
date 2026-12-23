@@ -6,19 +6,26 @@ import { type InspectorHandle, openInspector } from "./inspector-client.ts";
 /** Severity level used for notification and headless stream routing. */
 export type Level = "info" | "warning" | "error";
 
+/** Optional delivery of a {@link report} when no inspector claims it. */
+export interface ReportOptions {
+	/** Per-line `[message, level]` notifications replacing the single body notification when using the notice sink. */
+	fallback?: readonly (readonly [string, Level])[];
+	/** Use the notice sink for diagnostics that should not open a fallback editor. */
+	tuiFallback?: "notify";
+	/** Print and JSON delivery without a UI. Default `notify`, which stock Pi drops there; `stderr` writes the body. */
+	headless?: "notify" | "stderr";
+}
+
 function deliverFallback(
-	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	body: string,
 	level: Level,
-	fallback?: readonly (readonly [string, Level])[],
-	customType?: string,
+	{ fallback, headless = "notify" }: ReportOptions,
 ): void {
 	const mode = (ctx as { mode?: string }).mode;
-	if (customType && mode === "print") {
-		(level === "info" ? process.stdout : process.stderr).write(`${body}\n`);
-	} else if (customType && mode === "json") {
-		pi.sendMessage({ customType, content: body, display: true }, { triggerTurn: false });
+	// An SDK host may bind a UI while keeping print mode; its notifications are visible.
+	if (headless === "stderr" && (mode === "print" || mode === "json") && !ctx.hasUI) {
+		process.stderr.write(`${body}\n`);
 	} else {
 		for (const [line, lineLevel] of fallback ?? [[body, level]]) ctx.ui.notify(line, lineLevel);
 	}
@@ -33,16 +40,30 @@ function deliverDiagnosticFallback(ctx: ExtensionContext, body: string, level: L
 }
 
 /**
- * Open an inspector when claimed. Reports with a custom type retain the `say` print/JSON routing;
- * reports without one retain notify-only routing, including silent headless usage warnings.
+ * {@link reportDiagnostic} without the inspector, for a context whose `pi` is stale, such as the
+ * one a session replacement leaves behind. Never throws.
  *
- * @param pi - Extension API used to emit inspector events or JSON-mode messages.
+ * @param ctx - Active extension context supplying the session mode and UI notification sink.
+ * @param body - Diagnostic text shown in the notification or written to stderr.
+ * @param level - Severity level passed to `ctx.ui.notify`.
+ */
+export function notifyDiagnostic(ctx: ExtensionContext, body: string, level: Level): void {
+	const mode = (ctx as { mode?: string }).mode;
+	if (mode === "print" || mode === "json") process.stderr.write(`${body}\n`);
+	else deliverDiagnosticFallback(ctx, body, level);
+}
+
+/**
+ * Open an inspector when claimed, otherwise use Pi's editor for multiline TUI reports.
+ * Other reports keep the existing notice delivery. Never sends a session message.
+ * With `headless: "stderr"`, print and JSON modes write the body to stderr; by default they stay silent.
+ *
+ * @param pi - Extension API used to emit inspector events.
  * @param ctx - Active extension context supplying the session mode and UI notification sink.
  * @param title - Short heading displayed in the inspector header.
  * @param body - Report body shown in the inspector or fallback sink.
- * @param level - Severity level for fallback notifications and print-mode stdout/stderr selection.
- * @param fallback - Optional per-line `[message, level]` overrides used when falling back to `ctx.ui.notify`.
- * @param customType - Optional custom message type enabling `print`/`json` headless routing instead of notify-only fallback.
+ * @param level - Severity level for fallback notifications.
+ * @param options - Fallback lines and headless delivery.
  * @returns The claimed {@link InspectorHandle} when an interactive inspector opened, or `undefined` when routed via fallback.
  */
 export function report(
@@ -51,16 +72,21 @@ export function report(
 	title: string,
 	body: string,
 	level: Level = "info",
-	fallback?: readonly (readonly [string, Level])[],
-	customType?: string,
+	options: ReportOptions = {},
 ): InspectorHandle | undefined {
+	const fallback = () => {
+		if (ctx.mode === "tui" && ctx.hasUI && body.includes("\n") && options.tuiFallback !== "notify") {
+			void ctx.ui.editor(`${title} (inspector unavailable)`, body).catch(() => {
+				// The UI may have closed after the inspector failed.
+			});
+			return;
+		}
+		deliverFallback(ctx, body, level, options);
+	};
 	const handle = openInspector(pi, ctx, { title, body });
-	if (handle) {
-		handle.onFailure?.(() => deliverFallback(pi, ctx, body, level, fallback, customType));
-		return handle;
-	}
-	deliverFallback(pi, ctx, body, level, fallback, customType);
-	return undefined;
+	if (handle) handle.onFailure?.(fallback);
+	else fallback();
+	return handle;
 }
 
 /**
@@ -85,7 +111,7 @@ export function reportDiagnostic(
 	try {
 		const mode = (ctx as { mode?: string }).mode;
 		if (mode === "print" || mode === "json") {
-			process.stderr.write(`${body}\n`);
+			notifyDiagnostic(ctx, body, level);
 			return undefined;
 		}
 		const handle = openInspector(pi, ctx, { title, body });
