@@ -443,12 +443,8 @@ fn handle_focus_window(args: &Value) -> Result<Value, ProtocolError> {
     };
     with_physical_input(|| {
         // Checked after the lease wait: never raise a replacement reusing the HWND.
-        window::ensure_instance(
-            hwnd,
-            instance,
-            windows_bridge::desktop::validated_bounds(hwnd, Some(instance.pid)),
-        )?;
-        window::focus_window(&store, &wref)
+        window::validated_instance_bounds(hwnd, instance)?;
+        window::focus_window(&store, &wref, instance)
     })
 }
 
@@ -534,13 +530,9 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
         .to_owned();
     let root_hwnd = root.get("windowId").and_then(Value::as_i64).unwrap_or(0) as isize;
     // A closed or replaced window reports root_stale, not the desktop refusal.
-    let live_frame = window::ensure_instance(
-        root_hwnd,
-        instance,
-        windows_bridge::desktop::validated_bounds(root_hwnd, Some(instance.pid)),
-    )?;
+    let live_frame = window::validated_instance_bounds(root_hwnd, instance)?;
     #[cfg(windows)]
-    input::admit_target(root_hwnd)?;
+    input::admit_target(root_hwnd, instance)?;
     let kind = root.get("kind").and_then(Value::as_str).unwrap_or("window");
     let is_outline_only = kind == "menu" || !include_image;
     #[cfg(not(windows))]
@@ -585,29 +577,22 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
     let mut image_h = fh;
 
     let capture_started = Instant::now();
+    let mut capture_raised = false;
     if !is_outline_only {
         let wref = windows_bridge::refs::WindowRef::parse(&root_ref)
             .ok_or_else(|| invalid(format!("Invalid root ref '{root_ref}'")))?;
-        let shot = with_physical_input(|| {
-            // Rechecked after the lease wait, since capture may restore or raise the
-            // window, and after capture, so no image of a replacement is returned.
-            window::ensure_instance(
-                root_hwnd,
+        let (shot, raised) = with_physical_input(|| {
+            // Rechecked after the lease wait, before foreground capture may restore or raise.
+            window::validated_instance_bounds(root_hwnd, instance)?;
+            capture::screenshot(
+                &mut store,
+                &wref,
+                scope_ref.is_none(),
+                max_dimension,
                 instance,
-                windows_bridge::desktop::validated_bounds(root_hwnd, Some(instance.pid)),
-            )?;
-            window::ensure_instance(
-                root_hwnd,
-                instance,
-                capture::screenshot(
-                    &mut store,
-                    &wref,
-                    scope_ref.is_none(),
-                    max_dimension,
-                    instance.pid,
-                ),
             )
         })?;
+        capture_raised = raised;
         if let Some(capture) = shot.get("capture") {
             fx = number_at(capture, "x", fx);
             fy = number_at(capture, "y", fy);
@@ -632,91 +617,91 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
         {
             if let Some(wref) = windows_bridge::refs::WindowRef::parse(&root_ref) {
                 if let Some(native) = store.get_window(&wref) {
-                    elements = window::ensure_instance(
-                        root_hwnd,
-                        instance,
-                        windows_bridge::uia::live_elements(native.raw())
-                            .map_err(stale_ref_from_uia),
-                    )?;
+                    elements = windows_bridge::uia::live_elements_owned(native.raw(), instance)
+                        .map_err(stale_ref_from_uia)?;
                 }
             }
         }
     }
 
     let capture_ms = capture_started.elapsed().as_millis() as u64;
-    let mut base_look = None;
-    if let Some(scope_ref) = scope_ref.as_deref() {
-        let (owning_look, scope) =
-            look_record_for_element(scope_ref, base_look_id).ok_or_else(|| {
-                ProtocolError::new(
-                    "Scope ref is stale or outside the target root",
-                    ErrorCode::StaleRef,
+    let (look_id, outline, describe_ms) =
+        windows_bridge::guard::observe_capture(capture_raised, || {
+            let mut base_look = None;
+            if let Some(scope_ref) = scope_ref.as_deref() {
+                let (owning_look, scope) = look_record_for_element(scope_ref, base_look_id)
+                    .ok_or_else(|| {
+                        ProtocolError::new(
+                            "Scope ref is stale or outside the target root",
+                            ErrorCode::StaleRef,
+                        )
+                    })?;
+                if scope.hwnd != root_hwnd || owning_look.instance != instance {
+                    return Err(ProtocolError::new(
+                        "Scope ref is stale or outside the target root",
+                        ErrorCode::StaleRef,
+                    ));
+                }
+                elements = windows_bridge::uia::extract_elements_from(
+                    &mut store,
+                    scope.hwnd,
+                    instance,
+                    &scope.runtime_id,
+                    &scope.automation_id,
                 )
-            })?;
-        if scope.hwnd != root_hwnd || owning_look.instance != instance {
-            return Err(ProtocolError::new(
-                "Scope ref is stale or outside the target root",
-                ErrorCode::StaleRef,
-            ));
-        }
-        elements = windows_bridge::uia::extract_elements_from(
-            &mut store,
-            scope.hwnd,
-            instance,
-            &scope.runtime_id,
-            &scope.automation_id,
-        )
-        .map_err(stale_ref_from_uia)?;
-        base_look = Some(owning_look);
-    }
-    // Discard elements captured across a replacement of the observed instance.
-    window::ensure_instance(root_hwnd, instance, Ok(()))?;
+                .map_err(stale_ref_from_uia)?;
+                base_look = Some(owning_look);
+            }
+            // Discard elements captured across a replacement of the observed instance.
+            window::ensure_instance(root_hwnd, instance, Ok(()))?;
 
-    let look_id = fresh_look_id()?;
-    let describe_started = Instant::now();
-    let (mut outline, mut element_records) = outline_from_elements(
-        scope_ref.as_deref().unwrap_or(&root_ref),
-        &look_id,
-        kind,
-        &root,
-        &elements,
-        fx,
-        fy,
-        image_w,
-        image_h,
-        fw,
-        fh,
-    )?;
-    if let Some(scope_ref) = scope_ref.as_deref() {
-        outline = scoped_outline_root(outline, scope_ref);
-    }
-    if let Some(base) = base_look.as_ref() {
-        element_records.extend(base.elements.clone());
-    }
-    let describe_ms = describe_started.elapsed().as_millis() as u64;
-    let record = LookRecord {
-        pid: root.get("pid").and_then(Value::as_u64).unwrap_or(0),
-        hwnd: root_hwnd,
-        instance,
-        frame_x: base_look.as_ref().map(|look| look.frame_x).unwrap_or(fx),
-        frame_y: base_look.as_ref().map(|look| look.frame_y).unwrap_or(fy),
-        frame_w: base_look.as_ref().map(|look| look.frame_w).unwrap_or(fw),
-        frame_h: base_look.as_ref().map(|look| look.frame_h).unwrap_or(fh),
-        image_w: base_look
-            .as_ref()
-            .map(|look| look.image_w)
-            .unwrap_or(image_w),
-        image_h: base_look
-            .as_ref()
-            .map(|look| look.image_h)
-            .unwrap_or(image_h),
-        has_image: base_look
-            .as_ref()
-            .map(|look| look.has_image)
-            .unwrap_or_else(|| image_payload.is_some()),
-        elements: element_records,
-    };
-    store_look_record(look_id.clone(), record)?;
+            let look_id = fresh_look_id()?;
+            let describe_started = Instant::now();
+            let (mut outline, mut element_records) = outline_from_elements(
+                scope_ref.as_deref().unwrap_or(&root_ref),
+                &look_id,
+                kind,
+                &root,
+                &elements,
+                fx,
+                fy,
+                image_w,
+                image_h,
+                fw,
+                fh,
+            )?;
+            if let Some(scope_ref) = scope_ref.as_deref() {
+                outline = scoped_outline_root(outline, scope_ref);
+            }
+            if let Some(base) = base_look.as_ref() {
+                element_records.extend(base.elements.clone());
+            }
+            let describe_ms = describe_started.elapsed().as_millis() as u64;
+            let record = LookRecord {
+                pid: root.get("pid").and_then(Value::as_u64).unwrap_or(0),
+                hwnd: root_hwnd,
+                instance,
+                frame_x: base_look.as_ref().map(|look| look.frame_x).unwrap_or(fx),
+                frame_y: base_look.as_ref().map(|look| look.frame_y).unwrap_or(fy),
+                frame_w: base_look.as_ref().map(|look| look.frame_w).unwrap_or(fw),
+                frame_h: base_look.as_ref().map(|look| look.frame_h).unwrap_or(fh),
+                image_w: base_look
+                    .as_ref()
+                    .map(|look| look.image_w)
+                    .unwrap_or(image_w),
+                image_h: base_look
+                    .as_ref()
+                    .map(|look| look.image_h)
+                    .unwrap_or(image_h),
+                has_image: base_look
+                    .as_ref()
+                    .map(|look| look.has_image)
+                    .unwrap_or_else(|| image_payload.is_some()),
+                elements: element_records,
+            };
+            store_look_record(look_id.clone(), record)?;
+            Ok((look_id, outline, describe_ms))
+        })?;
 
     let mut response = json!({
         "lookId": look_id,
@@ -1040,11 +1025,7 @@ fn handle_act(args: &Value) -> Result<Value, ProtocolError> {
     }
     parsed.pid = Some(record.pid);
     // A closed or replaced window reports root_stale, not the desktop refusal.
-    window::ensure_instance(
-        record.hwnd,
-        record.instance,
-        windows_bridge::desktop::validated_bounds(record.hwnd, Some(record.pid)),
-    )?;
+    window::validated_instance_bounds(record.hwnd, record.instance)?;
     let target_pid = parsed
         .pid
         .or((record.pid != 0).then_some(record.pid))
@@ -1073,11 +1054,7 @@ fn handle_act(args: &Value) -> Result<Value, ProtocolError> {
                 }
                 with_physical_input(|| {
                     // Rechecked after the lease wait, immediately before delivery.
-                    let current = window::ensure_instance(
-                        record.hwnd,
-                        record.instance,
-                        windows_bridge::desktop::validated_bounds(record.hwnd, Some(record.pid)),
-                    )?;
+                    let current = window::validated_instance_bounds(record.hwnd, record.instance)?;
                     if (current.x, current.y, current.width, current.height)
                         != (
                             record.frame_x,
@@ -1106,10 +1083,18 @@ fn handle_act(args: &Value) -> Result<Value, ProtocolError> {
                         None,
                         &points,
                         |x, y| {
-                            window::ensure_point_owned(record.hwnd, &json!({"x":x,"y":y}))?;
+                            window::ensure_point_owned(
+                                record.hwnd,
+                                record.instance,
+                                &json!({"x":x,"y":y}),
+                            )?;
                             Ok(true)
                         },
-                        || input::with_target(record.hwnd, || input::act(&executable)),
+                        || {
+                            input::with_target(record.hwnd, record.instance, || {
+                                input::act(&executable)
+                            })
+                        },
                     )
                 })?
             }
@@ -1200,19 +1185,7 @@ fn handle_act_batch(args: &Value) -> Result<Value, ProtocolError> {
         execute()
     };
     let (steps, stopped_at) = executed?;
-    let outcome = if steps
-        .iter()
-        .any(|step| step.get("outcome").and_then(Value::as_str) == Some("didnt"))
-    {
-        "didnt"
-    } else if steps
-        .iter()
-        .any(|step| step.get("outcome").and_then(Value::as_str) == Some("unknown"))
-    {
-        "unknown"
-    } else {
-        "worked"
-    };
+    let outcome = batch_outcome(&steps, stopped_at.is_some());
     let mut response = json!({ "outcome": outcome, "performed": { "transaction": true, "actionCount": steps.len() }, "steps": steps });
     if let Some(index) = stopped_at {
         response["stoppedAt"] = json!(index);
@@ -1226,6 +1199,25 @@ fn handle_act_batch(args: &Value) -> Result<Value, ProtocolError> {
         combined_root_delta(&before, &after, target_pid, events),
     );
     Ok(response)
+}
+
+/// A stopped batch is `didnt` only when its first step stopped cleanly (`stoppedAt == 0`).
+/// Any step before a stop ran and may have delivered input, so later stops stay `unknown`.
+fn batch_outcome(steps: &[Value], stopped: bool) -> &'static str {
+    fn step_outcome(step: &Value) -> Option<&str> {
+        step.get("outcome").and_then(Value::as_str)
+    }
+    if stopped && steps.len() == 1 && step_outcome(&steps[0]) == Some("didnt") {
+        "didnt"
+    } else if stopped
+        || steps
+            .iter()
+            .any(|step| step_outcome(step) == Some("unknown"))
+    {
+        "unknown"
+    } else {
+        "worked"
+    }
 }
 
 fn action_may_use_physical_input(action: &Value) -> bool {
@@ -1250,7 +1242,7 @@ fn act_on_ref(
     // is still the observed instance after that resolution.
     live_ref_target(&element, record.instance)?;
     #[cfg(windows)]
-    input::admit_target(element.hwnd)?;
+    input::admit_target(element.hwnd, record.instance)?;
     match parsed.action.as_str() {
         "press" | "click" => match windows_bridge::uia::press(
             element.hwnd,
@@ -1337,33 +1329,11 @@ fn coordinate_fallback(
 ) -> Result<Value, ProtocolError> {
     input::policy_allows_raw_input(parsed)?;
     with_physical_input(|| {
-        let (window, target) = live_ref_target(element, instance)?;
-        let start = (
-            (target.bounds.x + target.bounds.width / 2.0).round(),
-            (target.bounds.y + target.bounds.height / 2.0).round(),
-        );
-        let (mut executable, points) =
-            resolved_executable(parsed, target.bounds, (1.0, 1.0), start, true)?;
-        let validate = || -> Result<(), ProtocolError> {
-            let (window, target) = live_ref_target(element, instance)?;
-            windows_bridge::guard::validate_path(window, Some(target.bounds), &points, |x, y| {
-                window::ensure_point_owned(element.hwnd, &json!({"x":x,"y":y}))?;
-                windows_bridge::uia::occlusion_ok(
-                    element.hwnd,
-                    instance,
-                    &element.runtime_id,
-                    &element.automation_id,
-                    x,
-                    y,
-                )
-            })
-        };
-        windows_bridge::guard::deliver_path(
-            window,
-            Some(target.bounds),
-            &points,
+        coordinate_fallback_with(
+            parsed,
+            || live_ref_target(element, instance),
             |x, y| {
-                window::ensure_point_owned(element.hwnd, &json!({"x":x,"y":y}))?;
+                window::ensure_point_owned(element.hwnd, instance, &json!({"x":x,"y":y}))?;
                 windows_bridge::uia::occlusion_ok(
                     element.hwnd,
                     instance,
@@ -1374,26 +1344,62 @@ fn coordinate_fallback(
                 )
             },
             || {
-                validate()?; // Re-resolve immediately before any mutation.
                 #[cfg(windows)]
-                input::admit_target(element.hwnd)?;
-                if matches!(parsed.action.as_str(), "setText" | "typeText" | "keypress") {
-                    windows_bridge::uia::focus_for_input(
-                        element.hwnd,
-                        instance,
-                        &element.runtime_id,
-                        &element.automation_id,
-                        parsed.action != "keypress",
-                    )?;
-                    executable["resolvedPoint"] = Value::Null;
-                    return windows_bridge::guard::observe_after_delivery(|| {
-                        validate()?; // Focus may have changed layout or ownership.
-                        input::with_target(element.hwnd, || input::act(&executable))
-                    });
-                }
-                input::with_target(element.hwnd, || input::act(&executable))
+                input::admit_target(element.hwnd, instance)?;
+                Ok(())
             },
+            |for_text| {
+                windows_bridge::uia::focus_for_input(
+                    element.hwnd,
+                    instance,
+                    &element.runtime_id,
+                    &element.automation_id,
+                    for_text,
+                )
+            },
+            |executable| input::with_target(element.hwnd, instance, || input::act(executable)),
         )
+    })
+}
+
+/// Drive the live-target coordinate/keyboard fallback sequence with injected guard seams so
+/// hit-test replacement, post-focus uncertainty, and `resolvedPoint` clearing are testable.
+fn coordinate_fallback_with(
+    parsed: &input::ParsedActRequest,
+    mut resolve_target: impl FnMut() -> Result<
+        (
+            windows_bridge::guard::Bounds,
+            windows_bridge::guard::LiveTarget,
+        ),
+        ProtocolError,
+    >,
+    hit_test: impl Fn(f64, f64) -> Result<bool, ProtocolError>,
+    admit: impl FnOnce() -> Result<(), ProtocolError>,
+    focus: impl FnOnce(bool) -> Result<(), ProtocolError>,
+    deliver: impl FnOnce(&Value) -> Result<Value, ProtocolError>,
+) -> Result<Value, ProtocolError> {
+    let (window, target) = resolve_target()?;
+    let start = (
+        (target.bounds.x + target.bounds.width / 2.0).round(),
+        (target.bounds.y + target.bounds.height / 2.0).round(),
+    );
+    let (mut executable, points) =
+        resolved_executable(parsed, target.bounds, (1.0, 1.0), start, true)?;
+    let mut validate = || -> Result<(), ProtocolError> {
+        let (window, target) = resolve_target()?;
+        windows_bridge::guard::validate_path(window, Some(target.bounds), &points, &hit_test)
+    };
+    windows_bridge::guard::deliver_path(window, Some(target.bounds), &points, &hit_test, || {
+        validate()?; // Re-resolve immediately before any mutation.
+        admit()?;
+        if matches!(parsed.action.as_str(), "setText" | "typeText" | "keypress") {
+            focus(parsed.action != "keypress")?;
+            executable["resolvedPoint"] = Value::Null;
+            windows_bridge::guard::observe_after_delivery(validate)?; // Focus may have changed layout or ownership.
+            return deliver(&executable)
+                .map_err(|err| windows_bridge::guard::uncertain_if(true, err));
+        }
+        deliver(&executable)
     })
 }
 
@@ -1408,11 +1414,7 @@ fn live_ref_target(
     ),
     ProtocolError,
 > {
-    let window = window::ensure_instance(
-        element.hwnd,
-        instance,
-        windows_bridge::desktop::validated_bounds(element.hwnd, Some(instance.pid)),
-    )?;
+    let window = window::validated_instance_bounds(element.hwnd, instance)?;
     // The RuntimeId and AutomationId could match an element of a replacement window;
     // `snapshot` refuses one by rechecking the instance after its resolution.
     let snapshot = windows_bridge::uia::snapshot(
@@ -2013,14 +2015,22 @@ fn handle_open_browser_location(args: &Value) -> Result<Value, ProtocolError> {
             .get("url")
             .and_then(Value::as_str)
             .ok_or_else(|| invalid("openBrowserLocation requires url"))?;
+        let root_ref = root.get("rootRef").and_then(Value::as_str);
+        let pid = root.get("pid").and_then(Value::as_u64).unwrap_or(0);
+        let instance = {
+            let state = helper_state()
+                .lock()
+                .map_err(|_| internal("helper state lock poisoned"))?;
+            AdmittedRoot { hwnd, pid }.admitted_instance(&state, None, root_ref)?
+        };
         with_physical_input(|| {
-            #[cfg(windows)]
-            windows_bridge::desktop::validated_bounds(
-                hwnd,
-                root.get("pid").and_then(Value::as_u64),
-            )?;
-            window::request_foreground(hwnd)?;
-            input::with_target(hwnd, || input::open_browser_location(url))
+            window::validated_instance_bounds(hwnd, instance)?;
+            let raised = window::request_foreground(hwnd, instance)?;
+            windows_bridge::guard::observe_capture(raised, || {
+                window::ensure_instance(hwnd, instance, Ok(()))
+            })?;
+            input::with_target(hwnd, instance, || input::open_browser_location(url))
+                .map_err(|err| windows_bridge::guard::uncertain_if(raised, err))
         })?;
         Ok(json!({ "opened": true }))
     } else {
@@ -3342,5 +3352,201 @@ mod tests {
             mixed,
         );
         assert_eq!(public_val.unwrap()["found"], json!(true));
+    }
+
+    #[test]
+    fn coordinate_fallback_refuses_replacement_after_occlusion_hit_test_and_preserves_focus_uncertainty(
+    ) {
+        let window = windows_bridge::guard::Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 200.0,
+        };
+        let target_bounds = windows_bridge::guard::Bounds {
+            x: 20.0,
+            y: 20.0,
+            width: 80.0,
+            height: 40.0,
+        };
+        let live = || {
+            Ok((
+                window,
+                windows_bridge::guard::LiveTarget {
+                    runtime_id: vec![9],
+                    bounds: target_bounds,
+                },
+            ))
+        };
+
+        // 1) Ref click/press/scroll/drag: replacement detected by final hit test refuses without delivery.
+        for (action, params) in [
+            ("click", json!({})),
+            ("press", json!({})),
+            ("scroll", json!({"scrollY": 1})),
+            ("drag", json!({"path": [{"x": 0.5, "y": 0.5}]})),
+        ] {
+            let parsed = input::parse_act_request(&json!({
+                "lookId": "look",
+                "action": action,
+                "policy": "foreground",
+                "target": {"ref": "@e1"},
+                "params": params,
+            }))
+            .unwrap();
+            let hits = Cell::new(0);
+            let delivered = Cell::new(false);
+            let err = coordinate_fallback_with(
+                &parsed,
+                live,
+                |_, _| {
+                    hits.set(hits.get() + 1);
+                    if hits.get() >= 2 {
+                        Err(window::unverified_instance(true))
+                    } else {
+                        Ok(true)
+                    }
+                },
+                || Ok(()),
+                |_| Ok(()),
+                |_| {
+                    delivered.set(true);
+                    Ok(json!({"outcome": "unknown"}))
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::RootStale, "{action}");
+            assert!(!err.outcome_uncertain(), "{action}");
+            assert!(!delivered.get(), "{action} must not post after replacement");
+        }
+
+        // 2) Ref typeText/keypress/setText: replacement after focus_for_input preserves uncertainty and clears resolvedPoint.
+        for (action, params, expected_for_text) in [
+            ("typeText", json!({"text": "hi"}), true),
+            ("setText", json!({"text": "hi"}), true),
+            ("keypress", json!({"keys": ["enter"]}), false),
+        ] {
+            let parsed = input::parse_act_request(&json!({
+                "lookId": "look",
+                "action": action,
+                "policy": "foreground",
+                "target": {"ref": "@e1"},
+                "params": params,
+            }))
+            .unwrap();
+            let hits = Cell::new(0);
+            let focused = Cell::new(None);
+            let delivered = Cell::new(false);
+            let err = coordinate_fallback_with(
+                &parsed,
+                live,
+                |_, _| {
+                    hits.set(hits.get() + 1);
+                    if hits.get() >= 3 {
+                        Err(window::unverified_instance(true))
+                    } else {
+                        Ok(true)
+                    }
+                },
+                || Ok(()),
+                |for_text| {
+                    focused.set(Some(for_text));
+                    Ok(())
+                },
+                |_| {
+                    delivered.set(true);
+                    Ok(json!({"outcome": "unknown"}))
+                },
+            )
+            .unwrap_err();
+            assert_eq!(focused.get(), Some(expected_for_text));
+            assert_eq!(err.code, ErrorCode::RootStale, "{action}");
+            assert!(
+                err.outcome_uncertain(),
+                "{action} post-focus replacement must preserve uncertainty"
+            );
+            assert!(!delivered.get());
+        }
+
+        // 3) Valid keyboard fallback clears resolvedPoint before calling deliver.
+        let parsed = input::parse_act_request(&json!({
+            "lookId": "look",
+            "action": "setText",
+            "policy": "foreground",
+            "target": {"ref": "@e1"},
+            "params": {"text": "ok"},
+        }))
+        .unwrap();
+        let delivered = coordinate_fallback_with(
+            &parsed,
+            live,
+            |_, _| Ok(true),
+            || Ok(()),
+            |_| Ok(()),
+            |exec| {
+                assert!(exec["resolvedPoint"].is_null());
+                Ok(json!({"outcome": "unknown"}))
+            },
+        )
+        .unwrap();
+        assert_eq!(delivered["outcome"], "unknown");
+    }
+
+    #[test]
+    fn point_delivery_refuses_replacement_after_ownership_check_without_posting() {
+        let window = windows_bridge::guard::Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 200.0,
+        };
+        for points in [vec![(50.0, 50.0)], vec![(50.0, 50.0), (80.0, 90.0)]] {
+            let calls = Cell::new(0);
+            let mutated = Cell::new(false);
+            let err = windows_bridge::guard::deliver_path(
+                window,
+                None,
+                &points,
+                |_, _| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() == points.len() {
+                        Err(window::unverified_instance(true))
+                    } else {
+                        Ok(true)
+                    }
+                },
+                || {
+                    mutated.set(true);
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::RootStale);
+            assert!(!err.outcome_uncertain());
+            assert!(!mutated.get());
+        }
+    }
+
+    #[test]
+    fn batch_outcome_preserves_unknown_after_first_step() {
+        assert_eq!(batch_outcome(&[json!({"outcome": "didnt"})], true), "didnt");
+        assert_eq!(
+            batch_outcome(
+                &[json!({"outcome": "worked"}), json!({"outcome": "didnt"})],
+                true
+            ),
+            "unknown"
+        );
+        assert_eq!(
+            batch_outcome(
+                &[json!({"outcome": "worked"}), json!({"outcome": "unknown"})],
+                false
+            ),
+            "unknown"
+        );
+        assert_eq!(
+            batch_outcome(&[json!({"outcome": "worked"})], false),
+            "worked"
+        );
     }
 }

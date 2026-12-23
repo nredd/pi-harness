@@ -3,12 +3,21 @@ use std::cell::RefCell;
 use serde_json::{json, Value};
 
 use crate::error::{ErrorCode, ProtocolError};
+use crate::window::WindowInstance;
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy)]
+struct TargetBinding {
+    hwnd: isize,
+    instance: WindowInstance,
+}
 
 struct InputPolicy {
     #[cfg(any(windows, test))]
     blocked: Option<Vec<String>>,
     delivered: bool,
-    target: Option<isize>,
+    #[cfg(any(windows, test))]
+    target: Option<TargetBinding>,
 }
 
 thread_local! { static INPUT_POLICY: RefCell<Option<InputPolicy>> = const { RefCell::new(None) }; }
@@ -40,31 +49,26 @@ pub fn with_blocklist<T>(
             #[cfg(any(windows, test))]
             blocked,
             delivered: false,
+            #[cfg(any(windows, test))]
             target: None,
         })
     });
     let result = work();
     let policy = INPUT_POLICY.with(|slot| slot.borrow_mut().take());
     match (result, policy) {
-        (Err(error), Some(policy)) if policy.delivered && !error.outcome_uncertain() => {
-            Err(ProtocolError::uncertain(error.message, error.code))
-        }
+        (Err(error), Some(policy)) => Err(crate::guard::uncertain_if(policy.delivered, error)),
         (result, _) => result,
     }
 }
 
 /// Preserve uncertainty when a later batch step refuses after an earlier physical post.
 pub fn uncertain_if_posted(error: ProtocolError) -> ProtocolError {
-    if INPUT_POLICY.with(|slot| {
+    let delivered = INPUT_POLICY.with(|slot| {
         slot.borrow()
             .as_ref()
             .is_some_and(|policy| policy.delivered)
-    }) && !error.outcome_uncertain()
-    {
-        ProtocolError::uncertain(error.message, error.code)
-    } else {
-        error
-    }
+    });
+    crate::guard::uncertain_if(delivered, error)
 }
 
 /// Refuse missing, blocked or unreadable identities before posting an input unit.
@@ -104,10 +108,11 @@ fn foreground_owner_required(allow_no_foreground: bool, foreground_hwnd: isize) 
     !allow_no_foreground || foreground_hwnd != 0
 }
 
-/// Admit a target HWND against the active effect-time blocklist before focus/restore transitions.
+/// Admit a target HWND and its admitted instance against the active effect-time
+/// blocklist before focus/restore transitions.
 #[cfg(windows)]
-pub fn admit_target(target: isize) -> Result<(), ProtocolError> {
-    INPUT_POLICY.with(|slot| {
+pub fn admit_target(target: isize, instance: WindowInstance) -> Result<(), ProtocolError> {
+    let outcome = INPUT_POLICY.with(|slot| {
         let slot = slot.borrow();
         let policy = slot.as_ref().ok_or_else(|| {
             ProtocolError::new("Missing physical input policy", ErrorCode::AppBlocked)
@@ -116,20 +121,29 @@ pub fn admit_target(target: isize) -> Result<(), ProtocolError> {
             policy.blocked.as_deref(),
             &[crate::window::owner_executable(target)],
         )
-    })
+    });
+    crate::window::ensure_instance(target, instance, outcome)
 }
 
-/// Bind a live selected HWND while delivering an operation.
+/// Bind a live selected HWND and its admitted instance while delivering an operation.
 pub fn with_target<T>(
     target: isize,
+    instance: WindowInstance,
     work: impl FnOnce() -> Result<T, ProtocolError>,
 ) -> Result<T, ProtocolError> {
+    #[cfg(not(any(windows, test)))]
+    let _ = (target, instance);
+    #[cfg(any(windows, test))]
     let previous = INPUT_POLICY.with(|slot| {
-        slot.borrow_mut()
-            .as_mut()
-            .and_then(|policy| policy.target.replace(target))
+        slot.borrow_mut().as_mut().and_then(|policy| {
+            policy.target.replace(TargetBinding {
+                hwnd: target,
+                instance,
+            })
+        })
     });
     let result = work();
+    #[cfg(any(windows, test))]
     INPUT_POLICY.with(|slot| {
         if let Some(policy) = slot.borrow_mut().as_mut() {
             policy.target = previous;
@@ -138,25 +152,54 @@ pub fn with_target<T>(
     result
 }
 
-/// Admit immediately before a single post; cleanup posts never use this path.
+/// Gate one raw OS input step: confirm the admitted `WindowInstance` before and after
+/// owner/foreground admission, mark physical delivery before posting, and preserve uncertainty.
 #[cfg(any(windows, test))]
-fn post_input<T>(
-    owners: impl FnOnce(isize) -> Vec<Option<String>>,
-    post: impl FnOnce() -> Result<T, ProtocolError>,
+// Only exercised under #[cfg(test)] on non-Windows targets.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn post_input_on_sink<S: delivery::RawInputSink, T>(
+    sink: &S,
+    point: Option<(i32, i32)>,
+    current_pointer: bool,
+    allow_no_foreground: bool,
+    post: impl FnOnce(&S) -> Result<T, ProtocolError>,
 ) -> Result<T, ProtocolError> {
-    INPUT_POLICY.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        let policy = slot.as_mut().ok_or_else(|| {
+    let (target, blocked, delivered) = INPUT_POLICY.with(|slot| {
+        let slot = slot.borrow();
+        let policy = slot.as_ref().ok_or_else(|| {
             ProtocolError::new("Missing physical input policy", ErrorCode::AppBlocked)
         })?;
         let target = policy.target.ok_or_else(|| {
             ProtocolError::new("Missing physical input target", ErrorCode::AppBlocked)
         })?;
-        admit_owners(policy.blocked.as_deref(), &owners(target))?;
-        // A failing OS post may have partially delivered; preserve that uncertainty.
-        policy.delivered = true;
-        post()
-    })
+        Ok::<_, ProtocolError>((target, policy.blocked.clone(), policy.delivered))
+    })?;
+    let check_instance = || -> Result<(), ProtocolError> {
+        if sink.read_instance(target.hwnd) == Some(target.instance) {
+            Ok(())
+        } else {
+            Err(crate::guard::uncertain_if(
+                delivered,
+                crate::window::unverified_instance(true),
+            ))
+        }
+    };
+    check_instance()?;
+    let owners = sink.owners(target.hwnd, point, current_pointer, allow_no_foreground);
+    if let Err(error) = admit_owners(blocked.as_deref(), &owners) {
+        check_instance()?;
+        return Err(crate::guard::uncertain_if(delivered, error));
+    }
+    // Resample the admitted WindowInstance directly before posting so a replacement
+    // arriving during owner, foreground, or pointer checks cannot receive raw input.
+    check_instance()?;
+    // A failing OS post may have partially delivered; preserve that uncertainty.
+    INPUT_POLICY.with(|slot| {
+        if let Some(policy) = slot.borrow_mut().as_mut() {
+            policy.delivered = true;
+        }
+    });
+    post(sink)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -424,24 +467,453 @@ fn invalid(message: impl Into<String>) -> ProtocolError {
     ProtocolError::new(message.into(), ErrorCode::InvalidRequest)
 }
 
-#[cfg(windows)]
-mod native {
+#[cfg(any(windows, test))]
+// Only exercised under #[cfg(test)] on non-Windows targets.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod delivery {
     use super::*;
     use std::cell::Cell;
+
+    pub const VK_BACK_CODE: u16 = 0x08;
+    pub const VK_TAB_CODE: u16 = 0x09;
+    pub const VK_RETURN_CODE: u16 = 0x0D;
+    pub const VK_SHIFT_CODE: u16 = 0x10;
+    pub const VK_CONTROL_CODE: u16 = 0x11;
+    pub const VK_MENU_CODE: u16 = 0x12;
+    pub const VK_ESCAPE_CODE: u16 = 0x1B;
+    pub const VK_SPACE_CODE: u16 = 0x20;
+    pub const VK_PRIOR_CODE: u16 = 0x21;
+    pub const VK_NEXT_CODE: u16 = 0x22;
+    pub const VK_END_CODE: u16 = 0x23;
+    pub const VK_HOME_CODE: u16 = 0x24;
+    pub const VK_LEFT_CODE: u16 = 0x25;
+    pub const VK_UP_CODE: u16 = 0x26;
+    pub const VK_RIGHT_CODE: u16 = 0x27;
+    pub const VK_DOWN_CODE: u16 = 0x28;
+    pub const VK_DELETE_CODE: u16 = 0x2E;
+    pub const VK_A_CODE: u16 = 0x41;
+    pub const VK_L_CODE: u16 = 0x4C;
+    pub const VK_LWIN_CODE: u16 = 0x5B;
+    pub const VK_F1_CODE: u16 = 0x70;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum MouseButton {
+        Left,
+        Right,
+        Middle,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum RawUnit {
+        MouseDown(MouseButton),
+        MouseUp(MouseButton),
+        Wheel(u32),
+        HWheel(u32),
+        KeyDown(u16),
+        KeyUp(u16),
+        UnicodeDown(u16),
+        UnicodeUp(u16),
+    }
+
+    impl RawUnit {
+        pub fn is_mouse(self) -> bool {
+            matches!(
+                self,
+                Self::MouseDown(_) | Self::MouseUp(_) | Self::Wheel(_) | Self::HWheel(_)
+            )
+        }
+    }
+
+    pub trait RawInputSink {
+        fn read_instance(&self, hwnd: isize) -> Option<WindowInstance>;
+        fn owners(
+            &self,
+            hwnd: isize,
+            point: Option<(i32, i32)>,
+            current_pointer: bool,
+            allow_no_foreground: bool,
+        ) -> Vec<Option<String>>;
+        fn cursor_pos(&self) -> Result<(i32, i32), ProtocolError>;
+        fn move_cursor_raw(&self, x: i32, y: i32) -> Result<(), ProtocolError>;
+        fn send_raw(&self, units: &[RawUnit]) -> Result<(), ProtocolError>;
+    }
+
+    pub fn input_failed(error: impl std::fmt::Display) -> ProtocolError {
+        ProtocolError::uncertain(format!("Input failed: {error}"), ErrorCode::CaptureFailed)
+    }
+
+    fn point_value(value: &Value) -> Option<(i32, i32)> {
+        Some((
+            value.get("x")?.as_f64()?.round() as i32,
+            value.get("y")?.as_f64()?.round() as i32,
+        ))
+    }
+
+    fn point_value_required(value: &Value) -> Result<(i32, i32), ProtocolError> {
+        point_value(value).ok_or_else(|| invalid("point requires x and y"))
+    }
+
+    fn ok(outcome: &str, grounding: &str, delivery: &str) -> Result<Value, ProtocolError> {
+        Ok(
+            json!({ "outcome": outcome, "performed": { "grounding": grounding, "delivery": delivery } }),
+        )
+    }
+
+    fn move_cursor(sink: &impl RawInputSink, x: i32, y: i32) -> Result<(), ProtocolError> {
+        post_input_on_sink(sink, Some((x, y)), false, false, |sink| {
+            sink.move_cursor_raw(x, y)
+        })
+    }
+
+    fn send_mark_with(
+        sink: &impl RawInputSink,
+        units: &[RawUnit],
+        allow_no_foreground: bool,
+        attempted: impl FnOnce(),
+    ) -> Result<(), ProtocolError> {
+        let point = if units.iter().any(|unit| unit.is_mouse()) {
+            Some(sink.cursor_pos().map_err(uncertain_if_posted)?)
+        } else {
+            None
+        };
+        post_input_on_sink(sink, point, point.is_some(), allow_no_foreground, |sink| {
+            attempted();
+            sink.send_raw(units)
+        })
+    }
+
+    fn send(sink: &impl RawInputSink, units: &[RawUnit]) -> Result<(), ProtocolError> {
+        send_mark_with(sink, units, false, || {})
+    }
+
+    fn send_mark(
+        sink: &impl RawInputSink,
+        units: &[RawUnit],
+        attempted: impl FnOnce(),
+    ) -> Result<(), ProtocolError> {
+        send_mark_with(sink, units, false, attempted)
+    }
+
+    fn click(sink: &impl RawInputSink, x: i32, y: i32, button: &str) -> Result<(), ProtocolError> {
+        move_cursor(sink, x, y)?;
+        let button = match button {
+            "right" => MouseButton::Right,
+            "middle" => MouseButton::Middle,
+            _ => MouseButton::Left,
+        };
+        let attempted = Cell::new(false);
+        with_input_cleanup(
+            || send_mark(sink, &[RawUnit::MouseDown(button)], || attempted.set(true)),
+            || {
+                if attempted.get() {
+                    sink.send_raw(&[RawUnit::MouseUp(button)])
+                } else {
+                    Ok(())
+                }
+            },
+        )
+    }
+
+    fn drag(sink: &impl RawInputSink, points: &[(i32, i32)]) -> Result<(), ProtocolError> {
+        if points.len() < 2 {
+            return Err(invalid("drag requires at least two points"));
+        }
+        move_cursor(sink, points[0].0, points[0].1)?;
+        let attempted = Cell::new(false);
+        with_input_cleanup(
+            || {
+                send_mark(sink, &[RawUnit::MouseDown(MouseButton::Left)], || {
+                    attempted.set(true)
+                })?;
+                for &(x, y) in &points[1..] {
+                    move_cursor(sink, x, y)?;
+                }
+                Ok(())
+            },
+            || {
+                if attempted.get() {
+                    sink.send_raw(&[RawUnit::MouseUp(MouseButton::Left)])
+                } else {
+                    Ok(())
+                }
+            },
+        )
+    }
+
+    fn scroll(
+        sink: &impl RawInputSink,
+        x: i32,
+        y: i32,
+        dx: f64,
+        dy: f64,
+    ) -> Result<(), ProtocolError> {
+        move_cursor(sink, x, y)?;
+        let mut units = Vec::new();
+        if dy != 0.0 {
+            units.push(RawUnit::Wheel((-dy * 120.0).round() as i32 as u32));
+        }
+        if dx != 0.0 {
+            units.push(RawUnit::HWheel((dx * 120.0).round() as i32 as u32));
+        }
+        for unit in units {
+            send(sink, &[unit])?;
+        }
+        Ok(())
+    }
+
+    fn send_text(sink: &impl RawInputSink, text: &str) -> Result<(), ProtocolError> {
+        for unit in text.encode_utf16() {
+            let attempted = Cell::new(false);
+            with_input_cleanup(
+                || send_mark(sink, &[RawUnit::UnicodeDown(unit)], || attempted.set(true)),
+                || {
+                    if attempted.get() {
+                        sink.send_raw(&[RawUnit::UnicodeUp(unit)])
+                    } else {
+                        Ok(())
+                    }
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn send_keys(sink: &impl RawInputSink, keys: &[Value]) -> Result<(), ProtocolError> {
+        let names = keys.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+        if names.is_empty() {
+            return Err(invalid("keypress requires at least one key"));
+        }
+        let vks = names
+            .iter()
+            .map(|name| vk_for(name).ok_or_else(|| invalid(format!("Unsupported key '{name}'"))))
+            .collect::<Result<Vec<_>, _>>()?;
+        press_chord_with(sink, &vks, false)
+    }
+
+    fn hotkey(sink: &impl RawInputSink, mods: &[u16], key_vk: u16) -> Result<(), ProtocolError> {
+        let keys = mods
+            .iter()
+            .copied()
+            .chain(std::iter::once(key_vk))
+            .collect::<Vec<_>>();
+        press_chord_with(sink, &keys, false)
+    }
+
+    pub fn press_chord_with(
+        sink: &impl RawInputSink,
+        keys: &[u16],
+        allow_no_foreground: bool,
+    ) -> Result<(), ProtocolError> {
+        let attempted = Cell::new(0);
+        with_input_cleanup(
+            || {
+                for vk in keys {
+                    send_mark_with(sink, &[RawUnit::KeyDown(*vk)], allow_no_foreground, || {
+                        attempted.set(attempted.get() + 1)
+                    })?;
+                }
+                Ok(())
+            },
+            || {
+                let releases = keys[..attempted.get()]
+                    .iter()
+                    .rev()
+                    .map(|vk| RawUnit::KeyUp(*vk))
+                    .collect::<Vec<_>>();
+                if releases.is_empty() {
+                    Ok(())
+                } else {
+                    sink.send_raw(&releases)
+                }
+            },
+        )
+    }
+
+    pub fn open_browser_location_with(
+        sink: &impl RawInputSink,
+        url: &str,
+    ) -> Result<(), ProtocolError> {
+        hotkey(sink, &[VK_CONTROL_CODE], VK_L_CODE)?;
+        send_text(sink, url)?;
+        press_chord_with(sink, &[VK_RETURN_CODE], false)
+    }
+
+    pub fn act_with_sink(
+        sink: &impl RawInputSink,
+        request: &ParsedActRequest,
+        args: &Value,
+        grounding: &str,
+    ) -> Result<Value, ProtocolError> {
+        let point = args.get("resolvedPoint").and_then(point_value);
+        match request.action.as_str() {
+            "press" | "click" => {
+                let (x, y) = point.ok_or_else(|| invalid("click requires resolvedPoint"))?;
+                click(
+                    sink,
+                    x,
+                    y,
+                    request
+                        .params
+                        .get("button")
+                        .and_then(Value::as_str)
+                        .unwrap_or("left"),
+                )?;
+                ok("unknown", grounding, "hid")
+            }
+            "moveMouse" => {
+                let (x, y) = point.ok_or_else(|| invalid("moveMouse requires resolvedPoint"))?;
+                move_cursor(sink, x, y)?;
+                ok("unknown", "coordinates", "hid")
+            }
+            "drag" => {
+                let path = args
+                    .get("resolvedPath")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| invalid("drag requires resolvedPath"))?;
+                let points = path
+                    .iter()
+                    .map(point_value_required)
+                    .collect::<Result<Vec<_>, _>>()?;
+                drag(sink, &points)?;
+                ok("unknown", "coordinates", "hid")
+            }
+            "scroll" => {
+                let (x, y) = point.ok_or_else(|| invalid("scroll requires resolvedPoint"))?;
+                let dy = request
+                    .params
+                    .get("scrollY")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                let dx = request
+                    .params
+                    .get("scrollX")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                scroll(sink, x, y, dx, dy)?;
+                ok("unknown", grounding, "hid")
+            }
+            "typeText" => {
+                send_text(
+                    sink,
+                    request
+                        .params
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""),
+                )?;
+                ok("unknown", "coordinates", "hid")
+            }
+            "setText" => {
+                if let Some((x, y)) = point {
+                    click(sink, x, y, "left")?;
+                }
+                hotkey(sink, &[VK_CONTROL_CODE], VK_A_CODE)?;
+                let text = request
+                    .params
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                send_text(sink, text)?;
+                Ok(
+                    json!({ "outcome": "unknown", "performed": { "grounding": grounding, "delivery": "hid" }, "evidence": { "value": text } }),
+                )
+            }
+            "keypress" => {
+                let keys = request
+                    .params
+                    .get("keys")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| invalid("keypress requires keys"))?;
+                send_keys(sink, keys)?;
+                ok("unknown", "coordinates", "hid")
+            }
+            other => Err(ProtocolError::new(
+                format!("Unsupported Windows action '{other}'"),
+                ErrorCode::UnsupportedCommand,
+            )),
+        }
+    }
+
+    pub fn vk_for(name: &str) -> Option<u16> {
+        match name.to_ascii_lowercase().as_str() {
+            "enter" | "return" => Some(VK_RETURN_CODE),
+            "escape" | "esc" => Some(VK_ESCAPE_CODE),
+            "tab" => Some(VK_TAB_CODE),
+            "backspace" => Some(VK_BACK_CODE),
+            "delete" => Some(VK_DELETE_CODE),
+            "space" => Some(VK_SPACE_CODE),
+            "left" | "arrowleft" => Some(VK_LEFT_CODE),
+            "right" | "arrowright" => Some(VK_RIGHT_CODE),
+            "up" | "arrowup" => Some(VK_UP_CODE),
+            "down" | "arrowdown" => Some(VK_DOWN_CODE),
+            "home" => Some(VK_HOME_CODE),
+            "end" => Some(VK_END_CODE),
+            "pageup" => Some(VK_PRIOR_CODE),
+            "pagedown" => Some(VK_NEXT_CODE),
+            "ctrl" | "control" => Some(VK_CONTROL_CODE),
+            "shift" => Some(VK_SHIFT_CODE),
+            "alt" | "option" => Some(VK_MENU_CODE),
+            "cmd" | "win" | "meta" => Some(VK_LWIN_CODE),
+            key if key.len() == 1 => Some(key.as_bytes()[0].to_ascii_uppercase() as u16),
+            key if key.starts_with('f') => key[1..]
+                .parse::<u16>()
+                .ok()
+                .filter(|n| (1..=24).contains(n))
+                .map(|n| VK_F1_CODE + n - 1),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(windows)]
+mod native {
+    use super::delivery::*;
+    use super::*;
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     use windows::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetForegroundWindow, SetCursorPos, WindowFromPoint,
     };
 
-    fn guarded<T>(
-        point: Option<(i32, i32)>,
-        current_pointer: bool,
-        allow_no_foreground: bool,
-        post: impl FnOnce() -> Result<T, ProtocolError>,
-    ) -> Result<T, ProtocolError> {
-        post_input(
-            |target| unsafe {
+    const _: () = {
+        assert!(VK_BACK_CODE == VK_BACK.0);
+        assert!(VK_TAB_CODE == VK_TAB.0);
+        assert!(VK_RETURN_CODE == VK_RETURN.0);
+        assert!(VK_SHIFT_CODE == VK_SHIFT.0);
+        assert!(VK_CONTROL_CODE == VK_CONTROL.0);
+        assert!(VK_MENU_CODE == VK_MENU.0);
+        assert!(VK_ESCAPE_CODE == VK_ESCAPE.0);
+        assert!(VK_SPACE_CODE == VK_SPACE.0);
+        assert!(VK_PRIOR_CODE == VK_PRIOR.0);
+        assert!(VK_NEXT_CODE == VK_NEXT.0);
+        assert!(VK_END_CODE == VK_END.0);
+        assert!(VK_HOME_CODE == VK_HOME.0);
+        assert!(VK_LEFT_CODE == VK_LEFT.0);
+        assert!(VK_UP_CODE == VK_UP.0);
+        assert!(VK_RIGHT_CODE == VK_RIGHT.0);
+        assert!(VK_DOWN_CODE == VK_DOWN.0);
+        assert!(VK_DELETE_CODE == VK_DELETE.0);
+        assert!(VK_LWIN_CODE == VK_LWIN.0);
+        assert!(VK_F1_CODE == VK_F1.0);
+        assert!(VK_A_CODE == VK_A.0);
+        assert!(VK_L_CODE == VK_L.0);
+    };
+
+    struct Win32Sink;
+
+    impl RawInputSink for Win32Sink {
+        fn read_instance(&self, hwnd: isize) -> Option<WindowInstance> {
+            crate::window::window_instance(hwnd)
+        }
+
+        fn owners(
+            &self,
+            target: isize,
+            point: Option<(i32, i32)>,
+            current_pointer: bool,
+            allow_no_foreground: bool,
+        ) -> Vec<Option<String>> {
+            unsafe {
                 let foreground = GetForegroundWindow();
                 let point_hwnd = point.map(|(x, y)| WindowFromPoint(POINT { x, y }));
                 let mut owners = vec![crate::window::owner_executable(target)];
@@ -463,25 +935,46 @@ mod native {
                     owners.push(None);
                 }
                 owners
-            },
-            post,
-        )
-    }
+            }
+        }
 
-    fn move_cursor(x: i32, y: i32) -> Result<(), ProtocolError> {
-        guarded(Some((x, y)), false, false, || {
+        fn cursor_pos(&self) -> Result<(i32, i32), ProtocolError> {
+            let mut point = POINT::default();
+            unsafe { GetCursorPos(&mut point) }
+                .map(|()| (point.x, point.y))
+                .map_err(|_| ProtocolError::new("Pointer owner unavailable", ErrorCode::AppBlocked))
+        }
+
+        fn move_cursor_raw(&self, x: i32, y: i32) -> Result<(), ProtocolError> {
+            // SAFETY: plain Win32 call on borrowed values; caller holds the physical-input lease.
             unsafe { SetCursorPos(x, y) }.map_err(input_failed)
-        })
+        }
+
+        fn send_raw(&self, units: &[RawUnit]) -> Result<(), ProtocolError> {
+            let inputs = units
+                .iter()
+                .copied()
+                .map(to_win32_input)
+                .collect::<Vec<_>>();
+            // SAFETY: the input array is valid and the caller holds the physical-input lease.
+            let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+            if sent == inputs.len() as u32 {
+                Ok(())
+            } else {
+                Err(input_failed(format!(
+                    "SendInput inserted {sent}/{} events",
+                    inputs.len()
+                )))
+            }
+        }
     }
 
     pub fn foreground_hint() -> Result<(), ProtocolError> {
-        press_chord_with(&[VK_MENU], true)
+        press_chord_with(&Win32Sink, &[VK_MENU_CODE], true)
     }
 
     pub fn open_browser_location(url: &str) -> Result<(), ProtocolError> {
-        hotkey(&[VK_CONTROL], VK_L)?;
-        send_text(url)?;
-        press_chord(&[VK_RETURN])
+        open_browser_location_with(&Win32Sink, url)
     }
 
     pub fn act(
@@ -489,155 +982,23 @@ mod native {
         args: &Value,
         grounding: &str,
     ) -> Result<Value, ProtocolError> {
-        let point = args.get("resolvedPoint").and_then(point_value);
-        match request.action.as_str() {
-            "press" | "click" => {
-                let (x, y) = point.ok_or_else(|| invalid("click requires resolvedPoint"))?;
-                click(
-                    x,
-                    y,
-                    request
-                        .params
-                        .get("button")
-                        .and_then(Value::as_str)
-                        .unwrap_or("left"),
-                )?;
-                ok("unknown", grounding, "hid")
-            }
-            "moveMouse" => {
-                let (x, y) = point.ok_or_else(|| invalid("moveMouse requires resolvedPoint"))?;
-                // SAFETY: plain Win32 call on borrowed values; caller holds the physical-input lease, and failure is returned (never retried) so cleanup runs once.
-                move_cursor(x, y)?;
-                ok("unknown", "coordinates", "hid")
-            }
-            "drag" => {
-                let path = args
-                    .get("resolvedPath")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| invalid("drag requires resolvedPath"))?;
-                let points = path
-                    .iter()
-                    .map(point_value_required)
-                    .collect::<Result<Vec<_>, _>>()?;
-                drag(&points)?;
-                ok("unknown", "coordinates", "hid")
-            }
-            "scroll" => {
-                let (x, y) = point.ok_or_else(|| invalid("scroll requires resolvedPoint"))?;
-                let dy = request
-                    .params
-                    .get("scrollY")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
-                let dx = request
-                    .params
-                    .get("scrollX")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
-                scroll(x, y, dx, dy)?;
-                ok("unknown", grounding, "hid")
-            }
-            "typeText" => {
-                send_text(
-                    request
-                        .params
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .unwrap_or(""),
-                )?;
-                ok("unknown", "coordinates", "hid")
-            }
-            "setText" => {
-                if let Some((x, y)) = point {
-                    click(x, y, "left")?;
-                }
-                hotkey(&[VK_CONTROL], VK_A)?;
-                let text = request
-                    .params
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                send_text(text)?;
-                Ok(
-                    json!({ "outcome": "unknown", "performed": { "grounding": grounding, "delivery": "hid" }, "evidence": { "value": text } }),
-                )
-            }
-            "keypress" => {
-                let keys = request
-                    .params
-                    .get("keys")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| invalid("keypress requires keys"))?;
-                send_keys(keys)?;
-                ok("unknown", "coordinates", "hid")
-            }
-            other => Err(ProtocolError::new(
-                format!("Unsupported Windows action '{other}'"),
-                ErrorCode::UnsupportedCommand,
-            )),
-        }
+        act_with_sink(&Win32Sink, request, args, grounding)
     }
 
-    fn ok(outcome: &str, grounding: &str, delivery: &str) -> Result<Value, ProtocolError> {
-        Ok(
-            json!({ "outcome": outcome, "performed": { "grounding": grounding, "delivery": delivery } }),
-        )
-    }
-
-    fn input_failed(error: impl std::fmt::Display) -> ProtocolError {
-        ProtocolError::uncertain(format!("Input failed: {error}"), ErrorCode::CaptureFailed)
-    }
-
-    fn point_value(value: &Value) -> Option<(i32, i32)> {
-        Some((
-            value.get("x")?.as_f64()?.round() as i32,
-            value.get("y")?.as_f64()?.round() as i32,
-        ))
-    }
-
-    fn point_value_required(value: &Value) -> Result<(i32, i32), ProtocolError> {
-        point_value(value).ok_or_else(|| invalid("point requires x and y"))
-    }
-
-    fn send(inputs: &[INPUT]) -> Result<(), ProtocolError> {
-        send_mark(inputs, || {})
-    }
-
-    fn send_mark(inputs: &[INPUT], attempted: impl FnOnce()) -> Result<(), ProtocolError> {
-        send_mark_with(inputs, false, attempted)
-    }
-
-    fn send_mark_with(
-        inputs: &[INPUT],
-        allow_no_foreground: bool,
-        attempted: impl FnOnce(),
-    ) -> Result<(), ProtocolError> {
-        let point = if inputs.iter().any(|input| input.r#type == INPUT_MOUSE) {
-            let mut point = POINT::default();
-            unsafe { GetCursorPos(&mut point) }.map_err(|_| {
-                ProtocolError::new("Pointer owner unavailable", ErrorCode::AppBlocked)
-            })?;
-            Some((point.x, point.y))
-        } else {
-            None
-        };
-        guarded(point, point.is_some(), allow_no_foreground, || {
-            attempted();
-            send_cleanup(inputs)
-        })
-    }
-
-    // Releases owed by an attempted press must never be blocked by admission.
-    fn send_cleanup(inputs: &[INPUT]) -> Result<(), ProtocolError> {
-        // SAFETY: the input array is valid and the caller holds the physical-input lease.
-        let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
-        if sent == inputs.len() as u32 {
-            Ok(())
-        } else {
-            Err(input_failed(format!(
-                "SendInput inserted {sent}/{} events",
-                inputs.len()
-            )))
+    fn to_win32_input(unit: RawUnit) -> INPUT {
+        match unit {
+            RawUnit::MouseDown(MouseButton::Left) => mouse(MOUSEEVENTF_LEFTDOWN, 0),
+            RawUnit::MouseDown(MouseButton::Right) => mouse(MOUSEEVENTF_RIGHTDOWN, 0),
+            RawUnit::MouseDown(MouseButton::Middle) => mouse(MOUSEEVENTF_MIDDLEDOWN, 0),
+            RawUnit::MouseUp(MouseButton::Left) => mouse(MOUSEEVENTF_LEFTUP, 0),
+            RawUnit::MouseUp(MouseButton::Right) => mouse(MOUSEEVENTF_RIGHTUP, 0),
+            RawUnit::MouseUp(MouseButton::Middle) => mouse(MOUSEEVENTF_MIDDLEUP, 0),
+            RawUnit::Wheel(data) => mouse(MOUSEEVENTF_WHEEL, data),
+            RawUnit::HWheel(data) => mouse(MOUSEEVENTF_HWHEEL, data),
+            RawUnit::KeyDown(vk) => key(VIRTUAL_KEY(vk), false),
+            RawUnit::KeyUp(vk) => key(VIRTUAL_KEY(vk), true),
+            RawUnit::UnicodeDown(ch) => unicode(ch, false),
+            RawUnit::UnicodeUp(ch) => unicode(ch, true),
         }
     }
 
@@ -688,190 +1049,103 @@ mod native {
             },
         }
     }
-
-    fn click(x: i32, y: i32, button: &str) -> Result<(), ProtocolError> {
-        // SAFETY: plain Win32 call on borrowed values; caller holds the physical-input lease, and failure is returned (never retried) so cleanup runs once.
-        move_cursor(x, y)?;
-        let (down, up) = match button {
-            "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
-            "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
-            _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
-        };
-        let attempted = Cell::new(false);
-        with_input_cleanup(
-            || send_mark(&[mouse(down, 0)], || attempted.set(true)),
-            || {
-                if attempted.get() {
-                    send_cleanup(&[mouse(up, 0)])
-                } else {
-                    Ok(())
-                }
-            },
-        )
-    }
-
-    fn drag(points: &[(i32, i32)]) -> Result<(), ProtocolError> {
-        if points.len() < 2 {
-            return Err(invalid("drag requires at least two points"));
-        }
-        // SAFETY: plain Win32 call on borrowed values; caller holds the physical-input lease, and failure is returned (never retried) so cleanup runs once.
-        move_cursor(points[0].0, points[0].1)?;
-        let attempted = Cell::new(false);
-        with_input_cleanup(
-            || {
-                send_mark(&[mouse(MOUSEEVENTF_LEFTDOWN, 0)], || attempted.set(true))?;
-                for &(x, y) in &points[1..] {
-                    // SAFETY: plain Win32 call on borrowed values; caller holds the physical-input lease, and failure is returned (never retried) so cleanup runs once.
-                    move_cursor(x, y)?;
-                }
-                Ok(())
-            },
-            || {
-                if attempted.get() {
-                    send_cleanup(&[mouse(MOUSEEVENTF_LEFTUP, 0)])
-                } else {
-                    Ok(())
-                }
-            },
-        )
-    }
-
-    fn scroll(x: i32, y: i32, dx: f64, dy: f64) -> Result<(), ProtocolError> {
-        // SAFETY: plain Win32 call on borrowed values; caller holds the physical-input lease, and failure is returned (never retried) so cleanup runs once.
-        move_cursor(x, y)?;
-        let mut inputs = Vec::new();
-        if dy != 0.0 {
-            inputs.push(mouse(
-                MOUSEEVENTF_WHEEL,
-                (-dy * 120.0).round() as i32 as u32,
-            ));
-        }
-        if dx != 0.0 {
-            inputs.push(mouse(
-                MOUSEEVENTF_HWHEEL,
-                (dx * 120.0).round() as i32 as u32,
-            ));
-        }
-        if inputs.is_empty() {
-            return Ok(());
-        }
-        for input in inputs {
-            send(&[input])?;
-        }
-        Ok(())
-    }
-
-    fn send_text(text: &str) -> Result<(), ProtocolError> {
-        for unit in text.encode_utf16() {
-            let attempted = Cell::new(false);
-            with_input_cleanup(
-                || send_mark(&[unicode(unit, false)], || attempted.set(true)),
-                || {
-                    if attempted.get() {
-                        send_cleanup(&[unicode(unit, true)])
-                    } else {
-                        Ok(())
-                    }
-                },
-            )?;
-        }
-        Ok(())
-    }
-
-    fn send_keys(keys: &[Value]) -> Result<(), ProtocolError> {
-        let names = keys.iter().filter_map(Value::as_str).collect::<Vec<_>>();
-        if names.is_empty() {
-            return Err(invalid("keypress requires at least one key"));
-        }
-        let vks = names
-            .iter()
-            .map(|name| vk_for(name).ok_or_else(|| invalid(format!("Unsupported key '{name}'"))))
-            .collect::<Result<Vec<_>, _>>()?;
-        press_chord(&vks)
-    }
-
-    fn hotkey(mods: &[VIRTUAL_KEY], key_vk: VIRTUAL_KEY) -> Result<(), ProtocolError> {
-        let keys = mods
-            .iter()
-            .copied()
-            .chain(std::iter::once(key_vk))
-            .collect::<Vec<_>>();
-        press_chord(&keys)
-    }
-
-    fn press_chord(keys: &[VIRTUAL_KEY]) -> Result<(), ProtocolError> {
-        press_chord_with(keys, false)
-    }
-
-    fn press_chord_with(
-        keys: &[VIRTUAL_KEY],
-        allow_no_foreground: bool,
-    ) -> Result<(), ProtocolError> {
-        let attempted = Cell::new(0);
-        with_input_cleanup(
-            || {
-                for vk in keys {
-                    send_mark_with(&[key(*vk, false)], allow_no_foreground, || {
-                        attempted.set(attempted.get() + 1)
-                    })?;
-                }
-                Ok(())
-            },
-            || {
-                let releases = keys[..attempted.get()]
-                    .iter()
-                    .rev()
-                    .map(|vk| key(*vk, true))
-                    .collect::<Vec<_>>();
-                if releases.is_empty() {
-                    Ok(())
-                } else {
-                    send_cleanup(&releases)
-                }
-            },
-        )
-    }
-
-    fn vk_for(name: &str) -> Option<VIRTUAL_KEY> {
-        match name.to_ascii_lowercase().as_str() {
-            "enter" | "return" => Some(VK_RETURN),
-            "escape" | "esc" => Some(VK_ESCAPE),
-            "tab" => Some(VK_TAB),
-            "backspace" => Some(VK_BACK),
-            "delete" => Some(VK_DELETE),
-            "space" => Some(VK_SPACE),
-            "left" | "arrowleft" => Some(VK_LEFT),
-            "right" | "arrowright" => Some(VK_RIGHT),
-            "up" | "arrowup" => Some(VK_UP),
-            "down" | "arrowdown" => Some(VK_DOWN),
-            "home" => Some(VK_HOME),
-            "end" => Some(VK_END),
-            "pageup" => Some(VK_PRIOR),
-            "pagedown" => Some(VK_NEXT),
-            "ctrl" | "control" => Some(VK_CONTROL),
-            "shift" => Some(VK_SHIFT),
-            "alt" | "option" => Some(VK_MENU),
-            "cmd" | "win" | "meta" => Some(VK_LWIN),
-            key if key.len() == 1 => {
-                Some(VIRTUAL_KEY(key.as_bytes()[0].to_ascii_uppercase() as u16))
-            }
-            key if key.starts_with('f') => key[1..]
-                .parse::<u16>()
-                .ok()
-                .filter(|n| (1..=24).contains(n))
-                .map(|n| VIRTUAL_KEY(VK_F1.0 + n - 1)),
-            _ => None,
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::delivery::*;
     use super::*;
+    use std::collections::VecDeque;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum RecordedEvent {
+        Move(i32, i32),
+        Send(Vec<RawUnit>),
+    }
+
+    struct ScriptedSink {
+        instances: RefCell<VecDeque<Option<WindowInstance>>>,
+        owners_list: RefCell<VecDeque<Vec<Option<String>>>>,
+        cursor: RefCell<(i32, i32)>,
+        events: RefCell<Vec<RecordedEvent>>,
+    }
+
+    impl ScriptedSink {
+        fn new(
+            instances: impl IntoIterator<Item = Option<WindowInstance>>,
+            owners_list: impl IntoIterator<Item = Vec<Option<String>>>,
+        ) -> Self {
+            Self {
+                instances: RefCell::new(instances.into_iter().collect()),
+                owners_list: RefCell::new(owners_list.into_iter().collect()),
+                cursor: RefCell::new((0, 0)),
+                events: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn events(&self) -> Vec<RecordedEvent> {
+            self.events.borrow().clone()
+        }
+    }
+
+    impl RawInputSink for ScriptedSink {
+        fn read_instance(&self, _hwnd: isize) -> Option<WindowInstance> {
+            self.instances
+                .borrow_mut()
+                .pop_front()
+                .expect("unexpected read_instance call")
+        }
+
+        fn owners(
+            &self,
+            _hwnd: isize,
+            _point: Option<(i32, i32)>,
+            _current_pointer: bool,
+            _allow_no_foreground: bool,
+        ) -> Vec<Option<String>> {
+            self.owners_list
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or_else(|| vec![Some("safe.exe".to_owned())])
+        }
+
+        fn cursor_pos(&self) -> Result<(i32, i32), ProtocolError> {
+            Ok(*self.cursor.borrow())
+        }
+
+        fn move_cursor_raw(&self, x: i32, y: i32) -> Result<(), ProtocolError> {
+            *self.cursor.borrow_mut() = (x, y);
+            self.events.borrow_mut().push(RecordedEvent::Move(x, y));
+            Ok(())
+        }
+
+        fn send_raw(&self, units: &[RawUnit]) -> Result<(), ProtocolError> {
+            self.events
+                .borrow_mut()
+                .push(RecordedEvent::Send(units.to_vec()));
+            Ok(())
+        }
+    }
+
+    fn admitted() -> WindowInstance {
+        WindowInstance {
+            pid: 1,
+            process_started: 10,
+            token: 100,
+        }
+    }
+
+    fn replaced() -> WindowInstance {
+        WindowInstance {
+            token: 101,
+            ..admitted()
+        }
+    }
 
     #[test]
     fn effect_time_policy_refuses_missing_blocked_and_unknown_before_post() {
         use std::cell::Cell;
+        let instance = admitted();
         for (args, owner) in [
             (json!({}), Some("safe.exe")),
             (json!({"blockedApps":[]}), Some("safe.exe")),
@@ -880,15 +1154,16 @@ mod tests {
             (json!({"blockedApps":["secret.exe"]}), None),
         ] {
             let posted = Cell::new(false);
+            let sink = ScriptedSink::new(
+                [Some(instance), Some(instance)],
+                [vec![owner.map(str::to_owned)]],
+            );
             let error = with_blocklist(&args, || {
-                with_target(1, || {
-                    post_input(
-                        |_| vec![owner.map(str::to_owned)],
-                        || {
-                            posted.set(true);
-                            Ok(())
-                        },
-                    )
+                with_target(1, instance, || {
+                    post_input_on_sink(&sink, None, false, false, |_| {
+                        posted.set(true);
+                        Ok(())
+                    })
                 })
             })
             .unwrap_err();
@@ -900,29 +1175,300 @@ mod tests {
 
     #[test]
     fn later_refusal_after_post_is_uncertain_and_never_posts_again() {
+        let instance = admitted();
         let mut count = 0;
+        let sink = ScriptedSink::new(
+            [
+                Some(instance),
+                Some(instance),
+                Some(instance),
+                Some(instance),
+            ],
+            [
+                vec![Some("safe.exe".to_owned())],
+                vec![Some("SECRET.EXE".to_owned())],
+            ],
+        );
         let error = with_blocklist(&json!({"blockedApps":["secret.exe"]}), || {
-            with_target(1, || {
-                post_input(
-                    |_| vec![Some("safe.exe".to_owned())],
-                    || {
-                        count += 1;
-                        Ok(())
-                    },
-                )?;
-                post_input(
-                    |_| vec![Some("SECRET.EXE".to_owned())],
-                    || {
-                        count += 1;
-                        Ok(())
-                    },
-                )
+            with_target(1, instance, || {
+                post_input_on_sink(&sink, None, false, false, |_| {
+                    count += 1;
+                    Ok(())
+                })?;
+                post_input_on_sink(&sink, None, false, false, |_| {
+                    count += 1;
+                    Ok(())
+                })
             })
         })
         .unwrap_err();
         assert_eq!(count, 1);
         assert_eq!(error.code, ErrorCode::AppBlocked);
         assert!(error.outcome_uncertain());
+    }
+
+    #[test]
+    fn post_input_resamples_instance_before_owners_and_directly_before_posting() {
+        let instance = admitted();
+        let replacement = replaced();
+        // 1) Replaced before owners() -> refuses as root_stale without querying owners or posting.
+        {
+            let sink = ScriptedSink::new([Some(replacement)], []);
+            let mut posted = false;
+            let error = with_blocklist(&json!({"blockedApps":["secret.exe"]}), || {
+                with_target(1, instance, || {
+                    post_input_on_sink(&sink, None, false, false, |_| {
+                        posted = true;
+                        Ok(())
+                    })
+                })
+            })
+            .unwrap_err();
+            assert_eq!(error.code, ErrorCode::RootStale);
+            assert!(!error.outcome_uncertain());
+            assert!(!posted);
+        }
+        // 2) Replaced during owners() while owners() fails -> reports root_stale, not AppBlocked.
+        {
+            let sink = ScriptedSink::new(
+                [Some(instance), Some(replacement)],
+                [vec![Some("secret.exe".to_owned())]],
+            );
+            let mut posted = false;
+            let error = with_blocklist(&json!({"blockedApps":["secret.exe"]}), || {
+                with_target(1, instance, || {
+                    post_input_on_sink(&sink, None, false, false, |_| {
+                        posted = true;
+                        Ok(())
+                    })
+                })
+            })
+            .unwrap_err();
+            assert_eq!(error.code, ErrorCode::RootStale);
+            assert!(!error.outcome_uncertain());
+            assert!(!posted);
+        }
+        // 3) Same-exe replacement during owners() -> final resample directly before post catches it.
+        {
+            let sink = ScriptedSink::new(
+                [Some(instance), Some(replacement)],
+                [vec![Some("safe.exe".to_owned())]],
+            );
+            let mut posted = false;
+            let error = with_blocklist(&json!({"blockedApps":["secret.exe"]}), || {
+                with_target(1, instance, || {
+                    post_input_on_sink(&sink, None, false, false, |_| {
+                        posted = true;
+                        Ok(())
+                    })
+                })
+            })
+            .unwrap_err();
+            assert_eq!(error.code, ErrorCode::RootStale);
+            assert!(!error.outcome_uncertain());
+            assert!(!posted);
+        }
+    }
+
+    fn run_act(sink: &ScriptedSink, args: &Value, grounding: &str) -> Result<Value, ProtocolError> {
+        let parsed = parse_act_request(args).unwrap();
+        with_blocklist(&json!({"blockedApps":["secret.exe"]}), || {
+            with_target(1, admitted(), || {
+                act_with_sink(sink, &parsed, args, grounding)
+            })
+        })
+    }
+
+    #[test]
+    fn raw_click_and_press_refuse_replacement_and_preserve_uncertainty() {
+        for action in ["click", "press"] {
+            let args = json!({"lookId":"l","action":action,"policy":"foreground","target":{"x":10,"y":20},"resolvedPoint":{"x":10,"y":20},"params":{"button":"right"}});
+            // Replacement directly before SetCursorPos -> non-uncertain root_stale, zero posts.
+            let pre_move = ScriptedSink::new([Some(replaced())], []);
+            let err = run_act(&pre_move, &args, "coordinates").unwrap_err();
+            assert_eq!(err.code, ErrorCode::RootStale);
+            assert!(!err.outcome_uncertain());
+            assert!(pre_move.events().is_empty());
+
+            // Replacement after SetCursorPos, directly before MouseDown -> uncertain root_stale, no MouseUp.
+            let pre_down =
+                ScriptedSink::new([Some(admitted()), Some(admitted()), Some(replaced())], []);
+            let err = run_act(&pre_down, &args, "coordinates").unwrap_err();
+            assert_eq!(err.code, ErrorCode::RootStale);
+            assert!(err.outcome_uncertain());
+            assert_eq!(pre_down.events(), vec![RecordedEvent::Move(10, 20)]);
+
+            // Valid click -> Move + MouseDown + MouseUp.
+            let valid = ScriptedSink::new(std::iter::repeat_n(Some(admitted()), 4), []);
+            run_act(&valid, &args, "coordinates").unwrap();
+            assert_eq!(
+                valid.events(),
+                vec![
+                    RecordedEvent::Move(10, 20),
+                    RecordedEvent::Send(vec![RawUnit::MouseDown(MouseButton::Right)]),
+                    RecordedEvent::Send(vec![RawUnit::MouseUp(MouseButton::Right)]),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn raw_scroll_refuses_replacement_and_preserves_uncertainty() {
+        let args = json!({"lookId":"l","action":"scroll","policy":"foreground","target":{"x":15,"y":25},"resolvedPoint":{"x":15,"y":25},"params":{"scrollX":1,"scrollY":2}});
+        // Replacement before Move -> non-uncertain root_stale, zero posts.
+        let pre_move = ScriptedSink::new([Some(replaced())], []);
+        let err = run_act(&pre_move, &args, "coordinates").unwrap_err();
+        assert_eq!(err.code, ErrorCode::RootStale);
+        assert!(!err.outcome_uncertain());
+        assert!(pre_move.events().is_empty());
+
+        // Replacement before Wheel (after Move) -> uncertain root_stale, Wheel refused.
+        let pre_wheel =
+            ScriptedSink::new([Some(admitted()), Some(admitted()), Some(replaced())], []);
+        let err = run_act(&pre_wheel, &args, "coordinates").unwrap_err();
+        assert_eq!(err.code, ErrorCode::RootStale);
+        assert!(err.outcome_uncertain());
+        assert_eq!(pre_wheel.events(), vec![RecordedEvent::Move(15, 25)]);
+
+        // Replacement between Wheel and HWheel -> uncertain root_stale, HWheel refused.
+        let pre_hwheel = ScriptedSink::new(
+            [
+                Some(admitted()),
+                Some(admitted()),
+                Some(admitted()),
+                Some(admitted()),
+                Some(replaced()),
+            ],
+            [],
+        );
+        let err = run_act(&pre_hwheel, &args, "coordinates").unwrap_err();
+        assert_eq!(err.code, ErrorCode::RootStale);
+        assert!(err.outcome_uncertain());
+        assert_eq!(
+            pre_hwheel.events(),
+            vec![
+                RecordedEvent::Move(15, 25),
+                RecordedEvent::Send(vec![RawUnit::Wheel((-240i32) as u32)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn raw_drag_refuses_replacement_and_releases_held_button_on_cleanup() {
+        let args = json!({"lookId":"l","action":"drag","policy":"foreground","target":{"x":1,"y":2},"resolvedPoint":{"x":1,"y":2},"resolvedPath":[{"x":1,"y":2},{"x":30,"y":40},{"x":50,"y":60}],"params":{"path":[{"x":30,"y":40},{"x":50,"y":60}]}});
+        // Replacement before start move -> non-uncertain root_stale, no events.
+        let pre_start = ScriptedSink::new([Some(replaced())], []);
+        let err = run_act(&pre_start, &args, "coordinates").unwrap_err();
+        assert_eq!(err.code, ErrorCode::RootStale);
+        assert!(!err.outcome_uncertain());
+        assert!(pre_start.events().is_empty());
+
+        // Replacement after LEFTDOWN, directly before second vertex Move -> releases LEFTUP and preserves uncertainty.
+        let mid_drag = ScriptedSink::new(
+            [
+                Some(admitted()),
+                Some(admitted()),
+                Some(admitted()),
+                Some(admitted()),
+                Some(replaced()),
+            ],
+            [],
+        );
+        let err = run_act(&mid_drag, &args, "coordinates").unwrap_err();
+        assert_eq!(err.code, ErrorCode::RootStale);
+        assert!(err.outcome_uncertain());
+        assert_eq!(
+            mid_drag.events(),
+            vec![
+                RecordedEvent::Move(1, 2),
+                RecordedEvent::Send(vec![RawUnit::MouseDown(MouseButton::Left)]),
+                RecordedEvent::Send(vec![RawUnit::MouseUp(MouseButton::Left)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn raw_type_keypress_and_set_text_refuse_replacement_and_release_held_modifiers() {
+        // 1) typeText: replacement between char 0 and char 1 -> char 0 released, char 1 refused, uncertain.
+        let type_args = json!({"lookId":"l","action":"typeText","policy":"foreground","target":{"ref":"@e1"},"params":{"text":"ab"}});
+        let mid_type =
+            ScriptedSink::new([Some(admitted()), Some(admitted()), Some(replaced())], []);
+        let err = run_act(&mid_type, &type_args, "coordinates").unwrap_err();
+        assert_eq!(err.code, ErrorCode::RootStale);
+        assert!(err.outcome_uncertain());
+        assert_eq!(
+            mid_type.events(),
+            vec![
+                RecordedEvent::Send(vec![RawUnit::UnicodeDown(u16::from(b'a'))]),
+                RecordedEvent::Send(vec![RawUnit::UnicodeUp(u16::from(b'a'))]),
+            ]
+        );
+
+        // 2) keypress: replacement after Ctrl+Shift down and before C down -> releases Shift then Ctrl, uncertain.
+        let key_args = json!({"lookId":"l","action":"keypress","policy":"foreground","target":{"ref":"@e1"},"params":{"keys":["ctrl","shift","c"]}});
+        let mid_chord = ScriptedSink::new(
+            [
+                Some(admitted()),
+                Some(admitted()),
+                Some(admitted()),
+                Some(admitted()),
+                Some(replaced()),
+            ],
+            [],
+        );
+        let err = run_act(&mid_chord, &key_args, "coordinates").unwrap_err();
+        assert_eq!(err.code, ErrorCode::RootStale);
+        assert!(err.outcome_uncertain());
+        assert_eq!(
+            mid_chord.events(),
+            vec![
+                RecordedEvent::Send(vec![RawUnit::KeyDown(VK_CONTROL_CODE)]),
+                RecordedEvent::Send(vec![RawUnit::KeyDown(VK_SHIFT_CODE)]),
+                RecordedEvent::Send(vec![
+                    RawUnit::KeyUp(VK_SHIFT_CODE),
+                    RawUnit::KeyUp(VK_CONTROL_CODE),
+                ]),
+            ]
+        );
+
+        // 3) raw setText (post-focus, resolvedPoint=null): replacement between Ctrl down and A down -> releases Ctrl, uncertain.
+        let set_text_args = json!({"lookId":"l","action":"setText","policy":"foreground","target":{"ref":"@e1"},"params":{"text":"hi"}});
+        let mid_hotkey =
+            ScriptedSink::new([Some(admitted()), Some(admitted()), Some(replaced())], []);
+        let err = run_act(&mid_hotkey, &set_text_args, "description").unwrap_err();
+        assert_eq!(err.code, ErrorCode::RootStale);
+        assert!(err.outcome_uncertain());
+        assert_eq!(
+            mid_hotkey.events(),
+            vec![
+                RecordedEvent::Send(vec![RawUnit::KeyDown(VK_CONTROL_CODE)]),
+                RecordedEvent::Send(vec![RawUnit::KeyUp(VK_CONTROL_CODE)]),
+            ]
+        );
+
+        // 4) raw setText with resolvedPoint: replacement after click and before Ctrl+A -> uncertain, Ctrl not sent.
+        let set_text_point_args = json!({"lookId":"l","action":"setText","policy":"foreground","target":{"ref":"@e1"},"resolvedPoint":{"x":5,"y":6},"params":{"text":"hi"}});
+        let after_click = ScriptedSink::new(
+            [
+                Some(admitted()),
+                Some(admitted()),
+                Some(admitted()),
+                Some(admitted()),
+                Some(replaced()),
+            ],
+            [],
+        );
+        let err = run_act(&after_click, &set_text_point_args, "coordinates").unwrap_err();
+        assert_eq!(err.code, ErrorCode::RootStale);
+        assert!(err.outcome_uncertain());
+        assert_eq!(
+            after_click.events(),
+            vec![
+                RecordedEvent::Move(5, 6),
+                RecordedEvent::Send(vec![RawUnit::MouseDown(MouseButton::Left)]),
+                RecordedEvent::Send(vec![RawUnit::MouseUp(MouseButton::Left)]),
+            ]
+        );
     }
 
     #[test]

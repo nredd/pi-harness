@@ -409,12 +409,20 @@ before walking it, and again after the walk, discarding the result as `root_stal
 detects drift. These are samples, not continuous monitoring. Whenever a live call (desktop access
 check, capture, UIA resolution) fails, the helper samples the instance again before returning, so a
 closed or replaced window reports `root_stale`; `coordinate_blocked` means the instance still matched.
-Looks check the instance before capture, again after waiting for the input lease and after capture,
-and discard elements captured across a replacement. Focusing a saved root rechecks after the lease
-wait, before raising it. Point actions recheck after the lease wait, before delivery. Every ref action
-(semantic pattern, focus for typing, occlusion hit test and coordinate fallback) resolves its UIA
-element through that check: the instance is sampled before acquiring the root, after it and after
-the RuntimeId search, so the element a mutation uses is the one validated.
+Looks check the instance before capture, again after waiting for the input lease, before and after
+baseline capture, before and after every raise and retry in foreground activation (preserving
+post-focus uncertainty instead of collapsing into plain `root_stale` when replacement follows a
+state-changing raise), around each render and UIA extraction, and after capture, discarding
+elements captured across a replacement. Focusing a saved root and opening a browser location
+recheck after the lease wait and across every raise and retry. Point and ref raw-input paths
+(ref click, press, wheel and drag, type, keypress and raw set text, and point click, scroll and
+drag) resample the admitted instance after the final `ElementFromPoint` / `RuntimeId` occlusion hit
+test or point ownership check and directly before every `SetCursorPos` or `SendInput` post,
+refusing replacement while running button and modifier cleanup and preserving uncertainty when
+input or focus has already been posted. Every ref action (semantic pattern, focus for typing,
+occlusion hit test and coordinate fallback) resolves its UIA element through that check: the
+instance is sampled before acquiring the root, after it, after the RuntimeId search, and before
+mutating patterns or `SetFocus`, so the element a mutation uses is the one validated.
 
 Limits of the instance tag:
 - It detects NON-ADVERSARIAL replacement, not authenticity. Any process UIPI lets write the window
@@ -426,14 +434,8 @@ Limits of the instance tag:
   admissions of one window can leave one helper's binding stale, which fails closed with `root_stale`
 - The tag binds the top-level HWND. For a frame-hosted app (e.g. `ApplicationFrameHost.exe`) it binds
   the host window, not the embedded app, so replacing only the hosted content is not detected
-- Checks are samples between steps; a replacement in the instant between the last check and a
-  mutation is not detected. Two known in-call races (#1284):
-  - Capture: after the post-lease check, the capture's baseline render window and explicit focus
-    validate only the HWND (focus may retry after a sleep), so they can raise a same-HWND replacement;
-    a capture whose foreground outcome was uncertain can then report plain `root_stale`
-  - Raw delivery: the final occlusion hit test (`ElementFromPoint` plus RuntimeId ancestry) is not
-    rechecked against a replacement arriving during it, and raw input can follow: ref click, press,
-    wheel and drag, type, keypress and raw set text, and point click, scroll and drag
+- Checks are samples between steps; a replacement in the instant between the final sample and an OS
+  call is not detected
 
 Known blocked desktop roots fail before helper readiness for live operations, including
 `search_ui` OCR and `expand_ui` scoped looks. When `observe_ui` explicitly selects the saved
@@ -3236,7 +3238,7 @@ Observed `@e` refs store UIA RuntimeId and AutomationId metadata. RuntimeId is a
 
 `readText` resolves the live element and reads TextPattern → ValuePattern → CurrentName. `waitFor` polls the live UIA subtree at about 150ms intervals. Both require the admitted `pid` and `windowId`, and `waitFor` without `lookId` also requires the exact `rootRef`; each read and poll checks that the HWND is still the window instance that ref or the owning look was issued for (PID, process creation time and instance tag) before acquiring the UIA root, after acquiring it and after the walk, and returns `root_stale` otherwise.
 
-Discovery uses a selected-subtree UIA event registration and a bounded raw-view walk (at most 200 nodes and 64 levels within a 1.5-second traversal budget), never provider-side `FindAll(Subtree)` or a global screen-reader setting change. UIA connections/transactions have 500-ms limits. Coordinate fallback (`main.rs` `coordinate_fallback`) derives its points from a live UIA snapshot of the target, requires valid current bounds within the owning window and successful hit testing of every point, and revalidates them immediately before input. Errors refuse before input; cached screenshot bounds are never used. `coordinate_fallback` calls `live_ref_target` (which calls `guard::validate_live_target`), `guard::validate_path` for a revalidation inside the mutation, `guard::deliver_path` (which itself calls `validate_path`) and `guard::observe_after_delivery`. The headless live-target tests in `tests/guard_tests.rs` cover `validate_live_target` and `deliver_path`; they do not cover `coordinate_fallback`'s own sequence of revalidating before and again inside the mutation, the HWND-bound snapshot read or the centre-point arithmetic in `main.rs`, so they do not prove that production delivers to the final rectangle. A readable fixture label does not establish screen-reader-dependent discovery: the scoped event registration and bounded walk exist in source, but no rich-app run shows they surface labels that need a screen reader.
+Discovery uses a selected-subtree UIA event registration and a bounded raw-view walk (at most 200 nodes and 64 levels within a 1.5-second traversal budget), never provider-side `FindAll(Subtree)` or a global screen-reader setting change. UIA connections/transactions have 500-ms limits. Foreground `look` passes the admitted `WindowInstance` into `capture::screenshot` and `window::request_foreground` (`foreground_transition`), rechecking the instance before and after every restore/raise, transfer, hint, retry, and UIA read while preserving `outcome_uncertain` (`reply_lost` in TypeScript) when state may have changed. Coordinate fallback (`main.rs` `coordinate_fallback`) derives its points from a live UIA snapshot of the target, checks `ensure_point_owned` and `uia::occlusion_ok` (resampling `WindowInstance` after `ElementFromPoint` and `RuntimeId` hit-testing), revalidates before input, clears `resolvedPoint` after `focus_for_input` on keyboard/text actions, and binds `input::with_target` (`InputPolicy`) to `(HWND, WindowInstance)` so `input::post_input_on_sink` resamples `WindowInstance` directly before every `SetCursorPos`/`SendInput` post while unblocked cleanup releases (`MouseUp`, reverse `KeyUp`, `UnicodeUp`) remain guaranteed. Unit tests in `window::unit_tests`, `capture::unit_tests`, `input::tests`, `main::tests`, and `tests/guard_tests.rs` cover these transition, resampling, cleanup, and fallback paths headlessly; Win32 handle/UIA/GDI/SendInput APIs themselves remain compile-checked off Windows and covered on Windows runners. A readable fixture label does not establish screen-reader-dependent discovery: the scoped event registration and bounded walk exist in source, but no rich-app run shows they surface labels that need a screen reader.
 
 Open evidence (#983): no native wrong-desktop, wrong-session or integrity refusal evidence; no production post-activation freshness, stale-frame, DPI-scaled or negative-origin acceptance; no two-session input queueing evidence; no Windows run at this source or Windows ARM64/WSL2 desktop acceptance.
 

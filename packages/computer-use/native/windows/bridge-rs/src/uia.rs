@@ -380,7 +380,11 @@ mod native {
         automation_id: &str,
     ) -> Result<Vec<Value>, String> {
         let (_com, uia, root) = resolve(hwnd, instance, runtime_id_target, automation_id)?;
-        extract_from_root(store, &uia, &root)
+        let extracted = extract_from_root(store, &uia, &root);
+        if crate::window::window_instance(hwnd) != Some(instance) {
+            return Err(crate::window::STALE_INSTANCE.to_owned());
+        }
+        extracted
     }
 
     /// windows-rs represents an S_OK/null tree-walker result as Error::empty.
@@ -694,6 +698,24 @@ mod native {
         uia_extract(&mut store, hwnd)
     }
 
+    /// Extract live UIA elements for `hwnd` only while its window instance stays `instance`.
+    pub fn live_elements_owned(
+        hwnd: isize,
+        instance: WindowInstance,
+    ) -> Result<Vec<Value>, String> {
+        match super::walk_owned_root(
+            hwnd,
+            instance,
+            crate::window::window_instance,
+            acquire_root,
+            root_elements,
+        ) {
+            Ok(elements) => Ok(elements),
+            Err(super::OwnedWalkError::RootStale) => Err(crate::window::STALE_INSTANCE.to_owned()),
+            Err(super::OwnedWalkError::Uia(message)) => Err(message),
+        }
+    }
+
     pub struct ElementSnapshot {
         pub rect: (f64, f64, f64, f64),
         pub runtime_id: Vec<i32>,
@@ -725,22 +747,28 @@ mod native {
         automation_id: &str,
     ) -> Result<ElementSnapshot, String> {
         let (_com, _uia, element) = resolve(hwnd, instance, runtime_id_target, automation_id)?;
-        ensure_actionable(&element)?;
-        // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-        let rect = unsafe {
-            element
-                .CurrentBoundingRectangle()
-                .map_err(|e| format!("CurrentBoundingRectangle: {e}"))?
-        };
-        Ok(ElementSnapshot {
-            rect: (
-                f64::from(rect.left),
-                f64::from(rect.top),
-                f64::from(rect.right - rect.left),
-                f64::from(rect.bottom - rect.top),
-            ),
-            runtime_id: runtime_id(&element)?,
-        })
+        let snapshot = (|| -> Result<ElementSnapshot, String> {
+            ensure_actionable(&element)?;
+            // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
+            let rect = unsafe {
+                element
+                    .CurrentBoundingRectangle()
+                    .map_err(|e| format!("CurrentBoundingRectangle: {e}"))?
+            };
+            Ok(ElementSnapshot {
+                rect: (
+                    f64::from(rect.left),
+                    f64::from(rect.top),
+                    f64::from(rect.right - rect.left),
+                    f64::from(rect.bottom - rect.top),
+                ),
+                runtime_id: runtime_id(&element)?,
+            })
+        })();
+        if crate::window::window_instance(hwnd) != Some(instance) {
+            return Err(crate::window::STALE_INSTANCE.to_owned());
+        }
+        snapshot
     }
 
     pub fn press(
@@ -757,6 +785,7 @@ mod native {
             UIA_InvokePatternId,
             UIA_IsInvokePatternAvailablePropertyId,
         )? {
+            crate::window::ensure_instance(hwnd, instance, Ok(()))?;
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
             unsafe {
                 pattern.Invoke().map_err(|e| after_delivery("Invoke", e))?;
@@ -768,6 +797,7 @@ mod native {
             UIA_TogglePatternId,
             UIA_IsTogglePatternAvailablePropertyId,
         )? {
+            crate::window::ensure_instance(hwnd, instance, Ok(()))?;
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
             unsafe {
                 pattern.Toggle().map_err(|e| after_delivery("Toggle", e))?;
@@ -787,6 +817,7 @@ mod native {
             UIA_SelectionItemPatternId,
             UIA_IsSelectionItemPatternAvailablePropertyId,
         )? {
+            crate::window::ensure_instance(hwnd, instance, Ok(()))?;
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
             unsafe {
                 pattern.Select().map_err(|e| after_delivery("Select", e))?;
@@ -805,6 +836,7 @@ mod native {
             UIA_ExpandCollapsePatternId,
             UIA_IsExpandCollapsePatternAvailablePropertyId,
         )? {
+            crate::window::ensure_instance(hwnd, instance, Ok(()))?;
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
             unsafe {
                 pattern.Expand().map_err(|e| after_delivery("Expand", e))?;
@@ -824,6 +856,7 @@ mod native {
                     .to_string()
             };
             if !default_action.trim().is_empty() {
+                crate::window::ensure_instance(hwnd, instance, Ok(()))?;
                 // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
                 unsafe {
                     pattern
@@ -945,6 +978,7 @@ mod native {
             let password = unsafe { element.CurrentIsPassword() }
                 .map_err(|error| before_delivery(format!("CurrentIsPassword: {error}")))?
                 .as_bool();
+            crate::window::ensure_instance(hwnd, instance, Ok(()))?;
             let value = BSTR::from(text);
             // SAFETY: pattern is owned and value remains live throughout SetValue.
             unsafe {
@@ -954,9 +988,10 @@ mod native {
             }
             let value = crate::guard::read_written_text(password, || {
                 // SAFETY: pattern remains owned on this COM-initialized thread.
-                unsafe { pattern.CurrentValue() }
+                let read = unsafe { pattern.CurrentValue() }
                     .map(|value| value.to_string())
-                    .map_err(|e| after_delivery("SetValue read-back", e))
+                    .map_err(|e| after_delivery("SetValue read-back", e));
+                crate::window::ensure_instance(hwnd, instance, read)
             })?;
             return Ok(SetTextResult::Set { value });
         }
@@ -973,10 +1008,15 @@ mod native {
     ) -> Result<(), ProtocolError> {
         let (_com, _uia, element) =
             resolve(hwnd, instance, runtime_id_target, automation_id).map_err(before_delivery)?;
-        focus_element(&element, for_text)
+        focus_element(hwnd, instance, &element, for_text)
     }
 
-    fn focus_element(element: &IUIAutomationElement, for_text: bool) -> Result<(), ProtocolError> {
+    fn focus_element(
+        hwnd: isize,
+        instance: WindowInstance,
+        element: &IUIAutomationElement,
+        for_text: bool,
+    ) -> Result<(), ProtocolError> {
         ensure_actionable(element).map_err(before_delivery)?;
         // SAFETY: all property calls use this thread's owned live COM interface.
         if for_text
@@ -996,6 +1036,7 @@ mod native {
                 "Target does not accept keyboard focus".to_owned(),
             ));
         }
+        crate::window::ensure_instance(hwnd, instance, Ok(()))?;
         crate::guard::deliver_focus(
             || {
                 // SAFETY: caller validated the exact live target before this mutation.
@@ -1003,9 +1044,10 @@ mod native {
             },
             || {
                 // SAFETY: same owned COM element; a read-back failure is uncertain.
-                unsafe { element.CurrentHasKeyboardFocus() }
+                let focused = unsafe { element.CurrentHasKeyboardFocus() }
                     .map(|value| value.as_bool())
-                    .map_err(|error| after_delivery("SetFocus read-back", error))
+                    .map_err(|error| after_delivery("SetFocus read-back", error));
+                crate::window::ensure_instance(hwnd, instance, focused)
             },
         )
     }
@@ -1040,6 +1082,7 @@ mod native {
             } else {
                 ScrollAmount_NoAmount
             };
+            crate::window::ensure_instance(hwnd, instance, Ok(()))?;
             unsafe {
                 pattern
                     .Scroll(horizontal, vertical)
@@ -1060,28 +1103,31 @@ mod native {
     ) -> Result<bool, ProtocolError> {
         let (_com, uia, target) =
             resolve(hwnd, instance, runtime_id_target, automation_id).map_err(before_delivery)?;
-        let hit = unsafe {
-            uia.ElementFromPoint(POINT {
-                x: x.round() as i32,
-                y: y.round() as i32,
-            })
-            .map_err(|e| before_delivery(format!("ElementFromPoint: {e}")))?
-        };
-        let target_id = runtime_id(&target).map_err(before_delivery)?;
-        let walker = unsafe {
-            uia.ControlViewWalker()
-                .map_err(|e| before_delivery(format!("ControlViewWalker: {e}")))?
-        };
-        crate::guard::hit_ancestry(
-            &target_id,
-            hit,
-            |element| runtime_id(element).map_err(before_delivery),
-            |element| {
-                // SAFETY: owned walker/element; optional_element distinguishes null end from failure.
-                optional_element(unsafe { walker.GetParentElement(element) })
-                    .map_err(before_delivery)
-            },
-        )
+        let unoccluded = (|| -> Result<bool, ProtocolError> {
+            let hit = unsafe {
+                uia.ElementFromPoint(POINT {
+                    x: x.round() as i32,
+                    y: y.round() as i32,
+                })
+                .map_err(|e| before_delivery(format!("ElementFromPoint: {e}")))?
+            };
+            let target_id = runtime_id(&target).map_err(before_delivery)?;
+            let walker = unsafe {
+                uia.ControlViewWalker()
+                    .map_err(|e| before_delivery(format!("ControlViewWalker: {e}")))?
+            };
+            crate::guard::hit_ancestry(
+                &target_id,
+                hit,
+                |element| runtime_id(element).map_err(before_delivery),
+                |element| {
+                    // SAFETY: owned walker/element; optional_element distinguishes null end from failure.
+                    optional_element(unsafe { walker.GetParentElement(element) })
+                        .map_err(before_delivery)
+                },
+            )
+        })();
+        crate::window::ensure_instance(hwnd, instance, unoccluded)
     }
 
     /// Resolve the observed element of `hwnd` only while it is the `instance` the
@@ -1221,9 +1267,9 @@ mod native {
 
 #[cfg(windows)]
 pub use native::{
-    acquire_root, focus_for_input, live_elements, occlusion_ok, press, read_text_in_root,
-    root_elements, scroll, set_text, snapshot, uia_extract, ElementSnapshot, PressResult,
-    ScrollResult, SetTextResult, UiaRoot,
+    acquire_root, focus_for_input, live_elements, live_elements_owned, occlusion_ok, press,
+    read_text_in_root, root_elements, scroll, set_text, snapshot, uia_extract, ElementSnapshot,
+    PressResult, ScrollResult, SetTextResult, UiaRoot,
 };
 
 #[cfg(not(windows))]
@@ -1272,6 +1318,14 @@ pub fn root_elements(root: UiaRoot) -> Result<Vec<Value>, String> {
 }
 #[cfg(not(windows))]
 pub fn live_elements(_hwnd: isize) -> Result<Vec<Value>, String> {
+    Ok(Vec::new())
+}
+/// Extract live UIA elements for `hwnd` only while its window instance stays `instance`.
+#[cfg(not(windows))]
+pub fn live_elements_owned(
+    _hwnd: isize,
+    _instance: crate::window::WindowInstance,
+) -> Result<Vec<Value>, String> {
     Ok(Vec::new())
 }
 #[cfg(not(windows))]
