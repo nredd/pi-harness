@@ -2,8 +2,6 @@
 
 ## [Unreleased]
 
-- Add session-only `/router pin` and `/router unpin` for subagent dispatches. ([#1885](https://github.com/nredd/pi-harness/issues/1885))
-
 ## [0.8.0] - 2026-12-07
 
 ### Added

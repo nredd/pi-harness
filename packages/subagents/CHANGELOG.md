@@ -7,8 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Honor session router pins as binding physical selections, including for bound router aliases. ([#1885](https://github.com/nredd/pi-harness/issues/1885))
-
 ## [0.22.0-nredd.12] - 2026-12-07
 
 ### Added
