@@ -13,6 +13,7 @@ use std::collections::HashMap;
 
 use crate::error::{ErrorCode, ProtocolError};
 use crate::refs::{RefStore, WindowRef};
+use crate::window::WindowInstance;
 
 #[cfg(windows)]
 use crate::state::StateId;
@@ -39,8 +40,9 @@ use serde_json::json;
 /// * `target_ref` - Reference to the window to capture.
 /// * `include_elements` - When true, also extracts UIA elements and includes
 ///   them in the response as an `axTargets` array.
-/// * `expected_pid` - Owning process recorded during root discovery; revalidated
-///   before focus and around every completed render.
+/// * `expected_instance` - Admitted window instance recorded during root discovery;
+///   revalidated before baseline render, before and after foreground raise, and around
+///   every completed render and UIA read.
 ///
 /// # Returns
 ///
@@ -62,14 +64,32 @@ pub fn screenshot(
     target_ref: &WindowRef,
     include_elements: bool,
     max_dimension: Option<u32>,
-    expected_pid: u64,
+    expected_instance: WindowInstance,
 ) -> Result<Value, ProtocolError> {
+    screenshot_tracked(
+        store,
+        target_ref,
+        include_elements,
+        max_dimension,
+        expected_instance,
+    )
+    .map(|(value, _)| value)
+}
+
+/// Capture a screenshot and also report whether foreground activation performed a raise/restore.
+pub fn screenshot_tracked(
+    store: &mut RefStore,
+    target_ref: &WindowRef,
+    include_elements: bool,
+    max_dimension: Option<u32>,
+    expected_instance: WindowInstance,
+) -> Result<(Value, bool), ProtocolError> {
     #[cfg(not(windows))]
     {
         let _ = store;
         let _ = target_ref;
         let _ = include_elements;
-        let _ = (max_dimension, expected_pid);
+        let _ = (max_dimension, expected_instance);
         Err(ProtocolError::new(
             "Screenshot capture is only supported on Windows",
             ErrorCode::UnsupportedPlatform,
@@ -83,9 +103,24 @@ pub fn screenshot(
             target_ref,
             include_elements,
             max_dimension,
-            expected_pid,
+            expected_instance,
         )
     }
+}
+
+/// Coordinate baseline preparation, foreground raise, and post-raise capture without
+/// collapsing post-focus uncertainty into plain `root_stale`.
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+fn capture_sequence<B, R>(
+    prepare_baseline: impl FnOnce() -> Result<B, ProtocolError>,
+    raise: impl FnOnce() -> Result<bool, ProtocolError>,
+    render: impl FnOnce(B, bool) -> Result<R, ProtocolError>,
+) -> Result<(R, bool), ProtocolError> {
+    let baseline = prepare_baseline()?;
+    let raised = raise()?;
+    let rendered = crate::guard::observe_capture(raised, || render(baseline, raised))?;
+    Ok((rendered, raised))
 }
 
 // ---------------------------------------------------------------------------
@@ -130,8 +165,8 @@ fn screenshot_impl(
     target_ref: &WindowRef,
     include_elements: bool,
     max_dimension: Option<u32>,
-    expected_pid: u64,
-) -> Result<Value, ProtocolError> {
+    expected_instance: WindowInstance,
+) -> Result<(Value, bool), ProtocolError> {
     // 1. Look up the window handle.
     let native = store.get_window(target_ref).ok_or_else(|| {
         ProtocolError::new(
@@ -146,182 +181,221 @@ fn screenshot_impl(
         ));
     }
     let hwnd = HWND(native.raw() as *mut _);
-    crate::desktop::validated_bounds(native.raw(), Some(expected_pid))?;
-
-    let mut warnings: Vec<String> = Vec::new();
-
-    // 2. Check for minimized state.
-    // SAFETY: IsIconic only queries this borrowed HWND and retains no pointers.
-    let is_minimized = unsafe { IsIconic(hwnd).as_bool() };
-    let requires_transition = is_minimized
-        // SAFETY: GetForegroundWindow returns a borrowed handle used only for comparison.
-        || unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() != hwnd };
-    let mut before_rect = RECT::default();
-    // SAFETY: borrowed HWND with an initialized output; a vanished window is reported as an error by the API.
-    unsafe { GetWindowRect(hwnd, &mut before_rect) }.map_err(|_| {
-        ProtocolError::new("Capture baseline unavailable", ErrorCode::CaptureFailed)
-    })?;
-    let baseline_rect = (
-        before_rect.left,
-        before_rect.top,
-        before_rect.right - before_rect.left,
-        before_rect.bottom - before_rect.top,
-    );
-    let baseline = if requires_transition && !is_minimized {
-        // A failed pre-transition render is not evidence of a changed frame.
-        Some(fingerprint(
-            // SAFETY: validated borrowed HWND and queried extent; the callee owns and releases its GDI resources.
-            &unsafe {
-                gdi_capture_to_base64(hwnd, baseline_rect.2, baseline_rect.3, max_dimension)
-            }?
-            .0,
-        ))
-    } else {
-        None
+    let check_instance = || {
+        crate::window::ensure_instance(
+            native.raw(),
+            expected_instance,
+            crate::desktop::validated_bounds(native.raw(), Some(expected_instance.pid)),
+        )
     };
-    let mut freshness =
-        crate::freshness::Freshness::new(baseline_rect, baseline, requires_transition);
-    crate::desktop::validated_bounds(native.raw(), Some(expected_pid))?;
-    crate::window::request_foreground(native.raw())?;
-    // Only an actual restore/focus transition can make a later failure uncertain.
-    // A failed read-only render of an already-front window is a plain refusal.
-    crate::guard::observe_capture(requires_transition, || {
-        if is_minimized {
-            warnings.push("window_restored".to_owned());
-        }
+    check_instance()?;
 
-        // 3. Get the window rect so we know capture dimensions.
-        // SAFETY: GetWindowRect borrows HWND and writes only to the initialized local RECT; failure is propagated.
-        let (x, y, width, height) = unsafe {
-            let mut rect = RECT::default();
-            if GetWindowRect(hwnd, &mut rect).is_err() {
+    capture_sequence(
+        || {
+            // 2. Check for minimized state and capture any required pre-transition baseline.
+            // SAFETY: IsIconic only queries this borrowed HWND and retains no pointers.
+            let is_minimized = unsafe { IsIconic(hwnd).as_bool() };
+            let requires_transition = is_minimized
+                // SAFETY: GetForegroundWindow returns a borrowed handle used only for comparison.
+                || unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() != hwnd };
+            let mut before_rect = RECT::default();
+            // SAFETY: borrowed HWND with an initialized output; a vanished window is reported as an error by the API.
+            crate::window::ensure_instance(
+                native.raw(),
+                expected_instance,
+                unsafe { GetWindowRect(hwnd, &mut before_rect) }.map_err(|_| {
+                    ProtocolError::new("Capture baseline unavailable", ErrorCode::CaptureFailed)
+                }),
+            )?;
+            let baseline_rect = (
+                before_rect.left,
+                before_rect.top,
+                before_rect.right - before_rect.left,
+                before_rect.bottom - before_rect.top,
+            );
+            let baseline = if requires_transition && !is_minimized {
+                // A failed pre-transition render is not evidence of a changed frame.
+                let frame = crate::window::ensure_instance(
+                    native.raw(),
+                    expected_instance,
+                    // SAFETY: validated borrowed HWND and queried extent; the callee owns and releases its GDI resources.
+                    unsafe {
+                        gdi_capture_to_base64(hwnd, baseline_rect.2, baseline_rect.3, max_dimension)
+                    },
+                )?;
+                Some(fingerprint(&frame.0))
+            } else {
+                None
+            };
+            check_instance()?;
+            Ok((
+                is_minimized,
+                crate::freshness::Freshness::new(baseline_rect, baseline, requires_transition),
+            ))
+        },
+        || crate::window::request_foreground(native.raw(), expected_instance),
+        |(is_minimized, mut freshness), _raised| {
+            let mut warnings: Vec<String> = Vec::new();
+            if is_minimized {
+                warnings.push("window_restored".to_owned());
+            }
+
+            // 3. Get the window rect so we know capture dimensions.
+            // SAFETY: GetWindowRect borrows HWND and writes only to the initialized local RECT; failure is propagated.
+            let (x, y, width, height) =
+                crate::window::ensure_instance(native.raw(), expected_instance, unsafe {
+                    let mut rect = RECT::default();
+                    if GetWindowRect(hwnd, &mut rect).is_err() {
+                        Err(ProtocolError::new(
+                            "Failed to get window bounds",
+                            ErrorCode::CaptureFailed,
+                        ))
+                    } else {
+                        let w = (rect.right - rect.left).max(0);
+                        let h = (rect.bottom - rect.top).max(0);
+                        Ok((rect.left, rect.top, w, h))
+                    }
+                })?;
+
+            if width == 0 || height == 0 {
                 return Err(ProtocolError::new(
-                    "Failed to get window bounds",
+                    "Window has no capturable extent",
                     ErrorCode::CaptureFailed,
                 ));
             }
-            let w = (rect.right - rect.left).max(0);
-            let h = (rect.bottom - rect.top).max(0);
-            (rect.left, rect.top, w, h)
-        };
 
-        if width == 0 || height == 0 {
-            return Err(ProtocolError::new(
-                "Window has no capturable extent",
-                ErrorCode::CaptureFailed,
-            ));
-        }
-
-        // 4. Revalidate around each render; gdi_capture_to_base64 owns GDI cleanup.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
-        let (png_base64, output_width, output_height) = loop {
-            crate::desktop::validated_bounds(native.raw(), Some(expected_pid))?;
-            let mut current_rect = RECT::default();
-            // SAFETY: borrowed HWND was just validated; RECT is writable and initialized.
-            unsafe { GetWindowRect(hwnd, &mut current_rect) }.map_err(|_| {
-                ProtocolError::new("Capture window vanished", ErrorCode::CaptureFailed)
-            })?;
-            if (
-                current_rect.left,
-                current_rect.top,
-                current_rect.right - current_rect.left,
-                current_rect.bottom - current_rect.top,
-            ) != (x, y, width, height)
-            {
-                return Err(ProtocolError::new(
-                    "Window moved during capture; observe again",
-                    ErrorCode::CaptureFailed,
-                ));
-            }
-            // SAFETY: current live extent is positive and capture owns all GDI resources.
-            let frame = unsafe { gdi_capture_to_base64(hwnd, width, height, max_dimension) }?;
-            crate::desktop::validated_bounds(native.raw(), Some(expected_pid))?;
-            let mut rendered_rect = RECT::default();
-            // SAFETY: revalidated borrowed HWND, with a live initialized output RECT.
-            unsafe { GetWindowRect(hwnd, &mut rendered_rect) }.map_err(|_| {
-                ProtocolError::new(
-                    "Capture window vanished after rendering",
-                    ErrorCode::CaptureFailed,
-                )
-            })?;
-            if (
-                rendered_rect.left,
-                rendered_rect.top,
-                rendered_rect.right,
-                rendered_rect.bottom,
-            ) != (
-                current_rect.left,
-                current_rect.top,
-                current_rect.right,
-                current_rect.bottom,
-            ) {
-                return Err(ProtocolError::new(
-                    "Window moved while rendering; observe again",
-                    ErrorCode::CaptureFailed,
-                ));
-            }
-            if freshness.observe(crate::freshness::Frame {
-                rect: (x, y, width, height),
-                fingerprint: fingerprint(&frame.0),
-            }) {
-                break frame;
-            }
-            if std::time::Instant::now() >= deadline {
-                // Windows that look identical active/inactive never change; two
-                // completed matching renders are the best available evidence.
-                if freshness.settled() {
-                    warnings.push("capture_unchanged_after_transition".to_owned());
+            // 4. Revalidate around each render; gdi_capture_to_base64 owns GDI cleanup.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+            let (png_base64, output_width, output_height) = loop {
+                check_instance()?;
+                let mut current_rect = RECT::default();
+                // SAFETY: borrowed HWND was just validated; RECT is writable and initialized.
+                crate::window::ensure_instance(
+                    native.raw(),
+                    expected_instance,
+                    unsafe { GetWindowRect(hwnd, &mut current_rect) }.map_err(|_| {
+                        ProtocolError::new("Capture window vanished", ErrorCode::CaptureFailed)
+                    }),
+                )?;
+                if (
+                    current_rect.left,
+                    current_rect.top,
+                    current_rect.right - current_rect.left,
+                    current_rect.bottom - current_rect.top,
+                ) != (x, y, width, height)
+                {
+                    return Err(ProtocolError::new(
+                        "Window moved during capture; observe again",
+                        ErrorCode::CaptureFailed,
+                    ));
+                }
+                // SAFETY: current live extent is positive and capture owns all GDI resources.
+                let frame =
+                    crate::window::ensure_instance(native.raw(), expected_instance, unsafe {
+                        gdi_capture_to_base64(hwnd, width, height, max_dimension)
+                    })?;
+                check_instance()?;
+                let mut rendered_rect = RECT::default();
+                // SAFETY: revalidated borrowed HWND, with a live initialized output RECT.
+                crate::window::ensure_instance(
+                    native.raw(),
+                    expected_instance,
+                    unsafe { GetWindowRect(hwnd, &mut rendered_rect) }.map_err(|_| {
+                        ProtocolError::new(
+                            "Capture window vanished after rendering",
+                            ErrorCode::CaptureFailed,
+                        )
+                    }),
+                )?;
+                if (
+                    rendered_rect.left,
+                    rendered_rect.top,
+                    rendered_rect.right,
+                    rendered_rect.bottom,
+                ) != (
+                    current_rect.left,
+                    current_rect.top,
+                    current_rect.right,
+                    current_rect.bottom,
+                ) {
+                    return Err(ProtocolError::new(
+                        "Window moved while rendering; observe again",
+                        ErrorCode::CaptureFailed,
+                    ));
+                }
+                if freshness.observe(crate::freshness::Frame {
+                    rect: (x, y, width, height),
+                    fingerprint: fingerprint(&frame.0),
+                }) {
                     break frame;
                 }
-                return Err(ProtocolError::new(
-                    "Capture freshness could not be established",
-                    ErrorCode::CaptureFailed,
-                ));
+                if std::time::Instant::now() >= deadline {
+                    // Windows that look identical active/inactive never change; two
+                    // completed matching renders are the best available evidence.
+                    if freshness.settled() {
+                        warnings.push("capture_unchanged_after_transition".to_owned());
+                        break frame;
+                    }
+                    return Err(ProtocolError::new(
+                        "Capture freshness could not be established",
+                        ErrorCode::CaptureFailed,
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            };
+
+            let state_id = StateId::fresh("s");
+            // SAFETY: HWND remains borrowed; API returns zero if it ceased to be valid.
+            let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
+            if dpi == 0 {
+                crate::window::ensure_instance(
+                    native.raw(),
+                    expected_instance,
+                    Err::<(), _>(ProtocolError::new(
+                        "Capture window DPI is unavailable",
+                        ErrorCode::CaptureFailed,
+                    )),
+                )?;
             }
-            std::thread::sleep(std::time::Duration::from_millis(30));
-        };
 
-        let state_id = StateId::fresh("s");
-        // SAFETY: HWND remains borrowed; API returns zero if it ceased to be valid.
-        let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
-        if dpi == 0 {
-            return Err(ProtocolError::new(
-                "Capture window DPI is unavailable",
-                ErrorCode::CaptureFailed,
-            ));
-        }
+            // Build the base response.
+            let mut result = json!({
+                "target": target_ref.to_string(),
+                "capture": {
+                    "stateId": state_id,
+                    "x": x,
+                    "y": y,
+                    "width": output_width,
+                    "height": output_height,
+                    "sourceWidth": width,
+                    "sourceHeight": height,
+                    "scaleFactor": f64::from(dpi) / 96.0,
+                    "imageFormat": "png",
+                    "imageBase64": png_base64,
+                },
+                "warnings": warnings,
+            });
 
-        // Build the base response.
-        let mut result = json!({
-            "target": target_ref.to_string(),
-            "capture": {
-                "stateId": state_id,
-                "x": x,
-                "y": y,
-                "width": output_width,
-                "height": output_height,
-                "sourceWidth": width,
-                "sourceHeight": height,
-                "scaleFactor": f64::from(dpi) / 96.0,
-                "imageFormat": "png",
-                "imageBase64": png_base64,
-            },
-            "warnings": warnings,
-        });
-
-        // 5. Optionally extract UIA accessibility elements.
-        if include_elements {
-            let elements = crate::uia::live_elements(hwnd.0 as isize)
-                .map_err(|message| ProtocolError::new(message, ErrorCode::CapabilityDeferred))?;
-            if !elements.is_empty() {
-                if let Some(obj) = result.as_object_mut() {
-                    obj.insert("axTargets".to_owned(), Value::Array(elements));
+            // 5. Optionally extract UIA accessibility elements.
+            if include_elements {
+                let elements = crate::uia::live_elements_owned(hwnd.0 as isize, expected_instance)
+                    .map_err(|message| {
+                        if message == crate::window::STALE_INSTANCE {
+                            crate::window::unverified_instance(true)
+                        } else {
+                            ProtocolError::new(message, ErrorCode::CapabilityDeferred)
+                        }
+                    })?;
+                if !elements.is_empty() {
+                    if let Some(obj) = result.as_object_mut() {
+                        obj.insert("axTargets".to_owned(), Value::Array(elements));
+                    }
                 }
             }
-        }
 
-        Ok(result)
-    })
+            crate::window::ensure_instance(native.raw(), expected_instance, Ok(result))
+        },
+    )
 }
 
 #[cfg(windows)]
@@ -563,7 +637,12 @@ mod unit_tests {
     fn test_screenshot_unsupported_platform() {
         let mut store = RefStore::new();
         let wref = WindowRef { id: 1 };
-        let result = screenshot(&mut store, &wref, false, None, 0);
+        let instance = WindowInstance {
+            pid: 0,
+            process_started: 0,
+            token: 1,
+        };
+        let result = screenshot(&mut store, &wref, false, None, instance);
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert_eq!(err.code, ErrorCode::UnsupportedPlatform);
@@ -635,7 +714,12 @@ mod unit_tests {
         // on Windows an empty store would return TargetNotFound.
         let mut store = RefStore::new();
         let wref = WindowRef { id: 999 };
-        let result = screenshot(&mut store, &wref, false, None, 0);
+        let instance = WindowInstance {
+            pid: 0,
+            process_started: 0,
+            token: 1,
+        };
+        let result = screenshot(&mut store, &wref, false, None, instance);
         assert!(result.is_err());
         let err = result.unwrap_err();
         #[cfg(not(windows))]
@@ -650,10 +734,74 @@ mod unit_tests {
     fn null_window_capture_is_a_deterministic_refusal() {
         let mut store = RefStore::new();
         let wref = store.insert_window(NativeHandle::new(0), 0);
+        let instance = WindowInstance {
+            pid: 0,
+            process_started: 0,
+            token: 1,
+        };
         for _ in 0..2 {
-            let error = screenshot(&mut store, &wref, false, None, 0).unwrap_err();
+            let error = screenshot(&mut store, &wref, false, None, instance).unwrap_err();
             assert_eq!(error.code, ErrorCode::CaptureFailed);
             assert_eq!(error.message, "Invalid null window handle");
         }
+    }
+
+    #[test]
+    fn capture_sequence_preserves_post_focus_uncertainty_and_safe_unaffected_captures() {
+        // Replacement during baseline render refuses with plain root_stale and never raises.
+        let mut raised_called = false;
+        let baseline_err = capture_sequence(
+            || Err::<(), _>(crate::window::unverified_instance(true)),
+            || {
+                raised_called = true;
+                Ok(true)
+            },
+            |_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(baseline_err.code, ErrorCode::RootStale);
+        assert!(!baseline_err.outcome_uncertain());
+        assert!(!raised_called);
+
+        // Uncertain post-focus error from raise() is preserved (not collapsed into plain root_stale).
+        let raise_err = capture_sequence(
+            || Ok("baseline"),
+            || {
+                Err(ProtocolError::uncertain(
+                    crate::window::STALE_INSTANCE,
+                    ErrorCode::RootStale,
+                ))
+            },
+            |_, _| -> Result<(), ProtocolError> {
+                panic!("render must not run after failed raise")
+            },
+        )
+        .unwrap_err();
+        assert_eq!(raise_err.code, ErrorCode::RootStale);
+        assert!(raise_err.outcome_uncertain());
+
+        // Replacement during render/UIA after a raise preserves uncertainty.
+        let render_err = capture_sequence(
+            || Ok("baseline"),
+            || Ok(true),
+            |_, _| Err::<(), _>(crate::window::unverified_instance(true)),
+        )
+        .unwrap_err();
+        assert_eq!(render_err.code, ErrorCode::RootStale);
+        assert!(render_err.outcome_uncertain());
+
+        // Safe unaffected capture (already front, raised=false) succeeds and keeps read-only stale plain.
+        assert_eq!(
+            capture_sequence(|| Ok(7), || Ok(false), |b, raised| Ok((b, raised))).unwrap(),
+            ((7, false), false)
+        );
+        let readonly_err = capture_sequence(
+            || Ok("baseline"),
+            || Ok(false),
+            |_, _| Err::<(), _>(crate::window::unverified_instance(true)),
+        )
+        .unwrap_err();
+        assert_eq!(readonly_err.code, ErrorCode::RootStale);
+        assert!(!readonly_err.outcome_uncertain());
     }
 }

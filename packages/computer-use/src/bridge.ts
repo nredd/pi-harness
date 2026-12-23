@@ -2812,7 +2812,13 @@ async function dispatchUiTransaction(
 }
 
 /** Refusals a per-action dispatch records as a `didnt` stop instead of throwing, once a step ran or with evidence. */
-const STOP_REFUSAL_CODES = new Set(["app_blocked", "input_deadline_expired", "input_unsafe", "cancelled"]);
+const STOP_REFUSAL_CODES = new Set([
+	"app_blocked",
+	"input_deadline_expired",
+	"input_unsafe",
+	"cancelled",
+	"root_stale",
+]);
 
 function isStopRefusal(error: unknown): error is Error & { code: string; evidence?: Record<string, unknown> } {
 	return STOP_REFUSAL_CODES.has((error as { code?: string } | undefined)?.code ?? "");

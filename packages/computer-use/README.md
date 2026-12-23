@@ -399,12 +399,20 @@ before walking it, and again after the walk, discarding the result as `root_stal
 detects drift. These are samples, not continuous monitoring. Whenever a live call (desktop access
 check, capture, UIA resolution) fails, the helper samples the instance again before returning, so a
 closed or replaced window reports `root_stale`; `coordinate_blocked` means the instance still matched.
-Looks check the instance before capture, again after waiting for the input lease and after capture,
-and discard elements captured across a replacement. Focusing a saved root rechecks after the lease
-wait, before raising it. Point actions recheck after the lease wait, before delivery. Every ref action
-(semantic pattern, focus for typing, occlusion hit test and coordinate fallback) resolves its UIA
-element through that check: the instance is sampled before acquiring the root, after it and after
-the RuntimeId search, so the element a mutation uses is the one validated.
+Looks check the instance before capture, again after waiting for the input lease, before and after
+baseline capture, before and after every raise and retry in foreground activation (preserving
+post-focus uncertainty instead of collapsing into plain `root_stale` when replacement follows a
+state-changing raise), around each render and UIA extraction, and after capture, discarding
+elements captured across a replacement. Focusing a saved root and opening a browser location
+recheck after the lease wait and across every raise and retry. Point and ref raw-input paths
+(ref click, press, wheel and drag, type, keypress and raw set text, and point click, scroll and
+drag) resample the admitted instance after the final `ElementFromPoint` / `RuntimeId` occlusion hit
+test or point ownership check and directly before every `SetCursorPos` or `SendInput` post,
+refusing replacement while running button and modifier cleanup and preserving uncertainty when
+input or focus has already been posted. Every ref action (semantic pattern, focus for typing,
+occlusion hit test and coordinate fallback) resolves its UIA element through that check: the
+instance is sampled before acquiring the root, after it, after the RuntimeId search, and before
+mutating patterns or `SetFocus`, so the element a mutation uses is the one validated.
 
 Limits of the instance tag:
 - It detects NON-ADVERSARIAL replacement, not authenticity. Any process UIPI lets write the window
@@ -416,14 +424,8 @@ Limits of the instance tag:
   admissions of one window can leave one helper's binding stale, which fails closed with `root_stale`
 - The tag binds the top-level HWND. For a frame-hosted app (e.g. `ApplicationFrameHost.exe`) it binds
   the host window, not the embedded app, so replacing only the hosted content is not detected
-- Checks are samples between steps; a replacement in the instant between the last check and a
-  mutation is not detected. Two known in-call races (#1284):
-  - Capture: after the post-lease check, the capture's baseline render window and explicit focus
-    validate only the HWND (focus may retry after a sleep), so they can raise a same-HWND replacement;
-    a capture whose foreground outcome was uncertain can then report plain `root_stale`
-  - Raw delivery: the final occlusion hit test (`ElementFromPoint` plus RuntimeId ancestry) is not
-    rechecked against a replacement arriving during it, and raw input can follow: ref click, press,
-    wheel and drag, type, keypress and raw set text, and point click, scroll and drag
+- Checks are samples between steps; a replacement in the instant between the final sample and an OS
+  call is not detected
 
 Known blocked desktop roots fail before helper readiness for live operations, including
 `search_ui` OCR and `expand_ui` scoped looks. When `observe_ui` explicitly selects the saved

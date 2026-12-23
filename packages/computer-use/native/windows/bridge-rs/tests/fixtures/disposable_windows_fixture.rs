@@ -405,7 +405,7 @@ mod native {
         let fixture_input = PhysicalLease::acquire().expect("own explicit fixture focus/capture");
         windows_bridge::input::with_blocklist(
             &json!({"blockedApps":["blocked-fixture.exe"]}),
-            || windows_bridge::window::request_foreground(fixture.hwnd),
+            || windows_bridge::window::request_foreground(fixture.hwnd, instance),
         )
         .expect("foreground disposable fixture");
         drop(fixture_input);
@@ -615,12 +615,12 @@ mod native {
         );
         windows_bridge::input::with_blocklist(
             &json!({"blockedApps":["blocked-fixture.exe"]}),
-            || windows_bridge::window::request_foreground(fixture.hwnd),
+            || windows_bridge::window::request_foreground(fixture.hwnd, instance),
         )
         .expect("restore fixture idempotently");
         windows_bridge::input::with_blocklist(
             &json!({"blockedApps":["blocked-fixture.exe"]}),
-            || windows_bridge::window::request_foreground(fixture.hwnd),
+            || windows_bridge::window::request_foreground(fixture.hwnd, instance),
         )
         .expect("repeat restore must not toggle minimized");
         assert!(!unsafe { IsIconic(HWND(fixture.hwnd as *mut _)) }.as_bool());
@@ -639,7 +639,7 @@ mod native {
                     &reference,
                     false,
                     Some(400),
-                    u64::from(std::process::id()),
+                    instance,
                 )
             },
         )
@@ -710,9 +710,11 @@ mod native {
         let _ = unsafe { ShowWindow(HWND(fixture.hwnd as *mut _), SW_MINIMIZE) };
         assert!(unsafe { IsIconic(HWND(fixture.hwnd as *mut _)) }.as_bool());
         let _ = unsafe { ShowWindow(HWND(fixture.sentinel as *mut _), SW_SHOW) };
+        let sentinel_instance = windows_bridge::window::admit_window_instance(fixture.sentinel)
+            .expect("admit the disposable sentinel window");
         windows_bridge::input::with_blocklist(
             &json!({"blockedApps":["blocked-fixture.exe"]}),
-            || windows_bridge::window::request_foreground(fixture.sentinel),
+            || windows_bridge::window::request_foreground(fixture.sentinel, sentinel_instance),
         )
         .expect("activate only the owned foreground sentinel");
         let foreground_before = unsafe { GetForegroundWindow() };

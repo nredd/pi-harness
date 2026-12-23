@@ -284,3 +284,180 @@ test("Windows root identity is the instance native ref, never the HWND", async (
 	listed = [{ ...root, rootRef: "@w1" }];
 	expect((await terminal()).details.status).not.toBe("target_closed");
 });
+
+test("Windows root_stale after a delivered step stops the transaction instead of losing the prefix", async ({
+	onTestFinished,
+}) => {
+	const original = { ...currentPlatformBackend };
+	const cwd = makeTestTempDir("cu-windows-step-stale-", onTestFinished);
+	onTestFinished(() => {
+		Object.assign(currentPlatformBackend, original);
+		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
+	});
+	vi.stubEnv("PI_CODING_AGENT_DIR", cwd);
+	vi.stubEnv("PI_COMPUTER_USE_BLOCKED_APPS", undefined);
+	vi.stubEnv("PI_COMPUTER_USE_CDP_PORT", undefined);
+	Object.assign(currentPlatformBackend, platformBackendForRuntime("win32"), {
+		ensureReady: async (_ctx: unknown, state: unknown) => state,
+	});
+	let actCalls = 0;
+	let listed: Record<string, unknown>[] = [{ ...root, rootRef: "@w1" }];
+	vi.spyOn(windowsHelper, "command").mockImplementation(async (name, args) => {
+		switch (name) {
+			case "listRoots":
+				return { roots: listed };
+			case "look":
+				if (listed[0]?.rootRef !== (args as { rootRef?: string } | undefined)?.rootRef) {
+					throw Object.assign(
+						new Error("Target window is no longer the admitted instance; rediscover it with find_roots"),
+						{ code: "root_stale" },
+					);
+				}
+				return {
+					lookId: "notes-look",
+					window: { rootRef: "@w1", framePoints: { x: 0, y: 0, w: 100, h: 100 }, scaleFactor: 1 },
+					outline: {
+						ref: "native-window",
+						role: "window",
+						title: "Notes",
+						children: [{ ref: "native-save", role: "button", title: "Save", actions: ["press"] }],
+					},
+					readText: { requested: false, executed: false },
+				};
+			case "act":
+				actCalls += 1;
+				if (actCalls === 1) {
+					listed = [{ ...root, rootRef: "@w2" }];
+					return { outcome: "worked", performed: { grounding: "description", delivery: "hid" } };
+				}
+				throw Object.assign(
+					new Error("Target window is no longer the admitted instance; rediscover it with find_roots"),
+					{ code: "root_stale" },
+				);
+			default:
+				throw new Error(`Unexpected helper command ${name}`);
+		}
+	});
+	const ctx = {
+		cwd,
+		hasUI: false,
+		ui: { notify() {} },
+		sessionManager: { getBranch: () => [] },
+	} as unknown as Parameters<typeof executeFind>[4];
+	const found = await executeFind("t", {}, undefined, undefined, ctx);
+	const observed = await executeObserve(
+		"t",
+		{ root: found.details.windows[0].windowRef, mode: "semantic" },
+		undefined,
+		undefined,
+		ctx,
+	);
+	const stateId = desktopDetails(observed).capture.stateId;
+	const search = await executeSearchUi("t", { stateId, text: "Save" }, undefined, undefined, ctx);
+	const ref = search.details.matches?.[0].ref ?? "";
+
+	// Step 1 succeeds and step 2 throws root_stale -> stopped transaction preserves step 1 as unknown.
+	const result = await executeAct(
+		"t",
+		{
+			stateId,
+			actions: [
+				{ action: "press", ref },
+				{ action: "press", ref },
+			],
+		},
+		undefined,
+		undefined,
+		ctx,
+	);
+	expect(actCalls).toBe(2);
+	expect(terminalDetails(result).status).toBe("target_closed");
+	expect(desktopDetails(result).execution).toMatchObject({
+		outcome: "unknown",
+		stoppedAt: 1,
+		error: { code: "root_stale" },
+	});
+	expect(desktopDetails(result).execution.steps).toHaveLength(2);
+	expect(result.content[0]).toMatchObject({
+		type: "text",
+		text: expect.stringContaining("Do not replay the transaction"),
+	});
+});
+
+test("Windows uncertain capture and step-0 root_stale preserve reply_lost vs clean refusal", async ({
+	onTestFinished,
+}) => {
+	const original = { ...currentPlatformBackend };
+	const cwd = makeTestTempDir("cu-windows-uncertain-", onTestFinished);
+	onTestFinished(() => {
+		Object.assign(currentPlatformBackend, original);
+		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
+	});
+	vi.stubEnv("PI_CODING_AGENT_DIR", cwd);
+	vi.stubEnv("PI_COMPUTER_USE_BLOCKED_APPS", undefined);
+	vi.stubEnv("PI_COMPUTER_USE_CDP_PORT", undefined);
+	Object.assign(currentPlatformBackend, platformBackendForRuntime("win32"), {
+		ensureReady: async (_ctx: unknown, state: unknown) => state,
+	});
+	let lookAttempt = 0;
+	vi.spyOn(windowsHelper, "command").mockImplementation(async (name) => {
+		switch (name) {
+			case "listRoots":
+				return { roots: [{ ...root, rootRef: "@w1" }] };
+			case "look":
+				lookAttempt += 1;
+				if (lookAttempt === 1) {
+					return {
+						lookId: "notes-look",
+						window: { rootRef: "@w1", framePoints: { x: 0, y: 0, w: 100, h: 100 }, scaleFactor: 1 },
+						outline: {
+							ref: "native-window",
+							role: "window",
+							title: "Notes",
+							children: [{ ref: "native-save", role: "button", title: "Save", actions: ["press"] }],
+						},
+						readText: { requested: false, executed: false },
+					};
+				}
+				throw Object.assign(new Error("Windows helper exited before replying."), { code: "reply_lost" });
+			case "act":
+				throw Object.assign(
+					new Error("Target window is no longer the admitted instance; rediscover it with find_roots"),
+					{ code: "root_stale" },
+				);
+			default:
+				throw new Error(`Unexpected helper command ${name}`);
+		}
+	});
+	const ctx = {
+		cwd,
+		hasUI: false,
+		ui: { notify() {} },
+		sessionManager: { getBranch: () => [] },
+	} as unknown as Parameters<typeof executeFind>[4];
+	const found = await executeFind("t", {}, undefined, undefined, ctx);
+	const observed = await executeObserve(
+		"t",
+		{ root: found.details.windows[0].windowRef, mode: "semantic" },
+		undefined,
+		undefined,
+		ctx,
+	);
+	const stateId = desktopDetails(observed).capture.stateId;
+	const search = await executeSearchUi("t", { stateId, text: "Save" }, undefined, undefined, ctx);
+	const ref = search.details.matches?.[0].ref ?? "";
+
+	// Step 0 root_stale with nothing posted still rejects cleanly.
+	await expect(
+		executeAct("t", { stateId, actions: [{ action: "press", ref }] }, undefined, undefined, ctx),
+	).rejects.toMatchObject({
+		code: "root_stale",
+	});
+
+	// Post-focus uncertain exit during observe_ui surfaces as reply_lost, not collapsed to root_stale.
+	await expect(
+		executeObserve("t", { root: found.details.windows[0].windowRef, mode: "fused" }, undefined, undefined, ctx),
+	).rejects.toMatchObject({ code: "reply_lost" });
+});
