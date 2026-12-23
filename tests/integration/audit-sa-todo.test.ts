@@ -46,6 +46,9 @@ test("todo T7 + T15 with real plan-mode: plan active suppresses settle reminder;
 		await host.submit("/steps");
 		expect(host.viewport().join("\n")).toContain("Seeded alpha step");
 		expect(host.viewport().join("\n")).toContain("Seeded beta step");
+		host.input("\x1b");
+		await host.settle();
+		expect(host.viewport().join("\n")).not.toContain("Seeded alpha step");
 
 		// T15: Enter real Plan mode, mark a step in_progress, stop -> settle reminder must be suppressed.
 		await host.submit("/plan start");
