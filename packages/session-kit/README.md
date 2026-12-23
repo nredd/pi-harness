@@ -133,7 +133,7 @@ The `compaction` module adds three layers on top of stock Pi `1.10.0` compaction
 entries or model context. Interactive reports include `/diff` and `/stats` usage, error and empty-state messages,
 `/stats` load errors, `/goal` status, `/loop list`, `/monitor list`, task lists and details when the task UI does not
 claim them, and `/orchestrator-watchdog` status. Other command notifications continue to use their existing surfaces.
-If the inspector does not open, multiline TUI reports open in Pi's editor with an unavailable status in the title. Esc dismisses the report without adding a transcript row. Load warnings, including an empty history that has them, stay as notifications. If the warning inspector cannot open before Stats, its data-load warnings still use notifications before the Stats overlay opens. Short notices and non-TUI delivery keep their existing paths.
+If the inspector does not open, multiline TUI reports open in Pi's editor with an unavailable status in the title. Esc dismisses the report without adding a transcript row. When the inspector does not open, load warnings, including an empty history that has them, fall back to notifications instead of the editor. If the warning inspector cannot open before Stats, its data-load warnings still use notifications before the Stats overlay opens. Short notices and non-TUI delivery keep their existing paths.
 
 ### Headless report delivery
 
