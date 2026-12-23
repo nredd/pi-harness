@@ -941,7 +941,7 @@ export class AgentManager {
 		type: SubagentType,
 		prompt: string,
 		options: SpawnOptions,
-		kind?: "wizard",
+		kind?: "wizard" | "scheduled",
 	): string {
 		// Validate before the queue branch — a queued spawn should fail at the
 		// call, not minutes later at drain. Throw (not warn): programmatic callers

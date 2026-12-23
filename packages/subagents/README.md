@@ -1572,7 +1572,7 @@ This is useful for creating agents that inherit extension tools but should not h
 
 Pi loads the generated `dist/index.ts` bundle. Edit `src/` and run `npm run build` in this package. The package check and npm prepack rebuild it. The bundle includes the quiet row look from `@nredd/pi-compact-tools/row`, an exact workspace development dependency, so the archive loads without that workspace. Rebuild after changing `packages/compact-tools/src/row.ts`.
 
-The generation wizard dispatches through `src/launch/top-level.ts` and resolves its launch decision in `src/launch/request.ts`. It does not attach activity tracking or wait in the foreground pool queue.
+The generation wizard and scheduled fires resolve launch decisions in `src/launch/request.ts`. Neither attaches activity tracking or waits in a concurrency pool queue.
 
 ```
 examples/

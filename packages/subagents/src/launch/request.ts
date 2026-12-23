@@ -3,7 +3,6 @@ import type { SpawnOptions } from "../agent-manager.ts";
 import { getAgentConfig } from "../agent-types.ts";
 import { notifyScopeWarning } from "../model-scope.ts";
 import { type ModelSelection, selectModel } from "../model-selection.ts";
-import type { ScheduledSubagent } from "../types.ts";
 
 /** The manager consumes these fields directly after the ingress has chosen delivery. */
 export interface LaunchDecision<K extends "wizard" | "scheduled" | "legacy"> {
@@ -14,7 +13,6 @@ export interface LaunchDecision<K extends "wizard" | "scheduled" | "legacy"> {
 	readonly activity: K extends "wizard" | "scheduled" ? "untracked" : undefined;
 }
 
-/** Keep cwd/tool validation ahead of model resolution and scope notifications. */
 export function resolveLaunchDecision(
 	ctx: ExtensionContext,
 	type: string,
@@ -45,10 +43,4 @@ export function resolveLaunchDecision(
 		options: { ...options, model: selection.model, modelSelection: selection },
 		activity: kind ? "untracked" : undefined,
 	};
-}
-
-export interface ScheduledLaunchRequest {
-	kind: "scheduled";
-	job: ScheduledSubagent;
-	selection: ModelSelection;
 }

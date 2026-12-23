@@ -19,10 +19,9 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Cron } from "croner";
 import { nanoid } from "nanoid";
 import type { AgentManager } from "./agent-manager.ts";
-import { normalizeMaxTurns } from "./agent-runner.ts";
 import { getAgentConfig, resolveSpawnType } from "./agent-types.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
-import { resolveTurnCap } from "./invocation-config.ts";
+import { launchScheduledJob } from "./launch/scheduled.ts";
 import { notifyScopeWarning } from "./model-scope.ts";
 import { admitModelSelection, type ModelSelection, selectModel } from "./model-selection.ts";
 import {
@@ -886,7 +885,6 @@ export class SubagentScheduler {
 		this.emit({ type: "updated", job: updated });
 	}
 
-	/** Spawn a fired job (bypassing the concurrency queue) and persist its outcome. */
 	private spawnJob(
 		{ store, pi, ctx, manager }: BoundSession,
 		job: ScheduledSubagent,
@@ -895,43 +893,9 @@ export class SubagentScheduler {
 	): void {
 		const id = job.id;
 		this.parkBudgets.delete(id);
-
 		let agentId: string;
 		try {
-			// Re-resolve at fire time against the registry as it stands. This does not
-			// reload from disk (the scheduler has no reason to rebuild process-global
-			// state from a timer), so it catches changes that went through /agents or
-			// an Agent call — not a file deleted directly from a shell. The catch below turns
-			// this into lastStatus: "error" plus an error event, like any other
-			// fire-time failure.
-			const dispatch = resolveSpawnType(job.subagent_type);
-			if (!dispatch.ok) throw new Error(dispatch.message);
-			const maxTurns = resolveTurnCap(job.max_turns, getAgentConfig(dispatch.type)?.maxTurns);
-			agentId = manager.spawn(pi, ctx, dispatch.type, job.prompt, {
-				description: job.description,
-				isBackground: true,
-				bypassQueue: true,
-				model: selection.model,
-				modelSelection: selection,
-				maxTurns,
-				isolated: job.isolated,
-				thinkingLevel: job.thinking,
-				isolation: job.isolation,
-				// A scheduled run has no tool call to build this, so without it the
-				// conversation viewer shows nothing about how the job was configured.
-				// The model is left out on purpose: agent-manager fills in the effective
-				// one when the session reports it, and naming the pre-session pick here
-				// would only be right until then.
-				invocation: {
-					thinking: job.thinking,
-					// Normalized like the Agent tool's own snapshot: `0` means unlimited,
-					// and rendering it as "max turns: 0" would read as a limit of none.
-					maxTurns: normalizeMaxTurns(maxTurns),
-					isolated: job.isolated,
-					runInBackground: true,
-					isolation: job.isolation,
-				},
-			});
+			agentId = launchScheduledJob(pi, ctx, manager, job, selection);
 		} catch (err) {
 			const error = err instanceof Error ? err.message : String(err);
 			this.endFire(store, id, token, { lastRun: new Date(this.clock.now()).toISOString(), lastStatus: "error" });
