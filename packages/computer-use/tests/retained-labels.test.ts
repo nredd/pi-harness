@@ -72,7 +72,7 @@ const parsed = (raw: Wire) => present(parseLookResponse(raw).parsedOutline);
 function assertNoSecret(result: { details?: unknown }, text: string, what: string): void {
 	for (const secret of [SECRET, SECRET_VALUE]) {
 		assert.ok(!text.toLowerCase().includes(secret), `${what} text echoes ${secret}:\n${text}`);
-		assert.ok(!JSON.stringify(result.details).toLowerCase().includes(secret), `${what} details echo ${secret}`);
+		assert.ok(!(JSON.stringify(result.details) ?? "").toLowerCase().includes(secret), `${what} details echo ${secret}`);
 	}
 }
 

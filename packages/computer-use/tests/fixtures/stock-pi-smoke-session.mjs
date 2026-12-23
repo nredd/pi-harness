@@ -31,7 +31,7 @@ const within = (/** @type {Promise<unknown>} */ promise, /** @type {number} */ m
 /**
  * @typedef {{ delivery?: string; outcome?: string; performed?: { delivery?: string; mechanism?: string } }} SmokeStep
  * @typedef {{ capture?: { width: number; height: number }; execution?: { outcome?: string; steps: SmokeStep[] }; renderedOutline?: string }} SmokeDetails
- * @typedef {{ tool?: string; isError?: boolean; text: string; images: number; guard?: string; guardAfter?: boolean; details?: SmokeDetails }} SmokeRecord
+ * @typedef {{ tool?: string; isError?: boolean; text: string; images: number; guard?: string; guardAfter?: true | string; details?: SmokeDetails }} SmokeRecord
  */
 const cases = [];
 const pass = (/** @type {string} */ name, detail = "") => {
@@ -226,7 +226,12 @@ try {
 	const [typed, clicked] = named("act_ui");
 	assert(typed && clicked, "both input batches must run");
 	for (const act of [typed, clicked]) assert.equal(act.details?.execution?.outcome, "worked", act.text);
-	const semanticSteps = [typed, clicked].flatMap((act) => act.details?.execution?.steps ?? []);
+	const semanticSteps = [typed, clicked].flatMap((act) => {
+		const actSteps = act.details?.execution?.steps;
+		assert(Array.isArray(actSteps) && actSteps.length > 0, `act_ui missing execution steps: ${JSON.stringify(act)}`);
+		return actSteps;
+	});
+	assert.equal(semanticSteps.length, 2, "typeText and press");
 	for (const step of semanticSteps) assert.equal(step.delivery, "ax", `step was not semantic: ${JSON.stringify(step)}`);
 	assert.match(named("read_text")[0].text, new RegExp(TEXT));
 	pass("typing readback", `read_text returned '${TEXT}'`);
@@ -257,7 +262,11 @@ try {
 	assert(!physicalFailed, `physical tool error: ${physicalFailed?.text}`);
 	const [entryBatch, applyBatch] = physical.filter((record) => record.tool === "act_ui");
 	assert(entryBatch && applyBatch, "both physical input batches must run");
-	const steps = [entryBatch, applyBatch].flatMap((act) => act.details?.execution?.steps ?? []);
+	const steps = [entryBatch, applyBatch].flatMap((act) => {
+		const actSteps = act.details?.execution?.steps;
+		assert(Array.isArray(actSteps) && actSteps.length > 0, `act_ui missing execution steps: ${JSON.stringify(act)}`);
+		return actSteps;
+	});
 	assert.equal(steps.length, 3, "click entry, type, click Apply");
 	for (const step of steps) {
 		assert.equal(step.performed?.delivery, "hid", `step was not physical: ${JSON.stringify(step.performed)}`);

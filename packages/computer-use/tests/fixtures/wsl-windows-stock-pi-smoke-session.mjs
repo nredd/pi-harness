@@ -66,10 +66,9 @@ async function findWindowsTempRoot() {
 }
 
 /**
- * @typedef {{ session_id: number; window_station: string; input_desktop: string; integrity_level: string | number; capabilities: string[] }} BridgeDiagnostics
+ * @typedef {import("../../src/platform/windows/helper.ts").WindowsSessionDiagnostics} BridgeDiagnostics
  * @typedef {{ windowId?: number; isMinimized?: boolean }} BridgeRoot
- * @typedef {BridgeDiagnostics & { roots?: BridgeRoot[] }} BridgeResult
- * @typedef {{ ok?: boolean; result?: BridgeResult }} BridgeReply
+ * @typedef {{ ok?: boolean; result?: Record<string, unknown> }} BridgeReply
  */
 
 /**
@@ -91,14 +90,17 @@ async function resolveWorkingInterop(bridgeExe) {
 				{ cmd: "diagnostics", args: {} },
 				{ ...process.env, WSL_INTEROP: sock },
 			);
+			const diag = /** @type {Partial<BridgeDiagnostics> | undefined} */ (res.result);
 			if (
 				res.ok &&
-				res.result &&
-				res.result.session_id > 0 &&
-				res.result.window_station === "WinSta0" &&
-				res.result.input_desktop === "Default"
+				diag &&
+				typeof diag.session_id === "number" &&
+				diag.session_id > 0 &&
+				diag.window_station === "WinSta0" &&
+				diag.input_desktop === "Default" &&
+				Array.isArray(diag.capabilities)
 			) {
-				return { interop: sock, diagnostics: res.result };
+				return { interop: sock, diagnostics: /** @type {BridgeDiagnostics} */ (diag) };
 			}
 		} catch {
 			// Try next interop socket.
@@ -410,9 +412,8 @@ try {
 				{ cmd: "listRoots", args: { pid: app.pid } },
 				{ ...process.env, WSL_INTEROP: interop },
 			);
-			if (
-				listed?.result?.roots?.some((/** @type {BridgeRoot} */ root) => root.windowId === app.hwnd && root.isMinimized)
-			) {
+			const roots = Array.isArray(listed?.result?.roots) ? /** @type {BridgeRoot[]} */ (listed.result.roots) : [];
+			if (roots.some((root) => root.windowId === app.hwnd && root.isMinimized)) {
 				minimized = true;
 				break;
 			}

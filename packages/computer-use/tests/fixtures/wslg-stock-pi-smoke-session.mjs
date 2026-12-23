@@ -253,7 +253,13 @@ try {
 	assert(!failedPhysical, `physical tool error: ${failedPhysical?.text}`);
 	const [typeBatch, applyBatch] = physicalRecords.filter((record) => record.tool === "act_ui");
 	assert(typeBatch && applyBatch, "both physical batches must run");
-	for (const step of [typeBatch, applyBatch].flatMap((act) => act.details?.execution?.steps ?? [])) {
+	const physicalSteps = [typeBatch, applyBatch].flatMap((act) => {
+		const actSteps = act.details?.execution?.steps;
+		assert(Array.isArray(actSteps) && actSteps.length > 0, `act_ui missing execution steps: ${JSON.stringify(act)}`);
+		return actSteps;
+	});
+	assert.equal(physicalSteps.length, 3, "click entry, type, click Apply");
+	for (const step of physicalSteps) {
 		assert.equal(step.performed?.delivery, "hid", `step was not hid: ${JSON.stringify(step)}`);
 		assert.equal(step.performed?.mechanism, "xtest", `step was not xtest: ${JSON.stringify(step)}`);
 		assert.notEqual(step.outcome, "didnt");
