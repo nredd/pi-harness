@@ -19,10 +19,14 @@ import {
 	validateWslHostDescriptor,
 	verifyWslHelperExecutable,
 	verifyWslHostAgentConfig,
+	verifyWslHostBuildPrerequisites,
 	WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY,
 	WINDOWS_HELPER_PROTOCOL_VERSION,
 	WINDOWS_LIVE_TARGET_CAPABILITY,
 	WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY,
+	WSL_HOST_MINGW_GCC,
+	WSL_HOST_WINDOWS_TARGET,
+	type WslBuildPrereqOps,
 	type WslContractFsOps,
 	WslHelperContractError,
 } from "../src/platform/helper-contract.mjs";
@@ -534,6 +538,153 @@ describe("verifyWslHostAgentConfig", () => {
 				})
 			).status,
 			"fail",
+		);
+	});
+});
+
+describe("verifyWslHostBuildPrerequisites", () => {
+	function makePrereqOps(
+		overrides: {
+			hasMingw?: boolean;
+			rustupWhich?: string | Error;
+			cargoVersionOk?: boolean;
+			targets?: string | Error;
+		} = {},
+	): WslBuildPrereqOps {
+		return {
+			access: async (target: string) => {
+				if (target === WSL_HOST_MINGW_GCC && overrides.hasMingw !== false) return;
+				throw Object.assign(new Error(`missing ${target}`), { code: "ENOENT" });
+			},
+			execFile: async (cmd: string, args: string[]) => {
+				if (cmd === "rustup" && args[0] === "which") {
+					if (overrides.rustupWhich instanceof Error) throw overrides.rustupWhich;
+					if (typeof overrides.rustupWhich === "string") return { stdout: overrides.rustupWhich, stderr: "" };
+					return { stdout: "/opt/rustup/toolchains/stable/bin/cargo\n", stderr: "" };
+				}
+				if (cmd === "rustup" && args[0] === "target") {
+					if (overrides.targets instanceof Error) throw overrides.targets;
+					if (typeof overrides.targets === "string") return { stdout: overrides.targets, stderr: "" };
+					return { stdout: `x86_64-unknown-linux-gnu\n${WSL_HOST_WINDOWS_TARGET}\n`, stderr: "" };
+				}
+				if (path.basename(cmd) === "cargo") {
+					if (overrides.cargoVersionOk === false) {
+						throw Object.assign(new Error("cargo missing"), { code: "ENOENT" });
+					}
+					return { stdout: "cargo 1.97.1\n", stderr: "" };
+				}
+				throw Object.assign(new Error(`unexpected ${cmd}`), { code: "ENOENT" });
+			},
+		};
+	}
+
+	test("resolves rustup cargo and PATH, handles empty rustup output, and allows PATH cargo when rustup is absent", async () => {
+		const withPath = await verifyWslHostBuildPrerequisites({
+			env: { PATH: "/usr/bin" },
+			ops: makePrereqOps(),
+		});
+		assert.equal(withPath.cargoCommand, "/opt/rustup/toolchains/stable/bin/cargo");
+		assert.equal(withPath.cargoEnv?.PATH, `/opt/rustup/toolchains/stable/bin${path.delimiter}/usr/bin`);
+
+		const withoutPath = await verifyWslHostBuildPrerequisites({
+			env: {},
+			ops: makePrereqOps(),
+		});
+		assert.equal(withoutPath.cargoCommand, "/opt/rustup/toolchains/stable/bin/cargo");
+		assert.equal(withoutPath.cargoEnv?.PATH, "/opt/rustup/toolchains/stable/bin");
+
+		const emptyRustup = await verifyWslHostBuildPrerequisites({
+			ops: makePrereqOps({ rustupWhich: "   \n" }),
+		});
+		assert.equal(emptyRustup.cargoCommand, "cargo");
+		assert.equal(emptyRustup.cargoEnv, undefined);
+
+		const noRustup = await verifyWslHostBuildPrerequisites({
+			env: { PATH: "/usr/bin" },
+			ops: makePrereqOps({
+				rustupWhich: Object.assign(new Error("missing rustup"), { code: "ENOENT" }),
+			}),
+		});
+		assert.equal(noRustup.cargoCommand, "cargo");
+		assert.equal(noRustup.cargoEnv, undefined);
+	});
+
+	test("fails early with actionable hints for missing mingw, cargo, rustup target, and combined gaps", async () => {
+		await assert.rejects(
+			verifyWslHostBuildPrerequisites({
+				env: {},
+				ops: makePrereqOps({ hasMingw: false }),
+			}),
+			(error: unknown) =>
+				error instanceof WslHelperContractError &&
+				error.message.includes(WSL_HOST_MINGW_GCC) &&
+				error.message.includes("gcc-mingw-w64-x86-64"),
+		);
+
+		await assert.rejects(
+			verifyWslHostBuildPrerequisites({
+				env: {},
+				ops: makePrereqOps({
+					rustupWhich: Object.assign(new Error("missing rustup"), { code: "ENOENT" }),
+					cargoVersionOk: false,
+				}),
+			}),
+			(error: unknown) =>
+				error instanceof WslHelperContractError &&
+				error.message.includes("cargo") &&
+				error.message.includes("https://rustup.rs") &&
+				error.message.includes(`rustup target add ${WSL_HOST_WINDOWS_TARGET}`),
+		);
+
+		await assert.rejects(
+			verifyWslHostBuildPrerequisites({
+				env: {},
+				ops: makePrereqOps({
+					rustupWhich: Object.assign(new Error("no default toolchain"), { code: 1 }),
+					cargoVersionOk: false,
+				}),
+			}),
+			(error: unknown) =>
+				error instanceof WslHelperContractError &&
+				error.message.includes("cargo") &&
+				error.message.includes(`rustup target add ${WSL_HOST_WINDOWS_TARGET}`),
+		);
+
+		await assert.rejects(
+			verifyWslHostBuildPrerequisites({
+				env: {},
+				ops: makePrereqOps({ targets: "x86_64-unknown-linux-gnu\n" }),
+			}),
+			(error: unknown) =>
+				error instanceof WslHelperContractError &&
+				error.message.includes(WSL_HOST_WINDOWS_TARGET) &&
+				error.message.includes(`rustup target add ${WSL_HOST_WINDOWS_TARGET}`),
+		);
+
+		await assert.rejects(
+			verifyWslHostBuildPrerequisites({
+				env: {},
+				ops: makePrereqOps({ targets: Object.assign(new Error("target list failed"), { code: 1 }) }),
+			}),
+			(error: unknown) =>
+				error instanceof WslHelperContractError &&
+				error.message.includes(`rustup target add ${WSL_HOST_WINDOWS_TARGET}`),
+		);
+
+		await assert.rejects(
+			verifyWslHostBuildPrerequisites({
+				env: {},
+				ops: makePrereqOps({
+					hasMingw: false,
+					rustupWhich: Object.assign(new Error("missing rustup"), { code: "ENOENT" }),
+					cargoVersionOk: false,
+				}),
+			}),
+			(error: unknown) =>
+				error instanceof WslHelperContractError &&
+				error.message.includes("gcc-mingw-w64-x86-64") &&
+				error.message.includes("cargo") &&
+				error.message.includes(`rustup target add ${WSL_HOST_WINDOWS_TARGET}`),
 		);
 	});
 });

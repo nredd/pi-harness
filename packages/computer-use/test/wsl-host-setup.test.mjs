@@ -235,8 +235,23 @@ function makeWslHost(options = {}) {
 		fs: fsWithMingw,
 		os: { homedir: () => homeDir, tmpdir: () => tmp, constants: realOs.constants },
 		execFile: async (cmd, args) => {
-			if (options.rustupCargo !== undefined) {
-				return { stdout: options.rustupCargo, stderr: "" };
+			if (cmd === "rustup" && args[0] === "which") {
+				if (options.rustupCargo !== undefined) {
+					return { stdout: options.rustupCargo, stderr: "" };
+				}
+				throw Object.assign(new Error(`missing ${cmd} ${args.join(" ")}`), { code: "ENOENT" });
+			}
+			if (cmd === "rustup" && args[0] === "target") {
+				if (options.noTarget) {
+					return { stdout: "x86_64-unknown-linux-gnu\n", stderr: "" };
+				}
+				return { stdout: `${WSL_HOST_WINDOWS_TARGET}\n`, stderr: "" };
+			}
+			if (path.basename(cmd) === "cargo") {
+				if (options.noCargo) {
+					throw Object.assign(new Error(`missing ${cmd} ${args.join(" ")}`), { code: "ENOENT" });
+				}
+				return { stdout: "cargo 1.97.1\n", stderr: "" };
 			}
 			throw Object.assign(new Error(`missing ${cmd} ${args.join(" ")}`), { code: "ENOENT" });
 		},
@@ -418,6 +433,22 @@ describe("setup-helper.mjs --platform wsl-windows & stdoutToStderr", () => {
 		const noMingwHost = makeWslHost({ noMingw: true });
 		await main(["--platform", "wsl-windows", "--dest", HOST_BASE], noMingwHost.deps);
 		assert.match(noMingwHost.rec.error[0], /mingw cross-compiler/);
+		assert.match(noMingwHost.rec.error[0], /gcc-mingw-w64-x86-64/);
+		assert.equal(noMingwHost.rec.cargo.length, 0);
+
+		const noCargoHost = makeWslHost({ noCargo: true });
+		await main(["--platform", "wsl-windows", "--dest", HOST_BASE], noCargoHost.deps);
+		assert.match(noCargoHost.rec.error[0], /cargo/);
+		assert.match(noCargoHost.rec.error[0], /https:\/\/rustup\.rs/);
+		assert.equal(noCargoHost.rec.cargo.length, 0);
+
+		const noTargetHost = makeWslHost({
+			rustupCargo: "/opt/rustup/toolchains/stable/bin/cargo\n",
+			noTarget: true,
+		});
+		await main(["--platform", "wsl-windows", "--dest", HOST_BASE], noTargetHost.deps);
+		assert.match(noTargetHost.rec.error[0], /rustup target add x86_64-pc-windows-gnu/);
+		assert.equal(noTargetHost.rec.cargo.length, 0);
 
 		const noManifestHost = makeWslHost();
 		await realFs.rm(path.join(noManifestHost.rootDir, "native", "windows", "bridge-rs", "Cargo.toml"));

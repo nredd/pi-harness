@@ -1,7 +1,9 @@
+import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { access, lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 
 /** Shared platform architecture contract version across all host backends. */
 export const PLATFORM_ARCHITECTURE_VERSION = 1;
@@ -40,6 +42,8 @@ const HOST_PATH_PATTERN = /^\/mnt\/[a-z]\/[^\r\n\0]+$/i;
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/i;
 const WSL_BINFMT_PATHS = ["/proc/sys/fs/binfmt_misc/WSLInterop", "/proc/sys/fs/binfmt_misc/WSLInterop-late"];
 const DEFAULT_FS_OPS = { access, lstat, open, realpath };
+const defaultExecFile = promisify(execFileCallback);
+const DEFAULT_BUILD_PREREQ_OPS = { access, execFile: defaultExecFile };
 
 /** Fixed developer-authored contract error safe to display without leaking host paths or data. */
 export class WslHelperContractError extends Error {
@@ -228,6 +232,91 @@ export function validateWslHostDescriptor(raw) {
 		lock: "invalid WSL host lock path",
 	});
 	return { enabled: true, helper: verified.path, sha256: verified.sha256, lock: verified.lock };
+}
+
+/**
+ * Verify WSL2 Windows cross-compilation prerequisites (`x86_64-w64-mingw32-gcc`, `cargo`, and
+ * the `x86_64-pc-windows-gnu` rustup target) before compilation and resolve `cargo` plus its env.
+ * @param {{
+ *   env?: Record<string, string | undefined>;
+ *   ops?: {
+ *     access?: (target: string, mode?: number) => Promise<void>;
+ *     execFile?: (
+ *       command: string,
+ *       args: string[],
+ *       options?: { env?: Record<string, string | undefined> },
+ *     ) => Promise<{ stdout: string; stderr: string }>;
+ *   };
+ * }} options Environment and process/filesystem seams.
+ * @returns {Promise<{ cargoCommand: string; cargoEnv?: Record<string, string | undefined> }>}
+ */
+export async function verifyWslHostBuildPrerequisites(options) {
+	const env = options.env ?? process.env;
+	const ops = { ...DEFAULT_BUILD_PREREQ_OPS, ...options.ops };
+	/** @type {string[]} */
+	const missing = [];
+
+	try {
+		await ops.access(WSL_HOST_MINGW_GCC, constants.X_OK);
+	} catch {
+		missing.push(
+			`Missing mingw cross-compiler (${WSL_HOST_MINGW_GCC}). Install gcc-mingw-w64-x86-64 (for example: sudo apt install gcc-mingw-w64-x86-64).`,
+		);
+	}
+
+	let cargoCommand = "cargo";
+	let cargoEnv;
+	let rustupAvailable = false;
+	try {
+		const { stdout } = await ops.execFile("rustup", ["which", "cargo"], { env });
+		rustupAvailable = true;
+		const resolved = stdout.trim();
+		if (resolved) {
+			cargoCommand = resolved;
+			const toolchainBin = path.dirname(resolved);
+			cargoEnv = { ...env, PATH: env.PATH ? `${toolchainBin}${path.delimiter}${env.PATH}` : toolchainBin };
+		}
+	} catch (error) {
+		if (/** @type {{ code?: unknown }} */ (error)?.code !== "ENOENT") {
+			rustupAvailable = true;
+		}
+	}
+
+	const probeEnv = cargoEnv ?? env;
+	let cargoAvailable = false;
+	try {
+		await ops.execFile(cargoCommand, ["--version"], { env: probeEnv });
+		cargoAvailable = true;
+	} catch {
+		missing.push(
+			`Missing Rust toolchain ('cargo' is unavailable). Install Rust via rustup (https://rustup.rs) and add the Windows target: rustup target add ${WSL_HOST_WINDOWS_TARGET}.`,
+		);
+	}
+
+	if (cargoAvailable && rustupAvailable) {
+		let targetInstalled = false;
+		try {
+			const { stdout } = await ops.execFile("rustup", ["target", "list", "--installed"], { env: probeEnv });
+			targetInstalled = stdout
+				.split(/\r?\n/)
+				.map((line) => line.trim())
+				.filter(Boolean)
+				.includes(WSL_HOST_WINDOWS_TARGET);
+		} catch {
+			targetInstalled = false;
+		}
+		if (!targetInstalled) {
+			missing.push(
+				`Missing Rust target '${WSL_HOST_WINDOWS_TARGET}'. Install it with: rustup target add ${WSL_HOST_WINDOWS_TARGET}.`,
+			);
+		}
+	}
+
+	if (missing.length > 0) {
+		throw new WslHelperContractError(missing.join("\n"));
+	}
+
+	return { cargoCommand, cargoEnv };
 }
 
 /**
