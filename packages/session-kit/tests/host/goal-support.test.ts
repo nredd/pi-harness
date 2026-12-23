@@ -95,3 +95,11 @@ it("registers a physical model with session-scoped auth", async () => {
 		await stack.cleanup();
 	}
 });
+
+it("drops a provider's reading once it is unmeasured", async () => {
+	const usage = new StackUsage(new FakeClock());
+	usage.set("anthropic", 40);
+	usage.unmeasure("anthropic");
+	usage.unmeasure("anthropic");
+	expect(usage.peek("anthropic")).toBeUndefined();
+});
