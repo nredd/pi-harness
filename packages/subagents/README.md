@@ -384,7 +384,7 @@ It is a literal clone — the session's own entries and the same system prompt, 
 
 Either way the started agent honours its own frontmatter — `model:`, `thinking:`, `max_turns:` all apply, since neither path passes them and the agent's config wins. Mentioning something as the very first thing in a session works: there is simply no history to carry, and the clone still runs on your model and system prompt. If it cannot deliver at all — a model can always answer in prose instead of calling the tool — the agent is started directly with your text and the toast says so, rather than leaving you with nothing running.
 
-`model` is also the only mode that works outside the TUI: `pi -p '@plan the migration'` clones and spawns. Print mode exits at the parent's reply, so a background result is not delivered ([#1951](https://github.com/nredd/pi-harness/issues/1951)). Messaging and resuming stay TUI-only for that reason, in both modes.
+`model` is also the only mode that works outside the TUI: `echo '@plan the migration' | pi -p` clones and spawns (a leading `@` argument is read as a file). Print mode exits at the parent's reply, so a background result is not delivered ([#1951](https://github.com/nredd/pi-harness/issues/1951)). Messaging and resuming stay TUI-only for that reason, in both modes.
 
 Two things to weigh against `direct`: the clone re-sends the whole conversation, and the agent does not start until that turn finishes.
 
