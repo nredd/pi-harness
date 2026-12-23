@@ -33,6 +33,7 @@ import { shutdownChildSession } from "./child-shutdown.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
 import { emitDiagnostic } from "./diagnostics.ts";
 import { errorMessage } from "./error-message.ts";
+import { resolveLaunchDecision } from "./launch/request.ts";
 import { assignHandle, handleBase } from "./mention.ts";
 import type { ModelCallEvent } from "./model-call.ts";
 import {
@@ -42,14 +43,7 @@ import {
 	isVirtualModel,
 	type ModelFallback,
 } from "./model-resolver.ts";
-import { notifyScopeWarning } from "./model-scope.ts";
-import {
-	admitModelSelection,
-	describeSelection,
-	type ModelSelection,
-	modelSelectionNote,
-	selectModel,
-} from "./model-selection.ts";
+import { admitModelSelection, describeSelection, type ModelSelection, modelSelectionNote } from "./model-selection.ts";
 import { type TierDisclosure, tierDisclosure } from "./model-tiers.ts";
 import { formatRecord } from "./nested-result.ts";
 import { appendModelFallbackEntry, appendModelTierEntry } from "./output-file.ts";
@@ -480,7 +474,7 @@ interface SpawnArgs {
 	options: SpawnOptions;
 }
 
-interface SpawnOptions {
+export interface SpawnOptions {
 	/** The Agent tool call launching this run, set with the record so a refused launch never names it. */
 	toolCallId?: string;
 	/** Home inherited by nested callers; the manager's home is the default. */
@@ -941,27 +935,22 @@ export class AgentManager {
 	 * Callers that must fail a tool call on a startup failure await
 	 * `awaitStartup(id)`; everyone else sees it on the record (status "error").
 	 */
-	spawn(pi: ExtensionAPI, ctx: ExtensionContext, type: SubagentType, prompt: string, options: SpawnOptions): string {
+	spawn(
+		pi: ExtensionAPI,
+		ctx: ExtensionContext,
+		type: SubagentType,
+		prompt: string,
+		options: SpawnOptions,
+		kind?: "wizard",
+	): string {
 		// Validate before the queue branch — a queued spawn should fail at the
 		// call, not minutes later at drain. Throw (not warn): programmatic callers
 		// can fix and retry; the RPC layer converts throws into error envelopes.
 		assertSpawnCwd(options.cwd, ctx.cwd);
 		assertValidRequiredTools(options.requiredTools);
-		const selection =
-			options.modelSelection ??
-			selectModel({
-				homeDir: options.homeDir ?? this.homeDir,
-				agentType: type,
-				definitionModel: getAgentConfig(type)?.model,
-				paramModel: options.model,
-				parentModel: ctx.model,
-				registry: ctx.modelRegistry,
-				cwd: options.configCwd ?? ctx.cwd,
-				agentLabel: getAgentConfig(type)?.displayName,
-			});
-		if (typeof selection === "string") throw new Error(selection);
-		if (!options.modelSelection) notifyScopeWarning(ctx, selection.scopeWarning, this.warnedScopeMessages);
-		options = { ...options, model: selection.model, modelSelection: selection };
+		const decision = resolveLaunchDecision(ctx, type, prompt, options, this.homeDir, this.warnedScopeMessages, kind);
+		({ type, prompt, options } = decision);
+		const selection = decision.options.modelSelection;
 
 		const id = randomUUID().slice(0, 17);
 		const rosterParent = options.parentAgentId === undefined ? undefined : this.agents.get(options.parentAgentId);
@@ -1768,18 +1757,14 @@ export class AgentManager {
 		prompt: string,
 		options: Omit<SpawnOptions, "isBackground">,
 		onSpawned?: (id: string) => void,
+		kind?: "wizard",
 	): Promise<{ id: string; record: AgentRecord }> {
 		// `blocking` is what maxConcurrentForeground bounds, and this is its only
 		// source. onSpawned rides on the options rather than on a field of this
 		// manager: a queued spawn starts at drain time, long after any install/
 		// restore pair around this call would have put the field back — and it now
 		// fires after an await (worktree creation) even on the immediate path.
-		const id = this.spawn(pi, ctx, type, prompt, {
-			...options,
-			isBackground: false,
-			blocking: true,
-			onSpawned,
-		});
+		const id = this.spawn(pi, ctx, type, prompt, { ...options, isBackground: false, blocking: true, onSpawned }, kind);
 		const record = this.agents.get(id)!;
 
 		// Queued: nothing to await yet — the promise appears when the drain starts

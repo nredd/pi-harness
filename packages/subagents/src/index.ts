@@ -158,7 +158,7 @@ import {
 	resolveTurnCap,
 } from "./invocation-config.ts";
 import { createActivityTracker, createAgentActivityMap } from "./launch/activity.ts";
-import { couldNotResume, createTopLevelLaunch, resumeTurnLimit } from "./launch/top-level.ts";
+import { couldNotResume, createTopLevelLaunch, resumeTurnLimit, showGenerateWizard } from "./launch/top-level.ts";
 import {
 	describeMention,
 	handleBase,
@@ -5112,99 +5112,9 @@ Terse command-style prompts produce shallow, generic work.
 		if (!method) return;
 
 		if (method.startsWith("Generate")) {
-			await showGenerateWizard(ctx, targetDir);
+			await showGenerateWizard(pi, ctx, manager, targetDir, reloadCustomAgents, showMenuReport);
 		} else {
 			await showManualWizard(ctx, targetDir);
-		}
-	}
-
-	async function showGenerateWizard(ctx: ExtensionCommandContext, targetDir: string) {
-		const description = await ctx.ui.input("Describe what this agent should do");
-		if (!description) return;
-
-		const name = await ctx.ui.input("Agent name (filename, no spaces)");
-		if (!name) return;
-
-		mkdirSync(targetDir, { recursive: true });
-
-		const targetPath = join(targetDir, `${name}.md`);
-		if (existsSync(targetPath)) {
-			const overwrite = await ctx.ui.confirm("Overwrite", `${targetPath} already exists. Overwrite?`);
-			if (!overwrite) return;
-		}
-
-		ctx.ui.notify("Generating agent definition...", "info");
-
-		const generatePrompt = `Create a custom pi sub-agent definition file based on this description: "${description}"
-
-Write a markdown file to: ${targetPath}
-
-The file format is a markdown file with YAML frontmatter and a system prompt body:
-
-\`\`\`markdown
----
-description: <one-line description shown in UI>
-color: <optional agent name badge color: red, blue, green, yellow, purple, orange, pink, cyan, an Agency Agents alias, or quoted "#RRGGBB">
-tools: <comma-separated built-in tools: read, bash, edit, write, grep, find, ls. Use "none" for no tools. Omit for all tools>
-model: <optional model as "provider/modelId", e.g. "anthropic/claude-haiku-4-5". Omit to inherit parent model>
-thinking: <optional thinking level: ${THINKING_LEVELS.join(", ")}. Omit to inherit>
-max_turns: <optional max agentic turns. 0 or omit for unlimited (default)>
-prompt_mode: <"replace" (body IS the full system prompt) or "append" (body is appended to default prompt). Default: replace>
-extensions: <true (inherit all MCP/extension tools), false (none), or comma-separated names. Default: true>
-skills: <true (inherit all), false (none), or comma-separated skill names to preload into prompt. Default: true>
-disallowed_tools: <comma-separated tool names to block, even if otherwise available. Omit for none>
-inherit_context: <true to fork parent conversation into agent so it sees chat history. Default: false>
-run_in_background: <pin this agent to background (true) or foreground (false). Omit to follow the backgroundByDefault setting, which is background>
-output_transcript: <false to write no transcript file or path for this agent. Independent of persist_session. Default: true>
-isolated: <true for no extension/MCP tools, only built-in tools. Default: false>
-memory: <"user" (global), "project" (per-project), or "local" (gitignored per-project) for persistent memory. Omit for none>${
-			// Offering the field on a project that turned worktrees off would bake a
-			// request that is refused at spawn time into a file that outlives the
-			// session — the #231 pathology (models fill the fields they are shown)
-			// one layer up. Built per invocation, so this read is live.
-			isWorktreeIsolationEnabled()
-				? `\nisolation: <"worktree" to run in isolated git worktree; "off" to refuse one even when the caller asks. Omit for normal>`
-				: ""
-		}
----
-
-<system prompt body — instructions for the agent>
-\`\`\`
-
-Guidelines for choosing settings:
-- For read-only tasks (review, analysis): tools: read, bash, grep, find, ls
-- For code modification tasks: include edit, write
-- Use prompt_mode: append if the agent should keep the default system prompt and add specialization on top
-- Use prompt_mode: replace for fully custom agents with their own personality/instructions
-- Set inherit_context: true if the agent needs to know what was discussed in the parent conversation
-- Set isolated: true if the agent should NOT have access to MCP servers or other extensions
-- Set output_transcript: false to skip writing this agent's transcript; this alone doesn't keep the run off disk (persist_session, isolation: worktree commits, and memory still write) — set those too if that's the goal
-- Only include frontmatter fields that differ from defaults — omit fields where the default is fine
-
-Write the file using the write tool. Only write the file, nothing else.`;
-
-		const { record } = await manager.spawnAndWait(pi, ctx, "general-purpose", generatePrompt, {
-			description: `Generate ${name} agent`,
-			maxTurns: 5,
-			// Exempt from maxConcurrentForeground. This runs from a modal wizard, not
-			// a tool call: it passes no signal, and Esc in `ctx.ui` never reaches the
-			// manager — so a user waiting behind a full pool would have no way to
-			// cancel at all. It is also one human action that cannot fan out, which
-			// is what the limit exists to bound. It still counts once started.
-			bypassQueue: true,
-		});
-
-		if (record.status === "error") {
-			ctx.ui.notify(`Generation failed: ${record.error}`, "warning");
-			return;
-		}
-
-		reloadCustomAgents();
-
-		if (existsSync(targetPath)) {
-			await showMenuReport(ctx, "Agent created", `Created ${targetPath}`);
-		} else {
-			ctx.ui.notify("Agent generation completed but file was not created. Check the agent output.", "warning");
 		}
 	}
 
