@@ -203,7 +203,7 @@ for (const [mode, replacement] of [
 	],
 	["hang", "if (r.cmd === 'diagnostics') return;"],
 	["exit", "if (r.cmd === 'diagnostics') return process.exit(0);"],
-	["protocol", "if (r.cmd === 'diagnostics') reply.result.protocolVersion = 5;"],
+	["protocol", "if (r.cmd === 'diagnostics') reply.result.protocolVersion = 6;"],
 	["architecture", "if (r.cmd === 'diagnostics') reply.result.architectureVersion = 0;"],
 ]) {
 	test(`WSL ${mode} probe refuses before mutation and closes`, async () => {

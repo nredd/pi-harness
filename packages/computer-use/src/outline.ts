@@ -38,7 +38,7 @@ export interface OutlineNode {
 	canIncrement: boolean;
 	canDecrement: boolean;
 	isTextInput: boolean;
-	/** Set when the native helper classifies this node as a password/secure input (Windows UIA `IsPassword`). */
+	/** Set when the native helper marks this node protected (Windows UIA `IsPassword` or fail-closed fallback). */
 	isPassword?: boolean;
 	rect?: OutlineRect;
 	focused: boolean;
@@ -163,7 +163,7 @@ export const INCIDENTAL_ACTIONS = new Set(["AXShowMenu", "AXScrollToVisible"]);
 
 const DEFAULT_BUDGET = { maxDepth: 2, maxNodes: 150 };
 
-/** Name the Linux helper substitutes for a protected or unclassified node (`PROTECTED_LABEL` in `atspi.rs`). */
+/** Name native helpers substitute for a protected or unclassified node (`atspi.rs` on Linux, `main.rs` on Windows). */
 export const PROTECTED_LABEL = "[protected]";
 
 /** Placeholder for text retained from an earlier look whose node is no longer confirmed readable. */

@@ -177,7 +177,7 @@ function makeWslHost(options = {}) {
 				return;
 			}
 			if (mode === "wrong_proto_envelope") {
-				child.stdout.write(`${JSON.stringify({ protocolVersion: 5, id: req.id, ok: true, result: {} })}\n`);
+				child.stdout.write(`${JSON.stringify({ protocolVersion: 6, id: req.id, ok: true, result: {} })}\n`);
 				return;
 			}
 			if (mode === "not_ok_envelope") {

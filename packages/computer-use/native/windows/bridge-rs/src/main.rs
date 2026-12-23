@@ -744,6 +744,8 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
     Ok(response)
 }
 
+const PROTECTED_LABEL: &str = "[protected]";
+
 #[allow(clippy::too_many_arguments)]
 fn outline_from_elements(
     root_ref: &str,
@@ -784,7 +786,7 @@ fn outline_from_elements(
             raw.get("value").and_then(Value::as_str).unwrap_or("")
         };
         let title = if is_secure {
-            "[protected]"
+            PROTECTED_LABEL
         } else {
             raw.get("label").and_then(Value::as_str).unwrap_or("")
         };
@@ -995,6 +997,10 @@ fn scoped_outline_root(mut outline: Value, scope_ref: &str) -> Value {
         .unwrap_or_default();
     if roots.is_empty() {
         outline["ref"] = json!(scope_ref);
+        outline["role"] = json!("unknown");
+        outline["subrole"] = json!("");
+        outline["title"] = json!(PROTECTED_LABEL);
+        outline["isPassword"] = json!(true);
         outline["truncated"] = json!(false);
         return outline;
     }
@@ -1945,28 +1951,23 @@ fn handle_wait_for_with<Root>(
             let is_secure = element
                 .get("isPassword")
                 .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let candidate_text = if is_secure {
-                String::new()
-            } else {
-                ["value", "label", "name", "title"]
-                    .iter()
-                    .filter_map(|key| element.get(*key).and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .to_lowercase()
-            };
+                .unwrap_or(true);
+            if is_secure && (text.is_some() || expected_value.is_some()) {
+                return false;
+            }
+            let candidate_text = ["value", "label", "name", "title"]
+                .iter()
+                .filter_map(|key| element.get(*key).and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
             let candidate_role = element.get("role").and_then(Value::as_str).unwrap_or("");
-            let candidate_value = if is_secure {
-                String::new()
-            } else {
-                element
-                    .get("value")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_lowercase()
-            };
+            let candidate_value = element
+                .get("value")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
             text.as_ref()
                 .map(|needle| candidate_text.contains(needle))
                 .unwrap_or(true)
@@ -2709,7 +2710,7 @@ mod tests {
                     &[Some(7), Some(7), Some(7), next_owner],
                     || {
                         Ok(if gone {
-                            vec![json!({"name": "Ready"})]
+                            vec![json!({"name": "Ready", "isPassword": false})]
                         } else {
                             vec![]
                         })
@@ -2736,7 +2737,7 @@ mod tests {
                         Ok(if gone {
                             vec![]
                         } else {
-                            vec![json!({"name": "Ready"})]
+                            vec![json!({"name": "Ready", "isPassword": false})]
                         })
                     };
                     for owners in [
@@ -2761,7 +2762,7 @@ mod tests {
 
     #[test]
     fn wait_without_a_look_requires_the_root_ref_bound_to_an_admitted_instance() {
-        let ready = || Ok(vec![json!({"name": "Ready"})]);
+        let ready = || Ok(vec![json!({"name": "Ready", "isPassword": false})]);
         let plain = |root_ref: &str| json!({"pid": 7, "windowId": 22, "rootRef": root_ref, "text": "Ready"});
         // Listed but never admitted, or admitted for another PID.
         for (saved, admitted) in [(None, false), (Some(owned_by(8)), true)] {
@@ -2960,7 +2961,7 @@ mod tests {
                         Ok(if gone {
                             vec![]
                         } else {
-                            vec![json!({"name": "Ready"})]
+                            vec![json!({"name": "Ready", "isPassword": false})]
                         })
                     },
                 );
@@ -2982,7 +2983,7 @@ mod tests {
         let (result, walks) = scripted_wait(
             json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "text": "Ready"}),
             &[Some(7), Some(7), Some(7)],
-            || Ok(vec![json!({"name": "Ready"})]),
+            || Ok(vec![json!({"name": "Ready", "isPassword": false})]),
         );
         assert_eq!(result.unwrap()["found"], json!(true));
         assert_eq!(walks, 1);
@@ -2998,10 +2999,10 @@ mod tests {
     fn scoped_wait_matches_role_and_value_below_the_owned_scope() {
         let walk = || {
             Ok(vec![
-                json!({"runtimeId": [5], "parentRuntimeId": [1], "role": "group", "name": "Panel"}),
-                json!({"runtimeId": [6], "parentRuntimeId": [5], "role": "edit", "name": "Status", "value": " Done "}),
-                json!({"runtimeId": [9], "parentRuntimeId": [1], "role": "edit", "name": "Status", "value": "Done"}),
-                json!({"role": "edit", "name": "Status", "value": "Done"}),
+                json!({"runtimeId": [5], "parentRuntimeId": [1], "role": "group", "name": "Panel", "isPassword": false}),
+                json!({"runtimeId": [6], "parentRuntimeId": [5], "role": "edit", "name": "Status", "value": " Done ", "isPassword": false}),
+                json!({"runtimeId": [9], "parentRuntimeId": [1], "role": "edit", "name": "Status", "value": "Done", "isPassword": false}),
+                json!({"role": "edit", "name": "Status", "value": "Done", "isPassword": false}),
             ])
         };
         let args = json!({"pid": 7, "windowId": 22, "lookId": "look", "scopeRef": "same-ref", "text": "status", "role": "edit", "value": "done"});
@@ -3113,6 +3114,22 @@ mod tests {
         let scoped = scoped_outline_root(outline, "win:look-1:@e9");
         assert_eq!(scoped["ref"], "win:look-1:@e9");
         assert_eq!(scoped["children"][0]["ref"], "win:look-2:@e2");
+
+        // An empty scoped extraction must fail closed instead of inheriting root metadata.
+        let empty = json!({
+            "ref": "@w1",
+            "role": "window",
+            "title": "Notes",
+            "isPassword": false,
+            "truncated": true,
+            "children": []
+        });
+        let fallback = scoped_outline_root(empty, "win:look-1:@e9");
+        assert_eq!(fallback["ref"], "win:look-1:@e9");
+        assert_eq!(fallback["role"], "unknown");
+        assert_eq!(fallback["title"], PROTECTED_LABEL);
+        assert_eq!(fallback["isPassword"], json!(true));
+        assert_eq!(fallback["truncated"], json!(false));
     }
 
     #[test]
@@ -3268,15 +3285,42 @@ mod tests {
 
     #[test]
     fn wait_for_ignores_password_label_and_value() {
-        let walk = || {
+        fn protected_only() -> Result<Vec<Value>, String> {
             Ok(vec![
                 json!({"runtimeId": [5], "parentRuntimeId": [1], "role": "edit", "label": "Master password", "value": "s3cr3t", "isPassword": true}),
-                json!({"runtimeId": [6], "parentRuntimeId": [1], "role": "edit", "label": "Username", "value": "alice", "isPassword": false}),
+                json!({"runtimeId": [6], "parentRuntimeId": [1], "role": "edit", "label": "Unclassified", "value": "hidden"}),
             ])
-        };
-        for args in [
-            json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "text": "master password"}),
-            json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "value": "s3cr3t"}),
+        }
+        fn mixed() -> Result<Vec<Value>, String> {
+            let mut items = protected_only()?;
+            items.push(json!({"runtimeId": [7], "parentRuntimeId": [1], "role": "edit", "label": "Username", "value": "alice", "isPassword": false}));
+            Ok(items)
+        }
+        for (args, walk_fn) in [
+            (
+                json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "text": "master password"}),
+                mixed as fn() -> Result<Vec<Value>, String>,
+            ),
+            (
+                json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "value": "s3cr3t"}),
+                mixed as fn() -> Result<Vec<Value>, String>,
+            ),
+            (
+                json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "text": "unclassified"}),
+                mixed as fn() -> Result<Vec<Value>, String>,
+            ),
+            (
+                json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "value": "hidden"}),
+                mixed as fn() -> Result<Vec<Value>, String>,
+            ),
+            (
+                json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "text": ""}),
+                protected_only as fn() -> Result<Vec<Value>, String>,
+            ),
+            (
+                json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "value": ""}),
+                protected_only as fn() -> Result<Vec<Value>, String>,
+            ),
         ] {
             let mut polled = false;
             let result = handle_wait_for_with(
@@ -3285,17 +3329,17 @@ mod tests {
                 || !std::mem::replace(&mut polled, true),
                 |_| Some(owned_by(7)),
                 |_| Ok(()),
-                |()| walk(),
+                |()| walk_fn(),
             )
             .unwrap();
-            assert_eq!(result["found"], json!(false));
+            assert_eq!(result["found"], json!(false), "unexpected match for {args}");
             assert_eq!(result["timedOut"], json!(true));
         }
 
         let (public_val, _) = scripted_wait(
             json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "text": "username", "role": "edit", "value": "alice"}),
             &[Some(7), Some(7), Some(7)],
-            walk,
+            mixed,
         );
         assert_eq!(public_val.unwrap()["found"], json!(true));
     }
