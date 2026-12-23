@@ -133,10 +133,10 @@ export class GoalStack {
 	}
 
 	/** Own physical transports and quota seeds; callers keep scenario responses and assertions. */
-	registerPhysical(chain: Profile["chain"], usedPercent = 0): FauxProviderRegistration[] {
+	registerPhysical(chain: Profile["chain"], usedPercent = 0, reasoning = false): FauxProviderRegistration[] {
 		return chain.map(({ provider, id }) => {
 			this.usage.set(provider, usedPercent);
-			const registration = registerFauxProvider({ provider, models: [{ id }] });
+			const registration = registerFauxProvider({ provider, models: [{ id, reasoning }] });
 			this.physical.push(registration);
 			return registration;
 		});

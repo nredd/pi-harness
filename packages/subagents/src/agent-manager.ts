@@ -1315,8 +1315,8 @@ export class AgentManager {
 		try {
 			if (options.modelSelection?.tierBinding && !options.modelSelection.tierAdmitted) {
 				const block = await admitModelSelection(options.modelSelection, ctx.modelRegistry, pi.events);
-				// Admitting an unadmitted binding always resolves its `tier`.
-				record.modelTier = tierDisclosure(options.modelSelection.tier!);
+				const tier = options.modelSelection.tier;
+				record.modelTier = tier ? tierDisclosure(tier) : undefined;
 				record.modelFallback = options.modelSelection.fallback;
 				if (block) throw new Error(`${modelSelectionNote(record)} ${describeBlock(block)} The agent was not started.`);
 				if (record.abortController?.signal.aborted || options.signal?.aborted)

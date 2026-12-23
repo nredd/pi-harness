@@ -16,6 +16,7 @@ import { activeModelScope, checkModelScope } from "./model-scope.ts";
 import {
 	exactTierModel,
 	getModelResolution,
+	hasRouterTier,
 	isTierName,
 	orderTierRefs,
 	parseTierBinding,
@@ -161,11 +162,24 @@ function prepareModelSelection(request: ModelSelectionRequest, allowed?: Readonl
 		const requested = input.requested.trim();
 		const legacy = getModelAliases().get(requested.toLowerCase());
 		const binding = modelInputBinding(input, request.agentType);
-		if (requested.startsWith("@") || legacy) {
+		const literalTier = requested.startsWith("router/") ? requested.slice("router/".length) : undefined;
+		const literalModel = literalTier ? exactTierModel(requested, request.registry) : undefined;
+		if (literalTier && (isVirtualModel(literalModel) || hasRouterTier(literalTier))) {
+			selection = {
+				...input,
+				model: literalModel,
+				outcome: "resolved",
+				tierBinding: { kind: "routed", tier: literalTier, profile: requested },
+			};
+		} else if (requested.startsWith("@") || legacy) {
 			const tier = requested.startsWith("@") ? requested.slice(1) : requested;
 			const refs = binding?.kind === "routed" ? [binding.profile] : orderTierRefs(binding?.members ?? [], allowed);
 			const model = refs.map((ref) => exactTierModel(ref, request.registry)).find(Boolean);
-			if (!binding || (!model && (binding.kind === "routed" || !binding.routerThinking))) {
+			if (
+				!binding ||
+				(!model &&
+					(binding.kind === "routed" ? !hasRouterTier(binding.profile.slice("router/".length)) : !binding.router))
+			) {
 				const outcome: TierOutcome = binding ? { kind: "unavailable", tier, tried: refs } : { kind: "unmapped", tier };
 				const mode = outcome.kind === "unmapped" ? getModelResolution().onUnmapped : getModelResolution().onUnavailable;
 				if (mode === "error") return `Model tier @${tier} is ${outcome.kind}.`;
@@ -224,7 +238,10 @@ export function selectModel(request: ModelSelectionRequest): ModelSelection | st
 		model: selection.model,
 		cwd: request.cwd,
 		modelRegistry: request.registry,
-		callerSupplied: selection.source === "param" && !selection.tierBinding && !selection.tier,
+		callerSupplied:
+			selection.source === "param" &&
+			(!selection.tierBinding || !!selection.requested?.trim().startsWith("router/")) &&
+			!selection.tier,
 		agentLabel: request.agentLabel ?? request.agentType,
 		modelInput: selection.requested,
 		homeDir: request.homeDir,
@@ -329,14 +346,19 @@ export async function admitModelSelection(
 	selection.tierAdmitted = true;
 	if (selection.tier.kind === "routed" || selection.tier.kind === "static") selection.model = selection.tier.model;
 	if (selection.tier.kind === "exhausted") return selection.tier.block;
+	const literal =
+		selection.requested?.trim() === (selection.tierBinding.kind === "routed" && selection.tierBinding.profile);
 	// The binding is handed to `resolveTier`, so it is never `unmapped` here.
 	if (selection.tier.kind === "unavailable") {
-		if (getModelResolution().onUnavailable === "error")
+		if (literal || getModelResolution().onUnavailable === "error")
 			throw new Error(`Model tier @${selection.tier.tier} is unavailable.`);
 		selection.model = selection.tierParent;
 		selection.outcome = "fallback";
 		selection.fallback = modelFallbackTo(selection.requested ?? `@${selection.tier.tier}`, selection.tierParent);
 		delete selection.tierBinding;
+	} else if (literal && selection.tier.kind === "routed") {
+		// Preserve the existing identity disclosure for unpinned literal models.
+		delete selection.tier;
 	}
 	delete selection.tierParent;
 	return undefined;

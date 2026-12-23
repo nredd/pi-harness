@@ -15,6 +15,7 @@ import { GoalStack, outcomes, tool } from "../../../session-kit/tests/host/goal-
 import type { ChainEntry } from "../../../subscription-router/src/config.ts";
 import { automaticProfiles } from "../../../subscription-router/src/families.ts";
 import { createSubscriptionRouter, type SubscriptionRouterOptions } from "../../../subscription-router/src/index.ts";
+import { Router } from "../../../subscription-router/src/router.ts";
 import { CONSUMER_COLLECTORS, optedIn } from "../../../subscription-router/tests/fixtures/consumer-collectors.ts";
 import { DEFAULT_AGENTS } from "../../src/default-agents.ts";
 import { explainModel } from "../../src/model-explanation.ts";
@@ -25,13 +26,14 @@ import { hasFallback } from "../../src/ui/fallback-flag.ts";
 
 const CHAIN: [ChainEntry, ChainEntry] = [
 	{ provider: "tier-haiku", id: "haiku" },
-	{ provider: "tier-luna", id: "luna" },
+	{ provider: "tier-luna", id: "luna", thinking: "high" },
 ];
 const ref = (index: 0 | 1) => `${CHAIN[index]?.provider}/${CHAIN[index]?.id}`;
 
 describe("model-tier/router stack", { timeout: 20_000 }, () => {
 	let stack: GoalStack;
 	afterEach(async () => {
+		vi.restoreAllMocks();
 		await stack?.cleanup();
 		delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-harness:tier-router")];
 	});
@@ -201,15 +203,16 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 		},
 	);
 
-	it.each(["bound", "portable"] as const)(
+	it.each(["bound", "portable", "literal"] as const)(
 		"pins parallel children in the owning stock Pi session (%s)",
 		async (kind) => {
 			stack = await GoalStack.create();
+			const commits = vi.spyOn(Router.prototype, "commit");
 			configure(undefined, {
 				modelTiers: kind === "bound" ? { cheap: ["router/cheap"] } : {},
 				modelResolution: { routerTiers: true, onUnmapped: "error", onUnavailable: "error" },
 			});
-			const physical = stack.registerPhysical(CHAIN);
+			const physical = stack.registerPhysical(CHAIN, 0, true);
 			const start = async (sessionManager?: SessionManager) =>
 				stack.start([await stack.subagents(), router()], { sessionManager, useModelRuntimeStream: true });
 			const owned = await start(SessionManager.create(stack.home.root, stack.home.root));
@@ -219,6 +222,7 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 					subagent_type: "general-purpose",
 					description: "pin proof",
 					prompt: "answer",
+					...(kind === "literal" ? { model: "router/cheap" } : {}),
 					run_in_background: false,
 				},
 			};
@@ -231,7 +235,13 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 			expect(stack.notifications.some((notice) => notice.includes("subagentPin") && notice.includes(ref(1)))).toBe(
 				true,
 			);
-			physical[1]?.setResponses([fauxAssistantMessage("PINNED ONE"), fauxAssistantMessage("PINNED TWO")]);
+			expect(commits).not.toHaveBeenCalled();
+			physical[1]?.setResponses(
+				["PINNED ONE", "PINNED TWO"].map((text) => (_context, options) => {
+					expect(options?.reasoning).toBe("high");
+					return fauxAssistantMessage(text);
+				}),
+			);
 			owned.setResponses([toolCalls(child, child), fauxAssistantMessage("DONE")]);
 			await owned.session.prompt("launch two children");
 			const replies = outcomes(owned, "Agent").map(({ text }) => text);
@@ -240,6 +250,8 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 				expect.arrayContaining([expect.stringContaining("PINNED ONE"), expect.stringContaining("PINNED TWO")]),
 			);
 			expect(physical.map((provider) => provider.state.callCount)).toEqual([0, 2]);
+			expect(commits).toHaveBeenCalledTimes(2);
+			commits.mockRestore();
 
 			const file = owned.session.sessionManager.getSessionFile();
 			if (!file) throw new Error("Pin proof session did not persist");
@@ -266,6 +278,70 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 			expect(outcomes(resumed, "Agent").at(-1)?.text).toContain("UNPINNED AGAIN");
 		},
 	);
+
+	it("names a provider refusal without substituting and leaves direct router turns unpinned", async () => {
+		stack = await GoalStack.create();
+		configure();
+		const physical = stack.registerPhysical(CHAIN);
+		const h = await stack.start([await stack.subagents(), router()], { useModelRuntimeStream: true });
+		await h.session.prompt(`/router pin cheap ${ref(1)}`);
+		physical[0]?.setResponses([fauxAssistantMessage("DIRECT")]);
+		const virtual = h.session.modelRuntime.getModel("router", "cheap");
+		if (!virtual || !h.session.model) throw new Error("Expected both parent models");
+		const parent = h.session.model;
+		await h.session.setModel(virtual);
+		await h.session.prompt("call the router directly");
+		expect(physical.map((provider) => provider.state.callCount)).toEqual([1, 0]);
+		await h.session.setModel(parent);
+		physical[1]?.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: "Model access denied" })]);
+		h.setResponses([
+			tool("Agent", {
+				subagent_type: "general-purpose",
+				description: "refusal",
+				prompt: "answer",
+				run_in_background: false,
+			}),
+			fauxAssistantMessage("done"),
+		]);
+		await h.session.prompt("dispatch the pin");
+		expect(outcomes(h, "Agent").at(-1)?.text).toContain(`Pinned tier @cheap -> ${ref(1)}: Model access denied`);
+		expect(physical.map((provider) => provider.state.callCount)).toEqual([1, 1]);
+	});
+
+	it("refuses a resumed pin whose profile was removed, even with inheritance enabled", async () => {
+		stack = await GoalStack.create();
+		configure([], {
+			modelTiers: {},
+			modelResolution: { routerTiers: true, onUnavailable: "inherit", onUnmapped: "inherit" },
+		});
+		const physical = stack.registerPhysical(CHAIN);
+		const sessionManager = SessionManager.create(stack.home.root, stack.home.root);
+		const owned = await stack.start([await stack.subagents(), router()], { sessionManager });
+		await owned.session.prompt(`/router pin cheap ${ref(1)}`);
+		owned.setResponses([fauxAssistantMessage("saved")]);
+		await owned.session.prompt("persist the pin");
+		const file = sessionManager.getSessionFile();
+		if (!file) throw new Error("Expected a persisted session");
+		const resumed = await stack.start([await stack.subagents(), router("wait", "frontier")], {
+			sessionManager: SessionManager.open(file),
+			useModelRuntimeStream: true,
+		});
+		const refusal = `Pinned tier @cheap -> ${ref(1)}: not in the available chain.`;
+		for (const command of ["/router status", "/router explain cheap --json"]) {
+			stack.notifications.length = 0;
+			await resumed.session.prompt(command);
+			expect(stack.notifications.join("\n")).toContain(refusal);
+		}
+		for (const model of ["@cheap", "router/cheap"]) {
+			resumed.setResponses([
+				tool("Agent", { subagent_type: "general-purpose", description: "stale pin", prompt: "answer", model }),
+				fauxAssistantMessage("done"),
+			]);
+			await resumed.session.prompt(`dispatch ${model}`);
+			expect(outcomes(resumed, "Agent").at(-1)?.text).toContain(refusal);
+		}
+		expect(physical.map((provider) => provider.state.callCount)).toEqual([0, 0]);
+	});
 
 	it("inherits an unmapped built-in Explore tier visibly on a fresh install", async () => {
 		stack = await GoalStack.create();

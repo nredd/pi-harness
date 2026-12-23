@@ -799,7 +799,7 @@ export class SubagentScheduler {
 		// A quota-parked job re-asks the router before starting: the window it
 		// waited for may have refilled while another is still exhausted.
 		const admissionModel = selection.model;
-		const asks = (job.quotaParked || selection.tierBinding) && admissionModel;
+		const asks = selection.tierBinding || (job.quotaParked && admissionModel);
 		// A revalidation settles asynchronously even with nothing to ask (a model-less park), so its
 		// floor and its disable run through the same cancellable path as an admission.
 		if (!asks && !refresh) {
@@ -828,7 +828,9 @@ export class SubagentScheduler {
 			? Promise.resolve(undefined)
 			: selection.tierBinding
 				? admitModelSelection(selection, ctx.modelRegistry, pi.events, options)
-				: checkAdmission(pi.events, modelRef(admissionModel), options);
+				: admissionModel
+					? checkAdmission(pi.events, modelRef(admissionModel), options)
+					: Promise.resolve(undefined);
 		const settle = (): void => {
 			if (this.pendingRuns.get(id)?.token === controller) this.pendingRuns.delete(id);
 		};

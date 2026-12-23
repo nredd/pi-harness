@@ -1950,7 +1950,12 @@ async function runClaimedAgent(
 				: "The agent did not report its answer through StructuredOutput."
 			: undefined;
 	const outcome = settleTurnCap(session, startLen, run, structuredCapture?.json !== undefined);
-	const failure = stale?.failure ?? outcome.failure ?? structuredFailure;
+	const failure =
+		stale?.failure ??
+		(outcome.failure && pin && tier?.kind === "static"
+			? `Pinned tier @${pin.tier} -> ${tier.member}: ${outcome.failure}`
+			: outcome.failure) ??
+		structuredFailure;
 	const streamed = collector.getText().trim() || collector.getPreviousText().trim();
 	return {
 		responseText: failure

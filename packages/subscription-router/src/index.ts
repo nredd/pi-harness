@@ -463,6 +463,13 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				resolveFamilies(automatic, ctx.modelRegistry, config.providerOrder, declarations);
 			collectors.refresh(profiles, subOAuth);
 		}
+		// The admission bus belongs to this extension instance's owning session.
+		const pins = new Map<string, string>();
+		const applyPin = (tier: string, model: string | null): void => {
+			if (model === null) pins.delete(tier);
+			else pins.set(tier, model);
+		};
+
 		function refreshTiers(ctx: RegistryContext, forceEmit = false): void {
 			refreshFamilies(ctx);
 			const { modelRegistry } = ctx;
@@ -485,6 +492,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					return [profile.id, chain.map((entry) => ({ model: refKey(entry), thinking: entry.thinking }))];
 				}),
 			);
+			// Retain removed pinned tiers as empty previews so dispatch can reach admission.
+			for (const tier of pins.keys()) tiers[tier] ??= [];
 			const serialized = JSON.stringify(tiers);
 			if (forceEmit || serialized !== lastBroadcastTiersJson) {
 				lastBroadcastTiersJson = serialized;
@@ -494,8 +503,6 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		usage.configureCollectors?.(declarations);
 		const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
 
-		// The admission bus belongs to this extension instance's owning session.
-		const pins = new Map<string, string>();
 		const pinRows = (tier: string, model: string, env: RouteEnv): string[] => {
 			const bound = router.admitPin(tier, model, profileById.get(tier), env);
 			const restricted = router.admitPin(tier, model, portable.get(tier), env);
@@ -543,8 +550,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					if (entry.type !== "custom" || entry.customType !== PIN_ENTRY) continue;
 					const data = entry.data as { sessionId?: string; tier?: string; model?: string | null } | undefined;
 					if (!data || !sessionId || data.sessionId !== sessionId || typeof data.tier !== "string") continue;
-					if (data.model === null) pins.delete(data.tier);
-					else if (typeof data.model === "string") pins.set(data.tier, data.model);
+					if (data.model === null || typeof data.model === "string") applyPin(data.tier, data.model);
 				}
 			}
 			stopReporting?.();
@@ -825,13 +831,12 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						return;
 					}
 					pi.appendEntry(PIN_ENTRY, { sessionId: ctx.sessionManager.getSessionId(), tier: id, model: model ?? null });
-					if (model) {
-						pins.set(id, model);
-						ctx.ui.notify(pinRows(id, model, routeEnv(ctx, declarations)).join("\n"), "info");
-					} else {
-						pins.delete(id);
-						ctx.ui.notify(`Unpinned tier @${id}.`, "info");
-					}
+					applyPin(id, model ?? null);
+					refreshTiers(ctx);
+					ctx.ui.notify(
+						model ? pinRows(id, model, routeEnv(ctx, declarations)).join("\n") : `Unpinned tier @${id}.`,
+						"info",
+					);
 					return;
 				}
 				if (verb === "explain") {
@@ -843,14 +848,17 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					}
 					const id = rawId.replace(/^(?:@|router\/)/, "");
 					const profile = profileById.get(id);
-					if (!profile) {
-						explainError(`subscription-router: unknown profile '${id}'`);
-						return;
-					}
 					const env = routeEnv(ctx, declarations);
-					const evaluation = router.explain(profile, env);
 					const pin = pins.get(id);
 					const pinDetails = pin ? pinRows(id, pin, env) : [];
+					if (!profile) {
+						if (pin && flags.length) {
+							const body = JSON.stringify({ subagentPin: { model: pin, details: pinDetails } }, null, 2);
+							deliver({ title: "Router explain", body, copyText: body }, "error");
+						} else explainError(pin ? pinDetails.join("\n") : `subscription-router: unknown profile '${id}'`);
+						return;
+					}
+					const evaluation = router.explain(profile, env);
 					const json = JSON.stringify(
 						pin ? { ...evaluation, subagentPin: { model: pin, details: pinDetails } } : evaluation,
 						null,
@@ -1066,10 +1074,12 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				);
 			}
 			const env = routeEnv(ctx, declarations);
-			if (tier !== undefined && pin !== undefined) return router.admitPin(tier, pin, pool.get(tier), env);
-			const admission = router.admit(ref, pool, env);
+			const admission =
+				tier !== undefined && pin !== undefined
+					? router.admitPin(tier, pin, pool.get(tier), env)
+					: router.admit(ref, pool, env);
 			if (admission.ok) {
-				if (params.portable === true && admission.resolvedModel) {
+				if ((params.portable === true || admission.binding) && admission.resolvedModel) {
 					const resolved = parseAdmitRef(admission.resolvedModel) as { provider: string; id: string };
 					const subOAuth = subscriptionOAuthProviders(ctx.modelRegistry);
 					const group = resolveQuotaGroup(resolved.provider, declarations, subOAuth);
