@@ -750,12 +750,12 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					body: string,
 					level: "info" | "error",
 					status = level === "error" ? body : INSPECTOR_UNAVAILABLE,
-					copyText = body,
+					editorText?: string,
 				): void => {
 					if (!tui) ctx.ui.notify(body, level);
 					else {
 						ctx.ui.setStatus(REPORT_STATUS_KEY, status);
-						if (level === "info" || status === REFRESH_FAILED) void ctx.ui.editor(status, copyText);
+						if (editorText !== undefined) void ctx.ui.editor(status, editorText);
 					}
 				};
 				const deliver = (report: InspectorReport, level: "info" | "error", body = report.body): void => {
@@ -836,9 +836,11 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				});
 				const completeRefresh = (
 					content: Omit<InspectorReport, "title">,
-					...notice: Parameters<typeof fallback>
+					body: string,
+					level: "info" | "error",
+					status?: string,
 				): void => {
-					showFallback = () => fallback(notice[0], notice[1], notice[2], content.copyText);
+					showFallback = () => fallback(body, level, status, content.copyText);
 					if (handle && !mountFailed) handle.update(content);
 					else showFallback();
 				};

@@ -498,26 +498,36 @@ describe("/stats command", () => {
 		expect(custom).toHaveBeenCalledOnce();
 	});
 
-	it("replays /stats warnings with warning severity and continues to Stats when inspector mount fails", async () => {
-		seed();
-		writeFileSync(join(dir, "sessions", "--proj--", "broken.jsonl"), '{"type":"message","message":\n');
-		const host = createRecordingPi();
-		registerInspector(host.pi);
-		register(host.pi, defaultConfig(), { agentDir: dir, homeDir: join(dir, "home") });
-		const notify = vi.fn();
-		let customCalls = 0;
-		const custom = vi.fn(async () => {
-			customCalls += 1;
-			if (customCalls === 1) throw new Error("inspector mount failed");
-			return undefined;
-		});
-		const { ctx } = createRecordingContext({ mode: "tui", cwd: dir, ui: { notify } });
-		ctx.ui.custom = custom as unknown as typeof ctx.ui.custom;
-		await host.dispatch("session_start", {}, ctx);
-		const command = host.commands.get("stats");
-		expect(command).toBeDefined();
-		await command?.handler("", ctx);
-		expect(notify.mock.calls).toEqual([["/stats: ! 1 unreadable lines", "warning"]]);
-		expect(customCalls).toBe(2);
-	});
+	it.each([false, true])(
+		"notifies multiline /stats warnings before Stats (inspector fails: %s)",
+		async (mountFails) => {
+			seed();
+			writeFileSync(join(dir, "sessions", "--proj--", "broken.jsonl"), '{"type":"message","message":\n');
+			const host = createRecordingPi();
+			mkdirSync(join(dir, "pi-session-kit"), { recursive: true });
+			writeFileSync(join(dir, "pi-session-kit", "export-state.json"), "{ nope");
+			if (mountFails) registerInspector(host.pi);
+			register(host.pi, defaultConfig(), { agentDir: dir, homeDir: join(dir, "home") });
+			const notify = vi.fn();
+			const editor = vi.fn(async () => undefined);
+			let customCalls = 0;
+			const custom = vi.fn(async () => {
+				customCalls += 1;
+				if (mountFails && customCalls === 1) throw new Error("inspector mount failed");
+				expect(notify.mock.calls).toEqual([
+					["/stats: ! 1 unreadable lines", "warning"],
+					["/stats: other harnesses not read: export state unreadable", "warning"],
+				]);
+				return undefined;
+			});
+			const { ctx } = createRecordingContext({ mode: "tui", cwd: dir, ui: { notify, editor } });
+			ctx.ui.custom = custom as unknown as typeof ctx.ui.custom;
+			await host.dispatch("session_start", {}, ctx);
+			const command = host.commands.get("stats");
+			expect(command).toBeDefined();
+			await command?.handler("", ctx);
+			expect(editor).not.toHaveBeenCalled();
+			expect(customCalls).toBe(mountFails ? 2 : 1);
+		},
+	);
 });

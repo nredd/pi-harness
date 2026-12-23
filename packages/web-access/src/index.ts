@@ -160,23 +160,21 @@ function presentReport(
 	title: string,
 	body: string,
 	level: "info" | "error" = "info",
-): void {
-	if (isHeadless(ctx)) {
+	options: { tuiEditor?: "always"; headless?: "notify" } = {},
+): Promise<string | undefined> | undefined {
+	if (isHeadless(ctx) && options.headless !== "notify") {
 		process.stderr.write(`${body}\n`);
 		return;
 	}
 	const fallback = () => {
-		if (ctx.mode === "tui" && ctx.hasUI && (body.includes("\n") || title === "Google account")) {
-			void ctx.ui.editor(`${title} (inspector unavailable)`, body).catch(() => {
-				// The UI may have closed after the inspector failed.
-			});
-			return;
+		if (ctx.mode === "tui" && ctx.hasUI && (body.includes("\n") || options.tuiEditor === "always")) {
+			return ctx.ui.editor(`${title} (inspector unavailable)`, body).catch(() => undefined);
 		}
 		ctx.ui.notify(body, level);
 	};
 	const handle = openInspector(pi, ctx, { title, body });
-	if (handle) handle.onFailure?.(fallback);
-	else fallback();
+	if (!handle) return fallback();
+	handle.onFailure?.(fallback);
 }
 
 // Match pi-ai's StringEnum without loading its compat barrel during registration.
@@ -2777,9 +2775,11 @@ export default function (pi: ExtensionAPI) {
 		pi.registerCommand("google-account", {
 			description: "Show the active Google account for Gemini Web",
 			handler: async (_args, ctx) => {
+				const showAccount = (text: string) =>
+					presentReport(pi, ctx, "Google account", text, "info", { tuiEditor: "always" });
 				if (!isBrowserCookieAccessAllowed()) {
 					const text = `Gemini Web browser cookie access is disabled. Set allowBrowserCookies: true in ${WEB_SEARCH_CONFIG_PATH} to enable it.`;
-					presentReport(pi, ctx, "Google account", text);
+					void showAccount(text);
 					return;
 				}
 				const cookies = await isGeminiWebAvailable();
@@ -2790,14 +2790,14 @@ export default function (pi: ExtensionAPI) {
 					const text = diagnostic
 						? `Gemini Web is unavailable: ${diagnostic}${attempted ? ` Attempted browser profiles: ${attempted}.` : ""}`
 						: "Gemini Web is unavailable. Sign into gemini.google.com in a supported Chromium-based browser.";
-					presentReport(pi, ctx, "Google account", text);
+					void showAccount(text);
 					return;
 				}
 				const email = await getActiveGoogleEmail(cookies);
 				const text = email
 					? `Active Google account: ${email}`
 					: "Gemini Web is available, but the active Google account could not be determined.";
-				presentReport(pi, ctx, "Google account", text);
+				void showAccount(text);
 			},
 		});
 
@@ -2873,10 +2873,7 @@ export default function (pi: ExtensionAPI) {
 							info += `... and ${urlItems.length - 10} more\n`;
 						}
 					}
-					const title = "Search result details";
-					if (openInspector(pi, ctx, { title, body: info })) return;
-					if (ctx.mode === "tui" && ctx.hasUI) await ctx.ui.editor(`${title} (inspector unavailable)`, info);
-					else ctx.ui.notify(info, "info");
+					await presentReport(pi, ctx, "Search result details", info, "info", { headless: "notify" });
 				}
 			},
 		});

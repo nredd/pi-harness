@@ -8,8 +8,10 @@ export type Level = "info" | "warning" | "error";
 
 /** Optional delivery of a {@link report} when no inspector claims it. */
 export interface ReportOptions {
-	/** Per-line `[message, level]` notifications replacing the single body notification outside the TUI. */
+	/** Per-line `[message, level]` notifications replacing the single body notification when using the notice sink. */
 	fallback?: readonly (readonly [string, Level])[];
+	/** Use the notice sink for diagnostics that should not open a fallback editor. */
+	tuiFallback?: "notify";
 	/** Print and JSON delivery without a UI. Default `notify`, which stock Pi drops there; `stderr` writes the body. */
 	headless?: "notify" | "stderr";
 }
@@ -73,7 +75,7 @@ export function report(
 	options: ReportOptions = {},
 ): InspectorHandle | undefined {
 	const fallback = () => {
-		if (ctx.mode === "tui" && ctx.hasUI && body.includes("\n")) {
+		if (ctx.mode === "tui" && ctx.hasUI && body.includes("\n") && options.tuiFallback !== "notify") {
 			void ctx.ui.editor(`${title} (inspector unavailable)`, body).catch(() => {
 				// The UI may have closed after the inspector failed.
 			});

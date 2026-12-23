@@ -551,13 +551,13 @@ test("/search lists, views and deletes the results this session owns", async () 
 	await fake.emit("session_start", {}, ctx);
 	const select = ctx.ui.select as ReturnType<typeof vi.fn>;
 
-	const pick = async (prefix: string, action: string | undefined) => {
+	const pick = async (prefix: string, action: string | undefined, context = ctx) => {
 		select.mockReset();
 		select.mockImplementationOnce(async (_title: string, options: string[]) =>
 			options.find((o) => o.startsWith(`[${prefix}`)),
 		);
 		select.mockImplementationOnce(async () => action);
-		await command.handler("", ctx);
+		await command.handler("", context);
 	};
 	const notify = ctx.ui.notify as ReturnType<typeof vi.fn>;
 	const lastNotify = () => String(notify.mock.calls.at(-1)?.[0] ?? "");
@@ -566,13 +566,11 @@ test("/search lists, views and deletes the results this session owns", async () 
 	assert.match(info, /Queries:/);
 	const tui = makeCtx({ mode: "tui", hasUI: true, ui: ctx.ui });
 	const previousNotices = notify.mock.calls.length;
-	select.mockImplementationOnce(async (_title: string, options: string[]) =>
-		options.find((option) => option.startsWith("[sea111")),
-	);
-	select.mockResolvedValueOnce("View details");
-	await command.handler("", tui);
+	await pick("sea111", "View details", tui);
 	expect(tui.ui.editor).toHaveBeenLastCalledWith("Search result details (inspector unavailable)", info);
 	expect(notify.mock.calls).toHaveLength(previousNotices);
+	await pick("sea111", "View details", { ...ctx, mode: "print", hasUI: false });
+	expect(notify).toHaveBeenLastCalledWith(info, "info");
 	assert.match(info, /and 2 more/);
 	let detail: { title: string; body: string } | undefined;
 	fake.pi.events.emit = (
