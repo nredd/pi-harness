@@ -104,7 +104,7 @@ import {
 import { CompletionOutbox, tryForwardWakeup } from "./completion-outbox.ts";
 import { agentNotFound, createStopActions, isLiveWorkflow, registerControlTools } from "./control-tools.ts";
 import { type RpcHandle, registerRpcHandlers } from "./cross-extension-rpc.ts";
-import { loadCustomAgents } from "./custom-agents.ts";
+import { agentFileWarnings, loadCustomAgents } from "./custom-agents.ts";
 import {
 	type DetachedResult,
 	type DetachedUsage,
@@ -1852,6 +1852,22 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		};
 	}
 
+	/** Startup config warnings of a TUI session, shown together in one widget. Empty in every other mode. */
+	const configWarnings = new Set<string>();
+	const paintConfigWarnings = (ctx: ExtensionContext): void => {
+		// One element: stock truncates a widget after ten.
+		const lines = configWarnings.size > 0 ? [[...configWarnings].join("\n")] : undefined;
+		ctx.ui.setWidget("subagents-config-warnings", lines);
+	};
+	/** A saved project settings file replaces the one these warnings were about. */
+	const dropSavedConfigWarnings = (ctx: ExtensionContext | undefined): void => {
+		if (!ctx || configWarnings.size === 0) return;
+		const path = join(ctx.cwd, ".pi", "subagents.json");
+		for (const warning of configWarnings) {
+			if (warning.includes(path) || warning.includes("in project .pi/subagents.json")) configWarnings.delete(warning);
+		}
+		paintConfigWarnings(ctx);
+	};
 	// Capture ctx from session_start for RPC spawn handler + start the scheduler.
 	// This also wires the RPC handlers and broadcasts readiness — on the first
 	// bound session_start, so a filtered-out activation never advertises (#142).
@@ -1859,7 +1875,17 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		currentCtx = ctx;
 		recoverCompletionPresentation(ctx);
 		isTuiMode = ctx.mode === "tui";
-		attachDiagnosticContext(diagnosticOwner, ctx);
+		configWarnings.clear();
+		const warnConfig = (message: string): void => {
+			if (!isTuiMode) {
+				ctx.ui.notify(message, "warning");
+				return;
+			}
+			configWarnings.add(`pi-subagents: ${message}`);
+			paintConfigWarnings(ctx);
+		};
+		// Until the config checks below finish, a TUI's diagnostics are config warnings; the real context follows them.
+		attachDiagnosticContext(diagnosticOwner, isTuiMode ? { hasUI: ctx.hasUI, ui: { notify: warnConfig } } : ctx);
 		warnedScopeMessages.clear();
 		restoreFleetDisclosure(ctx);
 		// Pi resolves project trust before the first session starts, so this is the
@@ -1871,6 +1897,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		// that added a package the cached root list predates.
 		invalidatePackageCache();
 		reloadCustomAgents();
+		// A cached module does not repeat a problem it reported to the previous session, but the new widget must show it.
+		if (isTuiMode) for (const warning of agentFileWarnings()) warnConfig(warning);
 		// Factories have registered models and canonical discovery has applied trust.
 		// Report structural mistakes only; dispatch still owns the configured failure policy.
 		for (const warning of modelConfigurationWarnings(
@@ -1891,10 +1919,11 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 						];
 			}),
 		))
-			ctx.ui.notify(warning, "warning");
+			warnConfig(warning);
 		// The type list in the `Agent` description and parameters was built from the
 		// activation load; rebuild it from the canonical one before any provider turn.
 		refreshAgentTool();
+		if (isTuiMode) attachDiagnosticContext(diagnosticOwner, ctx);
 		if (ctx.hasUI) {
 			widget.setUICtx(ctx.ui);
 			fleet.setUICtx(ctx.ui as any);
@@ -5909,6 +5938,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 		// `currentCtx` has been cleared and there is no UI to carry the warning to.
 		// The write still happens.
 		if (level === "warning") ctx?.ui.notify(message, level);
+		else dropSavedConfigWarnings(ctx);
 	}
 
 	function notifyApplied(ctx: ExtensionCommandContext, successMsg: string) {
@@ -5919,6 +5949,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 			ctx.cwd,
 		);
 		ctx.ui.notify(message, level);
+		if (level === "info") dropSavedConfigWarnings(ctx);
 	}
 
 	/** Explicit inspection output only: headless hosts have no notification UI. */

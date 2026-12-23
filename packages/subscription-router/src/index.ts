@@ -533,7 +533,12 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			// A new or resumed session has no durable decision yet; its first pick must persist.
 			registrantState.persisted.clear();
 			sessionDecisions(ctx.sessionManager).persisted.clear();
-			if (!config.ok) ctx.ui.notify(`subscription-router: ignoring config. ${config.error}`, "error");
+			if (!config.ok) {
+				const message = `subscription-router: ignoring config. ${config.error}`;
+				// Stock clears widgets on reload and session replacement, so a fixed config leaves none behind.
+				if (ctx.mode === "tui") ctx.ui.setWidget("subscription-router-config-warnings", [message]);
+				else ctx.ui.notify(message, "error");
+			}
 			if (automatic.length && !profiles.some((profile) => profile.chain.length)) {
 				ctx.ui.notify("No available models match the router tiers. Use /login, then check /router status.", "info");
 			}

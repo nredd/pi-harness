@@ -13,7 +13,7 @@ import { onlyFeatures, runPrintCapture } from "./transcript-audit-k4-more-suppor
 
 const repoRoot = resolve(import.meta.dirname, "../../../../..");
 
-test("config non-ENOENT read failure (EISDIR) writes stderr out of band, absent from TUI, session, reload, and next request", async ({
+test("config non-ENOENT read failure (EISDIR) writes stderr before the TUI and one widget in it, absent from session, reload, and next request", async ({
 	onTestFinished,
 }) => {
 	const root = makeTestTempDir("transcript-k4-more-eisdir-", onTestFinished);
@@ -35,7 +35,7 @@ test("config non-ENOENT read failure (EISDIR) writes stderr out of band, absent 
 			},
 		]);
 		await host.submit("eisdir-question");
-		expect(host.viewport().join("\n")).not.toContain("cannot read");
+		expect(host.viewport().join("\n").split("cannot read")).toHaveLength(2);
 		const file = manager.getSessionFile() as string;
 		expect(readFileSync(file, "utf8")).not.toContain("cannot read");
 		expect(request).not.toContain("cannot read");
@@ -46,7 +46,7 @@ test("config non-ENOENT read failure (EISDIR) writes stderr out of band, absent 
 		errors.mockRestore();
 	}
 
-	// Real PTY capture verifies out-of-band stderr emission outside the virtual TUI.
+	// Real PTY capture verifies stderr emission before the virtual TUI.
 	const extension = resolve(repoRoot, "packages/session-kit/src/index.ts");
 	const interactive = resolve(repoRoot, "packages/test-lib/src/interactive.ts");
 	const program = `
@@ -66,7 +66,7 @@ try {
 	});
 	const terminal = runInPty(process.execPath, [probe], { repoRoot });
 	expect(terminal).toContain("cannot read");
-	expect(terminal).toContain("SCREEN_HAS_CANNOT_READ=false");
+	expect(terminal).toContain("SCREEN_HAS_CANNOT_READ=true");
 });
 
 test("missing config (ENOENT) and valid config feature dispatch emit no direct output or entries", async ({

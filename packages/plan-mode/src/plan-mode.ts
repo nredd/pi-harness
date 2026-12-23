@@ -797,12 +797,16 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			loadedSettings.kind === "loaded"
 				? loadedSettings.settings
 				: ({ thinkingLevel: "inherit" } satisfies PlanModeSettings);
-		if (!ctx || !showWarnings) return loadedSettings;
-		if (loadedSettings.kind === "invalid") {
-			ctx.ui.notify(`pi-plan-mode settings ignored: ${loadedSettings.reason}`, "warning");
-		}
-		if (loadedSettings.notice) {
-			ctx.ui.notify(loadedSettings.notice, "warning");
+		if (!ctx) return loadedSettings;
+		const warnings: string[] = [];
+		if (loadedSettings.kind === "invalid") warnings.push(`pi-plan-mode settings ignored: ${loadedSettings.reason}`);
+		if (loadedSettings.notice) warnings.push(loadedSettings.notice);
+		if (ctx.mode === "tui") {
+			// The settings watcher only clears: breakage after startup stays silent, as in every mode.
+			if (warnings.length === 0) ctx.ui.setWidget("plan-mode-config-warnings", undefined);
+			else if (showWarnings) ctx.ui.setWidget("plan-mode-config-warnings", warnings);
+		} else if (showWarnings) {
+			for (const warning of warnings) ctx.ui.notify(warning, "warning");
 		}
 		return loadedSettings;
 	};

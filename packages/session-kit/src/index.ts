@@ -41,6 +41,23 @@ export interface SessionKitOptions {
 	spawnMonitor?: (argv: readonly string[], options: SpawnOptions) => Promise<MonitorProcess>;
 }
 
+const CONFIG_WIDGET_KEY = "session-kit-config-warnings";
+
+/**
+ * Show a config warning in one TUI widget. Before a TUI owns the terminal, stderr carries it at load as well, because
+ * the mode is unknown until `session_start`. Raw stdin means a live TUI (`/reload`, `/new`): stderr would paint over it,
+ * so it waits for `session_start`, which still reports to stderr for a non-TUI session in that process.
+ * Stock clears widgets on reload and session replacement, so only a warning needs a handler.
+ */
+function reportConfigWarning(pi: ExtensionAPI, warning: string): void {
+	const live = process.stdin.isRaw === true;
+	if (!live) console.error(warning);
+	pi.on("session_start", (_event, ctx) => {
+		if (ctx.mode === "tui") ctx.ui.setWidget(CONFIG_WIDGET_KEY, [warning]);
+		else if (live) console.error(warning);
+	});
+}
+
 type Register = (pi: ExtensionAPI, config: KitConfig, options: SessionKitOptions) => void;
 
 const MODULES: Record<Feature, Register> = {
@@ -64,7 +81,8 @@ const MODULES: Record<Feature, Register> = {
 /** Create the real kit without requiring a machine-local agent configuration. */
 export function createSessionKit(options: SessionKitOptions = {}): ExtensionFactory {
 	return (pi: ExtensionAPI): void => {
-		const config = options.config ?? loadConfig(configPath(resolveAgentDir(options)));
+		const config =
+			options.config ?? loadConfig(configPath(resolveAgentDir(options)), (warning) => reportConfigWarning(pi, warning));
 		for (const [feature, register] of Object.entries(MODULES) as [Feature, Register][]) {
 			if (config.features[feature]) register(pi, config, options);
 		}

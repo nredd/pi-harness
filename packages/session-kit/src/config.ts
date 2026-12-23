@@ -111,19 +111,20 @@ export function parseConfig(raw: unknown): KitConfig {
 	return config;
 }
 
-export function loadConfig(path = configPath()): KitConfig {
+/** Read the kit config; `warn` receives why an unreadable or malformed file was replaced by defaults. */
+export function loadConfig(path = configPath(), warn: (message: string) => void = console.error): KitConfig {
 	let text: string;
 	try {
 		text = readFileSync(path, "utf8");
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return defaultConfig();
-		console.error(`pi-session-kit: cannot read ${path}: ${(error as Error).message}`);
+		warn(`pi-session-kit: cannot read ${path}: ${(error as Error).message}`);
 		return defaultConfig();
 	}
 	try {
 		return parseConfig(JSON.parse(text));
 	} catch (error) {
-		console.error(`pi-session-kit: ${path} is not valid JSON (${(error as Error).message}); using defaults`);
+		warn(`pi-session-kit: ${path} is not valid JSON (${(error as Error).message}); using defaults`);
 		return defaultConfig();
 	}
 }

@@ -1,6 +1,6 @@
 /**
  * Real-host regression tests for mode-aware diagnostics (settings.ts:708 et al.):
- * - TUI (`mode: "tui"`, `hasUI: true`): buffered startup diagnostics flush to `ui.notify`,
+ * - TUI (`mode: "tui"`, `hasUI: true`): startup config warnings show in one widget, never `ui.notify`,
  *   never raw stderr/console.warn, never session JSONL or model requests.
  * - RPC (`mode: "rpc"`, `hasUI: true`): buffered startup diagnostics flush to RPC `ui.notify`,
  *   never raw stderr/console.warn, never session JSONL or model requests.
@@ -19,6 +19,9 @@ function fakeUi(notifications: Array<{ message: string; level?: string }>): Exte
 	return {
 		notify(message: string, level?: string) {
 			notifications.push({ message, level });
+		},
+		setWidget(key: string, content: unknown) {
+			if (key === "subagents-config-warnings") notifications.push({ message: String(content), level: "widget" });
 		},
 	} as unknown as ExtensionUIContext;
 }
@@ -41,7 +44,7 @@ describe("mode-aware diagnostics on the real host", () => {
 	});
 
 	for (const mode of ["tui", "rpc"] as const) {
-		it(`delivers malformed settings via ui.notify in ${mode} mode without stderr or transcript leakage`, async () => {
+		it(`delivers malformed settings on the ${mode} surface without stderr or transcript leakage`, async () => {
 			home = isolateStackHome();
 			const projectDir = join(home.root, "work");
 			mkdirSync(join(projectDir, ".pi"), { recursive: true });
@@ -68,9 +71,8 @@ describe("mode-aware diagnostics on the real host", () => {
 			harness.faux.setResponses([fauxAssistantMessage("ok")]);
 			await harness.session.prompt("hello");
 
-			expect(
-				notifications.some((n) => n.message.includes("Ignoring malformed settings") && n.level === "warning"),
-			).toBe(true);
+			const levels = notifications.filter((n) => n.message.includes("Ignoring malformed settings")).map((n) => n.level);
+			expect(new Set(levels)).toEqual(new Set([mode === "tui" ? "widget" : "warning"]));
 			expect(warn).not.toHaveBeenCalled();
 			expect(stderr.mock.calls.map(([c]) => String(c)).join("")).not.toContain("Ignoring malformed settings");
 			expect(JSON.stringify(harness.session.sessionManager.getEntries())).not.toContain("Ignoring malformed settings");

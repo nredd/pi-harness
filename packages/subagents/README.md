@@ -1315,7 +1315,7 @@ EOF
 
 Every project now starts with concurrency 16 and grace 10, without ever touching the menu. Individual projects can still override via `/agents` → Settings.
 
-**Failure behavior:** missing file is silent; malformed JSON logs a `[pi-subagents] Ignoring malformed settings at …` warning to stderr; invalid/out-of-range field values are dropped per-field; write failures downgrade the `/agents` toast to a warning with `(session only; failed to persist)`.
+**Failure behavior:** missing file is silent; malformed JSON warns `Ignoring malformed settings at …`. The TUI keeps startup config and agent-file warnings in one widget until a save, reload or new session fixes them; RPC gets a notification and headless modes a `[pi-subagents]` stderr line; invalid/out-of-range field values are dropped per-field; write failures downgrade the `/agents` toast to a warning with `(session only; failed to persist)`.
 
 ## Events
 
@@ -2288,7 +2288,7 @@ A declared `.md` agent is strictly less privileged than what the same package al
 1. `pi list` — is the package in pi's settings at all? Discovery reads that array, not `node_modules`, and not a `pi -e` source: a `--extension` install is resolved for that one run and never written to `packages[]`, so its agents stay invisible even though its extensions and skills load.
 2. Does `package.json` carry `pi.subagents` (or `pi-subagents`)? A `pi` key that declares only `extensions` contributes no agents; the conventional `agents/` directory is not scanned.
 3. Is the file `*.md` directly inside a declared directory? The scan is not recursive.
-4. Does the frontmatter parse, and does it have a `name:`? A broken file is skipped with a `[pi-subagents] Skipping agent file …` warning on stderr.
+4. Does the frontmatter parse, and does it have a `name:`? A broken file is skipped with a `Skipping agent file …` warning: a widget at TUI startup, a notification later in the session or in RPC, stderr in headless modes.
 5. Is `packageAgents` set to `false` or to a list that does not include it? Check `/agents → Settings → Package agents`.
 6. Is the package configured only in an untrusted project's `.pi/settings.json`? Trust the project, or install it globally.
 

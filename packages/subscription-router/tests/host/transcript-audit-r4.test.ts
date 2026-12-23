@@ -240,7 +240,7 @@ test("/router subcommands: every notify is a transient row, nothing persisted or
 	}
 });
 
-test("session_start notifies: config rejection and empty automatic tiers are transient rows", async ({
+test("session_start notifies: config rejection is a widget and empty automatic tiers a transient row", async ({
 	onTestFinished,
 }) => {
 	const bad = await interactive(onTestFinished, { ok: false, error: "synthetic-bad-config" });
@@ -250,6 +250,10 @@ test("session_start notifies: config rejection and empty automatic tiers are tra
 		await bad.host.submit(`${OLD}question`);
 		expect(bad.file()).not.toContain("synthetic-bad-config");
 		expect(bad.requests[0]?.all).not.toContain("synthetic-bad-config");
+		bad.host.input("/reload");
+		bad.host.input("\r");
+		await bad.host.settle();
+		expect(bad.screen().split("synthetic-bad-config")).toHaveLength(2);
 	} finally {
 		await bad.host.dispose();
 	}

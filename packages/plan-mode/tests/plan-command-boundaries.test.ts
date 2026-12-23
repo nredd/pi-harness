@@ -81,10 +81,11 @@ test("invalid settings warn without changing the extension's safe defaults", asy
 
 	await mock.handlers.get("session_start")?.[0]?.({ reason: "startup" }, context.ctx);
 
-	assert.deepEqual(context.notifications, [
-		{ message: "pi-plan-mode settings ignored: bad JSON", level: "warning" },
-		{ message: "use a valid file", level: "warning" },
+	assert.deepEqual(context.widgets.get("plan-mode-config-warnings"), [
+		"pi-plan-mode settings ignored: bad JSON",
+		"use a valid file",
 	]);
+	assert.deepEqual(context.notifications, []);
 	await mock.commands.get("plan")?.handler("start", context.ctx);
 	assert.equal(context.statuses.get("plan-mode"), "plan active");
 });

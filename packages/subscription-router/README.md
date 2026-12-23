@@ -443,7 +443,7 @@ pi install npm:@nredd/pi-subscription-router
 ```
 
 Config lives in `<agentDir>/subscription-router.json` (`~/.pi/agent/` by default). No file means
-no virtual models. An invalid file is rejected whole and reported on session start.
+no virtual models. An invalid file is rejected whole and reported on session start: a widget in the TUI, a notification otherwise.
 
 ### Automatic tiers
 

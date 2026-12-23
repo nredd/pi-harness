@@ -304,6 +304,11 @@ function warnSkippedOverride(name: string, agents: Map<string, AgentConfig>): vo
 let warnedLastLoad = new Set<string>();
 let warnedThisLoad = new Set<string>();
 
+/** Every problem the last load found, including ones `warnIfNew` had already reported. */
+export function agentFileWarnings(): ReadonlySet<string> {
+	return warnedLastLoad;
+}
+
 /**
  * Agents reload on activation and again on every `Agent` call, so an unchanged
  * problem would re-warn all session — over a painted TUI, since pi does not
