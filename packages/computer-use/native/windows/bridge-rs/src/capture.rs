@@ -59,25 +59,10 @@ use serde_json::json;
 /// and at least one element was found.
 ///
 /// On non-Windows this always returns `UnsupportedPlatform`.
+/// Capture a screenshot and report whether foreground activation raised or restored the window.
+///
+/// On non-Windows this always returns `UnsupportedPlatform`.
 pub fn screenshot(
-    store: &mut RefStore,
-    target_ref: &WindowRef,
-    include_elements: bool,
-    max_dimension: Option<u32>,
-    expected_instance: WindowInstance,
-) -> Result<Value, ProtocolError> {
-    screenshot_tracked(
-        store,
-        target_ref,
-        include_elements,
-        max_dimension,
-        expected_instance,
-    )
-    .map(|(value, _)| value)
-}
-
-/// Capture a screenshot and also report whether foreground activation performed a raise/restore.
-pub fn screenshot_tracked(
     store: &mut RefStore,
     target_ref: &WindowRef,
     include_elements: bool,

@@ -716,6 +716,7 @@ pub fn foreground_pid() -> Option<u64> {
     }
 }
 
+/// Seam for foreground raise/restore transitions so instance checks around each step can be tested.
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 struct ForegroundOps<'a> {
@@ -731,6 +732,7 @@ struct ForegroundOps<'a> {
     sleep: &'a mut dyn FnMut(std::time::Duration),
 }
 
+/// Build an instance-stale error, marking uncertainty once a raise step may have altered state.
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 fn instance_lost_error(raised: bool) -> ProtocolError {
@@ -741,6 +743,8 @@ fn instance_lost_error(raised: bool) -> ProtocolError {
     }
 }
 
+/// Run the restore, foreground transfer, input hint, and verification retries while verifying the
+/// admitted instance before and after every step that can alter focus state.
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 fn foreground_transition(
@@ -777,7 +781,7 @@ fn foreground_transition(
             check(raised, ops.is_admitted)?;
             if let Err(error) = (ops.send_input_hint)() {
                 check(raised, ops.is_admitted)?;
-                return crate::guard::observe_capture(was_minimized, || Err(error));
+                return crate::guard::observe_capture(raised, || Err(error));
             }
             raised = true;
             check(raised, ops.is_admitted)?;
@@ -1573,6 +1577,30 @@ mod unit_tests {
             )
             .unwrap_err();
             assert_eq!(err.code, ErrorCode::RootStale);
+            assert!(err.outcome_uncertain());
+        }
+
+        // 3b) send_input_hint failure after set_foreground (still admitted, not minimized) stays uncertain.
+        {
+            let err = foreground_transition(
+                true,
+                ForegroundOps {
+                    pre_check: &mut || Ok(()),
+                    is_admitted: &mut || true,
+                    is_minimized: &mut || false,
+                    restore: &mut || {},
+                    is_foreground: &mut || false,
+                    set_foreground: &mut || {},
+                    attach_transfer: &mut || false,
+                    send_input_hint: &mut || {
+                        Err(ProtocolError::new("blocked", ErrorCode::AppBlocked))
+                    },
+                    bring_to_top: &mut || Ok(()),
+                    sleep: &mut |_| {},
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::AppBlocked);
             assert!(err.outcome_uncertain());
         }
 

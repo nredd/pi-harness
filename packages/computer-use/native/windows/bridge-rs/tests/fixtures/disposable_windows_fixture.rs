@@ -631,7 +631,7 @@ mod native {
             unsafe { IsIconic(HWND(fixture.hwnd as *mut _)) }.as_bool(),
             "capture must start from an actually minimized fixture"
         );
-        let capture = windows_bridge::input::with_blocklist(
+        let (capture, _) = windows_bridge::input::with_blocklist(
             &json!({"blockedApps":["blocked-fixture.exe"]}),
             || {
                 windows_bridge::capture::screenshot(

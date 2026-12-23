@@ -734,26 +734,28 @@ mod native {
         automation_id: &str,
     ) -> Result<ElementSnapshot, String> {
         let (_com, _uia, element) = resolve(hwnd, instance, runtime_id_target, automation_id)?;
-        ensure_actionable(&element)?;
-        // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-        let rect = unsafe {
-            element
-                .CurrentBoundingRectangle()
-                .map_err(|e| format!("CurrentBoundingRectangle: {e}"))?
-        };
-        let snapshot = ElementSnapshot {
-            rect: (
-                f64::from(rect.left),
-                f64::from(rect.top),
-                f64::from(rect.right - rect.left),
-                f64::from(rect.bottom - rect.top),
-            ),
-            runtime_id: runtime_id(&element)?,
-        };
+        let snapshot = (|| -> Result<ElementSnapshot, String> {
+            ensure_actionable(&element)?;
+            // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
+            let rect = unsafe {
+                element
+                    .CurrentBoundingRectangle()
+                    .map_err(|e| format!("CurrentBoundingRectangle: {e}"))?
+            };
+            Ok(ElementSnapshot {
+                rect: (
+                    f64::from(rect.left),
+                    f64::from(rect.top),
+                    f64::from(rect.right - rect.left),
+                    f64::from(rect.bottom - rect.top),
+                ),
+                runtime_id: runtime_id(&element)?,
+            })
+        })();
         if crate::window::window_instance(hwnd) != Some(instance) {
             return Err(crate::window::STALE_INSTANCE.to_owned());
         }
-        Ok(snapshot)
+        snapshot
     }
 
     pub fn press(
@@ -1088,28 +1090,30 @@ mod native {
     ) -> Result<bool, ProtocolError> {
         let (_com, uia, target) =
             resolve(hwnd, instance, runtime_id_target, automation_id).map_err(before_delivery)?;
-        let hit = unsafe {
-            uia.ElementFromPoint(POINT {
-                x: x.round() as i32,
-                y: y.round() as i32,
-            })
-            .map_err(|e| before_delivery(format!("ElementFromPoint: {e}")))?
-        };
-        let target_id = runtime_id(&target).map_err(before_delivery)?;
-        let walker = unsafe {
-            uia.ControlViewWalker()
-                .map_err(|e| before_delivery(format!("ControlViewWalker: {e}")))?
-        };
-        let unoccluded = crate::guard::hit_ancestry(
-            &target_id,
-            hit,
-            |element| runtime_id(element).map_err(before_delivery),
-            |element| {
-                // SAFETY: owned walker/element; optional_element distinguishes null end from failure.
-                optional_element(unsafe { walker.GetParentElement(element) })
-                    .map_err(before_delivery)
-            },
-        );
+        let unoccluded = (|| -> Result<bool, ProtocolError> {
+            let hit = unsafe {
+                uia.ElementFromPoint(POINT {
+                    x: x.round() as i32,
+                    y: y.round() as i32,
+                })
+                .map_err(|e| before_delivery(format!("ElementFromPoint: {e}")))?
+            };
+            let target_id = runtime_id(&target).map_err(before_delivery)?;
+            let walker = unsafe {
+                uia.ControlViewWalker()
+                    .map_err(|e| before_delivery(format!("ControlViewWalker: {e}")))?
+            };
+            crate::guard::hit_ancestry(
+                &target_id,
+                hit,
+                |element| runtime_id(element).map_err(before_delivery),
+                |element| {
+                    // SAFETY: owned walker/element; optional_element distinguishes null end from failure.
+                    optional_element(unsafe { walker.GetParentElement(element) })
+                        .map_err(before_delivery)
+                },
+            )
+        })();
         crate::window::ensure_instance(hwnd, instance, unoccluded)
     }
 

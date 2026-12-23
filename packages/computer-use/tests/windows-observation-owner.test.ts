@@ -285,11 +285,9 @@ test("Windows root identity is the instance native ref, never the HWND", async (
 	expect((await terminal()).details.status).not.toBe("target_closed");
 });
 
-test("Windows root_stale after a delivered step stops the transaction instead of losing the prefix", async ({
-	onTestFinished,
-}) => {
+function setupWindowsTestContext(onTestFinished: (fn: () => void) => void, prefix: string) {
 	const original = { ...currentPlatformBackend };
-	const cwd = makeTestTempDir("cu-windows-step-stale-", onTestFinished);
+	const cwd = makeTestTempDir(prefix, onTestFinished);
 	onTestFinished(() => {
 		Object.assign(currentPlatformBackend, original);
 		vi.restoreAllMocks();
@@ -301,6 +299,18 @@ test("Windows root_stale after a delivered step stops the transaction instead of
 	Object.assign(currentPlatformBackend, platformBackendForRuntime("win32"), {
 		ensureReady: async (_ctx: unknown, state: unknown) => state,
 	});
+	return {
+		cwd,
+		hasUI: false,
+		ui: { notify() {} },
+		sessionManager: { getBranch: () => [] },
+	} as unknown as Parameters<typeof executeFind>[4];
+}
+
+test("Windows root_stale after a delivered step stops the transaction instead of losing the prefix", async ({
+	onTestFinished,
+}) => {
+	const ctx = setupWindowsTestContext(onTestFinished, "cu-windows-step-stale-");
 	let actCalls = 0;
 	let listed: Record<string, unknown>[] = [{ ...root, rootRef: "@w1" }];
 	vi.spyOn(windowsHelper, "command").mockImplementation(async (name, args) => {
@@ -339,12 +349,6 @@ test("Windows root_stale after a delivered step stops the transaction instead of
 				throw new Error(`Unexpected helper command ${name}`);
 		}
 	});
-	const ctx = {
-		cwd,
-		hasUI: false,
-		ui: { notify() {} },
-		sessionManager: { getBranch: () => [] },
-	} as unknown as Parameters<typeof executeFind>[4];
 	const found = await executeFind("t", {}, undefined, undefined, ctx);
 	const observed = await executeObserve(
 		"t",
@@ -388,19 +392,7 @@ test("Windows root_stale after a delivered step stops the transaction instead of
 test("Windows uncertain capture and step-0 root_stale preserve reply_lost vs clean refusal", async ({
 	onTestFinished,
 }) => {
-	const original = { ...currentPlatformBackend };
-	const cwd = makeTestTempDir("cu-windows-uncertain-", onTestFinished);
-	onTestFinished(() => {
-		Object.assign(currentPlatformBackend, original);
-		vi.restoreAllMocks();
-		vi.unstubAllEnvs();
-	});
-	vi.stubEnv("PI_CODING_AGENT_DIR", cwd);
-	vi.stubEnv("PI_COMPUTER_USE_BLOCKED_APPS", undefined);
-	vi.stubEnv("PI_COMPUTER_USE_CDP_PORT", undefined);
-	Object.assign(currentPlatformBackend, platformBackendForRuntime("win32"), {
-		ensureReady: async (_ctx: unknown, state: unknown) => state,
-	});
+	const ctx = setupWindowsTestContext(onTestFinished, "cu-windows-uncertain-");
 	let lookAttempt = 0;
 	vi.spyOn(windowsHelper, "command").mockImplementation(async (name) => {
 		switch (name) {
@@ -431,12 +423,6 @@ test("Windows uncertain capture and step-0 root_stale preserve reply_lost vs cle
 				throw new Error(`Unexpected helper command ${name}`);
 		}
 	});
-	const ctx = {
-		cwd,
-		hasUI: false,
-		ui: { notify() {} },
-		sessionManager: { getBranch: () => [] },
-	} as unknown as Parameters<typeof executeFind>[4];
 	const found = await executeFind("t", {}, undefined, undefined, ctx);
 	const observed = await executeObserve(
 		"t",

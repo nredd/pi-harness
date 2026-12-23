@@ -56,25 +56,27 @@ pub fn with_blocklist<T>(
     let result = work();
     let policy = INPUT_POLICY.with(|slot| slot.borrow_mut().take());
     match (result, policy) {
-        (Err(error), Some(policy)) if policy.delivered && !error.outcome_uncertain() => {
-            Err(ProtocolError::uncertain(error.message, error.code))
-        }
+        (Err(error), Some(policy)) => Err(uncertain_if(policy.delivered, error)),
         (result, _) => result,
+    }
+}
+
+fn uncertain_if(delivered: bool, error: ProtocolError) -> ProtocolError {
+    if delivered && !error.outcome_uncertain() {
+        ProtocolError::uncertain(error.message, error.code)
+    } else {
+        error
     }
 }
 
 /// Preserve uncertainty when a later batch step refuses after an earlier physical post.
 pub fn uncertain_if_posted(error: ProtocolError) -> ProtocolError {
-    if INPUT_POLICY.with(|slot| {
+    let delivered = INPUT_POLICY.with(|slot| {
         slot.borrow()
             .as_ref()
             .is_some_and(|policy| policy.delivered)
-    }) && !error.outcome_uncertain()
-    {
-        ProtocolError::uncertain(error.message, error.code)
-    } else {
-        error
-    }
+    });
+    uncertain_if(delivered, error)
 }
 
 /// Refuse missing, blocked or unreadable identities before posting an input unit.
@@ -158,6 +160,8 @@ pub fn with_target<T>(
     result
 }
 
+/// Gate one raw OS input step: confirm the admitted `WindowInstance` before and after
+/// owner/foreground admission, mark physical delivery before posting, and preserve uncertainty.
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 fn post_input_on_sink<S: delivery::RawInputSink, T>(
@@ -177,15 +181,11 @@ fn post_input_on_sink<S: delivery::RawInputSink, T>(
         })?;
         Ok::<_, ProtocolError>((target, policy.blocked.clone(), policy.delivered))
     })?;
-    let preserve = |error: ProtocolError| {
-        if delivered && !error.outcome_uncertain() {
-            ProtocolError::uncertain(error.message, error.code)
-        } else {
-            error
-        }
-    };
     if sink.read_instance(target.hwnd) != Some(target.instance) {
-        return Err(preserve(crate::window::unverified_instance(true)));
+        return Err(uncertain_if(
+            delivered,
+            crate::window::unverified_instance(true),
+        ));
     }
     let owners = sink.owners(target.hwnd, point, current_pointer, allow_no_foreground);
     if let Err(error) = admit_owners(blocked.as_deref(), &owners) {
@@ -194,12 +194,15 @@ fn post_input_on_sink<S: delivery::RawInputSink, T>(
         } else {
             error
         };
-        return Err(preserve(refusal));
+        return Err(uncertain_if(delivered, refusal));
     }
     // Resample the admitted WindowInstance directly before posting so a replacement
     // arriving during owner, foreground, or pointer checks cannot receive raw input.
     if sink.read_instance(target.hwnd) != Some(target.instance) {
-        return Err(preserve(crate::window::unverified_instance(true)));
+        return Err(uncertain_if(
+            delivered,
+            crate::window::unverified_instance(true),
+        ));
     }
     // A failing OS post may have partially delivered; preserve that uncertainty.
     INPUT_POLICY.with(|slot| {
@@ -1075,7 +1078,6 @@ mod tests {
         owners_list: RefCell<VecDeque<Vec<Option<String>>>>,
         cursor: RefCell<(i32, i32)>,
         events: RefCell<Vec<RecordedEvent>>,
-        fail_after_posts: Option<usize>,
     }
 
     impl ScriptedSink {
@@ -1088,7 +1090,6 @@ mod tests {
                 owners_list: RefCell::new(owners_list.into_iter().collect()),
                 cursor: RefCell::new((0, 0)),
                 events: RefCell::new(Vec::new()),
-                fail_after_posts: None,
             }
         }
 
@@ -1129,11 +1130,6 @@ mod tests {
         }
 
         fn send_raw(&self, units: &[RawUnit]) -> Result<(), ProtocolError> {
-            if let Some(limit) = self.fail_after_posts {
-                if self.events.borrow().len() >= limit {
-                    return Err(input_failed("injected SendInput failure"));
-                }
-            }
             self.events
                 .borrow_mut()
                 .push(RecordedEvent::Send(units.to_vec()));

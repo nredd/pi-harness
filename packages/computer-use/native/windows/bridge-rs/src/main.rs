@@ -596,7 +596,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
                 instance,
                 windows_bridge::desktop::validated_bounds(root_hwnd, Some(instance.pid)),
             )?;
-            capture::screenshot_tracked(
+            capture::screenshot(
                 &mut store,
                 &wref,
                 scope_ref.is_none(),
@@ -637,82 +637,83 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
     }
 
     let capture_ms = capture_started.elapsed().as_millis() as u64;
-    let base_look = windows_bridge::guard::observe_capture(capture_raised, || {
-        let mut base_look = None;
-        if let Some(scope_ref) = scope_ref.as_deref() {
-            let (owning_look, scope) = look_record_for_element(scope_ref, base_look_id)
-                .ok_or_else(|| {
-                    ProtocolError::new(
+    let (look_id, outline, describe_ms) =
+        windows_bridge::guard::observe_capture(capture_raised, || {
+            let mut base_look = None;
+            if let Some(scope_ref) = scope_ref.as_deref() {
+                let (owning_look, scope) = look_record_for_element(scope_ref, base_look_id)
+                    .ok_or_else(|| {
+                        ProtocolError::new(
+                            "Scope ref is stale or outside the target root",
+                            ErrorCode::StaleRef,
+                        )
+                    })?;
+                if scope.hwnd != root_hwnd || owning_look.instance != instance {
+                    return Err(ProtocolError::new(
                         "Scope ref is stale or outside the target root",
                         ErrorCode::StaleRef,
-                    )
-                })?;
-            if scope.hwnd != root_hwnd || owning_look.instance != instance {
-                return Err(ProtocolError::new(
-                    "Scope ref is stale or outside the target root",
-                    ErrorCode::StaleRef,
-                ));
+                    ));
+                }
+                elements = windows_bridge::uia::extract_elements_from(
+                    &mut store,
+                    scope.hwnd,
+                    instance,
+                    &scope.runtime_id,
+                    &scope.automation_id,
+                )
+                .map_err(stale_ref_from_uia)?;
+                base_look = Some(owning_look);
             }
-            elements = windows_bridge::uia::extract_elements_from(
-                &mut store,
-                scope.hwnd,
-                instance,
-                &scope.runtime_id,
-                &scope.automation_id,
-            )
-            .map_err(stale_ref_from_uia)?;
-            base_look = Some(owning_look);
-        }
-        // Discard elements captured across a replacement of the observed instance.
-        window::ensure_instance(root_hwnd, instance, Ok(()))?;
-        Ok(base_look)
-    })?;
+            // Discard elements captured across a replacement of the observed instance.
+            window::ensure_instance(root_hwnd, instance, Ok(()))?;
 
-    let look_id = fresh_look_id()?;
-    let describe_started = Instant::now();
-    let (mut outline, mut element_records) = outline_from_elements(
-        scope_ref.as_deref().unwrap_or(&root_ref),
-        &look_id,
-        kind,
-        &root,
-        &elements,
-        fx,
-        fy,
-        image_w,
-        image_h,
-        fw,
-        fh,
-    )?;
-    if let Some(scope_ref) = scope_ref.as_deref() {
-        outline = scoped_outline_root(outline, scope_ref);
-    }
-    if let Some(base) = base_look.as_ref() {
-        element_records.extend(base.elements.clone());
-    }
-    let describe_ms = describe_started.elapsed().as_millis() as u64;
-    let record = LookRecord {
-        pid: root.get("pid").and_then(Value::as_u64).unwrap_or(0),
-        hwnd: root_hwnd,
-        instance,
-        frame_x: base_look.as_ref().map(|look| look.frame_x).unwrap_or(fx),
-        frame_y: base_look.as_ref().map(|look| look.frame_y).unwrap_or(fy),
-        frame_w: base_look.as_ref().map(|look| look.frame_w).unwrap_or(fw),
-        frame_h: base_look.as_ref().map(|look| look.frame_h).unwrap_or(fh),
-        image_w: base_look
-            .as_ref()
-            .map(|look| look.image_w)
-            .unwrap_or(image_w),
-        image_h: base_look
-            .as_ref()
-            .map(|look| look.image_h)
-            .unwrap_or(image_h),
-        has_image: base_look
-            .as_ref()
-            .map(|look| look.has_image)
-            .unwrap_or_else(|| image_payload.is_some()),
-        elements: element_records,
-    };
-    store_look_record(look_id.clone(), record)?;
+            let look_id = fresh_look_id()?;
+            let describe_started = Instant::now();
+            let (mut outline, mut element_records) = outline_from_elements(
+                scope_ref.as_deref().unwrap_or(&root_ref),
+                &look_id,
+                kind,
+                &root,
+                &elements,
+                fx,
+                fy,
+                image_w,
+                image_h,
+                fw,
+                fh,
+            )?;
+            if let Some(scope_ref) = scope_ref.as_deref() {
+                outline = scoped_outline_root(outline, scope_ref);
+            }
+            if let Some(base) = base_look.as_ref() {
+                element_records.extend(base.elements.clone());
+            }
+            let describe_ms = describe_started.elapsed().as_millis() as u64;
+            let record = LookRecord {
+                pid: root.get("pid").and_then(Value::as_u64).unwrap_or(0),
+                hwnd: root_hwnd,
+                instance,
+                frame_x: base_look.as_ref().map(|look| look.frame_x).unwrap_or(fx),
+                frame_y: base_look.as_ref().map(|look| look.frame_y).unwrap_or(fy),
+                frame_w: base_look.as_ref().map(|look| look.frame_w).unwrap_or(fw),
+                frame_h: base_look.as_ref().map(|look| look.frame_h).unwrap_or(fh),
+                image_w: base_look
+                    .as_ref()
+                    .map(|look| look.image_w)
+                    .unwrap_or(image_w),
+                image_h: base_look
+                    .as_ref()
+                    .map(|look| look.image_h)
+                    .unwrap_or(image_h),
+                has_image: base_look
+                    .as_ref()
+                    .map(|look| look.has_image)
+                    .unwrap_or_else(|| image_payload.is_some()),
+                elements: element_records,
+            };
+            store_look_record(look_id.clone(), record)?;
+            Ok((look_id, outline, describe_ms))
+        })?;
 
     let mut response = json!({
         "lookId": look_id,
@@ -1064,8 +1065,9 @@ fn handle_act(args: &Value) -> Result<Value, ProtocolError> {
                         false,
                     )?;
                     // Act never restores/raises. Every vertex is admitted before mutation.
-                    deliver_point_with(
+                    windows_bridge::guard::deliver_path(
                         current,
+                        None,
                         &points,
                         |x, y| {
                             window::ensure_point_owned(
@@ -1299,15 +1301,6 @@ fn act_on_ref(
     }
 }
 
-fn deliver_point_with<T>(
-    window: windows_bridge::guard::Bounds,
-    points: &[(f64, f64)],
-    hit: impl FnMut(f64, f64) -> Result<bool, ProtocolError>,
-    mutate: impl FnOnce() -> Result<T, ProtocolError>,
-) -> Result<T, ProtocolError> {
-    windows_bridge::guard::deliver_path(window, None, points, hit, mutate)
-}
-
 fn coordinate_fallback(
     _args: &Value,
     parsed: &input::ParsedActRequest,
@@ -1318,8 +1311,6 @@ fn coordinate_fallback(
     with_physical_input(|| {
         coordinate_fallback_with(
             parsed,
-            element,
-            instance,
             || live_ref_target(element, instance),
             |x, y| {
                 window::ensure_point_owned(element.hwnd, instance, &json!({"x":x,"y":y}))?;
@@ -1351,11 +1342,10 @@ fn coordinate_fallback(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Drive the live-target coordinate/keyboard fallback sequence with injected guard seams so
+/// hit-test replacement, post-focus uncertainty, and `resolvedPoint` clearing are testable.
 fn coordinate_fallback_with(
     parsed: &input::ParsedActRequest,
-    _element: &ElementRecord,
-    _instance: WindowInstance,
     mut resolve_target: impl FnMut() -> Result<
         (
             windows_bridge::guard::Bounds,
@@ -3164,13 +3154,6 @@ mod tests {
             width: 80.0,
             height: 40.0,
         };
-        let element = ElementRecord {
-            hwnd: 22,
-            automation_id: "btn".to_owned(),
-            is_secure: false,
-            runtime_id: vec![9],
-        };
-        let instance = owned_by(7);
         let live = || {
             Ok((
                 window,
@@ -3200,8 +3183,6 @@ mod tests {
             let delivered = Cell::new(false);
             let err = coordinate_fallback_with(
                 &parsed,
-                &element,
-                instance,
                 live,
                 |_, _| {
                     hits.set(hits.get() + 1);
@@ -3243,8 +3224,6 @@ mod tests {
             let delivered = Cell::new(false);
             let err = coordinate_fallback_with(
                 &parsed,
-                &element,
-                instance,
                 live,
                 |_, _| {
                     hits.set(hits.get() + 1);
@@ -3285,8 +3264,6 @@ mod tests {
         .unwrap();
         let delivered = coordinate_fallback_with(
             &parsed,
-            &element,
-            instance,
             live,
             |_, _| Ok(true),
             || Ok(()),
@@ -3311,8 +3288,9 @@ mod tests {
         for points in [vec![(50.0, 50.0)], vec![(50.0, 50.0), (80.0, 90.0)]] {
             let calls = Cell::new(0);
             let mutated = Cell::new(false);
-            let err = deliver_point_with(
+            let err = windows_bridge::guard::deliver_path(
                 window,
+                None,
                 &points,
                 |_, _| {
                     calls.set(calls.get() + 1);
