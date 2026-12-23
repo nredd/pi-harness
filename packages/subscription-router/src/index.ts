@@ -970,13 +970,12 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				});
 				const own = sessionDecisions(ctx.sessionManager).recent;
 				const decisions = own.length > 0 ? own : registrantState.recent;
-				if (decisions.length > 0) {
-					lines.push("last decisions (newest last):", ...decisions.map(formatDecision));
-				}
+				const decisionRows = decisions.map(formatDecision);
+				if (decisionRows.length > 0) lines.push("last decisions (newest last):", ...decisionRows);
 				sections.push({
 					title: "LAST DECISIONS",
 					tab: "Decisions",
-					lines: decisions.length ? decisions.map(formatDecision) : ["None yet"],
+					lines: decisionRows.length ? decisionRows : ["None yet"],
 				});
 				const body = lines.join("\n");
 				const presentation = tui ? renderRouterSections(ctx.ui.theme, sections) : { body, copyText: body };
