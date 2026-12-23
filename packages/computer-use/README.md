@@ -87,6 +87,17 @@ verified by `node scripts/setup-helper.mjs --platform wsl-windows` and applied b
 }
 ```
 
+Provisioning via `node scripts/setup-helper.mjs --platform wsl-windows --dest /mnt/c/Example`
+cross-compiles `native/windows/bridge-rs` from WSL2 and checks these prerequisites before
+starting `cargo build`:
+
+- `cargo` (Rust toolchain via [rustup](https://rustup.rs))
+- The `x86_64-pc-windows-gnu` rustup target (`rustup target add x86_64-pc-windows-gnu`)
+- MinGW-w64 cross-compiler at `/usr/bin/x86_64-w64-mingw32-gcc` (for example,
+  `sudo apt install gcc-mingw-w64-x86-64`)
+
+When any prerequisite is missing, `setup-helper.mjs` fails early with actionable install hints.
+
 When `PI_COMPUTER_USE_WSL_HOST=1` is set in the environment, environment variables take
 precedence; setting `PI_COMPUTER_USE_WSL_HOST=0` disables WSL host control for that session.
 User-global `wsl_host` enforces the same interactive-WSL/non-CI gate, canonical path checks,
