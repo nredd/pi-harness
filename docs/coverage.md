@@ -6,7 +6,7 @@
 
 A pass means every measured line, statement, function and branch has zero misses for each required JavaScript or TypeScript report. Python requires branch collection and zero missed statements and branches. The checker compares integer counts, so a rounded 100% cannot hide one miss.
 
-The table in the job summary identifies each package and host, its verified signals and line counts. A same-repository PR also receives one updated summary comment. Computer-use retains its zero-miss JavaScript and async checks. Native Linux Rust and macOS Swift measurements are advisory while desktop coverage is incomplete. They must still contain the expected sources. There is no Windows producer.
+The table in the job summary identifies each package and host, its verified signals and line counts. A same-repository PR also receives one updated summary comment. Computer-use retains its zero-miss JavaScript and async checks. Native Linux Rust and macOS Swift measurements are advisory while desktop coverage is incomplete. They must still contain the expected sources. There is no Windows or separate WSL2 producer (WSL2 runs locally as `linux` and is not a separate CI target).
 
 | Producer | Evidence |
 | --- | --- |

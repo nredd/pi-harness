@@ -6,9 +6,8 @@ import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 
 /** @typedef {import("@earendil-works/pi-ai").AssistantMessage} AssistantMessage */
 /**
- * One message or tool result as the scripted provider reads it: a loose record, since the script only
- * inspects `content` text and `details`.
- * @typedef {{ role?: string; toolName?: string; content?: { type: string; text?: string }[]; details?: any }} ScriptMessage
+ * @typedef {{ capture?: { stateId?: string }; renderedOutline?: string }} SmokeDetails
+ * @typedef {{ role?: string; toolName?: string; content?: { type: string; text?: string }[]; details?: unknown }} ScriptMessage
  */
 
 const PHASE = process.env.PI_CU_WSL_WIN_PHASE ?? "main";
@@ -24,8 +23,10 @@ const call = (/** @type {string} */ name, /** @type {Record<string, unknown>} */
 	// Scripted arguments are plain JSON; a missing ref surfaces as a failed tool call, not a type hole.
 	args: /** @type {import("@earendil-works/pi-ai").ToolCall["arguments"]} */ (args),
 });
+const detailsOf = (/** @type {ScriptMessage | undefined} */ result) =>
+	result?.details && typeof result.details === "object" ? /** @type {SmokeDetails} */ (result.details) : undefined;
 const rootOf = (/** @type {ScriptMessage[]} */ results) => /@r\d+/.exec(textOf(results[0]))?.[0];
-const stateOf = (/** @type {ScriptMessage | undefined} */ result) => result?.details?.capture?.stateId;
+const stateOf = (/** @type {ScriptMessage | undefined} */ result) => detailsOf(result)?.capture?.stateId;
 
 /**
  * @param {ScriptMessage[]} results Tool results so far.
@@ -144,7 +145,7 @@ export default function (/** @type {import("@earendil-works/pi-coding-agent").Ex
 }
 
 /**
- * @param {import("@earendil-works/pi-ai").Model<any>} model Model.
+ * @param {import("@earendil-works/pi-ai").Model<import("@earendil-works/pi-ai").Api>} model Model.
  * @param {import("@earendil-works/pi-ai").Context} context Conversation.
  * @returns {ReturnType<typeof createAssistantMessageEventStream>} The scripted stream.
  */

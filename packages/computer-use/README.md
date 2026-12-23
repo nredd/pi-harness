@@ -457,10 +457,19 @@ are shared across packages.
 ## Checks and release
 
 `npm run check` runs the deterministic package checks, including the same JS/TS runtime suite on Node
-and Bun. `npm run test:bun` writes independent Istanbul reports in `coverage/bun/`; the Node
-primary and separate async report retain their own paths and thresholds. The Bun run does not apply
-Vitest coverage thresholds; accounting enforces zero uncovered lines, functions, branches and
-statements over the complete primary inventory on macOS and Linux instead (#645).
+(`coverage/primary/`), the async verification suite on Node (`coverage/async/`), and the runtime
+suite on Bun (`coverage/bun/`). Neither Node nor Bun applies Vitest `coverage.thresholds`; the
+historical `coverage/policy.json` `goal: "excluded"` setting and per-file pins (which omitted
+`src/platform/macos/helper-build.mjs` and `scripts/swift-coverage.mjs`) are retired. Instead,
+[repository coverage accounting](../../scripts/coverage.py) ([docs/coverage.md](../../docs/coverage.md))
+enforces zero uncovered lines, functions, branches, and statements across the complete JS/TS
+inventory (`src/` non-declaration files and `scripts/*.mjs`, including `helper-build.mjs` and
+`swift-coverage.mjs`) on both Node and Bun, alongside `tests/fixtures/check-async.mjs` and the
+Python fixtures, on every CI host (`linux-x64`, `linux-arm64`, `macos-arm64`) (#645, #1274, #1915).
+Under WSL2, Node and Bun report `process.platform === "linux"`, so local `make check-coverage` records
+WSL2 runs under `linux-<arch>` rather than a separate WSL2 or Windows target; CI runs no WSL2 or
+Windows producer, WSL2 receipts do not count as Windows receipts, and opt-in `test:wslg-smoke` and
+`test:wsl-windows-smoke` stay outside deterministic coverage accounting.
 Vitest reports native and live suites off their platform or opt-in as skipped. Never run
 `test/macos-helper-live.test.mjs` on an occupied desktop: it manipulates fixture windows, apps, and the clipboard. It
 starts the helper executable as a directly owned child on a private `cu-owned-*` socket, restarts that child, and stops it and removes its socket in teardown; it never stops the shared daemon. Direct launch attributes permissions to the caller, so the launching terminal needs Accessibility and Screen Recording grants.
@@ -570,7 +579,7 @@ workflow does not invoke this command or import a signing identity.
 `scripts/make-signing-cert.mjs` owns directory/config creation, OpenSSL arguments, failure
 propagation and successful cleanup. Tests inject every external command and use disposable
 files, never a real identity, Keychain, trust operation or credential prompt. Istanbul measures
-only that Node code with L/F/B/S zero thresholds. The Makefile target replaces the shell compatibility launcher; the Bash `read -r -s` password fragment are explicitly **unmeasured shell**, not covered Node
+that JS code on Node and Bun, enforced at zero misses by repository coverage accounting. The Makefile target replaces the shell compatibility launcher; the Bash `read -r -s` password fragment are explicitly **unmeasured shell**, not covered Node
 logic. The latter preserves Bash's terminal editing, whitespace, EOF and interrupt semantics
 without a new password-input dependency. Remaining shell work belongs to #695.
 
@@ -1345,12 +1354,12 @@ scripts/build-native.mjs         macOS helper build script
 scripts/setup-helper.mjs         macOS helper install script
 test/*.test.mjs                  Vitest suites not yet moved to tests/ (#871), e.g. invariants
 tests/*.test.ts                  Vitest suites, typechecked
-tests/fixtures/, tests/support/  Shared fixtures and fakes (JSDoc-typed `.mjs`), typechecked
+tests/fixtures/, tests/support/  Shared fixtures and fakes (typechecked JS/TS; Python/Swift live fixtures)
 scripts/                         Native builds, setup, signing and coverage
 scripts/pi-cubench-agent.mjs     Cubench gateway adapter using registered Pi tools
 ```
 
-`npm run typecheck` covers `src/` and every file under `tests/`, including `tests/fixtures/` and `tests/support/`. The legacy `test/*.test.mjs` suites (#871) are not typechecked; they import the typed fakes from `tests/support/` and the fixtures from `tests/fixtures/`, which is the only fixture location.
+`npm run typecheck` covers `src/` and every JS/TS file under `tests/` (suites, `tests/host/*.ts`, `tests/fixtures/*.mjs`, and `tests/support/*`). The legacy `test/*.test.mjs` suites (#871) are not typechecked; they import the typed fakes from `tests/support/` and the fixtures from `tests/fixtures/`, which is the only fixture location.
 
 The public tool surface lives in `extensions/computer-use.ts`. Keep it small. Internal complexity belongs in `src/bridge.ts`, `src/outline.ts`, `src/note.ts`, and the native helper.
 

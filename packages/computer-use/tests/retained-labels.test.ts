@@ -57,7 +57,7 @@ const PROTECTED_SHAPES = {
 type Shape = (typeof PROTECTED_SHAPES)[keyof typeof PROTECTED_SHAPES];
 
 /** A loose wire or stored record: tests build these by hand and override arbitrary fields. */
-type Wire = Record<string, any>;
+type Wire = Record<string, unknown>;
 
 /** `value`, failing the test when it is missing. */
 function present<T>(value: T | undefined): T {
@@ -68,11 +68,8 @@ function present<T>(value: T | undefined): T {
 /** Parse a wire look and return its outline. */
 const parsed = (raw: Wire) => present(parseLookResponse(raw).parsedOutline);
 
-// biome-ignore lint/suspicious/noExplicitAny: tool results are untyped JS objects in these fixtures.
-type Result = any;
-
 /** Fail unless neither the model text nor the structured details mention the secret label or value. */
-function assertNoSecret(result: Result, text: string, what: string): void {
+function assertNoSecret(result: { details?: unknown }, text: string, what: string): void {
 	for (const secret of [SECRET, SECRET_VALUE]) {
 		assert.ok(!text.toLowerCase().includes(secret), `${what} text echoes ${secret}:\n${text}`);
 		assert.ok(!JSON.stringify(result.details).toLowerCase().includes(secret), `${what} details echo ${secret}`);

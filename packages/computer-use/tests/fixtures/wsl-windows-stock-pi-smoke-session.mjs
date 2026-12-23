@@ -65,9 +65,12 @@ async function findWindowsTempRoot() {
 	return undefined;
 }
 
+/** @typedef {{ session_id: number; window_station: string; input_desktop: string; integrity_level: string | number; capabilities: string[]; roots?: SmokeRecord[] }} BridgeDiagnostics */
+/** @typedef {{ ok?: boolean; result?: BridgeDiagnostics }} BridgeReply */
+
 /**
  * @param {string} bridgeExe Staged bridge executable.
- * @returns {Promise<{ interop: string; diagnostics: any } | undefined>} A usable interop socket.
+ * @returns {Promise<{ interop: string; diagnostics: BridgeDiagnostics } | undefined>} A usable interop socket.
  */
 async function resolveWorkingInterop(bridgeExe) {
 	const candidates = [
@@ -86,9 +89,10 @@ async function resolveWorkingInterop(bridgeExe) {
 			);
 			if (
 				res.ok &&
-				res.result?.session_id > 0 &&
-				res.result?.window_station === "WinSta0" &&
-				res.result?.input_desktop === "Default"
+				res.result &&
+				res.result.session_id > 0 &&
+				res.result.window_station === "WinSta0" &&
+				res.result.input_desktop === "Default"
 			) {
 				return { interop: sock, diagnostics: res.result };
 			}
@@ -103,7 +107,7 @@ async function resolveWorkingInterop(bridgeExe) {
  * @param {string} bridgeExe Staged bridge executable.
  * @param {Record<string, unknown>} request Wire request.
  * @param {NodeJS.ProcessEnv} env Child environment.
- * @returns {Promise<any>} The parsed reply line.
+ * @returns {Promise<BridgeReply>} The parsed reply line.
  */
 function runBridgeOnce(bridgeExe, request, env) {
 	return new Promise((resolve, reject) => {
