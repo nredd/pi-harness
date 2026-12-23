@@ -594,7 +594,7 @@ mod native {
             element
                 .CurrentIsPassword()
                 .map(|value| value.as_bool())
-                .unwrap_or(false)
+                .unwrap_or(true)
         };
         // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
         let value_pattern = unsafe {
@@ -602,12 +602,16 @@ mod native {
                 .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                 .ok()
         };
-        let value = value_pattern
-            .as_ref()
-            // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-            .and_then(|pattern| unsafe { pattern.CurrentValue().ok() })
-            .map(|value| value.to_string())
-            .unwrap_or_default();
+        let value = if is_password {
+            String::new()
+        } else {
+            value_pattern
+                .as_ref()
+                // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
+                .and_then(|pattern| unsafe { pattern.CurrentValue().ok() })
+                .map(|value| value.to_string())
+                .unwrap_or_default()
+        };
         let value_read_only = value_pattern
             .as_ref()
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.

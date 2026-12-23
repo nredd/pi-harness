@@ -29,7 +29,7 @@ vi.mock("../src/platform/linux/helper.ts", async (importOriginal) => ({
 	resetLinuxHelper: fakes.resetLinux,
 }));
 vi.mock("../src/platform/windows/helper.ts", () => ({
-	WINDOWS_HELPER_PROTOCOL_VERSION: 6,
+	WINDOWS_HELPER_PROTOCOL_VERSION: 7,
 	windowsHelper: fakes.windows,
 }));
 
@@ -40,7 +40,7 @@ const { wslProbe } = await import("../src/platform/linux/wsl.ts");
 
 const signal = new AbortController().signal;
 const diagnostics = (over = {}) => ({
-	protocolVersion: 6,
+	protocolVersion: 7,
 	architectureVersion: 1,
 	invariants: [...REQUIRED_PLATFORM_INVARIANTS],
 	accessibility: true,
@@ -503,18 +503,18 @@ describe("Windows backend", () => {
 	});
 
 	test("ensureReady validates protocol and architecture then stamps the state", async () => {
-		fakes.windows.command.mockResolvedValue(diagnostics({ protocolVersion: 6 }));
+		fakes.windows.command.mockResolvedValue(diagnostics({ protocolVersion: 7 }));
 		const state = await backend.ensureReady({}, { lastPermissionCheckAt: 0, keep: true }, signal);
 		assert.equal(state.keep, true);
 		assert.ok(state.lastPermissionCheckAt > 0);
-		assert.equal(state.helperDiagnostics.protocolVersion, 6);
+		assert.equal(state.helperDiagnostics.protocolVersion, 7);
 		assert.deepEqual(lastCall(fakes.windows), ["diagnostics", {}, { signal, timeoutMs: 5_000 }]);
-		// A v5 helper keeps PID/HWND-only root checks, so a same-HWND replacement would pass it.
-		fakes.windows.command.mockResolvedValue(diagnostics({ protocolVersion: 5 }));
-		await rejectsWith(backend.ensureReady({}, { lastPermissionCheckAt: 0 }), /expected 6, got 5/);
+		// A v6 helper omits `isPassword` on outline nodes and leaks password field metadata.
+		fakes.windows.command.mockResolvedValue(diagnostics({ protocolVersion: 6 }));
+		await rejectsWith(backend.ensureReady({}, { lastPermissionCheckAt: 0 }), /expected 7, got 6/);
 		fakes.windows.command.mockResolvedValue(undefined);
 		await rejectsWith(backend.ensureReady({}, { lastPermissionCheckAt: 0 }), /got unknown/);
-		fakes.windows.command.mockResolvedValue(diagnostics({ protocolVersion: 6, architectureVersion: 0 }));
+		fakes.windows.command.mockResolvedValue(diagnostics({ protocolVersion: 7, architectureVersion: 0 }));
 		await rejectsWith(backend.ensureReady({}, { lastPermissionCheckAt: 0 }), /Windows helper architecture mismatch/);
 	});
 

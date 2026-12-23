@@ -777,9 +777,34 @@ fn outline_from_elements(
         let automation_id = raw.get("automationId").and_then(Value::as_str).unwrap_or("").to_owned();
         let runtime_id = parse_runtime_id(raw, "runtimeId", false)?;
         let parent_runtime_id = parse_runtime_id(raw, "parentRuntimeId", true)?;
-        let is_secure = raw.get("isPassword").and_then(Value::as_bool).unwrap_or(false);
-        let displayed_value = if is_secure { "" } else { raw.get("value").and_then(Value::as_str).unwrap_or("") };
-        let text = if displayed_value.is_empty() { raw.get("label").and_then(Value::as_str).unwrap_or("") } else { displayed_value }.to_owned();
+        let is_secure = raw.get("isPassword").and_then(Value::as_bool).unwrap_or(true);
+        let displayed_value = if is_secure {
+            ""
+        } else {
+            raw.get("value").and_then(Value::as_str).unwrap_or("")
+        };
+        let title = if is_secure {
+            "[protected]"
+        } else {
+            raw.get("label").and_then(Value::as_str).unwrap_or("")
+        };
+        let identifier = if is_secure {
+            ""
+        } else {
+            automation_id.as_str()
+        };
+        let description = if is_secure {
+            ""
+        } else {
+            raw.get("className").and_then(Value::as_str).unwrap_or("")
+        };
+        let text = if is_secure {
+            ""
+        } else if displayed_value.is_empty() {
+            title
+        } else {
+            displayed_value
+        };
         let hwnd = root.get("windowId").and_then(Value::as_i64).unwrap_or(0) as isize;
         let caps = raw.get("capabilities").unwrap_or(&Value::Null);
         let can_press = caps.get("canPress").or_else(|| caps.get("canInvoke")).and_then(Value::as_bool).unwrap_or(false);
@@ -790,10 +815,11 @@ fn outline_from_elements(
             "ref": reference,
             "role": role,
             "subrole": raw.get("className").and_then(Value::as_str).unwrap_or(""),
-            "identifier": raw.get("automationId").and_then(Value::as_str).unwrap_or(""),
-            "title": raw.get("label").and_then(Value::as_str).unwrap_or(""),
-            "description": raw.get("className").and_then(Value::as_str).unwrap_or(""),
+            "identifier": identifier,
+            "title": title,
+            "description": description,
             "value": displayed_value,
+            "isPassword": is_secure,
             "actions": [],
             "canPress": can_press,
             "canFocus": caps.get("isKeyboardFocusable").and_then(Value::as_bool).unwrap_or(false),
@@ -822,6 +848,7 @@ fn outline_from_elements(
             "title": root.get("title").and_then(Value::as_str).unwrap_or(if kind == "menu" { "Menu" } else { "Window" }),
             "description": "",
             "value": "",
+            "isPassword": false,
             "actions": [],
             "canPress": false,
             "canFocus": false,
@@ -1915,19 +1942,31 @@ fn handle_wait_for_with<Root>(
                     return false;
                 }
             }
-            let candidate_text = ["value", "label", "name", "title"]
-                .iter()
-                .filter_map(|key| element.get(*key).and_then(Value::as_str))
-                .collect::<Vec<_>>()
-                .join(" ")
-                .to_lowercase();
+            let is_secure = element
+                .get("isPassword")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let candidate_text = if is_secure {
+                String::new()
+            } else {
+                ["value", "label", "name", "title"]
+                    .iter()
+                    .filter_map(|key| element.get(*key).and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .to_lowercase()
+            };
             let candidate_role = element.get("role").and_then(Value::as_str).unwrap_or("");
-            let candidate_value = element
-                .get("value")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_lowercase();
+            let candidate_value = if is_secure {
+                String::new()
+            } else {
+                element
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_lowercase()
+            };
             text.as_ref()
                 .map(|needle| candidate_text.contains(needle))
                 .unwrap_or(true)
@@ -2258,7 +2297,7 @@ mod tests {
     }
 
     #[test]
-    fn diagnostics_bind_guarded_helper_capability_to_protocol_6() {
+    fn diagnostics_bind_guarded_helper_capability_to_protocol_7() {
         let value =
             diagnostics_with_session(Ok(Some(windows_bridge::desktop::SessionDiagnostics {
                 session_id: 42,
@@ -2267,7 +2306,7 @@ mod tests {
                 integrity_level: 8192,
             })))
             .unwrap();
-        assert_eq!(value["protocolVersion"], 6);
+        assert_eq!(value["protocolVersion"], 7);
         assert_eq!(value["architectureVersion"], 1);
         assert_eq!(
             value["capabilities"],
@@ -2517,11 +2556,11 @@ mod tests {
     }
 
     #[test]
-    fn helper_refuses_protocol_5_clients_without_instance_bound_roots() {
-        // A v5 client neither carries instance-specific root refs nor expects them.
-        assert_eq!(PROTOCOL_VERSION, 6);
+    fn helper_refuses_protocol_6_clients_without_protected_outline_signal() {
+        // A v6 client lacks outline `isPassword` signaling and redaction.
+        assert_eq!(PROTOCOL_VERSION, 7);
         let response = handle_request(&Request {
-            protocol_version: 5,
+            protocol_version: 6,
             id: "old".to_owned(),
             cmd: "uiaReadText".to_owned(),
             args: json!({"lookId": "look_1", "elementRef": "same-ref"}),
@@ -2529,7 +2568,7 @@ mod tests {
         assert!(!response.ok);
         let error = response.error.unwrap();
         assert_eq!(error.code, ErrorCode::InvalidRequest);
-        assert!(error.message.contains("protocol 5; expected 6"));
+        assert!(error.message.contains("protocol 6; expected 7"));
     }
 
     /// Deterministic stand-in for `RandomState`, keyed by an explicit seed.
@@ -3106,5 +3145,158 @@ mod tests {
         assert_eq!(delta.len(), 2);
         assert_eq!(delta[0]["change"], "appeared");
         assert_eq!(delta[1]["change"], "closed");
+    }
+
+    #[test]
+    fn outline_from_elements_propagates_and_redacts_password_edits() {
+        let root = json!({
+            "windowId": 22,
+            "role": "window",
+            "title": "Sign in",
+            "isFocused": true
+        });
+        let elements = vec![
+            json!({
+                "ref": "@e1",
+                "role": "edit",
+                "label": "Master password",
+                "automationId": "pwd-box",
+                "runtimeId": [1, 1],
+                "parentRuntimeId": [],
+                "className": "PasswordBox",
+                "value": "s3cr3t",
+                "isPassword": true,
+                "bounds": { "x": 10, "y": 20, "width": 120, "height": 24 },
+                "capabilities": {
+                    "isEnabled": true,
+                    "isOffscreen": false,
+                    "isKeyboardFocusable": true,
+                    "canSetValue": true
+                }
+            }),
+            json!({
+                "ref": "@e2",
+                "role": "edit",
+                "label": "Username",
+                "automationId": "user-box",
+                "runtimeId": [1, 2],
+                "parentRuntimeId": [],
+                "className": "TextBox",
+                "value": "alice",
+                "isPassword": false,
+                "bounds": { "x": 10, "y": 50, "width": 120, "height": 24 },
+                "capabilities": {
+                    "isEnabled": true,
+                    "isOffscreen": false,
+                    "isKeyboardFocusable": true,
+                    "canSetValue": true
+                }
+            }),
+            json!({
+                "ref": "@e3",
+                "role": "edit",
+                "label": "Unclassified secret",
+                "automationId": "missing-flag",
+                "runtimeId": [1, 3],
+                "parentRuntimeId": [],
+                "className": "Edit",
+                "value": "hidden",
+                "bounds": { "x": 10, "y": 80, "width": 120, "height": 24 },
+                "capabilities": {
+                    "isEnabled": true,
+                    "isOffscreen": false,
+                    "isKeyboardFocusable": true,
+                    "canSetValue": true
+                }
+            }),
+        ];
+        let (outline, records) = outline_from_elements(
+            "@w1", "look-1", "window", &root, &elements, 0.0, 0.0, 800.0, 600.0, 800.0, 600.0,
+        )
+        .expect("outline_from_elements must succeed");
+
+        assert_eq!(outline["isPassword"], json!(false));
+        let children = outline["children"].as_array().expect("outline children");
+        assert_eq!(children.len(), 3);
+
+        // Password edit is flagged and redacted on every text-bearing field.
+        let pwd = &children[0];
+        assert_eq!(pwd["role"], json!("edit"));
+        assert_eq!(pwd["isPassword"], json!(true));
+        assert_eq!(pwd["isTextInput"], json!(true));
+        assert_eq!(pwd["title"], json!("[protected]"));
+        assert_eq!(pwd["description"], json!(""));
+        assert_eq!(pwd["identifier"], json!(""));
+        assert_eq!(pwd["value"], json!(""));
+        assert_eq!(pwd["text"], json!([]));
+        let pwd_record = records.get("win:look-1:@e1").expect("pwd record");
+        assert!(pwd_record.is_secure);
+        assert_eq!(pwd_record.automation_id, "pwd-box");
+
+        // Non-password edit stays readable and addressable.
+        let user = &children[1];
+        assert_eq!(user["role"], json!("edit"));
+        assert_eq!(user["isPassword"], json!(false));
+        assert_eq!(user["isTextInput"], json!(true));
+        assert_eq!(user["title"], json!("Username"));
+        assert_eq!(user["description"], json!("TextBox"));
+        assert_eq!(user["identifier"], json!("user-box"));
+        assert_eq!(user["value"], json!("alice"));
+        assert_eq!(user["text"][0]["string"], json!("alice"));
+        assert!(
+            !records
+                .get("win:look-1:@e2")
+                .expect("user record")
+                .is_secure
+        );
+
+        // Missing `isPassword` fails closed as protected.
+        let unclassified = &children[2];
+        assert_eq!(unclassified["isPassword"], json!(true));
+        assert_eq!(unclassified["title"], json!("[protected]"));
+        assert_eq!(unclassified["description"], json!(""));
+        assert_eq!(unclassified["identifier"], json!(""));
+        assert_eq!(unclassified["value"], json!(""));
+        assert_eq!(unclassified["text"], json!([]));
+        assert!(
+            records
+                .get("win:look-1:@e3")
+                .expect("unclassified record")
+                .is_secure
+        );
+    }
+
+    #[test]
+    fn wait_for_ignores_password_label_and_value() {
+        let walk = || {
+            Ok(vec![
+                json!({"runtimeId": [5], "parentRuntimeId": [1], "role": "edit", "label": "Master password", "value": "s3cr3t", "isPassword": true}),
+                json!({"runtimeId": [6], "parentRuntimeId": [1], "role": "edit", "label": "Username", "value": "alice", "isPassword": false}),
+            ])
+        };
+        for args in [
+            json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "text": "master password"}),
+            json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "value": "s3cr3t"}),
+        ] {
+            let mut polled = false;
+            let result = handle_wait_for_with(
+                &args,
+                &Mutex::new(wait_state(Some(owned_by(7)))),
+                || !std::mem::replace(&mut polled, true),
+                |_| Some(owned_by(7)),
+                |_| Ok(()),
+                |()| walk(),
+            )
+            .unwrap();
+            assert_eq!(result["found"], json!(false));
+            assert_eq!(result["timedOut"], json!(true));
+        }
+
+        let (public_val, _) = scripted_wait(
+            json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "text": "username", "role": "edit", "value": "alice"}),
+            &[Some(7), Some(7), Some(7)],
+            walk,
+        );
+        assert_eq!(public_val.unwrap()["found"], json!(true));
     }
 }

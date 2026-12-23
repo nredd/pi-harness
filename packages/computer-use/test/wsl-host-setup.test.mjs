@@ -144,7 +144,7 @@ function makeWslHost(options = {}) {
 			}
 			if (mode === "trailing") {
 				child.stdout.write(
-					`${JSON.stringify({ protocolVersion: 6, id: req.id, ok: true, result: makeValidDiagnostics() })}\nextra`,
+					`${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id: req.id, ok: true, result: makeValidDiagnostics() })}\nextra`,
 				);
 				return;
 			}
@@ -157,12 +157,14 @@ function makeWslHost(options = {}) {
 				return;
 			}
 			if (mode === "bad_envelope") {
-				child.stdout.write(`${JSON.stringify({ protocolVersion: 6, id: "other", ok: true, result: {} })}\n`);
+				child.stdout.write(
+					`${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id: "other", ok: true, result: {} })}\n`,
+				);
 				return;
 			}
 			if (mode === "error_field_envelope") {
 				child.stdout.write(
-					`${JSON.stringify({ protocolVersion: 6, id: req.id, ok: true, result: makeValidDiagnostics(), error: { code: "bad" } })}\n`,
+					`${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id: req.id, ok: true, result: makeValidDiagnostics(), error: { code: "bad" } })}\n`,
 				);
 				return;
 			}
@@ -179,11 +181,15 @@ function makeWslHost(options = {}) {
 				return;
 			}
 			if (mode === "not_ok_envelope") {
-				child.stdout.write(`${JSON.stringify({ protocolVersion: 6, id: req.id, ok: false, result: {} })}\n`);
+				child.stdout.write(
+					`${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id: req.id, ok: false, result: {} })}\n`,
+				);
 				return;
 			}
 			if (mode === "array_result_envelope") {
-				child.stdout.write(`${JSON.stringify({ protocolVersion: 6, id: req.id, ok: true, result: [] })}\n`);
+				child.stdout.write(
+					`${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id: req.id, ok: true, result: [] })}\n`,
+				);
 				return;
 			}
 			if (mode === "exit_nonzero") {
@@ -206,7 +212,7 @@ function makeWslHost(options = {}) {
 							capabilities: [WINDOWS_LIVE_TARGET_CAPABILITY, WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY],
 						})
 					: makeValidDiagnostics();
-			const wire = `${JSON.stringify({ protocolVersion: 6, id: req.id, ok: true, result })}\n`;
+			const wire = `${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id: req.id, ok: true, result })}\n`;
 			if (mode === "string_chunk") {
 				child.stdout.emit("data", wire);
 			} else if (mode === "split") {

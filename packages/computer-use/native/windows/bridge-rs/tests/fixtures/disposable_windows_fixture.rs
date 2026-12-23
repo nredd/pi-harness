@@ -73,7 +73,7 @@ mod native {
             writeln!(
                 self.stdin,
                 "{}",
-                json!({"protocolVersion":6,"id":id,"cmd":cmd,"args":args})
+                json!({"protocolVersion":7,"id":id,"cmd":cmd,"args":args})
             )
             .expect("write native request");
             self.stdin.flush().expect("flush native request");
@@ -82,7 +82,7 @@ mod native {
                 .recv_timeout(Duration::from_secs(5))
                 .expect("actual helper must return within the fixture deadline");
             assert_eq!(frame["id"], id);
-            assert_eq!(frame["protocolVersion"], 6);
+            assert_eq!(frame["protocolVersion"], 7);
             frame
         }
 

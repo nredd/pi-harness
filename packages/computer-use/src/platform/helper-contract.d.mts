@@ -14,7 +14,7 @@ export const REQUIRED_PLATFORM_INVARIANTS: readonly [
 ];
 
 /** Required protocol version spoken by the Windows native helper. */
-export const WINDOWS_HELPER_PROTOCOL_VERSION: 6;
+export const WINDOWS_HELPER_PROTOCOL_VERSION: 7;
 /** Capability confirming fail-closed target validation before input or UIA reads. */
 export const WINDOWS_LIVE_TARGET_CAPABILITY: "fail-closed-live-target-v1";
 /** Capability confirming interactive WinSta0/Default session diagnostics. */

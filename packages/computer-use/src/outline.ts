@@ -38,6 +38,8 @@ export interface OutlineNode {
 	canIncrement: boolean;
 	canDecrement: boolean;
 	isTextInput: boolean;
+	/** Set when the native helper classifies this node as a password/secure input (Windows UIA `IsPassword`). */
+	isPassword?: boolean;
 	rect?: OutlineRect;
 	focused: boolean;
 	offscreen: boolean;
@@ -174,9 +176,12 @@ const PROTECTED_ROLES = new Set(["axsecuretextfield", "password text", "unknown"
  * Whether `node`'s current classification forbids echoing text it carried earlier. Fails closed: a node with no
  * role, or one the helper could not classify, counts as protected.
  */
-export function isProtectedNode(node: Pick<OutlineNode, "role" | "subrole" | "title" | "description">): boolean {
+export function isProtectedNode(
+	node: Pick<OutlineNode, "role" | "subrole" | "title" | "description" | "isPassword">,
+): boolean {
 	// `restoreOutline` normalizes untrusted JSON, so both fields are always strings here.
 	return (
+		node.isPassword === true ||
 		PROTECTED_ROLES.has(node.role.trim().toLowerCase()) ||
 		node.subrole.trim().toLowerCase() === "axsecuretextfield" ||
 		node.title === PROTECTED_LABEL ||
@@ -433,6 +438,7 @@ function parseNode(raw: unknown, options: ParseLookOptions, parent?: OutlineNode
 		canIncrement: toBoolean(record.canIncrement),
 		canDecrement: toBoolean(record.canDecrement),
 		isTextInput: toBoolean(record.isTextInput),
+		...(record.isPassword === true ? { isPassword: true } : {}),
 		rect: readRect(record.rect),
 		focused: toBoolean(record.focused),
 		offscreen: toBoolean(record.offscreen),
@@ -967,6 +973,8 @@ function normalizeRestored(raw: SerializedOutlineNode, parent?: OutlineNode): Ou
 		parent,
 	};
 	if (!node.rect) delete node.rect;
+	if (record.isPassword === true) node.isPassword = true;
+	else delete node.isPassword;
 	if (record.unconfirmed === true) redactRetained(node);
 	else delete node.unconfirmed;
 	return node;
@@ -1026,6 +1034,8 @@ function copyNodeFields(target: OutlineNode, source: OutlineNode, preserveWireRe
 	target.canIncrement = source.canIncrement;
 	target.canDecrement = source.canDecrement;
 	target.isTextInput = source.isTextInput;
+	if (source.isPassword) target.isPassword = true;
+	else delete target.isPassword;
 	target.rect = source.rect;
 	target.focused = source.focused;
 	target.offscreen = source.offscreen;

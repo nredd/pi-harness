@@ -52,6 +52,10 @@ const PROTECTED_SHAPES = {
 		fields: { role: "AXTextField", subrole: "AXSecureTextField", title: "", label: "", value: SECRET_VALUE },
 	},
 	"windows missing role": { platform: "windows", fields: { role: "unknown", title: "", label: "" } },
+	"windows password edit": {
+		platform: "windows",
+		fields: { role: "edit", subrole: "PasswordBox", isPassword: true, title: "", label: "" },
+	},
 } as const;
 
 type Shape = (typeof PROTECTED_SHAPES)[keyof typeof PROTECTED_SHAPES];
@@ -369,6 +373,7 @@ describe("isProtectedNode", () => {
 		["Linux password", { role: "password text" }],
 		["Linux unclassified", { role: "unknown" }],
 		["Windows missing role", { role: " Unknown " }],
+		["Windows password edit", { role: "edit", subrole: "PasswordBox", isPassword: true }],
 		["no role at all", { role: "" }],
 		["the helper's title marker", { role: "AXGroup", title: PROTECTED_LABEL }],
 		["the helper's description marker", { role: "AXGroup", description: PROTECTED_LABEL }],
@@ -380,6 +385,8 @@ describe("isProtectedNode", () => {
 		["AXButton", { role: "AXButton" }],
 		["macOS web AXUnknown", { role: "AXUnknown" }],
 		["Linux text", { role: "text", title: "protected" }],
+		["Windows non-password edit", { role: "edit", subrole: "TextBox", isPassword: false }],
+		["Windows edit without isPassword", { role: "edit", subrole: "TextBox" }],
 	])("%s is readable", (_name, over) => {
 		assert.equal(isProtectedNode(outlineNode("x", over)), false);
 	});
@@ -465,6 +472,69 @@ describe("outline sanitizing", () => {
 		assert.equal(searchOutlineRanked(restored, "private").totalMatches, 0);
 	});
 
+	test("a Windows password edit is redacted everywhere while a non-password edit stays available", () => {
+		const outline = parsed({
+			lookId: "win-l",
+			outline: {
+				ref: "w",
+				role: "window",
+				children: [
+					{
+						ref: "pwd",
+						role: "edit",
+						subrole: "PasswordBox",
+						isPassword: true,
+						title: SECRET,
+						description: SECRET,
+						identifier: SECRET,
+						value: SECRET_VALUE,
+						text: [{ string: SECRET_VALUE, confidence: 1, rect: { x: 1, y: 2, w: 3, h: 4 } }],
+						rect: { x: 1, y: 2, w: 3, h: 4 },
+						isTextInput: true,
+						canSetValue: true,
+					},
+					{
+						ref: "user",
+						role: "edit",
+						subrole: "TextBox",
+						isPassword: false,
+						title: "Username",
+						description: "TextBox",
+						identifier: "user-box",
+						value: "alice",
+						text: [{ string: "alice", confidence: 1, rect: { x: 1, y: 20, w: 3, h: 4 } }],
+						rect: { x: 1, y: 20, w: 3, h: 4 },
+						isTextInput: true,
+						canSetValue: true,
+					},
+				],
+			},
+		});
+		const [, pwd, user] = outline.nodes;
+		assert.equal(pwd.isPassword, true);
+		assert.deepEqual(textFields(pwd), [PROTECTED_LABEL, "", "", "", []]);
+		assert.equal(user.isPassword, undefined);
+		assert.deepEqual(textFields(user), [
+			"Username",
+			"TextBox",
+			"user-box",
+			"alice",
+			[{ string: "alice", confidence: 1, rect: { x: 1, y: 20, w: 3, h: 4 } }],
+		]);
+		for (const query of [SECRET, SECRET_VALUE, "private"])
+			assert.equal(searchOutlineRanked(outline, query).totalMatches, 0, query);
+		assert.equal(searchOutlineRanked(outline, "alice").matches[0]?.ref, user.ref);
+		assert.equal(searchOutlineRanked(outline, "Username").matches[0]?.ref, user.ref);
+		assert.ok(!JSON.stringify(serializeOutline(outline)).includes(SECRET));
+		assert.ok(!foldToBudget(outline).text.includes(SECRET));
+
+		const restored = restoreOutline(serializeOutline(outline));
+		assert.equal(restored.nodes[1].isPassword, true);
+		assert.deepEqual(textFields(restored.nodes[1]), [PROTECTED_LABEL, "", "", "", []]);
+		assert.equal(restored.nodes[2].isPassword, undefined);
+		assert.equal(restored.nodes[2].value, "alice");
+	});
+
 	test("diffs between a readable and a protected look name only the new fields", () => {
 		const parse = (lookId: string, child: Wire) =>
 			parsed({ lookId, outline: { ref: "w", role: "AXWindow", children: [child] } });
@@ -541,6 +611,82 @@ describe("graftScopedOutline", () => {
 			"grafted nodes keep fields",
 		);
 		assert.ok(!JSON.stringify(serializeOutline(outline)).includes(SECRET));
+	});
+
+	test("a Windows edit toggling isPassword updates protection and redacts unconfirmed children on graft", () => {
+		const outline = outlineOf(
+			outlineNode("@e1", {
+				role: "window",
+				children: [
+					outlineNode("@e2", {
+						wireRef: "form",
+						role: "pane",
+						truncated: true,
+						children: [
+							outlineNode("@e3", {
+								wireRef: "pwd",
+								role: "edit",
+								subrole: "PasswordBox",
+								title: SECRET,
+								description: SECRET,
+								identifier: SECRET,
+								value: SECRET_VALUE,
+								text: [{ string: SECRET, confidence: 1 }],
+							}),
+							outlineNode("@e4", {
+								wireRef: "stale",
+								role: "text",
+								title: SECRET,
+								identifier: SECRET,
+							}),
+						],
+					}),
+				],
+			}),
+		);
+		const parsedPassword = parsed({
+			lookId: "scoped-pwd",
+			outline: {
+				ref: "form",
+				role: "pane",
+				children: [
+					{
+						ref: "pwd",
+						role: "edit",
+						subrole: "PasswordBox",
+						isPassword: true,
+						title: SECRET,
+						description: SECRET,
+						identifier: SECRET,
+						value: SECRET_VALUE,
+						text: [{ string: SECRET, confidence: 1 }],
+					},
+				],
+			},
+		});
+		graftScopedOutline(outline, "@e2", parsedPassword);
+		const pwd = present(outline.nodes.find((node) => node.ref === "@e3"));
+		assert.equal(pwd.isPassword, true);
+		assert.deepEqual(
+			[pwd.title, pwd.description, pwd.identifier, pwd.value, pwd.text],
+			[PROTECTED_LABEL, "", "", "", []],
+		);
+		const preserved = present(outline.nodes.find((node) => node.ref === "@e4"));
+		assert.deepEqual([preserved.title, preserved.identifier, preserved.unconfirmed], [REDACTED_LABEL, "", true]);
+		assert.ok(!JSON.stringify(serializeOutline(outline)).includes(SECRET));
+
+		// When the live control stops being a password field, a fresh scoped look clears isPassword.
+		const parsedReadable = parsed({
+			lookId: "scoped-plain",
+			outline: {
+				ref: "form",
+				role: "pane",
+				children: [{ ref: "pwd", role: "edit", subrole: "TextBox", isPassword: false, title: "Plain", value: "ok" }],
+			},
+		});
+		graftScopedOutline(outline, "@e2", parsedReadable);
+		assert.equal(pwd.isPassword, undefined);
+		assert.deepEqual([pwd.title, pwd.value], ["Plain", "ok"]);
 	});
 });
 
