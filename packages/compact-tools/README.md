@@ -65,7 +65,7 @@ Built-in one-line English summarizers cover stock tools (`read`, `write`, `edit`
 - Tool, message and entry renderers come from the drawn session. A tool's missing renderers are filled from the built-in of the same name, and the compact-tools layer is taken off, so without a grouping answer that session's compact-tools changes nothing
 - On `pi.events` the painter emits `pi-harness:transcript-rows:v1:query`; the first complete `TranscriptRows` answer groups its rows. This release has the painter's side only
 - An expanded tool result is cut to 16,000 characters before its renderer sees it
-- A failure never reaches the caller. If a tool row throws while grouping is on, grouping is dropped, the rows are rebuilt as Pi's and one error line says so. Any other row that throws shows its literal text until that text is replaced
+- A failure never reaches the caller. If a tool row throws while grouping is on, grouping is dropped, the rows are rebuilt as Pi's and one error line says so. Any other row that throws shows its literal text until that text changes
 
 Known differences from the main transcript:
 

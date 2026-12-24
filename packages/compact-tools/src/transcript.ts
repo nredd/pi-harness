@@ -165,6 +165,8 @@ export function unwrapCompactRenderers(
 
 /** Characters of a tool result that an expanded row draws. */
 const RESULT_MAX_CHARS = 16_000;
+/** Pi's label for hidden thinking. */
+const THINKING_LABEL = "Thinking...";
 /** Lines of a collapsed result that Pi draws for a tool without a result renderer. */
 const FALLBACK_PREVIEW_LINES = 10;
 
@@ -332,7 +334,7 @@ class Painter implements Transcript {
 	private unsubscribe: (() => void) | undefined;
 	/** The assistant message being streamed. */
 	private live: AssistantRow | undefined;
-	/** Calls without a final result. */
+	/** Calls of the current turn without a final result, as in Pi's `pendingTools`. */
 	private readonly pending = new Map<string, ToolRow>();
 	/** Every tool row on screen. */
 	private readonly tools: ToolRow[] = [];
@@ -340,6 +342,8 @@ class Painter implements Transcript {
 	private readonly drawnEntries = new Set<string>();
 	/** A custom message Pi saved before announcing it, while that announcement may still arrive. */
 	private echo: { customType: string; content: unknown; message?: Message } | undefined;
+	/** The last status line, which is not repeated while it is still the last row. */
+	private status: Component | undefined;
 	/** How to finish each call whose base renderer last saw a partial result, to stop its timer. */
 	private readonly partials = new Map<string, () => void>();
 
@@ -443,7 +447,7 @@ class Painter implements Transcript {
 		for (const child of this.container.children) {
 			if (child instanceof Row && child.inner instanceof AssistantMessageComponent) {
 				const message = child.inner;
-				this.guard(() => message.setHiddenThinkingLabel("Thinking..."));
+				this.guard(() => message.setHiddenThinkingLabel(THINKING_LABEL));
 			}
 		}
 	}
@@ -518,13 +522,19 @@ class Painter implements Transcript {
 				const meta = { id: entry.id, timestamp: entry.timestamp };
 				if (message.role === "assistant") turn = this.replayAssistant(message, meta);
 				else if (message.role === "toolResult") this.applyResult(message);
-				else this.addMessage(message, meta);
+				else {
+					if (message.role === "user") turn = [];
+					this.addMessage(message, meta);
+				}
 				this.drawnMessages.add(message);
 			}
 		}
 
-		// An unfinished turn that had ended when it was read has complete arguments.
-		const seeded = streaming ? [] : turn.filter((id) => this.pending.has(id));
+		// Only the current turn can still finish: none once a user message or a new one follows it.
+		const current = new Set(streaming ? [] : turn);
+		for (const id of this.pending.keys()) if (!current.has(id)) this.pending.delete(id);
+		// It had ended when it was read, so its arguments are complete.
+		const seeded = [...this.pending.keys()];
 		if (seeded.some((id) => running.has(id))) {
 			for (const id of seeded) this.argsComplete(this.pending.get(id) as ToolRow);
 		}
@@ -569,14 +579,14 @@ class Painter implements Transcript {
 				break;
 			}
 			case "tool_execution_update": {
-				const row = this.pending.get(event.toolCallId);
-				if (row) this.setResult(row, { ...event.partialResult, isError: false }, true);
+				const tool = this.pending.get(event.toolCallId);
+				if (tool) this.setResult(tool, { ...event.partialResult, isError: false }, true);
 				break;
 			}
 			case "tool_execution_end": {
-				const row = this.pending.get(event.toolCallId);
-				if (!row) break;
-				this.setResult(row, { ...event.result, isError: event.isError, durationMs: event.durationMs });
+				const tool = this.pending.get(event.toolCallId);
+				if (!tool) break;
+				this.setResult(tool, { ...event.result, isError: event.isError, durationMs: event.durationMs });
 				this.pending.delete(event.toolCallId);
 				break;
 			}
@@ -591,7 +601,7 @@ class Painter implements Transcript {
 			case "compaction_end":
 				if (event.aborted) {
 					if (event.reason === "manual") this.addError("Error: Compaction cancelled");
-					else this.addLine("dim", "Auto-compaction cancelled", 1);
+					else this.addStatus("Auto-compaction cancelled");
 				} else if (event.result) this.paint("last");
 				else if (event.errorMessage) {
 					if (event.reason === "manual") this.addError(`Error: ${event.errorMessage}`);
@@ -659,13 +669,19 @@ class Painter implements Transcript {
 		this.container.addChild(new Spacer(1));
 	}
 
-	private addLine(color: "dim" | "error", message: string, padding: number): void {
+	private addLine(color: "dim" | "error", message: string, padding: number): Row {
 		this.addSpacer();
 		const line: Component = {
 			render: (width) => new Text(this.theme().fg(color, message), padding, 0).render(width),
 			invalidate() {},
 		};
-		this.row(line, () => message);
+		return this.row(line, () => message);
+	}
+
+	/** Pi's `showStatus`. */
+	private addStatus(message: string): void {
+		if (this.status !== undefined && this.container.children.at(-1) === this.status) return;
+		this.status = this.addLine("dim", message, 1);
 	}
 
 	private addError(message: string): void {
@@ -806,7 +822,7 @@ class Painter implements Transcript {
 			message as AssistantMessage | undefined,
 			this.settings().hideThinking,
 			theme,
-			this.grouped(() => this.grouping?.hiddenThinkingLabel) ?? "Thinking...",
+			this.grouped(() => this.grouping?.hiddenThinkingLabel) ?? THINKING_LABEL,
 			outputPad,
 			transformers,
 			id,
@@ -834,10 +850,10 @@ class Painter implements Transcript {
 		const calls: string[] = [];
 		for (const part of message.content) {
 			if (part.type !== "toolCall") continue;
-			const row = this.addTool(part.id, part.name, part.arguments);
+			const tool = this.addTool(part.id, part.name, part.arguments);
 			calls.push(part.id);
-			if (failure === undefined) this.pending.set(part.id, row);
-			else this.fail(row, failure);
+			if (failure === undefined) this.pending.set(part.id, tool);
+			else this.fail(tool, failure);
 		}
 		return calls;
 	}
@@ -873,25 +889,21 @@ class Painter implements Transcript {
 		const shown = message.stopReason === "aborted" ? { ...message, errorMessage: failure as string } : message;
 		live.message = shown;
 		live.component.updateContent(shown, false);
-		// Only this message's calls: unresolved ones of earlier turns may still be pending.
-		for (const part of message.content) {
-			const tool = part.type === "toolCall" ? this.pending.get(part.id) : undefined;
-			if (!tool) continue;
+		// Every pending call, as Pi does: the message of a failed run names none of them.
+		for (const tool of this.pending.values()) {
 			if (failure === undefined) this.argsComplete(tool);
-			else {
-				this.fail(tool, failure);
-				this.pending.delete(tool.id);
-			}
+			else this.fail(tool, failure);
 		}
+		if (failure !== undefined) this.pending.clear();
 		this.drawnMessages.add(message);
 		this.live = undefined;
 	}
 
 	/** A saved result completes a call that has none yet. */
 	private applyResult(message: Extract<Message, { role: "toolResult" }>): void {
-		const row = this.pending.get(message.toolCallId);
-		if (!row) return;
-		this.setResult(row, message);
+		const tool = this.pending.get(message.toolCallId);
+		if (!tool) return;
+		this.setResult(tool, message);
 		this.pending.delete(message.toolCallId);
 	}
 
@@ -915,12 +927,12 @@ class Painter implements Transcript {
 	}
 
 	private ensureTool(id: string, name: string, args: unknown): ToolRow {
-		let row = this.pending.get(id);
-		if (!row) {
-			row = this.addTool(id, name, args);
-			this.pending.set(id, row);
+		let tool = this.pending.get(id);
+		if (!tool) {
+			tool = this.addTool(id, name, args);
+			this.pending.set(id, tool);
 		}
-		return row;
+		return tool;
 	}
 
 	private toolComponent(name: string, id: string, args: unknown): ToolExecutionComponent {

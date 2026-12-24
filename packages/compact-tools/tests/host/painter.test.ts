@@ -327,6 +327,43 @@ it("paints what an extension appends during a compaction above the summary", asy
 	expect(stable(live.render(WIDTH))).toEqual(scene.main());
 });
 
+it.each([
+	["cancelled", "Auto-compaction cancelled", true],
+	["failed", "summary model broke", false],
+])("paints an automatic compaction that %s", async (_name, shown, cancel) => {
+	const hook = (pi: ExtensionAPI) => {
+		pi.on("session_before_compact", () => (cancel ? { cancel: true } : undefined));
+	};
+	// A reserve above the context window compacts after the answer.
+	const compaction = { enabled: true, reserveTokens: 10_000_000, keepRecentTokens: 1 };
+	const scene = await open([hook], { compaction, retry: { enabled: false } });
+	const live = scene.open();
+	const broke = fauxAssistantMessage("", { stopReason: "error", errorMessage: "summary model broke" });
+	await prompt(scene, "one", fauxAssistantMessage("first answer"), broke, broke);
+	await prompt(scene, "two", fauxAssistantMessage("second answer"), broke, broke);
+	expect(scene.main().join("\n")).toContain(shown);
+	expect(stable(live.render(WIDTH))).toEqual(scene.main());
+});
+
+it("paints the line left while a summary is retried", async () => {
+	const settings = {
+		compaction: { enabled: false, keepRecentTokens: 1 },
+		retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
+	};
+	const scene = await open([], settings);
+	const live = scene.open();
+	await prompt(scene, "one", fauxAssistantMessage("first answer"));
+	await prompt(scene, "two", fauxAssistantMessage("second answer"));
+	const overloaded = fauxAssistantMessage("", { stopReason: "error", errorMessage: "529 overloaded_error" });
+	scene.host.harness.setResponses([overloaded, overloaded, overloaded, overloaded]);
+	const events: string[] = [];
+	scene.host.harness.session.subscribe((event) => events.push(event.type));
+	scene.main();
+	await command(scene, "/compact", "Compaction failed");
+	expect(events).toContain("summarization_retry_scheduled");
+	expect(stable(live.render(WIDTH))).toEqual(scene.main());
+});
+
 it("paints the line left when retries run out", async () => {
 	const overloaded = fauxAssistantMessage("", { stopReason: "error", errorMessage: "529 overloaded_error" });
 	const { scene, live } = await parity(

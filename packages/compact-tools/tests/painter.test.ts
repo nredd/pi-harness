@@ -540,27 +540,61 @@ describe("every row type", () => {
 	});
 });
 
-describe("round 1 findings", () => {
+describe("turn outcomes, grouping loss and echoes", () => {
 	it("leaves an earlier turn's unresolved call alone when a new turn fails", async () => {
-		for (const restarted of [true, false]) {
-			const { save, open, emit, start, end } = await scene();
+		// Seen by a painter from before the new run, and one opened after it started.
+		for (const opened of ["before", "after"]) {
+			const { save, state, open, emit, start, end } = await scene();
 			save(assistant([call("old", "read", { path: "old.txt" })]));
+			if (opened === "after") save({ role: "user", content: "again", timestamp: 3 });
 			const painter = open();
 			const before = painter.render(WIDTH);
-			if (restarted) emit({ type: "agent_start" });
+			if (opened === "before") emit({ type: "agent_start" });
 			const failed = assistant([], { stopReason: "error", errorMessage: "new failure" });
+			state.streamingMessage = undefined;
 			emit({ type: "message_start", message: failed });
 			emit({ type: "message_end", message: failed });
 			const after = painter.render(WIDTH);
 			expect(after.slice(0, before.length)).toEqual(before);
 			expect(plain(after).match(/new failure/g)).toHaveLength(1);
-			if (restarted) {
-				// A reused ID now gets a row of its own.
-				start(call("old", "read", { path: "new.txt" }));
-				end("old", "fresh");
-				expect(plain(painter.render(WIDTH))).toContain("read new.txt");
-			}
+			// A reused ID gets a row of its own.
+			start(call("old", "read", { path: "new.txt" }));
+			end("old", "fresh");
+			expect(plain(painter.render(WIDTH))).toContain("read new.txt");
 		}
+	});
+
+	it("keeps only the current turn open when attaching", async () => {
+		const reused = assistant([call("x", "read", { path: "new.txt" })]);
+		for (const follows of ["a streaming message", "a user message"]) {
+			const { save, state, open, emit } = await scene();
+			save(assistant([call("x", "read", { path: "old.txt" })]));
+			if (follows === "a user message") save({ role: "user", content: "again", timestamp: 3 });
+			else state.streamingMessage = reused;
+			const painter = open();
+			emit({ type: "message_update", message: reused });
+			const shown = plain(painter.render(WIDTH));
+			expect(shown).toContain("read old.txt");
+			expect(shown).toContain("read new.txt");
+		}
+	});
+
+	it("fails announced and running calls when a run fails with an empty message", async () => {
+		const { open, emit } = await scene();
+		const painter = open();
+		vi.useFakeTimers();
+		emit({ type: "agent_start" });
+		const announced = assistant([call("1", "bash", { command: "announced" })]);
+		emit({ type: "message_update", message: announced });
+		emit({ type: "tool_execution_start", toolCallId: "1", toolName: "bash", args: { command: "announced" } });
+		emit({ type: "tool_execution_update", toolCallId: "1", partialResult: output("tick") });
+		painter.render(WIDTH);
+		const failed = assistant([{ type: "text", text: "" }], { stopReason: "error", errorMessage: "stream broke" });
+		emit({ type: "message_start", message: failed });
+		emit({ type: "message_end", message: failed });
+		emit({ type: "agent_end", messages: [], willRetry: false });
+		expect(plain(painter.render(WIDTH))).toContain("stream broke");
+		expect(vi.getTimerCount()).toBe(0);
 	});
 
 	it("drops grouping without losing unsaved results, order or lines", async () => {
