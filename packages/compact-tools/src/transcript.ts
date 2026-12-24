@@ -282,41 +282,46 @@ function fallbackResult(result: ToolResult, expanded: boolean, theme: Theme): Co
 /** A failure in a tool's own renderer or component, which is never grouping's. */
 class ToolRendererError extends Error {}
 
-function fromTool<T>(draw: () => T): T {
+function fromTool<T>(tool: string, operation: "renderCall" | "renderResult" | "render", draw: () => T): T {
 	try {
 		return draw();
 	} catch (error) {
-		throw new ToolRendererError(errorText(error), { cause: error });
+		throw new ToolRendererError(`${tool} ${operation} failed: ${errorText(error)}`, { cause: error });
 	}
 }
 
 /**
- * The tool's own `renderers`, with what they or their components throw marked as the tool's, so
- * that grouping can draw with them without answering for them.
+ * The `renderers` of `tool`, with what `renderCall`, `renderResult` and their components' `render`
+ * throw marked as the tool's, so that grouping can draw with them without answering for them.
+ * Mouse and invalidate errors are not marked.
  */
-function markToolFailures(renderers: ToolRenderers): ToolRenderers {
+function markToolFailures(tool: string, renderers: ToolRenderers): ToolRenderers {
 	const { renderCall, renderResult } = renderers;
 	// Each component is drawn through a stand-in. The tool still gets its own one back to reuse.
-	const inner = new WeakMap<Component, Component>();
-	const outer = (component: Component): Component => {
+	const originals = new WeakMap<Component, Component>();
+	const standInFor = (component: Component): Component => {
 		const standIn: Component = {
-			render: (width) => fromTool(() => component.render(width)),
+			render: (width) => fromTool(tool, "render", () => component.render(width)),
 			handleMouse: component.handleMouse && ((event) => component.handleMouse?.(event)),
 			invalidate: () => component.invalidate?.(),
 		};
-		inner.set(standIn, component);
+		originals.set(standIn, component);
 		return standIn;
 	};
-	const own = <C extends { lastComponent: Component | undefined }>(context: C): C => ({
+	const withOriginal = <C extends { lastComponent: Component | undefined }>(context: C): C => ({
 		...context,
-		lastComponent: context.lastComponent && inner.get(context.lastComponent),
+		lastComponent: context.lastComponent && originals.get(context.lastComponent),
 	});
 	return {
 		renderShell: renderers.renderShell,
-		renderCall: renderCall && ((args, theme, context) => fromTool(() => outer(renderCall(args, theme, own(context))))),
+		renderCall:
+			renderCall &&
+			((args, theme, context) =>
+				fromTool(tool, "renderCall", () => standInFor(renderCall(args, theme, withOriginal(context))))),
 		renderResult:
 			renderResult &&
-			((result, options, theme, context) => fromTool(() => outer(renderResult(result, options, theme, own(context))))),
+			((result, options, theme, context) =>
+				fromTool(tool, "renderResult", () => standInFor(renderResult(result, options, theme, withOriginal(context))))),
 	} as ToolRenderers;
 }
 
@@ -1034,7 +1039,7 @@ class Painter implements Transcript {
 			native = unwrapCompactRenderers(resolved, base);
 		});
 		const rows = this.grouping;
-		if (rows && native) native = markToolFailures(native);
+		if (rows && native) native = markToolFailures(name, native);
 		const capped = native && this.capped(native);
 		if (!rows) return capped;
 		// With no result renderer, grouping draws the text itself. It must see none, as in the main chat.

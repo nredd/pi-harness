@@ -861,12 +861,6 @@ const brittle = (method: "renderCall" | "renderResult", times: number) => (pi: E
 	});
 };
 
-const blockPlain = (pi: ExtensionAPI) => {
-	pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
-		if (isBlockRowsQuery(query)) query.register("plain", () => true);
-	});
-};
-
 /** Draws `plain` with its own renderers, as compact-tools leaves a `native` tool to do. */
 function nativePlain(): void {
 	const scratch = makeOwnedTempDir("parity-config-");
@@ -907,88 +901,86 @@ it.each(
 	}
 });
 
+/** A `plain` tool whose `method` returns a component that throws in `render` while `broken()`. */
+const fragile = (method: "renderCall" | "renderResult", broken: () => boolean) => (pi: ExtensionAPI) => {
+	const draw = (which: string): Component => ({
+		render: () => {
+			if (which === method && broken()) throw new Error("late boom");
+			return [`plain ${which}`];
+		},
+		invalidate() {},
+	});
+	pi.registerTool({
+		name: "plain",
+		label: "plain",
+		description: "plain",
+		parameters: Type.Object({}),
+		execute: async () => ({ content: [{ type: "text", text: "plain result" }], details: {} }),
+		renderCall: () => draw("renderCall"),
+		renderResult: () => draw("renderResult"),
+	});
+};
+
 /**
  * A component that throws while it renders ends the main chat's frame. The painter's row shows its
  * literal text, and the groups stay.
  */
-it.each(["native", "compact"] as const)(
-	"keeps grouping when a %s tool's component throws while rendering",
-	async (kind) => {
-		if (kind === "native") nativePlain();
-		let broken = false;
-		const fragile = (pi: ExtensionAPI) => {
-			pi.registerTool({
-				name: "plain",
-				label: "plain",
-				description: "plain",
-				parameters: Type.Object({}),
-				execute: async () => ({ content: [{ type: "text", text: "plain result" }], details: {} }),
-				renderCall: () => ({
-					render: () => {
-						if (broken) throw new Error("late boom");
-						return ["plain call"];
-					},
-					invalidate() {},
-				}),
-			});
-		};
-		const scene = await openScene({ after: [fragile] });
-		await scene.run(
-			"go",
-			calls(read("a.txt"), read("b.txt")),
-			// Alone, so that a compact row draws the tool's own component once expanded.
-			calls(fauxText("Prose"), fauxToolCall("plain", {})),
-			turnDone(),
-		);
-		const painter = scene.open();
-		if (kind === "compact") {
-			await scene.expandMain(true);
-			painter.toggleExpanded();
-		}
-		await scene.host.settle();
+it.each(
+	(["native", "compact"] as const).flatMap((kind) =>
+		(["renderCall", "renderResult"] as const).map((method) => [kind, method] as const),
+	),
+)("keeps grouping when a lone %s tool's %s component throws while rendering", async (kind, method) => {
+	if (kind === "native") nativePlain();
+	let broken = false;
+	const scene = await openScene({ after: [fragile(method, () => broken)] });
+	await scene.run(
+		"go",
+		calls(read("a.txt"), read("b.txt")),
+		// Alone, so that a compact row draws the tool's own component once expanded.
+		calls(fauxText("Prose"), fauxToolCall("plain", {})),
+		turnDone(),
+	);
+	const painter = scene.open();
+	if (kind === "compact") {
+		await scene.expandMain(true);
+		painter.toggleExpanded();
+	}
+	await scene.host.settle();
 
-		// Broken only between frames of the host, which would not survive one.
-		broken = true;
-		let main = "";
-		try {
-			scene.painted();
-		} catch (error) {
-			main = (error as Error).message;
-		}
-		painter.invalidate();
-		const painted = text(rows(painter));
-		broken = false;
+	// Broken only between frames of the host, which would not survive one.
+	broken = true;
+	let main = "";
+	try {
+		scene.painted();
+	} catch (error) {
+		main = (error as Error).message;
+	}
+	painter.invalidate();
+	const painted = text(rows(painter));
+	broken = false;
 
-		expect(main).toBe("late boom");
-		expect(painted).toContain("plain {}");
-		expect(painted).toContain(kind === "native" ? "● Read 2 files" : "▾ Read 2 files");
-		expect(painted).not.toContain("Grouped rows are off");
-	},
-);
+	expect(main).toBe("late boom");
+	expect(painted).toContain("plain {}");
+	expect(painted).toContain(kind === "native" ? "● Read 2 files" : "▾ Read 2 files");
+	expect(painted).not.toContain("Grouped rows are off");
+});
 
 /**
- * A run draws a block-row member itself, outside the `try` Pi has around a row's calls. Only the
- * main chat does this: the painter is not told of block-row tools and draws them as compact ones.
+ * An expanded run draws a member's result component itself and falls back to the result's text,
+ * so the main chat survives this one. It never draws a member's call component.
  */
-it.each(
-	(["renderCall", "renderResult"] as const).flatMap((method) =>
-		[1, Number.POSITIVE_INFINITY].map((times) => [method, times] as const),
-	),
-)("survives a block-row member whose %s throws %s times in the main chat", async (method, times) => {
-	const scene = await openScene({ after: [blockPlain, brittle(method, times)] });
+it("paints a result component that throws inside an expanded run as the main chat does", async () => {
+	const scene = await openScene({ after: [fragile("renderResult", () => true)] });
+	const live = scene.open();
+	await scene.run("go", calls(read("a.txt"), fauxToolCall("plain", {}), read("b.txt")), turnDone());
+	const painters = { live, replayed: scene.open() };
 
-	await scene.run("go", ...AROUND_PLAIN);
-	for (const expanded of [false, true]) {
-		await scene.expandMain(expanded);
-		const main = text(scene.painted());
-		expect(main).toMatch(/[●✓] [Rr]ead b\.txt/);
-		// A card that draws a throwing `renderCall` again each frame shows the tool's name for it.
-		const other = method === "renderCall" ? "plain renderResult" : "plain renderCall";
-		expect(main).toContain(other);
-		if (times === 1) continue;
-		expect(main).not.toContain(`plain ${method}`);
-		// Pi's fallbacks: the tool's name for the call, the output text for the result.
-		expect(main).toMatch(method === "renderCall" ? /^plain *$/m : /^plain result *$/m);
+	await expectParity(scene, painters);
+	for (const painter of Object.values(painters)) {
+		painter.toggleExpanded();
+		expect(text(rows(painter))).toContain("plain result");
+		expect(text(rows(painter))).not.toContain("plain renderResult");
+		expect(text(rows(painter))).not.toContain("Grouped rows are off");
 	}
 });
 
