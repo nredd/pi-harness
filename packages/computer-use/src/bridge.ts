@@ -92,6 +92,7 @@ import {
 	type OutlineSearchMatch,
 	outlineNodeLabel,
 	outlineNodePath,
+	PROTECTED_LABEL,
 	rankedTextMatch,
 	renderInteractiveControls,
 	restoreOutline,
@@ -132,6 +133,7 @@ import type {
 	PlatformWaitForResponse,
 } from "./platform/types.ts";
 import {
+	browserSnapshotHasProtection,
 	type DeliveryProvenance,
 	type DesktopRootIdentity,
 	deriveOutputProvenance,
@@ -139,6 +141,7 @@ import {
 	desktopScopeKey,
 	isWithheldVisualReason,
 	PROTECTED_GRAFT_REFUSED_MESSAGE,
+	type RecordedBrowserSnapshot,
 	revocation,
 	StateRevokedError,
 	sameRootIdentityKey,
@@ -146,6 +149,7 @@ import {
 import { scoreWindow, shouldPreferForegroundModalWindow } from "./root-selection.ts";
 import { ResourceScheduler } from "./runtime.ts";
 import {
+	type BrowserCommit,
 	type CurrentCapture,
 	type CurrentTarget,
 	type DeliveryContext,
@@ -1925,17 +1929,88 @@ function browserContextForOperation(): string | undefined {
 	return isBrowserContextId(contextId) ? contextId : undefined;
 }
 
+function isBrowserOperationRevoked(
+	preSnapshot: DeliveryProvenance,
+	baseProvenance: DeliveryProvenance | undefined,
+	ignoreBase = false,
+): boolean {
+	return (
+		!revocation.isAllowed(preSnapshot) ||
+		(!ignoreBase && baseProvenance !== undefined && !revocation.isAllowed(baseProvenance))
+	);
+}
+
+function appendDeliveryProvenance(delivery: DeliveryContext, provenance: DeliveryProvenance): void {
+	if (delivery.provenances.length === 0) {
+		delivery.provenances = [provenance];
+	} else {
+		revocation.assertAllAllowed(delivery.provenances);
+		delivery.provenances.push(provenance);
+	}
+}
+
+function stageBrowserCommit(delivery: DeliveryContext, commit: BrowserCommit): void {
+	delivery.provenances = [commit.provenance];
+	delivery.browserCommit = commit;
+}
+
+function deliveryProvenanceEntries(delivery: DeliveryContext): Array<DeliveryProvenance | undefined> {
+	return [
+		...delivery.provenances,
+		...(delivery.desktopCommit ? [delivery.desktopCommit.provenance] : []),
+		...(delivery.browserCommit ? [delivery.browserCommit.provenance] : []),
+	];
+}
+
+function bindBrowserTargetProvenance(resourceKey: string): DeliveryProvenance {
+	const preSnapshot = revocation.browserProvenance(resourceKey);
+	const delivery = savedStates.operations.getStore()?.delivery;
+	if (delivery) appendDeliveryProvenance(delivery, preSnapshot);
+	return preSnapshot;
+}
+
+async function readAndRecordBrowserSnapshot(
+	contextId: string,
+	resourceKey: string,
+	checkExternalRevoked: () => boolean,
+	missingMessage: string,
+): Promise<{ browser: CdpPageSnapshot; recorded: RecordedBrowserSnapshot }> {
+	if (checkExternalRevoked()) throw new StateRevokedError();
+	const browser = await cdpSnapshotForContext(contextId);
+	const revokedDuringAwait = checkExternalRevoked();
+	if (!browser) {
+		if (revokedDuringAwait) throw new StateRevokedError();
+		throw new Error(missingMessage);
+	}
+	// Record protection before rejecting on an overlapping external revocation so a protected late
+	// snapshot still advances the watermark past that external event.
+	const recorded = revocation.recordBrowserSnapshot(resourceKey, browser);
+	if (revokedDuringAwait) throw new StateRevokedError();
+	return { browser, recorded };
+}
+
 async function withBrowserWrite<T>(contextId: string, work: () => Promise<T>): Promise<T> {
 	const state = operationState();
 	const targetId = contextId.slice(BROWSER_CONTEXT_PREFIX.length);
 	const resourceKey = `cdp:${targetId}`;
 	// A browser state always hydrates with the epoch of the resource it was observed at.
-	const result = await resourceScheduler.write(resourceKey, state.epoch!, async (nextEpoch) => {
-		state.resourceKey = resourceKey;
-		state.epoch = nextEpoch;
-		return await work();
-	});
+	const result = await resourceScheduler.write(
+		resourceKey,
+		state.epoch!,
+		async (nextEpoch) => {
+			state.resourceKey = resourceKey;
+			state.epoch = nextEpoch;
+			return await work();
+		},
+		() => revocation.assertAllowed(state.provenance),
+	);
 	return result.value;
+}
+
+interface BrowserObservationOptions {
+	base?: { stateId: string; outline: SerializedOutline };
+	detail?: ObserveDetail;
+	recorded?: RecordedBrowserSnapshot;
 }
 
 function browserObservationResult(
@@ -1943,21 +2018,17 @@ function browserObservationResult(
 	resourceKey: string,
 	epoch: number,
 	tool: string,
-	base?: { stateId: string; outline: SerializedOutline },
-	detail: ObserveDetail = "compact",
+	options: BrowserObservationOptions = {},
 ): AgentToolResult<BrowserObservationDetails> {
-	const provenance = revocation.browserProvenance(resourceKey, browser.snapshotId);
-	savedStates.set({
-		stateId: browser.snapshotId,
-		resourceKey,
-		epoch,
-		provenance,
-		value: { kind: "browser", snapshot: browser, outline: browser.outline },
-	});
+	const { base, detail = "compact", recorded } = options;
+	const applied = recorded ?? revocation.recordBrowserSnapshot(resourceKey, browser);
+	const provenance = revocation.browserProvenance(resourceKey, browser.snapshotId, applied.generation);
 	const delivery = savedStates.operations.getStore()?.delivery;
-	if (delivery) delivery.provenances = [provenance];
+	if (delivery) stageBrowserCommit(delivery, { resourceKey, epoch, provenance, snapshot: browser });
+	// Never diff a fresh protected snapshot against a base state its protection just revoked.
+	const effectiveBase = applied.revoked ? undefined : base;
 	const currentOutline = restoreOutline(browser.outline);
-	const transition = base ? changesBetween(restoreOutline(base.outline), currentOutline) : undefined;
+	const transition = effectiveBase ? changesBetween(restoreOutline(effectiveBase.outline), currentOutline) : undefined;
 	const useDiff = Boolean(transition && !transition.useFullView);
 	const folded = foldToBudget(currentOutline);
 	const view = useDiff
@@ -1974,14 +2045,16 @@ function browserObservationResult(
 	const authenticationRequired =
 		/\b(?:sign[ -]?in|log[ -]?in)\b/i.test(browser.title) ||
 		/\/(?:login|signin|sign-in)(?:[/?#]|$)/i.test(browser.url) ||
-		browser.targets.some((target) => target.role === "textbox" && /\bpassword\b/i.test(target.name));
+		browser.targets.some(
+			(target) => target.isPassword === true || (target.role === "textbox" && /\bpassword\b/i.test(target.name)),
+		);
 	const warning = authenticationRequired ? ("authentication_required" as const) : undefined;
 	const details: BrowserObservationDetails = {
 		warning,
 		tool,
 		kind: "browser_page",
 		stateId: browser.snapshotId,
-		baseStateId: base?.stateId,
+		baseStateId: effectiveBase?.stateId,
 		view: useDiff ? "diff" : "full",
 		changes: useDiff ? transition?.changes : undefined,
 		root,
@@ -1990,7 +2063,7 @@ function browserObservationResult(
 	};
 	const viewText = view
 		? view.text
-		: `Changes (${transition!.changedNodeCount}, ${base!.stateId} → ${browser.snapshotId}):\n${renderChanges(transition!.changes) || "(no element changes)"}\nUse stateId ${browser.snapshotId} for subsequent actions and queries.`;
+		: `Changes (${transition!.changedNodeCount}, ${effectiveBase!.stateId} → ${browser.snapshotId}):\n${renderChanges(transition!.changes) || "(no element changes)"}\nUse stateId ${browser.snapshotId} for subsequent actions and queries.`;
 	return {
 		content: [
 			{
@@ -2006,13 +2079,24 @@ async function refreshBrowserSnapshot(
 	contextId: string,
 	tool: string,
 	base?: { stateId: string; outline: SerializedOutline },
-): Promise<AgentToolResult<BrowserObservationDetails>> {
-	const browser = await cdpSnapshotForContext(contextId);
-	if (!browser)
-		throw new Error(`Browser root '${contextId}' is no longer available. Call find_roots and observe_ui again.`);
+	options: { expectedWatermark?: DeliveryProvenance; baseRevokedByPoll?: boolean } = {},
+): Promise<{ result: AgentToolResult<BrowserObservationDetails>; protected: boolean }> {
 	// Only called inside `withBrowserWrite`, which has recorded the resource key and the written epoch.
 	const state = operationState();
-	return browserObservationResult(browser, state.resourceKey!, state.epoch!, tool, base);
+	const resourceKey = state.resourceKey!;
+	const baseProvenance = state.provenance;
+	const expectedWatermark = options.expectedWatermark ?? revocation.browserProvenance(resourceKey);
+	const { browser, recorded } = await readAndRecordBrowserSnapshot(
+		contextId,
+		resourceKey,
+		() => isBrowserOperationRevoked(expectedWatermark, baseProvenance, options.baseRevokedByPoll),
+		`Browser root '${contextId}' is no longer available. Call find_roots and observe_ui again.`,
+	);
+	const effectiveBase = options.baseRevokedByPoll ? undefined : base;
+	return {
+		result: browserObservationResult(browser, resourceKey, state.epoch!, tool, { base: effectiveBase, recorded }),
+		protected: recorded.protected || options.baseRevokedByPoll === true,
+	};
 }
 
 function sliceText(
@@ -2067,7 +2151,12 @@ async function performReadText(
 				...current.text.map((item) => item.string),
 				...current.children.flatMap(collect),
 			].filter(Boolean);
-		const value = node === outline.root ? snapshot.text : [...new Set(collect(node))].join("\n");
+		const value =
+			node === outline.root
+				? browserSnapshotHasProtection(snapshot) && snapshot.text
+					? PROTECTED_LABEL
+					: snapshot.text
+				: [...new Set(collect(node))].join("\n");
 		const sliced = sliceText(value, params.offset);
 		const details: ReadTextDetails = { tool: "read_text", ref, ...sliced };
 		return { content: [{ type: "text", text: sliced.text || "(empty text slice)" }], details };
@@ -2444,23 +2533,25 @@ async function performWaitFor(params: WaitForParams, signal?: AbortSignal): Prom
 		const state = operationState();
 		const resourceKey = state.resourceKey!;
 		const baseSnapshot = state.browserSnapshot!;
+		const baseProvenance = state.provenance;
+		const preWaitProvenance = revocation.browserProvenance(resourceKey);
+		const checkRevoked = () => isBrowserOperationRevoked(preWaitProvenance, baseProvenance);
 		conditionScopeNode(restoreOutline(baseSnapshot.outline), condition);
 		const deadline = Date.now() + timeoutMs;
 		const finish = (
 			lastSnapshot: CdpPageSnapshot,
 			lastEpoch: number,
+			recorded: RecordedBrowserSnapshot,
 			found: boolean,
 			timedOut?: boolean,
 		): AgentToolResult<WaitForDetails> => {
-			const provenance = revocation.browserProvenance(resourceKey, lastSnapshot.snapshotId);
-			savedStates.set({
-				stateId: lastSnapshot.snapshotId,
+			const provenance = revocation.browserProvenance(resourceKey, lastSnapshot.snapshotId, recorded.generation);
+			stageBrowserCommit(state.delivery!, {
 				resourceKey,
 				epoch: lastEpoch,
 				provenance,
-				value: { kind: "browser", snapshot: lastSnapshot, outline: lastSnapshot.outline },
+				snapshot: lastSnapshot,
 			});
-			state.delivery!.provenances = [provenance];
 			const successorOutline = restoreOutline(lastSnapshot.outline);
 			const transition = changesBetween(restoreOutline(baseSnapshot.outline), successorOutline);
 			const useDiff = !transition.useFullView;
@@ -2496,19 +2587,29 @@ async function performWaitFor(params: WaitForParams, signal?: AbortSignal): Prom
 				details,
 			};
 		};
-		let snapshot: CdpPageSnapshot | undefined;
+		let snapshot: CdpPageSnapshot;
+		let recorded: RecordedBrowserSnapshot;
 		let epoch: number;
 		do {
-			const scheduled = await resourceScheduler.read(resourceKey, async () => await cdpSnapshotForContext(contextId));
-			snapshot = scheduled.value;
+			const scheduled = await resourceScheduler.read(resourceKey, async () => {
+				const captured = await readAndRecordBrowserSnapshot(
+					contextId,
+					resourceKey,
+					checkRevoked,
+					`Browser root '${contextId}' is no longer available. Call find_roots and observe_ui again.`,
+				);
+				if (captured.recorded.revoked) throw new StateRevokedError();
+				return captured;
+			});
+			snapshot = scheduled.value.browser;
+			recorded = scheduled.value.recorded;
 			epoch = scheduled.epoch;
-			if (!snapshot)
-				throw new Error(`Browser root '${contextId}' is no longer available. Call find_roots and observe_ui again.`);
 			const present = outlineConditionPresent(restoreOutline(snapshot.outline), condition);
-			if (present !== gone) return finish(snapshot, epoch, true);
+			if (present !== gone) return finish(snapshot, epoch, recorded, true);
 			await sleep(200, signal);
 		} while (Date.now() < deadline);
-		return finish(snapshot, epoch, false, true);
+		if (checkRevoked()) throw new StateRevokedError();
+		return finish(snapshot, epoch, recorded, false, true);
 	}
 
 	const state = operationState();
@@ -2626,14 +2727,22 @@ async function performObserve(
 	if (isBrowserContextId(browserContextId)) {
 		const targetId = browserContextId.slice(BROWSER_CONTEXT_PREFIX.length);
 		const resourceKey = `cdp:${targetId}`;
+		const state = operationState();
+		const preSnapshot = bindBrowserTargetProvenance(resourceKey);
 		const scheduled = await resourceScheduler.read(
 			resourceKey,
-			async () => await cdpSnapshotForContext(browserContextId),
+			async () =>
+				await readAndRecordBrowserSnapshot(
+					browserContextId,
+					resourceKey,
+					() => isBrowserOperationRevoked(preSnapshot, state.provenance),
+					`Browser context '${browserContextId}' is no longer available. Call find_roots again.`,
+				),
 		);
-		const browser = scheduled.value;
-		if (!browser)
-			throw new Error(`Browser context '${browserContextId}' is no longer available. Call find_roots again.`);
-		return browserObservationResult(browser, resourceKey, scheduled.epoch, "observe_ui", undefined, params.detail);
+		return browserObservationResult(scheduled.value.browser, resourceKey, scheduled.epoch, "observe_ui", {
+			detail: params.detail,
+			recorded: scheduled.value.recorded,
+		});
 	}
 	const state = operationState();
 	const mode = params.mode ?? "fused";
@@ -2649,12 +2758,7 @@ async function performObserve(
 	// errors cannot fall back to unscoped provenance or escape mid-flight revocation. Keep any
 	// pre-existing `stateId` provenance from direct schema-bypassing callers until a fresh look lands.
 	const targetProvenance = revocation.currentDesktopProvenance(requestedTarget);
-	if (state.delivery!.provenances.length === 0) {
-		state.delivery!.provenances = [targetProvenance];
-	} else {
-		revocation.assertAllAllowed(state.delivery!.provenances);
-		state.delivery!.provenances.push(targetProvenance);
-	}
+	appendDeliveryProvenance(state.delivery!, targetProvenance);
 	const imageMode = normalizeImageMode(image);
 	const resourceKey = desktopResourceKey(requestedTarget);
 	const scheduled = await resourceScheduler.read(resourceKey, async (epoch) => {
@@ -3773,12 +3877,24 @@ async function performBrowserTransaction(
 		return { action, target };
 	});
 	return await withBrowserWrite(contextId, async () => {
+		const state = operationState();
+		const resourceKey = state.resourceKey!;
+		const baseProvenance = state.provenance;
+		let expectedWatermark = revocation.browserProvenance(resourceKey);
+		let baseRevokedByPoll = false;
+		const checkExternalRevoked = () => isBrowserOperationRevoked(expectedWatermark, baseProvenance, baseRevokedByPoll);
+		const ensureActive = () => {
+			if (checkExternalRevoked()) throw new StateRevokedError();
+		};
 		for (const { action, target } of prepared) {
+			ensureActive();
 			let worked = false;
 			if (action.action === "press" || (action.action === "click" && action.ref)) {
 				worked = true;
-				for (let count = 0; count < (action.clickCount ?? 1); count += 1)
+				for (let count = 0; count < (action.clickCount ?? 1); count += 1) {
+					ensureActive();
 					worked = (await cdpClickForContext(contextId, target!.backendNodeId!)) && worked;
+				}
 			} else if (action.action === "click") {
 				worked =
 					(await cdpMouseForContext(
@@ -3820,8 +3936,16 @@ async function performBrowserTransaction(
 			const deadline = Date.now() + condition.timeoutMs;
 			let satisfied = false;
 			do {
-				const snapshot = await cdpSnapshotForContext(contextId);
-				if (!snapshot) throw new Error(`Browser root '${contextId}' is no longer available. Observe it again.`);
+				const { browser: snapshot, recorded } = await readAndRecordBrowserSnapshot(
+					contextId,
+					resourceKey,
+					checkExternalRevoked,
+					`Browser root '${contextId}' is no longer available. Observe it again.`,
+				);
+				if (recorded.revoked) {
+					baseRevokedByPoll = true;
+					expectedWatermark = revocation.browserProvenance(resourceKey, undefined, recorded.generation);
+				}
 				const present = outlineConditionPresent(restoreOutline(snapshot.outline), condition);
 				satisfied = present !== condition.gone;
 				if (!satisfied) await sleep(100, signal);
@@ -3831,7 +3955,8 @@ async function performBrowserTransaction(
 					`The browser action was delivered but its postcondition was not satisfied within ${condition.timeoutMs}ms.`,
 				);
 		}
-		return await refreshBrowserSnapshot(contextId, "act_ui", baseView);
+		return (await refreshBrowserSnapshot(contextId, "act_ui", baseView, { expectedWatermark, baseRevokedByPoll }))
+			.result;
 	});
 }
 
@@ -4510,9 +4635,21 @@ async function performLaunchBrowser(
 	const page = (await listCdpPageContexts())[0];
 	if (!page) throw new Error("Managed browser launched without a CDP page context.");
 	const resourceKey = `cdp:${page.targetId}`;
-	const scheduled = await resourceScheduler.read(resourceKey, async () => await cdpSnapshotForContext(page.contextId));
-	if (!scheduled.value) throw new Error("Managed browser page could not be observed after launch.");
-	const result = browserObservationResult(scheduled.value, resourceKey, scheduled.epoch, "launch_browser");
+	const state = savedStates.operations.getStore();
+	const preSnapshot = bindBrowserTargetProvenance(resourceKey);
+	const scheduled = await resourceScheduler.read(
+		resourceKey,
+		async () =>
+			await readAndRecordBrowserSnapshot(
+				page.contextId,
+				resourceKey,
+				() => isBrowserOperationRevoked(preSnapshot, state?.provenance),
+				"Managed browser page could not be observed after launch.",
+			),
+	);
+	const result = browserObservationResult(scheduled.value.browser, resourceKey, scheduled.epoch, "launch_browser", {
+		recorded: scheduled.value.recorded,
+	});
 	result.details.executable = executable;
 	result.content.push({ type: "text", text: `Managed browser executable: ${JSON.stringify(executable)}.` });
 	return result;
@@ -4532,10 +4669,12 @@ async function performNavigateBrowser(
 	return await withBrowserWrite(contextId, async () => {
 		const ok = await cdpNavigateContext(contextId, url);
 		if (!ok) throw new Error(`Browser context '${contextId}' is no longer available. Observe it again.`);
-		return await refreshBrowserSnapshot(contextId, "navigate_browser", {
-			stateId: baseSnapshot.snapshotId,
-			outline: baseSnapshot.outline,
-		});
+		return (
+			await refreshBrowserSnapshot(contextId, "navigate_browser", {
+				stateId: baseSnapshot.snapshotId,
+				outline: baseSnapshot.outline,
+			})
+		).result;
 	});
 }
 
@@ -4548,10 +4687,11 @@ async function performEvaluateBrowser(params: EvaluateBrowserParams): Promise<Ag
 	return await withBrowserWrite(contextId, async () => {
 		const result = await cdpEvaluateForContext(contextId, expression);
 		if (!result) throw new Error(`Browser context '${contextId}' is no longer available. Observe it again.`);
-		const successor = await refreshBrowserSnapshot(contextId, "evaluate_browser", {
+		const refreshed = await refreshBrowserSnapshot(contextId, "evaluate_browser", {
 			stateId: baseSnapshot.snapshotId,
 			outline: baseSnapshot.outline,
 		});
+		const successor = refreshed.result;
 		const details: EvaluateBrowserDetails = {
 			tool: "evaluate_browser",
 			baseStateId: baseSnapshot.snapshotId,
@@ -4560,8 +4700,12 @@ async function performEvaluateBrowser(params: EvaluateBrowserParams): Promise<Ag
 			changes: successor.details.changes,
 			renderedOutline: successor.details.renderedOutline,
 		};
+		const evalText =
+			browserSnapshotHasProtection(baseSnapshot) || refreshed.protected
+				? JSON.stringify(PROTECTED_LABEL)
+				: JSON.stringify(result.value);
 		return {
-			content: [...successor.content, { type: "text", text: `Evaluation value: ${JSON.stringify(result.value)}` }],
+			content: [...successor.content, { type: "text", text: `Evaluation value: ${evalText}` }],
 			details,
 		};
 	});
@@ -4621,9 +4765,8 @@ function assertKnownRootNotBlocked(tool: string, params: PolicyPreflightParams, 
 
 function finalizeDelivery<T>(tool: string, result: AgentToolResult<T>, delivery: DeliveryContext): AgentToolResult<T> {
 	const commit = delivery.desktopCommit;
-	const outputProvenance = revocation.assertAllAllowed(
-		commit ? [...delivery.provenances, commit.provenance] : delivery.provenances,
-	);
+	const browserCommit = delivery.browserCommit;
+	const outputProvenance = revocation.assertAllAllowed(deliveryProvenanceEntries(delivery));
 	if (commit) {
 		if (commit.expectedLookId !== undefined) {
 			const stale = expandGraftStaleReason(
@@ -4640,15 +4783,21 @@ function finalizeDelivery<T>(tool: string, result: AgentToolResult<T>, delivery:
 		}
 		savedStates.saveDesktop(commit.state, commit.resourceKey, commit.epoch, commit.provenance);
 	}
+	if (browserCommit) {
+		savedStates.saveBrowser(
+			browserCommit.snapshot,
+			browserCommit.resourceKey,
+			browserCommit.epoch,
+			browserCommit.provenance,
+		);
+	}
 	return applyOutputEnvelope(tool, result, outputProvenance);
 }
 
 function finalizeError(tool: string, error: unknown, delivery: DeliveryContext): Error {
 	if (error instanceof StateRevokedError) return error;
 	if (error instanceof ComputerUseError && error.code === "protected_graft_refused") return error;
-	const entries = delivery.desktopCommit
-		? [...delivery.provenances, delivery.desktopCommit.provenance]
-		: delivery.provenances;
+	const entries = deliveryProvenanceEntries(delivery);
 	if (entries.length > 0) {
 		const outputProvenance = revocation.allAllowed(entries) ? deriveOutputProvenance(entries) : undefined;
 		if (!outputProvenance) return new StateRevokedError();

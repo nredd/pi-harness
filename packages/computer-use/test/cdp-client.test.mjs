@@ -980,9 +980,10 @@ describe("snapshots", () => {
 	 * @returns {void}
 	 * @throws {never} Registration only.
 	 */
-	function script(fake, text, nodes) {
+	function script(fake, text, nodes, domRoot = { nodeType: 9, children: [] }) {
 		fake.handle("Runtime.evaluate", () => ({ result: { value: text } }));
 		fake.handle("Accessibility.getFullAXTree", () => ({ nodes }));
+		fake.handle("DOM.getDocument", () => ({ root: domRoot }));
 	}
 
 	/**
@@ -1129,10 +1130,322 @@ describe("snapshots", () => {
 		assert.equal((await cdpSnapshotForContext("browser:fake"))?.text, expected);
 	});
 
-	test("a non-array tree result is treated as empty", async () => {
+	test("a non-array tree result is treated as empty and fails closed as protected", async () => {
 		const fake = await fakeBrowser();
+		fake.handle("Runtime.evaluate", () => ({ result: { value: "secret body" } }));
 		fake.handle("Accessibility.getFullAXTree", () => ({ nodes: "oops" }));
+		fake.handle("DOM.getDocument", () => ({ root: { nodeType: 9, children: [] } }));
 		const snapshot = await cdpSnapshotForContext("browser:fake");
 		assert.deepEqual(snapshot?.targets, []);
+		assert.equal(snapshot?.protected, true);
+		assert.equal(snapshot?.text, "[protected]");
+	});
+
+	test("redacts DOM password and credential autocomplete inputs across shadow roots and iframes", async () => {
+		const fake = await fakeBrowser({ id: "fake", title: "Account", url: "https://example.test/account" });
+		const pwd = {
+			nodeType: 1,
+			localName: "input",
+			backendNodeId: 21,
+			attributes: ["TYPE", " Password ", "value", "hunter2"],
+		};
+		const otp = {
+			nodeType: 1,
+			nodeName: "INPUT",
+			backendNodeId: 22,
+			attributes: ["autocomplete", "section-login one-time-code webauthn"],
+		};
+		const cardMonth = {
+			nodeType: 1,
+			localName: "select",
+			backendNodeId: 23,
+			attributes: ["autocomplete", "billing cc-exp-month"],
+		};
+		const hiddenPwd = {
+			nodeType: 1,
+			localName: "input",
+			attributes: ["type", "password"],
+		};
+		// Without the unmapped hidden input, mapped sensitive inputs and their AX descendants are redacted while Username stays readable.
+		const domRoot = {
+			nodeType: 9,
+			children: [
+				{
+					nodeType: 1,
+					localName: "div",
+					shadowRoots: [{ nodeType: 11, children: [pwd] }],
+					children: [
+						{ nodeType: 1, localName: "iframe", contentDocument: { nodeType: 9, children: [otp, cardMonth] } },
+						{ nodeType: 1, localName: "div", attributes: [123, "bad"] },
+						null,
+					],
+				},
+			],
+		};
+		script(
+			fake,
+			"Visible secret echo hunter2",
+			[
+				ax("1", "RootWebArea", "Account", { childIds: ["2", "3", "4", "5"], backendDOMNodeId: 1 }),
+				ax("2", "textbox", "Secret field", {
+					parentId: "1",
+					backendDOMNodeId: 21,
+					childIds: ["2a"],
+					value: { value: "hunter2" },
+					description: { value: "account password" },
+				}),
+				ax("2a", "StaticText", "hunter2-child", { parentId: "2", childIds: ["2b"] }),
+				ax("2b", "InlineTextBox", "hunter2-inline", { parentId: "2a" }),
+				ax("3", "textbox", "", { parentId: "1", backendDOMNodeId: 22, value: { value: "123456" } }),
+				ax("4", "textbox", "Username", { parentId: "1", backendDOMNodeId: 24, value: { value: "alice" } }),
+				ax("5", "combobox", "Expiry month", {
+					parentId: "1",
+					backendDOMNodeId: 23,
+					childIds: ["5a"],
+					value: { value: "12" },
+				}),
+				ax("5a", "MenuListPopup", "", { parentId: "5", childIds: ["5b"] }),
+				ax("5b", "MenuListOption", "12-secret-option", { parentId: "5a", value: { value: "12" } }),
+			],
+			domRoot,
+		);
+		const snapshot = await cdpSnapshotForContext("browser:fake");
+		assert(snapshot);
+		assert.equal(snapshot.protected, true);
+		assert.equal(snapshot.text, "[protected]");
+		for (const secret of [
+			"hunter2",
+			"hunter2-child",
+			"hunter2-inline",
+			"123456",
+			"account password",
+			"12-secret-option",
+		]) {
+			assert.equal(JSON.stringify(snapshot.outline).includes(secret), false, `leaked ${secret}`);
+		}
+		assert.deepEqual(
+			snapshot.targets.map(({ name, value, isPassword }) => ({ name, value, isPassword })),
+			[
+				{ name: "[protected]", value: undefined, isPassword: true },
+				{ name: "[protected]", value: undefined, isPassword: true },
+				{ name: "Username", value: "alice", isPassword: undefined },
+				{ name: "[protected]", value: undefined, isPassword: true },
+			],
+		);
+
+		// A sensitive DOM input without a finite backendNodeId (missing or JSON overflow 1e309) drops unverified AX nodes.
+		script(
+			fake,
+			"Visible body",
+			[
+				ax("1", "RootWebArea", "Account", { childIds: ["2"], backendDOMNodeId: 1 }),
+				ax("2", "textbox", "Card", { parentId: "1", backendDOMNodeId: 30, value: { value: "4111-secret" } }),
+			],
+			{ nodeType: 9, children: [hiddenPwd] },
+		);
+		const unmapped = await cdpSnapshotForContext("browser:fake");
+		assert(unmapped);
+		assert.equal(unmapped.protected, true);
+		assert.equal(unmapped.text, "[protected]");
+		assert.deepEqual(unmapped.targets, []);
+		assert.equal(JSON.stringify(unmapped.outline).includes("4111-secret"), false);
+
+		fake.handle("DOM.getDocument", (_params, ctx) => {
+			ctx.connection.sendRaw(
+				JSON.stringify({
+					id: ctx.request.id,
+					result: {
+						root: {
+							nodeType: 9,
+							children: [
+								{ nodeType: 1, localName: "input", backendNodeId: "__INF__", attributes: ["type", "password"] },
+							],
+						},
+					},
+				}).replace('"__INF__"', "1e309"),
+			);
+			return NO_REPLY;
+		});
+		const overflowId = await cdpSnapshotForContext("browser:fake");
+		assert(overflowId);
+		assert.equal(overflowId.protected, true);
+		assert.deepEqual(overflowId.targets, []);
+	});
+
+	test("hidden DOM password input absent from AX tree still marks snapshot protected and redacts text", async () => {
+		const fake = await fakeBrowser();
+		script(fake, "Page body with secret", [ax("1", "RootWebArea", "Page", { backendDOMNodeId: 1 })], {
+			nodeType: 9,
+			children: [{ nodeType: 1, localName: "input", backendNodeId: 99, attributes: ["type", "password"] }],
+		});
+		const snapshot = await cdpSnapshotForContext("browser:fake");
+		assert(snapshot);
+		assert.equal(snapshot.protected, true);
+		assert.equal(snapshot.text, "[protected]");
+		assert.deepEqual(snapshot.targets, []);
+	});
+
+	test("detects AX password/protected signals and fails closed when DOM.getDocument errors or omits root", async () => {
+		const fake = await fakeBrowser();
+		script(fake, "Body text", [
+			ax("1", "RootWebArea", "Page", { childIds: ["2", "3", "4", "5", "6", "7"] }),
+			ax("2", "password", "Legacy pwd", { parentId: "1", value: { value: "s1" } }),
+			ax("3", "textbox", "Prop protected", {
+				parentId: "1",
+				backendDOMNodeId: 3,
+				value: { value: "s2" },
+				properties: [{ name: "protected", value: { value: true } }],
+			}),
+			ax("4", "textbox", "Prop inputType", {
+				parentId: "1",
+				backendDOMNodeId: 4,
+				value: { value: "s3" },
+				properties: [{ name: "inputType", value: { value: "password" } }],
+			}),
+			ax("5", "textbox", "Prop autocomplete", {
+				parentId: "1",
+				backendDOMNodeId: 5,
+				value: { value: "s4" },
+				properties: [{ name: "autocomplete", value: { value: "new-password" } }],
+			}),
+			ax("6", "textbox", "Subrole secure", {
+				parentId: "1",
+				backendDOMNodeId: 6,
+				subrole: { value: "AXSecureTextField" },
+				value: { value: "s5" },
+			}),
+			ax("7", "textbox", "Flagged", { parentId: "1", backendDOMNodeId: 7, isPassword: true, value: { value: "s6" } }),
+		]);
+		const axSnapshot = await cdpSnapshotForContext("browser:fake");
+		assert(axSnapshot);
+		assert.equal(axSnapshot.protected, true);
+		assert.equal(axSnapshot.text, "[protected]");
+		for (const secret of ["s1", "s2", "s3", "s4", "s5", "s6"]) {
+			assert.equal(JSON.stringify(axSnapshot.outline).includes(secret), false);
+			assert.equal(JSON.stringify(axSnapshot.targets).includes(secret), false);
+		}
+		assert(axSnapshot.targets.every((target) => target.isPassword === true && target.name === "[protected]"));
+
+		// Missing, array, non-document, truncated, and failing DOM roots all fail closed and drop unverified AX nodes.
+		fake.handle("Runtime.evaluate", () => ({ result: { value: "Unverified body" } }));
+		fake.handle("Accessibility.getFullAXTree", () => ({
+			nodes: [
+				ax("1", "RootWebArea", "Clean", { childIds: ["2"] }),
+				ax("2", "textbox", "Secret", { parentId: "1", backendDOMNodeId: 9, value: { value: "dom-fail-secret" } }),
+			],
+		}));
+		for (const domReply of [
+			() => ({}),
+			() => ({ root: [] }),
+			() => ({ root: { nodeType: 1, localName: "div" } }),
+			() => ({ root: { nodeType: 9 } }),
+			() => ({ root: { nodeType: 9, children: "bad" } }),
+			() => ({ root: { nodeType: 9, childNodeCount: -1, children: [] } }),
+			() => ({ root: { nodeType: 9, childNodeCount: 2, children: [{ nodeType: 1, localName: "div", children: [] }] } }),
+			() => ({ root: { nodeType: 9, children: [{ nodeType: 1, localName: "div", shadowRoots: "bad" }] } }),
+			() => cdpError("DOM unavailable"),
+		]) {
+			fake.handle("DOM.getDocument", domReply);
+			const badDom = await cdpSnapshotForContext("browser:fake");
+			assert.equal(badDom?.protected, true);
+			assert.equal(badDom?.text, "[protected]");
+			assert.deepEqual(badDom?.targets, []);
+			assert.equal(JSON.stringify(badDom?.outline).includes("dom-fail-secret"), false);
+		}
+
+		// Orphan-parent descendant of a sensitive AX node and an unreferenced cyclic sensitive AX node both fail closed.
+		script(fake, "Visible body with secret", [
+			ax("1", "RootWebArea", "Page", { childIds: ["2"] }),
+			ax("2", "combobox", "Expiry", {
+				parentId: "1",
+				backendDOMNodeId: 23,
+				isPassword: true,
+				childIds: ["3"],
+			}),
+			ax("3", "MenuListOption", "12-orphan-secret", {
+				value: { value: "12" },
+				backendDOMNodeId: 24,
+				childIds: ["2", "999"],
+			}),
+		]);
+		const orphanSnap = await cdpSnapshotForContext("browser:fake");
+		assert.equal(orphanSnap?.protected, true);
+		assert.equal(orphanSnap?.text, "[protected]");
+		assert.equal(JSON.stringify(orphanSnap?.outline).includes("12-orphan-secret"), false);
+
+		script(fake, "Cyclic secret body", [
+			ax("1", "RootWebArea", "Page", { childIds: [] }),
+			ax("2", "textbox", "Hidden pwd", { parentId: "1", isPassword: true, value: { value: "cyc-secret" } }),
+		]);
+		const cyclicSnap = await cdpSnapshotForContext("browser:fake");
+		assert.equal(cyclicSnap?.protected, true);
+		assert.equal(cyclicSnap?.text, "[protected]");
+		assert.equal(JSON.stringify(cyclicSnap?.outline).includes("cyc-secret"), false);
+
+		// Non-positive sensitive DOM backendNodeId (0 or -1) is treated as unmapped and drops unverified AX nodes.
+		for (const badId of [0, -1, 1.5]) {
+			script(
+				fake,
+				"Body",
+				[
+					ax("1", "RootWebArea", "Page", { childIds: ["2"] }),
+					ax("2", "textbox", "Card", { parentId: "1", backendDOMNodeId: badId, value: { value: "unmapped-secret" } }),
+				],
+				{
+					nodeType: 9,
+					children: [{ nodeType: 1, localName: "input", backendNodeId: badId, attributes: ["type", "password"] }],
+				},
+			);
+			const unmappedBad = await cdpSnapshotForContext("browser:fake");
+			assert.equal(unmappedBad?.protected, true);
+			assert.deepEqual(unmappedBad?.targets, []);
+			assert.equal(JSON.stringify(unmappedBad?.outline).includes("unmapped-secret"), false);
+		}
+	});
+
+	test("clean inputs without password or sensitive autocomplete stay unredacted", async () => {
+		const fake = await fakeBrowser();
+		script(
+			fake,
+			"Normal visible page",
+			[
+				ax("1", "RootWebArea", "Login", { childIds: ["2", "3", "4"], backendDOMNodeId: 1 }),
+				ax("2", "textbox", "Username", { parentId: "1", backendDOMNodeId: 10, value: { value: "bob" } }),
+				ax("3", "textbox", "Notes", { parentId: "1", backendDOMNodeId: 11, value: { value: "hi" } }),
+				ax("4", "textbox", "Bad prop", {
+					parentId: "1",
+					backendDOMNodeId: 12,
+					properties: [
+						null,
+						{ name: 42, value: { value: true } },
+						{ name: "protected", value: "yes" },
+						{ name: "protected", value: { value: false } },
+					],
+				}),
+			],
+			{
+				nodeType: 9,
+				children: [
+					{
+						nodeType: 1,
+						localName: "input",
+						backendNodeId: 10,
+						attributes: ["type", "text", "autocomplete", "username"],
+					},
+					{ nodeType: 1, localName: "input", backendNodeId: 13, attributes: ["type", 123] },
+					{ nodeType: 1, localName: "input", backendNodeId: 14, childNodeCount: 0 },
+					{ nodeType: 1, localName: "textarea", backendNodeId: 11, attributes: ["autocomplete", "off"] },
+					{ nodeType: 1, localName: "div", attributes: ["type", "password"] },
+					{ nodeType: 1 },
+					{ nodeType: 3, nodeName: "#text" },
+				],
+			},
+		);
+		const snapshot = await cdpSnapshotForContext("browser:fake");
+		assert(snapshot);
+		assert.equal(snapshot.protected, undefined);
+		assert.equal(snapshot.text, "Normal visible page");
+		assert.equal(snapshot.targets[0].value, "bob");
+		assert.equal(snapshot.targets[0].isPassword, undefined);
 	});
 });

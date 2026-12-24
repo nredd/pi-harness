@@ -16,6 +16,8 @@ vi.mock("../src/cdp.ts", async (importOriginal) => {
 
 const { listCdpPageContexts, cdpSnapshotForContext } = await import("../src/cdp.ts");
 const { shutdownComputerUseSession, testing } = await import("../src/bridge.ts");
+const { revocation, StateRevokedError } = await import("../src/revocation.ts");
+const { browserSnapshot } = await import("./support/fake-browser.mjs");
 const FAKE_BROWSER = fileURLToPath(new URL("fixtures/fake-browser.mjs", import.meta.url));
 
 describe.skipIf(process.platform === "win32")("launch_browser observation after start", () => {
@@ -47,5 +49,41 @@ describe.skipIf(process.platform === "win32")("launch_browser observation after 
 			testing.performLaunchBrowser({}),
 			/^Error: Managed browser page could not be observed after launch\.$/,
 		);
+	});
+
+	test("a protected launch snapshot revokes older target state and an overlapped launch fails closed", async () => {
+		const targetId = "launch-rev-1";
+		const contextId = `browser:${targetId}`;
+		const scopeKey = `cdp:${targetId}`;
+		const oldProv = revocation.browserProvenance(scopeKey, "old-launch");
+		vi.mocked(listCdpPageContexts).mockResolvedValueOnce([
+			{ contextId, targetId, title: "Sign in", url: "https://example.test/login" },
+		]);
+		const protectedSnap = {
+			...(await browserSnapshot("launch-prot", [])),
+			targetId,
+			contextId,
+			protected: true as const,
+		};
+		vi.mocked(cdpSnapshotForContext).mockResolvedValueOnce(protectedSnap);
+		const delivery = { provenances: [] };
+		const launched = await testing.runInOperation(() => testing.performLaunchBrowser({}), { delivery });
+		testing.finalizeDelivery("launch_browser", launched, delivery);
+		assert.equal(revocation.isAllowed(oldProv), false);
+		assert.ok(testing.savedState("launch-prot"));
+
+		vi.mocked(listCdpPageContexts).mockResolvedValueOnce([
+			{ contextId, targetId, title: "Home", url: "https://example.test/" },
+		]);
+		vi.mocked(cdpSnapshotForContext).mockImplementationOnce(async () => {
+			revocation.recordProtection(scopeKey);
+			return { ...(await browserSnapshot("launch-stale", [])), targetId, contextId };
+		});
+		const staleDelivery = { provenances: [] };
+		await assert.rejects(
+			testing.runInOperation(() => testing.performLaunchBrowser({}), { delivery: staleDelivery }),
+			StateRevokedError,
+		);
+		assert.equal(testing.savedState("launch-stale"), undefined);
 	});
 });

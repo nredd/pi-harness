@@ -390,10 +390,69 @@ revocation core (`src/revocation.ts`) at a single synchronous delivery boundary 
   `reconstructStateFromBranch`), so pre-revocation branch history cannot be restored after a
   same-process revocation on the same scope.
 
-Scope limits (tracked separately from `#1921`, `#1924`, and `#1925`): this guarantee is
+Scope limits (tracked separately from `#1921`, `#1923`, `#1924`, and `#1925`): this guarantee is
 **in-process only**. It does not provide durable cross-process revocation ledgers or serialized
-shared-store writes (`#1922`) or browser/CDP protection revocation and full browser/error
-provenance (`#1923`).
+shared-store writes (`#1922`).
+
+## Browser/CDP revocation provenance and redaction (`#1923`)
+
+Browser/CDP observations, cached queries, actions, continuations, and errors share `#1921`'s
+`RevocationRegistry` (`kind: "browser"`, `scopeKey: "cdp:<targetId>"`) and final delivery boundary
+with no parallel guard:
+
+- **Detection and redaction (`src/cdp.ts`)**: `cdpSnapshotForContext` runs
+  `DOM.getDocument({ depth: -1, pierce: true })` alongside `Accessibility.getFullAXTree` and
+  `document.body.innerText`:
+  - DOM elements matched by `backendNodeId` (walking `children`, open/closed `shadowRoots`, and
+    same-process `contentDocument` iframes): `<input type="password">` and `autocomplete`
+    credential tokens (`current-password`, `new-password`, `one-time-code`, `cc-number`, `cc-csc`,
+    `cc-exp`, `cc-exp-month`, `cc-exp-year`) on `<input>`, `<textarea>`, and `<select>`.
+  - AX signals on `Accessibility.getFullAXTree` nodes: `isPassword: true`, roles `password`,
+    `password text`, and `axsecuretextfield`, subrole `axsecuretextfield`, AX properties
+    `protected: true`, `inputType: "password"`, and credential `autocomplete` tokens, plus
+    `isProtectedNode` (`unknown`, blank role, and `[protected]` markers).
+  - Sensitive nodes and their AX descendants (such as `StaticText`, `InlineTextBox`,
+    `MenuListPopup`, and `MenuListOption`) are marked `isPassword: true` and redacted to
+    `[protected]` (clearing `description`, `identifier`, `value`, and `text` in `outline`, and
+    setting `name: "[protected]"` with no `value` in `targets`; `authentication_required` still
+    fires on `target.isPassword`). When any sensitive DOM/AX signal, protected node, or
+    incomplete/failed DOM or AX inspection occurs (`DOM.getDocument` error, non-document root
+    without `nodeType === 9`, or a sensitive DOM element lacking a finite `backendNodeId`;
+    `Accessibility.getFullAXTree` error or non-array `nodes`), the snapshot sets `protected: true`
+    and redacts non-empty `snapshot.text` to `[protected]`; when DOM inspection is incomplete or
+    unmapped, unverified AX nodes are also dropped rather than exposed in `outline` or `targets`.
+    `read_text` on the outline root of a protected snapshot also redacts non-empty text to
+    `[protected]`.
+- **Shared revocation and delivery (`src/revocation.ts`, `src/state.ts`, `src/bridge.ts`)**:
+  - `RevocationRegistry.recordBrowserSnapshot` reuses `browserSnapshotHasProtection` (backed by
+    `restoreOutline` and `isProtectedNode`) and advances `cdp:<targetId>` via `recordProtection`,
+    synchronously purging older browser states and derived `@o` pages (including `boundToolError`
+    overflow pages) for that target while leaving other CDP targets and desktop PIDs unaffected.
+  - Every `cdpSnapshotForContext` caller (`observe_ui`, `launch_browser`, `wait_for`, `act_ui`
+    including `expect` polling, `navigate_browser`, and `evaluate_browser`) routes through
+    `readAndRecordBrowserSnapshot`, records protection before rejecting on an overlapping external
+    revocation, skips diffs against a base state revoked by protection, and defers `SavedStates`
+    persistence to `finalizeDelivery` via `delivery.browserCommit`.
+  - `withBrowserWrite` checks `revocation.assertAllowed(state.provenance)` at write admission;
+    `act_ui` rechecks before each action and `clickCount` repetition; `evaluate_browser` redacts
+    `Evaluation value` to `"[protected]"` when the base or successor snapshot is protected.
+  - Browser errors and `boundToolError` overflow pages carry `cdp:<targetId>` provenance through
+    `finalizeError` and fail closed with `StateRevokedError` (without echoing error text or storing
+    `@o` pages) when an explicit provenance entry is missing, malformed, or revoked (pre-binding
+    errors with empty `delivery.provenances` fall back to `unscopedProvenance()`, matching `#1921`,
+    while direct `boundToolError` calls fail closed on missing/revoked provenance). Late reads of
+    copied browser `@o` pages fail closed at `finalizeDelivery`.
+  - Browser revocation watermarks survive same-process `shutdownComputerUseSession` resets.
+- **Honest limits**:
+  - Single-target `DOM.getDocument` does not inspect cross-origin out-of-process iframes (OOPIFs),
+    inert `<template>` contents, or CSS masking (such as `-webkit-text-security: disc`).
+  - Tab `title` and `url` from `/json/list` are not redacted by snapshot redaction.
+  - CDP console piggyback attached to native desktop Chrome observations carries desktop provenance
+    (`desktop-pid:<pid>`) and is not inspected for password fields.
+  - `reconstructStateFromBranch` does not restore browser states from branch history.
+  - Unknown-PID desktop `"global"` revocation remains scoped to desktop and unscoped entries, not
+    unrelated `cdp:<targetId>` browser targets.
+  - Guarantee remains **in-process only**; cross-process durable revocation is tracked in `#1922`.
 
 ## Cross-look node identity narrowing (`#1924`)
 

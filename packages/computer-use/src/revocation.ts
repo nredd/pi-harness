@@ -1,5 +1,13 @@
+import type { CdpPageSnapshot } from "./cdp.ts";
 import { parseVerifiedNodeIdentity, verifiedNodeIdentityKey, verifiedRootInstanceKey } from "./node-identity.ts";
-import { isProtectedNode, type LookResponse, type Outline, type OutlineNode, type OutlineRect } from "./outline.ts";
+import {
+	isProtectedNode,
+	type LookResponse,
+	type Outline,
+	type OutlineNode,
+	type OutlineRect,
+	restoreOutline,
+} from "./outline.ts";
 import type { PlatformName } from "./platform/types.ts";
 
 /**
@@ -40,7 +48,7 @@ export interface DesktopRootTargetEvidence {
  *
  * Extension seams:
  * - `#1922`: hydrate and advance a durable cross-process generation ledger behind `RevocationRegistry`.
- * - `#1923`: record browser/CDP revocation events under `kind: "browser"` and `cdp:<targetId>`.
+ * - `#1923`: browser/CDP revocation events are recorded under `kind: "browser"` and `cdp:<targetId>`.
  */
 export interface DeliveryProvenance {
 	/** Origin class checked against its corresponding watermark. */
@@ -82,6 +90,18 @@ export interface RecordedLook {
 	readonly narrowed: boolean;
 	/** Proven root identity applied to this look, or omitted when revocation remained PID-wide/global. */
 	readonly rootIdentity?: DesktopRootIdentity;
+}
+
+/** Result returned after inspecting a live browser/CDP snapshot for protected content. */
+export interface RecordedBrowserSnapshot {
+	/** Browser scope key (`cdp:<targetId>`) under which the snapshot was classified and (if protected) revoked. */
+	readonly scopeKey: `cdp:${string}`;
+	/** Generation stamped onto this snapshot (`>=` the scope watermark immediately after recording). */
+	readonly generation: number;
+	/** Whether the snapshot carried password/sensitive content, incomplete inspection, or a protected outline node. */
+	readonly protected: boolean;
+	/** Whether this snapshot advanced the revocation watermark for `scopeKey`. */
+	readonly revoked: boolean;
 }
 
 /** Maximum distinct verified protected nodes tracked per scope before falling back to conservative mode. */
@@ -128,7 +148,9 @@ function isDesktopPidScopeKey(scopeKey: string): scopeKey is DesktopPidScopeKey 
 }
 
 function isBrowserScopeKey(scopeKey: string): scopeKey is `cdp:${string}` {
-	return scopeKey.startsWith("cdp:") && scopeKey.slice(4).trim().length > 0;
+	if (!scopeKey.startsWith("cdp:")) return false;
+	const targetId = scopeKey.slice(4);
+	return targetId.length > 0 && targetId.trim() === targetId && !targetId.includes("\0");
 }
 
 function positiveSafeInt(value: unknown): number | undefined {
@@ -238,6 +260,25 @@ export function lookHasProtection(look: LookResponse | undefined): boolean {
 	if (!look?.parsedOutline) return true;
 	if (isWithheldVisualReason(look.window.metadata?.visualWithheldReason)) return true;
 	return look.parsedOutline.nodes.some(isProtectedNode);
+}
+
+/**
+ * Whether a browser/CDP snapshot carries password/sensitive protection, incomplete inspection,
+ * a protected target, or a protected outline node. Reuses `restoreOutline` and `isProtectedNode`.
+ */
+export function browserSnapshotHasProtection(snapshot: CdpPageSnapshot | undefined): boolean {
+	if (!snapshot || !Array.isArray(snapshot.targets) || !snapshot.outline?.root) return true;
+	if (snapshot.protected !== undefined && typeof snapshot.protected !== "boolean") return true;
+	if (snapshot.protected === true) return true;
+	for (let index = 0; index < snapshot.targets.length; index += 1) {
+		const target = snapshot.targets[index];
+		if (!target || typeof target !== "object" || target.isPassword === true) return true;
+	}
+	try {
+		return restoreOutline(snapshot.outline).nodes.some(isProtectedNode);
+	} catch {
+		return true;
+	}
 }
 
 /**
@@ -690,15 +731,37 @@ export class RevocationRegistry {
 		return this.desktopProvenance(scopeKey, this.watermarkFor("desktop", scopeKey), stateId);
 	}
 
-	/** Build browser provenance bound to `resourceKey` (`cdp:<targetId>`) at its current watermark. */
-	browserProvenance(resourceKey: string, stateId?: string): DeliveryProvenance {
+	/**
+	 * Classify a live browser/CDP snapshot immediately on receipt.
+	 * Protected snapshots (sensitive inputs, incomplete DOM/AX inspection, protected targets, or
+	 * protected outline nodes) advance `scopeKey` (`cdp:<targetId>`) via `recordProtection` and
+	 * synchronously purge older browser states and derived `@o` pages before any later staleness refusal.
+	 */
+	recordBrowserSnapshot(scopeKey: string, snapshot: CdpPageSnapshot | undefined): RecordedBrowserSnapshot {
+		if (typeof scopeKey !== "string" || !isBrowserScopeKey(scopeKey)) {
+			throw new TypeError(`Invalid browser revocation scope key: '${scopeKey}'.`);
+		}
+		if (browserSnapshotHasProtection(snapshot)) {
+			const generation = this.recordProtection(scopeKey);
+			return { scopeKey, generation, protected: true, revoked: true };
+		}
+		return {
+			scopeKey,
+			generation: this.watermarkFor("browser", scopeKey),
+			protected: false,
+			revoked: false,
+		};
+	}
+
+	/** Build browser provenance bound to `resourceKey` (`cdp:<targetId>`) at `generation` (or current watermark). */
+	browserProvenance(resourceKey: string, stateId?: string, generation?: number): DeliveryProvenance {
 		if (typeof resourceKey !== "string" || !isBrowserScopeKey(resourceKey)) {
 			throw new TypeError(`Invalid browser revocation scope key: '${resourceKey}'.`);
 		}
-		const generation = this.watermarkFor("browser", resourceKey);
+		const resolvedGeneration = generation ?? this.watermarkFor("browser", resourceKey);
 		return stateId === undefined
-			? { kind: "browser", scopeKey: resourceKey, generation }
-			: { kind: "browser", scopeKey: resourceKey, generation, stateId };
+			? { kind: "browser", scopeKey: resourceKey, generation: resolvedGeneration }
+			: { kind: "browser", scopeKey: resourceKey, generation: resolvedGeneration, stateId };
 	}
 
 	/** Build provenance for outputs with no single root (invalidated only by `"global"` revocations). */

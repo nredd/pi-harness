@@ -55,6 +55,7 @@ async function observePage(onTestFinished, { nodes = PAGE, text = "Hello page" }
 		params.expression.startsWith("document.body") ? { result: { value: page.text } } : { result: { value: 42 } },
 	);
 	cdp.handle("Accessibility.getFullAXTree", () => ({ nodes: page.nodes }));
+	cdp.handle("DOM.getDocument", () => ({ root: { nodeType: 9, children: [] } }));
 	cdp.handle("DOM.resolveNode", (params) => ({ object: { objectId: `object-${params.backendNodeId}` } }));
 	const found = await desktop.call(desktop.bridge.executeFind, { app: "Browser" });
 	const root = found.details.windows.find((window) => window.kind === "browser_page").windowRef;
