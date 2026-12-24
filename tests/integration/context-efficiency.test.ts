@@ -119,6 +119,13 @@ describe("seeded faults", () => {
 			"saved memory is injected again every turn",
 			eachTurn(`readFileSync(process.env.PI_MEMORY_DIR + "/MEMORY.md", "utf8")`),
 		],
+		[
+			"once",
+			"the skills list is repeated",
+			`pi.on("before_agent_start", ({ systemPrompt, systemPromptOptions }: any) => {
+				systemPromptOptions.sections.seed = /<available_skills>[\\s\\S]*?<\\/available_skills>/.exec(systemPrompt)?.[0];
+			});`,
+		],
 		["growth", "a reminder accumulates", `let n = 0;\n${eachTurn(`"Remember this. ".repeat(++n)`)}`],
 		["growth", "only the last idle turn is padded", padResults(mark(`NOTE_${TICKS - 1}`))],
 		["wakes", "workers get a hidden message", eachTurn(`"Remember this."`, `prompt.includes("[[BRIEF_")`)],
