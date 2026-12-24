@@ -26,6 +26,7 @@ fn root(n: usize, frame: Option<Rect>) -> RootSnapshot {
         name: format!("root {n}"),
         app_name: "fixture".into(),
         executable: None,
+        sandbox_aliases: Vec::new(),
         wm_class: None,
         class_candidates: Vec::new(),
         role: "frame".into(),

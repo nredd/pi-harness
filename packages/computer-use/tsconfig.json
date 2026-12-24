@@ -9,7 +9,7 @@
     "noUncheckedIndexedAccess": false,
     "erasableSyntaxOnly": false
   },
-  // Every `tests/` file, its fixtures and support modules pass checkJs. The legacy `test/*.test.mjs` suites
-  // stay untyped until #871 converts them; they import the typed modules under `tests/`.
+  // Every JS/TS file under `tests/` (suites, host tests, fixtures, and support modules) passes checkJs.
+  // The legacy `test/*.test.mjs` suites stay untyped until #871 converts them; they import typed modules from `tests/`.
   "include": ["src", "*.ts", "scripts/make-signing-cert.mjs", "tests/**/*.ts", "tests/**/*.mjs"]
 }

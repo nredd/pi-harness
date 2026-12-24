@@ -87,6 +87,17 @@ verified by `node scripts/setup-helper.mjs --platform wsl-windows` and applied b
 }
 ```
 
+Provisioning via `node scripts/setup-helper.mjs --platform wsl-windows --dest /mnt/c/Example`
+cross-compiles `native/windows/bridge-rs` from WSL2 and checks these prerequisites before
+starting `cargo build`:
+
+- `cargo` (Rust toolchain via [rustup](https://rustup.rs))
+- The `x86_64-pc-windows-gnu` rustup target (`rustup target add x86_64-pc-windows-gnu`)
+- MinGW-w64 cross-compiler at `/usr/bin/x86_64-w64-mingw32-gcc` (for example,
+  `sudo apt install gcc-mingw-w64-x86-64`)
+
+When any prerequisite is missing, `setup-helper.mjs` fails early with actionable install hints.
+
 When `PI_COMPUTER_USE_WSL_HOST=1` is set in the environment, environment variables take
 precedence; setting `PI_COMPUTER_USE_WSL_HOST=0` disables WSL host control for that session.
 User-global `wsl_host` enforces the same interactive-WSL/non-CI gate, canonical path checks,
@@ -123,8 +134,9 @@ reports `reply_lost` and closes the transport; no uncertain action is replayed. 
 closes it, so a new helper cannot silently reuse old observations. Focus transfer checks the target
 against `blockedApps` before restoring or raising it and tries a zero-input `AttachThreadInput`
 handoff before falling back to the guarded `VK_MENU` hint (which still refuses posting `Alt`
-while a blocked app holds foreground, and without a prior restore returns structured `app_blocked`
-without terminating the helper).
+while a blocked app holds foreground; because it runs after an attempted `set_foreground` raise,
+any refusal fails closed as uncertain and terminates the helper without acknowledging the request,
+keeping the WSL lease fenced).
 
 Never steal or age out a lease. Killing the WSL interop proxy does not prove the Windows helper
 stopped. Before manually removing a retained lease, stop all relevant host helpers and verify they
@@ -145,9 +157,7 @@ The native source is `native/windows/bridge-rs/`. This source change is a siblin
 opt-in WSL transport (#981), not a second transport. It does not enable WSL interop,
 install a helper, change accessibility settings or grant privileges. #673 remains release-gating.
 
-- Protocol `6` (from `5`: native root refs are per window instance and `uiaWaitFor` without a look
-  requires `rootRef`; protocol `5` added the admitted `pid` and `windowId` to `uiaReadText` and
-  `uiaWaitFor`. An older helper or client fails the version check) and architecture `1`. Diagnostics advertise
+- Protocol `7` (from `6`: adds explicit `isPassword` protected-node outline signaling; `6` made native root refs per window instance and required `rootRef` on `uiaWaitFor` without a look; `5` added admitted `pid` and `windowId` to `uiaReadText` and `uiaWaitFor`; older helpers or clients fail the version check) and architecture `1`. Diagnostics advertise
   `capabilities: ["fail-closed-live-target-v1"]`. The coordinated WSL client must require this
   capability before accepting a helper; an owner-pinned SHA alone does not make an older executable safe.
   Native Windows diagnostics also advertise `read-only-session-diagnostics-v1` and return `pid`,
@@ -237,9 +247,10 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   have run, and a forced stop can leave key/button state uncertain. The owner must verify the stopped
   process and input/app state before clearing the retained WSL lease.
 
-Native Windows protocol `6` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1`.
+Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
+`read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.
 Before sending `look`, `screenshot`, `focusWindow`, `act`, `actBatch`, or `openBrowserLocation`, a client
-must require both capabilities from the same helper process and attach `args.blockedApps: string[]` with
+must require `fail-closed-live-target-v1` and `effect-time-blocklist-v1` from the same helper process (and WSL hosts also require `read-only-session-diagnostics-v1` via `assertWslHostDiagnostics`) and attach `args.blockedApps: string[]` with
 its effective Windows executable basenames, including mandatory entries. Missing, empty or malformed lists
 refuse physical input. Immediately before each cursor move, key-down or mouse input, the helper checks the
 selected target and foreground owners and, for pointer input, the owner at the point; unreadable or blocked
@@ -322,6 +333,318 @@ target fails with `invalid_args` rather than sending absent coordinates. Browser
 a non-empty `keys` array (`invalid_args`). Both checks run before any batch step is delivered or
 the observation epoch advances. Desktop ref movement is unchanged.
 
+## In-process retained-state revocation
+
+Desktop observation, query, action, and continuation paths enforce an in-process retained-state
+revocation core (`src/revocation.ts`) at a single synchronous delivery boundary after all awaits:
+
+- Live desktop looks are ordered on `desktop-pid:<pid>` (or `"global"` when a target lacks a valid
+  positive integer PID) by `ResourceScheduler`, and protection is recorded immediately on receipt
+  (before target-drift, abort, staleness, or graft refusals run).
+  A protected look includes any node matching `isProtectedNode` (macOS secure fields, Linux
+  `password text`/`unknown`, Windows `isPassword` from protocol `7`, missing/blank roles, or
+  `[protected]` markers), a withheld visual reason (`protected_ax_identity_changed` or
+  `protected_ax_unconfirmed`), or a missing outline.
+- Protection advances a ledger-backed monotone generation and synchronously purges older desktop
+  states from `SavedStates` and derived `@o` output files from `output.ts`. Unrelated PIDs remain
+  readable. Titles, `@e` refs, transient Linux `@w` handles, and heuristic X11 pairing are never
+  treated as identity proof.
+- Same-PID narrowing applies only when `desktopRootIdentity` proves comparable platform
+  window-instance evidence across both the target and the look; otherwise revocation stays PID-wide
+  (`desktop-pid:<pid>`) or `"global"` when the PID is invalid:
+  - **Windows**: requires matching lifetime-nonced `@w<id>` refs (`RefStore::default()`, high 32-bit
+    nonce `1..=0xffffffff` and low 32-bit sequence `>= 1` parsed with `BigInt`; random 32-bit nonce
+    collisions are `~2^-32`), matching positive safe integer `windowId` (HWND), `kind: "window"` on
+    both target and look, `role: "Window"`, and no `instanceUnavailable` flag on the target.
+    Narrowing keys on `hwnd:<windowId>` inside `windows:<nonce-hex>`, so same-HWND reuse within a
+    lifetime revokes older states for that HWND while distinct HWNDs stay readable, and helper
+    restarts with a new nonce revoke every state from prior lifetimes (domains and their per-root
+    maps are folded into the PID-wide watermark past 4 domains).
+  - **macOS**: remains PID-wide. The macOS helper's `windowElement` can fall back to heuristic CG
+    window pairing and echo the caller's `windowRef`/`windowId`, `sheetElements` discards
+    `sheetInventory(of:).complete` (emitting `sheetCount: 0` on failed reads), and sheets observed
+    as standalone roots carry no `parentWindowRef` (CG window IDs alone never establish sheet/parent
+    relationships). Narrowing stays disabled until the macOS helper attests same-epoch non-fallback
+    ref resolution and complete sheet inventory.
+  - **Linux**: remains PID-wide because inventory `@w` handles churn and reset, `windowId` comes
+    from heuristic X11 pairing, `look` omits `busName`/`objectPath`, and AT-SPI object paths are
+    app-controlled without kernel non-reuse proof.
+  - Any proven-root protection event also advances the PID-wide unproven watermark so unidentifiable
+    roots, sheets, and branch-restored states on that PID fail closed, and any unproven/PID-wide
+    protection event revokes all proven-root states on that PID and clears the PID's per-root maps.
+- A protected scoped `expand_ui` graft refuses with `protected_graft_refused` and requires a fresh
+  `observe_ui` look after revoking all unsafe older states and derived `@o` pages on that scope
+  (including copies outside the expanded subtree). A protected scoped reply that is rejected as
+  stale or aborted still revokes unsafe peer states and derived `@o` pages first. Whenever a base
+  state is present and a live capture or scoped graft switches roots, loses comparability, or moves
+  from an unproven base to a proven root, `alignRootIdentity` degrades to PID-wide so protected
+  replies revoke both roots; a clean scoped graft that loses comparability on a narrowed base fails
+  closed with `StateRevokedError`.
+- Success results, errors (including `boundToolError` overflow pages), `@o` reads/stores,
+  desktop `SavedStates` writes, and `outline-store` commits all pass through the final delivery check.
+  Missing, malformed, future, or revoked provenance fails closed. Full-capture persistence is
+  deferred until the final delivery check passes, and cached queries (`search_ui` without OCR
+  escalation, cached `expand_ui`, `inspect_ui`, and `read_text`) never write `SavedStates` or
+  `outline-store`.
+- The revocation registry survives same-process session resets (`shutdownComputerUseSession` and
+  `reconstructStateFromBranch`), so pre-revocation branch history cannot be restored after a
+  same-process revocation on the same scope.
+
+Scope limits (tracked separately from `#1921`, `#1922`, `#1923`, `#1924`, and `#1925`): durable
+desktop and browser protection requires the in-process delivery boundary (`#1921`/`#1923`) and the
+durable ledger/locking protocol (`#1922`) together; neither provides durable protection alone.
+
+## Browser/CDP revocation provenance and redaction (`#1923`)
+
+Browser/CDP observations, cached queries, actions, continuations, and errors share `#1921`'s
+`RevocationRegistry` (`kind: "browser"`, `scopeKey: "cdp:<targetId>"`) and final delivery boundary
+with no parallel guard:
+
+- **Detection and redaction (`src/cdp.ts`)**: `cdpSnapshotForContext` runs
+  `DOM.getDocument({ depth: -1, pierce: true })` alongside `Accessibility.getFullAXTree` and
+  `document.body.innerText`:
+  - DOM elements matched by `backendNodeId` (walking `children`, open/closed `shadowRoots`, and
+    same-process `contentDocument` iframes): `<input type="password">` and `autocomplete`
+    credential tokens (`current-password`, `new-password`, `one-time-code`, `cc-number`, `cc-csc`,
+    `cc-exp`, `cc-exp-month`, `cc-exp-year`) on `<input>`, `<textarea>`, and `<select>`.
+  - AX signals on `Accessibility.getFullAXTree` nodes: `isPassword: true`, roles `password`,
+    `password text`, and `axsecuretextfield`, subrole `axsecuretextfield`, AX properties
+    `protected: true`, `inputType: "password"`, and credential `autocomplete` tokens, plus
+    `isProtectedNode` (`unknown`, blank role, and `[protected]` markers).
+  - Sensitive nodes and their AX descendants (such as `StaticText`, `InlineTextBox`,
+    `MenuListPopup`, and `MenuListOption`) are marked `isPassword: true` and redacted to
+    `[protected]` (clearing `description`, `identifier`, `value`, and `text` in `outline`, and
+    setting `name: "[protected]"` with no `value` in `targets`; `authentication_required` still
+    fires on `target.isPassword`). When any sensitive DOM/AX signal, protected node, or
+    incomplete/failed DOM or AX inspection occurs (`DOM.getDocument` error, non-document root
+    without `nodeType === 9`, truncated `children`/`shadowRoots`/`childNodeCount`, or a sensitive
+    DOM element lacking a positive safe integer `backendNodeId`; `Accessibility.getFullAXTree` error,
+    non-array `nodes`, non-plain-object AX entries/properties, duplicate `nodeId`s, non-array
+    `childIds`, or id-less sensitive nodes with `childIds`), the snapshot sets `protected: true`
+    and redacts non-empty `snapshot.text` to `[protected]`; when DOM inspection is
+    incomplete/unmapped or the AX tree is malformed (`outlineIncomplete: true`), unverified AX nodes
+    are also dropped rather than exposed in `outline` or `targets`. `read_text` on the outline root of a
+    protected snapshot also redacts non-empty text to `[protected]`.
+- **Shared revocation and delivery (`src/revocation.ts`, `src/state.ts`, `src/bridge.ts`)**:
+  - `RevocationRegistry.recordBrowserSnapshot` reuses `browserSnapshotHasProtection` (backed by
+    `restoreOutline` and `isProtectedNode`), binds the returned `RecordedBrowserSnapshot` and
+    `browserProvenance` to the durable `ledgerId` when persistent (`#1922`), and advances
+    `cdp:<targetId>` via `commitProtection`, synchronously purging older browser states and derived
+    `@o` pages (including `boundToolError` overflow pages) for that target while leaving other CDP
+    targets and desktop PIDs unaffected.
+  - Every `cdpSnapshotForContext` caller (`observe_ui`, `launch_browser`, `wait_for`, `act_ui`
+    including `expect` polling, `navigate_browser`, and `evaluate_browser`) routes through
+    `readAndRecordBrowserSnapshot`, records protection before rejecting on an overlapping external
+    revocation, skips diffs against a base state revoked by protection, and defers `SavedStates`
+    persistence to `finalizeDelivery` via `delivery.browserCommit`.
+  - `withBrowserWrite` checks `revocation.assertAllowed(state.provenance)` at write admission;
+    `act_ui` rechecks before each action and `clickCount` repetition; `evaluate_browser` redacts
+    `Evaluation value` to `"[protected]"` when the base or successor snapshot is protected.
+  - Browser errors and `boundToolError` overflow pages carry `cdp:<targetId>` provenance through
+    `finalizeError` and fail closed with `StateRevokedError` (without echoing error text or storing
+    `@o` pages) when an explicit provenance entry is missing, malformed, or revoked (pre-binding
+    errors with empty `delivery.provenances` fall back to `unscopedProvenance()`, matching `#1921`,
+    while direct `boundToolError` calls fail closed on missing/revoked provenance). Late reads of
+    copied browser `@o` pages fail closed at `finalizeDelivery`.
+  - Browser revocation watermarks survive same-process `shutdownComputerUseSession` resets and are
+    persisted in the durable ledger (`#1922`).
+- **Honest limits**:
+  - `DOM.getDocument` walks `templateContent` when present and marks `iframe`/`frame` elements
+    lacking a document `contentDocument` (including cross-origin out-of-process iframes)
+    incomplete/fail-closed; CSS masking (such as `-webkit-text-security: disc`) remains outside
+    DOM inspection.
+  - Tab `title` and `url` from `/json/list` are not redacted by snapshot redaction.
+  - CDP console piggyback attached to native desktop Chrome observations carries desktop provenance
+    (`desktop-pid:<pid>`) and is not inspected for password fields.
+  - `reconstructStateFromBranch` does not restore browser states from branch history.
+  - Unknown-PID desktop `"global"` revocation remains scoped to desktop and unscoped entries, not
+    unrelated `cdp:<targetId>` browser targets.
+
+## Durable revocation ledger and shared-store locking (`#1922`)
+
+Persisted desktop outlines and `RevocationRegistry` share a durable store under
+`<agentDir>/cache/pi-computer-use/`, implemented behind the acyclic `src/revocation-ledger.ts`
+module:
+
+- **Separate monotone ledger**: `revocation-ledger.json` (schema `version: 1`) lives outside
+  `outlines/`, so evicting, deleting, or corrupting outline files never loses revocation
+  watermarks. The ledger stores a random `ledgerId`, monotone `nextGeneration`,
+  `maxDesktopRevoked`, `revokedBefore`, `maxDesktopPidRevoked`, and `rootDomainsByPid` (capped at
+  4 domains per PID before folding into the PID-wide watermark).
+- **Bound outline records**: every outline file in `outlines/` uses schema `version: 1` and binds
+  `{ version, ledgerId, stateId, provenance, outline }`, where `provenance` carries `kind`,
+  `scopeKey`, `generation`, `stateId`, `ledgerId`, and optional proven `rootIdentity` (canonical
+  decimal `hwnd:<pos-int>` when `hwnd:`-prefixed). `loadStoredOutlineWithProvenance` verifies the
+  record against the current ledger under the shared lock and returns the actual persisted
+  provenance rather than resetting generation to `0`. `reconstructStateFromBranch` also checks
+  `provenance.scopeKey` and, for Windows proven-root records, confirms `target.windowId` and
+  `target.nativeWindowRef` match canonical `rootIdentity`.
+- **Cross-process serialization and atomic writes**: `commitLedgerProtection`, `ensureLedger`
+  (first-time initialization), `saveStoredOutline` (ledger check, monotone `(timestamp, sequence)`
+  filename selection, atomic write, and eviction), and `loadStoredOutlineWithProvenance` execute
+  under an exclusive lock file (`store.lock`, published from a unique same-directory `.tmp` file
+  created with `O_CREAT | O_EXCL` at mode `0o600`, `fsync`, `close`, hard-link `linkSync`, and
+  best-effort directory `fsync`, carrying `pid`, truncated 32-hex SHA-256 `hostHash`, `token`, and
+  `createdAt`). Publishing via `linkSync` eliminates empty/truncated `store.lock` and
+  `store.lock.recover` windows under `SIGKILL`, and cleans up the `.tmp` file if descriptor close
+  or linking fails. Ledger and outline writes use unique same-directory `.tmp` files
+  (`O_CREAT | O_EXCL`, mode `0o600`), `fsync`, atomic `rename`, and best-effort directory `fsync`.
+  `isAllowed` reads the atomically replaced ledger directly
+  (rejecting symlinked `storeRootDir()` and rejecting unbound `ledgerId: undefined` whenever a
+  ledger is active), and `onRevoke` purges listeners against a single sweep snapshot without
+  re-entering the lock or re-reading the ledger per entry. `captureCurrentTarget` evaluates base
+  and pre-look provenances against the exact same ledger snapshot that `recordLook` reads, and
+  protection-committing branches inside `recordLook` re-check `priorProvenances` against the
+  pre-increment ledger snapshot inside `store.lock` before committing so a concurrent revocation
+  still throws `StateRevokedError` after durably advancing the ledger.
+- **Dead-owner lock reclamation**: a waiter first pre-checks `store.lock` read-only (valid owner,
+  same `hostHash`, dead PID via `ESRCH`) before exclusively publishing `store.lock.recover` (temp
+  file + `fsync` + `linkSync`, never stealing an existing `store.lock.recover`), then re-reads
+  `store.lock` authoritatively inside `store.lock.recover` before unlinking it. Live-PID locks are never stolen by timeout; unparseable/truncated
+  locks, foreign-host locks, symlinks, and a stuck `store.lock.recover` are never stolen.
+  Acquisition times out after 5 seconds and fails closed.
+- **Newest-only restore and pre-graft handling**: `loadStoredOutlineWithProvenance` inspects only
+  the newest entry matching `OUTLINE_ENTRY_NAME` for `stateId`; if that newest matching entry is
+  non-regular (symlink or directory), corrupt, legacy, or stale, it fails closed instead of
+  falling back to an older copy. `saveStoredOutline` also fails closed (`false`) if `outlines/` is
+  unreadable (`readdirSync` error) or if the newest matching entry for `stateId` is non-regular,
+  even without `expectedLookId`. `reconstructStateFromBranch` keeps only the newest entry per
+  desktop `resourceKey`. Clean scoped `expand_ui` grafts set `saveOutline: true` and
+  compare-and-swap against `expectedLookId` under `store.lock`, so the post-graft outline replaces
+  the pre-graft file on disk (`seq > 999_999` refuses writes cleanly without creating an invisible
+  7-digit filename). `reconstructStateFromBranch` tracks the newest `expand_ui` `lookId` per
+  `stateId` (treating any malformed newest `expand_ui` entry matched by `message.toolName` or
+  `details.tool` with a string `stateId` and missing or non-string `lookId` as a refusal sentinel) and refuses any stored outline whose `lookId`
+  disagrees. Protected `expand_ui` grafts advance the durable ledger and fail closed on restart.
+- **Compatibility and failure semantics**:
+  - Legacy inline branch outlines (`details.outline`) and legacy outline files
+    (`{ stateId, outline }` without `version`, `ledgerId`, and `provenance`) are refused and
+    never restored, and never trigger fallback to older states for the same root.
+  - Missing `revocation-ledger.json` fails closed whenever `outlines/` is unreadable, non-directory
+    (including symlinked), contains any entry matching `OUTLINE_ENTRY_NAME` (regardless of file
+    type), or the running process already observed a ledger for that store directory. Deleting and
+    re-creating the ledger yields a new `ledgerId`, refusing older records and writers.
+  - Corrupt, symlinked, schema-invalid, or rolled-back ledgers (lower `nextGeneration` or lowered
+    per-scope watermarks relative to what the process observed) fail closed on reads, saves,
+    provenance builders, and `isAllowed` without overwriting the corrupt file. If
+    `recordProtection` fails to persist durably (corrupt ledger, lock timeout, or I/O error), it
+    still purges listeners via an invalid sweep view, taints that store directory in the running
+    process, and throws `StateRevokedError`.
+  - Failed `saveStoredOutline` calls clean up their `.tmp` file, keep prior valid entries intact,
+    and return `false`; `finalizeDelivery` turns that refusal into `StateRevokedError` naming
+    `commit.stateId`, and runs `applyOutputEnvelope` before `savedStates.saveDesktop` and
+    `savedStates.saveBrowser` so a concurrent revocation cannot leave a revoked state cached in
+    `SavedStates`.
+
+Honest limits:
+
+- Locking and stale-lock recovery protect cooperating processes sharing the same host, PID
+  namespace, and local POSIX filesystem only. Separate PID namespaces, containers, network
+  filesystems, and non-cooperating same-user processes are not guarded.
+- Directory and file checks verify the leaf store components (`pi-computer-use/`, `outlines/`,
+  `revocation-ledger.json`, outline entries) with `lstatSync` rather than `O_NOFOLLOW` descriptor
+  opens; a symlinked parent `<agentDir>/cache` directory is tolerated if configured for cache
+  redirection.
+- Desktop and browser observations bind to the durable ledger's `ledgerId`; `unscopedProvenance`
+  remains lazy before the first durable ledger is created on a fresh store (avoiding creating a
+  ledger on read-only agent dirs), and once the ledger exists any earlier unbound unscoped records
+  fail closed as revoked.
+- A dead-owner `ESRCH` check cannot prevent a recycled PID from delaying reclamation until manual
+  removal (safe fail-closed). An empty/truncated `store.lock`, foreign-host `store.lock`, or
+  crashed `store.lock.recover` also blocks further durable operations until an operator confirms
+  no helper process is active and removes the stale lock file manually.
+- Native helper cross-look node identity emission remains separate work, so live desktop looks stay
+  conservative.
+
+## Cross-look node identity narrowing (`#1924`)
+
+`src/node-identity.ts` defines the shared, zero-dependency `VerifiedNodeIdentity` contract
+(`source`, `epoch`, `rootInstance`, `token`, `verified: true`). `RevocationRegistry.recordLook`
+reuses `parseVerifiedNodeIdentity`, `verifiedNodeIdentityKey`, and `verifiedRootInstanceKey`;
+`sameVerifiedNodeIdentity` and `hasVerifiedAncestorContinuity` are `#1906`-facing continuity
+helpers exposed on the same module without substituting for revocation (note that
+`hasVerifiedAncestorContinuity` rejects empty chains, unlike `ancestorKeysForNode` on
+`outline.root`):
+
+- `@e` refs, per-look `wireRef` values, titles, identifiers, descriptions, rects, transient Linux
+  `@w` handles, heuristic X11 pairing, and raw D-Bus object paths are never accepted as node
+  identity proof.
+- `RevocationRegistry.recordLook` defaults `allowNarrowing` to `false` (conservative whole-state
+  revocation). Scoped `expand_ui` grafts and overlapping externally revoked captures never narrow.
+- A full non-stale desktop look on a valid PID scope (`desktop-pid:<pid>`, never `"global"`) skips
+  revoking older states only when every protected node in the look matches an already-established
+  `VerifiedNodeIdentity` at or above the current effective scope watermark, with:
+  - complete, confirmed tree (`node.truncated` and `node.unconfirmed` are both falsy) and no
+    protected withheld visual reason (`isWithheldVisualReason`),
+  - one consistent `(source, epoch, rootInstance)` across every identified node in the look and
+    no duplicate `VerifiedNodeIdentity` keys,
+  - unchanged `role`, `subrole`, `isPassword`, positive-area `rect`, and verified ancestor identity
+    chain up to `outline.root`,
+  - no taint from an earlier classification or readable-flip conflict, and no scope disablement
+    from an earlier duplicate identity or mixed `(source, epoch, rootInstance)` look.
+- Missing, malformed, unverified, replaced, moved, reparented, grafted, ambiguous, reused, or
+  conflicting identities retain whole-state conservative revocation. Seeing a previously established
+  protected identity as readable, with a changed classification, or under a different
+  `DesktopRootIdentity` — even alongside an unchanged protected node or in an otherwise clean look —
+  taints that identity permanently for the scope and revokes conservatively PID-wide (omitting
+  `RecordedLook.rootIdentity`). Seeing duplicate `VerifiedNodeIdentity` keys or mixed
+  `(source, epoch, rootInstance)` values on any valid PID scope (`desktop-pid:<pid>`, not `"global"`,
+  not already disabled, with a parsed outline) — clean or protected, regardless of `allowNarrowing`
+  or prior history — disables narrowing permanently for that scope and revokes conservatively
+  PID-wide (omitting `RecordedLook.rootIdentity`). Tracking caps at
+  `MAX_TRACKED_PROTECTED_NODES_PER_SCOPE` (4096) per scope; exceeding the cap also disables
+  narrowing for that scope.
+
+Current native bridge limits (all three remain conservative today):
+
+- **macOS (`native/macos/bridge.swift`)**: `refStore.storeElement` mints monotonic
+  `e<epoch>-<nextId>` refs without `CFEqual` deduplication and emits no `nodeIdentity` on the wire.
+  Live macOS looks therefore still trigger conservative whole-state revocation.
+- **Linux (`native/linux/bridge-rs/src/atspi.rs`, `src/state.rs`)**: emits `linux:<look_id>:@eN`
+  and `identifier: node.accessible.path` (without bus destination or reuse protection), and emits no
+  `nodeIdentity`. D-Bus object paths can be reused by toolkits, so live Linux looks remain
+  conservative.
+- **Windows (`native/windows/bridge-rs/src/main.rs`, `src/uia.rs`)**: tracks UIA `runtime_id`
+  (from `uia.rs` `runtimeId`) helper-internally inside `ElementRecord`, but emits `win:<look_id>:@eN`
+  as `ref`, `identifier` (from `automationId`, blanked when `is_secure`), `description` (from
+  `className`, blanked when `is_secure`), and `subrole` (from `className`, unblanked) with no
+  `runtimeId` or `nodeIdentity` on the wire. Live Windows looks therefore remain conservative until
+  the helper attests non-reused, window-instance-scoped `runtimeId` continuity on the wire.
+
+### Exact-absence identity continuity (`#1906`)
+
+`absenceUnproven` in `src/bridge.ts` reuses `src/node-identity.ts` (`parseVerifiedNodeIdentity`,
+`sameVerifiedNodeIdentity`, `hasVerifiedAncestorContinuity`, `verifiedNodeIdentityKey`, and
+`verifiedRootInstanceKey`) without substituting for retained-state revocation. Both `wait_for` and
+`act_ui` carry the pre-wait base outline and scope node into the successor check:
+
+- An unread marker (`truncated: true`) on a strict ancestor of the scope, or `childrenUnread: true`
+  (parsed with `truncated: false`, or with `truncated` omitted only on backends that do not set
+  `unmarkedNodesUnread`; Linux sets `unmarkedNodesUnread: true`, so omitted `truncated` fails closed
+  there, malformed non-boolean `truncated` or `childrenUnread` values fail closed on every
+  backend, restored outlines strip `childrenUnread`, and `childrenUnread: true` always implies
+  `truncated: true` so revocation and other unread checks stay fail-closed) on an exact `ref`
+  scope, is exempted only when both outlines have unique, single-`(source, epoch, rootInstance)`
+  verified identities, the scope matches uniquely by `sameVerifiedNodeIdentity`, either both nodes
+  are the outline root or the full ancestor chain matches via `hasVerifiedAncestorContinuity`, no
+  node on either the base or successor scope/ancestor chain is protected or unclassified (blocking
+  protected <-> readable flips and protected ancestors), and `dropTextOverProtected` did not strip
+  OCR `text` or redact a `pictureOnly` node inside the checked scope for a `text`/`value` check.
+- Lookalikes (same role, title, `@e` ref, `wireRef`, or structural path without matching verified
+  identity continuity), missing, malformed, unverified, reparented, duplicate, or mixed-root
+  identities, protected or unclassified nodes (or protected <-> readable flips) on the scope or
+  ancestor chain, `truncated` on the scope itself, unread subtree `scopeRef` nodes or descendants,
+  `text`/`value` checks after OCR or `pictureOnly` redaction in the checked scope, and incomplete
+  helper `waitFor` replies remain `inconclusive`. When a base scope carries verified identity that
+  fails to match uniquely in the successor, any unread node anywhere in the successor keeps absence
+  `inconclusive`. Note: `#1906` checks uniqueness within the `(base, successor)` pair only and does
+  not yet query sticky cross-look `#1924` scope disablement or taint from `RevocationRegistry`.
+- Current native helper wire limits: macOS, Linux, and Windows emit neither `nodeIdentity` nor
+  `childrenUnread` today (only `truncated: true` when children or own fields fail to read or a walk
+  is budget-cut), so live looks stay `inconclusive` under unread ancestors or exact scopes until the
+  native helpers emit attested `nodeIdentity` (and, for exact-scope unread children,
+  `childrenUnread: true` with `truncated: false`, or with `truncated` omitted only on macOS/Windows).
+
 ## Input delivery safety contract
 
 These rules apply to every OS and transport. They describe required behavior, not current parity.
@@ -344,7 +667,7 @@ Current implementation:
 | 3, 4: cleanup and partial delivery | Paste restores the previous pasteboard contents only if no newer write intervenes. Drag reserves mouse-up before any input and stamps every pointer event from a monotonic clock when it posts, so the reserved release never predates the down; a failed move or mouse-down allocation posts no unmatched release. No general partial-delivery count guarantee. | The helper attempts to release buttons after interrupted clicks and drags and keys after interrupted chords. Unicode typing sends down/up pairs in a single batch and does not attempt a release after partial insertion. No clipboard handling or general partial-delivery count guarantee. | X11 attempts cleanup newest first and without admission on refusal, failure, panic or shutdown; a panic in one release does not skip the rest. A press with unknown delivery is kept as debt without posting a release for it. Unconfirmed releases are reported in `evidence.unconfirmedReleases` and block further physical input with `input_unsafe`. The same helper can settle known-press debt only after verifying the original X server, session and boot: an input seen up settles, a definitely rejected release can be retried, and a release whose delivery is unknown is never resent. A fresh helper or one without a verified binding requires [manual recovery](#linux-x11-recovery). Core pointer state shows only logical buttons 1 to 5 (after the pointer mapping), so horizontal scroll buttons 6 and 7 are unobservable: their momentary press skips the already-held check, and an owed release of one settles only by a confirmed release post, never by a state query, so one whose delivery is unknown stays owed. A state check and the post after it are separate requests, not atomic: another client can press or release in between. Before each XTEST press, the helper durably records its owed release as delivery-unknown in a private journal, so a later journal write failure cannot strand an acknowledged press. A failed journal update blocks further physical input and keeps the unresolved record for manual recovery. When an action opens the journal, and once more after the preparation of a `focusWindow` or an action's own focus, the helper checks the locked journal's actual destination and that it can stage, sync and rename a file of the maximum journal size. It does not repeat that probe per unit: a press publishes its record, which validates the destination and stages a file itself, and a pointer motion owes no release and does no journal I/O, so typing or dragging costs two publishes per press, not extra probes. Each unit still revalidates the X11 target, point and input state as applicable, and rechecks shutdown and the deadline before posting; the target's atoms are interned once per connection. First-time server-token initialization also waits for the journal check. Every publish or clear revalidates the loaded destination's type, identity and contents immediately before mutation. The lock excludes cooperating helpers; a non-cooperating same-user process can still replace the destination between validation and rename or unlink. This is conservative and cannot predict a later filesystem failure. Owed releases do not wait for another writability probe, and a chord or settlement posts its safely releasable inputs newest-first before persisting the resulting snapshot. Before a graceful exit the helper tries once, for at most 300 ms, to confirm owed releases on a fresh X11 connection, through the same settlement as a later request; if any stay owed it names them on stderr and exits with status 3. The client reads helper stderr (bounded to its last 8,192 bytes), latches status 3 on the `exit` event, before the pipes close, and rechecks it right before writing each physical command. Disposal waits boundedly for stderr to drain so a successor can inherit late journal recovery instructions. A physical command sent while a discarded helper's exit status is unknown waits for it, at most `DISCARDED_EXIT_WAIT_MS` (1,750 ms), and a helper that never exits is refused like status 3. So is a helper that died by a signal, e.g. the SIGKILL backstop, after the client attempted to write a physical command to that same helper, whether or not its reply arrived: it skipped its cleanup and exit report, so held keys and buttons are unknown. A request that cannot be serialized is never written and does not count. The signal death of a helper that only observed does not itself latch a refusal, even after an earlier helper of the session took physical input and exited cleanly; a refusal already latched stays. After status 3 the client refuses every later physical command (`act`/`actBatch` not limited to `ax_only`, `focusWindow`) for the session with `input_unsafe` naming the owed inputs and saying to release them by hand and restart Pi, so a respawned helper never continues past a possibly stuck key; semantic and observation commands still respawn it. Session shutdown waits for the same exit status and surfaces that refusal as a UI warning, also written to stderr on `/quit` or without a UI, since Pi stops the TUI before `session_shutdown` on `/quit`. The next session's client holds every physical write until that disposal settles and inherits the refusal first, so a command sent during the reset never reaches a fresh helper before the old status is known; concurrent resets chain the refusal to the newest client, and each disposal starts its own bounded wait when it begins, so concurrent resets overlap their waits instead of stacking them; a disposal resolves once both its own wait and its predecessor's disposal have settled. A release submitted when that wait ends is marked delivery-unknown first and named so, never resent. A reconnect or XTEST negotiation failure while releases are owed is `input_unsafe` naming them. SIGKILL, OOM, a crash or `panic = "abort"` skip cleanup, not the pre-press journal write. A rejected press is not owed; one whose reply was lost is. A stop after any posted XTEST event, or after an unconfirmed post, is `unknown` with `evidence.deliveredUnits` (confirmed events, owed releases included), `evidence.deliveryUncertain` and the refusal code. `act_ui` runs no later action and says not to replay; a stopped batch stays `unknown` once an earlier step ran. A strict-headless batch whose reply was lost is `unknown` with no step index, an abort during the follow-up observation keeps the stop text and its `unknown` trace on the thrown error, and a matching observed `setText` value never upgrades a stopped transaction to `worked`. A `didnt` refusal after an earlier step, e.g. a semantic step after a physical one, records `stoppedAt` even with no error and keeps the transaction `unknown`; so does an `input_unsafe` or `cancelled` thrown after an earlier step, keeping the checked prefix and stop index. Any stop, an errorless first-step `didnt` included, skips `expect` verification and value upgrades. No clipboard handling. |
 | 5: retry | The bridge still retries `foreground_required` refusals outside strict headless. Result-based keyboard resend (a background `typeText` or `keypress` resent in the foreground after a `didnt` reporting `evidence.postedUnits: 0`) is currently inactive: no backend emits that result. A `typeText` is `worked` only when two successful readbacks differ; otherwise it is `unknown` with `evidence.deliveryUnknown`. An `AXPress` failure other than a dead element or a refused action (e.g. `cannotComplete`) is `unknown` with `ax_delivery_unknown`: no second press, no pointer fallback. A non-web `AXValue` write that fails ambiguously (e.g. `cannotComplete`) is `unknown` with `ax_delivery_unknown` and `evidence.deliveryUnknown`, and is not retried. A non-web accepted `AXValue` write whose readback is stale or failed is `unknown` with `evidence.deliveryUnknown`, never `foreground_required`, so the bridge does not automatically resend it (#1290). Each stops the transaction (#1240, #1241). | Shared fallback; a `didnt` without `evidence.postedUnits: 0` is not resent. | Shared fallback; a `didnt` without `evidence.postedUnits: 0` is not resent. X11 reports `didnt` or an error only when no input was posted or may have been. |
 | 6: strict headless | Prohibits synthesized input, focus and cursor movement; input requiring foreground returns `foreground_required`. | Prohibits raw input and forced focus; raw-input refusal can be `coordinate_blocked`. | Prohibits XTEST and EWMH focus. A physical-only request (a coordinate target, an element action AT-SPI cannot perform semantically, or `focusWindow`) returns `foreground_required` right after request-shape validation, before any look, target or root lookup and before connecting to AT-SPI, so an unknown handle or an unavailable bus never masks it. An element `press`, `click`, `setText` or `typeText` tries AT-SPI first and is refused the same way only when it would fall back. This holds on X11, Wayland and with no graphical session, batch steps included (#1298). |
-| 7: root selection | Enforced by bundle id. | Enforced by executable basename. Unidentified roots are listed as blocked and refused with `app_blocked`. | Enforced by executable basename: the `/proc/<pid>/exe` of the process that owns the root's own AT-SPI bus connection (a unique `:1.N` name), as reported by the bus. A window listed on another connection than its application entry never inherits that entry's identity, and a snapshot never reads a descendant on another connection (it stays `truncated`). X11 `WM_CLASS` (root `metadata.wmClass`) can only add a block. It is attributed only from an unambiguous window pairing: when another window of the same PID ranks equally (e.g. two same-title, same-bounds windows), the root reports no `wmClass`, and every tied window's class becomes a block-only alias, so a blocked sibling refuses the root conservatively (#1300). The app-supplied accessible app name is not used for `blocked_apps` or `browser_use` (#1295). Unidentified roots (unreadable `exe`, unknown PID, a foreign or well-known connection, or a Flatpak app behind the shared `xdg-dbus-proxy` connection) are listed as blocked and refused with `app_blocked`. `read_text` first looks up the exact root that owns the look by the AT-SPI bus name and object path the look retains, not its `@w` inventory handle or X11 window, so observing another app in between does not stale it. The lookup reads only the registry and that root's own application, and refuses the root when it is gone or under another PID (`root_stale`), unidentified, blocked or owned by a changed executable (`app_blocked`). Its X11 pairing ranks against the root's own live AT-SPI name and extents, never the frame or title the look saved, and the X11 listing it pairs from is bounded at 2 s (`metadata.x11Pairing`: `paired`, `ambiguous`, `unpaired`, `absent` or `unavailable`). Only a missing X display (`DISPLAY` unset or empty: no X11 session and no XWayland) is `absent`, confirmed absence of class evidence, and the read proceeds. With an X display, a listing that fails or passes the 2 s bound is `unavailable`: the window's `WM_CLASS` might be blocked, so `read_text` refuses with `inventory_incomplete` rather than treat the missing aliases as a clean policy check, and so does any other or missing status. One X11 listing runs at a time, shared by `listRoots` and `atspiLookRoot`: concurrent requests take turns within the 2 s bound, one absolute deadline per request that is checked again once the request has the slot (a request past it starts no listing) and once the reply is read (a reply read past it is `unavailable`), a listing stuck past it keeps its thread and X11 connection until it returns (x11rb has no per-request deadline), and every request in the meantime waits out the bound and is `unavailable` without starting another, so a stalled X server never accumulates threads. Discovery applies the same rule (#1311): `listRoots` reports each root's `metadata.x11Pairing` from the same bounded listing, and the Linux backend lists a root with any status other than `paired`, `ambiguous`, `unpaired` or `absent` without its `appId`, so `find_roots` shows it blocked and `unidentified`, and `observe_ui` and every action that resolves it refuse it with `app_blocked`. A listing is `unavailable` as a whole, never partial, when it returns an error, passes its deadline, or any X11 request it makes to enumerate, pair or classify windows fails, by a dropped connection or an X11 error (e.g. a window closed mid-listing): the atoms, the active window, the client list, and each window's geometry, position, `_NET_WM_STATE`, `WM_CLASS`, `_NET_WM_PID` and title. So is a `WM_CLASS` the reply did not carry whole (not a `STRING`, or past its 4 KiB read), and a present 32-bit property (the client lists, active window, `_NET_WM_STATE`, `_NET_WM_PID`) of another type or format or not read whole: unread, never absent, so a malformed `_NET_WM_PID` never leaves its window unpaired. The `_NET_CLIENT_LIST` fallback (no `_NET_CLIENT_LIST_STACKING`) fails the same way. Only a successful reply without the property (type `None`) is absence: a window without `WM_CLASS` has no class, and one without `_NET_WM_PID` pairs with no root, so a root with no window of its PID is `unpaired` and admitted on its executable. A filtered `find_roots` lists every app it matched in one `listRoots` request (`pids`) and one X11 listing, so a stalled X server costs it one 2 s wait rather than one per app queued past the 15 s client deadline. That request reads the apps' AT-SPI entries four at a time (`listRoots` unfiltered too), so up to four slow providers overlap: the accumulated latency drops to about one slow read per four apps, not to one read. Roots keep the registry's application order, and every app is read before the reply, so a PID-scoped request with any failed app read (a timeout, or a read that panicked) fails with the first such app's error in that order, never a partial list (#1320). Limit: more than four slow apps still add up, e.g. 40 apps at 1.7 s each pass the 15 s client deadline. A stalled or broken X server on an X display refuses every Linux root until a listing completes. Limits: a whole `WM_CLASS` that is not two NUL-terminated strings attributes no class, titles (ranking only) are read to 4 KiB, and `WM_CLASS` is app-supplied. A tie is `ambiguous` even when no tied window has a class, so an empty alias list never reads as a clean pairing. A lookup that times out in the helper, or gets no reply by the client deadline, is `inventory_incomplete`, never absence; an abort or a helper exit stays a lost reply. A malformed reply (no root object or no valid PID) is an error, not absence (#1300). The `exe` read counts only when the root's connection still reports the same PID after it, which rejects a reused PID only once the bus has dropped the owner's connection (#1294). The read and that recheck run only for roots a PID-scoped request wants, for every root of an unfiltered `listRoots` and for `atspiLookRoot`: a PID-scoped request skips any other app right after its first PID lookup, so unrelated apps cost one lookup each toward its deadline. An interpreter's (`python`, `python3`, `python3.N`, `node`, `nodejs`, `java`, `gjs`, `gjs-console`, `perl`, `ruby`) hosted script or module from `/proc/<pid>/cmdline`, read in the same window before the recheck, is a block-only alias (see [`blocked_apps`](#blocked_apps)). Gap: attribution is by PID, not process instance (#1333). |
+| 7: root selection | Enforced by bundle id. | Enforced by executable basename. Unidentified roots are listed as blocked and refused with `app_blocked`. | Enforced by executable basename: the `/proc/<pid>/exe` of the process that owns the root's own AT-SPI bus connection (a unique `:1.N` name), as reported by the bus. A window listed on another connection than its application entry never inherits that entry's identity, and a snapshot never reads a descendant on another connection (it stays `truncated`). X11 `WM_CLASS` (root `metadata.wmClass`) can only add a block. It is attributed only from an unambiguous window pairing: when another window of the same PID ranks equally (e.g. two same-title, same-bounds windows), the root reports no `wmClass`, and every tied window's class becomes a block-only alias, so a blocked sibling refuses the root conservatively (#1300). The app-supplied accessible app name is not used for `blocked_apps` or `browser_use` (#1295). Unidentified roots (unreadable `exe`, unknown PID, a foreign or well-known connection, a PID namespace mismatch, or a sandbox/proxy host such as `xdg-dbus-proxy`, `bwrap`, `flatpak`, `snap` or `snap-confine`) are listed as blocked and refused with `app_blocked`. `read_text` first looks up the exact root that owns the look by the AT-SPI bus name and object path the look retains, not its `@w` inventory handle or X11 window, so observing another app in between does not stale it. The lookup reads only the registry and that root's own application, and refuses the root when it is gone or under another PID (`root_stale`), unidentified, blocked or owned by a changed executable (`app_blocked`). Its X11 pairing ranks against the root's own live AT-SPI name and extents, never the frame or title the look saved, and the X11 listing it pairs from is bounded at 2 s (`metadata.x11Pairing`: `paired`, `ambiguous`, `unpaired`, `absent` or `unavailable`). Only a missing X display (`DISPLAY` unset or empty: no X11 session and no XWayland) is `absent`, confirmed absence of class evidence, and the read proceeds. With an X display, a listing that fails or passes the 2 s bound is `unavailable`: the window's `WM_CLASS` might be blocked, so `read_text` refuses with `inventory_incomplete` rather than treat the missing aliases as a clean policy check, and so does any other or missing status. One X11 listing runs at a time, shared by `listRoots` and `atspiLookRoot`: concurrent requests take turns within the 2 s bound, one absolute deadline per request that is checked again once the request has the slot (a request past it starts no listing) and once the reply is read (a reply read past it is `unavailable`), a listing stuck past it keeps its thread and X11 connection until it returns (x11rb has no per-request deadline), and every request in the meantime waits out the bound and is `unavailable` without starting another, so a stalled X server never accumulates threads. Discovery applies the same rule (#1311): `listRoots` reports each root's `metadata.x11Pairing` from the same bounded listing, and the Linux backend lists a root with any status other than `paired`, `ambiguous`, `unpaired` or `absent` without its `appId`, so `find_roots` shows it blocked and `unidentified`, and `observe_ui` and every action that resolves it refuse it with `app_blocked`. A listing is `unavailable` as a whole, never partial, when it returns an error, passes its deadline, or any X11 request it makes to enumerate, pair or classify windows fails, by a dropped connection or an X11 error (e.g. a window closed mid-listing): the atoms, the active window, the client list, and each window's geometry, position, `_NET_WM_STATE`, `WM_CLASS`, `_NET_WM_PID` and title. So is a `WM_CLASS` the reply did not carry whole (not a `STRING`, or past its 4 KiB read), and a present 32-bit property (the client lists, active window, `_NET_WM_STATE`, `_NET_WM_PID`) of another type or format or not read whole: unread, never absent, so a malformed `_NET_WM_PID` never leaves its window unpaired. The `_NET_CLIENT_LIST` fallback (no `_NET_CLIENT_LIST_STACKING`) fails the same way. Only a successful reply without the property (type `None`) is absence: a window without `WM_CLASS` has no class, and one without `_NET_WM_PID` pairs with no root, so a root with no window of its PID is `unpaired` and admitted on its executable. A filtered `find_roots` lists every app it matched in one `listRoots` request (`pids`) and one X11 listing, so a stalled X server costs it one 2 s wait rather than one per app queued past the 15 s client deadline. That request reads the apps' AT-SPI entries four at a time (`listRoots` unfiltered too), so up to four slow providers overlap: the accumulated latency drops to about one slow read per four apps, not to one read. Roots keep the registry's application order, and every app is read before the reply, so a PID-scoped request with any failed app read (a timeout, or a read that panicked) fails with the first such app's error in that order, never a partial list (#1320). Limit: more than four slow apps still add up, e.g. 40 apps at 1.7 s each pass the 15 s client deadline. A stalled or broken X server on an X display refuses every Linux root until a listing completes. Limits: a whole `WM_CLASS` that is not two NUL-terminated strings attributes no class, titles (ranking only) are read to 4 KiB, and `WM_CLASS` is app-supplied. A tie is `ambiguous` even when no tied window has a class, so an empty alias list never reads as a clean pairing. A lookup that times out in the helper, or gets no reply by the client deadline, is `inventory_incomplete`, never absence; an abort or a helper exit stays a lost reply. A malformed reply (no root object or no valid PID) is an error, not absence (#1300). When the bus supports `GetConnectionCredentials` `ProcessFD`, `/proc/<pid>` reads are bound to that pidfd by verifying its `/proc/self/fdinfo/<fd>` `Pid:` matches `pid` both before and after reading; a failed verification refuses identity (and drops block aliases) without falling back. Only when `GetConnectionCredentials` is unavailable (`UnknownMethod` / `NotSupported`) or omits `ProcessFD` does the helper fall back to confirming the root's bus PID again after the read (#1294); lookup failures, timeouts, and malformed credentials fail closed without falling back. Before reading target credentials, the helper compares the bus-reported PID of its own unique connection with `getpid()` and refuses identity on mismatch or lookup failure (#1912). These separate checks are not atomic. The reads and checks run only for roots a PID-scoped request wants, for every root of an unfiltered `listRoots` and for `atspiLookRoot`: a PID-scoped request skips any other app right after its initial lookup (`GetConnectionCredentials`, plus `GetConnectionUnixProcessID` when credentials are unavailable or omit `ProcessID`). An interpreter's (`python`, `python3`, `python3.N`, `node`, `nodejs`, `java`, `gjs`, `gjs-console`, `perl`, `ruby`) hosted script or module from `/proc/<pid>/cmdline`, read in the same window before verification, and Flatpak/Snap sandbox aliases (see [`blocked_apps`](#blocked_apps)) are block-only. Residual gaps: `execve()` keeps the same process instance/`ProcessFD`; out-of-scope PIDs skipped before `verify_pidfd` in a PID-scoped listing can still miss a colliding-namespace PID; and without `ProcessFD`, inherited bus FDs, delayed hangup processing, PID reuse before the read, or colliding numeric PIDs across namespaces remain unguarded (#1912). |
 | 9: codes | Uses contract codes where applicable. | Platform-specific codes remain, including the strict-headless divergence above. | X11 pointer admission uses `occluded_target` for a covered point and `coordinate_blocked` for one outside the window. Platform-specific codes remain, including `input_unsafe` and `cancelled`. |
 
 Configuration `blocked_apps` warnings use a UI notification when available and stderr otherwise; shutdown warnings also use stderr on quit because the TUI has already stopped.
@@ -353,7 +676,13 @@ Configuration `blocked_apps` warnings use a UI notification when available and s
 
 On Linux X11, the helper journals key and button release debt in `$HOME/.pi-computer-use-input/release-debt.json`. Helpers sharing a home share one lock even through different `DISPLAY` aliases. A busy lock refuses XTEST actions; a record for another X server instance, login session or boot is neither relabeled nor cleared. A fresh helper refuses any record before connecting to X11: an up observation cannot prove that the previous connection has no press still queued. Stop all helpers sharing the home, release the named inputs by hand on the original desktop and verify they stay up, then remove only `release-debt.json`, never `lock`, before restarting Pi. Keep the same `HOME` across helper restarts. On Linux, it must be absolute, with no `..` or symlink components. Its ancestors must be owned by root or the helper user, and writable shared ancestors must have the sticky bit. A press with unknown delivery also requires manual recovery in the same helper: a new X connection cannot prove that the old one has no press still queued. A definite release rejection stays retryable in the same helper, including its one exit attempt. A rejection of that exit attempt does not restore retry eligibility. If `XDG_SESSION_ID` is unavailable, the current connection can finish its own cleanup, but debt that survives it requires manual recovery. If the desktop binding cannot be read or a journal update fails, the refusal names existing recorded inputs when available and gives manual recovery instructions. Status 3 still latches `input_unsafe` in the client until restart, including the journal recovery instructions when reported. A valid prior record refused on startup or a failed journal update still unresolved at exit also produces status 3, even if nothing is known to be held. Helpers lacking the `release-journal` feature are rejected even when they report protocol 11; replace or rebuild them to get this behavior (#1256). Opening the lock removes `.probe-<pid>-*` and `.stage-<pid>-*` files left in the journal directory by another pid, e.g. after a kill. `focusWindow` also opens an XTEST connection and takes this journal lock, so it refuses, with `input_unsafe` for a record or an unresolved journal problem, and while another helper holds the lock, even though activation posts no input (#1456).
 
-Journal and focus safety are exercised by native unit tests with injected sinks and bindings. A publish hook cancels during journal synchronization and bounds subsequent cleanup publishes without relying on scheduler timing; the helper's exit deadline is tested separately with a paused clock. The Linux x64 package check runs `npm run test:linux-live` and `npm run test:stock-pi-smoke` on Ubuntu using private Xvfb displays. Both launchers retain their scratch directories if they cannot verify process group cleanup. Its native test checks a real XTEST press and release, first root-token initialization and reconnect binding, and restart and focus refusal with a seeded persistent debt record. It does not simulate a crashed helper or a lost X11 acknowledgement.
+Journal and focus safety are verified across three layers (single-slot per-`HOME` serialization only; `#1432` was closed not planned, so per-server debt isolation is not delivered):
+
+- In-process mocks, injected hooks, and socket-pair wire doubles: native unit tests (`RecordingSink`, `SYNC_HOOK`/`PROBE_HOOK`, `ScriptedStdout` on a paused clock, and `x11::wire_tests` over `UnixStream::pair()`) cover drag refusal/deadline/release-outcome logic, uncertain drag and chord presses refusing reconnect even when `is_down` reports up, newest-first settlement retaining remaining debt, `XtestSink::post` error vs disconnect classification (including carrying the failed release state into reconnect), `wrap_open_error` recovery formatting (tested directly, while `wire_tests` asserts `XtestSink::new` returns `Err` on atom-intern disconnect), shutdown bounds, and journal validation/replacement guards. Node/Vitest tests mock child emitters for status-3 latching, bounded stderr draining, signal death after physical writes, and overlapping resets (`test/linux-helper-client.test.mjs`, `tests/linux-helper-signal-death.test.ts`), and check `KILL_GRACE` parity against `main.rs` source text (`tests/linux-kill-grace.test.ts`).
+- Process stand-ins (real `linux-bridge` binary with the dev-only `testing` feature, no X server): `native/linux/bridge-rs/tests/protocol_tests.rs` runs `testingAct` (against `RecordingSink`) and `testingStall` (sleeping in `off_worker`) for saturated shutdown, stalled typing and drag press/motion exits within `KILL_GRACE`, typing (scripted and wall-clock) and drag (scripted) deadlines skipping later units, and same-helper release-first settlement of rejected releases vs refusal of delivery-unknown releases.
+- Live X11 server (`computer-use (linux-x64)` CI runs `npm run test:linux-live` and `npm run test:stock-pi-smoke` on private `Xvfb` displays; both launchers retain scratch directories if process-group cleanup cannot be verified): `live_x11_journal` exercises real XTEST key press/release, first root-token initialization, reconnect binding, and restart/focus refusal with retained debt; `live_x11_drag_and_recovery` exercises real XTEST drag press/motion/release, button-held `unmap_window` + `move_pointer` refusal and drop cleanup, reconnect release-first settlement from hand-seeded post-rejection debt (`ambiguous: false` in memory, `true` on disk), held-down delivery-unknown release refusal without resend (then settlement after manual release), and delivery-unknown press refusal while `Xvfb` reports the key up; and `runRestartedHelperRefusal` verifies the built `linux-bridge` binary refuses `focusWindow` and exits status 3 while leaving `release-debt.json` unchanged byte-for-byte.
+
+Remaining limitations: live `Xvfb` runs do not inject server hangs or dropped X11 acknowledgements inside `Xvfb` itself (those wire faults are exercised over `UnixStream::pair()` in `wire_tests`, and stalls in `RecordingSink`/`testingAct`/`testingStall`); isolated `Xvfb` runs use separate `HOME`s rather than cross-home per-server debt isolation; non-cooperating same-user processes can race destination checks between validation and rename/unlink; and `SIGKILL`, OOM, or `panic = "abort"` skip cleanup and rely on the pre-press journal write and manual recovery.
 
 | Separate transport | Current delivery |
 | --- | --- |
@@ -399,12 +728,20 @@ before walking it, and again after the walk, discarding the result as `root_stal
 detects drift. These are samples, not continuous monitoring. Whenever a live call (desktop access
 check, capture, UIA resolution) fails, the helper samples the instance again before returning, so a
 closed or replaced window reports `root_stale`; `coordinate_blocked` means the instance still matched.
-Looks check the instance before capture, again after waiting for the input lease and after capture,
-and discard elements captured across a replacement. Focusing a saved root rechecks after the lease
-wait, before raising it. Point actions recheck after the lease wait, before delivery. Every ref action
-(semantic pattern, focus for typing, occlusion hit test and coordinate fallback) resolves its UIA
-element through that check: the instance is sampled before acquiring the root, after it and after
-the RuntimeId search, so the element a mutation uses is the one validated.
+Looks check the instance before capture, again after waiting for the input lease, before and after
+baseline capture, before and after every raise and retry in foreground activation (preserving
+post-focus uncertainty instead of collapsing into plain `root_stale` when replacement follows a
+state-changing raise), around each render and UIA extraction, and after capture, discarding
+elements captured across a replacement. Focusing a saved root and opening a browser location
+recheck after the lease wait and across every raise and retry. Point and ref raw-input paths
+(ref click, press, wheel and drag, type, keypress and raw set text, and point click, scroll and
+drag) resample the admitted instance after the final `ElementFromPoint` / `RuntimeId` occlusion hit
+test or point ownership check and directly before every `SetCursorPos` or `SendInput` post,
+refusing replacement while running button and modifier cleanup and preserving uncertainty when
+input or focus has already been posted. Every ref action (semantic pattern, focus for typing,
+occlusion hit test and coordinate fallback) resolves its UIA element through that check: the
+instance is sampled before acquiring the root, after it, after the RuntimeId search, and before
+mutating patterns or `SetFocus`, so the element a mutation uses is the one validated.
 
 Limits of the instance tag:
 - It detects NON-ADVERSARIAL replacement, not authenticity. Any process UIPI lets write the window
@@ -416,14 +753,8 @@ Limits of the instance tag:
   admissions of one window can leave one helper's binding stale, which fails closed with `root_stale`
 - The tag binds the top-level HWND. For a frame-hosted app (e.g. `ApplicationFrameHost.exe`) it binds
   the host window, not the embedded app, so replacing only the hosted content is not detected
-- Checks are samples between steps; a replacement in the instant between the last check and a
-  mutation is not detected. Two known in-call races (#1284):
-  - Capture: after the post-lease check, the capture's baseline render window and explicit focus
-    validate only the HWND (focus may retry after a sleep), so they can raise a same-HWND replacement;
-    a capture whose foreground outcome was uncertain can then report plain `root_stale`
-  - Raw delivery: the final occlusion hit test (`ElementFromPoint` plus RuntimeId ancestry) is not
-    rechecked against a replacement arriving during it, and raw input can follow: ref click, press,
-    wheel and drag, type, keypress and raw set text, and point click, scroll and drag
+- Checks are samples between steps; a replacement in the instant between the final sample and an OS
+  call is not detected
 
 Known blocked desktop roots fail before helper readiness for live operations, including
 `search_ui` OCR and `expand_ui` scoped looks. When `observe_ui` explicitly selects the saved
@@ -456,11 +787,16 @@ are shared across packages.
 
 ## Checks and release
 
-`npm run check` runs the deterministic package checks, including the same JS/TS runtime suite on Node
-and Bun. `npm run test:bun` writes independent Istanbul reports in `coverage/bun/`; the Node
-primary and separate async report retain their own paths and thresholds. The Bun run does not apply
-Vitest coverage thresholds; accounting enforces zero uncovered lines, functions, branches and
-statements over the complete primary inventory on macOS and Linux instead (#645).
+`npm run check` runs the deterministic JS/TS suites on Node (`coverage/primary/`), the async
+verification suite on Node (`coverage/async/`), and the same runtime suite on Bun
+(`coverage/bun/`). Neither Node nor Bun applies Vitest `coverage.thresholds`;
+[repository coverage accounting](../../scripts/coverage.py) ([docs/coverage.md](../../docs/coverage.md))
+enforces zero misses across the full `computer-use` JS/TS inventory (`src/` non-declaration files
+and `scripts/*.mjs`, including `src/platform/macos/helper-build.mjs` and
+`scripts/swift-coverage.mjs`), `tests/fixtures/check-async.mjs`, and the Python fixtures
+(#645, #1274, #1915). Under WSL2, Node and Bun report `process.platform === "linux"`, so local runs
+account as `linux-<arch>` rather than a separate WSL2 or Windows receipt; opt-in `test:wslg-smoke`
+and `test:wsl-windows-smoke` stay outside deterministic coverage accounting.
 Vitest reports native and live suites off their platform or opt-in as skipped. Never run
 `test/macos-helper-live.test.mjs` on an occupied desktop: it manipulates fixture windows, apps, and the clipboard. It
 starts the helper executable as a directly owned child on a private `cu-owned-*` socket, restarts that child, and stops it and removes its socket in teardown; it never stops the shared daemon. Direct launch attributes permissions to the caller, so the launching terminal needs Accessibility and Screen Recording grants.
@@ -469,14 +805,21 @@ starts the helper executable as a directly owned child on a private `cu-owned-*`
 `npm run coverage:rust` needs Rust `1.97.1` with `llvm-tools-preview` and `cargo-llvm-cov` `0.9.1`, with
 that rustup toolchain first on `PATH` (never a Homebrew `rustc` sysroot). The producer hashes
 `Cargo.toml`, `Cargo.lock` and every file recursively under `src/` and `tests/`, including nested
-fixture sources. Directory entries are not file inputs; linked/special inputs fail explicitly rather
-than escape the crate or disappear from metadata. This inventory does not select or exclude LLVM regions:
+fixture sources. Directory entries are not file inputs; linked/special inputs (including `Cargo.toml`,
+`Cargo.lock`, `src/`, and `tests/`) fail explicitly rather than escape the crate or disappear from
+metadata. This inventory does not select or exclude LLVM regions:
 
 ```sh
 rustup toolchain install 1.97.1 --profile minimal --component llvm-tools-preview
 cargo +1.97.1 install cargo-llvm-cov --version 0.9.1 --locked
 export PATH="$(dirname "$(rustup which --toolchain 1.97.1 cargo)"):$PATH"
 ```
+
+Before running, `rust-coverage.mjs` clears any stale `coverage.json` and `metadata.json` from
+`--output` and publishes both only after validation succeeds. Windows Rust coverage is excluded
+from CI and accounting (see
+[docs/coverage.md](../../docs/coverage.md#windows-rust-producer-exclusion-and-historical-lcov-reconciliation-1919));
+`--crate windows` remains opt-in for manual native Windows hosts only and refuses non-`win32` hosts.
 
 The Linux Rust integration suite tests X11 root enrichment with synthetic snapshots: it checks
 process ID filtering, title and geometry ranking, one-to-one window assignment, and propagation of
@@ -570,7 +913,7 @@ workflow does not invoke this command or import a signing identity.
 `scripts/make-signing-cert.mjs` owns directory/config creation, OpenSSL arguments, failure
 propagation and successful cleanup. Tests inject every external command and use disposable
 files, never a real identity, Keychain, trust operation or credential prompt. Istanbul measures
-only that Node code with L/F/B/S zero thresholds. The Makefile target replaces the shell compatibility launcher; the Bash `read -r -s` password fragment are explicitly **unmeasured shell**, not covered Node
+that JS code on Node and Bun, enforced at zero misses by repository coverage accounting. The Makefile target replaces the shell compatibility launcher; the Bash `read -r -s` password fragment are explicitly **unmeasured shell**, not covered Node
 logic. The latter preserves Bash's terminal editing, whitespace, EOF and interrupt semantics
 without a new password-input dependency. Remaining shell work belongs to #695.
 
@@ -681,8 +1024,7 @@ text with its `execution` trace. The result is also:
   explicit boolean `false` and the focused, main and onscreen bonuses only for an explicit boolean `true` (a menu's
   stamped focus and a sheet's inherited focus count), `find_roots` orders a root by focus only when it is an explicit
   `true`, and a modal takes over the target only when it is explicitly onscreen, not explicitly minimized and in front
-  by explicit focus or z-order. An unknown minimized state alone never costs such a modal the takeover. Windows listings carry no completeness information, so an empty listing from
-  them is still read as closure.
+  by explicit focus or z-order. An unknown minimized state alone never costs such a modal the takeover. Every Windows `listRoots` reply likewise carries `complete`, and the Windows TS client applies the same partial-listing and `authoritative` `inventory_incomplete` rules as macOS.
 
 ### Ref lifecycle
 
@@ -1137,7 +1479,7 @@ Browser pages are roots, not a second agent-facing context hierarchy. `launch_br
 
 The macOS socket server and Windows line protocol accept multiple in-flight requests and correlate responses by request id. macOS protects shared AX ref/look stores and the root-event sequence; Windows uses a fixed worker pool and initializes UIA per worker thread. Both platforms keep eight immutable native look records and serialize global synthesized input. Target focus, bounded occlusion preflight, and event delivery share that same critical section; another worker cannot change the foreground between validation and delivery. UIA-only Windows batches do not acquire the global input lock, while any batch that may fall back to pointer or keyboard delivery holds it for the complete transaction. Further event-delivery and occlusion details live in the [macOS implementation reference](../reference/platforms/macos/implementation.mdx) and [Windows bridge reference](../reference/platforms/windows.mdx).
 
-The Linux helper is a local JSON-lines child process with correlated concurrent requests. It snapshots roots over AT-SPI2 and attempts semantic `Action`/`EditableText` delivery first. Each AT-SPI2 D-Bus request has a two-second deadline, and each snapshot one 10 s deadline across its scope and ancestry checks, traversal and final validation: past it the look or `wait_for` fails with `timeout`, never a partial tree whose validation did not run (#1349). The 10 s starts when the helper begins the snapshot, not when the request was sent, so time a request waits for a busy helper is extra; and a `wait_for` may start a poll just before its own polling deadline, so its last poll can end up to 10 s after that deadline. The helper validates numeric AT-SPI `GetRole` IDs. It treats password, invalid, unknown, extended, unrecognized and unavailable roles as secure and suppresses their accessible names, descriptions and text. A readable role whose `GetRoleName` contradicts it (`unknown`, `invalid` or `password text`, any case) is treated the same way, and text content is read only when the role name is also nonblank: an explicit `read_text` refuses a blank or failed role name, and a snapshot leaves that node's text empty and `truncated`. Snapshot and explicit text reads check the live numeric role and role name before `GetText` and discard the reply if either changes or cannot be confirmed afterward. Root discovery likewise rechecks each application and window role after reading its names and redacts them unless the same readable role is confirmed. These are separate calls: the recheck narrows the race but cannot catch a role that changes and switches back between checks. A protected node protects its subtree (#1233): a snapshot never reads the children of a node it protected (a password, unclassified or unavailable role, or a contradicting role name) or of a node whose `GetRoleName` is blank or fails, and marks that node `truncated` when it has any. A snapshot reads a child only while the node that listed it still reports the readable role it was read with and the child's live `Parent` is the listing node; otherwise the child is unread (an inconsistent `GetChildren` edge is never an alternate route) and the listing node is `truncated`. A `Parent` read that fails, times out or returns `UnknownProperty` does not confirm the edge. See the [security boundaries](#security-boundaries) for the protocol-11 upgrade caveat. Before returning, the snapshot also re-reads every node's live `Parent` once and drops a node that moved away from its listing node, or whose `Parent` can no longer be read, with its subtree, marking the listing node `truncated`. Before returning, a snapshot re-reads every node whose children it read, once each, and a node whose role or role name changed meanwhile is redacted to `[protected]`, `truncated`, and its whole subtree dropped. A scoped look and a scoped `wait_for` refuse with `secure_text_unreadable` unless their scope node itself, a scope at the root included, has a readable numeric role and a nonblank, non-contradicting role name (a protected scope refuses instead of returning a redacted node; an unscoped look still redacts). Before and again after reading, a scoped look, a scoped `wait_for` and an explicit `read_text` also follow the live AT-SPI `Parent` links from their start node up to the look's root, at most 256 links, and refuse with `secure_text_unreadable` unless every node reached on the way, the root included, is on the root's bus connection with a readable numeric role and a nonblank, non-contradicting role name; a result read meanwhile is discarded. A `GetRole`, `GetRoleName` or `Parent` read of the scope or an ancestor that fails or times out refuses with its own error. Observations can return partial trees. The helper marks a node `truncated` when one of its interface, name, description or text reads timed out, when its role is unclassified or unavailable (a password role is secure but not unread), when a readable role's `GetRoleName` is blank or fails (`wait_for` matches role names, so a blank one cannot prove absence; a contradicting one redacts, see above), when a child is on another bus connection than the root (never read), when a protected node, or one whose role name is blank or failed, has children (never read), when a child's `GetChildren` edge could not be confirmed or the node turned protected during the snapshot (see above), when its live role could not be reconfirmed after a read, when `GetChildren` failed, or when the node or depth bound skipped one of its children. Other field errors still default to empty without the mark, and a failed geometry read never marks a node. The bridge reads a Linux node sent without the marker as `truncated` too. `wait_for` with `gone` cannot confirm absence from incomplete data. A PID-scoped root listing that times out fails instead of returning an empty inventory, so it never proves a window closed. A semantic action timeout means delivery is indeterminate: the helper does not fall back to physical input or retry, and the transaction stops at that step with outcome `unknown` and `stoppedAt`, whether the helper returned the step (a batch) or rejected a single `act` with code `timeout`. Later actions do not run, the completed prefix is kept, and a later postcondition, observed value or closed root does not change that outcome. `act_ui` names the timed-out action and says not to replay the transaction, and the returned state's note marks the region `acted here; delivery unknown (action N timed out)` for every later call on that state. On X11, EWMH enriches root identity/focus, XComposite (with `GetImage` fallback) supplies PNG capture, and non-headless policies may use serialized XTEST physical input. Strict headless/background policy blocks XTEST and focus. Wayland diagnostics only reads portal version and capability properties; no portal session, capture, or input path is implemented. The [Linux support guide](../how-to-guides/linux.mdx) lists the exact capability matrix.
+The Linux helper is a local JSON-lines child process with correlated concurrent requests. It snapshots roots over AT-SPI2 and attempts semantic `Action`/`EditableText` delivery first. Each AT-SPI2 D-Bus request has a two-second deadline, and each snapshot one 10 s deadline across its scope and ancestry checks, traversal and final validation: past it the look or `wait_for` fails with `timeout`, never a partial tree whose validation did not run (#1349). The 10 s starts when the helper begins the snapshot, not when the request was sent, so time a request waits for a busy helper is extra; and a `wait_for` may start a poll just before its own polling deadline, so its last poll can end up to 10 s after that deadline. The helper validates numeric AT-SPI `GetRole` IDs. It treats password, invalid, unknown, extended, unrecognized and unavailable roles as secure and suppresses their accessible names, descriptions and text. A readable role whose `GetRoleName` contradicts it (`unknown`, `invalid` or `password text`, any case) is treated the same way, and text content is read only when the role name is also nonblank: an explicit `read_text` refuses a blank or failed role name, and a snapshot leaves that node's text empty and `truncated`. Snapshot and explicit text reads check the live numeric role and role name before `GetText` and discard the reply if either changes or cannot be confirmed afterward. Root discovery likewise rechecks each application and window role after reading its names and redacts them unless the same readable role is confirmed. These are separate calls: the recheck narrows the race but cannot catch a role that changes and switches back between checks. A protected node protects its subtree (#1233): a snapshot never reads the children of a node it protected (a password, unclassified or unavailable role, or a contradicting role name) or of a node whose `GetRoleName` is blank or fails, and marks that node `truncated` when it has any. A snapshot reads a child only while the node that listed it still reports both the numeric role and role name it was read with and the child's live `Parent` is the listing node; otherwise the child is unread (an inconsistent `GetChildren` edge is never an alternate route) (#1233, #1377, #1913). If the listing parent fails that role check, it is marked turned permanently for the snapshot so remaining queued descendants under it are skipped without reading; if only the child's live `Parent` disagrees or cannot be read (failed, timed out or `UnknownProperty`), only the edge is unread and the listing node is `truncated`. See the [security boundaries](#security-boundaries) for the protocol-11 upgrade caveat and non-atomic limits. Non-`TEXT` nodes with a nonblank readable role name recheck both role fields too (blank role names keep the numeric-only check, leaving text empty and `truncated`). Each nonblank readable node rechecks both role fields after `GetChildren` and `GetExtents`, and each child's immediate listing parent is rechecked with both role fields after reading the child's metadata, text, children and bounds. Before returning, bounded final validation re-reads surviving containers in BFS order, re-reads every surviving node's live `Parent` once (dropping any node that moved away from its listing node, or whose `Parent` can no longer be read, with its subtree and marking the listing node `truncated`), and re-reads surviving containers again in reverse order; any container whose role or role name changed, turned protected, failed or timed out is redacted to `[protected]`, `truncated`, and its whole subtree dropped. All checks stay inside the single 10 s snapshot deadline with no retry loop. A scoped look and a scoped `wait_for` refuse with `secure_text_unreadable` unless their scope node itself, a scope at the root included, has a readable numeric role and a nonblank, non-contradicting role name (a protected scope refuses instead of returning a redacted node; an unscoped look still redacts). Before and again after reading, a scoped look, a scoped `wait_for` and an explicit `read_text` also follow the live AT-SPI `Parent` links from their start node up to the look's root, at most 256 links, and refuse with `secure_text_unreadable` unless every node reached on the way, the root included, is on the root's bus connection with a readable numeric role and a nonblank, non-contradicting role name; for scoped snapshots, the exact `(node, role_id, role_name)` chain must match before and after, and `snapshot_within` also refuses if the scope node itself turned protected or changed role during traversal or final validation even if it reverted before the trailing check. A `GetRole`, `GetRoleName` or `Parent` read of the scope or an ancestor that fails or times out in the before or after ancestry check refuses with its own error (a transient role-read failure on the scope inside traversal or final validation that recovers before the trailing check still fails closed with `secure_text_unreadable`). Observations can return partial trees. The helper marks a node `truncated` when one of its interface, name, description or text reads timed out, when its role is unclassified or unavailable (a password role is secure but not unread), when a readable role's `GetRoleName` is blank or fails (`wait_for` matches role names, so a blank one cannot prove absence; a contradicting one redacts, see above), when a child is on another bus connection than the root (never read), when a protected node, or one whose role name is blank or failed, has children (never read), when a child's `GetChildren` edge could not be confirmed or the node turned protected during the snapshot (see above), when its live role could not be reconfirmed after a read, when `GetChildren` failed, or when the node or depth bound skipped one of its children. Other field errors still default to empty without the mark, and a failed geometry read never marks a node. The bridge reads a Linux node sent without the marker as `truncated` too. `wait_for` with `gone` cannot confirm absence from incomplete data. A PID-scoped root listing that times out fails instead of returning an empty inventory, so it never proves a window closed. A semantic action timeout means delivery is indeterminate: the helper does not fall back to physical input or retry, and the transaction stops at that step with outcome `unknown` and `stoppedAt`, whether the helper returned the step (a batch) or rejected a single `act` with code `timeout`. Later actions do not run, the completed prefix is kept, and a later postcondition, observed value or closed root does not change that outcome. `act_ui` names the timed-out action and says not to replay the transaction, and the returned state's note marks the region `acted here; delivery unknown (action N timed out)` for every later call on that state. On X11, EWMH enriches root identity/focus, XComposite (with `GetImage` fallback) supplies PNG capture, and non-headless policies may use serialized XTEST physical input. Strict headless/background policy blocks XTEST and focus. Wayland diagnostics only reads portal version and capability properties; no portal session, capture, or input path is implemented. The [Linux support guide](../how-to-guides/linux.mdx) lists the exact capability matrix.
 
 Windows UIA extraction is bounded. When the native limit omits descendants, the nearest retained ancestors are marked `truncated`; `expand_ui` performs a scoped look and the helper carries forward the untouched refs into the new immutable look record. Windows root deltas combine an event journal with authoritative before/after snapshots. `SetWinEventHook` accelerates settling and retains short-lived root transitions, while snapshots remain the source of truth for persistent state.
 
@@ -1345,12 +1687,12 @@ scripts/build-native.mjs         macOS helper build script
 scripts/setup-helper.mjs         macOS helper install script
 test/*.test.mjs                  Vitest suites not yet moved to tests/ (#871), e.g. invariants
 tests/*.test.ts                  Vitest suites, typechecked
-tests/fixtures/, tests/support/  Shared fixtures and fakes (JSDoc-typed `.mjs`), typechecked
+tests/fixtures/, tests/support/  Shared fixtures and fakes (typechecked JS/TS; Python/Swift live fixtures)
 scripts/                         Native builds, setup, signing and coverage
 scripts/pi-cubench-agent.mjs     Cubench gateway adapter using registered Pi tools
 ```
 
-`npm run typecheck` covers `src/` and every file under `tests/`, including `tests/fixtures/` and `tests/support/`. The legacy `test/*.test.mjs` suites (#871) are not typechecked; they import the typed fakes from `tests/support/` and the fixtures from `tests/fixtures/`, which is the only fixture location.
+`npm run typecheck` covers `src/` and every JS/TS file under `tests/` (suites, `tests/host/*.ts`, `tests/fixtures/*.mjs`, and `tests/support/*`). The legacy `test/*.test.mjs` suites (#871) are not typechecked; they import the typed fakes from `tests/support/` and the fixtures from `tests/fixtures/`, which is the only fixture location.
 
 The public tool surface lives in `extensions/computer-use.ts`. Keep it small. Internal complexity belongs in `src/bridge.ts`, `src/outline.ts`, `src/note.ts`, and the native helper.
 
@@ -1676,8 +2018,8 @@ There is no portal session, PipeWire frame, input dispatch, or restore-token imp
 
 - The helper is a local stdin/stdout child process and opens no helper network listener.
 - It can inspect applications exposed on the current user's AT-SPI bus; run only trusted agents and extensions in that session.
-- The helper suppresses accessible names, descriptions and text values when AT-SPI reports a password role or cannot provide a recognized role. This depends on the application reporting its role correctly. The checks are not atomic with the name or `GetText` reads. Root discovery protects each application and window by its own role. A protected node protects its subtree in snapshots, a scope must itself be readable, and reads that start below the root check the live ancestry before and after the read (#1233). Limits: a provider that does not implement `Parent` (`UnknownProperty`), or whose `Parent` disagrees with `GetChildren`, loses those children (unread), and the listing node is marked `truncated`, fail-closed (#1377); the end-of-snapshot recheck re-reads each container once, so a container that turns protected and back before it, or turns protected after it, is not caught; the ancestry checks and the read are separate calls, so a container that turns protected and back between them is not caught either. Each read child costs one extra `GetRole` of its parent plus two reads of its own `Parent`, and each container one more `GetRole` and `GetRoleName` at the end. These checks are serial; the 10 s snapshot deadline bounds them, so a provider whose `Parent` stalls on many children fails the look with `timeout` rather than outlasting the client's 15 s request deadline, and a slow but healthy tree that needs more than 10 s fails the same way instead of returning partial (#1349). The snapshot deadline is the helper's own and separate from the request deadline (#1341), which gates only input; the helper reports it as `snapshot-deadline`, required with protocol `11` (#1352). The fail-closed `Parent` change does not bump the protocol: a previously installed protocol-11 helper can pass the startup probe and keep the old behavior. Stop Pi and remove the installed helper (`~/.pi/agent/helpers/pi-computer-use/linux-bridge`, or `PI_COMPUTER_USE_LINUX_HELPER_PATH`). In a checkout, remove `prebuilt/linux/<arch>/linux-bridge` or rebuild it with `npm run build:linux` before setup, which otherwise copies the prebuilt. Run `PI_COMPUTER_USE_ALLOW_BUILD=1 node <package>/scripts/setup-helper.mjs --platform linux` from the updated package, then restart Pi: replacing the file does not replace an already running helper child. The `snapshot-deadline` marker does not verify the #1377 fix.
-- `blocked_apps` identity is the bus connection PID's `/proc/<pid>/exe`, not a process instance. The bus reports the PID a connection had when it connected, so the helper asks again after the `exe` read and counts the read only when the root's unique connection still reports the same PID. That rejects a reused PID only when the bus has already removed the owner's connection; it does not establish that the read reached the owner. A recheck answered with `NameHasNoOwner` (owner gone) fails like the first lookup, a changed PID is unidentified, and a recheck that fails otherwise or times out leaves the owner unknown: an unscoped listing lists the root unidentified, a PID-scoped listing that wants its PID fails, and the `read_text` lookup fails (#1294). A PID-scoped listing reads `exe` and rechecks only the roots whose first-lookup PID it wants; the others are skipped before the read. Residuals (#1333): a bus socket inherited by another process keeps the connection alive past its owner's exit, and a bus can answer before it processes the owner's hangup, so both still return the old PID and a reused PID can pass; an `exe` that changes before the read under two equal replies goes unnoticed; the helper MUST run in the bus daemon's PID namespace (PIDs from another namespace name other processes, and nothing detects it); an `exec` after admission changes the executable; interpreter-hosted apps identify the interpreter, and their script aliases come from app-controlled argv, so they only add blocks. Merged-main builds with the required `snapshot-deadline` marker (#1352) include the aliases, but earlier branch builds can carry the marker without them; the marker attests only to the snapshot deadline. `read_text` looks up the root's live identity before each read, which narrows but does not close that window: the check and the read are separate calls. The lookup identifies the root by bus name and object path; a toolkit that reuses an object path for a new window on the same connection passes it.
+- The helper suppresses accessible names, descriptions and text values when AT-SPI reports a password role or cannot provide a recognized role. This depends on the application reporting its role correctly. The checks are **not atomic** with the name, `GetChildren`, `GetExtents`, or `GetText` reads. Root discovery protects each application and window by its own role. A protected node protects its subtree in snapshots, a scope must itself be readable, and reads that start below the root check the live ancestry before and after the read (#1233). See [Native transports](#native-transports) for the bounded recheck sequence (#1913). Snapshots use bounded rechecks rather than an AT-SPI event tripwire because `AtspiStateType` has no `protected` state, `object:property-change:accessible-role` signals lack gap detection and causal ordering with method replies, minimal or static-role providers may omit them or lack connection-scoped `RegisterEvent`, and `zbus` 4.4.0's `Connection::add_match` uses a non-overflowing `async_broadcast` channel (default 64) where `socket_reader` awaits `broadcast_direct`. Limits: snapshots are **not atomic**; bounded rechecks cannot detect a container or node that flips protected and back strictly between two consecutive checks or inside a single RPC, a container that turns protected after its pass-2 recheck or after `confirm_scope_chain` returns, a node whose `Parent` moves under a protected container and back between `edge_confirmed` and final validation's `parent_is`, or an ancestor two or more levels above the currently read node (or above `snapshot_within`'s `start`) that flips protected and back and recovers before final validation or the trailing ancestry check. Even an event tripwire could not make snapshots atomic because of event loss, signal-vs-reply reordering, and unsupported providers. A provider that does not implement `Parent` (`UnknownProperty`), or whose `Parent` disagrees with `GetChildren`, loses those children (unread), and the listing node is marked `truncated`, fail-closed (#1377). Each read child costs `GetRole` and `GetRoleName` on its parent both before and after reading plus two reads of its own `Parent` (one in traversal, one in final validation); each nonblank readable node adds `GetRoleName` when non-`TEXT` plus `GetRole` and `GetRoleName` after `GetChildren` and `GetExtents`; and each surviving container adds two `GetRole`/`GetRoleName` pairs in final validation. These checks are serial; the unchanged 10 s snapshot deadline bounds them, so neither rechecks nor failures extend it, and a provider that stalls fails the look with `timeout` rather than outlasting the client's 15 s request deadline, while a slow but healthy tree that needs more than 10 s fails the same way instead of returning partial (#1349). The snapshot deadline is the helper's own and separate from the request deadline (#1341), which gates only input; the helper reports it as `snapshot-deadline`, required with protocol `11` (#1352). Neither the fail-closed `Parent` change (#1377) nor the bounded recheck hardening (#1913) bumps the protocol: a previously installed protocol-11 helper can pass the startup probe and keep the old behavior. Stop Pi and remove the installed helper (`~/.pi/agent/helpers/pi-computer-use/linux-bridge`, or `PI_COMPUTER_USE_LINUX_HELPER_PATH`). In a checkout, remove `prebuilt/linux/<arch>/linux-bridge` or rebuild it with `npm run build:linux` before setup, which otherwise copies the prebuilt. Run `PI_COMPUTER_USE_ALLOW_BUILD=1 node <package>/scripts/setup-helper.mjs --platform linux` from the updated package, then restart Pi: replacing the file does not replace an already running helper child. The `snapshot-deadline` marker does not verify the #1377 or #1913 fixes.
+- `blocked_apps` identity is the bus connection owner's `/proc/<pid>/exe`, bound via `GetConnectionCredentials` `ProcessFD` when the bus provides it (#1912). The helper verifies `/proc/self/fdinfo/<fd>` reports `Pid: == pid` both before and after reading `/proc/<pid>/{exe,cmdline,cgroup}`, refusing identity (and dropping block aliases) on a reaped (`-1`), foreign-namespace (`0`), wrong-PID, or non-pidfd descriptor without falling back; an unreadable or oversized `fdinfo` fails verification without falling back. Only when `GetConnectionCredentials` is unavailable (`UnknownMethod` / `NotSupported`) or omits `ProcessFD` does the helper fall back to rechecking `GetConnectionUnixProcessID` after the read (#1294). Lookup failures, timeouts, `NameHasNoOwner` (owner gone), and malformed credential fields fail closed without falling back. Before reading target credentials, the helper checks the bus-reported PID of its own unique connection against `getpid()`, failing `listRoots` and `atspiLookRoot` on mismatch or lookup failure (even on an empty registry) so namespace errors surface instead of silently dropping `pid: 0` roots. A PID-scoped listing reads `/proc` and verifies only the roots whose first-lookup PID it wants; the others are skipped before the read. Separate `/proc`, `fdinfo`, and D-Bus checks are **not atomic**. Residuals (#1912): `execve()` after connection keeps the same process instance and `ProcessFD`; without `ProcessFD`, a bus socket inherited by another process, delayed hangup processing, PID reuse before the read, or colliding numeric PIDs across namespaces can still pass; an `exe` that changes during the read under identical replies or a same-process `exec` goes unnoticed; interpreter-hosted apps identify the interpreter, and their script aliases plus Flatpak/Snap cgroup, path, and single-target launcher aliases are strictly block-only (never identify, admit, or unblock a root; `xdg-dbus-proxy`, `bwrap`, `flatpak`, `snap`, and `snap-confine` stay unidentified). `read_text` looks up the root's live identity before each read, which narrows but does not close that window: the check and the read are separate calls. The lookup identifies the root by bus name and object path; a toolkit that reuses an object path for a new window on the same connection passes it. No protocol bump or new required feature marker is added for #1912; rebuild previously installed protocol-11 helpers with `npm run build:linux` or `PI_COMPUTER_USE_ALLOW_BUILD=1 node <package>/scripts/setup-helper.mjs --platform linux` (after removing/rebuilding any stale `prebuilt/linux/<arch>/linux-bridge`) and restart Pi to pick up these checks. The landed literal ` (deleted)` behavior keeps interpreter argv aliases (the safe direction) without a `preserve-deleted-script-aliases` required helper marker (#1449).
 - On X11, capture can read window pixels and non-headless physical fallback can control the global pointer/keyboard and request focus. These are broad desktop capabilities; strict headless/background policy blocks XTEST and focus, but does not make AT-SPI or requested X11 observation private.
 - On Wayland, portal diagnostics are read-only; capture and input are not implemented.
 - CDP is separate: its loopback TCP listener is unauthenticated, not UID-bound. Any local process that can reach the port, including another UID, can discover the websocket at `/json/version`, control pages and request cookies with `Storage.getCookies`. A random port and profile mode `0700` do not authenticate clients. `launch_browser` defaults to a fresh non-default temporary profile, matching modern Chrome's [remote-debugging security policy](https://developer.chrome.com/blog/remote-debugging-port), but opt-in `managed_browser_profile` exposes the reused profile's live sessions. Do not enable persistence on shared or untrusted hosts; a UID-bound pipe is not implemented.
@@ -2013,15 +2355,19 @@ subtree; role-only conditions must be scoped, and value checks require an exact
 
 An `absent` condition holds only on complete evidence. The helper must walk the
 whole scope and read every field the condition tests (the macOS walk stops at
-depth 12 and 2,000 nodes) and say so: the macOS client reads a `gone` reply
+depth 12 and 2,000 nodes; the Windows UIA walk stops at depth 64, 200 nodes or 1.5s) and say so: the macOS and Windows clients read a `gone` reply
 without the helper's `complete: true`, e.g. from an older external helper, as
 incomplete. The successor observation, captured from the exact root the wait read
 (its native ref or window id, never a same-title window and never a foreground
 modal that opened meanwhile), must neither show the
 condition nor mark a node `truncated` in the scope, above it or, unless the
-scope is an exact `ref`, below it. Element refs are look-local, so a scope ref
-missing from the successor proves nothing while the condition shows anywhere in
-it. A root closure proven from a complete listing also settles it. Otherwise
+scope is an exact `ref`, below it. An unread marker on a strict ancestor (or
+`childrenUnread` on an unprotected exact `ref` scope whose own fields were read)
+is exempted only with verified cross-look `nodeIdentity` and ancestor-chain
+continuity (see [Exact-absence identity continuity](#exact-absence-identity-continuity-1906)).
+Element refs are look-local, so a scope ref missing from the successor proves
+nothing while the condition shows anywhere in it. A root closure proven from a
+complete listing also settles it. Otherwise
 `act_ui` reports the check `inconclusive` with `postcondition_inconclusive`,
 keeping the delivery outcome from before the check (its message claims delivery
 only when that outcome is `worked`), and `wait_for` returns `inconclusive: true`
@@ -2031,12 +2377,10 @@ identity afterward, `wait_for` returns `inconclusive: true` with `observationErr
 state. A `wait_for` that timed out while the helper still saw the condition is a
 failed wait (`found: false`, `timedOut: true`), not an inconclusive one, and a
 failed successor observation after it, or after any presence wait, is an error.
-The Windows UIA wait still answers `gone` from a truncated walk; only the
-successor's `truncated` root catches that.
-Known gap: `truncated` does not say whether a node's own fields or only its
-descendants are unread, so an exact `ref` scope whose own `AXChildren` read keeps
-failing on macOS stays `inconclusive`, though nothing below it can hold the
-condition (#1310).
+Known gap: live looks stay `inconclusive` under an unread ancestor or an exact
+`ref` scope whose own `AXChildren` read keeps failing on macOS (#1310, #1906);
+see the native helper wire limits in
+[Exact-absence identity continuity](#exact-absence-identity-continuity-1906).
 
 Batch steps only when the second step does not need to inspect the result of the first:
 
@@ -2627,7 +2971,7 @@ The activity glow appears in user screen recordings. Single-window `observe_ui` 
 
 Defaults and always-blocked entries are per OS. `blocked_apps` is one list of opaque strings, matched case-insensitively against the host identity: macOS bundle id, Windows executable basename (including `.exe`), or Linux executable basename (the `/proc/<pid>/exe` of the process owning the root's accessibility bus connection). Never use a display name, path, glob or regex. An unidentified Windows or Linux root is refused rather than matched. On Linux X11 a root whose `WM_CLASS` instance or class matches an entry is also blocked: `WM_CLASS` is app-settable, so it is a hint that can only block more, never admit, identify or unblock a root.
 
-Windows defaults cover Windows Terminal, Command Prompt, Windows PowerShell, PowerShell, 1Password, Bitwarden, KeePass, KeePassXC and Credential UI Broker. Consent, Logon UI and LockApp are always blocked. Linux defaults cover common terminals (`gnome-terminal-server`, `kgx`, `ptyxis`, `konsole`, `xterm`, `uxterm`, `urxvt`, `alacritty`, `kitty`, `wezterm`, `wezterm-gui`, `foot`, `tilix`, `terminator`, `st`, `xfce4-terminal`, `mate-terminal`, `lxterminal`, `qterminal`, `terminology`, `ghostty`) and password managers (`keepassxc`, `keepass2`, `bitwarden`, `1password`, `enpass`, `seahorse`, `qtpass`, `kwalletmanager5`). pinentry executables, the GNOME and KDE polkit agents, `gcr-prompter` (the GNOME keyring prompt), `ksshaskpass` and `ssh-askpass` are always blocked. The AT-SPI accessible app name is app-controlled: it is never matched for `blocked_apps` or `browser_use` (#1295). A Linux root whose executable cannot be read (another user's or a non-dumpable process, an unknown PID, a window on another bus connection than its application entry, or a Flatpak app behind the shared `xdg-dbus-proxy` connection) is unidentified and refused. Interpreter and multicall basenames (`python3`, `node`, `java`, `perl`, `ruby`, `electron`, `busybox`, Flatpak or Snap hosts) identify the HOST, not the hosted app: blocking `python3` blocks every Python app. A hosted app can still be blocked by its own name (#1333): for an interpreter executable (`python`, `python3`, `python3.N`, `node`, `nodejs`, `java`, `gjs`, `gjs-console`, `perl`, `ruby`) the helper reads `/proc/<pid>/cmdline` (a regular file, at most 32 KiB) and takes the first argument after the options the interpreter runs: a script's basename plus its stem for `.py`, `.pyw`, `.pyz`, `.js`, `.mjs`, `.cjs`, `.jar` or `.java` (`python3 /opt/tool.py` -> `tool.py` and `tool`), a `python -m` module (`pkg.tool`), a `java -jar` jar (`app.jar`, `app`), a Java source file (`java Tool.java` or `java /opt/Tool.java` -> `Tool.java` and `Tool`), a Java main class (`org.example.Main`) or a `java -m` / `java --module=` module and class. For `perl` and `ruby`, including basenames with numeric suffixes such as `perl5.36.0` and `ruby3.1`, the first script token (optionally after `--`) supplies its basename and, for `.pl` and `.rb` respectively, its stem. The versioned executable basename stays `appId`. Any preceding option other than `--` stops the scan, including `-e`, `-E` and every `--name=value` form. These are block-only aliases like `WM_CLASS`: argv is app-controlled, so a matching entry blocks the root, but the alias never identifies, admits or unblocks it, and the interpreter stays its identity. Only that one token is kept, never the rest of argv, which can carry secrets. Anything not read whole is no alias: an unreadable `cmdline`, a target cut by the read cap, a non-UTF-8 token, an option the helper does not know (it could take the next token as its value), any `--name=value` option other than a known value option's inline form (e.g. `--require=x.js`, `--add-opens=a/b=ALL-UNNAMED`), `java --module=` and node `--inspect=` style forms (the next token could be the script or an app argument, which may be a secret), inline code (`-c`, `-e`, `--eval`, `--eval=`, `--print=`, `--command=`), stdin (`-`), a Java `@argfile`, or a name past 255 bytes or with a control character. Other hosts (`electron`, shells such as `bash`, `busybox`, Flatpak or Snap) get no cmdline alias; a hosted app there is blocked by its own name only through a matching `WM_CLASS`. A process can rewrite its argv, so an alias names what the process reports, not what it runs. An `exe` link ending in ` (deleted)` reports the name without the suffix, and both names block. The suffix is ambiguous, so interpreter script aliases are also kept for an executable literally named `... (deleted)`. This can block an extra root, the safe direction.
+Windows defaults cover Windows Terminal, Command Prompt, Windows PowerShell, PowerShell, 1Password, Bitwarden, KeePass, KeePassXC and Credential UI Broker. Consent, Logon UI and LockApp are always blocked. Linux defaults cover common terminals (`gnome-terminal-server`, `kgx`, `ptyxis`, `konsole`, `xterm`, `uxterm`, `urxvt`, `alacritty`, `kitty`, `wezterm`, `wezterm-gui`, `foot`, `tilix`, `terminator`, `st`, `xfce4-terminal`, `mate-terminal`, `lxterminal`, `qterminal`, `terminology`, `ghostty`) and password managers (`keepassxc`, `keepass2`, `bitwarden`, `1password`, `enpass`, `seahorse`, `qtpass`, `kwalletmanager5`). pinentry executables, the GNOME and KDE polkit agents, `gcr-prompter` (the GNOME keyring prompt), `ksshaskpass` and `ssh-askpass` are always blocked. The AT-SPI accessible app name is app-controlled: it is never matched for `blocked_apps` or `browser_use` (#1295). A Linux root whose executable cannot be read (another user's or a non-dumpable process, an unknown PID, a window on another bus connection than its application entry, or a sandbox/proxy host such as `xdg-dbus-proxy`, `bwrap`, `flatpak`, `snap` or `snap-confine`) is unidentified and refused. Interpreter and multicall basenames (`python3`, `node`, `java`, `perl`, `ruby`, `electron`, `busybox`) identify the HOST, not the hosted app: blocking `python3` blocks every Python app. A hosted app can still be blocked by its own name (#1333): for an interpreter executable (`python`, `python3`, `python3.N`, `node`, `nodejs`, `java`, `gjs`, `gjs-console`, `perl`, `ruby`) the helper reads `/proc/<pid>/cmdline` (a regular file, at most 32 KiB) and takes the first argument after the options the interpreter runs: a script's basename plus its stem for `.py`, `.pyw`, `.pyz`, `.js`, `.mjs`, `.cjs`, `.jar` or `.java` (`python3 /opt/tool.py` -> `tool.py` and `tool`), a `python -m` module (`pkg.tool`), a `java -jar` jar (`app.jar`, `app`), a Java source file (`java Tool.java` or `java /opt/Tool.java` -> `Tool.java` and `Tool`), a Java main class (`org.example.Main`) or a `java -m` / `java --module=` module and class. For `perl` and `ruby`, including basenames with numeric suffixes such as `perl5.36.0` and `ruby3.1`, the first script token (optionally after `--`) supplies its basename and, for `.pl` and `.rb` respectively, its stem. The versioned executable basename stays `appId`. Any preceding option other than `--` stops the scan, including `-e`, `-E` and every `--name=value` form. These are block-only aliases like `WM_CLASS`: argv is app-controlled, so a matching entry blocks the root, but the alias never identifies, admits or unblocks it, and the interpreter stays its identity. Only that one token is kept, never the rest of argv, which can carry secrets. Anything not read whole is no alias: an unreadable `cmdline`, a target cut by the read cap, a non-UTF-8 token, an option the helper does not know (it could take the next token as its value), any `--name=value` option other than a known value option's inline form (e.g. `--require=x.js`, `--add-opens=a/b=ALL-UNNAMED`), `java --module=` and node `--inspect=` style forms (the next token could be the script or an app argument, which may be a secret), inline code (`-c`, `-e`, `--eval`, `--eval=`, `--print=`, `--command=`), stdin (`-`), a Java `@argfile`, or a name past 255 bytes or with a control character. Flatpak (`xdg-dbus-proxy`, `bwrap`, `flatpak`) and Snap (`snap`, `snap-confine`) sandbox hosts stay unidentified (`appId: null`) while emitting block-only aliases for their host basename (plus any literal ` (deleted)` name), validated Flatpak/Snap cgroup units (`app-flatpak-<id>-<n>.scope`, `flatpak-<id>-<n>.scope`, `app-flatpak-<id>.service`, `flatpak-<id>.service`, `app-flatpak-<id>@<instance>.service`, `flatpak-<id>@<instance>.service`, `snap.<pkg>.<app>-<uuid>.scope`, `snap.<pkg>.<app>.service`, `snap.<pkg>.hook.*`), `/snap/<pkg>/<rev>/` or `/var/lib/snapd/snap/<pkg>/<rev>/` executable paths, and single-target launcher tokens (`bwrap` command basename under an exact flag allowlist stopping at `--args` or unknown flags, `flatpak run <app-id>` without leading flags, and `snap-confine <snap.pkg.app>` without leading flags) (#1912). `xdg-dbus-proxy` and `snap` argv are never read, unrelated argv is never disclosed, and sandbox aliases never identify, admit or unblock a root. Other hosts (`electron`, shells such as `bash`, `busybox`) get no cmdline alias; a hosted app there is blocked by its own name only through a matching `WM_CLASS`. A process can rewrite its argv, so an alias names what the process reports, not what it runs. An `exe` link ending in ` (deleted)` reports the name without the suffix, and both names block. The suffix is ambiguous, so interpreter script aliases are also kept for an executable literally named `... (deleted)`. This can block an extra root, the safe direction.
 
 The macOS default list covers password managers (`com.apple.Passwords`, `com.1password.1password`, `com.1password.1password7`, `com.agilebits.onepassword7`, `com.agilebits.onepassword-osx-helper`, `com.bitwarden.desktop`, `com.lastpass.LastPass`, `com.dashlane.dashlanephonefinal`, `org.keepassxc.keepassxc`), Keychain Access (`com.apple.keychainaccess`) and terminals (`com.apple.Terminal`, `com.googlecode.iterm2`, `net.kovidgoyal.kitty`, `com.mitchellh.ghostty`, `dev.warp.Warp-Stable`, `co.zeit.hyper`, `org.alacritty`, `com.github.wez.wezterm`).
 
@@ -3162,8 +3506,7 @@ Terminal `act_ui` results say the action was delivered, or say its delivery is u
   explicit boolean `false` and the focused, main and onscreen bonuses only for an explicit boolean `true` (a menu's
   stamped focus and a sheet's inherited focus count), `find_roots` orders a root by focus only when it is an explicit
   `true`, and a modal takes over the target only when it is explicitly onscreen, not explicitly minimized and in front
-  by explicit focus or z-order. An unknown minimized state alone never costs such a modal the takeover. Windows listings carry no completeness information, so an empty listing from
-  them is still read as closure.
+  by explicit focus or z-order. An unknown minimized state alone never costs such a modal the takeover. Every Windows `listRoots` reply likewise carries `complete`, and the Windows TS client applies the same partial-listing and `authoritative` `inventory_incomplete` rules as macOS.
 
 ## Ref lifecycle
 
@@ -3188,13 +3531,13 @@ description: 'Windows backend contract, UIA behavior, refs, actions, deltas, pro
 
 {/* This file is generated by scripts/docs-generators/generate-source-references.mjs. Do not edit it directly. */}
 
-`windows-bridge.exe` is the native helper for the root-forest Windows backend. It is spawned by the TypeScript helper client and speaks stdin/stdout JSON-lines protocol version **6**.
+`windows-bridge.exe` is the native helper for the root-forest Windows backend. It is spawned by the TypeScript helper client and speaks stdin/stdout JSON-lines protocol version **7**.
 
 ## Backend contract
 
 The TypeScript Windows backend is intentionally stateless. It forwards root-forest seam calls to the Rust helper:
 
-- `listRoots({ pid? })`: cheap HWND metadata only, plus `instanceUnavailable` when the window could not be bound to a verifiable instance. `rootRef` is issued per HWND and instance tag. Roots do not fabricate pairing or sheet counts; HWND/class/style diagnostics live under `metadata` when useful.
+- `listRoots({ pid? })`: cheap HWND metadata only, plus `instanceUnavailable` when the window could not be bound to a verifiable instance, and `complete` indicating whether every visible window (or PID-scoped window) could be enumerated and read completely. `rootRef` is issued per HWND and instance tag. Roots do not fabricate pairing or sheet counts; HWND/class/style diagnostics live under `metadata` when useful.
 - `look`: atomic observe result with `lookId`, outline, window payload (`rootRef`, `kind`, frame, scale), and optional image. Menu/outline-only roots omit `image`; coordinate acts against those roots fail with `coordinate_unavailable_for_root`.
 - `act`: forwards the typed `PlatformActRequest` whole. The helper validates `lookId`, resolves refs from helper-owned look state, applies policy, executes, and returns honest outcome/evidence plus `performed.deltaSource` and shallow `rootDelta`.
 - `uiaReadText` / `uiaWaitFor`: helper-side live UIA reads/polls. No TypeScript screenshot polling or module-level element state is used.
@@ -3219,13 +3562,13 @@ Observed `@e` refs store UIA RuntimeId and AutomationId metadata. RuntimeId is a
 - `scroll`: `ScrollPattern` where exposed; wheel fallback is raw input and policy-gated.
 - `typeText`, `keypress`, `drag`, `moveMouse`, and coordinate targets remain raw input and report `unknown` unless verified.
 
-`readText` resolves the live element and reads TextPattern → ValuePattern → CurrentName. `waitFor` polls the live UIA subtree at about 150ms intervals. Both require the admitted `pid` and `windowId`, and `waitFor` without `lookId` also requires the exact `rootRef`; each read and poll checks that the HWND is still the window instance that ref or the owning look was issued for (PID, process creation time and instance tag) before acquiring the UIA root, after acquiring it and after the walk, and returns `root_stale` otherwise.
+`readText` resolves the live element and reads TextPattern → ValuePattern → CurrentName. `waitFor` polls the live UIA subtree at about 150ms intervals and reports `complete: true` only when a `gone` walk finished without truncation or unread nodes (or `complete: false, incomplete: true` on an undecided timeout). Both require the admitted `pid` and `windowId`, and `waitFor` without `lookId` also requires the exact `rootRef`; each read and poll checks that the HWND is still the window instance that ref or the owning look was issued for (PID, process creation time and instance tag) before acquiring the UIA root, after acquiring it and after the walk, and returns `root_stale` otherwise.
 
-Discovery uses a selected-subtree UIA event registration and a bounded raw-view walk (at most 200 nodes and 64 levels within a 1.5-second traversal budget), never provider-side `FindAll(Subtree)` or a global screen-reader setting change. UIA connections/transactions have 500-ms limits. Coordinate fallback (`main.rs` `coordinate_fallback`) derives its points from a live UIA snapshot of the target, requires valid current bounds within the owning window and successful hit testing of every point, and revalidates them immediately before input. Errors refuse before input; cached screenshot bounds are never used. `coordinate_fallback` calls `live_ref_target` (which calls `guard::validate_live_target`), `guard::validate_path` for a revalidation inside the mutation, `guard::deliver_path` (which itself calls `validate_path`) and `guard::observe_after_delivery`. The headless live-target tests in `tests/guard_tests.rs` cover `validate_live_target` and `deliver_path`; they do not cover `coordinate_fallback`'s own sequence of revalidating before and again inside the mutation, the HWND-bound snapshot read or the centre-point arithmetic in `main.rs`, so they do not prove that production delivers to the final rectangle. A readable fixture label does not establish screen-reader-dependent discovery: the scoped event registration and bounded walk exist in source, but no rich-app run shows they surface labels that need a screen reader.
+Discovery uses a selected-subtree UIA event registration and a bounded raw-view walk (at most 200 nodes and 64 levels within a 1.5-second traversal budget), never provider-side `FindAll(Subtree)` or a global screen-reader setting change. UIA connections/transactions have 500-ms limits. Foreground `look` passes the admitted `WindowInstance` into `capture::screenshot` and `window::request_foreground` (`foreground_transition`), rechecking the instance before and after every restore/raise, transfer, hint, retry, and UIA read while preserving `outcome_uncertain` (`reply_lost` in TypeScript) when state may have changed. Coordinate fallback (`main.rs` `coordinate_fallback`) derives its points from a live UIA snapshot of the target, checks `ensure_point_owned` and `uia::occlusion_ok` (resampling `WindowInstance` after `ElementFromPoint` and `RuntimeId` hit-testing), revalidates before input, clears `resolvedPoint` after `focus_for_input` on keyboard/text actions, and binds `input::with_target` (`InputPolicy`) to `(HWND, WindowInstance)` so `input::post_input_on_sink` resamples `WindowInstance` directly before every `SetCursorPos`/`SendInput` post while unblocked cleanup releases (`MouseUp`, reverse `KeyUp`, `UnicodeUp`) remain guaranteed. Unit tests in `window::unit_tests`, `capture::unit_tests`, `input::tests`, `main::tests`, and `tests/guard_tests.rs` cover these transition, resampling, cleanup, and fallback paths headlessly; Win32 handle/UIA/GDI/SendInput APIs themselves remain compile-checked off Windows and covered on Windows runners. A readable fixture label does not establish screen-reader-dependent discovery: the scoped event registration and bounded walk exist in source, but no rich-app run shows they surface labels that need a screen reader.
 
 Open evidence (#983): no native wrong-desktop, wrong-session or integrity refusal evidence; no production post-activation freshness, stale-frame, DPI-scaled or negative-origin acceptance; no two-session input queueing evidence; no Windows run at this source or Windows ARM64/WSL2 desktop acceptance.
 
-Window/session/desktop and mandatory-integrity checks precede mutation. Every single action delivery, including semantic UIA admission, takes a session-local named Win32 mutex, as do complete foreground batches. A five-second wait or abandoned owner refuses without replay. This kernel lease is not the WSL transport's persistent uncertain-delivery fence. Diagnostics advertise `fail-closed-live-target-v1`; protocol `6` (window-instance-bound roots, looks and owner-bound `uiaReadText`/`uiaWaitFor`) and architecture `1`.
+Window/session/desktop and mandatory-integrity checks precede mutation. Every single action delivery, including semantic UIA admission, takes a session-local named Win32 mutex, as do complete foreground batches. A five-second wait or abandoned owner refuses without replay. This kernel lease is not the WSL transport's persistent uncertain-delivery fence. Diagnostics advertise `fail-closed-live-target-v1`, `read-only-session-diagnostics-v1`, and `effect-time-blocklist-v1`; protocol `7` (window-instance-bound roots, looks, owner-bound `uiaReadText`/`uiaWaitFor`, and `isPassword` protected-node outline signaling) and architecture `1`.
 
 Root deltas are baselined at act time. The helper polls a cheap top-level HWND signature for early settle (`deltaSource: "win-poll"`), then takes short catch-up snapshots before returning the final full before/after diff. If no change is seen before the cap, it returns the full snapshot timeout path (`"snapshot"`).
 
@@ -3234,13 +3577,13 @@ Root deltas are baselined at act time. The helper polls a cheap top-level HWND s
 Request envelope:
 
 ```json
-{ "protocolVersion": 6, "id": "req_1", "cmd": "listRoots", "args": {} }
+{ "protocolVersion": 7, "id": "req_1", "cmd": "listRoots", "args": {} }
 ```
 
 Response envelope:
 
 ```json
-{ "protocolVersion": 6, "id": "req_1", "ok": true, "result": { } }
+{ "protocolVersion": 7, "id": "req_1", "ok": true, "result": { } }
 ```
 
 Diagnostics (`cmd: "diagnostics"`) returns the protocol version and helper process metadata. The TypeScript backend rejects a mismatched version with a “Restart Pi …” error.

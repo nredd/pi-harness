@@ -144,7 +144,7 @@ function makeWslHost(options = {}) {
 			}
 			if (mode === "trailing") {
 				child.stdout.write(
-					`${JSON.stringify({ protocolVersion: 6, id: req.id, ok: true, result: makeValidDiagnostics() })}\nextra`,
+					`${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id: req.id, ok: true, result: makeValidDiagnostics() })}\nextra`,
 				);
 				return;
 			}
@@ -157,12 +157,14 @@ function makeWslHost(options = {}) {
 				return;
 			}
 			if (mode === "bad_envelope") {
-				child.stdout.write(`${JSON.stringify({ protocolVersion: 6, id: "other", ok: true, result: {} })}\n`);
+				child.stdout.write(
+					`${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id: "other", ok: true, result: {} })}\n`,
+				);
 				return;
 			}
 			if (mode === "error_field_envelope") {
 				child.stdout.write(
-					`${JSON.stringify({ protocolVersion: 6, id: req.id, ok: true, result: makeValidDiagnostics(), error: { code: "bad" } })}\n`,
+					`${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id: req.id, ok: true, result: makeValidDiagnostics(), error: { code: "bad" } })}\n`,
 				);
 				return;
 			}
@@ -175,15 +177,19 @@ function makeWslHost(options = {}) {
 				return;
 			}
 			if (mode === "wrong_proto_envelope") {
-				child.stdout.write(`${JSON.stringify({ protocolVersion: 5, id: req.id, ok: true, result: {} })}\n`);
+				child.stdout.write(`${JSON.stringify({ protocolVersion: 6, id: req.id, ok: true, result: {} })}\n`);
 				return;
 			}
 			if (mode === "not_ok_envelope") {
-				child.stdout.write(`${JSON.stringify({ protocolVersion: 6, id: req.id, ok: false, result: {} })}\n`);
+				child.stdout.write(
+					`${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id: req.id, ok: false, result: {} })}\n`,
+				);
 				return;
 			}
 			if (mode === "array_result_envelope") {
-				child.stdout.write(`${JSON.stringify({ protocolVersion: 6, id: req.id, ok: true, result: [] })}\n`);
+				child.stdout.write(
+					`${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id: req.id, ok: true, result: [] })}\n`,
+				);
 				return;
 			}
 			if (mode === "exit_nonzero") {
@@ -206,7 +212,7 @@ function makeWslHost(options = {}) {
 							capabilities: [WINDOWS_LIVE_TARGET_CAPABILITY, WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY],
 						})
 					: makeValidDiagnostics();
-			const wire = `${JSON.stringify({ protocolVersion: 6, id: req.id, ok: true, result })}\n`;
+			const wire = `${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id: req.id, ok: true, result })}\n`;
 			if (mode === "string_chunk") {
 				child.stdout.emit("data", wire);
 			} else if (mode === "split") {
@@ -229,8 +235,23 @@ function makeWslHost(options = {}) {
 		fs: fsWithMingw,
 		os: { homedir: () => homeDir, tmpdir: () => tmp, constants: realOs.constants },
 		execFile: async (cmd, args) => {
-			if (options.rustupCargo !== undefined) {
-				return { stdout: options.rustupCargo, stderr: "" };
+			if (cmd === "rustup" && args[0] === "which") {
+				if (options.rustupCargo !== undefined) {
+					return { stdout: options.rustupCargo, stderr: "" };
+				}
+				throw Object.assign(new Error(`missing ${cmd} ${args.join(" ")}`), { code: "ENOENT" });
+			}
+			if (cmd === "rustup" && args[0] === "target") {
+				if (options.noTarget) {
+					return { stdout: "x86_64-unknown-linux-gnu\n", stderr: "" };
+				}
+				return { stdout: `${WSL_HOST_WINDOWS_TARGET}\n`, stderr: "" };
+			}
+			if (path.basename(cmd) === "cargo") {
+				if (options.noCargo) {
+					throw Object.assign(new Error(`missing ${cmd} ${args.join(" ")}`), { code: "ENOENT" });
+				}
+				return { stdout: "cargo 1.97.1\n", stderr: "" };
 			}
 			throw Object.assign(new Error(`missing ${cmd} ${args.join(" ")}`), { code: "ENOENT" });
 		},
@@ -412,6 +433,22 @@ describe("setup-helper.mjs --platform wsl-windows & stdoutToStderr", () => {
 		const noMingwHost = makeWslHost({ noMingw: true });
 		await main(["--platform", "wsl-windows", "--dest", HOST_BASE], noMingwHost.deps);
 		assert.match(noMingwHost.rec.error[0], /mingw cross-compiler/);
+		assert.match(noMingwHost.rec.error[0], /gcc-mingw-w64-x86-64/);
+		assert.equal(noMingwHost.rec.cargo.length, 0);
+
+		const noCargoHost = makeWslHost({ noCargo: true });
+		await main(["--platform", "wsl-windows", "--dest", HOST_BASE], noCargoHost.deps);
+		assert.match(noCargoHost.rec.error[0], /cargo/);
+		assert.match(noCargoHost.rec.error[0], /https:\/\/rustup\.rs/);
+		assert.equal(noCargoHost.rec.cargo.length, 0);
+
+		const noTargetHost = makeWslHost({
+			rustupCargo: "/opt/rustup/toolchains/stable/bin/cargo\n",
+			noTarget: true,
+		});
+		await main(["--platform", "wsl-windows", "--dest", HOST_BASE], noTargetHost.deps);
+		assert.match(noTargetHost.rec.error[0], /rustup target add x86_64-pc-windows-gnu/);
+		assert.equal(noTargetHost.rec.cargo.length, 0);
 
 		const noManifestHost = makeWslHost();
 		await realFs.rm(path.join(noManifestHost.rootDir, "native", "windows", "bridge-rs", "Cargo.toml"));

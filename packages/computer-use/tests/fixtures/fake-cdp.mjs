@@ -31,9 +31,9 @@ export const CLOSE = Symbol("fake-cdp:close");
 /** Handler return value: reply with a text frame that is not JSON. */
 export const MALFORMED = Symbol("fake-cdp:malformed");
 
-/** @typedef {{ id: number, method: string, params?: Record<string, any>, sessionId?: string }} CdpRequest */
+/** @typedef {{ id: number, method: string, params?: Record<string, unknown>, sessionId?: string }} CdpRequest */
 /** @typedef {{ connection: FakeConnection, request: CdpRequest, sessionId?: string, targetId: string }} HandlerContext */
-/** @typedef {(params: Record<string, any>, ctx: HandlerContext) => unknown} CdpHandler */
+/** @typedef {(params: Record<string, unknown>, ctx: HandlerContext) => unknown} CdpHandler */
 
 /** A protocol `error` reply, `{ id, error: { code, message } }`. */
 class CdpErrorReply {
@@ -247,7 +247,7 @@ class FakeConnection {
  * @property {number} port Bound loopback port.
  * @property {import('node:net').Socket[]} upgraded WebSocket sockets, oldest first.
  * @property {FakeConnection[]} connections Upgraded connections, oldest first.
- * @property {{ connection: FakeConnection, method: string, params: Record<string, any>, sessionId?: string }[]} commands Every command, oldest first.
+ * @property {{ connection: FakeConnection, method: string, params: Record<string, unknown>, sessionId?: string }[]} commands Every command, oldest first.
  * @property {number} listRequests Number of `/json/list` fetches.
  * @property {(targets: FakeTarget[]) => void} setTargets Replace the discovery list.
  * @property {(method: string, handler: CdpHandler) => void} handle Script one method; `handler(params, ctx)`.
@@ -338,7 +338,7 @@ export async function startFakeCdp({
 			})),
 		}),
 		"Target.attachToTarget": (params, ctx) => {
-			if (!targetList.some((target) => target.id === params.targetId))
+			if (typeof params.targetId !== "string" || !targetList.some((target) => target.id === params.targetId))
 				return cdpError("No target with given id found", -32602);
 			const sessionId = `session-${nextSession++}`;
 			ctx.connection.sessions.set(sessionId, params.targetId);
@@ -350,7 +350,8 @@ export async function startFakeCdp({
 			return { sessionId };
 		},
 		"Target.detachFromTarget": (params, ctx) => {
-			if (!ctx.connection.sessions.delete(params.sessionId)) return cdpError("No session with given id", -32602);
+			if (typeof params.sessionId !== "string" || !ctx.connection.sessions.delete(params.sessionId))
+				return cdpError("No session with given id", -32602);
 			ctx.connection.emit("Target.detachedFromTarget", { sessionId: params.sessionId });
 			return {};
 		},

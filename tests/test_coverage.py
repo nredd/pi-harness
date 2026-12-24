@@ -249,9 +249,24 @@ def matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
                         str(folder / "tests/fixtures/wslg-synthetic-app.py"),
                     ),
                 )
-    rust = Path("packages/computer-use/native/linux/bridge-rs/src/main.rs")
+    crate_root = Path("packages/computer-use/native/linux/bridge-rs")
+    rust = crate_root / "src/main.rs"
     write(rust, {})
     (rust.parent / "lib.rs").write_text("//! Bridge\npub mod main;\npub use main::Foo;\n")
+    (crate_root / "Cargo.toml").write_text('[package]\nname = "linux-bridge"\n')
+    (crate_root / "Cargo.lock").write_text("version = 3\n")
+    (crate_root / "tests/nested").mkdir(parents=True)
+    (crate_root / "tests/nested/smoke.rs").write_text("fn ok() {}\n")
+    write(
+        artifacts / "reports-computer-use-linux-x64-12-2-sha/native-linux/metadata.json",
+        {
+            "crate": "linux",
+            "platform": "linux",
+            "arch": "x64",
+            "tool": "cargo-llvm-cov 0.9.1",
+            "sourceHashes": gate.rust_hashes(crate_root),
+        },
+    )
     write(
         artifacts / "reports-computer-use-linux-x64-12-2-sha/native-linux/coverage.json",
         {
@@ -333,8 +348,13 @@ def test_no_empty_matrix() -> None:
 
 
 def test_native_no_executable_exemption(matrix: Path) -> None:
-    lib = Path("packages/computer-use/native/linux/bridge-rs/src/lib.rs")
+    crate_root = Path("packages/computer-use/native/linux/bridge-rs")
+    lib = crate_root / "src/lib.rs"
     lib.write_text("pub fn work() { run() }")
+    meta_path = matrix / "reports-computer-use-linux-x64-12-2-sha/native-linux/metadata.json"
+    meta = json.loads(meta_path.read_text())
+    meta["sourceHashes"] = gate.rust_hashes(crate_root)
+    write(meta_path, meta)
     with pytest.raises(ValueError, match=r"lib\.rs"):
         gate.native(matrix / "reports-computer-use-linux-x64-12-2-sha", "linux-x64")
 
@@ -353,3 +373,80 @@ def test_native_rejects_duplicates_and_impossible_counts(matrix: Path) -> None:
     write(path, report)
     with pytest.raises(ValueError, match="Invalid"):
         gate.native(folder, "linux-x64")
+
+
+@pytest.mark.usefixtures("matrix")
+def test_rejects_excluded_windows_and_unknown_hosts() -> None:
+    with pytest.raises(ValueError, match="Windows Rust coverage is excluded"):
+        gate.account(["windows-x64"], "12-2-sha")
+    with pytest.raises(ValueError, match="Windows Rust coverage is excluded"):
+        gate.account(["linux-x64", "win32"], "12-2-sha")
+    with pytest.raises(ValueError, match=r"^Unsupported coverage hosts \['macos-x64'\]$"):
+        gate.account(["macos-x64"], "12-2-sha")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("crate", "windows"),
+        ("platform", "darwin"),
+        ("arch", "arm64"),
+        ("tool", "cargo-llvm-cov "),
+        ("sourceHashes", {}),
+    ],
+)
+def test_native_rejects_invalid_metadata_fields(matrix: Path, field: str, value: object) -> None:
+    folder = matrix / "reports-computer-use-linux-x64-12-2-sha"
+    meta_path = folder / "native-linux/metadata.json"
+    meta = json.loads(meta_path.read_text())
+    meta[field] = value
+    write(meta_path, meta)
+    with pytest.raises(ValueError, match="Stale or invalid Linux Rust coverage metadata"):
+        gate.native(folder, "linux-x64")
+
+
+@pytest.mark.parametrize("data", [[], [{}, {}], {}])
+def test_native_rejects_invalid_export_data(matrix: Path, data: object) -> None:
+    folder = matrix / "reports-computer-use-linux-x64-12-2-sha"
+    write(folder / "native-linux/coverage.json", {"data": data})
+    with pytest.raises(ValueError, match="Invalid Linux Rust coverage export data"):
+        gate.native(folder, "linux-x64")
+
+
+def test_native_rejects_stale_or_unexpected_reports(matrix: Path) -> None:
+    folder = matrix / "reports-computer-use-linux-x64-12-2-sha"
+    stale_windows = folder / "native-windows"
+    stale_windows.write_text("stale")
+    with pytest.raises(ValueError, match="native-windows"):
+        gate.native(folder, "linux-x64")
+    stale_windows.unlink()
+
+    arm_folder = matrix / "reports-computer-use-linux-arm64-12-2-sha"
+    (arm_folder / "native-linux").mkdir()
+    with pytest.raises(ValueError, match="native-linux"):
+        gate.native(arm_folder, "linux-arm64")
+
+
+@pytest.mark.usefixtures("matrix")
+def test_rust_hashes_rejects_symlink_and_missing_inputs() -> None:
+    crate_root = Path("packages/computer-use/native/linux/bridge-rs")
+    link = crate_root / "tests/linked.rs"
+    link.symlink_to(crate_root / "Cargo.toml")
+    with pytest.raises(ValueError, match=r"tests/linked\.rs"):
+        gate.rust_hashes(crate_root)
+    link.unlink()
+
+    cargo_toml = crate_root / "Cargo.toml"
+    cargo_real = crate_root / "Cargo.toml.real"
+    cargo_toml.rename(cargo_real)
+    cargo_toml.symlink_to(cargo_real)
+    with pytest.raises(ValueError, match=r"Cargo\.toml"):
+        gate.rust_hashes(crate_root)
+    cargo_toml.unlink()
+    cargo_real.rename(cargo_toml)
+
+    tests_dir = crate_root / "tests"
+    tests_real = crate_root / "tests.real"
+    tests_dir.rename(tests_real)
+    with pytest.raises(ValueError, match="tests"):
+        gate.rust_hashes(crate_root)

@@ -29,8 +29,9 @@ const within = (/** @type {Promise<unknown>} */ promise, /** @type {number} */ m
 	return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 };
 /**
- * One tool-result record the stock-Pi extension logged; `details` is the tool's own untyped payload.
- * @typedef {Record<string, any>} SmokeRecord
+ * @typedef {{ delivery?: string; outcome?: string; performed?: { delivery?: string; mechanism?: string } }} SmokeStep
+ * @typedef {{ capture?: { width: number; height: number }; execution?: { outcome?: string; steps: SmokeStep[] }; renderedOutline?: string }} SmokeDetails
+ * @typedef {{ tool?: string; isError?: boolean; text: string; images: number; guard?: string; guardAfter?: true | string; details?: SmokeDetails }} SmokeRecord
  */
 const cases = [];
 const pass = (/** @type {string} */ name, detail = "") => {
@@ -217,7 +218,7 @@ try {
 	const last = observed.at(-1);
 	const capture = visual.details?.capture;
 	assert(visual.images > 0, "visual observation returned no image");
-	assert(capture?.width > 0 && capture?.height > 0, "capture has no dimensions");
+	assert(capture && capture.width > 0 && capture.height > 0, "capture has no dimensions");
 	assert.match(semantic.text, /Synthetic entry/);
 	assert.match(semantic.text, /Apply/);
 	pass("discovery and capture", `${capture.width}x${capture.height}; labels Synthetic entry, Apply`);
@@ -225,7 +226,12 @@ try {
 	const [typed, clicked] = named("act_ui");
 	assert(typed && clicked, "both input batches must run");
 	for (const act of [typed, clicked]) assert.equal(act.details?.execution?.outcome, "worked", act.text);
-	const semanticSteps = [typed, clicked].flatMap((act) => act.details.execution.steps);
+	const semanticSteps = [typed, clicked].flatMap((act) => {
+		const actSteps = act.details?.execution?.steps;
+		assert(Array.isArray(actSteps) && actSteps.length > 0, `act_ui missing execution steps: ${JSON.stringify(act)}`);
+		return actSteps;
+	});
+	assert.equal(semanticSteps.length, 2, "typeText and press");
 	for (const step of semanticSteps) assert.equal(step.delivery, "ax", `step was not semantic: ${JSON.stringify(step)}`);
 	assert.match(named("read_text")[0].text, new RegExp(TEXT));
 	pass("typing readback", `read_text returned '${TEXT}'`);
@@ -256,7 +262,11 @@ try {
 	assert(!physicalFailed, `physical tool error: ${physicalFailed?.text}`);
 	const [entryBatch, applyBatch] = physical.filter((record) => record.tool === "act_ui");
 	assert(entryBatch && applyBatch, "both physical input batches must run");
-	const steps = [entryBatch, applyBatch].flatMap((act) => act.details.execution.steps);
+	const steps = [entryBatch, applyBatch].flatMap((act) => {
+		const actSteps = act.details?.execution?.steps;
+		assert(Array.isArray(actSteps) && actSteps.length > 0, `act_ui missing execution steps: ${JSON.stringify(act)}`);
+		return actSteps;
+	});
 	assert.equal(steps.length, 3, "click entry, type, click Apply");
 	for (const step of steps) {
 		assert.equal(step.performed?.delivery, "hid", `step was not physical: ${JSON.stringify(step.performed)}`);
@@ -264,7 +274,7 @@ try {
 		assert.notEqual(step.outcome, "didnt", JSON.stringify(step));
 	}
 	// Independent observation: the entry value through `read_text`, the status label through a fresh observation.
-	assert.match(physical.find((record) => record.tool === "read_text")?.text, new RegExp(PHYSICAL_TEXT));
+	assert.match(physical.find((record) => record.tool === "read_text")?.text ?? "", new RegExp(PHYSICAL_TEXT));
 	const finalLook = physical.filter((record) => record.tool === "observe_ui").at(-1);
 	assert.match(finalLook?.details?.renderedOutline ?? "", new RegExp(`label "Applied: ${PHYSICAL_TEXT}"`));
 	const physicalGuards = physicalRecords.filter((record) => record.guard === "before" || record.guardAfter === true);
@@ -273,7 +283,7 @@ try {
 		!physicalRecords.some((record) => record.guard === "refused" || (record.guardAfter && record.guardAfter !== true)),
 	);
 	console.log(
-		`DELIVERY: physical (hid/xtest) [${steps.map((step) => `${step.performed.delivery}/${step.performed.mechanism}`)}]`,
+		`DELIVERY: physical (hid/xtest) [${steps.map((step) => `${step.performed?.delivery}/${step.performed?.mechanism}`)}]`,
 	);
 	pass(
 		"physical XTEST input",

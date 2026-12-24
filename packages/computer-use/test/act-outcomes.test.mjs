@@ -277,9 +277,7 @@ test("act outcome contracts", async () => {
 		outline: serializeOutline(buttons),
 	};
 	const browserResult = (detail) =>
-		testing.runInOperation(() =>
-			testing.browserObservationResult(snapshot, "browser:ctx", 0, "observe_ui", undefined, detail),
-		);
+		testing.runInOperation(() => testing.browserObservationResult(snapshot, "cdp:ctx", 0, "observe_ui", { detail }));
 	result = browserResult("outline");
 	assert.equal(
 		text(result),

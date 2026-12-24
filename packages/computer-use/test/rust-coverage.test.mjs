@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -43,6 +52,15 @@ test("source hashes include nested changes and reject linked inputs", () => {
 	);
 	symlinkSync(path.join(crateRoot, "src"), path.join(crateRoot, "tests", "linked"), "junction");
 	assert.throws(() => collectSourceHashes(crateRoot), /Unsupported native source input: tests\/linked/);
+	rmSync(path.join(crateRoot, "tests", "linked"));
+	renameSync(path.join(crateRoot, "Cargo.toml"), path.join(crateRoot, "Cargo.toml.real"));
+	symlinkSync(path.join(crateRoot, "Cargo.toml.real"), path.join(crateRoot, "Cargo.toml"));
+	assert.throws(() => collectSourceHashes(crateRoot), /Unsupported native source input: Cargo\.toml/);
+	rmSync(path.join(crateRoot, "Cargo.toml"));
+	renameSync(path.join(crateRoot, "Cargo.toml.real"), path.join(crateRoot, "Cargo.toml"));
+	renameSync(path.join(crateRoot, "tests"), path.join(crateRoot, "tests.real"));
+	symlinkSync(path.join(crateRoot, "tests.real"), path.join(crateRoot, "tests"), "junction");
+	assert.throws(() => collectSourceHashes(crateRoot), /Unsupported native source input: tests/);
 });
 
 test("validates crate/arguments and resolves output paths without shell interpolation", () => {
@@ -93,7 +111,7 @@ test("collects tests once with locked manifests and renders all formats from iso
 					? JSON.stringify({
 							data: [
 								{
-									files: [{ filename: `${process.platform === "win32" ? "windows" : "linux"}/bridge-rs/src/lib.rs` }],
+									files: [{ filename: `/${process.platform === "win32" ? "windows" : "linux"}/bridge-rs/src/lib.rs` }],
 								},
 							],
 						})
@@ -112,6 +130,7 @@ test("collects tests once with locked manifests and renders all formats from iso
 		readdirSync(output).find((entry) => entry.startsWith("linux-") || entry.startsWith("windows-")),
 	);
 	assert.deepEqual(readFileSync(path.join(output, "coverage.json")), readFileSync(path.join(run, "coverage.json")));
+	assert.deepEqual(readFileSync(path.join(output, "metadata.json")), readFileSync(path.join(run, "metadata.json")));
 	assert.ok(commands.slice(1).every(({ args }) => args.includes("--disable-default-ignore-filename-regex")));
 	assert.match(readFileSync(path.join(run, "summary.txt"), "utf8"), /TOTAL/);
 	const metadata = JSON.parse(readFileSync(path.join(run, "metadata.json"), "utf8"));

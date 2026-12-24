@@ -9,7 +9,7 @@ import { parseArgs, runCoverage, TOOL_VERSION } from "../scripts/rust-coverage.m
 const scriptPath = fileURLToPath(new URL("../scripts/rust-coverage.mjs", import.meta.url));
 const crate = process.platform === "win32" ? "windows" : "linux";
 const source = `${crate}/bridge-rs/src/lib.rs`;
-const goodJson = JSON.stringify({ data: [{ files: [{ filename: source }] }] });
+const goodJson = JSON.stringify({ data: [{ files: [{ filename: `/${source}` }] }] });
 const goodLcov = `SF:${source}\nend_of_record\n`;
 
 let output;
@@ -87,6 +87,7 @@ test("a missing or broken cargo-llvm-cov reports the pinned install docs", () =>
 
 test("a failed cargo step reports the exit status, keeps the log and still writes metadata", () => {
 	writeFileSync(path.join(output, "coverage.json"), "stale report");
+	writeFileSync(path.join(output, "metadata.json"), "stale metadata");
 	const { spawn, calls } = fakeCargo({ failOn: "test" });
 	assert.throws(
 		() => runCoverage(["--output", output], spawn),
@@ -97,6 +98,11 @@ test("a failed cargo step reports the exit status, keeps the log and still write
 		existsSync(path.join(output, "coverage.json")),
 		false,
 		"a failed run cannot reuse stale accounting output",
+	);
+	assert.equal(
+		existsSync(path.join(output, "metadata.json")),
+		false,
+		"a failed run cannot reuse stale accounting metadata",
 	);
 	assert.match(readFileSync(path.join(runDir(), "run.log"), "utf8"), /boom/);
 	const metadata = JSON.parse(readFileSync(path.join(runDir(), "metadata.json"), "utf8"));
@@ -128,8 +134,13 @@ test.each([
 		/Coverage report has no intended crate source/,
 	],
 	[
+		"JSON with multiple data entries",
+		{ json: JSON.stringify({ data: [{ files: [{ filename: `/${source}` }] }, { files: [] }] }) },
+		/Coverage report has no intended crate source/,
+	],
+	[
 		"JSON for another crate",
-		{ json: JSON.stringify({ data: [{ files: [{ filename: "other/bridge-rs/src/lib.rs" }] }] }) },
+		{ json: JSON.stringify({ data: [{ files: [{ filename: "/other/bridge-rs/src/lib.rs" }] }] }) },
 		/Coverage report has no intended crate source/,
 	],
 	[
@@ -139,7 +150,11 @@ test.each([
 	],
 	["summary without totals", { summary: "Filename Regions\n" }, /Coverage summary has no totals/],
 ])("rejects %s", (_name, overrides, message) => {
+	writeFileSync(path.join(output, "coverage.json"), "stale report");
+	writeFileSync(path.join(output, "metadata.json"), "stale metadata");
 	assert.throws(() => runCoverage(["--output", output], fakeCargo(overrides).spawn), message);
+	assert.equal(existsSync(path.join(output, "coverage.json")), false, "stale coverage.json is cleared");
+	assert.equal(existsSync(path.join(output, "metadata.json")), false, "stale metadata.json is cleared");
 	assert.ok(existsSync(path.join(runDir(), "metadata.json")), "metadata survives validation failures");
 });
 

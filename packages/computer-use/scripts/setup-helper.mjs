@@ -1287,7 +1287,6 @@ function createSetup(argv, deps) {
 	async function setupWslWindowsHelper() {
 		const helperContract = await import("../src/platform/helper-contract.mjs");
 		const {
-			WSL_HOST_MINGW_GCC,
 			WSL_HOST_WINDOWS_TARGET,
 			assertNoSymlinkPath,
 			detectWsl,
@@ -1296,6 +1295,7 @@ function createSetup(argv, deps) {
 			validateWslHostDescriptor,
 			verifyWslHelperExecutable,
 			verifyWslHostAgentConfig,
+			verifyWslHostBuildPrerequisites,
 		} = helperContract;
 		const requireFlagValue = (flag) => {
 			const value = getArg(flag);
@@ -1365,25 +1365,13 @@ function createSetup(argv, deps) {
 		if (!(await exists(manifestPath))) {
 			throw new Error(`Missing Windows bridge manifest at ${manifestPath}.`);
 		}
-		try {
-			await fs.access(WSL_HOST_MINGW_GCC, fsConstants.X_OK);
-		} catch {
-			throw new Error(`Missing mingw cross-compiler (${WSL_HOST_MINGW_GCC}).`);
-		}
-
-		let cargoCommand = "cargo";
-		let cargoEnv;
-		try {
-			const { stdout } = await execFile("rustup", ["which", "cargo"], { env });
-			const resolved = stdout.trim();
-			if (resolved) {
-				cargoCommand = resolved;
-				const toolchainBin = path.dirname(resolved);
-				cargoEnv = { ...env, PATH: env.PATH ? `${toolchainBin}${path.delimiter}${env.PATH}` : toolchainBin };
-			}
-		} catch {
-			// Fall back to cargo on PATH when rustup is unavailable.
-		}
+		const { cargoCommand, cargoEnv } = await verifyWslHostBuildPrerequisites({
+			env,
+			ops: {
+				access: (target, mode) => fs.access(target, mode),
+				execFile,
+			},
+		});
 		await runCancellable(
 			cargoCommand,
 			[
