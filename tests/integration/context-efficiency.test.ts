@@ -52,14 +52,17 @@ test("a fleet uses context without waste", () => {
 	expect(violations(clean)).toEqual({});
 });
 
-// Stock Pi's own prompt is part of the count, so only the pinned release has a budget. Bun serializes
-// some optional tool parameters with an extra key.
-test.skipIf(process.env.PI_CHANNEL === "latest" || process.versions.bun)(
-	"fixed costs match the reviewed budget",
-	() => {
-		expect(surface(clean), "Explain the change in the PR, then edit context-budget.json by hand").toEqual(budget);
-	},
-);
+test("no tool schema sends TypeBox's optional marker", () => {
+	const marked = clean.requests
+		.flatMap(({ body }) => body.tools ?? [])
+		.filter((t) => JSON.stringify(t).includes("~optional"));
+	expect([...new Set(marked.map(({ name }) => name))]).toEqual([]);
+});
+
+// Stock Pi's own prompt is part of the count, so only the pinned release has a budget.
+test.skipIf(process.env.PI_CHANNEL === "latest")("fixed costs match the reviewed budget", () => {
+	expect(surface(clean), "Explain the change in the PR, then edit context-budget.json by hand").toEqual(budget);
+});
 
 test.concurrent("equivalent runs send identical requests", async () => {
 	const repeat = await simulate(preset, { prefix: "a-considerably-longer-context-sim-", timezone: "Asia/Tokyo" });

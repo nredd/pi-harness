@@ -27,7 +27,7 @@ import { type ExecFileOptions, execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { type Message, type ProviderHeaders, StringEnum, type ThinkingLevel } from "@earendil-works/pi-ai";
+import type { Message, ProviderHeaders, ThinkingLevel } from "@earendil-works/pi-ai";
 import { complete } from "@earendil-works/pi-ai/compat";
 import {
 	convertToLlm,
@@ -1842,6 +1842,12 @@ function findPerTurnTriggerIndex(
 		}
 	}
 	return best;
+}
+
+// Not pi-ai's: under Bun, extensions load natively and get its non-TypeBox `StringEnum`, on which
+// `Type.Optional` leaves an `~optional` key that providers receive.
+function StringEnum<T extends readonly string[]>(values: T, options?: { description?: string }) {
+	return Type.Unsafe<T[number]>({ type: "string", enum: values, ...options });
 }
 
 export default function (pi: ExtensionAPI) {
