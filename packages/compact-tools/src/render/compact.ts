@@ -29,7 +29,7 @@ import { type CompactRuntime, currentRuntime, getBlockRowJoinable, isBlockRowToo
 import { isSettled, type RowState, rowState } from "../state.ts";
 import { markCompactRenderers, unwrapCompactRenderers } from "../transcript.ts";
 import { recordOf, textOf } from "../util.ts";
-import { type BlockPart, drawOwn, leaveRun, renderOwn } from "./block.ts";
+import { type BlockPart, BlockRowError, drawOwn, leaveRun } from "./block.ts";
 import type { ToolRenderContext } from "./context.ts";
 import { Frame } from "./frame.ts";
 import { GroupCard } from "./group.ts";
@@ -441,6 +441,7 @@ function checkBlockRowJoinable(toolName: string, args: unknown, state: RowState,
  */
 function ownRowPart(
 	runtime: CompactRuntime,
+	toolName: string,
 	part: BlockPart,
 	member: GroupMember | undefined,
 	context: ToolRenderContext,
@@ -449,24 +450,28 @@ function ownRowPart(
 	const state = rowState(context);
 	// The exporter guards what it draws, and keeps its own components.
 	if (state.exportSnapshot) return render ? render(context) : ZERO;
-	if (state[`${part}Broken`] || (!render && state.threw)) throw new Error(`No ${part} renderer to draw this row with`);
-	if (!render) return ZERO;
-	let component: Component;
+	const broken = state[`${part}Broken`];
+	if (broken) throw new BlockRowError(`${toolName}: the ${part} component threw in render`, broken);
+	if (!render) {
+		if (state.threw) throw new BlockRowError(`${toolName}: no ${part} renderer, and the other part threw`);
+		return ZERO;
+	}
+	// Leaving a run repaints its rows, but not a row in none, and the other part may be drawn already.
+	const leave = () => {
+		withRuntime(runtime, () => leaveRun(member, state));
+		queueMicrotask(() => context.invalidate?.());
+	};
 	try {
-		component = drawOwn(state, part, context, render);
+		const component = drawOwn(state, part, context, render);
+		return new Guarded(component, (error) => {
+			state[`${part}Broken`] = { cause: error };
+			leave();
+		});
 	} catch (error) {
-		leaveRun(member, state);
+		// Only the first time: repainting a row whose renderer always throws would not end.
+		if (!state.threw) leave();
 		throw error;
 	}
-	return new Guarded(
-		component,
-		(width) => renderOwn(state, part, component, width),
-		() => {
-			withRuntime(runtime, () => leaveRun(member, state));
-			// A row that is in no run is repainted by no one else.
-			queueMicrotask(() => context.invalidate?.());
-		},
-	);
 }
 
 function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRenderers {
@@ -494,6 +499,7 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 				const { renderCall } = base;
 				return ownRowPart(
 					runtime,
+					toolName,
 					"call",
 					member,
 					context,
@@ -560,6 +566,7 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 				const { renderResult } = base;
 				return ownRowPart(
 					runtime,
+					toolName,
 					"result",
 					member,
 					context,

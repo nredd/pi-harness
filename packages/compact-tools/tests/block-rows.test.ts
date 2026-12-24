@@ -730,3 +730,23 @@ test("renderBlockMemberLines handles missing context fallback and result-only ba
 	assert.match(lines[2] ?? "", /result-only/);
 	assert.match(lines[3] ?? "", /Explore {2}running-no-result/);
 });
+
+// A component kept from before a reset gets Pi's updates with no member left to take out of a run.
+test("a block row in no run hands Pi a throwing renderer's error and repaints once", async () => {
+	setBlockRows(new Map([["Agent", () => true]]));
+	const agentDef = mustResolve("Agent", () => ({
+		...makeAgentBase(),
+		renderResult: () => {
+			throw new Error("boom");
+		},
+	}));
+	let repaints = 0;
+	const ctx = makeContext("gone", { lastComponent: new Text(), invalidate: () => void repaints++ });
+	const result = { content: [{ type: "text" as const, text: "done" }], details: {} };
+
+	for (let update = 0; update < 3; update++) {
+		assert.throws(() => renderResult(agentDef, result, { expanded: false, isPartial: false }, ctx), /boom/);
+		await Promise.resolve();
+	}
+	assert.equal(repaints, 1);
+});

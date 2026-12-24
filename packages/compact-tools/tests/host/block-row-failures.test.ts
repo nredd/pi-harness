@@ -4,7 +4,7 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext, SessionManager } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, SessionManager, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { type Component, stripTerminalSequences, Text } from "@earendil-works/pi-tui";
 import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { chatOf, createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
@@ -39,6 +39,17 @@ afterEach(async () => {
 const FAULTS = ["renderCall", "renderResult", "callRender", "resultRender"] as const;
 type Fault = (typeof FAULTS)[number];
 type Method = "renderCall" | "renderResult";
+
+const parameters = Type.Object({ tag: Type.String() });
+type Flaky = ToolDefinition<typeof parameters>;
+
+/** Register `flaky` as a block-row tool that draws with `drawing`. */
+function registerFlaky(pi: ExtensionAPI, drawing: Pick<Flaky, "execute" | "renderCall" | "renderResult">): void {
+	pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+		if (isBlockRowsQuery(query)) query.register("flaky", () => true);
+	});
+	pi.registerTool({ name: "flaky", label: "flaky", description: "flaky", parameters, ...drawing });
+}
 
 /**
  * The block-row tool `flaky`. Its renderers reuse `lastComponent` as Pi's own do, so a component
@@ -80,14 +91,7 @@ function flaky({ renderers = ["renderCall", "renderResult"] as readonly Method[]
 		return line;
 	};
 	const extension = (pi: ExtensionAPI) => {
-		pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
-			if (isBlockRowsQuery(query)) query.register("flaky", () => true);
-		});
-		pi.registerTool({
-			name: "flaky",
-			label: "flaky",
-			description: "flaky",
-			parameters: Type.Object({ tag: Type.String() }),
+		registerFlaky(pi, {
 			execute: async (_id, { tag }) => {
 				if (tag === "fail" || (failing && tag === "bad")) throw new Error(`output ${tag}`);
 				return { content: [{ type: "text", text: `output ${tag}` }], details: {} };
@@ -227,10 +231,10 @@ async function expectRows(scene: Awaited<ReturnType<typeof open>>, position: Pos
 	const shown = badRows(fault, true);
 	expect(expanded.slice(from, from + shown.length)).toEqual(shown);
 	const names = (lines: string[]) => lines.flatMap((line) => line.match(/[a-d]\.txt(?= ·)/g) ?? []);
-	const calls = POSITIONS[position].calls.map((part) => (part.arguments as { path?: string }).path);
-	const at = calls.indexOf(undefined);
-	expect(names(expanded.slice(0, from))).toEqual(calls.slice(0, at));
-	expect(names(expanded.slice(from))).toEqual(calls.slice(at + 1));
+	const paths = POSITIONS[position].calls.map((part) => (part.arguments as { path?: string }).path);
+	const at = paths.indexOf(undefined);
+	expect(names(expanded.slice(0, from))).toEqual(paths.slice(0, at));
+	expect(names(expanded.slice(from))).toEqual(paths.slice(at + 1));
 	await scene.expand(false);
 	expect(scene.rows()).toEqual(collapsed);
 }
@@ -318,6 +322,34 @@ it.each(
 	expect(scene.rows()).toEqual([...before, 'flaky tag="bad"', "output bad", ...after, "Done"]);
 });
 
+// A failed call is in no run by the time it is expanded, so nothing but the throw repaints its row.
+it("repaints a row in no run when the only renderer of its tool first throws", async () => {
+	const tool = flaky({ renderers: ["renderResult"], failing: true });
+	const scene = await open(tool.extension);
+	await scene.run(calls(read("a.txt"), call("bad")));
+	expect(scene.rows()).toEqual(["● Read a.txt · 2 lines", "own renderResult bad", "Done"]);
+
+	tool.arm("renderResult", Number.POSITIVE_INFINITY);
+	await scene.expand(true);
+
+	const rows = scene.rows();
+	expect(rows.slice(rows.indexOf("flaky"), -1)).toEqual(["flaky", "tag: bad", "output bad"]);
+});
+
+// A failed call is in no run by the time it is expanded, so nothing but the throw repaints its row.
+it("repaints a row in no run when the only renderer of its tool first throws", async () => {
+	const tool = flaky({ renderers: ["renderResult"], failing: true });
+	const scene = await open(tool.extension);
+	await scene.run(calls(read("a.txt"), call("bad")));
+	expect(scene.rows()).toEqual(["● Read a.txt · 2 lines", "own renderResult bad", "Done"]);
+
+	tool.arm("renderResult", Number.POSITIVE_INFINITY);
+	await scene.expand(true);
+
+	const rows = scene.rows();
+	expect(rows.slice(rows.indexOf("flaky"), -1)).toEqual(["flaky", "tag: bad", "output bad"]);
+});
+
 it.each(["head", "middle", "last"] as const)("hands a %s call only its own earlier components", async (position) => {
 	const tool = flaky();
 	const scene = await open(tool.extension);
@@ -387,14 +419,7 @@ it.each(["head", "middle", "last"] as const)("invalidates the component it hands
 	let stale = 0;
 	const made: { cached?: boolean; invalidate(): void; render(): readonly string[] }[] = [];
 	const scene = await open((pi) => {
-		pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
-			if (isBlockRowsQuery(query)) query.register("flaky", () => true);
-		});
-		pi.registerTool({
-			name: "flaky",
-			label: "flaky",
-			description: "flaky",
-			parameters: Type.Object({ tag: Type.String() }),
+		registerFlaky(pi, {
 			execute: async () => ({ content: [{ type: "text", text: "output" }], details: {} }),
 			// Keeps what it drew until it is invalidated, as a component that caches colors does.
 			renderCall: (_args, _theme, context) => {

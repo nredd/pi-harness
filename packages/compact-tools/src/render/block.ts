@@ -10,6 +10,9 @@ import type { RowState } from "../state.ts";
 /** The two things a tool draws on its row. */
 export type BlockPart = "call" | "result";
 
+/** Thrown on a row Pi draws, so that it draws its own fallback for a part of the tool's. */
+export class BlockRowError extends Error {}
+
 /** Take a call whose tool threw out of its run, which schedules the repaint of every row in it. */
 export function leaveRun(member: GroupMember | undefined, state: RowState): void {
 	state.threw = true;
@@ -42,7 +45,7 @@ export function renderOwn(state: RowState, part: BlockPart, component: Component
 	try {
 		return component.render(width);
 	} catch (error) {
-		state[`${part}Broken`] = true;
+		state[`${part}Broken`] = { cause: error };
 		throw error;
 	}
 }

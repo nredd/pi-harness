@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
+import { type Component, Container, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { test } from "vitest";
 import { EmptyFallback, Guarded } from "../src/render/guard.ts";
 import { clickAt } from "./test-helpers.ts";
@@ -68,30 +68,23 @@ test("stops routing mouse events to a component that is no longer drawn", () => 
 	assert.equal(events.length, 0);
 });
 
-test("passes mouse events and invalidation through a guarded component", () => {
+test("passes mouse focus and invalidation through a guarded component", () => {
 	let invalidated = false;
 	const inner: Component = {
 		render: () => ["visible"],
 		invalidate: () => {
 			invalidated = true;
 		},
-		handleMouse: () => ({ handled: true }),
+		handleMouse: () => ({ handled: true, focus: true }),
 	};
-	const guarded = new Guarded(
-		inner,
-		(width) => inner.render(width),
-		() => assert.fail("nothing threw"),
-	);
-	assert.deepEqual(guarded.render(80), ["visible"]);
-	assert.deepEqual(guarded.handleMouse?.(clickAt(0)), { handled: true });
+	const guarded = new Guarded(inner, () => assert.fail("nothing threw"));
+	// Pi holds a row's component in containers, which route the mouse and focus to it.
+	const row = new Container();
+	row.addChild(guarded);
+	assert.deepEqual(row.render(80), ["visible"]);
+	const clicked = row.handleMouse({ ...clickAt(0), width: 80, height: 1 });
+	// Focus stays with the tool's component, which is the one that takes keys.
+	assert.equal(clicked && "focusTarget" in clicked ? clicked.focusTarget : undefined, inner);
 	guarded.invalidate();
 	assert.equal(invalidated, true);
-	assert.equal(
-		new Guarded(
-			component([]),
-			() => [],
-			() => {},
-		).handleMouse,
-		undefined,
-	);
 });

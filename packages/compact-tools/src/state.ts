@@ -25,8 +25,8 @@ export interface RowState {
 	/** A block-row tool's renderer or component threw, so it left its run. */
 	threw?: true;
 	/** The `render` of this block-row component threw. Pi cannot catch that, so its renderer throws from then on. */
-	callBroken?: true;
-	resultBroken?: true;
+	callBroken?: { cause: unknown };
+	resultBroken?: { cause: unknown };
 }
 
 /** The call reported its final result. */
