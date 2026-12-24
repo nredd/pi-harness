@@ -1,9 +1,7 @@
 /** The orchestrator pill as stock `InteractiveMode` and the `preset` footer paint it. */
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { getApiProvider, registerApiProvider } from "@earendil-works/pi-ai/compat";
-import { DefaultResourceLoader, type ExtensionAPI, SettingsManager } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
@@ -16,13 +14,13 @@ import {
 } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import xterm from "@xterm/headless";
+import { paintRows } from "@nredd/pi-test-lib/terminal";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createExpandedFooter } from "../../../preset/src/index.ts";
 import { createSessionKit } from "../../src/index.ts";
 import { PLAN_STATE_ENTRY } from "../../src/shared.ts";
 import { configFor } from "../fixtures/session.ts";
-import { advance, reconcileTurn } from "../fixtures/watchdog.ts";
+import { advance, loadOrchestrator, reconcileTurn } from "../fixtures/watchdog.ts";
 
 const KEY = "session-kit-orchestrator";
 const ACTIVE = "◆ orchestrator";
@@ -37,34 +35,15 @@ afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-/** A scratch agent directory with the `orchestrator` prompt template and skill, and the kit on a fake clock. */
+/** The kit on a fake clock beside the `preset` footer, over one orchestrator entry. */
 async function loadKit(entry: "prompt" | "skill") {
 	const root = makeTestTempDir("orchestrator-pill-", (cleanup) => void cleanups.push(cleanup));
-	const agentDir = join(root, "agent");
-	mkdirSync(join(agentDir, "prompts"), { recursive: true });
-	const skills: string[] = [];
-	if (entry === "prompt") writeFileSync(join(agentDir, "prompts", "orchestrator.md"), "Drive the queue: $ARGUMENTS\n");
-	else {
-		const skill = join(root, "skills", "orchestrator");
-		mkdirSync(skill, { recursive: true });
-		writeFileSync(
-			join(skill, "SKILL.md"),
-			"---\nname: orchestrator\ndescription: Drive the fleet\ndisable-model-invocation: true\n---\nFleet loop.\n",
-		);
-		skills.push(join(skill, "SKILL.md"));
-	}
 	const clock = new FakeClock();
 	const api: { current?: ExtensionAPI } = {};
-	const loader = new DefaultResourceLoader({
-		cwd: root,
-		agentDir,
-		settingsManager: SettingsManager.inMemory(),
-		noExtensions: true,
-		noSkills: true,
-		additionalSkillPaths: skills,
-		noThemes: true,
-		noContextFiles: true,
-		extensionFactories: [
+	const loader = await loadOrchestrator(root, {
+		template: entry === "prompt",
+		skill: entry === "skill",
+		factories: (agentDir) => [
 			createSessionKit({ config: configFor("watchdog"), agentDir, clock }),
 			createExpandedFooter(),
 			(pi) => {
@@ -72,7 +51,6 @@ async function loadKit(entry: "prompt" | "skill") {
 			},
 		],
 	});
-	await loader.reload();
 	return {
 		root,
 		clock,
@@ -107,20 +85,6 @@ function painted(host: InteractiveHarness): string[] {
 	return host.viewport().flatMap((line) => line.match(/[◆◇] orchestrator(?:: (?:needs you|stalled|paused))?/g) ?? []);
 }
 
-/** The columns of `line` painted inverse and bold, as their text. */
-async function filled(line: string, columns: number): Promise<string> {
-	const emulator = new xterm.Terminal({ cols: columns, rows: 1, allowProposedApi: true });
-	try {
-		await new Promise<void>((resolve) => emulator.write(line, resolve));
-		const row = emulator.buffer.active.getLine(0);
-		return Array.from({ length: columns }, (_, column) => row?.getCell(column))
-			.map((cell) => (cell?.isInverse() && cell.isBold() ? cell.getChars() : ""))
-			.join("");
-	} finally {
-		emulator.dispose();
-	}
-}
-
 /** The footer shows exactly this pill, filled, padded and in its theme color, without spilling. */
 async function expectPill(host: InteractiveHarness, label: Label): Promise<void> {
 	const { theme } = host.harness.session.extensionRunner.getUIContext();
@@ -134,7 +98,9 @@ async function expectPill(host: InteractiveHarness, label: Label): Promise<void>
 		const rows = pillRows(host);
 		expect(rows).toHaveLength(1);
 		expect(rows[0]).toContain(styled);
-		expect(await filled(rows[0] ?? "", width)).toBe(` ${label} `);
+		const [cells = []] = await paintRows(rows, width);
+		const filled = cells.filter((cell) => cell.inverse && cell.bold).map((cell) => cell.text);
+		expect(filled.join("")).toBe(` ${label} `);
 	}
 }
 
