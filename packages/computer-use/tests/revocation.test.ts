@@ -2959,6 +2959,112 @@ describe("cross-look node identity narrowing (#1924)", () => {
 		});
 		assert.equal(afterPidWide.revoked, true);
 		assert.equal(afterPidWide.narrowed, false);
+
+		// A PID-wide revocation triggered by taint or broken uniqueness omits `rootIdentity` on RecordedLook
+		// so captureCurrentTarget cannot stamp the state with a narrowed root identity.
+		const taintedReg = new RevocationRegistry();
+		const est = taintedReg.recordLook(scope, makeParsedLook("t1", [pwdA()], { rootIdentity: rootIdA }), {
+			rootIdentity: rootA,
+			allowNarrowing: true,
+		});
+		const siblingB = taintedReg.desktopProvenance(scope, est.generation, "SB", rootB);
+		const cleanFlip = taintedReg.recordLook(
+			scope,
+			makeParsedLook(
+				"t2",
+				[wireNode("p1", "AXTextField", "One", { nodeIdentity: makeIdentity("tok-a", { rootInstance: "root-a" }) })],
+				{
+					rootIdentity: rootIdA,
+				},
+			),
+			{ rootIdentity: rootA, allowNarrowing: true },
+		);
+		assert.equal(cleanFlip.revoked, true);
+		assert.equal(cleanFlip.rootIdentity, undefined);
+		assert.equal(taintedReg.isAllowed(siblingB), false);
+
+		const dupReg = new RevocationRegistry();
+		const dupPre = dupReg.desktopProvenance(scope, 0, "SP", rootB);
+		const dupLook = dupReg.recordLook(
+			scope,
+			makeParsedLook(
+				"d1",
+				[
+					wireNode("p1", "AXSecureTextField", "One", {
+						nodeIdentity: makeIdentity("tok-d", { rootInstance: "root-a" }),
+					}),
+					wireNode("p2", "AXSecureTextField", "Two", {
+						nodeIdentity: makeIdentity("tok-d", { rootInstance: "root-a" }),
+					}),
+				],
+				{ rootIdentity: rootIdA },
+			),
+			{ rootIdentity: rootA, allowNarrowing: true },
+		);
+		assert.equal(dupLook.revoked, true);
+		assert.equal(dupLook.rootIdentity, undefined);
+		assert.equal(dupReg.isAllowed(dupPre), false);
+
+		// Same-root revocation blocks rootA, and reusing rootA's token on rootB or an unproven look taints and revokes PID-wide.
+		const crossRootReg = new RevocationRegistry();
+		const estA = crossRootReg.recordLook(scope, makeParsedLook("c1", [pwdA()], { rootIdentity: rootIdA }), {
+			rootIdentity: rootA,
+			allowNarrowing: true,
+		});
+		const provCrossB = crossRootReg.desktopProvenance(scope, estA.generation, "CB", rootB);
+		crossRootReg.recordProtection(scope, rootA);
+		const staleA = crossRootReg.recordLook(scope, makeParsedLook("c2", [pwdA()], { rootIdentity: rootIdA }), {
+			rootIdentity: rootA,
+			allowNarrowing: true,
+		});
+		assert.equal(staleA.revoked, true);
+		assert.equal(staleA.narrowed, false);
+		const spoofB = crossRootReg.recordLook(scope, makeParsedLook("c3", [pwdA()], { rootIdentity: rootIdA }), {
+			rootIdentity: rootB,
+			allowNarrowing: true,
+		});
+		assert.equal(spoofB.revoked, true);
+		assert.equal(spoofB.narrowed, false);
+		assert.equal(spoofB.rootIdentity, undefined);
+		assert.equal(crossRootReg.isAllowed(provCrossB), false);
+
+		const unprovenReg = new RevocationRegistry();
+		const estUnp = unprovenReg.recordLook(scope, makeParsedLook("u1", [pwdA()], { rootIdentity: rootIdA }), {
+			rootIdentity: rootA,
+			allowNarrowing: true,
+		});
+		const unprovenPeer = unprovenReg.desktopProvenance(scope, estUnp.generation, "UP");
+		const unprovenReuse = unprovenReg.recordLook(scope, makeParsedLook("u2", [pwdA()], { rootIdentity: rootIdA }), {
+			allowNarrowing: true,
+		});
+		assert.equal(unprovenReuse.revoked, true);
+		assert.equal(unprovenReuse.narrowed, false);
+		assert.equal(unprovenReuse.rootIdentity, undefined);
+		assert.equal(unprovenReg.isAllowed(unprovenPeer), false);
+
+		// Domain folding past MAX_ROOT_DOMAINS_PER_PID (4) invalidates pre-fold protectionHistory.
+		const foldHistReg = new RevocationRegistry();
+		const d1: DesktopRootIdentity = { domain: "windows:0001", id: "hwnd:1" };
+		const d2: DesktopRootIdentity = { domain: "windows:0002", id: "hwnd:1" };
+		const d3: DesktopRootIdentity = { domain: "windows:0003", id: "hwnd:1" };
+		const d4: DesktopRootIdentity = { domain: "windows:0004", id: "hwnd:1" };
+		const d5: DesktopRootIdentity = { domain: "windows:0005", id: "hwnd:1" };
+		const histD1 = foldHistReg.recordLook(scope, makeParsedLook("f1", [pwdA()], { rootIdentity: rootIdA }), {
+			rootIdentity: d1,
+			allowNarrowing: true,
+		});
+		const provD1 = foldHistReg.desktopProvenance(scope, histD1.generation, "FD1", d1);
+		foldHistReg.recordProtection(scope, d2);
+		foldHistReg.recordProtection(scope, d3);
+		foldHistReg.recordProtection(scope, d4);
+		foldHistReg.recordProtection(scope, d5);
+		assert.equal(foldHistReg.isAllowed(provD1), false);
+		const afterFold = foldHistReg.recordLook(scope, makeParsedLook("f2", [pwdA()], { rootIdentity: rootIdA }), {
+			rootIdentity: d1,
+			allowNarrowing: true,
+		});
+		assert.equal(afterFold.revoked, true);
+		assert.equal(afterFold.narrowed, false);
 	});
 });
 

@@ -423,13 +423,16 @@ helpers exposed on the same module without substituting for revocation (note tha
     from an earlier duplicate identity or mixed `(source, epoch, rootInstance)` look.
 - Missing, malformed, unverified, replaced, moved, reparented, grafted, ambiguous, reused, or
   conflicting identities retain whole-state conservative revocation. Seeing a previously established
-  protected identity as readable or with a changed classification — even alongside an unchanged
-  protected node or in an otherwise clean look — taints that identity permanently for the scope and
-  revokes conservatively PID-wide. Seeing duplicate `VerifiedNodeIdentity` keys or mixed
-  `(source, epoch, rootInstance)` values in any look (clean or protected, regardless of
-  `allowNarrowing` or prior history) disables narrowing permanently for that scope and revokes
-  conservatively PID-wide. Tracking caps at `MAX_TRACKED_PROTECTED_NODES_PER_SCOPE` (4096) per
-  scope; exceeding the cap also disables narrowing for that scope.
+  protected identity as readable, with a changed classification, or under a different
+  `DesktopRootIdentity` — even alongside an unchanged protected node or in an otherwise clean look —
+  taints that identity permanently for the scope and revokes conservatively PID-wide (omitting
+  `RecordedLook.rootIdentity`). Seeing duplicate `VerifiedNodeIdentity` keys or mixed
+  `(source, epoch, rootInstance)` values on any valid PID scope (`desktop-pid:<pid>`, not `"global"`,
+  not already disabled, with a parsed outline) — clean or protected, regardless of `allowNarrowing`
+  or prior history — disables narrowing permanently for that scope and revokes conservatively
+  PID-wide (omitting `RecordedLook.rootIdentity`). Tracking caps at
+  `MAX_TRACKED_PROTECTED_NODES_PER_SCOPE` (4096) per scope; exceeding the cap also disables
+  narrowing for that scope.
 
 Current native bridge limits (all three remain conservative today):
 
