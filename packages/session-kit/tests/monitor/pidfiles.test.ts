@@ -15,6 +15,12 @@ afterEach(() => {
 	tmp.cleanup();
 });
 
+/**
+ * `sh` line that publishes the shell's PID at `file`. The rename makes it appear whole: a bare
+ * `> file` exists before `echo` writes, and the empty read is PID 0, which `alive` never reports gone.
+ */
+const publishPid = (file: string): string => `echo $$ > "${file}.tmp" && mv "${file}.tmp" "${file}"`;
+
 function record(over: Partial<PidRecord>): PidRecord {
 	return { ownerPid: process.pid, childPid: 1, pgid: 1, startedAt: Date.now(), name: "n", command: "c", ...over };
 }
@@ -51,7 +57,7 @@ describe("sweepOrphans", () => {
 
 	it("awaits escalation after the actual leader exits and retains recovery coverage", async () => {
 		const file = join(tmp.dir, "grandchild");
-		const child = spawn("/bin/sh", ["-c", `/bin/sh -c 'trap "" TERM; echo $$ > "${file}"; ${STAY_SH}' & wait`], {
+		const child = spawn("/bin/sh", ["-c", `/bin/sh -c 'trap "" TERM; ${publishPid(file)}; ${STAY_SH}' & wait`], {
 			detached: true,
 			stdio: "ignore",
 		});
@@ -59,9 +65,10 @@ describe("sweepOrphans", () => {
 		let grandchild = 0;
 		try {
 			await waitFor(() => existsSync(file));
-			grandchild = Number((await import("node:fs")).readFileSync(file, "utf8"));
+			grandchild = Number(readFileSync(file, "utf8"));
+			expect(grandchild).toBeGreaterThan(0);
 			const info = await psInfo(pid);
-			writePidfile(
+			const path = writePidfile(
 				join(tmp.dir, "orphan"),
 				"m1",
 				record({
@@ -74,10 +81,10 @@ describe("sweepOrphans", () => {
 			);
 			const sweep = sweepOrphans(tmp.dir, "me");
 			await waitFor(() => !alive(pid));
-			expect(existsSync(join(tmp.dir, "orphan", "m1.json"))).toBe(true);
-			await sweep;
+			expect(existsSync(path)).toBe(true);
+			expect(await sweep).toEqual({ killed: [path], removed: [path], skippedLive: [], failed: [] });
 			await waitFor(() => !alive(grandchild));
-			expect(existsSync(join(tmp.dir, "orphan", "m1.json"))).toBe(false);
+			expect(existsSync(path)).toBe(false);
 		} finally {
 			try {
 				process.kill(-pid, "SIGKILL");
@@ -89,18 +96,21 @@ describe("sweepOrphans", () => {
 
 	it("recovers a resistant orphan whose leader exited before any sweep, even after an interrupted concurrent cleaner", async () => {
 		const file = join(tmp.dir, "early-grandchild");
-		const leader = spawn("/bin/sh", ["-c", `/bin/sh -c 'trap "" TERM; echo $$ > "${file}"; ${STAY_SH}' & sleep 0.2`], {
+		const leader = spawn("/bin/sh", ["-c", `/bin/sh -c 'trap "" TERM; ${publishPid(file)}; ${STAY_SH}' & sleep 0.2`], {
 			detached: true,
 			stdio: "ignore",
 		});
 		const pid = leader.pid as number;
+		// Listen before waiting on the PID file: the leader can exit first, and `close` fires once.
+		const leaderClosed = new Promise((resolve) => leader.once("close", resolve));
 		await new Promise((resolve) => leader.once("spawn", resolve));
 		const startedAt = Date.now();
 		let cleaner: ReturnType<typeof spawn> | undefined;
 		try {
 			await waitFor(() => existsSync(file));
 			const grandchild = Number(readFileSync(file, "utf8"));
-			await new Promise((resolve) => leader.once("close", resolve));
+			expect(grandchild).toBeGreaterThan(0);
+			await leaderClosed;
 			const dir = join(tmp.dir, "early");
 			const path = writePidfile(dir, "m1", record({ ownerPid: await deadPid(), childPid: pid, pgid: pid, startedAt }));
 			const ready = join(tmp.dir, "cleaner-ready");
