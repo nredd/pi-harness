@@ -177,6 +177,13 @@ async function command(scene: Scene, text: string, shown: string) {
 	});
 }
 
+/** `main` is `replay` followed by nothing but the notice the main transcript adds itself. */
+function expectNoticeOnly(main: string[], replay: string[], notice: string) {
+	expect(main.slice(0, replay.length)).toEqual(replay);
+	const rest = main.slice(replay.length).filter((line) => line.trim() !== "");
+	expect(rest).toEqual([expect.stringContaining(notice)]);
+}
+
 it("paints a skill block", async () => {
 	const skill = '<skill name="tidy" location="/skills/tidy.md">\nSweep the floor.\n</skill>';
 	await expectParity(
@@ -260,8 +267,7 @@ it("paints a compaction where the running main transcript puts it, and first whe
 	expect(stable(live.render(WIDTH))).toEqual(scene.main());
 	const replay = stable(scene.open().render(WIDTH));
 	await command(scene, "/reload", "Reloaded");
-	// The reload notice is the main transcript's own.
-	expect(scene.main().slice(0, replay.length)).toEqual(replay);
+	expectNoticeOnly(scene.main(), replay, "Reloaded");
 });
 
 it("paints a branch summary after moving in the tree", async () => {
@@ -282,7 +288,70 @@ it("paints a branch summary after moving in the tree", async () => {
 	await scene.host.settle();
 	expect(scene.main().join("\n")).toContain("[branch]");
 	const replay = stable(scene.open().render(WIDTH));
-	expect(scene.main().slice(0, replay.length)).toEqual(replay);
+	expectNoticeOnly(scene.main(), replay, "Navigated");
+});
+
+it.each([
+	["cancelled", "Compaction cancelled", (): { cancel?: boolean } | undefined => ({ cancel: true }), []],
+	[
+		"failed",
+		"summary model broke",
+		(): { cancel?: boolean } | undefined => undefined,
+		[fauxAssistantMessage("", { stopReason: "error", errorMessage: "summary model broke" })],
+	],
+] as const)("paints a %s compaction", async (_name, shown, before, responses) => {
+	const hook = (pi: ExtensionAPI) => {
+		pi.on("session_before_compact", before);
+	};
+	const scene = await open([hook], { compaction: { enabled: false, keepRecentTokens: 1 }, retry: { enabled: false } });
+	const live = scene.open();
+	await prompt(scene, "one", fauxAssistantMessage("first answer"));
+	await prompt(scene, "two", fauxAssistantMessage("second answer"));
+	scene.host.harness.setResponses([...responses, ...responses]);
+	await command(scene, "/compact", shown);
+	expect(stable(live.render(WIDTH))).toEqual(scene.main());
+});
+
+it("paints what an extension appends during a compaction above the summary", async () => {
+	const hook = (pi: ExtensionAPI) => {
+		pi.on("session_compact", () => pi.appendEntry("card", { n: 9 }));
+	};
+	const scene = await open([...extensions, hook], { compaction: { enabled: false, keepRecentTokens: 1 } });
+	const live = scene.open();
+	await prompt(scene, "one", fauxAssistantMessage("first answer"));
+	await prompt(scene, "two", fauxAssistantMessage("second answer"));
+	scene.host.harness.setResponses([fauxAssistantMessage("SUMMARY"), fauxAssistantMessage("SUMMARY")]);
+	scene.main();
+	await command(scene, "/compact", "[compaction]");
+	expect(scene.main().join("\n")).toContain("CARD 9");
+	expect(stable(live.render(WIDTH))).toEqual(scene.main());
+});
+
+it("paints the line left when retries run out", async () => {
+	const overloaded = fauxAssistantMessage("", { stopReason: "error", errorMessage: "529 overloaded_error" });
+	const { scene, live } = await parity(
+		async (scene) => {
+			await prompt(scene, "go", overloaded, overloaded);
+		},
+		["Retry failed after 1 attempts"],
+		{ retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } },
+	);
+	// The line is never saved, so only a painter that was open has it.
+	expect(live).toEqual(scene.main());
+});
+
+it("paints a custom entry appended while a message streams", async () => {
+	const scene = await open(extensions);
+	const live = scene.open();
+	let appended = false;
+	scene.host.harness.session.subscribe((event) => {
+		if (event.type !== "message_update" || appended) return;
+		appended = true;
+		scene.pi.appendEntry("card", { n: 7 });
+	});
+	await prompt(scene, "go", fauxAssistantMessage("streamed answer"));
+	expect(scene.main().join("\n")).toContain("CARD 7");
+	expect(stable(live.render(WIDTH))).toEqual(scene.main());
 });
 
 it("ends with the same rows when opened at any event of a run", async () => {

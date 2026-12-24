@@ -92,7 +92,10 @@ export interface TranscriptRowsQuery {
 	version: 1;
 	source: {
 		sessionManager: Pick<SessionManager, "buildContextEntries" | "getLeafId" | "getEntry">;
-		/** Whether the painter draws a row for `entry`. */
+		/**
+		 * Whether the painter draws a row for an entry that is not a `message`. It answers false
+		 * for every `message` entry: the provider reads those itself.
+		 */
 		drawsEntry(entry: SessionEntry): boolean;
 	};
 	/** Answer synchronously. The first valid answer wins. */
@@ -110,9 +113,16 @@ export interface TranscriptSnapshot {
 /** The grouped rows of one transcript, separate from the main one. */
 export interface TranscriptRows {
 	readonly hiddenThinkingLabel: string | undefined;
-	/** Start over from the saved entries of the query's source and `snapshot`. */
+	/**
+	 * Start over from the saved entries of the query's source and `snapshot`. After an observed
+	 * `compaction_end` the painter draws the summary below every other row, and after an appended
+	 * compaction entry at its place in the branch.
+	 */
 	rebuild(snapshot: TranscriptSnapshot): void;
-	/** Follow one session event, before the painter updates its rows. */
+	/**
+	 * Follow one session event, before the painter updates its rows. After a compaction the
+	 * painter calls {@link rebuild} and every row must be created anew.
+	 */
 	observe(event: AgentSessionEvent): void;
 	/** The renderers of a row of `toolName`, given those the row would otherwise use. */
 	renderers(toolName: string, base: ToolRenderers | undefined): ToolRenderers | undefined;
@@ -180,11 +190,16 @@ type ContentPart =
 	| { type: "image" | "toolCall" };
 type AssistantRow = { component: AssistantMessageComponent; row: Row; message: Message };
 
-/** A call's row and what it last showed. */
+/** A call's row and everything it was told, so that it can be made again. */
 interface ToolRow {
-	component: ToolExecutionComponent;
+	id: string;
+	name: string;
 	args: unknown;
-	result?: { content: ToolResult["content"] };
+	component: ToolExecutionComponent;
+	row: Row;
+	started?: boolean;
+	argsComplete?: boolean;
+	result?: { value: Parameters<ToolExecutionComponent["updateResult"]>[0]; partial: boolean };
 }
 
 function errorText(error: unknown): string {
@@ -204,8 +219,7 @@ function contentText(content: string | readonly ContentPart[], thinking = false)
 
 /** Text as it may go to the terminal: no escape sequences and no control characters. */
 function printable(text: string): string {
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: removing them is the point.
-	return stripTerminalSequences(text).replace(/[\x00-\x08\x0b-\x1f\ufff9-\ufffb]/g, "");
+	return stripTerminalSequences(text).replace(/[^\P{Cc}\t\n]|[\ufff9-\ufffb]/gu, "");
 }
 
 /** Cut the text blocks of `result` to {@link RESULT_MAX_CHARS} in total and say how much is gone. */
@@ -257,13 +271,10 @@ function fallbackResult(result: ToolResult, expanded: boolean, theme: Theme): Co
 	return new Text(text, 0, 0);
 }
 
-/**
- * One row of the transcript. A row that throws shows its literal text until that text is replaced:
- * an appended delta keeps whatever broke the renderer, so it is not tried again.
- */
+/** One row of the transcript. A row that throws shows its literal text until that text changes. */
 class Row implements Component {
 	private failed: string | undefined;
-	readonly inner: Component & { setExpanded?: (expanded: boolean) => void };
+	inner: Component & { setExpanded?: (expanded: boolean) => void };
 	private readonly literal: () => string;
 	/** Returns true when the failure is handled and the row is about to be replaced. */
 	private readonly onError: (error: unknown) => boolean;
@@ -274,8 +285,13 @@ class Row implements Component {
 		this.onError = onError;
 	}
 
+	replace(inner: Row["inner"]): void {
+		this.inner = inner;
+		this.failed = undefined;
+	}
+
 	render(width: number): readonly string[] {
-		if (this.failed === undefined || !this.literal().startsWith(this.failed)) {
+		if (this.failed === undefined || this.literal() !== this.failed) {
 			this.failed = undefined;
 			try {
 				return this.inner.render(width);
@@ -318,12 +334,12 @@ class Painter implements Transcript {
 	private live: AssistantRow | undefined;
 	/** Calls without a final result. */
 	private readonly pending = new Map<string, ToolRow>();
-	/** Unresolved calls of a turn that had ended when it was read, so their arguments are complete. */
-	private seeded = new Set<string>();
+	/** Every tool row on screen. */
+	private readonly tools: ToolRow[] = [];
 	private drawnMessages = new WeakSet<object>();
 	private readonly drawnEntries = new Set<string>();
 	/** A custom message Pi saved before announcing it, while that announcement may still arrive. */
-	private echo: { customType: string; content: unknown } | undefined;
+	private echo: { customType: string; content: unknown; message?: Message } | undefined;
 	/** How to finish each call whose base renderer last saw a partial result, to stop its timer. */
 	private readonly partials = new Map<string, () => void>();
 
@@ -413,8 +429,8 @@ class Painter implements Transcript {
 	}
 
 	/**
-	 * Drop failed grouping and rebuild with native rows. It waits for a render, because by then Pi
-	 * has saved every message whose event it has sent.
+	 * Drop failed grouping and make its rows again as Pi's, each where it is and with what it was
+	 * told, saved or not. It waits for a render, so that no row is replaced while being updated.
 	 */
 	private recover(): void {
 		if (this.groupingError === undefined || !this.rows) return;
@@ -423,7 +439,13 @@ class Painter implements Transcript {
 		this.guard(() => rows.dispose());
 		this.rows = undefined;
 		this.notice ??= `Grouped rows are off for this transcript: ${errorText(this.groupingError)}`;
-		this.guard(() => this.paint());
+		for (const tool of this.tools) this.guard(() => this.remake(tool));
+		for (const child of this.container.children) {
+			if (child instanceof Row && child.inner instanceof AssistantMessageComponent) {
+				const message = child.inner;
+				this.guard(() => message.setHiddenThinkingLabel("Thinking..."));
+			}
+		}
 	}
 
 	private queryRows(): TranscriptRows | undefined {
@@ -450,13 +472,15 @@ class Painter implements Transcript {
 	}
 
 	/**
-	 * Draw the saved entries and the turn in progress from scratch. `liveCompaction` puts the
-	 * summary where the running main transcript does, after what was already on screen.
+	 * Draw the saved entries and the turn in progress from scratch. A replay puts a compaction
+	 * summary first; the running main transcript puts it `"last"` after `compaction_end` and at
+	 * its `"inPlace"` position in the branch after an appended compaction entry.
 	 */
-	private paint(liveCompaction = false): void {
+	private paint(summaryAt?: "last" | "inPlace"): void {
 		this.finishPartials();
 		this.container.clear();
 		this.pending.clear();
+		this.tools.length = 0;
 		this.drawnEntries.clear();
 		this.drawnMessages = new WeakSet();
 		this.live = undefined;
@@ -475,7 +499,8 @@ class Painter implements Transcript {
 		this.grouped(() => this.grouping?.rebuild({ ...(streaming && { streaming }), running }));
 
 		const summary = entries[0];
-		if (liveCompaction && summary?.type === "compaction") {
+		if (summaryAt === "last" && summary?.type === "compaction") entries = [...entries.slice(1), summary];
+		else if (summaryAt === "inPlace" && summary?.type === "compaction") {
 			const branch = sessionManager.getBranch();
 			const after = new Set(branch.slice(branch.findIndex((entry) => entry.id === summary.id) + 1).map((e) => e.id));
 			const kept = entries.slice(1);
@@ -498,12 +523,12 @@ class Painter implements Transcript {
 			}
 		}
 
-		this.seeded = new Set(streaming ? [] : turn.filter((id) => this.pending.has(id)));
-		const executing = [...this.seeded].some((id) => running.has(id));
-		for (const [id, row] of this.pending) {
-			if (executing && this.seeded.has(id)) row.component.setArgsComplete();
-			if (running.has(id)) row.component.markExecutionStarted();
+		// An unfinished turn that had ended when it was read has complete arguments.
+		const seeded = streaming ? [] : turn.filter((id) => this.pending.has(id));
+		if (seeded.some((id) => running.has(id))) {
+			for (const id of seeded) this.argsComplete(this.pending.get(id) as ToolRow);
 		}
+		for (const [id, tool] of this.pending) if (running.has(id)) this.started(tool);
 		if (streaming) this.stream(streaming);
 	}
 
@@ -519,6 +544,9 @@ class Painter implements Transcript {
 
 	private apply(event: AgentSessionEvent): void {
 		switch (event.type) {
+			case "agent_start":
+				this.pending.clear();
+				break;
 			case "message_start":
 				if (event.message.role === "assistant") this.stream(event.message);
 				else this.addOnce(event.message);
@@ -534,9 +562,10 @@ class Painter implements Transcript {
 			case "tool_execution_start": {
 				// Nested calls are shown inside their parent's row.
 				if (event.parentToolCallId) break;
-				const row = this.ensureTool(event.toolCallId, event.toolName, event.args);
-				if (this.seeded.has(event.toolCallId)) row.component.setArgsComplete();
-				row.component.markExecutionStarted();
+				const tool = this.ensureTool(event.toolCallId, event.toolName, event.args);
+				// A call starts only once its message has ended.
+				this.argsComplete(tool);
+				this.started(tool);
 				break;
 			}
 			case "tool_execution_update": {
@@ -563,7 +592,7 @@ class Painter implements Transcript {
 				if (event.aborted) {
 					if (event.reason === "manual") this.addError("Error: Compaction cancelled");
 					else this.addLine("dim", "Auto-compaction cancelled", 1);
-				} else if (event.result) this.paint(true);
+				} else if (event.result) this.paint("last");
 				else if (event.errorMessage) {
 					if (event.reason === "manual") this.addError(`Error: ${event.errorMessage}`);
 					else this.addLine("error", event.errorMessage, 1);
@@ -581,7 +610,7 @@ class Painter implements Transcript {
 
 	private appended(entry: SessionEntry): void {
 		if (entry.type === "compaction") {
-			this.paint(true);
+			this.paint("inPlace");
 			return;
 		}
 		if (this.drawnEntries.has(entry.id)) return;
@@ -646,8 +675,11 @@ class Painter implements Transcript {
 	/** Draw a user or custom message that arrived by event, unless it was already drawn. */
 	private addOnce(message: Message): void {
 		if (this.drawnMessages.has(message)) return;
-		if (message.role === "custom" && this.echo) {
-			if (this.echo.customType === message.customType && this.echo.content === message.content) return;
+		const { echo } = this;
+		if (message.role === "custom" && echo?.customType === message.customType && echo.content === message.content) {
+			// Only the announcements of one message object are the saved one's echo.
+			echo.message ??= message;
+			if (echo.message === message) return;
 		}
 		this.drawnMessages.add(message);
 		this.addMessage(message, {});
@@ -771,7 +803,7 @@ class Painter implements Transcript {
 	private assistant(message: Message | undefined, { id, timestamp }: MessageMeta): AssistantMessageComponent {
 		const { theme, outputPad, transformers } = this.markdown();
 		return new AssistantMessageComponent(
-			message as Extract<Message, { role: "assistant" }> | undefined,
+			message as AssistantMessage | undefined,
 			this.settings().hideThinking,
 			theme,
 			this.grouped(() => this.grouping?.hiddenThinkingLabel) ?? "Thinking...",
@@ -787,7 +819,7 @@ class Painter implements Transcript {
 	}
 
 	/** The message Pi shows for a turn that was aborted or failed, and nothing for any other. */
-	private failure(message: Extract<Message, { role: "assistant" }>): string | undefined {
+	private failure(message: AssistantMessage): string | undefined {
 		if (message.stopReason === "error") return message.errorMessage || "Error";
 		if (message.stopReason !== "aborted") return undefined;
 		const attempts = this.session.retryAttempt;
@@ -796,7 +828,7 @@ class Painter implements Transcript {
 	}
 
 	/** One saved assistant turn. Returns the IDs of its calls. */
-	private replayAssistant(message: Extract<Message, { role: "assistant" }>, meta: MessageMeta): string[] {
+	private replayAssistant(message: AssistantMessage, meta: MessageMeta): string[] {
 		this.row(this.assistant(message, meta), () => this.assistantText(message));
 		const failure = this.failure(message);
 		const calls: string[] = [];
@@ -805,13 +837,13 @@ class Painter implements Transcript {
 			const row = this.addTool(part.id, part.name, part.arguments);
 			calls.push(part.id);
 			if (failure === undefined) this.pending.set(part.id, row);
-			else this.setResult(row, { content: [{ type: "text", text: failure }], isError: true });
+			else this.fail(row, failure);
 		}
 		return calls;
 	}
 
 	/** Show the assistant message in progress and a row for each call it has announced. */
-	private stream(message: Extract<Message, { role: "assistant" }>): void {
+	private stream(message: AssistantMessage): void {
 		let live = this.live;
 		if (!live) {
 			const component = this.assistant(undefined, {});
@@ -824,15 +856,15 @@ class Painter implements Transcript {
 		live.component.updateContent(message, true);
 		for (const part of message.content) {
 			if (part.type !== "toolCall") continue;
-			const row = this.pending.get(part.id);
-			if (row) {
-				row.args = part.arguments;
-				row.component.updateArgs(part.arguments);
+			const tool = this.pending.get(part.id);
+			if (tool) {
+				tool.args = part.arguments;
+				tool.component.updateArgs(part.arguments);
 			} else this.ensureTool(part.id, part.name, part.arguments);
 		}
 	}
 
-	private finish(message: Extract<Message, { role: "assistant" }>): void {
+	private finish(message: AssistantMessage): void {
 		if (this.drawnMessages.has(message)) return;
 		if (!this.live) this.stream(message);
 		const live = this.live as AssistantRow;
@@ -841,11 +873,16 @@ class Painter implements Transcript {
 		const shown = message.stopReason === "aborted" ? { ...message, errorMessage: failure as string } : message;
 		live.message = shown;
 		live.component.updateContent(shown, false);
-		for (const row of this.pending.values()) {
-			if (failure === undefined) row.component.setArgsComplete();
-			else this.setResult(row, { content: [{ type: "text", text: failure }], isError: true });
+		// Only this message's calls: unresolved ones of earlier turns may still be pending.
+		for (const part of message.content) {
+			const tool = part.type === "toolCall" ? this.pending.get(part.id) : undefined;
+			if (!tool) continue;
+			if (failure === undefined) this.argsComplete(tool);
+			else {
+				this.fail(tool, failure);
+				this.pending.delete(tool.id);
+			}
 		}
-		if (failure !== undefined) this.pending.clear();
 		this.drawnMessages.add(message);
 		this.live = undefined;
 	}
@@ -858,9 +895,23 @@ class Painter implements Transcript {
 		this.pending.delete(message.toolCallId);
 	}
 
-	private setResult(row: ToolRow, result: Parameters<ToolExecutionComponent["updateResult"]>[0], partial = false) {
-		row.result = result as ToolRow["result"];
-		row.component.updateResult(result, partial);
+	private setResult(tool: ToolRow, value: Parameters<ToolExecutionComponent["updateResult"]>[0], partial = false) {
+		tool.result = { value, partial };
+		tool.component.updateResult(value, partial);
+	}
+
+	private fail(tool: ToolRow, message: string): void {
+		this.setResult(tool, { content: [{ type: "text", text: message }], isError: true });
+	}
+
+	private started(tool: ToolRow): void {
+		tool.started = true;
+		tool.component.markExecutionStarted();
+	}
+
+	private argsComplete(tool: ToolRow): void {
+		tool.argsComplete = true;
+		tool.component.setArgsComplete();
 	}
 
 	private ensureTool(id: string, name: string, args: unknown): ToolRow {
@@ -872,7 +923,7 @@ class Painter implements Transcript {
 		return row;
 	}
 
-	private addTool(id: string, name: string, args: unknown): ToolRow {
+	private toolComponent(name: string, id: string, args: unknown): ToolExecutionComponent {
 		const { outputPad, imageWidthCells } = this.settings();
 		const component = new ToolExecutionComponent(
 			name,
@@ -885,9 +936,24 @@ class Painter implements Transcript {
 			this.session.sessionManager.getCwd(),
 		);
 		component.setExpanded(this.expanded);
-		const row: ToolRow = { component, args };
-		this.row(component, () => `${name} ${JSON.stringify(row.args)}\n${resultText(row.result?.content ?? [])}`, true);
-		return row;
+		return component;
+	}
+
+	private addTool(id: string, name: string, args: unknown): ToolRow {
+		const tool = { id, name, args, component: this.toolComponent(name, id, args) } as ToolRow;
+		const literal = () =>
+			`${name} ${JSON.stringify(tool.args)}\n${resultText((tool.result?.value.content ?? []) as ToolResult["content"])}`;
+		tool.row = this.row(tool.component, literal, true);
+		this.tools.push(tool);
+		return tool;
+	}
+
+	private remake(tool: ToolRow): void {
+		tool.component = this.toolComponent(tool.name, tool.id, tool.args);
+		tool.row.replace(tool.component);
+		if (tool.argsComplete) tool.component.setArgsComplete();
+		if (tool.started) tool.component.markExecutionStarted();
+		if (tool.result) tool.component.updateResult(tool.result.value, tool.result.partial);
 	}
 
 	/**
