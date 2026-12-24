@@ -199,6 +199,9 @@ Keep scripted model replies, request assertions and retry scenarios with the pac
 | `growth` | Idle turns don't all add the same number of bytes |
 | `wakes` | The root got a message that isn't a prompt, a worker's report or the one watchdog nudge each of those may cause, a worker got more than its brief, or a request had nothing new in it |
 | `isolation` | A worker's requests depend on how many siblings it has, or differ from a sibling's for the same work |
+| `compaction` | The root was compacted twice, or afterwards the summary and unchanged kept messages don't open its history, something summarized was sent again, or its watchdog nudge got no checkpoint |
+
+One scenario compacts the root through Pi's `compact` command while the workers run. `prefix` then lets exactly one request replace the messages, on the strength of Pi's `compaction_end` event. Tools and the system prompt must still not change. It lowers `compaction.keepRecentTokens`, because the whole simulated history is shorter than the default.
 
 The clean run stays idle slightly longer than the watchdog's wake timer. Slower wakes aren't covered, such as its 30 second re-check of a blocked root.
 

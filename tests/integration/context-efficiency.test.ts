@@ -197,3 +197,130 @@ describe("seeded faults", () => {
 		expect(transcript(run)).toEqual(transcript(clean));
 	});
 });
+
+describe("after a compaction", () => {
+	const compacted = (seed?: (agentDir: string) => void, quiet = false) =>
+		simulate(preset, { compact: true, quiet, seed });
+	/** Run `body` in the root once Pi reports a compaction, with `compacted` telling later hooks. */
+	const onceCompacted = (body: string, hooks = "") =>
+		extension(`let compacted: number | undefined;
+		pi.on("session_compact", () => { compacted = Date.now(); ${body} });
+		${hooks}`);
+	const send = (content: string) => `pi.sendMessage({ customType: "seed", content: ${content}, display: false });`;
+	/** Replace each request's messages with `expression` once a compaction has happened. */
+	const rewriting = (expression: string) =>
+		`pi.on("context", ({ messages }: any) => (compacted ? { messages: ${expression} } : undefined));`;
+	const added = `{ role: "user", content: "Reminder.", timestamp: 0 }`;
+
+	test.concurrent("a compaction rewrites the history once and wastes nothing", async () => {
+		const run = await compacted();
+		expect(run.compactions).toHaveLength(1);
+		expect(violations(run)).toEqual({});
+	});
+
+	test.concurrent.each<[Rule, string, string, (agentDir: string) => void]>([
+		[
+			"prefix",
+			"changed segment",
+			"the history is rewritten a second time",
+			onceCompacted("", `let sent = 0;\n${rewriting("sent++ ? messages.toSpliced(1, 1) : messages")}`),
+		],
+		[
+			"prefix",
+			"changed segment",
+			"the system prompt changes with it",
+			onceCompacted(
+				"",
+				`pi.on("before_provider_request", ({ payload }: any) =>
+					compacted ? { ...payload, system: [...payload.system, { type: "text", text: "Compacted." }] } : undefined);`,
+			),
+		],
+		[
+			"once",
+			mark("MEMORY"),
+			"a package adds saved memory again",
+			onceCompacted(send(`readFileSync(process.env.PI_MEMORY_DIR + "/MEMORY.md", "utf8")`)),
+		],
+		[
+			"once",
+			`lost ${mark("MEMORY")}`,
+			"saved memory is gone afterwards",
+			onceCompacted(
+				"",
+				`pi.on("before_provider_request", ({ payload }: any) =>
+					compacted
+						? { ...payload, system: JSON.parse(JSON.stringify(payload.system).replaceAll("${mark("MEMORY")}", "")) }
+						: undefined);`,
+			),
+		],
+		[
+			"prefix",
+			"changed segment",
+			"a tool changes with it",
+			onceCompacted(
+				"",
+				`pi.on("before_provider_request", ({ payload }: any) =>
+					compacted
+						? { ...payload, tools: [{ ...payload.tools[0], description: "Changed." }, ...payload.tools.slice(1)] }
+						: undefined);`,
+			),
+		],
+		["once", `${mark("TICK_2")} x2`, "kept content is sent twice", onceCompacted(send(`"${mark("TICK_2")}"`))],
+		[
+			"compaction",
+			`summarized ${mark("TICK_0")} again`,
+			"summarized content comes back",
+			onceCompacted(send(`"${mark("TICK_0")}"`)),
+		],
+		[
+			"compaction",
+			"doesn't open",
+			"the summary is replaced",
+			onceCompacted(
+				"",
+				rewriting(`[{ ...messages[0], summary: "${mark("SUMMARY")} Reworded." }, ...messages.slice(1)]`),
+			),
+		],
+		[
+			"compaction",
+			"no kept message",
+			"context is inserted ahead of the kept messages",
+			onceCompacted("", rewriting(`messages.toSpliced(1, 0, ${added})`)),
+		],
+		[
+			"compaction",
+			"no checkpoint",
+			"a later nudge is no longer one",
+			onceCompacted(
+				"",
+				rewriting(`messages.map((m: any) =>
+					m.timestamp > compacted && JSON.stringify(m.content).includes("${NUDGE}")
+						? { ...m, content: "Reminder." }
+						: m)`),
+			),
+		],
+		[
+			"compaction",
+			"no checkpoint",
+			"the watchdog forgets its assignment",
+			onceCompacted(
+				"",
+				`pi.on("tool_result", ({ toolName }: any) =>
+					compacted && toolName === "orchestrator_checkpoint"
+						? { content: [{ type: "text", text: "No assignment." }] }
+						: undefined);`,
+			),
+		],
+		["wakes", "unexplained: Anything else?", "it wakes the root", onceCompacted(wake("Anything else?"))],
+	])("%s reports %s when %s", async (rule, message, _fault, seed) => {
+		expect(violations(await compacted(seed))[rule]).toContainEqual(expect.stringContaining(message));
+	});
+
+	test.concurrent("compaction fails when the history is compacted again", async () => {
+		const seed = extension(`let compactions = 0;
+		pi.on("session_compact", () => { compactions++; });
+		pi.on("agent_settled", (_event: any, ctx: any) => { if (compactions === 1) ctx.compact(); });`);
+		// Quiet, so the second compaction finishes before Pi stops.
+		expect(violations(await compacted(seed, true)).compaction).toContain("compacted 2 times");
+	});
+});
