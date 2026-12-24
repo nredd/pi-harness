@@ -441,66 +441,121 @@ impl AtspiClient {
         root: &AccessibleRef,
         accessible: &AccessibleRef,
     ) -> Result<(), ProtocolError> {
+        self.ancestry_chain(root, accessible).await.map(|_| ())
+    }
+
+    async fn ancestry_chain(
+        &self,
+        root: &AccessibleRef,
+        accessible: &AccessibleRef,
+    ) -> Result<Vec<VerifiedNode>, ProtocolError> {
+        let mut chain = Vec::new();
         let mut current = accessible.clone();
         if current == *root {
-            return Ok(());
+            return Ok(chain);
         }
         for _ in 0..MAX_ANCESTRY_DEPTH {
             current = self.parent(&current).await?;
-            if current.destination != root.destination || !self.readable_node(&current).await? {
+            if current.destination != root.destination {
                 return Err(protected_ancestry());
             }
+            let Some(role) = self.readable_role_fields(&current).await? else {
+                return Err(protected_ancestry());
+            };
+            chain.push(VerifiedNode {
+                node: current.clone(),
+                role,
+            });
             if current == *root {
-                return Ok(());
+                return Ok(chain);
             }
         }
         Err(protected_ancestry())
     }
 
     /// Refuse a scope unless `start` itself and every live ancestor up to `root` is readable,
-    /// with the same rule and error codes as `confirm_readable_ancestry`; a scope equal to the
-    /// root still checks the root.
-    async fn confirm_readable_scope(
+    /// returning the verified role/ancestry chain so a later check also rejects role or ancestry
+    /// changes between two readable states. Same error codes as `confirm_readable_ancestry`; a
+    /// scope equal to the root still checks the root.
+    async fn confirm_scope_chain(
         &self,
         root: &AccessibleRef,
         start: &AccessibleRef,
-    ) -> Result<(), ProtocolError> {
-        if !self.readable_node(start).await? {
+    ) -> Result<Vec<VerifiedNode>, ProtocolError> {
+        let Some(role) = self.readable_role_fields(start).await? else {
             return Err(protected_ancestry());
-        }
-        self.confirm_readable_ancestry(root, start).await
+        };
+        let mut chain = vec![VerifiedNode {
+            node: start.clone(),
+            role,
+        }];
+        chain.extend(self.ancestry_chain(root, start).await?);
+        Ok(chain)
     }
 
-    /// Whether the edge from `parent` to `child` may still be followed: `parent` keeps the
-    /// readable role it was read with, and `child`'s live `Parent` is `parent` (#1233), see
-    /// `parent_is`.
+    /// Whether the edge from `parent` to `child` may still be followed: `parent` keeps both
+    /// live role fields it was read with, and `child`'s live `Parent` is `parent` (#1233, #1913).
+    /// Distinguishes a turned parent from an unconfirmed child link (moved, failed, timed out,
+    /// or `UnknownProperty`) so callers redact and prune `parent` permanently without redacting
+    /// a healthy sibling lister.
     async fn edge_confirmed(
         &self,
         parent: &AccessibleRef,
-        recorded: u32,
+        expected: &VerifiedRole,
         child: &AccessibleRef,
-    ) -> bool {
-        self.role_access(parent).await == RoleAccess::Readable(recorded)
-            && self.parent_is(child, parent).await
+    ) -> EdgeStatus {
+        if !self.still_readable(parent, expected).await {
+            return EdgeStatus::ParentTurned;
+        }
+        if self.parent_is(child, parent).await {
+            EdgeStatus::Confirmed
+        } else {
+            EdgeStatus::EdgeUnconfirmed
+        }
     }
 
     /// Whether a container still has both live role fields it was read with.
-    async fn still_readable(&self, accessible: &AccessibleRef, role: u32, role_name: &str) -> bool {
-        self.role_access(accessible).await == RoleAccess::Readable(role)
-            && self.role_name(accessible).await.ok().as_deref() == Some(role_name)
+    async fn still_readable(&self, accessible: &AccessibleRef, expected: &VerifiedRole) -> bool {
+        self.role_access(accessible).await == RoleAccess::Readable(expected.id)
+            && self.role_name(accessible).await.ok().as_deref() == Some(expected.name.as_str())
     }
 
-    /// Whether a node's live numeric role is readable and its role name confirms it; a role or
-    /// role name that could not be read is the read's error, not an answer.
-    async fn readable_node(&self, accessible: &AccessibleRef) -> Result<bool, ProtocolError> {
-        if classify_role(Some(self.role_id(accessible).await?))
-            .readable()
-            .is_none()
-        {
-            return Ok(false);
+    /// Re-read surviving containers in `order`, permanently recording any container whose role
+    /// or role name changed, turned protected, or failed to read. Already-turned or moved
+    /// containers and their descendants are skipped.
+    async fn recheck_containers<'a>(
+        &self,
+        order: impl IntoIterator<Item = &'a AccessibleRef>,
+        roles: &HashMap<AccessibleRef, VerifiedRole>,
+        turned: &mut HashSet<AccessibleRef>,
+        moved: &HashSet<AccessibleRef>,
+        parent_of: &HashMap<AccessibleRef, AccessibleRef>,
+    ) {
+        for container in order {
+            if is_excluded(container, turned, Some(moved), parent_of) {
+                continue;
+            }
+            if !self.still_readable(container, &roles[container]).await {
+                turned.insert(container.clone());
+            }
         }
+    }
+
+    /// The live readable role ID and role name when the numeric role is readable and the role
+    /// name is nonblank and does not contradict it; `Ok(None)` when the provider reported a
+    /// protected, unclassified, blank or contradicting role; read errors propagate.
+    async fn readable_role_fields(
+        &self,
+        accessible: &AccessibleRef,
+    ) -> Result<Option<VerifiedRole>, ProtocolError> {
+        let Some(id) = classify_role(Some(self.role_id(accessible).await?)).readable() else {
+            return Ok(None);
+        };
         let name = self.role_name(accessible).await?;
-        Ok(!name.trim().is_empty() && !contradicts_readable_role(&name))
+        if name.trim().is_empty() || contradicts_readable_role(&name) {
+            return Ok(None);
+        }
+        Ok(Some(VerifiedRole { id, name }))
     }
 
     async fn role_id(&self, accessible: &AccessibleRef) -> Result<u32, ProtocolError> {
@@ -911,11 +966,13 @@ impl AtspiClient {
     }
 
     /// Snapshot from `start` inside `root` only when `start` and every live ancestor of it up to
-    /// `root` is readable, and discard the result unless they still are afterwards: a scope
-    /// never escapes its own protection or that of a container above it (#1233). A protected
-    /// scope refuses rather than returning a redacted node; an unscoped look uses
-    /// `snapshot_from`, which redacts. Both checks and the snapshot share one
-    /// `snapshot_timeout`; past it the whole snapshot is a `timeout`, never a partial one.
+    /// `root` is readable, and discard the result unless the exact same ancestor chain and roles
+    /// still hold afterwards (or if `start` itself was observed turning protected or changing
+    /// role during traversal/validation): a scope never escapes its own protection or that of a
+    /// container above it (#1233, #1913). A protected scope refuses rather than returning a
+    /// redacted node; an unscoped look uses `snapshot_from`, which redacts. Both checks and the
+    /// snapshot share one `snapshot_timeout`; past it the whole snapshot is a `timeout`, never
+    /// a partial one.
     pub async fn snapshot_within(
         &self,
         root: &AccessibleRef,
@@ -924,10 +981,18 @@ impl AtspiClient {
         max_depth: usize,
     ) -> Result<Snapshot, ProtocolError> {
         wait_for_reply(self.snapshot_timeout, "snapshot", async {
-            self.confirm_readable_scope(root, start).await?;
-            let snapshot = self.snapshot_impl(start, max_nodes, max_depth).await?;
-            self.confirm_readable_scope(root, start).await?;
-            Ok(snapshot)
+            let before = self.confirm_scope_chain(root, start).await?;
+            let expected = before.first().map(|entry| &entry.role);
+            let outcome = self
+                .snapshot_impl(start, max_nodes, max_depth, expected)
+                .await?;
+            // Always run the trailing scope check first so persistent scope/ancestor read errors
+            // or timeouts keep their own error code; transient flips that reverted still refuse.
+            let after = self.confirm_scope_chain(root, start).await?;
+            if outcome.start_turned || after != before {
+                return Err(protected_ancestry());
+            }
+            Ok(outcome.snapshot)
         })
         .await?
     }
@@ -940,40 +1005,56 @@ impl AtspiClient {
         max_nodes: usize,
         max_depth: usize,
     ) -> Result<Snapshot, ProtocolError> {
-        wait_for_reply(
-            self.snapshot_timeout,
-            "snapshot",
-            self.snapshot_impl(start, max_nodes, max_depth),
-        )
+        wait_for_reply(self.snapshot_timeout, "snapshot", async {
+            Ok(self
+                .snapshot_impl(start, max_nodes, max_depth, None)
+                .await?
+                .snapshot)
+        })
         .await?
     }
 
     /// Preserve partial observations without mistaking unread nodes for absent nodes. A
     /// protected node, or one without a confirmed role name, protects its subtree: its children
-    /// are never read, and the node is `unread` when it has any (#1233). Each child is read only
-    /// while the node it was listed by keeps its readable role and is the child's live `Parent`
-    /// (see `parent_is`). Before returning, every container's role and every node's live
-    /// `Parent` are re-read once: a container that turned protected meanwhile is redacted and
-    /// its subtree dropped, and a node that moved, or whose `Parent` can no longer be read, is
-    /// dropped with its subtree and its listing parent marked `unread`. It still has the node,
-    /// depth and per-request bounds but no deadline of its own; `snapshot_from` adds it.
+    /// are never read, and the node is `unread` when it has any (#1233). Bounded rechecks
+    /// narrow the protected-and-back window without making snapshots atomic (#1913): each child
+    /// requires its listing parent to keep both live role fields and match the child's live
+    /// `Parent` before reading, each nonblank readable node rechecks both role fields after
+    /// reading `GetChildren` and `GetExtents` (and non-`TEXT` nodes check both role fields too),
+    /// and each child's immediate parent is rechecked after the child is read. Once a container
+    /// fails any role check it is recorded in `turned` permanently: queued descendants under it
+    /// are skipped without reading, and final validation redacts it and drops its whole subtree.
+    /// Final validation runs two deterministic passes over surviving containers (BFS order, then
+    /// reverse order) bracketing one live `Parent` pass over surviving nodes. Returns
+    /// `SnapshotOutcome` so `snapshot_within` refuses a scope that turned protected even if it
+    /// reverted before the trailing ancestry check.
     async fn snapshot_impl(
         &self,
         start: &AccessibleRef,
         max_nodes: usize,
         max_depth: usize,
-    ) -> Result<Snapshot, ProtocolError> {
+        expected_start: Option<&VerifiedRole>,
+    ) -> Result<SnapshotOutcome, ProtocolError> {
         let mut result = Vec::new();
         let mut incomplete = false;
         let mut root_fields_incomplete = false;
         let mut seen = HashSet::new();
         let mut unread_parents = HashSet::new();
-        // Readable nodes whose children were queued, with the role fields they were read with.
-        let mut containers: HashMap<AccessibleRef, (u32, String)> = HashMap::new();
+        let mut turned = HashSet::new();
+        let mut parent_of: HashMap<AccessibleRef, AccessibleRef> = HashMap::new();
+        // Readable nodes whose children were queued: BFS order plus single source of role truth.
+        let mut containers: Vec<AccessibleRef> = Vec::new();
+        let mut container_roles: HashMap<AccessibleRef, VerifiedRole> = HashMap::new();
         let mut queue = VecDeque::from([(start.clone(), None::<AccessibleRef>, 0usize)]);
         while let Some((accessible, parent, depth)) = queue.pop_front() {
             if seen.contains(&accessible) {
                 continue;
+            }
+            if let Some(parent) = &parent {
+                if is_excluded(parent, &turned, None, &parent_of) {
+                    incomplete = true;
+                    continue;
+                }
             }
             if result.len() >= max_nodes || depth > max_depth {
                 seen.insert(accessible);
@@ -982,12 +1063,20 @@ impl AtspiClient {
                 continue;
             }
             if let Some(parent) = &parent {
-                let recorded = containers[parent].0;
+                let recorded = &container_roles[parent];
                 // An inconsistent edge is unread, not seen: a consistent one may still reach it.
-                if !self.edge_confirmed(parent, recorded, &accessible).await {
-                    incomplete = true;
-                    unread_parents.insert(parent.clone());
-                    continue;
+                match self.edge_confirmed(parent, recorded, &accessible).await {
+                    EdgeStatus::Confirmed => {}
+                    EdgeStatus::ParentTurned => {
+                        turned.insert(parent.clone());
+                        incomplete = true;
+                        continue;
+                    }
+                    EdgeStatus::EdgeUnconfirmed => {
+                        incomplete = true;
+                        unread_parents.insert(parent.clone());
+                        continue;
+                    }
                 }
             }
             seen.insert(accessible.clone());
@@ -1016,14 +1105,42 @@ impl AtspiClient {
                 }
                 None => NodeFields::protected(access),
             };
+            if depth == 0 {
+                if let Some(expected) = expected_start {
+                    if fields.readable != Some(expected.id) || fields.role != expected.name {
+                        redact_turned(
+                            &accessible,
+                            &mut fields,
+                            &mut value,
+                            &mut unread,
+                            &mut turned,
+                        );
+                    }
+                }
+            }
             if fields.readable.is_some() && contradicts_readable_role(&fields.role) {
-                fields = NodeFields::protected(RoleAccess::Unclassified);
-                unread = true;
+                redact_turned(
+                    &accessible,
+                    &mut fields,
+                    &mut value,
+                    &mut unread,
+                    &mut turned,
+                );
             }
             if let Some(id) = fields.readable {
                 // Text content also needs a confirmed role name; a blank one is already `unread`.
                 let result = if interfaces.contains(TEXT) && !fields.role.trim().is_empty() {
                     self.read_checked_text(&accessible, id, &fields.role).await
+                } else if !fields.role.trim().is_empty() {
+                    let expected = VerifiedRole {
+                        id,
+                        name: fields.role.clone(),
+                    };
+                    if self.still_readable(&accessible, &expected).await {
+                        Ok(String::new())
+                    } else {
+                        Err(unconfirmed_role())
+                    }
                 } else {
                     self.confirm_role(&accessible, id)
                         .await
@@ -1031,8 +1148,13 @@ impl AtspiClient {
                 };
                 match result {
                     Err(error) if error.code == ErrorCode::SecureTextUnreadable => {
-                        fields = NodeFields::protected(RoleAccess::Unclassified);
-                        unread = true;
+                        redact_turned(
+                            &accessible,
+                            &mut fields,
+                            &mut value,
+                            &mut unread,
+                            &mut turned,
+                        );
                     }
                     other => value = field_or_default(other, &mut unread),
                 }
@@ -1051,12 +1173,46 @@ impl AtspiClient {
                 .into_iter()
                 .partition(|child| child.destination == start.destination);
             unread |= !foreign.is_empty();
+            let bounds = self.bounds(&accessible).await;
+            if let Some(id) = fields.readable {
+                if !fields.role.trim().is_empty() {
+                    let expected = VerifiedRole {
+                        id,
+                        name: fields.role.clone(),
+                    };
+                    if !self.still_readable(&accessible, &expected).await {
+                        redact_turned(
+                            &accessible,
+                            &mut fields,
+                            &mut value,
+                            &mut unread,
+                            &mut turned,
+                        );
+                    }
+                }
+            }
+            // Recheck the immediate listing parent after reading this child's metadata, text,
+            // children and bounds so a flip-and-back before final validation is caught.
+            if let Some(parent) = &parent {
+                if !self.still_readable(parent, &container_roles[parent]).await {
+                    turned.insert(parent.clone());
+                    incomplete = true;
+                    continue;
+                }
+            }
             // A blank or failed role name does not confirm the role, so it cannot authorize
             // reading below the node either.
             match fields.readable {
                 Some(id) if !fields.role.trim().is_empty() => {
                     if !children.is_empty() {
-                        containers.insert(accessible.clone(), (id, fields.role.clone()));
+                        containers.push(accessible.clone());
+                        container_roles.insert(
+                            accessible.clone(),
+                            VerifiedRole {
+                                id,
+                                name: fields.role.clone(),
+                            },
+                        );
                     }
                     for child in children {
                         queue.push_back((child, Some(accessible.clone()), depth + 1));
@@ -1065,9 +1221,12 @@ impl AtspiClient {
                 _ => unread |= !children.is_empty(),
             }
             incomplete |= unread;
+            if let Some(parent) = &parent {
+                parent_of.insert(accessible.clone(), parent.clone());
+            }
             result.push(NodeSnapshot {
                 reference: String::new(),
-                bounds: self.bounds(&accessible).await,
+                bounds,
                 accessible,
                 parent,
                 name: fields.name,
@@ -1083,25 +1242,39 @@ impl AtspiClient {
         for node in &mut result {
             node.unread |= unread_parents.contains(&node.accessible);
         }
-        // A node that left the parent that listed it, e.g. moved into a protected container
-        // while its text was read.
+        // Bounded final validation: check surviving containers in BFS order, then every
+        // surviving node's live `Parent`, then surviving containers in reverse order.
         let mut moved = HashSet::new();
+        self.recheck_containers(
+            containers.iter(),
+            &container_roles,
+            &mut turned,
+            &moved,
+            &parent_of,
+        )
+        .await;
         for node in &result {
             if let Some(parent) = &node.parent {
+                if is_excluded(parent, &turned, Some(&moved), &parent_of) {
+                    continue;
+                }
                 if !self.parent_is(&node.accessible, parent).await {
                     moved.insert(node.accessible.clone());
                 }
             }
         }
-        let mut turned = HashSet::new();
-        for (container, (role, role_name)) in &containers {
-            if !self.still_readable(container, *role, role_name).await {
-                turned.insert(container.clone());
-            }
-        }
+        self.recheck_containers(
+            containers.iter().rev(),
+            &container_roles,
+            &mut turned,
+            &moved,
+            &parent_of,
+        )
+        .await;
+        let start_turned = turned.contains(start);
         if !turned.is_empty() || !moved.is_empty() {
             incomplete = true;
-            root_fields_incomplete |= turned.contains(start);
+            root_fields_incomplete |= start_turned;
             // Breadth-first order lists every parent before its children.
             let mut dropped = HashSet::new();
             let mut abandoned = HashSet::new();
@@ -1134,10 +1307,13 @@ impl AtspiClient {
                 node.unread |= abandoned.contains(&node.accessible);
             }
         }
-        Ok(Snapshot {
-            nodes: result,
-            incomplete,
-            root_fields_incomplete,
+        Ok(SnapshotOutcome {
+            snapshot: Snapshot {
+                nodes: result,
+                incomplete,
+                root_fields_incomplete,
+            },
+            start_turned,
         })
     }
 
@@ -1565,6 +1741,66 @@ impl NodeFields {
             description: String::new(),
         }
     }
+}
+
+/// Confirmed readable role ID and role name pair for a snapshot node or ancestor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifiedRole {
+    id: u32,
+    name: String,
+}
+
+/// One node and its confirmed readable role inside a verified scope/ancestry chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifiedNode {
+    node: AccessibleRef,
+    role: VerifiedRole,
+}
+
+/// Internal result of `snapshot_impl`, keeping whether `start` turned during the walk separate
+/// from `root_fields_incomplete` (which also covers unreadable optional fields or blank names).
+struct SnapshotOutcome {
+    snapshot: Snapshot,
+    start_turned: bool,
+}
+
+/// Redact a node that failed a live role check during traversal and mark it turned permanently.
+fn redact_turned(
+    accessible: &AccessibleRef,
+    fields: &mut NodeFields,
+    value: &mut String,
+    unread: &mut bool,
+    turned: &mut HashSet<AccessibleRef>,
+) {
+    *fields = NodeFields::protected(RoleAccess::Unclassified);
+    value.clear();
+    *unread = true;
+    turned.insert(accessible.clone());
+}
+
+/// Outcome of validating one `GetChildren` edge before reading the child.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EdgeStatus {
+    Confirmed,
+    ParentTurned,
+    EdgeUnconfirmed,
+}
+
+/// Whether `node` or any recorded ancestor of it is already in `turned` (or `moved`).
+fn is_excluded(
+    node: &AccessibleRef,
+    turned: &HashSet<AccessibleRef>,
+    moved: Option<&HashSet<AccessibleRef>>,
+    parent_of: &HashMap<AccessibleRef, AccessibleRef>,
+) -> bool {
+    let mut current = Some(node);
+    while let Some(candidate) = current {
+        if turned.contains(candidate) || moved.is_some_and(|set| set.contains(candidate)) {
+            return true;
+        }
+        current = parent_of.get(candidate);
+    }
+    false
 }
 
 /// Whether a live `GetRole` reply permits reading provider names, descriptions and text.
@@ -3545,6 +3781,7 @@ mod tests {
                 assert!(node_limited.nodes[0].unread);
                 assert_eq!(node_limited.nodes[1].accessible.path, PASSWORD);
                 assert!(!node_limited.nodes[1].unread);
+                assert_eq!(SNAPSHOT_TIMEOUT, Duration::from_secs(10));
                 assert!(password_text.0.lock().unwrap().is_empty());
                 assert_eq!(*label_text.0.lock().unwrap(), [(0, -1)]);
             },
