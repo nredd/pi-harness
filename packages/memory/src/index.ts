@@ -9,12 +9,12 @@
  *   MEMORY.md              — curated long-term memory (decisions, preferences, durable facts)
  *   SCRATCHPAD.md           — checklist of things to keep in mind / fix later
  *   daily/YYYY-MM-DD.md    — daily append-only log (today + yesterday loaded at session start)
- *   recovery/*.json        — durable records for restoring memory_forget deletions
+ *   recovery/*.json        — durable records for restoring deleted, consolidated or overwritten entries
  *
  * Tools:
  *   memory_write   — write to MEMORY.md or daily log
  *   memory_forget  — delete matching memory entries and create a recovery record
- *   memory_restore — restore entries from a memory_forget recovery record
+ *   memory_restore — restore entries from a recovery record
  *   memory_read    — read any memory file or list daily logs
  *   scratchpad     — add/check/uncheck/clear items on the scratchpad checklist
  *   memory_search  — search across all memory files via qmd (keyword, semantic, or deep)
@@ -40,6 +40,7 @@ import { Type } from "typebox";
 import { openInspector } from "./inspector-client.ts";
 import { appendJournalOp, appendJournalOps, type MemorySource, type NewJournalOpInput } from "./journal.ts";
 import {
+	containsEntry,
 	type MaterializeResult,
 	MEMORY_ENTRY_META_COMMENT_REGEX,
 	materializeJournals,
@@ -728,7 +729,7 @@ interface RecoveryRecord {
 	createdAt: string;
 	target: MemoryTarget;
 	date?: string;
-	reason?: "forget" | "consolidate";
+	reason?: "forget" | "consolidate" | "overwrite";
 	removedContent: string[];
 	removedEntryIds?: string[];
 	restoredAt?: string;
@@ -869,7 +870,7 @@ function writeRecoveryRecord(
 	date: string | undefined,
 	removedContent: string[],
 	removedEntryIds: string[],
-	reason: "forget" | "consolidate" = "forget",
+	reason: NonNullable<RecoveryRecord["reason"]> = "forget",
 ): RecoveryRecord {
 	const record: RecoveryRecord = {
 		version: 1,
@@ -894,7 +895,9 @@ function collectTombstones(forgottenContents: readonly string[]): string[] {
 	for (const name of names) {
 		const id = name.slice(0, -".json".length);
 		const loaded = readRecoveryRecord(id);
-		if (loaded && !loaded.record.restoredAt && loaded.record.reason !== "consolidate") {
+		// Consolidated and overwritten entries were replaced, not refused, so their text may come back.
+		const reason = loaded?.record.reason;
+		if (loaded && !loaded.record.restoredAt && reason !== "consolidate" && reason !== "overwrite") {
 			tombstones.push(...loaded.record.removedContent);
 		}
 	}
@@ -2248,15 +2251,6 @@ export default function (pi: ExtensionAPI) {
 
 			if (target === "daily") {
 				const filePath = dailyPath(today);
-				const existing = readFileSafe(filePath) ?? "";
-				const existingPreview = buildPreview(existing, {
-					maxLines: RESPONSE_PREVIEW_MAX_LINES,
-					maxChars: RESPONSE_PREVIEW_MAX_CHARS,
-					mode: "end",
-				});
-				const existingSnippet = existingPreview.preview
-					? `\n\n${formatPreviewBlock("Existing daily log preview", existing, "end")}`
-					: "\n\nDaily log was empty.";
 
 				const stamped = `<!-- ${ts} [${sid}] -->\n${safeContent}`;
 				const entryId = randomUUID();
@@ -2273,7 +2267,7 @@ export default function (pi: ExtensionAPI) {
 					content: [
 						{
 							type: "text",
-							text: `Appended to daily log: ${filePath}${redactionNote}${existingSnippet}`,
+							text: `Appended to daily log: ${filePath}${redactionNote}`,
 						},
 					],
 					details: {
@@ -2284,7 +2278,6 @@ export default function (pi: ExtensionAPI) {
 						sessionId: sid,
 						timestamp: ts,
 						qmdUpdateMode: getQmdUpdateMode(),
-						existingPreview,
 						redactions: redacted.redactions,
 						totalRedactions: redacted.totalRedactions,
 					},
@@ -2292,16 +2285,6 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			// long_term
-			const existing = readFileSafe(MEMORY_FILE) ?? "";
-			const existingPreview = buildPreview(existing, {
-				maxLines: RESPONSE_PREVIEW_MAX_LINES,
-				maxChars: RESPONSE_PREVIEW_MAX_CHARS,
-				mode: "middle",
-			});
-			const existingSnippet = existingPreview.preview
-				? `\n\n${formatPreviewBlock("Existing MEMORY.md preview", existing, "middle")}`
-				: "\n\nMEMORY.md was empty.";
-
 			// Long-term writes change the ambient "background context" the model
 			// should always see. Mark snapshot dirty so the next turn refreshes.
 			// Daily writes are high-frequency and already echoed via tool-call
@@ -2311,7 +2294,19 @@ export default function (pi: ExtensionAPI) {
 			if (mode === "overwrite") {
 				const stamped = `<!-- last updated: ${ts} [${sid}] -->\n${safeContent}`;
 				const entryId = randomUUID();
-				const supersededEntryIds = preMat.state.longTermEntries.map((entry) => entry.entryId);
+				const superseded = preMat.state.longTermEntries;
+				const supersededEntryIds = superseded.map((entry) => entry.entryId);
+				// Saved before the journal changes, so a successful overwrite is always recoverable.
+				const recovery =
+					superseded.length > 0
+						? writeRecoveryRecord(
+								"long_term",
+								undefined,
+								superseded.map((entry) => entry.content),
+								supersededEntryIds,
+								"overwrite",
+							)
+						: undefined;
 				appendJournalOp(MEMORY_DIR, {
 					kind: "write_long_term",
 					isoDate: today,
@@ -2319,20 +2314,25 @@ export default function (pi: ExtensionAPI) {
 					content: stamped,
 					source: "agent",
 					...(supersededEntryIds.length > 0 ? { supersededEntryIds } : {}),
+					...(recovery ? { recoveryId: recovery.id } : {}),
 				});
 				const mat = materializeJournals(MEMORY_DIR);
 				await maybeScheduleQmdForChanges(mat.changedFiles);
+				const recoveryNote = recovery
+					? ` Replaced ${superseded.length} entr${superseded.length === 1 ? "y" : "ies"}. ` +
+						`Recovery ID: ${recovery.id}. To bring back anything lost, call memory_restore with that ID.`
+					: "";
 				return {
-					content: [{ type: "text", text: `Overwrote MEMORY.md${redactionNote}${existingSnippet}` }],
+					content: [{ type: "text", text: `Overwrote MEMORY.md${redactionNote}.${recoveryNote}` }],
 					details: {
 						path: MEMORY_FILE,
 						target,
 						mode: "overwrite",
 						entryId,
+						...(recovery ? { recoveryId: recovery.id } : {}),
 						sessionId: sid,
 						timestamp: ts,
 						qmdUpdateMode: getQmdUpdateMode(),
-						existingPreview,
 						redactions: redacted.redactions,
 						totalRedactions: redacted.totalRedactions,
 					},
@@ -2352,7 +2352,7 @@ export default function (pi: ExtensionAPI) {
 			const mat = materializeJournals(MEMORY_DIR);
 			await maybeScheduleQmdForChanges(mat.changedFiles);
 			return {
-				content: [{ type: "text", text: `Appended to MEMORY.md${redactionNote}${existingSnippet}` }],
+				content: [{ type: "text", text: `Appended to MEMORY.md${redactionNote}` }],
 				details: {
 					path: MEMORY_FILE,
 					target,
@@ -2361,7 +2361,6 @@ export default function (pi: ExtensionAPI) {
 					sessionId: sid,
 					timestamp: ts,
 					qmdUpdateMode: getQmdUpdateMode(),
-					existingPreview,
 					redactions: redacted.redactions,
 					totalRedactions: redacted.totalRedactions,
 				},
@@ -2811,11 +2810,11 @@ export default function (pi: ExtensionAPI) {
 		name: "memory_restore",
 		label: "Memory Restore",
 		description: [
-			"Restore entries removed by memory_forget using the recovery ID returned by that tool.",
+			"Restore entries removed by memory_forget, memory_consolidate or a memory_write overwrite, using the returned recovery ID.",
 			"Restoration is idempotent and appends only missing entries, so later memory writes survive.",
 		].join("\n"),
 		parameters: Type.Object({
-			recoveryId: Type.String({ description: "Recovery ID returned by memory_forget" }),
+			recoveryId: Type.String({ description: "Recovery ID returned by the removal or overwrite" }),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
 			const preMat = syncCurrentMemory();
@@ -2845,7 +2844,7 @@ export default function (pi: ExtensionAPI) {
 
 			for (let i = 0; i < record.removedContent.length; i++) {
 				const entry = record.removedContent[i] as string;
-				if (existing.includes(entry)) continue;
+				if (containsEntry(existing, entry, record.target)) continue;
 				restoredCount++;
 				const knownId = record.removedEntryIds?.[i];
 				if (knownId && preMat.state.tombstonedIds.has(knownId)) {

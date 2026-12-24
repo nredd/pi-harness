@@ -71,6 +71,41 @@ const DAILY_FILENAME_REGEX = /^(\d{4}-\d{2}-\d{2})\.md$/;
 export const MEMORY_ENTRY_META_COMMENT_REGEX =
 	/^<!-- (?:(?:last updated: )?\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}|HANDOFF \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) \[[^\]\r\n]+\] -->$/;
 
+/** Unify line endings and drop a leading byte-order mark. */
+function normalizeText(text: string): string {
+	return text.replace(/\r\n?/g, "\n").replace(/^\uFEFF/, "");
+}
+
+/**
+ * Trim each paragraph and fence it so only whole paragraphs match. A stamp line always starts a new
+ * paragraph; `keepStamps` leaves it there, otherwise it is dropped.
+ */
+function toParagraphs(text: string, keepStamps: boolean): string {
+	const paragraphs = normalizeText(text)
+		.split("\n")
+		.map((line) => {
+			if (!MEMORY_ENTRY_META_COMMENT_REGEX.test(line)) return line;
+			return keepStamps ? `\n${line}` : "";
+		})
+		.join("\n")
+		.split(/\n\s*\n/)
+		.map((paragraph) => paragraph.trim())
+		.filter(Boolean);
+	return `\n\n${paragraphs.join("\n\n")}\n\n`;
+}
+
+/**
+ * Whether `entry` is in `content` as whole paragraphs, ignoring the whitespace around each one.
+ * Text quoted inside a longer paragraph does not count. In a `daily` log stamps tell events apart,
+ * so they must match too. In `long_term` memory an overwrite can keep an entry under a new stamp,
+ * so stamps are ignored and an entry with nothing but stamps is always present.
+ */
+export function containsEntry(content: string, entry: string, target: "daily" | "long_term"): boolean {
+	const keepStamps = target === "daily";
+	const wanted = toParagraphs(entry, keepStamps);
+	return !wanted.trim() || toParagraphs(content, keepStamps).includes(wanted);
+}
+
 /** Return the `<memoryDir>/.materialized.json` path. */
 export function getManifestPath(memoryDir: string): string {
 	return path.join(memoryDir, MANIFEST_FILENAME);
@@ -115,7 +150,7 @@ export function writeFileIfChanged(filePath: string, content: string): boolean {
  * before the first stamped entry splits on blank-line paragraphs.
  */
 export function splitMarkdownBlocks(content: string): string[] {
-	const normalized = content.replace(/\r\n?/g, "\n").replace(/^\uFEFF/, "");
+	const normalized = normalizeText(content);
 	const blocks: string[] = [];
 	let currentLines: string[] = [];
 	let currentIsStamped = false;

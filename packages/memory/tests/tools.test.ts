@@ -200,6 +200,184 @@ describe("memory_write", () => {
 		expect(fs.readFileSync(path.join(memory.dir, "MEMORY.md"), "utf-8")).toMatch(/^kept\n\n<!-- .* -->\nadded$/);
 	});
 
+	test.for([
+		["daily", "Appended to daily log: "],
+		["long_term", "Appended to MEMORY.md"],
+	])("does not echo earlier notes back from a %s append", async ([target, confirmation]) => {
+		await runTool(tools, "memory_write", { target, content: "first-note" });
+		const { text, result } = await runTool(tools, "memory_write", { target, content: "second-note" });
+		expect(text.startsWith(confirmation as string)).toBe(true);
+		expect(JSON.stringify(result)).not.toContain("first-note");
+	});
+
+	const overwrite = (content: string) =>
+		runTool(tools, "memory_write", { target: "long_term", mode: "overwrite", content });
+	const memoryFile = () => fs.readFileSync(path.join(memory.dir, "MEMORY.md"), "utf-8");
+	const recoveries = () => fs.readdirSync(path.join(memory.dir, "recovery"));
+
+	const firstEntryId = async () => {
+		const listed = await runTool(tools, "memory_read", { target: "long_term", includeIds: true });
+		return (/\[entryId: ([^\s\]|,]+)/.exec(listed.text) as RegExpExecArray)[1];
+	};
+
+	test("keeps overwritten entries recoverable without echoing them", async () => {
+		await runTool(tools, "memory_write", { target: "long_term", content: "first-note" });
+		await runTool(tools, "memory_write", { target: "long_term", content: "second-note" });
+		const { text, result } = await overwrite("replacement");
+		expect(text).toMatch(/^Overwrote MEMORY\.md\. Replaced 2 entries\. Recovery ID: /);
+		expect(JSON.stringify(result)).not.toMatch(/first-note|second-note/);
+		expect(memoryFile()).not.toContain("first-note");
+
+		await runTool(tools, "memory_restore", { recoveryId: result.details.recoveryId });
+		for (const kept of ["replacement", "first-note", "second-note"]) expect(memoryFile()).toContain(kept);
+	});
+
+	test("counts one replaced entry and lets consolidation reuse its text", async () => {
+		// Long enough for the tombstone collision check, which skips short text.
+		const note = "Prefer the first layout for release notes";
+		await runTool(tools, "memory_write", { target: "long_term", content: note });
+		expect((await overwrite("replacement")).text).toContain("Replaced 1 entry.");
+		const merged = await runTool(tools, "memory_consolidate", {
+			supersededEntryIds: [await firstEntryId()],
+			mergedEntries: [note],
+		});
+		expect(merged.text).toContain("Consolidated 1 entry");
+	});
+
+	test("restores an overwritten entry whose text is part of the replacement", async () => {
+		fs.writeFileSync(path.join(memory.dir, "MEMORY.md"), "Use tabs\n");
+		const replaced = await overwrite("Use tabs only in Makefiles");
+		const { result } = await runTool(tools, "memory_restore", { recoveryId: replaced.result.details.recoveryId });
+		expect(result.details.restored).toBe(1);
+		expect(memoryFile()).toMatch(/^Use tabs$/m);
+	});
+
+	describe("restore presence", () => {
+		const restore = async (recoveryId: unknown) => (await runTool(tools, "memory_restore", { recoveryId })).result;
+		const setMemory = (content: string) => fs.writeFileSync(path.join(memory.dir, "MEMORY.md"), content);
+		const occurrences = (line: string) =>
+			memoryFile()
+				.split(/\r?\n/)
+				.filter((each) => each === line).length;
+		const forget = async (match: string) =>
+			(await runTool(tools, "memory_forget", { match })).result.details.recoveryId;
+
+		test.for(["stamped", "unstamped"])("does not duplicate a %s entry an overwrite kept", async (kind) => {
+			if (kind === "stamped") {
+				await runTool(tools, "memory_write", { target: "long_term", content: "Entry A" });
+				await runTool(tools, "memory_write", { target: "long_term", content: "Entry B" });
+			} else {
+				setMemory("Entry A\n\nEntry B\n");
+			}
+			const kept = memoryFile().split(/\n\n(?=<!--|Entry B)/)[0] as string;
+			const replaced = await overwrite(kept);
+			expect((await restore(replaced.result.details.recoveryId)).details.restored).toBe(1);
+			expect(occurrences("Entry A")).toBe(1);
+			expect(occurrences("Entry B")).toBe(1);
+		});
+
+		test.for([
+			["an indented paragraph", "Notes\n\n  - Entry A\n", "Notes\n\n  - Entry A\n\nNew fact"],
+			["trailing spaces", "Entry A  \n\nEntry B\n", "Entry A  \n\nEntry B\n\nNew fact"],
+			["an indented stamped body", "<!-- 2026-01-01 00:00:00 [test] -->\n    npm test\n", "Header\n\n    npm test"],
+		])("does not duplicate a kept entry with %s", async ([, before, after]) => {
+			setMemory(before as string);
+			const replaced = await overwrite(after as string);
+			const written = memoryFile();
+			expect((await restore(replaced.result.details.recoveryId)).details.restored).toBe(0);
+			expect(memoryFile()).toBe(written);
+		});
+
+		test("restores a consolidated entry whose text is part of the merged one", async () => {
+			setMemory("Use tabs\n");
+			const merged = await runTool(tools, "memory_consolidate", {
+				supersededEntryIds: [await firstEntryId()],
+				mergedEntries: ["Use tabs only in Makefiles"],
+				force: true,
+			});
+			expect((await restore(merged.result.details.recoveryId)).details.restored).toBe(1);
+			expect(occurrences("Use tabs")).toBe(1);
+		});
+
+		test("restores a forgotten entry that a later write only quotes", async () => {
+			setMemory("Use tabs\n");
+			const recoveryId = await forget("Use tabs");
+			await runTool(tools, "memory_write", { target: "long_term", content: "Use tabs only in Makefiles" });
+			expect((await restore(recoveryId)).details.restored).toBe(1);
+			expect(occurrences("Use tabs")).toBe(1);
+		});
+
+		const DAY = "2026-01-01";
+		const later = "<!-- 2026-01-01 15:00:00 [bbbb2222] -->\nTests pass";
+		const daily = () => path.join(memory.dir, "daily", `${DAY}.md`);
+		const setDaily = (content: string) => {
+			fs.mkdirSync(path.dirname(daily()), { recursive: true });
+			fs.writeFileSync(daily(), content);
+		};
+		const forgetDaily = async (match: string) =>
+			(await runTool(tools, "memory_forget", { target: "daily", date: DAY, match })).result.details.recoveryId;
+
+		test("restores a daily entry whose text also has another stamp, once", async () => {
+			const earlier = "<!-- 2026-01-01 10:00:00 [aaaa1111] -->\nTests pass";
+			setDaily(`${earlier}\n\n${later}\n`);
+			const recoveryId = await forgetDaily("10:00:00");
+			expect((await restore(recoveryId)).details.restored).toBe(1);
+			const restored = fs.readFileSync(daily(), "utf-8");
+			expect(restored.split(earlier)).toHaveLength(2);
+			expect(restored.split(later)).toHaveLength(2);
+			expect((await restore(recoveryId)).content[0].text).toContain("already restored");
+			expect(fs.readFileSync(daily(), "utf-8")).toBe(restored);
+		});
+
+		test("restores an unstamped daily entry whose text is there under a stamp", async () => {
+			setDaily("Tests pass\n");
+			const recoveryId = await forgetDaily("Tests pass");
+			setDaily(`${later}\n`);
+			expect((await restore(recoveryId)).details.restored).toBe(1);
+			expect(fs.readFileSync(daily(), "utf-8").match(/^Tests pass$/gm)).toHaveLength(2);
+		});
+
+		test("finds a multi-paragraph entry in a CRLF file and changes nothing on a second restore", async () => {
+			await runTool(tools, "memory_write", { target: "long_term", content: "Entry A\n\nMore about A" });
+			const recoveryId = await forget("Entry A");
+			setMemory("Entry A\r\n\r\nMore about A\r\n");
+			expect((await restore(recoveryId)).details.restored).toBe(0);
+			const before = memoryFile();
+			expect((await restore(recoveryId)).content[0].text).toContain("already restored");
+			expect(memoryFile()).toBe(before);
+		});
+
+		test("restores a multi-paragraph entry when only part of it was kept", async () => {
+			await runTool(tools, "memory_write", { target: "long_term", content: "Entry A\n\nMore about A" });
+			const replaced = await overwrite("Entry A");
+			expect((await restore(replaced.result.details.recoveryId)).details.restored).toBe(1);
+			expect(occurrences("More about A")).toBe(1);
+		});
+
+		test("has nothing to restore for an entry that is only a stamp", async () => {
+			await overwrite("");
+			const replaced = await overwrite("fresh");
+			const before = memoryFile();
+			expect((await restore(replaced.result.details.recoveryId)).details.restored).toBe(0);
+			expect(memoryFile()).toBe(before);
+		});
+	});
+
+	test("saves no recovery record when there is nothing to replace", async () => {
+		const { text, result } = await overwrite("fresh");
+		expect(text).toBe("Overwrote MEMORY.md.");
+		expect(result.details).not.toHaveProperty("recoveryId");
+		expect(recoveries()).toEqual([]);
+	});
+
+	test.skipIf(process.getuid?.() === 0)("leaves MEMORY.md alone when the recovery record cannot be saved", async () => {
+		await runTool(tools, "memory_write", { target: "long_term", content: "first-note" });
+		const denied = withDenied(path.join(memory.dir, "recovery"), () => overwrite("replacement"));
+		await expect(denied).rejects.toThrow(/EACCES|EPERM/);
+		expect(memoryFile()).toContain("first-note");
+		expect(memoryFile()).not.toContain("replacement");
+	});
+
 	test("schedules a qmd update when qmd is available", async () => {
 		_setQmdAvailable(true);
 		stubQmd();
