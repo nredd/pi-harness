@@ -1,12 +1,32 @@
 import { isProtectedNode, type LookResponse } from "./outline.ts";
+import type { PlatformName } from "./platform/types.ts";
 
 /**
  * Scope under which a protection event invalidates older retained states and derived `@o` pages.
- * In `#1921`, desktop states use conservative process-wide scopes (`desktop-pid:<pid>`), or `"global"`
- * when no valid positive PID is available. `#1925` can narrow same-PID scopes only after proving
- * platform root identity distinctness.
+ * Desktop states use `desktop-pid:<pid>` (or `"global"` when no valid positive PID is available).
+ * Same-PID narrowing is tracked separately through a proven {@link DesktopRootIdentity}.
  */
 export type RevocationScopeKey = `desktop-pid:${number}` | `cdp:${string}` | "global";
+
+/**
+ * Comparable platform root/window-instance identity for narrowing same-PID desktop revocation.
+ * Two identities are comparable only when their `domain` strings match; mismatches fail closed.
+ */
+export interface DesktopRootIdentity {
+	/** Helper-lifetime comparability domain (e.g. `macos:<epoch>` or `windows:<nonce-hex>`). */
+	readonly domain: string;
+	/** Stable root identifier within `domain` (e.g. `ref:w<epoch>-<n>` or `hwnd:<hwnd>`). */
+	readonly id: string;
+}
+
+/** Root target fields inspected to prove comparable desktop root identity. */
+export interface DesktopRootTargetEvidence {
+	readonly pid?: number;
+	readonly windowId?: number;
+	readonly nativeWindowRef?: string;
+	readonly rootKind?: string;
+	readonly instanceUnavailable?: boolean;
+}
 
 /**
  * Provenance bound to every retained state, derived `@o` output page, and tool delivery.
@@ -16,7 +36,6 @@ export type RevocationScopeKey = `desktop-pid:${number}` | `cdp:${string}` | "gl
  * - `#1922`: hydrate and advance a durable cross-process generation ledger behind `RevocationRegistry`.
  * - `#1923`: record browser/CDP revocation events under `kind: "browser"` and `cdp:<targetId>`.
  * - `#1924`: attach proven cross-look node identity evidence without weakening whole-state revocation.
- * - `#1925`: refine `desktopScopeKey` only when distinct roots within one PID are platform-proven.
  */
 export interface DeliveryProvenance {
 	/** Origin class checked against its corresponding watermark. */
@@ -27,6 +46,8 @@ export interface DeliveryProvenance {
 	readonly generation: number;
 	/** Optional owning state id for audit and future durable binding. */
 	readonly stateId?: string;
+	/** Optional proven comparable root identity; omitted values remain PID-wide. */
+	readonly rootIdentity?: DesktopRootIdentity;
 }
 
 /** Result returned after inspecting a live native look for protected content. */
@@ -37,6 +58,8 @@ export interface RecordedLook {
 	readonly generation: number;
 	/** Whether the look triggered conservative revocation of older unsafe states and derived pages. */
 	readonly protected: boolean;
+	/** Proven root identity applied to this look, or omitted when revocation remained PID-wide/global. */
+	readonly rootIdentity?: DesktopRootIdentity;
 }
 
 /** Error raised when retained state or output provenance is missing, invalid, or revoked. */
@@ -57,7 +80,12 @@ export const PROTECTED_GRAFT_REFUSED_MESSAGE =
 /** Reason codes marking a visual capture withheld for AX protection. */
 export type WithheldVisualReason = "protected_ax_identity_changed" | "protected_ax_unconfirmed";
 
+type DesktopPidScopeKey = `desktop-pid:${number}`;
+
 const DESKTOP_SCOPE_RE = /^desktop-pid:([1-9]\d*)$/;
+const MACOS_REF_RE = /^w([0-9a-f]+)-([1-9]\d*)$/;
+const WINDOWS_REF_RE = /^@w([1-9]\d*)$/;
+const MAX_ROOT_DOMAINS_PER_PID = 4;
 const WITHHELD_VISUAL_REASONS = new Set<string>(["protected_ax_identity_changed", "protected_ax_unconfirmed"]);
 
 /** Whether `reason` marks a visual capture withheld for AX protection. */
@@ -65,13 +93,62 @@ export function isWithheldVisualReason(reason: unknown): reason is WithheldVisua
 	return typeof reason === "string" && WITHHELD_VISUAL_REASONS.has(reason);
 }
 
-function isDesktopScopeKey(scopeKey: string): boolean {
+function isDesktopPidScopeKey(scopeKey: string): scopeKey is DesktopPidScopeKey {
 	const match = DESKTOP_SCOPE_RE.exec(scopeKey);
 	return match !== null && Number.isSafeInteger(Number(match[1]));
 }
 
 function isBrowserScopeKey(scopeKey: string): scopeKey is `cdp:${string}` {
 	return scopeKey.startsWith("cdp:") && scopeKey.slice(4).trim().length > 0;
+}
+
+function positiveSafeInt(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function macosComparableWindowId(value: unknown): number | undefined {
+	if (value === undefined || value === 0) return 0;
+	return positiveSafeInt(value);
+}
+
+function isValidRootIdentity(value: unknown): value is DesktopRootIdentity {
+	if (!value || typeof value !== "object") return false;
+	const { domain, id } = value as { domain?: unknown; id?: unknown };
+	return (
+		typeof domain === "string" &&
+		domain.length > 0 &&
+		domain.trim() === domain &&
+		!domain.includes("\0") &&
+		typeof id === "string" &&
+		id.length > 0 &&
+		id.trim() === id &&
+		!id.includes("\0")
+	);
+}
+
+function copyRootIdentity(rootIdentity: DesktopRootIdentity | undefined): DesktopRootIdentity | undefined {
+	return rootIdentity === undefined ? undefined : { domain: rootIdentity.domain, id: rootIdentity.id };
+}
+
+function validateOptionalRootIdentity(
+	scopeKey: RevocationScopeKey,
+	rootIdentity: DesktopRootIdentity | undefined,
+): DesktopRootIdentity | undefined {
+	if (rootIdentity === undefined) return undefined;
+	if (!isDesktopPidScopeKey(scopeKey) || !isValidRootIdentity(rootIdentity)) {
+		throw new TypeError(`Invalid revocation root identity for scope '${scopeKey}'.`);
+	}
+	return copyRootIdentity(rootIdentity);
+}
+
+function rootMapKey(scopeKey: DesktopPidScopeKey, rootIdentity: DesktopRootIdentity): string {
+	return `${scopeKey}\0${rootIdentity.domain}\0${rootIdentity.id}`;
+}
+
+/** Whether two optional root identities are both absent or carry the exact same `domain` and `id`. */
+export function sameRootIdentityKey(a: DesktopRootIdentity | undefined, b: DesktopRootIdentity | undefined): boolean {
+	if (a === undefined || b === undefined) return a === b;
+	return a.domain === b.domain && a.id === b.id;
 }
 
 /**
@@ -83,6 +160,74 @@ export function desktopScopeKey(target: { pid?: number } | undefined): Revocatio
 		return `desktop-pid:${target.pid}`;
 	}
 	return "global";
+}
+
+/**
+ * Derive a proven comparable root identity for narrowing same-PID desktop revocation, or
+ * `undefined` to retain conservative PID-wide (`desktop-pid:<pid>`) or `"global"` revocation.
+ *
+ * Platform contracts:
+ * - `macos`: requires matching helper-epoch `w<epoch>-<n>` refs (`CFEqual`-deduplicated within
+ *   one helper lifetime), non-contradictory `windowId`, `kind: "window"` on both target and look,
+ *   `role: "AXWindow"`, explicit `metadata.sheetCount === 0`, and no `AXSheet` node in the
+ *   outline. Sheets (no `parentWindowRef`), windows with sheets, CG window IDs alone, and
+ *   unreadable roles fail conservatively to PID-wide revocation.
+ * - `windows`: requires matching lifetime-nonced `@w<id>` refs (`id >> 32n >= 1n` from
+ *   `RefStore::default()`), matching positive safe integer `windowId` (HWND), `kind: "window"` on
+ *   both target and look, `role: "Window"`, and no `instanceUnavailable` flag. Narrowing keys on
+ *   `hwnd:<windowId>` within domain `windows:<nonce-hex>`, so same-HWND reuse within a lifetime
+ *   and cross-lifetime helper restarts both revoke older states.
+ * - `linux`: always returns `undefined`. Inventory `@w` handles churn and reset, `windowId` comes
+ *   from heuristic X11 pairing, `look` omits `busName`/`objectPath`, and AT-SPI object paths are
+ *   app-controlled without kernel non-reuse proof.
+ *
+ * Titles, `@e` refs, transient `@w` handles, heuristic pairing confidence, withheld visuals, and
+ * missing or contradictory evidence never narrow revocation.
+ */
+export function desktopRootIdentity(
+	platform: PlatformName,
+	target: DesktopRootTargetEvidence | undefined,
+	look: LookResponse | undefined,
+): DesktopRootIdentity | undefined {
+	if (!target || !look?.parsedOutline || desktopScopeKey(target) === "global") return undefined;
+	if (isWithheldVisualReason(look.window.metadata?.visualWithheldReason)) return undefined;
+	if (target.rootKind !== "window" || look.window.kind !== "window") return undefined;
+	const targetRef = target.nativeWindowRef;
+	const lookRef = look.window.rootRef;
+	if (typeof targetRef !== "string" || typeof lookRef !== "string" || targetRef !== lookRef) return undefined;
+
+	if (platform === "macos") {
+		if (look.window.role !== "AXWindow") return undefined;
+		const targetWindowId = macosComparableWindowId(target.windowId);
+		const lookWindowId = macosComparableWindowId(look.window.windowId);
+		if (targetWindowId === undefined || lookWindowId === undefined || targetWindowId !== lookWindowId) {
+			return undefined;
+		}
+		if (look.window.metadata?.sheetCount !== 0) return undefined;
+		if (look.parsedOutline.nodes.some((node) => node.role === "AXSheet")) return undefined;
+		const match = MACOS_REF_RE.exec(targetRef);
+		if (!match) return undefined;
+		return { domain: `macos:${match[1]}`, id: `ref:${targetRef}` };
+	}
+
+	if (platform === "windows") {
+		if (target.instanceUnavailable === true || look.window.metadata?.instanceUnavailable === true) return undefined;
+		if (look.window.role !== "Window") return undefined;
+		const targetWindowId = positiveSafeInt(target.windowId);
+		const lookWindowId = positiveSafeInt(look.window.windowId);
+		if (targetWindowId === undefined || lookWindowId === undefined || targetWindowId !== lookWindowId) {
+			return undefined;
+		}
+		const match = WINDOWS_REF_RE.exec(targetRef);
+		if (!match) return undefined;
+		const rawId = BigInt(match[1]);
+		const nonce = rawId >> 32n;
+		const seq = rawId & 0xffff_ffffn;
+		if (nonce < 1n || nonce > 0xffff_ffffn || seq < 1n) return undefined;
+		return { domain: `windows:${nonce.toString(16)}`, id: `hwnd:${targetWindowId}` };
+	}
+
+	return undefined;
 }
 
 /**
@@ -98,7 +243,7 @@ export function lookHasProtection(look: LookResponse | undefined): boolean {
 
 /**
  * Collapse one or more already-validated provenance entries into one output provenance.
- * Fails closed (`undefined`) when empty or when entries span different `kind` or `scopeKey` values.
+ * Fails closed (`undefined`) when empty or when entries span different `kind`, `scopeKey`, or `rootIdentity` values.
  */
 export function deriveOutputProvenance(
 	provenances: readonly (DeliveryProvenance | undefined)[],
@@ -108,17 +253,29 @@ export function deriveOutputProvenance(
 	let generation = first.generation;
 	let stateId = first.stateId;
 	for (const entry of provenances.slice(1)) {
-		if (!entry || entry.kind !== first.kind || entry.scopeKey !== first.scopeKey) return undefined;
+		if (
+			!entry ||
+			entry.kind !== first.kind ||
+			entry.scopeKey !== first.scopeKey ||
+			!sameRootIdentityKey(entry.rootIdentity, first.rootIdentity)
+		) {
+			return undefined;
+		}
 		generation = Math.min(generation, entry.generation);
 		if (entry.stateId !== stateId) stateId = undefined;
 	}
-	return stateId === undefined
-		? { kind: first.kind, scopeKey: first.scopeKey, generation }
-		: { kind: first.kind, scopeKey: first.scopeKey, generation, stateId };
+	const rootIdentity = copyRootIdentity(first.rootIdentity);
+	return {
+		kind: first.kind,
+		scopeKey: first.scopeKey,
+		generation,
+		...(stateId === undefined ? {} : { stateId }),
+		...(rootIdentity === undefined ? {} : { rootIdentity }),
+	};
 }
 
 function validScopeForKind(kind: DeliveryProvenance["kind"], scopeKey: string): boolean {
-	if (kind === "desktop") return scopeKey === "global" || isDesktopScopeKey(scopeKey);
+	if (kind === "desktop") return scopeKey === "global" || isDesktopPidScopeKey(scopeKey);
 	if (kind === "browser") return isBrowserScopeKey(scopeKey);
 	if (kind === "unscoped") return scopeKey === "global";
 	return false;
@@ -131,6 +288,9 @@ function validScopeForKind(kind: DeliveryProvenance["kind"], scopeKey: string): 
 export class RevocationRegistry {
 	private nextGeneration = 0;
 	private readonly revokedBefore = new Map<RevocationScopeKey, number>();
+	private readonly maxDesktopPidRevoked = new Map<DesktopPidScopeKey, number>();
+	private readonly revokedRootBefore = new Map<string, number>();
+	private readonly revokedDomainBefore = new Map<DesktopPidScopeKey, Map<string, number>>();
 	private maxDesktopRevoked = 0;
 	private readonly listeners = new Set<() => void>();
 
@@ -143,20 +303,38 @@ export class RevocationRegistry {
 	}
 
 	/**
-	 * Advance the monotone generation for `scopeKey` and notify purge listeners synchronously.
-	 * Desktop revocations also advance `maxDesktopRevoked` so unknown-PID `"global"` desktop states fail closed.
+	 * Advance the monotone generation for `scopeKey` (optionally narrowed to a proven `rootIdentity`)
+	 * and notify purge listeners synchronously. Desktop revocations also advance `maxDesktopRevoked`
+	 * and `maxDesktopPidRevoked` so unknown-PID `"global"` and unproven same-PID states fail closed.
 	 */
-	recordProtection(scopeKey: RevocationScopeKey): number {
-		if (
-			typeof scopeKey !== "string" ||
-			!(scopeKey === "global" || isDesktopScopeKey(scopeKey) || isBrowserScopeKey(scopeKey))
-		) {
+	recordProtection(scopeKey: RevocationScopeKey, rootIdentity?: DesktopRootIdentity): number {
+		if (typeof scopeKey !== "string" || !(validScopeForKind("desktop", scopeKey) || isBrowserScopeKey(scopeKey))) {
 			throw new TypeError(`Invalid revocation scope key: '${scopeKey}'.`);
 		}
+		const validatedRoot = validateOptionalRootIdentity(scopeKey, rootIdentity);
 		const next = ++this.nextGeneration;
-		this.revokedBefore.set(scopeKey, next);
-		if (scopeKey === "global" || isDesktopScopeKey(scopeKey)) {
+		if (isDesktopPidScopeKey(scopeKey)) {
+			this.maxDesktopPidRevoked.set(scopeKey, next);
 			this.maxDesktopRevoked = next;
+			if (validatedRoot) {
+				this.revokedRootBefore.set(rootMapKey(scopeKey, validatedRoot), next);
+				let domains = this.revokedDomainBefore.get(scopeKey);
+				if (!domains) {
+					domains = new Map();
+					this.revokedDomainBefore.set(scopeKey, domains);
+				} else if (!domains.has(validatedRoot.domain) && domains.size >= MAX_ROOT_DOMAINS_PER_PID) {
+					// Fold superseded helper/lifetime domains into the PID-wide watermark to bound memory.
+					const folded = Math.max(this.revokedBefore.get(scopeKey) ?? 0, ...domains.values());
+					this.revokedBefore.set(scopeKey, folded);
+					domains.clear();
+				}
+				domains.set(validatedRoot.domain, next);
+			} else {
+				this.revokedBefore.set(scopeKey, next);
+			}
+		} else {
+			this.revokedBefore.set(scopeKey, next);
+			if (scopeKey === "global") this.maxDesktopRevoked = next;
 		}
 		for (const listener of this.listeners) listener();
 		return next;
@@ -166,27 +344,48 @@ export class RevocationRegistry {
 	 * Classify a live native look immediately on receipt.
 	 * Protected looks revoke older states and derived pages before any later staleness or graft refusal runs.
 	 */
-	recordLook(scopeKey: RevocationScopeKey, look: LookResponse | undefined): RecordedLook {
+	recordLook(
+		scopeKey: RevocationScopeKey,
+		look: LookResponse | undefined,
+		rootIdentity?: DesktopRootIdentity,
+	): RecordedLook {
 		if (typeof scopeKey !== "string" || !validScopeForKind("desktop", scopeKey)) {
 			throw new TypeError(`Invalid desktop revocation scope key: '${scopeKey}'.`);
 		}
+		const validatedRoot = validateOptionalRootIdentity(scopeKey, rootIdentity);
 		if (lookHasProtection(look)) {
-			return { scopeKey, generation: this.recordProtection(scopeKey), protected: true };
+			const generation = this.recordProtection(scopeKey, validatedRoot);
+			return validatedRoot === undefined
+				? { scopeKey, generation, protected: true }
+				: { scopeKey, generation, protected: true, rootIdentity: validatedRoot };
 		}
-		return { scopeKey, generation: this.watermarkFor("desktop", scopeKey), protected: false };
+		const generation = this.watermarkFor("desktop", scopeKey, validatedRoot);
+		return validatedRoot === undefined
+			? { scopeKey, generation, protected: false }
+			: { scopeKey, generation, protected: false, rootIdentity: validatedRoot };
 	}
 
-	/** Build desktop provenance stamped with `scopeKey` and `generation`. */
-	desktopProvenance(scopeKey: RevocationScopeKey, generation: number, stateId?: string): DeliveryProvenance {
-		if (!validScopeForKind("desktop", scopeKey)) {
+	/** Build desktop provenance stamped with `scopeKey`, `generation`, and optional proven `rootIdentity`. */
+	desktopProvenance(
+		scopeKey: RevocationScopeKey,
+		generation: number,
+		stateId?: string,
+		rootIdentity?: DesktopRootIdentity,
+	): DeliveryProvenance {
+		if (typeof scopeKey !== "string" || !validScopeForKind("desktop", scopeKey)) {
 			throw new TypeError(`Invalid desktop revocation scope key: '${scopeKey}'.`);
 		}
-		return stateId === undefined
-			? { kind: "desktop", scopeKey, generation }
-			: { kind: "desktop", scopeKey, generation, stateId };
+		const validatedRoot = validateOptionalRootIdentity(scopeKey, rootIdentity);
+		return {
+			kind: "desktop",
+			scopeKey,
+			generation,
+			...(stateId === undefined ? {} : { stateId }),
+			...(validatedRoot === undefined ? {} : { rootIdentity: validatedRoot }),
+		};
 	}
 
-	/** Build desktop provenance stamped with the current watermark for `target`. */
+	/** Build conservative PID-wide (or `"global"`) desktop provenance stamped with the current watermark for `target`. */
 	currentDesktopProvenance(target: { pid?: number } | undefined, stateId?: string): DeliveryProvenance {
 		const scopeKey = desktopScopeKey(target);
 		return this.desktopProvenance(scopeKey, this.watermarkFor("desktop", scopeKey), stateId);
@@ -194,7 +393,7 @@ export class RevocationRegistry {
 
 	/** Build browser provenance bound to `resourceKey` (`cdp:<targetId>`) at its current watermark. */
 	browserProvenance(resourceKey: string, stateId?: string): DeliveryProvenance {
-		if (!isBrowserScopeKey(resourceKey)) {
+		if (typeof resourceKey !== "string" || !isBrowserScopeKey(resourceKey)) {
 			throw new TypeError(`Invalid browser revocation scope key: '${resourceKey}'.`);
 		}
 		const generation = this.watermarkFor("browser", resourceKey);
@@ -214,9 +413,18 @@ export class RevocationRegistry {
 		if (typeof provenance.scopeKey !== "string" || !validScopeForKind(provenance.kind, provenance.scopeKey)) {
 			return false;
 		}
+		if (provenance.rootIdentity !== undefined) {
+			if (
+				provenance.kind !== "desktop" ||
+				!isDesktopPidScopeKey(provenance.scopeKey) ||
+				!isValidRootIdentity(provenance.rootIdentity)
+			) {
+				return false;
+			}
+		}
 		if (!Number.isSafeInteger(provenance.generation) || provenance.generation < 0) return false;
 		if (provenance.generation > this.nextGeneration) return false;
-		return provenance.generation >= this.watermarkFor(provenance.kind, provenance.scopeKey);
+		return provenance.generation >= this.watermarkFor(provenance.kind, provenance.scopeKey, provenance.rootIdentity);
 	}
 
 	/** Return `true` when `provenances` is non-empty and every entry is allowed. */
@@ -238,10 +446,30 @@ export class RevocationRegistry {
 		return combined;
 	}
 
-	private watermarkFor(kind: DeliveryProvenance["kind"], scopeKey: RevocationScopeKey): number {
+	private watermarkFor(
+		kind: DeliveryProvenance["kind"],
+		scopeKey: RevocationScopeKey,
+		rootIdentity?: DesktopRootIdentity,
+	): number {
 		if (kind === "desktop") {
 			if (scopeKey === "global") return this.maxDesktopRevoked;
-			return Math.max(this.revokedBefore.get("global") ?? 0, this.revokedBefore.get(scopeKey) ?? 0);
+			const pidScope = scopeKey as DesktopPidScopeKey;
+			const globalWatermark = this.revokedBefore.get("global") ?? 0;
+			if (!rootIdentity) {
+				return Math.max(globalWatermark, this.maxDesktopPidRevoked.get(pidScope) ?? 0);
+			}
+			let watermark = Math.max(
+				globalWatermark,
+				this.revokedBefore.get(pidScope) ?? 0,
+				this.revokedRootBefore.get(rootMapKey(pidScope, rootIdentity)) ?? 0,
+			);
+			const domains = this.revokedDomainBefore.get(pidScope);
+			if (domains) {
+				for (const [domain, gen] of domains) {
+					if (domain !== rootIdentity.domain) watermark = Math.max(watermark, gen);
+				}
+			}
+			return watermark;
 		}
 		if (kind === "browser") return this.revokedBefore.get(scopeKey) ?? 0;
 		return this.revokedBefore.get("global") ?? 0;
