@@ -85,9 +85,9 @@ test("act_ui press clicks the backend node once per clickCount and returns a suc
 }) => {
 	const { act, stateId, refs, paramsOf, page } = await observePage(onTestFinished);
 	page.nodes = [
-		...PAGE.slice(0, 3),
+		...PAGE.slice(0, 2),
 		ax("3", "textbox", "Email", { parentId: "1", backendDOMNodeId: 12, value: { type: "string", value: "new" } }),
-		...PAGE.slice(4),
+		...PAGE.slice(3),
 	];
 	const result = await act({
 		stateId,

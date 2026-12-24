@@ -3964,7 +3964,8 @@ async function performBrowserTransaction(
 				if (condition.gone) {
 					satisfied = !recorded.protected && !outlineConditionPresent(restoreOutline(snapshot.outline), condition);
 				} else {
-					satisfied = !snapshot.outlineIncomplete && outlineConditionPresent(restoreOutline(snapshot.outline), condition);
+					satisfied =
+						!snapshot.outlineIncomplete && outlineConditionPresent(restoreOutline(snapshot.outline), condition);
 				}
 				if (!satisfied) await sleep(100, signal);
 			} while (!satisfied && Date.now() < deadline);
