@@ -680,15 +680,6 @@ export function applyCompactionReset(
 	seedHistoricalGroups(inDisplayOrder(entries), { preserveMembers: false });
 }
 
-/**
- * A compaction that arrives while the chat is live. Pi redraws every retained row above the new
- * summary, so drop stale callbacks and re-seed only the kept post-compaction entries.
- */
-export function applyLiveCompaction(source: TranscriptSource): void {
-	const entries = source.buildContextEntries();
-	applyCompactionReset(source, entries, new Set(entries.slice(1).map((entry) => entry.id)));
-}
-
 /** A call that starts executing is no restored one, even when its message was read from the saved transcript. */
 export function noteCallStarted(toolCallId: string): void {
 	if (!currentRuntime().historicalIds.delete(toolCallId)) return;

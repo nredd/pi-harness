@@ -406,21 +406,16 @@ it.each([
 	expect(painter.lines().join()).toContain("2 ");
 });
 
-it("keeps its rows at an appended entry that Pi does not redraw for", async () => {
+it("keeps its rows at an appended entry that is no compaction", async () => {
 	const parent = await parentSession();
 	const { session, late } = savedEdit();
 	const manager = session.sessionManager as SessionManager;
-	const older = compact(manager);
-	compact(manager);
 	const painter = Painter.open(parent, session);
 	const [row] = [...painter.components.values()] as [ToolExecutionComponent];
 	manager.appendCustomEntry("card", {});
-	// An older compaction does not lead the context, and another entry is no compaction.
-	for (const entry of [older, manager.getLeafEntry() as typeof older]) {
-		painter.rows.observe({ type: "entry_appended", entry });
-		(late[0] as () => void)();
-		expect(row.render(100).map(plain).filter(Boolean)).not.toEqual([]);
-	}
+	painter.rows.observe({ type: "entry_appended", entry: manager.getLeafEntry() as ReturnType<typeof compact> });
+	(late[0] as () => void)();
+	expect(row.render(100).map(plain).filter(Boolean)).not.toEqual([]);
 });
 
 it.each([

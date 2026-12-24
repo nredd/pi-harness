@@ -234,16 +234,8 @@ export function createTranscriptRows(
 						handlers[event.type](event);
 						break;
 					case "entry_appended":
-						// The painter calls `rebuild` after a compaction, so only the old rows go here.
-						if (
-							event.entry.type === "compaction" &&
-							source.sessionManager.buildContextEntries()[0]?.id === event.entry.id
-						) {
-							guard.drop();
-						} else syncTranscriptBoundaries();
-						break;
-					case "compaction_end":
-						if (event.result) guard.drop();
+						// The painter calls `rebuild` after a compaction, which starts over.
+						if (event.entry.type !== "compaction") syncTranscriptBoundaries();
 				}
 			});
 		},

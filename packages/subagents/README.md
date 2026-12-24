@@ -1651,7 +1651,7 @@ src/
     fleet-list.ts         # FleetView: one-line summary/disclosure and navigable list below the editor
     fleet-state.ts        # Versioned journal checkpoints, bounded failure details and exact overflow counters
     conversation-viewer.ts # Live conversation overlay for viewing agent sessions
-    viewer-keys.ts        # Viewer scroll keys resolved through user keybindings
+    viewer-keys.ts        # Viewer scroll and expand keys resolved through user keybindings
     agent-mention.ts      # `@` roster (running, resumable, and startable agents) + popup rows
     schedule-menu.ts      # /agents → Scheduled jobs submenu
     select-item.ts        # Collision-safe ctx.ui.select wrapper (numbered rows)

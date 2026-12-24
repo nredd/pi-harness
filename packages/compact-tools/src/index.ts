@@ -2,7 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type CommandHost, registerCommands } from "./commands.ts";
 import { getConfig, loadConfig } from "./config.ts";
 import {
-	applyLiveCompaction,
+	applyCompactionReset,
 	bindTranscriptSource,
 	type GroupingHost,
 	hasRegisteredMembers,
@@ -174,7 +174,11 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 	pi.on("session_compact", (_event, ctx) => {
 		if (!isTuiSession(ctx)) return;
 		run(() => {
-			applyLiveCompaction(ctx.sessionManager);
+			// Compaction clears and recreates every ToolExecutionComponent in chat, so
+			// drop stale callbacks and re-seed only the kept post-compaction entries.
+			// Pi redraws every retained row above the new summary.
+			const entries = ctx.sessionManager.buildContextEntries();
+			applyCompactionReset(ctx.sessionManager, entries, new Set(entries.slice(1).map((entry) => entry.id)));
 		});
 	});
 }

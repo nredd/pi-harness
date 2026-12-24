@@ -5,6 +5,7 @@ import type { InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { expect, vi } from "vitest";
 import type { Transcript } from "../../src/transcript.ts";
 
+/** Columns that both suites render and click their rows at. */
 export const WIDTH = 100;
 
 /** An assistant turn that ends in tool calls. */

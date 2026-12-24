@@ -25,8 +25,9 @@ import { runAgent } from "../../src/agent-runner.ts";
 import subagentsExtension from "../../src/index.ts";
 import { bootPi, ctx, type Hermetic, hermeticDir } from "../fixtures/boot-extension.ts";
 
-/** The child's conversation; a test that needs it to overflow the viewer fills it. */
 initTheme("dark");
+
+/** The child's conversation; a test that needs it to overflow the viewer fills it. */
 let sessionMessages: unknown[] = [];
 
 /** Enough of a pi session for the manager to keep, and the viewer to render. */

@@ -117,7 +117,7 @@ describe("embedded conversation outcomes", () => {
 			f.viewer.handleInput("\x1b[H");
 			expect(first()).toBe("row-000");
 			f.viewer.handleInput("j");
-			expect(first()).toBe("row-000"); // scrolls past [User], not row zero
+			expect(first()).toBe("row-000"); // scrolls past the user row's top padding, not row zero
 			f.viewer.handleInput("j");
 			expect(first()).toBe("row-001");
 			f.viewer.handleInput("\x1b[6~");
