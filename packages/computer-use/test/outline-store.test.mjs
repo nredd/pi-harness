@@ -144,12 +144,38 @@ test("a look without a native window is normalized before building a tool result
 	assert.equal(output.details.capture.stateId, "S-missing-window");
 });
 
-test("tool results keep only stateId and lookId; the outline goes to the store", async () => {
+function createDesktopDelivery(outline, stateId) {
+	const cap = capture(outline, stateId);
+	const provenance = { kind: "desktop", scopeKey: "desktop-pid:1", generation: 0, stateId };
+	const op = {
+		currentTarget: cap.target,
+		currentCapture: cap.capture,
+		currentLook: cap.look,
+		currentOutline: outline,
+		delivery: { provenances: [provenance] },
+	};
+	op.delivery.desktopCommit = {
+		state: op,
+		stateId,
+		resourceKey: "desktop-pid:1",
+		epoch: 0,
+		provenance,
+		previousProvenances: [provenance],
+		saveOutline: false,
+	};
+	return { cap, op };
+}
+
+test("tool results keep only stateId and lookId; the outline goes to the store at final delivery", async () => {
 	const { testing, loadStoredOutline } = await modules();
 	const outline = outlineOf(4, 7);
-	const result = await testing.runInOperation(() =>
-		testing.buildToolResult("observe_ui", "Observed.", capture(outline, "S-big"), {}, undefined, "never"),
+	const { cap, op } = createDesktopDelivery(outline, "S-big");
+	const result = await testing.runInOperation(
+		() => testing.buildToolResult("observe_ui", "Observed.", cap, {}, undefined, "never"),
+		op,
 	);
+	assert.equal(loadStoredOutline("S-big"), undefined, "outline-store write must wait until final delivery");
+	testing.finalizeDelivery("observe_ui", result, op.delivery);
 	const bytes = JSON.stringify(result.details).length;
 	assert.equal(result.details.outline, undefined);
 	assert.equal(result.details.capture.stateId, "S-big");
@@ -159,12 +185,19 @@ test("tool results keep only stateId and lookId; the outline goes to the store",
 	assert.equal(loadStoredOutline("S-big")?.root.children.length, 7);
 });
 
+async function buildAndFinalize(testing, outline, stateId) {
+	const { cap, op } = createDesktopDelivery(outline, stateId);
+	const result = await testing.runInOperation(
+		() => testing.buildToolResult("observe_ui", "Observed.", cap, {}, undefined, "never"),
+		op,
+	);
+	return testing.finalizeDelivery("observe_ui", result, op.delivery);
+}
+
 test("restore reads a new-format session from the store", async () => {
 	const { testing, reconstructStateFromBranch } = await modules();
 	const outline = outlineOf(2, 3, "look-new");
-	const result = await testing.runInOperation(() =>
-		testing.buildToolResult("observe_ui", "Observed.", capture(outline, "S-new"), {}, undefined, "never"),
-	);
+	const result = await buildAndFinalize(testing, outline, "S-new");
 	reconstructStateFromBranch(branchOf(JSON.parse(JSON.stringify(result.details))));
 	const restored = testing.savedState("S-new");
 	assert.equal(restored?.value.kind, "desktop");
@@ -176,9 +209,7 @@ test("restore reads a new-format session from the store", async () => {
 test("restore still reads sessions that embed the full outline", async () => {
 	const { testing, reconstructStateFromBranch, outlineStoreDir, serializeOutline } = await modules();
 	const outline = outlineOf(2, 3, "look-old");
-	const result = await testing.runInOperation(() =>
-		testing.buildToolResult("observe_ui", "Observed.", capture(outline, "S-old"), {}, undefined, "never"),
-	);
+	const result = await buildAndFinalize(testing, outline, "S-old");
 	fs.rmSync(outlineStoreDir(), { recursive: true, force: true });
 	const legacy = {
 		...JSON.parse(JSON.stringify(result.details)),
@@ -190,9 +221,7 @@ test("restore still reads sessions that embed the full outline", async () => {
 
 test("restore with an evicted store entry skips the state instead of throwing", async () => {
 	const { testing, reconstructStateFromBranch, outlineStoreDir } = await modules();
-	const result = await testing.runInOperation(() =>
-		testing.buildToolResult("observe_ui", "Observed.", capture(outlineOf(1, 2), "S-gone"), {}, undefined, "never"),
-	);
+	const result = await buildAndFinalize(testing, outlineOf(1, 2), "S-gone");
 	fs.rmSync(outlineStoreDir(), { recursive: true, force: true });
 	assert.doesNotThrow(() => reconstructStateFromBranch(branchOf(JSON.parse(JSON.stringify(result.details)))));
 	assert.equal(
@@ -211,29 +240,10 @@ test("an evicted newest state does not fall back to an older inline one", async 
 	const { testing, reconstructStateFromBranch, outlineStoreDir, serializeOutline } = await modules();
 	const older = outlineOf(1, 2, "look-older");
 	const legacy = {
-		...JSON.parse(
-			JSON.stringify(
-				(
-					await testing.runInOperation(() =>
-						testing.buildToolResult("observe_ui", "Observed.", capture(older, "S-older"), {}, undefined, "never"),
-					)
-				).details,
-			),
-		),
+		...JSON.parse(JSON.stringify((await buildAndFinalize(testing, older, "S-older")).details)),
 		outline: JSON.parse(JSON.stringify(serializeOutline(older))),
 	};
-	const newer = (
-		await testing.runInOperation(() =>
-			testing.buildToolResult(
-				"observe_ui",
-				"Observed.",
-				capture(outlineOf(1, 3, "look-newer"), "S-newer"),
-				{},
-				undefined,
-				"never",
-			),
-		)
-	).details;
+	const newer = (await buildAndFinalize(testing, outlineOf(1, 3, "look-newer"), "S-newer")).details;
 	fs.rmSync(outlineStoreDir(), { recursive: true, force: true });
 	reconstructStateFromBranch(branchOf(legacy, JSON.parse(JSON.stringify(newer))));
 	assert.equal(testing.savedState("S-newer"), undefined);

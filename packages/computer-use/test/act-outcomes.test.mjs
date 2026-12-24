@@ -278,7 +278,7 @@ test("act outcome contracts", async () => {
 	};
 	const browserResult = (detail) =>
 		testing.runInOperation(() =>
-			testing.browserObservationResult(snapshot, "browser:ctx", 0, "observe_ui", undefined, detail),
+			testing.browserObservationResult(snapshot, "cdp:ctx", 0, "observe_ui", undefined, detail),
 		);
 	result = browserResult("outline");
 	assert.equal(

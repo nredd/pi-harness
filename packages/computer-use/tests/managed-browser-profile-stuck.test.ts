@@ -98,10 +98,14 @@ test("an unkillable persistent browser retains its lease but clears state and sh
 	const result = await testing.performLaunchBrowser({});
 	const stateId = result.details.stateId;
 	assert(testing.savedState(stateId));
-	const stored = applyOutputEnvelope("evaluate_browser", {
-		content: [{ type: "text", text: "disposable output".repeat(4096) }],
-		details: {},
-	});
+	const stored = applyOutputEnvelope(
+		"evaluate_browser",
+		{
+			content: [{ type: "text", text: "disposable output".repeat(4096) }],
+			details: {},
+		},
+		{ kind: "browser", scopeKey: "cdp:test", generation: 0 },
+	);
 	const output = stored.content[0];
 	assert(output.type === "text");
 	const match = /ref: "(@o\d+)"/.exec(output.text);

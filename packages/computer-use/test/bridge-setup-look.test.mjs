@@ -974,7 +974,7 @@ describe("outline node helpers through inspect, act and expand", () => {
 		}
 	});
 
-	test("expanding a node that turned protected replaces its stale metadata", async () => {
+	test("expanding a node that turned protected refuses the graft, revokes the prior state, and requires observe_ui", async () => {
 		const secret = "private fixture label";
 		const readable = { title: secret, label: secret, description: secret, truncated: true, children: [] };
 		const redacted = { role: "password text", title: "[protected]", label: "[protected]", description: "" };
@@ -982,18 +982,19 @@ describe("outline node helpers through inspect, act and expand", () => {
 		fake.lookPayload = (request) =>
 			request.scopeRef === "c"
 				? { ...lookPayload({ image: false }), outline: makeNode("c", live) }
-				: lookPayload({ children: [makeNode("c", live)] });
+				: lookPayload({
+						children: [makeNode("c", { ...live, truncated: request.scopeRef === undefined && live === readable })],
+					});
 		const stateId = stateOf(await call(executeObserve, { mode: "semantic" }));
 		assert.equal((await call(executeSearchUi, { stateId, text: secret })).details.totalMatches, 1);
 		live = redacted;
-		const expanded = await call(executeExpandUi, { stateId, ref: "@e2" });
-		assert.match(textOf(expanded), /\[protected\]/);
-		assert.ok(!textOf(expanded).includes(secret));
-		// The root note consults the grafted classification too (#1234).
-		assert.ok(!JSON.stringify(expanded.details).includes(secret));
-		assert.ok(!JSON.stringify(expanded.details.target).includes(secret));
-		assert.ok(!expanded.details.renderedOutline.includes(secret));
-		const after = await call(executeSearchUi, { stateId, text: secret });
+		await assert.rejects(
+			() => call(executeExpandUi, { stateId, ref: "@e2" }),
+			/Scoped expansion encountered protected content.*observe_ui/,
+		);
+		await assert.rejects(() => call(executeSearchUi, { stateId, text: secret }), /unavailable or was evicted/);
+		const freshStateId = stateOf(await call(executeObserve, { mode: "semantic" }));
+		const after = await call(executeSearchUi, { stateId: freshStateId, text: secret });
 		assert.equal(after.details.totalMatches, 0);
 		assert.ok(!JSON.stringify(after.details).includes(secret));
 		assert.ok(!textOf(after).includes(secret));
@@ -1014,12 +1015,14 @@ describe("outline node helpers through inspect, act and expand", () => {
 				children: [makeNode("pic", { pictureOnly: true, title: "", label: "", actions: [], truncated: true })],
 			});
 		const stateId = stateOf(await call(executeObserve, { mode: "semantic" }));
-		await call(executeAct, { stateId, actions: [{ action: "click", ref: "@e2" }] });
-		assert.deepEqual(fake.actCalls[0].target, { x: 35, y: 20 });
+		// Verify expand_ui first: clicking triggers a successor look where the truncated picture-only node
+		// is redacted to `[protected]`, which revokes the pre-act state under #1921.
 		await assert.rejects(
 			() => call(executeExpandUi, { stateId, ref: "@e2" }),
 			/Outline ref '@e2' is pictureOnly and has no semantic element\. It can be clicked by coordinates/,
 		);
+		await call(executeAct, { stateId, actions: [{ action: "click", ref: "@e2" }] });
+		assert.deepEqual(fake.actCalls[0].target, { x: 35, y: 20 });
 	});
 
 	test("expanding a truncated node grafts rect-less children that cannot be clicked", async () => {
