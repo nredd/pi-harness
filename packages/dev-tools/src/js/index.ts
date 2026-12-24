@@ -100,6 +100,8 @@ export function findVitest(root: string): string | undefined {
 /** A file that already configures a Vitest run started at or below its directory. */
 const CONFIGURES_VITEST = /^(vite\.config|vitest\.(config|workspace|projects))(\.([cm]?[jt]s|json))?$/;
 
+const withoutLine = (target: string) => target.replace(LINE_SUFFIX, "");
+
 /** The directory of `path`, symlinks resolved, when it is an existing file. */
 function fileDirectory(path: string): string | undefined {
 	try {
@@ -129,16 +131,16 @@ export function findNestedConfig(root: string, repo: string, targets: readonly s
 		}
 		return config;
 	};
-	const found = new Set(
-		targets.map((target) => nearest(fileDirectory(resolve(root, target.replace(LINE_SUFFIX, ""))))),
-	);
+	const found = new Set(targets.map((target) => nearest(fileDirectory(resolve(root, withoutLine(target))))));
 	return found.size === 1 ? [...found][0] : undefined;
 }
 
 /** The files in a `vitest list --filesOnly --json` report; a missing or unreadable report lists none. */
-function listedFiles(report: string): string[] | undefined {
+export function listedFiles(report: string): string[] | undefined {
 	try {
-		return (JSON.parse(readFileSync(report, "utf8")) as { file: string }[]).map((entry) => entry.file);
+		const entries = JSON.parse(readFileSync(report, "utf8")) as unknown[];
+		const files = entries.map((entry) => (entry as { file?: unknown }).file);
+		return files.every((file) => typeof file === "string") ? files : undefined;
 	} catch {
 		return undefined;
 	}
@@ -203,26 +205,33 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 				mkdirSync(join(sandbox, "home"));
 				mkdirSync(join(sandbox, "tmp"));
 				const report = join(sandbox, "r.json");
-				const vitestRun = (args: string[]) =>
+				// `timeout_s` bounds the whole call; a list gets a quarter of it at most.
+				const budget = timeoutMs(params, 600);
+				const deadline = Date.now() + budget;
+				let unused: string | undefined;
+				const vitestRun = (args: string[], limitMs = budget) =>
 					run({
 						cmd: engine === "bun" ? (options.bunBin ?? "bun") : (options.nodeBin ?? "node"),
 						args: engine === "bun" ? ["--bun", "--no-install", ...args] : args,
 						cwd: root,
 						env: sandboxEnv(sandbox),
-						timeoutMs: timeoutMs(params, 600),
+						timeoutMs: Math.max(1, Math.min(limitMs, deadline - Date.now())),
 						signal,
 					});
 				if (config) {
 					// Filters are substrings and the config has its own `include`: name it only when it loses no file.
-					const files = (params.targets as string[]).map((target) => target.replace(LINE_SUFFIX, ""));
-					const list = async (flags: string[]) => {
-						const out = join(sandbox, `list-${flags.length}.json`);
-						await vitestRun([vitest, "list", "--filesOnly", `--json=${out}`, ...flags, ...files]);
+					const files = (params.targets as string[]).map(withoutLine);
+					const list = async (label: string, flags: string[]) => {
+						const out = join(sandbox, `${label}.json`);
+						await vitestRun([vitest, "list", "--filesOnly", `--json=${out}`, ...flags, ...files], budget / 4);
 						return listedFiles(out);
 					};
-					const before = await list([]);
-					const after = await list([`--config=${config}`]);
-					if (!before || !after || !before.every((file) => after.includes(file))) config = undefined;
+					const before = await list("defaults", []);
+					const after = await list("nested", [`--config=${config}`]);
+					if (!before || !after || !before.every((file) => after.includes(file))) {
+						unused = config;
+						config = undefined;
+					}
 				}
 				const args = [
 					vitest,
@@ -258,6 +267,9 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 					`js_test: ${state} (${engine}) ${counts.passed} passed, ${counts.failed} failed, ${counts.skipped} skipped of ${counts.total} in ${seconds(r.durationMs)}${dropped > 0 ? `, ${dropped} more failures not shown` : ""}; ${PRETEST_NOTE}`,
 				];
 				if (config) lines.push(`config: ${relative(root, config)}`);
+				if (unused) {
+					lines.push(`config not used: ${relative(root, unused)} (it could not list every file the defaults do)`);
+				}
 				if (state === "error")
 					lines.push(
 						output === ""

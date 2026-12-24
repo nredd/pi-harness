@@ -22,6 +22,7 @@ import {
 	findNestedConfig,
 	findPackageRoot,
 	findVitest,
+	listedFiles,
 	registerJsTools,
 	sandboxEnv,
 	toolchainHomeEnv,
@@ -631,12 +632,36 @@ describe("js_test with a config that is not next to package.json", () => {
 		expect(r, r.text).toMatchObject({ total: 3, config: false });
 	}, 60_000);
 
-	it("keeps Vitest's defaults when the config cannot list files", async () => {
+	it("keeps Vitest's defaults and says so when the config cannot list files", async () => {
 		const r = await runs({ "tests/vitest.config.mjs": "throw new Error('broken');\n", "tests/b.test.mjs": PASS }, [
 			"tests/b.test.mjs",
 		]);
 		expect(r, r.text).toMatchObject({ state: "passed", total: 2, config: false });
+		expect(r.text).toContain("config not used: tests/vitest.config.mjs");
 	}, 60_000);
+
+	it("shares one `timeout_s` with a config that never finishes listing", async () => {
+		const hang = "await new Promise((done) => setInterval(done, 100_000));\n";
+		const p = project("real", {}, { "tests/vitest.config.mjs": hang, "tests/b.test.mjs": PASS });
+		const started = Date.now();
+		const r = await host().call("js_test", { targets: ["tests/b.test.mjs"], timeout_s: 12 }, p.dir);
+		expect(json(r).counts).toMatchObject({ total: 2 });
+		expect(Date.now() - started).toBeLessThan(12_000);
+	}, 60_000);
+
+	it("reads only a well-formed file list", () => {
+		const report = join(makeTestTempDir("pi-js-list-", onTestFinished), "list.json");
+		expect(listedFiles(report)).toBeUndefined();
+		for (const [text, files] of [
+			['[{"file":"a"}]', ["a"]],
+			['[{"name":"a"}]', undefined],
+			["[null]", undefined],
+			["{}", undefined],
+		] as const) {
+			writeFileSync(report, text);
+			expect(listedFiles(report), text).toEqual(files);
+		}
+	});
 
 	describe("findNestedConfig", () => {
 		const find = (files: Record<string, string>, targets: string[], pkg = ".") => {
