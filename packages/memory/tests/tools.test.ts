@@ -249,6 +249,77 @@ describe("memory_write", () => {
 		expect(memoryFile()).toMatch(/^Use tabs$/m);
 	});
 
+	describe("restore presence", () => {
+		const restore = async (recoveryId: unknown) => (await runTool(tools, "memory_restore", { recoveryId })).result;
+		const setMemory = (content: string) => fs.writeFileSync(path.join(memory.dir, "MEMORY.md"), content);
+		const occurrences = (line: string) =>
+			memoryFile()
+				.split(/\r?\n/)
+				.filter((each) => each === line).length;
+		const forget = async (match: string) =>
+			(await runTool(tools, "memory_forget", { match })).result.details.recoveryId;
+
+		test.for(["stamped", "unstamped"])("does not duplicate a %s entry an overwrite kept", async (kind) => {
+			if (kind === "stamped") {
+				await runTool(tools, "memory_write", { target: "long_term", content: "Entry A" });
+				await runTool(tools, "memory_write", { target: "long_term", content: "Entry B" });
+			} else {
+				setMemory("Entry A\n\nEntry B\n");
+			}
+			const kept = memoryFile().split(/\n\n(?=<!--|Entry B)/)[0] as string;
+			const replaced = await overwrite(kept);
+			expect((await restore(replaced.result.details.recoveryId)).details.restored).toBe(1);
+			expect(occurrences("Entry A")).toBe(1);
+			expect(occurrences("Entry B")).toBe(1);
+		});
+
+		test("restores a consolidated entry whose text is part of the merged one", async () => {
+			setMemory("Use tabs\n");
+			const listed = await runTool(tools, "memory_read", { target: "long_term", includeIds: true });
+			const [, entryId] = /\[entryId: ([^\s\]|,]+)/.exec(listed.text) as RegExpExecArray;
+			const merged = await runTool(tools, "memory_consolidate", {
+				supersededEntryIds: [entryId],
+				mergedEntries: ["Use tabs only in Makefiles"],
+				force: true,
+			});
+			expect((await restore(merged.result.details.recoveryId)).details.restored).toBe(1);
+			expect(occurrences("Use tabs")).toBe(1);
+		});
+
+		test("restores a forgotten entry that a later write only quotes", async () => {
+			setMemory("Use tabs\n");
+			const recoveryId = await forget("Use tabs");
+			await runTool(tools, "memory_write", { target: "long_term", content: "Use tabs only in Makefiles" });
+			expect((await restore(recoveryId)).details.restored).toBe(1);
+			expect(occurrences("Use tabs")).toBe(1);
+		});
+
+		test("finds a multi-paragraph entry in a CRLF file and changes nothing on a second restore", async () => {
+			await runTool(tools, "memory_write", { target: "long_term", content: "Entry A\n\nMore about A" });
+			const recoveryId = await forget("Entry A");
+			setMemory("Entry A\r\n\r\nMore about A\r\n");
+			expect((await restore(recoveryId)).details.restored).toBe(0);
+			const before = memoryFile();
+			expect((await restore(recoveryId)).content[0].text).toContain("already restored");
+			expect(memoryFile()).toBe(before);
+		});
+
+		test("restores a multi-paragraph entry when only part of it was kept", async () => {
+			await runTool(tools, "memory_write", { target: "long_term", content: "Entry A\n\nMore about A" });
+			const replaced = await overwrite("Entry A");
+			expect((await restore(replaced.result.details.recoveryId)).details.restored).toBe(1);
+			expect(occurrences("More about A")).toBe(1);
+		});
+
+		test("has nothing to restore for an entry that is only a stamp", async () => {
+			await overwrite("");
+			const replaced = await overwrite("fresh");
+			const before = memoryFile();
+			expect((await restore(replaced.result.details.recoveryId)).details.restored).toBe(0);
+			expect(memoryFile()).toBe(before);
+		});
+	});
+
 	test("saves no recovery record when there is nothing to replace", async () => {
 		const { text, result } = await overwrite("fresh");
 		expect(text).toBe("Overwrote MEMORY.md.");

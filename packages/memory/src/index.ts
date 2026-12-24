@@ -40,6 +40,7 @@ import { Type } from "typebox";
 import { openInspector } from "./inspector-client.ts";
 import { appendJournalOp, appendJournalOps, type MemorySource, type NewJournalOpInput } from "./journal.ts";
 import {
+	containsEntry,
 	type MaterializeResult,
 	MEMORY_ENTRY_META_COMMENT_REGEX,
 	materializeJournals,
@@ -2843,12 +2844,7 @@ export default function (pi: ExtensionAPI) {
 
 			for (let i = 0; i < record.removedContent.length; i++) {
 				const entry = record.removedContent[i] as string;
-				// A replacement often reuses the old wording, so an overwritten entry is present only as a whole entry.
-				const present =
-					record.reason === "overwrite"
-						? preMat.state.longTermEntries.some((active) => active.content === entry)
-						: existing.includes(entry);
-				if (present) continue;
+				if (containsEntry(existing, entry)) continue;
 				restoredCount++;
 				const knownId = record.removedEntryIds?.[i];
 				if (knownId && preMat.state.tombstonedIds.has(knownId)) {

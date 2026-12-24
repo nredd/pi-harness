@@ -71,6 +71,28 @@ const DAILY_FILENAME_REGEX = /^(\d{4}-\d{2}-\d{2})\.md$/;
 export const MEMORY_ENTRY_META_COMMENT_REGEX =
 	/^<!-- (?:(?:last updated: )?\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}|HANDOFF \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) \[[^\]\r\n]+\] -->$/;
 
+/** Turn stamps into paragraph breaks and pad both ends, so only whole paragraphs can match. */
+function toParagraphs(text: string): string {
+	const lines = text
+		.replace(/\r\n?/g, "\n")
+		.replace(/^\uFEFF/, "")
+		.split("\n")
+		.map((line) => (MEMORY_ENTRY_META_COMMENT_REGEX.test(line) ? "" : line));
+	return `\n\n${lines
+		.join("\n")
+		.trim()
+		.replace(/\n\s*\n/g, "\n\n")}\n\n`;
+}
+
+/**
+ * Whether `entry` is in `content` as whole paragraphs, ignoring stamp lines. Text quoted inside
+ * a longer paragraph does not count. An entry with nothing but stamps is always present.
+ */
+export function containsEntry(content: string, entry: string): boolean {
+	const wanted = toParagraphs(entry);
+	return !wanted.trim() || toParagraphs(content).includes(wanted);
+}
+
 /** Return the `<memoryDir>/.materialized.json` path. */
 export function getManifestPath(memoryDir: string): string {
 	return path.join(memoryDir, MANIFEST_FILENAME);

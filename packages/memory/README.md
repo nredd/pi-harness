@@ -237,7 +237,7 @@ This ensures in-progress context survives compaction and is visible in the next 
 - **Persistence**: Memory files are plain markdown on disk — readable, editable, and git-friendly.
 - **Recoverable deletion**: `memory_forget` stores complete deleted entries under `recovery/` before changing memory and returns a recovery ID that `memory_restore` can use. Recovery JSON is outside qmd's `**/*.md` index.
 - **Short write results**: `memory_write` returns a confirmation without existing content, so earlier notes aren't resent with every later request. Scratchpad tools return size-capped previews.
-- **Recoverable overwrite**: `memory_write` with `mode: overwrite` saves the replaced `MEMORY.md` entries under `recovery/` before changing memory and returns the replaced count and a recovery ID for `memory_restore`. Restoring appends the old entries and keeps the new content.
+- **Recoverable overwrite**: `memory_write` with `mode: overwrite` saves the replaced `MEMORY.md` entries under `recovery/` before changing memory and returns the replaced count and a recovery ID for `memory_restore`. Restoring keeps the new content and appends the old entries that are no longer there as whole paragraphs.
 - **qmd auto-setup**: On first session start with qmd available, the extension creates the collection and path contexts automatically.
 - **qmd re-indexing**: After every write, a debounced `qmd update` runs in the background (fire-and-forget, non-blocking) unless disabled via `PI_MEMORY_QMD_UPDATE`.
 - **qmd embeddings**: Vector embeddings for semantic/deep search are kept current automatically — `qmd embed` (incremental) runs in the background after each re-index and as a catch-up at session start. Disabled along with re-indexing via `PI_MEMORY_QMD_UPDATE`.
