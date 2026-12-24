@@ -253,12 +253,14 @@ describe.each(["regular", "fullscreen"] as const)("held position (%s)", (tuiMode
 	});
 
 	it("leaves the offset alone over a window with no text to find", () => {
-		const f = setup([{ role: "user", content: `${"\n".repeat(60)}end` }], tuiMode);
+		// Markdown keeps blank lines only inside a fence.
+		const f = setup([{ role: "user", content: `\`\`\`\n${"\n".repeat(60)}end\n\`\`\`` }], tuiMode);
 		f.viewer.handleInput("\x1b[H");
 		for (let i = 0; i < 4; i++) f.viewer.handleInput("\x1b[B");
 		f.render();
 		const offset = (): number => (f.viewer as any).scrollView.scrollTop;
 		const top = offset();
+		expect(f.body().slice(0, 6).join("").trim()).toBe("");
 		f.viewer.invalidate();
 		f.render();
 		expect(offset()).toBe(top);
