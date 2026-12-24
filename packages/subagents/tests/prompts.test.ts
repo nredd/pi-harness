@@ -1,7 +1,7 @@
 import { formatSkillsForPrompt, type Skill } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it } from "vitest";
 import { getAgentConfig, registerAgents } from "../src/agent-types.ts";
-import { buildAgentPrompt } from "../src/prompts.ts";
+import { buildAgentPrompt, inheritedSkillPaths } from "../src/prompts.ts";
 import type { AgentConfig, EnvInfo } from "../src/types.ts";
 
 const env: EnvInfo = {
@@ -530,6 +530,12 @@ describe("inherited skills list", () => {
 		const child = inherit(session([skill("parent-only")]), [skill("child-only")]);
 		expect(inherit(child, [])).not.toContain("<available_skills>");
 		expect(names(inherit(child, [skill("grandchild-only")]))).toEqual(["grandchild-only"]);
+	});
+
+	it("reads the parent's skill files back, unescaped", () => {
+		const parent = session([skill("a&b"), skill("plain")]);
+		expect(inheritedSkillPaths(parent)).toEqual(["/skills/a&b/SKILL.md", "/skills/plain/SKILL.md"]);
+		expect(inheritedSkillPaths("<location>/not/a/skill</location>")).toEqual([]);
 	});
 
 	it("keeps the rest of the inherited prompt, including a quoted skills tag", () => {

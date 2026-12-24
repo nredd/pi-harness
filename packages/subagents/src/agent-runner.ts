@@ -80,7 +80,7 @@ import {
 	type NestedAgentManager,
 } from "./nested-tools.ts";
 import { type PlanGate, type PlanToolPolicy, planGateReason } from "./plan-mode-children.ts";
-import { buildAgentPrompt, type PromptExtras } from "./prompts.ts";
+import { buildAgentPrompt, inheritedSkillPaths, type PromptExtras } from "./prompts.ts";
 import {
 	registerSessionPlanScope,
 	registerSessionToolScope,
@@ -1488,6 +1488,9 @@ async function runClaimedAgent(
 				additionalExtensionPaths,
 				extensionsOverride,
 				noSkills,
+				// An `append` child's prompt drops the parent's skills list, so its loader must find them all.
+				additionalSkillPaths:
+					!noSkills && agentConfig?.promptMode !== "replace" ? inheritedSkillPaths(parentSystemPrompt) : [],
 				noPromptTemplates: true,
 				noThemes: true,
 				noContextFiles: true,

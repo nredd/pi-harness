@@ -188,7 +188,8 @@ vi.mock("../src/env.ts", () => ({
 	detectEnv: vi.fn(async () => ({ isGitRepo: false, branch: "", platform: "linux" })),
 }));
 
-vi.mock("../src/prompts.ts", () => ({
+vi.mock("../src/prompts.ts", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../src/prompts.ts")>()),
 	buildAgentPrompt: vi.fn(() => "system prompt"),
 }));
 
@@ -681,6 +682,27 @@ describe("agent-runner final output capture", () => {
 		// The override returns an empty list so any loaded sources are discarded.
 		const ctorArgs = defaultResourceLoaderCtor.mock.calls[0]![0];
 		expect(ctorArgs.appendSystemPromptOverride(["would-be-loaded"])).toEqual([]);
+	});
+
+	// #1975: the inherited list is dropped from the prompt, so the child's loader must find those skills.
+	it.each([
+		[true, "append", ["/flag/a & b/SKILL.md"]],
+		[true, "replace", []],
+		[false, "append", []],
+		[["named"], "append", []],
+	] as const)("hands the loader the parent's skill files (skills %j, %s)", async (skills, promptMode, paths) => {
+		ctx.getSystemPrompt.mockReturnValueOnce(
+			"parent\n\n<skills>\nThe following skills provide specialized instructions for specific tasks.\n" +
+				"<available_skills>\n<location>/flag/a &amp; b/SKILL.md</location>\n</available_skills>\n</skills>",
+		);
+		const config = getAgentConfig("Explore")!;
+		vi.mocked(getAgentConfig).mockReturnValueOnce({ ...config, promptMode });
+		vi.mocked(getConfig).mockReturnValueOnce({ ...getConfig("Explore"), skills: skills as boolean | string[] });
+		createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+
+		await runAgent(ctx, "Explore", "Say OK", { pi });
+
+		expect(lastLoaderOpts().additionalSkillPaths).toEqual(paths);
 	});
 
 	it("resumeAgent also falls back to the final assistant message text", async () => {

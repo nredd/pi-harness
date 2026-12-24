@@ -476,7 +476,7 @@ ordinary turns; a run still without a report then settles as incomplete (no extr
 `graceTurns` changes that allowance globally. Replacing the built-in definition also
 replaces these defaults. `Plan`, implementation agents and review roles are unchanged.
 
-The `general-purpose` agent is a **parent twin** — it receives the parent's system prompt, except the skills list (it gets its own), plus a sub-agent context bridge, so it follows the same rules the parent does. Explore and Plan use standalone prompts tailored to their read-only roles.
+The `general-purpose` agent is a **parent twin** — it receives the parent's system prompt, except the skills list (it gets its own, which with `skills: true` also covers every skill the parent listed), plus a sub-agent context bridge, so it follows the same rules the parent does. Explore and Plan use standalone prompts tailored to their read-only roles.
 
 Default agents can be **ejected** (`/agents` → select agent → Eject) to export them as `.md` files for customization, **overridden** by creating a `.md` file with the same name (e.g. `.pi/agents/general-purpose.md`), or **disabled** per-project with `enabled: false` frontmatter.
 

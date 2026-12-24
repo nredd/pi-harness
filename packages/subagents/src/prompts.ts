@@ -53,6 +53,22 @@ const SKILLS_SECTION =
 	/\n\n<skills>\nThe following skills provide specialized instructions(?:(?!<skills>)[\s\S])*?<\/available_skills>\n<\/skills>/g;
 
 /**
+ * Skill files listed in an inherited prompt. A `skills: true` child has to load them, since its own discovery
+ * misses the ones the parent was given by `--skill` or `-e`.
+ */
+export function inheritedSkillPaths(parentSystemPrompt: string): string[] {
+	const sections = parentSystemPrompt.match(SKILLS_SECTION)?.join("") ?? "";
+	return [...sections.matchAll(/<location>(.*)<\/location>/g)].map(([, path = ""]) =>
+		path
+			.replaceAll("&lt;", "<")
+			.replaceAll("&gt;", ">")
+			.replaceAll("&quot;", '"')
+			.replaceAll("&apos;", "'")
+			.replaceAll("&amp;", "&"),
+	);
+}
+
+/**
  * Build the system prompt for an agent from its config.
  *
  * - "replace" mode: env header + config.systemPrompt (full control, no parent identity)
