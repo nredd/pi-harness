@@ -197,8 +197,12 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 			if (bad) return failed(bad);
 			// Vitest still runs from `root`, so a nested config's `include` and relative paths resolve there.
 			let config = findNestedConfig(root, repo, params.targets);
-			if (config && !realpathSync(config).startsWith(repo + sep))
-				return failed(`${config} resolves outside the repository`);
+			let unused: string | undefined;
+			// A config that resolves outside the repository is never loaded: the run keeps Vitest's defaults.
+			if (config && !realpathSync(config).startsWith(repo + sep)) {
+				unused = `${relative(root, config)} (it resolves outside the repository)`;
+				config = undefined;
+			}
 			const engine = params.engine ?? "node";
 			const sandbox = mkdtempSync(join(tmpdir(), "pi-js-test-"));
 			try {
@@ -208,7 +212,6 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 				// `timeout_s` bounds the whole call; a list gets a quarter of it at most.
 				const budget = timeoutMs(params, 600);
 				const deadline = Date.now() + budget;
-				let unused: string | undefined;
 				const vitestRun = (args: string[], limitMs = budget) =>
 					run({
 						cmd: engine === "bun" ? (options.bunBin ?? "bun") : (options.nodeBin ?? "node"),
@@ -229,7 +232,7 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 					const before = await list("defaults", []);
 					const after = await list("nested", [`--config=${config}`]);
 					if (!before || !after || !before.every((file) => after.includes(file))) {
-						unused = config;
+						unused = `${relative(root, config)} (it could not list every file the defaults do)`;
 						config = undefined;
 					}
 				}
@@ -267,9 +270,7 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 					`js_test: ${state} (${engine}) ${counts.passed} passed, ${counts.failed} failed, ${counts.skipped} skipped of ${counts.total} in ${seconds(r.durationMs)}${dropped > 0 ? `, ${dropped} more failures not shown` : ""}; ${PRETEST_NOTE}`,
 				];
 				if (config) lines.push(`config: ${relative(root, config)}`);
-				if (unused) {
-					lines.push(`config not used: ${relative(root, unused)} (it could not list every file the defaults do)`);
-				}
+				if (unused) lines.push(`config not used: ${unused}`);
 				if (state === "error")
 					lines.push(
 						output === ""

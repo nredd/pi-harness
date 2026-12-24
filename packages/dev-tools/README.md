@@ -330,8 +330,8 @@ annotated, so Plan mode admits it (like `py_test`), though it runs test code and
   `vitest list --filesOnly` with the config selects every file it selects without. Directories,
   partial paths, bare filters and a run without targets keep Vitest's defaults. Vitest still runs
   from the root, so the config's `include` and relative paths resolve there. A config that resolves
-  outside the repository is a fixed error. The result names the config used (`config: <path>`) or
-  rejected by the listing (`config not used: <path>`). Only files are compared: a config whose
+  outside the repository is never loaded. The result names the config used (`config: <path>`) or
+  rejected (`config not used: <path> (reason)`). Only files are compared: a config whose
   `testNamePattern` or `setupFiles` changes what runs inside them is still applied
 - argv only, no shell: `node <vitest.mjs> run --coverage.enabled=false --reporter=json
   --outputFile=<tmp>/r.json --bail=N --allowOnly [--config=PATH] [--testNamePattern=NAME] [targets...]`, or

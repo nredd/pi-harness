@@ -700,14 +700,14 @@ describe("js_test with a config that is not next to package.json", () => {
 		});
 	});
 
-	it("refuses a config that resolves outside the repository, without running Vitest", async () => {
+	it("never loads a config that resolves outside the repository, and still runs the tests", async () => {
 		const outside = makeTestTempDir("pi-js-outside-", onTestFinished);
 		writeFileSync(join(outside, "evil.mjs"), "export default {};\n");
-		const p = project("fake", {}, { "tests/a.test.mjs": PASS });
+		const p = project("fake", { report: EMPTY }, { "tests/a.test.mjs": PASS });
 		symlinkSync(join(outside, "evil.mjs"), join(p.dir, "tests", "vitest.config.mjs"));
-		const r = await host().call("js_test", { targets: ["tests/a.test.mjs"] }, p.dir);
-		expect(r.isError).toBe(true);
-		expect(json(r).error).toMatch(/vitest\.config\.mjs resolves outside the repository$/);
-		expect(existsSync(join(p.dir, "fake-log.json"))).toBe(false);
+		const h = host();
+		const r = await h.call("js_test", { targets: ["tests/a.test.mjs"] }, p.dir);
+		expect(p.logged().argv.filter((arg: string) => arg === "list" || arg.startsWith("--config="))).toEqual([]);
+		expect(h.text(r)).toContain("config not used: tests/vitest.config.mjs (it resolves outside the repository)");
 	});
 });
