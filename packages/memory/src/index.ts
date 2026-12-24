@@ -2844,7 +2844,7 @@ export default function (pi: ExtensionAPI) {
 
 			for (let i = 0; i < record.removedContent.length; i++) {
 				const entry = record.removedContent[i] as string;
-				if (containsEntry(existing, entry)) continue;
+				if (containsEntry(existing, entry, record.target)) continue;
 				restoredCount++;
 				const knownId = record.removedEntryIds?.[i];
 				if (knownId && preMat.state.tombstonedIds.has(knownId)) {

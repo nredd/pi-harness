@@ -307,6 +307,36 @@ describe("memory_write", () => {
 			expect(occurrences("Use tabs")).toBe(1);
 		});
 
+		const DAY = "2026-01-01";
+		const later = "<!-- 2026-01-01 15:00:00 [bbbb2222] -->\nTests pass";
+		const daily = () => path.join(memory.dir, "daily", `${DAY}.md`);
+		const setDaily = (content: string) => {
+			fs.mkdirSync(path.dirname(daily()), { recursive: true });
+			fs.writeFileSync(daily(), content);
+		};
+		const forgetDaily = async (match: string) =>
+			(await runTool(tools, "memory_forget", { target: "daily", date: DAY, match })).result.details.recoveryId;
+
+		test("restores a daily entry whose text also has another stamp, once", async () => {
+			const earlier = "<!-- 2026-01-01 10:00:00 [aaaa1111] -->\nTests pass";
+			setDaily(`${earlier}\n\n${later}\n`);
+			const recoveryId = await forgetDaily("10:00:00");
+			expect((await restore(recoveryId)).details.restored).toBe(1);
+			const restored = fs.readFileSync(daily(), "utf-8");
+			expect(restored.split(earlier)).toHaveLength(2);
+			expect(restored.split(later)).toHaveLength(2);
+			expect((await restore(recoveryId)).content[0].text).toContain("already restored");
+			expect(fs.readFileSync(daily(), "utf-8")).toBe(restored);
+		});
+
+		test("restores an unstamped daily entry whose text is there under a stamp", async () => {
+			setDaily("Tests pass\n");
+			const recoveryId = await forgetDaily("Tests pass");
+			setDaily(`${later}\n`);
+			expect((await restore(recoveryId)).details.restored).toBe(1);
+			expect(fs.readFileSync(daily(), "utf-8").match(/^Tests pass$/gm)).toHaveLength(2);
+		});
+
 		test("finds a multi-paragraph entry in a CRLF file and changes nothing on a second restore", async () => {
 			await runTool(tools, "memory_write", { target: "long_term", content: "Entry A\n\nMore about A" });
 			const recoveryId = await forget("Entry A");
