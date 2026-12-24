@@ -169,6 +169,12 @@ function renderBaseLines(member: GroupMember, theme: Theme, width: number, maxLi
 	if (!member.state.result) return { lines: [], extra: 0, source: 0 };
 	const source = textLines(member.state.result).length;
 	const prepared = clippedResult(member.state.result, maxLines + BODY_CLIP_MARGIN);
+	// What may be drawn of it in a viewer: a renderer caps what it is handed, text is cut here.
+	// The lines cut still count, so a body stays one which can be closed again.
+	const cap = currentRuntime().capResult ?? ((result: MemberResult) => result);
+	const whole = cap(member.state.result);
+	const drawable = clippedResult(whole, maxLines + BODY_CLIP_MARGIN);
+	const extra = drawable.extra + Math.max(0, source - textLines(whole).length);
 	const base: ToolRenderers | undefined = member.base;
 	// Pi's edit renderer draws no diff in a row it once drew alone and one with reverse video
 	// otherwise, so a saved diff is drawn here whatever the row showed before.
@@ -195,8 +201,8 @@ function renderBaseLines(member: GroupMember, theme: Theme, width: number, maxLi
 			// block here too; fall through to the text instead of leaving the body blank.
 			if (lines.length > 0) {
 				// Fewer rows than the lines handed over: the renderer drew something else.
-				const drawsText = lines.length >= textLines(prepared.result).length;
-				return { lines, extra: prepared.extra, source: drawsText ? source : 0 };
+				const drawsText = lines.length >= textLines(cap(prepared.result)).length;
+				return { lines, extra, source: drawsText ? source : 0 };
 			}
 		} catch {
 			// Fall through to plain result text.
@@ -211,11 +217,11 @@ function renderBaseLines(member: GroupMember, theme: Theme, width: number, maxLi
 		const kept = Number.isFinite(limit) ? diffLines.slice(0, limit) : diffLines;
 		const lines = trimBlank(kept);
 		if (lines.length > 0) {
-			const extra = diffLines.length - kept.length;
-			return { lines, extra, source: lines.length + extra };
+			const hidden = diffLines.length - kept.length;
+			return { lines, extra: hidden, source: lines.length + hidden };
 		}
 	}
-	return { lines: trimBlank(textOf(prepared.result).split(/\r?\n/)), extra: prepared.extra, source };
+	return { lines: trimBlank(textOf(drawable.result).split(/\r?\n/)), extra, source };
 }
 
 /** Whether a painted line carries `count` as a whole token, whatever words surround it. */

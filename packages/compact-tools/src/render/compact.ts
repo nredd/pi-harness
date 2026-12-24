@@ -24,7 +24,7 @@ import {
 } from "../grouping.ts";
 import { resolvePolicy } from "../policy.ts";
 import { isExportCall } from "../row.ts";
-import { currentRuntime, getBlockRowJoinable, isBlockRowTool, withRuntime } from "../runtime.ts";
+import { type CompactRuntime, currentRuntime, getBlockRowJoinable, isBlockRowTool, withRuntime } from "../runtime.ts";
 import { isSettled, type RowState, rowState } from "../state.ts";
 import { markCompactRenderers, unwrapCompactRenderers } from "../transcript.ts";
 import { recordOf, textOf } from "../util.ts";
@@ -126,8 +126,13 @@ function resultBase(
 	}
 }
 
-function fallbackResult(result: AgentToolResult<unknown>, theme: Theme, padX: number): Component {
-	return new Text(resultTextLines(result, theme).join("\n"), padX, 0);
+function fallbackResult(
+	result: AgentToolResult<unknown>,
+	theme: Theme,
+	padX: number,
+	runtime: CompactRuntime,
+): Component {
+	return new Text(resultTextLines(runtime.capResult?.(result) ?? result, theme).join("\n"), padX, 0);
 }
 
 function previewRows(
@@ -306,7 +311,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					const padX = selfShell ? 1 : 0;
 					const rendered =
 						resultBase(base, result, options, theme, context, state, selfShell ? context.outputPad : 0) ??
-						fallbackResult(result, theme, padX);
+						fallbackResult(result, theme, padX, runtime);
 					// A host renderer that cannot read the tool's result shape returns an empty
 					// component instead of undefined. Keep its tree, but show the text.
 					// `state.resultBase` must stay the host's own component: Pi's renderers reuse
@@ -317,7 +322,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					state.resultBase = rendered;
 					const inner =
 						!selfShell && base?.renderResult && text.trim() && !previewOwnsBody
-							? new EmptyFallback(rendered, () => fallbackResult(result, theme, padX))
+							? new EmptyFallback(rendered, () => fallbackResult(result, theme, padX, runtime))
 							: rendered;
 					if (selfShell && base?.renderResult) {
 						return editEmphasis(toolName, inner);
