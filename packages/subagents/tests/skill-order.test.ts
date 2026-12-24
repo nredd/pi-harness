@@ -34,7 +34,7 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-it("sorts the root's skills by name, in this run's options only", () => {
+it("sorts the root's skills by name", () => {
 	const booted = bootPi();
 	subagentsExtension(booted.pi);
 	const skills = LOAD_ORDER.map((name) => ({ name }));
@@ -103,4 +103,5 @@ it("sends a child that loads no extensions its skills by name, the same on every
 
 	const listed = prompts.map((prompt) => [...prompt.matchAll(/<name>(.*)<\/name>/g)].map((match) => match[1]));
 	expect(listed).toEqual([NAME_ORDER, NAME_ORDER]);
+	expect(session?.resourceLoader.getSkills().skills.map((skill) => skill.name)).toEqual(LOAD_ORDER);
 });
