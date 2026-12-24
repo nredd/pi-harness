@@ -7,7 +7,13 @@
 // keeps the AX/CGEvent path, so with the env var unset this module is inert.
 
 import { randomUUID } from "node:crypto";
-import { parseLookResponse, type SerializedOutline, serializeOutline } from "./outline.ts";
+import {
+	isProtectedNode,
+	PROTECTED_LABEL,
+	parseLookResponse,
+	type SerializedOutline,
+	serializeOutline,
+} from "./outline.ts";
 
 export interface CdpConsoleEntry {
 	level: string;
@@ -27,6 +33,7 @@ export interface CdpSnapshotTarget {
 	role: string;
 	name: string;
 	value?: string;
+	isPassword?: true;
 	actions: string[];
 	backendNodeId?: number;
 }
@@ -41,6 +48,8 @@ export interface CdpPageSnapshot {
 	text: string;
 	targets: CdpSnapshotTarget[];
 	outline: SerializedOutline;
+	/** Set when password/sensitive input signals, protected AX nodes, or incomplete inspection triggered redaction. */
+	protected?: true;
 	diagnostics: {
 		cdp: "connected";
 		targetCount: number;
@@ -65,6 +74,24 @@ const CDP_CONTEXT_PREFIX = "browser:";
 const NAVIGATE_LOAD_TIMEOUT_MS = 10_000;
 const CONNECT_FAILURE_RETRY_MS = 5_000;
 const CONSOLE_BUFFER_LIMIT = 20;
+const SENSITIVE_AUTOCOMPLETE_TOKENS = new Set([
+	"current-password",
+	"new-password",
+	"one-time-code",
+	"cc-number",
+	"cc-csc",
+	"cc-exp",
+	"cc-exp-month",
+	"cc-exp-year",
+]);
+const SENSITIVE_AX_ROLES = new Set(["password", "password text", "axsecuretextfield"]);
+const AUTOCOMPLETE_TAGS = new Set(["input", "textarea", "select"]);
+
+interface SensitiveDomScan {
+	backendNodeIds: Set<number>;
+	hasSensitiveInput: boolean;
+	complete: boolean;
+}
 
 export class CdpTab {
 	private nextId = 1;
@@ -133,7 +160,22 @@ export class CdpTab {
 
 	async accessibilityTree(): Promise<unknown[]> {
 		const result = await this.send("Accessibility.getFullAXTree");
-		return Array.isArray(result?.nodes) ? result.nodes : [];
+		if (!Array.isArray(result?.nodes)) {
+			throw new Error("CDP Accessibility.getFullAXTree returned a non-array nodes field.");
+		}
+		return result.nodes;
+	}
+
+	async sensitiveDomInputs(): Promise<SensitiveDomScan> {
+		try {
+			const result = await this.send("DOM.getDocument", { depth: -1, pierce: true });
+			if (!result?.root || typeof result.root !== "object") {
+				return { backendNodeIds: new Set(), hasSensitiveInput: false, complete: false };
+			}
+			return collectSensitiveDomInputs(result.root);
+		} catch {
+			return { backendNodeIds: new Set(), hasSensitiveInput: false, complete: false };
+		}
 	}
 
 	async navigate(url: string): Promise<void> {
@@ -542,12 +584,20 @@ export async function cdpSnapshotForContext(contextId: string): Promise<CdpPageS
 
 	const tab = await CdpTab.connect(page.webSocketDebuggerUrl, page.id, page.title);
 	try {
-		const [textValue, nodes] = await Promise.all([
+		let axComplete = true;
+		const [textValue, nodes, domScan] = await Promise.all([
 			tab.evaluate("document.body ? document.body.innerText : ''").catch(() => ""),
-			tab.accessibilityTree().catch(() => []),
+			tab.accessibilityTree().catch(() => {
+				axComplete = false;
+				return [];
+			}),
+			tab.sensitiveDomInputs(),
 		]);
 		const snapshotId = randomUUID();
-		const { targets, outline } = cdpSnapshotOutline(snapshotId, nodes);
+		const { targets, outline, hasProtectedNode } = cdpSnapshotOutline(snapshotId, nodes, domScan.backendNodeIds);
+		const isProtected = domScan.hasSensitiveInput || !domScan.complete || !axComplete || hasProtectedNode;
+		const rawText = typeof textValue === "string" ? textValue : String(textValue ?? "");
+		const text = isProtected && rawText.length > 0 ? PROTECTED_LABEL : rawText;
 		return {
 			contextId,
 			snapshotId,
@@ -555,9 +605,10 @@ export async function cdpSnapshotForContext(contextId: string): Promise<CdpPageS
 			title: page.title,
 			url: page.url ?? "",
 			capturedAt: Date.now(),
-			text: typeof textValue === "string" ? textValue : String(textValue ?? ""),
+			text,
 			targets,
 			outline,
+			...(isProtected ? { protected: true as const } : {}),
 			diagnostics: { cdp: "connected", targetCount: targets.length },
 		};
 	} finally {
@@ -600,6 +651,85 @@ function cdpContextId(targetId: string): string {
 	return `${CDP_CONTEXT_PREFIX}${targetId}`;
 }
 
+function hasSensitiveAutocomplete(raw: string): boolean {
+	return raw
+		.trim()
+		.toLowerCase()
+		.split(/\s+/)
+		.some((token) => SENSITIVE_AUTOCOMPLETE_TOKENS.has(token));
+}
+
+function domAttributeMap(rawAttributes: unknown): Map<string, string> {
+	const attrs = new Map<string, string>();
+	if (!Array.isArray(rawAttributes)) return attrs;
+	for (let index = 0; index + 1 < rawAttributes.length; index += 2) {
+		const key = rawAttributes[index];
+		const value = rawAttributes[index + 1];
+		if (typeof key === "string" && typeof value === "string") attrs.set(key.toLowerCase(), value);
+	}
+	return attrs;
+}
+
+function isSensitiveDomElement(node: Record<string, unknown>): boolean {
+	if (node.nodeType !== 1) return false;
+	const rawTag =
+		typeof node.localName === "string" && node.localName
+			? node.localName
+			: typeof node.nodeName === "string"
+				? node.nodeName
+				: "";
+	const tag = rawTag.trim().toLowerCase();
+	if (!AUTOCOMPLETE_TAGS.has(tag)) return false;
+	const attrs = domAttributeMap(node.attributes);
+	if (tag === "input" && attrs.get("type")?.trim().toLowerCase() === "password") return true;
+	return hasSensitiveAutocomplete(attrs.get("autocomplete") ?? "");
+}
+
+function collectSensitiveDomInputs(root: object): SensitiveDomScan {
+	const backendNodeIds = new Set<number>();
+	let hasSensitiveInput = false;
+	const visit = (raw: unknown): void => {
+		if (!raw || typeof raw !== "object") return;
+		const node = raw as Record<string, unknown>;
+		if (isSensitiveDomElement(node)) {
+			hasSensitiveInput = true;
+			if (Number.isFinite(node.backendNodeId)) backendNodeIds.add(Math.trunc(node.backendNodeId as number));
+		}
+		if (Array.isArray(node.children)) for (const child of node.children) visit(child);
+		if (Array.isArray(node.shadowRoots)) for (const shadow of node.shadowRoots) visit(shadow);
+		if (node.contentDocument && typeof node.contentDocument === "object") visit(node.contentDocument);
+	};
+	visit(root);
+	return { backendNodeIds, hasSensitiveInput, complete: true };
+}
+
+function axNodeIsSensitive(raw: unknown, sensitiveBackendNodeIds: Set<number>): boolean {
+	if (!raw || typeof raw !== "object") return false;
+	const node = raw as Record<string, unknown>;
+	if (node.isPassword === true) return true;
+	const backendNodeId = Number.isFinite(node.backendDOMNodeId)
+		? Math.trunc(node.backendDOMNodeId as number)
+		: undefined;
+	if (backendNodeId !== undefined && sensitiveBackendNodeIds.has(backendNodeId)) return true;
+	if (SENSITIVE_AX_ROLES.has(axString(node.role).toLowerCase())) return true;
+	if (axString(node.subrole).toLowerCase() === "axsecuretextfield") return true;
+	if (!Array.isArray(node.properties)) return false;
+	for (const rawProp of node.properties) {
+		if (!rawProp || typeof rawProp !== "object") continue;
+		const prop = rawProp as { name?: unknown; value?: { value?: unknown } };
+		const propName = typeof prop.name === "string" ? prop.name.trim().toLowerCase() : "";
+		const propValue = prop.value?.value;
+		if (propName === "protected" && propValue === true) return true;
+		if (propName === "inputtype" && typeof propValue === "string" && propValue.trim().toLowerCase() === "password") {
+			return true;
+		}
+		if (propName === "autocomplete" && typeof propValue === "string" && hasSensitiveAutocomplete(propValue)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 function axString(raw: any): string {
 	const value = raw?.value ?? raw;
 	return typeof value === "string" ? value.trim() : "";
@@ -608,7 +738,8 @@ function axString(raw: any): string {
 function cdpSnapshotOutline(
 	snapshotId: string,
 	nodes: unknown[],
-): { targets: CdpSnapshotTarget[]; outline: SerializedOutline } {
+	sensitiveBackendNodeIds: Set<number>,
+): { targets: CdpSnapshotTarget[]; outline: SerializedOutline; hasProtectedNode: boolean } {
 	const records = new Map<string, any>();
 	for (const raw of nodes as any[]) {
 		const nodeId = String(raw?.nodeId ?? "");
@@ -620,17 +751,25 @@ function cdpSnapshotOutline(
 		if (seen.has(nodeId)) return undefined;
 		seen.add(nodeId);
 		const role = axString(raw?.role);
+		const subrole = axString(raw?.subrole);
 		const name = axString(raw?.name);
+		const description = axString(raw?.description);
+		const sensitive = axNodeIsSensitive(raw, sensitiveBackendNodeIds);
+		const nodeProtected = sensitive || isProtectedNode({ role, subrole, title: name, description });
+		const effectiveName = nodeProtected ? PROTECTED_LABEL : name;
+		const effectiveDescription = nodeProtected ? "" : description;
+		const effectiveValue = nodeProtected ? "" : axString(raw?.value);
 		const actions = browserActionsForAxRole(role);
 		const backendNodeId = Number.isFinite(raw?.backendDOMNodeId) ? Math.trunc(raw.backendDOMNodeId) : undefined;
 		const wireRef = `cdp:${nodeId}`;
-		if (actions.length > 0 && name && (!actions.includes("click") || backendNodeId)) {
+		if (actions.length > 0 && effectiveName && (!actions.includes("click") || backendNodeId)) {
 			targets.push({
 				ref: wireRef,
 				source: "browser_ax",
 				role,
-				name,
-				value: axString(raw?.value) || undefined,
+				name: effectiveName,
+				value: effectiveValue || undefined,
+				...(sensitive ? { isPassword: true as const } : {}),
 				actions,
 				backendNodeId,
 			});
@@ -639,11 +778,11 @@ function cdpSnapshotOutline(
 		return {
 			ref: wireRef,
 			role,
-			subrole: "",
+			subrole,
 			identifier: "",
-			title: name,
-			description: axString(raw?.description),
-			value: axString(raw?.value),
+			title: effectiveName,
+			description: effectiveDescription,
+			value: effectiveValue,
 			actions,
 			canPress: actions.includes("click"),
 			canFocus: actions.length > 0,
@@ -652,6 +791,7 @@ function cdpSnapshotOutline(
 			canIncrement: false,
 			canDecrement: false,
 			isTextInput: actions.includes("set_text"),
+			...(sensitive ? { isPassword: true as const } : {}),
 			rect: { x: 0, y: 0, w: 0, h: 0 },
 			children: childIds
 				.map((id: string) => records.get(id))
@@ -701,7 +841,7 @@ function cdpSnapshotOutline(
 	const modelRefByWire = parsed.wireRefToRef;
 	// Every target's node was built into `rawOutline`, and `buildOutline` maps every node with a wire ref.
 	for (const target of targets) target.ref = modelRefByWire.get(target.ref)!;
-	return { targets, outline: serializeOutline(parsed) };
+	return { targets, outline: serializeOutline(parsed), hasProtectedNode: parsed.nodes.some(isProtectedNode) };
 }
 
 function browserActionsForAxRole(role: string): string[] {

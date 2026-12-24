@@ -95,7 +95,9 @@ async function reap(child: ChildProcess, kill: ChildProcess["kill"]): Promise<vo
 }
 
 test("an unkillable persistent browser retains its lease but clears state and shuts down the backend", async () => {
-	const result = await testing.performLaunchBrowser({});
+	const delivery = { provenances: [] };
+	const result = await testing.runInOperation(() => testing.performLaunchBrowser({}), { delivery });
+	testing.finalizeDelivery("launch_browser", result, delivery);
 	const stateId = result.details.stateId;
 	assert(testing.savedState(stateId));
 	const stored = applyOutputEnvelope(

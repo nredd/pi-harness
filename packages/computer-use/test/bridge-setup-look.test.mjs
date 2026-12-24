@@ -681,7 +681,12 @@ describe("wait_for, search_ui and restored or browser states", () => {
 			outline: serializeOutline(parseLookResponse(lookPayload()).parsedOutline),
 			diagnostics: { cdp: "connected", targetCount: 1 },
 		};
-		bridge.testing.runInOperation(() => bridge.testing.browserObservationResult(snapshot, "cdp:t", 0, "observe_ui"));
+		const delivery = { provenances: [] };
+		const obs = bridge.testing.runInOperation(
+			() => bridge.testing.browserObservationResult(snapshot, "cdp:t", 0, "observe_ui"),
+			{ delivery },
+		);
+		bridge.testing.finalizeDelivery("observe_ui", obs, delivery);
 		const result = await call(executeSearchUi, { stateId: "B1", text: "nothing-like-this" });
 		assert.equal(result.details.totalMatches, 0);
 		assert.match(textOf(result), /^Found 0 outline matches; returned 0\./);

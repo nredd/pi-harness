@@ -56,10 +56,20 @@ export interface DesktopCommit {
 	signal?: AbortSignal;
 }
 
-/** Provenance and deferred desktop commit tracked across all awaits of one tool invocation. */
+/** Deferred browser state persistence committed only at the final delivery boundary. */
+export interface BrowserCommit {
+	stateId: string;
+	resourceKey: string;
+	epoch: number;
+	provenance: DeliveryProvenance;
+	snapshot: CdpPageSnapshot;
+}
+
+/** Provenance and deferred state commits tracked across all awaits of one tool invocation. */
 export interface DeliveryContext {
 	provenances: Array<DeliveryProvenance | undefined>;
 	desktopCommit?: DesktopCommit;
+	browserCommit?: BrowserCommit;
 }
 
 export interface OperationState {
@@ -175,6 +185,16 @@ export class SavedStates {
 			epoch: record.epoch,
 			provenance: record.provenance,
 		};
+	}
+
+	saveBrowser(snapshot: CdpPageSnapshot, resourceKey: string, epoch: number, provenance: DeliveryProvenance): void {
+		this.store.set({
+			stateId: snapshot.snapshotId,
+			resourceKey,
+			epoch,
+			provenance,
+			value: { kind: "browser", snapshot, outline: snapshot.outline },
+		});
 	}
 
 	saveDesktop(state: OperationState, resourceKey: string, epoch: number, provenance: DeliveryProvenance): void {
