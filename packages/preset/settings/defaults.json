@@ -56,8 +56,7 @@
 		"fallbackSubagent": "none",
 		"reportUsage": true,
 		"showCost": true,
-		"showModel": true,
-		"viewerMarkdown": "assistant"
+		"showModel": true
 	},
 	"personal": {
 		"router": { "auto": true },

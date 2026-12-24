@@ -28,7 +28,7 @@ import {
 import { renderAgentName } from "../agent-color.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { extractText } from "../context.ts";
-import type { AgentRecord, ViewerMarkdownMode } from "../types.ts";
+import type { AgentRecord } from "../types.ts";
 import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent } from "../usage.ts";
 import type { Theme } from "./agent-widget.ts";
 import {
@@ -73,9 +73,8 @@ const LIVE_TICK_MS = 1000;
  *
  * The cap is not cosmetic — it bounds render cost. `buildContentLines()` runs on
  * every render *and* on every scroll key (`handleInput` calls it to compute
- * `maxScroll`), so an uncapped 200 KB result costs ~6 ms per keystroke to parse
- * as Markdown, against ~0.5 ms once capped and effectively nothing on a cache
- * hit (best of 5, width 76). 16 KB is roughly a screenful at every terminal size
+ * `maxScroll`), and a result is re-wrapped each time, so an uncapped 200 KB one
+ * costs that on every keystroke. 16 KB is roughly a screenful at every terminal size
  * and still ~30x the 500 characters this replaces, which was small enough to cut
  * most real results mid-sentence.
  */
@@ -90,16 +89,6 @@ export interface ViewerBackgroundAction {
 /** The manager returns false when the agent stopped accepting messages. */
 type SteerHandler = (message: string) => boolean | void;
 
-/** Cycle order for the viewer's `m` key. */
-const MARKDOWN_MODES: readonly ViewerMarkdownMode[] = ["off", "assistant", "all"];
-
-/** Footer labels — short, because the idle footer is already full at 80 columns. */
-const MARKDOWN_MODE_LABELS: Record<ViewerMarkdownMode, string> = {
-	off: "raw",
-	assistant: "md",
-	all: "md+",
-};
-
 /** The armed stop action, spelled out while it fits beside `Esc`. */
 const STOP_CONFIRM = "x again to STOP";
 
@@ -107,7 +96,7 @@ const STOP_CONFIRM = "x again to STOP";
  * Both options keep the renderer from *rewriting* source that only looks like
  * Markdown: without them `3) a / 7) b / 9) c` comes back renumbered `3. 4. 5.`
  * and backslash escapes are normalized away. Neither is a safe edit to make to
- * a tool's output, and both are cheap to switch off.
+ * what an agent wrote, and both are cheap to switch off.
  */
 const MARKDOWN_OPTIONS: MarkdownOptions = {
 	preserveOrderedListMarkers: true,
@@ -166,10 +155,8 @@ function fallbackMarkdownTheme(th: Theme): MarkdownTheme {
  * Cap `text` at `RESULT_MAX_CHARS`, reporting the elision separately rather than
  * appending it.
  *
- * Separately because the notice is the viewer's chrome, not the tool's output.
- * Appended into the string it becomes content: a cut landing inside a fenced
- * code block — likely, on exactly the large `ctx_execute` results this is for —
- * renders the notice as a line of source inside the fence.
+ * Separately because the notice is the viewer's chrome, not the tool's output:
+ * it is styled and truncated as its own line, never wrapped into the result.
  */
 function capResult(text: string): { text: string; elided: number } {
 	if (text.length <= RESULT_MAX_CHARS) return { text, elided: 0 };
@@ -221,8 +208,6 @@ export class ConversationViewer implements Component, Focusable {
 	private composer: Input | undefined;
 	/** Resolved once: pi's Markdown theme is fixed for the life of the process. */
 	private readonly markdownTheme: MarkdownTheme;
-	/** Set by the `m` key. Wins over the setting so `m` works without a persist hook. */
-	private markdownModeOverride: ViewerMarkdownMode | undefined;
 	/**
 	 * One `Markdown` per message, so its own text/width cache does the work. A
 	 * fresh instance per render would re-parse the whole transcript on every
@@ -240,8 +225,6 @@ export class ConversationViewer implements Component, Focusable {
 	private onStop?: () => void;
 	private onSteer?: SteerHandler;
 	private showCost: boolean;
-	private viewerMarkdown?: () => ViewerMarkdownMode;
-	private onMarkdownMode?: (mode: ViewerMarkdownMode) => void;
 	private onBackground?: ViewerBackgroundAction;
 	private readonly clock: Clock;
 	constructor(
@@ -263,17 +246,6 @@ export class ConversationViewer implements Component, Focusable {
 		 * cannot change while it is on screen.
 		 */
 		showCost = false,
-		/**
-		 * The current `viewerMarkdown` setting. Read live rather than captured,
-		 * unlike `showCost`: `m` changes it while the overlay is on screen.
-		 * Omitted → `assistant`.
-		 */
-		viewerMarkdown?: () => ViewerMarkdownMode,
-		/**
-		 * Persist a mode chosen with `m`, so the key and `/agents → Settings` mean
-		 * the same thing. Omitted → `m` still cycles, viewer-locally.
-		 */
-		onMarkdownMode?: (mode: ViewerMarkdownMode) => void,
 		/** Pi's fullscreen scrollbar preference, captured when the observer opens. */
 		scrollbarMode: ScrollViewScrollbar = "auto",
 		/**
@@ -293,8 +265,6 @@ export class ConversationViewer implements Component, Focusable {
 		this.onStop = onStop;
 		this.onSteer = onSteer;
 		this.showCost = showCost;
-		this.viewerMarkdown = viewerMarkdown;
-		this.onMarkdownMode = onMarkdownMode;
 		this.onBackground = onBackground;
 		this.clock = clock;
 
@@ -393,17 +363,6 @@ export class ConversationViewer implements Component, Focusable {
 			return;
 		}
 
-		// Cycle raw → assistant-only → everything. The escape hatch that makes
-		// Markdown rendering safe to default on: a result the renderer reshapes
-		// (a diff, an indented log, a `#`-commented script) is one key from verbatim.
-		if (matchesKey(data, "m")) {
-			this.stopArmed = false;
-			const next = MARKDOWN_MODES[(MARKDOWN_MODES.indexOf(this.markdownMode()) + 1) % MARKDOWN_MODES.length]!;
-			this.markdownModeOverride = next;
-			this.onMarkdownMode?.(next);
-			this.tui.requestRender();
-			return;
-		}
 		if (this.stopArmed) this.stopArmed = false;
 
 		const totalLines = this.buildContentLines(this.lastInnerW).length;
@@ -689,16 +648,13 @@ export class ConversationViewer implements Component, Focusable {
 		} else {
 			const sep = th.fg("dim", " · ");
 			if (this.canSteer()) footerActions.push({ label: "Enter steer", key: "\r" });
-			// Abbreviated for the same reason as the Markdown group below.
+			// Abbreviated: the idle footer is already full at 80 columns.
 			if (this.canSendToBackground()) footerActions.push({ label: "b bg", key: "b" });
 			if (this.isStoppable()) {
 				// Armed, the confirmation shortens before it would leave the row: with `Esc` beside it.
 				const confirm = innerW > STOP_CONFIRM.length + 3 ? STOP_CONFIRM : "x again";
 				footerActions.push({ label: this.stopArmed ? confirm : "x stop", key: "x" });
 			}
-			// Abbreviated (`raw`/`md`/`md+`) because the idle footer is already full
-			// at 80 columns with steer + stop present.
-			footerActions.push({ label: `m ${MARKDOWN_MODE_LABELS[this.markdownMode()]}`, key: "m" });
 			const actions = footerActions.map((a) => th.fg(a.key === "x" && this.stopArmed ? "error" : "dim", a.label));
 			const confirmation = actions[footerActions.findIndex((action) => action.key === "x" && this.stopArmed)];
 			const close = th.fg("dim", escapeHint("Esc close", confirmation ? visibleWidth(confirmation) + 1 : 0));
@@ -751,11 +707,6 @@ export class ConversationViewer implements Component, Focusable {
 		return !!this.onStop && (this.record.status === "running" || this.record.status === "queued");
 	}
 
-	/** The mode in force: an `m` press, else the setting, else the default. */
-	private markdownMode(): ViewerMarkdownMode {
-		return this.markdownModeOverride ?? this.viewerMarkdown?.() ?? "assistant";
-	}
-
 	/** Wrap `text` literally — the pre-Markdown path, and the fallback from it. */
 	private rawLines(text: string, width: number, dim: boolean): string[] {
 		const lines = wrapTextWithAnsi(text, width);
@@ -763,24 +714,10 @@ export class ConversationViewer implements Component, Focusable {
 	}
 
 	/** Render `text` as Markdown, reusing this message's component instance. */
-	private markdownLines(msg: AgentSession["messages"][number], text: string, width: number, dim: boolean): string[] {
+	private markdownLines(msg: AgentSession["messages"][number], text: string, width: number): string[] {
 		let entry = this.markdownCache.get(msg);
 		if (!entry) {
-			entry = {
-				md: new Markdown(
-					text,
-					0,
-					0,
-					this.markdownTheme,
-					// Keeps result prose visually receded, the way the raw path's
-					// per-line `fg("dim", …)` did. Fenced code is the exception and is
-					// left alone deliberately: pi's theme highlights it with its own
-					// colors, which this would otherwise flatten.
-					dim ? { color: (t: string) => this.theme.fg("dim", t) } : undefined,
-					MARKDOWN_OPTIONS,
-				),
-				text,
-			};
+			entry = { md: new Markdown(text, 0, 0, this.markdownTheme, undefined, MARKDOWN_OPTIONS), text };
 			this.markdownCache.set(msg, entry);
 		} else if (entry.text !== text) {
 			// Streaming: the message object is stable, its text grows. A failed
@@ -791,19 +728,19 @@ export class ConversationViewer implements Component, Focusable {
 			entry.text = text;
 			if (shouldRetry) entry.failed = false;
 		}
-		if (entry.failed) return this.rawLines(text, width, dim);
+		if (entry.failed) return this.rawLines(text, width, false);
 
 		try {
 			return [...entry.md.render(width)];
 		} catch {
-			// The parser is recursive and this is arbitrary tool output: ~54 nested
+			// The parser is recursive and model text is arbitrary: ~54 nested
 			// blockquotes overflow the stack, and no amount of fuzzing proves that is
 			// the only such input. `render()` is on the TUI's critical path, so a
 			// throw here takes the overlay down for content the literal path shows
 			// fine — degrade to that instead, and remember, since the throw would
 			// otherwise repeat on every render and every scroll key.
 			entry.failed = true;
-			return this.rawLines(text, width, dim);
+			return this.rawLines(text, width, false);
 		}
 	}
 
@@ -900,7 +837,6 @@ export class ConversationViewer implements Component, Focusable {
 			return lines;
 		}
 
-		const mode = this.markdownMode();
 		let needsSeparator = false;
 		for (const msg of messages) {
 			if (msg.role === "user") {
@@ -925,9 +861,7 @@ export class ConversationViewer implements Component, Focusable {
 				lines.push(th.bold("[Assistant]"));
 				if (textParts.length > 0) {
 					const text = textParts.join("\n").trim();
-					lines.push(
-						...(mode === "off" ? this.rawLines(text, width, false) : this.markdownLines(msg, text, width, false)),
-					);
+					lines.push(...this.markdownLines(msg, text, width));
 				}
 				for (const name of toolCalls) {
 					lines.push(truncateToWidth(th.fg("muted", `  [Tool: ${name}]`), width));
@@ -937,14 +871,15 @@ export class ConversationViewer implements Component, Focusable {
 				if (!text) continue;
 				if (needsSeparator) lines.push(th.fg("dim", "───"));
 				lines.push(th.fg("dim", "[Result]"));
-				lines.push(...(mode === "all" ? this.markdownLines(msg, text, width, true) : this.rawLines(text, width, true)));
+				// Literal: a result is arbitrary bytes, and a Markdown pass would eat
+				// `#` comments and `---` lines, re-fence indentation and redraw pipes.
+				lines.push(...this.rawLines(text, width, true));
 				if (elided) lines.push(truncateToWidth(th.fg("dim", truncationNote(elided)), width));
 			} else if (msg.role === "bashExecution") {
 				if (needsSeparator) lines.push(th.fg("dim", "───"));
 				lines.push(truncateToWidth(th.fg("muted", `  $ ${msg.command}`), width));
 				if (msg.output.trim()) {
-					// Same cap as a tool result, never Markdown: command output is the one
-					// thing here that is definitionally not authored as Markdown.
+					// Same cap as a tool result, and literal for the same reason.
 					const { text, elided } = capResult(msg.output.trim());
 					lines.push(...this.rawLines(text, width, true));
 					if (elided) lines.push(truncateToWidth(th.fg("dim", truncationNote(elided)), width));

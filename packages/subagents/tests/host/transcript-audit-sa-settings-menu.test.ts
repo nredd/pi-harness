@@ -58,7 +58,7 @@ test("subagents S10 + S17: /agents menu -> Settings submenu toggles setting and 
 			host,
 			(s) => s.includes("Report usage to session") || s.includes("Show cost"),
 		);
-		expect(settingsScreen).toMatch(/Report usage to session|Show cost|Viewer markdown/);
+		expect(settingsScreen).toMatch(/Report usage to session|Show cost/);
 
 		// Navigate down to "Show cost" (a boolean toggle) and press Enter -> triggers notifyApplied + subagents.json write.
 		for (let i = 0; i < 12; i += 1) {

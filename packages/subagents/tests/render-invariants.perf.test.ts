@@ -57,8 +57,8 @@ beforeEach(() => {
 
 describe("ConversationViewer — cost stays linear in transcript length", () => {
 	/** Leaf calls one render makes over a transcript of `n` messages. */
-	function wrapsFor(n: number, mode: string): number {
-		const viewer = mountViewer(ConversationViewer, makeSession(n), undefined, () => mode);
+	function wrapsFor(n: number): number {
+		const viewer = mountViewer(ConversationViewer, makeSession(n));
 		viewer.render(120); // prime, so caches are warm and only steady state counts
 		counts.wrap = 0;
 		counts.markdownRender = 0;
@@ -70,17 +70,9 @@ describe("ConversationViewer — cost stays linear in transcript length", () => 
 	// is expected to grow with it. What must not happen is growing FASTER than it:
 	// ten times the messages, at most ~ten times the work. A quadratic here is
 	// invisible on a short conversation and locks the TUI on a long one.
-	it("does ~10x the work for 10x the messages (raw wrap path)", () => {
-		const small = wrapsFor(30, "off");
-		const large = wrapsFor(300, "off");
-
-		expect(small).toBeGreaterThan(0);
-		expect(large / small).toBeLessThanOrEqual(11);
-	});
-
-	it("does ~10x the work for 10x the messages (markdown path)", () => {
-		const small = wrapsFor(30, "assistant");
-		const large = wrapsFor(300, "assistant");
+	it("does ~10x the work for 10x the messages", () => {
+		const small = wrapsFor(30);
+		const large = wrapsFor(300);
 
 		expect(small).toBeGreaterThan(0);
 		expect(large / small).toBeLessThanOrEqual(11);
@@ -91,7 +83,7 @@ describe("ConversationViewer — cost stays linear in transcript length", () => 
 	// re-parses the whole transcript as Markdown — a cost this suite measured at
 	// roughly 10x the warm path. Nothing else in the suite would notice.
 	it("re-renders without re-parsing: the markdown cache survives a frame", () => {
-		const viewer = mountViewer(ConversationViewer, makeSession(60), undefined, () => "assistant");
+		const viewer = mountViewer(ConversationViewer, makeSession(60));
 		viewer.render(120);
 		const afterFirst = counts.markdownNew;
 		expect(afterFirst).toBeGreaterThan(0);
