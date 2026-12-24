@@ -7,9 +7,266 @@
 //!
 //! UIA element extraction for model-visible outlines and element metadata.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use crate::refs::RefStore;
+use crate::refs::{NativeHandle, RefStore};
+
+/// Result of extracting UIA elements from a window or scope root.
+#[derive(Debug, Clone)]
+pub struct UiaExtraction {
+    /// Serialized element payloads discovered during the walk.
+    pub elements: Vec<Value>,
+    /// Whether the walk and serialization completed without truncation, deadline expiry, or COM read failures.
+    pub complete: bool,
+}
+
+/// Result of a bounded breadth-first tree walk.
+#[derive(Debug, Clone)]
+pub struct BoundedWalk<T> {
+    /// Elements visited in breadth-first order before any bound stopped traversal.
+    pub elements: Vec<T>,
+    /// Whether traversal hit a depth, node, or deadline bound.
+    pub truncated: bool,
+}
+
+/// Outcome of reading a single UIA element into outline/wait JSON.
+#[derive(Debug, PartialEq)]
+pub enum ElementRead {
+    /// Readable, visible, non-empty element.
+    Included(Value),
+    /// Legitimately filtered (zero/negative extent or `isOffscreen == true`).
+    Filtered,
+    /// One or more COM property reads failed; must not be dropped as filtered or absent.
+    Unread(Value),
+}
+
+/// Property reads needed to serialize or filter one UIA element.
+pub trait ElementSource {
+    /// Read the UIA `ControlType` identifier.
+    fn control_type(&self) -> Result<u32, String>;
+    /// Read the screen-coordinate bounding rectangle `(left, top, right, bottom)`.
+    fn bounding_rect(&self) -> Result<(i32, i32, i32, i32), String>;
+    /// Read whether the element reports `IsOffscreen`.
+    fn is_offscreen(&self) -> Result<bool, String>;
+    /// Read the accessible element name.
+    fn name(&self) -> Result<String, String>;
+    /// Read the UIA `AutomationId`.
+    fn automation_id(&self) -> Result<String, String>;
+    /// Read the native window class name.
+    fn class_name(&self) -> Result<String, String>;
+    /// Read whether the element is enabled.
+    fn is_enabled(&self) -> Result<bool, String>;
+    /// Read whether the element can accept keyboard focus.
+    fn is_keyboard_focusable(&self) -> Result<bool, String>;
+    /// Read whether the element holds a password value.
+    fn is_password(&self) -> Result<bool, String>;
+    /// Read `(value, is_read_only)` when ValuePattern is available.
+    fn value_and_read_only(&self) -> Result<(String, Option<bool>), String>;
+    /// Compute pattern annotation signals and whether ScrollPattern is available.
+    fn annotation_signals(
+        &self,
+        value_read_only: Option<bool>,
+    ) -> Result<(ElementAnnotationSignals, bool), String>;
+}
+
+/// Walk a tree breadth-first within `max_elements`, `max_depth`, and `expired`.
+///
+/// Nodes at `depth >= max_depth` probe `first_child` so a leaf at the limit
+/// completes cleanly while any subtree below the limit marks `truncated`.
+pub fn walk_bounded_elements<T: Clone, E>(
+    root: T,
+    max_elements: usize,
+    max_depth: usize,
+    mut expired: impl FnMut() -> bool,
+    mut first_child: impl FnMut(&T) -> Result<Option<T>, E>,
+    mut next_sibling: impl FnMut(&T) -> Result<Option<T>, E>,
+) -> Result<BoundedWalk<T>, E> {
+    let mut pending = std::collections::VecDeque::from([(root, 0usize)]);
+    let mut elements = Vec::new();
+    let mut truncated = false;
+    while let Some((element, depth)) = pending.pop_front() {
+        if elements.len() >= max_elements || expired() {
+            truncated = true;
+            break;
+        }
+        elements.push(element.clone());
+        if depth >= max_depth {
+            if first_child(&element)?.is_some() {
+                truncated = true;
+            }
+            continue;
+        }
+        let mut child = first_child(&element)?;
+        while let Some(current) = child {
+            if pending.len() + elements.len() >= max_elements || expired() {
+                truncated = true;
+                break;
+            }
+            pending.push_back((current.clone(), depth + 1));
+            child = next_sibling(&current)?;
+        }
+    }
+    Ok(BoundedWalk {
+        elements,
+        truncated,
+    })
+}
+
+/// Classify and serialize one element, distinguishing COM read errors from
+/// intentional empty-extent or offscreen filtering.
+pub fn build_element_json<S: ElementSource>(
+    store: &mut RefStore,
+    source: &S,
+    parent_runtime_id: Vec<i32>,
+    runtime_id: Vec<i32>,
+) -> ElementRead {
+    let rect_res = source.bounding_rect();
+    let bounds = match rect_res {
+        Ok((left, top, right, bottom)) => {
+            let w = right.saturating_sub(left);
+            let h = bottom.saturating_sub(top);
+            if w <= 0 || h <= 0 {
+                return ElementRead::Filtered;
+            }
+            Some((left, top, w, h))
+        }
+        Err(_) => None,
+    };
+
+    let offscreen_res = source.is_offscreen();
+    let is_offscreen = match offscreen_res {
+        Ok(true) if bounds.is_some() => return ElementRead::Filtered,
+        Ok(value) => value,
+        Err(_) => false,
+    };
+
+    let ctrl_res = source.control_type();
+    let role = ctrl_res
+        .as_ref()
+        .copied()
+        .map(control_type_to_role)
+        .unwrap_or("unknown");
+    let password_res = source.is_password();
+    // Fail closed if password status could not be read or the control type is unclassified (`unknown`):
+    // never read or expose name or value text.
+    let is_password = password_res.as_ref().copied().unwrap_or(true) || role == "unknown";
+    let name_res = if is_password {
+        Ok(String::new())
+    } else {
+        source.name()
+    };
+    let auto_res = source.automation_id();
+    let class_res = source.class_name();
+    let enabled_res = source.is_enabled();
+    let focusable_res = source.is_keyboard_focusable();
+    let value_res = if is_password {
+        Ok((String::new(), None))
+    } else {
+        source.value_and_read_only()
+    };
+    let value_read_only = value_res.as_ref().ok().and_then(|(_, ro)| *ro);
+    let signals_res = source.annotation_signals(value_read_only);
+
+    let unread = bounds.is_none()
+        || offscreen_res.is_err()
+        || ctrl_res.is_err()
+        || name_res.is_err()
+        || auto_res.is_err()
+        || class_res.is_err()
+        || enabled_res.is_err()
+        || focusable_res.is_err()
+        || password_res.is_err()
+        || value_res.is_err()
+        || signals_res.is_err();
+
+    let name = name_res.unwrap_or_default();
+    let automation_id = auto_res.unwrap_or_default();
+    let class_name = class_res.unwrap_or_default();
+    let is_enabled = enabled_res.unwrap_or(false);
+    let is_keyboard_focusable = focusable_res.unwrap_or(false);
+    let value = if is_password {
+        String::new()
+    } else {
+        value_res.map(|(v, _)| v).unwrap_or_default()
+    };
+    let (signals, can_scroll) = signals_res.unwrap_or_default();
+    let can_press = annotation_can_press(&signals);
+    let can_set_value = annotation_can_set_text(&signals);
+    let eref = store.insert_element(NativeHandle::new(0));
+
+    let bounds_json = match bounds {
+        Some((left, top, w, h)) => json!({
+            "x": left,
+            "y": top,
+            "width": w,
+            "height": h,
+        }),
+        // Never invent origin bounds when CurrentBoundingRectangle failed; outline consumers treat null as unknown area.
+        None => Value::Null,
+    };
+    let mut payload = json!({
+        "ref": eref.to_string(),
+        "role": role,
+        "label": name,
+        "automationId": automation_id,
+        "runtimeId": runtime_id,
+        "parentRuntimeId": parent_runtime_id,
+        "className": class_name,
+        "value": value,
+        "isPassword": is_password,
+        "bounds": bounds_json,
+        "capabilities": {
+            "isEnabled": is_enabled,
+            "isOffscreen": is_offscreen,
+            "isKeyboardFocusable": is_keyboard_focusable,
+            "canInvoke": signals.invoke,
+            "canPress": can_press,
+            "canSetValue": can_set_value,
+            "canScroll": can_scroll,
+        },
+    });
+    if unread {
+        payload["truncated"] = json!(true);
+        ElementRead::Unread(payload)
+    } else {
+        ElementRead::Included(payload)
+    }
+}
+
+/// Serialize a bounded walk into JSON elements while preserving completeness.
+pub fn collect_elements_with<E>(
+    store: &mut RefStore,
+    walk: BoundedWalk<E>,
+    mut expired: impl FnMut() -> bool,
+    mut parent_runtime_id: impl FnMut(&E) -> Result<Vec<i32>, String>,
+    mut runtime_id: impl FnMut(&E) -> Result<Vec<i32>, String>,
+    mut read_element: impl FnMut(&mut RefStore, &E, Vec<i32>, Vec<i32>) -> ElementRead,
+) -> Result<UiaExtraction, String> {
+    let mut elements = Vec::with_capacity(walk.elements.len());
+    let mut complete = !walk.truncated;
+    for element in walk.elements {
+        if expired() {
+            complete = false;
+            break;
+        }
+        let parent = parent_runtime_id(&element)?;
+        let identity = runtime_id(&element)?;
+        match read_element(store, &element, parent, identity) {
+            ElementRead::Included(value) => elements.push(value),
+            ElementRead::Filtered => {}
+            ElementRead::Unread(value) => {
+                complete = false;
+                elements.push(value);
+            }
+        }
+    }
+    if !complete {
+        if let Some(root) = elements.first_mut() {
+            root["truncated"] = json!(true);
+        }
+    }
+    Ok(UiaExtraction { elements, complete })
+}
 
 // ---------------------------------------------------------------------------
 // Public interface
@@ -42,7 +299,7 @@ pub fn extract_elements(store: &mut RefStore, hwnd: isize) -> Vec<Value> {
     #[cfg(windows)]
     {
         match uia_extract(store, hwnd) {
-            Ok(v) => v,
+            Ok(extraction) => extraction.elements,
             Err(e) => {
                 eprintln!("[uia] WARN extraction skipped: {e}");
                 Vec::new()
@@ -58,11 +315,14 @@ pub fn extract_elements_from(
     instance: crate::window::WindowInstance,
     runtime_id: &[i32],
     automation_id: &str,
-) -> Result<Vec<Value>, String> {
+) -> Result<UiaExtraction, String> {
     #[cfg(not(windows))]
     {
         let _ = (store, hwnd, instance, runtime_id, automation_id);
-        Ok(Vec::new())
+        Ok(UiaExtraction {
+            elements: Vec::new(),
+            complete: true,
+        })
     }
     #[cfg(windows)]
     {
@@ -73,106 +333,102 @@ pub fn extract_elements_from(
 // ---------------------------------------------------------------------------
 // UIA control type → semantic role mapping
 //
-// These constants and the mapping function are always compiled because
-// they are exercised by cross-platform unit tests, but on non-Windows the
-// compiler flags them as dead code since they are only called from the
-// `#[cfg(windows)] native` module.  We suppress the lint for that case.
+// `build_element_json` calls `control_type_to_role` on every platform, and
+// `mod native` asserts all 41 constants match `windows::Win32::UI::Accessibility`
+// at compile time on Windows targets.
 // ---------------------------------------------------------------------------
 
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_WINDOW_CONTROL: u32 = 50032;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_PANE_CONTROL: u32 = 50033;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_DOCUMENT_CONTROL: u32 = 50030;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_EDIT_CONTROL: u32 = 50004;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_BUTTON_CONTROL: u32 = 50000;
-#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_CALENDAR_CONTROL: u32 = 50001;
 const UIA_CHECKBOX_CONTROL: u32 = 50002;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_RADIOBUTTON_CONTROL: u32 = 50007;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_COMBOBOX_CONTROL: u32 = 50003;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_LIST_CONTROL: u32 = 50008;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_LISTITEM_CONTROL: u32 = 50009;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_TREE_CONTROL: u32 = 50020;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_TREEITEM_CONTROL: u32 = 50021;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_MENUITEM_CONTROL: u32 = 50010;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_TEXT_CONTROL: u32 = 50019;
-#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_EDIT_CONTROL: u32 = 50004;
 const UIA_HYPERLINK_CONTROL: u32 = 50005;
-#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_IMAGE_CONTROL: u32 = 50006;
+const UIA_LISTITEM_CONTROL: u32 = 50007;
+const UIA_LIST_CONTROL: u32 = 50008;
+const UIA_MENU_CONTROL: u32 = 50009;
+const UIA_MENUBAR_CONTROL: u32 = 50010;
+const UIA_MENUITEM_CONTROL: u32 = 50011;
+const UIA_PROGRESSBAR_CONTROL: u32 = 50012;
+const UIA_RADIOBUTTON_CONTROL: u32 = 50013;
+const UIA_SCROLLBAR_CONTROL: u32 = 50014;
+const UIA_SLIDER_CONTROL: u32 = 50015;
+const UIA_SPINNER_CONTROL: u32 = 50016;
+const UIA_STATUSBAR_CONTROL: u32 = 50017;
 const UIA_TAB_CONTROL: u32 = 50018;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_TABITEM_CONTROL: u32 = 50022;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_HEADER_CONTROL: u32 = 50034;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_HEADERITEM_CONTROL: u32 = 50035;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_TABLE_CONTROL: u32 = 50036;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_IMAGE_CONTROL: u32 = 50031;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_SLIDER_CONTROL: u32 = 50013;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_PROGRESSBAR_CONTROL: u32 = 50006;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_TOOLBAR_CONTROL: u32 = 50016;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_STATUSBAR_CONTROL: u32 = 50014;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_TOOLTIP_CONTROL: u32 = 50015;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_SCROLLBAR_CONTROL: u32 = 50011;
-#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_TABITEM_CONTROL: u32 = 50019;
+const UIA_TEXT_CONTROL: u32 = 50020;
+const UIA_TOOLBAR_CONTROL: u32 = 50021;
+const UIA_TOOLTIP_CONTROL: u32 = 50022;
+const UIA_TREE_CONTROL: u32 = 50023;
+const UIA_TREEITEM_CONTROL: u32 = 50024;
+const UIA_CUSTOM_CONTROL: u32 = 50025;
 const UIA_GROUP_CONTROL: u32 = 50026;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_SEPARATOR_CONTROL: u32 = 50039;
+const UIA_THUMB_CONTROL: u32 = 50027;
+const UIA_DATAGRID_CONTROL: u32 = 50028;
+const UIA_DATAITEM_CONTROL: u32 = 50029;
+const UIA_DOCUMENT_CONTROL: u32 = 50030;
+const UIA_SPLITBUTTON_CONTROL: u32 = 50031;
+const UIA_WINDOW_CONTROL: u32 = 50032;
+const UIA_PANE_CONTROL: u32 = 50033;
+const UIA_HEADER_CONTROL: u32 = 50034;
+const UIA_HEADERITEM_CONTROL: u32 = 50035;
+const UIA_TABLE_CONTROL: u32 = 50036;
+const UIA_TITLEBAR_CONTROL: u32 = 50037;
+const UIA_SEPARATOR_CONTROL: u32 = 50038;
+const UIA_SEMANTICZOOM_CONTROL: u32 = 50039;
+const UIA_APPBAR_CONTROL: u32 = 50040;
 
 /// Map a UIA control type ID to a semantic role string.
 ///
-/// Returns `"unknown"` for unrecognised control type IDs.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// Returns `"unknown"` for custom or unrecognised control type IDs so
+/// unclassified widgets stay fail-closed under `PROTECTED_ROLES`.
 fn control_type_to_role(ctrl_type: u32) -> &'static str {
     match ctrl_type {
-        UIA_WINDOW_CONTROL => "window",
-        UIA_PANE_CONTROL => "pane",
-        UIA_DOCUMENT_CONTROL => "document",
-        UIA_EDIT_CONTROL => "edit",
         UIA_BUTTON_CONTROL => "button",
+        UIA_CALENDAR_CONTROL => "calendar",
         UIA_CHECKBOX_CONTROL => "checkbox",
-        UIA_RADIOBUTTON_CONTROL => "radio",
         UIA_COMBOBOX_CONTROL => "comboBox",
-        UIA_LIST_CONTROL => "list",
-        UIA_LISTITEM_CONTROL => "listItem",
-        UIA_TREE_CONTROL => "tree",
-        UIA_TREEITEM_CONTROL => "treeItem",
-        UIA_MENUITEM_CONTROL => "menuItem",
-        UIA_TEXT_CONTROL => "text",
+        UIA_EDIT_CONTROL => "edit",
         UIA_HYPERLINK_CONTROL => "link",
+        UIA_IMAGE_CONTROL => "image",
+        UIA_LISTITEM_CONTROL => "listItem",
+        UIA_LIST_CONTROL => "list",
+        UIA_MENU_CONTROL => "menu",
+        UIA_MENUBAR_CONTROL => "menuBar",
+        UIA_MENUITEM_CONTROL => "menuItem",
+        UIA_PROGRESSBAR_CONTROL => "progressBar",
+        UIA_RADIOBUTTON_CONTROL => "radio",
+        UIA_SCROLLBAR_CONTROL => "scrollBar",
+        UIA_SLIDER_CONTROL => "slider",
+        UIA_SPINNER_CONTROL => "spinner",
+        UIA_STATUSBAR_CONTROL => "statusBar",
         UIA_TAB_CONTROL => "tab",
         UIA_TABITEM_CONTROL => "tabItem",
+        UIA_TEXT_CONTROL => "text",
+        UIA_TOOLBAR_CONTROL => "toolBar",
+        UIA_TOOLTIP_CONTROL => "toolTip",
+        UIA_TREE_CONTROL => "tree",
+        UIA_TREEITEM_CONTROL => "treeItem",
+        // Custom UIA controls are unclassified and can render passwords without setting IsPassword;
+        // keep them as `"unknown"` so `#1911` fails closed under `PROTECTED_ROLES`.
+        UIA_CUSTOM_CONTROL => "unknown",
+        UIA_GROUP_CONTROL => "group",
+        UIA_THUMB_CONTROL => "thumb",
+        UIA_DATAGRID_CONTROL => "dataGrid",
+        UIA_DATAITEM_CONTROL => "dataItem",
+        UIA_DOCUMENT_CONTROL => "document",
+        UIA_SPLITBUTTON_CONTROL => "splitButton",
+        UIA_WINDOW_CONTROL => "window",
+        UIA_PANE_CONTROL => "pane",
         UIA_HEADER_CONTROL => "header",
         UIA_HEADERITEM_CONTROL => "headerItem",
         UIA_TABLE_CONTROL => "table",
-        UIA_IMAGE_CONTROL => "image",
-        UIA_SLIDER_CONTROL => "slider",
-        UIA_PROGRESSBAR_CONTROL => "progressBar",
-        UIA_TOOLBAR_CONTROL => "toolBar",
-        UIA_STATUSBAR_CONTROL => "statusBar",
-        UIA_TOOLTIP_CONTROL => "toolTip",
-        UIA_SCROLLBAR_CONTROL => "scrollBar",
-        UIA_GROUP_CONTROL => "group",
+        UIA_TITLEBAR_CONTROL => "titleBar",
         UIA_SEPARATOR_CONTROL => "separator",
+        UIA_SEMANTICZOOM_CONTROL => "semanticZoom",
+        UIA_APPBAR_CONTROL => "appBar",
         _ => "unknown",
     }
 }
@@ -244,13 +500,11 @@ pub fn walk_owned_root<O: PartialEq, R, T>(
 
 #[cfg(windows)]
 mod native {
-    use serde_json::{json, Value};
-
     use super::{
-        annotation_can_press, annotation_can_set_text, control_type_to_role,
-        ElementAnnotationSignals,
+        build_element_json, collect_elements_with, walk_bounded_elements, ElementAnnotationSignals,
+        ElementRead, ElementSource, UiaExtraction,
     };
-    use crate::refs::{NativeHandle, RefStore};
+    use crate::refs::RefStore;
     use crate::window::WindowInstance;
     use crate::{ErrorCode, ProtocolError};
 
@@ -263,6 +517,52 @@ mod native {
     use windows::Win32::UI::Accessibility::*;
 
     const MAX_ELEMENTS: usize = 200;
+    const MAX_DEPTH: usize = 64;
+
+    // Compile-time check so cross-compilation catches any drift from Win32 UIA control-type IDs.
+    const _: () = {
+        assert!(super::UIA_BUTTON_CONTROL == UIA_ButtonControlTypeId.0 as u32);
+        assert!(super::UIA_CALENDAR_CONTROL == UIA_CalendarControlTypeId.0 as u32);
+        assert!(super::UIA_CHECKBOX_CONTROL == UIA_CheckBoxControlTypeId.0 as u32);
+        assert!(super::UIA_COMBOBOX_CONTROL == UIA_ComboBoxControlTypeId.0 as u32);
+        assert!(super::UIA_EDIT_CONTROL == UIA_EditControlTypeId.0 as u32);
+        assert!(super::UIA_HYPERLINK_CONTROL == UIA_HyperlinkControlTypeId.0 as u32);
+        assert!(super::UIA_IMAGE_CONTROL == UIA_ImageControlTypeId.0 as u32);
+        assert!(super::UIA_LISTITEM_CONTROL == UIA_ListItemControlTypeId.0 as u32);
+        assert!(super::UIA_LIST_CONTROL == UIA_ListControlTypeId.0 as u32);
+        assert!(super::UIA_MENU_CONTROL == UIA_MenuControlTypeId.0 as u32);
+        assert!(super::UIA_MENUBAR_CONTROL == UIA_MenuBarControlTypeId.0 as u32);
+        assert!(super::UIA_MENUITEM_CONTROL == UIA_MenuItemControlTypeId.0 as u32);
+        assert!(super::UIA_PROGRESSBAR_CONTROL == UIA_ProgressBarControlTypeId.0 as u32);
+        assert!(super::UIA_RADIOBUTTON_CONTROL == UIA_RadioButtonControlTypeId.0 as u32);
+        assert!(super::UIA_SCROLLBAR_CONTROL == UIA_ScrollBarControlTypeId.0 as u32);
+        assert!(super::UIA_SLIDER_CONTROL == UIA_SliderControlTypeId.0 as u32);
+        assert!(super::UIA_SPINNER_CONTROL == UIA_SpinnerControlTypeId.0 as u32);
+        assert!(super::UIA_STATUSBAR_CONTROL == UIA_StatusBarControlTypeId.0 as u32);
+        assert!(super::UIA_TAB_CONTROL == UIA_TabControlTypeId.0 as u32);
+        assert!(super::UIA_TABITEM_CONTROL == UIA_TabItemControlTypeId.0 as u32);
+        assert!(super::UIA_TEXT_CONTROL == UIA_TextControlTypeId.0 as u32);
+        assert!(super::UIA_TOOLBAR_CONTROL == UIA_ToolBarControlTypeId.0 as u32);
+        assert!(super::UIA_TOOLTIP_CONTROL == UIA_ToolTipControlTypeId.0 as u32);
+        assert!(super::UIA_TREE_CONTROL == UIA_TreeControlTypeId.0 as u32);
+        assert!(super::UIA_TREEITEM_CONTROL == UIA_TreeItemControlTypeId.0 as u32);
+        assert!(super::UIA_CUSTOM_CONTROL == UIA_CustomControlTypeId.0 as u32);
+        assert!(super::UIA_GROUP_CONTROL == UIA_GroupControlTypeId.0 as u32);
+        assert!(super::UIA_THUMB_CONTROL == UIA_ThumbControlTypeId.0 as u32);
+        assert!(super::UIA_DATAGRID_CONTROL == UIA_DataGridControlTypeId.0 as u32);
+        assert!(super::UIA_DATAITEM_CONTROL == UIA_DataItemControlTypeId.0 as u32);
+        assert!(super::UIA_DOCUMENT_CONTROL == UIA_DocumentControlTypeId.0 as u32);
+        assert!(super::UIA_SPLITBUTTON_CONTROL == UIA_SplitButtonControlTypeId.0 as u32);
+        assert!(super::UIA_WINDOW_CONTROL == UIA_WindowControlTypeId.0 as u32);
+        assert!(super::UIA_PANE_CONTROL == UIA_PaneControlTypeId.0 as u32);
+        assert!(super::UIA_HEADER_CONTROL == UIA_HeaderControlTypeId.0 as u32);
+        assert!(super::UIA_HEADERITEM_CONTROL == UIA_HeaderItemControlTypeId.0 as u32);
+        assert!(super::UIA_TABLE_CONTROL == UIA_TableControlTypeId.0 as u32);
+        assert!(super::UIA_TITLEBAR_CONTROL == UIA_TitleBarControlTypeId.0 as u32);
+        assert!(super::UIA_SEPARATOR_CONTROL == UIA_SeparatorControlTypeId.0 as u32);
+        assert!(super::UIA_SEMANTICZOOM_CONTROL == UIA_SemanticZoomControlTypeId.0 as u32);
+        assert!(super::UIA_APPBAR_CONTROL == UIA_AppBarControlTypeId.0 as u32);
+    };
 
     #[windows::core::implement(IUIAutomationEventHandler)]
     struct DiscoveryListener;
@@ -362,12 +662,12 @@ mod native {
     }
 
     /// Walk an acquired root into fresh outline elements.
-    pub fn root_elements(root: UiaRoot) -> Result<Vec<Value>, String> {
+    pub fn root_elements(root: UiaRoot) -> Result<UiaExtraction, String> {
         extract_from_root(&mut RefStore::new(), &root.uia, &root.root)
     }
 
     /// Entry point called from the public stub on cfg(windows).
-    pub fn uia_extract(store: &mut RefStore, hwnd: isize) -> Result<Vec<Value>, String> {
+    pub fn uia_extract(store: &mut RefStore, hwnd: isize) -> Result<UiaExtraction, String> {
         let root = acquire_root(hwnd)?;
         extract_from_root(store, &root.uia, &root.root)
     }
@@ -378,9 +678,13 @@ mod native {
         instance: WindowInstance,
         runtime_id_target: &[i32],
         automation_id: &str,
-    ) -> Result<Vec<Value>, String> {
+    ) -> Result<UiaExtraction, String> {
         let (_com, uia, root) = resolve(hwnd, instance, runtime_id_target, automation_id)?;
-        extract_from_root(store, &uia, &root)
+        let extracted = extract_from_root(store, &uia, &root);
+        if crate::window::window_instance(hwnd) != Some(instance) {
+            return Err(crate::window::STALE_INSTANCE.to_owned());
+        }
+        extracted
     }
 
     /// windows-rs represents an S_OK/null tree-walker result as Error::empty.
@@ -404,70 +708,45 @@ mod native {
         // SAFETY: caller owns initialized COM and live automation/root interfaces.
         let walker = unsafe { uia.RawViewWalker() }.map_err(|e| format!("RawViewWalker: {e}"))?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
-        let mut pending = std::collections::VecDeque::from([(root.clone(), 0usize)]);
-        let mut found = Vec::new();
-        let mut truncated = false;
-        while let Some((element, depth)) = pending.pop_front() {
-            if found.len() >= MAX_ELEMENTS || std::time::Instant::now() >= deadline {
-                truncated = true;
-                break;
-            }
-            found.push(element.clone());
-            if depth >= 64 {
-                truncated = true;
-                continue;
-            }
+        let walk = walk_bounded_elements(
+            root.clone(),
+            MAX_ELEMENTS,
+            MAX_DEPTH,
+            || std::time::Instant::now() >= deadline,
             // SAFETY: walker and element are owned COM interfaces on this thread;
             // a removed provider is reported as an HRESULT, never a raw pointer.
-            let mut child = optional_element(unsafe { walker.GetFirstChildElement(&element) })?;
-            while let Some(current) = child {
-                if pending.len() + found.len() >= MAX_ELEMENTS
-                    || std::time::Instant::now() >= deadline
-                {
-                    truncated = true;
-                    break;
-                }
-                pending.push_back((current.clone(), depth + 1));
-                // SAFETY: current is still owned; optional_element checks end/error.
-                child = optional_element(unsafe { walker.GetNextSiblingElement(&current) })?;
-            }
-        }
-        Ok((found, truncated))
+            |element| optional_element(unsafe { walker.GetFirstChildElement(element) }),
+            // SAFETY: current is still owned; optional_element checks end/error.
+            |current| optional_element(unsafe { walker.GetNextSiblingElement(current) }),
+        )?;
+        Ok((walk.elements, walk.truncated))
     }
 
     fn extract_from_root(
         store: &mut RefStore,
         uia: &IUIAutomation,
         root: &IUIAutomationElement,
-    ) -> Result<Vec<Value>, String> {
+    ) -> Result<UiaExtraction, String> {
         let _discovery = DiscoveryLease::begin(uia, root)?;
         let (found, truncated) = bounded_elements(uia, root)?;
         // SAFETY: caller holds COM initialization and the automation interface.
         let walker = unsafe { uia.RawViewWalker() }.map_err(|e| format!("RawViewWalker: {e}"))?;
-        let mut elements = Vec::with_capacity(found.len());
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
-        let mut truncated = truncated;
-        for element in found {
-            if std::time::Instant::now() >= deadline {
-                truncated = true;
-                break;
-            }
-            // SAFETY: owned interfaces remain live; unavailable parents are omitted.
-            let parent = match optional_element(unsafe { walker.GetParentElement(&element) })? {
-                Some(parent) => runtime_id(&parent)?,
-                None => Vec::new(),
-            };
-            let identity = runtime_id(&element)?;
-            if let Some(value) = element_to_json(store, &element, parent, identity) {
-                elements.push(value);
-            }
-        }
-        if truncated {
-            if let Some(root) = elements.first_mut() {
-                root["truncated"] = json!(true);
-            }
-        }
-        Ok(elements)
+        collect_elements_with(
+            store,
+            super::BoundedWalk {
+                elements: found,
+                truncated,
+            },
+            || std::time::Instant::now() >= deadline,
+            // SAFETY: walker and element are live COM interfaces on this STA-initialized thread.
+            |element| match optional_element(unsafe { walker.GetParentElement(element) })? {
+                Some(parent) => runtime_id(&parent),
+                None => Ok(Vec::new()),
+            },
+            runtime_id,
+            element_to_json,
+        )
     }
 
     /// First-party UIA client activation scoped to the requested HWND. Raw-view
@@ -526,141 +805,127 @@ mod native {
         Ok(values)
     }
 
-    /// Convert a single UIA element to its JSON representation.
-    ///
-    /// Returns `None` for elements that are offscreen, zero-sized, or
-    /// otherwise uninteresting.
+    struct ComElement<'a>(&'a IUIAutomationElement);
+
+    impl ElementSource for ComElement<'_> {
+        fn control_type(&self) -> Result<u32, String> {
+            // SAFETY: owned live COM interface on this COM-initialized thread.
+            unsafe { self.0.CurrentControlType() }
+                .map(|ct| ct.0 as u32)
+                .map_err(|e| format!("CurrentControlType: {e}"))
+        }
+
+        fn bounding_rect(&self) -> Result<(i32, i32, i32, i32), String> {
+            // SAFETY: owned live COM interface on this COM-initialized thread.
+            unsafe { self.0.CurrentBoundingRectangle() }
+                .map(|rect| (rect.left, rect.top, rect.right, rect.bottom))
+                .map_err(|e| format!("CurrentBoundingRectangle: {e}"))
+        }
+
+        fn is_offscreen(&self) -> Result<bool, String> {
+            // SAFETY: owned live COM interface on this COM-initialized thread.
+            unsafe { self.0.CurrentIsOffscreen() }
+                .map(|v| v.as_bool())
+                .map_err(|e| format!("CurrentIsOffscreen: {e}"))
+        }
+
+        fn name(&self) -> Result<String, String> {
+            // SAFETY: owned live COM interface on this COM-initialized thread.
+            unsafe { self.0.CurrentName() }
+                .map(|v| v.to_string())
+                .map_err(|e| format!("CurrentName: {e}"))
+        }
+
+        fn automation_id(&self) -> Result<String, String> {
+            // SAFETY: owned live COM interface on this COM-initialized thread.
+            unsafe { self.0.CurrentAutomationId() }
+                .map(|v| v.to_string())
+                .map_err(|e| format!("CurrentAutomationId: {e}"))
+        }
+
+        fn class_name(&self) -> Result<String, String> {
+            // SAFETY: owned live COM interface on this COM-initialized thread.
+            unsafe { self.0.CurrentClassName() }
+                .map(|v| v.to_string())
+                .map_err(|e| format!("CurrentClassName: {e}"))
+        }
+
+        fn is_enabled(&self) -> Result<bool, String> {
+            // SAFETY: owned live COM interface on this COM-initialized thread.
+            unsafe { self.0.CurrentIsEnabled() }
+                .map(|v| v.as_bool())
+                .map_err(|e| format!("CurrentIsEnabled: {e}"))
+        }
+
+        fn is_keyboard_focusable(&self) -> Result<bool, String> {
+            // SAFETY: owned live COM interface on this COM-initialized thread.
+            unsafe { self.0.CurrentIsKeyboardFocusable() }
+                .map(|v| v.as_bool())
+                .map_err(|e| format!("CurrentIsKeyboardFocusable: {e}"))
+        }
+
+        fn is_password(&self) -> Result<bool, String> {
+            // SAFETY: owned live COM interface on this COM-initialized thread.
+            unsafe { self.0.CurrentIsPassword() }
+                .map(|v| v.as_bool())
+                .map_err(|e| format!("CurrentIsPassword: {e}"))
+        }
+
+        fn value_and_read_only(&self) -> Result<(String, Option<bool>), String> {
+            if !try_pattern_available(self.0, UIA_IsValuePatternAvailablePropertyId)? {
+                return Ok((String::new(), None));
+            }
+            // SAFETY: owned live COM interface on this COM-initialized thread.
+            let pattern = unsafe {
+                self.0
+                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            }
+            .map_err(|e| format!("GetCurrentPatternAs(Value): {e}"))?;
+            // SAFETY: pattern is an owned live IUIAutomationValuePattern on this COM-initialized thread.
+            let value = unsafe { pattern.CurrentValue() }
+                .map_err(|e| format!("CurrentValue: {e}"))?
+                .to_string();
+            // SAFETY: pattern is an owned live IUIAutomationValuePattern on this COM-initialized thread.
+            let read_only = unsafe { pattern.CurrentIsReadOnly() }
+                .map_err(|e| format!("CurrentIsReadOnly: {e}"))?
+                .as_bool();
+            Ok((value, Some(read_only)))
+        }
+
+        fn annotation_signals(
+            &self,
+            value_read_only: Option<bool>,
+        ) -> Result<(ElementAnnotationSignals, bool), String> {
+            let signals = ElementAnnotationSignals {
+                invoke: try_pattern_available(self.0, UIA_IsInvokePatternAvailablePropertyId)?,
+                toggle: try_pattern_available(self.0, UIA_IsTogglePatternAvailablePropertyId)?,
+                selection_item: try_pattern_available(
+                    self.0,
+                    UIA_IsSelectionItemPatternAvailablePropertyId,
+                )?,
+                expand_collapse: try_pattern_available(
+                    self.0,
+                    UIA_IsExpandCollapsePatternAvailablePropertyId,
+                )?,
+                legacy_default_action: try_legacy_default_action_available(self.0)?,
+                value: try_pattern_available(self.0, UIA_IsValuePatternAvailablePropertyId)?,
+                text: try_pattern_available(self.0, UIA_IsTextPatternAvailablePropertyId)?,
+                value_read_only,
+            };
+            let can_scroll = try_pattern_available(self.0, UIA_IsScrollPatternAvailablePropertyId)?;
+            Ok((signals, can_scroll))
+        }
+    }
+
+    /// Convert a single UIA element to its JSON representation, preserving COM read
+    /// failures as `ElementRead::Unread` instead of silently dropping the node.
     fn element_to_json(
         store: &mut RefStore,
         element: &IUIAutomationElement,
         parent_runtime_id: Vec<i32>,
         runtime_id: Vec<i32>,
-    ) -> Option<Value> {
-        // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-        let ctrl_type = unsafe { element.CurrentControlType().ok()? };
-        let role = control_type_to_role(ctrl_type.0 as u32);
-
-        // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-        let name = unsafe { element.CurrentName().unwrap_or_default().to_string() };
-        // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-        let automation_id = unsafe {
-            element
-                .CurrentAutomationId()
-                .unwrap_or_default()
-                .to_string()
-        };
-        // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-        let class_name = unsafe { element.CurrentClassName().unwrap_or_default().to_string() };
-
-        // Bounding rectangle.
-        // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-        let rect = unsafe { element.CurrentBoundingRectangle().ok()? };
-
-        // Skip invisible / offscreen elements.
-        let w = rect.right - rect.left;
-        let h = rect.bottom - rect.top;
-        if w <= 0 || h <= 0 {
-            return None;
-        }
-
-        // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-        let is_offscreen = unsafe {
-            element
-                .CurrentIsOffscreen()
-                .map(|value| value.as_bool())
-                .unwrap_or(true)
-        };
-        if is_offscreen {
-            return None;
-        }
-
-        // Capabilities.
-        // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-        let is_enabled = unsafe {
-            element
-                .CurrentIsEnabled()
-                .map(|value| value.as_bool())
-                .unwrap_or(true)
-        };
-        // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-        let is_keyboard_focusable = unsafe {
-            element
-                .CurrentIsKeyboardFocusable()
-                .map(|value| value.as_bool())
-                .unwrap_or(false)
-        };
-        // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-        let is_password = unsafe {
-            element
-                .CurrentIsPassword()
-                .map(|value| value.as_bool())
-                .unwrap_or(false)
-        };
-        // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-        let value_pattern = unsafe {
-            element
-                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                .ok()
-        };
-        let value = value_pattern
-            .as_ref()
-            // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-            .and_then(|pattern| unsafe { pattern.CurrentValue().ok() })
-            .map(|value| value.to_string())
-            .unwrap_or_default();
-        let value_read_only = value_pattern
-            .as_ref()
-            // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-            .and_then(|pattern| unsafe { pattern.CurrentIsReadOnly().ok() })
-            .map(|read_only| read_only.as_bool());
-        let signals = ElementAnnotationSignals {
-            invoke: pattern_available(element, UIA_IsInvokePatternAvailablePropertyId),
-            toggle: pattern_available(element, UIA_IsTogglePatternAvailablePropertyId),
-            selection_item: pattern_available(
-                element,
-                UIA_IsSelectionItemPatternAvailablePropertyId,
-            ),
-            expand_collapse: pattern_available(
-                element,
-                UIA_IsExpandCollapsePatternAvailablePropertyId,
-            ),
-            legacy_default_action: legacy_default_action_available(element),
-            value: pattern_available(element, UIA_IsValuePatternAvailablePropertyId),
-            text: pattern_available(element, UIA_IsTextPatternAvailablePropertyId),
-            value_read_only,
-        };
-        let can_press = annotation_can_press(&signals);
-        let can_set_value = annotation_can_set_text(&signals);
-        let can_scroll = pattern_available(element, UIA_IsScrollPatternAvailablePropertyId);
-
-        let eref = store.insert_element(NativeHandle::new(0));
-
-        Some(json!({
-            "ref": eref.to_string(),
-            "role": role,
-            "label": name,
-            "automationId": automation_id,
-            "runtimeId": runtime_id,
-            "parentRuntimeId": parent_runtime_id,
-            "className": class_name,
-            "value": value,
-            "isPassword": is_password,
-            "bounds": {
-                "x": rect.left,
-                "y": rect.top,
-                "width": w,
-                "height": h,
-            },
-            "capabilities": {
-                "isEnabled": is_enabled,
-                "isOffscreen": is_offscreen,
-                "isKeyboardFocusable": is_keyboard_focusable,
-                "canInvoke": signals.invoke,
-                "canPress": can_press,
-                "canSetValue": can_set_value,
-                "canScroll": can_scroll,
-            },
-        }))
+    ) -> ElementRead {
+        build_element_json(store, &ComElement(element), parent_runtime_id, runtime_id)
     }
 
     /// Read the observed element's text inside an acquired root. Callers bind the
@@ -672,6 +937,17 @@ mod native {
     ) -> Result<String, String> {
         let element = find_in_root(&root, runtime_id_target, automation_id)?;
         // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
+        let ctrl_type = unsafe { element.CurrentControlType() }
+            .map_err(|e| format!("CurrentControlType: {e}"))?;
+        let is_unknown_role = u32::try_from(ctrl_type.0)
+            .ok()
+            .map(super::control_type_to_role)
+            .unwrap_or("unknown")
+            == "unknown";
+        if is_unknown_role {
+            return Err("Secure text is unreadable".to_owned());
+        }
+        // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
         if unsafe { element.CurrentIsPassword() }
             .map_err(|e| format!("CurrentIsPassword: {e}"))?
             .as_bool()
@@ -681,9 +957,27 @@ mod native {
         Ok(read_text_from_element(&element))
     }
 
-    pub fn live_elements(hwnd: isize) -> Result<Vec<Value>, String> {
+    pub fn live_elements(hwnd: isize) -> Result<UiaExtraction, String> {
         let mut store = RefStore::new();
         uia_extract(&mut store, hwnd)
+    }
+
+    /// Extract live UIA elements for `hwnd` only while its window instance stays `instance`.
+    pub fn live_elements_owned(
+        hwnd: isize,
+        instance: WindowInstance,
+    ) -> Result<UiaExtraction, String> {
+        match super::walk_owned_root(
+            hwnd,
+            instance,
+            crate::window::window_instance,
+            acquire_root,
+            root_elements,
+        ) {
+            Ok(extraction) => Ok(extraction),
+            Err(super::OwnedWalkError::RootStale) => Err(crate::window::STALE_INSTANCE.to_owned()),
+            Err(super::OwnedWalkError::Uia(message)) => Err(message),
+        }
     }
 
     pub struct ElementSnapshot {
@@ -717,22 +1011,28 @@ mod native {
         automation_id: &str,
     ) -> Result<ElementSnapshot, String> {
         let (_com, _uia, element) = resolve(hwnd, instance, runtime_id_target, automation_id)?;
-        ensure_actionable(&element)?;
-        // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-        let rect = unsafe {
-            element
-                .CurrentBoundingRectangle()
-                .map_err(|e| format!("CurrentBoundingRectangle: {e}"))?
-        };
-        Ok(ElementSnapshot {
-            rect: (
-                f64::from(rect.left),
-                f64::from(rect.top),
-                f64::from(rect.right - rect.left),
-                f64::from(rect.bottom - rect.top),
-            ),
-            runtime_id: runtime_id(&element)?,
-        })
+        let snapshot = (|| -> Result<ElementSnapshot, String> {
+            ensure_actionable(&element)?;
+            // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
+            let rect = unsafe {
+                element
+                    .CurrentBoundingRectangle()
+                    .map_err(|e| format!("CurrentBoundingRectangle: {e}"))?
+            };
+            Ok(ElementSnapshot {
+                rect: (
+                    f64::from(rect.left),
+                    f64::from(rect.top),
+                    f64::from(rect.right - rect.left),
+                    f64::from(rect.bottom - rect.top),
+                ),
+                runtime_id: runtime_id(&element)?,
+            })
+        })();
+        if crate::window::window_instance(hwnd) != Some(instance) {
+            return Err(crate::window::STALE_INSTANCE.to_owned());
+        }
+        snapshot
     }
 
     pub fn press(
@@ -749,6 +1049,7 @@ mod native {
             UIA_InvokePatternId,
             UIA_IsInvokePatternAvailablePropertyId,
         )? {
+            crate::window::ensure_instance(hwnd, instance, Ok(()))?;
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
             unsafe {
                 pattern.Invoke().map_err(|e| after_delivery("Invoke", e))?;
@@ -760,6 +1061,7 @@ mod native {
             UIA_TogglePatternId,
             UIA_IsTogglePatternAvailablePropertyId,
         )? {
+            crate::window::ensure_instance(hwnd, instance, Ok(()))?;
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
             unsafe {
                 pattern.Toggle().map_err(|e| after_delivery("Toggle", e))?;
@@ -779,6 +1081,7 @@ mod native {
             UIA_SelectionItemPatternId,
             UIA_IsSelectionItemPatternAvailablePropertyId,
         )? {
+            crate::window::ensure_instance(hwnd, instance, Ok(()))?;
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
             unsafe {
                 pattern.Select().map_err(|e| after_delivery("Select", e))?;
@@ -797,6 +1100,7 @@ mod native {
             UIA_ExpandCollapsePatternId,
             UIA_IsExpandCollapsePatternAvailablePropertyId,
         )? {
+            crate::window::ensure_instance(hwnd, instance, Ok(()))?;
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
             unsafe {
                 pattern.Expand().map_err(|e| after_delivery("Expand", e))?;
@@ -816,6 +1120,7 @@ mod native {
                     .to_string()
             };
             if !default_action.trim().is_empty() {
+                crate::window::ensure_instance(hwnd, instance, Ok(()))?;
                 // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
                 unsafe {
                     pattern
@@ -882,30 +1187,31 @@ mod native {
         Ok(())
     }
 
-    fn pattern_available(element: &IUIAutomationElement, property_id: UIA_PROPERTY_ID) -> bool {
-        unsafe {
-            element
-                .GetCurrentPropertyValue(property_id)
-                .ok()
-                .and_then(|value| bool::try_from(&value).ok())
-                .unwrap_or(false)
-        }
+    fn try_pattern_available(
+        element: &IUIAutomationElement,
+        property_id: UIA_PROPERTY_ID,
+    ) -> Result<bool, String> {
+        // SAFETY: element is an owned live COM interface on this COM-initialized thread.
+        let value = unsafe { element.GetCurrentPropertyValue(property_id) }
+            .map_err(|e| format!("GetCurrentPropertyValue({}): {e}", property_id.0))?;
+        bool::try_from(&value).map_err(|e| format!("Property value type: {e}"))
     }
 
-    fn legacy_default_action_available(element: &IUIAutomationElement) -> bool {
-        if !pattern_available(element, UIA_IsLegacyIAccessiblePatternAvailablePropertyId) {
-            return false;
+    fn try_legacy_default_action_available(element: &IUIAutomationElement) -> Result<bool, String> {
+        if !try_pattern_available(element, UIA_IsLegacyIAccessiblePatternAvailablePropertyId)? {
+            return Ok(false);
         }
-        unsafe {
-            element
-                .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
-                    UIA_LegacyIAccessiblePatternId,
-                )
-                .ok()
-                .and_then(|pattern| pattern.CurrentDefaultAction().ok())
-                .map(|action| !action.to_string().trim().is_empty())
-                .unwrap_or(false)
+        // SAFETY: element is an owned live COM interface on this COM-initialized thread.
+        let pattern = unsafe {
+            element.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
+                UIA_LegacyIAccessiblePatternId,
+            )
         }
+        .map_err(|e| format!("GetCurrentPatternAs(LegacyIAccessible): {e}"))?;
+        // SAFETY: pattern is an owned live LegacyIAccessible COM interface on this thread.
+        let action = unsafe { pattern.CurrentDefaultAction() }
+            .map_err(|e| format!("CurrentDefaultAction: {e}"))?;
+        Ok(!action.to_string().trim().is_empty())
     }
 
     pub fn set_text(
@@ -934,9 +1240,19 @@ mod native {
                 ));
             }
             // SAFETY: element is a live owned COM interface on this initialized thread.
-            let password = unsafe { element.CurrentIsPassword() }
-                .map_err(|error| before_delivery(format!("CurrentIsPassword: {error}")))?
-                .as_bool();
+            let ctrl_type = unsafe { element.CurrentControlType() }
+                .map_err(|error| before_delivery(format!("CurrentControlType: {error}")))?;
+            let is_unknown_role = u32::try_from(ctrl_type.0)
+                .ok()
+                .map(super::control_type_to_role)
+                .unwrap_or("unknown")
+                == "unknown";
+            // SAFETY: element is a live owned COM interface on this initialized thread.
+            let password = is_unknown_role
+                || unsafe { element.CurrentIsPassword() }
+                    .map_err(|error| before_delivery(format!("CurrentIsPassword: {error}")))?
+                    .as_bool();
+            crate::window::ensure_instance(hwnd, instance, Ok(()))?;
             let value = BSTR::from(text);
             // SAFETY: pattern is owned and value remains live throughout SetValue.
             unsafe {
@@ -946,9 +1262,10 @@ mod native {
             }
             let value = crate::guard::read_written_text(password, || {
                 // SAFETY: pattern remains owned on this COM-initialized thread.
-                unsafe { pattern.CurrentValue() }
+                let read = unsafe { pattern.CurrentValue() }
                     .map(|value| value.to_string())
-                    .map_err(|e| after_delivery("SetValue read-back", e))
+                    .map_err(|e| after_delivery("SetValue read-back", e));
+                crate::window::ensure_instance(hwnd, instance, read)
             })?;
             return Ok(SetTextResult::Set { value });
         }
@@ -965,10 +1282,15 @@ mod native {
     ) -> Result<(), ProtocolError> {
         let (_com, _uia, element) =
             resolve(hwnd, instance, runtime_id_target, automation_id).map_err(before_delivery)?;
-        focus_element(&element, for_text)
+        focus_element(hwnd, instance, &element, for_text)
     }
 
-    fn focus_element(element: &IUIAutomationElement, for_text: bool) -> Result<(), ProtocolError> {
+    fn focus_element(
+        hwnd: isize,
+        instance: WindowInstance,
+        element: &IUIAutomationElement,
+        for_text: bool,
+    ) -> Result<(), ProtocolError> {
         ensure_actionable(element).map_err(before_delivery)?;
         // SAFETY: all property calls use this thread's owned live COM interface.
         if for_text
@@ -988,6 +1310,7 @@ mod native {
                 "Target does not accept keyboard focus".to_owned(),
             ));
         }
+        crate::window::ensure_instance(hwnd, instance, Ok(()))?;
         crate::guard::deliver_focus(
             || {
                 // SAFETY: caller validated the exact live target before this mutation.
@@ -995,9 +1318,10 @@ mod native {
             },
             || {
                 // SAFETY: same owned COM element; a read-back failure is uncertain.
-                unsafe { element.CurrentHasKeyboardFocus() }
+                let focused = unsafe { element.CurrentHasKeyboardFocus() }
                     .map(|value| value.as_bool())
-                    .map_err(|error| after_delivery("SetFocus read-back", error))
+                    .map_err(|error| after_delivery("SetFocus read-back", error));
+                crate::window::ensure_instance(hwnd, instance, focused)
             },
         )
     }
@@ -1032,6 +1356,7 @@ mod native {
             } else {
                 ScrollAmount_NoAmount
             };
+            crate::window::ensure_instance(hwnd, instance, Ok(()))?;
             unsafe {
                 pattern
                     .Scroll(horizontal, vertical)
@@ -1052,28 +1377,31 @@ mod native {
     ) -> Result<bool, ProtocolError> {
         let (_com, uia, target) =
             resolve(hwnd, instance, runtime_id_target, automation_id).map_err(before_delivery)?;
-        let hit = unsafe {
-            uia.ElementFromPoint(POINT {
-                x: x.round() as i32,
-                y: y.round() as i32,
-            })
-            .map_err(|e| before_delivery(format!("ElementFromPoint: {e}")))?
-        };
-        let target_id = runtime_id(&target).map_err(before_delivery)?;
-        let walker = unsafe {
-            uia.ControlViewWalker()
-                .map_err(|e| before_delivery(format!("ControlViewWalker: {e}")))?
-        };
-        crate::guard::hit_ancestry(
-            &target_id,
-            hit,
-            |element| runtime_id(element).map_err(before_delivery),
-            |element| {
-                // SAFETY: owned walker/element; optional_element distinguishes null end from failure.
-                optional_element(unsafe { walker.GetParentElement(element) })
-                    .map_err(before_delivery)
-            },
-        )
+        let unoccluded = (|| -> Result<bool, ProtocolError> {
+            let hit = unsafe {
+                uia.ElementFromPoint(POINT {
+                    x: x.round() as i32,
+                    y: y.round() as i32,
+                })
+                .map_err(|e| before_delivery(format!("ElementFromPoint: {e}")))?
+            };
+            let target_id = runtime_id(&target).map_err(before_delivery)?;
+            let walker = unsafe {
+                uia.ControlViewWalker()
+                    .map_err(|e| before_delivery(format!("ControlViewWalker: {e}")))?
+            };
+            crate::guard::hit_ancestry(
+                &target_id,
+                hit,
+                |element| runtime_id(element).map_err(before_delivery),
+                |element| {
+                    // SAFETY: owned walker/element; optional_element distinguishes null end from failure.
+                    optional_element(unsafe { walker.GetParentElement(element) })
+                        .map_err(before_delivery)
+                },
+            )
+        })();
+        crate::window::ensure_instance(hwnd, instance, unoccluded)
     }
 
     /// Resolve the observed element of `hwnd` only while it is the `instance` the
@@ -1213,9 +1541,9 @@ mod native {
 
 #[cfg(windows)]
 pub use native::{
-    acquire_root, focus_for_input, live_elements, occlusion_ok, press, read_text_in_root,
-    root_elements, scroll, set_text, snapshot, uia_extract, ElementSnapshot, PressResult,
-    ScrollResult, SetTextResult, UiaRoot,
+    acquire_root, focus_for_input, live_elements, live_elements_owned, occlusion_ok, press,
+    read_text_in_root, root_elements, scroll, set_text, snapshot, uia_extract, ElementSnapshot,
+    PressResult, ScrollResult, SetTextResult, UiaRoot,
 };
 
 #[cfg(not(windows))]
@@ -1259,12 +1587,26 @@ pub fn acquire_root(_hwnd: isize) -> Result<UiaRoot, String> {
     Err("UIA is only supported on Windows".to_owned())
 }
 #[cfg(not(windows))]
-pub fn root_elements(root: UiaRoot) -> Result<Vec<Value>, String> {
+pub fn root_elements(root: UiaRoot) -> Result<UiaExtraction, String> {
     match root {}
 }
 #[cfg(not(windows))]
-pub fn live_elements(_hwnd: isize) -> Result<Vec<Value>, String> {
-    Ok(Vec::new())
+pub fn live_elements(_hwnd: isize) -> Result<UiaExtraction, String> {
+    Ok(UiaExtraction {
+        elements: Vec::new(),
+        complete: true,
+    })
+}
+/// Extract live UIA elements for `hwnd` only while its window instance stays `instance`.
+#[cfg(not(windows))]
+pub fn live_elements_owned(
+    _hwnd: isize,
+    _instance: crate::window::WindowInstance,
+) -> Result<UiaExtraction, String> {
+    Ok(UiaExtraction {
+        elements: Vec::new(),
+        complete: true,
+    })
 }
 #[cfg(not(windows))]
 pub fn snapshot(
@@ -1361,6 +1703,17 @@ mod unit_tests {
         let mut store = RefStore::new();
         let result = extract_elements(&mut store, 0);
         assert!(result.is_empty());
+        let instance = crate::window::WindowInstance {
+            pid: 0,
+            process_started: 0,
+            token: 0,
+        };
+        let from_el = extract_elements_from(&mut store, 0, instance, &[], "").unwrap();
+        assert!(from_el.elements.is_empty());
+        assert!(from_el.complete);
+        let live = live_elements(0).unwrap();
+        assert!(live.elements.is_empty());
+        assert!(live.complete);
     }
 
     // -- Owner-bound walk ----------------------------------------------------
@@ -1422,48 +1775,53 @@ mod unit_tests {
     // -- Role mapping (cross-platform) --------------------------------------
 
     #[test]
-    fn test_control_type_to_role_edit() {
-        assert_eq!(control_type_to_role(50004), "edit");
-    }
-
-    #[test]
-    fn test_control_type_to_role_button() {
-        assert_eq!(control_type_to_role(50000), "button");
-    }
-
-    #[test]
-    fn test_control_type_to_role_checkbox() {
-        assert_eq!(control_type_to_role(50002), "checkbox");
-    }
-
-    #[test]
-    fn test_control_type_to_role_radio() {
-        assert_eq!(control_type_to_role(50007), "radio");
-    }
-
-    #[test]
-    fn test_control_type_to_role_window() {
-        assert_eq!(control_type_to_role(50032), "window");
-    }
-
-    #[test]
-    fn test_control_type_to_role_pane() {
-        assert_eq!(control_type_to_role(50033), "pane");
-    }
-
-    #[test]
-    fn test_control_type_to_role_menu_item() {
-        assert_eq!(control_type_to_role(50010), "menuItem");
-    }
-
-    #[test]
-    fn test_control_type_to_role_list_item() {
-        assert_eq!(control_type_to_role(50009), "listItem");
-    }
-
-    #[test]
-    fn test_control_type_to_role_document() {
-        assert_eq!(control_type_to_role(50030), "document");
+    fn test_control_type_to_role_all_standard_types() {
+        let cases = [
+            (50000, "button"),
+            (50001, "calendar"),
+            (50002, "checkbox"),
+            (50003, "comboBox"),
+            (50004, "edit"),
+            (50005, "link"),
+            (50006, "image"),
+            (50007, "listItem"),
+            (50008, "list"),
+            (50009, "menu"),
+            (50010, "menuBar"),
+            (50011, "menuItem"),
+            (50012, "progressBar"),
+            (50013, "radio"),
+            (50014, "scrollBar"),
+            (50015, "slider"),
+            (50016, "spinner"),
+            (50017, "statusBar"),
+            (50018, "tab"),
+            (50019, "tabItem"),
+            (50020, "text"),
+            (50021, "toolBar"),
+            (50022, "toolTip"),
+            (50023, "tree"),
+            (50024, "treeItem"),
+            (50025, "unknown"),
+            (50026, "group"),
+            (50027, "thumb"),
+            (50028, "dataGrid"),
+            (50029, "dataItem"),
+            (50030, "document"),
+            (50031, "splitButton"),
+            (50032, "window"),
+            (50033, "pane"),
+            (50034, "header"),
+            (50035, "headerItem"),
+            (50036, "table"),
+            (50037, "titleBar"),
+            (50038, "separator"),
+            (50039, "semanticZoom"),
+            (50040, "appBar"),
+        ];
+        for (id, expected) in cases {
+            assert_eq!(control_type_to_role(id), expected, "control type {id}");
+        }
     }
 
     #[test]
@@ -1619,5 +1977,421 @@ mod unit_tests {
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0]["ref"].as_str(), Some("@e1"));
         assert_eq!(targets[0]["role"].as_str(), Some("edit"));
+    }
+
+    // -- Bounded walk & completeness tests (cross-platform) -----------------
+
+    #[derive(Clone)]
+    struct FakeElement {
+        bounds: Result<(i32, i32, i32, i32), String>,
+        offscreen: Result<bool, String>,
+        control_type: Result<u32, String>,
+        name: Result<String, String>,
+        automation_id: Result<String, String>,
+        class_name: Result<String, String>,
+        enabled: Result<bool, String>,
+        focusable: Result<bool, String>,
+        password: Result<bool, String>,
+        value: Result<(String, Option<bool>), String>,
+        signals: Result<(ElementAnnotationSignals, bool), String>,
+    }
+
+    impl Default for FakeElement {
+        fn default() -> Self {
+            Self {
+                bounds: Ok((10, 20, 110, 50)),
+                offscreen: Ok(false),
+                control_type: Ok(UIA_BUTTON_CONTROL),
+                name: Ok("Ready".to_owned()),
+                automation_id: Ok("btn-1".to_owned()),
+                class_name: Ok("Button".to_owned()),
+                enabled: Ok(true),
+                focusable: Ok(true),
+                password: Ok(false),
+                value: Ok(("ok".to_owned(), Some(false))),
+                signals: Ok((
+                    ElementAnnotationSignals {
+                        invoke: true,
+                        value: true,
+                        value_read_only: Some(false),
+                        ..Default::default()
+                    },
+                    false,
+                )),
+            }
+        }
+    }
+
+    impl ElementSource for FakeElement {
+        fn control_type(&self) -> Result<u32, String> {
+            self.control_type.clone()
+        }
+        fn bounding_rect(&self) -> Result<(i32, i32, i32, i32), String> {
+            self.bounds.clone()
+        }
+        fn is_offscreen(&self) -> Result<bool, String> {
+            self.offscreen.clone()
+        }
+        fn name(&self) -> Result<String, String> {
+            self.name.clone()
+        }
+        fn automation_id(&self) -> Result<String, String> {
+            self.automation_id.clone()
+        }
+        fn class_name(&self) -> Result<String, String> {
+            self.class_name.clone()
+        }
+        fn is_enabled(&self) -> Result<bool, String> {
+            self.enabled.clone()
+        }
+        fn is_keyboard_focusable(&self) -> Result<bool, String> {
+            self.focusable.clone()
+        }
+        fn is_password(&self) -> Result<bool, String> {
+            self.password.clone()
+        }
+        fn value_and_read_only(&self) -> Result<(String, Option<bool>), String> {
+            self.value.clone()
+        }
+        fn annotation_signals(
+            &self,
+            _value_read_only: Option<bool>,
+        ) -> Result<(ElementAnnotationSignals, bool), String> {
+            self.signals.clone()
+        }
+    }
+
+    #[test]
+    fn bounded_walk_flags_depth_13_truncation_and_completes_depth_12_leaf() {
+        // Chain of depth 0..=13 (14 nodes): limit 12 stops at depth 12 and sees child 13.
+        let deep = walk_bounded_elements(
+            0usize,
+            200,
+            12,
+            || false,
+            |&node| Ok::<Option<usize>, String>((node < 13).then_some(node + 1)),
+            |_| Ok(None),
+        )
+        .unwrap();
+        assert_eq!(deep.elements, (0..=12).collect::<Vec<_>>());
+        assert!(deep.truncated, "a child at depth 13 must mark truncation");
+
+        // Chain of depth 0..=12 (13 nodes): leaf at depth 12 has no child, so complete.
+        let exact = walk_bounded_elements(
+            0usize,
+            200,
+            12,
+            || false,
+            |&node| Ok::<Option<usize>, String>((node < 12).then_some(node + 1)),
+            |_| Ok(None),
+        )
+        .unwrap();
+        assert_eq!(exact.elements, (0..=12).collect::<Vec<_>>());
+        assert!(!exact.truncated, "a leaf at the depth limit is complete");
+    }
+
+    #[test]
+    fn bounded_walk_flags_node_budget_and_deadline_truncation() {
+        // Exact node fit (root + 2 leaf children, budget 3) is complete.
+        let fit = walk_bounded_elements(
+            0usize,
+            3,
+            64,
+            || false,
+            |&node| Ok::<Option<usize>, String>((node == 0).then_some(1)),
+            |&node| Ok((node == 1).then_some(2)),
+        )
+        .unwrap();
+        assert_eq!(fit.elements, vec![0, 1, 2]);
+        assert!(!fit.truncated);
+
+        // One extra sibling beyond budget 3 truncates.
+        let over_siblings = walk_bounded_elements(
+            0usize,
+            3,
+            64,
+            || false,
+            |&node| Ok::<Option<usize>, String>((node == 0).then_some(1)),
+            |&node| Ok((node == 1 || node == 2).then_some(node + 1)),
+        )
+        .unwrap();
+        assert_eq!(over_siblings.elements, vec![0, 1, 2]);
+        assert!(over_siblings.truncated);
+
+        fn no_child(_: &usize) -> Result<Option<usize>, String> {
+            Ok(None)
+        }
+        let no_deadline = || false;
+
+        // Zero node budget truncates before visiting root.
+        let zero = walk_bounded_elements(0usize, 0, 64, no_deadline, no_child, no_child).unwrap();
+        assert!(zero.elements.is_empty());
+        assert!(zero.truncated);
+
+        // Immediate deadline expiration truncates before root.
+        let expired_immediately =
+            walk_bounded_elements(0usize, 200, 64, || true, no_child, no_child).unwrap();
+        assert!(expired_immediately.elements.is_empty());
+        assert!(expired_immediately.truncated);
+
+        // Deadline expiring while queueing siblings truncates cleanly.
+        let mut checks = 0usize;
+        let expired_in_siblings = walk_bounded_elements(
+            0usize,
+            200,
+            64,
+            || {
+                checks += 1;
+                checks >= 3
+            },
+            |&node| Ok::<Option<usize>, String>((node == 0).then_some(1)),
+            |&node| Ok((node == 1).then_some(2)),
+        )
+        .unwrap();
+        assert_eq!(expired_in_siblings.elements, vec![0]);
+        assert!(expired_in_siblings.truncated);
+        assert!(format!("{expired_in_siblings:?}").contains("truncated: true"));
+
+        // Provider error propagates instead of yielding a partial walk.
+        let err = walk_bounded_elements(
+            0usize,
+            200,
+            64,
+            no_deadline,
+            |_| Err::<Option<usize>, _>("provider failed".to_owned()),
+            no_child,
+        )
+        .unwrap_err();
+        assert_eq!(err, "provider failed");
+        assert!(no_child(&0).unwrap().is_none());
+        assert!(!no_deadline());
+    }
+
+    #[test]
+    fn element_json_distinguishes_intentional_filtering_from_com_failures() {
+        let mut store = RefStore::new();
+        // Readable onscreen node is included without truncation.
+        let ok = build_element_json(&mut store, &FakeElement::default(), vec![1], vec![2]);
+        assert!(matches!(ok, ElementRead::Included(_)));
+        assert!(format!("{ok:?}").contains("Included"));
+        let ElementRead::Included(value) = ok else {
+            unreachable!();
+        };
+        assert_eq!(value["role"], "button");
+        assert_eq!(value["label"], "Ready");
+        assert_eq!(value["value"], "ok");
+        assert!(value.get("truncated").is_none());
+
+        // Legitimate empty extent and offscreen elements are filtered cleanly.
+        for filtered in [
+            FakeElement {
+                bounds: Ok((10, 20, 10, 50)),
+                ..Default::default()
+            },
+            FakeElement {
+                bounds: Ok((10, 20, 50, 20)),
+                ..Default::default()
+            },
+            FakeElement {
+                offscreen: Ok(true),
+                ..Default::default()
+            },
+        ] {
+            assert_eq!(
+                build_element_json(&mut store, &filtered, vec![1], vec![3]),
+                ElementRead::Filtered
+            );
+        }
+
+        // COM failures on bounds, offscreen, control type, or content properties are Unread, never Filtered.
+        fn com_err<T>() -> Result<T, String> {
+            Err("COM timeout".to_owned())
+        }
+        let unread_cases = [
+            FakeElement {
+                bounds: com_err(),
+                offscreen: Ok(true),
+                ..Default::default()
+            },
+            FakeElement {
+                offscreen: com_err(),
+                ..Default::default()
+            },
+            FakeElement {
+                control_type: com_err(),
+                ..Default::default()
+            },
+            FakeElement {
+                name: com_err(),
+                ..Default::default()
+            },
+            FakeElement {
+                password: com_err(),
+                value: Ok(("secret".to_owned(), Some(false))),
+                ..Default::default()
+            },
+            FakeElement {
+                value: com_err(),
+                ..Default::default()
+            },
+            FakeElement {
+                signals: com_err(),
+                ..Default::default()
+            },
+            FakeElement {
+                automation_id: com_err(),
+                ..Default::default()
+            },
+            FakeElement {
+                class_name: com_err(),
+                ..Default::default()
+            },
+            FakeElement {
+                enabled: com_err(),
+                ..Default::default()
+            },
+            FakeElement {
+                focusable: com_err(),
+                ..Default::default()
+            },
+        ];
+        for (idx, case) in unread_cases.into_iter().enumerate() {
+            let read = build_element_json(&mut store, &case, vec![1], vec![10 + idx as i32]);
+            assert!(matches!(read, ElementRead::Unread(_)));
+            if let ElementRead::Unread(unread) = read {
+                assert_eq!(unread["truncated"], json!(true));
+                if idx == 0 {
+                    assert!(
+                        unread["bounds"].is_null(),
+                        "unreadable bounds must remain null instead of inventing screen origin"
+                    );
+                } else {
+                    assert!(unread["bounds"].is_object());
+                }
+                if idx == 4 {
+                    assert_eq!(
+                        unread["isPassword"], true,
+                        "unreadable isPassword must fail closed as protected"
+                    );
+                    assert_eq!(
+                        unread["value"], "",
+                        "unreadable isPassword must fail closed and blank value"
+                    );
+                    assert_eq!(
+                        unread["label"], "",
+                        "unreadable isPassword must fail closed and blank label"
+                    );
+                }
+            }
+        }
+
+        // Custom/unclassified control types must stay fail-closed even when IsPassword reports false.
+        let custom_read = build_element_json(
+            &mut store,
+            &FakeElement {
+                control_type: Ok(UIA_CUSTOM_CONTROL),
+                password: Ok(false),
+                name: Ok("Custom PIN".to_owned()),
+                value: Ok(("1234".to_owned(), Some(false))),
+                ..Default::default()
+            },
+            vec![1],
+            vec![99],
+        );
+        match custom_read {
+            ElementRead::Included(custom) => {
+                assert_eq!(custom["role"], json!("unknown"));
+                assert_eq!(custom["isPassword"], json!(true));
+                assert_eq!(custom["label"], json!(""));
+                assert_eq!(custom["value"], json!(""));
+            }
+            other => panic!("expected included fail-closed custom element, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn collect_elements_with_propagates_truncation_unread_and_filtered_nodes() {
+        let mut store = RefStore::new();
+        let id_empty = |_: &FakeElement| Ok::<Vec<i32>, String>(vec![]);
+        let id_one = |_: &FakeElement| Ok::<Vec<i32>, String>(vec![1]);
+        let not_expired = || false;
+
+        // Complete walk with one filtered child stays complete.
+        let complete = collect_elements_with(
+            &mut store,
+            BoundedWalk {
+                elements: vec![
+                    FakeElement::default(),
+                    FakeElement {
+                        offscreen: Ok(true),
+                        ..Default::default()
+                    },
+                ],
+                truncated: false,
+            },
+            not_expired,
+            id_empty,
+            id_one,
+            build_element_json,
+        )
+        .unwrap();
+        assert!(complete.complete);
+        assert_eq!(complete.elements.len(), 1);
+        assert!(format!("{complete:?}").contains("complete: true"));
+
+        // Unread child marks extraction incomplete without dropping the node.
+        let unread = collect_elements_with(
+            &mut store,
+            BoundedWalk {
+                elements: vec![
+                    FakeElement::default(),
+                    FakeElement {
+                        offscreen: Err("RPC_E_DISCONNECTED".to_owned()),
+                        ..Default::default()
+                    },
+                ],
+                truncated: false,
+            },
+            not_expired,
+            id_empty,
+            id_one,
+            build_element_json,
+        )
+        .unwrap();
+        assert!(!unread.complete);
+        assert_eq!(unread.elements.len(), 2);
+        assert_eq!(unread.elements[0]["truncated"], json!(true));
+        assert_eq!(unread.elements[1]["truncated"], json!(true));
+
+        // Serialization deadline marks extraction incomplete even with empty elements.
+        let expired = collect_elements_with(
+            &mut store,
+            BoundedWalk {
+                elements: vec![FakeElement::default()],
+                truncated: false,
+            },
+            || true,
+            id_empty,
+            id_one,
+            build_element_json,
+        )
+        .unwrap();
+        assert!(!expired.complete);
+        assert!(expired.elements.is_empty());
+
+        // Provider runtime-id errors propagate cleanly instead of silently finishing.
+        let id_err = collect_elements_with(
+            &mut store,
+            BoundedWalk {
+                elements: vec![FakeElement::default()],
+                truncated: false,
+            },
+            not_expired,
+            id_empty,
+            |_| Err("RuntimeId COM failure".to_owned()),
+            build_element_json,
+        )
+        .unwrap_err();
+        assert_eq!(id_err, "RuntimeId COM failure");
     }
 }

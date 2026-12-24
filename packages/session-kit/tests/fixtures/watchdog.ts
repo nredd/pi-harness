@@ -1,10 +1,50 @@
-/** Shared helpers for the orchestrator watchdog suites (runtime and real-yield-boundary). */
+/** Shared helpers for the orchestrator watchdog suites (runtime, pill and real-yield-boundary). */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DefaultResourceLoader, type ExtensionFactory, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { FakeClock } from "@nredd/pi-test-lib/clock";
 import { fauxAssistantMessage, fauxToolCall, getMessageText, type Harness } from "@nredd/pi-test-lib/harness";
 import { vi } from "vitest";
 import type { Reconciliation } from "../../src/watchdog/state.ts";
 
 export type Notify = ReturnType<typeof vi.fn<(message: string, type?: "error" | "info" | "warning") => void>>;
+
+/**
+ * A loaded resource loader over an isolated scratch agent directory under `root`, holding the `orchestrator`
+ * prompt `template`, `skill`, both or neither. `factories` receives that directory.
+ */
+export async function loadOrchestrator(
+	root: string,
+	options: { template: boolean; skill: boolean; factories: (agentDir: string) => ExtensionFactory[] },
+): Promise<DefaultResourceLoader> {
+	const agentDir = join(root, "agent");
+	mkdirSync(join(agentDir, "prompts"), { recursive: true });
+	if (options.template) writeFileSync(join(agentDir, "prompts", "orchestrator.md"), "Drive the queue: $ARGUMENTS\n");
+	const skillPaths: string[] = [];
+	if (options.skill) {
+		const skillDir = join(root, "skills", "orchestrator");
+		mkdirSync(skillDir, { recursive: true });
+		const skillFile = join(skillDir, "SKILL.md");
+		writeFileSync(
+			skillFile,
+			"---\nname: orchestrator\ndescription: Drive the fleet\ndisable-model-invocation: true\n---\nSkill fleet loop.\n",
+		);
+		skillPaths.push(skillFile);
+	}
+	const loader = new DefaultResourceLoader({
+		cwd: root,
+		agentDir,
+		settingsManager: SettingsManager.inMemory(),
+		noExtensions: true,
+		noSkills: true,
+		additionalSkillPaths: skillPaths,
+		noThemes: true,
+		noContextFiles: true,
+		extensionFactories: options.factories(agentDir),
+	});
+	await loader.reload();
+	return loader;
+}
 
 /** A recording `ctx.ui.notify` for the test UI context. */
 export function notifyMock(): Notify {

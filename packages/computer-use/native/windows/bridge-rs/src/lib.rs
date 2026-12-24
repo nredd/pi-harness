@@ -21,13 +21,13 @@ pub use protocol::{Request, Response};
 /*
 PI_DOCS_REFERENCE_BEGIN reference/platforms/windows
 
-`windows-bridge.exe` is the native helper for the root-forest Windows backend. It is spawned by the TypeScript helper client and speaks stdin/stdout JSON-lines protocol version **6**.
+`windows-bridge.exe` is the native helper for the root-forest Windows backend. It is spawned by the TypeScript helper client and speaks stdin/stdout JSON-lines protocol version **7**.
 
 ## Backend contract
 
 The TypeScript Windows backend is intentionally stateless. It forwards root-forest seam calls to the Rust helper:
 
-- `listRoots({ pid? })`: cheap HWND metadata only, plus `instanceUnavailable` when the window could not be bound to a verifiable instance. `rootRef` is issued per HWND and instance tag. Roots do not fabricate pairing or sheet counts; HWND/class/style diagnostics live under `metadata` when useful.
+- `listRoots({ pid? })`: cheap HWND metadata only, plus `instanceUnavailable` when the window could not be bound to a verifiable instance, and `complete` indicating whether every visible window (or PID-scoped window) could be enumerated and read completely. `rootRef` is issued per HWND and instance tag. Roots do not fabricate pairing or sheet counts; HWND/class/style diagnostics live under `metadata` when useful.
 - `look`: atomic observe result with `lookId`, outline, window payload (`rootRef`, `kind`, frame, scale), and optional image. Menu/outline-only roots omit `image`; coordinate acts against those roots fail with `coordinate_unavailable_for_root`.
 - `act`: forwards the typed `PlatformActRequest` whole. The helper validates `lookId`, resolves refs from helper-owned look state, applies policy, executes, and returns honest outcome/evidence plus `performed.deltaSource` and shallow `rootDelta`.
 - `uiaReadText` / `uiaWaitFor`: helper-side live UIA reads/polls. No TypeScript screenshot polling or module-level element state is used.
@@ -52,13 +52,13 @@ Observed `@e` refs store UIA RuntimeId and AutomationId metadata. RuntimeId is a
 - `scroll`: `ScrollPattern` where exposed; wheel fallback is raw input and policy-gated.
 - `typeText`, `keypress`, `drag`, `moveMouse`, and coordinate targets remain raw input and report `unknown` unless verified.
 
-`readText` resolves the live element and reads TextPattern → ValuePattern → CurrentName. `waitFor` polls the live UIA subtree at about 150ms intervals. Both require the admitted `pid` and `windowId`, and `waitFor` without `lookId` also requires the exact `rootRef`; each read and poll checks that the HWND is still the window instance that ref or the owning look was issued for (PID, process creation time and instance tag) before acquiring the UIA root, after acquiring it and after the walk, and returns `root_stale` otherwise.
+`readText` resolves the live element and reads TextPattern → ValuePattern → CurrentName. `waitFor` polls the live UIA subtree at about 150ms intervals and reports `complete: true` only when a `gone` walk finished without truncation or unread nodes (or `complete: false, incomplete: true` on an undecided timeout). Both require the admitted `pid` and `windowId`, and `waitFor` without `lookId` also requires the exact `rootRef`; each read and poll checks that the HWND is still the window instance that ref or the owning look was issued for (PID, process creation time and instance tag) before acquiring the UIA root, after acquiring it and after the walk, and returns `root_stale` otherwise.
 
-Discovery uses a selected-subtree UIA event registration and a bounded raw-view walk (at most 200 nodes and 64 levels within a 1.5-second traversal budget), never provider-side `FindAll(Subtree)` or a global screen-reader setting change. UIA connections/transactions have 500-ms limits. Coordinate fallback (`main.rs` `coordinate_fallback`) derives its points from a live UIA snapshot of the target, requires valid current bounds within the owning window and successful hit testing of every point, and revalidates them immediately before input. Errors refuse before input; cached screenshot bounds are never used. `coordinate_fallback` calls `live_ref_target` (which calls `guard::validate_live_target`), `guard::validate_path` for a revalidation inside the mutation, `guard::deliver_path` (which itself calls `validate_path`) and `guard::observe_after_delivery`. The headless live-target tests in `tests/guard_tests.rs` cover `validate_live_target` and `deliver_path`; they do not cover `coordinate_fallback`'s own sequence of revalidating before and again inside the mutation, the HWND-bound snapshot read or the centre-point arithmetic in `main.rs`, so they do not prove that production delivers to the final rectangle. A readable fixture label does not establish screen-reader-dependent discovery: the scoped event registration and bounded walk exist in source, but no rich-app run shows they surface labels that need a screen reader.
+Discovery uses a selected-subtree UIA event registration and a bounded raw-view walk (at most 200 nodes and 64 levels within a 1.5-second traversal budget), never provider-side `FindAll(Subtree)` or a global screen-reader setting change. UIA connections/transactions have 500-ms limits. Foreground `look` passes the admitted `WindowInstance` into `capture::screenshot` and `window::request_foreground` (`foreground_transition`), rechecking the instance before and after every restore/raise, transfer, hint, retry, and UIA read while preserving `outcome_uncertain` (`reply_lost` in TypeScript) when state may have changed. Coordinate fallback (`main.rs` `coordinate_fallback`) derives its points from a live UIA snapshot of the target, checks `ensure_point_owned` and `uia::occlusion_ok` (resampling `WindowInstance` after `ElementFromPoint` and `RuntimeId` hit-testing), revalidates before input, clears `resolvedPoint` after `focus_for_input` on keyboard/text actions, and binds `input::with_target` (`InputPolicy`) to `(HWND, WindowInstance)` so `input::post_input_on_sink` resamples `WindowInstance` directly before every `SetCursorPos`/`SendInput` post while unblocked cleanup releases (`MouseUp`, reverse `KeyUp`, `UnicodeUp`) remain guaranteed. Unit tests in `window::unit_tests`, `capture::unit_tests`, `input::tests`, `main::tests`, and `tests/guard_tests.rs` cover these transition, resampling, cleanup, and fallback paths headlessly; Win32 handle/UIA/GDI/SendInput APIs themselves remain compile-checked off Windows and covered on Windows runners. A readable fixture label does not establish screen-reader-dependent discovery: the scoped event registration and bounded walk exist in source, but no rich-app run shows they surface labels that need a screen reader.
 
 Open evidence (#983): no native wrong-desktop, wrong-session or integrity refusal evidence; no production post-activation freshness, stale-frame, DPI-scaled or negative-origin acceptance; no two-session input queueing evidence; no Windows run at this source or Windows ARM64/WSL2 desktop acceptance.
 
-Window/session/desktop and mandatory-integrity checks precede mutation. Every single action delivery, including semantic UIA admission, takes a session-local named Win32 mutex, as do complete foreground batches. A five-second wait or abandoned owner refuses without replay. This kernel lease is not the WSL transport's persistent uncertain-delivery fence. Diagnostics advertise `fail-closed-live-target-v1`; protocol `6` (window-instance-bound roots, looks and owner-bound `uiaReadText`/`uiaWaitFor`) and architecture `1`.
+Window/session/desktop and mandatory-integrity checks precede mutation. Every single action delivery, including semantic UIA admission, takes a session-local named Win32 mutex, as do complete foreground batches. A five-second wait or abandoned owner refuses without replay. This kernel lease is not the WSL transport's persistent uncertain-delivery fence. Diagnostics advertise `fail-closed-live-target-v1`, `read-only-session-diagnostics-v1`, and `effect-time-blocklist-v1`; protocol `7` (window-instance-bound roots, looks, owner-bound `uiaReadText`/`uiaWaitFor`, and `isPassword` protected-node outline signaling) and architecture `1`.
 
 Root deltas are baselined at act time. The helper polls a cheap top-level HWND signature for early settle (`deltaSource: "win-poll"`), then takes short catch-up snapshots before returning the final full before/after diff. If no change is seen before the cap, it returns the full snapshot timeout path (`"snapshot"`).
 
@@ -67,13 +67,13 @@ Root deltas are baselined at act time. The helper polls a cheap top-level HWND s
 Request envelope:
 
 ```json
-{ "protocolVersion": 6, "id": "req_1", "cmd": "listRoots", "args": {} }
+{ "protocolVersion": 7, "id": "req_1", "cmd": "listRoots", "args": {} }
 ```
 
 Response envelope:
 
 ```json
-{ "protocolVersion": 6, "id": "req_1", "ok": true, "result": { } }
+{ "protocolVersion": 7, "id": "req_1", "ok": true, "result": { } }
 ```
 
 Diagnostics (`cmd: "diagnostics"`) returns the protocol version and helper process metadata. The TypeScript backend rejects a mismatched version with a “Restart Pi …” error.

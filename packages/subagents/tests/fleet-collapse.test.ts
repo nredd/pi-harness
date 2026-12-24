@@ -1,4 +1,5 @@
 /** Fleet disclosure policy, counts and width safety, independent of agent execution. */
+
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { describe, expect, it, vi } from "vitest";
@@ -19,6 +20,7 @@ import {
 	MAX_COMPACT_ALERT_COUNT,
 	MAX_FLEET_ALERT_DETAILS,
 } from "../src/ui/fleet-state.ts";
+import { perfHost } from "./fixtures/perf-fixtures.ts";
 
 const theme = {
 	fg: (_color: string, text: string) => `\x1b[36m${text}\x1b[39m`,
@@ -54,11 +56,10 @@ function setup(agents: AgentRecord[] = []) {
 	const abort = vi.fn();
 	const steer = vi.fn();
 	const fleet = new FleetList(
+		perfHost,
 		{ listAgents: () => agents, abort, steer } as unknown as AgentManager,
 		new Map(),
 		() => true,
-		undefined,
-		undefined,
 		undefined,
 		undefined,
 		undefined,

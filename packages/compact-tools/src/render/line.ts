@@ -2,7 +2,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
 import { clipRow, type RowTone, rowIndent } from "../row.ts";
 
-/** How a quiet row stands: settled, still working, or restored without a result. A failure is never quiet. */
+/** How a quiet row stands: settled, still working, or restored without a result. A failure is no sentence. */
 export type ActivityTone = Exclude<RowTone, "failed">;
 
 /** Painters for the verbs and the details of an activity sentence. */

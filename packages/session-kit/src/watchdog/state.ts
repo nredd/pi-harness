@@ -143,3 +143,21 @@ export function unblock(state: WatchdogState): WatchdogState {
 export function shouldBeArmed(state: WatchdogState | undefined): boolean {
 	return state !== undefined && decide(state) !== "quiet" && state.deferrals < DEFER_LIMIT;
 }
+
+/** The footer sign that orchestrator mode is on: its words and the theme color that fills it. */
+export interface Pill {
+	label: string;
+	color: "accent" | "muted" | "warning";
+}
+
+/**
+ * First match wins. Suspended outranks stalled: `suspend` keeps an `ignored` stall, and only `resume`
+ * restarts such an assignment. No assignment, or a stopped or complete one, has no pill.
+ */
+export function pill(state: WatchdogState | undefined): Pill | undefined {
+	if (!state || state.status === "stopped") return undefined;
+	if (state.status === "suspended") return { label: "◇ orchestrator: paused", color: "muted" };
+	if (state.stall) return { label: "◆ orchestrator: stalled", color: "warning" };
+	if (state.receipt?.result === "owner_wait") return { label: "◆ orchestrator: needs you", color: "warning" };
+	return { label: "◆ orchestrator", color: "accent" };
+}

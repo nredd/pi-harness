@@ -1,6 +1,6 @@
 /** Real manager/runner with scripted providers and an auto-acknowledging admission RPC boundary. */
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { FauxProviderRegistration } from "@earendil-works/pi-ai/compat";
 import { registerFauxProvider } from "@earendil-works/pi-ai/compat";
@@ -94,7 +94,7 @@ afterEach(async () => {
 });
 
 describe("menu conversation viewer", () => {
-	it("persists markdown from the fleet entry point and records disclosure changes", async () => {
+	it("opens the viewer from the fleet entry point and records disclosure changes", async () => {
 		initTheme("dark");
 		const listeners = new Set<(data: string) => unknown>();
 		context.hasUI = true;
@@ -136,7 +136,6 @@ describe("menu conversation viewer", () => {
 			const content = component.render(120).join("\n");
 			expect(component.handleInput).toBeTypeOf("function");
 			expect(component.dispose).toBeTypeOf("function");
-			component.handleInput("m");
 			component.handleInput("q");
 			component.dispose();
 			rendered.resolve(content);
@@ -151,7 +150,6 @@ describe("menu conversation viewer", () => {
 		input("\u001b[B");
 		input("\r");
 		expect(await rendered.promise).toContain("Private fleet answer.");
-		expect(JSON.parse(readFileSync(join(env.dir, ".pi", "subagents.json"), "utf8")).viewerMarkdown).toBe("all");
 		expect(boot.pi.appendEntry).toHaveBeenCalledWith("subagents:fleet-state", expect.objectContaining({ version: 1 }));
 		const output = await boot.tools
 			.get("get_subagent_result")
@@ -318,7 +316,7 @@ describe("menu conversation viewer", () => {
 		},
 	);
 
-	it.each([false, true])("cycles and persists markdown with real write failure=%s", async (fail) => {
+	it("opens a completed agent's viewer, where `m` changes nothing", async () => {
 		provider.setResponses([answer("**Private completed answer**")]);
 		await boot.tools.get("Agent").execute(
 			"viewer-call",
@@ -332,46 +330,31 @@ describe("menu conversation viewer", () => {
 			undefined,
 			context,
 		);
-		const settings = join(env.dir, ".pi", "subagents.json");
-		if (fail) {
-			rmSync(settings);
-			mkdirSync(settings);
-		}
-		notify.mockClear();
-		const rendered: string[] = [];
+		const frames: string[] = [];
 		context.ui.custom = vi.fn(async (factory) => {
-			const viewer = factory(
+			const component = await factory(
 				{ terminal: { rows: 30, columns: 120 }, requestRender: vi.fn() } as never,
 				{ fg: (_color: string, text: string) => text, bold: (text: string) => text } as never,
 				undefined as never,
 				() => {},
 			);
-			const component = await viewer;
-			rendered.push(...component.render(120));
+			frames.push(component.render(120).join("\n"));
 			expect(component.handleInput).toBeTypeOf("function");
 			expect(component.dispose).toBeTypeOf("function");
 			component.handleInput("m");
-			rendered.push(...component.render(120));
+			frames.push(component.render(120).join("\n"));
 			component.handleInput("q");
 			component.dispose();
 			return undefined;
 		});
 		selections = ["Running agents", "first", undefined, undefined];
+		boot.pi.events.emit.mockClear();
 		await command();
-		expect(rendered.join("\n")).toContain("Private completed answer");
-		expect(boot.pi.events.emit).toHaveBeenCalledWith("subagents:settings_changed", {
-			settings: expect.objectContaining({ viewerMarkdown: "all" }),
-			persisted: !fail,
-		});
-		if (fail)
-			expect(notify).toHaveBeenLastCalledWith(
-				"Viewer markdown set to all (session only; failed to persist)",
-				"warning",
-			);
-		else {
-			expect(JSON.parse(readFileSync(settings, "utf8")).viewerMarkdown).toBe("all");
-			expect(notify).not.toHaveBeenCalled();
-		}
+		expect(frames).toHaveLength(2);
+		expect(frames[0]).toContain("Private completed answer");
+		expect(frames[0]).not.toContain("**Private");
+		expect(frames[1]).toBe(frames[0]);
+		expect(boot.pi.events.emit).not.toHaveBeenCalledWith("subagents:settings_changed", expect.anything());
 	});
 });
 

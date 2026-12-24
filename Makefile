@@ -1,7 +1,7 @@
 # Share package recipes here. Only a root invocation can access the repository checks.
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 PYTHON := uv run --no-sync python
-HOST = $(shell node -p '(process.platform==="darwin"?"macos":"linux")+"-"+process.arch')
+HOST = $(shell node -p '(process.platform==="darwin"?"macos":process.platform==="win32"?"windows":"linux")+"-"+process.arch')
 unexport HOST
 .NOTPARALLEL:
 

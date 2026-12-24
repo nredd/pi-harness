@@ -801,3 +801,34 @@ test("The Linux backend collects block-only aliases from the helper and X11 WM_C
 	]);
 	expect("blockAliases" in roots[1]).toBe(false);
 });
+
+test("Linux sandbox block aliases never identify, admit, or unblock a root", async ({ onTestFinished }) => {
+	const { userFile, find } = useLinuxRoots(onTestFinished, [
+		linuxRoot(401, "ProxyApp", undefined, { blockAliases: ["xdg-dbus-proxy", "flatpak", "org.example.App"] }),
+		linuxRoot(402, "BwrapApp", undefined, { blockAliases: ["bwrap", "keepassxc"] }),
+		linuxRoot(403, "FlatpakHost", undefined, { blockAliases: ["flatpak", "org.example.App"] }),
+		linuxRoot(404, "SnapHost", undefined, { blockAliases: ["snap", "snap-confine", "snap.suite.editor"] }),
+		linuxRoot(405, "Editor", "editor", { blockAliases: ["snap", "my-snap", "snap.my-snap.editor"] }),
+	]);
+	// Even with an explicit empty blocklist, unidentified sandbox hosts stay blocked and unresolved.
+	writeFileSync(userFile, JSON.stringify({ blocked_apps: [] }));
+	const openListed = async () =>
+		Object.fromEntries(
+			(await find()).map((root) => [
+				root.pid,
+				{ appId: root.appId, blocked: root.blocked, unresolved: root.identityUnresolved },
+			]),
+		);
+	expect(await openListed()).toEqual({
+		401: { appId: undefined, blocked: true, unresolved: true },
+		402: { appId: undefined, blocked: true, unresolved: true },
+		403: { appId: undefined, blocked: true, unresolved: true },
+		404: { appId: undefined, blocked: true, unresolved: true },
+		405: { appId: "editor", blocked: false, unresolved: undefined },
+	});
+	// Any matching sandbox alias blocks the identified root; non-matching aliases never unblock it.
+	writeFileSync(userFile, JSON.stringify({ blocked_apps: ["MY-SNAP"] }));
+	expect((await openListed())[405]).toEqual({ appId: "editor", blocked: true, unresolved: undefined });
+	writeFileSync(userFile, JSON.stringify({ blocked_apps: ["editor"] }));
+	expect((await openListed())[405]).toEqual({ appId: "editor", blocked: true, unresolved: undefined });
+});

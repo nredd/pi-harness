@@ -99,7 +99,7 @@ function realisticChild(children, options, hold) {
 function envelope(platform, handlers = {}, extra = {}) {
 	return createHelperEngine({
 		profile: "envelope",
-		protocolVersion: platform === "Linux" ? 11 : 6,
+		protocolVersion: platform === "Linux" ? 11 : 7,
 		platform,
 		handlers,
 		diagnostics: {
@@ -153,7 +153,7 @@ describe("Windows helper client", () => {
 		const { WINDOWS_HELPER_PATH, WINDOWS_HELPER_PROTOCOL_VERSION, windowsHelper, WindowsHelperClient } = await import(
 			"../src/platform/windows/helper.ts"
 		);
-		assert.equal(WINDOWS_HELPER_PROTOCOL_VERSION, 6);
+		assert.equal(WINDOWS_HELPER_PROTOCOL_VERSION, 7);
 		assert.equal(
 			WINDOWS_HELPER_PATH,
 			path.join(os.homedir(), ".pi", "agent", "helpers", "pi-computer-use", "windows-bridge.exe"),
@@ -186,7 +186,7 @@ describe("Windows helper client", () => {
 		);
 		const { effectiveWindowsBlockedApps } = await import("../src/config.ts");
 		assert.deepEqual(engine.requests[1].raw, {
-			protocolVersion: 6,
+			protocolVersion: 7,
 			id: engine.requests[1].id,
 			cmd: "look",
 			args: { app: "x", blockedApps: effectiveWindowsBlockedApps() },
@@ -314,7 +314,7 @@ describe("Windows helper client", () => {
 			look: split(ok({ roots: [1, 2, 3] }), 4, 1),
 			noise: (request) => ({
 				kind: "raw",
-				text: `\n   \n{not json\n${JSON.stringify({ protocolVersion: 4, id: "stranger", ok: true, result: {} })}\n${JSON.stringify({ protocolVersion: 6, id: request.id, ok: true, result: "after noise" })}\n`,
+				text: `\n   \n{not json\n${JSON.stringify({ protocolVersion: 4, id: "stranger", ok: true, result: {} })}\n${JSON.stringify({ protocolVersion: 7, id: request.id, ok: true, result: "after noise" })}\n`,
 			}),
 		});
 		const { client } = await windows({ helper: { engine } });
@@ -356,16 +356,16 @@ describe("Windows helper client", () => {
 	test("a reply from another protocol version is rejected with the versions named", async () => {
 		install();
 		const engine = envelope("Windows", {
-			old: withProtocol(5),
+			old: withProtocol(6),
 			unversioned: (request) => raw(`${JSON.stringify({ id: request.id, ok: true, result: {} })}\n`),
 		});
 		const { client } = await windows({ helper: { engine } });
-		// A v5 helper predates instance-bound roots and looks.
+		// A v6 helper predates outline `isPassword` signaling and redaction.
 		await assert.rejects(
 			client.command("old"),
-			/Windows helper protocol mismatch: expected 6, got 5\. Restart Pi to use the installed helper\./,
+			/Windows helper protocol mismatch: expected 7, got 6\. Restart Pi to use the installed helper\./,
 		);
-		await assert.rejects(client.command("unversioned"), /expected 6, got unknown\./);
+		await assert.rejects(client.command("unversioned"), /expected 7, got unknown\./);
 	});
 
 	test("a command that gets no reply times out as reply_lost and a late reply is ignored", async () => {
@@ -382,7 +382,7 @@ describe("Windows helper client", () => {
 		const successor = client.command("hang");
 		await vi.waitFor(() => assert.equal(engine.requests.length, 2));
 		const reply = (id, result) =>
-			children[0].stdout.write(`${JSON.stringify({ protocolVersion: 6, id, ok: true, result })}\n`);
+			children[0].stdout.write(`${JSON.stringify({ protocolVersion: 7, id, ok: true, result })}\n`);
 		reply(engine.requests[0].id, "stale");
 		reply(engine.requests[1].id, "again");
 		assert.equal(await successor, "again");

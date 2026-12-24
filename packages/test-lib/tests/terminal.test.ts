@@ -10,7 +10,7 @@ test("painted rows report each cell as the terminal shows it, whatever spelling 
 	const tint = "\u001b[48;2;10;20;30m";
 	const [full, cut, bare, compound, later] = await paintRows(
 		[
-			`${tint}a\u001b[1;31mb\u001b[22;39m\u001b[2m \u001b[49m`,
+			`${tint}a\u001b[1;31mb\u001b[22;39m\u001b[2;7m \u001b[49m`,
 			`${tint}a\u001b[0mb `,
 			`${tint}a\u001b[mb`,
 			`${tint}a\u001b[1;49mb`,
@@ -20,9 +20,9 @@ test("painted rows report each cell as the terminal shows it, whatever spelling 
 	);
 	const rgb = (10 << 16) | (20 << 8) | 30;
 	expect(full).toEqual([
-		{ text: "a", background: rgb, foregroundMode: 0, foreground: undefined, bold: false, faint: false },
-		{ text: "b", background: rgb, foregroundMode: 16777216, foreground: 1, bold: true, faint: false },
-		{ text: " ", background: rgb, foregroundMode: 0, foreground: undefined, bold: false, faint: true },
+		{ text: "a", background: rgb, foregroundMode: 0, foreground: undefined, bold: false, faint: false, inverse: false },
+		{ text: "b", background: rgb, foregroundMode: 16777216, foreground: 1, bold: true, faint: false, inverse: false },
+		{ text: " ", background: rgb, foregroundMode: 0, foreground: undefined, bold: false, faint: true, inverse: true },
 	]);
 	// A full reset, its bare spelling and a compound code each end the background.
 	for (const row of [cut, bare, compound]) {

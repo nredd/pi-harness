@@ -83,8 +83,9 @@ enum Announce {
 impl RecordingSink {
     /// Build a sink from a JSON script, for process-level tests that drive the real
     /// binary: `{"delayMs": 20, "delayPosts": [0], "expirePosts": [0], "failPosts": [1],
-    /// "held": [[false, 8]], "announce": "id"}`. `delayPosts` limits `delayMs` to those
-    /// attempts; `expirePosts` expires every deadline from those attempts on.
+    /// "loseAck": [[0, true]], "held": [[false, 8]], "announce": "id"}`. `delayPosts`
+    /// limits `delayMs` to those attempts; `expirePosts` expires every deadline from those
+    /// attempts on; `loseAck` pairs an attempt with whether the server applied it.
     pub fn scripted(script: &Value) -> Self {
         let numbers = |key: &str| {
             script
@@ -109,6 +110,19 @@ impl RecordingSink {
                 .map(|id| Announce::Stderr(id.to_owned())),
             ..Self::default()
         };
+        for entry in script
+            .get("loseAck")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let (Some(attempt), Some(applied)) = (
+                entry.get(0).and_then(Value::as_u64),
+                entry.get(1).and_then(Value::as_bool),
+            ) {
+                sink = sink.lose_ack(attempt as usize, applied);
+            }
+        }
         for held in script
             .get("held")
             .and_then(Value::as_array)
@@ -361,5 +375,33 @@ impl InputSink for RecordingSink {
             panic!("recorded post {attempt} panicked after it was applied");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::x11::InputSink;
+
+    #[test]
+    fn scripted_loads_held_entries_and_cancel_after_triggers_state() {
+        let state = Arc::new(InputState::default());
+        let sink = RecordingSink::scripted(&serde_json::json!({
+            "held": [[true, 1], [false, 37], ["bad", 2]],
+            "loseAck": [[1, true], ["bad", false]]
+        }))
+        .cancel_after(1, Arc::clone(&state));
+        assert_eq!(sink.is_down(true, 1).unwrap(), Some(true));
+        assert_eq!(sink.is_down(false, 37).unwrap(), Some(true));
+        assert_eq!(sink.is_down(true, 2).unwrap(), Some(false));
+        assert_eq!(sink.is_down(false, 2).unwrap(), Some(false));
+        assert!(!state.is_cancelled());
+        sink.post(KEY_PRESS_EVENT, 38, 0, 0).unwrap();
+        assert!(state.is_cancelled());
+        assert!(matches!(
+            sink.post(KEY_PRESS_EVENT, 39, 0, 0),
+            Err(PostFailure::Uncertain(_))
+        ));
+        assert_eq!(sink.is_down(false, 39).unwrap(), Some(true));
     }
 }

@@ -64,6 +64,13 @@ import {
 import { withDesktopTransaction, withPhysicalInput } from "./desktop.ts";
 import { normalizeFindParams } from "./find-params.ts";
 import {
+	hasVerifiedAncestorContinuity,
+	parseVerifiedNodeIdentity,
+	sameVerifiedNodeIdentity,
+	verifiedNodeIdentityKey,
+	verifiedRootInstanceKey,
+} from "./node-identity.ts";
+import {
 	noteAfterAct,
 	noteForOutline,
 	noteFromLook,
@@ -75,6 +82,8 @@ import {
 	controlLine,
 	foldToBudget,
 	graftScopedOutline,
+	isConfirmedReadable,
+	isProtectedNode,
 	type LookResponse,
 	nodeByRef,
 	type Outline,
@@ -84,6 +93,7 @@ import {
 	type OutlineSearchMatch,
 	outlineNodeLabel,
 	outlineNodePath,
+	PROTECTED_LABEL,
 	rankedTextMatch,
 	renderInteractiveControls,
 	restoreOutline,
@@ -96,12 +106,12 @@ import {
 	serializeOutlineNodeShallow,
 	serializeOutlineSearchMatch,
 } from "./outline.ts";
-import { loadStoredOutline, saveStoredOutline } from "./outline-store.ts";
+import { loadStoredOutlineWithProvenance, saveStoredOutline } from "./outline-store.ts";
 import {
 	applyOutputEnvelope,
 	boundToolError,
 	clearStoredOutputs,
-	readStoredOutput,
+	readStoredOutputWithProvenance,
 	UI_TEXT_PAGE_CHARS,
 } from "./output.ts";
 import type { PermissionStatus } from "./permissions.ts";
@@ -123,9 +133,31 @@ import type {
 	PlatformRootList,
 	PlatformWaitForResponse,
 } from "./platform/types.ts";
+import {
+	browserSnapshotHasProtection,
+	type DeliveryProvenance,
+	type DesktopRootIdentity,
+	deriveOutputProvenance,
+	desktopRootIdentity,
+	desktopScopeKey,
+	isWithheldVisualReason,
+	matchesDesktopTargetRootIdentity,
+	PROTECTED_GRAFT_REFUSED_MESSAGE,
+	type RecordedBrowserSnapshot,
+	revocation,
+	StateRevokedError,
+	sameRootIdentityKey,
+} from "./revocation.ts";
 import { scoreWindow, shouldPreferForegroundModalWindow } from "./root-selection.ts";
 import { ResourceScheduler } from "./runtime.ts";
-import { type CurrentCapture, type CurrentTarget, type OperationState, SavedStates } from "./state.ts";
+import {
+	type BrowserCommit,
+	type CurrentCapture,
+	type CurrentTarget,
+	type DeliveryContext,
+	type OperationState,
+	SavedStates,
+} from "./state.ts";
 import { changesBetween, renderChanges, stabilizeRefs } from "./view.ts";
 
 export type {
@@ -477,6 +509,7 @@ const runtimeState: RuntimeState = {
 };
 
 const savedStates = new SavedStates();
+revocation.onRevoke(() => savedStates.purgeRevoked((provenance) => revocation.isAllowed(provenance)));
 /** Test seam: lets scripts run bridge internals inside an operation state. */
 export const testing = {
 	assertBrowserTransactionAction,
@@ -485,6 +518,7 @@ export const testing = {
 	storedRootRef: (ref: string) => runtimeState.windowRefs.get(ref),
 	runInOperation: <T>(fn: () => T, state: OperationState = {}): T => savedStates.operations.run(state, fn),
 	buildToolResult,
+	finalizeDelivery,
 	browserObservationResult,
 	waitForViewText,
 	sameRootIdentity,
@@ -503,21 +537,7 @@ function operationState(): OperationState {
 }
 
 function desktopResourceKey(target: Pick<CurrentTarget, "pid">): string {
-	return `desktop-pid:${target.pid}`;
-}
-
-function persistOperation(state: OperationState): void {
-	// Every desktop capture and hydrated state carries its resource identity alongside the target and look.
-	if (
-		!state.currentTarget ||
-		!state.currentCapture ||
-		!state.currentLook ||
-		!state.currentOutline ||
-		!state.resourceKey ||
-		state.epoch === undefined
-	)
-		return;
-	savedStates.saveDesktop(state, state.resourceKey, state.epoch);
+	return desktopScopeKey(target);
 }
 
 export async function setComputerUseActivity(active: boolean): Promise<void> {
@@ -618,11 +638,16 @@ async function withWindowWriteLock<T>(target: ResolvedTarget | CurrentTarget, wo
 	const state = operationState();
 	const key = desktopResourceKey(target);
 	// Callers run on a hydrated or freshly captured desktop state, which always carries its epoch.
-	const result = await resourceScheduler.write(key, state.epoch!, async (nextEpoch) => {
-		state.resourceKey = key;
-		state.epoch = nextEpoch;
-		return await work();
-	});
+	const result = await resourceScheduler.write(
+		key,
+		state.epoch!,
+		async (nextEpoch) => {
+			state.resourceKey = key;
+			state.epoch = nextEpoch;
+			return await work();
+		},
+		() => revocation.assertAllowed(state.provenance),
+	);
 	return result.value;
 }
 
@@ -695,7 +720,7 @@ function imageFallbackReason(
 	imageMode: ImageMode,
 ): { reason: NonNullable<ComputerUseDetails["imageReason"]>; message: string } | undefined {
 	const withheld = result.look.window.metadata?.visualWithheldReason;
-	if (withheld === "protected_ax_identity_changed" || withheld === "protected_ax_unconfirmed") {
+	if (isWithheldVisualReason(withheld)) {
 		return { reason: withheld, message: `Visual output withheld (${withheld}).` };
 	}
 	if (imageMode === "never") return undefined;
@@ -991,6 +1016,7 @@ function toResolvedTarget(app: HelperApp, window: HelperWindow): ResolvedTarget 
 		windowId: typeof window.windowId === "number" ? window.windowId : 0,
 		nativeWindowRef: window.windowRef,
 		rootKind: window.kind,
+		...(window.instanceUnavailable ? { instanceUnavailable: true as const } : {}),
 		framePoints: window.framePoints,
 		scaleFactor: window.scaleFactor,
 		isMinimized: window.isMinimized,
@@ -1028,6 +1054,7 @@ function setCurrentTarget(target: ResolvedTarget): void {
 		windowRef: target.windowRef,
 		nativeWindowRef: target.nativeWindowRef,
 		rootKind: target.rootKind,
+		...(target.instanceUnavailable ? { instanceUnavailable: true as const } : {}),
 	};
 }
 
@@ -1051,6 +1078,11 @@ async function resolveExactRoot(
 			window.windowRef === saved.nativeWindowRef &&
 			(!saved.windowId || window.windowId === saved.windowId),
 	);
+	if (!match && windows.complete === false)
+		throw new ComputerUseError(
+			"inventory_incomplete",
+			"Saved Windows root could not be verified: the window listing was incomplete and does not name it; it may still be open. Call find_roots again, or observe_ui it later.",
+		);
 	if (!match)
 		throw new ComputerUseError(
 			"root_stale",
@@ -1245,6 +1277,12 @@ async function resolveFrontmostTarget(signal?: AbortSignal): Promise<ResolvedTar
 
 	const windows = await listWindows(frontmost.pid, signal);
 	if (!windows.length) {
+		if (windows.complete === false) {
+			throw new ComputerUseError(
+				"inventory_incomplete",
+				"The frontmost window could not be verified: the window listing was incomplete and reported no windows; it may still be open. Call observe_ui again, or find_roots to choose a root.",
+			);
+		}
 		throw new Error("No frontmost controllable root was found. Open an app window and call observe_ui again.");
 	}
 
@@ -1309,17 +1347,15 @@ function captureForLook(look: LookResponse): CurrentCapture {
 	};
 }
 
-async function performLook(
-	target: ResolvedTarget,
-	options: {
-		readText: "auto" | "always" | "never";
-		baseLookId?: string;
-		scopeRef?: string;
-		maxDimension?: number;
-		includeImage?: boolean;
-	},
-	signal?: AbortSignal,
-): Promise<LookResponse> {
+interface LookOptions {
+	readText: "auto" | "always" | "never";
+	baseLookId?: string;
+	scopeRef?: string;
+	maxDimension?: number;
+	includeImage?: boolean;
+}
+
+async function fetchLook(target: ResolvedTarget, options: LookOptions, signal?: AbortSignal): Promise<LookResponse> {
 	return await currentPlatformBackend.observe(
 		{
 			target: nativeWindowRequest(target),
@@ -1348,6 +1384,14 @@ function noteWindowForTarget(target: ResolvedTarget | CurrentTarget, look?: Look
 	};
 }
 
+function alignRootIdentity(
+	base: DeliveryProvenance | undefined,
+	next: DesktopRootIdentity | undefined,
+): DesktopRootIdentity | undefined {
+	if (base !== undefined && !sameRootIdentityKey(base.rootIdentity, next)) return undefined;
+	return next;
+}
+
 /** Capture `resolved`, the root the caller already resolved, as the new current state. */
 async function captureCurrentTarget(
 	signal: AbortSignal | undefined,
@@ -1360,7 +1404,22 @@ async function captureCurrentTarget(
 	const baseOutline = state.currentOutline;
 	const baseTarget = state.currentTarget;
 	const target = await ensureTargetWindowId(resolved, signal);
-	const look = await performLook(target, { maxDimension, readText, includeImage }, signal);
+	const preLookProvenance = revocation.currentDesktopProvenance(target);
+	const look = await fetchLook(target, { maxDimension, readText, includeImage }, signal);
+	// If the caller held a base state and this look switched roots or lost comparability (including
+	// unproven-to-proven transitions), degrade to PID-wide so protection revokes both roots conservatively.
+	const rootIdentity = alignRootIdentity(
+		state.provenance,
+		desktopRootIdentity(currentPlatformBackend.name, target, look),
+	);
+	// Evaluate base and pre-look provenances against the exact same ledger snapshot that `recordLook`
+	// reads, avoiding a split-read TOCTOU window while still recording protection before rejecting.
+	const priorProvenances = state.provenance !== undefined ? [state.provenance, preLookProvenance] : [preLookProvenance];
+	const recorded = revocation.recordLook(preLookProvenance.scopeKey, look, {
+		rootIdentity,
+		allowNarrowing: true,
+		priorProvenances,
+	});
 	const outline = stabilizeRefs(
 		baseTarget && sameRootIdentity(baseTarget, target) ? baseOutline : undefined,
 		look.parsedOutline!,
@@ -1368,6 +1427,13 @@ async function captureCurrentTarget(
 	look.parsedOutline = outline;
 	look.outline = outline.root;
 	const capture = captureForLook(look);
+	const captureProvenance = revocation.desktopProvenance(
+		recorded.scopeKey,
+		recorded.generation,
+		capture.stateId,
+		recorded.rootIdentity,
+		recorded.ledgerId,
+	);
 
 	setCurrentTarget(target);
 	state.currentCapture = capture;
@@ -1377,6 +1443,19 @@ async function captureCurrentTarget(
 	state.currentNote = noteFromLook(state.currentNote, outline, noteWindowForTarget(target, look));
 	state.resourceKey = desktopResourceKey(target);
 	state.epoch ??= resourceScheduler.epoch(state.resourceKey);
+	state.provenance = captureProvenance;
+	const delivery = state.delivery!;
+	const previousProvenances = [...delivery.provenances];
+	delivery.provenances = [captureProvenance];
+	delivery.desktopCommit = {
+		state,
+		stateId: capture.stateId,
+		resourceKey: state.resourceKey,
+		epoch: state.epoch,
+		provenance: captureProvenance,
+		previousProvenances,
+		saveOutline: false,
+	};
 
 	return {
 		target,
@@ -1432,8 +1511,8 @@ async function buildToolResult(
 		: renderStateView(result.outline, result.capture.stateId, detail, transition?.reason);
 	const renderedNote = renderNote(state.currentNote);
 
-	// The session file keeps only `capture.stateId`/`lookId`; restore reads the outline back from here.
-	saveStoredOutline(result.capture.stateId, serializeOutline(result.outline));
+	// Defer outline-store persistence until `finalizeDelivery` checks revocation provenance after all awaits.
+	if (state.delivery?.desktopCommit) state.delivery.desktopCommit.saveOutline = true;
 	const details: ComputerUseDetails = {
 		tool,
 		target: {
@@ -1770,6 +1849,7 @@ async function performListWindows(
 	params: FindParams,
 	signal?: AbortSignal,
 ): Promise<AgentToolResult<ListWindowsDetails>> {
+	operationState().delivery!.provenances = [revocation.unscopedProvenance()];
 	const query = normalizeFindParams(params, currentPlatformBackend.name);
 	const config = getComputerUseConfig();
 	const desktopForest = await windowDetailsForFind(query, config, signal);
@@ -1849,17 +1929,83 @@ function browserContextForOperation(): string | undefined {
 	return isBrowserContextId(contextId) ? contextId : undefined;
 }
 
+function browserPriorProvenances(
+	preSnapshot: DeliveryProvenance,
+	baseProvenance: DeliveryProvenance | undefined,
+	ignoreBase = false,
+): DeliveryProvenance[] {
+	return !ignoreBase && baseProvenance !== undefined ? [preSnapshot, baseProvenance] : [preSnapshot];
+}
+
+function appendDeliveryProvenance(delivery: DeliveryContext, provenance: DeliveryProvenance): void {
+	if (delivery.provenances.length === 0) {
+		delivery.provenances = [provenance];
+	} else {
+		revocation.assertAllAllowed(delivery.provenances);
+		delivery.provenances.push(provenance);
+	}
+}
+
+function stageBrowserCommit(delivery: DeliveryContext, commit: BrowserCommit): void {
+	delivery.provenances = [commit.provenance];
+	delivery.browserCommit = commit;
+}
+
+function deliveryProvenanceEntries(delivery: DeliveryContext): Array<DeliveryProvenance | undefined> {
+	return [
+		...delivery.provenances,
+		...(delivery.desktopCommit ? [delivery.desktopCommit.provenance] : []),
+		...(delivery.browserCommit ? [delivery.browserCommit.provenance] : []),
+	];
+}
+
+function bindBrowserTargetProvenance(resourceKey: string): DeliveryProvenance {
+	const preSnapshot = revocation.browserProvenance(resourceKey);
+	const delivery = savedStates.operations.getStore()?.delivery;
+	if (delivery) appendDeliveryProvenance(delivery, preSnapshot);
+	return preSnapshot;
+}
+
+async function readAndRecordBrowserSnapshot(
+	contextId: string,
+	resourceKey: string,
+	priorProvenances: readonly DeliveryProvenance[],
+	missingMessage: string,
+): Promise<{ browser: CdpPageSnapshot; recorded: RecordedBrowserSnapshot }> {
+	if (!revocation.allAllowed(priorProvenances)) throw new StateRevokedError();
+	const browser = await cdpSnapshotForContext(contextId);
+	if (!browser) {
+		if (!revocation.allAllowed(priorProvenances)) throw new StateRevokedError();
+		throw new Error(missingMessage);
+	}
+	// Check `priorProvenances` inside `recordBrowserSnapshot` against the same ledger snapshot
+	// (and inside `store.lock` on protection commits) so concurrent revocations cannot be missed.
+	const recorded = revocation.recordBrowserSnapshot(resourceKey, browser, priorProvenances);
+	return { browser, recorded };
+}
+
 async function withBrowserWrite<T>(contextId: string, work: () => Promise<T>): Promise<T> {
 	const state = operationState();
 	const targetId = contextId.slice(BROWSER_CONTEXT_PREFIX.length);
 	const resourceKey = `cdp:${targetId}`;
 	// A browser state always hydrates with the epoch of the resource it was observed at.
-	const result = await resourceScheduler.write(resourceKey, state.epoch!, async (nextEpoch) => {
-		state.resourceKey = resourceKey;
-		state.epoch = nextEpoch;
-		return await work();
-	});
+	const result = await resourceScheduler.write(
+		resourceKey,
+		state.epoch!,
+		async (nextEpoch) => {
+			state.resourceKey = resourceKey;
+			state.epoch = nextEpoch;
+			return await work();
+		},
+		() => revocation.assertAllowed(state.provenance),
+	);
 	return result.value;
+}
+
+interface BrowserObservationOptions {
+	base?: { stateId: string; outline: SerializedOutline };
+	detail?: ObserveDetail;
+	recorded?: RecordedBrowserSnapshot;
 }
 
 function browserObservationResult(
@@ -1867,17 +2013,22 @@ function browserObservationResult(
 	resourceKey: string,
 	epoch: number,
 	tool: string,
-	base?: { stateId: string; outline: SerializedOutline },
-	detail: ObserveDetail = "compact",
+	options: BrowserObservationOptions = {},
 ): AgentToolResult<BrowserObservationDetails> {
-	savedStates.set({
-		stateId: browser.snapshotId,
+	const { base, detail = "compact", recorded } = options;
+	const applied = recorded ?? revocation.recordBrowserSnapshot(resourceKey, browser);
+	const provenance = revocation.browserProvenance(
 		resourceKey,
-		epoch,
-		value: { kind: "browser", snapshot: browser, outline: browser.outline },
-	});
+		browser.snapshotId,
+		applied.generation,
+		applied.ledgerId,
+	);
+	const delivery = savedStates.operations.getStore()?.delivery;
+	if (delivery) stageBrowserCommit(delivery, { resourceKey, epoch, provenance, snapshot: browser });
+	// Never diff a fresh protected snapshot against a base state its protection just revoked.
+	const effectiveBase = applied.revoked ? undefined : base;
 	const currentOutline = restoreOutline(browser.outline);
-	const transition = base ? changesBetween(restoreOutline(base.outline), currentOutline) : undefined;
+	const transition = effectiveBase ? changesBetween(restoreOutline(effectiveBase.outline), currentOutline) : undefined;
 	const useDiff = Boolean(transition && !transition.useFullView);
 	const folded = foldToBudget(currentOutline);
 	const view = useDiff
@@ -1894,14 +2045,16 @@ function browserObservationResult(
 	const authenticationRequired =
 		/\b(?:sign[ -]?in|log[ -]?in)\b/i.test(browser.title) ||
 		/\/(?:login|signin|sign-in)(?:[/?#]|$)/i.test(browser.url) ||
-		browser.targets.some((target) => target.role === "textbox" && /\bpassword\b/i.test(target.name));
+		browser.targets.some(
+			(target) => target.isPassword === true || (target.role === "textbox" && /\bpassword\b/i.test(target.name)),
+		);
 	const warning = authenticationRequired ? ("authentication_required" as const) : undefined;
 	const details: BrowserObservationDetails = {
 		warning,
 		tool,
 		kind: "browser_page",
 		stateId: browser.snapshotId,
-		baseStateId: base?.stateId,
+		baseStateId: effectiveBase?.stateId,
 		view: useDiff ? "diff" : "full",
 		changes: useDiff ? transition?.changes : undefined,
 		root,
@@ -1910,7 +2063,7 @@ function browserObservationResult(
 	};
 	const viewText = view
 		? view.text
-		: `Changes (${transition!.changedNodeCount}, ${base!.stateId} → ${browser.snapshotId}):\n${renderChanges(transition!.changes) || "(no element changes)"}\nUse stateId ${browser.snapshotId} for subsequent actions and queries.`;
+		: `Changes (${transition!.changedNodeCount}, ${effectiveBase!.stateId} → ${browser.snapshotId}):\n${renderChanges(transition!.changes) || "(no element changes)"}\nUse stateId ${browser.snapshotId} for subsequent actions and queries.`;
 	return {
 		content: [
 			{
@@ -1926,13 +2079,24 @@ async function refreshBrowserSnapshot(
 	contextId: string,
 	tool: string,
 	base?: { stateId: string; outline: SerializedOutline },
-): Promise<AgentToolResult<BrowserObservationDetails>> {
-	const browser = await cdpSnapshotForContext(contextId);
-	if (!browser)
-		throw new Error(`Browser root '${contextId}' is no longer available. Call find_roots and observe_ui again.`);
+	options: { expectedWatermark?: DeliveryProvenance; baseRevokedByPoll?: boolean } = {},
+): Promise<{ result: AgentToolResult<BrowserObservationDetails>; protected: boolean }> {
 	// Only called inside `withBrowserWrite`, which has recorded the resource key and the written epoch.
 	const state = operationState();
-	return browserObservationResult(browser, state.resourceKey!, state.epoch!, tool, base);
+	const resourceKey = state.resourceKey!;
+	const baseProvenance = state.provenance;
+	const expectedWatermark = options.expectedWatermark ?? revocation.browserProvenance(resourceKey);
+	const { browser, recorded } = await readAndRecordBrowserSnapshot(
+		contextId,
+		resourceKey,
+		browserPriorProvenances(expectedWatermark, baseProvenance, options.baseRevokedByPoll),
+		`Browser root '${contextId}' is no longer available. Call find_roots and observe_ui again.`,
+	);
+	const effectiveBase = options.baseRevokedByPoll ? undefined : base;
+	return {
+		result: browserObservationResult(browser, resourceKey, state.epoch!, tool, { base: effectiveBase, recorded }),
+		protected: recorded.protected || options.baseRevokedByPoll === true,
+	};
 }
 
 function sliceText(
@@ -1959,8 +2123,10 @@ async function performReadText(
 ): Promise<AgentToolResult<ReadTextDetails>> {
 	const ref = trimOrUndefined(params.ref);
 	if (ref?.startsWith("@o")) {
-		const page = readStoredOutput(ref, params.offset);
-		if (!page) throw new Error(`Output ref '${ref}' is unavailable or was evicted. Rerun the focused query.`);
+		const stored = readStoredOutputWithProvenance(ref, params.offset);
+		if (!stored) throw new Error(`Output ref '${ref}' is unavailable or was evicted. Rerun the focused query.`);
+		operationState().delivery!.provenances.push(stored.provenance);
+		const { page } = stored;
 		const details: ReadTextDetails = { tool: "read_text", ref, ...page };
 		const suffix = page.hasMore
 			? `\n\ncontinue: read_text({ ref: "${ref}", offset: ${page.offset + page.limit} })`
@@ -1985,7 +2151,12 @@ async function performReadText(
 				...current.text.map((item) => item.string),
 				...current.children.flatMap(collect),
 			].filter(Boolean);
-		const value = node === outline.root ? snapshot.text : [...new Set(collect(node))].join("\n");
+		const value =
+			node === outline.root
+				? browserSnapshotHasProtection(snapshot) && snapshot.text
+					? PROTECTED_LABEL
+					: snapshot.text
+				: [...new Set(collect(node))].join("\n");
 		const sliced = sliceText(value, params.offset);
 		const details: ReadTextDetails = { tool: "read_text", ref, ...sliced };
 		return { content: [{ type: "text", text: sliced.text || "(empty text slice)" }], details };
@@ -1997,9 +2168,13 @@ async function performReadText(
 			"read_text requires ref for desktop contexts. Call observe_ui/inspect_ui and use a text-bearing outline ref.",
 		);
 	const node = outlineNodeByRef(ref);
+	if (!isConfirmedReadable(node)) {
+		throw new ComputerUseError("secure_text_unreadable", `Cannot read text from protected element '${ref}'.`);
+	}
 	const state = operationState();
 	const raw = (
 		await resourceScheduler.readAt(state.resourceKey!, state.epoch!, async () => {
+			revocation.assertAllowed(state.provenance);
 			// Revalidate the exact root owning the look and its live identity before any live read.
 			const target =
 				currentPlatformBackend.name === "linux"
@@ -2007,6 +2182,7 @@ async function performReadText(
 					: currentPlatformBackend.name === "windows"
 						? await resolveCurrentTarget(signal)
 						: undefined;
+			revocation.assertAllowed(state.provenance);
 			return await currentPlatformBackend.readText(
 				{
 					...(target ? { pid: target.pid, windowId: target.windowId } : {}),
@@ -2102,6 +2278,7 @@ function platformRole(outline: Outline, role: string | undefined): string | unde
 function outlineConditionPresent(outline: Outline, condition: ReturnType<typeof validateCondition>): boolean {
 	return searchOutline(outline, condition.text, undefined, undefined, outline.nodes.length).some(
 		(match) =>
+			isConfirmedReadable(match.node) &&
 			(!condition.role || normalizedRole(match.node.role) === normalizedRole(condition.role)) &&
 			nodeWithinScope(match.node, condition.scopeRef, condition.scopeExact) &&
 			(!condition.value || normalizeText(match.node.value) === normalizeText(condition.value)),
@@ -2116,29 +2293,173 @@ interface AbsenceUnproven {
 	unreadRefs: string[];
 }
 
+/** Pre-wait base context carried across `wait_for`/`act_ui` into `absenceUnproven`. */
+interface AbsenceBaseContext {
+	outline: Outline;
+	scopeNode: OutlineNode | undefined;
+}
+
+/**
+ * Inspect every node in `outline` for unique verified identities under one `(source, epoch, rootInstance)`.
+ * Duplicate keys or mixed root instances mark the outline ambiguous so no unread marker can be exempted.
+ */
+function verifiedOutlineIdentitySummary(outline: Outline): { rootKey: string | undefined; ambiguous: boolean } {
+	let rootKey: string | undefined;
+	const seenKeys = new Set<string>();
+	for (const node of outline.nodes) {
+		const identity = parseVerifiedNodeIdentity(node.nodeIdentity);
+		if (!identity) continue;
+		const currentRoot = verifiedRootInstanceKey(identity);
+		if (rootKey === undefined) rootKey = currentRoot;
+		else if (currentRoot !== rootKey) return { rootKey: undefined, ambiguous: true };
+		const key = verifiedNodeIdentityKey(identity);
+		if (seenKeys.has(key)) return { rootKey: undefined, ambiguous: true };
+		seenKeys.add(key);
+	}
+	return { rootKey, ambiguous: false };
+}
+
+/** Ancestor chain of `node` from the outline root down to `node.parent` (empty for the root itself). */
+function ancestorNodes(node: OutlineNode): OutlineNode[] {
+	const chain: OutlineNode[] = [];
+	for (let current = node.parent; current; current = current.parent) chain.unshift(current);
+	return chain;
+}
+
+type ResolvedAbsenceScope =
+	| {
+			/** Node used to test whether the condition is still present. */
+			presentScope: OutlineNode | undefined;
+			/**
+			 * Node used to filter unread markers; `undefined` keeps any unread node anywhere inconclusive
+			 * (unscoped, ambiguous identity, or a verified base scope that did not match uniquely in the successor).
+			 */
+			unreadScope: OutlineNode | undefined;
+			verifiedContinuity: false;
+	  }
+	| {
+			presentScope: OutlineNode;
+			unreadScope: OutlineNode;
+			/** Strict ancestors of `unreadScope` (empty when `unreadScope` is the outline root). */
+			ancestors: ReadonlySet<OutlineNode>;
+			/** True only when the matched scope and its full ancestor chain match `base.scopeNode` by unique verified identity. */
+			verifiedContinuity: true;
+			/** True when any node on the verified base or successor scope/ancestor chain is protected or unclassified. */
+			chainProtected: boolean;
+	  };
+
+function nodeInCheckedScope(node: OutlineNode, scope: OutlineNode, scopeExact: boolean): boolean {
+	if (node === scope) return true;
+	if (scopeExact) return false;
+	for (let current = node.parent; current; current = current.parent) if (current === scope) return true;
+	return false;
+}
+
+function hasRedactedTextInScope(
+	redacted: ReadonlySet<OutlineNode> | undefined,
+	scope: OutlineNode,
+	scopeExact: boolean,
+): boolean {
+	if (!redacted) return false;
+	for (const node of redacted) {
+		if (nodeInCheckedScope(node, scope, scopeExact)) return true;
+	}
+	return false;
+}
+
+function resolveAbsenceScope(
+	outline: Outline,
+	condition: ReturnType<typeof validateCondition>,
+	base: AbsenceBaseContext,
+): ResolvedAbsenceScope {
+	if (!condition.scopeRef) {
+		return { presentScope: undefined, unreadScope: undefined, verifiedContinuity: false };
+	}
+	const refScope = nodeByRef(outline, condition.scopeRef);
+	const baseIdentity = parseVerifiedNodeIdentity(base.scopeNode?.nodeIdentity);
+	if (!base.scopeNode || !baseIdentity) {
+		return { presentScope: refScope, unreadScope: refScope, verifiedContinuity: false };
+	}
+	const baseSummary = verifiedOutlineIdentitySummary(base.outline);
+	const succSummary = verifiedOutlineIdentitySummary(outline);
+	if (baseSummary.ambiguous || succSummary.ambiguous) {
+		return { presentScope: refScope, unreadScope: undefined, verifiedContinuity: false };
+	}
+	const matched =
+		baseSummary.rootKey === succSummary.rootKey
+			? outline.nodes.find((node) => sameVerifiedNodeIdentity(baseIdentity, node.nodeIdentity))
+			: undefined;
+	if (!matched) {
+		// `base.scopeNode` carried verified identity, so a ref-matched node without that identity is a lookalike,
+		// not the scope; any unread node anywhere in the successor may still hide the real scope.
+		return { presentScope: refScope, unreadScope: undefined, verifiedContinuity: false };
+	}
+	const baseAncestors = ancestorNodes(base.scopeNode);
+	const succAncestors = ancestorNodes(matched);
+	const isRootScope = base.scopeNode === base.outline.root && matched === outline.root;
+	const verifiedContinuity = isRootScope || hasVerifiedAncestorContinuity(baseAncestors, succAncestors);
+	if (!verifiedContinuity) {
+		return { presentScope: matched, unreadScope: matched, verifiedContinuity: false };
+	}
+	const chainProtected =
+		[base.scopeNode, ...baseAncestors].some(isProtectedNode) || [matched, ...succAncestors].some(isProtectedNode);
+	return {
+		presentScope: matched,
+		unreadScope: matched,
+		ancestors: new Set(succAncestors),
+		verifiedContinuity: true,
+		chainProtected,
+	};
+}
+
 /**
  * Why a successor outline cannot corroborate a `gone` condition: it still shows the condition, or a node that is
- * the condition's scope, above it, or (unless exact) inside it is unread (`truncated`). The Windows UIA wait does
- * not report its own truncation, so absence is checked here on every platform. Element wire refs are look-local and
- * public refs carry over structurally, so a moved scope can arrive under a fresh ref: a scope ref missing from the
- * successor proves nothing while the condition shows anywhere in it. `undefined` when corroborated.
+ * the condition's scope, above it, or (unless exact) inside it is unread (`truncated`). Absence is corroborated here on
+ * every platform. Element wire refs are look-local and public refs carry over structurally, so a moved scope can arrive
+ * under a fresh ref: a scope ref missing from the successor proves nothing while the condition shows anywhere in it.
+ *
+ * Unread markers on strict ancestors (or `childrenUnread` on an exact scope node) are exempted only when `base`
+ * carries unique, single-root `VerifiedNodeIdentity` continuity across both the scope node and its full ancestor
+ * chain, no node on either chain is protected or unclassified, and `dropTextOverProtected` did not redact OCR or
+ * `pictureOnly` text inside the checked scope for a `text`/`value` check; lookalikes, missing/ambiguous/mismatched
+ * identities, and `truncated` on the scope itself stay inconclusive. `undefined` when corroborated.
  */
 function absenceUnproven(
 	outline: Outline,
 	condition: ReturnType<typeof validateCondition>,
+	base: AbsenceBaseContext,
 ): AbsenceUnproven | undefined {
-	if (outlineConditionPresent(outline, condition)) return { reason: "present", unreadRefs: [] };
-	const scope = condition.scopeRef ? nodeByRef(outline, condition.scopeRef) : undefined;
-	if (condition.scopeRef && !scope && outlineConditionPresent(outline, { ...condition, scopeRef: undefined }))
+	const resolved = resolveAbsenceScope(outline, condition, base);
+	const { presentScope, unreadScope } = resolved;
+	const checkCondition = (scopeRef: string | undefined) => outlineConditionPresent(outline, { ...condition, scopeRef });
+	const conditionPresent = resolved.verifiedContinuity
+		? checkCondition(resolved.presentScope.ref)
+		: checkCondition(condition.scopeRef) ||
+			(presentScope !== undefined && presentScope.ref !== condition.scopeRef && checkCondition(presentScope.ref));
+	if (conditionPresent) return { reason: "present", unreadRefs: [] };
+	if (condition.scopeRef && !unreadScope && checkCondition(undefined)) {
 		return { reason: "scope_unmatched", unreadRefs: [] };
+	}
+	const canExempt =
+		resolved.verifiedContinuity &&
+		!resolved.chainProtected &&
+		!(
+			(condition.text !== undefined || condition.value !== undefined) &&
+			hasRedactedTextInScope(outline.textRedactedNodes, resolved.unreadScope, condition.scopeExact)
+		);
+	const ancestors = resolved.verifiedContinuity
+		? resolved.ancestors
+		: new Set(unreadScope ? ancestorNodes(unreadScope) : []);
 	const unreadRefs = outline.nodes
-		.filter(
-			(node) =>
-				node.truncated &&
-				(!scope ||
-					nodeWithinScope(scope, node.ref, false) ||
-					(!condition.scopeExact && nodeWithinScope(node, scope.ref, false))),
-		)
+		.filter((node) => {
+			if (!node.truncated) return false;
+			if (!unreadScope) return true;
+			if (ancestors.has(node)) return !canExempt;
+			if (node === unreadScope) {
+				return !(condition.scopeExact && canExempt && unreadScope.childrenUnread === true);
+			}
+			return !condition.scopeExact && nodeInCheckedScope(node, unreadScope, false);
+		})
 		.map((node) => node.ref);
 	return unreadRefs.length > 0 ? { reason: "unread", unreadRefs } : undefined;
 }
@@ -2216,19 +2537,29 @@ async function performWaitFor(params: WaitForParams, signal?: AbortSignal): Prom
 		const state = operationState();
 		const resourceKey = state.resourceKey!;
 		const baseSnapshot = state.browserSnapshot!;
+		const baseProvenance = state.provenance;
+		const preWaitProvenance = revocation.browserProvenance(resourceKey);
+		const priorProvenances = browserPriorProvenances(preWaitProvenance, baseProvenance);
 		conditionScopeNode(restoreOutline(baseSnapshot.outline), condition);
 		const deadline = Date.now() + timeoutMs;
 		const finish = (
 			lastSnapshot: CdpPageSnapshot,
 			lastEpoch: number,
+			recorded: RecordedBrowserSnapshot,
 			found: boolean,
 			timedOut?: boolean,
 		): AgentToolResult<WaitForDetails> => {
-			savedStates.set({
-				stateId: lastSnapshot.snapshotId,
+			const provenance = revocation.browserProvenance(
+				resourceKey,
+				lastSnapshot.snapshotId,
+				recorded.generation,
+				recorded.ledgerId,
+			);
+			stageBrowserCommit(state.delivery!, {
 				resourceKey,
 				epoch: lastEpoch,
-				value: { kind: "browser", snapshot: lastSnapshot, outline: lastSnapshot.outline },
+				provenance,
+				snapshot: lastSnapshot,
 			});
 			const successorOutline = restoreOutline(lastSnapshot.outline);
 			const transition = changesBetween(restoreOutline(baseSnapshot.outline), successorOutline);
@@ -2265,19 +2596,29 @@ async function performWaitFor(params: WaitForParams, signal?: AbortSignal): Prom
 				details,
 			};
 		};
-		let snapshot: CdpPageSnapshot | undefined;
+		let snapshot: CdpPageSnapshot;
+		let recorded: RecordedBrowserSnapshot;
 		let epoch: number;
 		do {
-			const scheduled = await resourceScheduler.read(resourceKey, async () => await cdpSnapshotForContext(contextId));
-			snapshot = scheduled.value;
+			const scheduled = await resourceScheduler.read(resourceKey, async () => {
+				const captured = await readAndRecordBrowserSnapshot(
+					contextId,
+					resourceKey,
+					priorProvenances,
+					`Browser root '${contextId}' is no longer available. Call find_roots and observe_ui again.`,
+				);
+				if (captured.recorded.revoked) throw new StateRevokedError();
+				return captured;
+			});
+			snapshot = scheduled.value.browser;
+			recorded = scheduled.value.recorded;
 			epoch = scheduled.epoch;
-			if (!snapshot)
-				throw new Error(`Browser root '${contextId}' is no longer available. Call find_roots and observe_ui again.`);
 			const present = outlineConditionPresent(restoreOutline(snapshot.outline), condition);
-			if (present !== gone) return finish(snapshot, epoch, true);
+			if (present !== gone) return finish(snapshot, epoch, recorded, true);
 			await sleep(200, signal);
 		} while (Date.now() < deadline);
-		return finish(snapshot, epoch, false, true);
+		if (!revocation.allAllowed(priorProvenances)) throw new StateRevokedError();
+		return finish(snapshot, epoch, recorded, false, true);
 	}
 
 	const state = operationState();
@@ -2286,6 +2627,7 @@ async function performWaitFor(params: WaitForParams, signal?: AbortSignal): Prom
 	let target = await resolveCurrentTarget(signal);
 	target = await ensureTargetWindowId(target, signal);
 	const scopeNode = conditionScopeNode(state.currentOutline!, condition);
+	revocation.assertAllowed(state.provenance);
 	const raw = await currentPlatformBackend.waitFor(
 		{
 			...nativeWindowRequest(target),
@@ -2309,20 +2651,18 @@ async function performWaitFor(params: WaitForParams, signal?: AbortSignal): Prom
 		// moving to a foreground modal: a modal opened meanwhile is another root, not evidence for this one. Only the
 		// exact waited root corroborates an absence: a same-title window reached by fallback never does.
 		refreshed = (
-			await resourceScheduler.readAt(
-				state.resourceKey!,
-				state.epoch!,
-				async () =>
-					await captureCurrentTarget(
-						signal,
-						"auto",
-						AUTO_IMAGE_MAX_DIMENSION,
-						await resolveCurrentTarget(signal, { preferModal: false, exactIdentity: absenceClaimed }),
-					),
-			)
+			await resourceScheduler.readAt(state.resourceKey!, state.epoch!, async () => {
+				revocation.assertAllowed(state.provenance);
+				return await captureCurrentTarget(
+					signal,
+					"auto",
+					AUTO_IMAGE_MAX_DIMENSION,
+					await resolveCurrentTarget(signal, { preferModal: false, exactIdentity: absenceClaimed }),
+				);
+			})
 		).value;
 	} catch (error) {
-		if (signal?.aborted || !absenceClaimed) throw error;
+		if (signal?.aborted || error instanceof StateRevokedError || !absenceClaimed) throw error;
 		return unobservedAbsence(baseView.stateId, raw, condition, error);
 	}
 	const transition = changesBetween(baseView.outline, refreshed.outline);
@@ -2330,7 +2670,9 @@ async function performWaitFor(params: WaitForParams, signal?: AbortSignal): Prom
 	const matches = searchOutline(refreshed.outline, text, role, undefined, 1);
 	const foundTarget = matches[0];
 	const helperIncomplete = gone && raw.incomplete === true;
-	const unproven = absenceClaimed ? absenceUnproven(refreshed.outline, condition) : undefined;
+	const unproven = absenceClaimed
+		? absenceUnproven(refreshed.outline, condition, { outline: baseView.outline, scopeNode })
+		: undefined;
 	const inconclusive = helperIncomplete || unproven !== undefined;
 	const details: WaitForDetails = {
 		tool: "wait_for",
@@ -2394,14 +2736,22 @@ async function performObserve(
 	if (isBrowserContextId(browserContextId)) {
 		const targetId = browserContextId.slice(BROWSER_CONTEXT_PREFIX.length);
 		const resourceKey = `cdp:${targetId}`;
+		const state = operationState();
+		const preSnapshot = bindBrowserTargetProvenance(resourceKey);
 		const scheduled = await resourceScheduler.read(
 			resourceKey,
-			async () => await cdpSnapshotForContext(browserContextId),
+			async () =>
+				await readAndRecordBrowserSnapshot(
+					browserContextId,
+					resourceKey,
+					browserPriorProvenances(preSnapshot, state.provenance),
+					`Browser context '${browserContextId}' is no longer available. Call find_roots again.`,
+				),
 		);
-		const browser = scheduled.value;
-		if (!browser)
-			throw new Error(`Browser context '${browserContextId}' is no longer available. Call find_roots again.`);
-		return browserObservationResult(browser, resourceKey, scheduled.epoch, "observe_ui", undefined, params.detail);
+		return browserObservationResult(scheduled.value.browser, resourceKey, scheduled.epoch, "observe_ui", {
+			detail: params.detail,
+			recorded: scheduled.value.recorded,
+		});
 	}
 	const state = operationState();
 	const mode = params.mode ?? "fused";
@@ -2413,6 +2763,11 @@ async function performObserve(
 	const requestedTarget = selection.root
 		? await resolveTargetByWindowSelector(selection.root, signal)
 		: await resolveTargetForObserve(signal);
+	// Bind target provenance before entering the scheduler so fetchLook/stabilizeRefs/setCurrentTarget
+	// errors cannot fall back to unscoped provenance or escape mid-flight revocation. Keep any
+	// pre-existing `stateId` provenance from direct schema-bypassing callers until a fresh look lands.
+	const targetProvenance = revocation.currentDesktopProvenance(requestedTarget);
+	appendDeliveryProvenance(state.delivery!, targetProvenance);
 	const imageMode = normalizeImageMode(image);
 	const resourceKey = desktopResourceKey(requestedTarget);
 	const scheduled = await resourceScheduler.read(resourceKey, async (epoch) => {
@@ -2506,11 +2861,10 @@ async function performSearchUi(
 		// payload: OCR-only matches are clicked by coordinate, and coordinate
 		// acts require the current look to be image-bearing.
 		const captureResult = (
-			await resourceScheduler.readAt(
-				state.resourceKey!,
-				state.epoch!,
-				async () => await captureCurrentTarget(signal, "always", AUTO_IMAGE_MAX_DIMENSION, currentTarget),
-			)
+			await resourceScheduler.readAt(state.resourceKey!, state.epoch!, async () => {
+				revocation.assertAllowed(state.provenance);
+				return await captureCurrentTarget(signal, "always", AUTO_IMAGE_MAX_DIMENSION, currentTarget);
+			})
 		).value;
 		outline = captureResult.outline;
 		ranked = searchOutlineRanked(outline, text, role, capability, SEARCH_UI_LIMIT);
@@ -2580,6 +2934,30 @@ function needsScopedLook(outline: Outline, target: OutlineNode): boolean {
 	);
 }
 
+function expandGraftStaleReason(
+	stateId: string,
+	expectedLookId: string,
+	expectedEpoch: number,
+	provenance: DeliveryProvenance | undefined,
+	signal?: AbortSignal,
+): Error | undefined {
+	if (signal?.aborted) return new Error("Operation aborted.");
+	if (!revocation.isAllowed(provenance)) return new StateRevokedError();
+	const record = savedStates.get(stateId);
+	if (
+		!record ||
+		record.value.kind !== "desktop" ||
+		record.value.look.lookId !== expectedLookId ||
+		resourceScheduler.epoch(record.resourceKey) !== expectedEpoch
+	) {
+		return new ComputerUseError(
+			"root_stale",
+			"State changed before the scoped expansion could be applied. Call observe_ui for a fresh look.",
+		);
+	}
+	return undefined;
+}
+
 /** Reads cached outline; truncated refs trigger a scoped look. */
 async function performExpandUi(
 	params: ExpandUiParams,
@@ -2594,25 +2972,51 @@ async function performExpandUi(
 	let target: OutlineNode = initialTarget;
 	const depth = Math.max(1, Math.min(8, Math.trunc(toFiniteNumber(params.depth, 3))));
 	if (needsScopedLook(outline, target)) {
+		const baseProvenance = state.provenance;
+		const initialLookId = outline.lookId;
+		const expectedEpoch = state.epoch!;
+		const stateId = state.currentCapture!.stateId;
 		const currentTarget = await ensureTargetWindowId(await resolveCurrentTarget(signal), signal);
 		const targetWireRef = wireRefForNode(target);
 		const scoped = (
-			await resourceScheduler.readAt(
-				state.resourceKey!,
-				state.epoch!,
-				async () =>
-					await performLook(
-						currentTarget,
-						{
-							readText: "auto",
-							baseLookId: outline.lookId,
-							scopeRef: targetWireRef,
-							maxDimension: 1,
-							includeImage: false,
-						},
-						signal,
-					),
-			)
+			await resourceScheduler.readAt(state.resourceKey!, expectedEpoch, async () => {
+				const staleBefore = expandGraftStaleReason(stateId, initialLookId, expectedEpoch, baseProvenance, signal);
+				if (staleBefore) throw staleBefore;
+				const rawScoped = await fetchLook(
+					currentTarget,
+					{
+						readText: "auto",
+						baseLookId: initialLookId,
+						scopeRef: targetWireRef,
+						maxDimension: 1,
+						includeImage: false,
+					},
+					signal,
+				);
+				// Capture staleness before recording protection so a non-stale protected scoped reply still
+				// refuses with `protected_graft_refused` instead of `StateRevokedError`. When the reply is
+				// protected and stale/aborted, `recordLook` still revokes first, then `throw staleAfter`
+				// is converted to `StateRevokedError` by `finalizeError`.
+				const staleAfter = expandGraftStaleReason(stateId, initialLookId, expectedEpoch, baseProvenance, signal);
+				const effectiveRootIdentity = alignRootIdentity(
+					baseProvenance,
+					desktopRootIdentity(currentPlatformBackend.name, currentTarget, rawScoped),
+				);
+				// Scoped grafts never narrow revocation (`allowNarrowing` defaults to `false`): scoped rects are
+				// in scoped pixel space and the reply cannot prove copies outside the expanded subtree are safe.
+				const recorded = revocation.recordLook(desktopScopeKey(currentTarget), rawScoped, {
+					rootIdentity: effectiveRootIdentity,
+				});
+				if (staleAfter) throw staleAfter;
+				if (recorded.protected) {
+					throw new ComputerUseError("protected_graft_refused", PROTECTED_GRAFT_REFUSED_MESSAGE);
+				}
+				if (recorded.revoked) throw new StateRevokedError();
+				if (baseProvenance?.rootIdentity && !sameRootIdentityKey(baseProvenance.rootIdentity, recorded.rootIdentity)) {
+					throw new StateRevokedError();
+				}
+				return rawScoped;
+			})
 		).value;
 		// A Linux scoped reply is the whole live subtree: a cached node it omits is gone (#1349).
 		target = graftScopedOutline(outline, target.ref, scoped.parsedOutline!, {
@@ -2621,7 +3025,17 @@ async function performExpandUi(
 		outline.lookId = scoped.lookId;
 		state.currentOutline = outline;
 		state.currentLook = { ...scoped, image: state.currentLook?.image, outline: outline.root, parsedOutline: outline };
-		persistOperation(state);
+		state.delivery!.desktopCommit = {
+			state,
+			stateId,
+			resourceKey: state.resourceKey!,
+			epoch: expectedEpoch,
+			provenance: baseProvenance!,
+			previousProvenances: [...state.delivery!.provenances],
+			saveOutline: true,
+			expectedLookId: initialLookId,
+			signal,
+		};
 	}
 	const folded = foldToBudget(outline, { maxDepth: depth, maxNodes: 150 }, [target.ref]);
 	const details: OutlineToolDetails = {
@@ -2812,7 +3226,13 @@ async function dispatchUiTransaction(
 }
 
 /** Refusals a per-action dispatch records as a `didnt` stop instead of throwing, once a step ran or with evidence. */
-const STOP_REFUSAL_CODES = new Set(["app_blocked", "input_deadline_expired", "input_unsafe", "cancelled"]);
+const STOP_REFUSAL_CODES = new Set([
+	"app_blocked",
+	"input_deadline_expired",
+	"input_unsafe",
+	"cancelled",
+	"root_stale",
+]);
 
 function isStopRefusal(error: unknown): error is Error & { code: string; evidence?: Record<string, unknown> } {
 	return STOP_REFUSAL_CODES.has((error as { code?: string } | undefined)?.code ?? "");
@@ -2912,6 +3332,12 @@ function clearDesktopOperationState(state: OperationState): void {
 	state.currentLook = undefined;
 	state.currentOutline = undefined;
 	state.currentNote = undefined;
+	state.provenance = undefined;
+	const commit = state.delivery?.desktopCommit;
+	if (commit) {
+		state.delivery!.provenances = commit.previousProvenances;
+		state.delivery!.desktopCommit = undefined;
+	}
 }
 
 /** Extension `@r` ref already issued for a helper-native root ref, without creating one. */
@@ -3344,7 +3770,7 @@ async function performDesktopTransaction(
 					target.windowId > 0,
 				);
 				if (provisional) {
-					const unproven = absenceUnproven(capture.outline, condition!);
+					const unproven = absenceUnproven(capture.outline, condition!, { outline: baseView.outline, scopeNode });
 					if (unproven) settleUnprovenAbsence(execution, provisional.fallback, absenceUnprovenMessage(unproven));
 					provisional = undefined;
 				}
@@ -3390,6 +3816,10 @@ async function performDesktopTransaction(
 				if (modalNote && first?.type === "text") first.text = `${first.text}\n${modalNote}`;
 				return built;
 			} catch (error) {
+				if (error instanceof StateRevokedError) {
+					clearDesktopOperationState(state);
+					throw error;
+				}
 				if (signal?.aborted) {
 					clearDesktopOperationState(state);
 					// The abort ends only the follow-up observation: a stopped transaction keeps its trace and stop text.
@@ -3456,12 +3886,25 @@ async function performBrowserTransaction(
 		return { action, target };
 	});
 	return await withBrowserWrite(contextId, async () => {
+		const state = operationState();
+		const resourceKey = state.resourceKey!;
+		const baseProvenance = state.provenance;
+		let expectedWatermark = revocation.browserProvenance(resourceKey);
+		let baseRevokedByPoll = false;
+		const ensureActive = () => {
+			if (!revocation.allAllowed(browserPriorProvenances(expectedWatermark, baseProvenance, baseRevokedByPoll))) {
+				throw new StateRevokedError();
+			}
+		};
 		for (const { action, target } of prepared) {
+			ensureActive();
 			let worked = false;
 			if (action.action === "press" || (action.action === "click" && action.ref)) {
 				worked = true;
-				for (let count = 0; count < (action.clickCount ?? 1); count += 1)
+				for (let count = 0; count < (action.clickCount ?? 1); count += 1) {
+					ensureActive();
 					worked = (await cdpClickForContext(contextId, target!.backendNodeId!)) && worked;
+				}
 			} else if (action.action === "click") {
 				worked =
 					(await cdpMouseForContext(
@@ -3503,10 +3946,27 @@ async function performBrowserTransaction(
 			const deadline = Date.now() + condition.timeoutMs;
 			let satisfied = false;
 			do {
-				const snapshot = await cdpSnapshotForContext(contextId);
-				if (!snapshot) throw new Error(`Browser root '${contextId}' is no longer available. Observe it again.`);
-				const present = outlineConditionPresent(restoreOutline(snapshot.outline), condition);
-				satisfied = present !== condition.gone;
+				const { browser: snapshot, recorded } = await readAndRecordBrowserSnapshot(
+					contextId,
+					resourceKey,
+					browserPriorProvenances(expectedWatermark, baseProvenance, baseRevokedByPoll),
+					`Browser root '${contextId}' is no longer available. Observe it again.`,
+				);
+				if (recorded.revoked) {
+					baseRevokedByPoll = true;
+					expectedWatermark = revocation.browserProvenance(
+						resourceKey,
+						undefined,
+						recorded.generation,
+						recorded.ledgerId,
+					);
+				}
+				if (condition.gone) {
+					satisfied = !recorded.protected && !outlineConditionPresent(restoreOutline(snapshot.outline), condition);
+				} else {
+					satisfied =
+						!snapshot.outlineIncomplete && outlineConditionPresent(restoreOutline(snapshot.outline), condition);
+				}
 				if (!satisfied) await sleep(100, signal);
 			} while (!satisfied && Date.now() < deadline);
 			if (!satisfied)
@@ -3514,7 +3974,8 @@ async function performBrowserTransaction(
 					`The browser action was delivered but its postcondition was not satisfied within ${condition.timeoutMs}ms.`,
 				);
 		}
-		return await refreshBrowserSnapshot(contextId, "act_ui", baseView);
+		return (await refreshBrowserSnapshot(contextId, "act_ui", baseView, { expectedWatermark, baseRevokedByPoll }))
+			.result;
 	});
 }
 
@@ -4193,9 +4654,21 @@ async function performLaunchBrowser(
 	const page = (await listCdpPageContexts())[0];
 	if (!page) throw new Error("Managed browser launched without a CDP page context.");
 	const resourceKey = `cdp:${page.targetId}`;
-	const scheduled = await resourceScheduler.read(resourceKey, async () => await cdpSnapshotForContext(page.contextId));
-	if (!scheduled.value) throw new Error("Managed browser page could not be observed after launch.");
-	const result = browserObservationResult(scheduled.value, resourceKey, scheduled.epoch, "launch_browser");
+	const state = savedStates.operations.getStore();
+	const preSnapshot = bindBrowserTargetProvenance(resourceKey);
+	const scheduled = await resourceScheduler.read(
+		resourceKey,
+		async () =>
+			await readAndRecordBrowserSnapshot(
+				page.contextId,
+				resourceKey,
+				browserPriorProvenances(preSnapshot, state?.provenance),
+				"Managed browser page could not be observed after launch.",
+			),
+	);
+	const result = browserObservationResult(scheduled.value.browser, resourceKey, scheduled.epoch, "launch_browser", {
+		recorded: scheduled.value.recorded,
+	});
 	result.details.executable = executable;
 	result.content.push({ type: "text", text: `Managed browser executable: ${JSON.stringify(executable)}.` });
 	return result;
@@ -4215,10 +4688,12 @@ async function performNavigateBrowser(
 	return await withBrowserWrite(contextId, async () => {
 		const ok = await cdpNavigateContext(contextId, url);
 		if (!ok) throw new Error(`Browser context '${contextId}' is no longer available. Observe it again.`);
-		return await refreshBrowserSnapshot(contextId, "navigate_browser", {
-			stateId: baseSnapshot.snapshotId,
-			outline: baseSnapshot.outline,
-		});
+		return (
+			await refreshBrowserSnapshot(contextId, "navigate_browser", {
+				stateId: baseSnapshot.snapshotId,
+				outline: baseSnapshot.outline,
+			})
+		).result;
 	});
 }
 
@@ -4231,10 +4706,11 @@ async function performEvaluateBrowser(params: EvaluateBrowserParams): Promise<Ag
 	return await withBrowserWrite(contextId, async () => {
 		const result = await cdpEvaluateForContext(contextId, expression);
 		if (!result) throw new Error(`Browser context '${contextId}' is no longer available. Observe it again.`);
-		const successor = await refreshBrowserSnapshot(contextId, "evaluate_browser", {
+		const refreshed = await refreshBrowserSnapshot(contextId, "evaluate_browser", {
 			stateId: baseSnapshot.snapshotId,
 			outline: baseSnapshot.outline,
 		});
+		const successor = refreshed.result;
 		const details: EvaluateBrowserDetails = {
 			tool: "evaluate_browser",
 			baseStateId: baseSnapshot.snapshotId,
@@ -4243,8 +4719,12 @@ async function performEvaluateBrowser(params: EvaluateBrowserParams): Promise<Ag
 			changes: successor.details.changes,
 			renderedOutline: successor.details.renderedOutline,
 		};
+		const evalText =
+			browserSnapshotHasProtection(baseSnapshot) || refreshed.protected
+				? JSON.stringify(PROTECTED_LABEL)
+				: JSON.stringify(result.value);
 		return {
-			content: [...successor.content, { type: "text", text: `Evaluation value: ${JSON.stringify(result.value)}` }],
+			content: [...successor.content, { type: "text", text: `Evaluation value: ${evalText}` }],
 			details,
 		};
 	});
@@ -4302,11 +4782,67 @@ function assertKnownRootNotBlocked(tool: string, params: PolicyPreflightParams, 
 	}
 }
 
+function finalizeDelivery<T>(tool: string, result: AgentToolResult<T>, delivery: DeliveryContext): AgentToolResult<T> {
+	const commit = delivery.desktopCommit;
+	const browserCommit = delivery.browserCommit;
+	const outputProvenance = revocation.assertAllAllowed(deliveryProvenanceEntries(delivery));
+	if (commit) {
+		if (commit.expectedLookId !== undefined) {
+			const stale = expandGraftStaleReason(
+				commit.stateId,
+				commit.expectedLookId,
+				commit.epoch,
+				commit.provenance,
+				commit.signal,
+			);
+			if (stale) throw stale;
+		}
+		if (commit.saveOutline) {
+			const saved = saveStoredOutline(
+				commit.stateId,
+				serializeOutline(commit.state.currentOutline!),
+				commit.provenance,
+				commit.expectedLookId === undefined ? undefined : { expectedLookId: commit.expectedLookId },
+			);
+			if (!saved) {
+				throw new StateRevokedError(`Could not commit outline '${commit.stateId}' under the revocation ledger.`);
+			}
+		}
+		const enveloped = applyOutputEnvelope(tool, result, outputProvenance);
+		savedStates.saveDesktop(commit.state, commit.resourceKey, commit.epoch, commit.provenance);
+		return enveloped;
+	}
+	if (browserCommit) {
+		const enveloped = applyOutputEnvelope(tool, result, outputProvenance);
+		savedStates.saveBrowser(
+			browserCommit.snapshot,
+			browserCommit.resourceKey,
+			browserCommit.epoch,
+			browserCommit.provenance,
+		);
+		return enveloped;
+	}
+	return applyOutputEnvelope(tool, result, outputProvenance);
+}
+
+function finalizeError(tool: string, error: unknown, delivery: DeliveryContext): Error {
+	if (error instanceof StateRevokedError) return error;
+	if (error instanceof ComputerUseError && error.code === "protected_graft_refused") return error;
+	const entries = deliveryProvenanceEntries(delivery);
+	if (entries.length > 0) {
+		const outputProvenance = revocation.allAllowed(entries) ? deriveOutputProvenance(entries) : undefined;
+		if (!outputProvenance) return new StateRevokedError();
+		return boundToolError(tool, error, outputProvenance);
+	}
+	return boundToolError(tool, error, revocation.unscopedProvenance());
+}
+
 async function executeTool<P, T>(
 	tool: string,
 	ctx: ExtensionContext,
 	params: P,
 	signal: AbortSignal | undefined,
+	delivery: DeliveryContext,
 	run: () => Promise<T>,
 ): Promise<T> {
 	const outputRef = trimOrUndefined((params as { ref?: string } | undefined)?.ref)?.startsWith("@o") === true;
@@ -4317,7 +4853,12 @@ async function executeTool<P, T>(
 	if (requestedStateId && !stateRecord) {
 		throw new Error(`State '${requestedStateId}' is unavailable or was evicted. Observe the root again.`);
 	}
+	if (stateRecord) {
+		revocation.assertAllowed(stateRecord.provenance);
+		delivery.provenances.push(stateRecord.provenance);
+	}
 	const operation = savedStates.hydrate(stateRecord);
+	operation.delivery = delivery;
 	return await savedStates.operations.run(operation, async () => {
 		const { value: pending } = await resourceScheduler.read("session-lifecycle", async () => {
 			await ensureReady(ctx, signal, () => {
@@ -4325,6 +4866,7 @@ async function executeTool<P, T>(
 				assertKnownRootNotBlocked(tool, params as PolicyPreflightParams, outputRef);
 			});
 			throwIfAborted(signal);
+			if (stateRecord) revocation.assertAllowed(stateRecord.provenance);
 			// Start the tool before releasing readiness: launch_browser joins its lifecycle
 			// synchronously, so shutdown cannot drain readiness and overtake that launch.
 			// Do not await the tool here; unrelated operations must still overlap.
@@ -4332,9 +4874,7 @@ async function executeTool<P, T>(
 			void result.catch(() => undefined);
 			return { result };
 		});
-		const result = await pending.result;
-		persistOperation(operation);
-		return result;
+		return await pending.result;
 	});
 }
 
@@ -4349,10 +4889,12 @@ function makeToolExecutor<P, D>(
 		_onUpdate: AgentToolUpdateCallback<D> | undefined,
 		ctx: ExtensionContext,
 	): Promise<AgentToolResult<D>> => {
+		const delivery: DeliveryContext = { provenances: [] };
 		try {
-			return applyOutputEnvelope(tool, await executeTool(tool, ctx, params, signal, () => perform(params, signal)));
+			const result = await executeTool(tool, ctx, params, signal, delivery, () => perform(params, signal));
+			return finalizeDelivery(tool, result, delivery);
 		} catch (error) {
-			throw boundToolError(tool, error);
+			throw finalizeError(tool, error, delivery);
 		}
 	};
 }
@@ -4380,6 +4922,8 @@ export function reconstructStateFromBranch(ctx: ExtensionContext): void {
 	runtimeState.nextRootRefIndex = 1;
 
 	const restoredResources = new Set<string>();
+	// `null` is a refusal sentinel for a malformed newest `expand_ui` entry on that `stateId`.
+	const newestLookIdByState = new Map<string, string | null>();
 	for (const entry of [...ctx.sessionManager.getBranch()].reverse()) {
 		if ((entry as any)?.type !== "message") continue;
 		const message = (entry as any).message;
@@ -4387,6 +4931,12 @@ export function reconstructStateFromBranch(ctx: ExtensionContext): void {
 		if (!AGENT_TOOL_NAMES.has(message.toolName)) continue;
 
 		const rawDetails = message.details as any;
+		if (message.toolName === "expand_ui" || rawDetails?.tool === "expand_ui") {
+			if (typeof rawDetails?.stateId === "string" && !newestLookIdByState.has(rawDetails.stateId)) {
+				newestLookIdByState.set(rawDetails.stateId, typeof rawDetails.lookId === "string" ? rawDetails.lookId : null);
+			}
+			continue;
+		}
 		if (rawDetails?.tool === "find_roots" && Array.isArray(rawDetails.windows)) {
 			for (const window of rawDetails.windows) {
 				if (typeof window?.windowRef !== "string" || !Number.isFinite(window?.pid)) continue;
@@ -4455,43 +5005,47 @@ export function reconstructStateFromBranch(ctx: ExtensionContext): void {
 			scaleFactor: Math.max(1, toFiniteNumber(details.capture.scaleFactor, 1)),
 			timestamp: Number.isFinite(details.capture.timestamp) ? details.capture.timestamp : Date.now(),
 		};
-		// Sessions written before the outline store carry the outline inline; newer ones read it back by stateId.
-		const outline =
-			details.outline?.root && typeof details.outline.lookId === "string"
-				? details.outline
-				: loadStoredOutline(capture.stateId);
-		// The newest result for a resource decides it: if its outline was evicted, do not fall back to an older state.
+		// The newest result for a resource decides it: refuse legacy inline outlines and never fall back to older states.
 		restoredResources.add(resourceKey);
-		if (outline) {
-			const epoch = 0;
-			resourceScheduler.restoreEpoch(resourceKey, epoch);
-			savedStates.set({
-				stateId: capture.stateId,
-				resourceKey,
-				epoch,
-				value: {
-					kind: "desktop",
-					target,
-					capture,
-					outline,
-					look: {
-						lookId: outline.lookId,
-						capturedAt: details.capture.timestamp / 1000,
-						window: {
-							windowId: Math.trunc(details.target.windowId),
-							framePoints: { x: 0, y: 0, w: details.capture.width, h: details.capture.height },
-							scaleFactor: details.capture.scaleFactor,
-							isModal: false,
-							role: "",
-							subrole: "",
-						},
-						image: { jpegBase64: "", width: details.capture.width, height: details.capture.height },
-						timings: {},
+		if (details.outline !== undefined) continue;
+		const loaded = loadStoredOutlineWithProvenance(capture.stateId);
+		if (!loaded) continue;
+		if (loaded.provenance.scopeKey !== resourceKey) continue;
+		if (!matchesDesktopTargetRootIdentity(loaded.provenance.rootIdentity, target)) continue;
+		const newestExpandLookId = newestLookIdByState.get(capture.stateId);
+		if (newestExpandLookId === null) continue;
+		const expectedLookId = newestExpandLookId ?? (typeof details.lookId === "string" ? details.lookId : undefined);
+		if (expectedLookId !== undefined && loaded.outline.lookId !== expectedLookId) continue;
+		if (!revocation.isAllowed(loaded.provenance)) continue;
+		const epoch = 0;
+		resourceScheduler.restoreEpoch(resourceKey, epoch);
+		savedStates.set({
+			stateId: capture.stateId,
+			resourceKey,
+			epoch,
+			provenance: loaded.provenance,
+			value: {
+				kind: "desktop",
+				target,
+				capture,
+				outline: loaded.outline,
+				look: {
+					lookId: loaded.outline.lookId,
+					capturedAt: details.capture.timestamp / 1000,
+					window: {
+						windowId: Math.trunc(details.target.windowId),
+						framePoints: { x: 0, y: 0, w: details.capture.width, h: details.capture.height },
+						scaleFactor: details.capture.scaleFactor,
+						isModal: false,
+						role: "",
+						subrole: "",
 					},
-					note: details.note,
+					image: { jpegBase64: "", width: details.capture.width, height: details.capture.height },
+					timings: {},
 				},
-			});
-		}
+				note: details.note,
+			},
+		});
 	}
 }
 
@@ -4584,15 +5138,28 @@ subtree; role-only conditions must be scoped, and value checks require an exact
 
 An `absent` condition holds only on complete evidence. The helper must walk the
 whole scope and read every field the condition tests (the macOS walk stops at
-depth 12 and 2,000 nodes) and say so: the macOS client reads a `gone` reply
+depth 12 and 2,000 nodes; the Windows UIA walk stops at depth 64, 200 nodes or 1.5s) and say so: the macOS and Windows clients read a `gone` reply
 without the helper's `complete: true`, e.g. from an older external helper, as
 incomplete. The successor observation, captured from the exact root the wait read
 (its native ref or window id, never a same-title window and never a foreground
 modal that opened meanwhile), must neither show the
 condition nor mark a node `truncated` in the scope, above it or, unless the
-scope is an exact `ref`, below it. Element refs are look-local, so a scope ref
-missing from the successor proves nothing while the condition shows anywhere in
-it. A root closure proven from a complete listing also settles it. Otherwise
+scope is an exact `ref`, below it. An unread marker on a strict ancestor (or
+`childrenUnread` on an unprotected exact `ref` scope whose own fields were read)
+is exempted only with unique, single-root `VerifiedNodeIdentity` continuity
+across the scope node and its full ancestor chain between the base look and
+successor look, with no protected or unclassified node on either chain, and
+only when OCR or `pictureOnly` text in the checked scope was not redacted by
+`dropTextOverProtected` for a `text`/`value` check;
+lookalikes, missing/ambiguous/mismatched identities, `truncated` on the scope
+itself, unread descendants of a subtree `scopeRef`, and incomplete helper waits
+stay `inconclusive`. Element refs are look-local, so a scope ref missing from
+the successor proves nothing while the condition shows anywhere in it. Current
+macOS, Linux, and Windows helpers emit neither `nodeIdentity` nor
+`childrenUnread`, so live looks stay conservative (`inconclusive`) until they
+do (Linux helpers must emit explicit `truncated: false` alongside
+`childrenUnread: true`). A root closure proven from a complete listing also
+settles it. Otherwise
 `act_ui` reports the check `inconclusive` with `postcondition_inconclusive`,
 keeping the delivery outcome from before the check (its message claims delivery
 only when that outcome is `worked`), and `wait_for` returns `inconclusive: true`
@@ -4602,8 +5169,6 @@ identity afterward, `wait_for` returns `inconclusive: true` with `observationErr
 state. A `wait_for` that timed out while the helper still saw the condition is a
 failed wait (`found: false`, `timedOut: true`), not an inconclusive one, and a
 failed successor observation after it, or after any presence wait, is an error.
-The Windows UIA wait still answers `gone` from a truncated walk; only the
-successor's `truncated` root catches that.
 
 Batch steps only when the second step does not need to inspect the result of the first:
 

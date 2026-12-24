@@ -23,9 +23,10 @@ import {
 	trackRenderedRow,
 } from "../grouping.ts";
 import { resolvePolicy } from "../policy.ts";
-import { isExportCall } from "../row.ts";
-import { currentRuntime, getBlockRowJoinable, isBlockRowTool, withRuntime } from "../runtime.ts";
+import { isExportCall, rowIndent } from "../row.ts";
+import { type CompactRuntime, currentRuntime, getBlockRowJoinable, isBlockRowTool, withRuntime } from "../runtime.ts";
 import { isSettled, type RowState, rowState } from "../state.ts";
+import { markCompactRenderers, unwrapCompactRenderers } from "../transcript.ts";
 import { recordOf, textOf } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
 import { Frame } from "./frame.ts";
@@ -38,22 +39,22 @@ import { buildSummary, renderActivityTitle, renderPreviewLines, renderTitleLine 
 import { Zero } from "./zero.ts";
 
 const ZERO = new Zero();
-const COMPACT_MARK = Symbol.for("pi-compact-tools.renderer");
 
-function isCompactRenderer(base: ToolRenderers | undefined): boolean {
-	return Boolean(base && (base as ToolRenderers & { [COMPACT_MARK]?: boolean })[COMPACT_MARK]);
+function isFailed(context: ToolRenderContext, state: RowState): boolean {
+	return context.isError || state.isError;
 }
 
+/** The tint of an expanded card, an export snapshot and a `preview` or `diff` row that did not fail. */
 function backgroundToken(context: ToolRenderContext, state: RowState): ThemeBg {
 	// The shared state is authoritative: a paint closure may still hold the context
 	// of an earlier frame, and a streaming result must not look finished.
-	if (context.isError || state.isError) return "toolErrorBg";
+	if (isFailed(context, state)) return "toolErrorBg";
 	if (!isSettled(state)) return "toolPendingBg";
 	return "toolSuccessBg";
 }
 
 /**
- * A collapsed compact call that did not fail is a quiet line, not a tinted block.
+ * A collapsed compact call that did not fail is a quiet sentence.
  * Its tone says whether it settled, still runs, or was restored without a result.
  */
 function quietTone(
@@ -61,9 +62,23 @@ function quietTone(
 	state: RowState,
 	policy: ReturnType<typeof resolvePolicy>,
 ): ActivityTone | undefined {
-	if (policy.density !== "compact" || backgroundToken(context, state) === "toolErrorBg") return undefined;
+	if (policy.density !== "compact" || isFailed(context, state)) return undefined;
 	if (isSettled(state)) return "done";
 	return !state.hasResult && isHistoricalCall(context.toolCallId) ? "idle" : "live";
+}
+
+/**
+ * The paint of a collapsed transcript row. A failed row and a `compact` one are on the page,
+ * so only a `preview` or `diff` row that did not fail has a block.
+ */
+function collapsedPaint(
+	theme: Theme,
+	context: ToolRenderContext,
+	state: RowState,
+	policy: ReturnType<typeof resolvePolicy>,
+): (text: string) => string {
+	return (text) =>
+		isFailed(context, state) || policy.density === "compact" ? text : theme.bg(backgroundToken(context, state), text);
 }
 
 function innerContext(
@@ -130,8 +145,13 @@ function resultBase(
 	}
 }
 
-function fallbackResult(result: AgentToolResult<unknown>, theme: Theme, padX: number): Component {
-	return new Text(resultTextLines(result, theme).join("\n"), padX, 0);
+function fallbackResult(
+	result: AgentToolResult<unknown>,
+	theme: Theme,
+	padX: number,
+	runtime: CompactRuntime,
+): Component {
+	return new Text(resultTextLines(runtime.capResult?.(result) ?? result, theme).join("\n"), padX, 0);
 }
 
 function previewRows(
@@ -158,9 +178,11 @@ function collapsedRowLines(
 	quiet: ActivityTone | undefined,
 ): string[] {
 	if (quiet) return [activityLine(width, (available) => renderActivityTitle(theme, summary, available, quiet))];
+	// A failure keeps its own title and preview, at the indent of the quiet rows around it.
+	const indent = isError ? rowIndent(width) : "";
 	return [
-		renderTitleLine(theme, summary, width, false, isError),
-		...previewRows(theme, summary, width, policy, isError, "  "),
+		indent + renderTitleLine(theme, summary, width - indent.length, false, isError, width),
+		...previewRows(theme, summary, width, policy, isError, `${indent}  `),
 	];
 }
 
@@ -270,9 +292,10 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 						withRuntime(runtime, () => {
 							if (state.hasResult) state.renderedWithResult = true;
 							const quiet = quietTone(context, state, currentPolicy);
-							return collapsedRowLines(theme, summarize(width), width, currentPolicy, state.isError, quiet);
+							const failed = isFailed(context, state);
+							return collapsedRowLines(theme, summarize(width), width, currentPolicy, failed, quiet);
 						}),
-					(text) => (quietTone(context, state, currentPolicy) ? text : paint(text)),
+					collapsedPaint(theme, context, state, currentPolicy),
 					context.outputPad,
 				);
 			});
@@ -310,7 +333,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					const padX = selfShell ? 1 : 0;
 					const rendered =
 						resultBase(base, result, options, theme, context, state, selfShell ? context.outputPad : 0) ??
-						fallbackResult(result, theme, padX);
+						fallbackResult(result, theme, padX, runtime);
 					// A host renderer that cannot read the tool's result shape returns an empty
 					// component instead of undefined. Keep its tree, but show the text.
 					// `state.resultBase` must stay the host's own component: Pi's renderers reuse
@@ -321,7 +344,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					state.resultBase = rendered;
 					const inner =
 						!selfShell && base?.renderResult && text.trim() && !previewOwnsBody
-							? new EmptyFallback(rendered, () => fallbackResult(result, theme, padX))
+							? new EmptyFallback(rendered, () => fallbackResult(result, theme, padX, runtime))
 							: rendered;
 					if (selfShell && base?.renderResult) {
 						return editEmphasis(toolName, inner);
@@ -336,9 +359,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 				}
 
 				const currentPolicy = policy();
-				const paint = (text: string) => theme.bg(backgroundToken(context, state), text);
-				// An export snapshot keeps its block: the page has no transcript rhythm to match.
-				const quiet = () => (state.exportSnapshot ? undefined : quietTone(context, state, currentPolicy));
+				const collapsed = collapsedPaint(theme, context, state, currentPolicy);
 				// Interactive TUI repaints renderCall with the result and returns [] here;
 				// non-repainting snapshots like /export render the compact collapsed row once.
 				return new CompactLines(
@@ -356,15 +377,23 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 							});
 							return state.exportSnapshot
 								? exportCollapsedLines(theme, summary, width, currentPolicy, state.isError)
-								: collapsedRowLines(theme, summary, width, currentPolicy, state.isError, quiet());
+								: collapsedRowLines(
+										theme,
+										summary,
+										width,
+										currentPolicy,
+										isFailed(context, state),
+										quietTone(context, state, currentPolicy),
+									);
 						}),
-					(text) => (quiet() ? text : paint(text)),
+					// An export snapshot keeps its block: the page has no transcript rhythm to match.
+					(text) => (state.exportSnapshot ? theme.bg(backgroundToken(context, state), text) : collapsed(text)),
 					context.outputPad,
 				);
 			});
 		},
 	};
-	Object.defineProperty(renderers, COMPACT_MARK, { value: true });
+	markCompactRenderers(renderers, base);
 	return renderers;
 }
 
@@ -472,7 +501,7 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 			});
 		},
 	};
-	Object.defineProperty(renderers, COMPACT_MARK, { value: true });
+	markCompactRenderers(renderers, base);
 	return renderers;
 }
 
@@ -480,7 +509,8 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 export const compactToolsResolver: ToolRendererResolver = (toolName, next) => {
 	const base = next();
 	if (resolvePolicy(toolName).density === "native") return base;
-	if (isCompactRenderer(base)) return base;
+	// Only a marked renderer unwraps to something else, so this one is compact already.
+	if (unwrapCompactRenderers(base, undefined) !== base) return base;
 	if (isBlockRowTool(toolName) && base && (base.renderCall || base.renderResult)) {
 		return createBlockRowRenderers(toolName, base);
 	}

@@ -18,6 +18,7 @@ export interface PaintedCell {
 	foreground: number | undefined;
 	bold: boolean;
 	faint: boolean;
+	inverse: boolean;
 }
 
 /** Map one xterm buffer cell to its painted representation. */
@@ -29,6 +30,7 @@ export function readCell(cell: IBufferCell): PaintedCell {
 		foreground: cell.isFgDefault() ? undefined : cell.getFgColor(),
 		bold: cell.isBold() !== 0,
 		faint: cell.isDim() !== 0,
+		inverse: cell.isInverse() !== 0,
 	};
 }
 

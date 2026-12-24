@@ -599,7 +599,7 @@ describe("quiet Agent rows", () => {
 		expect(bullet(makeDetails({ status: "background", agentId: undefined }))).toBe("<dim>●</>");
 	});
 
-	it("keeps the block for a run that failed, by the tool's verdict, the live record or the saved outcome", () => {
+	it("is not quiet for a run that failed, by the tool's verdict, the live record or the saved outcome", () => {
 		const failed = (details: AgentDetails | undefined, record?: AgentRecord, saved?: AgentRecord) =>
 			isFailedAgentStatus(details, { ...live(record), getSaved: () => saved });
 		expect(failed(makeDetails({ status: "error" }))).toBe(true);

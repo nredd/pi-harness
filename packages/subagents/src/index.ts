@@ -33,7 +33,7 @@ import {
 	Spacer,
 	Text,
 } from "@earendil-works/pi-tui";
-import { indentedRow, isExportCall } from "@nredd/pi-compact-tools/row";
+import { failureMark, indentedRow, isExportCall } from "@nredd/pi-compact-tools/row";
 import { nanoid } from "nanoid";
 import { Type } from "typebox";
 import { hasAgentBadge, renderAgentName } from "./agent-color.ts";
@@ -259,7 +259,6 @@ import type {
 	NotificationDetails,
 	NotificationViewDetails,
 	SubagentType,
-	ViewerMarkdownMode,
 	WidgetMode,
 } from "./types.ts";
 import { createMentionProvider, mentionRoster, type TypeInfo } from "./ui/agent-mention.ts";
@@ -969,28 +968,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		showModel = b;
 		widget.update();
 		fleet.update();
-	}
-	/**
-	 * How much of the conversation viewer renders as Markdown. Read through a
-	 * getter by the viewer rather than captured like `showCost`, because the
-	 * viewer's `m` key writes back here while the overlay is on screen.
-	 */
-	let viewerMarkdown: ViewerMarkdownMode = "assistant";
-	function getViewerMarkdown(): ViewerMarkdownMode {
-		return viewerMarkdown;
-	}
-	function setViewerMarkdown(mode: ViewerMarkdownMode): void {
-		viewerMarkdown = mode;
-	}
-	/**
-	 * The viewer's `m` key, from either entry point: set the mode and persist it,
-	 * so the key and `/agents → Settings` stay one setting rather than one per
-	 * entry point. `ctx` carries only the warning a failed write notifies with,
-	 * and the fleet list may be acting without one.
-	 */
-	function chooseViewerMarkdown(mode: ViewerMarkdownMode, ctx?: ExtensionCommandContext): void {
-		setViewerMarkdown(mode);
-		persistSettings(ctx, `Viewer markdown set to ${mode}`);
 	}
 	const pendingUsage = new PendingUsagePool();
 	/** Result characters a completion notice carries per agent; `0` keeps the preview (see notification-result.ts). */
@@ -2481,13 +2458,12 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	const runningDetached = () => listRunningDetached(currentCtx?.sessionManager?.getSessionFile?.());
 	// Claude Code-style FleetView: navigable list of main + subagents below the editor.
 	// The trailing arguments keep a conversation overlay opened here identical to
-	// one opened from `/agents`: same settings on the way in, same persist out.
+	// one opened from `/agents`.
 	const fleet = new FleetList(
+		pi,
 		manager,
 		agentActivity,
 		isShowCostEnabled,
-		getViewerMarkdown,
-		(mode) => chooseViewerMarkdown(mode, currentCtx as unknown as ExtensionCommandContext | undefined),
 		getFullscreenScrollbar,
 		backgroundActionFor,
 		isShowModelEnabled,
@@ -2884,7 +2860,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			setReportUsage,
 			setShowCost,
 			setShowModel,
-			setViewerMarkdown,
 			setPackageAgents: setPackageAgentsGate,
 			setPackageWorkflows: setPackageWorkflowsGate,
 		},
@@ -3152,11 +3127,13 @@ Terse command-style prompts produce shallow, generic work.
 			const rowLive = rowLiveFor(context.toolCallId);
 			// Self-shelled with horizontal-only outputPad (paddingY: 0) so collapsed
 			// Agent rows stay 1 line tall instead of stock Pi's 3-line Box(1, 1).
-			// A collapsed row that did not fail is a quiet line: no tint, the indent and
-			// status bullet of collapsed tool activity (so no `Interacted with` and no
-			// second status icon), muted words and the agent name as the one accent.
-			// A configured agent color is that accent, as text instead of a badge.
-			// A failed, blocked or expanded row keeps its tinted block. There a badge
+			// A collapsed row has no tint and takes the indent of collapsed tool activity.
+			// One that did not fail is a quiet line: its status bullet (so no
+			// `Interacted with` and no second status icon), muted words and the agent name
+			// as the one accent. A failed one keeps its wording, and a blocked call, which
+			// has no run status to mark it, leads with `✗`. A configured agent color is
+			// text there instead of a badge.
+			// An expanded row keeps its tinted block. There a badge
 			// closes its own background, which would clear the row tint for the rest
 			// of the line, so the badge restores it when painted. During /export
 			// HTML snapshots, return the raw call view unwrapped so HTML export CSS owns
@@ -3177,12 +3154,13 @@ Terse command-style prompts produce shallow, generic work.
 				const details = state?.agentRowDetails;
 				const failed = context.isError || isFailedAgentStatus(details, rowLive);
 				const bgToken = agentRowBgToken({ isPartial: context.isPartial, isError: failed });
+				const collapsed = !exportSnapshot && !context.expanded;
 				const quiet = !exportSnapshot && isQuietAgentRow({ expanded: context.expanded, isError: failed });
-				const tinted = !exportSnapshot && !quiet;
+				const tinted = !exportSnapshot && !collapsed;
 				const rowTint = hasAgentBadge(subagentType) && tinted ? theme.getBgAnsi(bgToken) : "";
 				const name = renderAgentName(subagentType, theme, {
 					fallbackColor: quiet ? "accent" : "toolTitle",
-					plain: quiet,
+					plain: collapsed,
 					restoreBackground: rowTint || undefined,
 					bold: true,
 				});
@@ -3193,7 +3171,13 @@ Terse command-style prompts produce shallow, generic work.
 						const handle = record?.alias ?? record?.handle ?? details?.agentHandle ?? requestedName;
 						const identity = formatInteractionIdentity(handle, requestedResume);
 						return {
-							marker: quiet ? agentRowBullet(details, rowLive, theme, state?.rejected) : context.expanded ? "▾" : "▸",
+							marker: quiet
+								? agentRowBullet(details, rowLive, theme, state?.rejected)
+								: context.expanded
+									? "▾"
+									: collapsed && context.isError
+										? failureMark(theme)
+										: "▸",
 							target: name + (quiet && identity ? muted(identity) : identity),
 							description: desc ? muted(desc) : "",
 							quiet: quiet ? muted : undefined,
@@ -3213,7 +3197,7 @@ Terse command-style prompts produce shallow, generic work.
 						: undefined,
 				);
 				if (exportSnapshot) return callView;
-				if (quiet) return new AgentRowShell(indentedRow(callView), context.outputPad ?? 0);
+				if (collapsed) return new AgentRowShell(indentedRow(callView), context.outputPad ?? 0);
 				return new AgentRowShell(callView, context.outputPad ?? 0, (line) => theme.bg(bgToken, line));
 			});
 		},
@@ -3236,13 +3220,17 @@ Terse command-style prompts produce shallow, generic work.
 			const wrapResult = (inner: Text | AgentResultView) =>
 				state?.exportSnapshot
 					? inner
-					: isQuietAgentRow({ expanded, isError: failed })
+					: !expanded
 						? new AgentRowShell(indentedRow(inner), renderContext.outputPad ?? 0)
 						: new AgentRowShell(inner, renderContext.outputPad ?? 0, (line) =>
 								theme.bg(agentRowBgToken({ isPartial, isError: failed }), line),
 							);
 			const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-			if (!details) return wrapResult(new Text(text, 0, 0));
+			if (!details) {
+				// A blocked or failed call shows its reason. Collapsed, it is error text.
+				const failure = renderContext.isError && !expanded && !state?.exportSnapshot && text.trim();
+				return wrapResult(new Text(failure ? theme.fg("error", text) : text, 0, 0));
+			}
 
 			const isProbe = (renderContext as { probe?: boolean }).probe === true;
 			if (!isProbe && !state?.exportSnapshot && renderContext.invalidate && details.agentId) {
@@ -4863,6 +4851,7 @@ Terse command-style prompts produce shallow, generic work.
 			(tui, theme, keybindings, done) => {
 				overlayOptions = getConversationOverlayOptions(tui);
 				return new ConversationViewer(
+					pi,
 					tui,
 					session,
 					record,
@@ -4877,8 +4866,6 @@ Terse command-style prompts produce shallow, generic work.
 					keybindings,
 					(message: string) => manager.steer(record.id, message),
 					showCost,
-					getViewerMarkdown,
-					(mode) => chooseViewerMarkdown(mode, ctx),
 					getFullscreenScrollbar(),
 					backgroundActionFor(record, (message) => ctx.ui.notify(message, "info")),
 					clock,
@@ -5344,7 +5331,6 @@ Write the file using the write tool. Only write the file, nothing else.`;
 			reportUsage: isReportUsageEnabled(),
 			showCost: isShowCostEnabled(),
 			showModel: isShowModelEnabled(),
-			viewerMarkdown: getViewerMarkdown(),
 			packageAgents: getPackageAgentsGate(),
 			packageWorkflows: getPackageWorkflowsGate(),
 		} satisfies SubagentsSettings;
@@ -5568,14 +5554,6 @@ Write the file using the write tool. Only write the file, nothing else.`;
 					values: ["on", "off"],
 				},
 				{
-					id: "viewerMarkdown",
-					label: "Viewer markdown",
-					description:
-						"How much of the conversation viewer renders as Markdown. assistant = assistant text only (default); all = tool results too, for tools that emit Markdown — accepting that a Markdown pass over a diff or a log eats `#` comments, swallows a `---` line and re-fences indented output; off = everything verbatim. `m` in the viewer cycles the same setting (footer: raw / md / md+).",
-					currentValue: getViewerMarkdown(),
-					values: ["off", "assistant", "all"],
-				},
-				{
 					id: "fleetView",
 					label: "Fleet view",
 					description: "Claude Code-style main+subagents list below the editor (↓/← to navigate, Enter to view)",
@@ -5777,9 +5755,6 @@ Write the file using the write tool. Only write the file, nothing else.`;
 				const enabled = value === "on";
 				setShowModel(enabled);
 				notifyApplied(ctx, `Model display ${enabled ? "enabled" : "disabled"}`);
-			} else if (id === "viewerMarkdown") {
-				setViewerMarkdown(value as ViewerMarkdownMode);
-				notifyApplied(ctx, `Viewer markdown set to ${value}`);
 			} else if (id === "fleetView") {
 				const enabled = value === "on";
 				setFleetViewEnabled(enabled);
@@ -5899,28 +5874,6 @@ Write the file using the write tool. Only write the file, nothing else.`;
 	// the right toast. Successful saves show info; persistence failures downgrade
 	// to warning so users aren't silently reverted on restart. Event fires regardless
 	// of outcome so listeners see the in-memory change.
-	/**
-	 * Persist + broadcast the settings, silent on success — for a change whose
-	 * feedback is the UI it just changed: the viewer's `m` key, where a
-	 * notification per press would talk over the overlay it is describing.
-	 *
-	 * A *failed* write still speaks. Every other settings path warns when the
-	 * value is session-only, and swallowing it here would leave a preference
-	 * looking persisted when the next session will not have it.
-	 */
-	function persistSettings(ctx: ExtensionCommandContext | undefined, changeMsg: string): void {
-		const { message, level } = saveAndEmitChanged(
-			snapshotSettings(),
-			changeMsg,
-			(event, payload) => pi.events.emit(event, payload),
-			ctx?.cwd,
-		);
-		// `ctx` is absent only on the fleet path between sessions, where
-		// `currentCtx` has been cleared and there is no UI to carry the warning to.
-		// The write still happens.
-		if (level === "warning") ctx?.ui.notify(message, level);
-	}
-
 	function notifyApplied(ctx: ExtensionCommandContext, successMsg: string) {
 		const { message, level } = saveAndEmitChanged(
 			snapshotSettings(),

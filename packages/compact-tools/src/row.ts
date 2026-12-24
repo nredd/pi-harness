@@ -1,6 +1,6 @@
 /**
  * The look of a quiet transcript row, shared with the packages that draw their own tool rows.
- * This is the only module other packages may import, as `@nredd/pi-compact-tools/row`.
+ * Other packages may import it as `@nredd/pi-compact-tools/row`; `./transcript.ts` is the only other such module.
  * It must not import any other module of this package: consumers bundle this file alone.
  * Nothing here reads the escape sequences stock Pi writes: rows are measured and cut through its public width utilities.
  *
@@ -23,6 +23,11 @@ export type RowTone = "live" | "done" | "failed" | "idle";
 /** The one theme call a bullet needs, so any theme with these colors fits. */
 export interface RowInk {
 	fg(color: "muted" | "success" | "error" | "dim", text: string): string;
+}
+
+/** The mark of a failed row that keeps its own wording, so the failure reads without color. */
+export function failureMark(theme: RowInk): string {
+	return theme.fg("error", "\u2717");
 }
 
 /** The status bullet that leads a quiet row. It is the only colored cell of one. */

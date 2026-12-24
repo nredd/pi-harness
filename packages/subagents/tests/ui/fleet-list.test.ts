@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentManager } from "../../src/agent-manager.ts";
 import { registerAgents } from "../../src/agent-types.ts";
 import type { Clock } from "../../src/clock.ts";
-import type { AgentConfig, AgentRecord, ViewerMarkdownMode } from "../../src/types.ts";
+import type { AgentConfig, AgentRecord } from "../../src/types.ts";
 import { type AgentActivity, formatTokens, getDisplayName } from "../../src/ui/agent-widget.ts";
 import type { ViewerBackgroundAction } from "../../src/ui/conversation-viewer.ts";
 import {
@@ -15,6 +15,7 @@ import {
 	formatFleetTokens,
 } from "../../src/ui/fleet-list.ts";
 import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION, type FleetJournalEntry } from "../../src/ui/fleet-state.ts";
+import { perfHost } from "../fixtures/perf-fixtures.ts";
 
 // ---- Key sequences (see node_modules/@earendil-works/pi-tui/dist/keys.js) ----
 const DOWN = "\x1b[B";
@@ -133,8 +134,6 @@ function harness(
 	opts: {
 		collapsed?: boolean;
 		tuiMode?: TuiMode;
-		viewerMarkdown?: () => ViewerMarkdownMode;
-		onViewerMarkdown?: (mode: ViewerMarkdownMode) => void;
 		backgroundAction?: (record: AgentRecord, notify: (message: string) => void) => ViewerBackgroundAction;
 		clock?: Clock;
 	} = {},
@@ -193,11 +192,10 @@ function harness(
 
 	const manager = fakeManager(agents);
 	const fleet = new FleetList(
+		perfHost,
 		manager,
 		new Map(),
 		undefined,
-		opts.viewerMarkdown,
-		opts.onViewerMarkdown,
 		undefined,
 		opts.backgroundAction,
 		undefined,
@@ -304,10 +302,9 @@ describe("FleetList detached agents", () => {
 			custom: (() => new Promise(() => {})) as FleetUICtx["custom"],
 		} as FleetUICtx;
 		const fleet = new FleetList(
+			perfHost,
 			fakeManager(own),
 			new Map(),
-			undefined,
-			undefined,
 			undefined,
 			undefined,
 			undefined,
@@ -546,7 +543,7 @@ describe("FleetList navigation", () => {
 		try {
 			const listAgents = vi.fn((): AgentRecord[] => []);
 			const manager = { listAgents, abort: () => true } as unknown as AgentManager;
-			const fleet = new FleetList(manager, new Map());
+			const fleet = new FleetList(perfHost, manager, new Map());
 			fleet.setUICtx({
 				setWidget: () => {},
 				onTerminalInput: () => () => {},
@@ -570,7 +567,7 @@ describe("FleetList navigation", () => {
 			const agents = [makeRecord({ id: "a1" })];
 			const listAgents = vi.fn(() => agents);
 			const manager = { listAgents, abort: () => true } as unknown as AgentManager;
-			const fleet = new FleetList(manager, new Map());
+			const fleet = new FleetList(perfHost, manager, new Map());
 			fleet.setUICtx({
 				setWidget: () => {},
 				onTerminalInput: () => () => {},
@@ -964,24 +961,6 @@ describe("FleetList overlay lifecycle", () => {
 		expect(h.manager.steer).toHaveBeenCalledWith("live", "go left");
 	});
 
-	it("hands the viewer the user's markdown setting, and persists a mode chosen with m", () => {
-		const persisted: ViewerMarkdownMode[] = [];
-		const h = harness([makeRecord({ id: "live", description: "the one" })], {
-			viewerMarkdown: () => "all",
-			onViewerMarkdown: (mode) => persisted.push(mode),
-		});
-		h.press(DOWN); // activate (main)
-		h.press(DOWN); // → the agent
-		h.press(ENTER); // open the conversation viewer
-
-		h.overlayComponent()!.handleInput("m");
-
-		// "all" → "off" proves the cycle started from the *setting*; the viewer's own
-		// fallback would have started at "assistant" and landed on "all". A recorded
-		// value at all proves the persist hook is wired, as it is from /agents.
-		expect(persisted).toEqual(["off"]);
-	});
-
 	it("does NOT auto-close when the viewed agent finishes (final output stays readable)", () => {
 		const agents = [makeRecord({ id: "live", description: "the one" })];
 		const h = harness(agents);
@@ -1158,7 +1137,7 @@ describe("FleetList re-registration after core disposes it", () => {
 			notify: () => {},
 			custom: (() => new Promise(() => {})) as FleetUICtx["custom"],
 		};
-		const fleet = new FleetList(fakeManager([makeRecord()]), new Map());
+		const fleet = new FleetList(perfHost, fakeManager([makeRecord()]), new Map());
 		fleet.setUICtx(ui);
 		fleet.update();
 		return { fleet, registered };
@@ -1207,7 +1186,7 @@ describe("FleetList cost display", () => {
 
 	function row(showCost: boolean, cost: number, activity?: Map<string, AgentActivity>): string {
 		const record = makeRecord({ lifetimeUsage: { input: 13100, output: 0, cacheWrite: 0, cost } });
-		const fleet = new FleetList(fakeManager([record]), activity ?? new Map(), () => showCost);
+		const fleet = new FleetList(perfHost, fakeManager([record]), activity ?? new Map(), () => showCost);
 		let factory: WidgetFactory | undefined;
 		const ui: FleetUICtx = {
 			setWidget: (_k, c) => {
@@ -1271,10 +1250,9 @@ describe("FleetList model and activity", () => {
 
 	function row(record: AgentRecord, showModel: boolean, activity?: Map<string, AgentActivity>): string {
 		const fleet = new FleetList(
+			perfHost,
 			fakeManager([record]),
 			activity ?? new Map(),
-			undefined,
-			undefined,
 			undefined,
 			undefined,
 			undefined,
@@ -1355,11 +1333,10 @@ describe("FleetList model and activity", () => {
 			],
 		]);
 		const fleet = new FleetList(
+			perfHost,
 			fakeManager(agents),
 			activity,
 			() => true,
-			undefined,
-			undefined,
 			undefined,
 			undefined,
 			() => true,
@@ -1620,11 +1597,10 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 			setTimeout: () => ({ cancel() {}, unref() {} }),
 		};
 		const fleet = new FleetList(
+			perfHost,
 			fakeManager(agents),
 			activity,
 			() => extra.showCost ?? false,
-			undefined,
-			undefined,
 			undefined,
 			undefined,
 			() => showModel,

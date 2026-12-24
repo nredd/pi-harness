@@ -1,3 +1,5 @@
+import { parseVerifiedNodeIdentity, type VerifiedNodeIdentity } from "./node-identity.ts";
+
 export interface OutlineRect {
 	x: number;
 	y: number;
@@ -24,6 +26,11 @@ export interface OutlineScrollExtent {
 export interface OutlineNode {
 	ref: string;
 	wireRef?: string;
+	/**
+	 * Optional backend-attested cross-look native identity (`#1924`, `#1906`).
+	 * Omitted by current macOS, Linux, and Windows native bridges; never synthesized from `@e`, `wireRef`, or labels.
+	 */
+	nodeIdentity?: VerifiedNodeIdentity;
 	role: string;
 	subrole: string;
 	identifier: string;
@@ -38,11 +45,21 @@ export interface OutlineNode {
 	canIncrement: boolean;
 	canDecrement: boolean;
 	isTextInput: boolean;
+	/** Set when the native helper marks this node protected (Windows UIA `IsPassword` or fail-closed fallback). */
+	isPassword?: boolean;
 	rect?: OutlineRect;
 	focused: boolean;
 	offscreen: boolean;
 	pictureOnly: boolean;
 	truncated: boolean;
+	/**
+	 * Set when a backend explicitly attests that this node's own fields were read cleanly and only its
+	 * children/descendants are unread (`childrenUnread: true` with `truncated: false`, or with `truncated`
+	 * omitted only on backends that do not set `unmarkedNodesUnread`; Linux sets `unmarkedNodesUnread: true`,
+	 * so omitted `truncated` fails closed there). Always implies `truncated: true` so other unread checks
+	 * remain fail-closed. Omitted by current macOS, Linux, and Windows native bridges.
+	 */
+	childrenUnread?: true;
 	scrollExtent?: OutlineScrollExtent;
 	text: OutlineText[];
 	/**
@@ -65,6 +82,12 @@ export interface Outline {
 	 * to another element under the same `stateId`; absent, the highest ref in `nodes` counts (#1349).
 	 */
 	refHighWater?: number;
+	/**
+	 * Nodes whose OCR `text` boxes or `pictureOnly` titles were stripped/redacted by `dropTextOverProtected`
+	 * when parsing this look (whether caused by an unread node, a protected node, or `unknownRegion`). Not
+	 * serialized; keeps `absenceUnproven` from corroborating `text`/`value` absence after redaction in scope.
+	 */
+	textRedactedNodes?: ReadonlySet<OutlineNode>;
 }
 
 export interface LookImage {
@@ -161,7 +184,7 @@ export const INCIDENTAL_ACTIONS = new Set(["AXShowMenu", "AXScrollToVisible"]);
 
 const DEFAULT_BUDGET = { maxDepth: 2, maxNodes: 150 };
 
-/** Name the Linux helper substitutes for a protected or unclassified node (`PROTECTED_LABEL` in `atspi.rs`). */
+/** Name native helpers substitute for a protected or unclassified node (`atspi.rs` on Linux, `main.rs` on Windows). */
 export const PROTECTED_LABEL = "[protected]";
 
 /** Placeholder for text retained from an earlier look whose node is no longer confirmed readable. */
@@ -174,9 +197,12 @@ const PROTECTED_ROLES = new Set(["axsecuretextfield", "password text", "unknown"
  * Whether `node`'s current classification forbids echoing text it carried earlier. Fails closed: a node with no
  * role, or one the helper could not classify, counts as protected.
  */
-export function isProtectedNode(node: Pick<OutlineNode, "role" | "subrole" | "title" | "description">): boolean {
+export function isProtectedNode(
+	node: Pick<OutlineNode, "role" | "subrole" | "title" | "description" | "isPassword">,
+): boolean {
 	// `restoreOutline` normalizes untrusted JSON, so both fields are always strings here.
 	return (
+		node.isPassword === true ||
 		PROTECTED_ROLES.has(node.role.trim().toLowerCase()) ||
 		node.subrole.trim().toLowerCase() === "axsecuretextfield" ||
 		node.title === PROTECTED_LABEL ||
@@ -212,6 +238,8 @@ function redactRetained(node: OutlineNode): void {
 	node.value = "";
 	node.text = [];
 	node.unconfirmed = true;
+	delete node.nodeIdentity;
+	delete node.childrenUnread;
 }
 
 /** Whether a cached query may echo `node`'s text: it is readable and no scoped graft redacted it. */
@@ -276,8 +304,9 @@ function redactPicture(node: OutlineNode): void {
  * `legacy` (an outline stored before `OUTLINE_FORMAT_VERSION`, whose rects may have invented origins) treats every
  * region as unknown, so any unreadable node drops all of it. Mutates the tree.
  */
-function dropTextOverProtected(root: OutlineNode, legacy = false): void {
+function dropTextOverProtected(root: OutlineNode, legacy = false): Set<OutlineNode> {
 	const nodes = collectNodes(root);
+	const redacted = new Set<OutlineNode>();
 	const regions: Array<{ node: OutlineNode; rect: OutlineRect }> = [];
 	let unknownRegion = false;
 	const addRegion = (node: OutlineNode): void => {
@@ -285,7 +314,7 @@ function dropTextOverProtected(root: OutlineNode, legacy = false): void {
 		else unknownRegion = true;
 	};
 	for (const node of nodes) if (coversUnreadablePixels(node)) addRegion(node);
-	if (!regions.length && !unknownRegion) return;
+	if (!regions.length && !unknownRegion) return redacted;
 	if (legacy) unknownRegion = true;
 
 	const mustDropBox = (owner: OutlineNode, text: OutlineText): boolean => {
@@ -306,14 +335,24 @@ function dropTextOverProtected(root: OutlineNode, legacy = false): void {
 		for (const picture of pictures) {
 			if (isConfirmedReadable(picture) && (!hasArea(picture.rect) || overlaps(region.rect, picture.rect))) {
 				redactPicture(picture);
+				redacted.add(picture);
 				addRegion(picture);
 			}
 		}
 	}
 	// Redacting twice is harmless, so pictures the closure already redacted need no check.
-	if (unknownRegion) for (const picture of pictures) redactPicture(picture);
-	for (const node of nodes)
-		if (isConfirmedReadable(node)) node.text = node.text.filter((text) => !mustDropBox(node, text));
+	if (unknownRegion)
+		for (const picture of pictures) {
+			redactPicture(picture);
+			redacted.add(picture);
+		}
+	for (const node of nodes) {
+		if (!isConfirmedReadable(node)) continue;
+		const filtered = node.text.filter((text) => !mustDropBox(node, text));
+		if (filtered.length < node.text.length) redacted.add(node);
+		node.text = filtered;
+	}
+	return redacted;
 }
 
 /**
@@ -399,9 +438,10 @@ function parseText(raw: unknown, ownValueOf?: string): OutlineText[] {
 /** How a backend's look payload is read. */
 export interface ParseLookOptions {
 	/**
-	 * Read a node without a boolean `truncated` marker as unread. Set only for a backend whose helper
-	 * always emits the marker and can return partial trees (Linux AT-SPI2), so an omitted marker is
-	 * unknown completeness, not proof the node was fully read.
+	 * Read a node with an omitted (`undefined`) `truncated` marker as unread. Set only for a backend whose
+	 * helper always emits `truncated` and can return partial trees (Linux AT-SPI2), so an omitted marker is
+	 * unknown completeness, not proof the node was fully read. Present non-boolean `truncated` or
+	 * `childrenUnread` values fail closed as unread on every backend.
 	 */
 	unmarkedNodesUnread?: boolean;
 	/**
@@ -414,9 +454,18 @@ export interface ParseLookOptions {
 function parseNode(raw: unknown, options: ParseLookOptions, parent?: OutlineNode): OutlineNode {
 	const record = isRecord(raw) ? raw : {};
 	const wireRef = wireString(record.ref) || undefined;
+	const nodeIdentity = parseVerifiedNodeIdentity(record.nodeIdentity);
+	const childrenUnreadMalformed = record.childrenUnread !== undefined && typeof record.childrenUnread !== "boolean";
+	const ownOrUnknownTruncated =
+		childrenUnreadMalformed ||
+		(typeof record.truncated === "boolean"
+			? record.truncated
+			: record.truncated !== undefined || Boolean(options.unmarkedNodesUnread));
+	const childrenUnread = record.childrenUnread === true && !ownOrUnknownTruncated;
 	const node: OutlineNode = {
 		ref: "",
 		wireRef,
+		...(nodeIdentity ? { nodeIdentity } : {}),
 		role: wireString(record.role),
 		subrole: wireString(record.subrole),
 		identifier: wireString(record.identifier),
@@ -433,12 +482,13 @@ function parseNode(raw: unknown, options: ParseLookOptions, parent?: OutlineNode
 		canIncrement: toBoolean(record.canIncrement),
 		canDecrement: toBoolean(record.canDecrement),
 		isTextInput: toBoolean(record.isTextInput),
+		...(record.isPassword === true ? { isPassword: true } : {}),
 		rect: readRect(record.rect),
 		focused: toBoolean(record.focused),
 		offscreen: toBoolean(record.offscreen),
 		pictureOnly: toBoolean(record.pictureOnly),
-		truncated:
-			options.unmarkedNodesUnread && typeof record.truncated !== "boolean" ? true : toBoolean(record.truncated),
+		truncated: ownOrUnknownTruncated || childrenUnread,
+		...(childrenUnread ? { childrenUnread: true as const } : {}),
 		scrollExtent: isRecord(record.scrollExtent)
 			? {
 					seen: Math.max(0, Math.trunc(toNumber(record.scrollExtent.seen))),
@@ -462,8 +512,9 @@ export function parseLookResponse(raw: unknown, options: ParseLookOptions = {}):
 	const window = isRecord(record.window) ? record.window : {};
 	const metadata = isRecord(window.metadata) ? window.metadata : undefined;
 	const root = parseNode(record.outline, options);
-	dropTextOverProtected(root);
+	const textRedactedNodes = dropTextOverProtected(root);
 	const outline = buildOutline(wireString(record.lookId), root);
+	if (textRedactedNodes.size > 0) outline.textRedactedNodes = textRedactedNodes;
 	const readText = isRecord(record.readText) ? record.readText : undefined;
 	const requestedReadText =
 		readText?.requested === "auto" || readText?.requested === "always" || readText?.requested === "never"
@@ -967,6 +1018,14 @@ function normalizeRestored(raw: SerializedOutlineNode, parent?: OutlineNode): Ou
 		parent,
 	};
 	if (!node.rect) delete node.rect;
+	if (record.isPassword === true) node.isPassword = true;
+	else delete node.isPassword;
+	const nodeIdentity = parseVerifiedNodeIdentity(record.nodeIdentity);
+	if (nodeIdentity) node.nodeIdentity = nodeIdentity;
+	else delete node.nodeIdentity;
+	const rawChildrenUnread: unknown = record.childrenUnread;
+	if (rawChildrenUnread !== undefined && rawChildrenUnread !== false) node.truncated = true;
+	delete node.childrenUnread;
 	if (record.unconfirmed === true) redactRetained(node);
 	else delete node.unconfirmed;
 	return node;
@@ -1012,6 +1071,9 @@ function rebuildIndexes(outline: Outline): void {
 
 function copyNodeFields(target: OutlineNode, source: OutlineNode, preserveWireRef: boolean): void {
 	if (!preserveWireRef) target.wireRef = source.wireRef;
+	const nodeIdentity = parseVerifiedNodeIdentity(source.nodeIdentity);
+	if (nodeIdentity) target.nodeIdentity = nodeIdentity;
+	else delete target.nodeIdentity;
 	target.role = source.role;
 	target.subrole = source.subrole;
 	target.identifier = source.identifier;
@@ -1026,12 +1088,20 @@ function copyNodeFields(target: OutlineNode, source: OutlineNode, preserveWireRe
 	target.canIncrement = source.canIncrement;
 	target.canDecrement = source.canDecrement;
 	target.isTextInput = source.isTextInput;
+	if (source.isPassword) target.isPassword = true;
+	else delete target.isPassword;
 	target.rect = source.rect;
 	target.focused = source.focused;
 	target.offscreen = source.offscreen;
 	target.pictureOnly = source.pictureOnly;
 	// A scoped look that still could not read the subtree leaves the node unread.
 	target.truncated = source.truncated;
+	if (source.childrenUnread === true) {
+		target.childrenUnread = true;
+		target.truncated = true;
+	} else {
+		delete target.childrenUnread;
+	}
 	target.scrollExtent = source.scrollExtent ? { ...source.scrollExtent } : undefined;
 	target.text = source.text.map((text) => ({ ...text, rect: text.rect ? { ...text.rect } : undefined }));
 	// The source is a fresh look, so its classification is current.

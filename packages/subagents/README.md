@@ -41,7 +41,7 @@ Or load directly for development:
 pi -e ./src/index.ts
 ```
 
-Requires pi **1.1.0 or newer**: pi 0.86 and 0.87 moved the system prompt and conversation history into the session transcript, and the `@handle` conversation clone and the agent transcript files are built on that model. The `peerDependencies` range declares it, so npm flags an older pi at install time. Transcript streaming uses stock Pi's `message_end` when it arrives before the first `turn_end` (or a `compaction_start` with unflushed messages) in a run, preserving successful retries after omitted failed turns. When a run settles before mode selection it uses the legacy cursor writer for that run and can omit successful retry turns; set `PI_SUBAGENTS_DEBUG=1` to emit a diagnostic for this fallback. Recorded mode omits extension custom messages; the legacy cursor can include post-prompt custom payloads under a `toolResult` label even though they are not tool results.
+Requires pi **1.10.0 or newer**: the conversation viewer paints with the row components and tool renderer resolution of that release, the ones the shared transcript painter in `@nredd/pi-compact-tools` is built on. The `@handle` conversation clone and the agent transcript files also rely on the session transcript holding the system prompt and history (pi 0.86 and 0.87). The `peerDependencies` range declares it, so npm flags an older pi at install time. Transcript streaming uses stock Pi's `message_end` when it arrives before the first `turn_end` (or a `compaction_start` with unflushed messages) in a run, preserving successful retries after omitted failed turns. When a run settles before mode selection it uses the legacy cursor writer for that run and can omit successful retry turns; set `PI_SUBAGENTS_DEBUG=1` to emit a diagnostic for this fallback. Recorded mode omits extension custom messages; the legacy cursor can include post-prompt custom payloads under a `toolResult` label even though they are not tool results.
 
 ### In-process factory, clock and home
 
@@ -236,7 +236,7 @@ Stock Pi renders the call and result separately. The `Agent` renderer shares sta
   ◐ Plan @planner  design the cache · wrapped up (turn limit) · 3m02s
 ```
 
-Collapsed, a running or settled row is a quiet line like collapsed tool activity: no background, the same two-column indent (given back below 32 columns) and status bullet, muted words and dim details. The bullet is `○` while the agent runs or is queued, a green `●` once it is done, a red `●` for a dispatch refused before anything started (an unknown type, a `schedule` that cannot be registered), and a dim `●` when it was stopped or a replayed launch has no known outcome. A dispatch refused that way is a normal tool result, not an error result, whose `details` are `{ rejected: true }`; a saved session carries that marker, which is what draws the quiet row with the red bullet on replay. An agent that wrapped up at its turn limit leads with its mark from the [status table](#graceful-max-turns) in place of a bullet, so it never reads as a clean finish. The lead carries the state, so a quiet row has no `Interacted with` and no `✓`/`✗` icon, and a refused dispatch has no status or timer after its description. The agent name is the one accent: a configured agent color is drawn as colored text there, and stays a badge on tinted rows, in FleetView and in the widget. A row is not quiet when the call failed or was blocked, or when its agent ended in `error` or was aborted at its turn limit, whether or not the host flagged the tool result as an error: it keeps the error block at the padding column, with `✗` and the status text in the error color. An expanded row keeps its shaded card. Both read `▸`/`▾ Interacted with … · ✓ done`; export snapshots are unchanged.
+Collapsed, a running or settled row is a quiet line like collapsed tool activity: no background, the same two-column indent (given back below 32 columns) and status bullet, muted words and dim details. The bullet is `○` while the agent runs or is queued, a green `●` once it is done, a red `●` for a dispatch refused before anything started (an unknown type, a `schedule` that cannot be registered), and a dim `●` when it was stopped or a replayed launch has no known outcome. A dispatch refused that way is a normal tool result, not an error result, whose `details` are `{ rejected: true }`; a saved session carries that marker, which is what draws the quiet row with the red bullet on replay. An agent that wrapped up at its turn limit leads with its mark from the [status table](#graceful-max-turns) in place of a bullet, so it never reads as a clean finish. The lead carries the state, so a quiet row has no `Interacted with` and no `✓`/`✗` icon, and a refused dispatch has no status or timer after its description. The agent name is the one accent: a configured agent color is drawn as colored text there, and stays a badge on tinted rows, in FleetView and in the widget. A row is not quiet when the call failed or was blocked, or when its agent ended in `error` or was aborted at its turn limit, whether or not the host flagged the tool result as an error: it keeps its own `▸ Interacted with …` wording, with no background, at the quiet indent, and `✗` and the status text in the error color. A blocked or failed call has no run status, so it leads with a red `✗` in place of `▸` and shows its reason below in the error color. An expanded row keeps its shaded card, which reads `▾ Interacted with …`; export snapshots are unchanged.
 
 The status, elapsed time and tokens are read from the agent record on every render (and the host is asked to repaint once a second while it runs), so the row keeps moving after a background launch instead of freezing on `Running in background`. Expanded, the row shows the prompt, the model and thinking tags (`↳ opus 4.6 · thinking: high`), the transcript link, then the result.
 
@@ -306,17 +306,17 @@ If the agent finishes while you type, or refuses the message when you send it, t
 
 In pi's `/settings → TUI mode → fullscreen`, the observer supports:
 
-- Mouse-wheel scrolling. Scrolling up pauses automatic following; reaching the bottom resumes it.
+- Mouse-wheel scrolling. Scrolling up pauses automatic following; reaching the bottom resumes it. A paused viewer keeps its scroll offset, so text can shift when a row above it changes height, as in the main chat.
 - A single-column scrollbar using pi's `│` track, `┃` thumb, and theme colors. The thumb becomes `█` while hovered or dragged. Track clicks page; holding and moving also drags.
 - pi's `/settings → Fullscreen scrollbar` preference applies to the observer: `auto` appears on scrolling or hovering and hides after one second of inactivity; `always` reserves a column and stays visible even when the conversation fits; `hidden` removes the rail and its mouse target. The observer reads the main session's settings when opened, without changing them.
-- Clickable footer controls for steering, stopping, Markdown mode, and closing. Stopping still takes two presses, as with `x`.
+- Clickable footer controls for steering, stopping, and closing. Stopping still takes two presses, as with `x`.
 - The conversation footer drops the line count and long navigation hints as the window narrows. Escape and any pending stop confirmation take priority: `x again to STOP` shortens to `x again` once it no longer fits beside `Esc`, and stays clickable down to 11 columns of footer.
 - Keyboard navigation and steering as before. Mouse scrolling also works while composing a steering message.
 - The bottom divider stays pinned above the footer (and steering composer when open). While scrolled away, a centered `[ ↓ N new messages · Ctrl+End ]` indicator within the divider counts new conversation messages, not streaming updates. Before any arrive, it reads `[ ↓ Jump to latest message · Ctrl+End ]`. Click it or press `Ctrl+End` to resume following and clear the count, without losing an open steering draft.
 
 Observer mouse events are consumed, including at scroll limits, so they do not scroll, select, or click the main view underneath. Closing restores focus without editing the main prompt. The main conversation can still advance as its agent runs.
 
-This is an initial implementation. Mouse text selection, copy-on-select, link activation, and switching agents without leaving the observer are not implemented. pi's global shortcuts remain host-owned: its fullscreen search searches the main transcript, not the observer. The scrollbar, jump indicator, and mouse controls apply only to fullscreen mode; regular mode retains the original viewer.
+This is an initial implementation. Mouse text selection, copy-on-select, link activation, hover, and switching agents without leaving the observer are not implemented. pi's global shortcuts remain host-owned: its fullscreen search searches the main transcript, not the observer. The scrollbar, jump indicator, and mouse controls apply only to fullscreen mode; regular mode keeps the floating box.
 
 ### Live activity
 
@@ -335,6 +335,12 @@ Tools running take precedence (`reading…`, `running command…`). Activity is 
 ### Conversation viewer input
 
 The fullscreen observer uses pi's wheel delta, draggable scrollbar and clickable footer controls (see above). Regular mode keeps the centered floating box and keyboard controls. Both stream the reply being written before it lands in the transcript, and repaint once a second while the agent runs so activity timers count.
+
+The conversation is painted as the main chat paints it: the same message and tool rows, the agent's own extension renderers, and compact-tools' grouped rows when this session has it. The painter is built into this package.
+
+- Rows start collapsed. `ctrl+o` (your `app.tools.expand` binding) expands and collapses the rows of this viewer only, also while you compose. In fullscreen a click expands or collapses the row under the pointer.
+- Images are not drawn. The other [known differences from the main transcript](../compact-tools/README.md#transcript-painter) apply too.
+- An isolated agent loads no extensions, so its own extension renderers are absent; its rows are still grouped like the rest.
 
 ### Agent mentions
 
@@ -900,7 +906,7 @@ Create new agent                            ← manual wizard or AI-generated
 Settings                                    ← max concurrency (background + foreground), max turns, grace turns, join mode
 ```
 
-- **Running agents** — select one to open its live conversation viewer. While it's still running, press `Enter` to open the steering composer, then `Enter` again to send a message that redirects the agent (same mechanism as the `steer_subagent` tool; `Esc` or an empty submit returns). On a live foreground run, press `b` to hand the same session and in-flight work to the background without stopping or restarting it — the blocked `Agent` call returns the agent ID and the run notifies on completion like any background agent. Press `x` (then `x` again to confirm) to stop/abort it — including **background** agents, which a global Esc can't unambiguously target (Esc still stops a blocking foreground `Agent` call, but no longer reaches one that has been handed off — `x` here does). A stopped agent reports its partial output flagged as incomplete, not as a completion. `m` cycles how much of the transcript renders as Markdown — see [Viewer markdown](#persistent-settings).
+- **Running agents** — select one to open its live conversation viewer. While it's still running, press `Enter` to open the steering composer, then `Enter` again to send a message that redirects the agent (same mechanism as the `steer_subagent` tool; `Esc` or an empty submit returns). On a live foreground run, press `b` to hand the same session and in-flight work to the background without stopping or restarting it — the blocked `Agent` call returns the agent ID and the run notifies on completion like any background agent. Press `x` (then `x` again to confirm) to stop/abort it — including **background** agents, which a global Esc can't unambiguously target (Esc still stops a blocking foreground `Agent` call, but no longer reaches one that has been handed off — `x` here does). A stopped agent reports its partial output flagged as incomplete, not as a completion.
 - **Stop all running** — after a confirmation, stops every running or queued top-level agent, background survivor of a session switch, and workflow run (with its agents), the same as the FleetView stop-all chord. A scheduled job that has not fired yet is not running and is left alone.
 - **Agent types** — unified list with source indicators: `•` (project), `◦` (global), `▪` ([package](#shipping-subagents-in-a-pi-package)), `✕` (disabled), explained by a legend naming only the badges actually on screen. Each row shows the agent's model, and the highlighted agent's full description appears below the list — prefixed with the declaring package's name for a `▪` agent, since the badge alone doesn't say *which* package. The model column names the winning configuration source and outcome, including the selected identity when it differs. It shows `(unavailable, fallback: inherit)` only for actual parent fallback, and `(error; no dispatch)` when selection refuses under the configured policy. Every detail menu offers **Explain model**, a read-only configuration preview showing precedence, shadowed defaults, exact tier binding and failure policies. Select an agent to manage it:
   - **Default agents** (no override): Eject (export as `.md`), Disable
@@ -1203,7 +1209,7 @@ When on, each subagent spawn's effective model is validated against pi's own `en
 
 ## Persistent Settings
 
-Runtime tuning values set via `/agents` → Settings (max concurrency, max foreground concurrency, default max turns, grace turns, nested depth, notice result chars, fallback agent, default join mode, scheduling on/off, scope models on/off, disable defaults on/off, package agents on/off, package workflows on/off, agent mentions on/off, output transcript on/off, tool description full/compact/custom, widget all/background/off, usage reporting on/off, cost display on/off, model display on/off, viewer markdown off/assistant/all) persist across pi restarts. Two files, merged on load:
+Runtime tuning values set via `/agents` → Settings (max concurrency, max foreground concurrency, default max turns, grace turns, nested depth, notice result chars, fallback agent, default join mode, scheduling on/off, scope models on/off, disable defaults on/off, package agents on/off, package workflows on/off, agent mentions on/off, output transcript on/off, tool description full/compact/custom, widget all/background/off, usage reporting on/off, cost display on/off, model display on/off) persist across pi restarts. Two files, merged on load:
 
 - **Global:** `~/.pi/agent/subagents.json` -- your machine-wide defaults. Edit by hand, except that [`/agents apply-tiers`](#model-tiers) can add `modelTiers` after confirmation.
 - **Project:** `<cwd>/.pi/subagents.json` -- per-project overrides. `/agents -> Settings` writes only this file.
@@ -1264,20 +1270,6 @@ Both places report what the run *actually* used, read back from the child sessio
 ```
 
 Toggle via `/agents → Settings → Show model`; applied live.
-
-**Viewer markdown** (`viewerMarkdown`, default `"assistant"`): how much of the [conversation viewer](#ui)'s transcript is rendered as Markdown rather than shown verbatim.
-
-```text
-off        every line literal, as before this setting existed
-assistant  assistant text rendered; tool results verbatim and dim   (default)
-all        tool results rendered too
-```
-
-Scoped rather than all-or-nothing because the two kinds of content have different contracts. Assistant text *is* Markdown — the model writes it that way, and the viewer was the only surface showing its source. A tool result is whatever bytes the tool produced, and a Markdown pass over one rewrites things that occur constantly in real output: `# section` in a shell script loses its `#`, a `---` line is swallowed as a setext heading, indented output is re-fenced, and `| a | b |` is redrawn as a box-drawing table. Each of those reads as the *tool* having misbehaved, which is why `all` is opt-in.
-
-Two rewrites are suppressed outright rather than left to the mode, because they change *data* rather than layout: ordered-list markers keep their source numbering (`3) 7) 9)` stays, instead of being renumbered `3. 4. 5.`) and backslash escapes are not normalised.
-
-Turn `all` on for tools that genuinely emit Markdown, and off again for a diff or a log. `m` in the viewer cycles the three and persists the choice, so the key and this setting are the same value — the footer shows which is in force as `m raw` / `m md` / `m md+`. Code fences are syntax-highlighted using pi's own Markdown theme — which is also why fenced code is the one part of a result *not* dimmed under `all`; result prose still is, so the transcript keeps its hierarchy. Applied live; also settable from `/agents → Settings → Viewer markdown`.
 
 **Workflows** (`workflowsEnabled`, default `true`): the master switch for scripted workflows. Toggle it via `/agents → Settings → Workflows`, or set it in `subagents.json`. Off, the `SubagentWorkflow` tool is never registered — the model is not told the feature exists and cannot call it, so it costs no tool-spec context — the `/agents → Workflows` entry is hidden, and `--subagents-workflow-file` refuses with a pointer to the setting rather than doing nothing. Read at extension load, so it applies on the next pi session; runs already in flight are left alone.
 
@@ -1570,7 +1562,7 @@ This is useful for creating agents that inherit extension tools but should not h
 
 ## Architecture
 
-Pi loads the generated `dist/index.ts` bundle. Edit `src/` and run `npm run build` in this package. The package check and npm prepack rebuild it. The bundle includes the quiet row look from `@nredd/pi-compact-tools/row`, an exact workspace development dependency, so the archive loads without that workspace. Rebuild after changing `packages/compact-tools/src/row.ts`.
+Pi loads the generated `dist/index.ts` bundle. Edit `src/` and run `npm run build` in this package. The package check and npm prepack rebuild it. The bundle includes the [quiet row look](../compact-tools/README.md#shared-row-look) from `@nredd/pi-compact-tools/row` and the conversation viewer's transcript painter from `@nredd/pi-compact-tools/transcript`. `compact-tools` is an exact workspace development dependency, so the archive loads without that workspace. Rebuild after changing either one, or anything they import from `packages/compact-tools/src/`.
 
 ```
 examples/
@@ -1659,7 +1651,7 @@ src/
     fleet-list.ts         # FleetView: one-line summary/disclosure and navigable list below the editor
     fleet-state.ts        # Versioned journal checkpoints, bounded failure details and exact overflow counters
     conversation-viewer.ts # Live conversation overlay for viewing agent sessions
-    viewer-keys.ts        # Viewer scroll keys resolved through user keybindings
+    viewer-keys.ts        # Viewer scroll and expand keys resolved through user keybindings
     agent-mention.ts      # `@` roster (running, resumable, and startable agents) + popup rows
     schedule-menu.ts      # /agents → Scheduled jobs submenu
     select-item.ts        # Collision-safe ctx.ui.select wrapper (numbered rows)

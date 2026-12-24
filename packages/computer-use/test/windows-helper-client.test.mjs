@@ -27,7 +27,7 @@ afterEach(() => {
 async function clientFor(handlers) {
 	const engine = createHelperEngine({
 		profile: "envelope",
-		protocolVersion: 6,
+		protocolVersion: 7,
 		handlers,
 		platform: "Windows",
 		diagnostics: { capabilities: ["fail-closed-live-target-v1", "effect-time-blocklist-v1"] },
@@ -219,7 +219,7 @@ describe("Windows helper post-write cancellation (#750)", () => {
 		assert.equal(client.pending.size, 1);
 		assert.equal(getEventListeners(other.signal, "abort").length, 1);
 		children[0].stdout.write(
-			`${JSON.stringify({ protocolVersion: 6, id: engine.requests[1].id, ok: true, result: "B" })}\n`,
+			`${JSON.stringify({ protocolVersion: 7, id: engine.requests[1].id, ok: true, result: "B" })}\n`,
 		);
 		assert.equal(await pending, "B");
 		assert.equal(getEventListeners(other.signal, "abort").length, 0);
@@ -243,7 +243,7 @@ describe("Windows helper post-write cancellation (#750)", () => {
 		assert.equal(lost.code, "reply_lost");
 		const next = client.command("next", {}, { signal: new AbortController().signal });
 		children[0].stdout.write(
-			`${JSON.stringify({ protocolVersion: 6, id: engine.requests[0].id, ok: true, result: "late" })}\n`,
+			`${JSON.stringify({ protocolVersion: 7, id: engine.requests[0].id, ok: true, result: "late" })}\n`,
 		);
 		assert.equal(await next, "next");
 		assert.equal(client.pending.size, 0);

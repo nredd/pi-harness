@@ -7,6 +7,7 @@ References:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -16,6 +17,12 @@ from pathlib import Path
 
 LOGGER = logging.getLogger(__name__)
 METRICS = ("lines", "functions", "branches", "statements")
+LLVM_COV_TOOL_RE = re.compile(r"cargo-llvm-cov \d+\.\d+\.\d+")
+NATIVE_REPORTS = {
+    "linux-x64": {"native-linux"},
+    "linux-arm64": set(),
+    "macos-arm64": {"swift"},
+}
 SOURCE_TYPES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}
 PACKAGE_PYTHON = {
     "computer-use": (
@@ -148,12 +155,65 @@ def python_report(path: Path, expected: set[str]) -> int:
     return lines
 
 
+def rust_hashes(crate_root: Path) -> dict[str, str]:
+    """Hash every native crate input matching rust-coverage.mjs collectSourceHashes."""
+    inputs: list[Path] = []
+    for name in ("Cargo.toml", "Cargo.lock"):
+        entry = crate_root / name
+        if entry.is_symlink() or not entry.is_file():
+            raise ValueError(f"Unsupported native source input: {name}")
+        inputs.append(entry)
+    for subdir in ("src", "tests"):
+        root = crate_root / subdir
+        if root.is_symlink() or not root.is_dir():
+            raise ValueError(f"Unsupported native source input: {subdir}")
+        for entry in root.rglob("*"):
+            if entry.is_symlink() or not (entry.is_dir() or entry.is_file()):
+                raise ValueError(
+                    f"Unsupported native source input: {entry.relative_to(crate_root).as_posix()}"
+                )
+            if entry.is_file():
+                inputs.append(entry)
+    pairs = {
+        path.relative_to(crate_root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in inputs
+    }
+    return dict(sorted(pairs.items()))
+
+
+def validate_linux_rust_metadata(path: Path, crate_root: Path) -> None:
+    """Reject stale or mismatched Linux Rust metadata before reading coverage totals."""
+    metadata = json.loads((path / "native-linux/metadata.json").read_text())
+    tool = metadata.get("tool") if isinstance(metadata, dict) else None
+    if (
+        not isinstance(metadata, dict)
+        or metadata.get("crate") != "linux"
+        or metadata.get("platform") != "linux"
+        or metadata.get("arch") != "x64"
+        or not isinstance(tool, str)
+        or LLVM_COV_TOOL_RE.fullmatch(tool) is None
+        or metadata.get("sourceHashes") != rust_hashes(crate_root)
+    ):
+        raise ValueError("Stale or invalid Linux Rust coverage metadata")
+
+
 def native(path: Path, target: str) -> str:
     """Report the deferred computer-use native signals separately from the zero-miss gate."""
+    actual_native = {
+        entry.name for entry in path.iterdir() if entry.name.startswith("native-") or entry.name == "swift"
+    }
+    expected_native = NATIVE_REPORTS[target]
+    if actual_native != expected_native:
+        raise ValueError(
+            f"native reports for {target}: missing {sorted(expected_native - actual_native)}, "
+            f"unexpected {sorted(actual_native - expected_native)}"
+        )
     sources: list[tuple[str, int, int]] = []
     if target == "linux-x64":
         language = "Rust"
-        src = Path("packages/computer-use/native/linux/bridge-rs/src")
+        crate_root = Path("packages/computer-use/native/linux/bridge-rs")
+        src = crate_root / "src"
+        validate_linux_rust_metadata(path, crate_root)
         expected = {str(f.relative_to(src)) for f in src.rglob("*.rs")}
         # LLVM omits the crate root while it contains only module declarations and re-exports.
         if all(
@@ -161,7 +221,10 @@ def native(path: Path, target: str) -> str:
             for line in (src / "lib.rs").read_text().splitlines()
         ):
             expected.remove("lib.rs")
-        report = json.loads((path / "native-linux/coverage.json").read_text())["data"][0]
+        data = json.loads((path / "native-linux/coverage.json").read_text())["data"]
+        if not isinstance(data, list) or len(data) != 1:
+            raise ValueError("Invalid Linux Rust coverage export data")
+        report = data[0]
         for row in report["files"]:
             # --disable-default-ignore-filename-regex also emits sysroot and dependency sources.
             if "/linux/bridge-rs/src/" in row["filename"]:
@@ -207,6 +270,11 @@ def account(targets: list[str], identity: str) -> list[str]:
     """Check each package and host independently, then the two shared producers."""
     if not targets or len(set(targets)) != len(targets):
         raise ValueError("Expected a nonempty list of distinct hosts")
+    unsupported = sorted(set(targets) - NATIVE_REPORTS.keys())
+    if unsupported:
+        windows = any(host == "win32" or host.startswith("windows") for host in unsupported)
+        suffix = "; Windows Rust coverage is excluded and WSL2 reports as linux" if windows else ""
+        raise ValueError(f"Unsupported coverage hosts {unsupported}{suffix}")
     packages = sorted(p.parent for p in Path("packages").glob("*/package.json"))
     jobs = {f"reports-{p.name}-{t}-{identity}": (p, t) for p in packages for t in targets}
     scripts = f"reports-scripts-{identity}"

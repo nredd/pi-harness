@@ -180,7 +180,7 @@ export function createHelperEngine({
 		/** Envelope profile only: the name in the protocol-mismatch message ("Windows" or "Linux"). */
 		platform,
 		diagnostics: {
-			...(profile === "envelope" && platform === "Windows" && protocolVersion === 6
+			...(profile === "envelope" && platform === "Windows" && protocolVersion >= 6
 				? { capabilities: ["fail-closed-live-target-v1", "effect-time-blocklist-v1"] }
 				: {}),
 			...diagnostics,

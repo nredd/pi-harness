@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
 	type AgentToolResult,
 	createBashToolDefinition,
@@ -23,8 +25,9 @@ import {
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
+import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { paintRows } from "@nredd/pi-test-lib/terminal";
-import { beforeEach, test } from "vitest";
+import { beforeEach, test, vi } from "vitest";
 import { createDefaultConfig, presetConfig, setConfig } from "../src/config.ts";
 import { activeGroup, memberOf, resetGrouping } from "../src/grouping.ts";
 import extension from "../src/index.ts";
@@ -48,6 +51,7 @@ function makeResolver() {
 		registerCommand(name: string) {
 			calls.push(`registerCommand:${name}`);
 		},
+		events: { on() {}, emit() {} },
 		getFlag() {
 			return undefined;
 		},
@@ -1117,7 +1121,7 @@ test("a failed call detaches from its group and an expanded card keeps its space
 	// Errored grep detaches so the error is surfaced standalone.
 	const readLines = plain(read.render(78));
 	const failedLines = plain(failed.render(78));
-	assert.ok(failed.render(78)[1]?.includes("\x1b[48;"), "a failure keeps its highlighted row");
+	assert.ok(!failed.render(78)[1]?.includes("\x1b[48;"), "a failure has no background block");
 	assert.match(readLines[1] ?? "", /^● Read src\/a\.ts/);
 	assert.match(failedLines[1] ?? "", /^✗ grep "foo"/);
 	assert.match(failedLines[2] ?? "", /^✗ E_REGEX/);
@@ -1193,7 +1197,7 @@ test("one muted line grows from a single call to the current work and settles in
 	assert.match(activity(), /^ {2}● Read 2 files/);
 });
 
-test("only a collapsed compact call that did not fail drops its block", () => {
+test("only a collapsed compact call drops its block", () => {
 	const read = resolveTool("read", () => createReadToolDefinition(cwd));
 	const ok = { content: [{ type: "text", text: "one line" }], details: {} };
 	const tinted = (lines: readonly string[]) => lines.slice(1).map((line) => line.includes("\x1b[48;"));
@@ -1207,8 +1211,11 @@ test("only a collapsed compact call that did not fail drops its block", () => {
 
 	resetGrouping();
 	const failed = renderWith("read", { path: "a.ts" }, ok, { definition: read, error: true });
-	assert.deepEqual(texts(failed), [" ✗ read a.ts", "   ✗ one line"]);
-	assert.deepEqual(tinted(failed), [true, true]);
+	assert.deepEqual(texts(failed), ["   ✗ read a.ts", "     ✗ one line"]);
+	assert.deepEqual(tinted(failed), [false, false]);
+	resetGrouping();
+	const narrow = renderWith("read", { path: "a.ts" }, ok, { definition: read, error: true, width: 30 });
+	assert.deepEqual(texts(narrow), [" ✗ read a.ts", "   ✗ one line"]);
 
 	resetGrouping();
 	assert.ok(tinted(renderWith("read", { path: "a.ts" }, ok, { definition: read, expanded: true })).every(Boolean));
@@ -1220,6 +1227,114 @@ test("only a collapsed compact call that did not fail drops its block", () => {
 	const preview = renderWith("read", { path: "a.ts" }, ok, { definition: resolveTool("read", () => undefined) });
 	assert.deepEqual(texts(preview), [" ▸ read a.ts · 1 line", "   one line"]);
 	assert.deepEqual(tinted(preview), [true, true]);
+});
+
+test("a collapsed failed call has no background through its clipped rows, and reads without color", async () => {
+	const path = `src/${"directory/".repeat(20)}file.ts`;
+	const output = { content: [{ type: "text", text: "word ".repeat(60) }], details: {} };
+	const read = resolveTool("read", () => createReadToolDefinition(cwd));
+	for (const theme of ["dark", "light"] as const) {
+		initTheme(theme, false);
+		for (const width of [40, 80, 140]) {
+			resetGrouping();
+			const options = { definition: read, error: true, width };
+			const rows = renderWith("read", { path }, output, options).slice(1);
+			const [title = "", preview = ""] = rows.map((row) => stripTerminalSequences(row));
+			assert.match(title, /^ {3}✗ read .*… *$/, `${theme} ${width}`);
+			assert.match(preview, /^ {5}✗ word .*… *$/, `${theme} ${width}`);
+			for (const cells of await backgrounds(rows, width)) {
+				assert.deepEqual(
+					cells,
+					cells.map(() => undefined),
+					`${theme} ${width}`,
+				);
+			}
+		}
+	}
+	initTheme("dark", false);
+});
+
+test("the indent of a failed row does not cost it its stats", () => {
+	const bash = resolveTool("bash", () => createBashToolDefinition(cwd));
+	const output = { content: [{ type: "text", text: "boom\n\nCommand exited with code 1" }], details: {} };
+	for (const width of [52, 53]) {
+		resetGrouping();
+		const rows = renderWith("bash", { command: "false" }, output, { definition: bash, error: true, width });
+		assert.match(stripTerminalSequences(rows[1] ?? ""), /^ {3}✗ bash false · exit 1/, `${width}`);
+	}
+});
+
+test("a collapsed failed edit or preview row has no background either, whatever its density", async () => {
+	const output = { content: [{ type: "text", text: "Could not find the exact text in a.ts." }], details: {} };
+	const args = { path: "a.ts", edits: [{ oldText: "a", newText: "b" }] };
+	const preview = createDefaultConfig();
+	preview.tools.read = { mode: "preview" };
+	for (const theme of ["dark", "light"] as const) {
+		initTheme(theme, false);
+		for (const width of [40, 80, 140]) {
+			for (const [name, config, definition] of [
+				["edit", createDefaultConfig(), createEditToolDefinition(cwd)],
+				["read", preview, createReadToolDefinition(cwd)],
+			] as const) {
+				setConfig(config);
+				resetGrouping();
+				const options = { definition: resolveTool(name, () => definition), error: true, width };
+				const rows = renderWith(name, args, output, options).slice(1);
+				const label = `${name} ${theme} ${width}`;
+				assert.equal(rows.length, 2, label);
+				assert.match(stripTerminalSequences(rows[0] ?? ""), new RegExp(`^ {3}✗ ${name} a\\.ts`), label);
+				assert.match(stripTerminalSequences(rows[1] ?? ""), /^ {5}✗ Could not find/, label);
+				for (const cells of await backgrounds(rows, width)) {
+					assert.deepEqual(
+						cells,
+						cells.map(() => undefined),
+						label,
+					);
+				}
+			}
+		}
+	}
+	initTheme("dark", false);
+});
+
+test("an edit that fails after showing its pending diff leaves neither the block nor the diff", async () => {
+	const scratch = makeOwnedTempDir("compact-edit-");
+	try {
+		const path = join(scratch.dir, "a.ts");
+		writeFileSync(path, "const alpha = 1;\n");
+		const edit = resolveTool("edit", () => createEditToolDefinition(scratch.dir));
+		const args = { path, edits: [{ oldText: "alpha = 1", newText: "beta = 2" }] };
+		const component = createComponent("edit", args, undefined, { definition: edit, argsComplete: true });
+		const rows = () => component.render(140);
+		await vi.waitFor(() => assert.match(plain(rows()).join("\n"), /\+1 const beta = 2;/));
+		const pending = await backgrounds(rows().slice(1), 140);
+		assert.ok(pending.every((cells) => cells.every((cell) => cell !== undefined)));
+
+		component.markExecutionStarted();
+		component.updateResult(
+			{ content: [{ type: "text", text: "EACCES: permission denied" }], details: undefined, isError: true },
+			false,
+		);
+		// The very next frame, and the one after the preview's own repaint has had its turn.
+		for (const frame of ["first", "settled"]) {
+			const failed = rows().slice(1);
+			assert.deepEqual(
+				failed.map((row) => stripTerminalSequences(row).trimEnd().replace(path, "a.ts")),
+				["   ✗ edit a.ts", "     ✗ EACCES: permission denied"],
+				frame,
+			);
+			for (const cells of await backgrounds(failed, 140)) {
+				assert.deepEqual(
+					cells,
+					cells.map(() => undefined),
+					frame,
+				);
+			}
+			await tick();
+		}
+	} finally {
+		scratch.remove();
+	}
 });
 
 /** The background of every column of each row, as a terminal paints it. */
@@ -1251,9 +1366,6 @@ test("a row that keeps its block is shaded through a clipped ellipsis and the ri
 		assert.equal(lines.length, rows);
 		await assertShaded(lines, 44);
 	};
-
-	// A failed call: the title and the error line are both clipped.
-	await check(clipped(renderWith("read", { path }, output, { definition: read, error: true, width: 44 })), 2);
 
 	// An expanded row whose title is ours, then one drawn by the stock renderer, below Pi's transparent spacer.
 	resetGrouping();

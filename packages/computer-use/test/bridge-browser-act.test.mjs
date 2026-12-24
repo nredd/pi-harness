@@ -55,6 +55,7 @@ async function observePage(onTestFinished, { nodes = PAGE, text = "Hello page" }
 		params.expression.startsWith("document.body") ? { result: { value: page.text } } : { result: { value: 42 } },
 	);
 	cdp.handle("Accessibility.getFullAXTree", () => ({ nodes: page.nodes }));
+	cdp.handle("DOM.getDocument", () => ({ root: { nodeType: 9, children: [] } }));
 	cdp.handle("DOM.resolveNode", (params) => ({ object: { objectId: `object-${params.backendNodeId}` } }));
 	const found = await desktop.call(desktop.bridge.executeFind, { app: "Browser" });
 	const root = found.details.windows.find((window) => window.kind === "browser_page").windowRef;
@@ -84,9 +85,9 @@ test("act_ui press clicks the backend node once per clickCount and returns a suc
 }) => {
 	const { act, stateId, refs, paramsOf, page } = await observePage(onTestFinished);
 	page.nodes = [
-		...PAGE.slice(0, 3),
+		...PAGE.slice(0, 2),
 		ax("3", "textbox", "Email", { parentId: "1", backendDOMNodeId: 12, value: { type: "string", value: "new" } }),
-		...PAGE.slice(4),
+		...PAGE.slice(3),
 	];
 	const result = await act({
 		stateId,

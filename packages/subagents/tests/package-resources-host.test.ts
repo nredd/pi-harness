@@ -1,5 +1,5 @@
 // Faults the real host never produces on a developer machine: a Pi that lacks the package-manager
-// API the peer range `>=1.1.0` allows, and a filesystem whose root cannot be canonicalized (e.g. a
+// API the open-ended peer range allows, and a filesystem whose root cannot be canonicalized (e.g. a
 // missing drive on Windows).
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";

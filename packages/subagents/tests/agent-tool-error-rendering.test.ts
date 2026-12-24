@@ -182,16 +182,17 @@ describe("Agent row for a run that failed or hit its turn limit without a host e
 	it.each([
 		["error", { error: "provider unavailable" }, "error: provider unavailable"],
 		["aborted", {}, "aborted (max turns exceeded)"],
-	])("keeps the error block for a child that ended in %s", (status, extra, wording) => {
+	])("draws a child that ended in %s without a block until it is expanded", (status, extra, wording) => {
 		const tool = agentTool();
 		const { call, body } = pass(tool, run(status, extra));
 		expect(call).toHaveLength(1);
-		expect(call[0]).toMatch(/^\[toolErrorBg\]▸ Interacted with /);
+		expect(call[0]).toMatch(/^ {2}▸ Interacted with /);
+		expect(call[0]).not.toContain("toolErrorBg");
 		expect(call[0]).toContain(`<error>✗</error> <error>${wording}</error>`);
 		expect(call[0]).not.toMatch(/●|○/);
 		// The summary sits on the call line, so the collapsed result adds no row of its own.
 		expect(body).toEqual([]);
-		// Expanded, the result keeps the same block.
+		// Expanded, the card has its error block.
 		const open = pass(tool, run(status, extra), true);
 		expect(open.call[0]).toMatch(/^\[toolErrorBg\]▾ Interacted with /);
 		expect(open.body).toEqual([expect.stringMatching(/^\[toolErrorBg\]<dim>↳<\/dim> <dim>opus 4\.6<\/dim>/)]);

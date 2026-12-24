@@ -8,9 +8,8 @@ import { createSmokeHooks } from "./stock-pi-smoke-hooks.mjs";
 
 /** @typedef {import("@earendil-works/pi-ai").AssistantMessage} AssistantMessage */
 /**
- * One message or tool result as the scripted provider reads it: a loose record, since the script only
- * inspects `content` text and `details`.
- * @typedef {{ role?: string; toolName?: string; content?: { type: string; text?: string }[]; details?: any }} ScriptMessage
+ * @typedef {{ capture?: { stateId?: string }; target?: { rect?: { x: number; y: number; w: number; h: number } }; renderedOutline?: string }} SmokeDetails
+ * @typedef {{ role?: string; toolName?: string; content?: { type: string; text?: string }[]; details?: unknown }} ScriptMessage
  */
 
 const PHYSICAL = process.env.PI_CU_SMOKE_PHASE === "physical";
@@ -40,11 +39,13 @@ const call = (/** @type {string} */ name, /** @type {Record<string, unknown>} */
 	args: /** @type {import("@earendil-works/pi-ai").ToolCall["arguments"]} */ (args),
 });
 
+const detailsOf = (/** @type {ScriptMessage | undefined} */ result) =>
+	result?.details && typeof result.details === "object" ? /** @type {SmokeDetails} */ (result.details) : undefined;
 const rootOf = (/** @type {ScriptMessage[]} */ results) => /@r\d+/.exec(textOf(results[0]))?.[0];
-const stateOf = (/** @type {ScriptMessage | undefined} */ result) => result?.details?.capture?.stateId;
+const stateOf = (/** @type {ScriptMessage | undefined} */ result) => detailsOf(result)?.capture?.stateId;
 
 const center = (/** @type {ScriptMessage | undefined} */ result) => {
-	const rect = result?.details?.target?.rect;
+	const rect = detailsOf(result)?.target?.rect;
 	return rect ? { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 } : undefined;
 };
 
@@ -84,7 +85,7 @@ function nextPhysicalCall(/** @type {ScriptMessage[]} */ results) {
 				actions: [{ action: "click", ...center(results[6]) }],
 			});
 		default: {
-			const applied = /label "Applied: /.test(last?.details?.renderedOutline ?? "");
+			const applied = /label "Applied: /.test(detailsOf(last)?.renderedOutline ?? "");
 			const observe = results.length === 8 || (!applied && results.length < 8 + MAX_APPLIED_OBSERVATIONS);
 			return observe ? call("observe_ui", { root: rootOf(results), mode: "semantic" }) : undefined;
 		}
@@ -123,7 +124,7 @@ function nextCall(results) {
 			});
 		default: {
 			// The press runs in the fixture's own loop: observe until its label shows, within a bound.
-			const applied = /label "Applied: /.test(last?.details?.renderedOutline ?? "");
+			const applied = /label "Applied: /.test(detailsOf(last)?.renderedOutline ?? "");
 			const observe = results.length === 7 || (!applied && results.length < 7 + MAX_APPLIED_OBSERVATIONS);
 			return observe ? call("observe_ui", { root: rootOf(results), mode: "semantic" }) : undefined;
 		}
@@ -157,7 +158,7 @@ export default function (/** @type {import("@earendil-works/pi-coding-agent").Ex
 
 /** Emit one scripted assistant turn in the shape Pi's stream contract requires. */
 /**
- * @param {import("@earendil-works/pi-ai").Model<any>} model Model.
+ * @param {import("@earendil-works/pi-ai").Model<import("@earendil-works/pi-ai").Api>} model Model.
  * @param {import("@earendil-works/pi-ai").Context} context Conversation.
  * @returns {ReturnType<typeof createAssistantMessageEventStream>} The scripted stream.
  */

@@ -87,7 +87,7 @@ pub fn list_windows(store: &mut RefStore, filter_pid: Option<u64>) -> Result<Val
 // ---------------------------------------------------------------------------
 
 #[cfg(windows)]
-use std::{thread, time::Duration};
+use std::thread;
 #[cfg(windows)]
 use windows::core::PWSTR;
 #[cfg(windows)]
@@ -105,7 +105,7 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetMessageW, GetPropW, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, SetForegroundWindow, SetPropW, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
     EVENT_OBJECT_HIDE, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GWL_EXSTYLE, GW_OWNER, MSG,
     WINEVENT_OUTOFCONTEXT, WS_EX_DLGMODALFRAME,
@@ -383,88 +383,159 @@ unsafe fn get_process_name_by_pid(pid: u32) -> String {
 }
 
 #[cfg(windows)]
-unsafe fn get_window_bounds_json(hwnd: HWND) -> Value {
+unsafe fn get_window_bounds_json(hwnd: HWND) -> Result<Value, ()> {
     let mut rect = RECT::default();
     if GetWindowRect(hwnd, &mut rect).is_err() {
-        return json!({ "x": 0, "y": 0, "width": 0, "height": 0 });
+        return Err(());
     }
-    json!({
+    Ok(json!({
         "x": rect.left,
         "y": rect.top,
         "width": rect.right - rect.left,
         "height": rect.bottom - rect.top,
-    })
+    }))
 }
 
-#[cfg(windows)]
-fn list_windows_impl(
-    store: &mut RefStore,
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq)]
+struct WindowEnumeration {
+    windows: Vec<Value>,
+    complete: bool,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq)]
+enum WindowRead {
+    Entry { value: Value, complete: bool },
+    Closed,
+}
+
+#[cfg(any(windows, test))]
+fn enumerate_windows_with<H: Copy>(
+    hwnds: &[H],
     filter_pid: Option<u64>,
-) -> Result<Value, ProtocolError> {
-    let mut hwnds: Vec<HWND> = Vec::new();
-    unsafe {
-        EnumWindows(
-            Some(enum_windows_proc),
-            LPARAM(&mut hwnds as *mut Vec<HWND> as isize),
-        )
-        .map_err(|e| {
-            ProtocolError::new(format!("EnumWindows failed: {e}"), ErrorCode::InternalError)
-        })?;
-    }
-
-    let foreground = unsafe { GetForegroundWindow() };
-    let mut windows_info = Vec::new();
-
-    for hwnd in hwnds {
-        if !unsafe { IsWindowVisible(hwnd).as_bool() } {
+    mut is_visible: impl FnMut(H) -> bool,
+    mut is_live: impl FnMut(H) -> bool,
+    mut thread_pid: impl FnMut(H) -> Option<u64>,
+    mut read_window: impl FnMut(H, u64, usize) -> WindowRead,
+) -> WindowEnumeration {
+    let mut windows = Vec::new();
+    let mut complete = true;
+    for &hwnd in hwnds {
+        if !is_visible(hwnd) {
             continue;
         }
-
-        let title = unsafe { get_window_title(hwnd) };
-        let mut pid = 0u32;
-        unsafe {
-            GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        }
-
+        let Some(pid) = thread_pid(hwnd) else {
+            // A still-live visible window whose PID could not be read may belong
+            // to the requested PID; only a closed window is safely omitted.
+            if is_live(hwnd) {
+                complete = false;
+            }
+            continue;
+        };
         if let Some(requested_pid) = filter_pid {
-            if u64::from(pid) != requested_pid {
+            if pid != requested_pid {
                 continue;
             }
         }
+        match read_window(hwnd, pid, windows.len()) {
+            WindowRead::Entry {
+                value,
+                complete: entry_complete,
+            } => {
+                if !entry_complete {
+                    complete = false;
+                }
+                windows.push(value);
+            }
+            WindowRead::Closed => {}
+        }
+    }
+    WindowEnumeration { windows, complete }
+}
 
-        let process_name = if pid != 0 {
-            unsafe { get_process_name_by_pid(pid) }
-        } else {
-            String::new()
-        };
-        let bounds = unsafe { get_window_bounds_json(hwnd) };
-        let class_name = unsafe { get_window_class(hwnd) };
-        let (is_browser, browser_family) = classify_browser(&process_name);
-        // A root is bound only to an instance admitted for its listed owner. The ref
-        // is per instance, so a replacement reusing this HWND gets a new ref.
-        let (bound, generation) = match admit_window_instance(hwnd.0 as isize) {
-            Some(instance) if instance.pid == u64::from(pid) => (true, instance.token),
-            _ => (false, 0),
-        };
-        let wref = store.insert_window(NativeHandle::new(hwnd.0 as isize), generation);
-        let dpi = unsafe { GetDpiForWindow(hwnd) };
-        let scale_factor = if dpi > 0 { f64::from(dpi) / 96.0 } else { 1.0 };
-        let owner = unsafe { GetWindow(hwnd, GW_OWNER).ok() };
-        let is_minimized = unsafe { IsIconic(hwnd).as_bool() };
-        let kind = if class_name == "#32768" {
-            "menu"
-        } else if class_name == "#32770" {
-            "dialog"
-        } else if owner.map(|hwnd| !hwnd.0.is_null()).unwrap_or(false) {
-            "popover"
-        } else {
-            "window"
-        };
-        let role = if kind == "menu" { "Menu" } else { "Window" };
-        let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
-        let is_modal = class_name == "#32770" || (ex_style & WS_EX_DLGMODALFRAME.0) != 0;
+#[cfg(windows)]
+unsafe fn mark_live_incomplete(hwnd: HWND, entry_complete: &mut bool) -> bool {
+    if !IsWindow(hwnd).as_bool() {
+        return false;
+    }
+    *entry_complete = false;
+    true
+}
 
-        windows_info.push(json!({
+#[cfg(windows)]
+unsafe fn read_listed_window(
+    store: &mut RefStore,
+    hwnd: HWND,
+    pid: u64,
+    z_order: usize,
+    foreground: HWND,
+) -> WindowRead {
+    let mut entry_complete = true;
+    let title = get_window_title(hwnd);
+    let process_name = u32::try_from(pid)
+        .ok()
+        .map(|pid32| get_process_name_by_pid(pid32))
+        .unwrap_or_default();
+    if process_name.is_empty() && !mark_live_incomplete(hwnd, &mut entry_complete) {
+        return WindowRead::Closed;
+    }
+    let bounds = match get_window_bounds_json(hwnd) {
+        Ok(bounds) => bounds,
+        Err(()) => {
+            if !mark_live_incomplete(hwnd, &mut entry_complete) {
+                return WindowRead::Closed;
+            }
+            json!({ "x": 0, "y": 0, "width": 0, "height": 0 })
+        }
+    };
+    let class_name = get_window_class(hwnd);
+    if class_name.is_empty() && !mark_live_incomplete(hwnd, &mut entry_complete) {
+        return WindowRead::Closed;
+    }
+    let (is_browser, browser_family) = classify_browser(&process_name);
+    // A root is bound only to an instance admitted for its listed owner. The ref
+    // is per instance, so a replacement reusing this HWND gets a new ref.
+    let (bound, generation) = match admit_window_instance(hwnd.0 as isize) {
+        Some(instance) if instance.pid == pid => (true, instance.token),
+        Some(_) => {
+            entry_complete = false;
+            (false, 0)
+        }
+        None => {
+            if !mark_live_incomplete(hwnd, &mut entry_complete) {
+                return WindowRead::Closed;
+            }
+            (false, 0)
+        }
+    };
+    let dpi = GetDpiForWindow(hwnd);
+    let scale_factor = if dpi > 0 {
+        f64::from(dpi) / 96.0
+    } else {
+        if !mark_live_incomplete(hwnd, &mut entry_complete) {
+            return WindowRead::Closed;
+        }
+        1.0
+    };
+    let wref = store.insert_window(NativeHandle::new(hwnd.0 as isize), generation);
+    let owner = GetWindow(hwnd, GW_OWNER).ok();
+    let is_minimized = IsIconic(hwnd).as_bool();
+    let kind = if class_name == "#32768" {
+        "menu"
+    } else if class_name == "#32770" {
+        "dialog"
+    } else if owner.map(|hwnd| !hwnd.0.is_null()).unwrap_or(false) {
+        "popover"
+    } else {
+        "window"
+    };
+    let role = if kind == "menu" { "Menu" } else { "Window" };
+    let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+    let is_modal = class_name == "#32770" || (ex_style & WS_EX_DLGMODALFRAME.0) != 0;
+
+    WindowRead::Entry {
+        value: json!({
             "kind": kind,
             "rootRef": wref.to_string(),
             "windowRef": wref.to_string(),
@@ -476,7 +547,7 @@ fn list_windows_impl(
             "processName": process_name,
             "role": role,
             "subrole": class_name,
-            "zOrder": windows_info.len(),
+            "zOrder": z_order,
             "framePoints": bounds,
             "bounds": bounds,
             "scaleFactor": scale_factor,
@@ -489,19 +560,55 @@ fn list_windows_impl(
             "isBrowser": is_browser,
             "browserFamily": browser_family,
             "instanceUnavailable": !bound,
-        }));
+        }),
+        complete: entry_complete,
+    }
+}
+
+#[cfg(windows)]
+fn list_windows_impl(
+    store: &mut RefStore,
+    filter_pid: Option<u64>,
+) -> Result<Value, ProtocolError> {
+    let mut hwnds: Vec<HWND> = Vec::new();
+    // SAFETY: EnumWindows borrows the Vec pointer synchronously for this call only.
+    unsafe {
+        EnumWindows(
+            Some(enum_windows_proc),
+            LPARAM(&mut hwnds as *mut Vec<HWND> as isize),
+        )
+        .map_err(|e| {
+            ProtocolError::new(format!("EnumWindows failed: {e}"), ErrorCode::InternalError)
+        })?;
     }
 
-    Ok(window_list_response(windows_info))
+    // SAFETY: GetForegroundWindow takes no pointers and returns a borrowed HWND.
+    let foreground = unsafe { GetForegroundWindow() };
+    let enumeration = enumerate_windows_with(
+        &hwnds,
+        filter_pid,
+        // SAFETY: hwnds came from EnumWindows; IsWindowVisible/IsWindow accept arbitrary HWNDs safely.
+        |hwnd| unsafe { IsWindowVisible(hwnd).as_bool() },
+        |hwnd| unsafe { IsWindow(hwnd).as_bool() },
+        |hwnd| owner_pid(hwnd.0 as isize),
+        // SAFETY: enumerated HWND read synchronously inside this helper thread.
+        |hwnd, pid, z_order| unsafe { read_listed_window(store, hwnd, pid, z_order, foreground) },
+    );
+
+    Ok(window_list_response(
+        enumeration.windows,
+        enumeration.complete,
+    ))
 }
 
 /// Serialize an enumeration without requiring an interactive desktop in tests.
 #[cfg(any(windows, test))]
-fn window_list_response(windows_info: Vec<Value>) -> Value {
+fn window_list_response(windows_info: Vec<Value>, complete: bool) -> Value {
     json!({
         "stateId": StateId::fresh("w"),
         "windows": windows_info,
         "roots": windows_info,
+        "complete": complete,
     })
 }
 
@@ -716,14 +823,118 @@ pub fn foreground_pid() -> Option<u64> {
     }
 }
 
+/// Seam for foreground raise/restore transitions so instance checks around each step can be tested.
+#[cfg(any(windows, test))]
+// Only exercised under #[cfg(test)] on non-Windows targets.
+#[cfg_attr(not(windows), allow(dead_code))]
+struct ForegroundOps<'a> {
+    pre_check: &'a mut dyn FnMut() -> Result<(), ProtocolError>,
+    is_admitted: &'a mut dyn FnMut() -> bool,
+    is_minimized: &'a mut dyn FnMut() -> bool,
+    restore: &'a mut dyn FnMut(),
+    is_foreground: &'a mut dyn FnMut() -> bool,
+    set_foreground: &'a mut dyn FnMut(),
+    attach_transfer: &'a mut dyn FnMut() -> bool,
+    send_input_hint: &'a mut dyn FnMut() -> Result<(), ProtocolError>,
+    bring_to_top: &'a mut dyn FnMut() -> Result<(), ()>,
+    sleep: &'a mut dyn FnMut(std::time::Duration),
+}
+
+/// Build an instance-stale error, marking uncertainty once a raise step may have altered state.
+#[cfg(any(windows, test))]
+// Only exercised under #[cfg(test)] on non-Windows targets.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn instance_lost_error(raised: bool) -> ProtocolError {
+    if raised {
+        ProtocolError::uncertain(STALE_INSTANCE, ErrorCode::RootStale)
+    } else {
+        unverified_instance(true)
+    }
+}
+
+/// Run the restore, foreground transfer, input hint, and verification retries while verifying the
+/// admitted instance before and after every step that can alter focus state.
+#[cfg(any(windows, test))]
+// Only exercised under #[cfg(test)] on non-Windows targets.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn foreground_transition(
+    allow_input_hint: bool,
+    ops: ForegroundOps<'_>,
+) -> Result<bool, ProtocolError> {
+    (ops.pre_check)()?;
+    let mut raised = false;
+    let check =
+        |raised: bool, is_admitted: &mut dyn FnMut() -> bool| -> Result<(), ProtocolError> {
+            if is_admitted() {
+                Ok(())
+            } else {
+                Err(instance_lost_error(raised))
+            }
+        };
+
+    let was_minimized = (ops.is_minimized)();
+    check(raised, ops.is_admitted)?;
+    if was_minimized {
+        (ops.restore)();
+        raised = true;
+        check(raised, ops.is_admitted)?;
+    }
+    if !(ops.is_foreground)() {
+        check(raised, ops.is_admitted)?;
+        (ops.set_foreground)();
+        raised = true;
+        check(raised, ops.is_admitted)?;
+        if !(ops.is_foreground)() && (ops.attach_transfer)() {
+            check(raised, ops.is_admitted)?;
+        }
+        if allow_input_hint && !(ops.is_foreground)() {
+            check(raised, ops.is_admitted)?;
+            if let Err(error) = (ops.send_input_hint)() {
+                check(raised, ops.is_admitted)?;
+                return Err(crate::guard::uncertain_if(true, error));
+            }
+            check(raised, ops.is_admitted)?;
+            if (ops.bring_to_top)().is_err() {
+                check(raised, ops.is_admitted)?;
+                return Err(ProtocolError::uncertain(
+                    "Windows refused to raise the target after a focus attempt",
+                    ErrorCode::TargetNotFound,
+                ));
+            }
+            check(raised, ops.is_admitted)?;
+        }
+    }
+    for _ in 0..4 {
+        check(raised, ops.is_admitted)?;
+        if (ops.is_foreground)() {
+            check(raised, ops.is_admitted)?;
+            return Ok(raised);
+        }
+        (ops.set_foreground)();
+        raised = true;
+        check(raised, ops.is_admitted)?;
+        (ops.sleep)(std::time::Duration::from_millis(20));
+    }
+    check(raised, ops.is_admitted)?;
+    if (ops.is_foreground)() {
+        check(raised, ops.is_admitted)?;
+        Ok(raised)
+    } else {
+        Err(ProtocolError::uncertain(
+            "Windows foreground transition could not be verified",
+            ErrorCode::TargetNotFound,
+        ))
+    }
+}
+
 pub fn focus_window(
     store: &RefStore,
     target_ref: &crate::refs::WindowRef,
+    instance: WindowInstance,
 ) -> Result<Value, ProtocolError> {
     #[cfg(not(windows))]
     {
-        let _ = store;
-        let _ = target_ref;
+        let _ = (store, target_ref, instance);
         Err(ProtocolError::new(
             "Window focus is only supported on Windows",
             ErrorCode::UnsupportedPlatform,
@@ -741,9 +952,21 @@ pub fn focus_window(
         let hwnd = HWND(native.raw() as *mut _);
         // SAFETY: GetForegroundWindow returns a borrowed handle used only for comparison.
         let already_focused = unsafe { GetForegroundWindow() == hwnd };
-        request_foreground(native.raw())?;
+        let _ = foreground_impl(native.raw(), instance, true)?;
         Ok(json!({ "focused": true, "alreadyFocused": already_focused }))
     }
+}
+
+/// Read physical bounds for `hwnd` and refuse unless `hwnd` still belongs to `instance`.
+pub fn validated_instance_bounds(
+    hwnd: isize,
+    instance: WindowInstance,
+) -> Result<crate::guard::Bounds, ProtocolError> {
+    ensure_instance(
+        hwnd,
+        instance,
+        crate::desktop::validated_bounds(hwnd, Some(instance.pid)),
+    )
 }
 
 /// Read-only foreground admission. Only explicit focus/capture may raise/restore.
@@ -765,14 +988,19 @@ pub fn ensure_foreground(hwnd: isize) -> Result<(), ProtocolError> {
 /// Explicit focus/capture transition, including one paired Alt hint if needed.
 /// The caller must hold the shared physical-input lease. Action preflight uses
 /// `ensure_foreground` instead, so stale/occluded refs never send an Alt hint.
-pub fn request_foreground(hwnd: isize) -> Result<(), ProtocolError> {
-    foreground_impl(hwnd, true)
+/// Returns `true` when any restore, raise or input hint ran.
+pub fn request_foreground(hwnd: isize, instance: WindowInstance) -> Result<bool, ProtocolError> {
+    foreground_impl(hwnd, instance, true)
 }
 
-fn foreground_impl(hwnd: isize, allow_input_hint: bool) -> Result<(), ProtocolError> {
+fn foreground_impl(
+    hwnd: isize,
+    instance: WindowInstance,
+    allow_input_hint: bool,
+) -> Result<bool, ProtocolError> {
     #[cfg(not(windows))]
     {
-        let _ = (hwnd, allow_input_hint);
+        let _ = (hwnd, instance, allow_input_hint);
         Err(ProtocolError::new(
             "Window focus is only supported on Windows",
             ErrorCode::UnsupportedPlatform,
@@ -780,100 +1008,99 @@ fn foreground_impl(hwnd: isize, allow_input_hint: bool) -> Result<(), ProtocolEr
     }
     #[cfg(windows)]
     {
-        crate::desktop::validated_bounds(hwnd, None)?;
-        crate::input::admit_target(hwnd)?;
         let target = HWND(hwnd as *mut _);
-        // SW_RESTORE is idempotent, unlike taskbar toggles or SW_SHOW.
-        // SAFETY: IsIconic borrows the validated HWND and retains no pointers.
-        let was_minimized =
-            unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(target).as_bool() };
-        if was_minimized {
-            // SAFETY: target is a validated borrowed HWND; SW_RESTORE is a documented command.
-            let _ = unsafe {
-                windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                    target,
-                    windows::Win32::UI::WindowsAndMessaging::SW_RESTORE,
-                )
-            };
-        }
-        // SAFETY: foreground queries return borrowed handles used only for comparison.
-        if unsafe { GetForegroundWindow() != target } {
-            // SAFETY: SetForegroundWindow borrows the validated HWND; success is verified below.
-            let _ = unsafe { SetForegroundWindow(target) };
-            // SAFETY: zero-input AttachThreadInput transfer avoids posting Alt to a blocked foreground window.
-            if unsafe { GetForegroundWindow() != target } {
-                let fg = unsafe { GetForegroundWindow() };
-                let fg_tid = if !fg.0.is_null() {
-                    unsafe {
-                        windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(fg, None)
-                    }
-                } else {
-                    0
-                };
-                let cur_tid = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-                if fg_tid != 0
-                    && fg_tid != cur_tid
-                    && !unsafe {
-                        windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow(fg).as_bool()
-                    }
-                    && unsafe {
-                        windows::Win32::System::Threading::AttachThreadInput(cur_tid, fg_tid, true)
-                            .as_bool()
-                    }
-                {
+        foreground_transition(
+            allow_input_hint,
+            ForegroundOps {
+                pre_check: &mut || {
+                    validated_instance_bounds(hwnd, instance)?;
+                    crate::input::admit_target(hwnd, instance)
+                },
+                is_admitted: &mut || window_instance(hwnd) == Some(instance),
+                // SAFETY: IsIconic borrows the validated HWND and retains no pointers.
+                is_minimized: &mut || unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::IsIconic(target).as_bool()
+                },
+                // SW_RESTORE is idempotent, unlike taskbar toggles or SW_SHOW.
+                // SAFETY: target is a validated borrowed HWND; SW_RESTORE is a documented command.
+                restore: &mut || {
                     let _ = unsafe {
-                        windows::Win32::UI::WindowsAndMessaging::BringWindowToTop(target)
-                    };
-                    let _ = unsafe { SetForegroundWindow(target) };
-                    let _ = unsafe {
-                        windows::Win32::System::Threading::AttachThreadInput(cur_tid, fg_tid, false)
-                    };
-                }
-            }
-            // SAFETY: no pointers are retained by this foreground query.
-            if allow_input_hint && unsafe { GetForegroundWindow() != target } {
-                // Windows documents Alt as releasing the foreground lock.
-                // A pre-delivery refusal without a prior restore did not mutate anything;
-                // once SW_RESTORE ran, observe_capture keeps uncertainty fail-closed.
-                crate::guard::observe_capture(was_minimized, || {
-                    crate::input::with_target(hwnd, crate::input::foreground_hint)
-                })?;
-                // SAFETY: target remains a borrowed HWND; the API reports a vanished/refused target.
-                unsafe { windows::Win32::UI::WindowsAndMessaging::BringWindowToTop(target) }
-                    .map_err(|_| {
-                        ProtocolError::uncertain(
-                            "Windows refused to raise the target after a focus attempt",
-                            ErrorCode::TargetNotFound,
+                        windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                            target,
+                            windows::Win32::UI::WindowsAndMessaging::SW_RESTORE,
                         )
-                    })?;
-            }
-        }
-        for _ in 0..4 {
-            // SAFETY: the foreground handle is borrowed and only compared.
-            if unsafe { GetForegroundWindow() == target } {
-                return Ok(());
-            }
-            // SAFETY: the API borrows target; a vanished HWND is refused by the final query.
-            let _ = unsafe { SetForegroundWindow(target) };
-            thread::sleep(Duration::from_millis(20));
-        }
-        // SAFETY: final foreground verification retains no handles or pointers.
-        if unsafe { GetForegroundWindow() == target } {
-            Ok(())
-        } else {
-            Err(ProtocolError::uncertain(
-                "Windows foreground transition could not be verified",
-                ErrorCode::TargetNotFound,
-            ))
-        }
+                    };
+                },
+                // SAFETY: foreground queries return borrowed handles used only for comparison.
+                is_foreground: &mut || unsafe { GetForegroundWindow() == target },
+                // SAFETY: SetForegroundWindow borrows the validated HWND; success is verified by callers.
+                set_foreground: &mut || {
+                    let _ = unsafe { SetForegroundWindow(target) };
+                },
+                // SAFETY: zero-input AttachThreadInput transfer avoids posting Alt to a blocked foreground window.
+                attach_transfer: &mut || {
+                    let fg = unsafe { GetForegroundWindow() };
+                    let fg_tid = if !fg.0.is_null() {
+                        unsafe {
+                            windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                                fg, None,
+                            )
+                        }
+                    } else {
+                        0
+                    };
+                    let cur_tid =
+                        unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+                    if fg_tid != 0
+                        && fg_tid != cur_tid
+                        && !unsafe {
+                            windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow(fg).as_bool()
+                        }
+                        && unsafe {
+                            windows::Win32::System::Threading::AttachThreadInput(
+                                cur_tid, fg_tid, true,
+                            )
+                            .as_bool()
+                        }
+                    {
+                        let _ = unsafe {
+                            windows::Win32::UI::WindowsAndMessaging::BringWindowToTop(target)
+                        };
+                        let _ = unsafe { SetForegroundWindow(target) };
+                        let _ = unsafe {
+                            windows::Win32::System::Threading::AttachThreadInput(
+                                cur_tid, fg_tid, false,
+                            )
+                        };
+                        true
+                    } else {
+                        false
+                    }
+                },
+                // Windows documents Alt as releasing the foreground lock.
+                send_input_hint: &mut || {
+                    crate::input::with_target(hwnd, instance, crate::input::foreground_hint)
+                },
+                // SAFETY: target remains a borrowed HWND; the API reports a vanished/refused target.
+                bring_to_top: &mut || unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::BringWindowToTop(target).map_err(drop)
+                },
+                sleep: &mut thread::sleep,
+            },
+        )
     }
 }
 
 /// Refuse physical screen points not owned by the selected foreground window.
 #[cfg(windows)]
-pub fn ensure_point_owned(hwnd: isize, point: &Value) -> Result<(), ProtocolError> {
+pub fn ensure_point_owned(
+    hwnd: isize,
+    instance: WindowInstance,
+    point: &Value,
+) -> Result<(), ProtocolError> {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT};
+    ensure_instance(hwnd, instance, Ok(()))?;
     let refused = || {
         ProtocolError::new(
             "Screen point ownership could not be verified",
@@ -903,16 +1130,16 @@ pub fn ensure_point_owned(hwnd: isize, point: &Value) -> Result<(), ProtocolErro
                 GA_ROOT,
             ) == target
     };
-    if owned {
-        Ok(())
-    } else {
-        Err(refused())
-    }
+    ensure_instance(hwnd, instance, if owned { Ok(()) } else { Err(refused()) })
 }
 
 /// Non-Windows builds cannot admit physical ownership.
 #[cfg(not(windows))]
-pub fn ensure_point_owned(_hwnd: isize, _point: &Value) -> Result<(), ProtocolError> {
+pub fn ensure_point_owned(
+    _hwnd: isize,
+    _instance: WindowInstance,
+    _point: &Value,
+) -> Result<(), ProtocolError> {
     Err(ProtocolError::new(
         "Physical ownership requires Windows",
         ErrorCode::UnsupportedPlatform,
@@ -1271,18 +1498,21 @@ mod unit_tests {
     fn test_list_windows_response_preserves_the_enumerated_roots() {
         // Synthetic metadata, not enumeration of the CI worker's desktop.
         let windows = vec![json!({"ref":"@w1", "windowId":42, "title":"Fixture"})];
-        let response = window_list_response(windows.clone());
+        let response = window_list_response(windows.clone(), true);
         assert_eq!(response["windows"], json!(windows));
         assert_eq!(response["roots"], response["windows"]);
+        assert_eq!(response["complete"], json!(true));
         assert!(response["stateId"].as_str().unwrap().starts_with("w-"));
+        let incomplete = window_list_response(windows, false);
+        assert_eq!(incomplete["complete"], json!(false));
     }
 
     // -- Window refs and state IDs are fresh (Windows-only) -----------------
 
     #[test]
     fn test_list_windows_produces_unique_state_ids() {
-        let result_a = window_list_response(vec![]);
-        let result_b = window_list_response(vec![]);
+        let result_a = window_list_response(vec![], true);
+        let result_b = window_list_response(vec![], true);
 
         let id_a = result_a["stateId"].as_str().unwrap().to_owned();
         let id_b = result_b["stateId"].as_str().unwrap().to_owned();
@@ -1296,7 +1526,7 @@ mod unit_tests {
     fn test_list_windows_window_ref_prefix() {
         let mut store = RefStore::new();
         let reference = store.insert_window(crate::refs::NativeHandle::new(42), 0);
-        let result = window_list_response(vec![json!({"ref":reference.to_string()})]);
+        let result = window_list_response(vec![json!({"ref":reference.to_string()})], true);
         if let Some(windows) = result["windows"].as_array() {
             for w in windows {
                 let wref = w["ref"].as_str().unwrap();
@@ -1309,7 +1539,7 @@ mod unit_tests {
     }
 
     #[test]
-    fn foreground_hint_preserves_pre_delivery_refusal_unless_restored() {
+    fn observe_capture_preserves_pre_delivery_refusal_unless_raised() {
         let refused_no_restore: Result<(), ProtocolError> =
             crate::guard::observe_capture(false, || {
                 Err(ProtocolError::new("blocked", ErrorCode::AppBlocked))
@@ -1325,5 +1555,371 @@ mod unit_tests {
         let err_after_restore = refused_after_restore.unwrap_err();
         assert_eq!(err_after_restore.code, ErrorCode::AppBlocked);
         assert!(err_after_restore.outcome_uncertain());
+    }
+
+    #[test]
+    fn foreground_transition_refuses_replacement_before_any_raise_without_uncertainty() {
+        use std::cell::Cell;
+        for (minimized, foreground, fail_at_check) in [
+            (false, false, 1usize),
+            (true, false, 1usize),
+            (false, false, 2usize),
+        ] {
+            let mut checks = 0usize;
+            let raises = Cell::new(0usize);
+            let result = foreground_transition(
+                true,
+                ForegroundOps {
+                    pre_check: &mut || Ok(()),
+                    is_admitted: &mut || {
+                        checks += 1;
+                        checks < fail_at_check
+                    },
+                    is_minimized: &mut || minimized,
+                    restore: &mut || raises.set(raises.get() + 1),
+                    is_foreground: &mut || foreground,
+                    set_foreground: &mut || raises.set(raises.get() + 1),
+                    attach_transfer: &mut || {
+                        raises.set(raises.get() + 1);
+                        true
+                    },
+                    send_input_hint: &mut || {
+                        raises.set(raises.get() + 1);
+                        Ok(())
+                    },
+                    bring_to_top: &mut || {
+                        raises.set(raises.get() + 1);
+                        Ok(())
+                    },
+                    sleep: &mut |_| {},
+                },
+            );
+            let error = result.unwrap_err();
+            assert_eq!(error.code, ErrorCode::RootStale);
+            assert!(
+                !error.outcome_uncertain(),
+                "pre-raise replacement must stay plain root_stale"
+            );
+            assert_eq!(raises.get(), 0, "replacement must never be raised");
+        }
+    }
+
+    #[test]
+    fn foreground_transition_preserves_uncertainty_on_replacement_between_raise_and_retry() {
+        // 1) Replacement right after SW_RESTORE -> uncertain root_stale, no SetForegroundWindow.
+        {
+            use std::cell::RefCell;
+            let mut checks = 0usize;
+            let raises = RefCell::new(Vec::new());
+            let err = foreground_transition(
+                true,
+                ForegroundOps {
+                    pre_check: &mut || Ok(()),
+                    is_admitted: &mut || {
+                        checks += 1;
+                        checks == 1
+                    },
+                    is_minimized: &mut || true,
+                    restore: &mut || raises.borrow_mut().push("restore"),
+                    is_foreground: &mut || false,
+                    set_foreground: &mut || raises.borrow_mut().push("set_foreground"),
+                    attach_transfer: &mut || {
+                        raises.borrow_mut().push("attach");
+                        true
+                    },
+                    send_input_hint: &mut || {
+                        raises.borrow_mut().push("hint");
+                        Ok(())
+                    },
+                    bring_to_top: &mut || {
+                        raises.borrow_mut().push("top");
+                        Ok(())
+                    },
+                    sleep: &mut |_| {},
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::RootStale);
+            assert!(err.outcome_uncertain());
+            assert_eq!(*raises.borrow(), ["restore"]);
+        }
+
+        // 2) Replacement right after initial SetForegroundWindow, attach_transfer, hint, and bring_to_top.
+        for fail_at_check in [3usize, 4, 6, 7] {
+            let mut checks = 0usize;
+            let mut retries = 0usize;
+            let err = foreground_transition(
+                true,
+                ForegroundOps {
+                    pre_check: &mut || Ok(()),
+                    is_admitted: &mut || {
+                        checks += 1;
+                        checks < fail_at_check
+                    },
+                    is_minimized: &mut || false,
+                    restore: &mut || {},
+                    is_foreground: &mut || false,
+                    set_foreground: &mut || retries += 1,
+                    attach_transfer: &mut || true,
+                    send_input_hint: &mut || Ok(()),
+                    bring_to_top: &mut || Ok(()),
+                    sleep: &mut |_| {},
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::RootStale, "fail_at={fail_at_check}");
+            assert!(err.outcome_uncertain(), "fail_at={fail_at_check}");
+            assert_eq!(retries, 1, "must stop before retrying on replacement");
+        }
+
+        // 3) Replacement during send_input_hint failure preserves uncertainty even when not minimized.
+        {
+            let mut checks = 0usize;
+            let err = foreground_transition(
+                true,
+                ForegroundOps {
+                    pre_check: &mut || Ok(()),
+                    is_admitted: &mut || {
+                        checks += 1;
+                        checks <= 4
+                    },
+                    is_minimized: &mut || false,
+                    restore: &mut || {},
+                    is_foreground: &mut || false,
+                    set_foreground: &mut || {},
+                    attach_transfer: &mut || false,
+                    send_input_hint: &mut || {
+                        Err(ProtocolError::new("blocked", ErrorCode::AppBlocked))
+                    },
+                    bring_to_top: &mut || Ok(()),
+                    sleep: &mut |_| {},
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::RootStale);
+            assert!(err.outcome_uncertain());
+        }
+
+        // 3b) send_input_hint failure after set_foreground (still admitted, not minimized) stays uncertain.
+        {
+            let err = foreground_transition(
+                true,
+                ForegroundOps {
+                    pre_check: &mut || Ok(()),
+                    is_admitted: &mut || true,
+                    is_minimized: &mut || false,
+                    restore: &mut || {},
+                    is_foreground: &mut || false,
+                    set_foreground: &mut || {},
+                    attach_transfer: &mut || false,
+                    send_input_hint: &mut || {
+                        Err(ProtocolError::new("blocked", ErrorCode::AppBlocked))
+                    },
+                    bring_to_top: &mut || Ok(()),
+                    sleep: &mut |_| {},
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::AppBlocked);
+            assert!(err.outcome_uncertain());
+        }
+
+        // 4) Replacement between retry iterations (after retry 1 + sleep, before retry 2).
+        {
+            let mut checks = 0usize;
+            let mut retries = 0usize;
+            let mut sleeps = 0usize;
+            let err = foreground_transition(
+                false,
+                ForegroundOps {
+                    pre_check: &mut || Ok(()),
+                    is_admitted: &mut || {
+                        checks += 1;
+                        checks <= 5
+                    },
+                    is_minimized: &mut || false,
+                    restore: &mut || {},
+                    is_foreground: &mut || false,
+                    set_foreground: &mut || retries += 1,
+                    attach_transfer: &mut || false,
+                    send_input_hint: &mut || Ok(()),
+                    bring_to_top: &mut || Ok(()),
+                    sleep: &mut |_| sleeps += 1,
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::RootStale);
+            assert!(err.outcome_uncertain());
+            assert_eq!(retries, 2, "initial set_foreground + 1 retry before drift");
+            assert_eq!(sleeps, 1);
+        }
+
+        // 5) Replacement at final post-retry verification preserves uncertainty.
+        {
+            let mut checks = 0usize;
+            let mut retries = 0usize;
+            let err = foreground_transition(
+                false,
+                ForegroundOps {
+                    pre_check: &mut || Ok(()),
+                    is_admitted: &mut || {
+                        checks += 1;
+                        checks <= 11
+                    },
+                    is_minimized: &mut || false,
+                    restore: &mut || {},
+                    is_foreground: &mut || false,
+                    set_foreground: &mut || retries += 1,
+                    attach_transfer: &mut || false,
+                    send_input_hint: &mut || Ok(()),
+                    bring_to_top: &mut || Ok(()),
+                    sleep: &mut |_| {},
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::RootStale);
+            assert!(err.outcome_uncertain());
+            assert_eq!(retries, 5);
+        }
+    }
+
+    #[test]
+    fn foreground_transition_allows_safe_unaffected_captures_and_raises() {
+        use std::cell::Cell;
+        // Already foreground and not minimized: zero mutations, returns Ok(false).
+        let mutations = Cell::new(0usize);
+        let raised = foreground_transition(
+            true,
+            ForegroundOps {
+                pre_check: &mut || Ok(()),
+                is_admitted: &mut || true,
+                is_minimized: &mut || false,
+                restore: &mut || mutations.set(mutations.get() + 1),
+                is_foreground: &mut || true,
+                set_foreground: &mut || mutations.set(mutations.get() + 1),
+                attach_transfer: &mut || {
+                    mutations.set(mutations.get() + 1);
+                    true
+                },
+                send_input_hint: &mut || {
+                    mutations.set(mutations.get() + 1);
+                    Ok(())
+                },
+                bring_to_top: &mut || {
+                    mutations.set(mutations.get() + 1);
+                    Ok(())
+                },
+                sleep: &mut |_| mutations.set(mutations.get() + 1),
+            },
+        )
+        .unwrap();
+        assert!(!raised);
+        assert_eq!(mutations.get(), 0);
+
+        // Replacement while already foreground without any raise stays plain root_stale.
+        let mut checks = 0usize;
+        let err = foreground_transition(
+            true,
+            ForegroundOps {
+                pre_check: &mut || Ok(()),
+                is_admitted: &mut || {
+                    checks += 1;
+                    checks < 3
+                },
+                is_minimized: &mut || false,
+                restore: &mut || {},
+                is_foreground: &mut || true,
+                set_foreground: &mut || {},
+                attach_transfer: &mut || false,
+                send_input_hint: &mut || Ok(()),
+                bring_to_top: &mut || Ok(()),
+                sleep: &mut |_| {},
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::RootStale);
+        assert!(!err.outcome_uncertain());
+
+        // Successful raise returns Ok(true).
+        let mut foreground_calls = 0usize;
+        let raised = foreground_transition(
+            true,
+            ForegroundOps {
+                pre_check: &mut || Ok(()),
+                is_admitted: &mut || true,
+                is_minimized: &mut || true,
+                restore: &mut || {},
+                is_foreground: &mut || {
+                    foreground_calls += 1;
+                    foreground_calls >= 4
+                },
+                set_foreground: &mut || {},
+                attach_transfer: &mut || false,
+                send_input_hint: &mut || Ok(()),
+                bring_to_top: &mut || Ok(()),
+                sleep: &mut |_| {},
+            },
+        )
+        .unwrap();
+        assert!(raised);
+    }
+
+    #[test]
+    fn window_enumeration_reports_incomplete_live_reads_and_preserves_pid_isolation() {
+        // 1: visible, live, PID 7, complete
+        // 2: invisible (skipped cleanly)
+        // 3: visible, live, unreadable PID (taints both unfiltered and PID-scoped listings)
+        // 4: visible, destroyed, unreadable PID (closed mid-scan, stays complete)
+        // 5: visible, live, PID 8, incomplete per-window read (ignored when scoped to PID 7)
+        // 6: visible, live, PID 7, closed mid-read
+        let hwnds = [1isize, 2, 3, 4, 5, 6];
+        let run = |filter_pid: Option<u64>, skip_unreadable_pid: bool| {
+            let active: Vec<isize> = hwnds
+                .iter()
+                .copied()
+                .filter(|&h| !(skip_unreadable_pid && h == 3))
+                .collect();
+            enumerate_windows_with(
+                &active,
+                filter_pid,
+                |h| h != 2,
+                |h| h != 4,
+                |h| match h {
+                    1 | 6 => Some(7),
+                    5 => Some(8),
+                    _ => None,
+                },
+                |h, pid, z_order| match h {
+                    1 => WindowRead::Entry {
+                        value: json!({ "windowId": h, "pid": pid, "zOrder": z_order }),
+                        complete: true,
+                    },
+                    5 => WindowRead::Entry {
+                        value: json!({ "windowId": h, "pid": pid, "zOrder": z_order }),
+                        complete: false,
+                    },
+                    other => {
+                        assert_eq!(other, 6);
+                        WindowRead::Closed
+                    }
+                },
+            )
+        };
+
+        // Unreadable PID on live hwnd 3 marks PID-7 listing incomplete.
+        let tainted_pid7 = run(Some(7), false);
+        assert!(!tainted_pid7.complete);
+        assert_eq!(tainted_pid7.windows.len(), 1);
+        assert_eq!(tainted_pid7.windows[0]["windowId"], 1);
+
+        // Once hwnd 3 is absent, PID-8's per-window failure does not taint PID-7.
+        let clean_pid7 = run(Some(7), true);
+        assert!(clean_pid7.complete);
+        assert_eq!(clean_pid7.windows.len(), 1);
+
+        // Unfiltered listing still sees PID-8's incomplete per-window read.
+        let unfiltered = run(None, true);
+        assert!(!unfiltered.complete);
+        assert_eq!(unfiltered.windows.len(), 2);
     }
 }

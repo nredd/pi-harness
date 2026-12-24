@@ -73,7 +73,7 @@ mod native {
             writeln!(
                 self.stdin,
                 "{}",
-                json!({"protocolVersion":6,"id":id,"cmd":cmd,"args":args})
+                json!({"protocolVersion":7,"id":id,"cmd":cmd,"args":args})
             )
             .expect("write native request");
             self.stdin.flush().expect("flush native request");
@@ -82,7 +82,7 @@ mod native {
                 .recv_timeout(Duration::from_secs(5))
                 .expect("actual helper must return within the fixture deadline");
             assert_eq!(frame["id"], id);
-            assert_eq!(frame["protocolVersion"], 6);
+            assert_eq!(frame["protocolVersion"], 7);
             frame
         }
 
@@ -326,7 +326,9 @@ mod native {
         assert!(validated_bounds(0, None).is_err());
         assert!(validated_bounds(fixture.hwnd, Some(u64::MAX)).is_err());
 
-        let elements = live_elements(fixture.hwnd).expect("read actual UIA provider");
+        let elements = live_elements(fixture.hwnd)
+            .expect("read actual UIA provider")
+            .elements;
         let mut screen_reader_after = windows::Win32::Foundation::BOOL(0);
         unsafe {
             SystemParametersInfoW(
@@ -405,7 +407,7 @@ mod native {
         let fixture_input = PhysicalLease::acquire().expect("own explicit fixture focus/capture");
         windows_bridge::input::with_blocklist(
             &json!({"blockedApps":["blocked-fixture.exe"]}),
-            || windows_bridge::window::request_foreground(fixture.hwnd),
+            || windows_bridge::window::request_foreground(fixture.hwnd, instance),
         )
         .expect("foreground disposable fixture");
         drop(fixture_input);
@@ -615,12 +617,12 @@ mod native {
         );
         windows_bridge::input::with_blocklist(
             &json!({"blockedApps":["blocked-fixture.exe"]}),
-            || windows_bridge::window::request_foreground(fixture.hwnd),
+            || windows_bridge::window::request_foreground(fixture.hwnd, instance),
         )
         .expect("restore fixture idempotently");
         windows_bridge::input::with_blocklist(
             &json!({"blockedApps":["blocked-fixture.exe"]}),
-            || windows_bridge::window::request_foreground(fixture.hwnd),
+            || windows_bridge::window::request_foreground(fixture.hwnd, instance),
         )
         .expect("repeat restore must not toggle minimized");
         assert!(!unsafe { IsIconic(HWND(fixture.hwnd as *mut _)) }.as_bool());
@@ -631,7 +633,7 @@ mod native {
             unsafe { IsIconic(HWND(fixture.hwnd as *mut _)) }.as_bool(),
             "capture must start from an actually minimized fixture"
         );
-        let capture = windows_bridge::input::with_blocklist(
+        let (capture, _) = windows_bridge::input::with_blocklist(
             &json!({"blockedApps":["blocked-fixture.exe"]}),
             || {
                 windows_bridge::capture::screenshot(
@@ -639,7 +641,7 @@ mod native {
                     &reference,
                     false,
                     Some(400),
-                    u64::from(std::process::id()),
+                    instance,
                 )
             },
         )
@@ -710,9 +712,11 @@ mod native {
         let _ = unsafe { ShowWindow(HWND(fixture.hwnd as *mut _), SW_MINIMIZE) };
         assert!(unsafe { IsIconic(HWND(fixture.hwnd as *mut _)) }.as_bool());
         let _ = unsafe { ShowWindow(HWND(fixture.sentinel as *mut _), SW_SHOW) };
+        let sentinel_instance = windows_bridge::window::admit_window_instance(fixture.sentinel)
+            .expect("admit the disposable sentinel window");
         windows_bridge::input::with_blocklist(
             &json!({"blockedApps":["blocked-fixture.exe"]}),
-            || windows_bridge::window::request_foreground(fixture.sentinel),
+            || windows_bridge::window::request_foreground(fixture.sentinel, sentinel_instance),
         )
         .expect("activate only the owned foreground sentinel");
         let foreground_before = unsafe { GetForegroundWindow() };
