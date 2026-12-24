@@ -176,7 +176,7 @@ make check
 | `make prek` | All applicable hooks on all tracked files, including the private address and home path check |
 | `make check-contracts` | Validate workspace paths, dependencies and fragments. Pack clean copies and inspect the actual tarballs. |
 | `make check-packages` | Package tests and an external install of each tarball, in sequence |
-| `make check-integration` | On Node and Bun, load all checkout package directories together in stock Pi and check workspace coverage configurations |
+| `make check-integration` | On Node and Bun, load all checkout package directories together in stock Pi, check that a simulated `/orchestrator` fleet uses context without waste and check workspace coverage configurations |
 | `make check-scripts` | Python unit tests for the commands in `scripts/` |
 | `make check-coverage` | Check all local reports from packages, integration and Python scripts |
 | `make check` | All of the above, reusing the archives checked by prek |
@@ -186,7 +186,18 @@ Each package includes the root Makefile and owns its special build and test step
 
 **Dependency direction matters.** A package may use its own fixtures, another workspace and the neutral test library. Nothing under `packages/` may call repository-root `scripts/` or `tests/`, including through a wrapper, config, hook, lifecycle command or shared Make recipe. CI moves both directories out of the checkout before package installation, builds, tests and packing. The read-only archive inspector runs outside the package. One workspace supplies shipped code to others at build time: `compact-tools` exports the quiet row look as `@nredd/pi-compact-tools/row`. `subagents` and `plan-mode` declare it as an exact workspace development dependency and bundle that single file into their generated runtime, so each archive still loads alone and the lock needs no registry entry. A library that consumers resolve at run time instead follows [publication order](docs/releases.md).
 
-Keep scripted model replies, request assertions and retry scenarios with the package that owns them. Integration starts the actual extensions together without a provider or model turn. The six retained files in `tests/integration/baselines/` are historical measurements. Preserve their attribution and invalid-run notes. They make no performance claims about the current checkout.
+Keep scripted model replies, request assertions and retry scenarios with the package that owns them. Integration starts the actual extensions together without a provider or model turn, except for the context check below. The six retained files in `tests/integration/baselines/` are historical measurements. Preserve their attribution and invalid-run notes. They make no performance claims about the current checkout.
+
+`tests/integration/context-efficiency.test.ts` runs the shipped preset in stock Pi against a loopback model server. The server answers from what each request shows it, so the test measures what the harness sends for fixed model decisions. It says nothing about how well a prompt works. A failure names the rule:
+
+| Rule | What it means |
+| --- | --- |
+| `prefix` | A request changed something the same agent already sent, so the provider cache can't reuse the rest |
+| `once` | Task content was sent twice in one request, or the root lost it |
+| `growth` | Idle turns add more and more text |
+| `wakes` | The root was woken without a prompt or completion to explain it |
+
+A separate test fails when a worker's requests depend on how many siblings it has. `context-budget.json` pins the fixed costs in bytes, on Node with the pinned Pi. It must match exactly, so a saving is recorded too. Edit it by hand and explain an increase in the PR.
 
 ## Required checks
 
