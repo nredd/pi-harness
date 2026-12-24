@@ -215,6 +215,11 @@ describe("memory_write", () => {
 	const memoryFile = () => fs.readFileSync(path.join(memory.dir, "MEMORY.md"), "utf-8");
 	const recoveries = () => fs.readdirSync(path.join(memory.dir, "recovery"));
 
+	const firstEntryId = async () => {
+		const listed = await runTool(tools, "memory_read", { target: "long_term", includeIds: true });
+		return (/\[entryId: ([^\s\]|,]+)/.exec(listed.text) as RegExpExecArray)[1];
+	};
+
 	test("keeps overwritten entries recoverable without echoing them", async () => {
 		await runTool(tools, "memory_write", { target: "long_term", content: "first-note" });
 		await runTool(tools, "memory_write", { target: "long_term", content: "second-note" });
@@ -232,10 +237,8 @@ describe("memory_write", () => {
 		const note = "Prefer the first layout for release notes";
 		await runTool(tools, "memory_write", { target: "long_term", content: note });
 		expect((await overwrite("replacement")).text).toContain("Replaced 1 entry.");
-		const listed = await runTool(tools, "memory_read", { target: "long_term", includeIds: true });
-		const [, entryId] = /\[entryId: ([0-9a-f-]+)/.exec(listed.text) as RegExpExecArray;
 		const merged = await runTool(tools, "memory_consolidate", {
-			supersededEntryIds: [entryId],
+			supersededEntryIds: [await firstEntryId()],
 			mergedEntries: [note],
 		});
 		expect(merged.text).toContain("Consolidated 1 entry");
@@ -273,12 +276,22 @@ describe("memory_write", () => {
 			expect(occurrences("Entry B")).toBe(1);
 		});
 
+		test.for([
+			["an indented paragraph", "Notes\n\n  - Entry A\n", "Notes\n\n  - Entry A\n\nNew fact"],
+			["trailing spaces", "Entry A  \n\nEntry B\n", "Entry A  \n\nEntry B\n\nNew fact"],
+			["an indented stamped body", "<!-- 2026-01-01 00:00:00 [test] -->\n    npm test\n", "Header\n\n    npm test"],
+		])("does not duplicate a kept entry with %s", async ([, before, after]) => {
+			setMemory(before as string);
+			const replaced = await overwrite(after as string);
+			const written = memoryFile();
+			expect((await restore(replaced.result.details.recoveryId)).details.restored).toBe(0);
+			expect(memoryFile()).toBe(written);
+		});
+
 		test("restores a consolidated entry whose text is part of the merged one", async () => {
 			setMemory("Use tabs\n");
-			const listed = await runTool(tools, "memory_read", { target: "long_term", includeIds: true });
-			const [, entryId] = /\[entryId: ([^\s\]|,]+)/.exec(listed.text) as RegExpExecArray;
 			const merged = await runTool(tools, "memory_consolidate", {
-				supersededEntryIds: [entryId],
+				supersededEntryIds: [await firstEntryId()],
 				mergedEntries: ["Use tabs only in Makefiles"],
 				force: true,
 			});
