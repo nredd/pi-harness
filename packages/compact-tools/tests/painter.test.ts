@@ -5,11 +5,18 @@
  */
 import {
 	type AgentSessionEvent,
+	AssistantMessageComponent,
+	BashExecutionComponent,
+	BranchSummaryMessageComponent,
+	CompactionSummaryMessageComponent,
+	CustomMessageComponent,
 	createBashToolDefinition,
 	type ExtensionAPI,
 	initTheme,
 	SessionManager,
+	SkillInvocationMessageComponent,
 	type ToolDefinition,
+	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
 import { type Component, Text, type TUI, visibleWidth } from "@earendil-works/pi-tui";
 import { createHarness } from "@nredd/pi-test-lib/harness";
@@ -173,7 +180,8 @@ describe("renderers", () => {
 			toolCallId: "2",
 			toolName: "drawn",
 			content: [
-				{ type: "text", text: "y".repeat(16_000) },
+				{ type: "text", text: "y" },
+				{ type: "text", text: "y".repeat(15_999) },
 				{ type: "image", data: "", mimeType: "image/png" },
 				{ type: "text", text: "z".repeat(5) },
 			],
@@ -450,6 +458,87 @@ describe("failures", () => {
 			expect(shown).not.toContain("GROUPED");
 			expect(stub.log).toContain("dispose");
 		}
+	});
+});
+
+describe("every row type", () => {
+	it("falls back to its own literal text", async () => {
+		const { sessionManager, save, state, open, emit } = await scene([
+			(pi) => {
+				pi.registerEntryRenderer("card", () => ({ render: () => throwing(), invalidate() {} }));
+			},
+		]);
+		const components = [
+			AssistantMessageComponent,
+			BashExecutionComponent,
+			BranchSummaryMessageComponent,
+			CompactionSummaryMessageComponent,
+			CustomMessageComponent,
+			SkillInvocationMessageComponent,
+			UserMessageComponent,
+		];
+		for (const component of components) {
+			const spy = vi.spyOn(component.prototype as Component, "render").mockImplementation(() => throwing());
+			cleanups.push(() => spy.mockRestore());
+		}
+		const root = sessionManager.appendMessage({
+			role: "user",
+			content: '<skill name="tidy" location="/tidy.md">\nskill body\n</skill>\n\ntyped after',
+			timestamp: 1,
+		});
+		save(assistant([{ type: "thinking", thinking: "thought" }, { type: "text", text: "said" }, call("1", "read")]));
+		save({ role: "bashExecution", command: "make it", output: "", cancelled: false, truncated: true, timestamp: 2 });
+		sessionManager.appendCustomEntry("card", {});
+		sessionManager.appendCustomMessageEntry("note", [{ type: "text", text: "a note" }], true);
+		sessionManager.appendCompaction("the summary", root, 10);
+		sessionManager.branchWithSummary(sessionManager.getLeafId(), "the branch");
+		const painter = open();
+		emit({ type: "compaction_end", reason: "manual", aborted: true, willRetry: false });
+		const streaming = assistant([{ type: "text", text: "arriving" }]);
+		emit({ type: "message_update", message: streaming });
+		painter.toggleExpanded();
+		painter.invalidate();
+		const text = vi.spyOn(Text.prototype, "render").mockImplementation(() => throwing());
+		cleanups.push(() => text.mockRestore());
+		const shown = plain(painter.render(WIDTH));
+		expect(shown).toContain("Compaction cancelled");
+		for (const text of ["skill body", "typed after", "thought", "said", "make it", "card", "a note", "arriving"]) {
+			expect(shown).toContain(text);
+		}
+		expect(shown).toContain("the summary");
+		expect(shown).toContain("the branch");
+		state.streamingMessage = undefined;
+	});
+
+	it("handles the less common message shapes", async () => {
+		const { sessionManager, save, state, open, emit, providers } = await scene();
+		const stub = provider({ renderers: (_name, base) => base });
+		providers.push(stub.answer);
+		const failed = assistant([call("9", "read", { path: "a" })], { stopReason: "error" });
+		save(failed);
+		save({ role: "bashExecution", command: "ls", output: "out", exitCode: 0, cancelled: false, truncated: false });
+		sessionManager.appendCustomMessageEntry("n", "saved", true);
+		state.streamingMessage = assistant([{ type: "text", text: "arriving" }]);
+		const painter = open();
+		emit({ type: "message_end", message: failed });
+		emit({ type: "message_start", message: { role: "custom", customType: "n", content: "other", display: true } });
+		const shown = plain(painter.render(WIDTH));
+		expect(stub.log[0]).toBe("rebuild streaming ");
+		expect(shown).toContain(" Error");
+		expect(shown).toContain("other");
+	});
+
+	it("repaints around a compaction entry an extension appends", async () => {
+		const { sessionManager, save, open, emit } = await scene();
+		const kept = sessionManager.appendMessage({ role: "user", content: "kept", timestamp: 1 });
+		const painter = open();
+		sessionManager.appendCompaction("the summary", kept, 10);
+		const entry = sessionManager.getEntries().at(-1);
+		save({ role: "user", content: "later", timestamp: 2 });
+		emit({ type: "entry_appended", entry });
+		const shown = plain(painter.render(WIDTH));
+		expect(shown.indexOf("kept")).toBeLessThan(shown.indexOf("[compaction]"));
+		expect(shown.indexOf("[compaction]")).toBeLessThan(shown.indexOf("later"));
 	});
 });
 

@@ -174,6 +174,11 @@ type ToolResult = Parameters<NonNullable<ToolRenderers["renderResult"]>>[0];
 type Theme = Parameters<NonNullable<ToolRenderers["renderResult"]>>[2];
 type CustomEntry = Extract<SessionEntry, { type: "custom" }>;
 type MessageMeta = { id?: string; timestamp?: string };
+type ContentPart =
+	| { type: "text"; text: string }
+	| { type: "thinking"; thinking: string }
+	| { type: "image" | "toolCall" };
+type AssistantRow = { component: AssistantMessageComponent; row: Row; message: Message };
 
 /** A call's row and what it last showed. */
 interface ToolRow {
@@ -187,13 +192,12 @@ function errorText(error: unknown): string {
 }
 
 /** The text of a message's content, for the places that draw or repeat it. */
-function contentText(content: unknown, thinking = false): string {
+function contentText(content: string | readonly ContentPart[], thinking = false): string {
 	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
 	return content
-		.map((part: { type?: string; text?: string; thinking?: string }) => {
-			if (part.type === "text") return part.text ?? "";
-			return thinking && part.type === "thinking" ? (part.thinking ?? "") : "";
+		.map((part) => {
+			if (part.type === "text") return part.text;
+			return thinking && part.type === "thinking" ? part.thinking : "";
 		})
 		.join("");
 }
@@ -311,7 +315,7 @@ class Painter implements Transcript {
 	private disposed = false;
 	private unsubscribe: (() => void) | undefined;
 	/** The assistant message being streamed. */
-	private live: { component: AssistantMessageComponent; row: Row; message: Message } | undefined;
+	private live: AssistantRow | undefined;
 	/** Calls without a final result. */
 	private readonly pending = new Map<string, ToolRow>();
 	/** Unresolved calls of a turn that had ended when it was read, so their arguments are complete. */
@@ -743,7 +747,6 @@ class Painter implements Transcript {
 			render: (width) => root.render(width),
 			handleMouse: (event: TuiMouseEvent) => root.handleMouse(event),
 			setExpanded: (next: boolean) => {
-				if (next === expanded) return;
 				expanded = next;
 				build();
 			},
@@ -780,7 +783,7 @@ class Painter implements Transcript {
 	}
 
 	private assistantText(message: Message): string {
-		return contentText((message as { content: unknown }).content, !this.settings().hideThinking);
+		return contentText((message as { content: ContentPart[] }).content, !this.settings().hideThinking);
 	}
 
 	/** The message Pi shows for a turn that was aborted or failed, and nothing for any other. */
@@ -812,8 +815,9 @@ class Painter implements Transcript {
 		let live = this.live;
 		if (!live) {
 			const component = this.assistant(undefined, {});
-			const row = this.row(component, () => this.assistantText(this.live?.message ?? message));
-			live = { component, row, message };
+			const record = { component, message } as AssistantRow;
+			record.row = this.row(component, () => this.assistantText(record.message));
+			live = record;
 			this.live = live;
 		}
 		live.message = message;
@@ -831,7 +835,7 @@ class Painter implements Transcript {
 	private finish(message: Extract<Message, { role: "assistant" }>): void {
 		if (this.drawnMessages.has(message)) return;
 		if (!this.live) this.stream(message);
-		const live = this.live as NonNullable<Painter["live"]>;
+		const live = this.live as AssistantRow;
 		const failure = this.failure(message);
 		// The session's own message is left as it is.
 		const shown = message.stopReason === "aborted" ? { ...message, errorMessage: failure as string } : message;
