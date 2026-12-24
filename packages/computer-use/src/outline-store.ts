@@ -61,12 +61,7 @@ function isSerializedOutlineShape(value: unknown): value is SerializedOutline {
 
 /** Matching entries newest first, retaining non-regular entries so callers fail closed instead of falling back. */
 function listOutlineEntries(dir: string): OutlineEntryMeta[] {
-	let dirents: Dirent[];
-	try {
-		dirents = readdirSync(dir, { withFileTypes: true });
-	} catch {
-		return [];
-	}
+	const dirents: Dirent[] = readdirSync(dir, { withFileTypes: true });
 	const entries: OutlineEntryMeta[] = [];
 	for (const dirent of dirents) {
 		const match = OUTLINE_ENTRY_NAME.exec(dirent.name);
@@ -134,15 +129,13 @@ export function saveStoredOutline(
 			if (!validated) return false;
 			ensureRealDirectory(dir);
 			const entries = listOutlineEntries(dir);
-			if (options.expectedLookId !== undefined) {
-				const existingEntry = entries.find((candidate) => candidate.key === key);
-				if (existingEntry) {
-					if (!existingEntry.isFile) return false;
-					const existingFile = readRegularFileUtf8(path.join(dir, existingEntry.name));
-					if (existingFile.status !== "ok") return false;
-					const existing = parseStoredOutlineRecord(existingFile.text, stateId, ledger.snapshot);
-					if (!existing || existing.outline.lookId !== options.expectedLookId) return false;
-				}
+			const existingEntry = entries.find((candidate) => candidate.key === key);
+			if (existingEntry && !existingEntry.isFile) return false;
+			if (options.expectedLookId !== undefined && existingEntry) {
+				const existingFile = readRegularFileUtf8(path.join(dir, existingEntry.name));
+				if (existingFile.status !== "ok") return false;
+				const existing = parseStoredOutlineRecord(existingFile.text, stateId, ledger.snapshot);
+				if (!existing || existing.outline.lookId !== options.expectedLookId) return false;
 			}
 			const latest = entries.find((candidate) => candidate.isFile);
 			const nowStamp = String(Date.now()).padStart(16, "0");

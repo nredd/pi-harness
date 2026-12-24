@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { beforeEach, describe, onTestFinished, test, vi } from "vitest";
-import { restoreOutline, type SerializedOutline, serializeOutline } from "../src/outline.ts";
+import { parseLookResponse, restoreOutline, type SerializedOutline, serializeOutline } from "../src/outline.ts";
 import { loadStoredOutline, outlineStoreDir, saveStoredOutline } from "../src/outline-store.ts";
 import { applyOutputEnvelope, clearStoredOutputs, readStoredOutput } from "../src/output.ts";
 import { currentPlatformBackend } from "../src/platform/index.ts";
@@ -35,6 +35,7 @@ const fsFaults = vi.hoisted(() => ({
 	closeThrowAt: 0,
 	unlinkThrowOnce: false,
 	lstatThrowAt: 0,
+	lstatThrowValue: undefined as unknown,
 	readThrowAt: 0,
 	readdirThrowOnce: false,
 	reverseNextReaddir: false,
@@ -87,7 +88,9 @@ vi.mock("node:fs", async (importOriginal) => {
 			if (fsFaults.lstatThrowAt > 0) {
 				fsFaults.lstatThrowAt -= 1;
 				if (fsFaults.lstatThrowAt === 0) {
-					throw Object.assign(new Error("EACCES lstat simulated"), { code: "EACCES" });
+					const err = fsFaults.lstatThrowValue;
+					fsFaults.lstatThrowValue = undefined;
+					throw err ?? Object.assign(new Error("EACCES lstat simulated"), { code: "EACCES" });
 				}
 			}
 			return actual.lstatSync(...args);
@@ -158,6 +161,7 @@ function resetFsFaults(): void {
 	fsFaults.closeThrowAt = 0;
 	fsFaults.unlinkThrowOnce = false;
 	fsFaults.lstatThrowAt = 0;
+	fsFaults.lstatThrowValue = undefined;
 	fsFaults.readThrowAt = 0;
 	fsFaults.readdirThrowOnce = false;
 	fsFaults.reverseNextReaddir = false;
@@ -450,12 +454,20 @@ describe("durable revocation ledger and shared-store locking (#1922)", () => {
 		);
 		assert.equal(fake.bridge.testing.savedState(observed.stateId), undefined);
 
-		// A malformed newest expand_ui entry with valid stateId and missing/non-string lookId refuses restore.
+		// A malformed newest expand_ui entry with valid stateId and missing/non-string lookId or details.tool refuses restore.
 		fake.bridge.reconstructStateFromBranch(
 			branchWith(
 				{ toolName: "observe_ui", details: observed.result.details },
 				{ toolName: "expand_ui", details: expanded.details },
 				{ toolName: "expand_ui", details: { tool: "expand_ui", stateId: observed.stateId } },
+			),
+		);
+		assert.equal(fake.bridge.testing.savedState(observed.stateId), undefined);
+		fake.bridge.reconstructStateFromBranch(
+			branchWith(
+				{ toolName: "observe_ui", details: observed.result.details },
+				{ toolName: "expand_ui", details: expanded.details },
+				{ toolName: "expand_ui", details: { stateId: observed.stateId } },
 			),
 		);
 		assert.equal(fake.bridge.testing.savedState(observed.stateId), undefined);
@@ -570,6 +582,37 @@ describe("durable revocation ledger and shared-store locking (#1922)", () => {
 				}),
 			StateRevokedError,
 		);
+
+		// Concurrent revocation arriving between recordLook's initial read and commitLedgerProtection lock
+		// still commits the new protection increment and then throws StateRevokedError instead of returning gen 2.
+		const raceDir = makeTestTempDir("cu-recordlook-race-", onTestFinished);
+		vi.stubEnv("PI_CODING_AGENT_DIR", raceDir);
+		const preProv = revocation.currentDesktopProvenance({ pid: 542 }, "S-race");
+		const initialLedger = readLedgerRaw();
+		fsFaults.seedLedgerOnFirstLock = JSON.stringify({
+			...initialLedger,
+			nextGeneration: 1,
+			maxDesktopRevoked: 1,
+			revokedBefore: { "desktop-pid:542": 1 },
+			maxDesktopPidRevoked: { "desktop-pid:542": 1 },
+			rootDomainsByPid: {},
+		});
+		const protectedLook = parseLookResponse({
+			...lookPayload({
+				lookId: "race-prot",
+				children: [wireNode("p", "AXTextField", "Password", { subrole: "AXSecureTextField" })],
+			}),
+		});
+		assert.throws(
+			() =>
+				revocation.recordLook("desktop-pid:542", protectedLook, {
+					allowNarrowing: true,
+					priorProvenances: [preProv],
+				}),
+			StateRevokedError,
+		);
+		assert.equal(revocation.isAllowed(preProv), false);
+		assert.equal(readLedgerRaw().nextGeneration, 2);
 	});
 
 	test("refuses legacy records, non-regular shadowing entries, non-canonical hwnd ids, and Windows mismatches", async () => {
@@ -594,6 +637,7 @@ describe("durable revocation ledger and shared-store locking (#1922)", () => {
 			saveStoredOutline("S-shadow", makeOutline("next"), { ...prov, stateId: "S-shadow" }, { expectedLookId: "valid" }),
 			false,
 		);
+		assert.equal(saveStoredOutline("S-shadow", makeOutline("next"), { ...prov, stateId: "S-shadow" }), false);
 		fs.rmdirSync(shadowDirPath);
 
 		// Orphan temp files and directories matching entry names are ignored.
@@ -1266,6 +1310,20 @@ describe("durable revocation ledger and shared-store locking (#1922)", () => {
 		assert.throws(() => revocation.recordProtection("desktop-pid:752"), StateRevokedError);
 		assert.equal(readStoredOutput(writeRef, 0), undefined);
 		assert.equal(revocation.isAllowed(writeProv), false);
+
+		// Safe-integer overflow during commitProtection fails closed and taints the dir instead of persisting NaN/unsafe int.
+		const overflowDir = makeTestTempDir("cu-revoke-overflow-", onTestFinished);
+		vi.stubEnv("PI_CODING_AGENT_DIR", overflowDir);
+		const overflowProv = revocation.currentDesktopProvenance({ pid: 753 });
+		fs.writeFileSync(
+			revocationLedgerPath(),
+			JSON.stringify({
+				...readLedgerRaw(),
+				nextGeneration: Number.MAX_SAFE_INTEGER,
+			}),
+		);
+		assert.throws(() => revocation.recordProtection("desktop-pid:753"), StateRevokedError);
+		assert.equal(revocation.isAllowed(overflowProv), false);
 	});
 
 	test("dead-owner lock is reclaimed cleanly while unparseable, foreign-host, and live-owner locks fail closed", () => {
@@ -1455,10 +1513,24 @@ describe("durable revocation ledger and shared-store locking (#1922)", () => {
 		const prov901 = revocation.currentDesktopProvenance({ pid: 901 }, "S-edge2");
 		fsFaults.lstatThrowAt = 1;
 		assert.equal(revocation.isAllowed(prov901), false);
+		fsFaults.lstatThrowAt = 1;
+		fsFaults.lstatThrowValue = "plain-error";
+		assert.equal(revocation.isAllowed(prov901), false);
+		fsFaults.lstatThrowAt = 1;
+		fsFaults.lstatThrowValue = { code: 42 };
+		assert.equal(revocation.isAllowed(prov901), false);
 		fsFaults.lstatThrowAt = 2;
 		assert.equal(revocation.isAllowed(prov901), false);
+		const prov900Fresh = revocation.currentDesktopProvenance({ pid: 900 }, "S-edge");
 		fsFaults.readdirThrowOnce = true;
 		assert.equal(loadStoredOutline("S-edge"), undefined);
+		assert.equal(fsFaults.readdirThrowOnce, false);
+		fsFaults.readdirThrowOnce = true;
+		assert.equal(saveStoredOutline("S-edge", makeOutline("look-2"), prov900Fresh, { expectedLookId: "look-1" }), false);
+		assert.equal(fsFaults.readdirThrowOnce, false);
+		fsFaults.readdirThrowOnce = true;
+		assert.equal(saveStoredOutline("S-edge", makeOutline("look-2"), prov900Fresh), false);
+		assert.equal(fsFaults.readdirThrowOnce, false);
 		fsFaults.readThrowAt = 1;
 		assert.equal(revocation.isAllowed(prov901), false);
 		fsFaults.unlinkThrowOnce = true;
@@ -1466,6 +1538,15 @@ describe("durable revocation ledger and shared-store locking (#1922)", () => {
 			saveStoredOutline("S-edge3", makeOutline("l"), revocation.currentDesktopProvenance({ pid: 901 }, "S-edge3")),
 			true,
 		);
+
+		// closeSync throwing right after creating store.lock must unlink store.lock instead of wedging the store.
+		const lockCloseDir = makeTestTempDir("cu-lock-close-", onTestFinished);
+		vi.stubEnv("PI_CODING_AGENT_DIR", lockCloseDir);
+		const lockCloseProv = revocation.currentDesktopProvenance({ pid: 901 }, "S-lock-close");
+		fsFaults.closeThrowAt = 1;
+		assert.equal(saveStoredOutline("S-lock-close", makeOutline("l"), lockCloseProv), false);
+		assert.equal(fs.existsSync(sharedStoreLockPath()), false);
+		assert.equal(saveStoredOutline("S-lock-close", makeOutline("l"), lockCloseProv), true);
 
 		// Pre-existing recover lock and symlinked store.lock are never stolen; load and ensureLedger fail closed.
 		const uninitLockDir = makeTestTempDir("cu-ensure-lock-timeout-", onTestFinished);
@@ -1528,6 +1609,11 @@ describe("durable revocation ledger and shared-store locking (#1922)", () => {
 			rootDomainsByPid: {},
 		});
 		assert.equal(revocation.currentDesktopProvenance({ pid: 905 }, "S-init").ledgerId, seededId);
+
+		const badSeedDir = makeTestTempDir("cu-bad-seed-ledger-", onTestFinished);
+		vi.stubEnv("PI_CODING_AGENT_DIR", badSeedDir);
+		fsFaults.seedLedgerOnFirstLock = "{corrupt";
+		assert.throws(() => revocation.currentDesktopProvenance({ pid: 905 }, "S-bad-seed"), StateRevokedError);
 
 		const swapDir = makeTestTempDir("cu-swap-lock-", onTestFinished);
 		vi.stubEnv("PI_CODING_AGENT_DIR", swapDir);

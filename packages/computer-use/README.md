@@ -419,13 +419,17 @@ module:
   (first-time initialization), `saveStoredOutline` (ledger check, monotone `(timestamp, sequence)`
   filename selection, atomic write, and eviction), and `loadStoredOutlineWithProvenance` execute
   under an exclusive lock file (`store.lock`, created with `O_CREAT | O_EXCL` at mode `0o600`,
-  carrying `pid`, SHA-256 `hostHash`, `token`, and `createdAt`). Ledger and outline writes use
+  carrying `pid`, truncated 32-hex SHA-256 `hostHash`, `token`, and `createdAt`). Ledger and outline writes use
   unique same-directory `.tmp` files (`O_CREAT | O_EXCL`, mode `0o600`), `fsync`, atomic `rename`,
-  and best-effort directory `fsync`. `isAllowed` reads the atomically replaced ledger directly
+  and best-effort directory `fsync`; `withSharedStoreLock` removes a newly created `store.lock` if
+  closing its descriptor fails. `isAllowed` reads the atomically replaced ledger directly
   (rejecting symlinked `storeRootDir()` and rejecting unbound `ledgerId: undefined` whenever a
   ledger is active), and `onRevoke` purges listeners against a single sweep snapshot without
   re-entering the lock or re-reading the ledger per entry. `captureCurrentTarget` evaluates base
-  and pre-look provenances against the exact same ledger snapshot that `recordLook` reads.
+  and pre-look provenances against the exact same ledger snapshot that `recordLook` reads, and
+  protection-committing branches inside `recordLook` re-check `priorProvenances` against the
+  pre-increment ledger snapshot inside `store.lock` before committing so a concurrent revocation
+  still throws `StateRevokedError` after durably advancing the ledger.
 - **Dead-owner lock reclamation**: a waiter reclaims `store.lock` only after acquiring
   `store.lock.recover` (`O_CREAT | O_EXCL`), re-reading `store.lock`, and confirming a valid owner
   record with the same `hostHash` and a dead PID (`ESRCH`). Unparseable/truncated locks,
@@ -434,13 +438,15 @@ module:
 - **Newest-only restore and pre-graft handling**: `loadStoredOutlineWithProvenance` inspects only
   the newest entry matching `OUTLINE_ENTRY_NAME` for `stateId`; if that newest matching entry is
   non-regular (symlink or directory), corrupt, legacy, or stale, it fails closed instead of
-  falling back to an older copy. `reconstructStateFromBranch` keeps only the newest entry per
+  falling back to an older copy. `saveStoredOutline` also fails closed (`false`) if `outlines/` is
+  unreadable (`readdirSync` error) or if the newest matching entry for `stateId` is non-regular,
+  even without `expectedLookId`. `reconstructStateFromBranch` keeps only the newest entry per
   desktop `resourceKey`. Clean scoped `expand_ui` grafts set `saveOutline: true` and
   compare-and-swap against `expectedLookId` under `store.lock`, so the post-graft outline replaces
   the pre-graft file on disk (`seq > 999_999` refuses writes cleanly without creating an invisible
   7-digit filename). `reconstructStateFromBranch` tracks the newest `expand_ui` `lookId` per
-  `stateId` (treating a malformed newest `expand_ui` entry with a string `stateId` and missing or
-  non-string `lookId` as a refusal sentinel) and refuses any stored outline whose `lookId`
+  `stateId` (treating any malformed newest `expand_ui` entry matched by `message.toolName` or
+  `details.tool` with a string `stateId` and missing or non-string `lookId` as a refusal sentinel) and refuses any stored outline whose `lookId`
   disagrees. Protected `expand_ui` grafts advance the durable ledger and fail closed on restart.
 - **Compatibility and failure semantics**:
   - Legacy inline branch outlines (`details.outline`) and legacy outline files
@@ -466,6 +472,14 @@ Honest limits:
 - Locking and stale-lock recovery protect cooperating processes sharing the same host, PID
   namespace, and local POSIX filesystem only. Separate PID namespaces, containers, network
   filesystems, and non-cooperating same-user processes are not guarded.
+- Directory and file checks verify the leaf store components (`pi-computer-use/`, `outlines/`,
+  `revocation-ledger.json`, outline entries) with `lstatSync` rather than `O_NOFOLLOW` descriptor
+  opens; a symlinked parent `<agentDir>/cache` directory is tolerated if configured for cache
+  redirection.
+- Before the first durable ledger is created on a fresh store, `browserProvenance` and
+  `unscopedProvenance` remain lazy and omit `ledgerId` (avoiding creating a ledger on browser-only
+  runs or failing on read-only agent dirs); once the first desktop operation initializes
+  `revocation-ledger.json`, those earlier unbound browser/unscoped records fail closed as revoked.
 - A dead-owner `ESRCH` check cannot prevent a recycled PID from delaying reclamation until manual
   removal (safe fail-closed). An empty/truncated `store.lock`, foreign-host `store.lock`, or
   crashed `store.lock.recover` also blocks further durable operations until an operator confirms

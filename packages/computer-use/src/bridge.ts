@@ -4597,6 +4597,7 @@ export function reconstructStateFromBranch(ctx: ExtensionContext): void {
 	runtimeState.nextRootRefIndex = 1;
 
 	const restoredResources = new Set<string>();
+	// `null` is a refusal sentinel for a malformed newest `expand_ui` entry on that `stateId`.
 	const newestLookIdByState = new Map<string, string | null>();
 	for (const entry of [...ctx.sessionManager.getBranch()].reverse()) {
 		if ((entry as any)?.type !== "message") continue;
@@ -4605,7 +4606,7 @@ export function reconstructStateFromBranch(ctx: ExtensionContext): void {
 		if (!AGENT_TOOL_NAMES.has(message.toolName)) continue;
 
 		const rawDetails = message.details as any;
-		if (rawDetails?.tool === "expand_ui") {
+		if (message.toolName === "expand_ui" || rawDetails?.tool === "expand_ui") {
 			if (typeof rawDetails.stateId === "string" && !newestLookIdByState.has(rawDetails.stateId)) {
 				newestLookIdByState.set(rawDetails.stateId, typeof rawDetails.lookId === "string" ? rawDetails.lookId : null);
 			}

@@ -74,6 +74,7 @@ afterAll(() => {
 	if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 	else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
 	isolatedAgent?.remove();
+	isolatedAgent = undefined;
 });
 
 function deferred<T = void>() {

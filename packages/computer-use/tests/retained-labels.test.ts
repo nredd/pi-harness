@@ -48,6 +48,7 @@ afterAll(() => {
 	if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 	else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
 	isolatedAgent?.remove();
+	isolatedAgent = undefined;
 });
 
 /** Simulated seconds `act_ui` may take to settle before the test fails instead of spinning. */

@@ -12,6 +12,7 @@ import {
 	isBrowserScopeKey,
 	isDesktopPidScopeKey,
 	isNonEmptyCleanString,
+	isNonNegativeSafeInt,
 	isValidRootIdentity,
 	type LedgerReadResult,
 	ledgerWatermarkFor,
@@ -513,6 +514,7 @@ export class RevocationRegistry {
 	private readonly listeners = new Set<() => void>();
 	private sweepView?: { readonly dir: string; readonly snapshot: RevocationLedgerSnapshot | undefined };
 
+	/** Create a revocation registry; pass `{ persistent: true }` to back watermarks with the shared ledger. */
 	constructor(options: RevocationRegistryOptions = {}) {
 		this.persistent = options.persistent === true;
 	}
@@ -533,25 +535,34 @@ export class RevocationRegistry {
 	 * sweep view, taints the store directory, and throws `StateRevokedError`.
 	 */
 	recordProtection(scopeKey: RevocationScopeKey, rootIdentity?: DesktopRootIdentity): number {
+		return this.commitProtection(scopeKey, rootIdentity).generation;
+	}
+
+	private commitProtection(
+		scopeKey: RevocationScopeKey,
+		rootIdentity: DesktopRootIdentity | undefined,
+		isPriorRevoked?: (preSnapshot: RevocationLedgerSnapshot, preStatus: "ok" | "absent") => boolean,
+	): { readonly generation: number; readonly priorRevoked: boolean } {
 		if (typeof scopeKey !== "string" || !(validScopeForKind("desktop", scopeKey) || isBrowserScopeKey(scopeKey))) {
 			throw new TypeError(`Invalid revocation scope key: '${scopeKey}'.`);
 		}
 		const validatedRoot = validateOptionalRootIdentity(scopeKey, rootIdentity);
 		if (this.persistent) {
 			const dir = storeRootDir();
-			const committed = commitLedgerProtection(scopeKey, validatedRoot, dir);
+			const committed = commitLedgerProtection(scopeKey, validatedRoot, dir, isPriorRevoked);
 			if (committed.status !== "ok") {
 				markLedgerTainted(committed.reason, dir);
 				this.notifyListeners(dir, undefined);
 				throw new StateRevokedError(`Revocation ledger unavailable: ${committed.reason}.`);
 			}
 			this.notifyListeners(dir, committed.snapshot);
-			return committed.snapshot.nextGeneration;
+			return { generation: committed.snapshot.nextGeneration, priorRevoked: committed.priorRevoked };
 		}
+		const priorRevoked = isPriorRevoked ? isPriorRevoked(this.inMemorySnapshot, "absent") : false;
 		const updated = applyProtectionToLedgerSnapshot(this.inMemorySnapshot, scopeKey, validatedRoot);
 		this.inMemorySnapshot = updated.snapshot;
 		this.notifyListeners("", updated.snapshot);
-		return updated.generation;
+		return { generation: updated.generation, priorRevoked };
 	}
 
 	/**
@@ -576,11 +587,10 @@ export class RevocationRegistry {
 		const snapshot = this.persistent ? this.ensureLedgerSnapshot(dir) : this.inMemorySnapshot;
 		const activeLedgerId = this.persistent ? snapshot.ledgerId : undefined;
 		const historyMap = this.historyMapFor(dir);
-		const priorRevoked =
-			options.priorProvenances !== undefined &&
-			!options.priorProvenances.every((entry) =>
-				this.isAllowedAgainstSnapshot(entry, snapshot, this.persistent ? "ok" : "absent"),
-			);
+		const priors = options.priorProvenances;
+		const checkPriorsRevoked = (candidate: RevocationLedgerSnapshot, status: "ok" | "absent"): boolean =>
+			priors !== undefined && !priors.every((entry) => this.isAllowedAgainstSnapshot(entry, candidate, status));
+		const priorRevoked = checkPriorsRevoked(snapshot, this.persistent ? "ok" : "absent");
 		const allowNarrowing = options.allowNarrowing === true && !priorRevoked;
 		const finalize = (
 			generation: number,
@@ -588,8 +598,9 @@ export class RevocationRegistry {
 			revoked: boolean,
 			narrowed: boolean,
 			appliedRoot: DesktopRootIdentity | undefined,
+			revokedBeforeCommit = priorRevoked,
 		): RecordedLook => {
-			if (priorRevoked) throw new StateRevokedError();
+			if (revokedBeforeCommit) throw new StateRevokedError();
 			return {
 				scopeKey,
 				generation,
@@ -601,7 +612,8 @@ export class RevocationRegistry {
 			};
 		};
 		if (!look?.parsedOutline) {
-			return finalize(this.recordProtection(scopeKey, validatedRoot), true, true, false, validatedRoot);
+			const committed = this.commitProtection(scopeKey, validatedRoot, checkPriorsRevoked);
+			return finalize(committed.generation, true, true, false, validatedRoot, committed.priorRevoked);
 		}
 		const withheld = isWithheldVisualReason(look.window.metadata?.visualWithheldReason);
 		const hasProtection = withheld || look.parsedOutline.nodes.some(isProtectedNode);
@@ -610,11 +622,13 @@ export class RevocationRegistry {
 			scopeKey !== "global" && !existingHistory?.disabled ? analyzeLookIdentities(look.parsedOutline) : undefined;
 		if (analysis && hasBrokenUniqueness(analysis)) {
 			this.disableHistory(historyMap, scopeKey);
-			return finalize(this.recordProtection(scopeKey), hasProtection, true, false, undefined);
+			const committed = this.commitProtection(scopeKey, undefined, checkPriorsRevoked);
+			return finalize(committed.generation, hasProtection, true, false, undefined, committed.priorRevoked);
 		}
 		if (!hasProtection) {
 			if (analysis && existingHistory && taintLookConflicts(existingHistory, analysis, validatedRoot)) {
-				return finalize(this.recordProtection(scopeKey), false, true, false, undefined);
+				const committed = this.commitProtection(scopeKey, undefined, checkPriorsRevoked);
+				return finalize(committed.generation, false, true, false, undefined, committed.priorRevoked);
 			}
 			return finalize(
 				ledgerWatermarkFor(snapshot, "desktop", scopeKey, validatedRoot),
@@ -625,10 +639,12 @@ export class RevocationRegistry {
 			);
 		}
 		if (!analysis) {
-			return finalize(this.recordProtection(scopeKey, validatedRoot), true, true, false, validatedRoot);
+			const committed = this.commitProtection(scopeKey, validatedRoot, checkPriorsRevoked);
+			return finalize(committed.generation, true, true, false, validatedRoot, committed.priorRevoked);
 		}
 		if (existingHistory && taintLookConflicts(existingHistory, analysis, validatedRoot)) {
-			return finalize(this.recordProtection(scopeKey), true, true, false, undefined);
+			const committed = this.commitProtection(scopeKey, undefined, checkPriorsRevoked);
+			return finalize(committed.generation, true, true, false, undefined, committed.priorRevoked);
 		}
 		const snapshots =
 			allowNarrowing && !withheld
@@ -638,11 +654,16 @@ export class RevocationRegistry {
 		if (existingHistory && snapshots?.every((entry) => matchesEstablished(existingHistory, entry, currentWatermark))) {
 			return finalize(currentWatermark, true, false, true, validatedRoot);
 		}
-		const generation = this.recordProtection(scopeKey, validatedRoot);
-		if (snapshots) {
-			storeSnapshots(existingHistory ?? this.createHistory(historyMap, scopeKey), snapshots, generation, validatedRoot);
+		const committed = this.commitProtection(scopeKey, validatedRoot, checkPriorsRevoked);
+		if (snapshots && !committed.priorRevoked) {
+			storeSnapshots(
+				existingHistory ?? this.createHistory(historyMap, scopeKey),
+				snapshots,
+				committed.generation,
+				validatedRoot,
+			);
 		}
-		return finalize(generation, true, true, false, validatedRoot);
+		return finalize(committed.generation, true, true, false, validatedRoot, committed.priorRevoked);
 	}
 
 	/** Build desktop provenance stamped with `scopeKey`, `generation`, optional `rootIdentity`, and optional `ledgerId`. */
@@ -773,7 +794,7 @@ export class RevocationRegistry {
 			}
 		}
 		if (provenance.ledgerId !== undefined && !isNonEmptyCleanString(provenance.ledgerId)) return false;
-		if (!Number.isSafeInteger(provenance.generation) || provenance.generation < 0) return false;
+		if (!isNonNegativeSafeInt(provenance.generation)) return false;
 		if (this.persistent) {
 			if (ledgerStatus === "ok") {
 				if (provenance.ledgerId !== snapshot.ledgerId) return false;

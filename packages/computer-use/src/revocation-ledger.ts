@@ -93,14 +93,13 @@ export type LedgerReadResult =
 
 /** Outcome of initializing or mutating the durable revocation ledger (never `"absent"`). */
 export type LedgerWriteResult =
-	| { readonly status: "ok"; readonly snapshot: RevocationLedgerSnapshot }
+	| { readonly status: "ok"; readonly snapshot: RevocationLedgerSnapshot; readonly priorRevoked: boolean }
 	| { readonly status: "invalid"; readonly reason: string };
 
 /** Current schema version for persisted revocation ledgers and outline records. */
 export const DURABLE_STORE_VERSION = 1;
 
-/** Maximum distinct helper-lifetime root domains tracked per PID before folding into the PID-wide watermark. */
-export const MAX_ROOT_DOMAINS_PER_PID = 4;
+const MAX_ROOT_DOMAINS_PER_PID = 4;
 
 /** Canonical filename pattern for persisted outline entries under `outlines/`. */
 export const OUTLINE_ENTRY_NAME = /^(\d{16})-(\d{6})-([0-9a-f]{32})\.json$/;
@@ -309,6 +308,9 @@ export function applyProtectionToLedgerSnapshot(
 	rootIdentity?: DesktopRootIdentity,
 ): { readonly snapshot: RevocationLedgerSnapshot; readonly generation: number } {
 	const next = snapshot.nextGeneration + 1;
+	if (!Number.isSafeInteger(next)) {
+		throw new RangeError(`Revocation ledger generation overflowed safe integer range: '${snapshot.nextGeneration}'.`);
+	}
 	const revokedBefore = Object.assign(Object.create(null) as Record<string, number>, snapshot.revokedBefore);
 	const maxDesktopPidRevoked = Object.assign(
 		Object.create(null) as Record<string, number>,
@@ -494,14 +496,15 @@ export function validateLedgerBoundProvenance(
 }
 
 function errnoCode(error: unknown): string | undefined {
-	return (error as NodeJS.ErrnoException | undefined)?.code;
+	if (typeof error !== "object" || error === null || !("code" in error)) return undefined;
+	return typeof error.code === "string" ? error.code : undefined;
 }
 
 function closeQuietly(fd: number, context: string): void {
 	try {
 		closeSync(fd);
 	} catch (error) {
-		debugLog("outline store: could not close %s: %s", context, String(error));
+		debugLog("revocation store: could not close %s: %s", context, String(error));
 	}
 }
 
@@ -510,7 +513,7 @@ export function removeQuietly(file: string): void {
 	try {
 		unlinkSync(file);
 	} catch (error) {
-		debugLog("outline store: could not remove %s: %s", file, String(error));
+		debugLog("revocation store: could not remove %s: %s", file, String(error));
 	}
 }
 
@@ -561,7 +564,7 @@ function fsyncDirectoryBestEffort(dir: string): void {
 		dirFd = openSync(dir, "r");
 		fsyncSync(dirFd);
 	} catch (error) {
-		debugLog("outline store: could not fsync directory %s: %s", dir, String(error));
+		debugLog("revocation store: could not fsync directory %s: %s", dir, String(error));
 	} finally {
 		if (dirFd !== undefined) closeQuietly(dirFd, `directory ${dir}`);
 	}
@@ -645,8 +648,10 @@ export function withSharedStoreLock<T>(rootDir: string, work: () => T): T {
 	let acquired = false;
 	while (!acquired) {
 		let fd: number | undefined;
+		let lockCreated = false;
 		try {
 			fd = openSync(lockPath, "wx", 0o600);
+			lockCreated = true;
 			writeFileSync(fd, ownerPayload, "utf8");
 			fsyncSync(fd);
 			const toClose = fd;
@@ -654,15 +659,15 @@ export function withSharedStoreLock<T>(rootDir: string, work: () => T): T {
 			closeSync(toClose);
 			acquired = true;
 		} catch (error) {
-			if (fd !== undefined) {
-				closeQuietly(fd, lockPath);
+			if (fd !== undefined) closeQuietly(fd, lockPath);
+			if (lockCreated) {
 				removeQuietly(lockPath);
 				throw error;
 			}
 			if (errnoCode(error) !== "EEXIST") throw error;
 			tryReclaimDeadLock(rootDir, lockPath);
 			if (Date.now() >= deadline) {
-				throw new Error(`Timed out acquiring shared outline-store lock '${lockPath}'.`);
+				throw new Error(`Timed out acquiring shared store lock '${lockPath}'.`);
 			}
 			sleepSync(delayMs);
 			delayMs = Math.min(LOCK_RETRY_MAX_MS, delayMs * 2);
@@ -738,35 +743,43 @@ export function readLedgerInternal(rootDir: string): LedgerReadResult {
 export function ensureLedger(rootDir: string): LedgerWriteResult {
 	try {
 		const fast = readLedgerInternal(rootDir);
-		if (fast.status !== "absent") return fast;
+		if (fast.status === "invalid") return fast;
+		if (fast.status === "ok") return { status: "ok", snapshot: fast.snapshot, priorRevoked: false };
 		return withSharedStoreLock(rootDir, () => {
 			const current = readLedgerInternal(rootDir);
-			if (current.status !== "absent") return current;
+			if (current.status === "invalid") return current;
+			if (current.status === "ok") return { status: "ok", snapshot: current.snapshot, priorRevoked: false };
 			const created = createEmptyLedgerSnapshot();
 			writeFileAtomic(rootDir, ledgerFileFor(rootDir), JSON.stringify(created));
 			dirMemory(rootDir).seenSnapshot = created;
-			return { status: "ok", snapshot: created };
+			return { status: "ok", snapshot: created, priorRevoked: false };
 		});
 	} catch (error) {
 		return { status: "invalid", reason: `could not initialize revocation ledger: ${String(error)}` };
 	}
 }
 
-/** Serialize a monotone protection increment against the shared ledger and return the committed snapshot. */
+/**
+ * Serialize a monotone protection increment against the shared ledger and return the committed snapshot.
+ * When `isPriorRevoked` is supplied, it is evaluated against the pre-increment snapshot under `store.lock`
+ * before committing, so callers never stamp a fresh generation over concurrently revoked prior state.
+ */
 export function commitLedgerProtection(
 	scopeKey: RevocationScopeKey,
 	rootIdentity: DesktopRootIdentity | undefined,
 	rootDir: string,
+	isPriorRevoked?: (preSnapshot: RevocationLedgerSnapshot, preStatus: "ok" | "absent") => boolean,
 ): LedgerWriteResult {
 	try {
 		return withSharedStoreLock(rootDir, () => {
 			const current = readLedgerInternal(rootDir);
 			if (current.status === "invalid") return current;
 			const base = current.status === "absent" ? createEmptyLedgerSnapshot() : current.snapshot;
+			const priorRevoked = isPriorRevoked ? isPriorRevoked(base, current.status) : false;
 			const updated = applyProtectionToLedgerSnapshot(base, scopeKey, rootIdentity);
 			writeFileAtomic(rootDir, ledgerFileFor(rootDir), JSON.stringify(updated.snapshot));
 			dirMemory(rootDir).seenSnapshot = updated.snapshot;
-			return { status: "ok", snapshot: updated.snapshot };
+			return { status: "ok", snapshot: updated.snapshot, priorRevoked };
 		});
 	} catch (error) {
 		return { status: "invalid", reason: `could not persist revocation ledger: ${String(error)}` };
