@@ -258,17 +258,6 @@ export function mountFleet(FleetList: any, records: unknown[]) {
 
 /** Construct a `ConversationViewer` over a synthetic session. */
 export function mountViewer(Viewer: any, session: any, record: unknown = makeRecord(0)) {
-	const viewer = new Viewer(
-		perfTui(120, 40),
-		session,
-		record,
-		undefined,
-		perfTheme,
-		() => {},
-		undefined,
-		undefined,
-		undefined,
-		false,
-	);
+	const viewer = new Viewer(perfTui(120, 40), session, record, undefined, perfTheme, () => {});
 	return viewer;
 }

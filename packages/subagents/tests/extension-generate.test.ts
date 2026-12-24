@@ -94,7 +94,7 @@ afterEach(async () => {
 });
 
 describe("menu conversation viewer", () => {
-	it("persists markdown from the fleet entry point and records disclosure changes", async () => {
+	it("opens the viewer from the fleet entry point and records disclosure changes", async () => {
 		initTheme("dark");
 		const listeners = new Set<(data: string) => unknown>();
 		context.hasUI = true;
@@ -136,7 +136,6 @@ describe("menu conversation viewer", () => {
 			const content = component.render(120).join("\n");
 			expect(component.handleInput).toBeTypeOf("function");
 			expect(component.dispose).toBeTypeOf("function");
-			component.handleInput("m");
 			component.handleInput("q");
 			component.dispose();
 			rendered.resolve(content);

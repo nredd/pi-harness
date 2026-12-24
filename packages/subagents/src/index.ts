@@ -2458,7 +2458,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	const runningDetached = () => listRunningDetached(currentCtx?.sessionManager?.getSessionFile?.());
 	// Claude Code-style FleetView: navigable list of main + subagents below the editor.
 	// The trailing arguments keep a conversation overlay opened here identical to
-	// one opened from `/agents`: same settings on the way in, same persist out.
+	// one opened from `/agents`.
 	const fleet = new FleetList(
 		manager,
 		agentActivity,
