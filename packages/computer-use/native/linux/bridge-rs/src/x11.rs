@@ -1186,7 +1186,9 @@ impl InputState {
         let journal = Journal::open_reporting(home, |cause| {
             self.set_journal_problem(Some(cause.to_owned()));
         })
-        .map_err(journal_error)?;
+        // Lock contention or unreadable records do not name in-memory debt (e.g., if a
+        // concurrent `focusWindow` holds the journal outside `journal_slot()`).
+        .map_err(|cause| self.with_owed(journal_error(cause)))?;
         journal.require_fresh().map_err(|cause| {
             self.set_journal_problem(Some(cause.clone()));
             journal_error(cause)
@@ -1318,7 +1320,8 @@ fn run_exit_settlement(
 /// Check `policy` against `session`, then open the input connection with `open`. A
 /// failure while releases are owed, e.g. a lost display or a failed XTEST negotiation
 /// on reconnect, is `input_unsafe` naming them: the caller must learn the input may
-/// still be held, not only the cause.
+/// still be held, not only the cause. `ErrorCode::InputUnsafe` is passed through
+/// unwrapped because `open_journaled` already attaches owed-release or recovery text.
 fn open_physical<T>(
     policy: PhysicalPolicy,
     session: SessionKind,
@@ -1395,9 +1398,9 @@ impl Input<XtestSink> {
         let journal = match previous {
             Some(journal) => journal,
             None if exiting => {
-                return Err(journal_error(
+                return Err(state.with_owed(journal_error(
                     "No bound X11 release-debt journal to settle at exit".into(),
-                ))
+                )))
             }
             None => {
                 let home = std::env::var_os("HOME").ok_or_else(|| {
@@ -1409,12 +1412,15 @@ impl Input<XtestSink> {
             }
         };
         let opened = (|| {
+            // Wrap `connect_xtest`/`live_binding` inside the closure so `admit_journal`'s
+            // own `journal.recovery(...)` output is never nested a second time.
             let (conn, root, binding) = initialize_journaled(&state, &journal, exiting, || {
-                connect_xtest().and_then(|(conn, root)| {
-                    live_binding(&conn).map(|binding| (conn, root, binding))
-                })
-            })
-            .map_err(|error| wrap_open_error(&state, &journal, error))?;
+                connect_xtest()
+                    .and_then(|(conn, root)| {
+                        live_binding(&conn).map(|binding| (conn, root, binding))
+                    })
+                    .map_err(|error| wrap_open_error(&state, &journal, error))
+            })?;
             journal
                 .bind_for_reconnect(&binding)
                 .map_err(journal_error)?;
@@ -4742,6 +4748,19 @@ mod tests {
         assert_eq!(wrapped.code, ErrorCode::InputUnsafe);
         assert!(wrapped.message.contains("button 1"));
         assert!(wrapped.message.contains("remove only"));
+
+        // Contended `open_fresh_journal` with in-memory debt still names the owed key.
+        let (_contended_home, _contended_binding, held_journal) = journal_fixture();
+        let contended_state = owing(37);
+        let contended_error = contended_state
+            .open_fresh_journal(_contended_home.path())
+            .unwrap_err();
+        assert_eq!(contended_error.code, ErrorCode::InputUnsafe);
+        assert!(contended_error.message.contains("keycode 37"));
+        assert!(contended_error
+            .message
+            .contains("cannot acquire release-debt lock"));
+        drop(held_journal);
     }
 
     #[test]

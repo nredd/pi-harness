@@ -750,6 +750,8 @@ async function runRestartedHelperRefusal(env, retainedDebt, checkedInput) {
 	const queued = [];
 	/** @type {Error | undefined} */
 	let helperFailure;
+	/** @type {Error | undefined} */
+	let stdinError;
 	/**
 	 * Fail every pending reply waiter once the helper errors or exits.
 	 * @param {Error} error Terminal helper failure.
@@ -761,12 +763,14 @@ async function runRestartedHelperRefusal(env, retainedDebt, checkedInput) {
 		while (waiters.length > 0) waiters.shift()?.reject(helperFailure);
 	};
 	helper.once("error", (error) => failWaiters(new Error(`restarted helper failed: ${error.message}\n${stderr}`)));
-	helper.stdin.on("error", (error) =>
-		failWaiters(new Error(`restarted helper stdin failed: ${error.message}\n${stderr}`)),
-	);
+	// Absorb EPIPE on a dying child so `close` supplies the exit status and complete stderr.
+	helper.stdin.on("error", (error) => {
+		stdinError ??= error;
+	});
 	const closed = new Promise((resolve) =>
 		helper.once("close", (code, signal) => {
-			failWaiters(new Error(`restarted helper closed early (code ${code}, signal ${signal})\n${stderr}`));
+			const stdinNote = stdinError ? ` (stdin: ${stdinError.message})` : "";
+			failWaiters(new Error(`restarted helper closed early (code ${code}, signal ${signal})${stdinNote}\n${stderr}`));
 			resolve({ code, signal });
 		}),
 	);
@@ -823,13 +827,20 @@ async function runRestartedHelperRefusal(env, retainedDebt, checkedInput) {
 	};
 	try {
 		let listAttempt = 0;
-		const root = await waitFor(async () => {
+		let root;
+		for (const deadline = Date.now() + LIVE_READINESS_TIMEOUT_MS; ; ) {
+			if (helperFailure) throw helperFailure;
 			const id = `list-${++listAttempt}`;
 			send(id, "listRoots", {});
 			const listed = await readReply(id);
 			assert.equal(listed.ok, true, JSON.stringify(listed));
-			return listed.result?.roots?.find((entry) => Number.isInteger(entry?.windowId));
-		}, "restarted helper X11-correlated root");
+			root = listed.result?.roots?.find((entry) => Number.isInteger(entry?.windowId));
+			if (root) break;
+			if (Date.now() >= deadline) {
+				throw new Error("Timed out waiting for restarted helper X11-correlated root.");
+			}
+			await new Promise((resolve) => setTimeout(resolve, LIVE_POLL_INTERVAL_MS));
+		}
 		const refused = await checkedInput(async () => {
 			send("focus", "focusWindow", { rootRef: root.windowRef, policy: "foreground" });
 			return await readReply("focus");
