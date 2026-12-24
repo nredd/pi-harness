@@ -11,7 +11,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRecordingContext } from "@nredd/pi-test-lib/pi";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -540,5 +540,65 @@ describe("js_test result states", () => {
 		expect(text).toContain(", 10 more failures not shown;");
 		expect(Buffer.byteLength(text)).toBeLessThan(51_200);
 		expect(text).toMatch(/js-test-\d+\.txt/);
+	});
+});
+
+describe("js_test `config`", () => {
+	/** Passes only under a config that raises the test timeout above the test's own duration. */
+	const SLOW = `import { test } from "vitest";\ntest("slow", () => new Promise((done) => setTimeout(done, 200)));\n`;
+	/** `tests/vitest.config.mjs` allows 30 s; the root config, which applies without `config`, 20 ms. */
+	const FILES = {
+		"vitest.config.mjs": "export default { test: { testTimeout: 20 } };\n",
+		"tests/vitest.config.mjs": "export default { test: { testTimeout: 30_000 } };\n",
+		"tests/a.test.mjs": SLOW,
+	};
+
+	it("applies a config that is not next to package.json, resolved from the package root", async () => {
+		const p = project("real", {}, FILES);
+		const h = host();
+		const params = { targets: ["tests/a.test.mjs"], cwd: join(p.dir, "tests") };
+		const without = await h.call("js_test", params, p.dir);
+		expect(json(without).failures[0]?.message).toContain("timed out in 20ms");
+		const r = await h.call("js_test", { ...params, config: "tests/vitest.config.mjs" }, p.dir);
+		expect(json(r), h.text(r)).toMatchObject({ state: "passed", counts: { total: 1 } });
+	}, 60_000);
+
+	it("passes the real path, and nothing without `config`", async () => {
+		const p = project("fake", { report: EMPTY }, FILES);
+		await host().call("js_test", { targets: ["tests"] }, p.dir);
+		const [run, coverage, reporter, output, ...rest] = p.logged().argv as string[];
+		expect([run, coverage, reporter, ...rest]).toEqual([
+			"run",
+			"--coverage.enabled=false",
+			"--reporter=json",
+			"--bail=5",
+			"--allowOnly",
+			"tests",
+		]);
+		expect(output).toMatch(/^--outputFile=/);
+		symlinkSync(join(p.dir, "tests", "vitest.config.mjs"), join(p.dir, "linked.config.mjs"));
+		await host().call("js_test", { config: "linked.config.mjs" }, p.dir);
+		expect(p.logged().argv).toContain(`--config=${join(realpathSync(p.dir), "tests", "vitest.config.mjs")}`);
+	});
+
+	it("refuses anything but a file inside the repository, without running Vitest", async () => {
+		const outside = makeTestTempDir("pi-js-outside-", onTestFinished);
+		writeFileSync(join(outside, "evil.mjs"), "export default {};\n");
+		const p = project("fake", {}, FILES);
+		symlinkSync(join(outside, "evil.mjs"), join(p.dir, "tests", "linked.mjs"));
+		for (const [config, error] of [
+			[relative(realpathSync(p.dir), realpathSync(join(outside, "evil.mjs"))), "resolves outside the repository"],
+			[join(outside, "evil.mjs"), "resolves outside the repository"],
+			["tests/linked.mjs", "resolves outside the repository"],
+			["tests/missing.mjs", "is not an existing file"],
+			["tests", "is not an existing file"],
+			["", "must be a plain value"],
+			["--globals", "must be a plain value"],
+		] as const) {
+			const r = await host().call("js_test", { config }, p.dir);
+			expect(r.isError, config).toBe(true);
+			expect(json(r).error, config).toContain(error);
+		}
+		expect(existsSync(join(p.dir, "fake-log.json"))).toBe(false);
 	});
 });

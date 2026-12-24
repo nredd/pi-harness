@@ -6,9 +6,9 @@
  * The child gets a disposable `HOME` and `TMPDIR`, removed when the run settles.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
@@ -118,6 +118,12 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 				Type.Array(Type.String(), { description: "Test file filters, relative to the package root." }),
 			),
 			name: Type.Optional(Type.String({ description: "`--testNamePattern=` regular expression." })),
+			config: Type.Optional(
+				Type.String({
+					description:
+						"Vitest config file, relative to the package root, e.g. `tests/vitest.config.ts`. Default: Vitest's own lookup.",
+				}),
+			),
 			bail: Type.Optional(Type.Integer({ minimum: 1, description: "Stop after this many failed tests. Default 5." })),
 			timeout_s: Type.Optional(Type.Integer({ minimum: 1, maximum: 3600, description: "Seconds. Default 600." })),
 		}),
@@ -137,12 +143,21 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 			const root = findPackageRoot(cwd);
 			if (!root) return failed(`no package.json found at or above ${cwd} (within the repository)`);
 			// Without a `.git` boundary the walks above would climb to the filesystem root and could pick up a stray file.
-			if (!walkUp(root, (dir) => (existsSync(join(dir, ".git")) ? dir : undefined)))
-				return failed(`${root} is not inside a git repository (no .git at or above it)`);
+			const repo = walkUp(root, (dir) => (existsSync(join(dir, ".git")) ? dir : undefined));
+			if (!repo) return failed(`${root} is not inside a git repository (no .git at or above it)`);
 			const vitest = findVitest(root);
 			if (!vitest) return failed(`vitest not installed: no node_modules/vitest/vitest.mjs at or above ${root}`);
-			const bad = flagLike(params.targets, "target");
+			const bad =
+				flagLike(params.targets, "target") ??
+				flagLike(params.config === undefined ? undefined : [params.config], "config");
 			if (bad) return failed(bad);
+			let config: string | undefined;
+			if (params.config !== undefined) {
+				const path = resolve(root, params.config);
+				config = existsSync(path) ? realpathSync(path) : undefined;
+				if (!config || !statSync(config).isFile()) return failed(`config ${params.config} is not an existing file`);
+				if (!config.startsWith(repo + sep)) return failed(`config ${params.config} resolves outside the repository`);
+			}
 			const engine = params.engine ?? "node";
 			const sandbox = mkdtempSync(join(tmpdir(), "pi-js-test-"));
 			try {
@@ -159,6 +174,7 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 					// `CI=true` would otherwise make a committed `test.only` a failure; keep it a focused run.
 					"--allowOnly",
 				];
+				if (config) args.push(`--config=${config}`);
 				if (params.name) args.push(`--testNamePattern=${params.name}`);
 				if (params.targets?.length) args.push(...params.targets);
 				const r = await run({
