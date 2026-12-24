@@ -3,8 +3,9 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 import { type Rule, surface, transcript, violations } from "./context-rules.ts";
-import { NUDGE, type Run, renderPreset, simulate, TICKS } from "./orchestrator-sim.ts";
+import { mark, NUDGE, type Run, renderPreset, simulate, TICKS } from "./orchestrator-sim.ts";
 
 const budget = JSON.parse(readFileSync(new URL("./context-budget.json", import.meta.url), "utf8"));
 const { dir, remove } = makeOwnedTempDir("context-preset-");
@@ -29,6 +30,17 @@ const extension = (body: string) => (agentDir: string) => {
 const eachTurn = (content: string, when = "true") =>
 	`pi.on("before_agent_start", ({ prompt }: any) =>
 		${when} ? { message: { customType: "seed", content: ${content}, display: false } } : undefined);`;
+const wake = (content: string) =>
+	`pi.sendMessage({ customType: "seed", content: "${content}", display: false }, { triggerTurn: true });`;
+/** Wake the root once, when its first turn settles. */
+const wakeOnce = (content: string) =>
+	`let armed = false;
+	pi.on("before_agent_start", ({ prompt }: any) => { armed ||= prompt.includes("${mark("SCOPE")}"); });
+	pi.on("agent_settled", () => {
+		if (!armed) return;
+		armed = false;
+		${wake(content)}
+	});`;
 /** Pad every tool result that shows the model `marker`. */
 const padResults = (marker: string) =>
 	`pi.on("tool_result", ({ content }: any) =>
@@ -98,25 +110,29 @@ describe("seeded faults", () => {
 				JSON.parse(JSON.stringify(payload, (key, value) => (key === "cache_control" ? undefined : value))));`,
 		],
 		[
+			"prefix",
+			"only the tools lose their cache breakpoint",
+			`pi.on("before_provider_request", ({ payload }: any) =>
+				({ ...payload, tools: payload.tools?.map(({ cache_control, ...tool }: any) => tool) }));`,
+		],
+		[
 			"once",
 			"saved memory is injected again every turn",
 			eachTurn(`readFileSync(process.env.PI_MEMORY_DIR + "/MEMORY.md", "utf8")`),
 		],
 		["growth", "a reminder accumulates", `let n = 0;\n${eachTurn(`"Remember this. ".repeat(++n)`)}`],
-		["growth", "only the last idle turn is padded", padResults(`[[NOTE_${TICKS - 1}]]`)],
+		["growth", "only the last idle turn is padded", padResults(mark(`NOTE_${TICKS - 1}`))],
 		["wakes", "workers get a hidden message", eachTurn(`"Remember this."`, `prompt.includes("[[BRIEF_")`)],
-		["wakes", "one prompt gets two nudges", eachTurn(`"${NUDGE} again"`, `prompt.includes("[[TICK_1]]")`)],
-		["isolation", "one worker's tool result is padded", padResults("[[PAYLOAD_1]]")],
+		["wakes", "one prompt gets two nudges", eachTurn(`"${NUDGE} again"`, `prompt.includes("${mark("TICK_1")}")`)],
+		["isolation", "one worker's tool result is padded", padResults(mark("PAYLOAD_1"))],
+		["wakes", "the root is woken again after it settles", wakeOnce("Anything else?")],
+		["wakes", "a completion notice has no report", wakeOnce("<task-notification>Done</task-notification>")],
 		[
 			"wakes",
-			"the root is woken again after it settles",
-			`let armed = false;
-			pi.on("before_agent_start", ({ prompt }: any) => { armed ||= prompt.includes("[[SCOPE]]"); });
-			pi.on("agent_settled", () => {
-				if (!armed) return;
-				armed = false;
-				pi.sendMessage({ customType: "seed", content: "Anything else?", display: false }, { triggerTurn: true });
-			});`,
+			"the message that woke the root is removed",
+			`${wakeOnce("Removed.")}
+			pi.on("context", ({ messages }: any) =>
+				({ messages: messages.filter((message: any) => !JSON.stringify(message).includes("Removed.")) }));`,
 		],
 	])("%s fails when %s", async (rule, _fault, body) => {
 		expect(violations(await simulate(preset, { seed: extension(body) }))).toHaveProperty(rule);
@@ -126,12 +142,11 @@ describe("seeded faults", () => {
 		"wakes fails when a timer wakes the root after %s",
 		async (marker) => {
 			const seed = extension(`let armed = false, sent = false;
-			pi.on("context", ({ messages }: any) => { armed ||= JSON.stringify(messages).includes("[[${marker}]]"); });
-			const wake = () => pi.sendMessage({ customType: "seed", content: "Anything else?", display: false }, { triggerTurn: true });
+			pi.on("context", ({ messages }: any) => { armed ||= JSON.stringify(messages).includes("${mark(marker)}"); });
 			pi.on("agent_settled", () => {
 				if (!armed || sent) return;
 				sent = true;
-				setTimeout(wake, 4_000);
+				setTimeout(() => { ${wake("Anything else?")} }, ${WAKE_MS});
 			});`);
 			expect(violations(await simulate(preset, { quiet: true, seed }))).toHaveProperty("wakes");
 		},

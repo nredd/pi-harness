@@ -10,12 +10,13 @@ import { git } from "@nredd/pi-test-lib/git";
 import { isolatedHomeEnv } from "@nredd/pi-test-lib/isolated-home";
 import { decodeStockRpcLine } from "@nredd/pi-test-lib/stock-rpc";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
 const WAIT_MS = 45_000;
 const KILL_MS = 5_000;
-/** Longer than the session-kit watchdog's 4 second wake timer. */
-const QUIET_MS = 6_000;
+/** Outlasts the watchdog's wake timer, but not its slower re-check of a blocked root. */
+const QUIET_MS = WAKE_MS + 2_000;
 /** Idle turns while the workers run, compared with each other for growth. */
 export const TICKS = 3;
 /** How a session-kit watchdog message starts. */
@@ -39,7 +40,7 @@ export interface ModelRequest {
 	thinking?: unknown;
 	output_config?: unknown;
 	tool_choice?: unknown;
-	tools?: { name: string }[];
+	tools?: { name: string; defer_loading?: boolean }[];
 	system?: Block[];
 	messages: Message[];
 }
@@ -185,7 +186,7 @@ function reply(response: ServerResponse, model: string, id: number, { calls, tex
 
 /** Render the shipped preset the way an installation does. Runs copy it, so they never share state. */
 export function renderPreset(agentDir: string, home: string): void {
-	execFileSync(".venv/bin/python", ["-EsB", "-m", "scripts.installer", "configure", "--agent-dir", agentDir], {
+	execFileSync("make", ["harness-config", `AGENT_DIR=${agentDir}`], {
 		env: { ...isolatedHomeEnv(home), PATH: process.env.PATH },
 		stdio: "pipe",
 	});

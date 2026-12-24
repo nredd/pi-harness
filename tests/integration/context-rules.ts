@@ -73,7 +73,11 @@ function idleTurns(run: Run): number[] {
 }
 
 const isPrompt = (m: Message): boolean => /\[\[(?:SCOPE|TICK_\d+)\]\]/.test(textOf(m));
-const isCompletion = (m: Message): boolean => textOf(m).includes(COMPLETION);
+/** A completion message carries one report for each notice in it. */
+const isCompletion = (m: Message): boolean => {
+	const notices = textOf(m).split(COMPLETION).length - 1;
+	return notices > 0 && notices === [...textOf(m).matchAll(/\[\[REPORT_\d+\]\]/g)].length;
+};
 const isNudge = (m: Message): boolean => textOf(m).includes(NUDGE);
 /** Messages the harness or the user put in front of an actor, which is every user message except tool results. */
 const wakesOf = (run: Run, actor: string): Message[] =>
@@ -85,13 +89,14 @@ const wakesOf = (run: Run, actor: string): Message[] =>
 /**
  * Check the rules that need no baseline.
  *
- * - `prefix`: each request starts with the same actor's previous one and marks its system prompt and
- *   newest user message for caching. This scenario has no compaction or other event that may rewrite
+ * - `prefix`: each request starts with the same actor's previous one and marks its tools, system prompt
+ *   and newest user message for caching. This scenario has no compaction or other event that may rewrite
  *   history, so there are no exceptions.
  * - `once`: planted content appears at most once per request, and the root ends up with all of its own.
  * - `growth`: every idle turn adds the same number of bytes.
  * - `wakes`: a prompt, a completion or a watchdog nudge explains each message put in front of the root,
- *   with at most one nudge after each of the others. A worker gets its brief and nothing else.
+ *   with at most one nudge after each of the others. A worker gets its brief and nothing else. Every
+ *   request after an actor's first brings a new user message or tool result.
  * - `isolation`: every worker sent the same requests apart from its number, and the same as in `smaller`,
  *   the same fleet with fewer siblings.
  */
@@ -112,9 +117,18 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 					`${actor} request ${n + 1} changed segment ${at} of ${previous.length}: ${next[at]?.slice(0, 200)}`,
 				);
 		}
-		for (const [n, { system, messages }] of requests.entries()) {
-			const newest = messages.filter(({ role }) => role === "user").at(-1);
-			for (const [name, part] of Object.entries({ "system prompt": system?.at(-1), "newest user message": newest }))
+		let seen = 0;
+		for (const [n, { tools, system, messages }] of requests.entries()) {
+			const received = messages.filter(({ role }) => role === "user");
+			if (received.length <= seen) add("wakes", `${actor} request ${n} has nothing new in it`);
+			seen = received.length;
+			const parts = {
+				// Deferred tools follow the breakpoint, because they aren't part of the cached prompt.
+				tools: tools?.filter((tool) => !tool.defer_loading).at(-1),
+				"system prompt": system?.at(-1),
+				"newest user message": received.at(-1),
+			};
+			for (const [name, part] of Object.entries(parts))
 				if (!JSON.stringify(part ?? null).includes('"cache_control"'))
 					add("prefix", `${actor} request ${n} has no cache breakpoint on its ${name}`);
 		}

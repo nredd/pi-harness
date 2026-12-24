@@ -27,7 +27,8 @@ import {
 } from "./state.ts";
 
 const TOOL = "orchestrator_checkpoint";
-const WAKE_MS = 4_000;
+/** How long an idle root with unreconciled events waits before it is woken. */
+export const WAKE_MS = 4_000;
 /** A wake that finds the root blocked (Plan mode has no exit signal) re-checks at this cadence. */
 const BLOCKED_RECHECK_MS = 30_000;
 

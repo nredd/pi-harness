@@ -196,8 +196,10 @@ Keep scripted model replies, request assertions and retry scenarios with the pac
 | `prefix` | A request changed something the same agent already sent, switched its model, thinking, effort or tool choice, or dropped a cache breakpoint, so the provider cache can't reuse it |
 | `once` | Task content was sent twice in one request, or the root lost it |
 | `growth` | Idle turns don't all add the same number of bytes |
-| `wakes` | The root got a message that isn't a prompt, a completion or the one watchdog nudge each of those may cause, or a worker got more than its brief |
+| `wakes` | The root got a message that isn't a prompt, a worker's report or the one watchdog nudge each of those may cause, a worker got more than its brief, or a request had nothing new in it |
 | `isolation` | A worker's requests depend on how many siblings it has, or differ from a sibling's for the same work |
+
+The clean run stays idle slightly longer than the watchdog's wake timer. Slower wakes aren't covered, such as its 30 second re-check of a blocked root.
 
 `context-budget.json` pins the fixed costs in bytes, on Node with the pinned Pi. It must match exactly, so a saving is recorded too. Edit it by hand and explain an increase in the PR.
 
