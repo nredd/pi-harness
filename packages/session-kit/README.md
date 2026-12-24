@@ -232,7 +232,7 @@ carry the state without color; the first match wins:
 | last reconciliation `owner_wait` | `◆ orchestrator: needs you` | `warning` |
 | otherwise | `◆ orchestrator` | `accent` |
 
-Children, print, JSON and RPC sessions publish nothing. A theme switch recolors the pill at its next change.
+Children, print, JSON and RPC sessions publish nothing. A theme switch recolors the pill at the next watchdog update.
 
 **Reload.** A `/reload` that discards an assignment (other than a stopped one) while agents this session
 started are still running prints one warning, `orchestrator watchdog disarmed by reload; agents still
