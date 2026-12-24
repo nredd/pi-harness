@@ -412,6 +412,34 @@ describe("failures", () => {
 		expect(plain(painter.render(WIDTH))).toContain("mended");
 	});
 
+	it("hands a tool's component back to it while grouping, with clicks and redraws", async () => {
+		const reused: boolean[] = [];
+		const clicked = vi.fn();
+		const invalidated = vi.fn();
+		const own = { render: () => ["own call"], handleMouse: () => void clicked(), invalidate: invalidated };
+		const { definitions, providers, open, emit } = await scene();
+		providers.push(provider({ renderers: (_name, base) => base }).answer);
+		definitions.frail = {
+			name: "frail",
+			renderShell: "self",
+			renderCall: (_args, _theme, context) => {
+				if (context.lastComponent) reused.push(context.lastComponent === own);
+				return own;
+			},
+		};
+		const painter = open();
+		const announce = (v: string) => emit({ type: "message_update", message: assistant([call("1", "frail", { v })]) });
+		announce("one");
+		announce("two");
+		painter.render(WIDTH);
+		painter.handleMouse({ type: "click", x: 0, y: 1, width: WIDTH, height: 2 } as never);
+		painter.invalidate();
+		expect(reused.length).toBeGreaterThan(0);
+		expect(reused).not.toContain(false);
+		expect(clicked).toHaveBeenCalled();
+		expect(invalidated).toHaveBeenCalled();
+	});
+
 	it("caps a literal row and keeps control characters out of it", async () => {
 		const { definitions, open, start, emit } = await scene();
 		let renders = 0;

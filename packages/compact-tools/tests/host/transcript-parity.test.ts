@@ -841,6 +841,157 @@ it("keeps grouping when a tool's result renderer throws", async () => {
 	await expectParity(scene, { replayed: scene.open() });
 });
 
+/** A `plain` tool whose `method` throws, the first `times` calls of each row. */
+const brittle = (method: "renderCall" | "renderResult", times: number) => (pi: ExtensionAPI) => {
+	const draw = (which: string, context: { state: { threw?: number } }): Component => {
+		if (which === method && (context.state.threw ?? 0) < times) {
+			context.state.threw = (context.state.threw ?? 0) + 1;
+			throw new Error("renderer boom");
+		}
+		return new Text(`plain ${which}`, 0, 0);
+	};
+	pi.registerTool({
+		name: "plain",
+		label: "plain",
+		description: "plain",
+		parameters: Type.Object({}),
+		execute: async () => ({ content: [{ type: "text", text: "plain result" }], details: {} }),
+		renderCall: (_args, _theme, context) => draw("renderCall", context),
+		renderResult: (_result, _options, _theme, context) => draw("renderResult", context),
+	});
+};
+
+const blockPlain = (pi: ExtensionAPI) => {
+	pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+		if (isBlockRowsQuery(query)) query.register("plain", () => true);
+	});
+};
+
+/** Draws `plain` with its own renderers, as compact-tools leaves a `native` tool to do. */
+function nativePlain(): void {
+	const scratch = makeOwnedTempDir("parity-config-");
+	cleanups.push(scratch.remove);
+	const config = join(scratch.dir, "config.json");
+	writeFileSync(config, JSON.stringify({ tools: { plain: { mode: "native" } } }));
+	vi.stubEnv("PI_COMPACT_TOOLS_CONFIG", config);
+}
+
+/** `plain` inside a run, heading one alone, and a run after it that shows grouping is still on. */
+const AROUND_PLAIN = [
+	calls(read("a.txt"), fauxToolCall("plain", {}), read("b.txt")),
+	calls(fauxText("Prose"), fauxToolCall("plain", {})),
+	calls(fauxText("Prose"), read("a.txt"), read("b.txt")),
+	turnDone(),
+];
+
+it.each(
+	(["native", "compact"] as const).flatMap((kind) =>
+		(["renderCall", "renderResult"] as const).flatMap((method) =>
+			[1, Number.POSITIVE_INFINITY].map((times) => [kind, method, times] as const),
+		),
+	),
+)("keeps grouping as the main chat does when a %s tool's %s throws %s times", async (kind, method, times) => {
+	if (kind === "native") nativePlain();
+	const scene = await openScene({ after: [brittle(method, times)] });
+	const live = scene.open();
+	await scene.run("go", ...AROUND_PLAIN);
+	// A row replayed from a saved call renders once per method, so one that throws only once shows
+	// Pi's fallback until its next update.
+	const painters: Record<string, Transcript> = times === 1 ? { live } : { live, replayed: scene.open() };
+	await expectParity(scene, painters);
+	const replayed = scene.open();
+	await scene.host.settle();
+	for (const painter of [live, replayed]) {
+		expect(text(rows(painter))).not.toContain("Grouped rows are off");
+		expect(text(rows(painter))).toContain("● Read 2 files");
+	}
+});
+
+/**
+ * A component that throws while it renders ends the main chat's frame. The painter's row shows its
+ * literal text, and the groups stay.
+ */
+it.each(["native", "compact"] as const)(
+	"keeps grouping when a %s tool's component throws while rendering",
+	async (kind) => {
+		if (kind === "native") nativePlain();
+		let broken = false;
+		const fragile = (pi: ExtensionAPI) => {
+			pi.registerTool({
+				name: "plain",
+				label: "plain",
+				description: "plain",
+				parameters: Type.Object({}),
+				execute: async () => ({ content: [{ type: "text", text: "plain result" }], details: {} }),
+				renderCall: () => ({
+					render: () => {
+						if (broken) throw new Error("late boom");
+						return ["plain call"];
+					},
+					invalidate() {},
+				}),
+			});
+		};
+		const scene = await openScene({ after: [fragile] });
+		await scene.run(
+			"go",
+			calls(read("a.txt"), read("b.txt")),
+			// Alone, so that a compact row draws the tool's own component once expanded.
+			calls(fauxText("Prose"), fauxToolCall("plain", {})),
+			turnDone(),
+		);
+		const painter = scene.open();
+		if (kind === "compact") {
+			await scene.expandMain(true);
+			painter.toggleExpanded();
+		}
+		await scene.host.settle();
+
+		// Broken only between frames of the host, which would not survive one.
+		broken = true;
+		let main = "";
+		try {
+			scene.painted();
+		} catch (error) {
+			main = (error as Error).message;
+		}
+		painter.invalidate();
+		const painted = text(rows(painter));
+		broken = false;
+
+		expect(main).toBe("late boom");
+		expect(painted).toContain("plain {}");
+		expect(painted).toContain(kind === "native" ? "● Read 2 files" : "▾ Read 2 files");
+		expect(painted).not.toContain("Grouped rows are off");
+	},
+);
+
+/**
+ * A run draws a block-row member itself, outside the `try` Pi has around a row's calls. Only the
+ * main chat does this: the painter is not told of block-row tools and draws them as compact ones.
+ */
+it.each(
+	(["renderCall", "renderResult"] as const).flatMap((method) =>
+		[1, Number.POSITIVE_INFINITY].map((times) => [method, times] as const),
+	),
+)("survives a block-row member whose %s throws %s times in the main chat", async (method, times) => {
+	const scene = await openScene({ after: [blockPlain, brittle(method, times)] });
+
+	await scene.run("go", ...AROUND_PLAIN);
+	for (const expanded of [false, true]) {
+		await scene.expandMain(expanded);
+		const main = text(scene.painted());
+		expect(main).toMatch(/[●✓] [Rr]ead b\.txt/);
+		// A card that draws a throwing `renderCall` again each frame shows the tool's name for it.
+		const other = method === "renderCall" ? "plain renderResult" : "plain renderCall";
+		expect(main).toContain(other);
+		if (times === 1) continue;
+		expect(main).not.toContain(`plain ${method}`);
+		// Pi's fallbacks: the tool's name for the call, the output text for the result.
+		expect(main).toMatch(method === "renderCall" ? /^plain *$/m : /^plain result *$/m);
+	}
+});
+
 const edit = () => fauxToolCall("edit", { path: "a.txt", edits: [{ oldText: "alpha", newText: "gamma" }] });
 
 /** Where an `edit` stands in its run, which once changed how an expanded replay drew its diff. */

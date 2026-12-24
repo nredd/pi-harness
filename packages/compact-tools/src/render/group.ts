@@ -1,6 +1,6 @@
 import type { Theme, ThemeBg, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
-import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { getConfig } from "../config.ts";
 import {
 	activeRun,
@@ -615,16 +615,28 @@ function renderBlockMemberLines(
 				args: member.args,
 				invalidate: memberInvalidate,
 			};
-	const callComp = base.renderCall?.(member.args, theme, callCtx as never);
-	const resultComp =
-		member.state.hasResult && member.state.result !== undefined
-			? base.renderResult?.(
-					member.state.result,
-					{ expanded, isPartial: Boolean(member.state.isPartial) },
-					theme,
-					callCtx as never,
-				)
-			: undefined;
+	// Pi calls these inside its own `try`, but this card draws them while it renders, where a throw
+	// ends the frame.
+	let callComp: Component | undefined;
+	try {
+		callComp = base.renderCall?.(member.args, theme, callCtx as never);
+	} catch {
+		callComp = new Text(theme.fg("toolTitle", theme.bold(member.toolName)), 0, 0);
+	}
+	let resultComp: Component | undefined;
+	try {
+		resultComp =
+			member.state.hasResult && member.state.result !== undefined
+				? base.renderResult?.(
+						member.state.result,
+						{ expanded, isPartial: Boolean(member.state.isPartial) },
+						theme,
+						callCtx as never,
+					)
+				: undefined;
+	} catch {
+		// The member's own row draws Pi's fallback, from the `renderResult` call Pi guards.
+	}
 	const lines: string[] = [];
 	if (callComp) lines.push(...callComp.render(width));
 	if (resultComp) lines.push(...resultComp.render(width));

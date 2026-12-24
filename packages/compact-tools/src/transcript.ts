@@ -279,6 +279,47 @@ function fallbackResult(result: ToolResult, expanded: boolean, theme: Theme): Co
 	return new Text(text, 0, 0);
 }
 
+/** A failure in a tool's own renderer or component, which is never grouping's. */
+class ToolRendererError extends Error {}
+
+function fromTool<T>(draw: () => T): T {
+	try {
+		return draw();
+	} catch (error) {
+		throw new ToolRendererError(errorText(error), { cause: error });
+	}
+}
+
+/**
+ * The tool's own `renderers`, with what they or their components throw marked as the tool's, so
+ * that grouping can draw with them without answering for them.
+ */
+function markToolFailures(renderers: ToolRenderers): ToolRenderers {
+	const { renderCall, renderResult } = renderers;
+	// Each component is drawn through a stand-in. The tool still gets its own one back to reuse.
+	const inner = new WeakMap<Component, Component>();
+	const outer = (component: Component): Component => {
+		const standIn: Component = {
+			render: (width) => fromTool(() => component.render(width)),
+			handleMouse: component.handleMouse && ((event) => component.handleMouse?.(event)),
+			invalidate: () => component.invalidate?.(),
+		};
+		inner.set(standIn, component);
+		return standIn;
+	};
+	const own = <C extends { lastComponent: Component | undefined }>(context: C): C => ({
+		...context,
+		lastComponent: context.lastComponent && inner.get(context.lastComponent),
+	});
+	return {
+		renderShell: renderers.renderShell,
+		renderCall: renderCall && ((args, theme, context) => fromTool(() => outer(renderCall(args, theme, own(context))))),
+		renderResult:
+			renderResult &&
+			((result, options, theme, context) => fromTool(() => outer(renderResult(result, options, theme, own(context))))),
+	} as ToolRenderers;
+}
+
 /** One row of the transcript. A row that throws shows its literal text until that text changes. */
 class Row implements Component {
 	private failed: string | undefined;
@@ -668,7 +709,7 @@ class Painter implements Transcript {
 
 	private row(component: Row["inner"], literal: () => string, tool = false): Row {
 		const row = new Row(component, literal, (error) => {
-			if (!tool || !this.grouping) return false;
+			if (!tool || !this.grouping || error instanceof ToolRendererError) return false;
 			this.failGrouping(error);
 			return true;
 		});
@@ -992,8 +1033,9 @@ class Painter implements Transcript {
 			const resolved = this.session.extensionRunner.resolveToolRenderers(name, () => base);
 			native = unwrapCompactRenderers(resolved, base);
 		});
-		const capped = native && this.capped(native);
 		const rows = this.grouping;
+		if (rows && native) native = markToolFailures(native);
+		const capped = native && this.capped(native);
 		if (!rows) return capped;
 		// With no result renderer, grouping draws the text itself. It must see none, as in the main chat.
 		const bare =
@@ -1047,7 +1089,7 @@ class Painter implements Transcript {
 		} as ToolRenderers;
 	}
 
-	/** Grouped renderers, with their failures counted against grouping. Pi itself swallows them. */
+	/** Grouped renderers, with grouping's own failures counted against it. Pi itself swallows them. */
 	private watched(renderers: ToolRenderers): ToolRenderers {
 		const watch = <A extends unknown[], R>(render: ((...args: A) => R) | undefined) =>
 			render &&
@@ -1055,7 +1097,7 @@ class Painter implements Transcript {
 				try {
 					return render(...args);
 				} catch (error) {
-					this.failGrouping(error);
+					if (!(error instanceof ToolRendererError)) this.failGrouping(error);
 					throw error;
 				}
 			});
