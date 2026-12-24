@@ -55,12 +55,6 @@ describe("Agent tool invocation error rendering", () => {
 		expect(render(agentTool(), { content: [], isError: true, details: {} }).trim()).toBe("");
 	});
 
-	it("renders a workflow error with no text and no task as an empty row, not a card", () => {
-		expect(render(registeredTool("SubagentWorkflow"), { content: [], isError: true, details: undefined }).trim()).toBe(
-			"",
-		);
-	});
-
 	it.each([
 		["missing details", undefined],
 		["empty details", {}],

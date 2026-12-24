@@ -71,13 +71,13 @@ describe("fleet journal", () => {
 
 	it("bounds thousands of details and preserves exact per-kind overflow, including overflow acknowledgements", () => {
 		const h = setup();
-		const kinds = ["error", "aborted", "failed", "killed"];
+		const kinds = ["error", "aborted"];
 		for (let i = 0; i < 2048; i++) h.report(i, kinds[i % kinds.length]);
 		expect(h.state.alerts).toHaveLength(MAX_FLEET_ALERT_DETAILS);
 		expect(h.state.overflowCount).toBe(2048 - MAX_FLEET_ALERT_DETAILS);
 		expect(h.state.count).toBe(2048);
 		const last = h.branch.at(-1)?.data as FleetSnapshot;
-		expect(last.overflow).toEqual({ error: 480, aborted: 480, failed: 480, killed: 480 });
+		expect(last.overflow).toEqual({ error: 960, aborted: 960 });
 		expect(Object.keys(h.state.alerts[0]!).sort()).toEqual(["description", "id", "state", "timestamp", "type"]);
 		expect(JSON.stringify(last).length).toBeLessThan(22000);
 		h.state.acknowledge("a2000");
@@ -89,7 +89,7 @@ describe("fleet journal", () => {
 		resumed.state.acknowledge("a2001");
 		expect(resumed.state.count).toBe(2046);
 		const acknowledged = resumed.branch.at(-1)?.data as FleetSnapshot;
-		expect(acknowledged.overflow).toEqual({ error: 479, aborted: 479, failed: 480, killed: 480 });
+		expect(acknowledged.overflow).toEqual({ error: 959, aborted: 959 });
 		expect(resumed.state.alerts).toHaveLength(MAX_FLEET_ALERT_DETAILS);
 	});
 
@@ -108,7 +108,7 @@ describe("fleet journal", () => {
 				version: 1,
 				collapsed: false,
 				alerts: [],
-				overflow: { error: 0, aborted: 0, failed: 0, killed: 0 },
+				overflow: { error: 0, aborted: 0 },
 				transition: null,
 			},
 		]) {
@@ -128,6 +128,21 @@ describe("fleet journal", () => {
 		if (!alert) throw new Error("Invalid fixture");
 		resumed.state.report(alert);
 		expect(resumed.state.count).toBe(1);
+	});
+
+	it("restores a checkpoint written with workflow run alerts, dropping only those", () => {
+		const alert = (id: string, state: string) => ({ id, type: "workflow", description: "audit", state, timestamp: 1 });
+		const data = {
+			version: 1,
+			collapsed: false,
+			alerts: [alert("wf_1", "failed"), alert("a1", "error"), alert("wf_2", "killed")],
+			overflow: { error: 2, aborted: 1, failed: 3, killed: 4 },
+			transition: { alert: alert("wf_2", "killed"), acknowledged: true },
+		};
+		const resumed = setup([{ type: "custom", customType: FLEET_STATE_ENTRY, data }]);
+		expect(resumed.state.alerts.map((restored) => restored.id)).toEqual(["a1"]);
+		expect(resumed.state.count).toBe(4);
+		expect(resumed.state.collapsed).toBe(false);
 	});
 
 	it("rejects a checkpoint whose alert or transition is not an object, keeping the older valid state", () => {

@@ -159,22 +159,20 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
 	);
 
 	// Only the session's own agents are this RPC's to stop or steer. A nested
-	// child or a workflow's agent is owned by something that is *waiting on it*,
+	// child is owned by something that is *waiting on it*,
 	// and aborting or redirecting it out from under that owner turns another
 	// extension's request into a failed step here. Defence in depth rather than
 	// a live hole: no RPC hands out agent ids, so a caller has no ordinary way to
 	// name one it does not own — but the guard is cheap and the id may leak some
 	// other way. Same refuse-what-we-should-not-touch stance as `consume` below.
 	// A nested child is hidden from the session, so it is refused by its exact id
-	// off the record existing at all; saved history, a workflow run and a non-string id name nothing.
+	// off the record existing at all; saved history and a non-string id name nothing.
 	const assertOwned = (agentId: unknown): Extract<AgentRef, { record: AgentRecord }> => {
 		if (typeof agentId !== "string") throw new Error("Agent not found");
 		const ref = manager.resolve(agentId);
 		if (ref.state === "live" || ref.state === "queued" || ref.state === "retained") return ref;
-		const owned =
-			ref.state === "workflow-owned"
-				? ref.owner.kind === "child"
-				: ref.state === "unknown" && manager.hasRecord(agentId);
+		const owned = ref.state === "unknown" && manager.hasRecord(agentId);
+		// The wording is wire contract: callers may match it, so it outlives our own workflows.
 		throw new Error(owned ? "Agent is owned by another agent or workflow" : "Agent not found");
 	};
 
@@ -191,7 +189,6 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
 	// not cost the parent a turn. Deliberately outside the ping version
 	// handshake: an extension built against protocol v2 simply never calls it.
 	// A settled agent only: a running one's notification is still the caller's only signal that it finished.
-	// A workflow's child is consumed as before #1204 (#1282 decides that policy).
 	const unsubConsume = handleRpc<{ requestId: string; agentId: unknown }>(
 		events,
 		"subagents:rpc:consume",

@@ -50,7 +50,6 @@ describe("ownedBackgroundChildren", () => {
 			record({ id: "mine" }),
 			record({ id: "foreground", isBackground: false }),
 			record({ id: "other-parent", parentAgentId: "someone-else" }),
-			record({ id: "workflow", workflowId: "wf" }),
 			record({ id: "top-level", parentAgentId: undefined }),
 		];
 		expect(ownedBackgroundChildren(source(recs), "worker").map((r) => r.id)).toEqual(["mine"]);

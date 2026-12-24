@@ -227,12 +227,12 @@ describe("settings persistence", () => {
 		expect(loadSettings(projectDir)).toEqual({});
 	});
 
-	it("round-trips packageAgents and packageWorkflows in all three forms", () => {
-		saveSettings({ packageAgents: false, packageWorkflows: false }, projectDir);
-		expect(loadSettings(projectDir)).toEqual({ packageAgents: false, packageWorkflows: false });
+	it("round-trips packageAgents in all three forms", () => {
+		saveSettings({ packageAgents: false }, projectDir);
+		expect(loadSettings(projectDir)).toEqual({ packageAgents: false });
 
-		saveSettings({ packageAgents: true, packageWorkflows: true }, projectDir);
-		expect(loadSettings(projectDir)).toEqual({ packageAgents: true, packageWorkflows: true });
+		saveSettings({ packageAgents: true }, projectDir);
+		expect(loadSettings(projectDir)).toEqual({ packageAgents: true });
 
 		saveSettings({ packageAgents: ["my-subagents", "@acme/tools"] }, projectDir);
 		expect(loadSettings(projectDir)).toEqual({ packageAgents: ["my-subagents", "@acme/tools"] });
@@ -262,10 +262,20 @@ describe("settings persistence", () => {
 	});
 
 	it("drops a packageAgents value that is neither a boolean, a string, nor an array", () => {
-		writeProject({ packageWorkflows: { allow: [] } } as any);
-		expect(loadSettings(projectDir)).toEqual({});
 		writeProject({ packageAgents: 7 } as any);
 		expect(loadSettings(projectDir)).toEqual({});
+	});
+
+	it("loads a file that still has the workflow keys without a warning, and saves over it", () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		writeGlobal({ workflowsEnabled: true, packageWorkflows: ["gone"] } as any);
+		writeProject({ workflowsEnabled: false, maxConcurrent: 3 } as any);
+		const loaded = loadSettings(projectDir);
+		expect(loaded).toEqual({ maxConcurrent: 3 });
+		expect(saveSettings(loaded, projectDir)).toBe(true);
+		expect(loadSettings(projectDir)).toEqual({ maxConcurrent: 3 });
+		expect(warn).not.toHaveBeenCalled();
+		warn.mockRestore();
 	});
 
 	it("lets a project gate override a global one", () => {
@@ -300,16 +310,6 @@ describe("settings persistence", () => {
 		saveSettings({ showModel: false }, projectDir);
 		expect(loadSettings(projectDir)).toEqual({ showModel: false });
 		writeProject({ showModel: "on" } as any);
-		expect(loadSettings(projectDir)).toEqual({});
-	});
-
-	it("round-trips workflowsEnabled; drops non-boolean", () => {
-		saveSettings({ workflowsEnabled: true }, projectDir);
-		expect(loadSettings(projectDir)).toEqual({ workflowsEnabled: true });
-		saveSettings({ workflowsEnabled: false }, projectDir);
-		expect(loadSettings(projectDir)).toEqual({ workflowsEnabled: false });
-		writeProject({ workflowsEnabled: "on" } as any);
-		// Dropped, not coerced — a truthy string must not switch the feature on.
 		expect(loadSettings(projectDir)).toEqual({});
 	});
 
@@ -761,7 +761,6 @@ describe("settings persistence", () => {
 
 		beforeEach(() => {
 			appliers = {
-				setWorkflowsEnabled: vi.fn(),
 				setMaxConcurrent: vi.fn(),
 				setMaxConcurrentForeground: vi.fn(),
 				setBudgetPolicy: vi.fn(),
@@ -788,7 +787,6 @@ describe("settings persistence", () => {
 				setShowCost: vi.fn(),
 				setShowModel: vi.fn(),
 				setPackageAgents: vi.fn(),
-				setPackageWorkflows: vi.fn(),
 			};
 		});
 
@@ -805,10 +803,9 @@ describe("settings persistence", () => {
 			expect(appliers.setMaxConcurrentForeground).not.toHaveBeenCalled();
 		});
 
-		it("applies packageAgents and packageWorkflows, including false and an empty list", () => {
-			applySettings({ packageAgents: ["a"], packageWorkflows: false }, appliers);
+		it("applies packageAgents, including false and an empty list", () => {
+			applySettings({ packageAgents: ["a"] }, appliers);
 			expect(appliers.setPackageAgents).toHaveBeenCalledWith(["a"]);
-			expect(appliers.setPackageWorkflows).toHaveBeenCalledWith(false);
 
 			// `false` and `[]` are real values, so a truthiness check would skip them.
 			applySettings({ packageAgents: false }, appliers);
@@ -1023,7 +1020,6 @@ describe("settings persistence", () => {
 
 		beforeEach(() => {
 			appliers = {
-				setWorkflowsEnabled: vi.fn(),
 				setMaxConcurrent: vi.fn(),
 				setMaxConcurrentForeground: vi.fn(),
 				setBudgetPolicy: vi.fn(),
@@ -1050,7 +1046,6 @@ describe("settings persistence", () => {
 				setShowCost: vi.fn(),
 				setShowModel: vi.fn(),
 				setPackageAgents: vi.fn(),
-				setPackageWorkflows: vi.fn(),
 			};
 		});
 

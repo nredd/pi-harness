@@ -6,7 +6,6 @@ import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { expect, onTestFinished, vi } from "vitest";
 import { resumeAgent, runAgent, type ToolActivity } from "../../src/agent-runner.ts";
-import { CompletionOutbox } from "../../src/completion-outbox.ts";
 import { createSubagentsExtension } from "../../src/index.ts";
 import { SubagentScheduler } from "../../src/schedule.ts";
 import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION } from "../../src/ui/fleet-state.ts";
@@ -51,7 +50,6 @@ export async function bootLaunchStack(
 			widgetMode: "all",
 			fleetView: true,
 			schedulingEnabled: true,
-			workflowsEnabled: true,
 			outputTranscript: true,
 			rememberAgents: false,
 			...settings,
@@ -223,23 +221,11 @@ export async function bootLaunchStack(
 		commands.push(task);
 		return task;
 	}
-	async function openViewer(id: string, inspectWorkflow?: (lines: string[]) => void) {
+	async function openViewer(id: string) {
 		const record = manager.getRecord(id)!;
-		const base = overlays.length;
-		if (record.workflowId) {
-			select.mockImplementationOnce(async (_title, choices) => choices.find((c) => c.startsWith("Workflows (")));
-			void command();
-			await flush();
-			const dialog = overlays[base]!.component;
-			const lines = dialog.render(WIDTH);
-			expect(lines.at(-1)).toContain("c convo");
-			inspectWorkflow?.(lines);
-			dialog.handleInput?.("c");
-		} else {
-			select.mockImplementationOnce(async (_title, choices) => choices.find((c) => c.startsWith("Running agents (")));
-			select.mockImplementationOnce(async (_title, choices) => choices.find((c) => c.includes(record.description)));
-			void command();
-		}
+		select.mockImplementationOnce(async (_title, choices) => choices.find((c) => c.startsWith("Running agents (")));
+		select.mockImplementationOnce(async (_title, choices) => choices.find((c) => c.includes(record.description)));
+		void command();
 		await flush();
 		const viewer = overlays.at(-1)!.component;
 		expect(viewer.constructor.name).toBe("ConversationViewer");
@@ -312,21 +298,11 @@ export interface WarmLaunch {
 	start(stack: LaunchStack): Promise<{
 		isError?: boolean;
 		content?: { type: string; text?: string }[];
-		details?: { taskId?: string };
 	}>;
 }
 
 /** A background `Agent` call, the warm-up unless the lane says otherwise. */
 const agentLaunch: WarmLaunch = { kind: "Agent", start: (stack) => stack.agent({ run_in_background: true }) };
-
-/** A one-child workflow, the launch `characterize-workflow.test.ts` warms. */
-export const workflowLaunch: WarmLaunch = {
-	kind: "SubagentWorkflow",
-	start: (stack) =>
-		stack.execute("SubagentWorkflow", {
-			script: 'export const meta = { name: "warm-up", description: "launch warm-up" };\nawait agent("warm-up child");',
-		}),
-};
 
 /** Under Vitest's default 10 s `hookTimeout`, so a stuck phase names itself instead of the bare hook timeout. */
 const WARM_UP_DEADLINE_MS = 9_000;
@@ -334,31 +310,15 @@ const WARM_UP_DEADLINE_MS = 9_000;
 /**
  * Drive one launch to the runner, let it settle and shut its stack down, for a lane's `beforeAll`.
  *
- * The first launch in a test process runs the host path cold. Measured under Bun: the workflow
- * worker's boot took ~100 ms on the first launch vs ~10 ms warm, and `char:10` ran 125-175 ms cold
- * vs 20-30 ms warm. Paying that here keeps it out of every case's 5 s timeout. The original 5 s
+ * The first launch in a test process runs the host path cold (`char:10` ran 125-175 ms cold vs
+ * 20-30 ms warm). Paying that here keeps it out of every case's 5 s timeout. The original 5 s
  * timeouts in #1245 (including `char:15`) were NOT reproduced under load, so this is a mitigation
  * of the measured cold cost, not a verified fix for them.
- *
- * A workflow is awaited to its completion notice before teardown, so the warm-up drives a run that
- * finished rather than one shutdown aborted (shutdown joins an aborted run too, #1257).
  *
  * @param launch What to warm; failures read `warm-up <kind>: <phase>`.
  */
 export async function warmLaunchStack({ kind, start }: WarmLaunch = agentLaunch) {
 	const cleanups: (() => Promise<void>)[] = [];
-	// A run's completion notice is added only after its worker thread is down.
-	const noticed = new Set<string>();
-	let onNotice = () => {};
-	const add = CompletionOutbox.prototype.add;
-	const notices = vi.spyOn(CompletionOutbox.prototype, "add").mockImplementation(function (
-		this: CompletionOutbox,
-		item,
-	) {
-		add.call(this, item);
-		for (const id of item.ids) noticed.add(id);
-		onNotice();
-	});
 	const failed = (what: string, error: unknown) =>
 		new Error(`warm-up ${kind}: ${what}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 	let stuck = "";
@@ -393,23 +353,11 @@ export async function warmLaunchStack({ kind, start }: WarmLaunch = agentLaunch)
 		}
 		await phase("waiting for held runner", "runner never reached", expectHeld(gate));
 		gate.release();
-		const taskId = result.details?.taskId;
-		if (taskId !== undefined) {
-			const settled = new Promise<void>((resolve) => {
-				onNotice = () => noticed.has(taskId) && resolve();
-				onNotice();
-			});
-			await phase("waiting for its completion notice", "workflow never settled", settled);
-		}
 	} finally {
 		clearTimeout(timer);
-		try {
-			// Unbounded by the deadline: an expired warm-up still shuts its stack down; the hook timeout bounds it.
-			for (const cleanup of cleanups)
-				await cleanup().catch((error: unknown) => Promise.reject(failed("tearing down", error)));
-		} finally {
-			notices.mockRestore();
-		}
+		// Unbounded by the deadline: an expired warm-up still shuts its stack down; the hook timeout bounds it.
+		for (const cleanup of cleanups)
+			await cleanup().catch((error: unknown) => Promise.reject(failed("tearing down", error)));
 	}
 }
 

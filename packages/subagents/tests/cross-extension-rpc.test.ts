@@ -20,7 +20,6 @@ function refTo(state: AgentRef["state"], fields: object = {}): AgentRef {
 	if (state === "live" || state === "queued") return { ...base, state, record, home: "manager" };
 	if (state === "retained") return { ...base, state, record, resume: { mode: "in-place" } };
 	if (state === "saved") return { ...base, state, resume: { mode: "none", why: "historical" } };
-	if (state === "workflow-owned") return { ...base, state, owner: { kind: "child", record } };
 	return { ...base, via: "none", state };
 }
 
@@ -307,20 +306,18 @@ describe("cross-extension RPC", () => {
 
 		it("returns error when the agent is unknown to the manager", async () => {
 			registerRpcHandlers(deps);
-			const runRef = { ...refTo("workflow-owned"), owner: { kind: "run", task: {} } } as AgentRef;
-			for (const ref of [refTo("unknown"), refTo("saved"), runRef])
+			for (const ref of [refTo("unknown"), refTo("saved")])
 				expect(await stopAs(ref)).toEqual({ success: false, error: "Agent not found" });
 			expect(manager.abort).not.toHaveBeenCalled();
 		});
 
-		// A nested child and a workflow's agent both have an owner that is waiting
-		// on them, so an id that leaked to another extension must not let it abort
+		// A nested child has an owner that is waiting
+		// on it, so an id that leaked to another extension must not let it abort
 		// one out from under that owner. The session cannot see a nested child, so
 		// it is refused off the record existing at all.
-		it("refuses to stop another agent's nested child or a workflow's agent", async () => {
+		it("refuses to stop another agent's nested child", async () => {
 			registerRpcHandlers(deps);
 			const owned = { success: false, error: "Agent is owned by another agent or workflow" };
-			expect(await stopAs(refTo("workflow-owned"))).toEqual(owned);
 			(manager.hasRecord as ReturnType<typeof vi.fn>).mockReturnValue(true);
 			expect(await stopAs(refTo("unknown"), "agent-child")).toEqual(owned);
 			expect(manager.hasRecord).toHaveBeenCalledWith("agent-child");
@@ -366,25 +363,21 @@ describe("cross-extension RPC", () => {
 			return reply.mock.calls[0]?.[0];
 		};
 
-		// A settled workflow child is consumed too, as before #1204: that policy is its own decision.
 		it("returns success when the result is consumed", async () => {
 			registerRpcHandlers(deps);
-			for (const state of ["retained", "workflow-owned"] as const) {
-				const ref = refTo(state, { status: "completed" });
-				expect(await consumeAs(ref)).toEqual({ success: true });
-				expect(manager.markRead).toHaveBeenLastCalledWith(refRecord(ref));
-			}
+			const ref = refTo("retained", { status: "completed" });
+			expect(await consumeAs(ref)).toEqual({ success: true });
+			expect(manager.markRead).toHaveBeenLastCalledWith(refRecord(ref));
 			expect(manager.resolve).toHaveBeenCalledWith("agent-42");
 		});
 
-		it("returns an error when the agent is unknown, still running, or a workflow run", async () => {
+		it("returns an error when the agent is unknown or still running", async () => {
 			registerRpcHandlers(deps);
-			const runRef = { ...refTo("workflow-owned"), owner: { kind: "run", task: {} } } as AgentRef;
 			const running = (state: AgentRef["state"]) => [
 				refTo(state, { status: "running" }),
 				refTo(state, { status: "queued" }),
 			];
-			for (const ref of [refTo("unknown"), refTo("saved"), runRef, ...running("live"), ...running("workflow-owned")])
+			for (const ref of [refTo("unknown"), refTo("saved"), ...running("live")])
 				expect(await consumeAs(ref)).toEqual({ success: false, error: "Agent not found or still running" });
 			expect(manager.markRead).not.toHaveBeenCalled();
 		});
@@ -433,10 +426,11 @@ describe("cross-extension RPC", () => {
 			expect(manager.steer).not.toHaveBeenCalled();
 		});
 
-		// Same ownership stance as stop: an agent another agent or a workflow is
+		// Same ownership stance as stop: an agent another agent is
 		// waiting on is not this RPC's to redirect.
-		it("refuses to steer another agent's nested child or a workflow's agent", async () => {
-			(manager.resolve as ReturnType<typeof vi.fn>).mockReturnValue(refTo("workflow-owned"));
+		it("refuses to steer another agent's nested child", async () => {
+			(manager.resolve as ReturnType<typeof vi.fn>).mockReturnValue(refTo("unknown"));
+			(manager.hasRecord as ReturnType<typeof vi.fn>).mockReturnValue(true);
 			registerRpcHandlers(deps);
 			const reply = vi.fn();
 			events.on("subagents:rpc:steer:reply:req-m3", reply);

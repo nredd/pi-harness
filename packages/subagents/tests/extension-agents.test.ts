@@ -46,7 +46,6 @@ beforeEach(async () => {
 			disableDefaultAgents: false,
 			schedulingEnabled: false,
 			fleetView: false,
-			workflowsEnabled: false,
 		},
 	});
 	selections = [];

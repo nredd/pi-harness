@@ -9,7 +9,7 @@ let boot: ReturnType<typeof bootPi>;
 beforeEach(() => {
 	initTheme("dark");
 	env = hermeticDir({
-		settings: { schedulingEnabled: false, workflowsEnabled: false, fleetView: false, widgetMode: "off" },
+		settings: { schedulingEnabled: false, fleetView: false, widgetMode: "off" },
 	});
 	boot = bootPi();
 	createSubagentsExtension()(boot.pi);

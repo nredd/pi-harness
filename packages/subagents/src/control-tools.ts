@@ -31,24 +31,15 @@ import type { AgentRecord } from "./types.ts";
 import { AgentCallView, formatInteractionIdentity } from "./ui/agent-row.ts";
 import { formatCost, formatDuration, getDisplayName } from "./ui/agent-widget.ts";
 import { getLifetimeCost, getSessionContextPercent } from "./usage.ts";
-import type { WorkflowTask } from "./workflow/task.ts";
 
-/** A workflow run a stop can still reach: running or paused, not already told to stop. */
-export const isLiveWorkflow = (task: WorkflowTask) =>
-	(task.status === "running" || task.status === "paused") && !task.abortController.signal.aborted;
-
-export function createStopActions(
-	manager: AgentManager,
-	getCtx: () => ExtensionContext | undefined,
-	getWorkflowTasks: () => ReadonlyMap<string, WorkflowTask>,
-) {
+export function createStopActions(manager: AgentManager, getCtx: () => ExtensionContext | undefined) {
 	/** Survivors of a session switch, still running in the orphaned manager (#330). */
 	const runningSurvivors = () => listRunningDetached(getCtx()?.sessionManager?.getSessionFile?.());
 
 	/**
 	 * Agents a stop can reach: this session's own running or queued top-level
-	 * agents, then survivors. Never a nested or workflow child: those belong to
-	 * their owner, which stops them with itself (#446's ownership invariant).
+	 * agents, then survivors. Never a nested child: that belongs to
+	 * its owner, which stops them with itself (#446's ownership invariant).
 	 */
 	function stoppableAgents(): AgentRecord[] {
 		const own = manager
@@ -72,24 +63,17 @@ export function createStopActions(
 
 	/** What a stop that matched nothing lists instead: everything still running or queued. */
 	function describeStoppable(): string {
-		const lines = [
-			...stoppableAgents().map((r) => `- ${r.id} @${r.alias ?? r.handle} (${r.status}): ${r.description}`),
-			...[...getWorkflowTasks().values()]
-				.filter(isLiveWorkflow)
-				.map((t) => `- ${t.id} workflow "${t.meta!.name}" (${t.status})`),
-		];
+		const lines = stoppableAgents().map((r) => `- ${r.id} @${r.alias ?? r.handle} (${r.status}): ${r.description}`);
 		return lines.length > 0 ? `Running or queued:\n${lines.join("\n")}` : "Nothing is running or queued.";
 	}
 
 	/**
-	 * Stop every running or queued top-level agent, survivor, and workflow run
-	 * (whose agents stop with it). A scheduled job that has not fired is not
-	 * running, so it is untouched. The human-side stop: records stay unmarked.
+	 * Stop every running or queued top-level agent and survivor, and return how
+	 * many. A scheduled job that has not fired is not running, so it is untouched.
+	 * The human-side stop: records stay unmarked.
 	 */
-	function stopAllRunning(): { agents: number; workflows: number } {
-		const runs = [...getWorkflowTasks().values()].filter(isLiveWorkflow);
-		for (const task of runs) task.abortController.abort();
-		return { agents: stoppableAgents().filter((record) => stopAgent(record)).length, workflows: runs.length };
+	function stopAllRunning(): number {
+		return stoppableAgents().filter((record) => stopAgent(record)).length;
 	}
 
 	return { stoppableAgents, stopAgent, describeStoppable, stopAllRunning };
@@ -266,7 +250,7 @@ export function registerControlTools(deps: ControlToolDeps): void {
 						return errorResult(diagnostic);
 					return withHandle(textResult(diagnostic), refHandle(ref));
 				}
-				// A workflow run or its child, a tombstone with no note, or nothing at all.
+				// A tombstone with no note, or nothing at all.
 				if (ref.state !== "live" && ref.state !== "queued" && ref.state !== "retained")
 					return errorResult(agentNotFound(params.agent_id));
 				const { record } = ref;
@@ -388,7 +372,7 @@ export function registerControlTools(deps: ControlToolDeps): void {
 				};
 				if (ref.state === "retained") return resumeFinished(ref.record, false);
 				if (ref.state === "saved" && ref.note) return resumeFinished(ref.note, !!ref.note.fromSavedSession);
-				// A workflow run or its child, a tombstone with no note, or nothing at all.
+				// A tombstone with no note, or nothing at all.
 				if (ref.state !== "live" && ref.state !== "queued") return errorResult(agentNotFound(params.agent_id));
 				const { record } = ref;
 				// Running or queued under no Plan policy: a steer from a planning parent would drive edits.
@@ -446,13 +430,12 @@ export function registerControlTools(deps: ControlToolDeps): void {
 			name: SUBAGENT_TOOL_NAMES.STOP,
 			label: "Stop Agent",
 			description:
-				"Stop (cancel, kill) a running or queued background agent, or a SubagentWorkflow run by the run id it returned. " +
+				"Stop (cancel, kill) a running or queued background agent. " +
 				"Use it when an agent's work is no longer wanted, e.g. a sibling already answered. Unlike steer_subagent, the agent cannot ignore it: " +
 				"the run is aborted at once, its current tool call gets the abort signal, and it starts no further tool call. Its status becomes `stopped`. " +
 				"A running agent's partial output, and any worktree branch with changes, arrives in one completion notice; a queued agent never starts. " +
-				"A workflow stops with all of its agents. A stopped agent is not resumed. " +
-				"A run of another extension's `workflow` tool is not ours to stop: use that extension's control (e.g. `workflow_control` with action `stop`).",
-			promptSnippet: "Stop or cancel a running background agent or workflow",
+				"A stopped agent is not resumed.",
+			promptSnippet: "Stop or cancel a running background agent",
 			// Plan mode admits a trusted tool only on `readOnlyHint`. Stopping edits no
 			// file and starts nothing; it only ends work already running, so it must
 			// stay callable in Plan, where an orchestrator should still be able to
@@ -462,27 +445,11 @@ export function registerControlTools(deps: ControlToolDeps): void {
 			renderResult: interactionResult,
 			parameters: Type.Object({
 				agent_id: Type.String({
-					description:
-						"The agent ID to stop. Its handle or name also works. A SubagentWorkflow run id stops that workflow run.",
+					description: "The agent ID to stop. Its handle or name also works.",
 				}),
 			}),
 			execute: async (_toolCallId, params) => {
 				const ref = resolveSessionRef(params.agent_id, "session");
-				const task = ref.state === "workflow-owned" && ref.owner.kind === "run" ? ref.owner.task : undefined;
-				if (task && isLiveWorkflow(task)) {
-					// Marked first: the run's notice is written when it settles, after this returns.
-					task.stoppedBy = "parent";
-					task.abortController.abort();
-					return textResult(
-						`Workflow "${task.meta!.name}" (${task.id}) stopped, with its agents. A completion notice follows.`,
-					);
-				}
-				if (task && (task.status === "running" || task.status === "paused")) {
-					// Told to stop, still unwinding: not "not running", and nothing more to do.
-					return textResult(
-						`Workflow "${task.meta!.name}" (${task.id}) is already stopping. A completion notice follows.`,
-					);
-				}
 				if (ref.state !== "live" && ref.state !== "queued") {
 					const note = ref.state === "saved" ? ref.note : undefined;
 					if (note?.fromSavedSession) {
@@ -493,11 +460,10 @@ export function registerControlTools(deps: ControlToolDeps): void {
 							isError: true,
 						};
 					}
-					// A workflow's child names nothing here: it stops with its run.
-					const status = ref.state === "retained" ? ref.record.status : (task?.status ?? note?.status);
+					const status = ref.state === "retained" ? ref.record.status : note?.status;
 					const what = status
 						? `"${params.agent_id}" is not running (status: ${status})`
-						: `No agent or workflow "${params.agent_id}"`;
+						: `No agent "${params.agent_id}"`;
 					return { ...textResult(`${what}, so there is nothing to stop.\n${describeStoppable()}`), isError: true };
 				}
 				const { record } = ref;

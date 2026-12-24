@@ -20,9 +20,7 @@ const rows = [
 	"defaultJoinMode",
 	"backgroundByDefault",
 	"schedulingEnabled",
-	"workflowsEnabled",
 	"packageAgents",
-	"packageWorkflows",
 	"scopeModels",
 	"disableDefaultAgents",
 	"fallbackSubagent",
@@ -71,7 +69,6 @@ beforeEach(async () => {
 			defaultJoinMode: "smart",
 			backgroundByDefault: true,
 			schedulingEnabled: true,
-			workflowsEnabled: true,
 			scopeModels: false,
 			disableDefaultAgents: false,
 			outputTranscript: true,
@@ -86,7 +83,6 @@ beforeEach(async () => {
 			fallbackSubagent: "general-purpose",
 			toolDescriptionMode: "full",
 			packageAgents: ["only-package"],
-			packageWorkflows: [],
 		},
 	});
 	scripts = [];
@@ -139,47 +135,39 @@ afterEach(async () => {
 });
 
 describe("settings callbacks", () => {
-	it.each(["schedulingEnabled", "workflowsEnabled"])(
-		"preserves state when overlapping dialogs both disable %s",
-		async (key) => {
-			const ready = deferred();
-			const dialogs: { component: Component; close(): void }[] = [];
-			let menus = 0;
-			context.ui.select = vi.fn(async () => (menus++ < 2 ? "Settings" : undefined));
-			context.ui.custom = vi.fn(
-				(factory: Factory) =>
-					new Promise<string | undefined>((resolve) => {
-						const component = factory({}, {}, {}, resolve);
-						dialogs.push({ component, close: () => component.handleInput("\u001b") });
-						if (dialogs.length === 2) ready.resolve();
-					}),
-			);
-			const first = command();
-			const second = command();
-			await ready.promise;
-			for (const dialog of dialogs) {
-				for (let i = 0; i < rows.indexOf(key); i++) dialog.component.handleInput("\u001b[B");
-				dialog.component.handleInput("\r");
-			}
-			expect(notify).toHaveBeenLastCalledWith(
-				`${key === "schedulingEnabled" ? "Scheduling" : "Workflows"} already disabled.`,
-				"info",
-			);
-			expect(saved()[key]).toBe(false);
-			expect(
-				boot.pi.events.emit.mock.calls.filter(([event]: [string]) => event === "subagents:settings_changed"),
-			).toHaveLength(1);
-			for (const dialog of dialogs) dialog.close();
-			await Promise.all([first, second]);
-		},
-	);
+	it.each(["schedulingEnabled"])("preserves state when overlapping dialogs both disable %s", async (key) => {
+		const ready = deferred();
+		const dialogs: { component: Component; close(): void }[] = [];
+		let menus = 0;
+		context.ui.select = vi.fn(async () => (menus++ < 2 ? "Settings" : undefined));
+		context.ui.custom = vi.fn(
+			(factory: Factory) =>
+				new Promise<string | undefined>((resolve) => {
+					const component = factory({}, {}, {}, resolve);
+					dialogs.push({ component, close: () => component.handleInput("\u001b") });
+					if (dialogs.length === 2) ready.resolve();
+				}),
+		);
+		const first = command();
+		const second = command();
+		await ready.promise;
+		for (const dialog of dialogs) {
+			for (let i = 0; i < rows.indexOf(key); i++) dialog.component.handleInput("\u001b[B");
+			dialog.component.handleInput("\r");
+		}
+		expect(notify).toHaveBeenLastCalledWith("Scheduling already disabled.", "info");
+		expect(saved()[key]).toBe(false);
+		expect(
+			boot.pi.events.emit.mock.calls.filter(([event]: [string]) => event === "subagents:settings_changed"),
+		).toHaveLength(1);
+		for (const dialog of dialogs) dialog.close();
+		await Promise.all([first, second]);
+	});
 	it.each([
 		["defaultJoinMode", "group"],
 		["backgroundByDefault", false],
 		["schedulingEnabled", false],
-		["workflowsEnabled", false],
 		["packageAgents", false],
-		["packageWorkflows", true],
 		["scopeModels", true],
 		["disableDefaultAgents", true],
 		["fallbackSubagent", "Explore"],
@@ -269,7 +257,6 @@ describe("settings callbacks", () => {
 	});
 	it.each([
 		"schedulingEnabled",
-		"workflowsEnabled",
 		"backgroundByDefault",
 		"outputTranscript",
 		"worktreeIsolation",

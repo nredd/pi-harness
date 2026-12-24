@@ -35,13 +35,12 @@ describe("worktree cleanup reporting", () => {
 		vi.resetAllMocks();
 	});
 
-	it("fails a successful structured child and reports the retained path", async () => {
+	it("fails a successful child and reports the retained path", async () => {
 		vi.mocked(runAgent).mockResolvedValue({
 			responseText: "done",
 			session: {} as never,
 			aborted: false,
 			steered: false,
-			structuredJson: '{"ok":true}',
 		});
 		manager = new AgentManager();
 		const { record } = await manager.spawnAndWait(pi, ctx, "X", "go", { description: "go", isolation: "worktree" });
@@ -49,7 +48,6 @@ describe("worktree cleanup reporting", () => {
 		expect(record.error).toContain("commit failed");
 		expect(record.error).toContain(wt.path);
 		expect(record.worktreeResult).toEqual(failure);
-		expect(record.structuredJson).toBe('{"ok":true}');
 	});
 
 	it("reports a created branch alongside a retained worktree", async () => {

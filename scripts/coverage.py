@@ -67,9 +67,6 @@ def inventory(root: Path) -> dict[str, set[str]]:
         reports["runtime-build-tooling"] = {str(root / "scripts/build-runtime.mjs")}
         if name == "plan-mode":
             reports["runtime-build-tooling"].add("packages/test-lib/src/runtime-builder.mjs")
-        else:
-            examples = {str(p) for p in root.glob("examples/**/*.js")}
-            reports |= {"workflow-examples": examples, "workflow-examples-bun": examples}
     return reports
 
 

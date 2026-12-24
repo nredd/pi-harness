@@ -298,7 +298,7 @@ export function modelIdentityNote(
 		: "";
 }
 
-/** One disclosure for records, persisted details, workflows and notices. */
+/** One disclosure for records, persisted details and notices. */
 export function modelSelectionNote(
 	carrier: { modelTier?: TierDisclosure; modelFallback?: ModelFallback; invocation?: { modelId?: string } } | undefined,
 ): string {

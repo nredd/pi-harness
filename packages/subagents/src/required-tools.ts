@@ -15,16 +15,11 @@ import { BUILTIN_TOOL_NAMES } from "./agent-types.ts";
 import { withMemoryTools } from "./memory-tools.ts";
 import { PLAN_SHELL_PROBE_INPUTS, type PlanToolPolicy, planGateReason } from "./plan-mode-children.ts";
 import { assertValidRequiredTools } from "./required-tools-input.ts";
-import { STRUCTURED_OUTPUT_TOOL_NAME } from "./structured-output.ts";
 import type { AgentConfig } from "./types.ts";
 
 const NESTED_DELEGATION_TOOL_NAMES = ["Agent", "get_subagent_result", "steer_subagent", "stop_subagent"] as const;
-const BLOCKED_WORKFLOW_TOOL_NAMES: ReadonlySet<string> = new Set(["SubagentWorkflow", "Workflow", "workflow"]);
-const EXCLUDED_ORCHESTRATION_TOOL_NAMES: ReadonlySet<string> = new Set([
-	...NESTED_DELEGATION_TOOL_NAMES,
-	"SubagentWorkflow",
-	LIST_AGENTS,
-]);
+const BLOCKED_WORKFLOW_TOOL_NAMES: ReadonlySet<string> = new Set(["Workflow", "workflow"]);
+const EXCLUDED_ORCHESTRATION_TOOL_NAMES: ReadonlySet<string> = new Set([...NESTED_DELEGATION_TOOL_NAMES, LIST_AGENTS]);
 
 const LATE_REGISTRATION_HINT = "Extension tools must be registered by the end of session_start.";
 
@@ -118,8 +113,8 @@ export function formatPlanBlockedRequiredToolsError(
  *
  * Refuses immediately when:
  *   - the agent definition names an unknown built-in tool;
- *   - a required tool is blocked in subagents (`SubagentWorkflow`, `Workflow`, `workflow`);
- *   - a required tool is on `disallowedTools` (except `StructuredOutput` when a schema is active);
+ *   - a required tool is blocked in subagents (`Workflow`, `workflow`);
+ *   - a required tool is on `disallowedTools`;
  *   - a required built-in tool is absent from the agent's effective built-in set (including memory additions);
  *   - a required orchestration tool cannot be injected for this agent (`list_agents` needs both the
  *     `tools: list_agents` entry and `allowed_subagents`; `Agent` and its siblings also need nesting to
@@ -135,7 +130,6 @@ export function validateStaticChildTools(input: {
 	fallbackConfig?: Pick<AgentConfig, "builtinToolNames" | "extensions">;
 	isolated?: boolean;
 	requiredTools?: readonly string[];
-	hasStructuredOutput?: boolean;
 	/**
 	 * Whether the runtime will inject the nested delegation tools (`Agent` and siblings). The runner
 	 * knows after the depth cap and `hasNestableTypes`; callers that cannot know leave it unset.
@@ -160,7 +154,6 @@ export function validateStaticChildTools(input: {
 	const noExtensions = extensions === false;
 
 	const possibleInjected = new Set<string>();
-	if (input.hasStructuredOutput) possibleInjected.add(STRUCTURED_OUTPUT_TOOL_NAME);
 	if (!effectiveIsolated) {
 		// Mirrors `createRosterTools`: the roster needs BOTH the `tools: list_agents` entry and `allowed_subagents`.
 		const wantsRoster =
@@ -181,7 +174,6 @@ export function validateStaticChildTools(input: {
 			missing.push(name);
 			continue;
 		}
-		if (name === STRUCTURED_OUTPUT_TOOL_NAME && input.hasStructuredOutput) continue;
 		if (disallowed.has(name)) {
 			missing.push(name);
 			continue;

@@ -57,13 +57,10 @@ export function isResultPending(record: AgentRecord): boolean {
 }
 
 /**
- * Background children `parentId` started itself, excluding workflow agents, which report to
- * their workflow. A child resumed in the foreground stays background-owned until it settles.
+ * Background children `parentId` started itself. A child resumed in the foreground stays background-owned until it settles.
  */
 export function ownedBackgroundChildren(source: BackgroundWakeSource, parentId: string): AgentRecord[] {
-	return [...source.records()].filter(
-		(record) => record.parentAgentId === parentId && record.workflowId === undefined && record.isBackground === true,
-	);
+	return [...source.records()].filter((record) => record.parentAgentId === parentId && record.isBackground === true);
 }
 
 /** One wake prompt for every child in `settled`, in settle order. */

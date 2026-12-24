@@ -9,7 +9,7 @@
  * building their own marker; `test/fallback-flag-renderers.test.ts` walks every
  * renderer and fails the ones that do not.
  */
-import { stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { TierDisclosure } from "../model-tiers.ts";
 
 /** Minimal theme surface, so this module has no dependency on the widgets that use it. */
@@ -72,27 +72,6 @@ export function fallbackFlag(theme: FlagTheme, carrier: FallbackCarrier | undefi
 
 /** What a flag degrades to when even it does not fit; plain so it cannot depend on a theme. */
 const MINIMAL_FLAGS = ["[fb]", "!"] as const;
-
-/**
- * Wrap control text into a fixed row budget while preserving both its opening
- * and final diagnosis around an explicit omitted-rows marker. The budget is at
- * least three rows: one each for the opening, the marker and the diagnosis.
- * A non-finite `maxRows` gets that floor rather than poisoning the slices.
- */
-export function boundedWrappedRows(text: string, width: number, maxRows: number, marker: string): string[] {
-	const rows = wrapTextWithAnsi(text, width);
-	const budget = Number.isFinite(maxRows) ? Math.max(3, Math.trunc(maxRows)) : 3;
-	if (rows.length <= budget) return rows;
-
-	// Reserve a row for the omission marker and favor the final rows: fallback
-	// diagnoses live at the end, while the first row still names the control text.
-	// At least two rows are omitted, so the marker never replaces a single row.
-	const firstCount = Math.max(1, Math.floor((budget - 1) / 2));
-	const lastCount = budget - firstCount - 1;
-	const omitted = rows.length - firstCount - lastCount;
-	const omission = stripTerminalSequences(truncateToWidth(`${marker} ${omitted} more lines`, width, ""));
-	return [...rows.slice(0, firstCount), omission, ...rows.slice(-lastCount)];
-}
 
 /** Policy for a leading flag in {@link withLeadingFlag}. */
 export interface LeadingFlagPolicy {

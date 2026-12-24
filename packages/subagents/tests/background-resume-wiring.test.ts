@@ -342,6 +342,34 @@ describe("Agent tool — background resume wiring", () => {
 		await lifecycle.get("session_shutdown")?.({}, ctx);
 	});
 
+	// A nested child answers only to its owner, and a record whose run never produced a
+	// session has nothing to continue.
+	it("answers not-found for another agent's child and undefined for a resume with no session", async () => {
+		const { pi, tools, lifecycle } = bootPi();
+		subagentsExtension(pi);
+		const ctx = makeCtx(cwd);
+		const id = await spawnSettled(tools, ctx);
+		const manager = (globalThis as any)[Symbol.for("pi-subagents:manager")];
+		const record = manager.getRecord(id);
+		const resume = () =>
+			tools
+				.get("Agent")
+				.execute(
+					"resume-call",
+					{ prompt: "go", description: "Go", subagent_type: "general-purpose", resume: id },
+					undefined,
+					undefined,
+					ctx,
+				);
+
+		record.parentAgentId = "owner";
+		expect(resultText(await resume())).toContain(`Agent not found: "${id}"`);
+		record.parentAgentId = undefined;
+		record.session = undefined;
+		expect(resultText(await resume())).toContain("has no active session to resume");
+		await lifecycle.get("session_shutdown")?.({}, ctx);
+	});
+
 	// Resume ignores subagent_type — the record keeps the type it was spawned
 	// with — so a "created" event carrying the caller's type would re-register the
 	// agent under the wrong one in cross-extension mirrors keyed by id.

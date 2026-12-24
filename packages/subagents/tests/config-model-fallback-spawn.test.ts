@@ -1,9 +1,9 @@
 /**
- * config-model-fallback-spawn.test.ts -- the scheduler-at-fire and workflow-host
- * entry paths of the config-model fallback disclosure (see
- * config-model-fallback-wiring.test.ts for the rest). Both run a real
- * `AgentManager`, so what is asserted is `AgentRecord.modelFallback` as the shared
- * spawn path leaves it, plus what each path's own reporter hands on.
+ * config-model-fallback-spawn.test.ts -- the scheduler-at-fire entry path of the
+ * config-model fallback disclosure (see config-model-fallback-wiring.test.ts for
+ * the rest). It runs a real `AgentManager`, so what is asserted is
+ * `AgentRecord.modelFallback` as the shared spawn path leaves it, plus what the
+ * scheduler's own reporter hands on.
  */
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -24,18 +24,15 @@ vi.mock("../src/worktree.ts", () => ({
 
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { AgentManager } from "../src/agent-manager.ts";
-import { resumeAgent, runAgent } from "../src/agent-runner.ts";
+import { runAgent } from "../src/agent-runner.ts";
 import { registerAgents } from "../src/agent-types.ts";
 import { setAgentModels } from "../src/model-resolver.ts";
 import { SubagentScheduler } from "../src/schedule.ts";
 import { ScheduleStore } from "../src/schedule-store.ts";
 import type { AgentConfig } from "../src/types.ts";
-import { createWorkflowHost } from "../src/workflow/host.ts";
 import { runnerResolution } from "./fixtures/runner-resolution.ts";
 
 const PARENT = { provider: "anthropic", id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" };
-const NOTE =
-	'Note: configured model "claude-haiku-4-5" did not resolve; running on parent model anthropic/claude-sonnet-5-5.';
 
 const agent = (name: string, model?: string): [string, AgentConfig] => [
 	name,
@@ -234,146 +231,5 @@ describe("scheduler at fire time", () => {
 		expect(record).toBeUndefined();
 		expect(runAgent).not.toHaveBeenCalled();
 		expect(scheduler.list()[0]!.lastStatus).toBe("error");
-	});
-});
-
-describe("workflow host", () => {
-	const request = (over: Record<string, unknown> = {}) =>
-		({
-			agentId: "wf-0",
-			index: 0,
-			prompt: "go",
-			label: "impl",
-			agentType: "scout",
-			...over,
-		}) as any;
-
-	it("hands the note over through onResolved when agentModels does not resolve", async () => {
-		registerAgents(new Map([agent("scout")]));
-		setAgentModels({ scout: "claude-haiku-4-5" });
-		const reports: Record<string, unknown>[] = [];
-		const host = createWorkflowHost({ pi: {} as any, ctx: ctx(), manager: new AgentManager() });
-
-		await host.spawnAgent(request({ onResolved: (info: Record<string, unknown>) => reports.push(info) }));
-
-		expect(reports.find((r) => r.modelNote !== undefined)).toMatchObject({ modelNote: NOTE });
-		expect(vi.mocked(runAgent).mock.calls[0]?.[3]).toMatchObject({ model: PARENT });
-	});
-
-	it("reports no note when the model resolves", async () => {
-		registerAgents(new Map([agent("scout", "anthropic/claude-sonnet-5-5")]));
-		const reports: Record<string, unknown>[] = [];
-		const host = createWorkflowHost({ pi: {} as any, ctx: ctx(), manager: new AgentManager() });
-
-		await host.spawnAgent(request({ onResolved: (info: Record<string, unknown>) => reports.push(info) }));
-
-		expect(reports.every((r) => r.modelNote === undefined)).toBe(true);
-	});
-
-	it("still refuses a script-named model that does not resolve", async () => {
-		registerAgents(new Map([agent("scout")]));
-		const host = createWorkflowHost({ pi: {} as any, ctx: ctx(), manager: new AgentManager() });
-
-		const result = await host.spawnAgent(request({ model: "claude-haiku-4-5" }));
-
-		expect(result.ok).toBe(false);
-		expect(runAgent).not.toHaveBeenCalled();
-	});
-
-	describe("the result the script reads", () => {
-		it("leads the text with the note and carries it as a field", async () => {
-			registerAgents(new Map([agent("scout", "claude-haiku-4-5")]));
-			const host = createWorkflowHost({ pi: {} as any, ctx: ctx(), manager: new AgentManager() });
-
-			const result = await host.spawnAgent(request());
-
-			expect(result.ok).toBe(true);
-			expect(result.text?.startsWith(NOTE)).toBe(true);
-			expect(result.text).toContain("done");
-			expect(result.modelNote).toBe(NOTE);
-		});
-
-		it("leads the error with the note", async () => {
-			registerAgents(new Map([agent("scout", "claude-haiku-4-5")]));
-			vi.mocked(runAgent).mockImplementation((async (c: any, t: string, p: string, o: any) => {
-				await runnerResolution()(c, t, p, o);
-				throw new Error("boom");
-			}) as any);
-			const host = createWorkflowHost({ pi: {} as any, ctx: ctx(), manager: new AgentManager() });
-
-			const result = await host.spawnAgent(request());
-
-			expect(result.ok).toBe(false);
-			expect(result.error?.startsWith(NOTE)).toBe(true);
-			expect(result.error).toContain("boom");
-		});
-
-		it("leaves a schema'd payload parseable and carries the note as a field only", async () => {
-			registerAgents(new Map([agent("scout", "claude-haiku-4-5")]));
-			const manager = new AgentManager();
-			const host = createWorkflowHost({ pi: {} as any, ctx: ctx(), manager });
-			vi.mocked(runAgent).mockImplementation((async (c: any, t: string, p: string, o: any) => {
-				const out = await runnerResolution()(c, t, p, o);
-				return { ...out, structuredJson: '{"a":1}' };
-			}) as any);
-
-			const result = await host.spawnAgent(request({ schema: { compiled: true } }));
-
-			expect(result.text).toBe('{"a":1}');
-			expect(result.modelNote).toBe(NOTE);
-		});
-
-		it("adds nothing when the model resolved", async () => {
-			registerAgents(new Map([agent("scout", "anthropic/claude-sonnet-5-5")]));
-			const host = createWorkflowHost({ pi: {} as any, ctx: ctx(), manager: new AgentManager() });
-
-			const result = await host.spawnAgent(request());
-
-			expect(result.text).toBe("done");
-			expect(result.modelNote).toBeUndefined();
-		});
-	});
-
-	describe("resume reports the known provenance BEFORE awaiting completion", () => {
-		it("the running row has the note while the resume is still in flight", async () => {
-			registerAgents(new Map([agent("scout", "claude-haiku-4-5")]));
-			vi.mocked(runAgent).mockImplementation(runnerResolution() as any);
-			let release!: () => void;
-			vi.mocked(resumeAgent).mockImplementation(
-				(() =>
-					new Promise((resolve) => {
-						release = () => resolve({ text: "later", aborted: false, steered: false });
-					})) as any,
-			);
-			const host = createWorkflowHost({ pi: {} as any, ctx: ctx(), manager: new AgentManager() });
-			await host.spawnAgent(request());
-
-			const reports: Record<string, unknown>[] = [];
-			const pending = host.resumeAgent!("wf-0", "more", (info) => reports.push(info as Record<string, unknown>));
-			await Promise.resolve();
-
-			expect(reports.find((r) => r.modelNote !== undefined)).toMatchObject({ modelNote: NOTE });
-			release();
-			await pending;
-		});
-	});
-
-	describe("resuming a schema-origin child", () => {
-		it("returns the resumed prose with the note, never the stale structured JSON", async () => {
-			registerAgents(new Map([agent("scout", "claude-haiku-4-5")]));
-			vi.mocked(runAgent).mockImplementation((async (c: any, t: string, p: string, o: any) => {
-				const out = await runnerResolution()(c, t, p, o);
-				return { ...out, structuredJson: '{"a":1}' };
-			}) as any);
-			vi.mocked(resumeAgent).mockResolvedValue({ text: "follow-up answer", aborted: false, steered: false } as any);
-			const host = createWorkflowHost({ pi: {} as any, ctx: ctx(), manager: new AgentManager() });
-			await host.spawnAgent(request({ schema: { compiled: true } }));
-
-			const resumed = await host.resumeAgent!("wf-0", "more");
-
-			expect(resumed.ok).toBe(true);
-			expect(resumed.text).toBe(`${NOTE}\n\nfollow-up answer`);
-			expect(resumed.modelNote).toBe(NOTE);
-		});
 	});
 });

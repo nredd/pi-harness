@@ -38,8 +38,6 @@ import { resolveStorePath, ScheduleStore } from "../src/schedule-store.ts";
 import * as settings from "../src/settings.ts";
 import type { FleetUICtx } from "../src/ui/fleet-list.ts";
 import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION } from "../src/ui/fleet-state.ts";
-import { createWorkflowHost } from "../src/workflow/host.ts";
-import { runWorkflow, type WorkflowControl } from "../src/workflow/runtime.ts";
 import { bootPi, flush, type Hermetic, hermeticDir, ctx as makeCtx, startSession } from "./fixtures/boot-extension.ts";
 import { OWNED_TRANSCRIPT } from "./fixtures/writer-claim.ts";
 
@@ -63,7 +61,7 @@ vi.mock("../src/agent-runner.ts", async (importOriginal) => ({
 }));
 
 const ref = (id: string) => `selection-path/${id}`;
-const paths = ["Agent", "nested", "scheduled", "RPC", "mention", "workflow"] as const;
+const paths = ["Agent", "nested", "scheduled", "RPC", "mention"] as const;
 type Path = (typeof paths)[number];
 let sandbox: Hermetic;
 let registry: ModelRegistry;
@@ -1212,17 +1210,8 @@ async function invoke(path: Path, model?: string | null) {
 				options: { description: "test", model },
 			});
 		});
-	} else if (path === "mention") {
-		await boot.lifecycle.get("input")?.({ type: "input", text: "@scout go", source: "interactive" } as never, context);
 	} else {
-		await createWorkflowHost({ pi: boot.pi, ctx: context, manager }).spawnAgent({
-			index: 0,
-			agentId: "wf-agent-1",
-			agentType: "scout",
-			label: "test",
-			prompt: "go",
-			model: model as string | undefined,
-		});
+		await boot.lifecycle.get("input")?.({ type: "input", text: "@scout go", source: "interactive" } as never, context);
 	}
 	await flush();
 	const invocation = vi.mocked(runner.runAgent).mock.calls.at(-1);
@@ -1662,111 +1651,50 @@ it("does not launch a child aborted during tier admission", async () => {
 	expect(runner.runAgent).not.toHaveBeenCalled();
 });
 
-it("reports an unskipped tier refusal as a workflow agent error", async () => {
+it.each([true, false])("releases a cancelled agent's only budget slot (admitted: %s)", async (ok) => {
 	setModelTiers({ cheap: [ref("typed")] }, {});
-	blockedUntil = clock.now() + 1000;
-	const result = await runWorkflow({
-		script:
-			'export const meta = { name: "admission", description: "fixture" }; return await agent("go", { agentType: "scout", model: "@cheap" });',
-		host: createWorkflowHost({ pi: boot.pi, ctx: context, manager }),
-		signal: AbortSignal.timeout(5_000),
-	});
-	expect(result).toMatchObject({ status: "completed", value: null });
-	const terminal = result.progress.findLast((entry) => entry.type === "workflow_agent");
-	expect(terminal).toMatchObject({
-		state: "error",
-		error: expect.stringContaining(
-			`Subscription quota for @cheap is exhausted; it resets at ${new Date(blockedUntil).toISOString()}.`,
-		),
-	});
-	expect(terminal).not.toMatchObject({ skipped: true });
-	expect(runner.runAgent).not.toHaveBeenCalled();
-}, 10_000);
-
-it.each([true, false])(
-	"releases a skipped workflow worker's only budget slot (admitted: %s)",
-	async (ok) => {
-		setModelTiers({ cheap: [ref("typed")] }, {});
-		const events = bus();
-		boot.pi.events = events;
-		let control: WorkflowControl | undefined;
-		let skipped: boolean | undefined;
-		let pendingRetry: boolean | undefined;
-		let atAdmission: ReturnType<typeof budget.budgetUsage> | undefined;
-		let afterSkip: ReturnType<typeof budget.budgetUsage> | undefined;
-		let skipReleases: unknown[][] | undefined;
-		// Counters detect leaks, but releasing the same lease twice is idempotent.
-		const release = vi.spyOn(budget, "releaseBudget");
-		events.on("router:rpc:admit", (data) => {
-			const { requestId } = data as { requestId: string };
-			// Stop after the real manager enters admission, before its reply arrives.
-			atAdmission = budget.budgetUsage();
-			skipped = control?.skip(0);
-			pendingRetry = control?.retry(0);
-			queueMicrotask(() => {
-				events.emit(`router:rpc:admit:reply:${requestId}`, {
-					success: true,
-					data: ok ? { ok: true } : { ok: false, resetAt: clock.now() + 1000 },
-				});
+	const events = bus();
+	boot.pi.events = events;
+	let id: string | undefined;
+	let atAdmission: ReturnType<typeof budget.budgetUsage> | undefined;
+	// Counters detect leaks, but releasing the same lease twice is idempotent.
+	const release = vi.spyOn(budget, "releaseBudget");
+	events.on("router:rpc:admit", (data) => {
+		const { requestId } = data as { requestId: string };
+		// Stop after the real manager enters admission, before its reply arrives.
+		atAdmission = budget.budgetUsage();
+		queueMicrotask(() => {
+			manager.abort(id!);
+			events.emit(`router:rpc:admit:reply:${requestId}`, {
+				success: true,
+				data: ok ? { ok: true } : { ok: false, resetAt: clock.now() + 1000 },
 			});
 		});
-		const signal = AbortSignal.timeout(5_000);
-		const host = createWorkflowHost({
-			pi: boot.pi,
-			ctx: context,
-			manager,
-			workflowId: "wf_admission",
-			signal,
-			isRunning: () => !signal.aborted,
+	});
+	const policy = budget.getBudgetPolicy();
+	budget.setBudgetPolicy({ maxActive: 1, nestedReserve: 0, maxDepth: 1 });
+	try {
+		id = manager.spawn(boot.pi, context, "scout", "go", {
+			description: "cancelled",
+			isBackground: true,
+			model: "@cheap" as never,
 		});
-		const policy = budget.getBudgetPolicy();
-		budget.setBudgetPolicy({ maxActive: 1, nestedReserve: 0, maxDepth: 1 });
-		try {
-			const result = await runWorkflow({
-				script: `export const meta = { name: "admission", description: "fixture" };
-					const skipped = await agent("go", { agentType: "scout", model: "@cheap" });
-					const next = await agent("next", { agentType: "scout", model: "${ref("explicit")}" });
-					return [skipped, next];`,
-				host,
-				signal,
-				onControl: (value) => {
-					control = value;
-				},
-				onProgress: (entries) => {
-					if (
-						entries.some((entry) => entry.type === "workflow_agent" && entry.index === 0 && entry.state === "error")
-					) {
-						afterSkip = budget.budgetUsage();
-						skipReleases = [...release.mock.calls];
-					}
-				},
-			});
-			expect(atAdmission).toEqual({ active: 1, pending: 0, maxActive: 1 });
-			expect(afterSkip).toEqual({ active: 0, pending: 0, maxActive: 1 });
-			expect(skipReleases).toEqual([[expect.objectContaining({ released: true })]]);
-			expect(skipped).toBe(true);
-			expect(pendingRetry).toBe(false);
-			expect(control?.retry(0)).toBe(false);
-			expect(result).toMatchObject({ status: "completed", value: [null, "done"] });
-			const terminal = result.progress.findLast((entry) => entry.type === "workflow_agent" && entry.index === 0);
-			expect(terminal).toMatchObject({ state: "error", skipped: true });
-			expect(terminal).not.toHaveProperty("recordId");
-			expect(runner.runAgent).toHaveBeenCalledOnce();
-			expect(vi.mocked(runner.runAgent).mock.calls[0]?.[2]).toBe("next");
-			expect(manager.listAgents().map((record) => record.status)).toEqual(["stopped", "completed"]);
-			expect(manager.hasRunning()).toBe(false);
-			expect(budget.budgetUsage()).toEqual({ active: 0, pending: 0, maxActive: 1 });
-		} finally {
-			release.mockRestore();
-			budget.setBudgetPolicy(policy);
-		}
-	},
-	10_000,
-);
+		await manager.awaitStartup(id).catch(() => {});
+		await flush();
+		expect(atAdmission).toEqual({ active: 1, pending: 0, maxActive: 1 });
+		expect(release.mock.calls).toEqual([[expect.objectContaining({ released: true })]]);
+		expect(runner.runAgent).not.toHaveBeenCalled();
+		expect(manager.getRecord(id)!.status).toBe("stopped");
+		expect(manager.hasRunning()).toBe(false);
+		expect(budget.budgetUsage()).toEqual({ active: 0, pending: 0, maxActive: 1 });
+	} finally {
+		release.mockRestore();
+		budget.setBudgetPolicy(policy);
+	}
+});
 
-it("updates workflow resolution from the admitted model to the answering model", async () => {
+it("updates a tier resolution from the admitted model to the answering model", async () => {
 	setModelTiers({ cheap: ["router/default"] }, {});
-	const resolved: { recordId?: string; modelId?: string; modelNote?: string }[] = [];
 	const transcript = join(sandbox.dir, "tier-answer.output");
 	admittedModel = ref("typed");
 	vi.mocked(runner.runAgent).mockImplementationOnce(async (_ctx, _type, _prompt, options) => {
@@ -1777,7 +1705,7 @@ it("updates workflow resolution from the admitted model to the answering model",
 		} as unknown as AgentSession;
 		await Promise.resolve();
 		const record = manager.getRecord(options.agentId!);
-		if (!record) throw new Error("Missing workflow record");
+		if (!record) throw new Error("Missing record");
 		record.outputFile = transcript;
 		options.onSessionCreated?.(session);
 		options.onAssistantUsage?.(
@@ -1786,20 +1714,17 @@ it("updates workflow resolution from the admitted model to the answering model",
 		);
 		return { responseText: "answer", session, aborted: false, steered: false };
 	});
-	const result = await createWorkflowHost({ pi: boot.pi, ctx: context, manager }).spawnAgent({
-		agentId: "tier-workflow",
-		index: 0,
-		agentType: "scout",
-		label: "tier workflow",
-		prompt: "go",
-		model: "@cheap",
-		onResolved: (info) => resolved.push(info),
+	const { id, record } = await manager.spawnAndWait(boot.pi, context, "scout", "go", {
+		description: "tier answer",
+		model: "@cheap" as never,
 	});
-	expect(result.modelTier).toMatchObject({ kind: "routed", tier: "cheap", profile: "router/default" });
-	expect(resolved.some((info) => info.modelId === ref("typed"))).toBe(true);
-	expect(resolved.at(-1)?.modelId).toBe(ref("explicit"));
-	expect(result.modelNote).toContain(`switched from ${ref("typed")} within tier`);
-	expect(result.modelTier).toMatchObject({ admitted: ref("typed"), answered: ref("explicit") });
+	expect(record.modelTier).toMatchObject({
+		kind: "routed",
+		tier: "cheap",
+		profile: "router/default",
+		admitted: ref("typed"),
+		answered: ref("explicit"),
+	});
 	const lines = readFileSync(transcript, "utf-8")
 		.trim()
 		.split("\n")
@@ -1807,14 +1732,12 @@ it("updates workflow resolution from the admitted model to the answering model",
 	expect(lines.at(-1)).toMatchObject({
 		type: "model-tier",
 		modelTier: { answered: ref("explicit") },
-		note: result.modelNote,
+		note: expect.stringContaining(`switched from ${ref("typed")} within tier`),
 	});
-	const id = resolved.find((info) => info.recordId)?.recordId;
-	if (!id) throw new Error("Workflow did not report a record id");
 	clock.advance(11 * 60_000);
 	const evicted = manager.getEvictedNote(id);
 	expect(evicted?.modelTier).toMatchObject({ answered: ref("explicit") });
-	if (!evicted) throw new Error("Missing evicted workflow note");
+	if (!evicted) throw new Error("Missing evicted note");
 	expect(describeEvicted(evicted)).toContain(`Model: @cheap -> ${ref("explicit")}`);
 });
 

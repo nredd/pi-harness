@@ -196,9 +196,6 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 			expect(subagents).toBeDefined();
 			expect(subagents.handlers.size).toBe(0);
 			expect(subagents.tools.size).toBe(0);
-			expect(
-				lastSession.getAllTools().filter((tool: { name: string }) => tool.name === "SubagentWorkflow"),
-			).toHaveLength(1);
 		} finally {
 			cwd = originalCwd;
 			hermetic.restore();

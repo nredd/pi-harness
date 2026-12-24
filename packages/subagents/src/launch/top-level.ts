@@ -104,7 +104,6 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 			fallbackConfig: getConfig(dispatch.type),
 			isolated: options?.isolated,
 			requiredTools,
-			hasStructuredOutput: options?.structuredOutput !== undefined,
 		});
 		if (toolRefusal !== undefined) throw new Error(toolRefusal);
 		// Every programmatic spawn lands here — cross-extension RPC, both `@handle`
@@ -144,10 +143,6 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 	const spawnTopLevel = (piRef: ExtensionAPI, ctxRef: ExtensionContext, type: string, prompt: string, options: any) => {
 		const safeOptions = { ...(options ?? {}) };
 		delete safeOptions.parentAgentId;
-		// Internal too: a forged value would hide an RPC-spawned agent inside
-		// someone else's workflow, and take it out of the concurrency pool with it.
-		delete safeOptions.workflowId;
-		delete safeOptions.rosterWorkflowRun;
 		delete safeOptions.depth;
 		delete safeOptions.maxSubagentDepth;
 		delete safeOptions.configCwd;
