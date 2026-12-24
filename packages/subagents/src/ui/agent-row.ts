@@ -44,8 +44,8 @@ export function agentRowBgToken(context: { isPartial?: boolean; isError?: boolea
 }
 
 /**
- * Whether an `Agent` row is a quiet line on the transcript background, like collapsed
- * tool activity. A failed or blocked call and an expanded card keep their tinted block.
+ * Whether an `Agent` row is a quiet line, like collapsed tool activity. A failed or blocked
+ * call is not one: collapsed it keeps its own wording, and only an expanded card is tinted.
  * `isError` is the host's flag or a run that failed ({@link isFailedAgentStatus}).
  */
 export function isQuietAgentRow(context: { expanded?: boolean; isError?: boolean }): boolean {
@@ -146,7 +146,7 @@ type AgentTone = RowTone | "limit";
 
 /**
  * The tone, icon and wording for a run's state, reading the record when the details are not final.
- * The tone picks the lead of a quiet row, the block of a failed one and the color of the wording:
+ * The tone picks the lead of a quiet row and the color of the wording:
  * a failed run's wording takes the error color.
  */
 function statusOf(
@@ -220,7 +220,7 @@ function verdictOf(details: AgentDetails, live: AgentRowLive) {
 
 /**
  * Whether the run a row describes failed (`error`, or `aborted` at its turn limit), by the tool's
- * own verdict or the record's. Such a row keeps the error block even when the host did not flag
+ * own verdict or the record's. Such a row is no quiet line even when the host did not flag
  * the result: a child that fails still returns a normal tool result.
  */
 export function isFailedAgentStatus(details: AgentDetails | undefined, live: AgentRowLive): boolean {

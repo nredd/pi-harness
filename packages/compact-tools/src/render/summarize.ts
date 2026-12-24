@@ -4,7 +4,7 @@ import type { Component } from "@earendil-works/pi-tui";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { getConfig } from "../config.ts";
 import type { ToolPolicy } from "../policy.ts";
-import { clipRow, rowBullet } from "../row.ts";
+import { clipRow, failureMark, rowBullet } from "../row.ts";
 import type { RowState } from "../state.ts";
 import {
 	displayPath,
@@ -1065,7 +1065,7 @@ export function buildSummary(input: SummarizeInput): Summary {
 }
 
 function marker(theme: Theme, expanded: boolean, error: boolean, status: Summary["status"]): string {
-	if (error || status === "error") return theme.fg("error", "✗");
+	if (error || status === "error") return failureMark(theme);
 	if (expanded) return theme.fg("accent", "▾");
 	if (status === "success") return theme.fg("success", "▸");
 	return theme.fg("dim", "▸");
@@ -1118,10 +1118,12 @@ export function renderTitleLine(
 	width: number,
 	expanded: boolean,
 	error: boolean,
+	/** The row's width before an indent, which decides whether it has room for stats. */
+	rowWidth = width,
 ): string {
 	const statusMark = summary.status === "success" ? theme.fg("success", "✓") : "";
 	const statsBody = [statusMark, summary.stats ? theme.fg("muted", summary.stats) : ""].filter(Boolean).join(" ");
-	const statsText = statsBody && width >= 50 ? ` ${theme.fg("muted", "· ")}${statsBody}` : "";
+	const statsText = statsBody && rowWidth >= 50 ? ` ${theme.fg("muted", "· ")}${statsBody}` : "";
 	const mark = marker(theme, expanded, error, summary.status);
 	return renderTitle(summary, width, toolName(theme, mark, summary), statsText, toolInk(theme));
 }

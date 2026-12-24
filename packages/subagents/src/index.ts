@@ -33,7 +33,7 @@ import {
 	Spacer,
 	Text,
 } from "@earendil-works/pi-tui";
-import { indentedRow, isExportCall } from "@nredd/pi-compact-tools/row";
+import { failureMark, indentedRow, isExportCall } from "@nredd/pi-compact-tools/row";
 import { nanoid } from "nanoid";
 import { Type } from "typebox";
 import { hasAgentBadge, renderAgentName } from "./agent-color.ts";
@@ -3127,11 +3127,13 @@ Terse command-style prompts produce shallow, generic work.
 			const rowLive = rowLiveFor(context.toolCallId);
 			// Self-shelled with horizontal-only outputPad (paddingY: 0) so collapsed
 			// Agent rows stay 1 line tall instead of stock Pi's 3-line Box(1, 1).
-			// A collapsed row that did not fail is a quiet line: no tint, the indent and
-			// status bullet of collapsed tool activity (so no `Interacted with` and no
-			// second status icon), muted words and the agent name as the one accent.
-			// A configured agent color is that accent, as text instead of a badge.
-			// A failed, blocked or expanded row keeps its tinted block. There a badge
+			// A collapsed row has no tint and takes the indent of collapsed tool activity.
+			// One that did not fail is a quiet line: its status bullet (so no
+			// `Interacted with` and no second status icon), muted words and the agent name
+			// as the one accent. A failed one keeps its wording, and a blocked call, which
+			// has no run status to mark it, leads with `✗`. A configured agent color is
+			// text there instead of a badge.
+			// An expanded row keeps its tinted block. There a badge
 			// closes its own background, which would clear the row tint for the rest
 			// of the line, so the badge restores it when painted. During /export
 			// HTML snapshots, return the raw call view unwrapped so HTML export CSS owns
@@ -3152,12 +3154,13 @@ Terse command-style prompts produce shallow, generic work.
 				const details = state?.agentRowDetails;
 				const failed = context.isError || isFailedAgentStatus(details, rowLive);
 				const bgToken = agentRowBgToken({ isPartial: context.isPartial, isError: failed });
+				const collapsed = !exportSnapshot && !context.expanded;
 				const quiet = !exportSnapshot && isQuietAgentRow({ expanded: context.expanded, isError: failed });
-				const tinted = !exportSnapshot && !quiet;
+				const tinted = !exportSnapshot && !collapsed;
 				const rowTint = hasAgentBadge(subagentType) && tinted ? theme.getBgAnsi(bgToken) : "";
 				const name = renderAgentName(subagentType, theme, {
 					fallbackColor: quiet ? "accent" : "toolTitle",
-					plain: quiet,
+					plain: collapsed,
 					restoreBackground: rowTint || undefined,
 					bold: true,
 				});
@@ -3168,7 +3171,13 @@ Terse command-style prompts produce shallow, generic work.
 						const handle = record?.alias ?? record?.handle ?? details?.agentHandle ?? requestedName;
 						const identity = formatInteractionIdentity(handle, requestedResume);
 						return {
-							marker: quiet ? agentRowBullet(details, rowLive, theme, state?.rejected) : context.expanded ? "▾" : "▸",
+							marker: quiet
+								? agentRowBullet(details, rowLive, theme, state?.rejected)
+								: context.expanded
+									? "▾"
+									: collapsed && context.isError
+										? failureMark(theme)
+										: "▸",
 							target: name + (quiet && identity ? muted(identity) : identity),
 							description: desc ? muted(desc) : "",
 							quiet: quiet ? muted : undefined,
@@ -3188,7 +3197,7 @@ Terse command-style prompts produce shallow, generic work.
 						: undefined,
 				);
 				if (exportSnapshot) return callView;
-				if (quiet) return new AgentRowShell(indentedRow(callView), context.outputPad ?? 0);
+				if (collapsed) return new AgentRowShell(indentedRow(callView), context.outputPad ?? 0);
 				return new AgentRowShell(callView, context.outputPad ?? 0, (line) => theme.bg(bgToken, line));
 			});
 		},
@@ -3211,13 +3220,17 @@ Terse command-style prompts produce shallow, generic work.
 			const wrapResult = (inner: Text | AgentResultView) =>
 				state?.exportSnapshot
 					? inner
-					: isQuietAgentRow({ expanded, isError: failed })
+					: !expanded
 						? new AgentRowShell(indentedRow(inner), renderContext.outputPad ?? 0)
 						: new AgentRowShell(inner, renderContext.outputPad ?? 0, (line) =>
 								theme.bg(agentRowBgToken({ isPartial, isError: failed }), line),
 							);
 			const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-			if (!details) return wrapResult(new Text(text, 0, 0));
+			if (!details) {
+				// A blocked or failed call shows its reason. Collapsed, it is error text.
+				const failure = renderContext.isError && !expanded && !state?.exportSnapshot && text.trim();
+				return wrapResult(new Text(failure ? theme.fg("error", text) : text, 0, 0));
+			}
 
 			const isProbe = (renderContext as { probe?: boolean }).probe === true;
 			if (!isProbe && !state?.exportSnapshot && renderContext.invalidate && details.agentId) {
