@@ -5,6 +5,7 @@ import { cpSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "nod
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { git } from "@nredd/pi-test-lib/git";
 import { isolatedHomeEnv } from "@nredd/pi-test-lib/isolated-home";
 import { decodeStockRpcLine } from "@nredd/pi-test-lib/stock-rpc";
@@ -13,6 +14,8 @@ import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
 const WAIT_MS = 45_000;
 const KILL_MS = 5_000;
+/** Longer than the session-kit watchdog's 4 second wake timer. */
+const QUIET_MS = 6_000;
 /** Idle turns while the workers run, compared with each other for growth. */
 export const TICKS = 3;
 /** How a session-kit watchdog message starts. */
@@ -34,6 +37,8 @@ export interface Message {
 export interface ModelRequest {
 	model: string;
 	thinking?: unknown;
+	output_config?: unknown;
+	tool_choice?: unknown;
 	tools?: { name: string }[];
 	system?: Block[];
 	messages: Message[];
@@ -59,6 +64,8 @@ export interface SimulationOptions {
 	/** Temp directory prefix, to show that path length doesn't reach the measurements. */
 	prefix?: string;
 	timezone?: string;
+	/** Leave the root idle while the workers run and again after the last report, to catch timer wakes. */
+	quiet?: boolean;
 	/** Change the rendered agent directory before Pi starts. */
 	seed?: (agentDir: string) => void;
 }
@@ -179,7 +186,7 @@ function reply(response: ServerResponse, model: string, id: number, { calls, tex
 /** Render the shipped preset the way an installation does. Runs copy it, so they never share state. */
 export function renderPreset(agentDir: string, home: string): void {
 	execFileSync(".venv/bin/python", ["-EsB", "-m", "scripts.installer", "configure", "--agent-dir", agentDir], {
-		env: { PATH: process.env.PATH, HOME: home },
+		env: { ...isolatedHomeEnv(home), PATH: process.env.PATH },
 		stdio: "pipe",
 	});
 }
@@ -192,7 +199,7 @@ export function renderPreset(agentDir: string, home: string): void {
  */
 export async function simulate(
 	preset: string,
-	{ workers = 2, prefix = "context-sim-", timezone = "UTC", seed }: SimulationOptions = {},
+	{ workers = 2, prefix = "context-sim-", timezone = "UTC", quiet = false, seed }: SimulationOptions = {},
 ): Promise<Run> {
 	const { dir, remove } = makeOwnedTempDir(prefix);
 	const cleanups: (() => unknown)[] = [remove];
@@ -351,15 +358,22 @@ export async function simulate(
 			pi.stdin.write(`${JSON.stringify({ type: "prompt", message, streamingBehavior: "followUp" })}\n`);
 			await absorbed(marker);
 		};
+		const idle = async () => {
+			if (quiet) await sleep(QUIET_MS);
+			if (failure) throw failure;
+		};
 		await prompt(`/orchestrator ${mark("SCOPE")} synthetic fleet`, mark("SCOPE"));
 		for (let n = 0; n < TICKS; n++) await prompt(mark(`TICK_${n}`), mark(`TICK_${n}`));
+		await idle();
 		// One at a time, so the notices keep their order. The harness batches them into one wake.
 		for (let n = 0; n < workers; n++) {
 			held.get(`worker-${n}`)?.();
 			await until(`worker ${n} to finish`, () => reported.has(`Worker ${n}`));
 		}
 		await absorbed(mark(`REPORT_${workers - 1}`));
-		return run;
+		await idle();
+		// A copy, because stopping Pi races with any request it still sends.
+		return { ...run, requests: [...run.requests], entries: [...run.entries] };
 	} finally {
 		for (const cleanup of cleanups.reverse()) await cleanup();
 	}

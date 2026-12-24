@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { type Rule, surface, transcript, violations } from "./context-rules.ts";
-import { type Run, renderPreset, simulate, TICKS } from "./orchestrator-sim.ts";
+import { NUDGE, type Run, renderPreset, simulate, TICKS } from "./orchestrator-sim.ts";
 
 const budget = JSON.parse(readFileSync(new URL("./context-budget.json", import.meta.url), "utf8"));
 const { dir, remove } = makeOwnedTempDir("context-preset-");
@@ -14,7 +14,7 @@ let clean: Run;
 beforeAll(async () => {
 	mkdirSync(join(dir, "home"));
 	renderPreset(preset, join(dir, "home"));
-	clean = await simulate(preset);
+	clean = await simulate(preset, { quiet: true });
 }, 60_000);
 afterAll(remove);
 
@@ -79,6 +79,20 @@ describe("seeded faults", () => {
 		],
 		[
 			"prefix",
+			"requests alternate between effort levels",
+			`let n = 0;
+			pi.on("before_provider_request", ({ payload }: any) =>
+				({ ...payload, output_config: { effort: n++ % 2 ? "high" : "low" } }));`,
+		],
+		[
+			"prefix",
+			"requests alternate between tool choices",
+			`let n = 0;
+			pi.on("before_provider_request", ({ payload }: any) =>
+				({ ...payload, tool_choice: { type: n++ % 2 ? "any" : "auto" } }));`,
+		],
+		[
+			"prefix",
 			"cache breakpoints are dropped",
 			`pi.on("before_provider_request", ({ payload }: any) =>
 				JSON.parse(JSON.stringify(payload, (key, value) => (key === "cache_control" ? undefined : value))));`,
@@ -91,6 +105,8 @@ describe("seeded faults", () => {
 		["growth", "a reminder accumulates", `let n = 0;\n${eachTurn(`"Remember this. ".repeat(++n)`)}`],
 		["growth", "only the last idle turn is padded", padResults(`[[NOTE_${TICKS - 1}]]`)],
 		["wakes", "workers get a hidden message", eachTurn(`"Remember this."`, `prompt.includes("[[BRIEF_")`)],
+		["wakes", "one prompt gets two nudges", eachTurn(`"${NUDGE} again"`, `prompt.includes("[[TICK_1]]")`)],
+		["isolation", "one worker's tool result is padded", padResults("[[PAYLOAD_1]]")],
 		[
 			"wakes",
 			"the root is woken again after it settles",
@@ -105,6 +121,21 @@ describe("seeded faults", () => {
 	])("%s fails when %s", async (rule, _fault, body) => {
 		expect(violations(await simulate(preset, { seed: extension(body) }))).toHaveProperty(rule);
 	});
+
+	test.concurrent.each([`TICK_${TICKS - 1}`, "REPORT_1"])(
+		"wakes fails when a timer wakes the root after %s",
+		async (marker) => {
+			const seed = extension(`let armed = false, sent = false;
+			pi.on("context", ({ messages }: any) => { armed ||= JSON.stringify(messages).includes("[[${marker}]]"); });
+			const wake = () => pi.sendMessage({ customType: "seed", content: "Anything else?", display: false }, { triggerTurn: true });
+			pi.on("agent_settled", () => {
+				if (!armed || sent) return;
+				sent = true;
+				setTimeout(wake, 4_000);
+			});`);
+			expect(violations(await simulate(preset, { quiet: true, seed }))).toHaveProperty("wakes");
+		},
+	);
 
 	test.concurrent("isolation fails when a worker's prompt lists its siblings", async () => {
 		const seed = extension(`const names: string[] = ((globalThis as any).seededNames ??= []);

@@ -28,11 +28,11 @@ function normalize(text: string, root: string): string {
 
 /**
  * Split a request where the provider's prefix cache does: each tool, system block and message in order.
- * The cache is also separate per model and per thinking configuration, so those come first.
+ * The cache also depends on the model, the thinking and effort settings and the tool choice, so those come first.
  */
-function segments({ model, thinking, tools = [], system = [], messages }: ModelRequest) {
+function segments({ model, thinking, output_config, tool_choice, tools = [], system = [], messages }: ModelRequest) {
 	return {
-		settings: [JSON.stringify({ model, thinking })],
+		settings: [JSON.stringify({ model, thinking, output_config, tool_choice })],
 		tools: tools.map(withoutBreakpoints),
 		system: system.map(withoutBreakpoints),
 		messages: messages.map(({ content, ...rest }) =>
@@ -44,8 +44,11 @@ function segments({ model, thinking, tools = [], system = [], messages }: ModelR
 	};
 }
 const flat = (body: ModelRequest): string[] => Object.values(segments(body)).flat();
-const from = (run: Run, actor: string): ModelRequest[] =>
-	run.requests.filter((request) => request.actor === actor).map(({ body }) => body);
+const from = (run: Run, actor: string): ModelRequest[] => {
+	const requests = run.requests.filter((request) => request.actor === actor).map(({ body }) => body);
+	if (requests.length === 0) throw new Error(`No requests from ${actor}`);
+	return requests;
+};
 const actorsOf = (run: Run): string[] => ["root", ...Array.from({ length: run.workers }, (_, n) => `worker-${n}`)];
 
 /** One actor's requests in a form that is equal across equivalent runs. */
@@ -57,11 +60,7 @@ export const transcript = (run: Run): Record<string, string[][]> =>
 	Object.fromEntries(actorsOf(run).map((actor) => [actor, normalized(run, actor)]));
 
 const COMPLETION = "<task-notification>";
-const finalRequest = (run: Run, actor: string): ModelRequest => {
-	const last = from(run, actor).at(-1);
-	if (!last) throw new Error(`No requests from ${actor}`);
-	return last;
-};
+const finalRequest = (run: Run, actor: string): ModelRequest => from(run, actor).at(-1) as ModelRequest;
 
 /** Bytes the root's history gains in each idle turn, up to the next tick or the first completion, ignoring counters. */
 function idleTurns(run: Run): number[] {
@@ -92,8 +91,9 @@ const wakesOf = (run: Run, actor: string): Message[] =>
  * - `once`: planted content appears at most once per request, and the root ends up with all of its own.
  * - `growth`: every idle turn adds the same number of bytes.
  * - `wakes`: a prompt, a completion or a watchdog nudge explains each message put in front of the root,
- *   with at most one nudge for each of the others. A worker gets its brief and nothing else.
- * - `isolation`: every worker of `smaller`, the same fleet with fewer siblings, sent the same requests.
+ *   with at most one nudge after each of the others. A worker gets its brief and nothing else.
+ * - `isolation`: every worker sent the same requests apart from its number, and the same as in `smaller`,
+ *   the same fleet with fewer siblings.
  */
 export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string[]>> {
 	const found: Partial<Record<Rule, string[]>> = {};
@@ -146,9 +146,13 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 			.flatMap((worker, n) => wakesOf(run, worker).filter((wake) => !textOf(wake).includes(mark(`BRIEF_${n}`)))),
 	];
 	for (const wake of unexplained) add("wakes", `unexplained: ${textOf(wake).slice(0, 200)}`);
-	const nudges = wakes.filter(isNudge).length;
-	const causes = wakes.filter((wake) => isPrompt(wake) || isCompletion(wake)).length;
-	if (nudges > causes) add("wakes", `${nudges} nudges for ${causes} prompts and completions`);
+	for (const [n, wake] of wakes.entries())
+		if (isNudge(wake) && (n === 0 || isNudge(wakes[n - 1] as Message)))
+			add("wakes", `nudge ${n} follows no new prompt or completion`);
+	const work = (worker: string) =>
+		JSON.stringify(normalized(run, worker)).replace(/(\[\[(?:BRIEF|PAYLOAD|REPORT)_|payload-)\d+/g, "$1N");
+	for (const worker of actorsOf(run).slice(2))
+		if (work(worker) !== work("worker-0")) add("isolation", `${worker} sent different requests than worker-0`);
 	if (smaller)
 		for (const worker of actorsOf(smaller).slice(1))
 			if (JSON.stringify(normalized(run, worker)) !== JSON.stringify(normalized(smaller, worker)))
@@ -160,16 +164,15 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 export function surface(run: Run) {
 	const bytes = (parts: string[]) => parts.reduce((sum, part) => sum + Buffer.byteLength(normalize(part, run.root)), 0);
 	const fixed = (actor: string) => {
-		const [first] = from(run, actor);
-		if (!first) throw new Error(`No requests from ${actor}`);
-		const { tools, system, messages } = segments(first);
+		const requests = from(run, actor);
+		const { tools, system, messages } = segments(requests[0] as ModelRequest);
 		return {
 			toolCount: tools.length,
 			tools: bytes(tools),
 			system: bytes(system),
 			firstMessage: bytes(messages.slice(0, 1)),
 			history: bytes(segments(finalRequest(run, actor)).messages),
-			requests: from(run, actor).length,
+			requests: requests.length,
 		};
 	};
 	const wakes = wakesOf(run, "root");
