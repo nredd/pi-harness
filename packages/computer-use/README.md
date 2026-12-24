@@ -390,9 +390,9 @@ revocation core (`src/revocation.ts`) at a single synchronous delivery boundary 
   `reconstructStateFromBranch`), so pre-revocation branch history cannot be restored after a
   same-process revocation on the same scope.
 
-Scope limits (tracked separately from `#1921`, `#1923`, `#1924`, and `#1925`): this guarantee is
-**in-process only**. It does not provide durable cross-process revocation ledgers or serialized
-shared-store writes (`#1922`).
+Scope limits (tracked separately from `#1921`, `#1922`, `#1923`, `#1924`, and `#1925`): durable
+desktop and browser protection requires the in-process delivery boundary (`#1921`/`#1923`) and the
+durable ledger/locking protocol (`#1922`) together; neither provides durable protection alone.
 
 ## Browser/CDP revocation provenance and redaction (`#1923`)
 
@@ -417,17 +417,19 @@ with no parallel guard:
     setting `name: "[protected]"` with no `value` in `targets`; `authentication_required` still
     fires on `target.isPassword`). When any sensitive DOM/AX signal, protected node, or
     incomplete/failed DOM or AX inspection occurs (`DOM.getDocument` error, non-document root
-    without `nodeType === 9`, or a sensitive DOM element lacking a finite `backendNodeId`;
-    `Accessibility.getFullAXTree` error or non-array `nodes`), the snapshot sets `protected: true`
-    and redacts non-empty `snapshot.text` to `[protected]`; when DOM inspection is incomplete or
-    unmapped, unverified AX nodes are also dropped rather than exposed in `outline` or `targets`.
-    `read_text` on the outline root of a protected snapshot also redacts non-empty text to
-    `[protected]`.
+    without `nodeType === 9`, truncated `children`/`shadowRoots`/`childNodeCount`, or a sensitive
+    DOM element lacking a positive safe integer `backendNodeId`; `Accessibility.getFullAXTree` error
+    or non-array `nodes`), the snapshot sets `protected: true` and redacts non-empty `snapshot.text`
+    to `[protected]`; when DOM inspection is incomplete or unmapped, unverified AX nodes are also
+    dropped rather than exposed in `outline` or `targets`. `read_text` on the outline root of a
+    protected snapshot also redacts non-empty text to `[protected]`.
 - **Shared revocation and delivery (`src/revocation.ts`, `src/state.ts`, `src/bridge.ts`)**:
   - `RevocationRegistry.recordBrowserSnapshot` reuses `browserSnapshotHasProtection` (backed by
-    `restoreOutline` and `isProtectedNode`) and advances `cdp:<targetId>` via `recordProtection`,
-    synchronously purging older browser states and derived `@o` pages (including `boundToolError`
-    overflow pages) for that target while leaving other CDP targets and desktop PIDs unaffected.
+    `restoreOutline` and `isProtectedNode`), binds the returned `RecordedBrowserSnapshot` and
+    `browserProvenance` to the durable `ledgerId` when persistent (`#1922`), and advances
+    `cdp:<targetId>` via `commitProtection`, synchronously purging older browser states and derived
+    `@o` pages (including `boundToolError` overflow pages) for that target while leaving other CDP
+    targets and desktop PIDs unaffected.
   - Every `cdpSnapshotForContext` caller (`observe_ui`, `launch_browser`, `wait_for`, `act_ui`
     including `expect` polling, `navigate_browser`, and `evaluate_browser`) routes through
     `readAndRecordBrowserSnapshot`, records protection before rejecting on an overlapping external
@@ -442,7 +444,8 @@ with no parallel guard:
     errors with empty `delivery.provenances` fall back to `unscopedProvenance()`, matching `#1921`,
     while direct `boundToolError` calls fail closed on missing/revoked provenance). Late reads of
     copied browser `@o` pages fail closed at `finalizeDelivery`.
-  - Browser revocation watermarks survive same-process `shutdownComputerUseSession` resets.
+  - Browser revocation watermarks survive same-process `shutdownComputerUseSession` resets and are
+    persisted in the durable ledger (`#1922`).
 - **Honest limits**:
   - Single-target `DOM.getDocument` does not inspect cross-origin out-of-process iframes (OOPIFs),
     inert `<template>` contents, or CSS masking (such as `-webkit-text-security: disc`).
@@ -452,7 +455,97 @@ with no parallel guard:
   - `reconstructStateFromBranch` does not restore browser states from branch history.
   - Unknown-PID desktop `"global"` revocation remains scoped to desktop and unscoped entries, not
     unrelated `cdp:<targetId>` browser targets.
-  - Guarantee remains **in-process only**; cross-process durable revocation is tracked in `#1922`.
+
+## Durable revocation ledger and shared-store locking (`#1922`)
+
+Persisted desktop outlines and `RevocationRegistry` share a durable store under
+`<agentDir>/cache/pi-computer-use/`, implemented behind the acyclic `src/revocation-ledger.ts`
+module:
+
+- **Separate monotone ledger**: `revocation-ledger.json` (schema `version: 1`) lives outside
+  `outlines/`, so evicting, deleting, or corrupting outline files never loses revocation
+  watermarks. The ledger stores a random `ledgerId`, monotone `nextGeneration`,
+  `maxDesktopRevoked`, `revokedBefore`, `maxDesktopPidRevoked`, and `rootDomainsByPid` (capped at
+  4 domains per PID before folding into the PID-wide watermark).
+- **Bound outline records**: every outline file in `outlines/` uses schema `version: 1` and binds
+  `{ version, ledgerId, stateId, provenance, outline }`, where `provenance` carries `kind`,
+  `scopeKey`, `generation`, `stateId`, `ledgerId`, and optional proven `rootIdentity` (canonical
+  decimal `hwnd:<pos-int>` when `hwnd:`-prefixed). `loadStoredOutlineWithProvenance` verifies the
+  record against the current ledger under the shared lock and returns the actual persisted
+  provenance rather than resetting generation to `0`. `reconstructStateFromBranch` also checks
+  `provenance.scopeKey` and, for Windows proven-root records, confirms `target.windowId` and
+  `target.nativeWindowRef` match canonical `rootIdentity`.
+- **Cross-process serialization and atomic writes**: `commitLedgerProtection`, `ensureLedger`
+  (first-time initialization), `saveStoredOutline` (ledger check, monotone `(timestamp, sequence)`
+  filename selection, atomic write, and eviction), and `loadStoredOutlineWithProvenance` execute
+  under an exclusive lock file (`store.lock`, created with `O_CREAT | O_EXCL` at mode `0o600`,
+  carrying `pid`, truncated 32-hex SHA-256 `hostHash`, `token`, and `createdAt`). Ledger and outline writes use
+  unique same-directory `.tmp` files (`O_CREAT | O_EXCL`, mode `0o600`), `fsync`, atomic `rename`,
+  and best-effort directory `fsync`; `withSharedStoreLock` removes a newly created `store.lock` if
+  closing its descriptor fails. `isAllowed` reads the atomically replaced ledger directly
+  (rejecting symlinked `storeRootDir()` and rejecting unbound `ledgerId: undefined` whenever a
+  ledger is active), and `onRevoke` purges listeners against a single sweep snapshot without
+  re-entering the lock or re-reading the ledger per entry. `captureCurrentTarget` evaluates base
+  and pre-look provenances against the exact same ledger snapshot that `recordLook` reads, and
+  protection-committing branches inside `recordLook` re-check `priorProvenances` against the
+  pre-increment ledger snapshot inside `store.lock` before committing so a concurrent revocation
+  still throws `StateRevokedError` after durably advancing the ledger.
+- **Dead-owner lock reclamation**: a waiter reclaims `store.lock` only after acquiring
+  `store.lock.recover` (`O_CREAT | O_EXCL`), re-reading `store.lock`, and confirming a valid owner
+  record with the same `hostHash` and a dead PID (`ESRCH`). Unparseable/truncated locks,
+  foreign-host locks, symlinks, and a stuck `store.lock.recover` are never stolen; acquisition
+  times out after 5 seconds and fails closed.
+- **Newest-only restore and pre-graft handling**: `loadStoredOutlineWithProvenance` inspects only
+  the newest entry matching `OUTLINE_ENTRY_NAME` for `stateId`; if that newest matching entry is
+  non-regular (symlink or directory), corrupt, legacy, or stale, it fails closed instead of
+  falling back to an older copy. `saveStoredOutline` also fails closed (`false`) if `outlines/` is
+  unreadable (`readdirSync` error) or if the newest matching entry for `stateId` is non-regular,
+  even without `expectedLookId`. `reconstructStateFromBranch` keeps only the newest entry per
+  desktop `resourceKey`. Clean scoped `expand_ui` grafts set `saveOutline: true` and
+  compare-and-swap against `expectedLookId` under `store.lock`, so the post-graft outline replaces
+  the pre-graft file on disk (`seq > 999_999` refuses writes cleanly without creating an invisible
+  7-digit filename). `reconstructStateFromBranch` tracks the newest `expand_ui` `lookId` per
+  `stateId` (treating any malformed newest `expand_ui` entry matched by `message.toolName` or
+  `details.tool` with a string `stateId` and missing or non-string `lookId` as a refusal sentinel) and refuses any stored outline whose `lookId`
+  disagrees. Protected `expand_ui` grafts advance the durable ledger and fail closed on restart.
+- **Compatibility and failure semantics**:
+  - Legacy inline branch outlines (`details.outline`) and legacy outline files
+    (`{ stateId, outline }` without `version`, `ledgerId`, and `provenance`) are refused and
+    never restored, and never trigger fallback to older states for the same root.
+  - Missing `revocation-ledger.json` fails closed whenever `outlines/` is unreadable, non-directory
+    (including symlinked), contains any entry matching `OUTLINE_ENTRY_NAME` (regardless of file
+    type), or the running process already observed a ledger for that store directory. Deleting and
+    re-creating the ledger yields a new `ledgerId`, refusing older records and writers.
+  - Corrupt, symlinked, schema-invalid, or rolled-back ledgers (lower `nextGeneration` or lowered
+    per-scope watermarks relative to what the process observed) fail closed on reads, saves,
+    provenance builders, and `isAllowed` without overwriting the corrupt file. If
+    `recordProtection` fails to persist durably (corrupt ledger, lock timeout, or I/O error), it
+    still purges listeners via an invalid sweep view, taints that store directory in the running
+    process, and throws `StateRevokedError`.
+  - Failed `saveStoredOutline` calls clean up their `.tmp` file, keep prior valid entries intact,
+    and return `false`; `finalizeDelivery` turns that refusal into `StateRevokedError` naming
+    `commit.stateId`, and runs `applyOutputEnvelope` before `savedStates.saveDesktop` so a
+    concurrent revocation cannot leave a revoked state cached in `SavedStates`.
+
+Honest limits:
+
+- Locking and stale-lock recovery protect cooperating processes sharing the same host, PID
+  namespace, and local POSIX filesystem only. Separate PID namespaces, containers, network
+  filesystems, and non-cooperating same-user processes are not guarded.
+- Directory and file checks verify the leaf store components (`pi-computer-use/`, `outlines/`,
+  `revocation-ledger.json`, outline entries) with `lstatSync` rather than `O_NOFOLLOW` descriptor
+  opens; a symlinked parent `<agentDir>/cache` directory is tolerated if configured for cache
+  redirection.
+- Desktop and browser observations bind to the durable ledger's `ledgerId`; `unscopedProvenance`
+  remains lazy before the first durable ledger is created on a fresh store (avoiding creating a
+  ledger on read-only agent dirs), and once the ledger exists any earlier unbound unscoped records
+  fail closed as revoked.
+- A dead-owner `ESRCH` check cannot prevent a recycled PID from delaying reclamation until manual
+  removal (safe fail-closed). An empty/truncated `store.lock`, foreign-host `store.lock`, or
+  crashed `store.lock.recover` also blocks further durable operations until an operator confirms
+  no helper process is active and removes the stale lock file manually.
+- Native helper cross-look node identity emission remains separate work, so live desktop looks stay
+  conservative.
 
 ## Cross-look node identity narrowing (`#1924`)
 

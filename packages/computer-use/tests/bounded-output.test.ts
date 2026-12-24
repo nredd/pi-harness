@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { afterAll, beforeAll, test } from "vitest";
 import {
 	controlLine,
 	type OutlineNode,
@@ -14,6 +15,22 @@ import {
 	MODEL_TEXT_MAX_BYTES,
 	readStoredOutput,
 } from "../src/output.ts";
+
+let savedAgentDir: string | undefined;
+let isolatedAgent: { dir: string; remove: () => void } | undefined;
+
+beforeAll(() => {
+	savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+	isolatedAgent = makeOwnedTempDir("cu-bounded-output-");
+	process.env.PI_CODING_AGENT_DIR = isolatedAgent.dir;
+});
+
+afterAll(() => {
+	if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+	isolatedAgent?.remove();
+	isolatedAgent = undefined;
+});
 
 test("bounded output, ranked search and compact controls", async () => {
 	clearStoredOutputs();

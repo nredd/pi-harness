@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { describe, onTestFinished, test, vi } from "vitest";
+import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { afterAll, beforeAll, describe, onTestFinished, test, vi } from "vitest";
 import type { CdpPageContext, CdpPageSnapshot } from "../src/cdp.ts";
 import {
 	hasVerifiedAncestorContinuity,
@@ -74,6 +75,21 @@ vi.mock("../src/cdp.ts", async (importOriginal) => ({
 
 let nextTestPid = 20_000;
 const freshPid = () => nextTestPid++;
+let savedAgentDir: string | undefined;
+let isolatedAgent: { dir: string; remove: () => void } | undefined;
+
+beforeAll(() => {
+	savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+	isolatedAgent = makeOwnedTempDir("cu-revocation-");
+	process.env.PI_CODING_AGENT_DIR = isolatedAgent.dir;
+});
+
+afterAll(() => {
+	if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+	isolatedAgent?.remove();
+	isolatedAgent = undefined;
+});
 
 function deferred<T = void>() {
 	let resolve!: (value: T | PromiseLike<T>) => void;
@@ -3207,6 +3223,7 @@ describe("browser/CDP revocation provenance and redaction (#1923)", () => {
 		assert.deepEqual(recProt, { scopeKey: "cdp:t1", generation: 1, protected: true, revoked: true });
 		assert.equal(registry.isAllowed(provT1), false);
 		assert.equal(registry.isAllowed(registry.browserProvenance("cdp:t1", "s2", recProt.generation)), true);
+		assert.equal(registry.browserProvenance("cdp:t1", "s2", recProt.generation, "mem-ledger").ledgerId, "mem-ledger");
 		assert.equal(registry.isAllowed(provT2), true);
 		assert.equal(registry.isAllowed(provDesk), true);
 	});

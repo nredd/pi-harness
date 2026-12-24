@@ -34,8 +34,9 @@ const outlineOf = () => {
 
 async function modules() {
 	const store = await import("../src/outline-store.ts");
+	const { revocation } = await import("../src/revocation.ts");
 	const { serializeOutline } = await import("../src/outline.ts");
-	return { ...store, serializeOutline };
+	return { ...store, revocation, serializeOutline };
 }
 
 // Vitest overlaps test files, and every file shares the run's HOME. Other suites write outlines through the bridge into the
@@ -55,15 +56,18 @@ afterEach(() => {
 });
 
 test("a missing store directory, stray files and unreadable states are all tolerated", async () => {
-	const { saveStoredOutline, loadStoredOutline, outlineStoreDir, serializeOutline } = await modules();
+	const { saveStoredOutline, loadStoredOutline, outlineStoreDir, revocation, serializeOutline } = await modules();
 	assert.equal(loadStoredOutline("anything"), undefined, "no directory yet");
 	const outline = serializeOutline(outlineOf());
-	saveStoredOutline("real", outline);
+	assert.equal(saveStoredOutline("real", outline, revocation.currentDesktopProvenance({ pid: 1 }, "real")), true);
 	const dir = outlineStoreDir();
 	const [entry] = fs.readdirSync(dir);
 	const strays = ["README", "0-1-abc.json", `.tmp-${"0".repeat(32)}.json`, `.${entry}.tmp`];
 	for (const stray of strays) fs.writeFileSync(`${dir}/${stray}`, "x");
-	saveStoredOutline("other", outline, 1);
+	assert.equal(
+		saveStoredOutline("other", outline, revocation.currentDesktopProvenance({ pid: 1 }, "other"), { limit: 1 }),
+		true,
+	);
 	assert.equal(
 		fs.readdirSync(dir).filter((name) => /^\d{16}-/.test(name)).length,
 		1,
@@ -75,15 +79,16 @@ test("a missing store directory, stray files and unreadable states are all toler
 });
 
 test("shape-invalid entries load as missing", async () => {
-	const { saveStoredOutline, loadStoredOutline, outlineStoreDir, serializeOutline } = await modules();
+	const { saveStoredOutline, loadStoredOutline, outlineStoreDir, revocation, serializeOutline } = await modules();
 	const outline = serializeOutline(outlineOf());
-	saveStoredOutline("x", outline);
+	const prov = revocation.currentDesktopProvenance({ pid: 1 }, "x");
+	assert.equal(saveStoredOutline("x", outline, prov), true);
 	const dir = outlineStoreDir();
 	const [file] = fs.readdirSync(dir);
 	for (const body of [
-		{ stateId: "x" },
-		{ stateId: "x", outline: { lookId: "l" } },
-		{ stateId: "x", outline: { root: outline.root, lookId: 4 } },
+		{ version: 1, ledgerId: prov.ledgerId, stateId: "x", provenance: prov },
+		{ version: 1, ledgerId: prov.ledgerId, stateId: "x", provenance: prov, outline: { lookId: "l" } },
+		{ version: 1, ledgerId: prov.ledgerId, stateId: "x", provenance: prov, outline: { root: outline.root, lookId: 4 } },
 	]) {
 		fs.writeFileSync(`${dir}/${file}`, JSON.stringify(body));
 		assert.equal(loadStoredOutline("x"), undefined, JSON.stringify(Object.keys(body)));
@@ -91,15 +96,19 @@ test("shape-invalid entries load as missing", async () => {
 });
 
 test("a save that cannot serialize is swallowed and leaves nothing loadable", async () => {
-	const { saveStoredOutline, loadStoredOutline } = await modules();
+	const { saveStoredOutline, loadStoredOutline, revocation } = await modules();
 	const circular = {};
 	circular.self = circular;
-	assert.doesNotThrow(() => saveStoredOutline("bad", { lookId: "l", root: circular }));
+	assert.equal(
+		saveStoredOutline("bad", { lookId: "l", root: circular }, revocation.currentDesktopProvenance({ pid: 1 }, "bad")),
+		false,
+	);
 	assert.equal(loadStoredOutline("bad"), undefined);
 });
 
 test("load returns the newest entry when two copies of a state exist", async () => {
-	const { loadStoredOutline, outlineStoreDir, serializeOutline } = await modules();
+	const { loadStoredOutline, outlineStoreDir, revocation, serializeOutline } = await modules();
+	const prov = revocation.currentDesktopProvenance({ pid: 1 }, "dup");
 	const dir = outlineStoreDir();
 	fs.mkdirSync(dir, { recursive: true });
 	const { createHash } = await import("node:crypto");
@@ -111,16 +120,27 @@ test("load returns the newest entry when two copies of a state exist", async () 
 	]) {
 		fs.writeFileSync(
 			`${dir}/${stamp}-000000-${key}.json`,
-			JSON.stringify({ stateId: "dup", outline: { ...outline, lookId } }),
+			JSON.stringify({
+				version: 1,
+				ledgerId: prov.ledgerId,
+				stateId: "dup",
+				provenance: prov,
+				outline: { ...outline, lookId },
+			}),
 		);
 	}
 	assert.equal(loadStoredOutline("dup")?.lookId, "newer");
 });
 
 test("eviction drops the oldest states and keeps the newest", async () => {
-	const { saveStoredOutline, loadStoredOutline, serializeOutline } = await modules();
+	const { saveStoredOutline, loadStoredOutline, revocation, serializeOutline } = await modules();
 	const outline = serializeOutline(outlineOf());
-	for (const id of ["a", "b", "c"]) saveStoredOutline(id, outline, 2);
+	for (const id of ["a", "b", "c"]) {
+		assert.equal(
+			saveStoredOutline(id, outline, revocation.currentDesktopProvenance({ pid: 1 }, id), { limit: 2 }),
+			true,
+		);
+	}
 	assert.equal(loadStoredOutline("a"), undefined);
 	assert.ok(loadStoredOutline("b"));
 	assert.ok(loadStoredOutline("c"));

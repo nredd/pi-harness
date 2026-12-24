@@ -105,7 +105,7 @@ import {
 	serializeOutlineNodeShallow,
 	serializeOutlineSearchMatch,
 } from "./outline.ts";
-import { loadStoredOutline, saveStoredOutline } from "./outline-store.ts";
+import { loadStoredOutlineWithProvenance, saveStoredOutline } from "./outline-store.ts";
 import {
 	applyOutputEnvelope,
 	boundToolError,
@@ -140,6 +140,7 @@ import {
 	desktopRootIdentity,
 	desktopScopeKey,
 	isWithheldVisualReason,
+	matchesDesktopTargetRootIdentity,
 	PROTECTED_GRAFT_REFUSED_MESSAGE,
 	type RecordedBrowserSnapshot,
 	revocation,
@@ -1404,23 +1405,20 @@ async function captureCurrentTarget(
 	const target = await ensureTargetWindowId(resolved, signal);
 	const preLookProvenance = revocation.currentDesktopProvenance(target);
 	const look = await fetchLook(target, { maxDimension, readText, includeImage }, signal);
-	// Capture whether the base state or pre-look watermark was revoked before this look arrived
-	// (e.g. an overlapping `"global"` or same-PID revocation during `fetchLook`). Still record
-	// protection first so a protected look advances the watermark before failing closed on the revoked state.
-	const baseRevoked =
-		(state.provenance !== undefined && !revocation.isAllowed(state.provenance)) ||
-		!revocation.isAllowed(preLookProvenance);
 	// If the caller held a base state and this look switched roots or lost comparability (including
 	// unproven-to-proven transitions), degrade to PID-wide so protection revokes both roots conservatively.
 	const rootIdentity = alignRootIdentity(
 		state.provenance,
 		desktopRootIdentity(currentPlatformBackend.name, target, look),
 	);
+	// Evaluate base and pre-look provenances against the exact same ledger snapshot that `recordLook`
+	// reads, avoiding a split-read TOCTOU window while still recording protection before rejecting.
+	const priorProvenances = state.provenance !== undefined ? [state.provenance, preLookProvenance] : [preLookProvenance];
 	const recorded = revocation.recordLook(preLookProvenance.scopeKey, look, {
 		rootIdentity,
-		allowNarrowing: !baseRevoked,
+		allowNarrowing: true,
+		priorProvenances,
 	});
-	if (baseRevoked) throw new StateRevokedError();
 	const outline = stabilizeRefs(
 		baseTarget && sameRootIdentity(baseTarget, target) ? baseOutline : undefined,
 		look.parsedOutline!,
@@ -1433,6 +1431,7 @@ async function captureCurrentTarget(
 		recorded.generation,
 		capture.stateId,
 		recorded.rootIdentity,
+		recorded.ledgerId,
 	);
 
 	setCurrentTarget(target);
@@ -2022,7 +2021,12 @@ function browserObservationResult(
 ): AgentToolResult<BrowserObservationDetails> {
 	const { base, detail = "compact", recorded } = options;
 	const applied = recorded ?? revocation.recordBrowserSnapshot(resourceKey, browser);
-	const provenance = revocation.browserProvenance(resourceKey, browser.snapshotId, applied.generation);
+	const provenance = revocation.browserProvenance(
+		resourceKey,
+		browser.snapshotId,
+		applied.generation,
+		applied.ledgerId,
+	);
 	const delivery = savedStates.operations.getStore()?.delivery;
 	if (delivery) stageBrowserCommit(delivery, { resourceKey, epoch, provenance, snapshot: browser });
 	// Never diff a fresh protected snapshot against a base state its protection just revoked.
@@ -2545,7 +2549,12 @@ async function performWaitFor(params: WaitForParams, signal?: AbortSignal): Prom
 			found: boolean,
 			timedOut?: boolean,
 		): AgentToolResult<WaitForDetails> => {
-			const provenance = revocation.browserProvenance(resourceKey, lastSnapshot.snapshotId, recorded.generation);
+			const provenance = revocation.browserProvenance(
+				resourceKey,
+				lastSnapshot.snapshotId,
+				recorded.generation,
+				recorded.ledgerId,
+			);
 			stageBrowserCommit(state.delivery!, {
 				resourceKey,
 				epoch: lastEpoch,
@@ -3023,7 +3032,7 @@ async function performExpandUi(
 			epoch: expectedEpoch,
 			provenance: baseProvenance!,
 			previousProvenances: [...state.delivery!.provenances],
-			saveOutline: false,
+			saveOutline: true,
 			expectedLookId: initialLookId,
 			signal,
 		};
@@ -3944,7 +3953,12 @@ async function performBrowserTransaction(
 				);
 				if (recorded.revoked) {
 					baseRevokedByPoll = true;
-					expectedWatermark = revocation.browserProvenance(resourceKey, undefined, recorded.generation);
+					expectedWatermark = revocation.browserProvenance(
+						resourceKey,
+						undefined,
+						recorded.generation,
+						recorded.ledgerId,
+					);
 				}
 				const present = outlineConditionPresent(restoreOutline(snapshot.outline), condition);
 				satisfied = present !== condition.gone;
@@ -4779,9 +4793,19 @@ function finalizeDelivery<T>(tool: string, result: AgentToolResult<T>, delivery:
 			if (stale) throw stale;
 		}
 		if (commit.saveOutline) {
-			saveStoredOutline(commit.stateId, serializeOutline(commit.state.currentOutline!));
+			const saved = saveStoredOutline(
+				commit.stateId,
+				serializeOutline(commit.state.currentOutline!),
+				commit.provenance,
+				commit.expectedLookId === undefined ? undefined : { expectedLookId: commit.expectedLookId },
+			);
+			if (!saved) {
+				throw new StateRevokedError(`Could not commit outline '${commit.stateId}' under the revocation ledger.`);
+			}
 		}
+		const enveloped = applyOutputEnvelope(tool, result, outputProvenance);
 		savedStates.saveDesktop(commit.state, commit.resourceKey, commit.epoch, commit.provenance);
+		return enveloped;
 	}
 	if (browserCommit) {
 		savedStates.saveBrowser(
@@ -4891,6 +4915,8 @@ export function reconstructStateFromBranch(ctx: ExtensionContext): void {
 	runtimeState.nextRootRefIndex = 1;
 
 	const restoredResources = new Set<string>();
+	// `null` is a refusal sentinel for a malformed newest `expand_ui` entry on that `stateId`.
+	const newestLookIdByState = new Map<string, string | null>();
 	for (const entry of [...ctx.sessionManager.getBranch()].reverse()) {
 		if ((entry as any)?.type !== "message") continue;
 		const message = (entry as any).message;
@@ -4898,6 +4924,12 @@ export function reconstructStateFromBranch(ctx: ExtensionContext): void {
 		if (!AGENT_TOOL_NAMES.has(message.toolName)) continue;
 
 		const rawDetails = message.details as any;
+		if (message.toolName === "expand_ui" || rawDetails?.tool === "expand_ui") {
+			if (typeof rawDetails?.stateId === "string" && !newestLookIdByState.has(rawDetails.stateId)) {
+				newestLookIdByState.set(rawDetails.stateId, typeof rawDetails.lookId === "string" ? rawDetails.lookId : null);
+			}
+			continue;
+		}
 		if (rawDetails?.tool === "find_roots" && Array.isArray(rawDetails.windows)) {
 			for (const window of rawDetails.windows) {
 				if (typeof window?.windowRef !== "string" || !Number.isFinite(window?.pid)) continue;
@@ -4966,46 +4998,47 @@ export function reconstructStateFromBranch(ctx: ExtensionContext): void {
 			scaleFactor: Math.max(1, toFiniteNumber(details.capture.scaleFactor, 1)),
 			timestamp: Number.isFinite(details.capture.timestamp) ? details.capture.timestamp : Date.now(),
 		};
-		// Sessions written before the outline store carry the outline inline; newer ones read it back by stateId.
-		const outline =
-			details.outline?.root && typeof details.outline.lookId === "string"
-				? details.outline
-				: loadStoredOutline(capture.stateId);
-		// The newest result for a resource decides it: if its outline was evicted, do not fall back to an older state.
+		// The newest result for a resource decides it: refuse legacy inline outlines and never fall back to older states.
 		restoredResources.add(resourceKey);
-		if (outline) {
-			const provenance = revocation.desktopProvenance(desktopScopeKey(target), 0, capture.stateId);
-			if (!revocation.isAllowed(provenance)) continue;
-			const epoch = 0;
-			resourceScheduler.restoreEpoch(resourceKey, epoch);
-			savedStates.set({
-				stateId: capture.stateId,
-				resourceKey,
-				epoch,
-				provenance,
-				value: {
-					kind: "desktop",
-					target,
-					capture,
-					outline,
-					look: {
-						lookId: outline.lookId,
-						capturedAt: details.capture.timestamp / 1000,
-						window: {
-							windowId: Math.trunc(details.target.windowId),
-							framePoints: { x: 0, y: 0, w: details.capture.width, h: details.capture.height },
-							scaleFactor: details.capture.scaleFactor,
-							isModal: false,
-							role: "",
-							subrole: "",
-						},
-						image: { jpegBase64: "", width: details.capture.width, height: details.capture.height },
-						timings: {},
+		if (details.outline !== undefined) continue;
+		const loaded = loadStoredOutlineWithProvenance(capture.stateId);
+		if (!loaded) continue;
+		if (loaded.provenance.scopeKey !== resourceKey) continue;
+		if (!matchesDesktopTargetRootIdentity(loaded.provenance.rootIdentity, target)) continue;
+		const newestExpandLookId = newestLookIdByState.get(capture.stateId);
+		if (newestExpandLookId === null) continue;
+		const expectedLookId = newestExpandLookId ?? (typeof details.lookId === "string" ? details.lookId : undefined);
+		if (expectedLookId !== undefined && loaded.outline.lookId !== expectedLookId) continue;
+		if (!revocation.isAllowed(loaded.provenance)) continue;
+		const epoch = 0;
+		resourceScheduler.restoreEpoch(resourceKey, epoch);
+		savedStates.set({
+			stateId: capture.stateId,
+			resourceKey,
+			epoch,
+			provenance: loaded.provenance,
+			value: {
+				kind: "desktop",
+				target,
+				capture,
+				outline: loaded.outline,
+				look: {
+					lookId: loaded.outline.lookId,
+					capturedAt: details.capture.timestamp / 1000,
+					window: {
+						windowId: Math.trunc(details.target.windowId),
+						framePoints: { x: 0, y: 0, w: details.capture.width, h: details.capture.height },
+						scaleFactor: details.capture.scaleFactor,
+						isModal: false,
+						role: "",
+						subrole: "",
 					},
-					note: details.note,
+					image: { jpegBase64: "", width: details.capture.width, height: details.capture.height },
+					timings: {},
 				},
-			});
-		}
+				note: details.note,
+			},
+		});
 	}
 }
 

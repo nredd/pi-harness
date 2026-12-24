@@ -625,12 +625,25 @@ test("keeps the external socket override and shows its reported build in macOS s
 
 test("all registered macOS tools propagate the exact stale refusal without sending an effect", async () => {
 	Object.defineProperty(process, "platform", { ...platformDescriptor, value: "darwin" });
+	vi.stubEnv("PI_CODING_AGENT_DIR", makeTestTempDir("cu-stale-agent-", onTestFinished));
 	const { commands, executable, spawn } = await rig(older);
 	const { default: extension } = await import("../src/index.ts");
 	const { reconstructStateFromBranch } = await import("../src/bridge.ts");
+	const { saveStoredOutline } = await import("../src/outline-store.ts");
+	const { revocation } = await import("../src/revocation.ts");
 	const pi = createRecordingPi();
 	extension(pi.pi);
 	const stateId = "saved-fixture";
+	assert.equal(
+		saveStoredOutline(
+			stateId,
+			{ lookId: "fixture", root: { ref: "@e1", children: [] }, nodes: [] } as unknown as Parameters<
+				typeof saveStoredOutline
+			>[1],
+			revocation.currentDesktopProvenance({ pid: 42 }, stateId),
+		),
+		true,
+	);
 	const ctx = {
 		cwd: makeTestTempDir("cu-stale-tools-", onTestFinished),
 		sessionManager: {
@@ -643,7 +656,7 @@ test("all registered macOS tools propagate the exact stale refusal without sendi
 						details: {
 							target: { app: "Fixture", pid: 42, windowId: 11 },
 							capture: { stateId, width: 100, height: 100, timestamp: 0 },
-							outline: { lookId: "fixture", root: { ref: "@e1", children: [] }, nodes: [] },
+							lookId: "fixture",
 						},
 					},
 				},

@@ -9,24 +9,31 @@ import {
 	restoreOutline,
 } from "./outline.ts";
 import type { PlatformName } from "./platform/types.ts";
+import {
+	applyProtectionToLedgerSnapshot,
+	commitLedgerProtection,
+	copyRootIdentity,
+	createEmptyLedgerSnapshot,
+	type DeliveryProvenance,
+	type DesktopRootIdentity,
+	ensureLedger,
+	isBrowserScopeKey,
+	isDesktopPidScopeKey,
+	isNonEmptyCleanString,
+	isNonNegativeSafeInt,
+	isValidRootIdentity,
+	type LedgerReadResult,
+	ledgerWatermarkFor,
+	markLedgerTainted,
+	parseCanonicalHwndId,
+	type RevocationLedgerSnapshot,
+	type RevocationScopeKey,
+	readLedgerInternal,
+	storeRootDir,
+	validScopeForKind,
+} from "./revocation-ledger.ts";
 
-/**
- * Scope under which a protection event invalidates older retained states and derived `@o` pages.
- * Desktop states use `desktop-pid:<pid>` (or `"global"` when no valid positive PID is available).
- * Same-PID narrowing is tracked separately through a proven {@link DesktopRootIdentity}.
- */
-export type RevocationScopeKey = `desktop-pid:${number}` | `cdp:${string}` | "global";
-
-/**
- * Comparable platform root/window-instance identity for narrowing same-PID desktop revocation.
- * Two identities are comparable only when their `domain` strings match; mismatches fail closed.
- */
-export interface DesktopRootIdentity {
-	/** Helper-lifetime comparability domain (e.g. `macos:<epoch>` or `windows:<nonce-hex>`). */
-	readonly domain: string;
-	/** Stable root identifier within `domain` (e.g. `ref:w<epoch>-<n>` or `hwnd:<hwnd>`). */
-	readonly id: string;
-}
+export type { DeliveryProvenance, DesktopRootIdentity, RevocationScopeKey } from "./revocation-ledger.ts";
 
 /** Root target fields inspected to prove comparable desktop root identity. */
 export interface DesktopRootTargetEvidence {
@@ -42,27 +49,6 @@ export interface DesktopRootTargetEvidence {
 	readonly instanceUnavailable?: boolean;
 }
 
-/**
- * Provenance bound to every retained state, derived `@o` output page, and tool delivery.
- * Missing, malformed, future, or stale provenance fails closed.
- *
- * Extension seams:
- * - `#1922`: hydrate and advance a durable cross-process generation ledger behind `RevocationRegistry`.
- * - `#1923`: browser/CDP revocation events are recorded under `kind: "browser"` and `cdp:<targetId>`.
- */
-export interface DeliveryProvenance {
-	/** Origin class checked against its corresponding watermark. */
-	readonly kind: "desktop" | "browser" | "unscoped";
-	/** Scope key governing invalidation for this artifact. */
-	readonly scopeKey: RevocationScopeKey;
-	/** Monotone generation observed when the source artifact was captured. */
-	readonly generation: number;
-	/** Optional owning state id for audit and future durable binding. */
-	readonly stateId?: string;
-	/** Optional proven comparable root identity; omitted values remain PID-wide. */
-	readonly rootIdentity?: DesktopRootIdentity;
-}
-
 /** Options controlling how `recordLook` evaluates root-identity and node-identity narrowing. */
 export interface RecordLookOptions {
 	/** Optional proven comparable root identity for `#1925` same-PID narrowing. */
@@ -74,6 +60,12 @@ export interface RecordLookOptions {
 	 * Defaults to `false` (always conservative).
 	 */
 	readonly allowNarrowing?: boolean;
+	/**
+	 * Optional prior provenances evaluated against the same ledger snapshot that `recordLook` reads.
+	 * When any entry is disallowed, narrowing is disabled, protection is still recorded first if
+	 * present, and `recordLook` throws `StateRevokedError` without returning a newer generation.
+	 */
+	readonly priorProvenances?: readonly (DeliveryProvenance | undefined)[];
 }
 
 /** Result returned after inspecting a live native look for protected content. */
@@ -90,6 +82,8 @@ export interface RecordedLook {
 	readonly narrowed: boolean;
 	/** Proven root identity applied to this look, or omitted when revocation remained PID-wide/global. */
 	readonly rootIdentity?: DesktopRootIdentity;
+	/** Durable revocation ledger identifier stamped when backed by a persistent ledger. */
+	readonly ledgerId?: string;
 }
 
 /** Result returned after inspecting a live browser/CDP snapshot for protected content. */
@@ -102,6 +96,8 @@ export interface RecordedBrowserSnapshot {
 	readonly protected: boolean;
 	/** Whether this snapshot advanced the revocation watermark for `scopeKey`. */
 	readonly revoked: boolean;
+	/** Durable revocation ledger identifier stamped when backed by a persistent ledger. */
+	readonly ledgerId?: string;
 }
 
 /** Maximum distinct verified protected nodes tracked per scope before falling back to conservative mode. */
@@ -125,55 +121,16 @@ export const PROTECTED_GRAFT_REFUSED_MESSAGE =
 /** Reason codes marking a visual capture withheld for AX protection. */
 export type WithheldVisualReason = "protected_ax_identity_changed" | "protected_ax_unconfirmed";
 
-type DesktopPidScopeKey = `desktop-pid:${number}`;
-
-const DESKTOP_SCOPE_RE = /^desktop-pid:([1-9]\d*)$/;
 const WINDOWS_REF_RE = /^@w([1-9]\d*)$/;
-const MAX_ROOT_DOMAINS_PER_PID = 4;
 const WITHHELD_VISUAL_REASONS = new Set<string>(["protected_ax_identity_changed", "protected_ax_unconfirmed"]);
-
-interface RootDomainWatermark {
-	max: number;
-	roots: Map<string, number>;
-}
 
 /** Whether `reason` marks a visual capture withheld for AX protection. */
 export function isWithheldVisualReason(reason: unknown): reason is WithheldVisualReason {
 	return typeof reason === "string" && WITHHELD_VISUAL_REASONS.has(reason);
 }
 
-function isDesktopPidScopeKey(scopeKey: string): scopeKey is DesktopPidScopeKey {
-	const match = DESKTOP_SCOPE_RE.exec(scopeKey);
-	return match !== null && Number.isSafeInteger(Number(match[1]));
-}
-
-function isBrowserScopeKey(scopeKey: string): scopeKey is `cdp:${string}` {
-	if (!scopeKey.startsWith("cdp:")) return false;
-	const targetId = scopeKey.slice(4);
-	return targetId.length > 0 && targetId.trim() === targetId && !targetId.includes("\0");
-}
-
 function positiveSafeInt(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
-}
-
-function isValidRootIdentity(value: unknown): value is DesktopRootIdentity {
-	if (!value || typeof value !== "object") return false;
-	const { domain, id } = value as { domain?: unknown; id?: unknown };
-	return (
-		typeof domain === "string" &&
-		domain.length > 0 &&
-		domain.trim() === domain &&
-		!domain.includes("\0") &&
-		typeof id === "string" &&
-		id.length > 0 &&
-		id.trim() === id &&
-		!id.includes("\0")
-	);
-}
-
-function copyRootIdentity(rootIdentity: DesktopRootIdentity | undefined): DesktopRootIdentity | undefined {
-	return rootIdentity === undefined ? undefined : { domain: rootIdentity.domain, id: rootIdentity.id };
 }
 
 function validateOptionalRootIdentity(
@@ -202,6 +159,32 @@ export function desktopScopeKey(target: { pid?: number } | undefined): Revocatio
 		return `desktop-pid:${target.pid}`;
 	}
 	return "global";
+}
+
+/** Parse the lifetime domain (`windows:<nonce-hex>`) encoded in a Windows `@w<id>` ref. */
+function parseWindowsRootDomain(ref: string | undefined): string | undefined {
+	if (typeof ref !== "string") return undefined;
+	const match = WINDOWS_REF_RE.exec(ref);
+	if (!match?.[1]) return undefined;
+	const rawId = BigInt(match[1]);
+	const nonce = rawId >> 32n;
+	const seq = rawId & 0xffff_ffffn;
+	if (nonce < 1n || nonce > 0xffff_ffffn || seq < 1n) return undefined;
+	return `windows:${nonce.toString(16)}`;
+}
+
+/** Whether a persisted {@link DesktopRootIdentity} matches the target recorded in a session branch entry. */
+export function matchesDesktopTargetRootIdentity(
+	rootIdentity: DesktopRootIdentity | undefined,
+	target: Pick<DesktopRootTargetEvidence, "windowId" | "nativeWindowRef">,
+): boolean {
+	if (rootIdentity === undefined) return true;
+	if (!rootIdentity.domain.startsWith("windows:")) return false;
+	const expectedWindowId = parseCanonicalHwndId(rootIdentity.id);
+	if (expectedWindowId === undefined || positiveSafeInt(target.windowId) !== expectedWindowId) {
+		return false;
+	}
+	return parseWindowsRootDomain(target.nativeWindowRef) === rootIdentity.domain;
 }
 
 /**
@@ -242,13 +225,9 @@ export function desktopRootIdentity(
 	const targetWindowId = positiveSafeInt(target.windowId);
 	const lookWindowId = positiveSafeInt(look.window.windowId);
 	if (targetWindowId === undefined || lookWindowId === undefined || targetWindowId !== lookWindowId) return undefined;
-	const match = WINDOWS_REF_RE.exec(targetRef);
-	if (!match) return undefined;
-	const rawId = BigInt(match[1]);
-	const nonce = rawId >> 32n;
-	const seq = rawId & 0xffff_ffffn;
-	if (nonce < 1n || nonce > 0xffff_ffffn || seq < 1n) return undefined;
-	return { domain: `windows:${nonce.toString(16)}`, id: `hwnd:${targetWindowId}` };
+	const domain = parseWindowsRootDomain(targetRef);
+	if (!domain) return undefined;
+	return { domain, id: `hwnd:${targetWindowId}` };
 }
 
 /**
@@ -283,7 +262,7 @@ export function browserSnapshotHasProtection(snapshot: CdpPageSnapshot | undefin
 
 /**
  * Collapse one or more already-validated provenance entries into one output provenance.
- * Fails closed (`undefined`) when empty or when entries span different `kind`, `scopeKey`, or `rootIdentity` values.
+ * Fails closed (`undefined`) when empty or when entries span different `kind`, `scopeKey`, `rootIdentity`, or `ledgerId` values.
  */
 export function deriveOutputProvenance(
 	provenances: readonly (DeliveryProvenance | undefined)[],
@@ -297,6 +276,7 @@ export function deriveOutputProvenance(
 			!entry ||
 			entry.kind !== first.kind ||
 			entry.scopeKey !== first.scopeKey ||
+			entry.ledgerId !== first.ledgerId ||
 			!sameRootIdentityKey(entry.rootIdentity, first.rootIdentity)
 		) {
 			return undefined;
@@ -311,14 +291,8 @@ export function deriveOutputProvenance(
 		generation,
 		...(stateId === undefined ? {} : { stateId }),
 		...(rootIdentity === undefined ? {} : { rootIdentity }),
+		...(first.ledgerId === undefined ? {} : { ledgerId: first.ledgerId }),
 	};
-}
-
-function validScopeForKind(kind: DeliveryProvenance["kind"], scopeKey: string): boolean {
-	if (kind === "desktop") return scopeKey === "global" || isDesktopPidScopeKey(scopeKey);
-	if (kind === "browser") return isBrowserScopeKey(scopeKey);
-	if (kind === "unscoped") return scopeKey === "global";
-	return false;
 }
 
 interface ProtectedClassification {
@@ -563,18 +537,28 @@ function storeSnapshots(
 	}
 }
 
+/** Options configuring a {@link RevocationRegistry}. */
+export interface RevocationRegistryOptions {
+	/** When `true`, persist and hydrate revocation watermarks from the shared durable ledger. */
+	readonly persistent?: boolean;
+}
+
 /**
- * In-process monotone revocation watermark registry.
+ * Monotone revocation watermark registry, optionally backed by the durable cross-process ledger.
  * Preserved across same-process session resets (`shutdownComputerUseSession` and `reconstructStateFromBranch`).
  */
 export class RevocationRegistry {
-	private nextGeneration = 0;
-	private readonly revokedBefore = new Map<RevocationScopeKey, number>();
-	private readonly maxDesktopPidRevoked = new Map<DesktopPidScopeKey, number>();
-	private readonly rootDomainsByPid = new Map<DesktopPidScopeKey, Map<string, RootDomainWatermark>>();
-	private readonly protectionHistory = new Map<RevocationScopeKey, ScopeProtectionHistory>();
-	private maxDesktopRevoked = 0;
+	private readonly persistent: boolean;
+	private inMemorySnapshot = createEmptyLedgerSnapshot("memory");
+	private readonly inMemoryHistory = new Map<RevocationScopeKey, ScopeProtectionHistory>();
+	private readonly historyByDir = new Map<string, Map<RevocationScopeKey, ScopeProtectionHistory>>();
 	private readonly listeners = new Set<() => void>();
+	private sweepView?: { readonly dir: string; readonly snapshot: RevocationLedgerSnapshot | undefined };
+
+	/** Create a revocation registry; pass `{ persistent: true }` to back watermarks with the shared ledger. */
+	constructor(options: RevocationRegistryOptions = {}) {
+		this.persistent = options.persistent === true;
+	}
 
 	/** Subscribe to synchronous purge notifications fired whenever protection advances a watermark. */
 	onRevoke(listener: () => void): () => void {
@@ -588,48 +572,42 @@ export class RevocationRegistry {
 	 * Advance the monotone generation for `scopeKey` (optionally narrowed to a proven `rootIdentity`)
 	 * and notify purge listeners synchronously. Desktop revocations also advance `maxDesktopRevoked`
 	 * and `maxDesktopPidRevoked` so unknown-PID `"global"` and unproven same-PID states fail closed.
+	 * When backed by the durable ledger, a failed commit still purges listeners against an invalid
+	 * sweep view, taints the store directory, and throws `StateRevokedError`.
 	 */
 	recordProtection(scopeKey: RevocationScopeKey, rootIdentity?: DesktopRootIdentity): number {
+		return this.commitProtection(scopeKey, rootIdentity).generation;
+	}
+
+	private commitProtection(
+		scopeKey: RevocationScopeKey,
+		rootIdentity: DesktopRootIdentity | undefined,
+		isPriorRevoked?: (preSnapshot: RevocationLedgerSnapshot, preStatus: "ok" | "absent") => boolean,
+	): { readonly generation: number; readonly priorRevoked: boolean; readonly ledgerId?: string } {
 		if (typeof scopeKey !== "string" || !(validScopeForKind("desktop", scopeKey) || isBrowserScopeKey(scopeKey))) {
 			throw new TypeError(`Invalid revocation scope key: '${scopeKey}'.`);
 		}
 		const validatedRoot = validateOptionalRootIdentity(scopeKey, rootIdentity);
-		const next = ++this.nextGeneration;
-		if (isDesktopPidScopeKey(scopeKey)) {
-			this.maxDesktopPidRevoked.set(scopeKey, next);
-			this.maxDesktopRevoked = next;
-			if (validatedRoot) {
-				let domains = this.rootDomainsByPid.get(scopeKey);
-				if (!domains) {
-					domains = new Map();
-					this.rootDomainsByPid.set(scopeKey, domains);
-				} else if (!domains.has(validatedRoot.domain) && domains.size >= MAX_ROOT_DOMAINS_PER_PID) {
-					// Fold superseded helper/lifetime domains and their root maps into the PID-wide watermark.
-					const folded = Math.max(
-						this.revokedBefore.get(scopeKey) ?? 0,
-						...[...domains.values()].map((entry) => entry.max),
-					);
-					this.revokedBefore.set(scopeKey, folded);
-					domains.clear();
-				}
-				let domainEntry = domains.get(validatedRoot.domain);
-				if (!domainEntry) {
-					domainEntry = { max: next, roots: new Map() };
-					domains.set(validatedRoot.domain, domainEntry);
-				} else {
-					domainEntry.max = next;
-				}
-				domainEntry.roots.set(validatedRoot.id, next);
-			} else {
-				this.revokedBefore.set(scopeKey, next);
-				this.rootDomainsByPid.delete(scopeKey);
+		if (this.persistent) {
+			const dir = storeRootDir();
+			const committed = commitLedgerProtection(scopeKey, validatedRoot, dir, isPriorRevoked);
+			if (committed.status !== "ok") {
+				markLedgerTainted(committed.reason, dir);
+				this.notifyListeners(dir, undefined);
+				throw new StateRevokedError(`Revocation ledger unavailable: ${committed.reason}.`);
 			}
-		} else {
-			this.revokedBefore.set(scopeKey, next);
-			if (scopeKey === "global") this.maxDesktopRevoked = next;
+			this.notifyListeners(dir, committed.snapshot);
+			return {
+				generation: committed.snapshot.nextGeneration,
+				priorRevoked: committed.priorRevoked,
+				ledgerId: committed.snapshot.ledgerId,
+			};
 		}
-		for (const listener of this.listeners) listener();
-		return next;
+		const priorRevoked = isPriorRevoked ? isPriorRevoked(this.inMemorySnapshot, "absent") : false;
+		const updated = applyProtectionToLedgerSnapshot(this.inMemorySnapshot, scopeKey, validatedRoot);
+		this.inMemorySnapshot = updated.snapshot;
+		this.notifyListeners("", updated.snapshot);
+		return { generation: updated.generation, priorRevoked };
 	}
 
 	/**
@@ -650,91 +628,136 @@ export class RevocationRegistry {
 			throw new TypeError(`Invalid desktop revocation scope key: '${scopeKey}'.`);
 		}
 		const validatedRoot = validateOptionalRootIdentity(scopeKey, options.rootIdentity);
-		const makeRecorded = (
+		const dir = this.persistent ? storeRootDir() : "";
+		const snapshot = this.persistent ? this.ensureLedgerSnapshot(dir) : this.inMemorySnapshot;
+		const activeLedgerId = this.persistent ? snapshot.ledgerId : undefined;
+		const historyMap = this.historyMapFor(dir);
+		const priors = options.priorProvenances;
+		const checkPriorsRevoked = (candidate: RevocationLedgerSnapshot, status: "ok" | "absent"): boolean =>
+			priors !== undefined && !priors.every((entry) => this.isAllowedAgainstSnapshot(entry, candidate, status));
+		const priorRevoked = checkPriorsRevoked(snapshot, this.persistent ? "ok" : "absent");
+		const allowNarrowing = options.allowNarrowing === true && !priorRevoked;
+		const finalize = (
 			generation: number,
 			isProtected: boolean,
 			revoked: boolean,
 			narrowed: boolean,
 			appliedRoot: DesktopRootIdentity | undefined,
-		): RecordedLook => ({
-			scopeKey,
-			generation,
-			protected: isProtected,
-			revoked,
-			narrowed,
-			...(appliedRoot === undefined ? {} : { rootIdentity: appliedRoot }),
-		});
+			revokedBeforeCommit = priorRevoked,
+		): RecordedLook => {
+			if (revokedBeforeCommit) throw new StateRevokedError();
+			return {
+				scopeKey,
+				generation,
+				protected: isProtected,
+				revoked,
+				narrowed,
+				...(appliedRoot === undefined ? {} : { rootIdentity: appliedRoot }),
+				...(activeLedgerId === undefined ? {} : { ledgerId: activeLedgerId }),
+			};
+		};
 		if (!look?.parsedOutline) {
-			return makeRecorded(this.recordProtection(scopeKey, validatedRoot), true, true, false, validatedRoot);
+			const committed = this.commitProtection(scopeKey, validatedRoot, checkPriorsRevoked);
+			return finalize(committed.generation, true, true, false, validatedRoot, committed.priorRevoked);
 		}
 		const withheld = isWithheldVisualReason(look.window.metadata?.visualWithheldReason);
 		const hasProtection = withheld || look.parsedOutline.nodes.some(isProtectedNode);
-		const existingHistory = this.protectionHistory.get(scopeKey);
+		const existingHistory = historyMap.get(scopeKey);
 		const analysis =
 			scopeKey !== "global" && !existingHistory?.disabled ? analyzeLookIdentities(look.parsedOutline) : undefined;
 		if (analysis && hasBrokenUniqueness(analysis)) {
-			this.disableHistory(scopeKey);
-			return makeRecorded(this.recordProtection(scopeKey), hasProtection, true, false, undefined);
+			this.disableHistory(historyMap, scopeKey);
+			const committed = this.commitProtection(scopeKey, undefined, checkPriorsRevoked);
+			return finalize(committed.generation, hasProtection, true, false, undefined, committed.priorRevoked);
 		}
 		if (!hasProtection) {
 			if (analysis && existingHistory && taintLookConflicts(existingHistory, analysis, validatedRoot)) {
-				return makeRecorded(this.recordProtection(scopeKey), false, true, false, undefined);
+				const committed = this.commitProtection(scopeKey, undefined, checkPriorsRevoked);
+				return finalize(committed.generation, false, true, false, undefined, committed.priorRevoked);
 			}
-			return makeRecorded(this.watermarkFor("desktop", scopeKey, validatedRoot), false, false, false, validatedRoot);
+			return finalize(
+				ledgerWatermarkFor(snapshot, "desktop", scopeKey, validatedRoot),
+				false,
+				false,
+				false,
+				validatedRoot,
+			);
 		}
 		if (!analysis) {
-			return makeRecorded(this.recordProtection(scopeKey, validatedRoot), true, true, false, validatedRoot);
+			const committed = this.commitProtection(scopeKey, validatedRoot, checkPriorsRevoked);
+			return finalize(committed.generation, true, true, false, validatedRoot, committed.priorRevoked);
 		}
 		if (existingHistory && taintLookConflicts(existingHistory, analysis, validatedRoot)) {
-			return makeRecorded(this.recordProtection(scopeKey), true, true, false, undefined);
+			const committed = this.commitProtection(scopeKey, undefined, checkPriorsRevoked);
+			return finalize(committed.generation, true, true, false, undefined, committed.priorRevoked);
 		}
 		const snapshots =
-			options.allowNarrowing === true && !withheld
+			allowNarrowing && !withheld
 				? buildEstablishableSnapshots(look.parsedOutline, existingHistory, analysis)
 				: undefined;
-		const currentWatermark = this.watermarkFor("desktop", scopeKey, validatedRoot);
-		if (
-			existingHistory &&
-			snapshots?.every((snapshot) => matchesEstablished(existingHistory, snapshot, currentWatermark))
-		) {
-			return makeRecorded(currentWatermark, true, false, true, validatedRoot);
+		const currentWatermark = ledgerWatermarkFor(snapshot, "desktop", scopeKey, validatedRoot);
+		if (existingHistory && snapshots?.every((entry) => matchesEstablished(existingHistory, entry, currentWatermark))) {
+			return finalize(currentWatermark, true, false, true, validatedRoot);
 		}
-		const generation = this.recordProtection(scopeKey, validatedRoot);
-		if (snapshots)
-			storeSnapshots(existingHistory ?? this.createHistory(scopeKey), snapshots, generation, validatedRoot);
-		return makeRecorded(generation, true, true, false, validatedRoot);
+		const committed = this.commitProtection(scopeKey, validatedRoot, checkPriorsRevoked);
+		if (snapshots && !committed.priorRevoked) {
+			storeSnapshots(
+				existingHistory ?? this.createHistory(historyMap, scopeKey),
+				snapshots,
+				committed.generation,
+				validatedRoot,
+			);
+		}
+		return finalize(committed.generation, true, true, false, validatedRoot, committed.priorRevoked);
 	}
 
-	/** Build desktop provenance stamped with `scopeKey`, `generation`, and optional proven `rootIdentity`. */
+	/** Build desktop provenance stamped with `scopeKey`, `generation`, optional `rootIdentity`, and optional `ledgerId`. */
 	desktopProvenance(
 		scopeKey: RevocationScopeKey,
 		generation: number,
 		stateId?: string,
 		rootIdentity?: DesktopRootIdentity,
+		ledgerId?: string,
 	): DeliveryProvenance {
 		if (typeof scopeKey !== "string" || !validScopeForKind("desktop", scopeKey)) {
 			throw new TypeError(`Invalid desktop revocation scope key: '${scopeKey}'.`);
 		}
 		const validatedRoot = validateOptionalRootIdentity(scopeKey, rootIdentity);
+		if (ledgerId !== undefined && !isNonEmptyCleanString(ledgerId)) {
+			throw new TypeError(`Invalid revocation ledger id for scope '${scopeKey}'.`);
+		}
+		const resolvedLedgerId =
+			ledgerId ?? (this.persistent ? this.readSnapshotForBuild(storeRootDir())?.ledgerId : undefined);
 		return {
 			kind: "desktop",
 			scopeKey,
 			generation,
 			...(stateId === undefined ? {} : { stateId }),
 			...(validatedRoot === undefined ? {} : { rootIdentity: validatedRoot }),
+			...(resolvedLedgerId === undefined ? {} : { ledgerId: resolvedLedgerId }),
 		};
 	}
 
 	/** Build conservative PID-wide (or `"global"`) desktop provenance stamped with the current watermark for `target`. */
 	currentDesktopProvenance(target: { pid?: number } | undefined, stateId?: string): DeliveryProvenance {
 		const scopeKey = desktopScopeKey(target);
-		return this.desktopProvenance(scopeKey, this.watermarkFor("desktop", scopeKey), stateId);
+		if (this.persistent) {
+			const snapshot = this.ensureLedgerSnapshot(storeRootDir());
+			return this.desktopProvenance(
+				scopeKey,
+				ledgerWatermarkFor(snapshot, "desktop", scopeKey),
+				stateId,
+				undefined,
+				snapshot.ledgerId,
+			);
+		}
+		return this.desktopProvenance(scopeKey, ledgerWatermarkFor(this.inMemorySnapshot, "desktop", scopeKey), stateId);
 	}
 
 	/**
 	 * Classify a live browser/CDP snapshot immediately on receipt.
 	 * Protected snapshots (sensitive inputs, incomplete DOM/AX inspection, protected targets, or
-	 * protected outline nodes) advance `scopeKey` (`cdp:<targetId>`) via `recordProtection` and
+	 * protected outline nodes) advance `scopeKey` (`cdp:<targetId>`) via `commitProtection` and
 	 * synchronously purge older browser states and derived `@o` pages before any later staleness refusal.
 	 */
 	recordBrowserSnapshot(scopeKey: string, snapshot: CdpPageSnapshot | undefined): RecordedBrowserSnapshot {
@@ -742,51 +765,86 @@ export class RevocationRegistry {
 			throw new TypeError(`Invalid browser revocation scope key: '${scopeKey}'.`);
 		}
 		if (browserSnapshotHasProtection(snapshot)) {
-			const generation = this.recordProtection(scopeKey);
-			return { scopeKey, generation, protected: true, revoked: true };
+			const committed = this.commitProtection(scopeKey, undefined);
+			return {
+				scopeKey,
+				generation: committed.generation,
+				protected: true,
+				revoked: true,
+				...(committed.ledgerId === undefined ? {} : { ledgerId: committed.ledgerId }),
+			};
 		}
+		const ledgerSnapshot = this.persistent ? this.ensureLedgerSnapshot(storeRootDir()) : this.inMemorySnapshot;
 		return {
 			scopeKey,
-			generation: this.watermarkFor("browser", scopeKey),
+			generation: ledgerWatermarkFor(ledgerSnapshot, "browser", scopeKey),
 			protected: false,
 			revoked: false,
+			...(this.persistent ? { ledgerId: ledgerSnapshot.ledgerId } : {}),
 		};
 	}
 
 	/** Build browser provenance bound to `resourceKey` (`cdp:<targetId>`) at `generation` (or current watermark). */
-	browserProvenance(resourceKey: string, stateId?: string, generation?: number): DeliveryProvenance {
+	browserProvenance(resourceKey: string, stateId?: string, generation?: number, ledgerId?: string): DeliveryProvenance {
 		if (typeof resourceKey !== "string" || !isBrowserScopeKey(resourceKey)) {
 			throw new TypeError(`Invalid browser revocation scope key: '${resourceKey}'.`);
 		}
-		const resolvedGeneration = generation ?? this.watermarkFor("browser", resourceKey);
-		return stateId === undefined
-			? { kind: "browser", scopeKey: resourceKey, generation: resolvedGeneration }
-			: { kind: "browser", scopeKey: resourceKey, generation: resolvedGeneration, stateId };
+		if (ledgerId !== undefined && !isNonEmptyCleanString(ledgerId)) {
+			throw new TypeError(`Invalid revocation ledger id for scope '${resourceKey}'.`);
+		}
+		if (!this.persistent) {
+			return {
+				kind: "browser",
+				scopeKey: resourceKey,
+				generation: generation ?? ledgerWatermarkFor(this.inMemorySnapshot, "browser", resourceKey),
+				...(stateId === undefined ? {} : { stateId }),
+				...(ledgerId === undefined ? {} : { ledgerId }),
+			};
+		}
+		let resolvedGeneration = generation;
+		let resolvedLedgerId = ledgerId;
+		if (resolvedGeneration === undefined || resolvedLedgerId === undefined) {
+			const snapshot = this.ensureLedgerSnapshot(storeRootDir());
+			resolvedGeneration ??= ledgerWatermarkFor(snapshot, "browser", resourceKey);
+			resolvedLedgerId ??= snapshot.ledgerId;
+		}
+		return {
+			kind: "browser",
+			scopeKey: resourceKey,
+			generation: resolvedGeneration,
+			...(stateId === undefined ? {} : { stateId }),
+			ledgerId: resolvedLedgerId,
+		};
 	}
 
 	/** Build provenance for outputs with no single root (invalidated only by `"global"` revocations). */
 	unscopedProvenance(): DeliveryProvenance {
-		return { kind: "unscoped", scopeKey: "global", generation: this.revokedBefore.get("global") ?? 0 };
+		const snapshot = this.persistent ? this.readSnapshotForBuild(storeRootDir()) : this.inMemorySnapshot;
+		const ledgerId = this.persistent ? snapshot?.ledgerId : undefined;
+		return {
+			kind: "unscoped",
+			scopeKey: "global",
+			generation: snapshot?.revokedBefore.global ?? 0,
+			...(ledgerId === undefined ? {} : { ledgerId }),
+		};
 	}
 
-	/** Return `true` only when `provenance` is well-formed, not in the future, and at or above its watermark. */
+	/** Return `true` only when `provenance` is well-formed, ledger-bound when active, not in the future, and unrevoked. */
 	isAllowed(provenance: DeliveryProvenance | undefined): provenance is DeliveryProvenance {
-		if (!provenance || typeof provenance !== "object") return false;
-		if (typeof provenance.scopeKey !== "string" || !validScopeForKind(provenance.kind, provenance.scopeKey)) {
-			return false;
+		if (!this.persistent) {
+			return this.isAllowedAgainstSnapshot(provenance, this.inMemorySnapshot, "absent");
 		}
-		if (provenance.rootIdentity !== undefined) {
-			if (
-				provenance.kind !== "desktop" ||
-				!isDesktopPidScopeKey(provenance.scopeKey) ||
-				!isValidRootIdentity(provenance.rootIdentity)
-			) {
-				return false;
-			}
+		const dir = storeRootDir();
+		if (this.sweepView?.dir === dir) {
+			if (!this.sweepView.snapshot) return false;
+			return this.isAllowedAgainstSnapshot(provenance, this.sweepView.snapshot, "ok");
 		}
-		if (!Number.isSafeInteger(provenance.generation) || provenance.generation < 0) return false;
-		if (provenance.generation > this.nextGeneration) return false;
-		return provenance.generation >= this.watermarkFor(provenance.kind, provenance.scopeKey, provenance.rootIdentity);
+		const loaded: LedgerReadResult = readLedgerInternal(dir);
+		if (loaded.status === "invalid") return false;
+		if (loaded.status === "absent") {
+			return this.isAllowedAgainstSnapshot(provenance, this.inMemorySnapshot, "absent");
+		}
+		return this.isAllowedAgainstSnapshot(provenance, loaded.snapshot, "ok");
 	}
 
 	/** Return `true` when `provenances` is non-empty and every entry is allowed. */
@@ -808,47 +866,94 @@ export class RevocationRegistry {
 		return combined;
 	}
 
-	private createHistory(scopeKey: RevocationScopeKey): ScopeProtectionHistory {
-		const history: ScopeProtectionHistory = { nodes: new Map(), disabled: false };
-		this.protectionHistory.set(scopeKey, history);
+	private isAllowedAgainstSnapshot(
+		provenance: DeliveryProvenance | undefined,
+		snapshot: RevocationLedgerSnapshot,
+		ledgerStatus: "ok" | "absent",
+	): provenance is DeliveryProvenance {
+		if (!provenance || typeof provenance !== "object") return false;
+		if (typeof provenance.scopeKey !== "string" || !validScopeForKind(provenance.kind, provenance.scopeKey)) {
+			return false;
+		}
+		if (provenance.rootIdentity !== undefined) {
+			if (
+				provenance.kind !== "desktop" ||
+				!isDesktopPidScopeKey(provenance.scopeKey) ||
+				!isValidRootIdentity(provenance.rootIdentity)
+			) {
+				return false;
+			}
+		}
+		if (provenance.ledgerId !== undefined && !isNonEmptyCleanString(provenance.ledgerId)) return false;
+		if (!isNonNegativeSafeInt(provenance.generation)) return false;
+		if (this.persistent) {
+			if (ledgerStatus === "ok") {
+				if (provenance.ledgerId !== snapshot.ledgerId) return false;
+			} else if (provenance.ledgerId !== undefined) {
+				return false;
+			}
+		}
+		if (provenance.generation > snapshot.nextGeneration) return false;
+		return (
+			provenance.generation >=
+			ledgerWatermarkFor(snapshot, provenance.kind, provenance.scopeKey, provenance.rootIdentity)
+		);
+	}
+
+	private notifyListeners(dir: string, snapshot: RevocationLedgerSnapshot | undefined): void {
+		const previous = this.sweepView;
+		this.sweepView = this.persistent ? { dir, snapshot } : undefined;
+		try {
+			for (const listener of this.listeners) listener();
+		} finally {
+			this.sweepView = previous;
+		}
+	}
+
+	private historyMapFor(dir: string): Map<RevocationScopeKey, ScopeProtectionHistory> {
+		if (!this.persistent) return this.inMemoryHistory;
+		let history = this.historyByDir.get(dir);
+		if (!history) {
+			history = new Map();
+			this.historyByDir.set(dir, history);
+		}
 		return history;
 	}
 
-	private disableHistory(scopeKey: RevocationScopeKey): void {
-		const history = this.protectionHistory.get(scopeKey) ?? this.createHistory(scopeKey);
+	private ensureLedgerSnapshot(dir: string): RevocationLedgerSnapshot {
+		const loaded = ensureLedger(dir);
+		if (loaded.status !== "ok") {
+			throw new StateRevokedError(`Revocation ledger unavailable: ${loaded.reason}.`);
+		}
+		return loaded.snapshot;
+	}
+
+	private readSnapshotForBuild(dir: string): RevocationLedgerSnapshot | undefined {
+		const loaded = readLedgerInternal(dir);
+		if (loaded.status === "invalid") {
+			throw new StateRevokedError(`Revocation ledger unavailable: ${loaded.reason}.`);
+		}
+		return loaded.status === "ok" ? loaded.snapshot : undefined;
+	}
+
+	private createHistory(
+		historyMap: Map<RevocationScopeKey, ScopeProtectionHistory>,
+		scopeKey: RevocationScopeKey,
+	): ScopeProtectionHistory {
+		const history: ScopeProtectionHistory = { nodes: new Map(), disabled: false };
+		historyMap.set(scopeKey, history);
+		return history;
+	}
+
+	private disableHistory(
+		historyMap: Map<RevocationScopeKey, ScopeProtectionHistory>,
+		scopeKey: RevocationScopeKey,
+	): void {
+		const history = historyMap.get(scopeKey) ?? this.createHistory(historyMap, scopeKey);
 		history.disabled = true;
 		history.nodes.clear();
 	}
-
-	private watermarkFor(
-		kind: DeliveryProvenance["kind"],
-		scopeKey: RevocationScopeKey,
-		rootIdentity?: DesktopRootIdentity,
-	): number {
-		if (kind === "desktop") {
-			if (scopeKey === "global") return this.maxDesktopRevoked;
-			const pidScope = scopeKey as DesktopPidScopeKey;
-			const globalWatermark = this.revokedBefore.get("global") ?? 0;
-			if (!rootIdentity) {
-				return Math.max(globalWatermark, this.maxDesktopPidRevoked.get(pidScope) ?? 0);
-			}
-			let watermark = Math.max(globalWatermark, this.revokedBefore.get(pidScope) ?? 0);
-			const domains = this.rootDomainsByPid.get(pidScope);
-			if (domains) {
-				for (const [domain, entry] of domains) {
-					if (domain === rootIdentity.domain) {
-						watermark = Math.max(watermark, entry.roots.get(rootIdentity.id) ?? 0);
-					} else {
-						watermark = Math.max(watermark, entry.max);
-					}
-				}
-			}
-			return watermark;
-		}
-		if (kind === "browser") return this.revokedBefore.get(scopeKey) ?? 0;
-		return this.revokedBefore.get("global") ?? 0;
-	}
 }
 
-/** Process-local monotone revocation registry shared by state, output, and delivery seams. */
-export const revocation = new RevocationRegistry();
+/** Monotone revocation registry backed by the shared durable ledger and preserved across session resets. */
+export const revocation = new RevocationRegistry({ persistent: true });

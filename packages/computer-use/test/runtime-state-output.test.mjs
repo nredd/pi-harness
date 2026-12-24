@@ -1,6 +1,7 @@
 // `src/runtime.ts` scheduler and store, `src/state.ts` hydration, `src/output.ts` bounded output store and `platform/architecture.ts` (nredd/pi-harness#703, Refs #645).
 import assert from "node:assert/strict";
-import { afterEach, describe, test } from "vitest";
+import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { afterAll, afterEach, beforeAll, describe, test } from "vitest";
 import { serializeOutline } from "../src/outline.ts";
 import {
 	applyOutputEnvelope,
@@ -13,6 +14,22 @@ import { assertPlatformArchitecture, REQUIRED_PLATFORM_INVARIANTS } from "../src
 import { ResourceScheduler, StaleResourceStateError, StateStore } from "../src/runtime.ts";
 import { SavedStates } from "../src/state.ts";
 import { outlineNode as n, outlineOf } from "../tests/support/outline-nodes.mjs";
+
+let savedAgentDir;
+let isolatedAgent;
+
+beforeAll(() => {
+	savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+	isolatedAgent = makeOwnedTempDir("cu-runtime-state-output-");
+	process.env.PI_CODING_AGENT_DIR = isolatedAgent.dir;
+});
+
+afterAll(() => {
+	if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+	isolatedAgent?.remove();
+	isolatedAgent = undefined;
+});
 
 describe("StateStore", () => {
 	test("keeps the newest records up to the limit and refreshes re-set ones", () => {
