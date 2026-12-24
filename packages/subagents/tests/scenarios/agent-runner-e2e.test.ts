@@ -577,6 +577,8 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 			await activeToolsFor({ promptMode: "append" }, true, { cwd: dir, model: faux.getModel(id) }, { prompt });
 			expect(sections("cwd")).toEqual([dir]);
 			expect(sections("model")).toEqual([expect.stringContaining(id)]);
+			const named = [...lastSession.systemPrompt.matchAll(/^Working directory: (.*)$/gm)].map(([, line]) => line);
+			expect(named).toEqual([dir]);
 			return lastSession.systemPrompt as string;
 		};
 

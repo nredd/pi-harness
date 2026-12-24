@@ -141,7 +141,7 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 				...flat(body)
 					.join("\n")
 					.matchAll(/\[\[[A-Z]+(?:_\d+)?\]\]/g),
-				...sections.matchAll(/^<[a-z_]+>$/gm),
+				...sections.matchAll(/^<[a-z][a-z0-9_-]*>$/gm),
 			])
 				counts.set(marker, (counts.get(marker) ?? 0) + 1);
 			for (const [marker, count] of counts) if (count > 1) add("once", `${actor} request ${n} has ${marker} x${count}`);
