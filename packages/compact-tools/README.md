@@ -57,16 +57,39 @@ Built-in one-line English summarizers cover stock tools (`read`, `write`, `edit`
 - **Memory & scratchpad**: `memory_write`, `memory_read`, `memory_search`, `memory_forget`, `memory_restore`, `memory_status`, `memory_consolidate`, `scratchpad`
 - **Web, capabilities & routing**: `web_search`, `fetch_content`, `get_search_content` (readable `url`/`query`/`title` or 8-char `responseId`, string or array `findText`, `@offset`, and `matchCount`/`resultCount`/`returnedChars` stats), `source_check`, `search_tools`, `list_capabilities`, `promote_tools`, `demote_tools`, `subscription_usage`
 
+## Transcript Painter
+
+`openTranscript({ session, tui, host })` from `@nredd/pi-compact-tools/transcript` returns a component that draws another session, such as a subagent's, with Pi's own row components. `session` is that session, `tui` the terminal that shows it and `host` the `pi` of the showing session. It replays the saved entries and the turn in progress, then follows the session's events. It owns row order, spacing, expansion (`toggleExpanded`) and row cleanup; call `dispose` when the view closes. Scrolling and the frame around it are the caller's.
+
+- Settings (`outputPad`, `hideThinkingBlock`, `terminal.imageWidthCells`, `markdown.codeBlockIndent`) come from `host.getSettings()`. Theme comes from Pi
+- Tool, message and entry renderers come from the drawn session. A tool's missing renderers are filled from the built-in of the same name, and the compact-tools layer is taken off, so without a grouping answer that session's compact-tools changes nothing
+- On `pi.events` the painter emits `pi-harness:transcript-rows:v1:query`; the first complete `TranscriptRows` answer groups its rows. This release has the painter's side only
+- An expanded tool result is cut to 16,000 characters before its renderer sees it
+- A failure never reaches the caller. If a tool row throws while grouping is on, grouping is dropped, the rows are rebuilt as Pi's and one error line says so. Any other row that throws shows its literal text until that text changes
+
+Known differences from the main transcript:
+
+- Mermaid diagrams show as source
+- Pi's cache-miss, cache-warming, reasoning-drop and compaction-cost notices are absent
+- An errored turn has no `/bug` hint line
+- Images show their text fallback
+- Output that Pi draws itself, such as a `!` command, and a diff that a renderer draws from `details` are not capped. Nor is a result whose renderer throws, which Pi then draws in full, or that of a tool the session no longer knows
+- A transcript opened after a compaction puts the summary first, as the main one does after `/reload`
+- A shell command you run in that session, and the branch summary left by moving in its tree, appear when the transcript is next rebuilt: Pi sends no session event for them
+- Partial output produced before the transcript was opened is missing until the next update
+- Thinking summaries follow the drawn session's extensions and settings
+
 ## Checks Against Stock Pi
 
 - `tests/host/transcript.test.ts` drives stock `InteractiveMode` in a headless terminal and asserts on the painted rows: one row for a run across turns, no row for a hidden call or hidden thinking, a split at each thing Pi draws between two calls, and the same rows after `/reload` and a resume. A Pi release that draws something new between tool rows, or stops drawing a listed element, fails there
+- `tests/host/painter.test.ts` compares the painter with stock `InteractiveMode`, in raw ANSI and blank lines, one case per row rule and once for a painter opened at every session event
 - `tests/stock-results.test.ts` runs stock `read`, `grep`, `find` and `ls` on real files and checks the row stats and the hidden-line hint of an expanded `read`, so it needs `rg` and `fd` on `PATH`
 
 ## Shared Row Look
 
 `src/row.ts` is one of this package's two exports, `@nredd/pi-compact-tools/row`: the status bullet (`○` while working, `●` once settled, in the success, error or dim color), the two-column indent that rows narrower than 32 columns give back, and `clipRow`, which fits a styled row to its width. `subagents` and `plan-mode` draw their own tool rows with it, so a quiet row looks the same whoever owns it. They bundle the file into their generated runtime; it imports stock Pi only and no other module of this package.
 
-`src/transcript.ts` is the other, `@nredd/pi-compact-tools/transcript`, under the same rule. It holds the contract for painting another session's transcript with Pi's rows: the types, the `pi-harness:transcript-rows:v1:query` channel on which a painter asks for grouped rows of its own, its guard `isTranscriptRowsQuery`, and the mark on compact renderers. `unwrapCompactRenderers` gives back the renderers a marked one wraps, so a painter can start from them.
+`src/transcript.ts` is the other, `@nredd/pi-compact-tools/transcript`, under the same rule. It is the painter described under [Transcript Painter](#transcript-painter).
 
 A failed row, an expanded row or card, a `preview` or `diff` row and an export snapshot keep a background. Each is painted by a plain theme background around text cut with `clipRow`. Stock truncation ends every style at its ellipsis, the background included. `clipRow` measures and cuts with stock Pi's public width utilities and ends only the text styles there, so the block reaches the right edge and no code reads the escape sequences stock Pi writes. A line that another extension's renderer draws inside an expanded row is shown as written: if that renderer ends every style itself, the shade stops there, as it does in stock Pi.
 
