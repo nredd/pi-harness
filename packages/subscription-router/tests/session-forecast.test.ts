@@ -39,7 +39,10 @@ const profile: Profile = {
 type Route = (request: ModelRouteRequest, ctx: unknown) => Promise<ModelRoute>;
 
 /** A real extension whose session last answered on `OLD`, before `NEW` has credentials. */
-async function continuingSession(record: (session: SessionManager) => void = (session) => answeredBy(session, OLD)) {
+async function continuingSession(
+	record: (session: SessionManager) => void = (session) => answeredBy(session, OLD),
+	promptCache?: Model<Api>["promptCache"],
+) {
 	const sessionManager = SessionManager.inMemory();
 	record(sessionManager);
 	const clock = new Clock();
@@ -67,7 +70,7 @@ async function continuingSession(record: (session: SessionManager) => void = (se
 			getAvailable: () => [NEW, OLD].filter((entry) => signedIn.has(entry.provider)).map(modelOf),
 			find: (provider: string, id: string) =>
 				[NEW, OLD].some((entry) => entry.provider === provider && entry.id === id)
-					? modelOf({ provider, id })
+					? { ...modelOf({ provider, id }), ...(promptCache ? { promptCache } : {}) }
 					: undefined,
 			hasConfiguredAuth: (model: Model<Api>) => signedIn.has(model.provider),
 		},
@@ -201,6 +204,20 @@ describe("/router status for a continuing session", () => {
 			next: "  next prompt -> anthropic/claude-sonnet-5-5 (switched: ranked first)",
 			routed: "anthropic/claude-sonnet-5-5",
 		});
+	});
+
+	it("forecasts a session on the long cache tier as warm past the five minute span", async () => {
+		vi.stubEnv("PI_CACHE_RETENTION", "long");
+		try {
+			const h = await continuingSession(undefined, { short: 300, long: 3600 });
+			h.signedIn.add(NEW.provider);
+			h.clock.advance(40 * 60_000);
+			expect(h.session(await h.status())[1]).toContain("  next prompt -> openai-codex/gpt-6-terra (kept");
+			h.clock.advance(21 * 60_000);
+			expect(h.session(await h.status())[1]).toContain("  next prompt -> anthropic/claude-sonnet-5-5 (switched");
+		} finally {
+			vi.unstubAllEnvs();
+		}
 	});
 
 	it("moves the next prompt, not a running continuation, once the new model clears the switch margin", async () => {

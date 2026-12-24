@@ -17,7 +17,10 @@ const loopCmd = (fake: Fake, args: string) => fake.commands.get("loop")?.(args, 
 const last = (fake: Fake) => fake.notices.at(-1)?.message ?? "";
 
 beforeEach(() => vi.useFakeTimers());
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+	vi.useRealTimers();
+	vi.unstubAllEnvs();
+});
 
 describe("/loop start and tick", () => {
 	it("re-sends the prompt on every interval while idle", async () => {
@@ -72,6 +75,36 @@ describe("/loop start and tick", () => {
 		expect(fake.notices.some((n) => n.type === "warning")).toBe(false);
 		await loopCmd(fake, "6m ping");
 		expect(fake.notices.some((n) => n.type === "warning" && n.message.includes("cold prompt cache"))).toBe(true);
+	});
+	it.each(["selected", "answering"])("warns above the %s model's real cache lifetime and names it", async (which) => {
+		vi.stubEnv("PI_CACHE_RETENTION", "long");
+		const fake = await boot();
+		const physical = { api: "anthropic-messages", promptCache: { short: 300, long: 3600 } };
+		const ctx = fake.ctx as any;
+		if (which === "selected") ctx.model = physical;
+		else {
+			ctx.model = { api: "pi-virtual" };
+			ctx.modelRegistry = { find: (p: string, id: string) => (p === "faux" && id === "alpha" ? physical : undefined) };
+			const answer = (model: string, stopReason: string) => ({
+				type: "message",
+				message: { role: "assistant", provider: "faux", model, stopReason },
+			});
+			const other = [{ type: "custom" }, { type: "message", message: { role: "user" } }];
+			fake.entries.push(...other, answer("alpha", "stop"), answer("beta", "error"), answer("beta", "aborted"));
+		}
+		const warnings = () => fake.notices.filter((n) => n.type === "warning").map((n) => n.message);
+		await loopCmd(fake, "1h ping");
+		expect(warnings()).toEqual([]);
+		await loopCmd(fake, "61m ping");
+		expect(warnings()).toEqual([expect.stringContaining("interval above 1h, every tick pays")]);
+		expect(warnings()[0]).toContain("(use 1h or less to keep it warm)");
+	});
+	it("keeps 5m for a virtual selection nothing has answered", async () => {
+		vi.stubEnv("PI_CACHE_RETENTION", "long");
+		const fake = await boot();
+		(fake.ctx as any).model = { api: "pi-virtual" };
+		await loopCmd(fake, "6m ping");
+		expect(fake.notices.some((n) => n.message.includes("interval above 5m, every tick pays"))).toBe(true);
 	});
 	it("rejects intervals under 30s", async () => {
 		const fake = await boot();

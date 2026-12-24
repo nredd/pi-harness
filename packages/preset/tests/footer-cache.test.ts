@@ -23,12 +23,12 @@ const user = (seconds: number) => ({ type: "message", message: { role: "user", t
 const compaction = (seconds: number) => ({ type: "compaction", timestamp: new Date(at(seconds)).toISOString() });
 const analyze = (entries: Parameters<typeof c.analyzeCache>[0], nowS: number) => c.analyzeCache(entries, at(nowS), TTL);
 
-test("ttl: promptCache.short in seconds, else 300", () => {
-	assert.equal(c.cacheTtlSeconds({ short: 120 }), 120);
-	assert.equal(c.cacheTtlSeconds({}), 300);
+test("ttl: the cache lifetime in seconds, else 300", () => {
+	assert.equal(c.cacheTtlSeconds(120_000), 120);
+	assert.equal(c.cacheTtlSeconds(Number.POSITIVE_INFINITY), 300);
 	assert.equal(c.cacheTtlSeconds(undefined), 300);
-	assert.equal(c.cacheTtlSeconds({ short: 0 }), 300);
-	assert.equal(c.cacheTtlSeconds({ short: Number.NaN }), 300);
+	assert.equal(c.cacheTtlSeconds(0), 300);
+	assert.equal(c.cacheTtlSeconds(Number.NaN), 300);
 });
 
 test("no usage yet: empty status, empty marker", () => {

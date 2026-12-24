@@ -9,7 +9,7 @@
  *   `MIN_DROP_POINTS` from the previous prompt-bearing turn. One of `idle>ttl`, `model-switch`, `compaction`, `prefix-changed`.
  */
 
-/** Anthropic short-retention cache lifetime, seconds; used when the model declares none. */
+/** Anthropic short-retention cache lifetime, seconds; used when the lifetime is unknown. */
 export const DEFAULT_CACHE_TTL_S = 300;
 /** A turn at or above this hit rate (percent) is healthy; a low turn that also dropped sharply is diagnosed. */
 export const HEALTHY_HIT_PERCENT = 50;
@@ -53,12 +53,11 @@ interface Turn {
 }
 
 /**
- * Prompt TTL in seconds from a model's declared `promptCache.short`, else the default.
- * Deliberately not the long-retention tier or a guess: the footer only claims what the model declares.
+ * The footer's TTL in seconds from the lifetime in ms of the cache the session's requests write (pi-ai's
+ * `getPromptCacheTtlMs`, which follows `PI_CACHE_RETENTION`), else the default when it is unknown.
  */
-export function cacheTtlSeconds(promptCache?: { short?: number }): number {
-	const short = promptCache?.short;
-	return typeof short === "number" && Number.isFinite(short) && short > 0 ? short : DEFAULT_CACHE_TTL_S;
+export function cacheTtlSeconds(ttlMs: number | undefined): number {
+	return ttlMs !== undefined && Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs / 1000 : DEFAULT_CACHE_TTL_S;
 }
 
 function timeOf(entry: CacheEntry): number | undefined {

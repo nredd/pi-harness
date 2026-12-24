@@ -262,7 +262,9 @@ remains visible outside an assignment, where calls return an error; it is not a 
   `Agent({schedule: ...})`, which launches fresh children. Minimum interval 30s; maximum 50 runs.
   `list` and `stop [id|all]` manage loops. Busy ticks are skipped, never queued. Plan mode and an
   active goal suspend ticks; settled errors pause loops, an abort (Escape) does not. Loops are not
-  persisted across restarts.
+  persisted across restarts. An interval above the lifetime of the session's prompt cache (pi-ai's
+  `getPromptCacheTtlMs`, 1 hour with `PI_CACHE_RETENTION=long` on Anthropic models, else 5 minutes
+  when unknown) gets a warning: every tick would pay a cold cache.
 
 ## Monitor
 

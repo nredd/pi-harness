@@ -44,7 +44,10 @@ async function mount(useDefaultClock = false, homeDir?: string, pinned?: { start
 		cwd: join(process.env.HOME || process.env.USERPROFILE || homedir(), "project"),
 		model,
 		thinkingLevel: "high",
-		modelRegistry: { isUsingOAuth: () => false },
+		modelRegistry: {
+			isUsingOAuth: () => false,
+			find: (_provider: string, _id: string): object | undefined => undefined,
+		},
 		getContextUsage: () => undefined as { percent: number | null; contextWindow: number } | undefined,
 		isIdle: () => idle,
 		sessionManager: { getEntries: () => entries, getBranch: () => branch, getSessionName: () => "session" },
@@ -1195,5 +1198,43 @@ it("reads piHarness.footer on every repaint and treats any other value as the de
 		expect(f.component.render(140)).toHaveLength(2);
 	} finally {
 		f.component.dispose?.();
+	}
+});
+
+it.each([
+	["long", "warm", undefined],
+	["", "cold", "idle>ttl"],
+])("judges the cache by the answering model's lifetime for retention '%s'", async (retention, state, tag) => {
+	vi.stubEnv("PI_CACHE_RETENTION", retention);
+	const start = Date.UTC(2026, 0, 1, 12);
+	const f = await mount(false, undefined, { start, timeZone: "UTC" });
+	try {
+		// The virtual selection writes no cache: the model behind it declares the lifetimes.
+		Object.assign(f.ctx.model, { api: "pi-virtual", provider: "router", id: "deep" });
+		f.ctx.modelRegistry.find = (provider, id) =>
+			provider === "faux" && id === "alpha" ? { promptCache: { short: 300, long: 3600 } } : undefined;
+		const turn = (minutesAgo: number, cacheRead: number) => ({
+			type: "message",
+			message: {
+				role: "assistant",
+				provider: "faux",
+				model: "alpha",
+				timestamp: start - minutesAgo * 60_000,
+				usage: { ...f.usage, input: 100, cacheRead, cacheWrite: 0 },
+			},
+		});
+		f.entries.push({ type: "usage", usage: f.usage });
+		const failed = ["error", "aborted"].map((stopReason) => ({
+			type: "message",
+			message: { role: "assistant", provider: "faux", model: "beta", stopReason },
+		}));
+		f.branch.push(turn(80, 900), turn(40, 0), ...failed);
+		const frame = f.component.render(240).join("\n");
+		expect(frame).toContain(`hit 0.0% ${state}`);
+		if (tag) expect(frame).toContain(tag);
+		else expect(frame).not.toContain("idle");
+	} finally {
+		f.component.dispose?.();
+		vi.unstubAllEnvs();
 	}
 });

@@ -137,8 +137,10 @@ The preset binds `Explore` to `@cheap` explicitly so the wildcard cannot overrid
   and quota admission/fallback remain unchanged: the virtual profile stays selected.
 - Cost is shown for nonzero totals or subscriptions (OAuth or `kimi-coding`). The hit rate is
   from the latest prompt-bearing assistant on the current branch, not cumulative session totals.
-- Cache temperature uses the model's positive finite `promptCache.short` in seconds, default
-  300. One timer repaints at expiry plus 50ms. A low hit rate below 50% after a drop of at least
+- Cache temperature uses the lifetime of the prompt cache the requests write (pi-ai's
+  `getPromptCacheTtlMs`: the model's `promptCache.short`, or `long` with `PI_CACHE_RETENTION=long`),
+  default 300 seconds. With a `router/*` selection it is the model of the latest successful
+  response. One timer repaints at expiry plus 50ms. A low hit rate below 50% after a drop of at least
   10 points gets `idle>ttl`, `model-switch`, `compaction`, or `prefix-changed`, in that priority;
   compact markers shorten these words. Cache diagnostics never perform I/O or warm a cache.
 - Optional router quota row: provider-scoped remaining quotas, floored/clamped to 0..100, `--`

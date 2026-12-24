@@ -10,6 +10,7 @@
  */
 
 import type { Api, AssistantMessage, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { getPromptCacheTtlMs } from "@earendil-works/pi-ai";
 import type { ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { type ChainEntry, type Exhaustion, type Profile, ROUTER_PROVIDER } from "./config.ts";
 import type { DiversityQueue } from "./diversity.ts";
@@ -159,7 +160,10 @@ export interface ResponseClocks {
 }
 
 /** The model that last answered a session, and its response clocks if the caller knows them. */
-export interface PreviousResponse extends ModelRef, ResponseClocks {}
+export interface PreviousResponse extends ModelRef, ResponseClocks {
+	/** Lifetime of the prompt cache that response wrote (`getPromptCacheTtlMs`). */
+	cacheTtlMs?: number;
+}
 
 /** The request a `Decision` answers. No `previous` is a fresh dispatch. */
 export interface DecisionRequest {
@@ -591,6 +595,7 @@ export class Router {
 						previous: previous ? refKey(previous) : undefined,
 						answeredAt: previous?.answeredAt,
 						failedAt: previous?.failedAt,
+						cacheTtlMs: previous?.cacheTtlMs,
 					}
 				: { reason },
 		);
@@ -707,9 +712,9 @@ export class Router {
 		const { reason, previous } = request;
 		const { provider, id } = previous?.model ?? {};
 		let answered: PreviousResponse | undefined;
-		if (provider && id) {
+		if (previous && provider && id) {
 			const { answeredAt, failedAt } = lastAnswer(request.messages) ?? {};
-			answered = { provider, id, answeredAt, failedAt };
+			answered = { provider, id, answeredAt, failedAt, cacheTtlMs: getPromptCacheTtlMs(previous.model, undefined) };
 		}
 		const decision = this.decide(profile, env, { reason, previous: answered });
 		const { chosen, evaluation } = decision;

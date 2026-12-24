@@ -44,6 +44,8 @@ export interface PolicyContext {
 	answeredAt?: number;
 	/** When each attempt since that got no answer ended, oldest first: each carries the session's warmth on. */
 	failedAt?: readonly number[];
+	/** Lifetime of the prompt cache `previous` wrote, if known: the length of a warm span. */
+	cacheTtlMs?: number;
 	caller?: "interactive" | "subagent" | "background" | "unknown";
 	/** Read-only snapshot of decaying dispatch heat per `quotaGroup`, for a spread metric. */
 	diversity?: ReadonlyMap<string, DiversityState>;
@@ -368,7 +370,13 @@ export function evaluateObservation(spec: PolicySpec, observation: Observation, 
 		affinity,
 		eligible,
 		eligible.find(({ row }) => row.model === context.previous),
-		{ reason: context.reason, at: now, answeredAt: context.answeredAt, failedAt: context.failedAt },
+		{
+			reason: context.reason,
+			at: now,
+			answeredAt: context.answeredAt,
+			failedAt: context.failedAt,
+			cacheTtlMs: context.cacheTtlMs,
+		},
 		{ chain: rank.kind === "chain" },
 	);
 	const selected = settled?.chosen;
