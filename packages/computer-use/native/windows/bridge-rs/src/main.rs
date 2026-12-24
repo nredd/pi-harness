@@ -55,6 +55,7 @@ impl LookRecord {
 struct RootSnapshot {
     roots: HashMap<String, Value>,
     foreground_pid: Option<u64>,
+    complete: bool,
 }
 
 struct HelperState {
@@ -106,37 +107,47 @@ impl HelperState {
         look_id
     }
 
-    /// Replace the saved roots (all, or only `filter_pid`'s) with `discovered` and bind
-    /// each root ref to the live window instance `read` reports, but only if discovery
-    /// issued that ref for this instance of its listed PID. Any other root stays listed
-    /// but unbound, so every later use refuses it.
+    /// Save `discovered` roots and bind each root ref to the live window instance `read`
+    /// reports if discovery issued that ref for its listed PID. When `complete` is false,
+    /// retain previously known unmentioned roots and handles rather than treating omission as closure.
     fn save_roots(
         &mut self,
         filter_pid: Option<u64>,
+        complete: bool,
         discovered: Vec<Value>,
         mut read: impl FnMut(isize) -> Option<WindowInstance>,
     ) {
-        if let Some(pid) = filter_pid {
-            let root_instances = &mut self.root_instances;
-            self.roots.retain(|_, root| {
-                let keep = root.get("pid").and_then(Value::as_u64) != Some(pid);
-                if let Some(root_ref) = root.get("rootRef").and_then(Value::as_str) {
-                    if !keep {
-                        root_instances.remove(root_ref);
+        if complete {
+            if let Some(pid) = filter_pid {
+                let root_instances = &mut self.root_instances;
+                self.roots.retain(|_, root| {
+                    let keep = root.get("pid").and_then(Value::as_u64) != Some(pid);
+                    if let Some(root_ref) = root.get("rootRef").and_then(Value::as_str) {
+                        if !keep {
+                            root_instances.remove(root_ref);
+                        }
                     }
-                }
-                keep
-            });
-        } else {
-            self.store.retain_window_refs(
-                discovered
-                    .iter()
-                    .filter_map(|root| root.get("rootRef").and_then(Value::as_str)),
-            );
-            self.roots.clear();
-            self.root_instances.clear();
+                    keep
+                });
+            } else {
+                self.store.retain_window_refs(
+                    discovered
+                        .iter()
+                        .filter_map(|root| root.get("rootRef").and_then(Value::as_str)),
+                );
+                self.roots.clear();
+                self.root_instances.clear();
+            }
         }
         for root in discovered {
+            let key = root_identity(&root);
+            if let Some(previous) = self.roots.get(&key) {
+                if let Some(old_ref) = previous.get("rootRef").and_then(Value::as_str) {
+                    if Some(old_ref) != root.get("rootRef").and_then(Value::as_str) {
+                        self.root_instances.remove(old_ref);
+                    }
+                }
+            }
             if let (Some(hwnd), Some(root_ref)) = (
                 root.get("windowId").and_then(Value::as_i64),
                 root.get("rootRef").and_then(Value::as_str),
@@ -156,7 +167,7 @@ impl HelperState {
                 self.root_instances
                     .insert(root_ref.to_owned(), (hwnd, instance));
             }
-            self.roots.insert(root_identity(&root), root);
+            self.roots.insert(key, root);
         }
     }
 
@@ -413,7 +424,16 @@ fn handle_list_roots(args: &Value) -> Result<Value, ProtocolError> {
         .lock()
         .map_err(|_| internal("helper state lock poisoned"))?;
     let result = window::list_windows(&mut state.store, filter_pid)?;
-    state.save_roots(filter_pid, roots_array(&result), window::window_instance);
+    let complete = result
+        .get("complete")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    state.save_roots(
+        filter_pid,
+        complete,
+        roots_array(&result),
+        window::window_instance,
+    );
     Ok(result)
 }
 
@@ -443,12 +463,8 @@ fn handle_focus_window(args: &Value) -> Result<Value, ProtocolError> {
     };
     with_physical_input(|| {
         // Checked after the lease wait: never raise a replacement reusing the HWND.
-        window::ensure_instance(
-            hwnd,
-            instance,
-            windows_bridge::desktop::validated_bounds(hwnd, Some(instance.pid)),
-        )?;
-        window::focus_window(&store, &wref)
+        window::validated_instance_bounds(hwnd, instance)?;
+        window::focus_window(&store, &wref, instance)
     })
 }
 
@@ -534,13 +550,9 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
         .to_owned();
     let root_hwnd = root.get("windowId").and_then(Value::as_i64).unwrap_or(0) as isize;
     // A closed or replaced window reports root_stale, not the desktop refusal.
-    let live_frame = window::ensure_instance(
-        root_hwnd,
-        instance,
-        windows_bridge::desktop::validated_bounds(root_hwnd, Some(instance.pid)),
-    )?;
+    let live_frame = window::validated_instance_bounds(root_hwnd, instance)?;
     #[cfg(windows)]
-    input::admit_target(root_hwnd)?;
+    input::admit_target(root_hwnd, instance)?;
     let kind = root.get("kind").and_then(Value::as_str).unwrap_or("window");
     let is_outline_only = kind == "menu" || !include_image;
     #[cfg(not(windows))]
@@ -581,33 +593,27 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
     };
     let mut image_payload = None;
     let mut elements = Vec::new();
+    let mut elements_complete = cfg!(not(windows));
     let mut image_w = fw;
     let mut image_h = fh;
 
     let capture_started = Instant::now();
+    let mut capture_raised = false;
     if !is_outline_only {
         let wref = windows_bridge::refs::WindowRef::parse(&root_ref)
             .ok_or_else(|| invalid(format!("Invalid root ref '{root_ref}'")))?;
-        let shot = with_physical_input(|| {
-            // Rechecked after the lease wait, since capture may restore or raise the
-            // window, and after capture, so no image of a replacement is returned.
-            window::ensure_instance(
-                root_hwnd,
+        let (shot, raised) = with_physical_input(|| {
+            // Rechecked after the lease wait, before foreground capture may restore or raise.
+            window::validated_instance_bounds(root_hwnd, instance)?;
+            capture::screenshot(
+                &mut store,
+                &wref,
+                scope_ref.is_none(),
+                max_dimension,
                 instance,
-                windows_bridge::desktop::validated_bounds(root_hwnd, Some(instance.pid)),
-            )?;
-            window::ensure_instance(
-                root_hwnd,
-                instance,
-                capture::screenshot(
-                    &mut store,
-                    &wref,
-                    scope_ref.is_none(),
-                    max_dimension,
-                    instance.pid,
-                ),
             )
         })?;
+        capture_raised = raised;
         if let Some(capture) = shot.get("capture") {
             fx = number_at(capture, "x", fx);
             fy = number_at(capture, "y", fy);
@@ -622,6 +628,13 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
                 );
             }
         }
+        elements_complete = if scope_ref.is_none() {
+            shot.get("axComplete")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        } else {
+            true
+        };
         elements = shot
             .get("axTargets")
             .and_then(Value::as_array)
@@ -632,91 +645,97 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
         {
             if let Some(wref) = windows_bridge::refs::WindowRef::parse(&root_ref) {
                 if let Some(native) = store.get_window(&wref) {
-                    elements = window::ensure_instance(
-                        root_hwnd,
-                        instance,
-                        windows_bridge::uia::live_elements(native.raw())
-                            .map_err(stale_ref_from_uia),
-                    )?;
+                    let extraction =
+                        windows_bridge::uia::live_elements_owned(native.raw(), instance)
+                            .map_err(stale_ref_from_uia)?;
+                    elements = extraction.elements;
+                    elements_complete = extraction.complete;
                 }
             }
         }
     }
 
     let capture_ms = capture_started.elapsed().as_millis() as u64;
-    let mut base_look = None;
-    if let Some(scope_ref) = scope_ref.as_deref() {
-        let (owning_look, scope) =
-            look_record_for_element(scope_ref, base_look_id).ok_or_else(|| {
-                ProtocolError::new(
-                    "Scope ref is stale or outside the target root",
-                    ErrorCode::StaleRef,
+    let (look_id, outline, describe_ms) =
+        windows_bridge::guard::observe_capture(capture_raised, || {
+            let mut base_look = None;
+            if let Some(scope_ref) = scope_ref.as_deref() {
+                let (owning_look, scope) = look_record_for_element(scope_ref, base_look_id)
+                    .ok_or_else(|| {
+                        ProtocolError::new(
+                            "Scope ref is stale or outside the target root",
+                            ErrorCode::StaleRef,
+                        )
+                    })?;
+                if scope.hwnd != root_hwnd || owning_look.instance != instance {
+                    return Err(ProtocolError::new(
+                        "Scope ref is stale or outside the target root",
+                        ErrorCode::StaleRef,
+                    ));
+                }
+                let extraction = windows_bridge::uia::extract_elements_from(
+                    &mut store,
+                    scope.hwnd,
+                    instance,
+                    &scope.runtime_id,
+                    &scope.automation_id,
                 )
-            })?;
-        if scope.hwnd != root_hwnd || owning_look.instance != instance {
-            return Err(ProtocolError::new(
-                "Scope ref is stale or outside the target root",
-                ErrorCode::StaleRef,
-            ));
-        }
-        elements = windows_bridge::uia::extract_elements_from(
-            &mut store,
-            scope.hwnd,
-            instance,
-            &scope.runtime_id,
-            &scope.automation_id,
-        )
-        .map_err(stale_ref_from_uia)?;
-        base_look = Some(owning_look);
-    }
-    // Discard elements captured across a replacement of the observed instance.
-    window::ensure_instance(root_hwnd, instance, Ok(()))?;
+                .map_err(stale_ref_from_uia)?;
+                elements = extraction.elements;
+                elements_complete = extraction.complete;
+                base_look = Some(owning_look);
+            }
+            // Discard elements captured across a replacement of the observed instance.
+            window::ensure_instance(root_hwnd, instance, Ok(()))?;
 
-    let look_id = fresh_look_id()?;
-    let describe_started = Instant::now();
-    let (mut outline, mut element_records) = outline_from_elements(
-        scope_ref.as_deref().unwrap_or(&root_ref),
-        &look_id,
-        kind,
-        &root,
-        &elements,
-        fx,
-        fy,
-        image_w,
-        image_h,
-        fw,
-        fh,
-    )?;
-    if let Some(scope_ref) = scope_ref.as_deref() {
-        outline = scoped_outline_root(outline, scope_ref);
-    }
-    if let Some(base) = base_look.as_ref() {
-        element_records.extend(base.elements.clone());
-    }
-    let describe_ms = describe_started.elapsed().as_millis() as u64;
-    let record = LookRecord {
-        pid: root.get("pid").and_then(Value::as_u64).unwrap_or(0),
-        hwnd: root_hwnd,
-        instance,
-        frame_x: base_look.as_ref().map(|look| look.frame_x).unwrap_or(fx),
-        frame_y: base_look.as_ref().map(|look| look.frame_y).unwrap_or(fy),
-        frame_w: base_look.as_ref().map(|look| look.frame_w).unwrap_or(fw),
-        frame_h: base_look.as_ref().map(|look| look.frame_h).unwrap_or(fh),
-        image_w: base_look
-            .as_ref()
-            .map(|look| look.image_w)
-            .unwrap_or(image_w),
-        image_h: base_look
-            .as_ref()
-            .map(|look| look.image_h)
-            .unwrap_or(image_h),
-        has_image: base_look
-            .as_ref()
-            .map(|look| look.has_image)
-            .unwrap_or_else(|| image_payload.is_some()),
-        elements: element_records,
-    };
-    store_look_record(look_id.clone(), record)?;
+            let look_id = fresh_look_id()?;
+            let describe_started = Instant::now();
+            let (mut outline, mut element_records) = outline_from_elements(
+                scope_ref.as_deref().unwrap_or(&root_ref),
+                &look_id,
+                kind,
+                &root,
+                &elements,
+                elements_complete,
+                fx,
+                fy,
+                image_w,
+                image_h,
+                fw,
+                fh,
+            )?;
+            if let Some(scope_ref) = scope_ref.as_deref() {
+                outline = scoped_outline_root(outline, scope_ref);
+            }
+            if let Some(base) = base_look.as_ref() {
+                element_records.extend(base.elements.clone());
+            }
+            let describe_ms = describe_started.elapsed().as_millis() as u64;
+            let record = LookRecord {
+                pid: root.get("pid").and_then(Value::as_u64).unwrap_or(0),
+                hwnd: root_hwnd,
+                instance,
+                frame_x: base_look.as_ref().map(|look| look.frame_x).unwrap_or(fx),
+                frame_y: base_look.as_ref().map(|look| look.frame_y).unwrap_or(fy),
+                frame_w: base_look.as_ref().map(|look| look.frame_w).unwrap_or(fw),
+                frame_h: base_look.as_ref().map(|look| look.frame_h).unwrap_or(fh),
+                image_w: base_look
+                    .as_ref()
+                    .map(|look| look.image_w)
+                    .unwrap_or(image_w),
+                image_h: base_look
+                    .as_ref()
+                    .map(|look| look.image_h)
+                    .unwrap_or(image_h),
+                has_image: base_look
+                    .as_ref()
+                    .map(|look| look.has_image)
+                    .unwrap_or_else(|| image_payload.is_some()),
+                elements: element_records,
+            };
+            store_look_record(look_id.clone(), record)?;
+            Ok((look_id, outline, describe_ms))
+        })?;
 
     let mut response = json!({
         "lookId": look_id,
@@ -744,6 +763,8 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
     Ok(response)
 }
 
+const PROTECTED_LABEL: &str = "[protected]";
+
 #[allow(clippy::too_many_arguments)]
 fn outline_from_elements(
     root_ref: &str,
@@ -751,6 +772,7 @@ fn outline_from_elements(
     kind: &str,
     root: &Value,
     elements: &[Value],
+    elements_complete: bool,
     fx: f64,
     fy: f64,
     image_w: f64,
@@ -763,23 +785,68 @@ fn outline_from_elements(
     let sy = image_h / fh.max(1.0);
     let nodes = elements.iter().map(|raw| -> Result<(String, String, Value), ProtocolError> {
         let bounds = raw.get("bounds").unwrap_or(&Value::Null);
-        let screen_x = number_at(bounds, "x", 0.0);
-        let screen_y = number_at(bounds, "y", 0.0);
-        let screen_w = number_at(bounds, "width", number_at(bounds, "w", 1.0)).max(1.0);
-        let screen_h = number_at(bounds, "height", number_at(bounds, "h", 1.0)).max(1.0);
-        // Windows UIA and HWND geometry are in DPI-aware screen points. Look images
-        // are pixels; every element rect below is converted by the window-image scale
-        // so coordinate acts can invert through the stored LookRecord without TS state.
-        let rect = json!({ "x": (screen_x - fx) * sx, "y": (screen_y - fy) * sy, "w": screen_w * sx, "h": screen_h * sy });
+        let finite_num = |key: &str| {
+            bounds
+                .get(key)
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite())
+        };
+        let rect = match (
+            finite_num("x"),
+            finite_num("y"),
+            finite_num("width").or_else(|| finite_num("w")),
+            finite_num("height").or_else(|| finite_num("h")),
+        ) {
+            (Some(screen_x), Some(screen_y), Some(w), Some(h)) if w > 0.0 && h > 0.0 => {
+                // Windows UIA and HWND geometry are in DPI-aware screen points. Look images
+                // are pixels; every element rect below is converted by the window-image scale
+                // so coordinate acts can invert through the stored LookRecord without TS state.
+                json!({
+                    "x": (screen_x - fx) * sx,
+                    "y": (screen_y - fy) * sy,
+                    "w": w * sx,
+                    "h": h * sy,
+                })
+            }
+            // Never invent origin bounds when bounds are missing or unreadable (#1908).
+            _ => Value::Null,
+        };
         let native_reference = raw.get("ref").and_then(Value::as_str).unwrap_or("");
         let reference = if native_reference.is_empty() { String::new() } else { format!("win:{look_id}:{native_reference}") };
         let role = raw.get("role").and_then(Value::as_str).unwrap_or("unknown").to_owned();
         let automation_id = raw.get("automationId").and_then(Value::as_str).unwrap_or("").to_owned();
         let runtime_id = parse_runtime_id(raw, "runtimeId", false)?;
         let parent_runtime_id = parse_runtime_id(raw, "parentRuntimeId", true)?;
-        let is_secure = raw.get("isPassword").and_then(Value::as_bool).unwrap_or(false);
-        let displayed_value = if is_secure { "" } else { raw.get("value").and_then(Value::as_str).unwrap_or("") };
-        let text = if displayed_value.is_empty() { raw.get("label").and_then(Value::as_str).unwrap_or("") } else { displayed_value }.to_owned();
+        let is_secure = raw.get("isPassword").and_then(Value::as_bool).unwrap_or(true)
+            || role.trim().is_empty()
+            || role.trim().eq_ignore_ascii_case("unknown");
+        let displayed_value = if is_secure {
+            ""
+        } else {
+            raw.get("value").and_then(Value::as_str).unwrap_or("")
+        };
+        let title = if is_secure {
+            PROTECTED_LABEL
+        } else {
+            raw.get("label").and_then(Value::as_str).unwrap_or("")
+        };
+        let identifier = if is_secure {
+            ""
+        } else {
+            automation_id.as_str()
+        };
+        let description = if is_secure {
+            ""
+        } else {
+            raw.get("className").and_then(Value::as_str).unwrap_or("")
+        };
+        let text = if is_secure {
+            ""
+        } else if displayed_value.is_empty() {
+            title
+        } else {
+            displayed_value
+        };
         let hwnd = root.get("windowId").and_then(Value::as_i64).unwrap_or(0) as isize;
         let caps = raw.get("capabilities").unwrap_or(&Value::Null);
         let can_press = caps.get("canPress").or_else(|| caps.get("canInvoke")).and_then(Value::as_bool).unwrap_or(false);
@@ -790,10 +857,11 @@ fn outline_from_elements(
             "ref": reference,
             "role": role,
             "subrole": raw.get("className").and_then(Value::as_str).unwrap_or(""),
-            "identifier": raw.get("automationId").and_then(Value::as_str).unwrap_or(""),
-            "title": raw.get("label").and_then(Value::as_str).unwrap_or(""),
-            "description": raw.get("className").and_then(Value::as_str).unwrap_or(""),
+            "identifier": identifier,
+            "title": title,
+            "description": description,
             "value": displayed_value,
+            "isPassword": is_secure,
             "actions": [],
             "canPress": can_press,
             "canFocus": caps.get("isKeyboardFocusable").and_then(Value::as_bool).unwrap_or(false),
@@ -807,7 +875,13 @@ fn outline_from_elements(
             "offscreen": caps.get("isOffscreen").and_then(Value::as_bool).unwrap_or(false),
             "pictureOnly": false,
             "truncated": raw.get("truncated").and_then(Value::as_bool).unwrap_or(false),
-            "text": if text.is_empty() { json!([]) } else { json!([{ "string": text, "confidence": 1, "rect": rect }]) },
+            "text": if text.is_empty() {
+                json!([])
+            } else if rect.is_null() {
+                json!([{ "string": text, "confidence": 1 }])
+            } else {
+                json!([{ "string": text, "confidence": 1, "rect": rect }])
+            },
             "children": []
         });
         Ok((runtime_key(&runtime_id), runtime_key(&parent_runtime_id), node))
@@ -822,6 +896,7 @@ fn outline_from_elements(
             "title": root.get("title").and_then(Value::as_str).unwrap_or(if kind == "menu" { "Menu" } else { "Window" }),
             "description": "",
             "value": "",
+            "isPassword": false,
             "actions": [],
             "canPress": false,
             "canFocus": false,
@@ -834,7 +909,7 @@ fn outline_from_elements(
             "focused": root.get("isFocused").and_then(Value::as_bool).unwrap_or(false),
             "offscreen": false,
             "pictureOnly": false,
-            "truncated": false,
+            "truncated": !elements_complete,
             "text": [],
             "children": children
         }),
@@ -900,7 +975,7 @@ fn nest_outline_nodes(nodes: &[(String, String, Value)]) -> Vec<Value> {
         path: &mut Vec<usize>,
     ) -> Value {
         let mut node = nodes[node_index].2.clone();
-        if path.len() >= 64 || path.contains(&node_index) {
+        if path.contains(&node_index) || (path.len() >= 64 && !children[node_index].is_empty()) {
             node["truncated"] = json!(true);
             return node;
         }
@@ -962,17 +1037,25 @@ fn look_record_for_element(
 }
 
 fn scoped_outline_root(mut outline: Value, scope_ref: &str) -> Value {
+    let outline_truncated = outline.get("truncated").and_then(Value::as_bool) == Some(true);
     let mut roots = outline["children"]
         .as_array_mut()
         .map(std::mem::take)
         .unwrap_or_default();
     if roots.is_empty() {
         outline["ref"] = json!(scope_ref);
-        outline["truncated"] = json!(false);
+        outline["role"] = json!("unknown");
+        outline["subrole"] = json!("");
+        outline["title"] = json!(PROTECTED_LABEL);
+        outline["isPassword"] = json!(true);
+        outline["truncated"] = json!(outline_truncated);
         return outline;
     }
     let mut scoped = roots.remove(0);
     scoped["ref"] = json!(scope_ref);
+    if outline_truncated {
+        scoped["truncated"] = json!(true);
+    }
     if !roots.is_empty() {
         if let Some(children) = scoped["children"].as_array_mut() {
             children.extend(roots);
@@ -1007,11 +1090,7 @@ fn handle_act(args: &Value) -> Result<Value, ProtocolError> {
     }
     parsed.pid = Some(record.pid);
     // A closed or replaced window reports root_stale, not the desktop refusal.
-    window::ensure_instance(
-        record.hwnd,
-        record.instance,
-        windows_bridge::desktop::validated_bounds(record.hwnd, Some(record.pid)),
-    )?;
+    window::validated_instance_bounds(record.hwnd, record.instance)?;
     let target_pid = parsed
         .pid
         .or((record.pid != 0).then_some(record.pid))
@@ -1040,11 +1119,7 @@ fn handle_act(args: &Value) -> Result<Value, ProtocolError> {
                 }
                 with_physical_input(|| {
                     // Rechecked after the lease wait, immediately before delivery.
-                    let current = window::ensure_instance(
-                        record.hwnd,
-                        record.instance,
-                        windows_bridge::desktop::validated_bounds(record.hwnd, Some(record.pid)),
-                    )?;
+                    let current = window::validated_instance_bounds(record.hwnd, record.instance)?;
                     if (current.x, current.y, current.width, current.height)
                         != (
                             record.frame_x,
@@ -1073,10 +1148,18 @@ fn handle_act(args: &Value) -> Result<Value, ProtocolError> {
                         None,
                         &points,
                         |x, y| {
-                            window::ensure_point_owned(record.hwnd, &json!({"x":x,"y":y}))?;
+                            window::ensure_point_owned(
+                                record.hwnd,
+                                record.instance,
+                                &json!({"x":x,"y":y}),
+                            )?;
                             Ok(true)
                         },
-                        || input::with_target(record.hwnd, || input::act(&executable)),
+                        || {
+                            input::with_target(record.hwnd, record.instance, || {
+                                input::act(&executable)
+                            })
+                        },
                     )
                 })?
             }
@@ -1167,19 +1250,7 @@ fn handle_act_batch(args: &Value) -> Result<Value, ProtocolError> {
         execute()
     };
     let (steps, stopped_at) = executed?;
-    let outcome = if steps
-        .iter()
-        .any(|step| step.get("outcome").and_then(Value::as_str) == Some("didnt"))
-    {
-        "didnt"
-    } else if steps
-        .iter()
-        .any(|step| step.get("outcome").and_then(Value::as_str) == Some("unknown"))
-    {
-        "unknown"
-    } else {
-        "worked"
-    };
+    let outcome = batch_outcome(&steps, stopped_at.is_some());
     let mut response = json!({ "outcome": outcome, "performed": { "transaction": true, "actionCount": steps.len() }, "steps": steps });
     if let Some(index) = stopped_at {
         response["stoppedAt"] = json!(index);
@@ -1193,6 +1264,25 @@ fn handle_act_batch(args: &Value) -> Result<Value, ProtocolError> {
         combined_root_delta(&before, &after, target_pid, events),
     );
     Ok(response)
+}
+
+/// A stopped batch is `didnt` only when its first step stopped cleanly (`stoppedAt == 0`).
+/// Any step before a stop ran and may have delivered input, so later stops stay `unknown`.
+fn batch_outcome(steps: &[Value], stopped: bool) -> &'static str {
+    fn step_outcome(step: &Value) -> Option<&str> {
+        step.get("outcome").and_then(Value::as_str)
+    }
+    if stopped && steps.len() == 1 && step_outcome(&steps[0]) == Some("didnt") {
+        "didnt"
+    } else if stopped
+        || steps
+            .iter()
+            .any(|step| step_outcome(step) == Some("unknown"))
+    {
+        "unknown"
+    } else {
+        "worked"
+    }
 }
 
 fn action_may_use_physical_input(action: &Value) -> bool {
@@ -1217,7 +1307,7 @@ fn act_on_ref(
     // is still the observed instance after that resolution.
     live_ref_target(&element, record.instance)?;
     #[cfg(windows)]
-    input::admit_target(element.hwnd)?;
+    input::admit_target(element.hwnd, record.instance)?;
     match parsed.action.as_str() {
         "press" | "click" => match windows_bridge::uia::press(
             element.hwnd,
@@ -1304,33 +1394,11 @@ fn coordinate_fallback(
 ) -> Result<Value, ProtocolError> {
     input::policy_allows_raw_input(parsed)?;
     with_physical_input(|| {
-        let (window, target) = live_ref_target(element, instance)?;
-        let start = (
-            (target.bounds.x + target.bounds.width / 2.0).round(),
-            (target.bounds.y + target.bounds.height / 2.0).round(),
-        );
-        let (mut executable, points) =
-            resolved_executable(parsed, target.bounds, (1.0, 1.0), start, true)?;
-        let validate = || -> Result<(), ProtocolError> {
-            let (window, target) = live_ref_target(element, instance)?;
-            windows_bridge::guard::validate_path(window, Some(target.bounds), &points, |x, y| {
-                window::ensure_point_owned(element.hwnd, &json!({"x":x,"y":y}))?;
-                windows_bridge::uia::occlusion_ok(
-                    element.hwnd,
-                    instance,
-                    &element.runtime_id,
-                    &element.automation_id,
-                    x,
-                    y,
-                )
-            })
-        };
-        windows_bridge::guard::deliver_path(
-            window,
-            Some(target.bounds),
-            &points,
+        coordinate_fallback_with(
+            parsed,
+            || live_ref_target(element, instance),
             |x, y| {
-                window::ensure_point_owned(element.hwnd, &json!({"x":x,"y":y}))?;
+                window::ensure_point_owned(element.hwnd, instance, &json!({"x":x,"y":y}))?;
                 windows_bridge::uia::occlusion_ok(
                     element.hwnd,
                     instance,
@@ -1341,26 +1409,62 @@ fn coordinate_fallback(
                 )
             },
             || {
-                validate()?; // Re-resolve immediately before any mutation.
                 #[cfg(windows)]
-                input::admit_target(element.hwnd)?;
-                if matches!(parsed.action.as_str(), "setText" | "typeText" | "keypress") {
-                    windows_bridge::uia::focus_for_input(
-                        element.hwnd,
-                        instance,
-                        &element.runtime_id,
-                        &element.automation_id,
-                        parsed.action != "keypress",
-                    )?;
-                    executable["resolvedPoint"] = Value::Null;
-                    return windows_bridge::guard::observe_after_delivery(|| {
-                        validate()?; // Focus may have changed layout or ownership.
-                        input::with_target(element.hwnd, || input::act(&executable))
-                    });
-                }
-                input::with_target(element.hwnd, || input::act(&executable))
+                input::admit_target(element.hwnd, instance)?;
+                Ok(())
             },
+            |for_text| {
+                windows_bridge::uia::focus_for_input(
+                    element.hwnd,
+                    instance,
+                    &element.runtime_id,
+                    &element.automation_id,
+                    for_text,
+                )
+            },
+            |executable| input::with_target(element.hwnd, instance, || input::act(executable)),
         )
+    })
+}
+
+/// Drive the live-target coordinate/keyboard fallback sequence with injected guard seams so
+/// hit-test replacement, post-focus uncertainty, and `resolvedPoint` clearing are testable.
+fn coordinate_fallback_with(
+    parsed: &input::ParsedActRequest,
+    mut resolve_target: impl FnMut() -> Result<
+        (
+            windows_bridge::guard::Bounds,
+            windows_bridge::guard::LiveTarget,
+        ),
+        ProtocolError,
+    >,
+    hit_test: impl Fn(f64, f64) -> Result<bool, ProtocolError>,
+    admit: impl FnOnce() -> Result<(), ProtocolError>,
+    focus: impl FnOnce(bool) -> Result<(), ProtocolError>,
+    deliver: impl FnOnce(&Value) -> Result<Value, ProtocolError>,
+) -> Result<Value, ProtocolError> {
+    let (window, target) = resolve_target()?;
+    let start = (
+        (target.bounds.x + target.bounds.width / 2.0).round(),
+        (target.bounds.y + target.bounds.height / 2.0).round(),
+    );
+    let (mut executable, points) =
+        resolved_executable(parsed, target.bounds, (1.0, 1.0), start, true)?;
+    let mut validate = || -> Result<(), ProtocolError> {
+        let (window, target) = resolve_target()?;
+        windows_bridge::guard::validate_path(window, Some(target.bounds), &points, &hit_test)
+    };
+    windows_bridge::guard::deliver_path(window, Some(target.bounds), &points, &hit_test, || {
+        validate()?; // Re-resolve immediately before any mutation.
+        admit()?;
+        if matches!(parsed.action.as_str(), "setText" | "typeText" | "keypress") {
+            focus(parsed.action != "keypress")?;
+            executable["resolvedPoint"] = Value::Null;
+            windows_bridge::guard::observe_after_delivery(validate)?; // Focus may have changed layout or ownership.
+            return deliver(&executable)
+                .map_err(|err| windows_bridge::guard::uncertain_if(true, err));
+        }
+        deliver(&executable)
     })
 }
 
@@ -1375,11 +1479,7 @@ fn live_ref_target(
     ),
     ProtocolError,
 > {
-    let window = window::ensure_instance(
-        element.hwnd,
-        instance,
-        windows_bridge::desktop::validated_bounds(element.hwnd, Some(instance.pid)),
-    )?;
+    let window = window::validated_instance_bounds(element.hwnd, instance)?;
     // The RuntimeId and AutomationId could match an element of a replacement window;
     // `snapshot` refuses one by rechecking the instance after its resolution.
     let snapshot = windows_bridge::uia::snapshot(
@@ -1478,6 +1578,17 @@ fn resolved_executable(
     Ok((executable, points))
 }
 
+fn read_text_error_from_uia(message: String) -> ProtocolError {
+    if message == "Secure text is unreadable" {
+        ProtocolError::new(
+            "Refers to a secure text field; refusing to read its value",
+            ErrorCode::SecureTextUnreadable,
+        )
+    } else {
+        stale_ref_from_uia(message)
+    }
+}
+
 fn stale_ref_from_uia(message: String) -> ProtocolError {
     if message == window::STALE_INSTANCE {
         window::unverified_instance(true)
@@ -1497,6 +1608,10 @@ fn snapshot_roots(pid: u64) -> Result<RootSnapshot, ProtocolError> {
             .map(|root| (root_identity(&root), root))
             .collect(),
         foreground_pid: window::foreground_pid(),
+        complete: value
+            .get("complete")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
 }
 
@@ -1517,7 +1632,7 @@ fn await_delta_snapshot(
     let mut after = snapshot_roots(pid)?;
     while Instant::now() < deadline {
         after = snapshot_roots(pid)?;
-        if root_signature(&after) != before_sig
+        if (before.complete && after.complete && root_signature(&after) != before_sig)
             || !window::root_events_since(event_cursor, pid).is_empty()
         {
             signaled = true;
@@ -1569,26 +1684,30 @@ fn combined_root_delta(
 
 fn root_delta(before: &RootSnapshot, after: &RootSnapshot, target_pid: u64) -> Vec<Value> {
     let mut delta = Vec::new();
-    for (key, root) in &after.roots {
-        if !before.roots.contains_key(key) {
-            delta.push(delta_item("appeared", root));
+    if before.complete {
+        for (key, root) in &after.roots {
+            if !before.roots.contains_key(key) {
+                delta.push(delta_item("appeared", root));
+            }
         }
     }
-    for (key, root) in &before.roots {
-        if !after.roots.contains_key(key) {
-            delta.push(delta_item("closed", root));
+    if after.complete {
+        for (key, root) in &before.roots {
+            if !after.roots.contains_key(key) {
+                delta.push(delta_item("closed", root));
+            }
         }
     }
     for (key, root) in &after.roots {
-        if root.get("isFocused").and_then(Value::as_bool) == Some(true)
-            && before
-                .roots
-                .get(key)
-                .and_then(|r| r.get("isFocused"))
-                .and_then(Value::as_bool)
-                != Some(true)
-        {
-            delta.push(delta_item("focused", root));
+        if root.get("isFocused").and_then(Value::as_bool) == Some(true) {
+            let was_focused = match before.roots.get(key) {
+                Some(prev) => prev.get("isFocused").and_then(Value::as_bool) == Some(true),
+                // Omitted from a partial before-snapshot might already have been focused.
+                None => !before.complete,
+            };
+            if !was_focused {
+                delta.push(delta_item("focused", root));
+            }
         }
     }
     if before.foreground_pid != after.foreground_pid && after.foreground_pid != Some(target_pid) {
@@ -1757,7 +1876,7 @@ fn handle_read_text_with<Root>(
         acquire_root,
         |root| read_in_root(root, &element),
     )
-    .map_err(|error| owned_walk_error(error, "Read", stale_ref_from_uia))?;
+    .map_err(|error| owned_walk_error(error, "Read", read_text_error_from_uia))?;
     let characters = text.chars().collect::<Vec<_>>();
     let end = offset.saturating_add(limit).min(characters.len());
     let slice = if offset >= characters.len() {
@@ -1815,7 +1934,7 @@ fn handle_wait_for_with<Root>(
     mut next_poll: impl FnMut() -> bool,
     mut owner: impl FnMut(isize) -> Option<WindowInstance>,
     mut acquire_root: impl FnMut(isize) -> Result<Root, String>,
-    mut root_elements: impl FnMut(Root) -> Result<Vec<Value>, String>,
+    mut root_elements: impl FnMut(Root) -> Result<windows_bridge::uia::UiaExtraction, String>,
 ) -> Result<Value, ProtocolError> {
     let root = AdmittedRoot::parse(args)?;
     let text = args
@@ -1861,8 +1980,11 @@ fn handle_wait_for_with<Root>(
         (instance, scope_runtime_id)
     };
     let mut node_count = 0;
+    let mut walked = false;
+    let mut last_undecided = false;
     while next_poll() {
-        let elements = windows_bridge::uia::walk_owned_root(
+        walked = true;
+        let extraction = windows_bridge::uia::walk_owned_root(
             root.hwnd,
             instance,
             &mut owner,
@@ -1870,6 +1992,11 @@ fn handle_wait_for_with<Root>(
             &mut root_elements,
         )
         .map_err(|error| owned_walk_error(error, "Wait", internal))?;
+        let elements = extraction.elements;
+        let walk_complete = extraction.complete
+            && !elements
+                .iter()
+                .any(|element| element.get("truncated").and_then(Value::as_bool) == Some(true));
         node_count = elements.len();
         let parents: HashMap<String, String> = elements
             .iter()
@@ -1895,7 +2022,7 @@ fn handle_wait_for_with<Root>(
                     return false;
                 };
                 let mut within_scope = false;
-                for _ in 0..64 {
+                for _ in 0..=64 {
                     if &current == scope_key {
                         within_scope = true;
                         break;
@@ -1914,6 +2041,13 @@ fn handle_wait_for_with<Root>(
                 if !within_scope {
                     return false;
                 }
+            }
+            let is_secure = element
+                .get("isPassword")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            if is_secure && (text.is_some() || expected_value.is_some()) {
+                return false;
             }
             let candidate_text = ["value", "label", "name", "title"]
                 .iter()
@@ -1937,13 +2071,34 @@ fn handle_wait_for_with<Root>(
                     .map(|value| candidate_value == *value)
                     .unwrap_or(true)
         });
-        if found != gone {
-            return Ok(
-                json!({ "found": true, "gone": if gone { Some(true) } else { None::<bool> }, "nodeCount": node_count }),
-            );
+        if found {
+            if !gone {
+                return Ok(json!({ "found": true, "nodeCount": node_count }));
+            }
+            last_undecided = false;
+        } else if gone {
+            if walk_complete {
+                return Ok(json!({
+                    "found": true,
+                    "gone": true,
+                    "complete": true,
+                    "nodeCount": node_count,
+                }));
+            }
+            last_undecided = true;
         }
     }
-    Ok(json!({ "found": false, "timedOut": true, "nodeCount": node_count }))
+    if gone && (last_undecided || !walked) {
+        Ok(json!({
+            "found": false,
+            "timedOut": true,
+            "complete": false,
+            "incomplete": true,
+            "nodeCount": node_count,
+        }))
+    } else {
+        Ok(json!({ "found": false, "timedOut": true, "nodeCount": node_count }))
+    }
 }
 
 fn handle_open_browser_location(args: &Value) -> Result<Value, ProtocolError> {
@@ -1973,14 +2128,22 @@ fn handle_open_browser_location(args: &Value) -> Result<Value, ProtocolError> {
             .get("url")
             .and_then(Value::as_str)
             .ok_or_else(|| invalid("openBrowserLocation requires url"))?;
+        let root_ref = root.get("rootRef").and_then(Value::as_str);
+        let pid = root.get("pid").and_then(Value::as_u64).unwrap_or(0);
+        let instance = {
+            let state = helper_state()
+                .lock()
+                .map_err(|_| internal("helper state lock poisoned"))?;
+            AdmittedRoot { hwnd, pid }.admitted_instance(&state, None, root_ref)?
+        };
         with_physical_input(|| {
-            #[cfg(windows)]
-            windows_bridge::desktop::validated_bounds(
-                hwnd,
-                root.get("pid").and_then(Value::as_u64),
-            )?;
-            window::request_foreground(hwnd)?;
-            input::with_target(hwnd, || input::open_browser_location(url))
+            window::validated_instance_bounds(hwnd, instance)?;
+            let raised = window::request_foreground(hwnd, instance)?;
+            windows_bridge::guard::observe_capture(raised, || {
+                window::ensure_instance(hwnd, instance, Ok(()))
+            })?;
+            input::with_target(hwnd, instance, || input::open_browser_location(url))
+                .map_err(|err| windows_bridge::guard::uncertain_if(raised, err))
         })?;
         Ok(json!({ "opened": true }))
     } else {
@@ -2183,7 +2346,29 @@ mod tests {
                 .map(|root| (root_identity(&root), root))
                 .collect(),
             foreground_pid,
+            complete: true,
         }
+    }
+
+    #[test]
+    fn partial_root_snapshots_never_fabricate_appeared_or_closed_deltas() {
+        let one = root(1, 1, "Editor", true);
+        let two = root(2, 1, "Palette", true);
+        let mut partial_before = snap(vec![one.clone()], Some(1));
+        partial_before.complete = false;
+        let full_after = snap(vec![one.clone(), two.clone()], Some(1));
+        assert!(
+            root_delta(&partial_before, &full_after, 1).is_empty(),
+            "omission in partial before-snapshot must not report appeared or focused"
+        );
+
+        let full_before = snap(vec![one.clone(), two], Some(1));
+        let mut partial_after = snap(vec![one], Some(1));
+        partial_after.complete = false;
+        assert!(
+            root_delta(&full_before, &partial_after, 1).is_empty(),
+            "omission in partial after-snapshot must not report closed"
+        );
     }
 
     #[test]
@@ -2258,7 +2443,7 @@ mod tests {
     }
 
     #[test]
-    fn diagnostics_bind_guarded_helper_capability_to_protocol_6() {
+    fn diagnostics_bind_guarded_helper_capability_to_protocol_7() {
         let value =
             diagnostics_with_session(Ok(Some(windows_bridge::desktop::SessionDiagnostics {
                 session_id: 42,
@@ -2267,7 +2452,7 @@ mod tests {
                 integrity_level: 8192,
             })))
             .unwrap();
-        assert_eq!(value["protocolVersion"], 6);
+        assert_eq!(value["protocolVersion"], 7);
         assert_eq!(value["architectureVersion"], 1);
         assert_eq!(
             value["capabilities"],
@@ -2456,6 +2641,15 @@ mod tests {
     }
 
     #[test]
+    fn read_maps_live_secure_refusal_to_secure_text_unreadable() {
+        let (result, reads) = scripted_read(&[Some(7), Some(7), Some(7)], Ok(()), || {
+            Err("Secure text is unreadable".to_owned())
+        });
+        assert_eq!(result.unwrap_err().code, ErrorCode::SecureTextUnreadable);
+        assert_eq!(reads, 1);
+    }
+
+    #[test]
     fn read_refuses_a_replacement_root_before_reading_it() {
         // Owned at the pre-check, replaced by the time ElementFromHandle returned.
         let (result, reads) = scripted_read(&[Some(7), Some(8)], Ok(()), || {
@@ -2517,11 +2711,11 @@ mod tests {
     }
 
     #[test]
-    fn helper_refuses_protocol_5_clients_without_instance_bound_roots() {
-        // A v5 client neither carries instance-specific root refs nor expects them.
-        assert_eq!(PROTOCOL_VERSION, 6);
+    fn helper_refuses_protocol_6_clients_without_protected_outline_signal() {
+        // A v6 client lacks outline `isPassword` signaling and redaction.
+        assert_eq!(PROTOCOL_VERSION, 7);
         let response = handle_request(&Request {
-            protocol_version: 5,
+            protocol_version: 6,
             id: "old".to_owned(),
             cmd: "uiaReadText".to_owned(),
             args: json!({"lookId": "look_1", "elementRef": "same-ref"}),
@@ -2529,7 +2723,7 @@ mod tests {
         assert!(!response.ok);
         let error = response.error.unwrap();
         assert_eq!(error.code, ErrorCode::InvalidRequest);
-        assert!(error.message.contains("protocol 5; expected 6"));
+        assert!(error.message.contains("protocol 6; expected 7"));
     }
 
     /// Deterministic stand-in for `RandomState`, keyed by an explicit seed.
@@ -2638,6 +2832,21 @@ mod tests {
         owners: &[Option<WindowInstance>],
         mut walk: impl FnMut() -> Result<Vec<Value>, String>,
     ) -> (Result<Value, ProtocolError>, usize) {
+        scripted_extraction_wait(state, args, owners, || {
+            Ok(windows_bridge::uia::UiaExtraction {
+                elements: walk()?,
+                complete: true,
+            })
+        })
+    }
+
+    /// Run one owner-bound wait with explicit completeness metadata and poll budget.
+    fn scripted_extraction_wait(
+        state: HelperState,
+        args: Value,
+        owners: &[Option<WindowInstance>],
+        mut walk: impl FnMut() -> Result<windows_bridge::uia::UiaExtraction, String>,
+    ) -> (Result<Value, ProtocolError>, usize) {
         let mut owners = owners.iter().copied();
         let mut walks = 0;
         let result = handle_wait_for_with(
@@ -2670,7 +2879,7 @@ mod tests {
                     &[Some(7), Some(7), Some(7), next_owner],
                     || {
                         Ok(if gone {
-                            vec![json!({"name": "Ready"})]
+                            vec![json!({"name": "Ready", "isPassword": false})]
                         } else {
                             vec![]
                         })
@@ -2697,7 +2906,7 @@ mod tests {
                         Ok(if gone {
                             vec![]
                         } else {
-                            vec![json!({"name": "Ready"})]
+                            vec![json!({"name": "Ready", "isPassword": false})]
                         })
                     };
                     for owners in [
@@ -2722,7 +2931,7 @@ mod tests {
 
     #[test]
     fn wait_without_a_look_requires_the_root_ref_bound_to_an_admitted_instance() {
-        let ready = || Ok(vec![json!({"name": "Ready"})]);
+        let ready = || Ok(vec![json!({"name": "Ready", "isPassword": false})]);
         let plain = |root_ref: &str| json!({"pid": 7, "windowId": 22, "rootRef": root_ref, "text": "Ready"});
         // Listed but never admitted, or admitted for another PID.
         for (saved, admitted) in [(None, false), (Some(owned_by(8)), true)] {
@@ -2802,10 +3011,10 @@ mod tests {
         let mut first = HelperState::new(10);
         let old = issued_root(&mut first, 21, 7, owned_by(7).token);
         let old_ref = old["rootRef"].as_str().unwrap().to_owned();
-        first.save_roots(None, vec![old], |_| Some(owned_by(7)));
+        first.save_roots(None, true, vec![old], |_| Some(owned_by(7)));
         let mut restarted = HelperState::new(10);
         let new = issued_root(&mut restarted, 21, 7, owned_by(7).token);
-        restarted.save_roots(None, vec![new.clone()], |_| Some(owned_by(7)));
+        restarted.save_roots(None, true, vec![new.clone()], |_| Some(owned_by(7)));
 
         assert_ne!(new["rootRef"].as_str().unwrap(), old_ref);
         assert!(first.root_instances.contains_key(&old_ref));
@@ -2833,7 +3042,7 @@ mod tests {
             .map(|root| root["rootRef"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>();
         let mut read = Vec::new();
-        state.save_roots(None, roots, |hwnd| {
+        state.save_roots(None, true, roots, |hwnd| {
             read.push(hwnd);
             // 22 changed owner and 24 was replaced after enumeration, 23 is
             // unreadable and 25 was listed without an admitted tag.
@@ -2871,7 +3080,7 @@ mod tests {
         let replacement = issued_root(&mut state, 21, 7, replaced.token);
         let new_ref = replacement["rootRef"].as_str().unwrap().to_owned();
         assert_ne!(new_ref, refs[0]);
-        state.save_roots(Some(7), vec![replacement], |_| Some(replaced));
+        state.save_roots(Some(7), true, vec![replacement], |_| Some(replaced));
         assert_eq!(
             bindings(&state),
             [
@@ -2892,8 +3101,25 @@ mod tests {
         assert_eq!(error.code, ErrorCode::RootStale);
         assert_eq!(error.message, window::STALE_INSTANCE);
 
+        // Partial rediscovery retains previously admitted unmentioned handles.
+        let untouched = issued_root(&mut state, 26, 7, owned_by(7).token);
+        let untouched_ref = untouched["rootRef"].as_str().unwrap().to_owned();
+        state.save_roots(Some(7), false, vec![untouched], |_| Some(owned_by(7)));
+        assert_eq!(
+            admitted
+                .admitted_instance(&state, None, Some(&new_ref))
+                .unwrap(),
+            replaced
+        );
+        assert!(state.root_instances.contains_key(&untouched_ref));
+        let untouched_replaced = issued_root(&mut state, 26, 7, replaced.token);
+        let untouched_replaced_ref = untouched_replaced["rootRef"].as_str().unwrap().to_owned();
+        state.save_roots(Some(7), false, vec![untouched_replaced], |_| Some(replaced));
+        assert!(!state.root_instances.contains_key(&untouched_ref));
+        assert!(state.root_instances.contains_key(&untouched_replaced_ref));
+
         // Full rediscovery drops every root no longer listed.
-        state.save_roots(None, vec![], |_| None);
+        state.save_roots(None, true, vec![], |_| None);
         assert!(state.roots.is_empty());
         assert!(state.root_instances.is_empty());
     }
@@ -2921,7 +3147,7 @@ mod tests {
                         Ok(if gone {
                             vec![]
                         } else {
-                            vec![json!({"name": "Ready"})]
+                            vec![json!({"name": "Ready", "isPassword": false})]
                         })
                     },
                 );
@@ -2943,7 +3169,7 @@ mod tests {
         let (result, walks) = scripted_wait(
             json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "text": "Ready"}),
             &[Some(7), Some(7), Some(7)],
-            || Ok(vec![json!({"name": "Ready"})]),
+            || Ok(vec![json!({"name": "Ready", "isPassword": false})]),
         );
         assert_eq!(result.unwrap()["found"], json!(true));
         assert_eq!(walks, 1);
@@ -2959,10 +3185,10 @@ mod tests {
     fn scoped_wait_matches_role_and_value_below_the_owned_scope() {
         let walk = || {
             Ok(vec![
-                json!({"runtimeId": [5], "parentRuntimeId": [1], "role": "group", "name": "Panel"}),
-                json!({"runtimeId": [6], "parentRuntimeId": [5], "role": "edit", "name": "Status", "value": " Done "}),
-                json!({"runtimeId": [9], "parentRuntimeId": [1], "role": "edit", "name": "Status", "value": "Done"}),
-                json!({"role": "edit", "name": "Status", "value": "Done"}),
+                json!({"runtimeId": [5], "parentRuntimeId": [1], "role": "group", "name": "Panel", "isPassword": false}),
+                json!({"runtimeId": [6], "parentRuntimeId": [5], "role": "edit", "name": "Status", "value": " Done ", "isPassword": false}),
+                json!({"runtimeId": [9], "parentRuntimeId": [1], "role": "edit", "name": "Status", "value": "Done", "isPassword": false}),
+                json!({"role": "edit", "name": "Status", "value": "Done", "isPassword": false}),
             ])
         };
         let args = json!({"pid": 7, "windowId": 22, "lookId": "look", "scopeRef": "same-ref", "text": "status", "role": "edit", "value": "done"});
@@ -3074,6 +3300,22 @@ mod tests {
         let scoped = scoped_outline_root(outline, "win:look-1:@e9");
         assert_eq!(scoped["ref"], "win:look-1:@e9");
         assert_eq!(scoped["children"][0]["ref"], "win:look-2:@e2");
+
+        // An empty scoped extraction must fail closed instead of inheriting root metadata.
+        let empty = json!({
+            "ref": "@w1",
+            "role": "window",
+            "title": "Notes",
+            "isPassword": false,
+            "truncated": true,
+            "children": []
+        });
+        let fallback = scoped_outline_root(empty, "win:look-1:@e9");
+        assert_eq!(fallback["ref"], "win:look-1:@e9");
+        assert_eq!(fallback["role"], "unknown");
+        assert_eq!(fallback["title"], PROTECTED_LABEL);
+        assert_eq!(fallback["isPassword"], json!(true));
+        assert_eq!(fallback["truncated"], json!(true));
     }
 
     #[test]
@@ -3106,5 +3348,668 @@ mod tests {
         assert_eq!(delta.len(), 2);
         assert_eq!(delta[0]["change"], "appeared");
         assert_eq!(delta[1]["change"], "closed");
+    }
+
+    #[test]
+    fn outline_from_elements_propagates_and_redacts_password_edits() {
+        let root = json!({
+            "windowId": 22,
+            "role": "window",
+            "title": "Sign in",
+            "isFocused": true
+        });
+        let elements = vec![
+            json!({
+                "ref": "@e1",
+                "role": "edit",
+                "label": "Master password",
+                "automationId": "pwd-box",
+                "runtimeId": [1, 1],
+                "parentRuntimeId": [],
+                "className": "PasswordBox",
+                "value": "s3cr3t",
+                "isPassword": true,
+                "bounds": { "x": 10, "y": 20, "width": 120, "height": 24 },
+                "capabilities": {
+                    "isEnabled": true,
+                    "isOffscreen": false,
+                    "isKeyboardFocusable": true,
+                    "canSetValue": true
+                }
+            }),
+            json!({
+                "ref": "@e2",
+                "role": "edit",
+                "label": "Username",
+                "automationId": "user-box",
+                "runtimeId": [1, 2],
+                "parentRuntimeId": [],
+                "className": "TextBox",
+                "value": "alice",
+                "isPassword": false,
+                "bounds": { "x": 10, "y": 50, "width": 120, "height": 24 },
+                "capabilities": {
+                    "isEnabled": true,
+                    "isOffscreen": false,
+                    "isKeyboardFocusable": true,
+                    "canSetValue": true
+                }
+            }),
+            json!({
+                "ref": "@e3",
+                "role": "edit",
+                "label": "Unclassified secret",
+                "automationId": "missing-flag",
+                "runtimeId": [1, 3],
+                "parentRuntimeId": [],
+                "className": "Edit",
+                "value": "hidden",
+                "bounds": { "x": 10, "y": 80, "width": 120, "height": 24 },
+                "capabilities": {
+                    "isEnabled": true,
+                    "isOffscreen": false,
+                    "isKeyboardFocusable": true,
+                    "canSetValue": true
+                }
+            }),
+            json!({
+                "ref": "@e4",
+                "role": "unknown",
+                "label": "Custom widget",
+                "automationId": "custom-pin",
+                "runtimeId": [1, 4],
+                "parentRuntimeId": [],
+                "className": "CustomPin",
+                "value": "9876",
+                "isPassword": false,
+                "bounds": { "x": 10, "y": 110, "width": 120, "height": 24 },
+                "capabilities": {
+                    "isEnabled": true,
+                    "isOffscreen": false,
+                    "isKeyboardFocusable": true,
+                    "canSetValue": true
+                }
+            }),
+        ];
+        let (outline, records) = outline_from_elements(
+            "@w1", "look-1", "window", &root, &elements, true, 0.0, 0.0, 800.0, 600.0, 800.0, 600.0,
+        )
+        .expect("outline_from_elements must succeed");
+
+        assert_eq!(outline["isPassword"], json!(false));
+        let children = outline["children"].as_array().expect("outline children");
+        assert_eq!(children.len(), 4);
+        let custom = &children[3];
+        assert_eq!(custom["role"], json!("unknown"));
+        assert_eq!(custom["isPassword"], json!(true));
+        assert_eq!(custom["title"], json!("[protected]"));
+        assert_eq!(custom["value"], json!(""));
+        let custom_record = records.get("win:look-1:@e4").expect("custom record");
+        assert!(custom_record.is_secure);
+        let mut state = HelperState::new(1);
+        let mut look = look_with_element(1.0);
+        look.pid = 7;
+        look.hwnd = 22;
+        look.instance = owned_by(7);
+        look.elements = records.clone();
+        state.insert_look("look-1".to_owned(), look);
+        let denied = handle_read_text_with(
+            &json!({ "lookId": "look-1", "elementRef": "win:look-1:@e4", "pid": 7, "windowId": 22 }),
+            &Mutex::new(state),
+            |_| Some(owned_by(7)),
+            |_, _| Ok(()),
+            |_| Ok(()),
+            |_, _| panic!("custom unknown element must be refused before reading text"),
+        )
+        .expect_err("unknown role must refuse read_text");
+        assert_eq!(denied.code, ErrorCode::SecureTextUnreadable);
+
+        // Password edit is flagged and redacted on every text-bearing field.
+        let pwd = &children[0];
+        assert_eq!(pwd["role"], json!("edit"));
+        assert_eq!(pwd["isPassword"], json!(true));
+        assert_eq!(pwd["isTextInput"], json!(true));
+        assert_eq!(pwd["title"], json!("[protected]"));
+        assert_eq!(pwd["description"], json!(""));
+        assert_eq!(pwd["identifier"], json!(""));
+        assert_eq!(pwd["value"], json!(""));
+        assert_eq!(pwd["text"], json!([]));
+        let pwd_record = records.get("win:look-1:@e1").expect("pwd record");
+        assert!(pwd_record.is_secure);
+        assert_eq!(pwd_record.automation_id, "pwd-box");
+
+        // Non-password edit stays readable and addressable.
+        let user = &children[1];
+        assert_eq!(user["role"], json!("edit"));
+        assert_eq!(user["isPassword"], json!(false));
+        assert_eq!(user["isTextInput"], json!(true));
+        assert_eq!(user["title"], json!("Username"));
+        assert_eq!(user["description"], json!("TextBox"));
+        assert_eq!(user["identifier"], json!("user-box"));
+        assert_eq!(user["value"], json!("alice"));
+        assert_eq!(user["text"][0]["string"], json!("alice"));
+        assert!(
+            !records
+                .get("win:look-1:@e2")
+                .expect("user record")
+                .is_secure
+        );
+
+        // Missing `isPassword` fails closed as protected.
+        let unclassified = &children[2];
+        assert_eq!(unclassified["isPassword"], json!(true));
+        assert_eq!(unclassified["title"], json!("[protected]"));
+        assert_eq!(unclassified["description"], json!(""));
+        assert_eq!(unclassified["identifier"], json!(""));
+        assert_eq!(unclassified["value"], json!(""));
+        assert_eq!(unclassified["text"], json!([]));
+        assert!(
+            records
+                .get("win:look-1:@e3")
+                .expect("unclassified record")
+                .is_secure
+        );
+    }
+
+    #[test]
+    fn wait_for_ignores_password_label_and_value() {
+        fn protected_only() -> Result<Vec<Value>, String> {
+            Ok(vec![
+                json!({"runtimeId": [5], "parentRuntimeId": [1], "role": "edit", "label": "Master password", "value": "s3cr3t", "isPassword": true}),
+                json!({"runtimeId": [6], "parentRuntimeId": [1], "role": "edit", "label": "Unclassified", "value": "hidden"}),
+            ])
+        }
+        fn mixed() -> Result<Vec<Value>, String> {
+            let mut items = protected_only()?;
+            items.push(json!({"runtimeId": [7], "parentRuntimeId": [1], "role": "edit", "label": "Username", "value": "alice", "isPassword": false}));
+            Ok(items)
+        }
+        for (args, walk_fn) in [
+            (
+                json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "text": "master password"}),
+                mixed as fn() -> Result<Vec<Value>, String>,
+            ),
+            (
+                json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "value": "s3cr3t"}),
+                mixed as fn() -> Result<Vec<Value>, String>,
+            ),
+            (
+                json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "text": "unclassified"}),
+                mixed as fn() -> Result<Vec<Value>, String>,
+            ),
+            (
+                json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "value": "hidden"}),
+                mixed as fn() -> Result<Vec<Value>, String>,
+            ),
+            (
+                json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "text": ""}),
+                protected_only as fn() -> Result<Vec<Value>, String>,
+            ),
+            (
+                json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "value": ""}),
+                protected_only as fn() -> Result<Vec<Value>, String>,
+            ),
+        ] {
+            let mut polled = false;
+            let result = handle_wait_for_with(
+                &args,
+                &Mutex::new(wait_state(Some(owned_by(7)))),
+                || !std::mem::replace(&mut polled, true),
+                |_| Some(owned_by(7)),
+                |_| Ok(()),
+                |()| {
+                    Ok(windows_bridge::uia::UiaExtraction {
+                        elements: walk_fn()?,
+                        complete: true,
+                    })
+                },
+            )
+            .unwrap();
+            assert_eq!(result["found"], json!(false), "unexpected match for {args}");
+            assert_eq!(result["timedOut"], json!(true));
+        }
+
+        let (public_val, _) = scripted_wait(
+            json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "text": "username", "role": "edit", "value": "alice"}),
+            &[Some(7), Some(7), Some(7)],
+            mixed,
+        );
+        assert_eq!(public_val.unwrap()["found"], json!(true));
+    }
+
+    #[test]
+    fn coordinate_fallback_refuses_replacement_after_occlusion_hit_test_and_preserves_focus_uncertainty(
+    ) {
+        let window = windows_bridge::guard::Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 200.0,
+        };
+        let target_bounds = windows_bridge::guard::Bounds {
+            x: 20.0,
+            y: 20.0,
+            width: 80.0,
+            height: 40.0,
+        };
+        let live = || {
+            Ok((
+                window,
+                windows_bridge::guard::LiveTarget {
+                    runtime_id: vec![9],
+                    bounds: target_bounds,
+                },
+            ))
+        };
+
+        // 1) Ref click/press/scroll/drag: replacement detected by final hit test refuses without delivery.
+        for (action, params) in [
+            ("click", json!({})),
+            ("press", json!({})),
+            ("scroll", json!({"scrollY": 1})),
+            ("drag", json!({"path": [{"x": 0.5, "y": 0.5}]})),
+        ] {
+            let parsed = input::parse_act_request(&json!({
+                "lookId": "look",
+                "action": action,
+                "policy": "foreground",
+                "target": {"ref": "@e1"},
+                "params": params,
+            }))
+            .unwrap();
+            let hits = Cell::new(0);
+            let delivered = Cell::new(false);
+            let err = coordinate_fallback_with(
+                &parsed,
+                live,
+                |_, _| {
+                    hits.set(hits.get() + 1);
+                    if hits.get() >= 2 {
+                        Err(window::unverified_instance(true))
+                    } else {
+                        Ok(true)
+                    }
+                },
+                || Ok(()),
+                |_| Ok(()),
+                |_| {
+                    delivered.set(true);
+                    Ok(json!({"outcome": "unknown"}))
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::RootStale, "{action}");
+            assert!(!err.outcome_uncertain(), "{action}");
+            assert!(!delivered.get(), "{action} must not post after replacement");
+        }
+
+        // 2) Ref typeText/keypress/setText: replacement after focus_for_input preserves uncertainty and clears resolvedPoint.
+        for (action, params, expected_for_text) in [
+            ("typeText", json!({"text": "hi"}), true),
+            ("setText", json!({"text": "hi"}), true),
+            ("keypress", json!({"keys": ["enter"]}), false),
+        ] {
+            let parsed = input::parse_act_request(&json!({
+                "lookId": "look",
+                "action": action,
+                "policy": "foreground",
+                "target": {"ref": "@e1"},
+                "params": params,
+            }))
+            .unwrap();
+            let hits = Cell::new(0);
+            let focused = Cell::new(None);
+            let delivered = Cell::new(false);
+            let err = coordinate_fallback_with(
+                &parsed,
+                live,
+                |_, _| {
+                    hits.set(hits.get() + 1);
+                    if hits.get() >= 3 {
+                        Err(window::unverified_instance(true))
+                    } else {
+                        Ok(true)
+                    }
+                },
+                || Ok(()),
+                |for_text| {
+                    focused.set(Some(for_text));
+                    Ok(())
+                },
+                |_| {
+                    delivered.set(true);
+                    Ok(json!({"outcome": "unknown"}))
+                },
+            )
+            .unwrap_err();
+            assert_eq!(focused.get(), Some(expected_for_text));
+            assert_eq!(err.code, ErrorCode::RootStale, "{action}");
+            assert!(
+                err.outcome_uncertain(),
+                "{action} post-focus replacement must preserve uncertainty"
+            );
+            assert!(!delivered.get());
+        }
+
+        // 3) Valid keyboard fallback clears resolvedPoint before calling deliver.
+        let parsed = input::parse_act_request(&json!({
+            "lookId": "look",
+            "action": "setText",
+            "policy": "foreground",
+            "target": {"ref": "@e1"},
+            "params": {"text": "ok"},
+        }))
+        .unwrap();
+        let delivered = coordinate_fallback_with(
+            &parsed,
+            live,
+            |_, _| Ok(true),
+            || Ok(()),
+            |_| Ok(()),
+            |exec| {
+                assert!(exec["resolvedPoint"].is_null());
+                Ok(json!({"outcome": "unknown"}))
+            },
+        )
+        .unwrap();
+        assert_eq!(delivered["outcome"], "unknown");
+    }
+
+    #[test]
+    fn point_delivery_refuses_replacement_after_ownership_check_without_posting() {
+        let window = windows_bridge::guard::Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 200.0,
+        };
+        for points in [vec![(50.0, 50.0)], vec![(50.0, 50.0), (80.0, 90.0)]] {
+            let calls = Cell::new(0);
+            let mutated = Cell::new(false);
+            let err = windows_bridge::guard::deliver_path(
+                window,
+                None,
+                &points,
+                |_, _| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() == points.len() {
+                        Err(window::unverified_instance(true))
+                    } else {
+                        Ok(true)
+                    }
+                },
+                || {
+                    mutated.set(true);
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::RootStale);
+            assert!(!err.outcome_uncertain());
+            assert!(!mutated.get());
+        }
+    }
+
+    #[test]
+    fn batch_outcome_preserves_unknown_after_first_step() {
+        assert_eq!(batch_outcome(&[json!({"outcome": "didnt"})], true), "didnt");
+        assert_eq!(
+            batch_outcome(
+                &[json!({"outcome": "worked"}), json!({"outcome": "didnt"})],
+                true
+            ),
+            "unknown"
+        );
+        assert_eq!(
+            batch_outcome(
+                &[json!({"outcome": "worked"}), json!({"outcome": "unknown"})],
+                false
+            ),
+            "unknown"
+        );
+        assert_eq!(
+            batch_outcome(&[json!({"outcome": "worked"})], false),
+            "worked"
+        );
+    }
+
+    #[test]
+    fn wait_for_never_confirms_gone_from_incomplete_or_truncated_walks() {
+        use windows_bridge::uia::UiaExtraction;
+        let gone_args =
+            json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "text": "Target", "gone": true});
+
+        // Depth-13 / over-budget truncated walk (`complete: false` + truncated element): must NOT return gone: true.
+        let depth_13_elements: Vec<Value> = (0..13)
+            .map(|depth| {
+                json!({
+                    "runtimeId": [depth + 1],
+                    "parentRuntimeId": if depth == 0 { vec![] } else { vec![depth] },
+                    "name": format!("Node {depth}"),
+                    "isPassword": false,
+                    "truncated": depth == 0,
+                })
+            })
+            .collect();
+        for extraction in [
+            UiaExtraction {
+                elements: depth_13_elements.clone(),
+                complete: false,
+            },
+            UiaExtraction {
+                elements: vec![json!({"name": "Other", "truncated": true})],
+                complete: true,
+            },
+            UiaExtraction {
+                elements: vec![],
+                complete: false,
+            },
+        ] {
+            let expected_count = extraction.elements.len();
+            let mut polls = 0;
+            let mut owners = [Some(owned_by(7)); 6].into_iter();
+            let result = handle_wait_for_with(
+                &gone_args,
+                &Mutex::new(wait_state(Some(owned_by(7)))),
+                || {
+                    polls += 1;
+                    polls <= 2
+                },
+                |_| owners.next().unwrap(),
+                |_| Ok(()),
+                |()| Ok(extraction.clone()),
+            )
+            .unwrap();
+            assert_eq!(result["found"], json!(false));
+            assert!(result.get("gone").is_none());
+            assert_eq!(result["timedOut"], json!(true));
+            assert_eq!(result["complete"], json!(false));
+            assert_eq!(result["incomplete"], json!(true));
+            assert_eq!(result["nodeCount"], json!(expected_count));
+        }
+
+        // Complete walk with no match confirms gone: true and complete: true.
+        let (complete_gone, walks) = scripted_extraction_wait(
+            wait_state(Some(owned_by(7))),
+            gone_args.clone(),
+            &[Some(owned_by(7)); 3],
+            || {
+                Ok(UiaExtraction {
+                    elements: vec![json!({"name": "Other", "isPassword": false})],
+                    complete: true,
+                })
+            },
+        );
+        let complete_gone = complete_gone.unwrap();
+        assert_eq!(complete_gone["found"], json!(true));
+        assert_eq!(complete_gone["gone"], json!(true));
+        assert_eq!(complete_gone["complete"], json!(true));
+        assert_eq!(walks, 1);
+
+        // Poll 1 incomplete -> poll 2 complete absent: recovers and confirms gone: true.
+        let mut attempt = 0;
+        let mut owners = [Some(owned_by(7)); 6].into_iter();
+        let recovered = handle_wait_for_with(
+            &gone_args,
+            &Mutex::new(wait_state(Some(owned_by(7)))),
+            || true,
+            |_| owners.next().unwrap(),
+            |_| Ok(()),
+            |()| {
+                attempt += 1;
+                Ok(if attempt == 1 {
+                    UiaExtraction {
+                        elements: vec![],
+                        complete: false,
+                    }
+                } else {
+                    UiaExtraction {
+                        elements: vec![json!({"name": "Other", "isPassword": false})],
+                        complete: true,
+                    }
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(recovered["gone"], json!(true));
+        assert_eq!(recovered["complete"], json!(true));
+
+        // Presence wait (`gone: false`) still succeeds when the condition matches in an incomplete walk.
+        let present_args = json!({"pid": 7, "windowId": 22, "rootRef": "@w22", "text": "Node 12"});
+        let (present, _) = scripted_extraction_wait(
+            wait_state(Some(owned_by(7))),
+            present_args,
+            &[Some(owned_by(7)); 3],
+            || {
+                Ok(UiaExtraction {
+                    elements: depth_13_elements.clone(),
+                    complete: false,
+                })
+            },
+        );
+        assert_eq!(present.unwrap()["found"], json!(true));
+
+        // Condition still present on timeout does not claim `incomplete`.
+        let mut polls = 0;
+        let mut owners = [Some(owned_by(7)); 3].into_iter();
+        let still_there = handle_wait_for_with(
+            &gone_args,
+            &Mutex::new(wait_state(Some(owned_by(7)))),
+            || {
+                polls += 1;
+                polls == 1
+            },
+            |_| owners.next().unwrap(),
+            |_| Ok(()),
+            |()| {
+                Ok(UiaExtraction {
+                    elements: vec![json!({"name": "Target", "isPassword": false})],
+                    complete: true,
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(still_there["found"], json!(false));
+        assert_eq!(still_there["timedOut"], json!(true));
+        assert!(still_there.get("incomplete").is_none());
+
+        // Zero-poll timeout on gone fails closed as incomplete without touching UIA.
+        let mut polls = 0;
+        let touched = std::cell::Cell::new(false);
+        let check_owner = |_: isize| {
+            touched.set(true);
+            Some(owned_by(7))
+        };
+        let acquire = |_: isize| -> Result<(), String> {
+            touched.set(true);
+            Ok(())
+        };
+        let walk = |()| -> Result<UiaExtraction, String> {
+            touched.set(true);
+            Ok(UiaExtraction {
+                elements: vec![json!({"name": "Target"})],
+                complete: true,
+            })
+        };
+        let zero_poll = handle_wait_for_with(
+            &gone_args,
+            &Mutex::new(wait_state(Some(owned_by(7)))),
+            || {
+                polls += 1;
+                false
+            },
+            check_owner,
+            acquire,
+            walk,
+        )
+        .unwrap();
+        assert_eq!(polls, 1);
+        assert!(!touched.get());
+        assert_eq!(zero_poll["found"], json!(false));
+        assert_eq!(zero_poll["complete"], json!(false));
+        assert_eq!(zero_poll["incomplete"], json!(true));
+        // Exercise the shared closures so coverage measures zero uninvoked branches.
+        assert!(check_owner(22).is_some());
+        assert!(acquire(22).is_ok());
+        assert!(walk(()).unwrap().complete);
+        assert!(touched.get());
+    }
+
+    #[test]
+    fn incomplete_outline_preserves_truncation_even_when_empty() {
+        let (outline, _) = outline_from_elements(
+            "@w1",
+            "look_1",
+            "window",
+            &json!({"windowId": 1, "title": "Win"}),
+            &[],
+            false,
+            0.0,
+            0.0,
+            100.0,
+            100.0,
+            100.0,
+            100.0,
+        )
+        .unwrap();
+        assert_eq!(outline["truncated"], json!(true));
+        let scoped = scoped_outline_root(outline, "win:look_0:@e1");
+        assert_eq!(scoped["ref"], json!("win:look_0:@e1"));
+        assert_eq!(scoped["truncated"], json!(true));
+
+        // Unreadable/null bounds produce null rect instead of inventing an origin, and non-empty
+        // scoped outlines propagate outer `truncated: true` even if `roots[0]` omitted it.
+        let (populated, _) = outline_from_elements(
+            "@w1",
+            "look_1",
+            "window",
+            &json!({"windowId": 1, "title": "Win"}),
+            &[json!({
+                "ref": "@e1",
+                "role": "group",
+                "label": "Unread",
+                "runtimeId": [1],
+                "parentRuntimeId": [],
+                "bounds": Value::Null,
+            })],
+            false,
+            0.0,
+            0.0,
+            100.0,
+            100.0,
+            100.0,
+            100.0,
+        )
+        .unwrap();
+        assert!(populated["children"][0]["rect"].is_null());
+        assert!(populated["children"][0]["text"][0].get("rect").is_none());
+        let mut without_child_flag = populated;
+        without_child_flag["children"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("truncated");
+        let scoped_nonempty = scoped_outline_root(without_child_flag, "win:look_0:@e1");
+        assert_eq!(scoped_nonempty["ref"], json!("win:look_0:@e1"));
+        assert_eq!(scoped_nonempty["truncated"], json!(true));
     }
 }

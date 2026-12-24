@@ -14,7 +14,7 @@ export const REQUIRED_PLATFORM_INVARIANTS: readonly [
 ];
 
 /** Required protocol version spoken by the Windows native helper. */
-export const WINDOWS_HELPER_PROTOCOL_VERSION: 6;
+export const WINDOWS_HELPER_PROTOCOL_VERSION: 7;
 /** Capability confirming fail-closed target validation before input or UIA reads. */
 export const WINDOWS_LIVE_TARGET_CAPABILITY: "fail-closed-live-target-v1";
 /** Capability confirming interactive WinSta0/Default session diagnostics. */
@@ -57,6 +57,16 @@ export interface WslContractFsOps {
 	realpath?: (target: string) => Promise<string>;
 }
 
+/** Injectible process and filesystem seams for checking WSL2 Windows cross-compilation prerequisites. */
+export interface WslBuildPrereqOps {
+	access?: (target: string, mode?: number) => Promise<void>;
+	execFile?: (
+		command: string,
+		args: string[],
+		options?: { env?: Record<string, string | undefined> },
+	) => Promise<{ stdout: string; stderr: string }>;
+}
+
 /** Fixed developer-authored contract error safe to display without leaking host paths or data. */
 export class WslHelperContractError extends Error {
 	constructor(message: string);
@@ -83,7 +93,7 @@ export function userWslConfigPath(env: Record<string, string | undefined>): stri
 export function readUserWslHostConfig(env: Record<string, string | undefined>): WslHostDescriptor | undefined;
 /** Validate a pinned `wsl_host` descriptor without touching the filesystem. */
 export function validateWslHostDescriptor(raw: unknown): WslHostDescriptor;
-/** Validate runtime WSL host opt-in fields from env overrides. */
+/** Validate runtime WSL host opt-in fields from environment overrides. */
 export function validateWslHostConfig(
 	env: Record<string, string | undefined>,
 	helper: unknown,
@@ -91,6 +101,11 @@ export function validateWslHostConfig(
 	lock: unknown,
 	isWslFn: () => boolean,
 ): { path: string; sha256: string; lock: string };
+/** Verify WSL2 Windows cross-compilation prerequisites (`x86_64-w64-mingw32-gcc`, `cargo`, and `x86_64-pc-windows-gnu`) and resolve `cargo`. */
+export function verifyWslHostBuildPrerequisites(options: {
+	env?: Record<string, string | undefined>;
+	ops?: WslBuildPrereqOps;
+}): Promise<{ cargoCommand: string; cargoEnv?: Record<string, string | undefined> }>;
 /** Verify a Windows helper executable without following symlinks and return its lowercase SHA-256 digest. */
 export function verifyWslHelperExecutable(
 	filePath: string,

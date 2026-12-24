@@ -77,13 +77,13 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
  if (r.cmd === 'exit') return process.exit(0);
  if (r.cmd === 'invalid') return process.stdout.write('not-json\\n');
  if (r.cmd === 'invalidUtf8') return process.stdout.write(Buffer.concat([
-  Buffer.from(JSON.stringify({ protocolVersion: 6, id: r.id, ok: true, result: '' }).slice(0, -2)),
+  Buffer.from(JSON.stringify({ protocolVersion: 7, id: r.id, ok: true, result: '' }).slice(0, -2)),
   Buffer.from([0xff]), Buffer.from('"}\\n'),
  ]));
  if (r.cmd === 'overflow') return process.stdout.write('x'.repeat(8 * 1024 * 1024 + 1));
  if (r.cmd === 'delay') await new Promise(resolve => setTimeout(resolve, 80));
- const reply = { protocolVersion: 6, id: r.id, ok: true, result: { pid: process.pid, cmd: r.cmd, args: r.args } };
- if (r.cmd === 'diagnostics') reply.result = { protocolVersion: 6, architectureVersion: 1, invariants: ['state-scoped-observations', 'bounded-observation-history', 'multi-root-forest', 'progressive-disclosure', 'atomic-physical-input', 'concurrent-requests', 'transactional-batching'], pid: process.pid, session_id: 1, window_station: 'WinSta0', input_desktop: 'Default', integrity_level: 8192, capabilities: ['fail-closed-live-target-v1', 'read-only-session-diagnostics-v1', 'effect-time-blocklist-v1'] };
+ const reply = { protocolVersion: 7, id: r.id, ok: true, result: { pid: process.pid, cmd: r.cmd, args: r.args } };
+ if (r.cmd === 'diagnostics') reply.result = { protocolVersion: 7, architectureVersion: 1, invariants: ['state-scoped-observations', 'bounded-observation-history', 'multi-root-forest', 'progressive-disclosure', 'atomic-physical-input', 'concurrent-requests', 'transactional-batching'], pid: process.pid, session_id: 1, window_station: 'WinSta0', input_desktop: 'Default', integrity_level: 8192, capabilities: ['fail-closed-live-target-v1', 'read-only-session-diagnostics-v1', 'effect-time-blocklist-v1'] };
  if (r.cmd === 'wrongId') reply.id = 'foreign';
  if (r.cmd === 'wrongVersion') reply.protocolVersion = 3;
  if (r.cmd === 'missingResult') delete reply.result;
@@ -199,11 +199,11 @@ for (const capabilities of [
 for (const [mode, replacement] of [
 	[
 		"error",
-		"if (r.cmd === 'diagnostics') { process.stdout.write(JSON.stringify({ protocolVersion: 6, id: r.id, ok: false, error: { code: 'refused', message: 'synthetic' } }) + '\\n'); return; }",
+		"if (r.cmd === 'diagnostics') { process.stdout.write(JSON.stringify({ protocolVersion: 7, id: r.id, ok: false, error: { code: 'refused', message: 'synthetic' } }) + '\\n'); return; }",
 	],
 	["hang", "if (r.cmd === 'diagnostics') return;"],
 	["exit", "if (r.cmd === 'diagnostics') return process.exit(0);"],
-	["protocol", "if (r.cmd === 'diagnostics') reply.result.protocolVersion = 5;"],
+	["protocol", "if (r.cmd === 'diagnostics') reply.result.protocolVersion = 6;"],
 	["architecture", "if (r.cmd === 'diagnostics') reply.result.architectureVersion = 0;"],
 ]) {
 	test(`WSL ${mode} probe refuses before mutation and closes`, async () => {
@@ -1129,10 +1129,12 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 });
 
 test("createWslWindowsBackend recycles clean-idle transports across shutdown while tainted ones stay closed", async () => {
-	const hangFocusSource = fixture.replace(
-		"if (r.cmd === 'hang') return;",
-		"if (r.cmd === 'hang' || r.cmd === 'focusWindow') return;",
-	);
+	const hangFocusSource = fixture
+		.replace("if (r.cmd === 'hang') return;", "if (r.cmd === 'hang' || r.cmd === 'focusWindow') return;")
+		.replace(
+			"if (r.cmd === 'wrongId') reply.id = 'foreign';",
+			"if (r.cmd === 'listRoots') reply.result = { roots: [], complete: true };\n if (r.cmd === 'wrongId') reply.id = 'foreign';",
+		);
 	await withClient(async (_client, config) => {
 		const backend = createWslWindowsBackend(config);
 		try {

@@ -66,8 +66,14 @@ async function findWindowsTempRoot() {
 }
 
 /**
+ * @typedef {import("../../src/platform/windows/helper.ts").WindowsSessionDiagnostics} BridgeDiagnostics
+ * @typedef {{ windowId?: number; isMinimized?: boolean }} BridgeRoot
+ * @typedef {{ ok?: boolean; result?: Record<string, unknown> }} BridgeReply
+ */
+
+/**
  * @param {string} bridgeExe Staged bridge executable.
- * @returns {Promise<{ interop: string; diagnostics: any } | undefined>} A usable interop socket.
+ * @returns {Promise<{ interop: string; diagnostics: BridgeDiagnostics } | undefined>} A usable interop socket.
  */
 async function resolveWorkingInterop(bridgeExe) {
 	const candidates = [
@@ -84,13 +90,17 @@ async function resolveWorkingInterop(bridgeExe) {
 				{ cmd: "diagnostics", args: {} },
 				{ ...process.env, WSL_INTEROP: sock },
 			);
+			const diag = /** @type {Partial<BridgeDiagnostics> | undefined} */ (res.result);
 			if (
 				res.ok &&
-				res.result?.session_id > 0 &&
-				res.result?.window_station === "WinSta0" &&
-				res.result?.input_desktop === "Default"
+				diag &&
+				typeof diag.session_id === "number" &&
+				diag.session_id > 0 &&
+				diag.window_station === "WinSta0" &&
+				diag.input_desktop === "Default" &&
+				Array.isArray(diag.capabilities)
 			) {
-				return { interop: sock, diagnostics: res.result };
+				return { interop: sock, diagnostics: /** @type {BridgeDiagnostics} */ (diag) };
 			}
 		} catch {
 			// Try next interop socket.
@@ -103,7 +113,7 @@ async function resolveWorkingInterop(bridgeExe) {
  * @param {string} bridgeExe Staged bridge executable.
  * @param {Record<string, unknown>} request Wire request.
  * @param {NodeJS.ProcessEnv} env Child environment.
- * @returns {Promise<any>} The parsed reply line.
+ * @returns {Promise<BridgeReply>} The parsed reply line.
  */
 function runBridgeOnce(bridgeExe, request, env) {
 	return new Promise((resolve, reject) => {
@@ -139,7 +149,7 @@ function runBridgeOnce(bridgeExe, request, env) {
 			clearTimeout(timer);
 			if (!out.includes("\n")) reject(new Error(`windows-bridge exited (${code}): ${err}`));
 		});
-		child.stdin.write(`${JSON.stringify({ protocolVersion: 6, id: "probe-1", ...request })}\n`);
+		child.stdin.write(`${JSON.stringify({ protocolVersion: 7, id: "probe-1", ...request })}\n`);
 	});
 }
 
@@ -161,8 +171,10 @@ const bridgeExe = path.join(winStageDir, "windows-bridge.exe");
 const fixtureExe = path.join(winStageDir, "wsl_windows_synthetic_app.exe");
 const lockDir = path.join(winStageDir, "shared-input-lease");
 /**
- * One tool-result record the stock-Pi extension logged; `details` is the tool's own untyped payload.
- * @typedef {Record<string, any>} SmokeRecord
+ * @typedef {{ windowTitle?: string; windowId: number; blocked?: boolean }} SmokeWindow
+ * @typedef {{ delivery?: string; performed?: { delivery?: string } }} SmokeStep
+ * @typedef {{ windows?: SmokeWindow[]; capture?: { width: number; height: number }; execution?: { outcome?: string; steps?: SmokeStep[] }; renderedOutline?: string }} SmokeDetails
+ * @typedef {{ tool?: string; isError?: boolean; text: string; images: number; details?: SmokeDetails }} SmokeRecord
  */
 /** @type {import("node:child_process").ChildProcess[]} */
 const owned = [];
@@ -336,10 +348,12 @@ try {
 				child.kill("SIGKILL");
 				throw new Error(`stock Pi (${phase}) exited with ${code}: ${piOut}`);
 			}
-			return (await fs.readFile(targetLog, "utf8"))
-				.trim()
-				.split("\n")
-				.map((line) => JSON.parse(line));
+			return /** @type {SmokeRecord[]} */ (
+				(await fs.readFile(targetLog, "utf8"))
+					.trim()
+					.split("\n")
+					.map((line) => JSON.parse(line))
+			);
 		};
 
 		const app = await launchSyntheticApp();
@@ -361,16 +375,20 @@ try {
 		);
 		const [findRec, visualRec, readRec, setPressRec, afterApplyRec, clickRec, afterClickRec] = mainRecords;
 		const foundWin = findRec.details?.windows?.find(
-			(/** @type {SmokeRecord} */ w) => w.windowTitle === "Pi WSL Windows Synthetic App",
+			(/** @type {SmokeWindow} */ w) => w.windowTitle === "Pi WSL Windows Synthetic App",
 		);
 		assert(foundWin && foundWin.windowId > 0, "Windows synthetic fixture must be discovered");
 		assert.equal(foundWin.blocked, false);
+		const visualCapture = visualRec.details?.capture;
 		assert(visualRec.images > 0, "visual observe_ui must return screenshot");
-		assert(visualRec.details?.capture?.width > 0 && visualRec.details?.capture?.height > 0);
+		assert(visualCapture && visualCapture.width > 0 && visualCapture.height > 0);
+		const visualOutline = visualRec.details?.renderedOutline ?? "";
+		assert.match(visualOutline, /text\/Static "Synthetic entry"/);
+		assert.doesNotMatch(visualOutline, /\[protected\]/);
 		assert.match(readRec.text, /Unread message complete synthetic label/);
 		pass(
 			"discovery, capture, and unread label",
-			`hwnd=${foundWin.windowId}, ${visualRec.details.capture.width}x${visualRec.details.capture.height}`,
+			`hwnd=${foundWin.windowId}, ${visualCapture.width}x${visualCapture.height}`,
 		);
 
 		assert.equal(setPressRec.details?.execution?.outcome, "worked");
@@ -397,9 +415,8 @@ try {
 				{ cmd: "listRoots", args: { pid: app.pid } },
 				{ ...process.env, WSL_INTEROP: interop },
 			);
-			if (
-				listed?.result?.roots?.some((/** @type {SmokeRecord} */ root) => root.windowId === app.hwnd && root.isMinimized)
-			) {
+			const roots = Array.isArray(listed?.result?.roots) ? /** @type {BridgeRoot[]} */ (listed.result.roots) : [];
+			if (roots.some((root) => root.windowId === app.hwnd && root.isMinimized)) {
 				minimized = true;
 				break;
 			}
@@ -410,13 +427,14 @@ try {
 		const failedRestore = restoreRecords.find((record) => record.isError);
 		assert(!failedRestore, `restore tool error: ${failedRestore?.text}`);
 		const restoreObserve = restoreRecords[1];
-		assert(restoreObserve.images > 0 && restoreObserve.details?.capture?.width > 0);
+		const restoreCapture = restoreObserve.details?.capture;
+		assert(restoreObserve.images > 0 && restoreCapture && restoreCapture.width > 0);
 		pass("minimize restore capture", "minimized window restored and captured");
 
 		// 6: blocked_apps refusal.
 		const blockedRecords = await runPi("blocked", { PI_COMPUTER_USE_BLOCKED_APPS: "wsl_windows_synthetic_app.exe" });
 		assert.equal(
-			blockedRecords[0].details?.windows?.find((/** @type {SmokeRecord} */ w) => w.windowId === app.hwnd)?.blocked,
+			blockedRecords[0].details?.windows?.find((/** @type {SmokeWindow} */ w) => w.windowId === app.hwnd)?.blocked,
 			true,
 		);
 		assert.equal(blockedRecords[1].isError, true);

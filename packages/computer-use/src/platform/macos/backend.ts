@@ -2,6 +2,7 @@ import { effectiveBlockedBundleIds, getComputerUseConfig } from "../../config.ts
 import { assertMacosPidUpperBound } from "../../find-params.ts";
 import { type LookResponse, parseLookResponse } from "../../outline.ts";
 import { toBoolean, toFiniteNumber, toOptionalBoolean, toOptionalString } from "../coerce.ts";
+import { applyGoneWaitCompleteness, applyRootsCompleteness } from "../completeness.ts";
 import type {
 	ComputerUsePlatformBackend,
 	FramePoints,
@@ -161,18 +162,11 @@ export const macosBackend: Pick<
 			{ signal },
 		);
 		// A partial listing still resolves the roots it names by identity, but its omissions never prove closure.
-		const complete = (reply as { complete?: unknown } | undefined)?.complete === true;
-		if (query.authoritative && !complete)
-			throw Object.assign(
-				new Error(
-					`The Accessibility root inventory${pid === undefined ? "" : ` of pid ${pid}`} is not known to be complete; its missing roots are unknown, not closed.`,
-				),
-				{ code: "inventory_incomplete" },
-			);
-		const roots: PlatformRootList = parseRoots(reply);
-		// A reply without `complete: true`, e.g. from an older external helper, is partial.
-		if (!complete) roots.complete = false;
-		return roots;
+		return applyRootsCompleteness(parseRoots(reply), reply, {
+			pid,
+			authoritative: query.authoritative,
+			inventoryLabel: "Accessibility",
+		});
 	},
 
 	async getFrontmost(signal?: AbortSignal): Promise<PlatformFrontmostResult> {
@@ -260,10 +254,6 @@ export const macosBackend: Pick<
 			options,
 		);
 		// Only a helper that reports `complete` walked and read the whole scope; anything else fails closed.
-		if (args.gone && reply?.found && reply.complete !== true) {
-			const { gone: _gone, ...rest } = reply;
-			return { ...rest, found: false, incomplete: true };
-		}
-		return reply;
+		return applyGoneWaitCompleteness(args, reply);
 	},
 };

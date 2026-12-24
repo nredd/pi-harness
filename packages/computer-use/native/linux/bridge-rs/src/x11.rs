@@ -1186,7 +1186,9 @@ impl InputState {
         let journal = Journal::open_reporting(home, |cause| {
             self.set_journal_problem(Some(cause.to_owned()));
         })
-        .map_err(journal_error)?;
+        // Lock contention or unreadable records do not name in-memory debt (e.g., if a
+        // concurrent `focusWindow` holds the journal outside `journal_slot()`).
+        .map_err(|cause| self.with_owed(journal_error(cause)))?;
         journal.require_fresh().map_err(|cause| {
             self.set_journal_problem(Some(cause.clone()));
             journal_error(cause)
@@ -1318,7 +1320,8 @@ fn run_exit_settlement(
 /// Check `policy` against `session`, then open the input connection with `open`. A
 /// failure while releases are owed, e.g. a lost display or a failed XTEST negotiation
 /// on reconnect, is `input_unsafe` naming them: the caller must learn the input may
-/// still be held, not only the cause.
+/// still be held, not only the cause. `ErrorCode::InputUnsafe` is passed through
+/// unwrapped because `open_journaled` already attaches owed-release or recovery text.
 fn open_physical<T>(
     policy: PhysicalPolicy,
     session: SessionKind,
@@ -1328,7 +1331,14 @@ fn open_physical<T>(
     policy
         .require_physical(session)
         .and_then(|()| open())
-        .map_err(|error| state.with_owed(error))
+        .map_err(|error| {
+            // `open_journaled` already wraps `InputUnsafe` with debt or journal recovery text.
+            if error.code == ErrorCode::InputUnsafe {
+                error
+            } else {
+                state.with_owed(error)
+            }
+        })
 }
 
 /// Guarded physical input. Every event is admitted against the live target first,
@@ -1388,51 +1398,38 @@ impl Input<XtestSink> {
         let journal = match previous {
             Some(journal) => journal,
             None if exiting => {
-                return Err(journal_error(
+                return Err(state.with_owed(journal_error(
                     "No bound X11 release-debt journal to settle at exit".into(),
-                ))
+                )))
             }
             None => {
                 let home = std::env::var_os("HOME").ok_or_else(|| {
-                    journal_error("No HOME for the X11 release-debt journal".to_owned())
+                    state.with_owed(journal_error(
+                        "No HOME for the X11 release-debt journal".to_owned(),
+                    ))
                 })?;
                 state.open_fresh_journal(std::path::Path::new(&home))?
             }
         };
         let opened = (|| {
+            // Wrap `connect_xtest`/`live_binding` inside the closure so `admit_journal`'s
+            // own `journal.recovery(...)` output is never nested a second time.
             let (conn, root, binding) = initialize_journaled(&state, &journal, exiting, || {
-                connect_xtest().and_then(|(conn, root)| {
-                    live_binding(&conn).map(|binding| (conn, root, binding))
-                })
-            })
-            .map_err(|error| {
-                if journal.releases().is_empty() {
-                    error
-                } else {
-                    journal_error(journal.recovery(&error.message))
-                }
+                connect_xtest()
+                    .and_then(|(conn, root)| {
+                        live_binding(&conn).map(|binding| (conn, root, binding))
+                    })
+                    .map_err(|error| wrap_open_error(&state, &journal, error))
             })?;
             journal
                 .bind_for_reconnect(&binding)
                 .map_err(journal_error)?;
-            Ok::<_, ProtocolError>((conn, root, binding))
+            let sink = XtestSink::new(conn, root, if exiting { root } else { target })
+                .map_err(|error| wrap_open_error(&state, &journal, error))?;
+            Ok::<_, ProtocolError>((sink, binding))
         })();
-        let (conn, root, binding) = match opened {
+        let (sink, binding) = match opened {
             Ok(opened) => opened,
-            Err(error) => {
-                let error = if journal.releases().is_empty() {
-                    state.with_owed(error)
-                } else {
-                    error
-                };
-                if continuing {
-                    *state.journal_slot() = Some(journal);
-                }
-                return Err(error);
-            }
-        };
-        let sink = match XtestSink::new(conn, root, if exiting { root } else { target }) {
-            Ok(sink) => sink,
             Err(error) => {
                 if continuing {
                     *state.journal_slot() = Some(journal);
@@ -1445,6 +1442,15 @@ impl Input<XtestSink> {
         // `initialize_journaled` probed the slot before the first X server mutation.
         input.probed.set(!exiting);
         Ok(input)
+    }
+}
+/// Wrap a connection or sink-construction error so owed releases stay visible even
+/// on callers like `focus_window` that do not go through `open_physical`.
+fn wrap_open_error(state: &InputState, journal: &Journal, error: ProtocolError) -> ProtocolError {
+    if journal.releases().is_empty() {
+        state.with_owed(error)
+    } else {
+        journal_error(journal.recovery(&error.message))
     }
 }
 /// Check writability before the first X server binding mutation; exit settlement is exempt.
@@ -3122,6 +3128,16 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, ErrorCode::InputUnsafe);
         assert!(error.message.contains("keycode 37"), "{}", error.message);
+        // An `InputUnsafe` error already carrying recovery text is not wrapped a second time.
+        let already = err(
+            "Refusing physical input: keycode 37",
+            ErrorCode::InputUnsafe,
+        );
+        let passthrough = open_physical(PhysicalPolicy::Default, SessionKind::X11, &state, || {
+            Err::<(), _>(already.clone())
+        })
+        .unwrap_err();
+        assert_eq!(passthrough.message, already.message);
         // A connection that opens is handed back for settlement.
         assert_eq!(
             open_physical(PhysicalPolicy::Default, SessionKind::X11, &state, || Ok(5)).unwrap(),
@@ -3225,6 +3241,40 @@ mod tests {
         assert_eq!(state.possibly_held(), ["keycode 8"]);
     }
 
+    /// Create, map and mark `target` active on bare Xvfb (which has no window manager).
+    /// Checked requests are round trips so visibility precedes XTEST input.
+    fn create_live_target(conn: &RustConnection, root: Window) -> Window {
+        use x11rb::protocol::xproto::{CreateWindowAux, WindowClass};
+        use x11rb::wrapper::ConnectionExt as _;
+        let target = conn.generate_id().unwrap();
+        conn.create_window(
+            0,
+            target,
+            root,
+            0,
+            0,
+            64,
+            64,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new(),
+        )
+        .unwrap()
+        .check()
+        .expect("create fixture window");
+        conn.map_window(target)
+            .unwrap()
+            .check()
+            .expect("map fixture window");
+        let active = intern(conn, "_NET_ACTIVE_WINDOW").unwrap();
+        conn.change_property32(PropMode::REPLACE, root, active, AtomEnum::WINDOW, &[target])
+            .unwrap()
+            .check()
+            .expect("set fixture active window");
+        target
+    }
+
     #[test]
     #[ignore = "requires the isolated live X11 fixture"]
     fn live_x11_journal() {
@@ -3254,39 +3304,7 @@ mod tests {
             "reconnect must read the same root token"
         );
 
-        // Bare Xvfb has no window manager, so publish its active window property ourselves.
-        // Checked requests are round trips: mapping and activation are visible before input.
-        use x11rb::protocol::xproto::{CreateWindowAux, WindowClass};
-        use x11rb::wrapper::ConnectionExt as _;
-        let target = reconnected.generate_id().unwrap();
-        reconnected
-            .create_window(
-                0,
-                target,
-                root,
-                0,
-                0,
-                64,
-                64,
-                0,
-                WindowClass::INPUT_OUTPUT,
-                0,
-                &CreateWindowAux::new(),
-            )
-            .unwrap()
-            .check()
-            .expect("create fixture window");
-        reconnected
-            .map_window(target)
-            .unwrap()
-            .check()
-            .expect("map fixture window");
-        let active = intern(&reconnected, "_NET_ACTIVE_WINDOW").unwrap();
-        reconnected
-            .change_property32(PropMode::REPLACE, root, active, AtomEnum::WINDOW, &[target])
-            .unwrap()
-            .check()
-            .expect("set fixture active window");
+        let target = create_live_target(&reconnected, root);
 
         let state = Arc::new(InputState::default());
         let journal = state.open_fresh_journal(&home).unwrap();
@@ -3360,7 +3378,212 @@ mod tests {
         );
     }
 
-    fn journal_fixture() -> (tempfile::TempDir, Binding, Journal) {
+    #[test]
+    #[ignore = "requires the isolated live X11 fixture"]
+    fn live_x11_drag_and_recovery() {
+        assert_eq!(
+            std::env::var_os("PI_CU_LIVE_JOURNAL").as_deref(),
+            Some(std::ffi::OsStr::new("1")),
+            "requires the isolated live X11 fixture"
+        );
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let path = home.join(".pi-computer-use-input/release-debt.json");
+        let (setup_conn, root) = connect_xtest().expect("connect to live XTEST server");
+        let binding = live_binding(&setup_conn).expect("read or initialize server token");
+        let target = create_live_target(&setup_conn, root);
+        let active = intern(&setup_conn, "_NET_ACTIVE_WINDOW").unwrap();
+
+        // 1. Real XTEST drag: button press persists debt, release clears it.
+        let state = Arc::new(InputState::default());
+        let journal = state.open_fresh_journal(&home).unwrap();
+        let (drag_conn, _) = connect_xtest().expect("connect drag XTEST session");
+        let drag_input = Input::with_state(XtestSink::new(drag_conn, root, target).unwrap(), state);
+        *drag_input.journal.borrow_mut() = Some((journal, binding.clone()));
+        drag_input
+            .drag(&[(16, 16), (32, 32), (48, 48)], "left")
+            .expect("real XTEST drag must succeed");
+        assert_eq!(drag_input.delivered_units(), 5);
+        assert_eq!(drag_input.sink.is_down(true, 1).unwrap(), Some(false));
+        assert!(!path.exists(), "completed drag must clear debt");
+
+        // Manual button press verifies on-disk record while held and cleanup after unmap.
+        let mut held = Held::new(&drag_input);
+        held.press_at(1, (16, 16)).expect("press button 1 on Xvfb");
+        assert_eq!(drag_input.sink.is_down(true, 1).unwrap(), Some(true));
+        let persisted: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(persisted["releases"][0]["event"], BUTTON_RELEASE_EVENT);
+        assert_eq!(persisted["releases"][0]["detail"], 1);
+        assert_eq!(persisted["releases"][0]["ambiguous"], true);
+        setup_conn
+            .unmap_window(target)
+            .unwrap()
+            .check()
+            .expect("unmap fixture window mid-drag");
+        let refused = drag_input.move_pointer(40, 40).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::CoordinateBlocked);
+        drop(held);
+        assert_eq!(
+            drag_input.sink.is_down(true, 1).unwrap(),
+            Some(false),
+            "mid-drag refusal cleanup must release button 1 on Xvfb"
+        );
+        assert!(!path.exists(), "mid-drag cleanup must clear debt");
+        drop(drag_input);
+
+        // Restore mapped active window for reconnect recovery cases.
+        use x11rb::wrapper::ConnectionExt as _;
+        setup_conn
+            .map_window(target)
+            .unwrap()
+            .check()
+            .expect("remap fixture window");
+        setup_conn
+            .change_property32(PropMode::REPLACE, root, active, AtomEnum::WINDOW, &[target])
+            .unwrap()
+            .check()
+            .expect("restore fixture active window");
+
+        let probe_sink = XtestSink::new(connect_xtest().unwrap().0, root, target).unwrap();
+        let key_a = probe_sink
+            .keycode(u32::from(b'a'))
+            .unwrap()
+            .expect("Xvfb keymap must contain a");
+        let key_b = probe_sink
+            .keycode(u32::from(b'b'))
+            .unwrap()
+            .expect("Xvfb keymap must contain b");
+        // Best-effort cleanup so a failing assertion never leaves a synthetic key held on Xvfb.
+        struct LiveKeyGuard<'a>(&'a RustConnection, Window, u8, u8);
+        impl Drop for LiveKeyGuard<'_> {
+            fn drop(&mut self) {
+                let _ = xtest::fake_input(self.0, KEY_RELEASE_EVENT, self.2, 0, self.1, 0, 0, 0);
+                let _ = xtest::fake_input(self.0, KEY_RELEASE_EVENT, self.3, 0, self.1, 0, 0, 0);
+                let _ = self.0.flush();
+            }
+        }
+        let _guard = LiveKeyGuard(&setup_conn, root, key_a, key_b);
+
+        // 2. Reconnect release-first recovery for a known-press rejected release (`ambiguous: false`).
+        xtest::fake_input(&setup_conn, KEY_PRESS_EVENT, key_a, 0, root, 0, 0, 0)
+            .unwrap()
+            .check()
+            .expect("press key a on Xvfb");
+        assert_eq!(probe_sink.is_down(false, key_a).unwrap(), Some(true));
+        let mut journal = Journal::open(&home).unwrap();
+        let rejected_owed = Owed {
+            event: KEY_RELEASE_EVENT,
+            detail: key_a,
+            ambiguous: false,
+        };
+        journal
+            .sync(&binding, vec![rejected_owed.unknown()])
+            .unwrap();
+        let reconnect_state = Arc::new(InputState::default());
+        reconnect_state.owing().debt.push(rejected_owed);
+        *reconnect_state.journal_slot() = Some(journal);
+        let resumed = Input::open_journaled(target, Arc::clone(&reconnect_state), false)
+            .expect("same live server and session must bind on reconnect");
+        // Before settlement, unsafe further input is refused without touching key b.
+        let blocked = Held::new(&resumed)
+            .press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, key_b)
+            .unwrap_err();
+        assert_eq!(blocked.code, ErrorCode::InputUnsafe);
+        assert_eq!(probe_sink.is_down(false, key_b).unwrap(), Some(false));
+        resumed
+            .settle()
+            .expect("rejected release must settle on reconnect");
+        assert_eq!(
+            probe_sink.is_down(false, key_a).unwrap(),
+            Some(false),
+            "reconnect settle must release key a on live Xvfb"
+        );
+        assert_eq!(resumed.delivered_units(), 0);
+        assert!(!path.exists(), "settled debt must clear journal");
+        let mut after = Held::new(&resumed);
+        after
+            .tap(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, key_b)
+            .expect("subsequent input succeeds after release-first settlement");
+        drop(after);
+        drop(resumed);
+
+        // 3. Reconnect with a delivery-unknown release while Xvfb still holds key a down:
+        // never resend, refuse further input, retain debt, then settle once manually released.
+        xtest::fake_input(&setup_conn, KEY_PRESS_EVENT, key_a, 0, root, 0, 0, 0)
+            .unwrap()
+            .check()
+            .expect("press key a again on Xvfb");
+        assert_eq!(probe_sink.is_down(false, key_a).unwrap(), Some(true));
+        let mut journal = Journal::open(&home).unwrap();
+        let unknown_release = Owed {
+            event: KEY_RELEASE_EVENT,
+            detail: key_a,
+            ambiguous: true,
+        };
+        journal.sync(&binding, vec![unknown_release]).unwrap();
+        let retained = std::fs::read(&path).unwrap();
+        let reconnect_state = Arc::new(InputState::default());
+        reconnect_state.owing().debt.push(unknown_release);
+        *reconnect_state.journal_slot() = Some(journal);
+        let resumed = Input::open_journaled(target, Arc::clone(&reconnect_state), false)
+            .expect("same live server and session must bind on reconnect");
+        let error = resumed.settle().unwrap_err();
+        assert_eq!(error.code, ErrorCode::InputUnsafe);
+        assert!(error.message.contains(&format!("keycode {key_a}")));
+        assert_eq!(
+            probe_sink.is_down(false, key_a).unwrap(),
+            Some(true),
+            "delivery-unknown release must not be resent"
+        );
+        assert_eq!(
+            resumed.move_pointer(24, 24).unwrap_err().code,
+            ErrorCode::InputUnsafe
+        );
+        assert_eq!(
+            Held::new(&resumed)
+                .press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, key_b)
+                .unwrap_err()
+                .code,
+            ErrorCode::InputUnsafe
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), retained);
+        // Simulate manual release on the original desktop; next settle observes up and clears.
+        xtest::fake_input(&setup_conn, KEY_RELEASE_EVENT, key_a, 0, root, 0, 0, 0)
+            .unwrap()
+            .check()
+            .expect("manually release key a on Xvfb");
+        assert_eq!(probe_sink.is_down(false, key_a).unwrap(), Some(false));
+        resumed
+            .settle()
+            .expect("observed up settles delivery-unknown release");
+        assert!(!path.exists());
+        drop(resumed);
+
+        // 4. Reconnect with a delivery-unknown press while Xvfb reports key a UP:
+        // a fresh connection's release or up observation cannot prove the old press drained.
+        assert_eq!(probe_sink.is_down(false, key_a).unwrap(), Some(false));
+        let mut journal = Journal::open(&home).unwrap();
+        journal.sync(&binding, vec![unknown_release]).unwrap();
+        let retained = std::fs::read(&path).unwrap();
+        let reconnect_state = Arc::new(InputState::default());
+        reconnect_state.owing().debt.push(unknown_release);
+        reconnect_state
+            .press_unconfirmed
+            .store(true, Ordering::SeqCst);
+        *reconnect_state.journal_slot() = Some(journal);
+        let resumed = Input::open_journaled(target, Arc::clone(&reconnect_state), false)
+            .expect("same live server and session must bind on reconnect");
+        let error = resumed.settle().unwrap_err();
+        assert_eq!(error.code, ErrorCode::InputUnsafe);
+        assert!(error.message.contains("queued"));
+        assert!(error.message.contains("Manual recovery required"));
+        assert_eq!(
+            resumed.move_pointer(24, 24).unwrap_err().code,
+            ErrorCode::InputUnsafe
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), retained);
+    }
+
+    pub(super) fn journal_fixture() -> (tempfile::TempDir, Binding, Journal) {
         let home = tempfile::tempdir().unwrap();
         let binding = Binding {
             server_id: "test-server".into(),
@@ -4284,6 +4507,263 @@ mod tests {
     }
 
     #[test]
+    fn journaled_drag_press_uncertain_refuses_reconnect_when_up() {
+        let (home, binding, journal) = journal_fixture();
+        let path = home.path().join(".pi-computer-use-input/release-debt.json");
+        let state = Arc::new(InputState::default());
+        let input = Input::with_state(
+            // Drag attempts: 0 = initial move, 1 = button 1 press (ack lost, not applied).
+            RecordingSink::default().lose_ack(1, false),
+            Arc::clone(&state),
+        );
+        *input.journal.borrow_mut() = Some((journal, binding.clone()));
+        let error = input.drag(&[(1, 1), (5, 5)], "left").unwrap_err();
+        assert_eq!(error.code, ErrorCode::InternalError);
+        // Initial move completed; no button-down or button-up applied.
+        assert_eq!(trace(&input), [("move", 0, true)]);
+        let persisted: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(persisted["releases"][0]["event"], BUTTON_RELEASE_EVENT);
+        assert_eq!(persisted["releases"][0]["detail"], 1);
+        assert_eq!(persisted["releases"][0]["ambiguous"], true);
+        let retained = std::fs::read(&path).unwrap();
+        drop(input);
+
+        let journal = state.journal_slot().take().unwrap();
+        let reconnect = Input::with_state(RecordingSink::default(), Arc::clone(&state));
+        *reconnect.journal.borrow_mut() = Some((journal, binding));
+        let error = reconnect.settle().unwrap_err();
+        assert_eq!(error.code, ErrorCode::InputUnsafe);
+        assert!(error.message.contains("button 1") && error.message.contains("queued"));
+        assert!(reconnect.sink().events().is_empty());
+        assert_eq!(
+            reconnect.move_pointer(2, 2).unwrap_err().code,
+            ErrorCode::InputUnsafe
+        );
+        assert_eq!(
+            reconnect.drag(&[(1, 1), (2, 2)], "left").unwrap_err().code,
+            ErrorCode::InputUnsafe
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), retained);
+    }
+
+    #[test]
+    fn journaled_drag_motion_failure_and_release_outcomes() {
+        // 1. Motion ack lost after button down: release posts without admission and clears debt.
+        let (home, binding, journal) = journal_fixture();
+        let path = home.path().join(".pi-computer-use-input/release-debt.json");
+        let input = Input::with_sink(RecordingSink::default().lose_ack(2, true));
+        *input.journal.borrow_mut() = Some((journal, binding));
+        assert!(input.drag(&[(1, 1), (2, 2), (3, 3)], "left").is_err());
+        assert_eq!(
+            trace(&input),
+            [
+                ("move", 0, true),
+                ("button+", 1, true),
+                ("move", 0, true),
+                ("button-", 1, false),
+            ]
+        );
+        assert!(!path.exists());
+
+        // 2. Deadline expires during drag motion: button releases, no later motion posts.
+        let (home, binding, journal) = journal_fixture();
+        let path = home.path().join(".pi-computer-use-input/release-debt.json");
+        let input = Input::with_sink(RecordingSink::scripted(&json!({"expirePosts": [2]})))
+            .with_deadline(Instant::now() + Duration::from_secs(3600));
+        *input.journal.borrow_mut() = Some((journal, binding));
+        let error = input.drag(&[(1, 1), (2, 2), (3, 3)], "left").unwrap_err();
+        assert_eq!(error.code, ErrorCode::InputDeadlineExpired);
+        // The release follows the refused motion's target check, so only `(kind, detail)` matters.
+        let posts = trace(&input)
+            .into_iter()
+            .map(|(kind, detail, _)| (kind, detail))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            posts,
+            [("move", 0), ("button+", 1), ("move", 0), ("button-", 1)]
+        );
+        assert!(!path.exists());
+
+        // 3. Motion fails and the cleanup release (attempt 3) is definitely rejected:
+        // button 1 stays retryable in memory and ambiguous on disk; reconnect retries first.
+        let (home, binding, journal) = journal_fixture();
+        let path = home.path().join(".pi-computer-use-input/release-debt.json");
+        let state = Arc::new(InputState::default());
+        let input = Input::with_state(
+            RecordingSink::default().lose_ack(2, false).fail_post(3),
+            Arc::clone(&state),
+        );
+        *input.journal.borrow_mut() = Some((journal, binding.clone()));
+        assert!(input.drag(&[(1, 1), (2, 2)], "left").is_err());
+        assert_eq!(trace(&input), [("move", 0, true), ("button+", 1, true)]);
+        let owed = state.owing().debt.clone();
+        assert_eq!(
+            owed,
+            [Owed {
+                event: BUTTON_RELEASE_EVENT,
+                detail: 1,
+                ambiguous: false,
+            }]
+        );
+        let persisted: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(persisted["releases"][0]["ambiguous"], true);
+        drop(input);
+        let journal = state.journal_slot().take().unwrap();
+        let reconnect =
+            Input::with_state(RecordingSink::default().held(true, 1), Arc::clone(&state));
+        *reconnect.journal.borrow_mut() = Some((journal, binding));
+        assert_eq!(
+            reconnect.move_pointer(2, 2).unwrap_err().code,
+            ErrorCode::InputUnsafe
+        );
+        reconnect.settle().unwrap();
+        assert_eq!(trace(&reconnect), [("button-", 1, false)]);
+        assert_eq!(reconnect.delivered_units(), 0);
+        assert!(!path.exists());
+        reconnect.move_pointer(2, 2).unwrap();
+
+        // 4. Drag release ack lost while button remains down: reconnect never resends.
+        let (home, binding, journal) = journal_fixture();
+        let path = home.path().join(".pi-computer-use-input/release-debt.json");
+        let state = Arc::new(InputState::default());
+        let input = Input::with_state(
+            RecordingSink::default().lose_ack(3, false),
+            Arc::clone(&state),
+        );
+        *input.journal.borrow_mut() = Some((journal, binding.clone()));
+        assert!(input.drag(&[(1, 1), (2, 2)], "left").is_err());
+        assert_eq!(
+            trace(&input),
+            [("move", 0, true), ("button+", 1, true), ("move", 0, true)]
+        );
+        let retained = std::fs::read(&path).unwrap();
+        drop(input);
+        let journal = state.journal_slot().take().unwrap();
+        let reconnect =
+            Input::with_state(RecordingSink::default().held(true, 1), Arc::clone(&state));
+        *reconnect.journal.borrow_mut() = Some((journal, binding));
+        let error = reconnect.settle().unwrap_err();
+        assert_eq!(error.code, ErrorCode::InputUnsafe);
+        assert!(reconnect.sink().events().is_empty());
+        assert_eq!(
+            reconnect.move_pointer(2, 2).unwrap_err().code,
+            ErrorCode::InputUnsafe
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), retained);
+    }
+
+    #[test]
+    fn chord_uncertain_second_press_keeps_debt_and_blocks_reconnect() {
+        let (home, binding, journal) = journal_fixture();
+        let path = home.path().join(".pi-computer-use-input/release-debt.json");
+        let state = Arc::new(InputState::default());
+        let input = Input::with_state(
+            RecordingSink::default().lose_ack(1, false),
+            Arc::clone(&state),
+        );
+        *input.journal.borrow_mut() = Some((journal, binding.clone()));
+        assert!(input.keypress(&["control", "a"]).is_err());
+        // Control (keycode 8) was confirmed before `a` (keycode 9) lost its ack, so cleanup
+        // releases control without posting a release for `a`.
+        assert_eq!(trace(&input), [("key+", 8, true), ("key-", 8, false)]);
+        assert_eq!(state.unconfirmed_releases(), ["keycode 9"]);
+        let persisted: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(persisted["releases"].as_array().unwrap().len(), 1);
+        assert_eq!(persisted["releases"][0]["detail"], 9);
+        assert_eq!(persisted["releases"][0]["ambiguous"], true);
+        drop(input);
+
+        let journal = state.journal_slot().take().unwrap();
+        let reconnect = Input::with_state(RecordingSink::default(), Arc::clone(&state));
+        *reconnect.journal.borrow_mut() = Some((journal, binding));
+        let error = reconnect.settle().unwrap_err();
+        assert_eq!(error.code, ErrorCode::InputUnsafe);
+        assert!(error.message.contains("keycode 9") && error.message.contains("queued"));
+        assert!(reconnect.sink().events().is_empty());
+    }
+
+    #[test]
+    fn settle_orders_releases_newest_first_and_retains_remaining_debt() {
+        let (home, binding, mut journal) = journal_fixture();
+        let path = home.path().join(".pi-computer-use-input/release-debt.json");
+        let state = Arc::new(InputState::default());
+        let first = Owed {
+            event: BUTTON_RELEASE_EVENT,
+            detail: 1,
+            ambiguous: false,
+        };
+        let second = Owed {
+            event: KEY_RELEASE_EVENT,
+            detail: 37,
+            ambiguous: false,
+        };
+        state.owing().debt.extend([first, second]);
+        journal
+            .sync(&binding, vec![first.unknown(), second.unknown()])
+            .unwrap();
+        // Attempt 0 settles `keycode 37` first; attempt 1 (`button 1`) is rejected.
+        let sink = RecordingSink::default()
+            .held(true, 1)
+            .held(false, 37)
+            .fail_post(1);
+        let input = Input::with_state(sink, Arc::clone(&state));
+        *input.journal.borrow_mut() = Some((journal, binding));
+        let error = input.settle().unwrap_err();
+        assert_eq!(error.code, ErrorCode::InputUnsafe);
+        assert!(error.message.contains("button 1"));
+        assert!(!error.message.contains("keycode 37"));
+        assert_eq!(trace(&input), [("key-", 37, false)]);
+        assert_eq!(state.owing().debt, [first]);
+        let persisted: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(persisted["releases"].as_array().unwrap().len(), 1);
+        assert_eq!(persisted["releases"][0]["detail"], 1);
+    }
+
+    #[test]
+    fn wrap_open_error_preserves_debt_and_recovery_context() {
+        let (_home, binding, mut journal) = journal_fixture();
+        let debt_state = owing(37);
+        let raw = err("atom lookup failed", ErrorCode::InternalError);
+        let wrapped = wrap_open_error(&debt_state, &journal, raw);
+        assert_eq!(wrapped.code, ErrorCode::InputUnsafe);
+        assert!(wrapped.message.contains("keycode 37"));
+        assert!(wrapped.message.contains("could not be settled"));
+
+        journal
+            .sync(
+                &binding,
+                vec![Owed {
+                    event: BUTTON_RELEASE_EVENT,
+                    detail: 1,
+                    ambiguous: true,
+                }],
+            )
+            .unwrap();
+        let clean_state = InputState::default();
+        let wrapped = wrap_open_error(
+            &clean_state,
+            &journal,
+            err("atom lookup failed", ErrorCode::InternalError),
+        );
+        assert_eq!(wrapped.code, ErrorCode::InputUnsafe);
+        assert!(wrapped.message.contains("button 1"));
+        assert!(wrapped.message.contains("remove only"));
+
+        // Contended `open_fresh_journal` with in-memory debt still names the owed key.
+        let (_contended_home, _contended_binding, held_journal) = journal_fixture();
+        let contended_state = owing(37);
+        let contended_error = contended_state
+            .open_fresh_journal(_contended_home.path())
+            .unwrap_err();
+        assert_eq!(contended_error.code, ErrorCode::InputUnsafe);
+        assert!(contended_error.message.contains("keycode 37"));
+        assert!(contended_error
+            .message
+            .contains("cannot acquire release-debt lock"));
+        drop(held_journal);
+    }
+
+    #[test]
     fn journal_write_failure_refuses_press_without_posting() {
         let (home, binding, journal) = journal_fixture();
         // The destination cannot be replaced by rename. Staging and rename are real.
@@ -4764,6 +5244,82 @@ mod tests {
             vec![3, 2, 1, 255]
         );
         assert!(decode(&[0; 2], 1, 1, 16, ImageOrder::LSB_FIRST).is_err());
+    }
+
+    #[test]
+    fn session_kind_policy_keysyms_and_cleanup_error_helpers() {
+        assert_eq!(SessionKind::X11.as_str(), "x11");
+        assert_eq!(SessionKind::Wayland.as_str(), "wayland");
+        assert_eq!(SessionKind::Headless.as_str(), "headless");
+
+        assert_eq!(
+            PhysicalPolicy::parse(None).unwrap(),
+            PhysicalPolicy::Default
+        );
+        assert_eq!(
+            PhysicalPolicy::parse(Some("default")).unwrap(),
+            PhysicalPolicy::Default
+        );
+        assert_eq!(
+            PhysicalPolicy::parse(Some("background")).unwrap(),
+            PhysicalPolicy::Background
+        );
+        assert_eq!(
+            PhysicalPolicy::parse(Some("foreground")).unwrap(),
+            PhysicalPolicy::Foreground
+        );
+        assert_eq!(
+            PhysicalPolicy::parse(Some("ax_only")).unwrap(),
+            PhysicalPolicy::AxOnly
+        );
+        assert_eq!(
+            PhysicalPolicy::parse(Some("invalid")).unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+
+        assert_eq!(named_keysym("escape"), Some(0xff1b));
+        assert_eq!(named_keysym("backspace"), Some(0xff08));
+        assert_eq!(named_keysym("delete"), Some(0xffff));
+        assert_eq!(named_keysym("space"), Some(0x20));
+        assert_eq!(named_keysym("left"), Some(0xff51));
+        assert_eq!(named_keysym("up"), Some(0xff52));
+        assert_eq!(named_keysym("right"), Some(0xff53));
+        assert_eq!(named_keysym("down"), Some(0xff54));
+        assert_eq!(named_keysym("home"), Some(0xff50));
+        assert_eq!(named_keysym("end"), Some(0xff57));
+        assert_eq!(named_keysym("pageup"), Some(0xff55));
+        assert_eq!(named_keysym("pagedown"), Some(0xff56));
+        assert_eq!(named_keysym("shift"), Some(0xffe1));
+        assert_eq!(named_keysym("option"), Some(0xffe9));
+        assert_eq!(named_keysym("cmd"), Some(0xffeb));
+        assert_eq!(named_keysym("a"), Some(u32::from(b'a')));
+        assert_eq!(named_keysym("f0"), None);
+        assert_eq!(named_keysym("f36"), None);
+        assert_eq!(named_keysym("unknown"), None);
+
+        let input = Input::with_state(
+            crate::testing::RecordingSink::default(),
+            Arc::new(InputState::default()),
+        );
+        assert!(input.with_cleanup_error(Ok(())).is_ok());
+        input
+            .cleanup_error
+            .replace(Some(err("journal write failed", ErrorCode::InputUnsafe)));
+        let only_cleanup = input.with_cleanup_error(Ok(())).unwrap_err();
+        assert_eq!(only_cleanup.code, ErrorCode::InputUnsafe);
+        assert_eq!(only_cleanup.message, "journal write failed");
+
+        input
+            .cleanup_error
+            .replace(Some(err("journal clear failed", ErrorCode::InputUnsafe)));
+        let combined = input
+            .with_cleanup_error(Err(err("action failed", ErrorCode::CoordinateBlocked)))
+            .unwrap_err();
+        assert_eq!(combined.code, ErrorCode::CoordinateBlocked);
+        assert_eq!(
+            combined.message,
+            "action failed; cleanup: journal clear failed"
+        );
     }
 }
 
@@ -5371,5 +5927,206 @@ mod wire_tests {
         drop(conn);
         served.join().unwrap();
         assert!(withdrawn_listed.is_empty());
+    }
+
+    /// Minimal X11 server speaking XTEST `QueryExtension`, `GetVersion`, `FakeInput`,
+    /// `GetInputFocus` (used by `check()`), `QueryPointer`, and `QueryKeymap` over a socket pair.
+    fn serve_xtest(
+        mut stream: UnixStream,
+        fake_fault: Option<Fault>,
+        key_down: Option<u8>,
+    ) -> Vec<u8> {
+        let mut request = [0u8; 12];
+        stream.read_exact(&mut request).unwrap();
+        stream.write_all(&setup()).unwrap();
+        let mut seen_fake_events = Vec::new();
+        let mut fake_fault = fake_fault;
+        const XTEST_OPCODE: u8 = 132;
+        for seq in 1u16.. {
+            let mut header = [0u8; 4];
+            if stream.read_exact(&mut header).is_err() {
+                break;
+            }
+            let length = usize::from(u16::from_ne_bytes([header[2], header[3]])) * 4;
+            let mut body = vec![0u8; length - 4];
+            stream.read_exact(&mut body).unwrap();
+            let full = [header.to_vec(), body].concat();
+            let packet = match full[0] {
+                // InternAtom (called by `XtestSink::new` for `NetAtoms`).
+                16 => reply(seq, 0, &0x200u32.to_ne_bytes(), &[]),
+                // QueryExtension for XTEST.
+                98 => reply(seq, 0, &[1, XTEST_OPCODE, 0, 0], &[]),
+                // XTEST extension requests: minor 0 = GetVersion, minor 2 = FakeInput (void).
+                XTEST_OPCODE if full[1] == 0 => reply(seq, 2, &2u16.to_ne_bytes(), &[]),
+                XTEST_OPCODE if full[1] == 2 => {
+                    seen_fake_events.push(full[4]);
+                    match fake_fault.take() {
+                        Some(Fault::Disconnect) => break,
+                        Some(Fault::Error) => {
+                            let mut error = vec![0, 2]; // BadValue
+                            error.extend(seq.to_ne_bytes());
+                            error.extend(0u32.to_ne_bytes());
+                            error.extend(2u16.to_ne_bytes());
+                            error.push(XTEST_OPCODE);
+                            error.resize(32, 0);
+                            stream.write_all(&error).unwrap();
+                        }
+                        None => {}
+                    }
+                    continue;
+                }
+                // GetInputFocus (sent by x11rb's `VoidCookie::check`).
+                43 => reply(seq, 0, &ROOT.to_ne_bytes(), &[]),
+                // GetPointerMapping: identity map for buttons 1..=5.
+                117 => reply(seq, 5, &[], &[1, 2, 3, 4, 5, 0, 0, 0]),
+                // QueryPointer: `mask` sits at bytes 24..26 (always 0 in these cases).
+                38 => reply(seq, 1, &[0; 24], &[]),
+                // QueryKeymap: 32-byte key state vector at bytes 8..40.
+                44 => {
+                    let mut keys = [0u8; 32];
+                    if let Some(detail) = key_down {
+                        keys[usize::from(detail / 8)] |= 1 << (detail % 8);
+                    }
+                    reply(seq, 0, &keys[..24], &keys[24..])
+                }
+                opcode => panic!("unexpected X11 opcode {opcode}"),
+            };
+            if stream.write_all(&packet).is_err() {
+                break;
+            }
+        }
+        seen_fake_events
+    }
+
+    #[test]
+    fn xtest_post_classifies_error_and_disconnect_and_blocks_reconnect() {
+        // 1. X11 BadValue error on FakeInput -> Rejected via `Held::press_admitted` (no debt,
+        // `press_unconfirmed` cleared).
+        let (home1, binding1, journal1) = super::tests::journal_fixture();
+        let path1 = home1
+            .path()
+            .join(".pi-computer-use-input/release-debt.json");
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = std::thread::spawn(move || serve_xtest(server, Some(Fault::Error), None));
+        let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
+        let conn = RustConnection::connect_to_stream(stream, 0).unwrap();
+        let sink = XtestSink::new(conn, ROOT, 0x401).unwrap();
+        let state1 = Arc::new(InputState::default());
+        let input1 = Input::with_state(sink, Arc::clone(&state1));
+        *input1.journal.borrow_mut() = Some((journal1, binding1));
+        let mut held1 = Held::new(&input1);
+        let error1 = held1
+            .press_admitted(BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, 1, || Ok(()))
+            .unwrap_err();
+        assert_eq!(error1.code, ErrorCode::InternalError);
+        drop(held1);
+        drop(input1);
+        assert_eq!(served.join().unwrap(), [BUTTON_PRESS_EVENT]);
+        assert!(!state1.press_unconfirmed.load(Ordering::SeqCst));
+        assert!(state1.unconfirmed_releases().is_empty());
+        assert!(!path1.exists());
+
+        // 2. Server disconnect after FakeInput ButtonPress -> Uncertain, press_unconfirmed stays
+        // true, Held::drop posts no release, and fresh connection reporting button UP still refuses.
+        let (home, binding, journal) = super::tests::journal_fixture();
+        let path = home.path().join(".pi-computer-use-input/release-debt.json");
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = std::thread::spawn(move || serve_xtest(server, Some(Fault::Disconnect), None));
+        let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
+        let conn = RustConnection::connect_to_stream(stream, 0).unwrap();
+        let sink = XtestSink::new(conn, ROOT, 0x401).unwrap();
+        let state = Arc::new(InputState::default());
+        let input = Input::with_state(sink, Arc::clone(&state));
+        *input.journal.borrow_mut() = Some((journal, binding.clone()));
+        let mut held = Held::new(&input);
+        let error2 = held
+            .press_admitted(BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, 1, || Ok(()))
+            .unwrap_err();
+        assert_eq!(error2.code, ErrorCode::InternalError);
+        drop(held);
+        drop(input);
+        assert_eq!(served.join().unwrap(), [BUTTON_PRESS_EVENT]);
+        assert!(state.press_unconfirmed.load(Ordering::SeqCst));
+        assert!(path.is_file());
+        let retained = std::fs::read(&path).unwrap();
+
+        let (client2, server2) = UnixStream::pair().unwrap();
+        let served2 = std::thread::spawn(move || serve_xtest(server2, None, None));
+        let (stream2, _) = DefaultStream::from_unix_stream(client2).unwrap();
+        let conn2 = RustConnection::connect_to_stream(stream2, 0).unwrap();
+        let sink2 = XtestSink::new(conn2, ROOT, 0x401).unwrap();
+        assert_eq!(sink2.is_down(true, 1).unwrap(), Some(false));
+        let journal = state.journal_slot().take().unwrap();
+        let reconnect = Input::with_state(sink2, Arc::clone(&state));
+        *reconnect.journal.borrow_mut() = Some((journal, binding.clone()));
+        let error = reconnect.settle().unwrap_err();
+        assert_eq!(error.code, ErrorCode::InputUnsafe);
+        assert!(error.message.contains("queued"));
+        drop(reconnect);
+        assert!(served2.join().unwrap().is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), retained);
+
+        // 3. Server disconnect after KeyRelease -> Uncertain via `Held::drop`; carrying that
+        // exact state and journal into a fresh connection seeing key 37 down refuses without resend.
+        let (home3, binding3, mut journal3) = super::tests::journal_fixture();
+        let path3 = home3
+            .path()
+            .join(".pi-computer-use-input/release-debt.json");
+        let held_key = Owed {
+            event: KEY_RELEASE_EVENT,
+            detail: 37,
+            ambiguous: false,
+        };
+        let state3 = Arc::new(InputState::default());
+        state3.hold(held_key);
+        journal3.sync(&binding3, vec![held_key.unknown()]).unwrap();
+        let (client3, server3) = UnixStream::pair().unwrap();
+        let served3 =
+            std::thread::spawn(move || serve_xtest(server3, Some(Fault::Disconnect), Some(37)));
+        let (stream3, _) = DefaultStream::from_unix_stream(client3).unwrap();
+        let conn3 = RustConnection::connect_to_stream(stream3, 0).unwrap();
+        let sink3 = XtestSink::new(conn3, ROOT, 0x401).unwrap();
+        let input3 = Input::with_state(sink3, Arc::clone(&state3));
+        *input3.journal.borrow_mut() = Some((journal3, binding3.clone()));
+        let mut held3 = Held::new(&input3);
+        held3.owed.push(held_key);
+        drop(held3);
+        drop(input3);
+        assert_eq!(served3.join().unwrap(), [KEY_RELEASE_EVENT]);
+        assert!(path3.is_file());
+        let retained3 = std::fs::read(&path3).unwrap();
+        let persisted3: Value = serde_json::from_slice(&retained3).unwrap();
+        assert_eq!(persisted3["releases"][0]["detail"], 37);
+        assert_eq!(persisted3["releases"][0]["ambiguous"], true);
+        let journal3 = state3.journal_slot().take().unwrap();
+        let (client4, server4) = UnixStream::pair().unwrap();
+        let served4 = std::thread::spawn(move || serve_xtest(server4, None, Some(37)));
+        let (stream4, _) = DefaultStream::from_unix_stream(client4).unwrap();
+        let conn4 = RustConnection::connect_to_stream(stream4, 0).unwrap();
+        let sink4 = XtestSink::new(conn4, ROOT, 0x401).unwrap();
+        let reconnect4 = Input::with_state(sink4, state3);
+        *reconnect4.journal.borrow_mut() = Some((journal3, binding3));
+        assert_eq!(
+            reconnect4.settle().unwrap_err().code,
+            ErrorCode::InputUnsafe
+        );
+        drop(reconnect4);
+        assert!(served4.join().unwrap().is_empty());
+        assert_eq!(std::fs::read(&path3).unwrap(), retained3);
+
+        // 4. `XtestSink::new` returns Err when atom interning disconnects.
+        let (client5, server5) = UnixStream::pair().unwrap();
+        let served5 = std::thread::spawn(move || {
+            serve(
+                server5,
+                Vec::new(),
+                Vec::new(),
+                Some(("intern", Fault::Disconnect)),
+            )
+        });
+        let (stream5, _) = DefaultStream::from_unix_stream(client5).unwrap();
+        let conn5 = RustConnection::connect_to_stream(stream5, 0).unwrap();
+        assert!(XtestSink::new(conn5, ROOT, 0x401).is_err());
+        served5.join().unwrap();
     }
 }

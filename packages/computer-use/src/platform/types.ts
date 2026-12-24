@@ -43,8 +43,8 @@ export interface PlatformRootQuery {
 	pid?: number;
 	title?: string;
 	/**
-	 * The caller reads a missing root as closed. The macOS backend then fails with `inventory_incomplete` unless the
-	 * helper reported the listing `complete`; a reply without the field (an older external helper) fails closed.
+	 * The caller reads a missing root as closed. The macOS and Windows backends then fail with `inventory_incomplete`
+	 * unless the helper reported the listing `complete`; a reply without the field (an older external helper) fails closed.
 	 */
 	authoritative?: boolean;
 }
@@ -56,8 +56,9 @@ interface PlatformAppIdentity {
 	bundleId?: string;
 	/**
 	 * Linux block-only names: the X11 `WM_CLASS` instance and class, a literal `exe` link name ending in
-	 * ` (deleted)`, and an interpreter's script or module name from `/proc/<pid>/cmdline`. A match refuses
-	 * the root; these names never admit or identify one.
+	 * ` (deleted)`, an interpreter's script or module name from `/proc/<pid>/cmdline`, and Flatpak or Snap
+	 * sandbox host, cgroup, path, or single-target launcher aliases. A match refuses the root; these names
+	 * never admit or identify one.
 	 */
 	blockAliases?: string[];
 }
@@ -108,7 +109,7 @@ export interface PlatformRoot extends PlatformAppIdentity {
 }
 
 /**
- * A root listing. `complete: false` (macOS) marks one the helper could not read completely: a root it omits is
+ * A root listing. `complete: false` (macOS and Windows) marks one the helper could not read completely: a root it omits is
  * unknown, not closed, and a saved root resolves from it only by its verified identity, never a lookalike.
  */
 export type PlatformRootList = PlatformRoot[] & { complete?: boolean };
@@ -251,10 +252,12 @@ export interface PlatformWaitForResponse {
 	gone?: boolean;
 	timedOut?: boolean;
 	/**
-	 * A `gone` wait whose last walk could not read the whole scope: absence is unknown. The macOS backend also sets it
+	 * A `gone` wait whose last walk could not read the whole scope: absence is unknown. The macOS and Windows backends also set it
 	 * for a `gone` reply without the helper's `complete` field, e.g. from an older external helper.
 	 */
 	incomplete?: boolean;
+	/** Whether the helper walked and read the whole wait scope without truncation or error. */
+	complete?: boolean;
 	nodeCount?: number;
 }
 

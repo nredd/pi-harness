@@ -91,7 +91,7 @@ async function macos(tmp: string, handlers: Record<string, HelperHandler>) {
 
 /** A `WindowsHelperClient` on a scripted fake stdio helper. */
 async function windows(handlers: Record<string, HelperHandler>) {
-	const engine = createHelperEngine({ profile: "envelope", protocolVersion: 6, handlers, platform: "Windows" });
+	const engine = createHelperEngine({ profile: "envelope", protocolVersion: 7, handlers, platform: "Windows" });
 	const spawn = createFakeSpawn({ "*": () => createFakeChild({ engine }) });
 	vi.resetModules();
 	vi.doMock("node:child_process", async (original) => ({

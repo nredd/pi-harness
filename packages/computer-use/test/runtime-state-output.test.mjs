@@ -1,6 +1,7 @@
 // `src/runtime.ts` scheduler and store, `src/state.ts` hydration, `src/output.ts` bounded output store and `platform/architecture.ts` (nredd/pi-harness#703, Refs #645).
 import assert from "node:assert/strict";
-import { afterEach, describe, test } from "vitest";
+import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { afterAll, afterEach, beforeAll, describe, test } from "vitest";
 import { serializeOutline } from "../src/outline.ts";
 import {
 	applyOutputEnvelope,
@@ -13,6 +14,22 @@ import { assertPlatformArchitecture, REQUIRED_PLATFORM_INVARIANTS } from "../src
 import { ResourceScheduler, StaleResourceStateError, StateStore } from "../src/runtime.ts";
 import { SavedStates } from "../src/state.ts";
 import { outlineNode as n, outlineOf } from "../tests/support/outline-nodes.mjs";
+
+let savedAgentDir;
+let isolatedAgent;
+
+beforeAll(() => {
+	savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+	isolatedAgent = makeOwnedTempDir("cu-runtime-state-output-");
+	process.env.PI_CODING_AGENT_DIR = isolatedAgent.dir;
+});
+
+afterAll(() => {
+	if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+	isolatedAgent?.remove();
+	isolatedAgent = undefined;
+});
 
 describe("StateStore", () => {
 	test("keeps the newest records up to the limit and refreshes re-set ones", () => {
@@ -88,6 +105,18 @@ describe("ResourceScheduler", () => {
 			scheduler.write("w", 0, async () => "again"),
 			StaleResourceStateError,
 		);
+		await assert.rejects(
+			scheduler.write(
+				"w",
+				1,
+				async (next) => next,
+				() => {
+					throw new Error("revoked");
+				},
+			),
+			/revoked/,
+		);
+		assert.equal(scheduler.epoch("w"), 1, "a rejected admission must not advance the epoch");
 		assert.deepEqual(await scheduler.write("w", 1, async (next) => next), { value: 2, epoch: 2 });
 	});
 
@@ -201,6 +230,7 @@ describe("SavedStates", () => {
 
 	test("an unknown state hydrates to nothing", () => assert.deepEqual(new SavedStates().hydrate(undefined), {}));
 
+	const prov = { kind: "desktop", scopeKey: "desktop-pid:7", generation: 0 };
 	test("a desktop state round-trips through the store, including optional note, image and read text", () => {
 		const states = new SavedStates();
 		const look = { image: { jpegBase64: "x", width: 1, height: 2 }, readText: { text: "t" } };
@@ -208,7 +238,7 @@ describe("SavedStates", () => {
 			currentLook: { ...desktopState().currentLook, ...look },
 			currentNote: { windowRef: "@r1", title: "Main", pairing: "exact", regions: [] },
 		});
-		states.saveDesktop(original, "pid:7", 2);
+		states.saveDesktop(original, "pid:7", 2, prov);
 		const hydrated = states.hydrate(states.get("s1"));
 		assert.equal(states.store.size, 1);
 		assert.deepEqual(hydrated.currentTarget, original.currentTarget);
@@ -229,7 +259,7 @@ describe("SavedStates", () => {
 
 	test("without note, image or read text those stay absent", () => {
 		const states = new SavedStates();
-		states.saveDesktop(desktopState(), "pid:7", 2);
+		states.saveDesktop(desktopState(), "pid:7", 2, prov);
 		const stored = states.get("s1");
 		assert.deepEqual(
 			[stored.value.note, stored.value.look.image, stored.value.look.readText],
@@ -244,7 +274,7 @@ describe("SavedStates", () => {
 		"saveDesktop skips a state missing %s",
 		(missing) => {
 			const states = new SavedStates();
-			states.saveDesktop(desktopState({ [missing]: undefined }), "pid:7", 2);
+			states.saveDesktop(desktopState({ [missing]: undefined }), "pid:7", 2, prov);
 			assert.equal(states.store.size, 0);
 		},
 	);
@@ -309,14 +339,15 @@ describe("assertPlatformArchitecture", () => {
 
 describe("bounded output store", () => {
 	afterEach(() => clearStoredOutputs());
+	const prov = { kind: "browser", scopeKey: "cdp:test", generation: 0 };
 	const result = (text) => ({ content: [{ type: "text", text }], details: {} });
 	const textOf = (value) => value.content[0].text;
 
 	test("small results pass through untouched, including image-only ones", () => {
 		const small = result("hello");
-		assert.equal(applyOutputEnvelope("observe_ui", small), small);
+		assert.equal(applyOutputEnvelope("observe_ui", small, prov), small);
 		const image = { content: [{ type: "image", data: "x", mimeType: "image/png" }], details: {} };
-		assert.equal(applyOutputEnvelope("observe_ui", image), image);
+		assert.equal(applyOutputEnvelope("observe_ui", image, prov), image);
 	});
 
 	test.each([
@@ -328,10 +359,14 @@ describe("bounded output store", () => {
 		["act_ui", "request a smaller or more focused result"],
 	])("%s truncation names its refinement", (tool, refinement) => {
 		const image = { type: "image", data: "i", mimeType: "image/png" };
-		const out = applyOutputEnvelope(tool, {
-			content: [{ type: "text", text: "x".repeat(MODEL_TEXT_MAX_BYTES + 1) }, image],
-			details: { keep: 1 },
-		});
+		const out = applyOutputEnvelope(
+			tool,
+			{
+				content: [{ type: "text", text: "x".repeat(MODEL_TEXT_MAX_BYTES + 1) }, image],
+				details: { keep: 1 },
+			},
+			prov,
+		);
 		assert.match(textOf(out), new RegExp(`\\nrefine: ${refinement}\\n`));
 		assert.deepEqual(out.content[1], image, "images survive");
 		assert.deepEqual(out.details, { keep: 1 });
@@ -340,14 +375,14 @@ describe("bounded output store", () => {
 	});
 
 	test("too many lines truncate even when the bytes fit", () => {
-		const out = applyOutputEnvelope("observe_ui", result("x\n".repeat(2500)));
+		const out = applyOutputEnvelope("observe_ui", result("x\n".repeat(2500)), prov);
 		assert.match(textOf(out), /output truncated: returned 3991 of 5000 utf-8 bytes/);
 		assert.equal(textOf(out).split("\n\n")[0].split("\n").length, 1996);
 	});
 
 	test("stored output pages back out, resuming on character boundaries", () => {
 		const text = "é".repeat(30_000);
-		const out = applyOutputEnvelope("observe_ui", result(text));
+		const out = applyOutputEnvelope("observe_ui", result(text), prov);
 		const ref = "@o1";
 		assert.match(textOf(out), /output truncated: returned 16384 of 60000 utf-8 bytes/);
 		const page = readStoredOutput(ref, 16_384);
@@ -368,24 +403,27 @@ describe("bounded output store", () => {
 	});
 
 	test("the preview never ends inside a multi-byte character", () => {
-		const out = applyOutputEnvelope("observe_ui", result(`a${"é".repeat(30_000)}`));
+		const out = applyOutputEnvelope("observe_ui", result(`a${"é".repeat(30_000)}`), prov);
 		assert.match(textOf(out), /output truncated: returned 16383 of 60001 utf-8 bytes/);
 		assert.equal(textOf(out).includes("\uFFFD"), false);
 		assert.match(textOf(out), /continue: read_text\(\{ ref: "@o1", offset: 16383 \}\)$/);
 	});
 
 	test("clearing forgets stored output and restarts numbering", () => {
-		applyOutputEnvelope("observe_ui", result("x".repeat(MODEL_TEXT_MAX_BYTES + 1)));
+		applyOutputEnvelope("observe_ui", result("x".repeat(MODEL_TEXT_MAX_BYTES + 1)), prov);
 		clearStoredOutputs();
 		assert.equal(readStoredOutput("@o1", 0), undefined);
-		assert.match(textOf(applyOutputEnvelope("observe_ui", result("x".repeat(MODEL_TEXT_MAX_BYTES + 1)))), /ref: "@o1"/);
+		assert.match(
+			textOf(applyOutputEnvelope("observe_ui", result("x".repeat(MODEL_TEXT_MAX_BYTES + 1)), prov)),
+			/ref: "@o1"/,
+		);
 		clearStoredOutputs();
 		clearStoredOutputs();
 	});
 
 	test("an entry over 16 MiB keeps only its prefix and says so; the store evicts oldest past 64 MiB", () => {
 		const huge = "y".repeat(16 * 1024 * 1024 + 10);
-		const outs = Array.from({ length: 5 }, () => applyOutputEnvelope("evaluate_browser", result(huge)));
+		const outs = Array.from({ length: 5 }, () => applyOutputEnvelope("evaluate_browser", result(huge), prov));
 		const last = textOf(outs[0]);
 		assert.match(last, /only the first 16777216 bytes were stored, so refine for the remainder/);
 		assert.match(last, /returned 16384 of 16777226 utf-8 bytes/);
@@ -397,29 +435,30 @@ describe("bounded output store", () => {
 
 describe("boundToolError", () => {
 	afterEach(() => clearStoredOutputs());
+	const prov = { kind: "browser", scopeKey: "cdp:test", generation: 0 };
 
 	test("small errors keep their identity, strings are wrapped", () => {
 		const error = new Error("nope");
-		assert.equal(boundToolError("act_ui", error), error);
-		const wrapped = boundToolError("act_ui", "plain");
+		assert.equal(boundToolError("act_ui", error, prov), error);
+		const wrapped = boundToolError("act_ui", "plain", prov);
 		assert.ok(wrapped instanceof Error);
 		assert.equal(wrapped.message, "plain");
-		assert.equal(boundToolError("act_ui", 42).message, "42");
+		assert.equal(boundToolError("act_ui", 42, prov).message, "42");
 	});
 
 	test("large errors are previewed and stored for read_text", () => {
-		const bounded = boundToolError("search_ui", new Error("z".repeat(MODEL_TEXT_MAX_BYTES + 1)));
+		const bounded = boundToolError("search_ui", new Error("z".repeat(MODEL_TEXT_MAX_BYTES + 1)), prov);
 		assert.match(
 			bounded.message,
 			/\n\nerror truncated: returned 16384 of 49153 utf-8 bytes\nrefine: use a more selective text, role, or capability predicate\ncontinue: read_text\(\{ ref: "@o1", offset: 16384 \}\)$/,
 		);
 		assert.equal(readStoredOutput("@o1", 0).complete, true);
-		const lines = boundToolError("act_ui", "l\n".repeat(2500));
+		const lines = boundToolError("act_ui", "l\n".repeat(2500), prov);
 		assert.match(lines.message, /error truncated: returned 3991 of 5000/);
 	});
 
 	test("an error over 16 MiB notes the partial store", () => {
-		const bounded = boundToolError("act_ui", "q".repeat(16 * 1024 * 1024 + 1));
+		const bounded = boundToolError("act_ui", "q".repeat(16 * 1024 * 1024 + 1), prov);
 		assert.match(bounded.message, /offset: 16384 \}\); only the first 16777216 bytes were stored$/);
 	});
 });
