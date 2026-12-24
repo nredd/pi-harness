@@ -17,7 +17,8 @@
     "pi-extension"
   ],
   "exports": {
-    "./row": "./src/row.ts"
+    "./row": "./src/row.ts",
+    "./transcript": "./src/transcript.ts"
   },
   "files": [
     "src",

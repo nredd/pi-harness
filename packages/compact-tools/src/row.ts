@@ -1,6 +1,6 @@
 /**
  * The look of a quiet transcript row, shared with the packages that draw their own tool rows.
- * This is the only module other packages may import, as `@nredd/pi-compact-tools/row`.
+ * Other packages may import it as `@nredd/pi-compact-tools/row`; `./transcript.ts` is the only other such module.
  * It must not import any other module of this package: consumers bundle this file alone.
  * Nothing here reads the escape sequences stock Pi writes: rows are measured and cut through its public width utilities.
  *

@@ -26,6 +26,7 @@ import { resolvePolicy } from "../policy.ts";
 import { isExportCall } from "../row.ts";
 import { currentRuntime, getBlockRowJoinable, isBlockRowTool, withRuntime } from "../runtime.ts";
 import { isSettled, type RowState, rowState } from "../state.ts";
+import { markCompactRenderers, unwrapCompactRenderers } from "../transcript.ts";
 import { recordOf, textOf } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
 import { Frame } from "./frame.ts";
@@ -38,11 +39,6 @@ import { buildSummary, renderActivityTitle, renderPreviewLines, renderTitleLine 
 import { Zero } from "./zero.ts";
 
 const ZERO = new Zero();
-const COMPACT_MARK = Symbol.for("pi-compact-tools.renderer");
-
-function isCompactRenderer(base: ToolRenderers | undefined): boolean {
-	return Boolean(base && (base as ToolRenderers & { [COMPACT_MARK]?: boolean })[COMPACT_MARK]);
-}
 
 function backgroundToken(context: ToolRenderContext, state: RowState): ThemeBg {
 	// The shared state is authoritative: a paint closure may still hold the context
@@ -364,7 +360,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 			});
 		},
 	};
-	Object.defineProperty(renderers, COMPACT_MARK, { value: true });
+	markCompactRenderers(renderers, base);
 	return renderers;
 }
 
@@ -472,7 +468,7 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 			});
 		},
 	};
-	Object.defineProperty(renderers, COMPACT_MARK, { value: true });
+	markCompactRenderers(renderers, base);
 	return renderers;
 }
 
@@ -480,7 +476,8 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 export const compactToolsResolver: ToolRendererResolver = (toolName, next) => {
 	const base = next();
 	if (resolvePolicy(toolName).density === "native") return base;
-	if (isCompactRenderer(base)) return base;
+	// Only a marked renderer unwraps to something else, so this one is compact already.
+	if (unwrapCompactRenderers(base, undefined) !== base) return base;
 	if (isBlockRowTool(toolName) && base && (base.renderCall || base.renderResult)) {
 		return createBlockRowRenderers(toolName, base);
 	}
