@@ -187,10 +187,8 @@ export const perfHost = { events: { emit: () => {} }, getSettings: () => ({}) } 
 /**
  * A synthetic transcript of `n` messages, cycling user → assistant → toolResult.
  *
- * Message objects are stable across renders on purpose: the viewer's Markdown
- * cache is a `WeakMap` keyed by the message, so reusing one session across
- * iterations measures the warm path a real viewer sees on its second frame
- * onward. Build a fresh session to measure the cold one.
+ * A mounted viewer's rows cache their lines, so rendering one viewer again measures
+ * the warm path. Mount a new viewer to measure the cold one.
  */
 export function makeSession(n: number) {
 	const messages: any[] = [];

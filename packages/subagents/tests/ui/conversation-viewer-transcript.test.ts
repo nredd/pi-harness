@@ -84,7 +84,25 @@ function setup(messages: any[], tuiMode: "regular" | "fullscreen", rows = 30) {
 		send("message_start", reply("first"));
 		return (text: string) => send("message_update", reply(text));
 	};
-	return { viewer, render, mouse, body, up, emit, streaming };
+	/**
+	 * A `bash` call that is still running.
+	 *
+	 * Returns:
+	 *     (count: number) => void: Replaces its output so far with that many lines.
+	 */
+	const running = () => {
+		const call = { toolCallId: "run-1", toolName: "bash", args: { command: "watch" } };
+		const notify = (event: object) => {
+			for (const listener of listeners) listener({ ...call, ...event } as never);
+		};
+		notify({ type: "tool_execution_start" });
+		return (count: number) =>
+			notify({
+				type: "tool_execution_update",
+				partialResult: { content: [{ type: "text", text: lines("live", count) }] },
+			});
+	};
+	return { viewer, render, mouse, body, up, emit, streaming, running };
 }
 
 describe.each(["regular", "fullscreen"] as const)("held position (%s)", (tuiMode) => {
@@ -182,6 +200,68 @@ describe.each(["regular", "fullscreen"] as const)("held position (%s)", (tuiMode
 		if (tuiMode === "regular") expect(count()).toBe(total + 2);
 		expect(f.body().slice(0, 6)).toEqual(before);
 		expect(offset()).toBe(top + 2);
+		f.viewer.dispose();
+	});
+
+	it.each([0, 1])("stays put while a rolling preview %i lines above the top moves on", (into) => {
+		const f = setup([], tuiMode);
+		const output = f.running();
+		output(10);
+		f.emit({ role: "user", content: lines("below", 60), timestamp: 1 });
+		f.render();
+		f.viewer.handleInput("\x1b[H");
+		f.render();
+		while (!f.body()[0]?.includes("live-005")) {
+			f.viewer.handleInput("\x1b[B");
+			f.render();
+		}
+		for (let i = 0; i < into; i++) f.viewer.handleInput("\x1b[B");
+		f.render();
+		const offset = (): number => (f.viewer as any).scrollView.scrollTop;
+		const top = offset();
+		const below = f.body().findIndex((line) => line.includes("below-000"));
+		for (const count of [11, 12, 13]) {
+			output(count);
+			f.render();
+		}
+		expect(offset()).toBe(top);
+		expect(f.body()[below]).toContain("below-000");
+		f.viewer.dispose();
+	});
+
+	it("keeps the top line when a row further down the viewport grows", () => {
+		const f = setup([{ role: "user", content: lines("above", 60) }], tuiMode);
+		const grow = f.streaming();
+		f.emit({ role: "user", content: lines("below", 60), timestamp: 1 });
+		f.render();
+		while (!f.body()[3]?.includes("first")) f.up(1);
+		const before = f.body()[0];
+		grow(`first\n\n${lines("more", 3).replaceAll("\n", "\n\n")}`);
+		expect(f.body()[0]).toBe(before);
+		expect(f.body().join("\n")).toContain("more-002");
+		f.viewer.dispose();
+	});
+
+	it("follows most of the window when a row inside it grows too", () => {
+		const middle = { role: "user", content: lines("middle", 16) };
+		const tail = { role: "user", content: lines("tail", 40) };
+		const f = setup([shell(1, lines("out", 40)), middle, shell(2, lines("in", 40)), tail], tuiMode);
+		while (!f.body()[0]?.includes("middle-000")) f.up(1);
+		f.viewer.handleInput("\x0f");
+		expect(f.body()[0]).toContain("middle-000");
+		f.viewer.dispose();
+	});
+
+	it("leaves the offset alone over a window with no text to find", () => {
+		const f = setup([{ role: "user", content: `${"\n".repeat(60)}end` }], tuiMode);
+		f.viewer.handleInput("\x1b[H");
+		for (let i = 0; i < 4; i++) f.viewer.handleInput("\x1b[B");
+		f.render();
+		const offset = (): number => (f.viewer as any).scrollView.scrollTop;
+		const top = offset();
+		f.viewer.invalidate();
+		f.render();
+		expect(offset()).toBe(top);
 		f.viewer.dispose();
 	});
 

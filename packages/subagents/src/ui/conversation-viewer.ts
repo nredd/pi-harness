@@ -88,38 +88,43 @@ interface Anchor {
 
 /**
  * Where the anchored text starts now. Rows above or inside the viewport can change
- * height, so the same offset may show other text. The topmost line on screen that
- * is still in the transcript keeps its place.
+ * height, so the same offset may show other text. The viewport stays put while its
+ * top text has not moved, and otherwise follows where most of that text went.
  *
  * Returns:
  *     number | undefined: The new top line, or undefined when none of the text is left.
  */
 function relocate(lines: readonly string[], anchor: Anchor): number | undefined {
 	const { top } = anchor;
-	// Nothing on screen changed place: the common frame, and the cheap one.
-	if (anchor.lines.every((line, i) => lines[top + i] === line)) return top;
+	/** Whether the window's text from its line `i` on is at transcript line `at`. */
+	const holds = (i: number, at: number): boolean =>
+		anchor.lines.slice(i, i + ANCHOR_MATCH_LINES).every((line, k) => lines[at + k] === line);
 	// A blank line says nothing about where it belongs, and one too near the end of
 	// the window has too little text after it to be told apart.
 	const last = Math.max(0, anchor.lines.length - ANCHOR_MATCH_LINES);
 	const marks = new Map<string, number[]>();
+	let topMark: number | undefined;
 	for (const [i, line] of anchor.lines.slice(0, last + 1).entries()) {
-		if (stripTerminalSequences(line).trim()) marks.set(line, [...(marks.get(line) ?? []), i]);
+		if (!stripTerminalSequences(line).trim()) continue;
+		topMark ??= i;
+		marks.set(line, [...(marks.get(line) ?? []), i]);
 	}
-	/** Per candidate shift: the topmost window line found there, and how many were. */
-	const found = new Map<number, { first: number; count: number }>();
+	if (topMark === undefined) return undefined;
+	// The common frame, and the cheap one. It also keeps a preview that rolls on a
+	// few lines lower, such as a running command's, from pulling the view along.
+	if (holds(topMark, top + topMark)) return top;
+	/** Per candidate shift, how many of the window's lines are found there. */
+	const found = new Map<number, number>();
 	for (const [at, line] of lines.entries()) {
 		for (const i of marks.get(line) ?? []) {
-			if (!anchor.lines.slice(i, i + ANCHOR_MATCH_LINES).every((next, k) => lines[at + k] === next)) continue;
-			const shift = at - top - i;
-			const hit = found.get(shift);
-			found.set(shift, { first: Math.min(i, hit?.first ?? i), count: (hit?.count ?? 0) + 1 });
+			if (holds(i, at)) found.set(at - top - i, (found.get(at - top - i) ?? 0) + 1);
 		}
 	}
-	// Repeated text matches at several shifts: take the one holding more of the
-	// window, then the one nearest to no move or to the transcript's change in size.
+	// Repeated text matches at several shifts: of those holding most of the window,
+	// take the one nearest to no move or to the transcript's change in size.
 	const grown = lines.length - anchor.total;
 	const drift = (shift: number): number => Math.min(Math.abs(shift), Math.abs(shift - grown));
-	const [best] = [...found].sort(([a, x], [b, y]) => x.first - y.first || y.count - x.count || drift(a) - drift(b));
+	const [best] = [...found].sort(([a, x], [b, y]) => y - x || drift(a) - drift(b));
 	return best && Math.max(0, top + best[0]);
 }
 
