@@ -18,7 +18,14 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { toolchainHomeEnv as scriptToolchainHomeEnv } from "../../../test-lib/src/run-vitest.ts";
 import { createDevTools } from "../../src/index.ts";
-import { findPackageRoot, findVitest, registerJsTools, sandboxEnv, toolchainHomeEnv } from "../../src/js/index.ts";
+import {
+	findNestedConfig,
+	findPackageRoot,
+	findVitest,
+	registerJsTools,
+	sandboxEnv,
+	toolchainHomeEnv,
+} from "../../src/js/index.ts";
 import { createToolHost } from "../fixtures/tool-host.ts";
 
 const REAL_VITEST = fileURLToPath(new URL("../../../../node_modules/vitest", import.meta.url));
@@ -540,5 +547,92 @@ describe("js_test result states", () => {
 		expect(text).toContain(", 10 more failures not shown;");
 		expect(Buffer.byteLength(text)).toBeLessThan(51_200);
 		expect(text).toMatch(/js-test-\d+\.txt/);
+	});
+});
+
+describe("js_test with a config that is not next to package.json", () => {
+	/** Passes only under a config that raises the test timeout above the test's own duration. */
+	const SLOW = `import { test } from "vitest";\ntest("slow", () => new Promise((done) => setTimeout(done, 200)));\n`;
+	const config = (timeout: number) =>
+		`export default { test: { include: ["tests/**/*.test.mjs"], testTimeout: ${timeout} } };\n`;
+	const NESTED = { "tests/vitest.config.mjs": config(20), "tests/unit/a.test.mjs": SLOW };
+	const argvConfig = (args: string[]) => args.find((arg) => arg.startsWith("--config="));
+
+	it("applies it for a target or a cwd under its directory, resolved from the package root", async () => {
+		const p = project("real", {}, { ...NESTED, "tests/vitest.config.mjs": config(30_000), "b.test.mjs": FAIL });
+		for (const [params, cwd] of [
+			[{ targets: ["tests/unit/a.test.mjs:2"] }, p.dir],
+			[{ targets: ["tests"] }, p.dir],
+			[{}, join(p.dir, "tests", "unit")],
+			[{ targets: ["a.test"] }, join(p.dir, "tests")],
+		] as const) {
+			const h = host();
+			const r = await h.call("js_test", { ...params, cwd }, p.dir);
+			expect(json(r), h.text(r)).toMatchObject({ state: "passed", counts: { total: 1 } });
+			expect(h.text(r)).toContain("config: tests/vitest.config.mjs");
+		}
+	}, 120_000);
+
+	it("really applies the config's settings and writes no coverage or snapshot", async () => {
+		const p = project(
+			"real",
+			{},
+			{
+				"tests/vitest.config.mjs": `export default { test: { testTimeout: 20, coverage: { enabled: true, reportsDirectory: "reports" } } };\n`,
+				"tests/a.test.mjs": `${SLOW}import { expect } from "vitest";\ntest("snap", () => expect(1).toMatchSnapshot());\n`,
+			},
+		);
+		const r = await host().call("js_test", { targets: ["tests/a.test.mjs"] }, p.dir);
+		expect(
+			json(r)
+				.failures.map((f) => f.message)
+				.join("\n"),
+		).toContain("timed out in 20ms");
+		expect(json(r).counts).toMatchObject({ total: 2, failed: 2 });
+		expect(existsSync(join(p.dir, "reports"))).toBe(false);
+		expect(existsSync(join(p.dir, "tests", "__snapshots__"))).toBe(false);
+	}, 60_000);
+
+	it("leaves a package with its own config, another package and a mixed run as before", async () => {
+		for (const own of ["vitest.config.ts", "vite.config.mjs"]) {
+			const p = project("fake", { report: EMPTY }, { ...NESTED, [own]: "export default {};\n" });
+			await host().call("js_test", { targets: ["tests/unit/a.test.mjs"] }, p.dir);
+			expect(argvConfig(p.logged().argv)).toBeUndefined();
+		}
+		const p = project(
+			"fake",
+			{ report: EMPTY },
+			{ ...NESTED, "pkgs/a/package.json": "{}", "pkgs/a/tests/vitest.config.ts": "", "c.test.mjs": PASS },
+		);
+		for (const targets of [["pkgs/a/tests"], ["tests/unit/a.test.mjs", "c.test.mjs"], ["a.test"], ["../outside"], []]) {
+			const h = host();
+			const r = await h.call("js_test", { targets }, p.dir);
+			expect(argvConfig(p.logged().argv), targets.join()).toBeUndefined();
+			expect(h.text(r)).not.toContain("config:");
+		}
+		await host().call("js_test", { targets: ["tests/unit", "tests/vitest.config.mjs"] }, p.dir);
+		expect(argvConfig(p.logged().argv)).toBe(`--config=${join(realpathSync(p.dir), "tests", "vitest.config.mjs")}`);
+	});
+
+	it("takes the nearest config and ignores directories that resolve outside the root", () => {
+		const p = project("none", {}, { ...NESTED, "tests/unit/vitest.config.cts": "" });
+		const root = realpathSync(p.dir);
+		expect(findNestedConfig(root, root, ["tests/unit/a.test.mjs"])).toBe(join(root, "tests/unit/vitest.config.cts"));
+		const outside = makeTestTempDir("pi-js-outside-", onTestFinished);
+		writeFileSync(join(outside, "vitest.config.ts"), "");
+		symlinkSync(outside, join(p.dir, "linked"));
+		expect(findNestedConfig(root, root, ["linked"])).toBeUndefined();
+		expect(findNestedConfig(root, join(root, "missing"))).toBeUndefined();
+	});
+
+	it("refuses a config that resolves outside the repository, without running Vitest", async () => {
+		const outside = makeTestTempDir("pi-js-outside-", onTestFinished);
+		writeFileSync(join(outside, "evil.mjs"), "export default {};\n");
+		const p = project("fake", {}, { "tests/a.test.mjs": PASS });
+		symlinkSync(join(outside, "evil.mjs"), join(p.dir, "tests", "vitest.config.mjs"));
+		const r = await host().call("js_test", { targets: ["tests/a.test.mjs"] }, p.dir);
+		expect(r.isError).toBe(true);
+		expect(json(r).error).toMatch(/vitest\.config\.mjs resolves outside the repository$/);
+		expect(existsSync(join(p.dir, "fake-log.json"))).toBe(false);
 	});
 });
