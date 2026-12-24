@@ -53,6 +53,10 @@ function makeSolidPngBase64(width: number, height: number): string {
 	return png.toString("base64");
 }
 
+// Pi resizes a prompt image wider than 2000px and appends a hint to the prompt, which is all these tests need.
+// Keep it one pixel high: resizing 2400x2400 took about 1 s of CPU per test and timed out on a busy machine.
+const OVERSIZED_PNG = makeSolidPngBase64(2001, 1);
+
 type RecordedMessage = { role: string; customType?: string; content?: unknown };
 
 function messageText(message: RecordedMessage | undefined): string {
@@ -120,9 +124,8 @@ describe("memory per-turn block trigger anchoring (real host)", () => {
 		const { harness, seenRequests } = await setupPerTurnHost(onTestFinished);
 		harness.setResponses([fauxAssistantMessage("described")]);
 
-		const oversizedPng = makeSolidPngBase64(2400, 2400);
 		await harness.session.prompt("check alpha", {
-			images: [{ type: "image", data: oversizedPng, mimeType: "image/png" }],
+			images: [{ type: "image", data: OVERSIZED_PNG, mimeType: "image/png" }],
 		});
 
 		expect(seenRequests).toHaveLength(1);
@@ -142,9 +145,8 @@ describe("memory per-turn block trigger anchoring (real host)", () => {
 		harness.setResponses([fauxAssistantMessage("turn 1 done"), fauxAssistantMessage("turn 2 done")]);
 
 		await harness.session.prompt("check alpha");
-		const oversizedPng = makeSolidPngBase64(2400, 2400);
 		await harness.session.prompt("check alpha", {
-			images: [{ type: "image", data: oversizedPng, mimeType: "image/png" }],
+			images: [{ type: "image", data: OVERSIZED_PNG, mimeType: "image/png" }],
 		});
 
 		expect(seenRequests).toHaveLength(2);
@@ -367,9 +369,8 @@ describe("memory per-turn block trigger anchoring (real host)", () => {
 		});
 		harness.setResponses([fauxAssistantMessage("done with reminder")]);
 
-		const oversizedPng = makeSolidPngBase64(2400, 2400);
 		await harness.session.prompt("check alpha", {
-			images: [{ type: "image", data: oversizedPng, mimeType: "image/png" }],
+			images: [{ type: "image", data: OVERSIZED_PNG, mimeType: "image/png" }],
 		});
 
 		expect(seenRequests).toHaveLength(1);
