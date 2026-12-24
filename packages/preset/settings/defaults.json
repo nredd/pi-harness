@@ -51,7 +51,6 @@
 		"widgetMode": "off",
 		"outputTranscript": true,
 		"worktreeIsolation": true,
-		"workflowsEnabled": true,
 		"maxSubagentDepth": 3,
 		"fallbackSubagent": "none",
 		"reportUsage": true,

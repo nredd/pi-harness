@@ -92,8 +92,8 @@ Source: [mattpocock/skills](https://github.com/mattpocock/skills), MIT, "Copyrig
     anti-patterns defined once, a mutation-proof line in the loop rules
   - `diagnosing-bugs`: shorter Phase 1 menu, `/skill:tdd` link, a public-repository confidentiality line
   - `codebase-design`: `DESIGN-IT-TWICE.md` runs only on explicit request, `GLOSSARY.md` only when present
-  - `research`: reduced to a dispatch note that routes to the `researcher` agent or the `deep-research`
-    workflow, keeping the primary-source and cited-file rules
+  - `research`: reduced to a dispatch note that routes to one `researcher` agent or several in
+    parallel, keeping the primary-source and cited-file rules
 - Derived: `skills/code-review/` descends from `skills/engineering/code-review` at
   `5b15a47f2d7150f545fbcacbfe381787fc0230dc` (two-axis Standards/Spec review and the smell baseline).
   Rewritten here for read-only `code-reviewer` agents and the shipping contract

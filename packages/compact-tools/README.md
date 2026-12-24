@@ -31,8 +31,8 @@ Custom-rendered tools whose quiet rows can join a painted activity block can ans
 
 Default configuration uses `language: "en"`, `verbosity: "medium"`, `default: { mode: "compact" }`, `grouping: { enabled: true, kinds: ["*"] }`, and `thinking: { mode: "compact", liveStatus: true }`:
 
-- `verbosity: "medium"` (default): `edit` uses `diff` (title plus up to two changed lines on a standalone row) and joins activity runs; `SubagentWorkflow` stays on its `native` renderer, and `Agent`, `plan_mode_question`, `plan_mode_complete`, `exit_plan_mode`, and `request_plan_review` stay `native` unless their owner extension registers them as quiet block-row members via `pi-harness:block-rows:v1:query`; all other stock and harness tools (including `codemode`, `get_subagent_result`, `steer_subagent`, and `stop_subagent`) resolve to `compact` and participate in inter-message activity grouping.
-- `verbosity: "low"`: `edit` also compresses to `compact` and joins inter-message activity cards; `SubagentWorkflow` stays `native`, and `Agent` and plan-mode tools stay `native` unless registered as block-row members. Errors still detach and surface standalone.
+- `verbosity: "medium"` (default): `edit` uses `diff` (title plus up to two changed lines on a standalone row) and joins activity runs; `Agent`, `plan_mode_question`, `plan_mode_complete`, `exit_plan_mode`, and `request_plan_review` stay `native` unless their owner extension registers them as quiet block-row members via `pi-harness:block-rows:v1:query`; all other stock and harness tools (including `codemode`, `get_subagent_result`, `steer_subagent`, and `stop_subagent`) resolve to `compact` and participate in inter-message activity grouping.
+- `verbosity: "low"`: `edit` also compresses to `compact` and joins inter-message activity cards; `Agent` and plan-mode tools stay `native` unless registered as block-row members. Errors still detach and surface standalone.
 - `verbosity: "high"`: all tools resolve to `native` unless explicitly overridden under `tools`, and thinking compaction and live status stay off.
 
 ## Thinking Summaries and Live Reasoning Status

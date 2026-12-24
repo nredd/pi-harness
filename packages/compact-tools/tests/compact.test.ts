@@ -186,14 +186,7 @@ test("native tools preserve their custom renderer at medium verbosity unless reg
 		renderCall: () => new Text("custom call", 0, 0),
 		renderResult: () => new Text("custom result", 0, 0),
 	};
-	for (const name of [
-		"SubagentWorkflow",
-		"Agent",
-		"plan_mode_question",
-		"plan_mode_complete",
-		"exit_plan_mode",
-		"request_plan_review",
-	]) {
+	for (const name of ["Agent", "plan_mode_question", "plan_mode_complete", "exit_plan_mode", "request_plan_review"]) {
 		assert.equal(
 			resolver(name, () => base),
 			base,
@@ -809,7 +802,7 @@ test("native mode hands the tool back to its base renderer", () => {
 			asRenderers(base),
 		);
 		assert.equal(
-			resolver("SubagentWorkflow", () => undefined),
+			resolver("Agent", () => undefined),
 			undefined,
 		);
 	} finally {

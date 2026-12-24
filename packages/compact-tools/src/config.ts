@@ -90,7 +90,6 @@ export const DEFAULT_GROUP_KINDS = ["*"];
  */
 export const NATIVE_DEFAULT_TOOLS: readonly string[] = [
 	"Agent",
-	"SubagentWorkflow",
 	"plan_mode_question",
 	"plan_mode_complete",
 	"exit_plan_mode",
@@ -149,7 +148,6 @@ export const DEFAULT_TOOL_MODES = {
 	powershell: "compact",
 	codemode: "compact",
 	Agent: "native",
-	SubagentWorkflow: "native",
 	plan_mode_question: "native",
 	plan_mode_complete: "native",
 	exit_plan_mode: "native",
