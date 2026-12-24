@@ -114,7 +114,7 @@ test("a failed question result drawn without its call is error text, or plain wi
 		renderPlanModeQuestion(result, { expanded: false }, theme, makeContext({ outputPad: 1, isError: true }));
 	const tagged = { ...makeTheme(), fg: (token: string, text: string) => `<${token}>${text}</>` } as unknown as Theme;
 	assert.match(alone(tagged).render(40)[0] ?? "", /^ {3}<error>not in Plan mode<\/> +$/u);
-	assert.equal(alone().render(40)[0]?.trimEnd(), "not in Plan mode");
+	assert.equal(alone().render(40)[0]?.trimEnd(), " not in Plan mode");
 });
 
 test("collapsed plan and question rows are quiet lines with the indent of tool activity and one accent", () => {
