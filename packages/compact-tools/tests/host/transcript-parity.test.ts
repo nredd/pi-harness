@@ -886,3 +886,42 @@ it("shows the text fallback where the main chat draws an image", async () => {
 		expect(text(rows(painter))).toContain("[Image: [image/png] 1x1]");
 	}
 });
+
+/** A lone row is where the main chat colors diff-looking result text. */
+it("draws diff-looking text of a tool without a renderer in one color", async () => {
+	const scene = await openScene({ after: extensions });
+	await scene.run("go", calls(fauxToolCall("patch", {})), turnDone());
+	const [main, painted] = await expandedPair(scene);
+	const theme = scene.theme();
+	for (const [line, color] of [
+		["-old", "toolDiffRemoved"],
+		["+new", "toolDiffAdded"],
+	] as const) {
+		expect(main.join("\n")).toContain(theme.getFgAnsi(color) + line);
+		expect(painted.join("\n")).toContain(theme.fg("toolOutput", line));
+	}
+});
+
+/**
+ * MISMATCH, awaiting a ruling: for a tool without a renderer, an expanded replay drops the
+ * `(no output)` line of an empty result and expands a tab to 3 columns, not 4.
+ */
+it.fails.each([
+	["an empty result", ""],
+	["a tab", "a\tb"],
+])("paints %s of a tool without a renderer as the main chat does", async (_name, output) => {
+	const tool = (pi: ExtensionAPI) => {
+		pi.registerTool({
+			name: "plain",
+			label: "plain",
+			description: "plain",
+			parameters: Type.Object({}),
+			execute: async () => ({ content: [{ type: "text", text: output }], details: {} }),
+		});
+	};
+	const scene = await openScene({ after: [tool] });
+	await scene.run("go", calls(fauxToolCall("plain", {})), turnDone());
+	const [main, painted] = await expandedPair(scene);
+	// Color is a known difference, so only the text is compared here.
+	expect(text(painted)).toEqual(text(main));
+});
