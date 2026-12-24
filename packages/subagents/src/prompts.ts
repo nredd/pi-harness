@@ -49,7 +49,8 @@ export interface PromptExtras {
  * Stock Pi's `<skills>` section. Pi appends the child's own after this prompt, so an inherited one is a second
  * copy, or lists skills the child doesn't have. Pi's is told from text that quotes one by what follows it,
  * `<model>` or `<cwd>`, and project context, which comes before it, loses to the later match. Descriptions are
- * XML-escaped, so none can hold these tags.
+ * XML-escaped, so none can hold these tags. It is still a text match: a later section that quotes the closing
+ * tags with the `<model>` or `<cwd>` line after them wins, as does such a quote when the parent has no list.
  */
 const SKILLS_SECTION =
 	/\n\n<skills>\nThe following skills provide specialized instructions(?:(?!<skills>|<\/available_skills>)[\s\S])*?<\/available_skills>\n<\/skills>(?=\n\n<(?:model|cwd)>\n)(?![\s\S]*<\/skills>\n\n<(?:model|cwd)>\n)/;

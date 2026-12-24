@@ -188,8 +188,7 @@ vi.mock("../src/env.ts", () => ({
 	detectEnv: vi.fn(async () => ({ isGitRepo: false, branch: "", platform: "linux" })),
 }));
 
-vi.mock("../src/prompts.ts", async (importOriginal) => ({
-	...(await importOriginal<typeof import("../src/prompts.ts")>()),
+vi.mock("../src/prompts.ts", () => ({
 	buildAgentPrompt: vi.fn(() => "system prompt"),
 }));
 

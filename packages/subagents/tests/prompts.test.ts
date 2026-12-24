@@ -511,11 +511,12 @@ describe("inherited skills list", () => {
 		sourceInfo: { path: `/skills/${name}/SKILL.md`, source: "test", scope: "temporary", origin: "top-level" },
 		disableModelInvocation: false,
 	});
+	const CWD_SECTION = "\n\n<cwd>\n/workspace\n</cwd>";
 	/** A prompt as stock Pi sends it: its sections, then `<skills>` when there are any, then `<cwd>`. */
 	const session = (skills: Skill[], prompt = "Base prompt.", tool: "read" | "bash" | "indirect" = "read") => {
 		const list = formatSkillsForPrompt(skills, tool).trim();
 		const section = list ? `\n\n<skills>\n${list}\n</skills>` : "";
-		return `${prompt}${section}\n\n<cwd>\n/workspace\n</cwd>`;
+		return `${prompt}${section}${CWD_SECTION}`;
 	};
 	const inherit = (parent: string, skills: Skill[]) =>
 		session(skills, buildAgentPrompt(getDefaultConfig("general-purpose"), "/workspace", env, parent));
@@ -545,7 +546,7 @@ describe("inherited skills list", () => {
 	});
 
 	it("drops only Pi's list, not project text that reads like one", () => {
-		const lookAlike = session([skill("quoted")], "Project rules.").replace("\n\n<cwd>\n/workspace\n</cwd>", "");
+		const lookAlike = session([skill("quoted")], "Project rules.").replace(CWD_SECTION, "");
 		const child = buildAgentPrompt(
 			getDefaultConfig("general-purpose"),
 			"/workspace",
@@ -556,7 +557,7 @@ describe("inherited skills list", () => {
 	});
 
 	// Pi renders custom sections, such as memory notes, after its list.
-	const quote = session([skill("quoted")], "A note.").replace("\n\n<cwd>\n/workspace\n</cwd>", "");
+	const quote = session([skill("quoted")], "A note.").replace(CWD_SECTION, "");
 	it.each([
 		["a lone closing tag", "A note on </available_skills> alone."],
 		["both closing tags", "A note.\n</available_skills>\n</skills>\nMore."],
