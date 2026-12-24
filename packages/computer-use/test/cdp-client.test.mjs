@@ -1166,6 +1166,7 @@ describe("snapshots", () => {
 			localName: "input",
 			attributes: ["type", "password"],
 		};
+		// Without the unmapped hidden input, mapped sensitive inputs and their AX descendants are redacted while Username stays readable.
 		const domRoot = {
 			nodeType: 9,
 			children: [
@@ -1176,7 +1177,6 @@ describe("snapshots", () => {
 					children: [
 						{ nodeType: 1, localName: "iframe", contentDocument: { nodeType: 9, children: [otp, cardMonth] } },
 						{ nodeType: 1, localName: "div", attributes: [123, "bad"] },
-						hiddenPwd,
 						null,
 					],
 				},
@@ -1190,12 +1190,22 @@ describe("snapshots", () => {
 				ax("2", "textbox", "Secret field", {
 					parentId: "1",
 					backendDOMNodeId: 21,
+					childIds: ["2a"],
 					value: { value: "hunter2" },
 					description: { value: "account password" },
 				}),
+				ax("2a", "StaticText", "hunter2-child", { parentId: "2", childIds: ["2b"] }),
+				ax("2b", "InlineTextBox", "hunter2-inline", { parentId: "2a" }),
 				ax("3", "textbox", "", { parentId: "1", backendDOMNodeId: 22, value: { value: "123456" } }),
 				ax("4", "textbox", "Username", { parentId: "1", backendDOMNodeId: 24, value: { value: "alice" } }),
-				ax("5", "combobox", "Expiry month", { parentId: "1", backendDOMNodeId: 23, value: { value: "12" } }),
+				ax("5", "combobox", "Expiry month", {
+					parentId: "1",
+					backendDOMNodeId: 23,
+					childIds: ["5a"],
+					value: { value: "12" },
+				}),
+				ax("5a", "MenuListPopup", "", { parentId: "5", childIds: ["5b"] }),
+				ax("5b", "MenuListOption", "12-secret-option", { parentId: "5a", value: { value: "12" } }),
 			],
 			domRoot,
 		);
@@ -1203,9 +1213,16 @@ describe("snapshots", () => {
 		assert(snapshot);
 		assert.equal(snapshot.protected, true);
 		assert.equal(snapshot.text, "[protected]");
-		assert.equal(JSON.stringify(snapshot.outline).includes("hunter2"), false);
-		assert.equal(JSON.stringify(snapshot.outline).includes("123456"), false);
-		assert.equal(JSON.stringify(snapshot.outline).includes("account password"), false);
+		for (const secret of [
+			"hunter2",
+			"hunter2-child",
+			"hunter2-inline",
+			"123456",
+			"account password",
+			"12-secret-option",
+		]) {
+			assert.equal(JSON.stringify(snapshot.outline).includes(secret), false, `leaked ${secret}`);
+		}
 		assert.deepEqual(
 			snapshot.targets.map(({ name, value, isPassword }) => ({ name, value, isPassword })),
 			[
@@ -1215,6 +1232,44 @@ describe("snapshots", () => {
 				{ name: "[protected]", value: undefined, isPassword: true },
 			],
 		);
+
+		// A sensitive DOM input without a finite backendNodeId (missing or JSON overflow 1e309) drops unverified AX nodes.
+		script(
+			fake,
+			"Visible body",
+			[
+				ax("1", "RootWebArea", "Account", { childIds: ["2"], backendDOMNodeId: 1 }),
+				ax("2", "textbox", "Card", { parentId: "1", backendDOMNodeId: 30, value: { value: "4111-secret" } }),
+			],
+			{ nodeType: 9, children: [hiddenPwd] },
+		);
+		const unmapped = await cdpSnapshotForContext("browser:fake");
+		assert(unmapped);
+		assert.equal(unmapped.protected, true);
+		assert.equal(unmapped.text, "[protected]");
+		assert.deepEqual(unmapped.targets, []);
+		assert.equal(JSON.stringify(unmapped.outline).includes("4111-secret"), false);
+
+		fake.handle("DOM.getDocument", (_params, ctx) => {
+			ctx.connection.sendRaw(
+				JSON.stringify({
+					id: ctx.request.id,
+					result: {
+						root: {
+							nodeType: 9,
+							children: [
+								{ nodeType: 1, localName: "input", backendNodeId: "__INF__", attributes: ["type", "password"] },
+							],
+						},
+					},
+				}).replace('"__INF__"', "1e309"),
+			);
+			return NO_REPLY;
+		});
+		const overflowId = await cdpSnapshotForContext("browser:fake");
+		assert(overflowId);
+		assert.equal(overflowId.protected, true);
+		assert.deepEqual(overflowId.targets, []);
 	});
 
 	test("hidden DOM password input absent from AX tree still marks snapshot protected and redacts text", async () => {
@@ -1271,19 +1326,27 @@ describe("snapshots", () => {
 		}
 		assert(axSnapshot.targets.every((target) => target.isPassword === true && target.name === "[protected]"));
 
-		// Missing DOM root fails closed.
+		// Missing, array, non-document, and failing DOM roots all fail closed and drop unverified AX nodes.
 		fake.handle("Runtime.evaluate", () => ({ result: { value: "Unverified body" } }));
-		fake.handle("Accessibility.getFullAXTree", () => ({ nodes: [ax("1", "RootWebArea", "Clean")] }));
-		fake.handle("DOM.getDocument", () => ({}));
-		const missingDom = await cdpSnapshotForContext("browser:fake");
-		assert.equal(missingDom?.protected, true);
-		assert.equal(missingDom?.text, "[protected]");
-
-		// Failing DOM.getDocument fails closed.
-		fake.handle("DOM.getDocument", () => cdpError("DOM unavailable"));
-		const failedDom = await cdpSnapshotForContext("browser:fake");
-		assert.equal(failedDom?.protected, true);
-		assert.equal(failedDom?.text, "[protected]");
+		fake.handle("Accessibility.getFullAXTree", () => ({
+			nodes: [
+				ax("1", "RootWebArea", "Clean", { childIds: ["2"] }),
+				ax("2", "textbox", "Secret", { parentId: "1", backendDOMNodeId: 9, value: { value: "dom-fail-secret" } }),
+			],
+		}));
+		for (const domReply of [
+			() => ({}),
+			() => ({ root: [] }),
+			() => ({ root: { nodeType: 1, localName: "div" } }),
+			() => cdpError("DOM unavailable"),
+		]) {
+			fake.handle("DOM.getDocument", domReply);
+			const badDom = await cdpSnapshotForContext("browser:fake");
+			assert.equal(badDom?.protected, true);
+			assert.equal(badDom?.text, "[protected]");
+			assert.deepEqual(badDom?.targets, []);
+			assert.equal(JSON.stringify(badDom?.outline).includes("dom-fail-secret"), false);
+		}
 	});
 
 	test("clean inputs without password or sensitive autocomplete stay unredacted", async () => {
@@ -1298,7 +1361,12 @@ describe("snapshots", () => {
 				ax("4", "textbox", "Bad prop", {
 					parentId: "1",
 					backendDOMNodeId: 12,
-					properties: [null, { name: 42, value: { value: true } }, { name: "protected", value: { value: false } }],
+					properties: [
+						null,
+						{ name: 42, value: { value: true } },
+						{ name: "protected", value: "yes" },
+						{ name: "protected", value: { value: false } },
+					],
 				}),
 			],
 			{

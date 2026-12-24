@@ -3154,13 +3154,30 @@ function resetBrowserMocks() {
 }
 
 describe("browser/CDP revocation provenance and redaction (#1923)", () => {
+	async function setupBrowserTarget() {
+		clearStoredOutputs();
+		onTestFinished(clearStoredOutputs);
+		onTestFinished(resetBrowserMocks);
+		const { fake } = await setupApp();
+		const targetId = freshTargetId();
+		const scopeKey = `cdp:${targetId}` as const;
+		cdpMocks.listCdpPageContexts.mockResolvedValue([
+			{ contextId: `browser:${targetId}`, targetId, title: "App", url: "https://example.test/app" },
+		]);
+		const found = await fake.call(fake.bridge.executeFind, { app: "Browser" });
+		const root = found.details.windows.find((w) => w.kind === "browser_page")!.windowRef;
+		return { fake, targetId, scopeKey, root };
+	}
+
 	test("browserSnapshotHasProtection and recordBrowserSnapshot handle malformed, protected, and clean snapshots", async () => {
 		const registry = new RevocationRegistry();
 		assert.equal(browserSnapshotHasProtection(undefined), true);
 		const clean = await makeBrowserSnap("t1", "s1", [wireButton("ok", "OK")]);
 		assert.equal(browserSnapshotHasProtection(clean), false);
 		assert.equal(browserSnapshotHasProtection({ ...clean, targets: "bad" as unknown as [] }), true);
+		assert.equal(browserSnapshotHasProtection({ ...clean, targets: [null as never] }), true);
 		assert.equal(browserSnapshotHasProtection({ ...clean, outline: { lookId: "s1", root: undefined as never } }), true);
+		assert.equal(browserSnapshotHasProtection({ ...clean, outline: { lookId: "s1", root: {} as never } }), true);
 		assert.equal(browserSnapshotHasProtection({ ...clean, protected: true }), true);
 		assert.equal(
 			browserSnapshotHasProtection({
@@ -3173,8 +3190,10 @@ describe("browser/CDP revocation provenance and redaction (#1923)", () => {
 		assert.equal(browserSnapshotHasProtection(withProtectedNode), true);
 
 		assert.throws(() => registry.recordBrowserSnapshot("desktop-pid:1", clean), TypeError);
-		assert.throws(() => registry.recordBrowserSnapshot("cdp:   ", clean), TypeError);
-		assert.throws(() => registry.browserProvenance("cdp:", "s1", 0), TypeError);
+		for (const badScope of ["cdp:", "cdp:   ", "cdp: tab1", "cdp:tab1\0"]) {
+			assert.throws(() => registry.recordBrowserSnapshot(badScope, clean), TypeError);
+			assert.throws(() => registry.browserProvenance(badScope, "s1", 0), TypeError);
+		}
 		assert.throws(() => registry.browserProvenance("desktop-pid:1", "s1", 0), TypeError);
 
 		const recClean = registry.recordBrowserSnapshot("cdp:t1", clean);
@@ -3312,7 +3331,8 @@ describe("browser/CDP revocation provenance and redaction (#1923)", () => {
 		revocation.recordProtection(scopeKey);
 		assert.equal(readStoredOutput(errRef, 0), undefined);
 
-		// Observe a clean state and verify mid-flight revocation during evaluate_browser error drops text and @o page.
+		// Mid-flight revocation during oversized evaluate_browser error drops text and writes zero @o entries.
+		clearStoredOutputs();
 		cdpMocks.cdpSnapshotForContext.mockResolvedValueOnce(
 			await makeBrowserSnap(targetId, `${targetId}-base`, [wireButton("ok", "OK")]),
 		);
@@ -3329,6 +3349,7 @@ describe("browser/CDP revocation provenance and redaction (#1923)", () => {
 				return true;
 			},
 		);
+		assert.equal(readStoredOutput("@o1", 0), undefined);
 
 		// Schema-bypassing observe_ui preserves existing provenance and fails closed if revoked before or during snapshot.
 		cdpMocks.cdpSnapshotForContext.mockResolvedValueOnce(
@@ -3386,21 +3407,10 @@ describe("browser/CDP revocation provenance and redaction (#1923)", () => {
 		);
 	});
 
-	test("browser deferred commits, queued writes, evaluate redaction, act_ui expect polls, and wait_for enforce revocation", async () => {
-		clearStoredOutputs();
-		onTestFinished(clearStoredOutputs);
-		onTestFinished(resetBrowserMocks);
-		const { fake } = await setupApp();
-		const targetId = freshTargetId();
-		const scopeKey = `cdp:${targetId}` as const;
+	test("evaluate_browser redacts Evaluation value when base or successor snapshot is protected", async () => {
+		const { fake, targetId, root } = await setupBrowserTarget();
 
-		cdpMocks.listCdpPageContexts.mockResolvedValue([
-			{ contextId: `browser:${targetId}`, targetId, title: "App", url: "https://example.test/app" },
-		]);
-		const found = await fake.call(fake.bridge.executeFind, { app: "Browser" });
-		const root = found.details.windows.find((w) => w.kind === "browser_page")!.windowRef;
-
-		// evaluate_browser redacts Evaluation value and drops base diff when successor snapshot is protected.
+		// Clean base -> protected successor: redacts Evaluation value and drops base diff.
 		cdpMocks.cdpSnapshotForContext.mockResolvedValueOnce(
 			await makeBrowserSnap(targetId, `${targetId}-e1`, [wireButton("old", "OLD_SECRET_LABEL")]),
 		);
@@ -3426,35 +3436,111 @@ describe("browser/CDP revocation provenance and redaction (#1923)", () => {
 		assert.equal(evalResult.details.view, "full");
 		assert.equal(fake.bridge.testing.savedState(eBase.stateId), undefined);
 
-		// Queued withBrowserWrite refuses to dispatch CDP commands once its base state is revoked.
+		// Protected base -> clean successor (e.g. JS read secret input then removed it): still redacts Evaluation value.
+		cdpMocks.cdpEvaluateForContext.mockResolvedValueOnce({
+			contextId: `browser:${targetId}`,
+			value: "REMOVED_INPUT_SECRET",
+		});
+		cdpMocks.cdpSnapshotForContext.mockResolvedValueOnce(
+			await makeBrowserSnap(targetId, `${targetId}-e3`, [wireButton("ok", "OK")]),
+		);
+		const evalAfterRemoval = await fake.call(fake.bridge.executeEvaluateBrowser, {
+			stateId: evalResult.details.stateId,
+			expression: "(() => { const p = document.querySelector('input'); const v = p.value; p.remove(); return v; })()",
+		});
+		const evalAfterText = evalAfterRemoval.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+		assert.ok(!evalAfterText.includes("REMOVED_INPUT_SECRET"));
+		assert.match(evalAfterText, /Evaluation value: "\[protected\]"/);
+
+		// Error thrown after browserCommit is staged (e.g. BigInt JSON.stringify failure) checks browserCommit provenance.
+		cdpMocks.cdpSnapshotForContext.mockResolvedValueOnce(
+			await makeBrowserSnap(targetId, `${targetId}-bigint-base`, [wireButton("ok", "OK")]),
+		);
+		const bigBase = browserDetails(await fake.call(fake.bridge.executeObserve, { root }));
+		cdpMocks.cdpEvaluateForContext.mockResolvedValueOnce({ contextId: `browser:${targetId}`, value: 1n });
+		cdpMocks.cdpSnapshotForContext.mockResolvedValueOnce(
+			await makeBrowserSnap(targetId, `${targetId}-bigint-next`, [wireButton("ok", "OK")]),
+		);
+		await assert.rejects(
+			fake.call(fake.bridge.executeEvaluateBrowser, { stateId: bigBase.stateId, expression: "1n" }),
+			/BigInt/,
+		);
+		assert.equal(fake.bridge.testing.savedState(`${targetId}-bigint-next`), undefined);
+	});
+
+	test("queued withBrowserWrite admission and act_ui loops refuse revoked states before dispatching CDP commands", async () => {
+		const { fake, targetId, scopeKey, root } = await setupBrowserTarget();
+
+		// navigate_browser revoked mid-flight rejects in readAndRecordBrowserSnapshot without taking a stale snapshot.
+		cdpMocks.cdpSnapshotForContext.mockResolvedValueOnce(
+			await makeBrowserSnap(targetId, `${targetId}-nav1`, [wireButton("go", "Go")]),
+		);
+		const navBase = browserDetails(await fake.call(fake.bridge.executeObserve, { root }));
+		const snapsBeforeNav = cdpMocks.cdpSnapshotForContext.mock.calls.length;
+		cdpMocks.cdpNavigateContext.mockImplementationOnce(async () => {
+			revocation.recordProtection(scopeKey);
+			return true;
+		});
+		await assert.rejects(
+			fake.call(fake.bridge.executeNavigateBrowser, {
+				stateId: navBase.stateId,
+				url: "https://example.test/revoked",
+			}),
+			StateRevokedError,
+		);
+		assert.equal(cdpMocks.cdpSnapshotForContext.mock.calls.length, snapsBeforeNav);
+
+		// Hold the scheduler with an in-flight read (epoch unchanged), revoke, and verify queued write hits admit().
 		cdpMocks.cdpSnapshotForContext.mockResolvedValueOnce(
 			await makeBrowserSnap(targetId, `${targetId}-q1`, [wireButton("go", "Go")]),
 		);
 		const qBase = browserDetails(await fake.call(fake.bridge.executeObserve, { root }));
-		const navStarted = deferred();
-		const navRelease = deferred();
-		cdpMocks.cdpNavigateContext.mockImplementationOnce(async () => {
-			navStarted.resolve();
-			await navRelease.promise;
-			revocation.recordProtection(scopeKey);
-			return true;
+		const readStarted = deferred();
+		const readRelease = deferred();
+		cdpMocks.cdpSnapshotForContext.mockImplementationOnce(async () => {
+			readStarted.resolve();
+			await readRelease.promise;
+			return await makeBrowserSnap(targetId, `${targetId}-read-hold`, [wireButton("go", "Go")]);
 		});
-		const firstWrite = fake.call(fake.bridge.executeNavigateBrowser, {
-			stateId: qBase.stateId,
-			url: "https://example.test/one",
-		});
-		await navStarted.promise;
+		const holdingRead = fake.call(fake.bridge.executeObserve, { root });
+		await readStarted.promise;
+		const readyBefore = fake.readyCalls;
 		const clickCallsBefore = cdpMocks.cdpClickForContext.mock.calls.length;
 		const queuedAct = fake.call(fake.bridge.executeAct, {
 			stateId: qBase.stateId,
 			actions: [{ action: "press", ref: "@e2" }],
 		});
-		navRelease.resolve();
-		await assert.rejects(firstWrite, StateRevokedError);
-		await assert.rejects(queuedAct, /State is stale|State was revoked/);
+		await vi.waitFor(() => {
+			assert.ok(fake.readyCalls > readyBefore);
+		});
+		// Let queuedAct enqueue onto resourceScheduler.write before revoking its base state.
+		await new Promise((resolve) => setImmediate(resolve));
+		revocation.recordProtection(scopeKey);
+		readRelease.resolve();
+		await assert.rejects(holdingRead, StateRevokedError);
+		await assert.rejects(queuedAct, StateRevokedError);
 		assert.equal(cdpMocks.cdpClickForContext.mock.calls.length, clickCallsBefore);
 
-		// act_ui stops before dispatching a second action if revocation arrives during the first action.
+		// act_ui stops before click 2 of clickCount: 2 and before action 2 of a batch when revoked mid-dispatch.
+		cdpMocks.cdpSnapshotForContext.mockResolvedValueOnce(
+			await makeBrowserSnap(targetId, `${targetId}-click2`, [wireButton("a", "A"), wireButton("b", "B")]),
+		);
+		const click2Base = browserDetails(await fake.call(fake.bridge.executeObserve, { root }));
+		let clickCountCalls = 0;
+		cdpMocks.cdpClickForContext.mockImplementation(async () => {
+			clickCountCalls += 1;
+			revocation.recordProtection(scopeKey);
+			return true;
+		});
+		await assert.rejects(
+			fake.call(fake.bridge.executeAct, {
+				stateId: click2Base.stateId,
+				actions: [{ action: "click", ref: "@e2", clickCount: 2 }],
+			}),
+			StateRevokedError,
+		);
+		assert.equal(clickCountCalls, 1);
+
 		cdpMocks.cdpSnapshotForContext.mockResolvedValueOnce(
 			await makeBrowserSnap(targetId, `${targetId}-batch1`, [wireButton("a", "A"), wireButton("b", "B")]),
 		);
@@ -3476,9 +3562,11 @@ describe("browser/CDP revocation provenance and redaction (#1923)", () => {
 			StateRevokedError,
 		);
 		assert.equal(batchClicks, 1);
-		cdpMocks.cdpClickForContext.mockReset().mockResolvedValue(true);
+	});
 
-		// act_ui expect poll records protection, drops base diff on refresh, and avoids leaking revoked labels.
+	test("act_ui expect polls and wait_for record protection, drop revoked base diffs, and reject late completions", async () => {
+		const { fake, targetId, scopeKey, root } = await setupBrowserTarget();
+
 		cdpMocks.cdpSnapshotForContext.mockResolvedValueOnce(
 			await makeBrowserSnap(targetId, `${targetId}-act1`, [wireButton("old", "OLD_ACT_LABEL")]),
 		);
@@ -3505,7 +3593,6 @@ describe("browser/CDP revocation provenance and redaction (#1923)", () => {
 		assert.ok(!fake.text(actResult).includes("OLD_ACT_LABEL"));
 		assert.equal(fake.bridge.testing.savedState(actBase.stateId), undefined);
 
-		// wait_for rejects when a poll encounters protection, or when revocation lands during final sleep.
 		cdpMocks.cdpSnapshotForContext
 			.mockReset()
 			.mockResolvedValueOnce(await makeBrowserSnap(targetId, `${targetId}-w1`, [wireButton("ok", "OK")]));
@@ -3532,21 +3619,22 @@ describe("browser/CDP revocation provenance and redaction (#1923)", () => {
 			StateRevokedError,
 		);
 		assert.equal(fake.bridge.testing.savedState(`${targetId}-w-sleep`), undefined);
+	});
 
-		// Error thrown after browserCommit is staged (e.g. BigInt JSON.stringify failure) checks browserCommit provenance.
+	test("deferred browserCommit, late copied @o page reads/re-storage, and sensitive parent read_text fail closed", async () => {
+		const { fake, targetId, scopeKey, root } = await setupBrowserTarget();
+
+		// read_text on a sensitive parent ref with redacted descendants returns only [protected].
+		const sensitiveNode = wireNode("pwd", "textbox", "[protected]", {
+			isPassword: true,
+			children: [wireNode("child", "StaticText", "[protected]", { isPassword: true })],
+		});
 		cdpMocks.cdpSnapshotForContext.mockResolvedValueOnce(
-			await makeBrowserSnap(targetId, `${targetId}-bigint-base`, [wireButton("ok", "OK")]),
+			await makeBrowserSnap(targetId, `${targetId}-sens-read`, [sensitiveNode], { protected: true }),
 		);
-		const bigBase = browserDetails(await fake.call(fake.bridge.executeObserve, { root }));
-		cdpMocks.cdpEvaluateForContext.mockResolvedValueOnce({ contextId: `browser:${targetId}`, value: 1n });
-		cdpMocks.cdpSnapshotForContext.mockResolvedValueOnce(
-			await makeBrowserSnap(targetId, `${targetId}-bigint-next`, [wireButton("ok", "OK")]),
-		);
-		await assert.rejects(
-			fake.call(fake.bridge.executeEvaluateBrowser, { stateId: bigBase.stateId, expression: "1n" }),
-			/BigInt/,
-		);
-		assert.equal(fake.bridge.testing.savedState(`${targetId}-bigint-next`), undefined);
+		const sensObs = browserDetails(await fake.call(fake.bridge.executeObserve, { root }));
+		const sensRead = await fake.call(fake.bridge.executeReadText, { stateId: sensObs.stateId, ref: "@e2" });
+		assert.equal(fake.text(sensRead), "[protected]");
 
 		// finalizeDelivery rejects a deferred browserCommit revoked after result construction without persisting it.
 		const deferredSnap = await makeBrowserSnap(targetId, `${targetId}-def`, [wireButton("ok", "OK")]);
@@ -3560,7 +3648,6 @@ describe("browser/CDP revocation provenance and redaction (#1923)", () => {
 					{
 						provenances: [deferredProv],
 						browserCommit: {
-							stateId: deferredSnap.snapshotId,
 							resourceKey: scopeKey,
 							epoch: 0,
 							provenance: deferredProv,
@@ -3572,7 +3659,7 @@ describe("browser/CDP revocation provenance and redaction (#1923)", () => {
 		);
 		assert.equal(fake.bridge.testing.savedState(deferredSnap.snapshotId), undefined);
 
-		// Late read of a copied browser @o page fails closed at finalizeDelivery after revocation.
+		// Late read and re-storage (applyOutputEnvelope and boundToolError) of a copied browser @o page fail closed.
 		const okSnap = await makeBrowserSnap(targetId, `${targetId}-page`, [wireButton("big", largeText("late-page-"))]);
 		cdpMocks.cdpSnapshotForContext.mockResolvedValueOnce(okSnap);
 		const okObs = await fake.call(fake.bridge.executeObserve, { root });
@@ -3587,6 +3674,19 @@ describe("browser/CDP revocation provenance and redaction (#1923)", () => {
 					{ content: [{ type: "text", text: copied.page.text }], details: {} },
 					{ provenances: [copied.provenance] },
 				),
+			StateRevokedError,
+		);
+		assert.throws(
+			() =>
+				applyOutputEnvelope(
+					"read_text",
+					{ content: [{ type: "text", text: copied.page.text.repeat(4) }], details: {} },
+					copied.provenance,
+				),
+			StateRevokedError,
+		);
+		assert.throws(
+			() => boundToolError("read_text", new Error(copied.page.text.repeat(4)), copied.provenance),
 			StateRevokedError,
 		);
 		assert.equal(readStoredOutput(pageRef, 0), undefined);

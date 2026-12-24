@@ -411,14 +411,18 @@ with no parallel guard:
     `password text`, and `axsecuretextfield`, subrole `axsecuretextfield`, AX properties
     `protected: true`, `inputType: "password"`, and credential `autocomplete` tokens, plus
     `isProtectedNode` (`unknown`, blank role, and `[protected]` markers).
-  - Sensitive nodes are marked `isPassword: true` and redacted to `[protected]` (clearing
-    `description`, `identifier`, `value`, and `text` in `outline`, and setting `name: "[protected]"`
-    with no `value` in `targets`; `authentication_required` still fires on `target.isPassword`).
-    When any sensitive DOM/AX signal, protected node, or incomplete/failed DOM or AX inspection
-    occurs (`DOM.getDocument` error or missing `root`; `Accessibility.getFullAXTree` error or
-    non-array `nodes`), the snapshot sets `protected: true` and redacts non-empty `snapshot.text`
-    to `[protected]`. `read_text` on the outline root of a protected snapshot also redacts
-    non-empty text to `[protected]`.
+  - Sensitive nodes and their AX descendants (such as `StaticText`, `InlineTextBox`,
+    `MenuListPopup`, and `MenuListOption`) are marked `isPassword: true` and redacted to
+    `[protected]` (clearing `description`, `identifier`, `value`, and `text` in `outline`, and
+    setting `name: "[protected]"` with no `value` in `targets`; `authentication_required` still
+    fires on `target.isPassword`). When any sensitive DOM/AX signal, protected node, or
+    incomplete/failed DOM or AX inspection occurs (`DOM.getDocument` error, non-document root
+    without `nodeType === 9`, or a sensitive DOM element lacking a finite `backendNodeId`;
+    `Accessibility.getFullAXTree` error or non-array `nodes`), the snapshot sets `protected: true`
+    and redacts non-empty `snapshot.text` to `[protected]`; when DOM inspection is incomplete or
+    unmapped, unverified AX nodes are also dropped rather than exposed in `outline` or `targets`.
+    `read_text` on the outline root of a protected snapshot also redacts non-empty text to
+    `[protected]`.
 - **Shared revocation and delivery (`src/revocation.ts`, `src/state.ts`, `src/bridge.ts`)**:
   - `RevocationRegistry.recordBrowserSnapshot` reuses `browserSnapshotHasProtection` (backed by
     `restoreOutline` and `isProtectedNode`) and advances `cdp:<targetId>` via `recordProtection`,
@@ -430,12 +434,14 @@ with no parallel guard:
     revocation, skips diffs against a base state revoked by protection, and defers `SavedStates`
     persistence to `finalizeDelivery` via `delivery.browserCommit`.
   - `withBrowserWrite` checks `revocation.assertAllowed(state.provenance)` at write admission;
-    `act_ui` rechecks before each action; `evaluate_browser` redacts `Evaluation value` to
-    `"[protected]"` when the successor snapshot is protected.
+    `act_ui` rechecks before each action and `clickCount` repetition; `evaluate_browser` redacts
+    `Evaluation value` to `"[protected]"` when the base or successor snapshot is protected.
   - Browser errors and `boundToolError` overflow pages carry `cdp:<targetId>` provenance through
     `finalizeError` and fail closed with `StateRevokedError` (without echoing error text or storing
-    `@o` pages) when provenance is missing, malformed, or revoked. Late reads of copied browser
-    `@o` pages fail closed at `finalizeDelivery`.
+    `@o` pages) when an explicit provenance entry is missing, malformed, or revoked (pre-binding
+    errors with empty `delivery.provenances` fall back to `unscopedProvenance()`, matching `#1921`,
+    while direct `boundToolError` calls fail closed on missing/revoked provenance). Late reads of
+    copied browser `@o` pages fail closed at `finalizeDelivery`.
   - Browser revocation watermarks survive same-process `shutdownComputerUseSession` resets.
 - **Honest limits**:
   - Single-target `DOM.getDocument` does not inspect cross-origin out-of-process iframes (OOPIFs),

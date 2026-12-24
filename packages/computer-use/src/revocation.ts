@@ -148,7 +148,9 @@ function isDesktopPidScopeKey(scopeKey: string): scopeKey is DesktopPidScopeKey 
 }
 
 function isBrowserScopeKey(scopeKey: string): scopeKey is `cdp:${string}` {
-	return scopeKey.startsWith("cdp:") && scopeKey.slice(4).trim().length > 0;
+	if (!scopeKey.startsWith("cdp:")) return false;
+	const targetId = scopeKey.slice(4);
+	return targetId.length > 0 && targetId.trim() === targetId && !targetId.includes("\0");
 }
 
 function positiveSafeInt(value: unknown): number | undefined {
@@ -267,8 +269,13 @@ export function lookHasProtection(look: LookResponse | undefined): boolean {
 export function browserSnapshotHasProtection(snapshot: CdpPageSnapshot | undefined): boolean {
 	if (!snapshot || !Array.isArray(snapshot.targets) || !snapshot.outline?.root) return true;
 	if (snapshot.protected === true) return true;
-	if (snapshot.targets.some((target) => target.isPassword === true)) return true;
-	return restoreOutline(snapshot.outline).nodes.some(isProtectedNode);
+	if (snapshot.targets.some((target) => !target || typeof target !== "object" || target.isPassword === true))
+		return true;
+	try {
+		return restoreOutline(snapshot.outline).nodes.some(isProtectedNode);
+	} catch {
+		return true;
+	}
 }
 
 /**

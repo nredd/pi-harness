@@ -1931,17 +1931,30 @@ function isBrowserOperationRevoked(
 	);
 }
 
+function appendDeliveryProvenance(delivery: DeliveryContext, provenance: DeliveryProvenance): void {
+	if (delivery.provenances.length === 0) {
+		delivery.provenances = [provenance];
+	} else {
+		revocation.assertAllAllowed(delivery.provenances);
+		delivery.provenances.push(provenance);
+	}
+}
+
+function stageBrowserCommit(
+	delivery: DeliveryContext,
+	snapshot: CdpPageSnapshot,
+	resourceKey: string,
+	epoch: number,
+	provenance: DeliveryProvenance,
+): void {
+	delivery.provenances = [provenance];
+	delivery.browserCommit = { resourceKey, epoch, provenance, snapshot };
+}
+
 function bindBrowserTargetProvenance(resourceKey: string): DeliveryProvenance {
 	const preSnapshot = revocation.browserProvenance(resourceKey);
 	const delivery = savedStates.operations.getStore()?.delivery;
-	if (delivery) {
-		if (delivery.provenances.length === 0) {
-			delivery.provenances = [preSnapshot];
-		} else {
-			revocation.assertAllAllowed(delivery.provenances);
-			delivery.provenances.push(preSnapshot);
-		}
-	}
+	if (delivery) appendDeliveryProvenance(delivery, preSnapshot);
 	return preSnapshot;
 }
 
@@ -1983,28 +1996,24 @@ async function withBrowserWrite<T>(contextId: string, work: () => Promise<T>): P
 	return result.value;
 }
 
+interface BrowserObservationOptions {
+	base?: { stateId: string; outline: SerializedOutline };
+	detail?: ObserveDetail;
+	recorded?: RecordedBrowserSnapshot;
+}
+
 function browserObservationResult(
 	browser: CdpPageSnapshot,
 	resourceKey: string,
 	epoch: number,
 	tool: string,
-	base?: { stateId: string; outline: SerializedOutline },
-	detail: ObserveDetail = "compact",
-	recorded?: RecordedBrowserSnapshot,
+	options: BrowserObservationOptions = {},
 ): AgentToolResult<BrowserObservationDetails> {
+	const { base, detail = "compact", recorded } = options;
 	const applied = recorded ?? revocation.recordBrowserSnapshot(resourceKey, browser);
 	const provenance = revocation.browserProvenance(resourceKey, browser.snapshotId, applied.generation);
 	const delivery = savedStates.operations.getStore()?.delivery;
-	if (delivery) {
-		delivery.provenances = [provenance];
-		delivery.browserCommit = {
-			stateId: browser.snapshotId,
-			resourceKey,
-			epoch,
-			provenance,
-			snapshot: browser,
-		};
-	}
+	if (delivery) stageBrowserCommit(delivery, browser, resourceKey, epoch, provenance);
 	// Never diff a fresh protected snapshot against a base state its protection just revoked.
 	const effectiveBase = applied.revoked ? undefined : base;
 	const currentOutline = restoreOutline(browser.outline);
@@ -2074,7 +2083,7 @@ async function refreshBrowserSnapshot(
 	);
 	const effectiveBase = options.baseRevokedByPoll ? undefined : base;
 	return {
-		result: browserObservationResult(browser, resourceKey, state.epoch!, tool, effectiveBase, undefined, recorded),
+		result: browserObservationResult(browser, resourceKey, state.epoch!, tool, { base: effectiveBase, recorded }),
 		protected: recorded.protected || options.baseRevokedByPoll === true,
 	};
 }
@@ -2382,14 +2391,7 @@ async function performWaitFor(params: WaitForParams, signal?: AbortSignal): Prom
 			timedOut?: boolean,
 		): AgentToolResult<WaitForDetails> => {
 			const provenance = revocation.browserProvenance(resourceKey, lastSnapshot.snapshotId, recorded.generation);
-			state.delivery!.provenances = [provenance];
-			state.delivery!.browserCommit = {
-				stateId: lastSnapshot.snapshotId,
-				resourceKey,
-				epoch: lastEpoch,
-				provenance,
-				snapshot: lastSnapshot,
-			};
+			stageBrowserCommit(state.delivery!, lastSnapshot, resourceKey, lastEpoch, provenance);
 			const successorOutline = restoreOutline(lastSnapshot.outline);
 			const transition = changesBetween(restoreOutline(baseSnapshot.outline), successorOutline);
 			const useDiff = !transition.useFullView;
@@ -2575,15 +2577,10 @@ async function performObserve(
 					`Browser context '${browserContextId}' is no longer available. Call find_roots again.`,
 				),
 		);
-		return browserObservationResult(
-			scheduled.value.browser,
-			resourceKey,
-			scheduled.epoch,
-			"observe_ui",
-			undefined,
-			params.detail,
-			scheduled.value.recorded,
-		);
+		return browserObservationResult(scheduled.value.browser, resourceKey, scheduled.epoch, "observe_ui", {
+			detail: params.detail,
+			recorded: scheduled.value.recorded,
+		});
 	}
 	const state = operationState();
 	const mode = params.mode ?? "fused";
@@ -2599,12 +2596,7 @@ async function performObserve(
 	// errors cannot fall back to unscoped provenance or escape mid-flight revocation. Keep any
 	// pre-existing `stateId` provenance from direct schema-bypassing callers until a fresh look lands.
 	const targetProvenance = revocation.currentDesktopProvenance(requestedTarget);
-	if (state.delivery!.provenances.length === 0) {
-		state.delivery!.provenances = [targetProvenance];
-	} else {
-		revocation.assertAllAllowed(state.delivery!.provenances);
-		state.delivery!.provenances.push(targetProvenance);
-	}
+	appendDeliveryProvenance(state.delivery!, targetProvenance);
 	const imageMode = normalizeImageMode(image);
 	const resourceKey = desktopResourceKey(requestedTarget);
 	const scheduled = await resourceScheduler.read(resourceKey, async (epoch) => {
@@ -3737,8 +3729,10 @@ async function performBrowserTransaction(
 			let worked = false;
 			if (action.action === "press" || (action.action === "click" && action.ref)) {
 				worked = true;
-				for (let count = 0; count < (action.clickCount ?? 1); count += 1)
+				for (let count = 0; count < (action.clickCount ?? 1); count += 1) {
+					ensureActive();
 					worked = (await cdpClickForContext(contextId, target!.backendNodeId!)) && worked;
+				}
 			} else if (action.action === "click") {
 				worked =
 					(await cdpMouseForContext(
@@ -4491,15 +4485,9 @@ async function performLaunchBrowser(
 				"Managed browser page could not be observed after launch.",
 			),
 	);
-	const result = browserObservationResult(
-		scheduled.value.browser,
-		resourceKey,
-		scheduled.epoch,
-		"launch_browser",
-		undefined,
-		undefined,
-		scheduled.value.recorded,
-	);
+	const result = browserObservationResult(scheduled.value.browser, resourceKey, scheduled.epoch, "launch_browser", {
+		recorded: scheduled.value.recorded,
+	});
 	result.details.executable = executable;
 	result.content.push({ type: "text", text: `Managed browser executable: ${JSON.stringify(executable)}.` });
 	return result;
@@ -4550,7 +4538,10 @@ async function performEvaluateBrowser(params: EvaluateBrowserParams): Promise<Ag
 			changes: successor.details.changes,
 			renderedOutline: successor.details.renderedOutline,
 		};
-		const evalText = refreshed.protected ? JSON.stringify(PROTECTED_LABEL) : JSON.stringify(result.value);
+		const evalText =
+			browserSnapshotHasProtection(baseSnapshot) || refreshed.protected
+				? JSON.stringify(PROTECTED_LABEL)
+				: JSON.stringify(result.value);
 		return {
 			content: [...successor.content, { type: "text", text: `Evaluation value: ${evalText}` }],
 			details,

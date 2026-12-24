@@ -58,7 +58,6 @@ export interface DesktopCommit {
 
 /** Deferred browser state persistence committed only at the final delivery boundary. */
 export interface BrowserCommit {
-	stateId: string;
 	resourceKey: string;
 	epoch: number;
 	provenance: DeliveryProvenance;
@@ -187,6 +186,7 @@ export class SavedStates {
 		};
 	}
 
+	/** Persist a browser snapshot keyed by `snapshot.snapshotId` with its validated delivery provenance. */
 	saveBrowser(snapshot: CdpPageSnapshot, resourceKey: string, epoch: number, provenance: DeliveryProvenance): void {
 		this.store.set({
 			stateId: snapshot.snapshotId,

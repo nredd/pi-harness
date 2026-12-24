@@ -33,6 +33,7 @@ export interface CdpSnapshotTarget {
 	role: string;
 	name: string;
 	value?: string;
+	/** Set when DOM or AX signals mark this target as a password or credential input. */
 	isPassword?: true;
 	actions: string[];
 	backendNodeId?: number;
@@ -90,6 +91,7 @@ const AUTOCOMPLETE_TAGS = new Set(["input", "textarea", "select"]);
 interface SensitiveDomScan {
 	backendNodeIds: Set<number>;
 	hasSensitiveInput: boolean;
+	unmappedSensitiveInput: boolean;
 	complete: boolean;
 }
 
@@ -166,15 +168,21 @@ export class CdpTab {
 		return result.nodes;
 	}
 
+	/** Scan the pierced DOM document for password and credential-autocomplete inputs; fails closed on incomplete or malformed replies. */
 	async sensitiveDomInputs(): Promise<SensitiveDomScan> {
 		try {
 			const result = await this.send("DOM.getDocument", { depth: -1, pierce: true });
-			if (!result?.root || typeof result.root !== "object") {
-				return { backendNodeIds: new Set(), hasSensitiveInput: false, complete: false };
+			if (
+				!result?.root ||
+				typeof result.root !== "object" ||
+				Array.isArray(result.root) ||
+				(result.root as { nodeType?: unknown }).nodeType !== 9
+			) {
+				return { backendNodeIds: new Set(), hasSensitiveInput: false, unmappedSensitiveInput: false, complete: false };
 			}
 			return collectSensitiveDomInputs(result.root);
 		} catch {
-			return { backendNodeIds: new Set(), hasSensitiveInput: false, complete: false };
+			return { backendNodeIds: new Set(), hasSensitiveInput: false, unmappedSensitiveInput: false, complete: false };
 		}
 	}
 
@@ -594,8 +602,13 @@ export async function cdpSnapshotForContext(contextId: string): Promise<CdpPageS
 			tab.sensitiveDomInputs(),
 		]);
 		const snapshotId = randomUUID();
-		const { targets, outline, hasProtectedNode } = cdpSnapshotOutline(snapshotId, nodes, domScan.backendNodeIds);
-		const isProtected = domScan.hasSensitiveInput || !domScan.complete || !axComplete || hasProtectedNode;
+		const domUnverified = !domScan.complete || domScan.unmappedSensitiveInput;
+		const { targets, outline, hasProtectedNode } = cdpSnapshotOutline(
+			snapshotId,
+			domUnverified ? [] : nodes,
+			domScan.backendNodeIds,
+		);
+		const isProtected = domScan.hasSensitiveInput || domUnverified || !axComplete || hasProtectedNode;
 		const rawText = typeof textValue === "string" ? textValue : String(textValue ?? "");
 		const text = isProtected && rawText.length > 0 ? PROTECTED_LABEL : rawText;
 		return {
@@ -685,40 +698,46 @@ function isSensitiveDomElement(node: Record<string, unknown>): boolean {
 	return hasSensitiveAutocomplete(attrs.get("autocomplete") ?? "");
 }
 
+function finiteInt(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : undefined;
+}
+
 function collectSensitiveDomInputs(root: object): SensitiveDomScan {
 	const backendNodeIds = new Set<number>();
 	let hasSensitiveInput = false;
+	let unmappedSensitiveInput = false;
 	const visit = (raw: unknown): void => {
 		if (!raw || typeof raw !== "object") return;
 		const node = raw as Record<string, unknown>;
 		if (isSensitiveDomElement(node)) {
 			hasSensitiveInput = true;
-			if (Number.isFinite(node.backendNodeId)) backendNodeIds.add(Math.trunc(node.backendNodeId as number));
+			const backendNodeId = finiteInt(node.backendNodeId);
+			if (backendNodeId !== undefined) backendNodeIds.add(backendNodeId);
+			else unmappedSensitiveInput = true;
 		}
 		if (Array.isArray(node.children)) for (const child of node.children) visit(child);
 		if (Array.isArray(node.shadowRoots)) for (const shadow of node.shadowRoots) visit(shadow);
 		if (node.contentDocument && typeof node.contentDocument === "object") visit(node.contentDocument);
 	};
 	visit(root);
-	return { backendNodeIds, hasSensitiveInput, complete: true };
+	return { backendNodeIds, hasSensitiveInput, unmappedSensitiveInput, complete: true };
 }
 
 function axNodeIsSensitive(raw: unknown, sensitiveBackendNodeIds: Set<number>): boolean {
 	if (!raw || typeof raw !== "object") return false;
 	const node = raw as Record<string, unknown>;
 	if (node.isPassword === true) return true;
-	const backendNodeId = Number.isFinite(node.backendDOMNodeId)
-		? Math.trunc(node.backendDOMNodeId as number)
-		: undefined;
+	const backendNodeId = finiteInt(node.backendDOMNodeId);
 	if (backendNodeId !== undefined && sensitiveBackendNodeIds.has(backendNodeId)) return true;
 	if (SENSITIVE_AX_ROLES.has(axString(node.role).toLowerCase())) return true;
 	if (axString(node.subrole).toLowerCase() === "axsecuretextfield") return true;
 	if (!Array.isArray(node.properties)) return false;
 	for (const rawProp of node.properties) {
 		if (!rawProp || typeof rawProp !== "object") continue;
-		const prop = rawProp as { name?: unknown; value?: { value?: unknown } };
+		const prop = rawProp as { name?: unknown; value?: unknown };
 		const propName = typeof prop.name === "string" ? prop.name.trim().toLowerCase() : "";
-		const propValue = prop.value?.value;
+		const propValue =
+			prop.value && typeof prop.value === "object" ? (prop.value as { value?: unknown }).value : undefined;
 		if (propName === "protected" && propValue === true) return true;
 		if (propName === "inputtype" && typeof propValue === "string" && propValue.trim().toLowerCase() === "password") {
 			return true;
@@ -746,7 +765,7 @@ function cdpSnapshotOutline(
 		if (nodeId) records.set(nodeId, raw);
 	}
 	const targets: CdpSnapshotTarget[] = [];
-	const build = (raw: any, seen: Set<string>): any => {
+	const build = (raw: any, seen: Set<string>, ancestorSensitive = false): any => {
 		const nodeId = String(raw?.nodeId ?? randomUUID());
 		if (seen.has(nodeId)) return undefined;
 		seen.add(nodeId);
@@ -754,13 +773,13 @@ function cdpSnapshotOutline(
 		const subrole = axString(raw?.subrole);
 		const name = axString(raw?.name);
 		const description = axString(raw?.description);
-		const sensitive = axNodeIsSensitive(raw, sensitiveBackendNodeIds);
+		const sensitive = ancestorSensitive || axNodeIsSensitive(raw, sensitiveBackendNodeIds);
 		const nodeProtected = sensitive || isProtectedNode({ role, subrole, title: name, description });
 		const effectiveName = nodeProtected ? PROTECTED_LABEL : name;
 		const effectiveDescription = nodeProtected ? "" : description;
 		const effectiveValue = nodeProtected ? "" : axString(raw?.value);
 		const actions = browserActionsForAxRole(role);
-		const backendNodeId = Number.isFinite(raw?.backendDOMNodeId) ? Math.trunc(raw.backendDOMNodeId) : undefined;
+		const backendNodeId = finiteInt(raw?.backendDOMNodeId);
 		const wireRef = `cdp:${nodeId}`;
 		if (actions.length > 0 && effectiveName && (!actions.includes("click") || backendNodeId)) {
 			targets.push({
@@ -796,7 +815,7 @@ function cdpSnapshotOutline(
 			children: childIds
 				.map((id: string) => records.get(id))
 				.filter(Boolean)
-				.map((child: any) => build(child, seen))
+				.map((child: any) => build(child, seen, sensitive))
 				.filter(Boolean),
 		};
 	};
