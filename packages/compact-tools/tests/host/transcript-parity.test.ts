@@ -415,28 +415,33 @@ it.each([
 	[
 		"grouped",
 		"-1 before",
+		"-1 before",
 		() => [calls(...["plain", "picture", "patch", "apply"].map((name) => fauxToolCall(name, {})))],
 	],
 	[
 		"alone",
+		"-old",
 		"applied",
 		() => ["plain", "picture", "patch", "apply"].map((name) => calls(fauxText(name), fauxToolCall(name, {}))),
 	],
-])("paints results of tools without a renderer, %s, as the main chat does", async (_name, applied, responses) => {
-	const scene = await openScene({ after: extensions });
-	const live = scene.open();
-	await scene.run("go", ...responses(), turnDone());
-	await expectParity(scene, { live, replayed: scene.open() });
-	await scene.expandMain(true);
-	await scene.host.settle();
-	const theme = scene.theme();
-	// Expanded, so that a parity of two empty or collapsed rows cannot pass.
-	const main = scene.main().join("\n");
-	expect(main).toContain("plain result");
-	expect(main).toContain("[1 image]");
-	expect(main).toContain(`${theme.getFgAnsi("toolDiffRemoved")}-old`);
-	expect(text(scene.main())).toContain(applied);
-});
+])(
+	"paints results of tools without a renderer, %s, as the main chat does",
+	async (_name, colored, applied, responses) => {
+		const scene = await openScene({ after: extensions });
+		const live = scene.open();
+		await scene.run("go", ...responses(), turnDone());
+		await expectParity(scene, { live, replayed: scene.open() });
+		await scene.expandMain(true);
+		await scene.host.settle();
+		const theme = scene.theme();
+		// Expanded, so that a parity of two empty or collapsed rows cannot pass.
+		const main = scene.main().join("\n");
+		expect(main).toContain("plain result");
+		expect(main).toContain("[1 image]");
+		expect(main).toContain(`${theme.getFgAnsi("toolDiffRemoved")}${colored}`);
+		expect(text(scene.main())).toContain(applied);
+	},
+);
 
 it("paints another tool and an image result that stay collapsed as the main chat does", async () => {
 	const scene = await openScene({ after: extensions });
