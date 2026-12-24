@@ -64,8 +64,6 @@ function setup(
 		undefined,
 		steer,
 		false,
-		undefined,
-		undefined,
 		scrollbar,
 		undefined,
 		clock,
@@ -431,7 +429,7 @@ describe("fullscreen conversation observer", () => {
 		terminal.columns = 54;
 		expect(footer()).toContain("↑↓ scroll · Esc close");
 		terminal.columns = 40;
-		expect(footer()).toMatch(/^Enter steer · x stop · m md +Esc close$/);
+		expect(footer()).toMatch(/^Enter steer · x stop +Esc close$/);
 		terminal.columns = 29;
 		expect(footer()).toMatch(/^Enter steer +Esc close$/);
 		click("Enter steer");

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentManager } from "../../src/agent-manager.ts";
 import { registerAgents } from "../../src/agent-types.ts";
 import type { Clock } from "../../src/clock.ts";
-import type { AgentConfig, AgentRecord, ViewerMarkdownMode } from "../../src/types.ts";
+import type { AgentConfig, AgentRecord } from "../../src/types.ts";
 import { type AgentActivity, formatTokens, getDisplayName } from "../../src/ui/agent-widget.ts";
 import type { ViewerBackgroundAction } from "../../src/ui/conversation-viewer.ts";
 import {
@@ -133,8 +133,6 @@ function harness(
 	opts: {
 		collapsed?: boolean;
 		tuiMode?: TuiMode;
-		viewerMarkdown?: () => ViewerMarkdownMode;
-		onViewerMarkdown?: (mode: ViewerMarkdownMode) => void;
 		backgroundAction?: (record: AgentRecord, notify: (message: string) => void) => ViewerBackgroundAction;
 		clock?: Clock;
 	} = {},
@@ -196,8 +194,6 @@ function harness(
 		manager,
 		new Map(),
 		undefined,
-		opts.viewerMarkdown,
-		opts.onViewerMarkdown,
 		undefined,
 		opts.backgroundAction,
 		undefined,
@@ -303,17 +299,7 @@ describe("FleetList detached agents", () => {
 			notify: () => {},
 			custom: (() => new Promise(() => {})) as FleetUICtx["custom"],
 		} as FleetUICtx;
-		const fleet = new FleetList(
-			fakeManager(own),
-			new Map(),
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			orphans,
-		);
+		const fleet = new FleetList(fakeManager(own), new Map(), undefined, undefined, undefined, undefined, orphans);
 		fleet.restoreSession([EXPANDED], () => {});
 		fleet.setUICtx(ui);
 		fleet.update();
@@ -964,24 +950,6 @@ describe("FleetList overlay lifecycle", () => {
 		expect(h.manager.steer).toHaveBeenCalledWith("live", "go left");
 	});
 
-	it("hands the viewer the user's markdown setting, and persists a mode chosen with m", () => {
-		const persisted: ViewerMarkdownMode[] = [];
-		const h = harness([makeRecord({ id: "live", description: "the one" })], {
-			viewerMarkdown: () => "all",
-			onViewerMarkdown: (mode) => persisted.push(mode),
-		});
-		h.press(DOWN); // activate (main)
-		h.press(DOWN); // → the agent
-		h.press(ENTER); // open the conversation viewer
-
-		h.overlayComponent()!.handleInput("m");
-
-		// "all" → "off" proves the cycle started from the *setting*; the viewer's own
-		// fallback would have started at "assistant" and landed on "all". A recorded
-		// value at all proves the persist hook is wired, as it is from /agents.
-		expect(persisted).toEqual(["off"]);
-	});
-
 	it("does NOT auto-close when the viewed agent finishes (final output stays readable)", () => {
 		const agents = [makeRecord({ id: "live", description: "the one" })];
 		const h = harness(agents);
@@ -1276,8 +1244,6 @@ describe("FleetList model and activity", () => {
 			undefined,
 			undefined,
 			undefined,
-			undefined,
-			undefined,
 			() => showModel,
 		);
 		let factory: WidgetFactory | undefined;
@@ -1358,8 +1324,6 @@ describe("FleetList model and activity", () => {
 			fakeManager(agents),
 			activity,
 			() => true,
-			undefined,
-			undefined,
 			undefined,
 			undefined,
 			() => true,
@@ -1623,8 +1587,6 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 			fakeManager(agents),
 			activity,
 			() => extra.showCost ?? false,
-			undefined,
-			undefined,
 			undefined,
 			undefined,
 			() => showModel,

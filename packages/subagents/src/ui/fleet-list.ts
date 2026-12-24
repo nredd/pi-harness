@@ -40,7 +40,7 @@ import {
 } from "../events.ts";
 import { describeModelCall } from "../model-call.ts";
 import { cleanTodoText } from "../status-note.ts";
-import type { AgentRecord, ViewerMarkdownMode } from "../types.ts";
+import type { AgentRecord } from "../types.ts";
 import { getLifetimeCost, getLifetimeTotal } from "../usage.ts";
 import {
 	type AgentActivity,
@@ -661,8 +661,6 @@ export class FleetList {
 	private manager: AgentManager;
 	private agentActivity: Map<string, AgentActivity>;
 	private showCost: () => boolean;
-	private viewerMarkdown?: () => ViewerMarkdownMode;
-	private onViewerMarkdown?: (mode: ViewerMarkdownMode) => void;
 	private scrollbarMode: () => ScrollViewScrollbar;
 	private backgroundAction?: (record: AgentRecord, notify: (message: string) => void) => ViewerBackgroundAction;
 	private showModel: () => boolean;
@@ -678,18 +676,6 @@ export class FleetList {
 		 * `showCost` setting.
 		 */
 		showCost: () => boolean = () => false,
-		/**
-		 * The user's `viewerMarkdown` setting, for a conversation overlay opened
-		 * from here. Read live rather than captured, because the viewer's `m` key
-		 * changes it while the overlay is up. Omitted → the viewer's own default.
-		 */
-		viewerMarkdown?: () => ViewerMarkdownMode,
-		/**
-		 * Persist a mode chosen with `m` in that overlay, so the key means the same
-		 * thing here as it does from `/agents` — one setting, not one per entry
-		 * point. Omitted → `m` still cycles, viewer-locally.
-		 */
-		onViewerMarkdown?: (mode: ViewerMarkdownMode) => void,
 		scrollbarMode: () => ScrollViewScrollbar = () => "auto",
 		/**
 		 * The viewer's `b` for this row's run, supplied by the extension: only it
@@ -716,8 +702,6 @@ export class FleetList {
 		this.manager = manager;
 		this.agentActivity = agentActivity;
 		this.showCost = showCost;
-		this.viewerMarkdown = viewerMarkdown;
-		this.onViewerMarkdown = onViewerMarkdown;
 		this.scrollbarMode = scrollbarMode;
 		this.backgroundAction = backgroundAction;
 		this.showModel = showModel;
@@ -1455,8 +1439,6 @@ export class FleetList {
 						keybindings,
 						(message: string) => (orphan ? orphan.steer(message) : this.manager.steer(record.id, message)),
 						this.showCost(),
-						this.viewerMarkdown,
-						this.onViewerMarkdown,
 						this.scrollbarMode(),
 						this.backgroundAction?.(record, (message) => this.ui?.notify(message, "info")),
 						this.clock,

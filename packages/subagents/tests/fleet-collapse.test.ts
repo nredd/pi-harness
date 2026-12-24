@@ -61,8 +61,6 @@ function setup(agents: AgentRecord[] = []) {
 		undefined,
 		undefined,
 		undefined,
-		undefined,
-		undefined,
 		clock,
 	);
 	let component: { render(width: number): string[]; invalidate(): void; dispose?(): void } | undefined;

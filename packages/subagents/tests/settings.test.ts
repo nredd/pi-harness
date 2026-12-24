@@ -186,13 +186,15 @@ describe("settings persistence", () => {
 		expect(loadSettings(projectDir)).toEqual({}); // invalid value dropped
 	});
 
-	it("round-trips viewerMarkdown; keeps valid values, drops invalid", () => {
-		saveSettings({ viewerMarkdown: "off" }, projectDir);
-		expect(loadSettings(projectDir)).toEqual({ viewerMarkdown: "off" });
-		saveSettings({ viewerMarkdown: "all" }, projectDir);
-		expect(loadSettings(projectDir)).toEqual({ viewerMarkdown: "all" });
-		writeProject({ viewerMarkdown: "markdown" } as any);
-		expect(loadSettings(projectDir)).toEqual({}); // invalid value dropped
+	it("ignores a saved viewerMarkdown key from an older version without a warning", () => {
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		writeGlobal({ viewerMarkdown: "all", maxConcurrent: 3 });
+		for (const viewerMarkdown of ["off", "nonsense", 7]) {
+			writeProject({ viewerMarkdown, widgetMode: "off" });
+			expect(loadSettings(projectDir)).toEqual({ maxConcurrent: 3, widgetMode: "off" });
+		}
+		expect(warn).not.toHaveBeenCalled();
+		warn.mockRestore();
 	});
 
 	it("round-trips outputTranscript; drops non-boolean", () => {
@@ -776,7 +778,6 @@ describe("settings persistence", () => {
 				setAgentMentions: vi.fn(),
 				setRememberAgents: vi.fn(),
 				setWidgetMode: vi.fn(),
-				setViewerMarkdown: vi.fn(),
 				setOutputTranscript: vi.fn(),
 				setWorktreeIsolation: vi.fn(),
 				setMaxSubagentDepth: vi.fn(),
@@ -910,13 +911,6 @@ describe("settings persistence", () => {
 			expect(appliers.setWidgetMode).toHaveBeenCalledTimes(1); // absence is "use default"
 		});
 
-		it("applies viewerMarkdown; skips it when absent", () => {
-			applySettings({ viewerMarkdown: "all" }, appliers);
-			expect(appliers.setViewerMarkdown).toHaveBeenCalledWith("all");
-			applySettings({}, appliers);
-			expect(appliers.setViewerMarkdown).toHaveBeenCalledTimes(1); // absence is "use default"
-		});
-
 		it("applies fleetView (true and false); skips it when absent", () => {
 			applySettings({ fleetView: true }, appliers);
 			expect(appliers.setFleetView).toHaveBeenCalledWith(true);
@@ -1046,7 +1040,6 @@ describe("settings persistence", () => {
 				setAgentMentions: vi.fn(),
 				setRememberAgents: vi.fn(),
 				setWidgetMode: vi.fn(),
-				setViewerMarkdown: vi.fn(),
 				setOutputTranscript: vi.fn(),
 				setWorktreeIsolation: vi.fn(),
 				setMaxSubagentDepth: vi.fn(),

@@ -43,8 +43,6 @@ function fixture(messages: unknown[], fullscreen = false, streamingMessage?: unk
 		undefined,
 		undefined,
 		false,
-		undefined,
-		undefined,
 		"hidden",
 		undefined,
 		clock,

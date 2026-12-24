@@ -198,8 +198,6 @@ describe("ConversationViewer live activity", () => {
 			false,
 			undefined,
 			undefined,
-			undefined,
-			undefined,
 			clock,
 		);
 		const row = viewer.render(columns).find((line) => line.includes("▍")) ?? "";
@@ -512,8 +510,6 @@ describe("ConversationViewer", () => {
 	describe("Markdown rendering", () => {
 		function viewerFor(
 			messages: any[],
-			mode?: "off" | "assistant" | "all",
-			onMode?: (m: any) => void,
 			/** Tall enough that the assertion reads the whole transcript, not the scrolled window. */
 			rows = 200,
 		) {
@@ -524,19 +520,13 @@ describe("ConversationViewer", () => {
 				undefined,
 				ansiTheme(),
 				vi.fn(),
-				undefined,
-				undefined,
-				undefined,
-				false,
-				mode ? () => mode : undefined,
-				onMode,
 			);
 		}
 
 		const assistant = (text: string) => [{ role: "assistant", content: [{ type: "text", text }] }];
 		const result = (text: string) => [{ role: "toolResult", toolUseId: "t1", content: [{ type: "text", text }] }];
 
-		it("renders assistant Markdown by default instead of raw source markers", () => {
+		it("renders assistant Markdown instead of raw source markers", () => {
 			const out = strip(viewerFor(assistant("# Heading\n\n- first\n- second\n\n**bold**")).render(80).join("\n"));
 
 			expect(out).toContain("Heading");
@@ -545,83 +535,43 @@ describe("ConversationViewer", () => {
 			expect(out).toContain("bold");
 		});
 
-		it("leaves assistant text verbatim under `off`", () => {
-			const out = strip(viewerFor(assistant("# Heading\n\n**bold**"), "off").render(80).join("\n"));
-
-			expect(out).toContain("# Heading");
-			expect(out).toContain("**bold**");
-		});
-
-		// The reason `all` is not the default: a tool result is arbitrary bytes, and
-		// a Markdown pass rewrites several constructs that occur constantly in real
-		// command output. Each line here is a rewrite reproduced against pi-tui.
-		it("leaves tool results byte-exact under the default mode", () => {
+		// A tool result is arbitrary bytes, and a Markdown pass rewrites several
+		// constructs that occur constantly in real command output. Each line here is
+		// a rewrite reproduced against pi-tui.
+		it("leaves tool results byte-exact", () => {
 			const raw = ["#!/bin/sh", "# section", "3) alpha", "7) beta", "9) gamma", "Section", "---", "next"].join("\n");
 			const out = strip(viewerFor(result(raw)).render(80).join("\n"));
 
 			for (const line of raw.split("\n")) expect(out).toContain(line);
 		});
 
-		it("renders tool-result Markdown under `all`", () => {
-			const out = strip(viewerFor(result("## ctx_execute\n\n- one\n- two"), "all").render(80).join("\n"));
-
-			expect(out).toContain("ctx_execute");
-			expect(out).not.toContain("## ctx_execute");
-		});
-
-		it("does not renumber ordered lists even when it does render them", () => {
-			const out = strip(viewerFor(result("3) alpha\n7) beta\n9) gamma"), "all").render(80).join("\n"));
+		it("does not renumber ordered lists or drop backslash escapes in assistant text", () => {
+			const out = strip(viewerFor(assistant("3) alpha\n7) beta\n9) gamma\n\n\\*kept\\*")).render(80).join("\n"));
 
 			expect(out).toContain("3) alpha");
 			expect(out).not.toContain("4. beta");
+			expect(out).toContain("\\*kept\\*");
 		});
 
-		it("`m` cycles the mode, persists it, and shows it in the footer", () => {
-			const onMode = vi.fn();
-			const viewer = viewerFor(assistant("# Heading"), "assistant", onMode);
-
-			expect(strip(viewer.render(80).join("\n"))).toContain("m md");
-
-			viewer.handleInput("m");
-			expect(onMode).toHaveBeenLastCalledWith("all");
-			expect(strip(viewer.render(80).join("\n"))).toContain("m md+");
-
-			viewer.handleInput("m");
-			expect(onMode).toHaveBeenLastCalledWith("off");
-			const off = strip(viewer.render(80).join("\n"));
-			expect(off).toContain("m raw");
-			// The override, not just the label, is what took effect.
-			expect(off).toContain("# Heading");
-
-			viewer.handleInput("m");
-			expect(onMode).toHaveBeenLastCalledWith("assistant");
-		});
-
-		it("`m` still cycles when no persist hook is wired", () => {
-			const viewer = viewerFor(assistant("# Heading"), "assistant");
-			viewer.handleInput("m");
-			viewer.handleInput("m");
-
-			expect(strip(viewer.render(80).join("\n"))).toContain("# Heading");
-		});
-
-		it("`m` disarms a pending stop rather than confirming it", () => {
-			const onStop = vi.fn();
+		it("`m` does nothing: no redraw, no close, no footer control", () => {
+			const tui = mockTui(200, 80);
+			const done = vi.fn();
 			const viewer = new ConversationViewer(
-				mockTui(200, 80),
-				mockSession(assistant("hi")),
-				mockRecord({ status: "running" }),
+				tui,
+				mockSession([...assistant("# Heading"), ...result("## raw")]),
+				mockRecord({ status: "completed" }),
 				undefined,
 				ansiTheme(),
-				vi.fn(),
-				onStop,
+				done,
 			);
+			const before = viewer.render(80);
 
-			viewer.handleInput("x");
 			viewer.handleInput("m");
-			viewer.handleInput("x");
 
-			expect(onStop).not.toHaveBeenCalled();
+			expect(viewer.render(80)).toEqual(before);
+			expect(tui.requestRender).not.toHaveBeenCalled();
+			expect(done).not.toHaveBeenCalled();
+			expect(strip(before.join("\n"))).not.toMatch(/\bm (raw|md)/);
 		});
 
 		it("keeps the footer's navigation hints intact at 80 columns", () => {
@@ -641,14 +591,13 @@ describe("ConversationViewer", () => {
 
 			expect(footer).toContain("Enter steer");
 			expect(footer).toContain("x stop");
-			expect(footer).toContain("m md");
 			expect(footer).toContain("Esc close");
 		});
 
 		it("caps a tool result at RESULT_MAX_CHARS, not 500, and says what it dropped", () => {
 			const lines = Array.from({ length: 3000 }, (_, i) => `line ${i}`);
 			const out = strip(
-				viewerFor(result(lines.join("\n")), undefined, undefined, 4000)
+				viewerFor(result(lines.join("\n")), 4000)
 					.render(80)
 					.join("\n"),
 			);
@@ -656,17 +605,6 @@ describe("ConversationViewer", () => {
 			expect(out).toContain("line 100"); // far past the old 500-char cut
 			expect(out).not.toContain("line 2999"); // but still bounded
 			expect(out).toMatch(/\.\.\. \(truncated, [\d.]+[kM]? more characters\)/);
-		});
-
-		it("puts the truncation notice outside the code fence it cut into", () => {
-			const text = `\`\`\`js\n${"const a = 1;\n".repeat(2000)}\`\`\``;
-			const viewer = viewerFor(result(text), "all", undefined, 4000);
-			const content = ((viewer as any).buildContentLines(76) as string[]).map(strip);
-			const note = content.find((l) => l.includes("... (truncated"));
-
-			// Appended into the content it lands inside the unterminated fence, where
-			// it picks up the code-block indent and reads as a line of the tool's source.
-			expect(note).toMatch(/^\.\.\. \(truncated, [\d.]+[kM]? more characters\)$/);
 		});
 
 		it("reports the exact omitted character count", () => {
@@ -712,8 +650,8 @@ describe("ConversationViewer", () => {
 		it("falls back to literal wrapping once for an unsafe streaming prefix", () => {
 			// render() is on the TUI's critical path, so a parser throw must degrade
 			// rather than take the overlay down with it.
-			const messages = result("# heading");
-			const viewer = viewerFor(messages, "all");
+			const messages = assistant("# heading");
+			const viewer = viewerFor(messages);
 			markdownThrows = true;
 
 			expect(() => viewer.render(80)).not.toThrow();
@@ -756,14 +694,14 @@ describe("ConversationViewer", () => {
 
 			expect(before).toBeGreaterThan(0);
 			expect(after).toBeGreaterThan(before);
-			expect(markdownConstructions).toBe(0); // default mode: results take the literal path
+			expect(markdownConstructions).toBe(0); // results take the literal path
 		});
 
 		it("leaves a result under the cap untouched", () => {
 			// Deliberately between the old 500-char cap and the new one, so the test
 			// discriminates the cap's value and not merely its existence.
 			const text = `head\n${"filler line\n".repeat(200)}tail`;
-			const out = strip(viewerFor(result(text), undefined, undefined, 600).render(80).join("\n"));
+			const out = strip(viewerFor(result(text), 600).render(80).join("\n"));
 
 			expect(text.length).toBeLessThan(RESULT_MAX_CHARS);
 			expect(out).toContain("head");
@@ -778,16 +716,7 @@ describe("ConversationViewer", () => {
 			expect(out).toMatch(/\.\.\. \(truncated, [\d.]+[kM]? more characters\)/);
 		});
 
-		it("keeps tool results dim even when rendering them as Markdown", () => {
-			// Reads the content line directly: every bordered row carries the theme's
-			// escape on its `│`, so asserting on rendered output would pass either way.
-			const viewer = viewerFor(result("plain result text"), "all");
-			const line = (viewer as any).buildContentLines(76).find((l: string) => strip(l).includes("plain result text"));
-
-			expect(line).toContain("\x1b[38;5;240m");
-		});
-
-		it("keeps tool results dim on the literal path too", () => {
+		it("keeps tool results dim", () => {
 			const viewer = viewerFor(result("plain result text"));
 			const line = (viewer as any).buildContentLines(76).find((l: string) => strip(l).includes("plain result text"));
 
@@ -1074,8 +1003,6 @@ describe("ConversationViewer", () => {
 				undefined,
 				vi.fn(),
 				false,
-				undefined,
-				undefined,
 				"auto",
 				action,
 			);

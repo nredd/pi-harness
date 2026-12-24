@@ -257,7 +257,7 @@ export function mountFleet(FleetList: any, records: unknown[]) {
 }
 
 /** Construct a `ConversationViewer` over a synthetic session. */
-export function mountViewer(Viewer: any, session: any, record: unknown = makeRecord(0), markdownMode?: () => string) {
+export function mountViewer(Viewer: any, session: any, record: unknown = makeRecord(0)) {
 	const viewer = new Viewer(
 		perfTui(120, 40),
 		session,
@@ -269,7 +269,6 @@ export function mountViewer(Viewer: any, session: any, record: unknown = makeRec
 		undefined,
 		undefined,
 		false,
-		markdownMode,
 	);
 	return viewer;
 }
