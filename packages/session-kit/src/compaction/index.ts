@@ -3,9 +3,9 @@
  * - Zero-stall background pre-compaction (`turn_end` -> `session_before_compact`)
  * - Deterministic Orchestration Spine prepended to `CompactionResult.summary` and stored in `details`
  *
- * No `context` hook: this feature only rewrites history by compaction. A change to an earlier message
- * re-sends everything the provider's prompt cache no longer matches, which costs more than a shorter
- * history saves.
+ * No `context` hook: this feature only rewrites history by compaction. While the provider still has
+ * the history cached, a change to an earlier message re-sends everything after it, which costs more
+ * than a shorter history saves.
  */
 
 import { DEFAULT_COMPACTION_SETTINGS, type ExtensionAPI } from "@earendil-works/pi-coding-agent";

@@ -52,7 +52,8 @@ test("a fleet uses context without waste", () => {
 	expect(violations(clean)).toEqual({});
 });
 
-// Tick notes big enough for a hook that shortens old tool results to rewrite them.
+// Tick notes big enough for a hook that shortens old tool results to rewrite them. The run has to be
+// long enough too: the first note is more than eight turns old before it ends.
 test.concurrent("big tool results are never rewritten", async () => {
 	const run = await simulate(preset, { seed: extension(padResults("[[NOTE_", 700)) });
 	expect(violations(run)).toEqual({});
