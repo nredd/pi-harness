@@ -230,7 +230,7 @@ describe("Agent interaction rendering", () => {
 });
 
 describe("Agent tool — ctrl+b hint on a running foreground call", () => {
-	it("renders a 1-line quiet collapsed row through stock Pi keeps the block for expanded output, and draws none for errors", () => {
+	it("renders a 1-line quiet collapsed row through stock Pi, keeps the block for expanded output and draws none for errors", () => {
 		initTheme("dark", false);
 		const tool = agentTool();
 		expect(tool.renderShell).toBe("self");

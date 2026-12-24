@@ -95,7 +95,7 @@ Known differences from the main transcript:
 
 ## Shared Row Look
 
-`src/row.ts` is one of this package's two exports, `@nredd/pi-compact-tools/row`: the status bullet (`○` while working, `●` once settled, in the success, error or dim color), the two-column indent that rows narrower than 32 columns give back, and `clipRow`, which fits a styled row to its width. `subagents` and `plan-mode` draw their own tool rows with it, so a quiet row looks the same whoever owns it. They bundle the file into their generated runtime; it imports stock Pi only and no other module of this package.
+`src/row.ts` is one of this package's two exports, `@nredd/pi-compact-tools/row`: the status bullet (`○` while working, `●` once settled, in the success, error or dim color), the red `✗` of a failed row that keeps its own wording, the two-column indent that rows narrower than 32 columns give back, and `clipRow`, which fits a styled row to its width. `subagents` and `plan-mode` draw their own tool rows with it, so a quiet row looks the same whoever owns it. They bundle the file into their generated runtime; it imports stock Pi only and no other module of this package.
 
 `src/transcript.ts` is the other, `@nredd/pi-compact-tools/transcript`, under the same rule. It is the painter described under [Transcript Painter](#transcript-painter).
 
