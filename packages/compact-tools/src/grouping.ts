@@ -661,6 +661,24 @@ export function applyCompactionReset(
 }
 
 /**
+ * A compaction that arrives while the chat is live. Pi redraws every retained row above the new
+ * summary, so drop stale callbacks and re-seed only the kept post-compaction entries.
+ */
+export function applyLiveCompaction(source: TranscriptSource): void {
+	const entries = source.buildContextEntries();
+	applyCompactionReset(source, entries, new Set(entries.slice(1).map((entry) => entry.id)));
+}
+
+/** A call that starts executing is no restored one, even when its message was read from the saved transcript. */
+export function noteCallStarted(toolCallId: string): void {
+	if (!currentRuntime().historicalIds.delete(toolCallId)) return;
+	const member = memberOf(toolCallId);
+	if (!member) return;
+	member.restored = false;
+	requestHeadRender(member.group);
+}
+
+/**
  * Bring grouping up to date with the transcript. Appended entries close or split
  * the live run where they draw something. Boundary compaction
  * (`_commitBoundaryDrafts`) rebuilds chat rows via `entry_appended` without firing

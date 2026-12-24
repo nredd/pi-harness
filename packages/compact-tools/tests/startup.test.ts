@@ -40,6 +40,7 @@ function makeHost(
 	const target: Record<string, unknown> = {
 		getSettings: () => ({ notices }),
 		events: {
+			on() {},
 			emit(channel: string, query: { version: number; register: (type: unknown, visible: unknown) => void }) {
 				if (channel !== "pi-harness:entry-renderers:v1:query" || query.version !== 1) return;
 				const { register } = query;
