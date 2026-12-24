@@ -140,7 +140,7 @@ test("plan_mode_question collapses to `H1 -> answer` segments and expands to the
 	assert.equal((renderPlanModeQuestionCall({}).render(80)[0] ?? "").trim(), "▸ plan question");
 	assert.match(
 		renderPlanModeQuestionCall({}, theme, makeContext({ state: {}, isError: true })).render(80)[0] ?? "",
-		/^\[toolErrorBg\]▸ plan question\s+\[\/toolErrorBg\]$/,
+		/^ {2}✗ plan question +$/,
 	);
 
 	// Settled collapsed call + result: 1 quiet line with answer summary, zero result duplication.

@@ -760,7 +760,7 @@ it("a replayed background row discloses the route its run ended on, not the one 
 	expect(row(/@steady/)).not.toContain("[");
 });
 
-it("replayed Agent rows keep the error block for a failed child and the turn-limit mark, without a host error", async () => {
+it("replayed Agent rows keep the wording of a failed child and the turn-limit mark, without a host error", async () => {
 	stack = await GoalStack.create();
 	const h = await start(120, 40, [await stack.subagents()]);
 	for (const [description, status, extra] of [
@@ -790,9 +790,9 @@ it("replayed Agent rows keep the error block for a failed child and the turn-lim
 	}
 	await reload(host);
 	const row = (pattern: RegExp) => host.viewport()[rowOf(host, pattern)]!;
-	// A failure keeps its card at the padding column, with the icon and wording of the failure.
+	// A failure keeps its own row, with the icon and wording of the failure and no block.
 	expect(row(/failing child/)).toMatch(
-		/^ ▸ Interacted with Agent {2}failing child · ✗ error: provider unavailable · 4s/,
+		/^ {3}▸ Interacted with Agent {2}failing child · ✗ error: provider unavailable · 4s/,
 	);
 	// A wrap-up at the limit is a quiet row led by that state's one mark.
 	expect(row(/limited child/)).toMatch(/^ {3}◐ Agent {2}limited child · wrapped up \(turn limit\) · 4s/);

@@ -332,11 +332,14 @@ describe("Agent tool — ctrl+b hint on a running foreground call", () => {
 			},
 			false,
 		);
-		expect(component.render(120).slice(1).every(tinted)).toBe(true);
-		const errorLines = component.render(120).slice(1).map(stripTerminalSequences);
+		const errorRaw = component.render(120).slice(1);
+		expect(errorRaw.some(tinted)).toBe(false);
+		expect(errorRaw[0]).toContain(stock.fg("error", "✗"));
+		expect(errorRaw[1]).toContain(stock.fg("error", "pre-execution failure"));
+		const errorLines = errorRaw.map(stripTerminalSequences);
 		expect(errorLines).toHaveLength(2);
-		expect(errorLines[0]!.startsWith(" ▸ Interacted with")).toBe(true);
-		expect(errorLines[1]!.startsWith(" pre-execution failure")).toBe(true);
+		expect(errorLines[0]!.startsWith("   ✗ Interacted with")).toBe(true);
+		expect(errorLines[1]!.startsWith("   pre-execution failure")).toBe(true);
 
 		component.updateResult(
 			{
