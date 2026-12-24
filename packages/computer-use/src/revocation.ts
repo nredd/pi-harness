@@ -21,10 +21,15 @@ export interface DesktopRootIdentity {
 
 /** Root target fields inspected to prove comparable desktop root identity. */
 export interface DesktopRootTargetEvidence {
+	/** Owning process ID reported for the target root. */
 	readonly pid?: number;
+	/** Native window identifier (`HWND` on Windows, CG window id on macOS, X11 window id on Linux). */
 	readonly windowId?: number;
+	/** Helper-issued native root reference (`windowRef` / `rootRef`). */
 	readonly nativeWindowRef?: string;
+	/** Root presentation kind recorded when the target was resolved. */
 	readonly rootKind?: string;
+	/** Windows: discovery could not bind this root to a verifiable window instance. */
 	readonly instanceUnavailable?: boolean;
 }
 
@@ -83,10 +88,14 @@ export type WithheldVisualReason = "protected_ax_identity_changed" | "protected_
 type DesktopPidScopeKey = `desktop-pid:${number}`;
 
 const DESKTOP_SCOPE_RE = /^desktop-pid:([1-9]\d*)$/;
-const MACOS_REF_RE = /^w([0-9a-f]+)-([1-9]\d*)$/;
 const WINDOWS_REF_RE = /^@w([1-9]\d*)$/;
 const MAX_ROOT_DOMAINS_PER_PID = 4;
 const WITHHELD_VISUAL_REASONS = new Set<string>(["protected_ax_identity_changed", "protected_ax_unconfirmed"]);
+
+interface RootDomainWatermark {
+	max: number;
+	roots: Map<string, number>;
+}
 
 /** Whether `reason` marks a visual capture withheld for AX protection. */
 export function isWithheldVisualReason(reason: unknown): reason is WithheldVisualReason {
@@ -104,11 +113,6 @@ function isBrowserScopeKey(scopeKey: string): scopeKey is `cdp:${string}` {
 
 function positiveSafeInt(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
-}
-
-function macosComparableWindowId(value: unknown): number | undefined {
-	if (value === undefined || value === 0) return 0;
-	return positiveSafeInt(value);
 }
 
 function isValidRootIdentity(value: unknown): value is DesktopRootIdentity {
@@ -141,10 +145,6 @@ function validateOptionalRootIdentity(
 	return copyRootIdentity(rootIdentity);
 }
 
-function rootMapKey(scopeKey: DesktopPidScopeKey, rootIdentity: DesktopRootIdentity): string {
-	return `${scopeKey}\0${rootIdentity.domain}\0${rootIdentity.id}`;
-}
-
 /** Whether two optional root identities are both absent or carry the exact same `domain` and `id`. */
 export function sameRootIdentityKey(a: DesktopRootIdentity | undefined, b: DesktopRootIdentity | undefined): boolean {
 	if (a === undefined || b === undefined) return a === b;
@@ -167,16 +167,16 @@ export function desktopScopeKey(target: { pid?: number } | undefined): Revocatio
  * `undefined` to retain conservative PID-wide (`desktop-pid:<pid>`) or `"global"` revocation.
  *
  * Platform contracts:
- * - `macos`: requires matching helper-epoch `w<epoch>-<n>` refs (`CFEqual`-deduplicated within
- *   one helper lifetime), non-contradictory `windowId`, `kind: "window"` on both target and look,
- *   `role: "AXWindow"`, explicit `metadata.sheetCount === 0`, and no `AXSheet` node in the
- *   outline. Sheets (no `parentWindowRef`), windows with sheets, CG window IDs alone, and
- *   unreadable roles fail conservatively to PID-wide revocation.
- * - `windows`: requires matching lifetime-nonced `@w<id>` refs (`id >> 32n >= 1n` from
- *   `RefStore::default()`), matching positive safe integer `windowId` (HWND), `kind: "window"` on
- *   both target and look, `role: "Window"`, and no `instanceUnavailable` flag. Narrowing keys on
- *   `hwnd:<windowId>` within domain `windows:<nonce-hex>`, so same-HWND reuse within a lifetime
- *   and cross-lifetime helper restarts both revoke older states.
+ * - `windows`: requires matching lifetime-nonced `@w<id>` refs from `RefStore::default()`
+ *   (`1n <= (id >> 32n) <= 0xffff_ffffn`, `(id & 0xffff_ffffn) >= 1n`, parsed with `BigInt`;
+ *   random 32-bit nonce collisions are `~2^-32`), matching positive safe integer `windowId` (HWND),
+ *   `kind: "window"` on both target and look, `role: "Window"`, and `target.instanceUnavailable !== true`.
+ *   Narrowing keys on `hwnd:<windowId>` within domain `windows:<nonce-hex>`, so same-HWND reuse within
+ *   a lifetime and cross-lifetime helper restarts both revoke older states.
+ * - `macos`: always returns `undefined`. The current macOS helper's `windowElement` can fall back
+ *   to heuristic CG window pairing and echo the caller's `windowRef`/`windowId`, `sheetElements`
+ *   drops `sheetInventory(of:).complete` (emitting `sheetCount: 0` on failed reads), and sheets carry
+ *   no `parentWindowRef`. Narrowing stays disabled until the helper attests all three invariants.
  * - `linux`: always returns `undefined`. Inventory `@w` handles churn and reset, `windowId` comes
  *   from heuristic X11 pairing, `look` omits `busName`/`objectPath`, and AT-SPI object paths are
  *   app-controlled without kernel non-reuse proof.
@@ -189,45 +189,24 @@ export function desktopRootIdentity(
 	target: DesktopRootTargetEvidence | undefined,
 	look: LookResponse | undefined,
 ): DesktopRootIdentity | undefined {
+	if (platform !== "windows") return undefined;
 	if (!target || !look?.parsedOutline || desktopScopeKey(target) === "global") return undefined;
 	if (isWithheldVisualReason(look.window.metadata?.visualWithheldReason)) return undefined;
 	if (target.rootKind !== "window" || look.window.kind !== "window") return undefined;
+	if (target.instanceUnavailable === true || look.window.role !== "Window") return undefined;
 	const targetRef = target.nativeWindowRef;
 	const lookRef = look.window.rootRef;
 	if (typeof targetRef !== "string" || typeof lookRef !== "string" || targetRef !== lookRef) return undefined;
-
-	if (platform === "macos") {
-		if (look.window.role !== "AXWindow") return undefined;
-		const targetWindowId = macosComparableWindowId(target.windowId);
-		const lookWindowId = macosComparableWindowId(look.window.windowId);
-		if (targetWindowId === undefined || lookWindowId === undefined || targetWindowId !== lookWindowId) {
-			return undefined;
-		}
-		if (look.window.metadata?.sheetCount !== 0) return undefined;
-		if (look.parsedOutline.nodes.some((node) => node.role === "AXSheet")) return undefined;
-		const match = MACOS_REF_RE.exec(targetRef);
-		if (!match) return undefined;
-		return { domain: `macos:${match[1]}`, id: `ref:${targetRef}` };
-	}
-
-	if (platform === "windows") {
-		if (target.instanceUnavailable === true || look.window.metadata?.instanceUnavailable === true) return undefined;
-		if (look.window.role !== "Window") return undefined;
-		const targetWindowId = positiveSafeInt(target.windowId);
-		const lookWindowId = positiveSafeInt(look.window.windowId);
-		if (targetWindowId === undefined || lookWindowId === undefined || targetWindowId !== lookWindowId) {
-			return undefined;
-		}
-		const match = WINDOWS_REF_RE.exec(targetRef);
-		if (!match) return undefined;
-		const rawId = BigInt(match[1]);
-		const nonce = rawId >> 32n;
-		const seq = rawId & 0xffff_ffffn;
-		if (nonce < 1n || nonce > 0xffff_ffffn || seq < 1n) return undefined;
-		return { domain: `windows:${nonce.toString(16)}`, id: `hwnd:${targetWindowId}` };
-	}
-
-	return undefined;
+	const targetWindowId = positiveSafeInt(target.windowId);
+	const lookWindowId = positiveSafeInt(look.window.windowId);
+	if (targetWindowId === undefined || lookWindowId === undefined || targetWindowId !== lookWindowId) return undefined;
+	const match = WINDOWS_REF_RE.exec(targetRef);
+	if (!match) return undefined;
+	const rawId = BigInt(match[1]);
+	const nonce = rawId >> 32n;
+	const seq = rawId & 0xffff_ffffn;
+	if (nonce < 1n || nonce > 0xffff_ffffn || seq < 1n) return undefined;
+	return { domain: `windows:${nonce.toString(16)}`, id: `hwnd:${targetWindowId}` };
 }
 
 /**
@@ -289,8 +268,7 @@ export class RevocationRegistry {
 	private nextGeneration = 0;
 	private readonly revokedBefore = new Map<RevocationScopeKey, number>();
 	private readonly maxDesktopPidRevoked = new Map<DesktopPidScopeKey, number>();
-	private readonly revokedRootBefore = new Map<string, number>();
-	private readonly revokedDomainBefore = new Map<DesktopPidScopeKey, Map<string, number>>();
+	private readonly rootDomainsByPid = new Map<DesktopPidScopeKey, Map<string, RootDomainWatermark>>();
 	private maxDesktopRevoked = 0;
 	private readonly listeners = new Set<() => void>();
 
@@ -317,20 +295,30 @@ export class RevocationRegistry {
 			this.maxDesktopPidRevoked.set(scopeKey, next);
 			this.maxDesktopRevoked = next;
 			if (validatedRoot) {
-				this.revokedRootBefore.set(rootMapKey(scopeKey, validatedRoot), next);
-				let domains = this.revokedDomainBefore.get(scopeKey);
+				let domains = this.rootDomainsByPid.get(scopeKey);
 				if (!domains) {
 					domains = new Map();
-					this.revokedDomainBefore.set(scopeKey, domains);
+					this.rootDomainsByPid.set(scopeKey, domains);
 				} else if (!domains.has(validatedRoot.domain) && domains.size >= MAX_ROOT_DOMAINS_PER_PID) {
-					// Fold superseded helper/lifetime domains into the PID-wide watermark to bound memory.
-					const folded = Math.max(this.revokedBefore.get(scopeKey) ?? 0, ...domains.values());
+					// Fold superseded helper/lifetime domains and their root maps into the PID-wide watermark.
+					const folded = Math.max(
+						this.revokedBefore.get(scopeKey) ?? 0,
+						...[...domains.values()].map((entry) => entry.max),
+					);
 					this.revokedBefore.set(scopeKey, folded);
 					domains.clear();
 				}
-				domains.set(validatedRoot.domain, next);
+				let domainEntry = domains.get(validatedRoot.domain);
+				if (!domainEntry) {
+					domainEntry = { max: next, roots: new Map() };
+					domains.set(validatedRoot.domain, domainEntry);
+				} else {
+					domainEntry.max = next;
+				}
+				domainEntry.roots.set(validatedRoot.id, next);
 			} else {
 				this.revokedBefore.set(scopeKey, next);
+				this.rootDomainsByPid.delete(scopeKey);
 			}
 		} else {
 			this.revokedBefore.set(scopeKey, next);
@@ -355,14 +343,20 @@ export class RevocationRegistry {
 		const validatedRoot = validateOptionalRootIdentity(scopeKey, rootIdentity);
 		if (lookHasProtection(look)) {
 			const generation = this.recordProtection(scopeKey, validatedRoot);
-			return validatedRoot === undefined
-				? { scopeKey, generation, protected: true }
-				: { scopeKey, generation, protected: true, rootIdentity: validatedRoot };
+			return {
+				scopeKey,
+				generation,
+				protected: true,
+				...(validatedRoot === undefined ? {} : { rootIdentity: validatedRoot }),
+			};
 		}
 		const generation = this.watermarkFor("desktop", scopeKey, validatedRoot);
-		return validatedRoot === undefined
-			? { scopeKey, generation, protected: false }
-			: { scopeKey, generation, protected: false, rootIdentity: validatedRoot };
+		return {
+			scopeKey,
+			generation,
+			protected: false,
+			...(validatedRoot === undefined ? {} : { rootIdentity: validatedRoot }),
+		};
 	}
 
 	/** Build desktop provenance stamped with `scopeKey`, `generation`, and optional proven `rootIdentity`. */
@@ -458,15 +452,15 @@ export class RevocationRegistry {
 			if (!rootIdentity) {
 				return Math.max(globalWatermark, this.maxDesktopPidRevoked.get(pidScope) ?? 0);
 			}
-			let watermark = Math.max(
-				globalWatermark,
-				this.revokedBefore.get(pidScope) ?? 0,
-				this.revokedRootBefore.get(rootMapKey(pidScope, rootIdentity)) ?? 0,
-			);
-			const domains = this.revokedDomainBefore.get(pidScope);
+			let watermark = Math.max(globalWatermark, this.revokedBefore.get(pidScope) ?? 0);
+			const domains = this.rootDomainsByPid.get(pidScope);
 			if (domains) {
-				for (const [domain, gen] of domains) {
-					if (domain !== rootIdentity.domain) watermark = Math.max(watermark, gen);
+				for (const [domain, entry] of domains) {
+					if (domain === rootIdentity.domain) {
+						watermark = Math.max(watermark, entry.roots.get(rootIdentity.id) ?? 0);
+					} else {
+						watermark = Math.max(watermark, entry.max);
+					}
 				}
 			}
 			return watermark;

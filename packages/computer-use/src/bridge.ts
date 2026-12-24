@@ -125,6 +125,7 @@ import type {
 } from "./platform/types.ts";
 import {
 	type DeliveryProvenance,
+	type DesktopRootIdentity,
 	deriveOutputProvenance,
 	desktopRootIdentity,
 	desktopScopeKey,
@@ -947,7 +948,6 @@ function storeWindowRefForAppWindow(app: HelperApp, window: HelperWindow): Windo
 		windowId: window.windowId,
 		nativeWindowRef: window.windowRef,
 		rootKind: window.kind,
-		...(window.instanceUnavailable ? { instanceUnavailable: true as const } : {}),
 		framePoints: window.framePoints,
 		scaleFactor: window.scaleFactor,
 		isMinimized: window.isMinimized,
@@ -1370,6 +1370,14 @@ function noteWindowForTarget(target: ResolvedTarget | CurrentTarget, look?: Look
 	};
 }
 
+function alignRootIdentity(
+	base: DeliveryProvenance | undefined,
+	next: DesktopRootIdentity | undefined,
+): DesktopRootIdentity | undefined {
+	if (base !== undefined && !sameRootIdentityKey(base.rootIdentity, next)) return undefined;
+	return next;
+}
+
 /** Capture `resolved`, the root the caller already resolved, as the new current state. */
 async function captureCurrentTarget(
 	signal: AbortSignal | undefined,
@@ -1390,13 +1398,12 @@ async function captureCurrentTarget(
 	const baseRevoked =
 		(state.provenance !== undefined && !revocation.isAllowed(state.provenance)) ||
 		!revocation.isAllowed(preLookProvenance);
-	const rawRootIdentity = desktopRootIdentity(currentPlatformBackend.name, target, look);
-	// If the caller held a narrowed base state and this look switched roots or lost comparability,
-	// degrade to PID-wide so protection revokes both roots and clean captures stay conservative.
-	const rootIdentity =
-		state.provenance?.rootIdentity && !sameRootIdentityKey(state.provenance.rootIdentity, rawRootIdentity)
-			? undefined
-			: rawRootIdentity;
+	// If the caller held a base state and this look switched roots or lost comparability (including
+	// unproven-to-proven transitions), degrade to PID-wide so protection revokes both roots conservatively.
+	const rootIdentity = alignRootIdentity(
+		state.provenance,
+		desktopRootIdentity(currentPlatformBackend.name, target, look),
+	);
 	const recorded = revocation.recordLook(preLookProvenance.scopeKey, look, rootIdentity);
 	if (baseRevoked) throw new StateRevokedError();
 	const outline = stabilizeRefs(
@@ -2721,11 +2728,10 @@ async function performExpandUi(
 				// protected and stale/aborted, `recordLook` still revokes first, then `throw staleAfter`
 				// is converted to `StateRevokedError` by `finalizeError`.
 				const staleAfter = expandGraftStaleReason(stateId, initialLookId, expectedEpoch, baseProvenance, signal);
-				const scopedRootIdentity = desktopRootIdentity(currentPlatformBackend.name, currentTarget, rawScoped);
-				const effectiveRootIdentity =
-					baseProvenance?.rootIdentity && !sameRootIdentityKey(baseProvenance.rootIdentity, scopedRootIdentity)
-						? undefined
-						: scopedRootIdentity;
+				const effectiveRootIdentity = alignRootIdentity(
+					baseProvenance,
+					desktopRootIdentity(currentPlatformBackend.name, currentTarget, rawScoped),
+				);
 				const recorded = revocation.recordLook(desktopScopeKey(currentTarget), rawScoped, effectiveRootIdentity);
 				if (staleAfter) throw staleAfter;
 				if (recorded.protected) {
