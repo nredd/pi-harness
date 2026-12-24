@@ -92,7 +92,8 @@ export interface LoadCustomAgentsOptions {
  * filename — Claude Code's rule, where "the filename doesn't have to match".
  * Because the type is now declared rather than derived from a unique path, two
  * files can claim the same one; the later load wins, as it always has for a
- * filename clash, and `warnSkippedOverride` reports the substitution.
+ * filename clash, and `warnSkippedOverride` reports the substitution. Within one
+ * directory files load in filename order, so the last filename wins.
  */
 export function loadCustomAgents(cwd: string, opts: LoadCustomAgentsOptions = {}): Map<string, AgentConfig> {
 	const globalDir = join(resolveAgentDir(opts.homeDir), "agents");
@@ -128,7 +129,11 @@ function loadFromDir(dir: string, agents: Map<string, AgentConfig>, source: Agen
 
 	let files: string[];
 	try {
-		files = readdirSync(dir).filter((f) => f.endsWith(".md"));
+		// Directory order differs between Node and Bun, and the prompt lists agents in load
+		// order. The default sort compares code units, so the host locale can't change it.
+		files = readdirSync(dir)
+			.filter((f) => f.endsWith(".md"))
+			.sort();
 	} catch {
 		return;
 	}
