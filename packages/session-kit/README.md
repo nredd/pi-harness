@@ -170,20 +170,20 @@ receipt, stays quiet, and so does every yield after a wait receipt. A running tu
 evaluated at its own yield. A live continuation from another handler (e.g. a todo reminder) at the same yield
 supersedes the nudge, which then waits for the next real yield.
 
-**Checkpoint.** The root calls `orchestrator_checkpoint({action: "status"})`, then `reconcile` with the
-returned `assignment` and `epoch` and one of `actionable`, `owner_wait`, `external_wait`, or `complete`. The
-wake prompt spells out both argument shapes, and `status` returns a ready-to-send `reconcile` object
-(`action`, `assignment`, integer `epoch`) plus the allowed `results`, so the follow-up only adds `result`.
+**Checkpoint.** A nudge names the current `assignment` and integer `epoch` inside ready-to-send `reconcile`
+arguments, so the root answers it with one `orchestrator_checkpoint` call, adding `result`: `actionable`,
+`owner_wait`, `external_wait`, or `complete`. `{action: "status"}` still returns the current assignment, epoch
+and previous receipt, plus the same kind of ready-to-send `reconcile` object and the allowed `results`.
 Validation stays strict: a missing `action` or `result` or a string `epoch` is rejected. `status` only echoes
 the previous receipt, so every nudge needs a fresh `reconcile` for the current epoch, even an unchanged one;
 that receipt clears the nudge debt (an `actionable` answer is nudged again at its next yield).
 `actionable` is the root's own self-report, not a readiness, authority, dispatch or merge decision, and the
 watchdog reads no structured queue state.
 
-A `reconcile` whose epoch went stale because a material event landed after `status` was read is not an
-error: it records nothing and returns a normal result with `stale: true`, a `note`, the current `epoch` and
-the same `reconcile` object and `results` as `status`, so the root retries in the same turn; left unretried,
-the missing receipt is simply nudged again. Epochs only rise, so only an epoch below the current one can be
+A `reconcile` whose epoch went stale because a material event landed after the nudge or `status` that named it
+is not an error: it records nothing and returns a normal result with `stale: true`, a `note`, the current
+`epoch` and the same `reconcile` object and `results` as `status`, so the root retries in the same turn; left
+unretried, the missing receipt is simply nudged again. Epochs only rise, so only an epoch below the current one can be
 stale. A `reconcile` for another assignment, or for an epoch above the current one, is rejected (re-read
 `status`), as are a call on a suspended assignment and a call without an active assignment.
 
