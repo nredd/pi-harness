@@ -42,6 +42,7 @@ const { shutdownComputerUseSession, testing } = await import("../src/bridge.ts")
 const { loadComputerUseConfig } = await import("../src/config.ts");
 const { currentPlatformBackend } = await import("../src/platform/index.ts");
 const { applyOutputEnvelope, readStoredOutput } = await import("../src/output.ts");
+const { revocation } = await import("../src/revocation.ts");
 const FAKE_BROWSER = fileURLToPath(new URL("fixtures/fake-browser.mjs", import.meta.url));
 let scratch: string;
 let profile: string;
@@ -106,7 +107,7 @@ test("an unkillable persistent browser retains its lease but clears state and sh
 			content: [{ type: "text", text: "disposable output".repeat(4096) }],
 			details: {},
 		},
-		{ kind: "browser", scopeKey: "cdp:test", generation: 0 },
+		revocation.browserProvenance("cdp:test"),
 	);
 	const output = stored.content[0];
 	assert(output.type === "text");
