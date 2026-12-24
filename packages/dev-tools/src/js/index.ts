@@ -6,20 +6,9 @@
  * The child gets a disposable `HOME` and `TMPDIR`, removed when the run settles.
  */
 
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
@@ -43,9 +32,6 @@ const MAX_FAILURES = 50;
 const JS_STATES = ["passed", "failed", "no-tests", "error"] as const;
 type JsState = (typeof JS_STATES)[number];
 const PRETEST_NOTE = "package `pretest` script not run";
-const CONFIG_EXTENSIONS = ["ts", "mts", "cts", "js", "mjs", "cjs"];
-/** Vitest's `file:line` target form. */
-const LINE_SUFFIX = /:\d+$/;
 
 export interface JsToolOptions {
 	/** Test seam: the Node binary. Default `node` on PATH. */
@@ -108,53 +94,6 @@ export function findVitest(root: string): string | undefined {
 	});
 }
 
-/** A file that already configures a Vitest run started at or below its directory. */
-const CONFIGURES_VITEST = /^(vite\.config|vitest\.(config|workspace|projects))(\.([cm]?[jt]s|json))?$/;
-
-const withoutLine = (target: string) => target.replace(LINE_SUFFIX, "");
-
-/** The directory of `path`, symlinks resolved, when it is an existing file. */
-function fileDirectory(path: string): string | undefined {
-	try {
-		const real = realpathSync(path);
-		return statSync(real).isFile() ? dirname(real) : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-/**
- * The nested `vitest.config.*` (`tests/vitest.config.ts`) that every one of `targets` names a file
- * under: the nearest one below the package `root`, not across another package. Finds nothing when a
- * target is not an existing file, when the files disagree, or when anything from `root` up to the
- * git toplevel already configures Vitest.
- */
-export function findNestedConfig(root: string, targets: readonly string[] = []): string | undefined {
-	const configures = (dir: string) => readdirSync(dir).some((name) => CONFIGURES_VITEST.test(name));
-	if (walkUp(root, (dir) => configures(dir) || undefined)) return undefined;
-	const nearest = (start: string | undefined) => {
-		let config: string | undefined;
-		for (let dir = start; dir?.startsWith(root + sep); dir = dirname(dir)) {
-			if (existsSync(join(dir, "package.json"))) return undefined;
-			config ??= CONFIG_EXTENSIONS.map((ext) => join(dir, `vitest.config.${ext}`)).find((path) => existsSync(path));
-		}
-		return config;
-	};
-	const found = new Set(targets.map((target) => nearest(fileDirectory(resolve(root, withoutLine(target))))));
-	return found.size === 1 ? [...found][0] : undefined;
-}
-
-/** The files in a `vitest list --filesOnly --json` report; a missing or unreadable report lists none. */
-export function listedFiles(report: string): string[] | undefined {
-	try {
-		const entries = JSON.parse(readFileSync(report, "utf8")) as unknown[];
-		const files = entries.map((entry) => (entry as { file?: unknown }).file);
-		return files.every((file) => typeof file === "string") ? files : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
 const Counts = Type.Object({
 	total: Type.Integer(),
 	passed: Type.Integer(),
@@ -179,6 +118,11 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 				Type.Array(Type.String(), { description: "Test file filters, relative to the package root." }),
 			),
 			name: Type.Optional(Type.String({ description: "`--testNamePattern=` regular expression." })),
+			config: Type.Optional(
+				Type.String({
+					description: "For tests the root config misses, from the package root: tests/vitest.config.ts.",
+				}),
+			),
 			bail: Type.Optional(Type.Integer({ minimum: 1, description: "Stop after this many failed tests. Default 5." })),
 			timeout_s: Type.Optional(Type.Integer({ minimum: 1, maximum: 3600, description: "Seconds. Default 600." })),
 		}),
@@ -202,15 +146,16 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 			if (!repo) return failed(`${root} is not inside a git repository (no .git at or above it)`);
 			const vitest = findVitest(root);
 			if (!vitest) return failed(`vitest not installed: no node_modules/vitest/vitest.mjs at or above ${root}`);
-			const bad = flagLike(params.targets, "target");
+			const bad =
+				flagLike(params.targets, "target") ??
+				flagLike(params.config === undefined ? undefined : [params.config], "config");
 			if (bad) return failed(bad);
-			// Vitest still runs from `root`, so a nested config's `include` and relative paths resolve there.
-			let config = findNestedConfig(root, params.targets);
-			let unused: string | undefined;
-			// A config that resolves outside the repository is never loaded: the run keeps Vitest's defaults.
-			if (config && !realpathSync(config).startsWith(repo + sep)) {
-				unused = `${relative(root, config)} (it resolves outside the repository)`;
-				config = undefined;
+			let config: string | undefined;
+			if (params.config !== undefined) {
+				const path = resolve(root, params.config);
+				config = existsSync(path) ? realpathSync(path) : undefined;
+				if (!config || !statSync(config).isFile()) return failed(`config ${params.config} is not an existing file`);
+				if (!config.startsWith(repo + sep)) return failed(`config ${params.config} resolves outside the repository`);
 			}
 			const engine = params.engine ?? "node";
 			const sandbox = mkdtempSync(join(tmpdir(), "pi-js-test-"));
@@ -218,33 +163,6 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 				mkdirSync(join(sandbox, "home"));
 				mkdirSync(join(sandbox, "tmp"));
 				const report = join(sandbox, "r.json");
-				// `timeout_s` bounds the whole call; a list gets a quarter of it at most.
-				const budget = timeoutMs(params, 600);
-				const deadline = Date.now() + budget;
-				const vitestRun = (args: string[], limitMs = budget) =>
-					run({
-						cmd: engine === "bun" ? (options.bunBin ?? "bun") : (options.nodeBin ?? "node"),
-						args: engine === "bun" ? ["--bun", "--no-install", ...args] : args,
-						cwd: root,
-						env: sandboxEnv(sandbox),
-						timeoutMs: Math.max(1, Math.min(limitMs, deadline - Date.now())),
-						signal,
-					});
-				if (config) {
-					// Filters are substrings and the config has its own `include`: name it only when it loses no file.
-					const files = (params.targets as string[]).map(withoutLine);
-					const list = async (label: string, flags: string[]) => {
-						const out = join(sandbox, `${label}.json`);
-						await vitestRun([vitest, "list", "--filesOnly", `--json=${out}`, ...flags, ...files], budget / 4);
-						return listedFiles(out);
-					};
-					const before = await list("defaults", []);
-					const after = await list("nested", [`--config=${config}`]);
-					if (!before || !after || !before.every((file) => after.includes(file))) {
-						unused = `${relative(root, config)} (it could not list every file the defaults do)`;
-						config = undefined;
-					}
-				}
 				const args = [
 					vitest,
 					"run",
@@ -255,25 +173,19 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 					// `CI=true` would otherwise make a committed `test.only` a failure; keep it a focused run.
 					"--allowOnly",
 				];
-				if (config) {
-					// A nested config's `json` reporter options would beat `--outputFile`; a reporter named by
-					// path takes none of them.
-					const reporter = join(sandbox, "json-reporter.mjs");
-					const load = (entry: string) =>
-						`(await import(${JSON.stringify(pathToFileURL(join(dirname(vitest), "dist", entry)).href)})).JsonReporter`;
-					// Vitest 5 exports it from `node.js`, earlier versions from `reporters.js`.
-					writeFileSync(reporter, `export default ${load("node.js")} ?? ${load("reporters.js")};\n`);
-					args[args.indexOf("--reporter=json")] = `--reporter=${reporter}`;
-					// `list` compares files only. Keep the config from splitting them, filtering their tests or
-					// updating snapshots; a caller's `name` comes later and wins.
-					args.push(`--config=${config}`, "--shard=1/1", "--no-update");
-					if (!params.name) args.push("--testNamePattern=.*");
-				}
+				if (config) args.push(`--config=${config}`);
 				if (params.name) args.push(`--testNamePattern=${params.name}`);
 				if (params.targets?.length) args.push(...params.targets);
-				const r = await vitestRun(args);
+				const r = await run({
+					cmd: engine === "bun" ? (options.bunBin ?? "bun") : (options.nodeBin ?? "node"),
+					args: engine === "bun" ? ["--bun", "--no-install", ...args] : args,
+					cwd: root,
+					env: sandboxEnv(sandbox),
+					timeoutMs: timeoutMs(params, 600),
+					signal,
+				});
 				const abnormal = abnormalExit(r, "vitest");
-				if (abnormal) return failed(abnormal);
+				if (abnormal) return failed(config ? `${abnormal} (config: ${params.config})` : abnormal);
 				// `abnormalExit` already returned for a null exit code.
 				const exit = r.exitCode as number;
 				const parsed = existsSync(report) ? parseVitestReport(readFileSync(report, "utf8"), root) : undefined;
@@ -292,7 +204,6 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 					`js_test: ${state} (${engine}) ${counts.passed} passed, ${counts.failed} failed, ${counts.skipped} skipped of ${counts.total} in ${seconds(r.durationMs)}${dropped > 0 ? `, ${dropped} more failures not shown` : ""}; ${PRETEST_NOTE}`,
 				];
 				if (config) lines.push(`config: ${relative(root, config)}`);
-				if (unused) lines.push(`config not used: ${unused}`);
 				if (state === "error")
 					lines.push(
 						output === ""

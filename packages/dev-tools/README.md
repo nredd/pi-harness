@@ -314,7 +314,7 @@ per the always-active budget.
 
 ## js
 
-`js_test {cwd?, engine?=node, targets?, name?, bail?=5, timeout_s?=600}` runs Vitest. Read-only
+`js_test {cwd?, engine?=node, targets?, name?, config?, bail?=5, timeout_s?=600}` runs Vitest. Read-only
 annotated, so Plan mode admits it (like `py_test`), though it runs test code and config.
 
 - Root is the nearest `package.json` at or above `cwd`, within the repository; a package with no
@@ -322,23 +322,10 @@ annotated, so Plan mode admits it (like `py_test`), though it runs test code and
   `<dir>/node_modules/vitest/vitest.mjs`, searched from the root up to the git toplevel. Missing
   vitest is a fixed error: the tool never runs `npx`, an install or an npm script. The package
   `pretest` script is NOT run; every result says so (`pretestRun: false`)
-- A nested config such as `tests/vitest.config.ts` gets `--config` only when all of these hold:
-  there is at least one target, every target (`file:line` too) is an existing file, they share the
-  nearest `vitest.config.{ts,mts,cts,js,mjs,cjs}` below the package root (not across another
-  `package.json`), nothing from the package root up to the git toplevel configures Vitest (a
-  `vite.config`, or a `vitest.config`, `.workspace` or `.projects` file), and
-  `vitest list --filesOnly` with the config selects every file it selects without. Directories,
-  partial paths, bare filters and a run without targets keep Vitest's defaults. Vitest still runs
-  from the root, so the config's `include` and relative paths resolve there. A config that resolves
-  outside the repository is never loaded. The result names the config used (`config: <path>`) or
-  rejected (`config not used: <path> (reason)`). Only files are compared: a config whose
-  `setupFiles` or `globalSetup` changes what runs inside them is still applied.
-  The listing shares `timeout_s` with the run. With a nested config, the run also gets
-  `--shard=1/1`, `--no-update` and `--testNamePattern=.*` (unless `name` is given), and
-  the JSON reporter is loaded by path, replacing `--reporter=json`, so the config's reporter options
-  cannot move the report out of the sandbox
+- `config` (e.g. `tests/vitest.config.ts`) is a path from the root to an existing file inside the
+  git toplevel, symlinks resolved; its own settings apply, like a root config's
 - argv only, no shell: `node <vitest.mjs> run --coverage.enabled=false --reporter=json
-  --outputFile=<tmp>/r.json --bail=N --allowOnly [--config=PATH --shard=1/1 --no-update] [--testNamePattern=NAME] [targets...]`, or
+  --outputFile=<tmp>/r.json --bail=N --allowOnly [--config=PATH] [--testNamePattern=NAME] [targets...]`, or
   `bun --bun --no-install <vitest.mjs> ...` for `engine: bun` (`--no-install` stops bunfig auto-install). Flag-like `targets` are refused (there is no `--`: Vitest drops filters after it, so refusal is the only guard)
 - The child gets a disposable `HOME` and `TMPDIR` (plus `TMP`, `TEMP`, `USERPROFILE`, `XDG_*`),
   removed when the run settles, `JITI_FS_CACHE=false`, and `CARGO_HOME`/`RUSTUP_HOME` pinned to
