@@ -42,6 +42,7 @@ def test_root_call(tmp_path: Path, target: str) -> None:
         ),
         ("tsconfig.json", '{"extends":"../../tests/base.json"}'),
         ("Makefile", "check:\n\t$(MAKE) -C ../.. check-contracts"),
+        ("Makefile", "check:\n\t$(MAKE) check-context"),
         ("Makefile", "check:\n\tpython $(ROOT)/scripts/coverage.py"),
         ("package.json", '{"scripts":{"test":"npm run verify --prefix ../.."}}'),
         ("package.json", '{"scripts":{"test":"uv run python -m scripts.packages check"}}'),
