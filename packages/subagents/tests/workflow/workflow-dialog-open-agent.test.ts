@@ -12,7 +12,9 @@
  * the one part of the fleet with no way to read what they did.
  */
 
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { viewerSession } from "../fixtures/perf-fixtures.ts";
 
 vi.mock("../../src/agent-runner.ts", async () => {
 	const actual = await vi.importActual<typeof import("../../src/agent-runner.ts")>("../../src/agent-runner.ts");
@@ -24,14 +26,14 @@ import subagentsExtension from "../../src/index.ts";
 import { bootPi, ctx, type Hermetic, hermeticDir } from "../fixtures/boot-extension.ts";
 
 /** The child's conversation; a test that needs it to overflow the viewer fills it. */
+initTheme("dark");
 let sessionMessages: unknown[] = [];
 
 /** Enough of a pi session for the manager to keep, and the viewer to render. */
 const fakeSession = () => ({
+	...viewerSession(sessionMessages),
 	dispose: vi.fn(),
 	subscribe: vi.fn(() => vi.fn()),
-	messages: sessionMessages,
-	getSessionStats: () => ({ tokens: { input: 0, output: 0, cacheWrite: 0 } }),
 });
 
 /** One overlay the extension asked `ui.custom` for, held open like a real one. */

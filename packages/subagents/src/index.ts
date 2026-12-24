@@ -2460,6 +2460,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// The trailing arguments keep a conversation overlay opened here identical to
 	// one opened from `/agents`.
 	const fleet = new FleetList(
+		pi,
 		manager,
 		agentActivity,
 		isShowCostEnabled,
@@ -4837,6 +4838,7 @@ Terse command-style prompts produce shallow, generic work.
 			(tui, theme, keybindings, done) => {
 				overlayOptions = getConversationOverlayOptions(tui);
 				return new ConversationViewer(
+					pi,
 					tui,
 					session,
 					record,

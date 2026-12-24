@@ -1,18 +1,15 @@
 /**
  * conversation-viewer.ts — Live conversation overlay for viewing agent sessions.
  *
- * Displays a scrollable, live-updating view of an agent's conversation.
- * Subscribes to session events for real-time streaming updates.
+ * The overlay owns the frame, scrolling, the composer and the run controls. The
+ * conversation itself is painted by the shared transcript painter.
  */
 
-import { type AgentSession, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	type Component,
 	type Focusable,
 	Input,
-	Markdown,
-	type MarkdownOptions,
-	type MarkdownTheme,
 	matchesKey,
 	type OverlayOptions,
 	ScrollView,
@@ -23,11 +20,10 @@ import {
 	type TuiMouseEventResult,
 	truncateToWidth,
 	visibleWidth,
-	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import { openTranscript, type Transcript } from "@nredd/pi-compact-tools/transcript";
 import { renderAgentName } from "../agent-color.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
-import { extractText } from "../context.ts";
 import type { AgentRecord } from "../types.ts";
 import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent } from "../usage.ts";
 import type { Theme } from "./agent-widget.ts";
@@ -45,18 +41,16 @@ import {
 import { fallbackFlag, withLeadingFlag } from "./fallback-flag.ts";
 import { createViewerKeys, type ViewerKeybindings, type ViewerKeys } from "./viewer-keys.ts";
 
-/** The stock `ToolCall` declares a required `name`; a stored call may lack it, or carry `toolName` instead. */
-interface StoredToolCall {
-	name?: string;
-	toolName?: string;
-}
-
 /** Base lines consumed by chrome: top border + header + header sep + footer sep + footer + bottom border. */
 const CHROME_LINES_BASE = 6;
 const MIN_VIEWPORT = 3;
 /** Height ceiling shared by the overlay's `maxHeight` and the viewer's internal viewport cap. */
 export const VIEWPORT_HEIGHT_PCT = 70;
 const SCROLLBAR_WIDTH = 1;
+/** Consecutive lines that have to agree before the viewport follows them. */
+const ANCHOR_MATCH_LINES = 3;
+/** Lines of the anchored text searched for further away than the transcript grew. */
+const ANCHOR_SEARCH_MARKS = 8;
 
 /** Follow the active renderer, not a setting that may require a restart. */
 export function getConversationOverlayOptions(tui: Pick<TUI, "mode">): OverlayOptions {
@@ -67,18 +61,6 @@ export function getConversationOverlayOptions(tui: Pick<TUI, "mode">): OverlayOp
 
 /** Ticks the header and activity line forward while an agent runs, so `thinking · call 2m41s` keeps counting. */
 const LIVE_TICK_MS = 1000;
-
-/**
- * Cap on a single tool result or bash output before the viewer elides the rest.
- *
- * The cap is not cosmetic — it bounds render cost. `buildContentLines()` runs on
- * every render *and* on every scroll key (`handleInput` calls it to compute
- * `maxScroll`), and a result is re-wrapped each time, so an uncapped 200 KB one
- * costs that on every keystroke. 16 KB is roughly a screenful at every terminal size
- * and still ~30x the 500 characters this replaces, which was small enough to cut
- * most real results mid-sentence.
- */
-export const RESULT_MAX_CHARS = 16_000;
 
 /** The `b` affordance: whether this run can be handed to the background now, and the handoff. */
 export interface ViewerBackgroundAction {
@@ -93,94 +75,44 @@ type SteerHandler = (message: string) => boolean | void;
 const STOP_CONFIRM = "x again to STOP";
 
 /**
- * Both options keep the renderer from *rewriting* source that only looks like
- * Markdown: without them `3) a / 7) b / 9) c` comes back renumbered `3. 4. 5.`
- * and backslash escapes are normalized away. Neither is a safe edit to make to
- * what an agent wrote, and both are cheap to switch off.
+ * The prompt-zone marks Pi's message rows carry. Pi drops them only at the start
+ * of a terminal line, and inside the frame they are not there.
  */
-const MARKDOWN_OPTIONS: MarkdownOptions = {
-	preserveOrderedListMarkers: true,
-	preserveBackslashEscapes: true,
-};
+const PROMPT_ZONES = /\x1b\]133;[ABC](?:\x07|\x1b\\)/g;
+
+/** The transcript lines on screen in the last frame, while the viewer was above the bottom. */
+interface Anchor {
+	top: number;
+	width: number;
+	total: number;
+	lines: string[];
+}
 
 /**
- * Pi's own Markdown theme when this process has one, else a theme built from the
- * viewer's `Theme`.
+ * Where the anchored text starts now. Rows above the viewport can change height,
+ * so the same offset may show other text.
  *
- * Preferring pi's is what buys syntax-highlighted code fences (it carries a
- * `highlightCode`), and it keeps this surface consistent with the notification
- * renderer, which uses the same source. It has to be *probed* rather than
- * try/caught around the call: `getMarkdownTheme()` returns arrow functions that
- * read pi's global theme lazily, so an uninitialized theme throws inside
- * `render()` — long after this returns — and takes the overlay with it. That is
- * the case in tests and any embedded session that never called `initTheme()`.
+ * Returns:
+ *     number | undefined: The new top line, or undefined when none of the text is left.
  */
-function resolveMarkdownTheme(th: Theme): MarkdownTheme {
-	try {
-		const piTheme = getMarkdownTheme();
-		piTheme.heading("probe");
-		return piTheme;
-	} catch {
-		return fallbackMarkdownTheme(th);
+function relocate(lines: readonly string[], anchor: Anchor): number | undefined {
+	// A blank line says nothing about where it belongs.
+	const marks = anchor.lines.flatMap((line, i) => (stripTerminalSequences(line).trim() ? [i] : []));
+	const matches = (at: number, from: number): boolean =>
+		at >= 0 && anchor.lines.slice(from, from + ANCHOR_MATCH_LINES).every((line, i) => lines[at + i] === line);
+	// Text that stayed put, or moved by exactly what the transcript grew or shrank.
+	for (const shift of [0, lines.length - anchor.total]) {
+		if (marks.some((i) => matches(anchor.top + i + shift, i))) return Math.max(0, anchor.top + shift);
 	}
-}
-
-/**
- * `Theme` carries only `fg` and `bold`, so the three remaining styles are
- * written as raw SGR. Rendering them as plain text instead would silently drop
- * `*emphasis*`'s markers with nothing in their place, turning a formatting
- * change into a content change.
- */
-function fallbackMarkdownTheme(th: Theme): MarkdownTheme {
-	const sgr = (on: number, off: number) => (text: string) => `\x1b[${on}m${text}\x1b[${off}m`;
-	return {
-		heading: (text) => th.bold(th.fg("accent", text)),
-		link: (text) => th.fg("accent", text),
-		linkUrl: (text) => th.fg("muted", text),
-		code: (text) => th.fg("muted", text),
-		codeBlock: (text) => th.fg("muted", text),
-		codeBlockBorder: (text) => th.fg("dim", text),
-		quote: (text) => th.fg("muted", text),
-		quoteBorder: (text) => th.fg("dim", text),
-		hr: (text) => th.fg("dim", text),
-		listBullet: (text) => th.fg("accent", text),
-		bold: (text) => th.bold(text),
-		italic: sgr(3, 23),
-		underline: sgr(4, 24),
-		strikethrough: sgr(9, 29),
-	};
-}
-
-/**
- * Cap `text` at `RESULT_MAX_CHARS`, reporting the elision separately rather than
- * appending it.
- *
- * Separately because the notice is the viewer's chrome, not the tool's output:
- * it is styled and truncated as its own line, never wrapped into the result.
- */
-function capResult(text: string): { text: string; elided: number } {
-	if (text.length <= RESULT_MAX_CHARS) return { text, elided: 0 };
-	return {
-		text: text.slice(0, RESULT_MAX_CHARS),
-		elided: text.length - RESULT_MAX_CHARS,
-	};
-}
-
-/**
- * `999` · `1.5k` · `8.4M` — a magnitude cue, not an exact count, past 1000.
- *
- * The bracket is chosen against the *rounded* value, so 999,999 reads `1M`
- * rather than the `1000.0k` a naive `< 1e6` test produces.
- */
-function humanCount(n: number): string {
-	if (n < 1_000) return `${n}`;
-	const thousands = n < 999_950;
-	const value = thousands ? n / 1_000 : n / 1_000_000;
-	return `${value.toFixed(1).replace(/\.0$/, "")}${thousands ? "k" : "M"}`;
-}
-
-function truncationNote(elided: number): string {
-	return `... (truncated, ${humanCount(elided)} more character${elided === 1 ? "" : "s"})`;
+	// A few lines are enough to search for, and bound the cost when the text is gone.
+	for (const i of marks.slice(0, ANCHOR_SEARCH_MARKS)) {
+		const expected = anchor.top + i;
+		for (let distance = 1; distance <= expected || expected + distance < lines.length; distance++) {
+			if (matches(expected - distance, i)) return Math.max(0, anchor.top - distance);
+			if (matches(expected + distance, i)) return anchor.top + distance;
+		}
+	}
+	return undefined;
 }
 
 export class ConversationViewer implements Component, Focusable {
@@ -189,8 +121,22 @@ export class ConversationViewer implements Component, Focusable {
 	focused = false;
 	private readonly fullscreen: boolean;
 	private viewport:
-		| { width: number; top: number; height: number; maxScroll: number; thumbTop: number; thumbHeight: number }
+		| {
+				width: number;
+				top: number;
+				height: number;
+				maxScroll: number;
+				thumbTop: number;
+				thumbHeight: number;
+				/** First content line on screen, and how many of the content lines are the transcript's. */
+				start: number;
+				transcriptLines: number;
+		  }
 		| undefined;
+	private readonly transcript: Transcript;
+	private anchor: Anchor | undefined;
+	/** Content lines and hidden lines of the last frame, which the scroll keys work from. */
+	private maxScroll = 0;
 	private scrollbarGrabOffset: number | undefined;
 	private footerTargets: { start: number; end: number; key: string }[] = [];
 	private latestTarget: { row: number; start: number; end: number } | undefined;
@@ -206,16 +152,6 @@ export class ConversationViewer implements Component, Focusable {
 	private keys: ViewerKeys;
 	/** Steering composer — present while the user is typing a message to the agent. */
 	private composer: Input | undefined;
-	/** Resolved once: pi's Markdown theme is fixed for the life of the process. */
-	private readonly markdownTheme: MarkdownTheme;
-	/**
-	 * One `Markdown` per message, so its own text/width cache does the work. A
-	 * fresh instance per render would re-parse the whole transcript on every
-	 * keystroke — the component caches, but only across calls to the same object.
-	 * Weak so a compacted-away message doesn't pin its render.
-	 */
-	private readonly markdownCache = new WeakMap<object, { md: Markdown; text: string; failed?: boolean }>();
-
 	private tui: TUI;
 	private session: AgentSession;
 	private record: AgentRecord;
@@ -228,6 +164,8 @@ export class ConversationViewer implements Component, Focusable {
 	private onBackground?: ViewerBackgroundAction;
 	private readonly clock: Clock;
 	constructor(
+		/** The `pi` of the session showing the viewer, not of the one it shows. */
+		host: Pick<ExtensionAPI, "events" | "getSettings">,
 		tui: TUI,
 		session: AgentSession,
 		record: AgentRecord,
@@ -269,18 +207,17 @@ export class ConversationViewer implements Component, Focusable {
 		this.clock = clock;
 
 		this.fullscreen = tui.mode === "fullscreen";
-		this.markdownTheme = resolveMarkdownTheme(theme);
 		this.keys = createViewerKeys(keybindings);
+		// Only its scroll state is used: the viewer slices the lines itself.
 		this.scrollView = new ScrollView(
-			{
-				render: (width) => this.buildContentLines(width),
-				invalidate: () => {},
-			},
+			{ render: () => [], invalidate: () => {} },
 			{ follow: "end", scrollbar: this.fullscreen ? scrollbarMode : "hidden" },
 		);
+		this.transcript = openTranscript({ session, tui, host });
+		// The painter repaints by itself; this only counts what arrives below a paused viewport.
 		this.unsubscribe = session.subscribe((event) => {
-			if (this.closed) return;
 			if (
+				!this.closed &&
 				this.fullscreen &&
 				!this.scrollView.isFollowingEnd &&
 				event.type === "message_start" &&
@@ -288,7 +225,6 @@ export class ConversationViewer implements Component, Focusable {
 			) {
 				this.newMessages++;
 			}
-			this.tui.requestRender();
 		});
 		if (record.status === "running" || record.status === "queued") {
 			this.liveTimer = this.clock.setInterval(() => {
@@ -314,6 +250,11 @@ export class ConversationViewer implements Component, Focusable {
 		if (this.closed) return;
 		if (this.fullscreen && (matchesKey(data, "ctrl+end") || (!this.composer && matchesKey(data, "end")))) {
 			this.jumpToLatest();
+			return;
+		}
+		if (this.keys.toggleExpanded(data)) {
+			this.stopArmed = false;
+			this.transcript.toggleExpanded();
 			return;
 		}
 		// While composing a steer message, the input owns all keys (Enter sends,
@@ -365,12 +306,8 @@ export class ConversationViewer implements Component, Focusable {
 
 		if (this.stopArmed) this.stopArmed = false;
 
-		const totalLines = this.buildContentLines(this.lastInnerW).length;
 		const viewportHeight = this.viewportHeight();
 		if (this.fullscreen) {
-			this.scrollView.updateLayout(totalLines, viewportHeight, () => {
-				if (!this.closed) this.tui.requestRender();
-			});
 			if (this.keys.scrollUp(data)) this.scrollView.scrollBy(-1);
 			else if (this.keys.scrollDown(data)) this.scrollView.scrollBy(1);
 			else if (this.keys.pageUp(data)) this.scrollView.scrollBy(-viewportHeight);
@@ -378,7 +315,7 @@ export class ConversationViewer implements Component, Focusable {
 			else if (matchesKey(data, "home")) this.scrollView.scrollToStart();
 			return;
 		}
-		const maxScroll = Math.max(0, totalLines - viewportHeight);
+		const maxScroll = this.maxScroll;
 
 		if (this.keys.scrollUp(data)) {
 			this.scrollOffset = Math.max(0, this.scrollOffset - 1);
@@ -441,6 +378,9 @@ export class ConversationViewer implements Component, Focusable {
 			this.scrollView.scrollTo(travel > 0 ? Math.round((position / travel) * view.maxScroll) : 0);
 			return { handled: true, render: true };
 		}
+		if (event.type === "click" && event.button === "left" && !onScrollbar) {
+			return { handled: true, render: this.clickTranscript(event) };
+		}
 		if (event.type === "press" && event.button === "left") {
 			this.scrollbarGrabOffset = undefined;
 			this.scrollView.setScrollbarActive(onScrollbar);
@@ -479,6 +419,18 @@ export class ConversationViewer implements Component, Focusable {
 			return { handled: true, render: true };
 		}
 		return { handled: true, render: false };
+	}
+
+	/** Hand a click inside the content area to the row under it. */
+	private clickTranscript(event: TuiMouseEvent): boolean {
+		const view = this.viewport!;
+		const row = event.y - view.top;
+		const line = view.start + row;
+		// The fullscreen frame indents the content by one cell. Only fullscreen has a mouse.
+		const x = event.x - 1;
+		if (row < 0 || row >= view.height || line >= view.transcriptLines || x < 0 || x >= this.lastInnerW) return false;
+		const target = { ...event, x, y: line, width: this.lastInnerW, height: view.transcriptLines };
+		return this.transcript.handleMouse(target) !== undefined;
 	}
 
 	render(width: number): string[] {
@@ -551,28 +503,51 @@ export class ConversationViewer implements Component, Focusable {
 		if (invocationLine) lines.push(row(invocationLine));
 		lines.push(hrMid);
 
-		// Content area — rebuild every render (live data, no cache needed)
-		const contentLines = this.fullscreen ? this.scrollView.render(width - 1) : this.buildContentLines(innerW);
+		// Content area. The transcript is never copied whole: only the visible lines are read.
+		const transcript = this.transcript.render(innerW);
+		const { head, tail } = this.surroundings(transcript.length, innerW);
+		const total = head.length + transcript.length + tail.length;
 		const viewportHeight = this.viewportHeight();
-		const maxScroll = Math.max(0, contentLines.length - viewportHeight);
+		const maxScroll = Math.max(0, total - viewportHeight);
+		this.maxScroll = maxScroll;
+		this.holdPosition(transcript, innerW, total, viewportHeight);
 		if (this.fullscreen) {
-			this.scrollView.updateLayout(contentLines.length, viewportHeight, () => {
-				if (!this.closed) this.tui.requestRender();
-			});
 			if (this.scrollView.isFollowingEnd) this.newMessages = 0;
 		} else if (this.autoScroll) {
 			this.scrollOffset = maxScroll;
 		}
 
 		const visibleStart = this.fullscreen ? this.scrollView.scrollTop : Math.min(this.scrollOffset, maxScroll);
-		const visible = contentLines.slice(visibleStart, visibleStart + viewportHeight);
+		const visible: string[] = [];
+		for (let i = visibleStart; i < Math.min(total, visibleStart + viewportHeight); i++) {
+			const line = head[i] ?? transcript[i - head.length] ?? tail[i - head.length - transcript.length]!;
+			visible.push(line.replace(PROMPT_ZONES, ""));
+		}
+		const following = this.fullscreen ? this.scrollView.isFollowingEnd : this.autoScroll;
+		this.anchor = following
+			? undefined
+			: {
+					top: visibleStart,
+					width: innerW,
+					total: transcript.length,
+					lines: transcript.slice(visibleStart, visibleStart + viewportHeight),
+				};
 		// Match Pi's scrollbar geometry: rounded size, at least two rows when available.
 		const thumbHeight = Math.min(
 			viewportHeight,
-			Math.max(2, Math.round((viewportHeight * viewportHeight) / Math.max(1, contentLines.length))),
+			Math.max(2, Math.round((viewportHeight * viewportHeight) / Math.max(1, total))),
 		);
 		const thumbTop = maxScroll > 0 ? Math.round((visibleStart / maxScroll) * (viewportHeight - thumbHeight)) : 0;
-		this.viewport = { width, top: lines.length, height: viewportHeight, maxScroll, thumbTop, thumbHeight };
+		this.viewport = {
+			width,
+			top: lines.length,
+			height: viewportHeight,
+			maxScroll,
+			thumbTop,
+			thumbHeight,
+			start: visibleStart,
+			transcriptLines: transcript.length,
+		};
 
 		for (let i = 0; i < viewportHeight; i++) {
 			let scrollbar: string | undefined;
@@ -663,10 +638,8 @@ export class ConversationViewer implements Component, Focusable {
 			// Prepend the line-count/scroll-% readout only when there's spare width —
 			// it's the first thing dropped so it never crowds out the hints.
 			const scrollPct =
-				contentLines.length <= viewportHeight
-					? "100%"
-					: `${Math.round(((visibleStart + viewportHeight) / contentLines.length) * 100)}%`;
-			const count = th.fg("dim", `${contentLines.length} lines · ${scrollPct}`);
+				total <= viewportHeight ? "100%" : `${Math.round(((visibleStart + viewportHeight) / total) * 100)}%`;
+			const count = th.fg("dim", `${total} lines · ${scrollPct}`);
 			const withCount = [count, ...actions].join(sep);
 			// Keep the confirmation under the pointer while the preceding controls fit.
 			while (actions.length && !align(actions.join(sep), close)) {
@@ -705,43 +678,6 @@ export class ConversationViewer implements Component, Focusable {
 	/** Stoppable only when a stop handler exists and the agent is still active. */
 	private isStoppable(): boolean {
 		return !!this.onStop && (this.record.status === "running" || this.record.status === "queued");
-	}
-
-	/** Wrap `text` literally — the pre-Markdown path, and the fallback from it. */
-	private rawLines(text: string, width: number, dim: boolean): string[] {
-		const lines = wrapTextWithAnsi(text, width);
-		return dim ? lines.map((l) => this.theme.fg("dim", l)) : lines;
-	}
-
-	/** Render `text` as Markdown, reusing this message's component instance. */
-	private markdownLines(msg: AgentSession["messages"][number], text: string, width: number): string[] {
-		let entry = this.markdownCache.get(msg);
-		if (!entry) {
-			entry = { md: new Markdown(text, 0, 0, this.markdownTheme, undefined, MARKDOWN_OPTIONS), text };
-			this.markdownCache.set(msg, entry);
-		} else if (entry.text !== text) {
-			// Streaming: the message object is stable, its text grows. A failed
-			// prefix remains unsafe after append-only deltas, so retry only when the
-			// content was replaced or truncated.
-			const shouldRetry = !text.startsWith(entry.text);
-			entry.md.setText(text);
-			entry.text = text;
-			if (shouldRetry) entry.failed = false;
-		}
-		if (entry.failed) return this.rawLines(text, width, false);
-
-		try {
-			return [...entry.md.render(width)];
-		} catch {
-			// The parser is recursive and model text is arbitrary: ~54 nested
-			// blockquotes overflow the stack, and no amount of fuzzing proves that is
-			// the only such input. `render()` is on the TUI's critical path, so a
-			// throw here takes the overlay down for content the literal path shows
-			// fine — degrade to that instead, and remember, since the throw would
-			// otherwise repeat on every render and every scroll key.
-			entry.failed = true;
-			return this.rawLines(text, width, false);
-		}
 	}
 
 	/** Steerable only when a steer handler exists and the agent is still active. */
@@ -783,13 +719,14 @@ export class ConversationViewer implements Component, Focusable {
 	}
 
 	invalidate(): void {
-		/* no cached state to clear */
+		this.transcript.invalidate();
 	}
 
 	dispose(): void {
 		this.closed = true;
 		this.scrollView.setScrollbar("hidden"); // clears Pi's auto-hide timer
 		this.stopLiveTimer();
+		this.transcript.dispose();
 		if (this.unsubscribe) {
 			this.unsubscribe();
 			this.unsubscribe = undefined;
@@ -825,95 +762,32 @@ export class ConversationViewer implements Component, Focusable {
 		return withLeadingFlag(`${this.theme.fg("dim", "  ↳")} `, flag, rest, width, { carrier: this.record });
 	}
 
-	private buildContentLines(width: number): string[] {
-		if (width <= 0) return [];
+	/**
+	 * Keep the text being read in place when a row above the viewport changes
+	 * height, and tell the scroll view how much content there is now.
+	 */
+	private holdPosition(transcript: readonly string[], width: number, total: number, viewportHeight: number): void {
+		const { anchor } = this;
+		const paused = this.fullscreen ? !this.scrollView.isFollowingEnd : !this.autoScroll;
+		const top = this.fullscreen ? this.scrollView.scrollTop : this.scrollOffset;
+		// Only while nothing else moved the viewport since that frame.
+		const moved = paused && anchor?.width === width && anchor.top === top ? relocate(transcript, anchor) : undefined;
+		if (this.fullscreen) {
+			this.scrollView.updateLayout(total, viewportHeight, () => {
+				if (!this.closed) this.tui.requestRender();
+			});
+			if (moved !== undefined && moved !== top) this.scrollView.scrollTo(moved);
+		} else if (moved !== undefined) {
+			this.scrollOffset = moved;
+		}
+	}
 
+	/** The viewer's own lines around the transcript: the empty state, or the activity line. */
+	private surroundings(transcriptLines: number, width: number): { head: string[]; tail: string[] } {
 		const th = this.theme;
-		const messages = this.session.messages;
-		const lines: string[] = [];
-
-		if (messages.length === 0) {
-			lines.push(th.fg("dim", "(waiting for first message...)"));
-			return lines;
-		}
-
-		let needsSeparator = false;
-		for (const msg of messages) {
-			if (msg.role === "user") {
-				const text = typeof msg.content === "string" ? msg.content : extractText(msg.content);
-				if (!text.trim()) continue;
-				if (needsSeparator) lines.push(th.fg("dim", "───"));
-				lines.push(th.fg("accent", "[User]"));
-				for (const line of wrapTextWithAnsi(text.trim(), width)) {
-					lines.push(line);
-				}
-			} else if (msg.role === "assistant") {
-				const textParts: string[] = [];
-				const toolCalls: string[] = [];
-				for (const c of msg.content) {
-					if (c.type === "text" && c.text) textParts.push(c.text);
-					else if (c.type === "toolCall") {
-						const call: StoredToolCall = c;
-						toolCalls.push(call.name ?? call.toolName ?? "unknown");
-					}
-				}
-				if (needsSeparator) lines.push(th.fg("dim", "───"));
-				lines.push(th.bold("[Assistant]"));
-				if (textParts.length > 0) {
-					const text = textParts.join("\n").trim();
-					lines.push(...this.markdownLines(msg, text, width));
-				}
-				for (const name of toolCalls) {
-					lines.push(truncateToWidth(th.fg("muted", `  [Tool: ${name}]`), width));
-				}
-			} else if (msg.role === "toolResult") {
-				const { text, elided } = capResult(extractText(msg.content).trim());
-				if (!text) continue;
-				if (needsSeparator) lines.push(th.fg("dim", "───"));
-				lines.push(th.fg("dim", "[Result]"));
-				// Literal: a result is arbitrary bytes, and a Markdown pass would eat
-				// `#` comments and `---` lines, re-fence indentation and redraw pipes.
-				lines.push(...this.rawLines(text, width, true));
-				if (elided) lines.push(truncateToWidth(th.fg("dim", truncationNote(elided)), width));
-			} else if (msg.role === "bashExecution") {
-				if (needsSeparator) lines.push(th.fg("dim", "───"));
-				lines.push(truncateToWidth(th.fg("muted", `  $ ${msg.command}`), width));
-				if (msg.output.trim()) {
-					// Same cap as a tool result, and literal for the same reason.
-					const { text, elided } = capResult(msg.output.trim());
-					lines.push(...this.rawLines(text, width, true));
-					if (elided) lines.push(truncateToWidth(th.fg("dim", truncationNote(elided)), width));
-				}
-			} else {
-				continue;
-			}
-			needsSeparator = true;
-		}
-
-		// The message being streamed is not in `messages` until it ends. Showing its
-		// text as it arrives is what makes the viewer live rather than a log that
-		// jumps a whole reply at a time. Literal, not Markdown: it is rebuilt on
-		// every delta, and a half-written fence would reflow the whole message.
-		const streaming = this.session.state?.streamingMessage;
-		if (streaming?.role === "assistant" && !messages.includes(streaming)) {
-			const text = streaming.content
-				.flatMap((c) => (c.type === "text" && c.text ? [c.text] : []))
-				.join("\n")
-				.trim();
-			if (text) {
-				if (needsSeparator) lines.push(th.fg("dim", "───"));
-				lines.push(th.bold("[Assistant]"));
-				lines.push(...this.rawLines(text, width, false));
-			}
-		}
-
-		// Streaming indicator for running agents
-		if (this.record.status === "running" && this.activity) {
-			const act = fitActivity(this.activity, this.clock.now(), width - 2);
-			lines.push("");
-			lines.push(truncateToWidth(th.fg("accent", "▍ ") + th.fg("dim", act), width));
-		}
-
-		return lines.map((l) => truncateToWidth(l, width));
+		if (transcriptLines === 0) return { head: [th.fg("dim", "(waiting for first message...)")], tail: [] };
+		if (this.record.status !== "running" || !this.activity) return { head: [], tail: [] };
+		const act = fitActivity(this.activity, this.clock.now(), width - 2);
+		return { head: [], tail: ["", th.fg("accent", "▍ ") + th.fg("dim", act)] };
 	}
 }

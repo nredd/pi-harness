@@ -3,28 +3,22 @@
  * growing size.
  *
  * The highest-value benchmark in the repo: this is the only frame-rate path
- * whose cost is unbounded in the data it renders. `buildContentLines()` rebuilds
- * the *entire* transcript on every render — "rebuild every render (live data, no
- * cache needed)", conversation-viewer.ts — and the viewer subscribes to the
- * session, so a running agent redraws it on every token (coalesced by pi at
- * ~62 Hz). Everything above the viewport is built and thrown away, and
- * `handleInput` builds it a second time on every scroll key just to count lines.
+ * whose cost is unbounded in the data it renders. The shared transcript painter
+ * returns every line of the transcript and the viewer reads only the visible
+ * ones, so a warm frame's cost is the painter's walk over its rows.
  *
- * Assistant text goes through pi's Markdown parser and everything else is
- * wrapped literally; the cap on results (RESULT_MAX_CHARS) is what keeps a single
- * large tool result from dominating the whole frame.
- *
- * Cold vs warm is the other axis worth knowing: the Markdown cache is a WeakMap
- * keyed by the message object, so the first frame parses and later frames reuse.
- * A regression that breaks cache identity would leave "warm" looking like
- * "cold" here while every other test stays green.
+ * Cold vs warm is the other axis worth knowing: Pi's row components cache their
+ * lines, so the first frame parses the Markdown and later frames reuse. The
+ * first frame here includes replaying the session into rows.
  */
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import { describe } from "vitest";
 import { ConversationViewer } from "../src/ui/conversation-viewer.ts";
 import { bench } from "./fixtures/benchmark.ts";
 import { makeSession, mountViewer } from "./fixtures/perf-fixtures.ts";
 
 const SIZES = [50, 500, 5000];
+initTheme("dark");
 
 describe("ConversationViewer.render — warm cache", () => {
 	for (const n of SIZES) {
@@ -39,7 +33,7 @@ describe("ConversationViewer.render — warm cache", () => {
 describe("ConversationViewer.render — cold cache (first frame)", () => {
 	// What a viewer costs the moment it is opened on an agent that already has
 	// history: every sample renders a viewer that has never rendered, so the
-	// Markdown cache starts empty and every message is parsed from scratch.
+	// row caches start empty and every message is parsed from scratch.
 	//
 	// Building those viewers is NOT part of the measurement — `makeSession(500)`
 	// allocates 500 message objects and their text, which timed inline would be

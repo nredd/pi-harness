@@ -151,6 +151,39 @@ const ASSISTANT_MARKDOWN =
 /** A tool result: arbitrary bytes, rendered raw, capped by the viewer at 16 KB. */
 const TOOL_RESULT = `${PARAGRAPH}\n${PARAGRAPH}\n`;
 
+/** What the shared transcript painter reads of a session holding `messages`. */
+export function viewerSession(messages: any[]) {
+	// Built on demand, so a test may change `messages` before the first frame.
+	const entries = () =>
+		messages.map((message, i) => ({
+			type: "message",
+			id: `e${i}`,
+			parentId: i ? `e${i - 1}` : null,
+			timestamp: new Date(NOW).toISOString(),
+			message,
+		}));
+	return {
+		messages,
+		subscribe: () => () => {},
+		dispose: () => {},
+		getSessionStats: () => ({ tokens: { input: 0, output: 0, cacheWrite: 0 } }),
+		sessionManager: { buildContextEntries: entries, getCwd: () => "/repo" },
+		state: { pendingToolCalls: new Set<string>() },
+		retryAttempt: 0,
+		getToolDefinition: () => undefined,
+		extensionRunner: {
+			getMarkdownTransformers: () => [],
+			getMessageRenderer: () => undefined,
+			getEntryRenderer: () => undefined,
+			getUIContext: () => ({ theme: perfTheme }),
+			resolveToolRenderers: (_name: string, base: () => unknown) => base(),
+		},
+	} as any;
+}
+
+/** The `pi` of the session showing a viewer, with no grouped rows to offer. */
+export const perfHost = { events: { emit: () => {} }, getSettings: () => ({}) } as any;
+
 /**
  * A synthetic transcript of `n` messages, cycling user → assistant → toolResult.
  *
@@ -170,23 +203,20 @@ export function makeSession(n: number) {
 				role: "assistant",
 				content: [
 					{ type: "text", text: `${ASSISTANT_MARKDOWN}\n(message ${i})` },
-					{ type: "toolCall", name: "read" },
+					{ type: "toolCall", id: `call-${i}`, name: "read", arguments: { path: `file-${i}.ts` } },
 				],
+				stopReason: "toolUse",
 			});
 		} else {
 			messages.push({
 				role: "toolResult",
 				toolName: "read",
+				toolCallId: `call-${i - 1}`,
 				content: [{ type: "text", text: `${TOOL_RESULT}(result ${i})` }],
 			});
 		}
 	}
-	return {
-		messages,
-		subscribe: () => () => {},
-		dispose: () => {},
-		getSessionStats: () => ({ tokens: { input: 0, output: 0, cacheWrite: 0 } }),
-	} as any;
+	return viewerSession(messages);
 }
 
 // ---- Render harnesses ----
@@ -234,7 +264,11 @@ export function mountWidget(
 
 /** Drive `FleetList`: same idea, but its widget renders at an explicit width. */
 export function mountFleet(FleetList: any, records: unknown[]) {
-	const fleet = new FleetList(makeManager(records), makeActivity(records as { id: string; toolUses: number }[]));
+	const fleet = new FleetList(
+		perfHost,
+		makeManager(records),
+		makeActivity(records as { id: string; toolUses: number }[]),
+	);
 	let factory: any;
 	fleet.setUICtx({
 		setWidget: (_key: string, content: any) => {
@@ -258,6 +292,8 @@ export function mountFleet(FleetList: any, records: unknown[]) {
 
 /** Construct a `ConversationViewer` over a synthetic session. */
 export function mountViewer(Viewer: any, session: any, record: unknown = makeRecord(0)) {
-	const viewer = new Viewer(perfTui(120, 40), session, record, undefined, perfTheme, () => {});
+	const args = [perfTui(120, 40), session, record, undefined, perfTheme, () => {}];
+	// Trees older than the shared painter take no `host`, and have no `clickTranscript`.
+	const viewer = Viewer.prototype.clickTranscript ? new Viewer(perfHost, ...args) : new Viewer(...args);
 	return viewer;
 }

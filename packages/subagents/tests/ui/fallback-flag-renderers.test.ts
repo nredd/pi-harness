@@ -5,6 +5,7 @@
  * fits the width. A renderer that bypasses `src/ui/fallback-flag.ts` and appends
  * its marker after the label/stats fails here at the narrow widths.
  */
+
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentManager } from "../../src/agent-manager.ts";
@@ -26,6 +27,7 @@ import {
 	type WorkflowDialogInput,
 } from "../../src/ui/workflow-dialog.ts";
 import type { WorkflowAgentEntry } from "../../src/workflow/progress.ts";
+import { perfHost, viewerSession } from "../fixtures/perf-fixtures.ts";
 
 const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s } as any;
 const coloredTheme = { fg: (color: string, text: string) => `${color}:${text}`, bold: (text: string) => text } as any;
@@ -106,6 +108,7 @@ function widgetLine(rec: AgentRecord, width: number, renderTheme = theme): strin
  */
 function fleetLine(rec: AgentRecord, width: number, renderTheme = theme): string {
 	const fleet = new FleetList(
+		perfHost,
 		{ listAgents: () => [rec], abort: () => true, steer: vi.fn(() => true) } as unknown as AgentManager,
 		new Map(),
 		undefined,
@@ -550,13 +553,9 @@ const CASES: Case[] = [
 		name: "conversation viewer invocation row",
 		render: (u, w) => {
 			const viewer = new ConversationViewer(
+				perfHost,
 				{ terminal: { rows: 30, columns: w }, requestRender: vi.fn() } as any,
-				{
-					messages: [],
-					subscribe: vi.fn(() => vi.fn()),
-					dispose: vi.fn(),
-					getSessionStats: () => ({ tokens: { input: 0, output: 0, cacheWrite: 0 } }),
-				} as any,
+				viewerSession([]),
 				record({ invocation: { modelId: u, modelName: "m" } }),
 				undefined,
 				theme,
