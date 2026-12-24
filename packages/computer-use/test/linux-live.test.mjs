@@ -14,6 +14,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, onTestFinished, test } from "vitest";
+import { LINUX_HELPER_PROTOCOL_VERSION } from "../src/platform/linux/helper.ts";
 import { runCheckCommand, stopCheckChild, within } from "../tests/fixtures/check-async.mjs";
 import {
 	assertDisplayServer,
@@ -355,7 +356,6 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 						executeFind,
 						(root) => /application finder/i.test(root.windowTitle) || /appfinder/i.test(root.app),
 					);
-					await runRestartedHelperRefusal(env, retainedDebt);
 
 					const sentinelProcess = start("/usr/bin/xfce4-appfinder", ["--disable-server", "--collapsed"], env);
 					processes.push(sentinelProcess);
@@ -371,6 +371,7 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 							roots.some((root) => root.windowRef === appFinder.windowRef && !root.isFocused)
 						);
 					}, "sentinel focus");
+					await runRestartedHelperRefusal(env, retainedDebt, checkedInput);
 
 					assertRoot(appFinder);
 					assertRoot(sentinel);
@@ -721,10 +722,11 @@ async function runLiveJournal(env, checkedInput) {
  * retained `release-debt.json` intact against the live Xvfb desktop.
  * @param {NodeJS.ProcessEnv} env Isolated desktop environment.
  * @param {Buffer} retainedDebt Bytes written by `live_x11_journal`.
+ * @param {Function} checkedInput Guard bracketing physical commands against the owned Xvfb server.
  * @returns {Promise<void>} Completion of the restarted helper refusal check.
  * @throws {Error} If the helper accepts input, exits with the wrong status, or modifies debt.
  */
-async function runRestartedHelperRefusal(env, retainedDebt) {
+async function runRestartedHelperRefusal(env, retainedDebt, checkedInput) {
 	const helperPath = env.PI_COMPUTER_USE_LINUX_HELPER_PATH;
 	assert(helperPath && path.isAbsolute(helperPath), "PI_COMPUTER_USE_LINUX_HELPER_PATH must be absolute");
 	const home = makeTestTempDir("pi-cu-restarted-journal-", onTestFinished);
@@ -736,17 +738,38 @@ async function runRestartedHelperRefusal(env, retainedDebt) {
 		env: { ...env, HOME: home, XDG_SESSION_TYPE: "x11", XDG_SESSION_ID: "pi-cu-live-fixture" },
 		stdio: ["pipe", "pipe", "pipe"],
 	});
-	const closed = new Promise((resolve) => helper.once("close", (code, signal) => resolve({ code, signal })));
 	let stderr = "";
 	helper.stderr.setEncoding("utf8");
 	helper.stderr.on("data", (chunk) => {
 		stderr += chunk;
 	});
 	let buffer = "";
-	/** @type {Array<(line: string) => void>} */
+	/** @type {Array<{ resolve: (line: string) => void; reject: (error: Error) => void }>} */
 	const waiters = [];
 	/** @type {string[]} */
 	const queued = [];
+	/** @type {Error | undefined} */
+	let helperFailure;
+	/**
+	 * Fail every pending reply waiter once the helper errors or exits.
+	 * @param {Error} error Terminal helper failure.
+	 * @returns {void} All waiters rejected.
+	 * @throws {never} Rejection is delivered through stored promises.
+	 */
+	const failWaiters = (error) => {
+		helperFailure ??= error;
+		while (waiters.length > 0) waiters.shift()?.reject(helperFailure);
+	};
+	helper.once("error", (error) => failWaiters(new Error(`restarted helper failed: ${error.message}\n${stderr}`)));
+	helper.stdin.on("error", (error) =>
+		failWaiters(new Error(`restarted helper stdin failed: ${error.message}\n${stderr}`)),
+	);
+	const closed = new Promise((resolve) =>
+		helper.once("close", (code, signal) => {
+			failWaiters(new Error(`restarted helper closed early (code ${code}, signal ${signal})\n${stderr}`));
+			resolve({ code, signal });
+		}),
+	);
 	helper.stdout.setEncoding("utf8");
 	helper.stdout.on("data", (chunk) => {
 		buffer += chunk;
@@ -754,7 +777,7 @@ async function runRestartedHelperRefusal(env, retainedDebt) {
 			const line = buffer.slice(0, index);
 			buffer = buffer.slice(index + 1);
 			const next = waiters.shift();
-			if (next) next(line);
+			if (next) next.resolve(line);
 			else queued.push(line);
 		}
 	});
@@ -762,16 +785,18 @@ async function runRestartedHelperRefusal(env, retainedDebt) {
 	 * Read the next JSON-lines response from the restarted helper.
 	 * @param {string} id Expected response correlation ID.
 	 * @returns {Promise<object>} Parsed response envelope.
-	 * @throws {Error} On timeout or mismatched ID.
+	 * @throws {Error} On early exit, helper error, timeout, or mismatched ID.
 	 */
 	const readReply = async (id) => {
 		const line =
 			queued.shift() ??
-			(await within(
-				new Promise((resolve) => waiters.push(resolve)),
-				`restarted helper reply ${id}`,
-				LIVE_READINESS_TIMEOUT_MS,
-			));
+			(await (helperFailure
+				? Promise.reject(helperFailure)
+				: within(
+						new Promise((resolve, reject) => waiters.push({ resolve, reject })),
+						`restarted helper reply ${id}`,
+						LIVE_READINESS_TIMEOUT_MS,
+					)));
 		const parsed = JSON.parse(line);
 		assert.equal(parsed.id, id);
 		return parsed;
@@ -787,7 +812,7 @@ async function runRestartedHelperRefusal(env, retainedDebt) {
 	const send = (id, cmd, args) => {
 		const budgetMs = 15_000;
 		const request = {
-			protocolVersion: 11,
+			protocolVersion: LINUX_HELPER_PROTOCOL_VERSION,
 			id,
 			cmd,
 			args,
@@ -797,13 +822,18 @@ async function runRestartedHelperRefusal(env, retainedDebt) {
 		helper.stdin.write(`${JSON.stringify(request)}\n`);
 	};
 	try {
-		send("list", "listRoots", {});
-		const listed = await readReply("list");
-		assert.equal(listed.ok, true, JSON.stringify(listed));
-		const root = listed.result?.roots?.find((entry) => Number.isInteger(entry?.windowId));
-		assert(root?.windowRef, "restarted helper found no X11-correlated root");
-		send("focus", "focusWindow", { rootRef: root.windowRef, policy: "foreground" });
-		const refused = await readReply("focus");
+		let listAttempt = 0;
+		const root = await waitFor(async () => {
+			const id = `list-${++listAttempt}`;
+			send(id, "listRoots", {});
+			const listed = await readReply(id);
+			assert.equal(listed.ok, true, JSON.stringify(listed));
+			return listed.result?.roots?.find((entry) => Number.isInteger(entry?.windowId));
+		}, "restarted helper X11-correlated root");
+		const refused = await checkedInput(async () => {
+			send("focus", "focusWindow", { rootRef: root.windowRef, policy: "foreground" });
+			return await readReply("focus");
+		});
 		assert.equal(refused.ok, false, JSON.stringify(refused));
 		assert.equal(refused.error?.code, "input_unsafe", JSON.stringify(refused));
 		assert.match(refused.error?.message ?? "", /Manual recovery required/);

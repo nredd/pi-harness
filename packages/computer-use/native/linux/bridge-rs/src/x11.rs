@@ -1328,7 +1328,14 @@ fn open_physical<T>(
     policy
         .require_physical(session)
         .and_then(|()| open())
-        .map_err(|error| state.with_owed(error))
+        .map_err(|error| {
+            // `open_journaled` already wraps `InputUnsafe` with debt or journal recovery text.
+            if error.code == ErrorCode::InputUnsafe {
+                error
+            } else {
+                state.with_owed(error)
+            }
+        })
 }
 
 /// Guarded physical input. Every event is admitted against the live target first,
@@ -1394,7 +1401,9 @@ impl Input<XtestSink> {
             }
             None => {
                 let home = std::env::var_os("HOME").ok_or_else(|| {
-                    journal_error("No HOME for the X11 release-debt journal".to_owned())
+                    state.with_owed(journal_error(
+                        "No HOME for the X11 release-debt journal".to_owned(),
+                    ))
                 })?;
                 state.open_fresh_journal(std::path::Path::new(&home))?
             }
@@ -1409,26 +1418,13 @@ impl Input<XtestSink> {
             journal
                 .bind_for_reconnect(&binding)
                 .map_err(journal_error)?;
-            Ok::<_, ProtocolError>((conn, root, binding))
+            let sink = XtestSink::new(conn, root, if exiting { root } else { target })
+                .map_err(|error| wrap_open_error(&state, &journal, error))?;
+            Ok::<_, ProtocolError>((sink, binding))
         })();
-        let (conn, root, binding) = match opened {
+        let (sink, binding) = match opened {
             Ok(opened) => opened,
             Err(error) => {
-                let error = if journal.releases().is_empty() {
-                    state.with_owed(error)
-                } else {
-                    error
-                };
-                if continuing {
-                    *state.journal_slot() = Some(journal);
-                }
-                return Err(error);
-            }
-        };
-        let sink = match XtestSink::new(conn, root, if exiting { root } else { target }) {
-            Ok(sink) => sink,
-            Err(error) => {
-                let error = wrap_open_error(&state, &journal, error);
                 if continuing {
                     *state.journal_slot() = Some(journal);
                 }
@@ -3126,6 +3122,16 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, ErrorCode::InputUnsafe);
         assert!(error.message.contains("keycode 37"), "{}", error.message);
+        // An `InputUnsafe` error already carrying recovery text is not wrapped a second time.
+        let already = err(
+            "Refusing physical input: keycode 37",
+            ErrorCode::InputUnsafe,
+        );
+        let passthrough = open_physical(PhysicalPolicy::Default, SessionKind::X11, &state, || {
+            Err::<(), _>(already.clone())
+        })
+        .unwrap_err();
+        assert_eq!(passthrough.message, already.message);
         // A connection that opens is handed back for settlement.
         assert_eq!(
             open_physical(PhysicalPolicy::Default, SessionKind::X11, &state, || Ok(5)).unwrap(),
@@ -4572,7 +4578,7 @@ mod tests {
         );
         assert!(!path.exists());
 
-        // 3. Motion fails and both normal and cleanup release are definitely rejected:
+        // 3. Motion fails and the cleanup release (attempt 3) is definitely rejected:
         // button 1 stays retryable in memory and ambiguous on disk; reconnect retries first.
         let (home, binding, journal) = journal_fixture();
         let path = home.path().join(".pi-computer-use-input/release-debt.json");
@@ -4710,9 +4716,9 @@ mod tests {
     #[test]
     fn wrap_open_error_preserves_debt_and_recovery_context() {
         let (_home, binding, mut journal) = journal_fixture();
-        let empty_state = owing(37);
+        let debt_state = owing(37);
         let raw = err("atom lookup failed", ErrorCode::InternalError);
-        let wrapped = wrap_open_error(&empty_state, &journal, raw);
+        let wrapped = wrap_open_error(&debt_state, &journal, raw);
         assert_eq!(wrapped.code, ErrorCode::InputUnsafe);
         assert!(wrapped.message.contains("keycode 37"));
         assert!(wrapped.message.contains("could not be settled"));
@@ -5909,7 +5915,6 @@ mod wire_tests {
     fn serve_xtest(
         mut stream: UnixStream,
         fake_fault: Option<Fault>,
-        pointer_mask: u16,
         key_down: Option<u8>,
     ) -> Vec<u8> {
         let mut request = [0u8; 12];
@@ -5955,12 +5960,8 @@ mod wire_tests {
                 43 => reply(seq, 0, &ROOT.to_ne_bytes(), &[]),
                 // GetPointerMapping: identity map for buttons 1..=5.
                 117 => reply(seq, 5, &[], &[1, 2, 3, 4, 5, 0, 0, 0]),
-                // QueryPointer: `mask` sits at bytes 24..26.
-                38 => {
-                    let mut body = [0u8; 24];
-                    body[16..18].copy_from_slice(&pointer_mask.to_ne_bytes());
-                    reply(seq, 1, &body, &[])
-                }
+                // QueryPointer: `mask` sits at bytes 24..26 (always 0 in these cases).
+                38 => reply(seq, 1, &[0; 24], &[]),
                 // QueryKeymap: 32-byte key state vector at bytes 8..40.
                 44 => {
                     let mut keys = [0u8; 32];
@@ -5987,7 +5988,7 @@ mod wire_tests {
             .path()
             .join(".pi-computer-use-input/release-debt.json");
         let (client, server) = UnixStream::pair().unwrap();
-        let served = std::thread::spawn(move || serve_xtest(server, Some(Fault::Error), 0, None));
+        let served = std::thread::spawn(move || serve_xtest(server, Some(Fault::Error), None));
         let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
         let conn = RustConnection::connect_to_stream(stream, 0).unwrap();
         let sink = XtestSink::new(conn, ROOT, 0x401).unwrap();
@@ -6011,8 +6012,7 @@ mod wire_tests {
         let (home, binding, journal) = super::tests::journal_fixture();
         let path = home.path().join(".pi-computer-use-input/release-debt.json");
         let (client, server) = UnixStream::pair().unwrap();
-        let served =
-            std::thread::spawn(move || serve_xtest(server, Some(Fault::Disconnect), 0, None));
+        let served = std::thread::spawn(move || serve_xtest(server, Some(Fault::Disconnect), None));
         let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
         let conn = RustConnection::connect_to_stream(stream, 0).unwrap();
         let sink = XtestSink::new(conn, ROOT, 0x401).unwrap();
@@ -6032,7 +6032,7 @@ mod wire_tests {
         let retained = std::fs::read(&path).unwrap();
 
         let (client2, server2) = UnixStream::pair().unwrap();
-        let served2 = std::thread::spawn(move || serve_xtest(server2, None, 0, None));
+        let served2 = std::thread::spawn(move || serve_xtest(server2, None, None));
         let (stream2, _) = DefaultStream::from_unix_stream(client2).unwrap();
         let conn2 = RustConnection::connect_to_stream(stream2, 0).unwrap();
         let sink2 = XtestSink::new(conn2, ROOT, 0x401).unwrap();
@@ -6047,43 +6047,53 @@ mod wire_tests {
         assert!(served2.join().unwrap().is_empty());
         assert_eq!(std::fs::read(&path).unwrap(), retained);
 
-        // 3. Server disconnect after KeyRelease -> Uncertain; fresh connection seeing key down
-        // refuses without resending FakeInput.
+        // 3. Server disconnect after KeyRelease -> Uncertain via `Held::drop`; carrying that
+        // exact state and journal into a fresh connection seeing key 37 down refuses without resend.
+        let (home3, binding3, mut journal3) = super::tests::journal_fixture();
+        let path3 = home3
+            .path()
+            .join(".pi-computer-use-input/release-debt.json");
+        let held_key = Owed {
+            event: KEY_RELEASE_EVENT,
+            detail: 37,
+            ambiguous: false,
+        };
+        let state3 = Arc::new(InputState::default());
+        state3.hold(held_key);
+        journal3.sync(&binding3, vec![held_key.unknown()]).unwrap();
         let (client3, server3) = UnixStream::pair().unwrap();
         let served3 =
-            std::thread::spawn(move || serve_xtest(server3, Some(Fault::Disconnect), 0, Some(37)));
+            std::thread::spawn(move || serve_xtest(server3, Some(Fault::Disconnect), Some(37)));
         let (stream3, _) = DefaultStream::from_unix_stream(client3).unwrap();
         let conn3 = RustConnection::connect_to_stream(stream3, 0).unwrap();
         let sink3 = XtestSink::new(conn3, ROOT, 0x401).unwrap();
-        assert!(matches!(
-            sink3.post(KEY_RELEASE_EVENT, 37, 0, 0),
-            Err(PostFailure::Uncertain(_))
-        ));
-        drop(sink3);
+        let input3 = Input::with_state(sink3, Arc::clone(&state3));
+        *input3.journal.borrow_mut() = Some((journal3, binding3.clone()));
+        let mut held3 = Held::new(&input3);
+        held3.owed.push(held_key);
+        drop(held3);
+        drop(input3);
         assert_eq!(served3.join().unwrap(), [KEY_RELEASE_EVENT]);
-
-        let (_home4, binding4, mut journal4) = super::tests::journal_fixture();
-        let unknown_key = Owed {
-            event: KEY_RELEASE_EVENT,
-            detail: 37,
-            ambiguous: true,
-        };
-        journal4.sync(&binding4, vec![unknown_key]).unwrap();
-        let state4 = Arc::new(InputState::default());
-        state4.owing().debt.push(unknown_key);
+        assert!(path3.is_file());
+        let retained3 = std::fs::read(&path3).unwrap();
+        let persisted3: Value = serde_json::from_slice(&retained3).unwrap();
+        assert_eq!(persisted3["releases"][0]["detail"], 37);
+        assert_eq!(persisted3["releases"][0]["ambiguous"], true);
+        let journal3 = state3.journal_slot().take().unwrap();
         let (client4, server4) = UnixStream::pair().unwrap();
-        let served4 = std::thread::spawn(move || serve_xtest(server4, None, 0, Some(37)));
+        let served4 = std::thread::spawn(move || serve_xtest(server4, None, Some(37)));
         let (stream4, _) = DefaultStream::from_unix_stream(client4).unwrap();
         let conn4 = RustConnection::connect_to_stream(stream4, 0).unwrap();
         let sink4 = XtestSink::new(conn4, ROOT, 0x401).unwrap();
-        let reconnect4 = Input::with_state(sink4, state4);
-        *reconnect4.journal.borrow_mut() = Some((journal4, binding4));
+        let reconnect4 = Input::with_state(sink4, state3);
+        *reconnect4.journal.borrow_mut() = Some((journal3, binding3));
         assert_eq!(
             reconnect4.settle().unwrap_err().code,
             ErrorCode::InputUnsafe
         );
         drop(reconnect4);
         assert!(served4.join().unwrap().is_empty());
+        assert_eq!(std::fs::read(&path3).unwrap(), retained3);
 
         // 4. `XtestSink::new` returns Err when atom interning disconnects.
         let (client5, server5) = UnixStream::pair().unwrap();

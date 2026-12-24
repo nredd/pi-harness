@@ -591,7 +591,7 @@ fn a_drag_stalled_past_its_deadline_releases_button_and_skips_later_motions() {
 }
 
 #[test]
-fn reconnect_settles_rejected_release_before_next_action_and_refuses_ambiguous() {
+fn next_action_settles_rejected_release_before_input_and_refuses_ambiguous() {
     let mut helper = Helper::spawn();
     // 1. Keypress control: press (0) succeeds, normal release (1) and cleanup (2) are rejected.
     helper.send(&request(
