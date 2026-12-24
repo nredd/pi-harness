@@ -1360,6 +1360,14 @@ describe("cross-look node identity seam (#1924 / #1906)", () => {
 			),
 			false,
 		);
+		assert.equal(
+			hasVerifiedAncestorContinuity(
+				[{ nodeIdentity: root }, { nodeIdentity: root }],
+				[{ nodeIdentity: root }, { nodeIdentity: root }],
+			),
+			false,
+			"duplicate tokens inside an ancestor chain fail closed",
+		);
 	});
 
 	test("outline parsing, restoration, redaction, graft copying, and diffs handle nodeIdentity safely", () => {
@@ -1682,15 +1690,52 @@ describe("cross-look node identity narrowing (#1924)", () => {
 			const r = new RevocationRegistry();
 			r.recordLook(scope, makeParsedLook("base", [pwdChild()], { rootIdentity: rootId }), { allowNarrowing: true });
 			assert.equal(r.recordLook(scope, badLook, { allowNarrowing: true }).revoked, true);
-			// Even after returning to the original clean shape, the tainted token can never narrow again.
+			// Two consecutive clean matching looks: if tainting or disablement were missing, the first would
+			// re-establish and the second would narrow (`revoked: false`).
 			assert.equal(
-				r.recordLook(scope, makeParsedLook("retry", [pwdChild()], { rootIdentity: rootId }), { allowNarrowing: true })
+				r.recordLook(scope, makeParsedLook("retry-1", [pwdChild()], { rootIdentity: rootId }), { allowNarrowing: true })
 					.revoked,
 				true,
 			);
-			// Repeat conflict on an already-tainted key stays conservative.
-			assert.equal(r.recordLook(scope, badLook, { allowNarrowing: true }).revoked, true);
+			assert.equal(
+				r.recordLook(scope, makeParsedLook("retry-2", [pwdChild()], { rootIdentity: rootId }), { allowNarrowing: true })
+					.revoked,
+				true,
+			);
 		}
+
+		// Clean look containing duplicate tokens permanently disables narrowing for the scope so later looks cannot establish them.
+		const cleanDupReg = new RevocationRegistry();
+		const cleanDup = cleanDupReg.recordLook(
+			scope,
+			makeParsedLook(
+				"clean-dup",
+				[
+					wireButton("w1", "A", { nodeIdentity: makeIdentity("tok-dup") }),
+					wireButton("w2", "B", { nodeIdentity: makeIdentity("tok-dup") }),
+				],
+				{ rootIdentity: rootId },
+			),
+			{ allowNarrowing: true },
+		);
+		assert.equal(cleanDup.protected, false);
+		assert.equal(cleanDup.revoked, true);
+		const dupPwd = wireNode("w1", "AXSecureTextField", "secret", {
+			nodeIdentity: makeIdentity("tok-dup"),
+			rect,
+		});
+		assert.equal(
+			cleanDupReg.recordLook(scope, makeParsedLook("dup-est", [dupPwd], { rootIdentity: rootId }), {
+				allowNarrowing: true,
+			}).revoked,
+			true,
+		);
+		assert.equal(
+			cleanDupReg.recordLook(scope, makeParsedLook("dup-nar", [dupPwd], { rootIdentity: rootId }), {
+				allowNarrowing: true,
+			}).revoked,
+			true,
+		);
 
 		// Previously protected token turning readable in a clean look taints and revokes; unrelated clean look does not.
 		const flipReg = new RevocationRegistry();
@@ -1709,10 +1754,28 @@ describe("cross-look node identity narrowing (#1924)", () => {
 		);
 		assert.equal(flipped.protected, false);
 		assert.equal(flipped.revoked, true);
-		const afterFlip = flipReg.recordLook(scope, makeParsedLook("back", [pwdChild()], { rootIdentity: rootId }), {
-			allowNarrowing: true,
-		});
-		assert.equal(afterFlip.revoked, true);
+		// Two consecutive matching protected looks prove the flipped token stays tainted permanently.
+		assert.equal(
+			flipReg.recordLook(scope, makeParsedLook("back-1", [pwdChild()], { rootIdentity: rootId }), {
+				allowNarrowing: true,
+			}).revoked,
+			true,
+		);
+		assert.equal(
+			flipReg.recordLook(scope, makeParsedLook("back-2", [pwdChild()], { rootIdentity: rootId }), {
+				allowNarrowing: true,
+			}).revoked,
+			true,
+		);
+		// Clean repeat of the already-tainted token does not trigger another revocation.
+		assert.equal(
+			flipReg.recordLook(
+				scope,
+				makeParsedLook("flip-again", [wireButton("w1", "revealed", { nodeIdentity: pwdId })], { rootIdentity: rootId }),
+				{ allowNarrowing: true },
+			).revoked,
+			false,
+		);
 
 		// Intervening global revocation invalidates establishedGeneration until re-established.
 		const globalInvReg = new RevocationRegistry();
@@ -1777,11 +1840,15 @@ describe("cross-look node identity narrowing (#1924)", () => {
 		onTestFinished(() => spy.mockRestore());
 
 		await assert.rejects(fake.observe(), StateRevokedError);
-		assert.equal(
-			revocation.isAllowed(revocation.desktopProvenance(desktopScopeKey({ pid }), externalGen)),
-			false,
+		const postOverlapProv = revocation.currentDesktopProvenance({ pid });
+		assert.ok(
+			postOverlapProv.generation > externalGen,
 			"baseRevoked look must force allowNarrowing: false and advance the watermark past externalGen",
 		);
+		// A follow-up matching observe must still revoke postOverlapProv (proving the rejected
+		// overlapping look did not re-establish tok-pwd-a at postOverlapProv.generation).
+		await fake.observe();
+		assert.equal(revocation.isAllowed(postOverlapProv), false);
 	});
 });
 

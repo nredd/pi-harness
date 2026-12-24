@@ -1,10 +1,7 @@
 /**
  * Platform-backed mechanisms capable of supplying non-reused cross-look element identity.
- *
- * Current native wire status:
- * - macOS (`native/macos/bridge.swift`): not emitted today (`e<epoch>-<nextId>` refs are monotonic per `storeElement` call).
- * - Windows (`native/windows/bridge-rs/src/main.rs`): not emitted today (`runtimeId` stays helper-internal; wire `ref` is `win:<lookId>:@eN`).
- * - Linux (`native/linux/bridge-rs/src/atspi.rs`): not emitted today (`linux:<lookId>:@eN` and D-Bus object paths can be reused).
+ * See `packages/computer-use/README.md` ("Cross-look node identity narrowing") for current
+ * macOS, Linux, and Windows native wire limits (none emit `nodeIdentity` today).
  */
 export type NodeIdentitySource = "macos-ax-element" | "windows-uia-runtime-id" | "linux-atspi-element";
 
@@ -94,6 +91,7 @@ export function hasVerifiedAncestorContinuity(
 ): boolean {
 	if (before.length === 0 || before.length !== after.length) return false;
 	let rootKey: string | undefined;
+	const seenKeys = new Set<string>();
 	for (let index = 0; index < before.length; index += 1) {
 		const left = parseVerifiedNodeIdentity(before[index]?.nodeIdentity);
 		const right = parseVerifiedNodeIdentity(after[index]?.nodeIdentity);
@@ -101,7 +99,9 @@ export function hasVerifiedAncestorContinuity(
 		const currentRoot = verifiedRootInstanceKey(left);
 		if (rootKey === undefined) rootKey = currentRoot;
 		else if (currentRoot !== rootKey) return false;
-		if (verifiedNodeIdentityKey(left) !== verifiedNodeIdentityKey(right)) return false;
+		const key = verifiedNodeIdentityKey(left);
+		if (seenKeys.has(key) || key !== verifiedNodeIdentityKey(right)) return false;
+		seenKeys.add(key);
 	}
 	return true;
 }

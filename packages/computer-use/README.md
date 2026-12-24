@@ -393,13 +393,16 @@ helpers exposed on the same module without substituting for revocation (note tha
     no duplicate `VerifiedNodeIdentity` keys,
   - unchanged `role`, `subrole`, `isPassword`, positive-area `rect`, and verified ancestor identity
     chain up to `outline.root`,
-  - no taint from an earlier conflict (same token seen as readable, duplicated, across conflicting
-    root instances, or with changed classification).
+  - no taint from an earlier classification or readable-flip conflict, and no scope disablement
+    from an earlier duplicate identity or mixed `(source, epoch, rootInstance)` look.
 - Missing, malformed, unverified, replaced, moved, reparented, grafted, ambiguous, reused, or
   conflicting identities retain whole-state conservative revocation. Seeing a previously established
-  protected identity as readable — even in an otherwise clean look — taints that identity permanently
-  for the scope and revokes conservatively. Tracking caps at `MAX_TRACKED_PROTECTED_NODES_PER_SCOPE`
-  (4096) per scope; exceeding the cap disables narrowing for that scope.
+  protected identity as readable — even in an otherwise clean look — taints that identity
+  permanently for the scope and revokes conservatively. Seeing duplicate `VerifiedNodeIdentity`
+  keys or mixed `(source, epoch, rootInstance)` values in any look (clean or protected) disables
+  narrowing permanently for that scope and revokes conservatively. Tracking caps at
+  `MAX_TRACKED_PROTECTED_NODES_PER_SCOPE` (4096) per scope; exceeding the cap also disables
+  narrowing for that scope.
 
 Current native bridge limits (all three remain conservative today):
 
@@ -410,9 +413,10 @@ Current native bridge limits (all three remain conservative today):
   and `identifier: node.accessible.path` (without bus destination or reuse protection), and emits no
   `nodeIdentity`. D-Bus object paths can be reused by toolkits, so live Linux looks remain
   conservative.
-- **Windows (`native/windows/bridge-rs/src/main.rs`, `src/uia.rs`)**: tracks UIA `runtimeId`
-  helper-internally inside `ElementRecord`, but emits `win:<look_id>:@eN` and `identifier` (from
-  `automationId`, blanked when `is_secure`, plus `className` as `subrole`/`description`) with no
+- **Windows (`native/windows/bridge-rs/src/main.rs`, `src/uia.rs`)**: tracks UIA `runtime_id`
+  (from `uia.rs` `runtimeId`) helper-internally inside `ElementRecord`, but emits `win:<look_id>:@eN`
+  as `ref`, `identifier` (from `automationId`, blanked when `is_secure`), `description` (from
+  `className`, blanked when `is_secure`), and `subrole` (from `className`, unblanked) with no
   `runtimeId` or `nodeIdentity` on the wire. Live Windows looks therefore remain conservative until
   the helper attests non-reused, window-instance-scoped `runtimeId` continuity on the wire.
 
