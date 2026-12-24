@@ -342,7 +342,7 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 					);
 					assert.equal(foreignInput, false, "foreign display reached input");
 					stop(foreign);
-					await runLiveJournal(env, checkedInput);
+					const retainedDebt = await runLiveJournal(env, checkedInput);
 					processes.push(start("/usr/libexec/at-spi-bus-launcher", ["--launch-immediately", "--a11y=1"], env));
 					processes.push(start("/usr/bin/xfwm4", ["--replace", "--compositor=off"], env));
 					// Wait on real service readiness before launching windows, so the root polls below only
@@ -355,6 +355,7 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 						executeFind,
 						(root) => /application finder/i.test(root.windowTitle) || /appfinder/i.test(root.app),
 					);
+					await runRestartedHelperRefusal(env, retainedDebt);
 
 					const sentinelProcess = start("/usr/bin/xfce4-appfinder", ["--disable-server", "--collapsed"], env);
 					processes.push(sentinelProcess);
@@ -658,14 +659,15 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 );
 
 /**
- * Run the production journal and XTEST code against the fresh server in a separate test process.
+ * Run the production journal and XTEST tests against the fresh server in separate test processes.
  * @param {NodeJS.ProcessEnv} env Isolated desktop environment.
  * @param {Function} checkedInput Guard for physical input batches.
- * @returns {Promise<void>} Completion of the live journal test.
+ * @returns {Promise<Buffer>} Retained release-debt record left by `live_x11_journal`.
  * @throws {Error} If compilation, execution or cleanup fails.
  */
 async function runLiveJournal(env, checkedInput) {
 	const home = makeTestTempDir("pi-cu-live-journal-", onTestFinished);
+	const dragHome = makeTestTempDir("pi-cu-live-drag-", onTestFinished);
 	try {
 		const journalEnv = {
 			...env,
@@ -687,22 +689,134 @@ async function runLiveJournal(env, checkedInput) {
 		if (build.stderr) process.stderr.write(build.stderr);
 		const executable = journalExecutable(build.stdout, env.CARGO_TARGET_DIR);
 		assert.equal(journalEnv.DISPLAY, process.env.DISPLAY, "journal DISPLAY differs from the guarded display");
-		const result = await checkedInput(() =>
-			runCheckCommand(executable, ["x11::tests::live_x11_journal", "--ignored", "--exact", "--nocapture"], {
-				label: "live X11 journal test",
-				inheritGroup: true,
-				cwd,
-				env: journalEnv,
-				timeoutMs: 180_000,
-			}),
-		);
-		if (result.stdout) process.stdout.write(result.stdout);
-		if (result.stderr) process.stderr.write(result.stderr);
-		assert.match(result.stdout, /^running 1 test$/m);
-		assert.match(result.stdout, /^test x11::tests::live_x11_journal \.\.\. ok$/m);
-		assert.equal((result.stdout.match(/^test result:/gm) ?? []).length, 1);
-		assert.match(result.stdout, /^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out;/m);
+		for (const [testName, testHome] of [
+			["x11::tests::live_x11_journal", home],
+			["x11::tests::live_x11_drag_and_recovery", dragHome],
+		]) {
+			const result = await checkedInput(() =>
+				runCheckCommand(executable, [testName, "--ignored", "--exact", "--nocapture"], {
+					label: `live X11 test ${testName}`,
+					inheritGroup: true,
+					cwd,
+					env: { ...journalEnv, HOME: testHome },
+					timeoutMs: 180_000,
+				}),
+			);
+			if (result.stdout) process.stdout.write(result.stdout);
+			if (result.stderr) process.stderr.write(result.stderr);
+			assert.match(result.stdout, /^running 1 test$/m);
+			assert.match(result.stdout, new RegExp(`^test ${testName} \\.\\.\\. ok$`, "m"));
+			assert.equal((result.stdout.match(/^test result:/gm) ?? []).length, 1);
+			assert.match(result.stdout, /^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out;/m);
+		}
+		return await fs.readFile(path.join(home, ".pi-computer-use-input", "release-debt.json"));
 	} finally {
+		await fs.rm(home, { recursive: true, force: true });
+		await fs.rm(dragHome, { recursive: true, force: true });
+	}
+}
+
+/**
+ * Verify the real `linux-bridge` binary refuses `focusWindow` and exits status 3 while keeping a
+ * retained `release-debt.json` intact against the live Xvfb desktop.
+ * @param {NodeJS.ProcessEnv} env Isolated desktop environment.
+ * @param {Buffer} retainedDebt Bytes written by `live_x11_journal`.
+ * @returns {Promise<void>} Completion of the restarted helper refusal check.
+ * @throws {Error} If the helper accepts input, exits with the wrong status, or modifies debt.
+ */
+async function runRestartedHelperRefusal(env, retainedDebt) {
+	const helperPath = env.PI_COMPUTER_USE_LINUX_HELPER_PATH;
+	assert(helperPath && path.isAbsolute(helperPath), "PI_COMPUTER_USE_LINUX_HELPER_PATH must be absolute");
+	const home = makeTestTempDir("pi-cu-restarted-journal-", onTestFinished);
+	const journalDir = path.join(home, ".pi-computer-use-input");
+	const recordPath = path.join(journalDir, "release-debt.json");
+	await fs.mkdir(journalDir, { mode: 0o700 });
+	await fs.writeFile(recordPath, retainedDebt, { mode: 0o600 });
+	const helper = spawn(helperPath, [], {
+		env: { ...env, HOME: home, XDG_SESSION_TYPE: "x11", XDG_SESSION_ID: "pi-cu-live-fixture" },
+		stdio: ["pipe", "pipe", "pipe"],
+	});
+	const closed = new Promise((resolve) => helper.once("close", (code, signal) => resolve({ code, signal })));
+	let stderr = "";
+	helper.stderr.setEncoding("utf8");
+	helper.stderr.on("data", (chunk) => {
+		stderr += chunk;
+	});
+	let buffer = "";
+	/** @type {Array<(line: string) => void>} */
+	const waiters = [];
+	/** @type {string[]} */
+	const queued = [];
+	helper.stdout.setEncoding("utf8");
+	helper.stdout.on("data", (chunk) => {
+		buffer += chunk;
+		for (let index = buffer.indexOf("\n"); index >= 0; index = buffer.indexOf("\n")) {
+			const line = buffer.slice(0, index);
+			buffer = buffer.slice(index + 1);
+			const next = waiters.shift();
+			if (next) next(line);
+			else queued.push(line);
+		}
+	});
+	/**
+	 * Read the next JSON-lines response from the restarted helper.
+	 * @param {string} id Expected response correlation ID.
+	 * @returns {Promise<object>} Parsed response envelope.
+	 * @throws {Error} On timeout or mismatched ID.
+	 */
+	const readReply = async (id) => {
+		const line =
+			queued.shift() ??
+			(await within(
+				new Promise((resolve) => waiters.push(resolve)),
+				`restarted helper reply ${id}`,
+				LIVE_READINESS_TIMEOUT_MS,
+			));
+		const parsed = JSON.parse(line);
+		assert.equal(parsed.id, id);
+		return parsed;
+	};
+	/**
+	 * Send one framed request to the restarted helper.
+	 * @param {string} id Request ID.
+	 * @param {string} cmd Command name.
+	 * @param {object} args Command arguments.
+	 * @returns {void} Request flushed to stdin.
+	 * @throws {Error} On closed stdin.
+	 */
+	const send = (id, cmd, args) => {
+		const budgetMs = 15_000;
+		const request = {
+			protocolVersion: 11,
+			id,
+			cmd,
+			args,
+			deadlineMs: Date.now() + budgetMs,
+			budgetMs,
+		};
+		helper.stdin.write(`${JSON.stringify(request)}\n`);
+	};
+	try {
+		send("list", "listRoots", {});
+		const listed = await readReply("list");
+		assert.equal(listed.ok, true, JSON.stringify(listed));
+		const root = listed.result?.roots?.find((entry) => Number.isInteger(entry?.windowId));
+		assert(root?.windowRef, "restarted helper found no X11-correlated root");
+		send("focus", "focusWindow", { rootRef: root.windowRef, policy: "foreground" });
+		const refused = await readReply("focus");
+		assert.equal(refused.ok, false, JSON.stringify(refused));
+		assert.equal(refused.error?.code, "input_unsafe", JSON.stringify(refused));
+		assert.match(refused.error?.message ?? "", /Manual recovery required/);
+		assert(refused.error?.message?.includes(recordPath), refused.error?.message);
+		helper.stdin.end();
+		const exited = await within(closed, "restarted helper exit", LIVE_READINESS_TIMEOUT_MS);
+		assert.equal(exited.code, 3, stderr);
+		assert.match(stderr, /unresolved release journal:/);
+		assert.match(stderr, /Manual recovery required/);
+		assert.deepEqual(await fs.readFile(recordPath), retainedDebt);
+		console.log("PASS restarted linux-bridge refuses focusWindow and exits 3 with retained debt on live Xvfb");
+	} finally {
+		await stopCheckChild(helper, closed, "restarted helper refusal check");
 		await fs.rm(home, { recursive: true, force: true });
 	}
 }

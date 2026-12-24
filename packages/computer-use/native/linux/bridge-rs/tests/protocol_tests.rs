@@ -513,3 +513,139 @@ fn a_press_stalled_past_its_deadline_posts_nothing_after_it() {
         assert!(!stderr.contains(&format!("posting {id} 2")), "{stderr}");
     }
 }
+
+/// A `testingAct` request dragging across `path` through a scripted recording sink.
+fn dragging(id: &str, path: Value, sink: Value) -> Value {
+    request(
+        id,
+        "testingAct",
+        json!({"action": "drag", "params": {"path": path, "button": "left"}, "sink": sink}),
+    )
+}
+
+#[test]
+fn a_stalled_drag_is_named_at_exit_within_the_kill_grace() {
+    let path = json!([{"x": 10, "y": 10}, {"x": 20, "y": 20}, {"x": 30, "y": 30}]);
+    for (ending, wait_for_attempt) in [("TERM", 1), ("EOF", 1), ("TERM", 2)] {
+        let mut helper = Helper::spawn();
+        // Attempt 0 is initial move, 1 is button 1 press, 2 is motion while held.
+        helper.send(&dragging(
+            "drag",
+            path.clone(),
+            json!({"delayMs": 5000, "delayPosts": [wait_for_attempt], "announce": "drag"}),
+        ));
+        helper.ready(&format!("posting drag {wait_for_attempt}"));
+        let started = Instant::now();
+        if ending == "EOF" {
+            helper.close_stdin();
+        } else {
+            helper.signal(ending);
+        }
+        let status = helper.wait(DEADLINE);
+        let elapsed = started.elapsed();
+        let stderr = helper.stderr();
+        assert!(
+            elapsed < KILL_GRACE,
+            "{ending} attempt {wait_for_attempt}: {elapsed:?}"
+        );
+        assert_eq!(
+            status.code(),
+            Some(3),
+            "{ending} attempt {wait_for_attempt}: {stderr}"
+        );
+        assert!(
+            stderr.contains("button 1 (held by a running action)"),
+            "{ending} attempt {wait_for_attempt}: {stderr}"
+        );
+        assert!(stderr.contains("restart Pi"), "{stderr}");
+    }
+}
+
+#[test]
+fn a_drag_stalled_past_its_deadline_releases_button_and_skips_later_motions() {
+    let mut helper = Helper::spawn();
+    helper.send(&diagnostics("ready"));
+    assert_eq!(helper.reply()["id"], "ready");
+    let path = json!([{"x": 10, "y": 10}, {"x": 20, "y": 20}, {"x": 30, "y": 30}]);
+    // Attempt 0 = move, 1 = button 1 press (expires deadline), 2 = cleanup button 1 release.
+    helper.send(&dragging(
+        "drag",
+        path,
+        json!({"expirePosts": [1], "announce": "drag"}),
+    ));
+    let reply = helper.reply();
+    let result = &reply["result"];
+    assert_eq!(result["outcome"], "unknown", "{reply}");
+    assert_eq!(result["error"]["code"], "input_deadline_expired", "{reply}");
+    assert_eq!(result["evidence"]["deliveredUnits"], 3, "{reply}");
+    assert_eq!(result["evidence"]["events"], 3, "{reply}");
+    assert_eq!(result["evidence"]["held"], json!([]), "{reply}");
+    helper.ready("posting drag 0");
+    helper.ready("posting drag 1");
+    helper.ready("posting drag 2");
+    helper.close_stdin();
+    let status = helper.wait(DEADLINE);
+    let stderr = helper.stderr();
+    assert!(status.success(), "{stderr}");
+    assert!(!stderr.contains("posting drag 3"), "{stderr}");
+}
+
+#[test]
+fn reconnect_settles_rejected_release_before_next_action_and_refuses_ambiguous() {
+    let mut helper = Helper::spawn();
+    // 1. Keypress control: press (0) succeeds, normal release (1) and cleanup (2) are rejected.
+    helper.send(&request(
+        "fail",
+        "testingAct",
+        json!({"action": "keypress", "params": {"keys": ["control"]}, "sink": {"failPosts": [1, 2]}}),
+    ));
+    let first = helper.reply();
+    assert_eq!(first["result"]["outcome"], "unknown", "{first}");
+    assert_eq!(
+        first["result"]["evidence"]["unconfirmedReleases"],
+        json!(["keycode 8"])
+    );
+    // 2. Next action settles keycode 8 first (attempt 0), then types "b" (attempts 1 and 2).
+    helper.send(&typing(
+        "recover",
+        "b",
+        json!({"held": [[false, 8]], "announce": "recover"}),
+    ));
+    let second = helper.reply();
+    assert_eq!(second["ok"], true, "{second}");
+    assert_eq!(second["result"]["evidence"]["events"], 3, "{second}");
+    assert_eq!(second["result"]["evidence"]["held"], json!([]), "{second}");
+    helper.ready("posting recover 0");
+    helper.ready("posting recover 1");
+    helper.ready("posting recover 2");
+    // 3. Delivery-unknown release (ack lost, not applied) blocks later actions when still held.
+    helper.send(&request(
+        "ambig",
+        "testingAct",
+        json!({"action": "keypress", "params": {"keys": ["control"]}, "sink": {"loseAck": [[1, false]]}}),
+    ));
+    let third = helper.reply();
+    assert_eq!(third["result"]["outcome"], "unknown", "{third}");
+    assert_eq!(
+        third["result"]["evidence"]["deliveryUncertain"], true,
+        "{third}"
+    );
+    assert_eq!(
+        third["result"]["evidence"]["unconfirmedReleases"],
+        json!(["keycode 8"])
+    );
+    helper.send(&typing(
+        "blocked",
+        "c",
+        json!({"held": [[false, 8]], "announce": "blocked"}),
+    ));
+    let fourth = helper.reply();
+    assert_eq!(fourth["ok"], false, "{fourth}");
+    assert_eq!(fourth["error"]["code"], "input_unsafe", "{fourth}");
+    helper.close_stdin();
+    let status = helper.wait(DEADLINE);
+    let stderr = helper.stderr();
+    assert_eq!(status.code(), Some(3), "{stderr}");
+    assert!(!stderr.contains("posting blocked"), "{stderr}");
+    assert!(stderr.contains("keycode 8"), "{stderr}");
+}
