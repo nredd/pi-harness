@@ -170,7 +170,13 @@ function renderBaseLines(member: GroupMember, theme: Theme, width: number, maxLi
 	const source = textLines(member.state.result).length;
 	const prepared = clippedResult(member.state.result, maxLines + BODY_CLIP_MARGIN);
 	const base: ToolRenderers | undefined = member.base;
-	if (base?.renderResult) {
+	// Pi's edit renderer draws no diff in a row it once drew alone and one with reverse video
+	// otherwise, so a saved diff is drawn here whatever the row showed before.
+	const savedDiff =
+		member.toolName === "edit" &&
+		!member.state.isError &&
+		typeof recordOf(member.state.result.details)?.diff === "string";
+	if (base?.renderResult && !savedDiff) {
 		try {
 			const context = {
 				...memberContext(member),
@@ -196,9 +202,9 @@ function renderBaseLines(member: GroupMember, theme: Theme, width: number, maxLi
 			// Fall through to plain result text.
 		}
 	}
-	// Pi's edit renderer keeps the diff in `details` and only returns a summary line,
-	// so a grouped edit has no body unless the diff payload is drawn here. Clip it like
-	// the text path: collapsed bodies only ever show a handful of rows.
+	// Pi's edit tool keeps the diff in `details` and only returns a summary line as text,
+	// so its grouped body is drawn from the diff payload. Clip it like the text path:
+	// collapsed bodies only ever show a handful of rows.
 	const diffLines = diffBodyLines(prepared.result, theme);
 	if (diffLines) {
 		const limit = maxLines + BODY_CLIP_MARGIN;
