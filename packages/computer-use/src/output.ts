@@ -106,7 +106,7 @@ function refinementFor(tool: string): string {
 export function applyOutputEnvelope<T>(
 	tool: string,
 	result: AgentToolResult<T>,
-	provenance?: DeliveryProvenance,
+	provenance: DeliveryProvenance | undefined,
 ): AgentToolResult<T> {
 	const validated = revocation.assertAllowed(provenance);
 	const textParts = result.content.filter(
@@ -136,7 +136,7 @@ export function applyOutputEnvelope<T>(
  * Bound a tool error message to the model ceiling and bind any stored `@o` overflow to `provenance`.
  * Fails closed with `StateRevokedError` when `provenance` is missing or revoked.
  */
-export function boundToolError(tool: string, error: unknown, provenance?: DeliveryProvenance): Error {
+export function boundToolError(tool: string, error: unknown, provenance: DeliveryProvenance | undefined): Error {
 	const validated = revocation.assertAllowed(provenance);
 	const message = error instanceof Error ? error.message : String(error);
 	const bytes = new TextEncoder().encode(message).byteLength;

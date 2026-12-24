@@ -54,12 +54,24 @@ export class StateRevokedError extends Error {
 export const PROTECTED_GRAFT_REFUSED_MESSAGE =
 	"Scoped expansion encountered protected content; unsafe older states and derived output pages were revoked. Call observe_ui for a fresh look.";
 
+/** Reason codes marking a visual capture withheld for AX protection. */
+export type WithheldVisualReason = "protected_ax_identity_changed" | "protected_ax_unconfirmed";
+
 const DESKTOP_SCOPE_RE = /^desktop-pid:([1-9]\d*)$/;
-const WITHHELD_VISUAL_REASONS = new Set(["protected_ax_identity_changed", "protected_ax_unconfirmed"]);
+const WITHHELD_VISUAL_REASONS = new Set<string>(["protected_ax_identity_changed", "protected_ax_unconfirmed"]);
+
+/** Whether `reason` marks a visual capture withheld for AX protection. */
+export function isWithheldVisualReason(reason: unknown): reason is WithheldVisualReason {
+	return typeof reason === "string" && WITHHELD_VISUAL_REASONS.has(reason);
+}
 
 function isDesktopScopeKey(scopeKey: string): boolean {
 	const match = DESKTOP_SCOPE_RE.exec(scopeKey);
 	return match !== null && Number.isSafeInteger(Number(match[1]));
+}
+
+function isBrowserScopeKey(scopeKey: string): scopeKey is `cdp:${string}` {
+	return scopeKey.startsWith("cdp:") && scopeKey.slice(4).trim().length > 0;
 }
 
 /**
@@ -80,8 +92,7 @@ export function desktopScopeKey(target: { pid?: number } | undefined): Revocatio
  */
 export function lookHasProtection(look: LookResponse | undefined): boolean {
 	if (!look?.parsedOutline) return true;
-	const withheld = look.window.metadata?.visualWithheldReason;
-	if (typeof withheld === "string" && WITHHELD_VISUAL_REASONS.has(withheld)) return true;
+	if (isWithheldVisualReason(look.window.metadata?.visualWithheldReason)) return true;
 	return look.parsedOutline.nodes.some(isProtectedNode);
 }
 
@@ -108,7 +119,7 @@ export function deriveOutputProvenance(
 
 function validScopeForKind(kind: DeliveryProvenance["kind"], scopeKey: string): boolean {
 	if (kind === "desktop") return scopeKey === "global" || isDesktopScopeKey(scopeKey);
-	if (kind === "browser") return scopeKey.startsWith("cdp:") && scopeKey.length > 4;
+	if (kind === "browser") return isBrowserScopeKey(scopeKey);
 	if (kind === "unscoped") return scopeKey === "global";
 	return false;
 }
@@ -158,6 +169,9 @@ export class RevocationRegistry {
 
 	/** Build desktop provenance stamped with `scopeKey` and `generation`. */
 	desktopProvenance(scopeKey: RevocationScopeKey, generation: number, stateId?: string): DeliveryProvenance {
+		if (!validScopeForKind("desktop", scopeKey)) {
+			throw new TypeError(`Invalid desktop revocation scope key: '${scopeKey}'.`);
+		}
 		return stateId === undefined
 			? { kind: "desktop", scopeKey, generation }
 			: { kind: "desktop", scopeKey, generation, stateId };
@@ -171,14 +185,13 @@ export class RevocationRegistry {
 
 	/** Build browser provenance bound to `resourceKey` (`cdp:<targetId>`) at its current watermark. */
 	browserProvenance(resourceKey: string, stateId?: string): DeliveryProvenance {
-		if (!validScopeForKind("browser", resourceKey)) {
+		if (!isBrowserScopeKey(resourceKey)) {
 			throw new TypeError(`Invalid browser revocation scope key: '${resourceKey}'.`);
 		}
-		const scopeKey = resourceKey as RevocationScopeKey;
-		const generation = this.watermarkFor("browser", scopeKey);
+		const generation = this.watermarkFor("browser", resourceKey);
 		return stateId === undefined
-			? { kind: "browser", scopeKey, generation }
-			: { kind: "browser", scopeKey, generation, stateId };
+			? { kind: "browser", scopeKey: resourceKey, generation }
+			: { kind: "browser", scopeKey: resourceKey, generation, stateId };
 	}
 
 	/** Build provenance for outputs with no single root (invalidated only by `"global"` revocations). */

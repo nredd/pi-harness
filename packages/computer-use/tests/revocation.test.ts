@@ -43,12 +43,10 @@ const freshPid = () => nextTestPid++;
 
 function deferred<T = void>() {
 	let resolve!: (value: T | PromiseLike<T>) => void;
-	let reject!: (reason?: unknown) => void;
-	const promise = new Promise<T>((res, rej) => {
+	const promise = new Promise<T>((res) => {
 		resolve = res;
-		reject = rej;
 	});
-	return { promise, resolve, reject };
+	return { promise, resolve };
 }
 
 function holdNextObserve() {
@@ -107,7 +105,7 @@ async function setupApp(
 		pid,
 		windowId: roots[0].windowId,
 	};
-	return { fake, pid, roots };
+	return { fake, pid };
 }
 
 function largeText(marker: string): string {
@@ -264,13 +262,16 @@ describe("RevocationRegistry unit contract", () => {
 		);
 		assert.equal(registry.isAllowed({ kind: "desktop", scopeKey: "cdp:tab1", generation: 0 }), false);
 		assert.equal(registry.isAllowed({ kind: "browser", scopeKey: "cdp:", generation: 0 }), false);
+		assert.equal(registry.isAllowed({ kind: "browser", scopeKey: "cdp:   ", generation: 0 }), false);
 		assert.equal(registry.isAllowed({ kind: "unscoped", scopeKey: "desktop-pid:1", generation: 0 }), false);
 		assert.equal(registry.isAllowed({ kind: "other" as "desktop", scopeKey: "global", generation: 0 }), false);
 		assert.equal(registry.isAllowed({ kind: "desktop", scopeKey: "desktop-pid:1", generation: -1 }), false);
 		assert.equal(registry.isAllowed({ kind: "desktop", scopeKey: "desktop-pid:1", generation: 1.5 }), false);
 		assert.equal(registry.isAllowed({ kind: "desktop", scopeKey: "desktop-pid:1", generation: 1 }), false);
+		assert.throws(() => registry.desktopProvenance("cdp:tab1", 0), TypeError);
 		assert.throws(() => registry.browserProvenance("desktop-pid:1"), TypeError);
 		assert.throws(() => registry.browserProvenance("cdp:"), TypeError);
+		assert.throws(() => registry.browserProvenance("cdp:   "), TypeError);
 		assert.equal(registry.allAllowed([]), false);
 		assert.throws(() => registry.assertAllowed(undefined), StateRevokedError);
 		assert.throws(() => registry.assertAllAllowed([d1, d2]), StateRevokedError);
@@ -306,6 +307,7 @@ describe("RevocationRegistry unit contract", () => {
 describe("output store provenance enforcement", () => {
 	test("rejects missing or revoked provenance without writing files and purges revoked entries", () => {
 		clearStoredOutputs();
+		onTestFinished(clearStoredOutputs);
 		const pid = freshPid();
 		const otherPid = freshPid();
 		const registryScope = desktopScopeKey({ pid });
@@ -315,7 +317,7 @@ describe("output store provenance enforcement", () => {
 		const otherProv = revocation.desktopProvenance(otherScope, 0);
 
 		assert.throws(
-			() => applyOutputEnvelope("observe_ui", { content: [{ type: "text", text: "small" }], details: {} }),
+			() => applyOutputEnvelope("observe_ui", { content: [{ type: "text", text: "small" }], details: {} }, undefined),
 			StateRevokedError,
 		);
 		assert.throws(
@@ -358,11 +360,75 @@ describe("output store provenance enforcement", () => {
 				),
 			StateRevokedError,
 		);
-		clearStoredOutputs();
 	});
 });
 
 describe("concurrent look ordering and deferred persistence", () => {
+	test("a protected observe_ui queues on desktop-pid until an in-flight clean observe_ui exits the backend", async () => {
+		const { fake, pid } = await setupApp();
+		const original = currentPlatformBackend.observe;
+		const firstStarted = deferred();
+		const releaseFirst = deferred();
+		const secondDone = deferred();
+		const callOrder: string[] = [];
+		fake.chromeApps.add(`App${pid}`);
+		cdpMocks.cdpTabForWindow.mockImplementationOnce(async () => {
+			await secondDone.promise;
+			return undefined;
+		});
+		onTestFinished(() => {
+			cdpMocks.cdpTabForWindow.mockReset();
+		});
+		const spy = vi.spyOn(currentPlatformBackend, "observe").mockImplementation(async (request, opts) => {
+			if (callOrder.length === 0) {
+				callOrder.push("first-enter");
+				firstStarted.resolve();
+				await releaseFirst.promise;
+				callOrder.push("first-exit");
+				return await original(request, opts);
+			}
+			callOrder.push("second-enter");
+			return await original(request, opts);
+		});
+		onTestFinished(() => spy.mockRestore());
+
+		let lookIndex = 0;
+		fake.lookPayload = (request) => {
+			lookIndex += 1;
+			if (lookIndex === 1) {
+				return lookPayload({
+					lookId: "first-clean",
+					window: { windowId: request.target.windowId },
+					children: [wireButton("b", "Clean")],
+				});
+			}
+			return protectedLookPayload("second-protected", "macos", request.target.windowId ?? pid * 10);
+		};
+
+		const beforeFiles = outlineEntries();
+		const first = fake.call(fake.bridge.executeObserve, { mode: "semantic" });
+		await firstStarted.promise;
+		const secondResolved = deferred();
+		const origListRoots = fake.listRootsHook;
+		fake.listRootsHook = async (query) => {
+			const res = await origListRoots?.(query);
+			secondResolved.resolve();
+			return res;
+		};
+		const second = fake.call(fake.bridge.executeObserve, { mode: "semantic" });
+		await secondResolved.promise;
+		await Promise.resolve();
+		assert.deepEqual(callOrder, ["first-enter"]);
+
+		releaseFirst.resolve();
+		const secondResult = await second;
+		secondDone.resolve();
+		await assert.rejects(first, StateRevokedError);
+		assert.deepEqual(callOrder, ["first-enter", "first-exit", "second-enter"]);
+		assert.equal(desktopDetails(secondResult).lookId, "second-protected");
+		assert.ok(fake.bridge.testing.savedState(desktopDetails(secondResult).capture.stateId));
+		assert.equal(outlineEntries().length, beforeFiles.length + 1);
+	});
 	test("a slow clean look overtaken by a protected look is refused without writing outline-store or savedStates", async () => {
 		const { fake, pid } = await setupApp();
 		const hold = deferred();
@@ -793,11 +859,13 @@ describe("withheld writes, mid-flight revocations, errors, and session resets", 
 		fake.lookPayload = undefined;
 
 		const s2 = await fake.observe();
+		const looksBefore = fake.looks.length;
 		revokeOnce();
 		await assert.rejects(
 			fake.call(fake.bridge.executeSearchUi, { stateId: s2.stateId, text: "missing" }),
 			StateRevokedError,
 		);
+		assert.equal(fake.looks.length, looksBefore);
 
 		const s3 = await fake.observe();
 		const waitsBefore = fake.waits.length;
@@ -959,6 +1027,78 @@ describe("withheld writes, mid-flight revocations, errors, and session resets", 
 		});
 		const nextId = desktopDetails(acted).capture.stateId;
 		assert.ok(fake.bridge.testing.savedState(nextId));
+	});
+
+	test("schema-bypassing observe_ui preserves stateId provenance and fails closed if revoked before fetchLook", async () => {
+		const { fake, pid } = await setupApp();
+		const scope = desktopScopeKey({ pid });
+		const s1 = await fake.observe();
+		const origListRoots = fake.listRootsHook;
+		fake.listRootsHook = async (query) => {
+			fake.listRootsHook = origListRoots;
+			revocation.recordProtection(scope);
+			return await origListRoots?.(query);
+		};
+		const looksBefore = fake.looks.length;
+		const bypassParams = Object.assign({ mode: "semantic" as const }, { stateId: s1.stateId });
+		await assert.rejects(fake.call(fake.bridge.executeObserve, bypassParams), StateRevokedError);
+		assert.equal(fake.looks.length, looksBefore);
+	});
+
+	test("wait_for and act_ui reject clean follow-up looks when an external global revocation lands before recordLook", async () => {
+		const { fake } = await setupApp();
+		fake.tree = [wireButton("b", "Save")];
+		const saveSpy = vi.spyOn(SavedStates.prototype, "saveDesktop");
+		onTestFinished(() => saveSpy.mockRestore());
+
+		const original = currentPlatformBackend.observe;
+		const revokeDuringNextObserve = (onRevoked?: () => void) => {
+			const spy = vi.spyOn(currentPlatformBackend, "observe").mockImplementationOnce(async (request, opts) => {
+				const result = await original(request, opts);
+				revocation.recordProtection(desktopScopeKey({ pid: 0 }));
+				onRevoked?.();
+				return result;
+			});
+			onTestFinished(() => spy.mockRestore());
+		};
+
+		const s1 = await fake.observe();
+		const filesBeforeWait = outlineEntries();
+		saveSpy.mockClear();
+		revokeDuringNextObserve();
+		await assert.rejects(
+			fake.call(fake.bridge.executeWaitFor, { stateId: s1.stateId, text: "Save", until: "present" }),
+			StateRevokedError,
+		);
+		assert.equal(fake.bridge.testing.savedState(s1.stateId), undefined);
+		assert.equal(saveSpy.mock.calls.length, 0);
+		assert.deepEqual(outlineEntries(), filesBeforeWait);
+
+		const s2 = await fake.observe();
+		const filesBeforeAct = outlineEntries();
+		saveSpy.mockClear();
+		let listRootsAfterRevoke = 0;
+		let revoked = false;
+		const origListRoots = fake.listRootsHook;
+		fake.listRootsHook = async (query) => {
+			if (revoked) listRootsAfterRevoke += 1;
+			return await origListRoots?.(query);
+		};
+		revokeDuringNextObserve(() => {
+			revoked = true;
+		});
+		await assert.rejects(
+			fake.call(fake.bridge.executeAct, {
+				stateId: s2.stateId,
+				actions: [{ action: "press", ref: "@e2" }],
+				expect: { text: "Save" },
+			}),
+			StateRevokedError,
+		);
+		assert.equal(fake.bridge.testing.savedState(s2.stateId), undefined);
+		assert.equal(saveSpy.mock.calls.length, 0);
+		assert.deepEqual(outlineEntries(), filesBeforeAct);
+		assert.equal(listRootsAfterRevoke, 0, "StateRevokedError skips fallback listRoots probes");
 	});
 
 	test("find_roots oversized output uses unscoped provenance and invalid-PID protection revokes globally", async () => {

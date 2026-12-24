@@ -338,8 +338,9 @@ the observation epoch advances. Desktop ref movement is unchanged.
 Desktop observation, query, action, and continuation paths enforce an in-process retained-state
 revocation core (`src/revocation.ts`) at a single synchronous delivery boundary after all awaits:
 
-- Live desktop looks are ordered on `desktop-pid:<pid>` by `ResourceScheduler`, and protection is
-  recorded immediately on receipt (before target-drift, abort, staleness, or graft refusals run).
+- Live desktop looks are ordered on `desktop-pid:<pid>` (or `"global"` when a target lacks a valid
+  positive integer PID) by `ResourceScheduler`, and protection is recorded immediately on receipt
+  (before target-drift, abort, staleness, or graft refusals run).
   A protected look includes any node matching `isProtectedNode` (macOS secure fields, Linux
   `password text`/`unknown`, Windows `isPassword` from protocol `7`, missing/blank roles, or
   `[protected]` markers), a withheld visual reason (`protected_ax_identity_changed` or

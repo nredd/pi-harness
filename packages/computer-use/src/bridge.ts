@@ -127,8 +127,8 @@ import {
 	type DeliveryProvenance,
 	deriveOutputProvenance,
 	desktopScopeKey,
+	isWithheldVisualReason,
 	PROTECTED_GRAFT_REFUSED_MESSAGE,
-	type RecordedLook,
 	revocation,
 	StateRevokedError,
 } from "./revocation.ts";
@@ -703,7 +703,7 @@ function imageFallbackReason(
 	imageMode: ImageMode,
 ): { reason: NonNullable<ComputerUseDetails["imageReason"]>; message: string } | undefined {
 	const withheld = result.look.window.metadata?.visualWithheldReason;
-	if (withheld === "protected_ax_identity_changed" || withheld === "protected_ax_unconfirmed") {
+	if (isWithheldVisualReason(withheld)) {
 		return { reason: withheld, message: `Visual output withheld (${withheld}).` };
 	}
 	if (imageMode === "never") return undefined;
@@ -1350,17 +1350,6 @@ async function fetchLook(target: ResolvedTarget, options: LookOptions, signal?: 
 	);
 }
 
-async function performLook(
-	target: ResolvedTarget,
-	options: LookOptions,
-	signal?: AbortSignal,
-): Promise<{ look: LookResponse; recorded: RecordedLook }> {
-	const look = await fetchLook(target, options, signal);
-	// Record protection before any later drift, abort, staleness, or graft rejection runs.
-	const recorded = revocation.recordLook(desktopScopeKey(target), look);
-	return { look, recorded };
-}
-
 function noteWindowForTarget(target: ResolvedTarget | CurrentTarget, look?: LookResponse) {
 	return {
 		windowRef: target.windowRef,
@@ -1388,7 +1377,13 @@ async function captureCurrentTarget(
 	const baseOutline = state.currentOutline;
 	const baseTarget = state.currentTarget;
 	const target = await ensureTargetWindowId(resolved, signal);
-	const { look, recorded } = await performLook(target, { maxDimension, readText, includeImage }, signal);
+	const look = await fetchLook(target, { maxDimension, readText, includeImage }, signal);
+	// Capture whether the base state was already revoked before this look arrived (e.g. an external
+	// `"global"` revocation). Still record protection first so a protected look advances the watermark
+	// before failing closed on the revoked base state.
+	const baseRevoked = state.provenance !== undefined && !revocation.isAllowed(state.provenance);
+	const recorded = revocation.recordLook(desktopScopeKey(target), look);
+	if (baseRevoked) throw new StateRevokedError();
 	const outline = stabilizeRefs(
 		baseTarget && sameRootIdentity(baseTarget, target) ? baseOutline : undefined,
 		look.parsedOutline!,
@@ -2466,8 +2461,15 @@ async function performObserve(
 		? await resolveTargetByWindowSelector(selection.root, signal)
 		: await resolveTargetForObserve(signal);
 	// Bind target provenance before entering the scheduler so fetchLook/stabilizeRefs/setCurrentTarget
-	// errors cannot fall back to unscoped provenance or escape mid-flight revocation.
-	state.delivery!.provenances = [revocation.currentDesktopProvenance(requestedTarget)];
+	// errors cannot fall back to unscoped provenance or escape mid-flight revocation. Keep any
+	// pre-existing `stateId` provenance from direct schema-bypassing callers until a fresh look lands.
+	const targetProvenance = revocation.currentDesktopProvenance(requestedTarget);
+	if (state.delivery!.provenances.length === 0) {
+		state.delivery!.provenances = [targetProvenance];
+	} else {
+		revocation.assertAllAllowed(state.delivery!.provenances);
+		state.delivery!.provenances.push(targetProvenance);
+	}
 	const imageMode = normalizeImageMode(image);
 	const resourceKey = desktopResourceKey(requestedTarget);
 	const scheduled = await resourceScheduler.read(resourceKey, async (epoch) => {
@@ -2693,8 +2695,10 @@ async function performExpandUi(
 					},
 					signal,
 				);
-				// Capture staleness before recording protection so a protected scoped reply rejected as stale
-				// still revokes unsafe peer states and derived `@o` pages before raising the stale refusal.
+				// Capture staleness before recording protection so a non-stale protected scoped reply still
+				// refuses with `protected_graft_refused` instead of `StateRevokedError`. When the reply is
+				// protected and stale/aborted, `recordLook` still revokes first, then `throw staleAfter`
+				// is converted to `StateRevokedError` by `finalizeError`.
 				const staleAfter = expandGraftStaleReason(stateId, initialLookId, expectedEpoch, baseProvenance, signal);
 				const recorded = revocation.recordLook(desktopScopeKey(currentTarget), rawScoped);
 				if (staleAfter) throw staleAfter;
@@ -3502,6 +3506,10 @@ async function performDesktopTransaction(
 				if (modalNote && first?.type === "text") first.text = `${first.text}\n${modalNote}`;
 				return built;
 			} catch (error) {
+				if (error instanceof StateRevokedError) {
+					clearDesktopOperationState(state);
+					throw error;
+				}
 				if (signal?.aborted) {
 					clearDesktopOperationState(state);
 					// The abort ends only the follow-up observation: a stopped transaction keeps its trace and stop text.
