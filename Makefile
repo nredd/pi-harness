@@ -40,7 +40,7 @@ contract:
 	@test -f "$(TARBALL)" || { echo "Supply TARBALL with the path to the packed workspace"; exit 1; }
 	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; cd "$$tmp"; \
 	printf '%s\n' '{"private":true,"type":"module"}' > package.json; \
-	npm install --prefer-offline --ignore-scripts --no-fund --no-audit "$(abspath $(TARBALL))" $(PEERS); \
+	npm install --ignore-scripts --no-fund --no-audit "$(abspath $(TARBALL))" $(PEERS); \
 	export HOME="$$tmp" PI_CODING_AGENT_DIR="$$tmp/agent"; \
 	$(CONSUME)
 
