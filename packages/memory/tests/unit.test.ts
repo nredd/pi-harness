@@ -754,7 +754,6 @@ describe("memory_write tool", () => {
 		expect(content).toContain("User likes cats");
 		expect(content).toContain("<!-- ");
 		expect(result.content[0].text).toContain("Appended to MEMORY.md");
-		expect(result.content[0].text).toContain("MEMORY.md was empty");
 		expect(result.details.target).toBe("long_term");
 		expect(result.details.mode).toBe("append");
 	});
@@ -772,8 +771,7 @@ describe("memory_write tool", () => {
 		const content = fs.readFileSync(path.join(tmpDir, "MEMORY.md"), "utf-8");
 		expect(content).toContain("Existing content");
 		expect(content).toContain("New fact");
-		expect(result.content[0].text).toContain("Existing MEMORY.md preview");
-		expect(result.content[0].text).toContain("Existing content");
+		expect(result.content[0].text).toBe("Appended to MEMORY.md");
 	});
 
 	test("overwrites MEMORY.md", async () => {

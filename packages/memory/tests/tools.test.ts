@@ -200,6 +200,62 @@ describe("memory_write", () => {
 		expect(fs.readFileSync(path.join(memory.dir, "MEMORY.md"), "utf-8")).toMatch(/^kept\n\n<!-- .* -->\nadded$/);
 	});
 
+	test.for([
+		["daily", "Appended to daily log: "],
+		["long_term", "Appended to MEMORY.md"],
+	])("does not echo earlier notes back from a %s append", async ([target, confirmation]) => {
+		await runTool(tools, "memory_write", { target, content: "first-note" });
+		const { text, result } = await runTool(tools, "memory_write", { target, content: "second-note" });
+		expect(text.startsWith(confirmation as string)).toBe(true);
+		expect(JSON.stringify(result)).not.toContain("first-note");
+	});
+
+	const overwrite = (content: string) =>
+		runTool(tools, "memory_write", { target: "long_term", mode: "overwrite", content });
+	const memoryFile = () => fs.readFileSync(path.join(memory.dir, "MEMORY.md"), "utf-8");
+	const recoveries = () => fs.readdirSync(path.join(memory.dir, "recovery"));
+
+	test("keeps overwritten entries recoverable without echoing them", async () => {
+		await runTool(tools, "memory_write", { target: "long_term", content: "first-note" });
+		await runTool(tools, "memory_write", { target: "long_term", content: "second-note" });
+		const { text, result } = await overwrite("replacement");
+		expect(text).toMatch(/^Overwrote MEMORY\.md\. Replaced 2 entries\. Recovery ID: /);
+		expect(JSON.stringify(result)).not.toMatch(/first-note|second-note/);
+		expect(memoryFile()).not.toContain("first-note");
+
+		await runTool(tools, "memory_restore", { recoveryId: result.details.recoveryId });
+		for (const kept of ["replacement", "first-note", "second-note"]) expect(memoryFile()).toContain(kept);
+	});
+
+	test("counts one replaced entry and lets consolidation reuse its text", async () => {
+		// Long enough for the tombstone collision check, which skips short text.
+		const note = "Prefer the first layout for release notes";
+		await runTool(tools, "memory_write", { target: "long_term", content: note });
+		expect((await overwrite("replacement")).text).toContain("Replaced 1 entry.");
+		const listed = await runTool(tools, "memory_read", { target: "long_term", includeIds: true });
+		const [, entryId] = /\[entryId: ([0-9a-f-]+)/.exec(listed.text) as RegExpExecArray;
+		const merged = await runTool(tools, "memory_consolidate", {
+			supersededEntryIds: [entryId],
+			mergedEntries: [note],
+		});
+		expect(merged.text).toContain("Consolidated 1 entry");
+	});
+
+	test("saves no recovery record when there is nothing to replace", async () => {
+		const { text, result } = await overwrite("fresh");
+		expect(text).toBe("Overwrote MEMORY.md.");
+		expect(result.details).not.toHaveProperty("recoveryId");
+		expect(recoveries()).toEqual([]);
+	});
+
+	test.skipIf(process.getuid?.() === 0)("leaves MEMORY.md alone when the recovery record cannot be saved", async () => {
+		await runTool(tools, "memory_write", { target: "long_term", content: "first-note" });
+		const denied = withDenied(path.join(memory.dir, "recovery"), () => overwrite("replacement"));
+		await expect(denied).rejects.toThrow(/EACCES|EPERM/);
+		expect(memoryFile()).toContain("first-note");
+		expect(memoryFile()).not.toContain("replacement");
+	});
+
 	test("schedules a qmd update when qmd is available", async () => {
 		_setQmdAvailable(true);
 		stubQmd();
