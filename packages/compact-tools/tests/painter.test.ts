@@ -18,7 +18,7 @@ import {
 	type ToolDefinition,
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
-import { type Component, Text, type TUI, visibleWidth } from "@earendil-works/pi-tui";
+import { type Component, stripTerminalSequences, Text, type TUI, visibleWidth } from "@earendil-works/pi-tui";
 import { createHarness } from "@nredd/pi-test-lib/harness";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,12 +44,7 @@ afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-const plain = (lines: readonly string[]) =>
-	lines
-		.join("\n")
-		// biome-ignore lint/suspicious/noControlCharactersInRegex: strip terminal codes.
-		.replace(/\x1b\][^\x1b\x07]*(\x07|\x1b\\)|\x1b\[[0-9;]*m/g, "")
-		.replace(/ +$/gm, "");
+const plain = (lines: readonly string[]) => stripTerminalSequences(lines.join("\n")).replace(/ +$/gm, "");
 
 const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: {} };
 const assistant = (content: unknown[], extra: object = {}) =>
@@ -405,7 +400,7 @@ describe("failures", () => {
 		expect(plain(painter.render(WIDTH))).toContain("mended");
 	});
 
-	it("keeps a literal row for an appended delta and caps its length", async () => {
+	it("caps a literal row and keeps control characters out of it", async () => {
 		const { definitions, open, start, emit } = await scene();
 		let renders = 0;
 		definitions.frail = {
@@ -422,9 +417,12 @@ describe("failures", () => {
 		const painter = open();
 		start(call("1", "frail"));
 		expect(plain(painter.render(WIDTH))).toContain("frail {}");
+		painter.render(WIDTH);
+		expect(renders).toBe(1);
 		emit({ type: "tool_execution_update", toolCallId: "1", partialResult: output(`more\x07 ${"w".repeat(20_000)}`) });
 		const shown = painter.render(WIDTH);
-		expect(renders).toBe(1);
+		// Changed content is tried once more.
+		expect(renders).toBe(2);
 		expect(plain(shown)).toContain("more");
 		expect(plain(shown)).toContain("wwww");
 		expect(shown.length).toBeLessThan(200);
@@ -539,6 +537,107 @@ describe("every row type", () => {
 		const shown = plain(painter.render(WIDTH));
 		expect(shown.indexOf("kept")).toBeLessThan(shown.indexOf("[compaction]"));
 		expect(shown.indexOf("[compaction]")).toBeLessThan(shown.indexOf("later"));
+	});
+});
+
+describe("turn outcomes, grouping loss and echoes", () => {
+	it("leaves an earlier turn's unresolved call alone when a new turn fails", async () => {
+		// Seen by a painter from before the new run, and one opened after it started.
+		for (const opened of ["before", "after"]) {
+			const { save, state, open, emit, start, end } = await scene();
+			save(assistant([call("old", "read", { path: "old.txt" })]));
+			if (opened === "after") save({ role: "user", content: "again", timestamp: 3 });
+			const painter = open();
+			const before = painter.render(WIDTH);
+			if (opened === "before") emit({ type: "agent_start" });
+			const failed = assistant([], { stopReason: "error", errorMessage: "new failure" });
+			state.streamingMessage = undefined;
+			emit({ type: "message_start", message: failed });
+			emit({ type: "message_end", message: failed });
+			const after = painter.render(WIDTH);
+			expect(after.slice(0, before.length)).toEqual(before);
+			expect(plain(after).match(/new failure/g)).toHaveLength(1);
+			// A reused ID gets a row of its own.
+			start(call("old", "read", { path: "new.txt" }));
+			end("old", "fresh");
+			expect(plain(painter.render(WIDTH))).toContain("read new.txt");
+		}
+	});
+
+	it("keeps only the current turn open when attaching", async () => {
+		const reused = assistant([call("x", "read", { path: "new.txt" })]);
+		for (const follows of ["a streaming message", "a user message"]) {
+			const { save, state, open, emit } = await scene();
+			save(assistant([call("x", "read", { path: "old.txt" })]));
+			if (follows === "a user message") save({ role: "user", content: "again", timestamp: 3 });
+			else state.streamingMessage = reused;
+			const painter = open();
+			emit({ type: "message_update", message: reused });
+			const shown = plain(painter.render(WIDTH));
+			expect(shown).toContain("read old.txt");
+			expect(shown).toContain("read new.txt");
+		}
+	});
+
+	it("fails announced and running calls when a run fails with an empty message", async () => {
+		const { open, emit } = await scene();
+		const painter = open();
+		vi.useFakeTimers();
+		emit({ type: "agent_start" });
+		const announced = assistant([call("1", "bash", { command: "announced" })]);
+		emit({ type: "message_update", message: announced });
+		emit({ type: "tool_execution_start", toolCallId: "1", toolName: "bash", args: { command: "announced" } });
+		emit({ type: "tool_execution_update", toolCallId: "1", partialResult: output("tick") });
+		painter.render(WIDTH);
+		const failed = assistant([{ type: "text", text: "" }], { stopReason: "error", errorMessage: "stream broke" });
+		emit({ type: "message_start", message: failed });
+		emit({ type: "message_end", message: failed });
+		emit({ type: "agent_end", messages: [], willRetry: false });
+		expect(plain(painter.render(WIDTH))).toContain("stream broke");
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("drops grouping without losing unsaved results, order or lines", async () => {
+		const { providers, sessionManager, open, start, emit, end } = await scene();
+		let fail = false;
+		const stub = provider({
+			hiddenThinkingLabel: "Grouped thought",
+			observe: () => {
+				if (fail) throwing();
+			},
+		});
+		providers.push(stub.answer);
+		const kept = sessionManager.appendMessage({ role: "user", content: "kept words", timestamp: 1 });
+		const painter = open();
+		sessionManager.appendCompaction("the summary", kept, 10);
+		emit({ type: "compaction_end", reason: "manual", result: { summary: "s" }, aborted: false, willRetry: false });
+		emit({ type: "auto_retry_end", success: false, attempt: 1, finalError: "a line" });
+		start(call("1", "bash", { command: "echo" }), call("2", "bash", { command: "sleep 9" }));
+		end("1", "first result");
+		emit({ type: "tool_execution_update", toolCallId: "2", partialResult: output("second partial") });
+		// A call still streaming has not started and has no result.
+		emit({ type: "message_update", message: assistant([call("3", "bash", { command: "streaming still" })]) });
+		fail = true;
+		emit({ type: "queue_update" });
+		const shown = plain(painter.render(WIDTH));
+		for (const text of ["first result", "second partial", "streaming still", "a line", "Grouped rows are off"]) {
+			expect(shown).toContain(text);
+		}
+		expect(shown.indexOf("kept words")).toBeLessThan(shown.indexOf("[compaction]"));
+		expect(shown).not.toContain("GROUPED");
+	});
+
+	it("skips only the saved message's own echo", async () => {
+		const { sessionManager, open, emit } = await scene();
+		sessionManager.appendCustomMessageEntry("n", "twice", true);
+		const painter = open();
+		const echo = { role: "custom", customType: "n", content: "twice", display: true };
+		emit({ type: "message_start", message: echo });
+		emit({ type: "message_end", message: echo });
+		const next = { ...echo };
+		emit({ type: "message_start", message: next });
+		emit({ type: "message_end", message: next });
+		expect(plain(painter.render(WIDTH)).match(/twice/g)).toHaveLength(2);
 	});
 });
 

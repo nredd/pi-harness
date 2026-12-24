@@ -62,20 +62,20 @@ Built-in one-line English summarizers cover stock tools (`read`, `write`, `edit`
 `openTranscript({ session, tui, host })` from `@nredd/pi-compact-tools/transcript` returns a component that draws another session, such as a subagent's, with Pi's own row components. `session` is that session, `tui` the terminal that shows it and `host` the `pi` of the showing session. It replays the saved entries and the turn in progress, then follows the session's events. It owns row order, spacing, expansion (`toggleExpanded`) and row cleanup; call `dispose` when the view closes. Scrolling and the frame around it are the caller's.
 
 - Settings (`outputPad`, `hideThinkingBlock`, `terminal.imageWidthCells`, `markdown.codeBlockIndent`) come from `host.getSettings()`. Theme comes from Pi
-- Tool, message and entry renderers come from the drawn session. A tool's missing renderers are filled from the built-in of the same name, and the compact-tools layer is taken off, so without a grouping answer the rows are Pi's whatever that session loads
+- Tool, message and entry renderers come from the drawn session. A tool's missing renderers are filled from the built-in of the same name, and the compact-tools layer is taken off, so without a grouping answer that session's compact-tools changes nothing
 - On `pi.events` the painter emits `pi-harness:transcript-rows:v1:query`; the first complete `TranscriptRows` answer groups its rows. This release has the painter's side only
-- An expanded tool result draws at most 16,000 characters
-- A failure never reaches the caller. If a tool row throws while grouping is on, grouping is dropped, the rows are rebuilt as Pi's and one error line says so. Any other row that throws shows its literal text until that text is replaced
+- An expanded tool result is cut to 16,000 characters before its renderer sees it
+- A failure never reaches the caller. If a tool row throws while grouping is on, grouping is dropped, the rows are rebuilt as Pi's and one error line says so. Any other row that throws shows its literal text until that text changes
 
 Known differences from the main transcript:
 
 - Mermaid diagrams show as source
-- Pi's cache-miss, reasoning-drop and compaction-cost notices are absent
+- Pi's cache-miss, cache-warming, reasoning-drop and compaction-cost notices are absent
 - An errored turn has no `/bug` hint line
 - Images show their text fallback
-- Output that Pi draws itself, such as a `!` command, and a diff that a renderer draws from `details` are not capped
+- Output that Pi draws itself, such as a `!` command, and a diff that a renderer draws from `details` are not capped. Nor is a result whose renderer throws, which Pi then draws in full, or that of a tool the session no longer knows
 - A transcript opened after a compaction puts the summary first, as the main one does after `/reload`
-- A shell command you run in that session appears when the transcript is next rebuilt: Pi sends no event for it
+- A shell command you run in that session, and the branch summary left by moving in its tree, appear when the transcript is next rebuilt: Pi sends no session event for them
 - Partial output produced before the transcript was opened is missing until the next update
 - Thinking summaries follow the drawn session's extensions and settings
 
