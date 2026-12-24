@@ -5,6 +5,7 @@ import {
 	EMPTY_COMPONENT,
 	failedPlanTone,
 	isQuietPlanRow,
+	planResultLine,
 	planRowHeader,
 	planRowState,
 	planToolRow,
@@ -235,7 +236,7 @@ export function renderPlanModeCompletion(
 				.find((text) => text.trim()) ?? "plan");
 	const failed = failedPlanTone(false, Boolean(state?.exportSnapshot), context);
 	return planToolRow(
-		singleLineComponent(() => (failed && theme ? theme.fg("error", line) : line)),
+		singleLineComponent(() => planResultLine(line, theme, failed)),
 		{
 			expanded: false,
 			exportSnapshot: Boolean(state?.exportSnapshot),

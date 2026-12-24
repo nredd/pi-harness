@@ -33,7 +33,7 @@ import {
 	Spacer,
 	Text,
 } from "@earendil-works/pi-tui";
-import { indentedRow, isExportCall } from "@nredd/pi-compact-tools/row";
+import { failureMark, indentedRow, isExportCall } from "@nredd/pi-compact-tools/row";
 import { nanoid } from "nanoid";
 import { Type } from "typebox";
 import { hasAgentBadge, renderAgentName } from "./agent-color.ts";
@@ -3176,7 +3176,7 @@ Terse command-style prompts produce shallow, generic work.
 								: context.expanded
 									? "▾"
 									: collapsed && context.isError
-										? theme.fg("error", "✗")
+										? failureMark(theme)
 										: "▸",
 							target: name + (quiet && identity ? muted(identity) : identity),
 							description: desc ? muted(desc) : "",

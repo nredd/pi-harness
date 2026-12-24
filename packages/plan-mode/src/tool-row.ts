@@ -1,6 +1,6 @@
 import type { Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Box, type Component } from "@earendil-works/pi-tui";
-import { clipRow, indentedRow, type RowTone, rowBullet } from "@nredd/pi-compact-tools/row";
+import { clipRow, failureMark, indentedRow, type RowTone, rowBullet } from "@nredd/pi-compact-tools/row";
 
 /** Render context Pi hands to a tool's `renderCall` and `renderResult`. */
 export type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
@@ -18,6 +18,11 @@ export function failedPlanTone(expanded: boolean, exportSnapshot: boolean, conte
 	return context?.isError && !expanded && !exportSnapshot ? ("failed" as const) : undefined;
 }
 
+/** A one-line result drawn without its call header: marked and in the error color when it failed. */
+export function planResultLine(line: string, theme?: Theme, failed?: "failed"): string {
+	return failed && theme ? `${failureMark(theme)} ${theme.fg("error", line)}` : line;
+}
+
 /**
  * Horizontal-only shell for a Plan tool row (`Box(outputPad, 0)`). A collapsed row is indented
  * and unpainted, failed or not; an expanded card is tinted by its state. An export snapshot is neither.
@@ -28,11 +33,11 @@ export function planToolRow(
 	theme?: Theme,
 	context?: ToolRenderContext,
 ): Component {
-	const live = theme !== undefined && context !== undefined && !options.exportSnapshot;
-	const tinted = live && options.expanded;
+	const inTranscript = theme !== undefined && context !== undefined && !options.exportSnapshot;
+	const tinted = inTranscript && options.expanded;
 	const token = context?.isPartial ? "toolPendingBg" : context?.isError ? "toolErrorBg" : "toolSuccessBg";
 	const box = new Box(context?.outputPad ?? 0, 0, tinted ? (text) => theme.bg(token, text) : undefined);
-	box.addChild(live && !options.expanded ? indentedRow(child) : child);
+	box.addChild(inTranscript && !options.expanded ? indentedRow(child) : child);
 	return box;
 }
 
@@ -71,7 +76,7 @@ export function planRowHeader(label: string, detail: string, expanded: boolean, 
 		return `${bullet} ${theme.fg("muted", `${label} \u00b7 `)}${theme.fg(tone === "idle" ? "muted" : "accent", detail)}`;
 	}
 	const failed = tone === "failed";
-	const arrow = failed ? theme.fg("error", "\u2717") : expanded ? theme.fg("accent", glyph) : theme.fg("dim", glyph);
+	const arrow = failed ? failureMark(theme) : expanded ? theme.fg("accent", glyph) : theme.fg("dim", glyph);
 	const title = theme.fg("toolTitle", theme.bold(label));
 	if (!detail) return `${arrow} ${title}`;
 	return `${arrow} ${title}${theme.fg("muted", " \u00b7 ")}${theme.fg(failed ? "error" : "toolOutput", detail)}`;

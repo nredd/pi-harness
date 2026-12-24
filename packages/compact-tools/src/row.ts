@@ -25,6 +25,11 @@ export interface RowInk {
 	fg(color: "muted" | "success" | "error" | "dim", text: string): string;
 }
 
+/** The mark of a failed row that keeps its own wording, so the failure reads without color. */
+export function failureMark(theme: RowInk): string {
+	return theme.fg("error", "\u2717");
+}
+
 /** The status bullet that leads a quiet row. It is the only colored cell of one. */
 export function rowBullet(theme: RowInk, tone: RowTone): string {
 	if (tone === "live") return theme.fg("muted", "○");

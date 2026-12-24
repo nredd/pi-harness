@@ -113,7 +113,7 @@ test("a failed question result drawn without its call is error text, or plain wi
 	const alone = (theme?: Theme) =>
 		renderPlanModeQuestion(result, { expanded: false }, theme, makeContext({ outputPad: 1, isError: true }));
 	const tagged = { ...makeTheme(), fg: (token: string, text: string) => `<${token}>${text}</>` } as unknown as Theme;
-	assert.match(alone(tagged).render(40)[0] ?? "", /^ {3}<error>not in Plan mode<\/> +$/u);
+	assert.match(alone(tagged).render(80)[0] ?? "", /^ {3}<error>\u2717<\/> <error>not in Plan mode<\/> +$/u);
 	assert.equal(alone().render(40)[0]?.trimEnd(), " not in Plan mode");
 });
 
@@ -228,7 +228,7 @@ test("collapsed plan and question rows are quiet lines with the indent of tool a
 		theme,
 		makeContext({ isError: true }),
 	);
-	assert.equal(show(aloneFailed.render(40)[0], 40), "  <error>not in Plan mode</>");
+	assert.equal(show(aloneFailed.render(40)[0], 40), "  <error>\u2717</> <error>not in Plan mode</>");
 });
 
 test("completion normalization rejects malformed, empty, and oversized plans", () => {

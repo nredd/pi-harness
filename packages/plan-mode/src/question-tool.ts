@@ -7,6 +7,7 @@ import {
 	EMPTY_COMPONENT,
 	failedPlanTone,
 	isQuietPlanRow,
+	planResultLine,
 	planRowHeader,
 	planRowState,
 	planToolRow,
@@ -459,7 +460,7 @@ export function renderPlanModeQuestion(
 	const failed = failedPlanTone(expanded, Boolean(state?.exportSnapshot), context);
 	const body: Component = expanded
 		? new Text(text, 0, 0)
-		: singleLineComponent(() => (failed && theme ? theme.fg("error", text) : text));
+		: singleLineComponent(() => planResultLine(text, theme, failed));
 	return planToolRow(
 		body,
 		{

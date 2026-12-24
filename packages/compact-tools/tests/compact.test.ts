@@ -1251,6 +1251,16 @@ test("a collapsed failed call has no background through its clipped rows, and re
 	initTheme("dark", false);
 });
 
+test("the indent of a failed row does not cost it its stats", () => {
+	const bash = resolveTool("bash", () => createBashToolDefinition(cwd));
+	const output = { content: [{ type: "text", text: "boom\n\nCommand exited with code 1" }], details: {} };
+	for (const width of [52, 53]) {
+		resetGrouping();
+		const rows = renderWith("bash", { command: "false" }, output, { definition: bash, error: true, width });
+		assert.match(stripTerminalSequences(rows[1] ?? ""), /^ {3}✗ bash false · exit 1/, `${width}`);
+	}
+});
+
 /** The background of every column of each row, as a terminal paints it. */
 async function backgrounds(lines: readonly string[], width: number) {
 	return (await paintRows(lines, width)).map((cells) => cells.map((cell) => cell.background));

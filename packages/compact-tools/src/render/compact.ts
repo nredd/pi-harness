@@ -167,7 +167,7 @@ function collapsedRowLines(
 	// A compact failure keeps its own title and preview, at the indent of the quiet rows around it.
 	const indent = isError && policy.density === "compact" ? rowIndent(width) : "";
 	return [
-		indent + renderTitleLine(theme, summary, width - indent.length, false, isError),
+		indent + renderTitleLine(theme, summary, width - indent.length, false, isError, width),
 		...previewRows(theme, summary, width, policy, isError, `${indent}  `),
 	];
 }
