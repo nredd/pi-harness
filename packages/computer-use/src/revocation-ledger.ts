@@ -3,6 +3,7 @@ import {
 	closeSync,
 	type Dirent,
 	fsyncSync,
+	linkSync,
 	lstatSync,
 	mkdirSync,
 	openSync,
@@ -108,6 +109,7 @@ const debugLog = debuglog("pi-computer-use");
 const DESKTOP_SCOPE_RE = /^desktop-pid:([1-9]\d*)$/;
 const CANONICAL_HWND_ID_RE = /^hwnd:([1-9]\d*)$/;
 const LOCK_TIMEOUT_MS = 5_000;
+const STALE_LOCK_MS = 60_000;
 const LOCK_RETRY_MIN_MS = 2;
 const LOCK_RETRY_MAX_MS = 20;
 const LEDGER_KEYS = new Set([
@@ -619,23 +621,62 @@ function parseLockOwner(text: string): LockOwner | undefined {
 	return { pid: parsed.pid, hostHash: parsed.hostHash, token: parsed.token, createdAt: parsed.createdAt };
 }
 
-function tryReclaimDeadLock(rootDir: string, lockPath: string): void {
-	const recoverPath = recoverLockPath(rootDir);
-	let recoverFd: number;
+function tryCreateOwnerLockFile(rootDir: string, targetPath: string, ownerPayload: string): boolean {
+	const tmp = path.join(rootDir, `.${path.basename(targetPath)}.${process.pid}.${randomUUID()}.tmp`);
+	let fd: number | undefined;
 	try {
-		recoverFd = openSync(recoverPath, "wx", 0o600);
+		fd = openSync(tmp, "wx", 0o600);
+		writeFileSync(fd, ownerPayload, "utf8");
+		fsyncSync(fd);
+		const toClose = fd;
+		fd = undefined;
+		closeSync(toClose);
+		linkSync(tmp, targetPath);
+		return true;
+	} catch (error) {
+		if (errnoCode(error) === "EEXIST") return false;
+		throw error;
+	} finally {
+		if (fd !== undefined) closeQuietly(fd, tmp);
+		removeQuietly(tmp);
+	}
+}
+
+function isOwnLockReclaimable(filePath: string): boolean {
+	let stats: Stats;
+	try {
+		stats = lstatSync(filePath);
 	} catch {
-		return;
+		return false;
+	}
+	if (!stats.isFile()) return false;
+	const raw = readRegularFileUtf8(filePath);
+	if (raw.status !== "ok") return false;
+	const owner = parseLockOwner(raw.text);
+	if (!owner || owner.hostHash !== HOST_HASH) return false;
+	return !isProcessAlive(owner.pid) || Date.now() - stats.mtimeMs >= STALE_LOCK_MS;
+}
+
+function releaseOwnedLock(filePath: string, token: string): void {
+	const current = readRegularFileUtf8(filePath);
+	if (current.status === "ok" && parseLockOwner(current.text)?.token === token) {
+		removeQuietly(filePath);
+	}
+}
+
+function tryReclaimDeadLock(rootDir: string, lockPath: string, ownerPayload: string, token: string): void {
+	const recoverPath = recoverLockPath(rootDir);
+	let acquired = tryCreateOwnerLockFile(rootDir, recoverPath, ownerPayload);
+	if (!acquired) {
+		if (!isOwnLockReclaimable(recoverPath)) return;
+		removeQuietly(recoverPath);
+		acquired = tryCreateOwnerLockFile(rootDir, recoverPath, ownerPayload);
+		if (!acquired) return;
 	}
 	try {
-		const raw = readRegularFileUtf8(lockPath);
-		if (raw.status !== "ok") return;
-		const owner = parseLockOwner(raw.text);
-		if (!owner || owner.hostHash !== HOST_HASH || isProcessAlive(owner.pid)) return;
-		removeQuietly(lockPath);
+		if (isOwnLockReclaimable(lockPath)) removeQuietly(lockPath);
 	} finally {
-		closeQuietly(recoverFd, recoverPath);
-		removeQuietly(recoverPath);
+		releaseOwnedLock(recoverPath, token);
 	}
 }
 
@@ -649,39 +690,21 @@ export function withSharedStoreLock<T>(rootDir: string, work: () => T): T {
 	let delayMs = LOCK_RETRY_MIN_MS;
 	let acquired = false;
 	while (!acquired) {
-		let fd: number | undefined;
-		let lockCreated = false;
-		try {
-			fd = openSync(lockPath, "wx", 0o600);
-			lockCreated = true;
-			writeFileSync(fd, ownerPayload, "utf8");
-			fsyncSync(fd);
-			const toClose = fd;
-			fd = undefined;
-			closeSync(toClose);
+		if (tryCreateOwnerLockFile(rootDir, lockPath, ownerPayload)) {
 			acquired = true;
-		} catch (error) {
-			if (fd !== undefined) closeQuietly(fd, lockPath);
-			if (lockCreated) {
-				removeQuietly(lockPath);
-				throw error;
-			}
-			if (errnoCode(error) !== "EEXIST") throw error;
-			tryReclaimDeadLock(rootDir, lockPath);
-			if (Date.now() >= deadline) {
-				throw new Error(`Timed out acquiring shared store lock '${lockPath}'.`);
-			}
-			sleepSync(delayMs);
-			delayMs = Math.min(LOCK_RETRY_MAX_MS, delayMs * 2);
+			break;
 		}
+		tryReclaimDeadLock(rootDir, lockPath, ownerPayload, token);
+		if (Date.now() >= deadline) {
+			throw new Error(`Timed out acquiring shared store lock '${lockPath}'.`);
+		}
+		sleepSync(delayMs);
+		delayMs = Math.min(LOCK_RETRY_MAX_MS, delayMs * 2);
 	}
 	try {
 		return work();
 	} finally {
-		const current = readRegularFileUtf8(lockPath);
-		if (current.status === "ok" && parseLockOwner(current.text)?.token === token) {
-			removeQuietly(lockPath);
-		}
+		releaseOwnedLock(lockPath, token);
 	}
 }
 

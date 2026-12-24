@@ -1177,7 +1177,6 @@ describe("snapshots", () => {
 					children: [
 						{ nodeType: 1, localName: "iframe", contentDocument: { nodeType: 9, children: [otp, cardMonth] } },
 						{ nodeType: 1, localName: "div", attributes: [123, "bad"] },
-						null,
 					],
 				},
 			],
@@ -1343,15 +1342,59 @@ describe("snapshots", () => {
 			() => ({ root: { nodeType: 9, childNodeCount: -1, children: [] } }),
 			() => ({ root: { nodeType: 9, childNodeCount: 2, children: [{ nodeType: 1, localName: "div", children: [] }] } }),
 			() => ({ root: { nodeType: 9, children: [{ nodeType: 1, localName: "div", shadowRoots: "bad" }] } }),
+			() => ({ root: { nodeType: 9, children: [{ nodeType: 1, localName: "div", attributes: "bad" }] } }),
+			() => ({ root: { nodeType: 9, children: [{ nodeType: 1, localName: "iframe" }] } }),
+			() => ({
+				root: { nodeType: 9, children: [{ nodeType: 1, localName: "iframe", contentDocument: { nodeType: 1 } }] },
+			}),
+			() => ({ root: { nodeType: 9, children: [{ nodeType: 1, localName: "template", templateContent: "bad" }] } }),
+			() => ({ root: { nodeType: 9, children: [null] } }),
+			() => ({ root: { nodeType: 9, children: [{ nodeType: 1, localName: "div", shadowRoots: ["bad"] }] } }),
 			() => cdpError("DOM unavailable"),
 		]) {
 			fake.handle("DOM.getDocument", domReply);
 			const badDom = await cdpSnapshotForContext("browser:fake");
 			assert.equal(badDom?.protected, true);
+			assert.equal(badDom?.outlineIncomplete, true);
 			assert.equal(badDom?.text, "[protected]");
 			assert.deepEqual(badDom?.targets, []);
 			assert.equal(JSON.stringify(badDom?.outline).includes("dom-fail-secret"), false);
 		}
+
+		// Password inputs inside `<template>` `templateContent` and malformed AX `properties` fail closed.
+		script(fake, "Template secret body", [ax("1", "RootWebArea", "Clean", { childIds: [] })], {
+			nodeType: 9,
+			children: [
+				{
+					nodeType: 1,
+					localName: "template",
+					templateContent: {
+						nodeType: 11,
+						children: [{ nodeType: 1, localName: "input", backendNodeId: 77, attributes: ["type", "password"] }],
+					},
+				},
+			],
+		});
+		const templateSnap = await cdpSnapshotForContext("browser:fake");
+		assert.equal(templateSnap?.protected, true);
+		assert.equal(templateSnap?.outlineIncomplete, undefined);
+		assert.equal(templateSnap?.text, "[protected]");
+
+		script(fake, "Bad props body", [
+			ax("1", "RootWebArea", "Clean", { properties: "bad" }),
+		]);
+		const badPropsSnap = await cdpSnapshotForContext("browser:fake");
+		assert.equal(badPropsSnap?.protected, true);
+		assert.equal(badPropsSnap?.text, "[protected]");
+
+		// Rootless cyclic AX subgraphs with unclassified roles still mark the snapshot protected.
+		script(fake, "Cyclic unknown body", [
+			ax("a", "unknown", "Cycle A", { parentId: "b", childIds: ["b"] }),
+			ax("b", "", "Cycle B", { parentId: "a", childIds: ["a"] }),
+		]);
+		const cyclicUnknownSnap = await cdpSnapshotForContext("browser:fake");
+		assert.equal(cyclicUnknownSnap?.protected, true);
+		assert.equal(cyclicUnknownSnap?.text, "[protected]");
 
 		// Orphan-parent descendant of a sensitive AX node and an unreferenced cyclic sensitive AX node both fail closed.
 		script(fake, "Visible body with secret", [

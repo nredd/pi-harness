@@ -51,6 +51,8 @@ export interface CdpPageSnapshot {
 	outline: SerializedOutline;
 	/** Set when password/sensitive input signals, protected AX nodes, or incomplete inspection triggered redaction. */
 	protected?: true;
+	/** Set when the outline fell back to an empty synthetic document because DOM or AX inspection was incomplete. */
+	outlineIncomplete?: true;
 	diagnostics: {
 		cdp: "connected";
 		targetCount: number;
@@ -622,6 +624,7 @@ export async function cdpSnapshotForContext(contextId: string): Promise<CdpPageS
 			targets,
 			outline,
 			...(isProtected ? { protected: true as const } : {}),
+			...(domUnverified || !axComplete ? { outlineIncomplete: true as const } : {}),
 			diagnostics: { cdp: "connected", targetCount: targets.length },
 		};
 	} finally {
@@ -683,15 +686,23 @@ function domAttributeMap(rawAttributes: unknown): Map<string, string> {
 	return attrs;
 }
 
-function isSensitiveDomElement(node: Record<string, unknown>): boolean {
-	if (node.nodeType !== 1) return false;
+function domElementTag(node: Record<string, unknown>): string {
 	const rawTag =
 		typeof node.localName === "string" && node.localName
 			? node.localName
 			: typeof node.nodeName === "string"
 				? node.nodeName
 				: "";
-	const tag = rawTag.trim().toLowerCase();
+	return rawTag.trim().toLowerCase();
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function isSensitiveDomElement(node: Record<string, unknown>): boolean {
+	if (node.nodeType !== 1) return false;
+	const tag = domElementTag(node);
 	if (!AUTOCOMPLETE_TAGS.has(tag)) return false;
 	const attrs = domAttributeMap(node.attributes);
 	if (tag === "input" && attrs.get("type")?.trim().toLowerCase() === "password") return true;
@@ -706,9 +717,18 @@ function positiveSafeInt(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
+function isDocumentNode(value: unknown): value is Record<string, unknown> {
+	return isPlainObject(value) && value.nodeType === 9;
+}
+
 function truncatedDomChildren(node: Record<string, unknown>): boolean {
+	if (node.attributes !== undefined && !Array.isArray(node.attributes)) return true;
 	if (node.children !== undefined && !Array.isArray(node.children)) return true;
 	if (node.shadowRoots !== undefined && !Array.isArray(node.shadowRoots)) return true;
+	if (node.contentDocument !== undefined && !isDocumentNode(node.contentDocument)) return true;
+	if (node.templateContent !== undefined && !isPlainObject(node.templateContent)) return true;
+	const tag = node.nodeType === 1 ? domElementTag(node) : "";
+	if ((tag === "iframe" || tag === "frame") && !isDocumentNode(node.contentDocument)) return true;
 	if (node.childNodeCount !== undefined) {
 		if (
 			typeof node.childNodeCount !== "number" ||
@@ -728,18 +748,21 @@ function collectSensitiveDomInputs(root: object): SensitiveDomScan {
 	let unmappedSensitiveInput = false;
 	let complete = true;
 	const visit = (raw: unknown): void => {
-		if (!raw || typeof raw !== "object") return;
-		const node = raw as Record<string, unknown>;
-		if (truncatedDomChildren(node)) complete = false;
-		if (isSensitiveDomElement(node)) {
+		if (!isPlainObject(raw)) {
+			complete = false;
+			return;
+		}
+		if (truncatedDomChildren(raw)) complete = false;
+		if (isSensitiveDomElement(raw)) {
 			hasSensitiveInput = true;
-			const backendNodeId = positiveSafeInt(node.backendNodeId);
+			const backendNodeId = positiveSafeInt(raw.backendNodeId);
 			if (backendNodeId !== undefined) backendNodeIds.add(backendNodeId);
 			else unmappedSensitiveInput = true;
 		}
-		if (Array.isArray(node.children)) for (const child of node.children) visit(child);
-		if (Array.isArray(node.shadowRoots)) for (const shadow of node.shadowRoots) visit(shadow);
-		if (node.contentDocument && typeof node.contentDocument === "object") visit(node.contentDocument);
+		if (Array.isArray(raw.children)) for (const child of raw.children) visit(child);
+		if (Array.isArray(raw.shadowRoots)) for (const shadow of raw.shadowRoots) visit(shadow);
+		if (isDocumentNode(raw.contentDocument)) visit(raw.contentDocument);
+		if (isPlainObject(raw.templateContent)) visit(raw.templateContent);
 	};
 	visit(root);
 	return { backendNodeIds, hasSensitiveInput, unmappedSensitiveInput, complete };
@@ -753,7 +776,8 @@ function axNodeIsSensitive(raw: unknown, sensitiveBackendNodeIds: Set<number>): 
 	if (backendNodeId !== undefined && sensitiveBackendNodeIds.has(backendNodeId)) return true;
 	if (SENSITIVE_AX_ROLES.has(axString(node.role).toLowerCase())) return true;
 	if (axString(node.subrole).toLowerCase() === "axsecuretextfield") return true;
-	if (!Array.isArray(node.properties)) return false;
+	if (node.properties === undefined) return false;
+	if (!Array.isArray(node.properties)) return true;
 	for (const rawProp of node.properties) {
 		if (!rawProp || typeof rawProp !== "object") continue;
 		const prop = rawProp as { name?: unknown; value?: unknown };
@@ -774,6 +798,15 @@ function axNodeIsSensitive(raw: unknown, sensitiveBackendNodeIds: Set<number>): 
 function axString(raw: any): string {
 	const value = raw?.value ?? raw;
 	return typeof value === "string" ? value.trim() : "";
+}
+
+function rawAxNodeIsProtected(node: Record<string, unknown>): boolean {
+	return isProtectedNode({
+		role: axString(node.role),
+		subrole: axString(node.subrole),
+		title: axString(node.name),
+		description: axString(node.description),
+	});
 }
 
 function cdpSnapshotOutline(
@@ -908,7 +941,9 @@ function cdpSnapshotOutline(
 		targets,
 		outline: serializeOutline(parsed),
 		hasProtectedNode:
-			parsed.nodes.some(isProtectedNode) || nodes.some((node) => axNodeIsSensitive(node, sensitiveBackendNodeIds)),
+			parsed.nodes.some(isProtectedNode) ||
+			nodes.some((node) => axNodeIsSensitive(node, sensitiveBackendNodeIds)) ||
+			Array.from(records.values()).some(rawAxNodeIsProtected),
 	};
 }
 

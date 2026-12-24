@@ -382,7 +382,9 @@ try {
 		const visualCapture = visualRec.details?.capture;
 		assert(visualRec.images > 0, "visual observe_ui must return screenshot");
 		assert(visualCapture && visualCapture.width > 0 && visualCapture.height > 0);
-		assert.doesNotMatch(visualRec.details?.renderedOutline ?? "", /\[protected\]/);
+		const visualOutline = visualRec.details?.renderedOutline ?? "";
+		assert.match(visualOutline, /text\/Static "Synthetic entry"/);
+		assert.doesNotMatch(visualOutline, /\[protected\]/);
 		assert.match(readRec.text, /Unread message complete synthetic label/);
 		pass(
 			"discovery, capture, and unread label",

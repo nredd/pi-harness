@@ -35,12 +35,16 @@ const fsFaults = vi.hoisted(() => ({
 	closeThrowAt: 0,
 	unlinkThrowOnce: false,
 	lstatThrowAt: 0,
+	lstatThrowPath: "",
 	lstatThrowValue: undefined as unknown,
 	readThrowAt: 0,
+	readThrowPath: "",
 	readdirThrowOnce: false,
 	reverseNextReaddir: false,
 	openNonExistThrowOnce: false,
 	openDirThrowOnce: false,
+	linkNonExistThrowOnce: false,
+	recoverRaceThrows: 0,
 	seedLedgerOnFirstLock: "",
 	swapLockOnNextRename: "",
 }));
@@ -85,6 +89,9 @@ vi.mock("node:fs", async (importOriginal) => {
 			return actual.unlinkSync(...args);
 		},
 		lstatSync: (...args: Parameters<typeof actual.lstatSync>) => {
+			if (fsFaults.lstatThrowPath && String(args[0]) === fsFaults.lstatThrowPath) {
+				throw Object.assign(new Error("EACCES lstat simulated"), { code: "EACCES" });
+			}
 			if (fsFaults.lstatThrowAt > 0) {
 				fsFaults.lstatThrowAt -= 1;
 				if (fsFaults.lstatThrowAt === 0) {
@@ -96,6 +103,9 @@ vi.mock("node:fs", async (importOriginal) => {
 			return actual.lstatSync(...args);
 		},
 		readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
+			if (fsFaults.readThrowPath && String(args[0]) === fsFaults.readThrowPath) {
+				throw new Error("EIO read simulated");
+			}
 			if (fsFaults.readThrowAt > 0) {
 				fsFaults.readThrowAt -= 1;
 				if (fsFaults.readThrowAt === 0) {
@@ -128,13 +138,24 @@ vi.mock("node:fs", async (importOriginal) => {
 			}
 			return res;
 		},
-		openSync: (...args: Parameters<typeof actual.openSync>) => {
-			if (fsFaults.seedLedgerOnFirstLock && args[1] === "wx" && String(args[0]).endsWith("store.lock")) {
+		linkSync: (...args: Parameters<typeof actual.linkSync>) => {
+			if (fsFaults.seedLedgerOnFirstLock && String(args[1]).endsWith("store.lock")) {
 				const content = fsFaults.seedLedgerOnFirstLock;
 				fsFaults.seedLedgerOnFirstLock = "";
-				const ledgerPath = path.join(path.dirname(String(args[0])), "revocation-ledger.json");
+				const ledgerPath = path.join(path.dirname(String(args[1])), "revocation-ledger.json");
 				actual.writeFileSync(ledgerPath, content, { mode: 0o600 });
 			}
+			if (fsFaults.recoverRaceThrows > 0 && String(args[1]).endsWith("store.lock.recover")) {
+				fsFaults.recoverRaceThrows -= 1;
+				throw Object.assign(new Error("EEXIST simulated"), { code: "EEXIST" });
+			}
+			if (fsFaults.linkNonExistThrowOnce && String(args[1]).endsWith("store.lock")) {
+				fsFaults.linkNonExistThrowOnce = false;
+				throw Object.assign(new Error("EPERM link simulated"), { code: "EPERM" });
+			}
+			return actual.linkSync(...args);
+		},
+		openSync: (...args: Parameters<typeof actual.openSync>) => {
 			if (fsFaults.openDirThrowOnce && args[1] === "r") {
 				fsFaults.openDirThrowOnce = false;
 				throw new Error("EACCES dir open simulated");
@@ -161,12 +182,16 @@ function resetFsFaults(): void {
 	fsFaults.closeThrowAt = 0;
 	fsFaults.unlinkThrowOnce = false;
 	fsFaults.lstatThrowAt = 0;
+	fsFaults.lstatThrowPath = "";
 	fsFaults.lstatThrowValue = undefined;
 	fsFaults.readThrowAt = 0;
+	fsFaults.readThrowPath = "";
 	fsFaults.readdirThrowOnce = false;
 	fsFaults.reverseNextReaddir = false;
 	fsFaults.openNonExistThrowOnce = false;
 	fsFaults.openDirThrowOnce = false;
+	fsFaults.linkNonExistThrowOnce = false;
+	fsFaults.recoverRaceThrows = 0;
 	fsFaults.seedLedgerOnFirstLock = "";
 	fsFaults.swapLockOnNextRename = "";
 }
@@ -1576,15 +1601,82 @@ describe("durable revocation ledger and shared-store locking (#1922)", () => {
 			assert.equal(saveStoredOutline("S-rec", makeOutline("l"), recoverProv), false);
 		});
 
-		// closeSync throwing on recover fd still unlinks store.lock.recover cleanly.
+		// closeSync throwing on recover temp file aborts reclaim without leaving store.lock.recover behind;
+		// the next attempt reclaims cleanly.
 		fs.unlinkSync(sharedStoreLockPath());
 		fs.writeFileSync(
 			sharedStoreLockPath(),
 			JSON.stringify({ pid: 999_999, hostHash: HOST_HASH, token: "d", createdAt: 1 }),
 		);
 		fsFaults.closeThrowAt = 1;
+		assert.equal(saveStoredOutline("S-rec", makeOutline("l"), recoverProv), false);
+		assert.equal(fs.existsSync(path.join(storeRootDir(), "store.lock.recover")), false);
 		assert.equal(saveStoredOutline("S-rec", makeOutline("l"), recoverProv), true);
 		assert.equal(fs.existsSync(path.join(storeRootDir(), "store.lock.recover")), false);
+
+		// Dead-owner store.lock.recover is reclaimed on retry (false branch) and bails out if a racer wins (true branch).
+		const deadRecDir = makeTestTempDir("cu-dead-recover-", onTestFinished);
+		vi.stubEnv("PI_CODING_AGENT_DIR", deadRecDir);
+		const deadRecProv = revocation.currentDesktopProvenance({ pid: 903 }, "S-dead-rec");
+		const deadOwner = JSON.stringify({ pid: 999_999, hostHash: HOST_HASH, token: "dead-rec", createdAt: 1 });
+		fs.writeFileSync(sharedStoreLockPath(), deadOwner, { mode: 0o600 });
+		fs.writeFileSync(path.join(storeRootDir(), "store.lock.recover"), deadOwner, { mode: 0o600 });
+		fsFaults.recoverRaceThrows = 2;
+		assert.equal(saveStoredOutline("S-dead-rec", makeOutline("l"), deadRecProv), true);
+		assert.equal(fs.existsSync(path.join(storeRootDir(), "store.lock.recover")), false);
+		fs.writeFileSync(sharedStoreLockPath(), deadOwner, { mode: 0o600 });
+		fs.writeFileSync(path.join(storeRootDir(), "store.lock.recover"), deadOwner, { mode: 0o600 });
+		fsFaults.recoverRaceThrows = 1;
+		assert.equal(saveStoredOutline("S-dead-rec", makeOutline("l2"), deadRecProv), true);
+		assert.equal(fs.existsSync(path.join(storeRootDir(), "store.lock.recover")), false);
+		fs.writeFileSync(sharedStoreLockPath(), deadOwner, { mode: 0o600 });
+		fsFaults.readThrowPath = sharedStoreLockPath();
+		withTimeoutClock(() => {
+			assert.equal(saveStoredOutline("S-dead-rec", makeOutline("l3"), deadRecProv), false);
+		});
+		assert.equal(fs.existsSync(sharedStoreLockPath()), true);
+		fsFaults.readThrowPath = "";
+		fs.unlinkSync(sharedStoreLockPath());
+
+		// Same-host stale store.lock with a live PID (PID reuse) is reclaimed after STALE_LOCK_MS,
+		// whereas a stale foreign-host lock is never stolen and linkSync errors clean up temp files.
+		const staleDir = makeTestTempDir("cu-stale-lock-", onTestFinished);
+		vi.stubEnv("PI_CODING_AGENT_DIR", staleDir);
+		const staleProv = revocation.currentDesktopProvenance({ pid: 904 }, "S-stale");
+		const staleDate = new Date(Date.now() - 120_000);
+		fs.writeFileSync(
+			sharedStoreLockPath(),
+			JSON.stringify({ pid: process.pid, hostHash: HOST_HASH, token: "reused", createdAt: 1 }),
+			{ mode: 0o600 },
+		);
+		fs.utimesSync(sharedStoreLockPath(), staleDate, staleDate);
+		assert.equal(saveStoredOutline("S-stale", makeOutline("l"), staleProv), true);
+		fs.writeFileSync(
+			sharedStoreLockPath(),
+			JSON.stringify({ pid: 999_999, hostHash: "foreign", token: "foreign", createdAt: 1 }),
+			{ mode: 0o600 },
+		);
+		fs.utimesSync(sharedStoreLockPath(), staleDate, staleDate);
+		withTimeoutClock(() => {
+			assert.equal(saveStoredOutline("S-stale", makeOutline("l"), staleProv), false);
+		});
+		fs.unlinkSync(sharedStoreLockPath());
+		fsFaults.linkNonExistThrowOnce = true;
+		assert.equal(saveStoredOutline("S-stale", makeOutline("l"), staleProv), false);
+		assert.equal(fs.readdirSync(storeRootDir()).filter((name) => name.endsWith(".tmp")).length, 0);
+		fsFaults.lstatThrowPath = sharedStoreLockPath();
+		fs.writeFileSync(sharedStoreLockPath(), deadOwner, { mode: 0o600 });
+		withTimeoutClock(() => {
+			assert.equal(saveStoredOutline("S-stale", makeOutline("l"), staleProv), false);
+		});
+		assert.equal(fs.existsSync(sharedStoreLockPath()), true);
+		fsFaults.lstatThrowPath = "";
+		fs.unlinkSync(sharedStoreLockPath());
+		fs.symlinkSync(path.join(staleDir, "nope"), path.join(storeRootDir(), "store.lock.recover"));
+		fs.writeFileSync(sharedStoreLockPath(), deadOwner, { mode: 0o600 });
+		withTimeoutClock(() => {
+			assert.equal(saveStoredOutline("S-stale", makeOutline("l"), staleProv), false);
+		});
 
 		const dirForSave = makeTestTempDir("cu-save-missing-ledger-", onTestFinished);
 		vi.stubEnv("PI_CODING_AGENT_DIR", dirForSave);

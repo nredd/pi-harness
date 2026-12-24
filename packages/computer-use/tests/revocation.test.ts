@@ -3689,6 +3689,60 @@ describe("browser/CDP revocation provenance and redaction (#1923)", () => {
 			StateRevokedError,
 		);
 		assert.equal(fake.bridge.testing.savedState(`${targetId}-w-sleep`), undefined);
+
+		// Postconditions cannot prove absence on protected/unverified snapshots, match synthetic incomplete
+		// "Browser page" fallback outlines, or match "[protected]" labels.
+		cdpMocks.cdpSnapshotForContext
+			.mockReset()
+			.mockResolvedValueOnce(await makeBrowserSnap(targetId, `${targetId}-exp-abs`, [wireButton("go", "Go")]));
+		const expAbsBase = browserDetails(await fake.call(fake.bridge.executeObserve, { root }));
+		cdpMocks.cdpSnapshotForContext.mockImplementation(async () => ({
+			...(await makeBrowserSnap(targetId, `${targetId}-exp-abs-poll`, [])),
+			protected: true as const,
+			outlineIncomplete: true as const,
+		}));
+		await assert.rejects(
+			fake.call(fake.bridge.executeAct, {
+				stateId: expAbsBase.stateId,
+				actions: [{ action: "press", ref: "@e2" }],
+				expect: { text: "Loading", until: "absent", timeoutMs: 50 },
+			}),
+			StateRevokedError,
+		);
+
+		cdpMocks.cdpSnapshotForContext
+			.mockReset()
+			.mockResolvedValueOnce(await makeBrowserSnap(targetId, `${targetId}-exp-inc`, [wireButton("go", "Go")]));
+		const expIncBase = browserDetails(await fake.call(fake.bridge.executeObserve, { root }));
+		cdpMocks.cdpSnapshotForContext.mockImplementation(async () => ({
+			...(await makeBrowserSnap(targetId, `${targetId}-exp-inc-poll`, [])),
+			protected: true as const,
+			outlineIncomplete: true as const,
+		}));
+		await assert.rejects(
+			fake.call(fake.bridge.executeAct, {
+				stateId: expIncBase.stateId,
+				actions: [{ action: "press", ref: "@e2" }],
+				expect: { text: "Browser page", timeoutMs: 50 },
+			}),
+			StateRevokedError,
+		);
+
+		cdpMocks.cdpSnapshotForContext
+			.mockReset()
+			.mockResolvedValueOnce(await makeBrowserSnap(targetId, `${targetId}-exp-lbl`, [wireButton("go", "Go")]));
+		const expLblBase = browserDetails(await fake.call(fake.bridge.executeObserve, { root }));
+		cdpMocks.cdpSnapshotForContext.mockImplementation(async () =>
+			makeBrowserSnap(targetId, `${targetId}-exp-lbl-poll`, [wireNode("p", "AXSecureTextField", "[protected]")]),
+		);
+		await assert.rejects(
+			fake.call(fake.bridge.executeAct, {
+				stateId: expLblBase.stateId,
+				actions: [{ action: "press", ref: "@e2" }],
+				expect: { text: "[protected]", timeoutMs: 50 },
+			}),
+			StateRevokedError,
+		);
 	});
 
 	test("deferred browserCommit, late copied @o page reads/re-storage, and sensitive parent read_text fail closed", async () => {

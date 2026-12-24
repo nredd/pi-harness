@@ -82,6 +82,7 @@ import {
 	controlLine,
 	foldToBudget,
 	graftScopedOutline,
+	isConfirmedReadable,
 	isProtectedNode,
 	type LookResponse,
 	nodeByRef,
@@ -2274,6 +2275,7 @@ function platformRole(outline: Outline, role: string | undefined): string | unde
 function outlineConditionPresent(outline: Outline, condition: ReturnType<typeof validateCondition>): boolean {
 	return searchOutline(outline, condition.text, undefined, undefined, outline.nodes.length).some(
 		(match) =>
+			isConfirmedReadable(match.node) &&
 			(!condition.role || normalizedRole(match.node.role) === normalizedRole(condition.role)) &&
 			nodeWithinScope(match.node, condition.scopeRef, condition.scopeExact) &&
 			(!condition.value || normalizeText(match.node.value) === normalizeText(condition.value)),
@@ -3956,8 +3958,11 @@ async function performBrowserTransaction(
 						recorded.ledgerId,
 					);
 				}
-				const present = outlineConditionPresent(restoreOutline(snapshot.outline), condition);
-				satisfied = present !== condition.gone;
+				if (condition.gone) {
+					satisfied = !recorded.protected && !outlineConditionPresent(restoreOutline(snapshot.outline), condition);
+				} else {
+					satisfied = !snapshot.outlineIncomplete && outlineConditionPresent(restoreOutline(snapshot.outline), condition);
+				}
 				if (!satisfied) await sleep(100, signal);
 			} while (!satisfied && Date.now() < deadline);
 			if (!satisfied)

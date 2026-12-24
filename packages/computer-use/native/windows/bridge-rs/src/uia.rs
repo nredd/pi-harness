@@ -328,99 +328,57 @@ pub fn extract_elements_from(
 // ---------------------------------------------------------------------------
 // UIA control type → semantic role mapping
 //
-// These constants and the mapping function are always compiled because
-// they are exercised by cross-platform unit tests, but on non-Windows the
-// compiler flags them as dead code since they are only called from the
-// `#[cfg(windows)] native` module.  We suppress the lint for that case.
+// `build_element_json` calls `control_type_to_role` on every platform, and
+// `mod native` asserts all 41 constants match `windows::Win32::UI::Accessibility`
+// at compile time on Windows targets.
 // ---------------------------------------------------------------------------
 
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_BUTTON_CONTROL: u32 = 50000;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_CALENDAR_CONTROL: u32 = 50001;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_CHECKBOX_CONTROL: u32 = 50002;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_COMBOBOX_CONTROL: u32 = 50003;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_EDIT_CONTROL: u32 = 50004;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_HYPERLINK_CONTROL: u32 = 50005;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_IMAGE_CONTROL: u32 = 50006;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_LISTITEM_CONTROL: u32 = 50007;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_LIST_CONTROL: u32 = 50008;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_MENU_CONTROL: u32 = 50009;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_MENUBAR_CONTROL: u32 = 50010;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_MENUITEM_CONTROL: u32 = 50011;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_PROGRESSBAR_CONTROL: u32 = 50012;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_RADIOBUTTON_CONTROL: u32 = 50013;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_SCROLLBAR_CONTROL: u32 = 50014;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_SLIDER_CONTROL: u32 = 50015;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_SPINNER_CONTROL: u32 = 50016;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_STATUSBAR_CONTROL: u32 = 50017;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_TAB_CONTROL: u32 = 50018;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_TABITEM_CONTROL: u32 = 50019;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_TEXT_CONTROL: u32 = 50020;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_TOOLBAR_CONTROL: u32 = 50021;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_TOOLTIP_CONTROL: u32 = 50022;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_TREE_CONTROL: u32 = 50023;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_TREEITEM_CONTROL: u32 = 50024;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_CUSTOM_CONTROL: u32 = 50025;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_GROUP_CONTROL: u32 = 50026;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_THUMB_CONTROL: u32 = 50027;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_DATAGRID_CONTROL: u32 = 50028;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_DATAITEM_CONTROL: u32 = 50029;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_DOCUMENT_CONTROL: u32 = 50030;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_SPLITBUTTON_CONTROL: u32 = 50031;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_WINDOW_CONTROL: u32 = 50032;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_PANE_CONTROL: u32 = 50033;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_HEADER_CONTROL: u32 = 50034;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_HEADERITEM_CONTROL: u32 = 50035;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_TABLE_CONTROL: u32 = 50036;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_TITLEBAR_CONTROL: u32 = 50037;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_SEPARATOR_CONTROL: u32 = 50038;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_SEMANTICZOOM_CONTROL: u32 = 50039;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_APPBAR_CONTROL: u32 = 50040;
 
 /// Map a UIA control type ID to a semantic role string.
 ///
-/// Returns `"unknown"` for unrecognised control type IDs.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// Returns `"unknown"` for custom or unrecognised control type IDs so
+/// unclassified widgets stay fail-closed under `PROTECTED_ROLES`.
 fn control_type_to_role(ctrl_type: u32) -> &'static str {
     match ctrl_type {
         UIA_BUTTON_CONTROL => "button",
@@ -448,7 +406,9 @@ fn control_type_to_role(ctrl_type: u32) -> &'static str {
         UIA_TOOLTIP_CONTROL => "toolTip",
         UIA_TREE_CONTROL => "tree",
         UIA_TREEITEM_CONTROL => "treeItem",
-        UIA_CUSTOM_CONTROL => "custom",
+        // Custom UIA controls are unclassified and can render passwords without setting IsPassword;
+        // keep them as `"unknown"` so `#1911` fails closed under `PROTECTED_ROLES`.
+        UIA_CUSTOM_CONTROL => "unknown",
         UIA_GROUP_CONTROL => "group",
         UIA_THUMB_CONTROL => "thumb",
         UIA_DATAGRID_CONTROL => "dataGrid",
@@ -553,6 +513,51 @@ mod native {
 
     const MAX_ELEMENTS: usize = 200;
     const MAX_DEPTH: usize = 64;
+
+    // Compile-time check so cross-compilation catches any drift from Win32 UIA control-type IDs.
+    const _: () = {
+        assert!(super::UIA_BUTTON_CONTROL == UIA_ButtonControlTypeId.0 as u32);
+        assert!(super::UIA_CALENDAR_CONTROL == UIA_CalendarControlTypeId.0 as u32);
+        assert!(super::UIA_CHECKBOX_CONTROL == UIA_CheckBoxControlTypeId.0 as u32);
+        assert!(super::UIA_COMBOBOX_CONTROL == UIA_ComboBoxControlTypeId.0 as u32);
+        assert!(super::UIA_EDIT_CONTROL == UIA_EditControlTypeId.0 as u32);
+        assert!(super::UIA_HYPERLINK_CONTROL == UIA_HyperlinkControlTypeId.0 as u32);
+        assert!(super::UIA_IMAGE_CONTROL == UIA_ImageControlTypeId.0 as u32);
+        assert!(super::UIA_LISTITEM_CONTROL == UIA_ListItemControlTypeId.0 as u32);
+        assert!(super::UIA_LIST_CONTROL == UIA_ListControlTypeId.0 as u32);
+        assert!(super::UIA_MENU_CONTROL == UIA_MenuControlTypeId.0 as u32);
+        assert!(super::UIA_MENUBAR_CONTROL == UIA_MenuBarControlTypeId.0 as u32);
+        assert!(super::UIA_MENUITEM_CONTROL == UIA_MenuItemControlTypeId.0 as u32);
+        assert!(super::UIA_PROGRESSBAR_CONTROL == UIA_ProgressBarControlTypeId.0 as u32);
+        assert!(super::UIA_RADIOBUTTON_CONTROL == UIA_RadioButtonControlTypeId.0 as u32);
+        assert!(super::UIA_SCROLLBAR_CONTROL == UIA_ScrollBarControlTypeId.0 as u32);
+        assert!(super::UIA_SLIDER_CONTROL == UIA_SliderControlTypeId.0 as u32);
+        assert!(super::UIA_SPINNER_CONTROL == UIA_SpinnerControlTypeId.0 as u32);
+        assert!(super::UIA_STATUSBAR_CONTROL == UIA_StatusBarControlTypeId.0 as u32);
+        assert!(super::UIA_TAB_CONTROL == UIA_TabControlTypeId.0 as u32);
+        assert!(super::UIA_TABITEM_CONTROL == UIA_TabItemControlTypeId.0 as u32);
+        assert!(super::UIA_TEXT_CONTROL == UIA_TextControlTypeId.0 as u32);
+        assert!(super::UIA_TOOLBAR_CONTROL == UIA_ToolBarControlTypeId.0 as u32);
+        assert!(super::UIA_TOOLTIP_CONTROL == UIA_ToolTipControlTypeId.0 as u32);
+        assert!(super::UIA_TREE_CONTROL == UIA_TreeControlTypeId.0 as u32);
+        assert!(super::UIA_TREEITEM_CONTROL == UIA_TreeItemControlTypeId.0 as u32);
+        assert!(super::UIA_CUSTOM_CONTROL == UIA_CustomControlTypeId.0 as u32);
+        assert!(super::UIA_GROUP_CONTROL == UIA_GroupControlTypeId.0 as u32);
+        assert!(super::UIA_THUMB_CONTROL == UIA_ThumbControlTypeId.0 as u32);
+        assert!(super::UIA_DATAGRID_CONTROL == UIA_DataGridControlTypeId.0 as u32);
+        assert!(super::UIA_DATAITEM_CONTROL == UIA_DataItemControlTypeId.0 as u32);
+        assert!(super::UIA_DOCUMENT_CONTROL == UIA_DocumentControlTypeId.0 as u32);
+        assert!(super::UIA_SPLITBUTTON_CONTROL == UIA_SplitButtonControlTypeId.0 as u32);
+        assert!(super::UIA_WINDOW_CONTROL == UIA_WindowControlTypeId.0 as u32);
+        assert!(super::UIA_PANE_CONTROL == UIA_PaneControlTypeId.0 as u32);
+        assert!(super::UIA_HEADER_CONTROL == UIA_HeaderControlTypeId.0 as u32);
+        assert!(super::UIA_HEADERITEM_CONTROL == UIA_HeaderItemControlTypeId.0 as u32);
+        assert!(super::UIA_TABLE_CONTROL == UIA_TableControlTypeId.0 as u32);
+        assert!(super::UIA_TITLEBAR_CONTROL == UIA_TitleBarControlTypeId.0 as u32);
+        assert!(super::UIA_SEPARATOR_CONTROL == UIA_SeparatorControlTypeId.0 as u32);
+        assert!(super::UIA_SEMANTICZOOM_CONTROL == UIA_SemanticZoomControlTypeId.0 as u32);
+        assert!(super::UIA_APPBAR_CONTROL == UIA_AppBarControlTypeId.0 as u32);
+    };
 
     #[windows::core::implement(IUIAutomationEventHandler)]
     struct DiscoveryListener;
@@ -1772,7 +1777,7 @@ mod unit_tests {
             (50022, "toolTip"),
             (50023, "tree"),
             (50024, "treeItem"),
-            (50025, "custom"),
+            (50025, "unknown"),
             (50026, "group"),
             (50027, "thumb"),
             (50028, "dataGrid"),
@@ -1791,58 +1796,6 @@ mod unit_tests {
         ];
         for (id, expected) in cases {
             assert_eq!(control_type_to_role(id), expected, "control type {id}");
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_control_type_constants_match_win32() {
-        use windows::Win32::UI::Accessibility as uia;
-        let pairs = [
-            (UIA_BUTTON_CONTROL, uia::UIA_ButtonControlTypeId),
-            (UIA_CALENDAR_CONTROL, uia::UIA_CalendarControlTypeId),
-            (UIA_CHECKBOX_CONTROL, uia::UIA_CheckBoxControlTypeId),
-            (UIA_COMBOBOX_CONTROL, uia::UIA_ComboBoxControlTypeId),
-            (UIA_EDIT_CONTROL, uia::UIA_EditControlTypeId),
-            (UIA_HYPERLINK_CONTROL, uia::UIA_HyperlinkControlTypeId),
-            (UIA_IMAGE_CONTROL, uia::UIA_ImageControlTypeId),
-            (UIA_LISTITEM_CONTROL, uia::UIA_ListItemControlTypeId),
-            (UIA_LIST_CONTROL, uia::UIA_ListControlTypeId),
-            (UIA_MENU_CONTROL, uia::UIA_MenuControlTypeId),
-            (UIA_MENUBAR_CONTROL, uia::UIA_MenuBarControlTypeId),
-            (UIA_MENUITEM_CONTROL, uia::UIA_MenuItemControlTypeId),
-            (UIA_PROGRESSBAR_CONTROL, uia::UIA_ProgressBarControlTypeId),
-            (UIA_RADIOBUTTON_CONTROL, uia::UIA_RadioButtonControlTypeId),
-            (UIA_SCROLLBAR_CONTROL, uia::UIA_ScrollBarControlTypeId),
-            (UIA_SLIDER_CONTROL, uia::UIA_SliderControlTypeId),
-            (UIA_SPINNER_CONTROL, uia::UIA_SpinnerControlTypeId),
-            (UIA_STATUSBAR_CONTROL, uia::UIA_StatusBarControlTypeId),
-            (UIA_TAB_CONTROL, uia::UIA_TabControlTypeId),
-            (UIA_TABITEM_CONTROL, uia::UIA_TabItemControlTypeId),
-            (UIA_TEXT_CONTROL, uia::UIA_TextControlTypeId),
-            (UIA_TOOLBAR_CONTROL, uia::UIA_ToolBarControlTypeId),
-            (UIA_TOOLTIP_CONTROL, uia::UIA_ToolTipControlTypeId),
-            (UIA_TREE_CONTROL, uia::UIA_TreeControlTypeId),
-            (UIA_TREEITEM_CONTROL, uia::UIA_TreeItemControlTypeId),
-            (UIA_CUSTOM_CONTROL, uia::UIA_CustomControlTypeId),
-            (UIA_GROUP_CONTROL, uia::UIA_GroupControlTypeId),
-            (UIA_THUMB_CONTROL, uia::UIA_ThumbControlTypeId),
-            (UIA_DATAGRID_CONTROL, uia::UIA_DataGridControlTypeId),
-            (UIA_DATAITEM_CONTROL, uia::UIA_DataItemControlTypeId),
-            (UIA_DOCUMENT_CONTROL, uia::UIA_DocumentControlTypeId),
-            (UIA_SPLITBUTTON_CONTROL, uia::UIA_SplitButtonControlTypeId),
-            (UIA_WINDOW_CONTROL, uia::UIA_WindowControlTypeId),
-            (UIA_PANE_CONTROL, uia::UIA_PaneControlTypeId),
-            (UIA_HEADER_CONTROL, uia::UIA_HeaderControlTypeId),
-            (UIA_HEADERITEM_CONTROL, uia::UIA_HeaderItemControlTypeId),
-            (UIA_TABLE_CONTROL, uia::UIA_TableControlTypeId),
-            (UIA_TITLEBAR_CONTROL, uia::UIA_TitleBarControlTypeId),
-            (UIA_SEPARATOR_CONTROL, uia::UIA_SeparatorControlTypeId),
-            (UIA_SEMANTICZOOM_CONTROL, uia::UIA_SemanticZoomControlTypeId),
-            (UIA_APPBAR_CONTROL, uia::UIA_AppBarControlTypeId),
-        ];
-        for (ours, win32) in pairs {
-            assert_eq!(ours, win32.0 as u32);
         }
     }
 
