@@ -415,13 +415,14 @@ export async function simulate(
 		if (compact) {
 			pi.stdin.write(`${JSON.stringify({ type: "compact" })}\n`);
 			await until("the compaction", () => run.compactions.length > 0);
-			const summarized = run.requests
-				.filter(({ actor }) => actor === SUMMARIES.history)
-				.flatMap(({ body }) => body.messages.map(textOf))
-				.join("\n");
-			if (!summarized.includes(mark("TICK_0")) || summarized.includes(mark("TICK_1")))
+			const summarized = (actor: string, tick: number) =>
+				run.requests.some(
+					(r) => r.actor === actor && r.body.messages.some((m) => textOf(m).includes(mark(`TICK_${tick}`))),
+				);
+			const tooMuch = Object.values(SUMMARIES).some((actor) => summarized(actor, 1));
+			if (tooMuch || !summarized(SUMMARIES.history, 0))
 				throw new Error(
-					"The compaction must summarize TICK_0 and keep TICK_1. Prompt sizes changed, adjust KEEP_RECENT.",
+					`The compaction must summarize TICK_0 and keep TICK_1. ${tooMuch ? "Raise" : "Lower"} KEEP_RECENT, now ${KEEP_RECENT}, because prompt sizes changed.`,
 				);
 		}
 		await idle();
