@@ -4441,6 +4441,1019 @@ mod tests {
         .await;
     }
 
+    type ScriptHook = Box<dyn FnMut(&mut RoleScript) + Send>;
+
+    struct RoleScript {
+        role: Option<u32>,
+        role_name: &'static str,
+        role_calls: usize,
+        role_name_calls: usize,
+        parent_calls: usize,
+        role_queue: std::collections::VecDeque<Option<u32>>,
+        role_name_queue: std::collections::VecDeque<&'static str>,
+        on_name: Option<ScriptHook>,
+        on_children: Option<ScriptHook>,
+        on_parent: Option<ScriptHook>,
+        on_role: Option<ScriptHook>,
+    }
+
+    impl RoleScript {
+        fn new(role: u32, role_name: &'static str) -> Arc<Mutex<Self>> {
+            Arc::new(Mutex::new(Self {
+                role: Some(role),
+                role_name,
+                role_calls: 0,
+                role_name_calls: 0,
+                parent_calls: 0,
+                role_queue: std::collections::VecDeque::new(),
+                role_name_queue: std::collections::VecDeque::new(),
+                on_name: None,
+                on_children: None,
+                on_parent: None,
+                on_role: None,
+            }))
+        }
+    }
+
+    struct ScriptedAccessible {
+        name: &'static str,
+        children: Vec<&'static str>,
+        parent: Option<&'static str>,
+        has_text: bool,
+        script: Arc<Mutex<RoleScript>>,
+        stall_role_on: Option<(usize, StalledReply)>,
+    }
+
+    impl ScriptedAccessible {
+        fn new(
+            name: &'static str,
+            children: Vec<&'static str>,
+            parent: Option<&'static str>,
+            has_text: bool,
+            script: Arc<Mutex<RoleScript>>,
+        ) -> Self {
+            Self {
+                name,
+                children,
+                parent,
+                has_text,
+                script,
+                stall_role_on: None,
+            }
+        }
+    }
+
+    #[zbus::interface(name = "org.a11y.atspi.Accessible")]
+    impl ScriptedAccessible {
+        #[zbus(property)]
+        fn name(&self) -> &str {
+            let mut script = self.script.lock().unwrap();
+            if let Some(mut hook) = script.on_name.take() {
+                hook(&mut script);
+                script.on_name = Some(hook);
+            }
+            self.name
+        }
+
+        #[zbus(property)]
+        fn description(&self) -> &str {
+            self.name
+        }
+
+        fn get_role_name(&self) -> zbus::fdo::Result<&'static str> {
+            let mut script = self.script.lock().unwrap();
+            script.role_name_calls += 1;
+            let name = script
+                .role_name_queue
+                .pop_front()
+                .unwrap_or(script.role_name);
+            if name == FAILING_ROLE_NAME {
+                return Err(zbus::fdo::Error::Failed("role name unavailable".into()));
+            }
+            Ok(name)
+        }
+
+        async fn get_role(&self) -> zbus::fdo::Result<u32> {
+            let (call, reply) = {
+                let mut script = self.script.lock().unwrap();
+                script.role_calls += 1;
+                let call = script.role_calls;
+                if let Some(mut hook) = script.on_role.take() {
+                    hook(&mut script);
+                    script.on_role = Some(hook);
+                }
+                let reply = script.role_queue.pop_front().unwrap_or(script.role);
+                (call, reply)
+            };
+            if let Some((target, stall)) = &self.stall_role_on {
+                if call == *target {
+                    return stall.wait().await;
+                }
+            }
+            reply.ok_or_else(|| zbus::fdo::Error::Failed("role unavailable".into()))
+        }
+
+        fn get_children(&self) -> Vec<(&str, OwnedObjectPath)> {
+            let mut script = self.script.lock().unwrap();
+            if let Some(mut hook) = script.on_children.take() {
+                hook(&mut script);
+                script.on_children = Some(hook);
+            }
+            self.children
+                .iter()
+                .map(|path| (":1.1", OwnedObjectPath::try_from(*path).unwrap()))
+                .collect()
+        }
+
+        fn get_interfaces(&self) -> Vec<&str> {
+            if self.has_text {
+                vec![TEXT]
+            } else {
+                vec![]
+            }
+        }
+
+        #[zbus(property)]
+        fn parent(&self) -> zbus::fdo::Result<(&str, OwnedObjectPath)> {
+            let mut script = self.script.lock().unwrap();
+            script.parent_calls += 1;
+            if let Some(mut hook) = script.on_parent.take() {
+                hook(&mut script);
+                script.on_parent = Some(hook);
+            }
+            let Some(path) = self.parent else {
+                return Err(zbus::fdo::Error::UnknownProperty("Parent".into()));
+            };
+            Ok((":1.1", OwnedObjectPath::try_from(path).unwrap()))
+        }
+    }
+
+    type TextHook = Box<dyn FnMut(usize) + Send>;
+
+    struct HookedText {
+        reads: Arc<AtomicUsize>,
+        hook: Arc<Mutex<Option<TextHook>>>,
+    }
+
+    #[zbus::interface(name = "org.a11y.atspi.Text")]
+    impl HookedText {
+        fn get_text(&self, _start: i32, _end: i32) -> &str {
+            let call = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
+            if let Some(hook) = self.hook.lock().unwrap().as_mut() {
+                hook(call);
+            }
+            "private fixture text"
+        }
+    }
+
+    fn hooked_text(
+        reads: &Arc<AtomicUsize>,
+        hook: impl FnMut(usize) + Send + 'static,
+    ) -> HookedText {
+        HookedText {
+            reads: Arc::clone(reads),
+            hook: Arc::new(Mutex::new(Some(Box::new(hook)))),
+        }
+    }
+
+    /// A parent whose `GetRoleName` alone flips to `password text` during `edge_confirmed` and
+    /// reverts immediately afterwards is permanently redacted and its queued children stay unread.
+    #[tokio::test]
+    async fn edge_confirmed_catches_parent_role_name_flip_and_keeps_it_sticky() {
+        let window_script = RoleScript::new(23, "frame");
+        let panel_script = RoleScript::new(39, "panel");
+        let field1_script = RoleScript::new(61, "entry");
+        let field2_script = RoleScript::new(61, "entry");
+        let field1_reads = Arc::new(AtomicUsize::new(0));
+        let field2_reads = Arc::new(AtomicUsize::new(0));
+        // Panel role-name calls 1..=3 read the panel itself (initial, non-TEXT recheck,
+        // post-GetChildren recheck); call 4 is `edge_confirmed` for `field1`.
+        panel_script.lock().unwrap().role_name_queue.extend([
+            "panel",
+            "panel",
+            "panel",
+            "password text",
+        ]);
+        let (state, root_ref) = peer_root_state();
+        let panel_check = Arc::clone(&panel_script);
+        let field2_check = Arc::clone(&field2_script);
+        with_peer(
+            |peer| {
+                peer.serve_at(
+                    "/window",
+                    ScriptedAccessible::new(
+                        "Window",
+                        vec!["/window/panel"],
+                        None,
+                        false,
+                        window_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel",
+                    ScriptedAccessible::new(
+                        "Panel",
+                        vec!["/window/panel/f1", "/window/panel/f2"],
+                        Some("/window"),
+                        false,
+                        panel_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel/f1",
+                    ScriptedAccessible::new(
+                        CONTAINED_SECRET,
+                        vec![],
+                        Some("/window/panel"),
+                        true,
+                        field1_script,
+                    ),
+                )?
+                .serve_at("/window/panel/f1", PeerText::new(Arc::clone(&field1_reads)))?
+                .serve_at(
+                    "/window/panel/f2",
+                    ScriptedAccessible::new(
+                        CONTAINED_SECRET,
+                        vec![],
+                        Some("/window/panel"),
+                        true,
+                        field2_script,
+                    ),
+                )?
+                .serve_at("/window/panel/f2", PeerText::new(Arc::clone(&field2_reads)))
+            },
+            async |connection| {
+                let look = peer_request(
+                    &state,
+                    &connection,
+                    "look",
+                    json!({"rootRef":root_ref,"includeImage":false}),
+                )
+                .await
+                .result
+                .unwrap();
+                let text = look.to_string();
+                assert!(!text.contains(CONTAINED_SECRET), "{text}");
+                let panel = &look["outline"]["children"][0];
+                assert_eq!(panel["title"], "[protected]", "{text}");
+                assert_eq!(panel["truncated"], true, "{text}");
+                assert_eq!(panel["children"], json!([]), "{text}");
+                assert_eq!(field1_reads.load(Ordering::SeqCst), 0);
+                assert_eq!(field2_reads.load(Ordering::SeqCst), 0);
+                // Sticky `turned` skips `f2` and final validation rechecks without extra RPCs.
+                assert_eq!(field2_check.lock().unwrap().role_calls, 0);
+                assert_eq!(panel_check.lock().unwrap().role_name_calls, 4);
+                assert_eq!(panel_check.lock().unwrap().role_calls, 4);
+            },
+        )
+        .await;
+    }
+
+    /// A parent that flips protected during one child's `GetText` and flips back right after
+    /// the post-read check is still caught: earlier and later siblings are dropped/unread, the
+    /// parent is redacted, and a scoped look at that parent refuses instead of redacting.
+    #[tokio::test]
+    async fn parent_flip_during_child_text_and_back_is_caught_by_post_read_recheck() {
+        let (state, root_ref) = peer_root_state();
+        let armed = Arc::new(AtomicBool::new(false));
+        let field0_reads = Arc::new(AtomicUsize::new(0));
+        let field1_reads = Arc::new(AtomicUsize::new(0));
+        let field2_reads = Arc::new(AtomicUsize::new(0));
+        let window_script = RoleScript::new(23, "frame");
+        let panel_script = RoleScript::new(39, "panel");
+        let field2_script = RoleScript::new(61, "entry");
+        let panel_trigger = Arc::clone(&panel_script);
+        let panel_check = Arc::clone(&panel_script);
+        let field2_check = Arc::clone(&field2_script);
+        let armed_hook = Arc::clone(&armed);
+        with_peer(
+            |peer| {
+                peer.serve_at(
+                    "/window",
+                    ScriptedAccessible::new(
+                        "Window",
+                        vec!["/window/panel"],
+                        None,
+                        false,
+                        window_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel",
+                    ScriptedAccessible::new(
+                        "Panel",
+                        vec!["/window/panel/f0", "/window/panel/f1", "/window/panel/f2"],
+                        Some("/window"),
+                        false,
+                        panel_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel/f0",
+                    ScriptedAccessible::new(
+                        "earlier sibling",
+                        vec![],
+                        Some("/window/panel"),
+                        true,
+                        RoleScript::new(61, "entry"),
+                    ),
+                )?
+                .serve_at("/window/panel/f0", PeerText::new(Arc::clone(&field0_reads)))?
+                .serve_at(
+                    "/window/panel/f1",
+                    ScriptedAccessible::new(
+                        CONTAINED_SECRET,
+                        vec![],
+                        Some("/window/panel"),
+                        true,
+                        RoleScript::new(61, "entry"),
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel/f1",
+                    hooked_text(&field1_reads, move |_| {
+                        if armed_hook.swap(false, Ordering::SeqCst) {
+                            panel_trigger
+                                .lock()
+                                .unwrap()
+                                .role_queue
+                                .push_back(Some(PASSWORD_ROLE));
+                        }
+                    }),
+                )?
+                .serve_at(
+                    "/window/panel/f2",
+                    ScriptedAccessible::new(
+                        "later sibling",
+                        vec![],
+                        Some("/window/panel"),
+                        true,
+                        field2_script,
+                    ),
+                )?
+                .serve_at("/window/panel/f2", PeerText::new(Arc::clone(&field2_reads)))
+            },
+            async |connection| {
+                let look_args = json!({"rootRef":root_ref,"includeImage":false});
+                let baseline = peer_request(&state, &connection, "look", look_args.clone())
+                    .await
+                    .result
+                    .unwrap();
+                let panel_ref = &baseline["outline"]["children"][0];
+                let root_scope = &baseline["outline"];
+                assert_eq!(panel_ref["children"][0]["title"], "earlier sibling");
+                let baseline_f2_reads = field2_reads.load(Ordering::SeqCst);
+
+                // Unscoped full look redacts panel and drops both earlier and later siblings.
+                field2_check.lock().unwrap().role_calls = 0;
+                panel_check.lock().unwrap().role_calls = 0;
+                armed.store(true, Ordering::SeqCst);
+                let full = peer_request(&state, &connection, "look", look_args)
+                    .await
+                    .result
+                    .unwrap();
+                assert!(!armed.load(Ordering::SeqCst));
+                let text = full.to_string();
+                for forbidden in [
+                    CONTAINED_SECRET,
+                    "earlier sibling",
+                    "later sibling",
+                    "private fixture text",
+                ] {
+                    assert!(!text.contains(forbidden), "{forbidden}: {text}");
+                }
+                let panel = &full["outline"]["children"][0];
+                assert_eq!(panel["title"], "[protected]", "{text}");
+                assert_eq!(panel["truncated"], true, "{text}");
+                assert_eq!(panel["children"], json!([]), "{text}");
+                assert_eq!(field2_reads.load(Ordering::SeqCst), baseline_f2_reads);
+                assert_eq!(field2_check.lock().unwrap().role_calls, 0);
+                // Bounded: panel initial + non-TEXT + post-children + f0 (before/after) + f1 (before/after) = 7.
+                assert_eq!(panel_check.lock().unwrap().role_calls, 7);
+
+                // Scoped look at `root`: redacts panel and drops its subtree.
+                let [scoped_root, _] = scoped_requests(&root_ref, &baseline, root_scope);
+                armed.store(true, Ordering::SeqCst);
+                let scoped_root_reply =
+                    peer_request(&state, &connection, scoped_root.0, scoped_root.1)
+                        .await
+                        .result
+                        .unwrap();
+                assert!(!armed.load(Ordering::SeqCst));
+                let scoped_panel = &scoped_root_reply["outline"]["children"][0];
+                assert_eq!(scoped_panel["title"], "[protected]");
+                assert_eq!(scoped_panel["children"], json!([]));
+
+                // Scoped look at `panel` refuses with `secure_text_unreadable` even though `panel`
+                // already flipped back to readable role 39 before trailing ancestry validation.
+                let [scoped_panel_req, scoped_panel_wait] =
+                    scoped_requests(&root_ref, &baseline, panel_ref);
+                for (cmd, args) in [scoped_panel_req, scoped_panel_wait] {
+                    armed.store(true, Ordering::SeqCst);
+                    let reply = peer_request(&state, &connection, cmd, args).await;
+                    assert!(!armed.load(Ordering::SeqCst), "{cmd}");
+                    assert!(!reply.ok, "{cmd}: {reply:?}");
+                    assert_eq!(
+                        reply.error.unwrap().code,
+                        ErrorCode::SecureTextUnreadable,
+                        "{cmd}"
+                    );
+                }
+            },
+        )
+        .await;
+    }
+
+    /// Non-`TEXT` nodes recheck `GetRoleName` as well as `GetRole`, and nodes that flip protected
+    /// during `GetChildren` and flip back are redacted (or refused when they are the scope).
+    #[tokio::test]
+    async fn role_name_flip_on_non_text_and_flip_during_get_children_and_back_fail_closed() {
+        let (state, root_ref) = peer_root_state();
+        let window_script = RoleScript::new(23, "frame");
+        let plain_script = RoleScript::new(60, "label");
+        let leaf_panel_script = RoleScript::new(39, "panel");
+        let armed_plain = Arc::new(AtomicBool::new(true));
+        plain_script.lock().unwrap().on_name = Some(Box::new(move |script| {
+            if armed_plain.swap(false, Ordering::SeqCst) {
+                script.role_name_queue.push_back("password text");
+            }
+        }));
+        let armed_children = Arc::new(AtomicBool::new(true));
+        leaf_panel_script.lock().unwrap().on_children = Some(Box::new(move |script| {
+            if armed_children.swap(false, Ordering::SeqCst) {
+                script.role_queue.push_back(Some(PASSWORD_ROLE));
+            }
+        }));
+        with_peer(
+            |peer| {
+                peer.serve_at(
+                    "/window",
+                    ScriptedAccessible::new(
+                        "Window",
+                        vec!["/window/plain", "/window/leaf"],
+                        None,
+                        false,
+                        window_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/plain",
+                    ScriptedAccessible::new(
+                        "plain secret",
+                        vec![],
+                        Some("/window"),
+                        false,
+                        plain_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/leaf",
+                    ScriptedAccessible::new(
+                        "leaf secret",
+                        vec![],
+                        Some("/window"),
+                        true,
+                        leaf_panel_script,
+                    ),
+                )?
+                .serve_at("/window/leaf", PeerText::new(Arc::new(AtomicUsize::new(0))))
+            },
+            async |connection| {
+                let look = peer_request(
+                    &state,
+                    &connection,
+                    "look",
+                    json!({"rootRef":root_ref,"includeImage":false}),
+                )
+                .await
+                .result
+                .unwrap();
+                let text = look.to_string();
+                assert!(!text.contains("plain secret"), "{text}");
+                assert!(!text.contains("leaf secret"), "{text}");
+                assert!(!text.contains("private fixture text"), "{text}");
+                let plain = &look["outline"]["children"][0];
+                let leaf = &look["outline"]["children"][1];
+                assert_eq!(plain["title"], "[protected]", "{text}");
+                assert_eq!(plain["truncated"], true, "{text}");
+                assert_eq!(leaf["title"], "[protected]", "{text}");
+                assert_eq!(leaf["truncated"], true, "{text}");
+                assert_eq!(leaf["value"], "", "{text}");
+            },
+        )
+        .await;
+
+        // Scoped panel with a child flips protected during `GetChildren` and back immediately:
+        // `snapshot_within` refuses and the child is never read.
+        let child_reads = Arc::new(AtomicUsize::new(0));
+        let window_script = RoleScript::new(23, "frame");
+        let panel_script = RoleScript::new(39, "panel");
+        let armed = Arc::new(AtomicBool::new(false));
+        let armed_hook = Arc::clone(&armed);
+        panel_script.lock().unwrap().on_children = Some(Box::new(move |script| {
+            if armed_hook.swap(false, Ordering::SeqCst) {
+                script.role_queue.push_back(Some(PASSWORD_ROLE));
+            }
+        }));
+        with_peer(
+            |peer| {
+                peer.serve_at(
+                    "/window",
+                    ScriptedAccessible::new(
+                        "Window",
+                        vec!["/window/panel"],
+                        None,
+                        false,
+                        window_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel",
+                    ScriptedAccessible::new(
+                        "Panel",
+                        vec!["/window/panel/field"],
+                        Some("/window"),
+                        false,
+                        panel_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel/field",
+                    ScriptedAccessible::new(
+                        CONTAINED_SECRET,
+                        vec![],
+                        Some("/window/panel"),
+                        true,
+                        RoleScript::new(61, "entry"),
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel/field",
+                    PeerText::new(Arc::clone(&child_reads)),
+                )
+            },
+            async |connection| {
+                let look = peer_request(
+                    &state,
+                    &connection,
+                    "look",
+                    json!({"rootRef":root_ref,"includeImage":false}),
+                )
+                .await
+                .result
+                .unwrap();
+                let before_reads = child_reads.load(Ordering::SeqCst);
+                let panel = &look["outline"]["children"][0];
+                let [scoped_panel, _] = scoped_requests(&root_ref, &look, panel);
+                armed.store(true, Ordering::SeqCst);
+                let reply = peer_request(&state, &connection, scoped_panel.0, scoped_panel.1).await;
+                assert!(!armed.load(Ordering::SeqCst));
+                assert_eq!(reply.error.unwrap().code, ErrorCode::SecureTextUnreadable);
+                assert_eq!(child_reads.load(Ordering::SeqCst), before_reads);
+            },
+        )
+        .await;
+    }
+
+    /// Once an ancestor turns protected during traversal, deeper queued descendants under it are
+    /// skipped without reading them.
+    #[tokio::test]
+    async fn sticky_turned_ancestor_prunes_deeper_descendants_without_reading() {
+        let (state, root_ref) = peer_root_state();
+        let window_script = RoleScript::new(23, "frame");
+        let panel_script = RoleScript::new(39, "panel");
+        let subpanel_script = RoleScript::new(39, "panel");
+        let field_script = RoleScript::new(61, "entry");
+        let field_reads = Arc::new(AtomicUsize::new(0));
+        let panel_trigger = Arc::clone(&panel_script);
+        let armed = Arc::new(AtomicBool::new(true));
+        subpanel_script.lock().unwrap().on_children = Some(Box::new(move |_| {
+            if armed.swap(false, Ordering::SeqCst) {
+                panel_trigger
+                    .lock()
+                    .unwrap()
+                    .role_queue
+                    .push_back(Some(PASSWORD_ROLE));
+            }
+        }));
+        let field_check = Arc::clone(&field_script);
+        with_peer(
+            |peer| {
+                peer.serve_at(
+                    "/window",
+                    ScriptedAccessible::new(
+                        "Window",
+                        vec!["/window/panel"],
+                        None,
+                        false,
+                        window_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel",
+                    ScriptedAccessible::new(
+                        "Panel",
+                        vec!["/window/panel/sub"],
+                        Some("/window"),
+                        false,
+                        panel_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel/sub",
+                    ScriptedAccessible::new(
+                        "Subpanel",
+                        vec!["/window/panel/sub/field"],
+                        Some("/window/panel"),
+                        false,
+                        subpanel_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel/sub/field",
+                    ScriptedAccessible::new(
+                        CONTAINED_SECRET,
+                        vec![],
+                        Some("/window/panel/sub"),
+                        true,
+                        field_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel/sub/field",
+                    PeerText::new(Arc::clone(&field_reads)),
+                )
+            },
+            async |connection| {
+                let look = peer_request(
+                    &state,
+                    &connection,
+                    "look",
+                    json!({"rootRef":root_ref,"includeImage":false}),
+                )
+                .await
+                .result
+                .unwrap();
+                let text = look.to_string();
+                assert!(!text.contains(CONTAINED_SECRET), "{text}");
+                assert!(!text.contains("Subpanel"), "{text}");
+                let panel = &look["outline"]["children"][0];
+                assert_eq!(panel["title"], "[protected]", "{text}");
+                assert_eq!(panel["truncated"], true, "{text}");
+                assert_eq!(panel["children"], json!([]), "{text}");
+                assert_eq!(field_reads.load(Ordering::SeqCst), 0);
+                assert_eq!(field_check.lock().unwrap().role_calls, 0);
+            },
+        )
+        .await;
+    }
+
+    /// Final validation's reverse second pass catches both a transition triggered during the
+    /// final `Parent` pass and a cross-container transition triggered while pass 1 checks a
+    /// child container after the root already passed.
+    #[tokio::test]
+    async fn final_validation_catches_flips_during_parent_pass_and_cross_container_checks() {
+        // Case A: `panel` flips protected (or fails `GetRole`) during `field`'s final `Parent`
+        // check, between pass 1 and pass 2.
+        for bad_role in [Some(PASSWORD_ROLE), None] {
+            let (state, root_ref) = peer_root_state();
+            let window_script = RoleScript::new(23, "frame");
+            let panel_script = RoleScript::new(39, "panel");
+            let field_script = RoleScript::new(61, "entry");
+            let panel_trigger = Arc::clone(&panel_script);
+            let panel_check = Arc::clone(&panel_script);
+            field_script.lock().unwrap().on_parent = Some(Box::new(move |script| {
+                // Parent call 1 is traversal `edge_confirmed`; call 2 is final validation.
+                if script.parent_calls == 2 {
+                    panel_trigger.lock().unwrap().role_queue.push_back(bad_role);
+                }
+            }));
+            with_peer(
+                |peer| {
+                    peer.serve_at(
+                        "/window",
+                        ScriptedAccessible::new(
+                            "Window",
+                            vec!["/window/panel"],
+                            None,
+                            false,
+                            window_script,
+                        ),
+                    )?
+                    .serve_at(
+                        "/window/panel",
+                        ScriptedAccessible::new(
+                            "Panel",
+                            vec!["/window/panel/field"],
+                            Some("/window"),
+                            false,
+                            panel_script,
+                        ),
+                    )?
+                    .serve_at(
+                        "/window/panel/field",
+                        ScriptedAccessible::new(
+                            CONTAINED_SECRET,
+                            vec![],
+                            Some("/window/panel"),
+                            true,
+                            field_script,
+                        ),
+                    )?
+                    .serve_at(
+                        "/window/panel/field",
+                        PeerText::new(Arc::new(AtomicUsize::new(0))),
+                    )
+                },
+                async |connection| {
+                    let look = peer_request(
+                        &state,
+                        &connection,
+                        "look",
+                        json!({"rootRef":root_ref,"includeImage":false}),
+                    )
+                    .await
+                    .result
+                    .unwrap();
+                    let text = look.to_string();
+                    assert!(!text.contains(CONTAINED_SECRET), "{bad_role:?}: {text}");
+                    let panel = &look["outline"]["children"][0];
+                    assert_eq!(panel["title"], "[protected]", "{bad_role:?}: {text}");
+                    assert_eq!(panel["truncated"], true, "{bad_role:?}: {text}");
+                    assert_eq!(panel["children"], json!([]), "{bad_role:?}: {text}");
+                    // Traversal: initial + non-TEXT + post-children + field(before/after) = 5;
+                    // final validation: pass 1 + pass 2 = 7.
+                    assert_eq!(panel_check.lock().unwrap().role_calls, 7, "{bad_role:?}");
+                },
+            )
+            .await;
+        }
+
+        // Case B: `panel`'s pass-1 check flips `window` protected after `window` already passed
+        // pass 1; reverse-order pass 2 catches `window`, redacts the root, drops the subtree, and
+        // makes a root-scoped `snapshot_within` refuse.
+        let window_script = RoleScript::new(23, "frame");
+        let panel_script = RoleScript::new(39, "panel");
+        let field_script = RoleScript::new(61, "entry");
+        let window_trigger = Arc::clone(&window_script);
+        let armed = Arc::new(AtomicBool::new(false));
+        let armed_hook = Arc::clone(&armed);
+        panel_script.lock().unwrap().on_role = Some(Box::new(move |script| {
+            // `panel` call 6 is pass 1 of final validation.
+            if armed_hook.load(Ordering::SeqCst) && script.role_calls == 6 {
+                window_trigger
+                    .lock()
+                    .unwrap()
+                    .role_queue
+                    .push_back(Some(PASSWORD_ROLE));
+            }
+        }));
+        let panel_check = Arc::clone(&panel_script);
+        let window_check = Arc::clone(&window_script);
+        with_peer(
+            |peer| {
+                peer.serve_at(
+                    "/window",
+                    ScriptedAccessible::new(
+                        "Window",
+                        vec!["/window/panel"],
+                        None,
+                        false,
+                        window_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel",
+                    ScriptedAccessible::new(
+                        "Panel",
+                        vec!["/window/panel/field"],
+                        Some("/window"),
+                        false,
+                        panel_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel/field",
+                    ScriptedAccessible::new(
+                        CONTAINED_SECRET,
+                        vec![],
+                        Some("/window/panel"),
+                        true,
+                        field_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel/field",
+                    PeerText::new(Arc::new(AtomicUsize::new(0))),
+                )
+            },
+            async |connection| {
+                let root = AccessibleRef {
+                    destination: ":1.1".into(),
+                    path: "/window".into(),
+                };
+                let client = AtspiClient::from_connection(connection, Duration::from_secs(2));
+                armed.store(true, Ordering::SeqCst);
+                let snapshot = client.snapshot_from(&root, 64, 4).await.unwrap();
+                assert!(snapshot.incomplete);
+                assert!(snapshot.root_fields_incomplete);
+                assert_eq!(snapshot.nodes.len(), 1);
+                assert_eq!(snapshot.nodes[0].name, "[protected]");
+                assert!(snapshot.nodes[0].is_secure);
+                assert!(snapshot.nodes[0].unread);
+                assert_eq!(window_check.lock().unwrap().role_calls, 7);
+                assert_eq!(panel_check.lock().unwrap().role_calls, 7);
+
+                // Reset counters and verify `snapshot_within` at `root` refuses even though
+                // `window` already flipped back to role 23 after the single queued 40.
+                window_check.lock().unwrap().role_calls = 0;
+                panel_check.lock().unwrap().role_calls = 0;
+                let err = client
+                    .snapshot_within(&root, &root, 64, 4)
+                    .await
+                    .unwrap_err();
+                assert_eq!(err.code, ErrorCode::SecureTextUnreadable);
+            },
+        )
+        .await;
+    }
+
+    /// `snapshot_within` rejects swaps between two distinct readable roles: on an ancestor
+    /// across traversal, or on the scope node itself even when it flips back before the
+    /// trailing ancestry check.
+    #[tokio::test]
+    async fn snapshot_within_rejects_readable_role_swap_on_scope_and_ancestor() {
+        let root = AccessibleRef {
+            destination: ":1.1".into(),
+            path: "/window".into(),
+        };
+        let panel = AccessibleRef {
+            destination: ":1.1".into(),
+            path: "/window/panel".into(),
+        };
+        let field = AccessibleRef {
+            destination: ":1.1".into(),
+            path: "/window/panel/field".into(),
+        };
+
+        // Ancestor swaps from (39, "panel") to (20, "dialog") during field's `GetText`.
+        let window_script = RoleScript::new(23, "frame");
+        let panel_script = RoleScript::new(39, "panel");
+        let panel_trigger = Arc::clone(&panel_script);
+        with_peer(
+            |peer| {
+                peer.serve_at(
+                    "/window",
+                    ScriptedAccessible::new(
+                        "Window",
+                        vec!["/window/panel"],
+                        None,
+                        false,
+                        window_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel",
+                    ScriptedAccessible::new(
+                        "Panel",
+                        vec!["/window/panel/field"],
+                        Some("/window"),
+                        false,
+                        panel_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel/field",
+                    ScriptedAccessible::new(
+                        CONTAINED_SECRET,
+                        vec![],
+                        Some("/window/panel"),
+                        true,
+                        RoleScript::new(61, "entry"),
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel/field",
+                    hooked_text(&Arc::new(AtomicUsize::new(0)), move |_| {
+                        let mut script = panel_trigger.lock().unwrap();
+                        script.role = Some(20);
+                        script.role_name = "dialog";
+                    }),
+                )
+            },
+            async |connection| {
+                let err = AtspiClient::from_connection(connection, Duration::from_secs(2))
+                    .snapshot_within(&root, &field, 64, 4)
+                    .await
+                    .unwrap_err();
+                assert_eq!(err.code, ErrorCode::SecureTextUnreadable);
+            },
+        )
+        .await;
+
+        // Scope node swaps from (39, "panel") to (20, "dialog") inside `snapshot_impl` and back
+        // to (39, "panel") before the trailing ancestry check.
+        let window_script = RoleScript::new(23, "frame");
+        let panel_script = RoleScript::new(39, "panel");
+        {
+            let mut script = panel_script.lock().unwrap();
+            // Call 1 is `before` confirm_scope_chain; call 2 is `snapshot_impl`'s initial read.
+            script.role_queue.extend([Some(39), Some(20)]);
+            script.role_name_queue.extend(["panel", "dialog"]);
+        }
+        with_peer(
+            |peer| {
+                peer.serve_at(
+                    "/window",
+                    ScriptedAccessible::new(
+                        "Window",
+                        vec!["/window/panel"],
+                        None,
+                        false,
+                        window_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel",
+                    ScriptedAccessible::new("Panel", vec![], Some("/window"), false, panel_script),
+                )
+            },
+            async |connection| {
+                let err = AtspiClient::from_connection(connection, Duration::from_secs(2))
+                    .snapshot_within(&root, &panel, 64, 4)
+                    .await
+                    .unwrap_err();
+                assert_eq!(err.code, ErrorCode::SecureTextUnreadable);
+            },
+        )
+        .await;
+    }
+
+    /// Stalled post-read and final-validation rechecks still stop at the snapshot deadline with
+    /// `AT-SPI2 snapshot timed out`, never returning a partial tree or extending the deadline.
+    #[tokio::test]
+    async fn stalled_rechecks_respect_snapshot_deadline() {
+        const WATCHDOG: Duration = Duration::from_secs(3);
+        let root = AccessibleRef {
+            destination: ":1.1".into(),
+            path: "/window".into(),
+        };
+        // Call 5 is `field`'s post-read parent recheck; call 6 is pass-1 final validation.
+        for (case, stall_call) in [("post-read recheck", 5), ("final validation recheck", 6)] {
+            let (stall, _requests) = StalledReply::new();
+            let window_script = RoleScript::new(23, "frame");
+            let panel_script = RoleScript::new(39, "panel");
+            let mut panel = ScriptedAccessible::new(
+                "Panel",
+                vec!["/window/panel/field"],
+                Some("/window"),
+                false,
+                panel_script,
+            );
+            panel.stall_role_on = Some((stall_call, stall));
+            with_peer(
+                |peer| {
+                    peer.serve_at(
+                        "/window",
+                        ScriptedAccessible::new(
+                            "Window",
+                            vec!["/window/panel"],
+                            None,
+                            false,
+                            window_script,
+                        ),
+                    )?
+                    .serve_at("/window/panel", panel)?
+                    .serve_at(
+                        "/window/panel/field",
+                        ScriptedAccessible::new(
+                            CONTAINED_SECRET,
+                            vec![],
+                            Some("/window/panel"),
+                            true,
+                            RoleScript::new(61, "entry"),
+                        ),
+                    )?
+                    .serve_at(
+                        "/window/panel/field",
+                        PeerText::new(Arc::new(AtomicUsize::new(0))),
+                    )
+                },
+                async |connection| {
+                    let client = AtspiClient::from_connection(connection, Duration::from_secs(60))
+                        .with_snapshot_timeout(Duration::from_millis(400));
+                    let result = tokio::time::timeout(WATCHDOG, client.snapshot_from(&root, 64, 4))
+                        .await
+                        .expect("snapshot deadline must bound stalled recheck");
+                    let err = result.expect_err("stalled recheck must fail closed");
+                    assert_eq!(err.code, ErrorCode::Timeout, "{case}");
+                    assert_eq!(err.message, "AT-SPI2 snapshot timed out", "{case}");
+                },
+            )
+            .await;
+        }
+    }
+
     /// A link in a straight chain of readable panels; the leaf has text.
     struct ChainNode {
         parent: String,
