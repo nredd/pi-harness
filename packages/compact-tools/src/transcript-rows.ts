@@ -28,7 +28,7 @@ import { isToolCall } from "./history.ts";
 import { compactToolsResolver } from "./render/compact.ts";
 import { type AssistantStream, type CompactRuntime, createRuntime, withRuntime } from "./runtime.ts";
 import { suppressesThinkingLabel } from "./thinking.ts";
-import { capResult, type TranscriptRows, type TranscriptRowsQuery } from "./transcript.ts";
+import type { TranscriptRows, TranscriptRowsQuery } from "./transcript.ts";
 
 /** One set of grouping state with the resolver and events that drive it. */
 export interface GroupingInstance {
@@ -157,7 +157,7 @@ export function createTranscriptRows(
 	);
 	runtime.config = cloneConfig(config);
 	// A viewer's opened bodies stop where the painter's own rows do.
-	runtime.capResult = capResult;
+	runtime.capResult = (result) => source.capResult(result);
 	// The painter draws no cache or reasoning notices, so no run may end at one.
 	runtime.showCacheWarming = () => false;
 	runtime.showCacheMisses = () => false;

@@ -150,7 +150,11 @@ class Painter {
 		session: TranscriptSession,
 		draws: ReadonlySet<string> = new Set(["compaction"]),
 	): TranscriptRowsQuery["source"] {
-		return { sessionManager: session.sessionManager, drawsEntry: (entry) => draws.has(entry.type) };
+		return {
+			sessionManager: session.sessionManager,
+			drawsEntry: (entry) => draws.has(entry.type),
+			capResult: (result) => result,
+		};
 	}
 
 	static open(parent: Parent, session: TranscriptSession, draws?: ReadonlySet<string>): Painter {
@@ -683,4 +687,26 @@ it("keeps what a compaction retained above the summary when thinking visibility 
 	parent.host.harness.session.settingsManager.setHideThinkingBlock(false);
 	await proceed("c.txt");
 	expect(painter.lines()).toEqual([ONE, "● Read 2 files (b.txt, +1)"]);
+});
+
+it("cuts the result text it draws itself with the cap the painter passed", async () => {
+	const parent = await parentSession();
+	const session = savedSession(turn([fauxToolCall("unheard_of", {}, { id: "call_0" })]));
+	(session.sessionManager as SessionManager).appendMessage({
+		role: "toolResult",
+		toolCallId: "call_0",
+		toolName: "unheard_of",
+		content: [{ type: "text", text: "whole" }],
+		isError: false,
+		timestamp: 0,
+	});
+	const [rows] = parent.query({
+		...Painter.source(session),
+		capResult: (result) => ({ ...result, content: [{ type: "text", text: "capped" }] }),
+	});
+	const painter = new Painter(session, rows as TranscriptRows);
+	painter.attach();
+	painter.expand(true);
+	expect(painter.lines()).toContain("capped");
+	expect(painter.lines()).not.toContain("whole");
 });

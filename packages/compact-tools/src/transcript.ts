@@ -97,6 +97,8 @@ export interface TranscriptRowsQuery {
 		 * for every `message` entry: the provider reads those itself.
 		 */
 		drawsEntry(entry: SessionEntry): boolean;
+		/** The painter's cap on the result of an expanded row, for text the provider draws itself. */
+		capResult(result: ToolResult): ToolResult;
 	};
 	/** Answer synchronously. The first valid answer wins. */
 	provide(rows: TranscriptRows): void;
@@ -122,7 +124,12 @@ export interface TranscriptRows {
 	 * painter calls {@link rebuild} and every row must be created anew.
 	 */
 	observe(event: AgentSessionEvent): void;
-	/** The renderers of a row of `toolName`, given those the row would otherwise use. */
+	/**
+	 * The renderers of a row of `toolName`. `base` is what the painter would draw it with: the
+	 * tool's renderers without the compact-tools layer, with `renderResult` capped. For a tool with
+	 * no result renderer it is only `renderShell` and `renderCall`, so grouping draws the result
+	 * text as the main chat does. An answer that also has no `renderResult` gets the painter's own.
+	 */
 	renderers(toolName: string, base: ToolRenderers | undefined): ToolRenderers | undefined;
 	dispose(): void;
 }
@@ -131,8 +138,9 @@ export interface TranscriptRows {
 export function isTranscriptRowsQuery(value: unknown): value is TranscriptRowsQuery {
 	const query = value as Partial<TranscriptRowsQuery> | null | undefined;
 	if (query?.version !== 1 || typeof query.provide !== "function") return false;
-	if (typeof query.source?.drawsEntry !== "function") return false;
-	const manager = query.source.sessionManager as Partial<Record<string, unknown>> | undefined;
+	const source = query.source;
+	if (typeof source?.drawsEntry !== "function" || typeof source.capResult !== "function") return false;
+	const manager = source.sessionManager as Partial<Record<string, unknown>> | undefined;
 	return ["buildContextEntries", "getLeafId", "getEntry"].every((name) => typeof manager?.[name] === "function");
 }
 
@@ -223,7 +231,7 @@ function printable(text: string): string {
 }
 
 /** Cut the text blocks of `result` to {@link RESULT_MAX_CHARS} in total and say how much is gone. */
-export function capResult(result: ToolResult): ToolResult {
+function capResult(result: ToolResult): ToolResult {
 	let total = 0;
 	for (const part of result.content) if (part.type === "text") total += part.text.length;
 	if (total <= RESULT_MAX_CHARS) return result;
@@ -457,6 +465,7 @@ class Painter implements Transcript {
 			source: {
 				sessionManager: this.session.sessionManager,
 				drawsEntry: (entry) => this.drawsEntry(entry),
+				capResult,
 			},
 			provide: (rows) => {
 				const methods = ["rebuild", "observe", "renderers", "dispose"] as const;

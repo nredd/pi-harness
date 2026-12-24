@@ -138,6 +138,7 @@ test("only a complete v1 rows query is accepted", () => {
 		source: {
 			sessionManager: { buildContextEntries: () => [], getLeafId: () => null, getEntry: () => undefined },
 			drawsEntry: () => true,
+			capResult: (result) => result,
 		},
 		provide() {},
 	};
@@ -152,6 +153,7 @@ test("only a complete v1 rows query is accepted", () => {
 		{ ...query, provide: undefined },
 		{ ...query, source: undefined },
 		{ ...query, source: { ...source, drawsEntry: undefined } },
+		{ ...query, source: { ...source, capResult: undefined } },
 		{ ...query, source: { ...source, sessionManager: undefined } },
 		{ ...query, source: { ...source, sessionManager: { ...source.sessionManager, getEntry: undefined } } },
 	]) {
