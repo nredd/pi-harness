@@ -16,7 +16,8 @@ import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@nre
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { Type } from "@sinclair/typebox";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import registerCompactTools from "../../src/index.ts";
 import { openTranscript, type Transcript } from "../../src/transcript.ts";
 
 const WIDTH = 100;
@@ -73,7 +74,20 @@ async function open(factories: ((pi: ExtensionAPI) => void)[] = [], settings = {
 		cwd,
 		columns: WIDTH,
 		rows: 50,
-		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls", "gated", "slow"],
+		initialActiveToolNames: [
+			"bash",
+			"read",
+			"edit",
+			"write",
+			"grep",
+			"find",
+			"ls",
+			"gated",
+			"slow",
+			"bare",
+			"drawn",
+			"blank",
+		],
 		settings: { terminal: { showImages: false }, ...settings },
 		extensionFactories: [
 			(pi) => {
@@ -390,6 +404,177 @@ it("paints a custom entry appended while a message streams", async () => {
 	expect(scene.main().join("\n")).toContain("CARD 7");
 	expect(stable(live.render(WIDTH))).toEqual(scene.main());
 });
+
+/** A tool with no renderers of its own, which answers with `text`, or with no content at all. */
+function bare(pi: ExtensionAPI) {
+	pi.registerTool({
+		name: "bare",
+		label: "bare",
+		description: "bare",
+		parameters: Type.Object({ text: Type.Optional(Type.String()) }),
+		execute: async (_id, { text }) => ({
+			content: text === undefined ? [] : [{ type: "text" as const, text }],
+			details: {},
+		}),
+	});
+}
+
+const BARE_RESULTS = [
+	["no content", {}],
+	["an empty text", { text: "" }],
+	["only whitespace", { text: "  \n\t " }],
+	["tabs", { text: "a\tb\n\tc" }],
+] as const;
+
+describe.each([
+	["native", [bare]],
+	["grouped", [registerCompactTools, bare]],
+])("a tool with no result renderer, %s", (_mode, factories) => {
+	it.each(
+		BARE_RESULTS.flatMap(([name, args]) => [[name, "alone", args, 1] as const, [name, "in a run", args, 3] as const]),
+	)("paints %s %s as the main transcript does", async (_name, _place, args, calling) => {
+		const scene = await open(factories);
+		const live = scene.open();
+		const batch = Array.from({ length: calling }, () => fauxToolCall("bare", args));
+		await prompt(scene, "go", calls(...batch), fauxAssistantMessage("Done"));
+		const replay = scene.open();
+		for (const painter of [live, replay]) expect(stable(painter.render(WIDTH))).toEqual(scene.main());
+		scene.host.input("\x0f");
+		await scene.host.settle();
+		for (const painter of [live, replay]) {
+			painter.toggleExpanded();
+			expectNoticeOnly(scene.main(), stable(painter.render(WIDTH)), "Tool output: expanded");
+		}
+	});
+});
+
+it.each([1, 3])("caps each long grouped result of %i calls to a tool with no result renderer", async (calling) => {
+	const scene = await open([registerCompactTools, bare]);
+	const live = scene.open();
+	const batch = Array.from({ length: calling }, () => fauxToolCall("bare", { text: `${"x".repeat(17_000)}TAIL` }));
+	await prompt(scene, "go", calls(...batch), fauxAssistantMessage("Done"));
+	live.toggleExpanded();
+	// A repaint gets the same cut result, so grouping does not take it for a new one.
+	live.invalidate();
+	const shown = stripTerminalSequences(live.render(WIDTH).join("\n"));
+	expect(shown).not.toContain("TAIL");
+	expect(shown.match(/truncated, 1004 more/g)).toHaveLength(calling);
+});
+
+/** 2000 lines of 20 characters, well over the cap, each naming its call. */
+const longResult = (call: number) =>
+	Array.from({ length: 2000 }, (_, line) => `c${call} line ${String(line).padStart(4, "0")} ......`).join("\n");
+
+/** How a long-answering tool draws its result: itself, not at all, or with a renderer that draws nothing. */
+type Draws = "drawn" | "bare" | "blank";
+
+function long(name: Draws, answer = longResult) {
+	return (pi: ExtensionAPI) => {
+		pi.registerTool({
+			name,
+			label: name,
+			description: name,
+			parameters: Type.Object({ call: Type.Number() }),
+			execute: async (_id, { call }) => ({ content: [{ type: "text" as const, text: answer(call) }], details: {} }),
+			...(name !== "bare" && {
+				renderResult: (result: { content: { type: string; text?: string }[] }) =>
+					new Text(name === "blank" ? "" : result.content.map((part) => part.text ?? "").join(""), 0, 0),
+			}),
+		});
+	};
+}
+
+type Clickable = Pick<Transcript, "render" | "handleMouse">;
+
+/** Click the first painted line that `matches`, after the `skip` earlier ones. */
+function click(view: Clickable, matches: RegExp, skip = 0) {
+	const lines = view.render(WIDTH).map((line) => stripTerminalSequences(line));
+	const rows = lines.flatMap((line, row) => (matches.test(line) ? [row] : []));
+	const y = rows[skip] as number;
+	expect(y, `${matches} in:\n${lines.slice(0, 40).join("\n")}`).toBeDefined();
+	const at = { type: "click", button: "left", x: 4, y, screenX: 4, screenY: y, width: WIDTH, height: lines.length };
+	view.handleMouse(at as never);
+}
+
+const painted = (view: Clickable) => view.render(WIDTH).map((line) => stripTerminalSequences(line));
+
+/** A run of three long results in a grouped session. */
+async function longRun(name: Draws, answer?: (call: number) => string) {
+	const scene = await open([registerCompactTools, long(name, answer)]);
+	const painter = scene.open();
+	const batch = [1, 2, 3].map((call) => fauxToolCall(name, { call }));
+	await prompt(scene, "go", calls(...batch), fauxAssistantMessage("Done"));
+	return { scene, painter };
+}
+
+/** Open the run, then the body of its second call, and return that body's lines. */
+function openSecondBody(view: Clickable, name: Draws): string[] {
+	click(view, new RegExp(name));
+	click(view, /▸/, 1);
+	const shown = painted(view);
+	expect(shown.join("\n")).toContain("▾");
+	const body = shown.filter((line) => line.includes("c2 line"));
+	expect(body.length).toBeGreaterThan(100);
+	return body;
+}
+
+// Each drawn line stands for at least 20 characters of the result.
+it.each(["drawn", "bare", "blank"] as const)("caps a %s result's body opened by clicking", async (name) => {
+	const { painter } = await longRun(name);
+	const body = openSecondBody(painter, name);
+	expect(body.length * 20).toBeLessThanOrEqual(16_000);
+	expect(painted(painter).join("\n")).toContain("... (truncated,");
+});
+
+it("caps the expanded row of a result whose renderer draws nothing", async () => {
+	const scene = await open([registerCompactTools, long("blank")]);
+	const painter = scene.open();
+	await prompt(scene, "go", calls(fauxToolCall("blank", { call: 1 })), fauxAssistantMessage("Done"));
+	painter.toggleExpanded();
+	painter.invalidate();
+	expect(
+		painted(painter)
+			.join("\n")
+			.match(/truncated, /g),
+	).toHaveLength(1);
+});
+
+it("closes an opened body which the cap leaves only a few lines of", async () => {
+	const { painter } = await longRun("bare", (call) => `c${call} ${"y".repeat(17_000)}\n${longResult(call)}`);
+	click(painter, /bare/);
+	const closed = painted(painter);
+	// The closed preview already counts what the whole result has over the cap.
+	const note = /truncated, 41003 more/g;
+	expect(closed.join("\n").match(note)).toHaveLength(3);
+	click(painter, /▸/, 1);
+	expect(painted(painter).join("\n").match(note)).toHaveLength(3);
+	click(painter, /▾ ✓/);
+	expect(painted(painter)).toEqual(closed);
+});
+
+it.each(["bare", "blank"] as const)(
+	"draws the whole %s body in the main transcript after the same clicks",
+	async (name) => {
+		const { scene } = await longRun(name);
+		scene.main();
+		const chat = chatOf(scene.host) as Component & Clickable;
+		expect(openSecondBody(chat, name)).toHaveLength(2000);
+	},
+);
+
+it.each(["drawn", "bare", "blank"] as const)(
+	"previews and counts an opened %s run as the main transcript does",
+	async (name) => {
+		// Under the cap per preview, but far over it in all: the counts are of the full result.
+		const { scene, painter } = await longRun(name);
+		scene.main();
+		const chat = chatOf(scene.host) as Component & Clickable;
+		click(chat, new RegExp(name));
+		click(painter, new RegExp(name));
+		expect(painted(chat).join("\n")).toContain("1996 more lines");
+		expect(stable(painter.render(WIDTH))).toEqual(scene.main());
+	},
+);
 
 it("keeps the partial answer when a run throws mid-stream", async () => {
 	const scene = await open();
