@@ -15,7 +15,7 @@ import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
 const WAIT_MS = 45_000;
 const KILL_MS = 5_000;
-/** Little enough that a compaction summarizes the first turns and keeps the later ones. */
+/** Little enough that a compaction summarizes the first turns and keeps the later ones. Works from 500 to 700. */
 const KEEP_RECENT = 600;
 /** Outlasts the watchdog's wake timer, but not its slower re-check of a blocked root. */
 const QUIET_MS = WAKE_MS + 2_000;
