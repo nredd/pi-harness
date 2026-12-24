@@ -264,8 +264,10 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 					// Vitest 5 exports it from `node.js`, earlier versions from `reporters.js`.
 					writeFileSync(reporter, `export default ${load("node.js")} ?? ${load("reporters.js")};\n`);
 					args[args.indexOf("--reporter=json")] = `--reporter=${reporter}`;
-					// `list` ignores a config's `shard`; the run would split the files it just checked.
-					args.push(`--config=${config}`, "--shard=1/1");
+					// `list` compares files only. Keep the config from splitting them, filtering their tests or
+					// updating snapshots; a caller's `name` comes later and wins.
+					args.push(`--config=${config}`, "--shard=1/1", "--no-update");
+					if (params.name === undefined) args.push("--testNamePattern=.*");
 				}
 				if (params.name) args.push(`--testNamePattern=${params.name}`);
 				if (params.targets?.length) args.push(...params.targets);

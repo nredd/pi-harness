@@ -626,6 +626,19 @@ describe("js_test with a config that is not next to package.json", () => {
 		expect(r, r.text).toMatchObject({ state: "passed", total: 4, config: true });
 	}, 60_000);
 
+	it("runs every test and writes no snapshot when the config filters names or updates", async () => {
+		const config = 'export default { test: { testNamePattern: "nothing-matches", update: true } };\n';
+		const snap = `import { expect, test } from "vitest";\ntest("snap", () => expect(1).toMatchSnapshot());\n`;
+		const p = project("real", {}, { "tests/vitest.config.mjs": config, "tests/a.test.mjs": snap });
+		const h = host();
+		const r = await h.call("js_test", { targets: ["tests/a.test.mjs"] }, p.dir);
+		expect(json(r).counts, h.text(r)).toMatchObject({ total: 1, skipped: 0 });
+		expect(h.text(r)).toContain("config: tests/vitest.config.mjs");
+		expect(existsSync(join(p.dir, "tests", "__snapshots__"))).toBe(false);
+		const named = await h.call("js_test", { targets: ["tests/a.test.mjs"], name: "nothing-matches" }, p.dir);
+		expect(json(named).counts, h.text(named)).toMatchObject({ total: 1, skipped: 1 });
+	}, 60_000);
+
 	it("keeps a partial path that also matches a package's tests", async () => {
 		const r = await runs({ ...SUITE, "packages/a/package.json": "{}", "packages/a/tests/js/x.test.mjs": PASS }, [
 			"tests/js",
