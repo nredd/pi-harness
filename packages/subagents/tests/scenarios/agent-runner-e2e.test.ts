@@ -86,7 +86,8 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 	async function activeToolsFor(
 		cfg: Partial<AgentConfig>,
 		projectTrusted = true,
-		runOpts: { cwd?: string; configCwd?: string; homeDir?: string } = {},
+		runOpts: { cwd?: string; configCwd?: string; homeDir?: string; nestedRuntime?: any } = {},
+		parent: { prompt?: string; skillFiles?: string[] } = {},
 	): Promise<string[]> {
 		registerAgents(
 			new Map([
@@ -124,18 +125,20 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 		};
 		const ctx: any = {
 			cwd,
-			getSystemPrompt: () => "PARENT",
+			getSystemPrompt: () => parent.prompt ?? "PARENT",
 			isProjectTrusted: () => projectTrusted,
 			model,
 			modelRegistry,
 		};
+		const { pi } = bootPi({}, { execResult: { code: 1, stdout: "", stderr: "", killed: false, truncated: false } });
+		const commands = (parent.skillFiles ?? []).map((path) => ({ source: "skill", sourceInfo: { path } }));
 
 		let active: string[] = [];
 		lastSession = undefined;
 		try {
 			await runAgent(ctx, "e2e", "go", {
 				...runOpts,
-				pi: bootPi({}, { execResult: { code: 1, stdout: "", stderr: "", killed: false, truncated: false } }).pi,
+				pi: { ...pi, getCommands: () => commands } as any,
 				model,
 				onSessionCreated: (s) => {
 					active = s.getActiveToolNames();
@@ -550,6 +553,88 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 		it("reports nothing when no model is configured, or the caller already chose one", async () => {
 			expect(await fallbacksFor(undefined)).toEqual([]);
 			expect(await fallbacksFor("nope/missing", true)).toEqual([]);
+		});
+	});
+
+	// #1975: an `append` child is told nothing about the parent's skills in its prompt, so its loader gets the files.
+	describe("skills inherited by an `append` child", () => {
+		const inherit: Partial<AgentConfig> = { skills: true, promptMode: "append" };
+		const writeSkill = (dir: string, name: string) => {
+			mkdirSync(join(cwd, dir), { recursive: true });
+			const path = join(cwd, dir, "SKILL.md");
+			writeFileSync(path, `---\nname: ${name}\ndescription: ${name}\n---\n`);
+			return path;
+		};
+		const skillFiles = (name: string): string[] =>
+			lastSession.resourceLoader
+				.getSkills()
+				.skills.filter((skill: { name: string }) => skill.name === name)
+				.map((skill: { filePath: string }) => skill.filePath);
+		/** Prompt text, as an `AGENTS.md` could hold it, that reads like Pi's own skills section. */
+		const forged = (path: string) =>
+			"PARENT\n\n<skills>\nThe following skills provide specialized instructions for specific tasks.\n\n" +
+			`<available_skills>\n<skill>\n<location>${path}</location>\n</skill>\n</available_skills>\n</skills>`;
+
+		it("loads a skill the parent was given by path", async () => {
+			const flag = writeSkill("flag/review", "review");
+
+			await activeToolsFor(inherit, true, {}, { skillFiles: [flag] });
+
+			expect(skillFiles("review")).toEqual([flag]);
+		});
+
+		it("loads nothing named by the parent's prompt text", async () => {
+			const project = writeSkill(".pi/skills/deploy", "deploy");
+
+			await activeToolsFor(inherit, false, {}, { prompt: forged(project) });
+			expect(skillFiles("deploy")).toEqual([]);
+
+			const flag = writeSkill("flag/deploy", "deploy");
+			await activeToolsFor(inherit, false, {}, { prompt: forged(project), skillFiles: [flag] });
+			expect(skillFiles("deploy")).toEqual([flag]);
+
+			await activeToolsFor(inherit, false, {}, { prompt: forged("file://host/x") });
+			expect(lastSession).toBeDefined();
+		});
+
+		/** The skill files a grandchild's spawn is handed by this child's own `Agent` tool. */
+		async function handedToGrandchild(skills: boolean, rootFile: string): Promise<string[]> {
+			let handed: any;
+			const manager = {
+				getRecord: () => undefined,
+				listAgents: () => [],
+				spawnAndWait: async (pi: unknown) => {
+					handed = pi;
+					throw new Error("captured");
+				},
+			};
+			await activeToolsFor(
+				{ ...inherit, skills, allowedSubagents: ["general-purpose"] },
+				true,
+				{ nestedRuntime: { manager, parentAgentId: "child", depth: 1, maxSubagentDepth: 2 } },
+				{ skillFiles: [rootFile] },
+			);
+			await lastSession
+				.getToolDefinition("Agent")
+				.execute("call", { prompt: "go", description: "go", subagent_type: "general-purpose" }, undefined, undefined, {
+					cwd,
+					modelRegistry: { find: () => undefined, getAvailable: () => [], getAll: () => [] },
+				});
+			return handed
+				.getCommands()
+				.filter((command: { source: string }) => command.source === "skill")
+				.map((command: { sourceInfo: { path: string } }) => command.sourceInfo.path);
+		}
+
+		it("hands a grandchild its direct parent's skills, not the root's", async () => {
+			const root = writeSkill("flag/review", "review");
+			const project = writeSkill(".pi/skills/deploy", "deploy");
+
+			const inherited = await handedToGrandchild(true, root);
+			expect(inherited).toContain(root);
+			expect(inherited).toContain(project);
+
+			expect(await handedToGrandchild(false, root)).toEqual([]);
 		});
 	});
 });

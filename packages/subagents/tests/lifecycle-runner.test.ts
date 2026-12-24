@@ -55,6 +55,7 @@ function context() {
 const pi = {
 	exec: async () => ({ code: 1, stdout: "", stderr: "" }),
 	events: { emit: () => {} },
+	getCommands: () => [],
 } as unknown as ExtensionAPI;
 
 describe("real child lifecycle boundaries", () => {

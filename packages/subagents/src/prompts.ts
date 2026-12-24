@@ -46,6 +46,18 @@ export interface PromptExtras {
 }
 
 /**
+ * Stock Pi's `<skills>` section. Pi appends the child's own after this prompt, so an inherited one is a second
+ * copy, or lists skills the child doesn't have. Pi's is told from text that quotes one by what follows it,
+ * `<model>` or `<cwd>`, and project context, which comes before it, loses to the later match. Descriptions are
+ * XML-escaped, so none can hold these tags.
+ * It is still a text match: if a later section quotes the closing tags with the `<model>` or `<cwd>` line after
+ * them, Pi's list stays. A whole quoted section followed by that line is dropped instead, even when the parent
+ * has no list.
+ */
+const SKILLS_SECTION =
+	/\n\n<skills>\nThe following skills provide specialized instructions(?:(?!<skills>|<\/available_skills>)[\s\S])*?<\/available_skills>\n<\/skills>(?=\n\n<(?:model|cwd)>\n)(?![\s\S]*<\/skills>\n\n<(?:model|cwd)>\n)/;
+
+/**
  * Build the system prompt for an agent from its config.
  *
  * - "replace" mode: env header + config.systemPrompt (full control, no parent identity)
@@ -55,11 +67,10 @@ export interface PromptExtras {
  * Both modes include an `<active_agent name="${config.name}"/>` tag so downstream
  * extensions (e.g. permission/policy systems) can resolve per-agent policy
  * inside the child session by parsing the system prompt. In replace mode the tag
- * is prepended; in append mode it follows the shared inherited content so the
- * parent prompt forms an identical, cacheable byte prefix with the parent
- * session (the LLM's KV cache can then reuse those tokens across every spawn).
+ * is prepended; in append mode it follows the shared inherited content, which
+ * sibling spawns can then reuse from the provider cache.
  *
- * @param parentSystemPrompt  The parent agent's effective system prompt (for append mode).
+ * @param parentSystemPrompt  The parent agent's effective system prompt (for append mode; its skills list is left out).
  * @param extras  Optional extra sections to inject (memory, preloaded skills).
  */
 export function buildAgentPrompt(
@@ -118,7 +129,7 @@ Do not emulate subagents by running another agent CLI (e.g. \`claude -p\`) from 
 	const extrasSuffix = extraSections.length > 0 ? `\n\n${extraSections.join("\n")}` : "";
 
 	if (config.promptMode === "append") {
-		const identity = parentSystemPrompt || genericBase;
+		const identity = parentSystemPrompt?.replace(SKILLS_SECTION, "") || genericBase;
 
 		const bridge = `<sub_agent_context>
 You are operating as a sub-agent invoked to handle a specific task.
@@ -138,10 +149,9 @@ You are operating as a sub-agent invoked to handle a specific task.
 			: "";
 
 		// Place shared/stable content first so the LLM's KV cache can reuse the
-		// inherited prefix across all subagent invocations. The parent prompt is
-		// placed verbatim (no wrapper tag) so it forms an identical byte prefix
-		// with the parent session, maximising KV cache hits. The <active_agent>
-		// tag and env block vary per call and are placed after the cached prefix.
+		// inherited prefix across all subagent invocations. The parent prompt has
+		// no wrapper tag, and the <active_agent> tag and env block vary per call,
+		// so they follow it.
 		return (
 			identity +
 			"\n\n" +

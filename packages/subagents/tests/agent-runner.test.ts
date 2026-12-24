@@ -342,7 +342,7 @@ const ctx = {
 	},
 } as any;
 
-const pi = {} as any;
+const pi = { getCommands: () => [] } as any;
 
 beforeEach(() => {
 	resolvedPaths.clear();
@@ -681,6 +681,28 @@ describe("agent-runner final output capture", () => {
 		// The override returns an empty list so any loaded sources are discarded.
 		const ctorArgs = defaultResourceLoaderCtor.mock.calls[0]![0];
 		expect(ctorArgs.appendSystemPromptOverride(["would-be-loaded"])).toEqual([]);
+	});
+
+	// #1975: only a `skills: true` `append` child is given the parent's skill files.
+	it.each([
+		["skills true", true, "append", false, ["/flag/review/SKILL.md"]],
+		["replace mode", true, "replace", false, []],
+		["skills false", false, "append", false, []],
+		["a named list", ["named"], "append", false, []],
+		["isolated", true, "append", true, []],
+	] as const)("hands the loader the parent's skill files (%s)", async (_, skills, promptMode, isolated, paths) => {
+		const config = getAgentConfig("Explore")!;
+		vi.mocked(getAgentConfig).mockReturnValueOnce({ ...config, promptMode, isolated });
+		vi.mocked(getConfig).mockReturnValueOnce({ ...getConfig("Explore"), skills: skills as boolean | string[] });
+		createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+		const getCommands = () => [
+			{ source: "prompt", sourceInfo: { path: "/prompts/plan.md" } },
+			{ source: "skill", sourceInfo: { path: "/flag/review/SKILL.md" } },
+		];
+
+		await runAgent(ctx, "Explore", "Say OK", { pi: { getCommands } as any });
+
+		expect(lastLoaderOpts().additionalSkillPaths).toEqual(paths);
 	});
 
 	it("resumeAgent also falls back to the final assistant message text", async () => {
