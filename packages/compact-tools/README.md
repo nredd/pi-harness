@@ -78,7 +78,7 @@ Known differences from the main transcript:
 - A card from an entry renderer that does not declare itself, as described near the top of this page, splits a run here and not in the main transcript
 - The 16,000-character cap of an expanded result also applies where the main transcript draws more:
   - a body opened by clicking, and a result whose renderer draws nothing: up to 64 KiB there
-  - a result whose renderer throws, or whose tool the session no longer knows, while grouping is on: the painter cuts its grouped row. Without a grouping answer the painter draws all of it, as the main transcript does
+  - a result whose renderer throws, or whose tool the session no longer knows, while grouping is on: the main transcript draws all of it and the painter cuts it, even for a call on a row of its own. Without a grouping answer the painter draws all of it too
   - a closed preview, when the cap falls within the first four lines of a result: the line it falls in can be cut short, and the truncation note takes any preview line left after it
 - Output that Pi draws itself, such as a `!` command, and a diff that a renderer draws from `details` are not capped
 - A transcript opened after a compaction puts the summary first, as the main one does after `/reload`
