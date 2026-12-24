@@ -124,7 +124,7 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
 			model,
 			modelRegistry,
 		};
-		const pi: any = { exec: async () => ({ code: 1, stdout: "", stderr: "" }) };
+		const pi: any = { exec: async () => ({ code: 1, stdout: "", stderr: "" }), getCommands: () => [] };
 
 		// Mirror production: the caller resolves frontmatter-locked fields (isolated,
 		// inherit_context, …) into runAgent options via resolveAgentInvocationConfig.

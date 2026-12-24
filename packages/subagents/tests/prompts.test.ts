@@ -1,7 +1,7 @@
 import { formatSkillsForPrompt, type Skill } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it } from "vitest";
 import { getAgentConfig, registerAgents } from "../src/agent-types.ts";
-import { buildAgentPrompt, inheritedSkillPaths } from "../src/prompts.ts";
+import { buildAgentPrompt } from "../src/prompts.ts";
 import type { AgentConfig, EnvInfo } from "../src/types.ts";
 
 const env: EnvInfo = {
@@ -532,12 +532,6 @@ describe("inherited skills list", () => {
 		expect(names(inherit(child, [skill("grandchild-only")]))).toEqual(["grandchild-only"]);
 	});
 
-	it("reads the parent's skill files back, unescaped", () => {
-		const parent = session([skill("a&b"), skill("plain")]);
-		expect(inheritedSkillPaths(parent)).toEqual(["/skills/a&b/SKILL.md", "/skills/plain/SKILL.md"]);
-		expect(inheritedSkillPaths("<location>/not/a/skill</location>")).toEqual([]);
-	});
-
 	it("keeps the rest of the inherited prompt, including a quoted skills tag", () => {
 		const quoted = "Project rule.\n\n<skills>\nhand-written advice\n</skills>";
 		const bare = session([], quoted);
@@ -548,6 +542,17 @@ describe("inherited skills list", () => {
 			session([skill("a")], quoted),
 		);
 		expect(child.startsWith(`${bare}\n\n<sub_agent_context>`)).toBe(true);
+	});
+
+	it("drops only Pi's list, not project text that reads like one", () => {
+		const lookAlike = session([skill("quoted")], "Project rules.").replace("\n\n<cwd>\n/workspace\n</cwd>", "");
+		const child = buildAgentPrompt(
+			getDefaultConfig("general-purpose"),
+			"/workspace",
+			env,
+			session([skill("real")], lookAlike),
+		);
+		expect(names(child)).toEqual(["quoted"]);
 	});
 
 	it("leaves the list out of replace mode", () => {

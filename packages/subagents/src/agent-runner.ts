@@ -80,7 +80,7 @@ import {
 	type NestedAgentManager,
 } from "./nested-tools.ts";
 import { type PlanGate, type PlanToolPolicy, planGateReason } from "./plan-mode-children.ts";
-import { buildAgentPrompt, inheritedSkillPaths, type PromptExtras } from "./prompts.ts";
+import { buildAgentPrompt, type PromptExtras } from "./prompts.ts";
 import {
 	registerSessionPlanScope,
 	registerSessionToolScope,
@@ -1488,10 +1488,16 @@ async function runClaimedAgent(
 				additionalExtensionPaths,
 				extensionsOverride,
 				noSkills,
-				// An `append` child's prompt drops the parent's skills list, so its loader also loads the listed files.
-				// On a shared name, a skill found at load time beats the listed file, which beats a `resources_discover` one.
+				// An `append` child's prompt drops the parent's skills list, so its loader also loads the parent's skill
+				// files. They come from the parent's loaded skills, never from prompt text, which an untrusted project
+				// can write. On a shared name, a skill found at load time beats these, which beat a `resources_discover` one.
 				additionalSkillPaths:
-					!noSkills && agentConfig?.promptMode !== "replace" ? inheritedSkillPaths(parentSystemPrompt) : [],
+					!noSkills && agentConfig?.promptMode !== "replace"
+						? options.pi
+								.getCommands()
+								.filter(({ source }) => source === "skill")
+								.map(({ sourceInfo }) => sourceInfo.path)
+						: [],
 				noPromptTemplates: true,
 				noThemes: true,
 				noContextFiles: true,
@@ -1593,7 +1599,17 @@ async function runClaimedAgent(
 		...(agentConfig?.allowedSubagents && nestedRuntime && nestingPossible
 			? createNestedSubagentTools({
 					manager: nestedRuntime.manager,
-					pi: options.pi,
+					// A grandchild inherits this child's skills, not the ones `options.pi` reports for the root.
+					pi: {
+						...options.pi,
+						getCommands: () =>
+							loader.getSkills().skills.map(({ name, description, sourceInfo }) => ({
+								name: `skill:${name}`,
+								description,
+								source: "skill" as const,
+								sourceInfo,
+							})),
+					},
 					parentAgentId: nestedRuntime.parentAgentId,
 					depth: nestedRuntime.depth,
 					maxSubagentDepth: effectiveMaxDepth,

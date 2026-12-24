@@ -343,7 +343,7 @@ const ctx = {
 	},
 } as any;
 
-const pi = {} as any;
+const pi = { getCommands: () => [] } as any;
 
 beforeEach(() => {
 	resolvedPaths.clear();
@@ -684,23 +684,24 @@ describe("agent-runner final output capture", () => {
 		expect(ctorArgs.appendSystemPromptOverride(["would-be-loaded"])).toEqual([]);
 	});
 
-	// #1975: the inherited list is dropped from the prompt, so the child's loader must find those skills.
+	// #1975: only a `skills: true` `append` child is given the parent's skill files.
 	it.each([
-		[true, "append", ["/flag/a & b/SKILL.md"]],
-		[true, "replace", []],
-		[false, "append", []],
-		[["named"], "append", []],
-	] as const)("hands the loader the parent's skill files (skills %j, %s)", async (skills, promptMode, paths) => {
-		ctx.getSystemPrompt.mockReturnValueOnce(
-			"parent\n\n<skills>\nThe following skills provide specialized instructions for specific tasks.\n" +
-				"<available_skills>\n<location>/flag/a &amp; b/SKILL.md</location>\n</available_skills>\n</skills>",
-		);
+		["skills true", true, "append", false, ["/flag/review/SKILL.md"]],
+		["replace mode", true, "replace", false, []],
+		["skills false", false, "append", false, []],
+		["a named list", ["named"], "append", false, []],
+		["isolated", true, "append", true, []],
+	] as const)("hands the loader the parent's skill files (%s)", async (_, skills, promptMode, isolated, paths) => {
 		const config = getAgentConfig("Explore")!;
-		vi.mocked(getAgentConfig).mockReturnValueOnce({ ...config, promptMode });
+		vi.mocked(getAgentConfig).mockReturnValueOnce({ ...config, promptMode, isolated });
 		vi.mocked(getConfig).mockReturnValueOnce({ ...getConfig("Explore"), skills: skills as boolean | string[] });
 		createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+		const getCommands = () => [
+			{ source: "prompt", sourceInfo: { path: "/prompts/plan.md" } },
+			{ source: "skill", sourceInfo: { path: "/flag/review/SKILL.md" } },
+		];
 
-		await runAgent(ctx, "Explore", "Say OK", { pi });
+		await runAgent(ctx, "Explore", "Say OK", { pi: { getCommands } as any });
 
 		expect(lastLoaderOpts().additionalSkillPaths).toEqual(paths);
 	});

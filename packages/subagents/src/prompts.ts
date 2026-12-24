@@ -47,26 +47,11 @@ export interface PromptExtras {
 
 /**
  * Stock Pi's `<skills>` section. Pi appends the child's own after this prompt, so an inherited one is a second
- * copy, or lists skills the child doesn't have. Descriptions are XML-escaped, so none can hold these tags.
+ * copy, or lists skills the child doesn't have. Only the last one is Pi's: it renders project context, which can
+ * quote a section, before its own. Descriptions are XML-escaped, so none can hold these tags.
  */
 const SKILLS_SECTION =
-	/\n\n<skills>\nThe following skills provide specialized instructions(?:(?!<skills>)[\s\S])*?<\/available_skills>\n<\/skills>/g;
-
-/**
- * Skill files listed in an inherited prompt. A `skills: true` child has to load them, since its own discovery
- * misses the ones the parent was given by `--skill` or `-e`.
- */
-export function inheritedSkillPaths(parentSystemPrompt: string): string[] {
-	const sections = parentSystemPrompt.match(SKILLS_SECTION)?.join("") ?? "";
-	return (sections.match(/(?<=<location>).*(?=<\/location>)/g) ?? []).map((path) =>
-		path
-			.replaceAll("&lt;", "<")
-			.replaceAll("&gt;", ">")
-			.replaceAll("&quot;", '"')
-			.replaceAll("&apos;", "'")
-			.replaceAll("&amp;", "&"),
-	);
-}
+	/\n\n<skills>\nThe following skills provide specialized instructions(?:(?!<skills>)[\s\S])*?<\/available_skills>\n<\/skills>(?![\s\S]*<\/available_skills>)/;
 
 /**
  * Build the system prompt for an agent from its config.
