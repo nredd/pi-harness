@@ -1,3 +1,4 @@
+import type * as fs from "node:fs";
 import { mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -7,6 +8,11 @@ import { BUILTIN_TOOL_NAMES } from "../src/agent-types.ts";
 import { loadCustomAgents as loadCustomAgentsAtHome } from "../src/custom-agents.ts";
 import { MAX_PACKAGE_RESOURCE_BYTES, resetPackageState, setProjectTrusted } from "../src/package-resources.ts";
 import type { AgentConfig } from "../src/types.ts";
+
+vi.mock("node:fs", async (importOriginal) => {
+	const actual = await importOriginal<typeof fs>();
+	return { ...actual, readdirSync: vi.fn(actual.readdirSync) };
+});
 
 const loadCustomAgents: typeof loadCustomAgentsAtHome = (cwd, opts = {}) =>
 	loadCustomAgentsAtHome(cwd, { homeDir: cwd, ...opts });
@@ -63,6 +69,15 @@ describe("loadCustomAgents", () => {
 			if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 			else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
 		}
+	});
+
+	// The listing is faked: the real one may already come back sorted. "B" before "a"
+	// is code-unit order, which a locale comparison would reverse.
+	it("loads a directory in filename order, whatever order it is listed in", () => {
+		for (const name of ["B", "a", "c"]) writeAgent(name, "---\ndescription: D\n---\n\nPrompt.");
+		vi.mocked(readdirSync).mockReturnValueOnce(["c.md", "a.md", "B.md"] as never);
+
+		expect([...loadCustomAgents(tmpDir).keys()]).toEqual(["B", "a", "c"]);
 	});
 
 	it("loads a workspace project agent from .agents/agents", () => {
@@ -948,13 +963,11 @@ description: second
 
 Second.`,
 		);
+		// Reverse the listing, so only the loader's own sort can pick the second file.
+		vi.mocked(readdirSync).mockReturnValueOnce(["b-second.md", "a-first.md"] as never);
 
-		// Node and Bun need not return the same directory order. The existing
-		// contract is last enumerated wins, not lexicographically last wins.
-		const files = readdirSync(join(tmpDir, ".pi", "agents"));
-		const expected = files.indexOf("a-first.md") > files.indexOf("b-second.md") ? "first" : "second";
 		const result = loadCustomAgents(tmpDir);
-		expect(result.get("shared")!.description).toBe(expected);
+		expect(result.get("shared")!.description).toBe("second");
 		expect([...result.keys()].filter((k) => k === "shared")).toHaveLength(1);
 	});
 
