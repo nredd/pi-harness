@@ -92,8 +92,8 @@ const wakesOf = (run: Run, actor: string): Message[] =>
  * - `prefix`: each request starts with the same actor's previous one and marks its tools, system prompt
  *   and newest user message for caching. This scenario has no compaction or other event that may rewrite
  *   history, so there are no exceptions.
- * - `once`: planted content appears at most once per request, no `<name>` line opens twice in the system prompt,
- *   and the root ends up with all of its planted content.
+ * - `once`: planted content and the skills list appear at most once per request, no other lone `<name>` line
+ *   appears twice in the system prompt, and the root ends up with all of its planted content.
  * - `growth`: every idle turn adds the same number of bytes.
  * - `wakes`: a prompt, a completion or a watchdog nudge explains each message put in front of the root,
  *   with at most one nudge after each of the others. A worker gets its brief and nothing else. Every

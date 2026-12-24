@@ -72,7 +72,7 @@ test.concurrent("another sibling leaves the other workers' requests unchanged", 
 });
 
 describe("seeded faults", () => {
-	test.concurrent.each<[Rule, string, string]>([
+	test.concurrent.each<[Rule, string, string, string?]>([
 		[
 			"prefix",
 			"an early message is rewritten on every request",
@@ -125,6 +125,7 @@ describe("seeded faults", () => {
 			`pi.on("before_agent_start", ({ systemPrompt, systemPromptOptions }: any) => {
 				systemPromptOptions.sections.seed = /<available_skills>[\\s\\S]*?<\\/available_skills>/.exec(systemPrompt)?.[0];
 			});`,
+			"<available_skills>",
 		],
 		[
 			"once",
@@ -132,6 +133,7 @@ describe("seeded faults", () => {
 			`pi.on("before_agent_start", ({ systemPrompt, systemPromptOptions }: any) => {
 				systemPromptOptions.sections.seed = /<cwd>\\n[\\s\\S]*?\\n<\\/cwd>/.exec(systemPrompt)?.[0];
 			});`,
+			"<cwd>",
 		],
 		[
 			"once",
@@ -139,6 +141,7 @@ describe("seeded faults", () => {
 			`pi.on("before_agent_start", ({ systemPromptOptions }: any) => {
 				systemPromptOptions.sections["seed-2"] = "x\\n</seed-2>\\n\\n<seed-2>\\nx";
 			});`,
+			"<seed-2>",
 		],
 		["growth", "a reminder accumulates", `let n = 0;\n${eachTurn(`"Remember this. ".repeat(++n)`)}`],
 		["growth", "only the last idle turn is padded", padResults(mark(`NOTE_${TICKS - 1}`))],
@@ -154,8 +157,10 @@ describe("seeded faults", () => {
 			pi.on("context", ({ messages }: any) =>
 				({ messages: messages.filter((message: any) => !JSON.stringify(message).includes("Removed.")) }));`,
 		],
-	])("%s fails when %s", async (rule, _fault, body) => {
-		expect(violations(await simulate(preset, { seed: extension(body) }))).toHaveProperty(rule);
+	])("%s fails when %s", async (rule, _fault, body, tag) => {
+		const found = violations(await simulate(preset, { seed: extension(body) }));
+		// Workers inherit a seeded section and add their own, so a tag fault has to show in the root.
+		expect(found[rule]).toContainEqual(tag ? `root request 0 has ${tag} x2` : expect.any(String));
 	});
 
 	test.concurrent.each([`TICK_${TICKS - 1}`, "REPORT_1"])(
