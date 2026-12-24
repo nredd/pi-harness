@@ -429,6 +429,7 @@ describe("memory_forget and memory_restore", () => {
 		const forgot = await runTool(tools, "memory_forget", { match: "only fact" });
 		expect(forgot.text).toContain("Removed 1 entry");
 		const id = idOf(forgot.text);
+		expect(fs.readFileSync(path.join(memory.dir, "MEMORY.md"), "utf-8")).toBe("");
 		fs.rmSync(path.join(memory.dir, "MEMORY.md"));
 		const restored = await runTool(tools, "memory_restore", { recoveryId: id });
 		expect(restored.text).toContain("Restored 1 entry to");

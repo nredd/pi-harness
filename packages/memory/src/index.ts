@@ -782,69 +782,6 @@ export function scratchpadClearDone(content: string): { content: string; removed
 	return { content: out.join("\n"), removed };
 }
 
-// ---------------------------------------------------------------------------
-// Forget helper — deletion as a first-class operation
-// ---------------------------------------------------------------------------
-
-/**
- * Remove every generated entry containing `match` (case-insensitive) from
- * `content`. Generated entries start at a pi-memory timestamp comment and end
- * at the next one, so multi-paragraph writes are removed as a unit. Content
- * before the first generated entry falls back to blank-line paragraph blocks.
- * Returns the surviving content and complete removed entries.
- */
-export function forgetBlocks(content: string, match: string): { content: string; removed: string[] } {
-	const needle = match.trim().toLowerCase();
-	if (!needle) return { content, removed: [] };
-	const newline = content.includes("\r\n") ? "\r\n" : "\n";
-	const normalizedContent = content.replace(/\r\n?/g, "\n").replace(/^\uFEFF/, "");
-
-	const blocks: string[] = [];
-	let currentLines: string[] = [];
-	let currentIsStamped = false;
-	const flushCurrent = () => {
-		const current = currentLines.join("\n").trim();
-		if (!current) return;
-		if (currentIsStamped) {
-			blocks.push(current);
-		} else {
-			blocks.push(
-				...current
-					.split(/\n{2,}/)
-					.map((block) => block.trim())
-					.filter(Boolean),
-			);
-		}
-	};
-
-	for (const line of normalizedContent.split("\n")) {
-		if (MEMORY_ENTRY_META_COMMENT_REGEX.test(line)) {
-			flushCurrent();
-			currentLines = [line];
-			currentIsStamped = true;
-		} else {
-			currentLines.push(line);
-		}
-	}
-	flushCurrent();
-
-	const kept: string[] = [];
-	const removed: string[] = [];
-	for (const block of blocks) {
-		if (block.toLowerCase().includes(needle)) {
-			removed.push(block);
-		} else {
-			kept.push(block);
-		}
-	}
-	if (removed.length === 0) return { content, removed };
-	const joined = kept.join("\n\n").trim();
-	return {
-		content: joined ? `${joined}\n`.replace(/\n/g, newline) : "",
-		removed: removed.map((block) => block.replace(/\n/g, newline)),
-	};
-}
-
 function recoveryPath(recoveryId: string): string | null {
 	if (!RECOVERY_ID_REGEX.test(recoveryId)) return null;
 	return path.join(RECOVERY_DIR, `${recoveryId}.json`);

@@ -32,7 +32,6 @@ import {
 	dailyPath,
 	ensureDirs,
 	ensureQmdEmbed,
-	forgetBlocks,
 	getEmbedProbeTimeoutMs,
 	getExitSummaryReasoningEffort,
 	getExitSummaryTimeoutMs,
@@ -2423,111 +2422,8 @@ describe("clampSearchLimit", () => {
 });
 
 // ==========================================================================
-// forgetBlocks + memory_forget (deletion as a first-class operation)
+// memory_forget (deletion as a first-class operation)
 // ==========================================================================
-
-describe("forgetBlocks", () => {
-	const file = [
-		"Hand-written note about deployment.",
-		"",
-		"<!-- 2026-07-01 10:00:00 [abc] -->",
-		"Balance is $12.69 #finance",
-		"",
-		"<!-- 2026-07-03 09:00:00 [def] -->",
-		"Prefers dark mode #preference",
-	].join("\n");
-
-	test("removes the matching entry with its timestamp stamp", () => {
-		const { content, removed } = forgetBlocks(file, "$12.69");
-		expect(removed).toHaveLength(1);
-		expect(removed[0]).toContain("Balance is $12.69");
-		expect(removed[0]).toContain("2026-07-01");
-		expect(content).not.toContain("$12.69");
-		expect(content).toContain("Prefers dark mode");
-		expect(content).toContain("Hand-written note about deployment.");
-	});
-
-	test("match is case-insensitive", () => {
-		const { removed } = forgetBlocks(file, "DARK MODE");
-		expect(removed).toHaveLength(1);
-	});
-
-	test("removes multiple matching blocks", () => {
-		const { content, removed } = forgetBlocks(file, "20");
-		expect(removed).toHaveLength(2); // both stamped entries contain 2026 dates
-		expect(content).toContain("Hand-written note");
-	});
-
-	test("removes an entire stamped entry when a later paragraph matches", () => {
-		const content = [
-			"<!-- 2026-07-01 10:00:00 [abc] -->",
-			"Balance is $12.69 #finance",
-			"",
-			"Supporting detail says this value is stale.",
-			"",
-			"<!-- 2026-07-03 09:00:00 [def] -->",
-			"Prefers dark mode #preference",
-		].join("\n");
-		const { content: remaining, removed } = forgetBlocks(content, "stale");
-		expect(removed).toHaveLength(1);
-		expect(removed[0]).toContain("Balance is $12.69");
-		expect(removed[0]).toContain("Supporting detail");
-		expect(remaining).not.toContain("Balance is $12.69");
-		expect(remaining).not.toContain("Supporting detail");
-		expect(remaining).toContain("Prefers dark mode");
-	});
-
-	test("preserves CRLF entry boundaries when removing a multi-paragraph entry", () => {
-		const content = [
-			"<!-- 2026-07-01 10:00:00 [abc] -->",
-			"Balance is $12.69 #finance",
-			"",
-			"Supporting detail says this value is stale.",
-			"",
-			"<!-- 2026-07-03 09:00:00 [def] -->",
-			"Prefers dark mode #preference",
-		].join("\r\n");
-		const { content: remaining, removed } = forgetBlocks(content, "stale");
-		expect(removed).toHaveLength(1);
-		expect(removed[0]).toContain("Balance is $12.69");
-		expect(removed[0]).toContain("Supporting detail");
-		expect(remaining).not.toContain("Balance is $12.69");
-		expect(remaining).toContain("Prefers dark mode");
-	});
-
-	test("recognizes the first generated entry when the file starts with a UTF-8 BOM", () => {
-		const content = `\uFEFF${[
-			"<!-- 2026-07-01 10:00:00 [abc] -->",
-			"Balance is $12.69 #finance",
-			"",
-			"Supporting detail says this value is stale.",
-			"",
-			"<!-- 2026-07-03 09:00:00 [def] -->",
-			"Prefers dark mode #preference",
-		].join("\n")}`;
-		const { content: remaining, removed } = forgetBlocks(content, "stale");
-		expect(removed).toHaveLength(1);
-		expect(removed[0]).toContain("Balance is $12.69");
-		expect(remaining).not.toContain("Balance is $12.69");
-		expect(remaining).toContain("Prefers dark mode");
-	});
-
-	test("no match leaves content untouched", () => {
-		const { content, removed } = forgetBlocks(file, "nonexistent");
-		expect(removed).toHaveLength(0);
-		expect(content).toBe(file);
-	});
-
-	test("empty match removes nothing", () => {
-		expect(forgetBlocks(file, "  ").removed).toHaveLength(0);
-	});
-
-	test("removing the only entry empties the file", () => {
-		const { content, removed } = forgetBlocks("only fact here\n", "only fact");
-		expect(removed).toHaveLength(1);
-		expect(content).toBe("");
-	});
-});
 
 describe("memory_forget tool", () => {
 	let tools: Record<string, Loose>;

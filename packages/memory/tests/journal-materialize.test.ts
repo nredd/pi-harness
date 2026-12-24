@@ -325,6 +325,13 @@ describe("deterministic materializer and manual-edit drift capture", () => {
 		expect(diff.removedIds).toEqual(["e2", "e3"]);
 	});
 
+	test("splits adjacent stamped entries in a CRLF file that starts with a byte-order mark", () => {
+		const first = "<!-- 2026-06-07 10:00:00 [abcd1234] -->\nFirst fact\n\nSupporting detail";
+		const second = "<!-- 2026-06-08 10:00:00 [efgh5678] -->\nSecond fact";
+		const disk = `\uFEFF${first}\n\n${second}`.replace(/\n/g, "\r\n");
+		expect(splitMarkdownBlocks(disk)).toEqual([first, second]);
+	});
+
 	test("first-run baseline import captures MEMORY.md, SCRATCHPAD.md, and daily/*.md losslessly", () => {
 		writeFile("MEMORY.md", "Baseline fact 1\n\nBaseline fact 2");
 		writeFile("SCRATCHPAD.md", "# Scratchpad\n\n- [ ] Baseline task\n");
