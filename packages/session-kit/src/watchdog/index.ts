@@ -75,11 +75,17 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 		if (coordination(pi).quotaParked.size > 0) return "quota is parked. It wakes without a resume when the park lifts";
 		return undefined;
 	};
+	/** The ready-to-send `reconcile` arguments for the current assignment and epoch, without `result`. */
+	const reconcileArguments = ({ assignment, epoch }: WatchdogState) => ({
+		action: "reconcile" as const,
+		assignment,
+		epoch,
+	});
 	// The tool schema can be deferred, so the wake text carries the exact `reconcile` arguments. It names
 	// the assignment and epoch it was raised for, so no `status` call is needed first; an epoch that has
 	// moved since is answered as stale.
-	const prompt = ({ assignment, epoch }: WatchdogState): string =>
-		`Orchestrator watchdog: reconcile the current assignment and queue, respecting authority, capacity and dependencies. Call ${TOOL} with ${JSON.stringify({ action: "reconcile", assignment, epoch })} plus "result": ${RECONCILIATIONS.map((r) => `"${r}"`).join("|")}. Keep "epoch" an integer and send no other fields; every nudge requires a fresh reconcile, even at the same epoch. Use "actionable" only if you can act now, "owner_wait" or "external_wait" if blocked, or "complete" if done. Do not infer readiness.`;
+	const prompt = (current: WatchdogState): string =>
+		`Orchestrator watchdog: reconcile the current assignment and queue, respecting authority, capacity and dependencies. Call ${TOOL} with ${JSON.stringify(reconcileArguments(current))} plus "result": ${RECONCILIATIONS.map((r) => `"${r}"`).join("|")}. Keep "epoch" an integer and send no other fields; every nudge requires a fresh reconcile, even at the same epoch. Use "actionable" only if you can act now, "owner_wait" or "external_wait" if blocked, or "complete" if done. Do not infer readiness.`;
 	const stall = (ctx: ExtensionContext, current: WatchdogState): void => {
 		state = recordDecision(current, "stall");
 		const reason =
@@ -349,7 +355,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 		]),
 		async execute(_id, params) {
 			if (!state || state.status === "stopped") throw new Error("No active orchestrator assignment");
-			// Why nothing was recorded, when only the epoch moved since `status` was read.
+			// Why nothing was recorded, when only the epoch moved since the nudge or `status` named it.
 			let stale: string | undefined;
 			if (params.action === "reconcile") {
 				const next = reconcile(state, params);
@@ -364,7 +370,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 						"Stale checkpoint; re-read status and reconcile the current assignment and epoch in the same turn",
 					);
 				} else {
-					// A material event between `status` and `reconcile` is routine, not a failed call: the
+					// A material event between the nudge or `status` and `reconcile` is routine, not a failed call: the
 					// root retries with the arguments returned here, and an unrecorded receipt is nudged again.
 					stale = `Stale checkpoint: epoch ${params.epoch} is no longer current, so nothing was recorded. Send the returned reconcile object with result added.`;
 				}
@@ -381,7 +387,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 							...(stale && { stale: true, note: stale }),
 							// Ready-to-send follow-up arguments: the caller only adds one `result` from `results`.
 							...((stale || params.action === "status") && {
-								reconcile: { action: "reconcile", assignment: state.assignment, epoch: state.epoch },
+								reconcile: reconcileArguments(state),
 								results: RECONCILIATIONS,
 							}),
 						}),
