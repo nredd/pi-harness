@@ -57,7 +57,7 @@ PATH = re.compile(r"""(?:file://|(?<![\w./-]))((?:\.\.?/|/)[^"'\s,;`<>)]*)""")
 DELEGATE = re.compile(
     r"(?:\bmake|\$\(MAKE\)|\bnpm|\bcd)\s+[^;&\n]*?\.\./\.\.(?![\w./-])"
     r"|\bpython3?\s+-m\s+(?:scripts|tests)\.|\bprek\s+run\b"
-    r"|(?:\$\(MAKE\)|\bmake)\s+(?:check-contracts|check-scripts|check-integration|prek)\b"
+    r"|(?:\$\(MAKE\)|\bmake)\s+(?:check-contracts|check-scripts|check-integration|check-context|prek)\b"
 )
 ROOT_ALIAS = re.compile(
     r"""(?:\$\(ROOT\)|\$\{?(?:ROOT|INIT_CWD|GITHUB_WORKSPACE)\}?|@/|#)/*(?:scripts|tests)\b"""

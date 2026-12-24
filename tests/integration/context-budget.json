@@ -1,0 +1,22 @@
+{
+	"root": {
+		"toolCount": 41,
+		"tools": 42155,
+		"system": 11648,
+		"firstMessage": 11853,
+		"history": 24387,
+		"requests": 21
+	},
+	"worker": {
+		"toolCount": 34,
+		"tools": 28151,
+		"system": 17653,
+		"firstMessage": 95,
+		"history": 939,
+		"requests": 2
+	},
+	"idleTurn": 2432,
+	"nudges": 4,
+	"reports": 58,
+	"completionOverhead": 1470
+}

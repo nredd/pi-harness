@@ -38,7 +38,8 @@ Do not treat local Linux/WSL2 measurements or `x86_64-pc-windows-gnu` cross-comp
 | Scripts | The package checker, coverage accountant, installer and doctor, measured by pytest with coverage.py |
 
 `Integration (latest)` runs the same tests against npm's current Pi release. It is an independent
-compatibility check. Only the pinned installation supplies the Integration report for coverage.
+compatibility check. Only the pinned installation supplies the Integration report for coverage. `Context efficiency` runs
+its fleet in child processes and supplies no report.
 
 The accountant compares the checkout’s JS and TS sources with the files present in each report.
 Vitest instruments the full workspace source tree, apart from declarations and the separately
