@@ -107,13 +107,16 @@ export function textOf({ content }: Pick<Message, "content">): string {
  * Choose the next reply from the request alone, as a model would. A scripted queue of replies would
  * lose its place on the first extra wake, which is one of the faults under test.
  */
-function decide({ messages, tools = [], system = [] }: ModelRequest, workers: number): Decision {
+export function decide({ messages, tools = [], system = [] }: ModelRequest, workers: number): Decision {
 	const all = messages.map(textOf).join("\n");
 	// Only Pi's compaction request has no tools. It has no actor, so only its exact shape is answered.
 	if (tools.length === 0) {
 		// Pi asks for the history's summary, and apart from it for the start of a turn the cut falls inside.
-		const history = all.startsWith("<conversation>\n") && all.includes("\n## Goal\n");
-		const turn = all.startsWith("# Conversation\n") && all.includes("\n## Original Request\n");
+		// Pi's branch summary shares the system prompt and opening, so the instruction tells them apart.
+		const history =
+			all.startsWith("<conversation>\n") &&
+			/\nThe messages above are (a conversation to summarize|NEW conversation messages)/.test(all);
+		const turn = all.startsWith("# Conversation\n") && all.includes("\nThe messages above are earlier context from");
 		// Trailing system messages only carry output settings.
 		const known =
 			textOf({ content: system }).startsWith(SUMMARIZER) &&

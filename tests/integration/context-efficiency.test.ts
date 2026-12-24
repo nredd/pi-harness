@@ -5,7 +5,7 @@ import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 import { type Rule, surface, transcript, violations } from "./context-rules.ts";
-import { mark, NUDGE, type Run, renderPreset, simulate, TICKS } from "./orchestrator-sim.ts";
+import { decide, mark, NUDGE, type Run, renderPreset, simulate, TICKS } from "./orchestrator-sim.ts";
 
 const budget = JSON.parse(readFileSync(new URL("./context-budget.json", import.meta.url), "utf8"));
 const { dir, remove } = makeOwnedTempDir("context-preset-");
@@ -216,6 +216,32 @@ describe("after a compaction", () => {
 		const run = await compacted();
 		expect(run.compactions).toHaveLength(1);
 		expect(violations(run)).toEqual({});
+
+		// The same run, altered the ways Pi's own events can't be.
+		const unreported = violations({ ...run, compactions: [] }).compaction;
+		expect(unreported).toContain("1 history summaries asked for 0 compactions");
+		const summary = run.requests.filter(({ actor }) => actor === "summarizer");
+		expect(violations({ ...run, requests: [...run.requests, ...summary] }).compaction).toContain(
+			"2 history summaries asked for 1 compactions",
+		);
+		const [{ before }] = run.compactions as [Run["compactions"][number]];
+		const resent = run.requests.findIndex(({ actor }, n) => n >= before && actor === "root");
+		const requests = run.requests.map((request, n) => {
+			if (n !== resent) return request;
+			const { messages } = request.body;
+			const end = messages.map(({ role }) => role).lastIndexOf("assistant") + 1;
+			return { ...request, body: { ...request.body, messages: messages.slice(0, end) } };
+		});
+		expect(violations({ ...run, requests }).wakes).toContainEqual(expect.stringContaining("has nothing new in it"));
+	});
+
+	test("the server refuses Pi's branch summary, which only its instruction tells apart", () => {
+		const content =
+			"<conversation>\n</conversation>\n\nCreate a structured summary of this conversation branch.\n## Goal\n";
+		const system = [{ type: "text", text: "You are a context summarization assistant." }];
+		expect(() => decide({ model: "any", system, messages: [{ role: "user", content }] }, 1)).toThrow(
+			"Unknown request without tools",
+		);
 	});
 
 	test.concurrent.each<[Rule, string, string, (agentDir: string) => void]>([
@@ -279,6 +305,25 @@ describe("after a compaction", () => {
 			onceCompacted(
 				"",
 				rewriting(`[{ ...messages[0], summary: "${mark("SUMMARY")} Reworded." }, ...messages.slice(1)]`),
+			),
+		],
+		[
+			"compaction",
+			`summarized ${mark("TICK_0")} again`,
+			"summarized content is added to the summary",
+			onceCompacted(
+				"",
+				rewriting(`[{ ...messages[0], summary: messages[0].summary + " ${mark("TICK_0")}" }, ...messages.slice(1)]`),
+			),
+		],
+		[
+			"compaction",
+			"neither summarized nor kept",
+			"the oldest kept messages are dropped",
+			onceCompacted(
+				"",
+				rewriting(`messages.toSpliced(1, messages.findIndex((m: any) =>
+					JSON.stringify(m.content ?? "").includes("${mark("TICK_2")}")) - 1)`),
 			),
 		],
 		[
