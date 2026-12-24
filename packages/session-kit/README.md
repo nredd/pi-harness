@@ -264,7 +264,7 @@ remains visible outside an assignment, where calls return an error; it is not a 
   active goal suspend ticks; settled errors pause loops, an abort (Escape) does not. Loops are not
   persisted across restarts. An interval above the lifetime of the session's prompt cache (pi-ai's
   `getPromptCacheTtlMs`, 1 hour with `PI_CACHE_RETENTION=long` on Anthropic models, else 5 minutes
-  when unknown) gets a warning: every tick would pay a cold cache.
+  when unknown) gets a warning: every tick would pay a cold cache. Needs Pi >= 1.5.1.
 
 ## Monitor
 

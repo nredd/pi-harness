@@ -106,22 +106,27 @@ function diagnose(entries: readonly CacheEntry[], previous: Turn, latest: Turn, 
  * Parameters:
  *   entries: branch entries, root -> leaf.
  *   now: epoch ms.
- *   ttlSeconds: cache lifetime, see `cacheTtlSeconds`.
+ *   ttlSecondsOf: lifetime of the cache a turn's model wrote, see `cacheTtlSeconds`. The latest turn's decides
+ *     warm or cold, the one before it whether that cache had expired by the latest turn.
  */
-export function analyzeCache(entries: readonly CacheEntry[], now: number, ttlSeconds: number): CacheStatus {
+export function analyzeCache(
+	entries: readonly CacheEntry[],
+	now: number,
+	ttlSecondsOf: (provider: string | undefined, model: string | undefined) => number,
+): CacheStatus {
 	const turns = turnsOf(entries);
 	const latest = turns.at(-1);
 	if (!latest) return {};
-	const ttlMs = ttlSeconds * 1000;
+	const ttlMs = (turn: Turn): number => ttlSecondsOf(turn.provider, turn.model) * 1000;
 	const status: CacheStatus = { hitRate: latest.hitRate };
 	if (latest.at !== undefined) {
-		const coldAt = latest.at + ttlMs;
+		const coldAt = latest.at + ttlMs(latest);
 		status.temperature = now < coldAt ? "warm" : "cold";
 		if (status.temperature === "warm") status.coldAt = coldAt;
 	}
 	const previous = turns.at(-2);
 	if (previous && latest.hitRate < HEALTHY_HIT_PERCENT && previous.hitRate - latest.hitRate >= MIN_DROP_POINTS) {
-		status.cause = diagnose(entries, previous, latest, ttlMs);
+		status.cause = diagnose(entries, previous, latest, ttlMs(previous));
 	}
 	return status;
 }

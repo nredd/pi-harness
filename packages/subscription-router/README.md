@@ -889,7 +889,7 @@ what to rank by, and when a session stays. This table is that mapping.
 | `strict-priority` | `chain` | nothing | 0 | not used |
 | `remaining-balanced` | `remaining` of the binding window | by `stickiness`, default `continuation` | `switchMargin`, default 0 | every `user` turn |
 | `lexicographic` | `remaining` of `window` when `by` leads with it, else `chain` | by `stickiness`, default `continuation` with `remaining` and `none` without | `switchMargin`, default 0, only with `remaining` | every `user` turn |
-| `diversity-balanced` | `pace` capped at 5, spread by dispatch heat | by `stickiness`, default `continuation` | `switchMargin`, default 1 | 5 min without a response, or the cache lifetime |
+| `diversity-balanced` | `pace` capped at 5, spread by dispatch heat | by `stickiness`, default `continuation` | `switchMargin`, default 1 | the cache lifetime (5 min if unknown) without a response |
 
 A positive v1 `switchMargin` also adds a floor of 0.01 to its threshold. The metrics are defined
 under [scores](#scores); keeping, the margin and the warm span under

@@ -212,21 +212,6 @@ const realClock: FooterClock = {
 };
 
 /**
- * The model whose prompt cache the session's requests write. A virtual selection writes none itself: the model of
- * the latest successful response on the branch does.
- */
-function cacheWritingModel(ctx: ExtensionContext): ExtensionContext["model"] {
-	if (ctx.model?.api !== "pi-virtual") return ctx.model;
-	let answered: ExtensionContext["model"];
-	for (const entry of ctx.sessionManager.getBranch()) {
-		if (entry.type !== "message" || entry.message.role !== "assistant") continue;
-		const { provider, model, stopReason } = entry.message;
-		if (stopReason !== "error" && stopReason !== "aborted") answered = ctx.modelRegistry.find(provider, model);
-	}
-	return answered;
-}
-
-/**
  * Mount the expanded footer; omitted options preserve the real clock and timers.
  * `timeZone` (IANA) only pins the quota reset labels; default is the process-local zone.
  * `homeDir` pins cwd presentation for SDK hosts without mutating process environment.
@@ -376,12 +361,14 @@ export function createExpandedFooter(
 							}
 						}
 
-						const cacheModel = cacheWritingModel(ctx);
-						const cache = analyzeCache(
-							ctx.sessionManager.getBranch(),
-							clock.now(),
-							cacheTtlSeconds(cacheModel && getPromptCacheTtlMs(cacheModel, undefined)),
-						);
+						const cache = analyzeCache(ctx.sessionManager.getBranch(), clock.now(), (provider, model) => {
+							// The selection as it is, with any override it carries; another model from the registry.
+							const wrote =
+								ctx.model?.provider === provider && ctx.model?.id === model
+									? ctx.model
+									: ctx.modelRegistry.find(provider as string, model as string);
+							return cacheTtlSeconds(wrote && getPromptCacheTtlMs(wrote, undefined));
+						});
 						scheduleCold(cache.coldAt);
 						const latestCacheHitRate = cache.hitRate;
 

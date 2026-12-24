@@ -21,7 +21,8 @@ const turn = (seconds: number, hit: number, extra: Record<string, unknown> = {})
 });
 const user = (seconds: number) => ({ type: "message", message: { role: "user", timestamp: at(seconds) } });
 const compaction = (seconds: number) => ({ type: "compaction", timestamp: new Date(at(seconds)).toISOString() });
-const analyze = (entries: Parameters<typeof c.analyzeCache>[0], nowS: number) => c.analyzeCache(entries, at(nowS), TTL);
+const analyze = (entries: Parameters<typeof c.analyzeCache>[0], nowS: number) =>
+	c.analyzeCache(entries, at(nowS), () => TTL);
 
 test("ttl: the cache lifetime in seconds, else 300", () => {
 	assert.equal(c.cacheTtlSeconds(120_000), 120);
@@ -46,9 +47,9 @@ test("warm inside the ttl, cold at and after it", () => {
 	assert.equal(analyze(entries, 3600).temperature, "cold");
 });
 
-test("custom ttl comes from the argument", () => {
-	assert.equal(c.analyzeCache([turn(0, 90)], at(100), 60).temperature, "cold");
-	assert.equal(c.analyzeCache([turn(0, 90)], at(100), 3600).temperature, "warm");
+test("custom ttl comes from the lookup", () => {
+	assert.equal(c.analyzeCache([turn(0, 90)], at(100), () => 60).temperature, "cold");
+	assert.equal(c.analyzeCache([turn(0, 90)], at(100), () => 3600).temperature, "warm");
 });
 
 test("healthy turns carry no cause", () => {

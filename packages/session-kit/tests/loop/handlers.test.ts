@@ -80,7 +80,10 @@ describe("/loop start and tick", () => {
 		vi.stubEnv("PI_CACHE_RETENTION", "long");
 		const fake = await boot();
 		const physical = { api: "anthropic-messages", promptCache: { short: 300, long: 3600 } };
-		const ctx = fake.ctx as any;
+		const ctx = fake.ctx as unknown as {
+			model: object;
+			modelRegistry: { find(p: string, id: string): object | undefined };
+		};
 		if (which === "selected") ctx.model = physical;
 		else {
 			ctx.model = { api: "pi-virtual" };
@@ -102,7 +105,7 @@ describe("/loop start and tick", () => {
 	it("keeps 5m for a virtual selection nothing has answered", async () => {
 		vi.stubEnv("PI_CACHE_RETENTION", "long");
 		const fake = await boot();
-		(fake.ctx as any).model = { api: "pi-virtual" };
+		(fake.ctx as unknown as { model: object }).model = { api: "pi-virtual" };
 		await loopCmd(fake, "6m ping");
 		expect(fake.notices.some((n) => n.message.includes("interval above 5m, every tick pays"))).toBe(true);
 	});

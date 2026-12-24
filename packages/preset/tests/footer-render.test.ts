@@ -1201,40 +1201,77 @@ it("reads piHarness.footer on every repaint and treats any other value as the de
 	}
 });
 
+// The lifetime is each turn's own: the model that wrote the cache, not the one selected now.
+const LONG = { promptCache: { short: 300, long: 3600 } };
 it.each([
-	["long", "warm", undefined],
-	["", "cold", "idle>ttl"],
-])("judges the cache by the answering model's lifetime for retention '%s'", async (retention, state, tag) => {
-	vi.stubEnv("PI_CACHE_RETENTION", retention);
-	const start = Date.UTC(2026, 0, 1, 12);
-	const f = await mount(false, undefined, { start, timeZone: "UTC" });
-	try {
-		// The virtual selection writes no cache: the model behind it declares the lifetimes.
-		Object.assign(f.ctx.model, { api: "pi-virtual", provider: "router", id: "deep" });
-		f.ctx.modelRegistry.find = (provider, id) =>
-			provider === "faux" && id === "alpha" ? { promptCache: { short: 300, long: 3600 } } : undefined;
-		const turn = (minutesAgo: number, cacheRead: number) => ({
-			type: "message",
-			message: {
-				role: "assistant",
-				provider: "faux",
-				model: "alpha",
-				timestamp: start - minutesAgo * 60_000,
-				usage: { ...f.usage, input: 100, cacheRead, cacheWrite: 0 },
-			},
-		});
-		f.entries.push({ type: "usage", usage: f.usage });
-		const failed = ["error", "aborted"].map((stopReason) => ({
-			type: "message",
-			message: { role: "assistant", provider: "faux", model: "beta", stopReason },
-		}));
-		f.branch.push(turn(80, 900), turn(40, 0), ...failed);
-		const frame = f.component.render(240).join("\n");
-		expect(frame).toContain(`hit 0.0% ${state}`);
-		if (tag) expect(frame).toContain(tag);
-		else expect(frame).not.toContain("idle");
-	} finally {
-		f.component.dispose?.();
-		vi.unstubAllEnvs();
-	}
-});
+	{
+		retention: "long",
+		turns: [
+			["long", 80, 900],
+			["long", 40, 0],
+		],
+		shown: "warm idle",
+	},
+	{
+		retention: "long",
+		turns: [
+			["long", 41, 900],
+			["long", 40, 0],
+		],
+		shown: "warm prefix-changed",
+	},
+	{
+		retention: "",
+		turns: [
+			["long", 41, 900],
+			["long", 40, 0],
+		],
+		shown: "cold prefix-changed",
+	},
+	// A route that moved: the hour-long cache was still alive, so the switch is the cause.
+	{
+		retention: "long",
+		turns: [
+			["long", 40, 900],
+			["plain", 0, 0],
+		],
+		shown: "warm model-switch",
+	},
+	{
+		retention: "long",
+		turns: [
+			["plain", 41, 900],
+			["plain", 40, 0],
+		],
+		shown: "cold prefix-changed",
+	},
+] as const)(
+	"judges each turn by its own model's cache lifetime: $retention $turns",
+	async ({ retention, turns, shown }) => {
+		vi.stubEnv("PI_CACHE_RETENTION", retention);
+		const start = Date.UTC(2026, 0, 1, 12);
+		const f = await mount(false, undefined, { start, timeZone: "UTC" });
+		try {
+			Object.assign(f.ctx.model, { api: "pi-virtual", provider: "router", id: "deep", ...LONG });
+			f.ctx.modelRegistry.find = (_provider, id) => (id === "long" ? LONG : {});
+			f.entries.push({ type: "usage", usage: f.usage });
+			for (const [model, minutesAgo, cacheRead] of turns)
+				f.branch.push({
+					type: "message",
+					message: {
+						role: "assistant",
+						provider: "faux",
+						model,
+						timestamp: start - minutesAgo * 60_000,
+						usage: { ...f.usage, input: 100, cacheRead, cacheWrite: 0 },
+					},
+				});
+			const frame = f.component.render(240).join("\n");
+			expect(frame).toContain(`hit 0.0% ${shown === "warm idle" ? "warm" : shown}`);
+			if (shown === "warm idle") expect(frame).not.toContain("idle");
+		} finally {
+			f.component.dispose?.();
+			vi.unstubAllEnvs();
+		}
+	},
+);
