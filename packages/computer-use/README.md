@@ -458,23 +458,28 @@ Current native bridge limits (all three remain conservative today):
 `act_ui` carry the pre-wait base outline and scope node into the successor check:
 
 - An unread marker (`truncated: true`) on a strict ancestor of the scope, or `childrenUnread: true`
-  (parsed only when own fields are not `truncated` and never on restored outlines; always implies
-  `truncated: true` so revocation and other unread checks stay fail-closed) on an unprotected exact
-  `ref` scope, is exempted only when both outlines have unique, single-`(source, epoch,
-  rootInstance)` verified identities, the scope matches uniquely by `sameVerifiedNodeIdentity`, and
-  either both nodes are the outline root or the full ancestor chain matches via
-  `hasVerifiedAncestorContinuity`.
+  (parsed with `truncated: false`, or with `truncated` omitted only on backends that do not set
+  `unmarkedNodesUnread`; Linux sets `unmarkedNodesUnread: true`, so omitted `truncated` fails closed
+  there, malformed non-boolean `truncated` values fail closed on every backend, restored outlines
+  strip `childrenUnread`, and `childrenUnread: true` always implies `truncated: true` so revocation
+  and other unread checks stay fail-closed) on an unprotected exact `ref` scope, is exempted only
+  when both outlines have unique, single-`(source, epoch, rootInstance)` verified identities, the
+  scope matches uniquely by `sameVerifiedNodeIdentity`, either both nodes are the outline root or
+  the full ancestor chain matches via `hasVerifiedAncestorContinuity`, and `dropTextOverProtected`
+  did not strip OCR `text` or redact a `pictureOnly` node inside the checked scope for a
+  `text`/`value` check.
 - Lookalikes (same role, title, `@e` ref, `wireRef`, or structural path without matching verified
   identity continuity), missing, malformed, unverified, reparented, duplicate, or mixed-root
-  identities, `truncated` on the scope itself, unread subtree `scopeRef` nodes or descendants, and
-  incomplete helper `waitFor` replies remain `inconclusive`. When a base scope carries verified
-  identity that fails to match uniquely in the successor, any unread node anywhere in the successor
-  keeps absence `inconclusive`.
+  identities, `truncated` on the scope itself, unread subtree `scopeRef` nodes or descendants,
+  `text`/`value` checks after OCR or `pictureOnly` redaction in the checked scope, and incomplete
+  helper `waitFor` replies remain `inconclusive`. When a base scope carries verified identity that
+  fails to match uniquely in the successor, any unread node anywhere in the successor keeps absence
+  `inconclusive`.
 - Current native helper wire limits: macOS, Linux, and Windows emit neither `nodeIdentity` nor
   `childrenUnread` today (only `truncated: true` when children or own fields fail to read or a walk
   is budget-cut), so live looks stay `inconclusive` under unread ancestors or exact scopes until the
   native helpers emit attested `nodeIdentity` (and, for exact-scope unread children,
-  `childrenUnread` without `truncated`).
+  `childrenUnread: true` with `truncated: false`, or with `truncated` omitted only on macOS/Windows).
 
 ## Input delivery safety contract
 
@@ -2208,11 +2213,10 @@ identity afterward, `wait_for` returns `inconclusive: true` with `observationErr
 state. A `wait_for` that timed out while the helper still saw the condition is a
 failed wait (`found: false`, `timedOut: true`), not an inconclusive one, and a
 failed successor observation after it, or after any presence wait, is an error.
-Known gap: current macOS, Linux, and Windows helpers emit neither `nodeIdentity`
-nor `childrenUnread` (`truncated` does not say whether a node's own fields or
-only its descendants are unread), so live looks stay `inconclusive` under an
-unread ancestor or an exact `ref` scope whose own `AXChildren` read keeps
-failing on macOS (#1310, #1906).
+Known gap: live looks stay `inconclusive` under an unread ancestor or an exact
+`ref` scope whose own `AXChildren` read keeps failing on macOS (#1310, #1906);
+see the native helper wire limits in
+[Exact-absence identity continuity](#exact-absence-identity-continuity-1906).
 
 Batch steps only when the second step does not need to inspect the result of the first:
 

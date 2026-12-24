@@ -1453,6 +1453,17 @@ test("outline preserves childrenUnread safely across parse, graft, redaction, an
 	assert.equal(restored.nodes[1].truncated, true);
 	assert.equal(restored.nodes[1].childrenUnread, undefined);
 
+	// Malformed non-boolean `truncated` values fail closed on every backend, even with `childrenUnread: true`.
+	for (const bad of ["true", 1, null]) {
+		const malformed = parseLookResponse({
+			lookId: `l-bad-${String(bad)}`,
+			outline: wireNode("w", "AXWindow", "Main", {
+				children: [wireNode("a", "AXGroup", "A", { childrenUnread: true, truncated: bad })],
+			}),
+		}).parsedOutline;
+		assert.deepEqual([malformed?.nodes[1].truncated, malformed?.nodes[1].childrenUnread], [true, undefined]);
+	}
+
 	// Graft copies `childrenUnread` (implying `truncated: true`), clears it when clean, and redacts it on protected grafts.
 	const target = parseLookResponse({
 		lookId: "base",
@@ -1501,4 +1512,481 @@ test("outline preserves childrenUnread safely across parse, graft, redaction, an
 	assert.equal(oldNode.unconfirmed, true);
 	assert.equal(oldNode.childrenUnread, undefined);
 	assert.equal(oldNode.nodeIdentity, undefined);
+});
+
+test.for([
+	{
+		name: "exact ref with childrenUnread whose OCR text box was stripped by dropTextOverProtected",
+		nextLook: () =>
+			identityLook("look-ocr-self", [
+				wireNode("outer", "AXGroup", "Outer", {
+					nodeIdentity: makeIdentity("outer"),
+					children: [
+						wireNode("inner", "AXGroup", "Inner", {
+							childrenUnread: true,
+							truncated: false,
+							nodeIdentity: makeIdentity("inner"),
+							rect: { x: 10, y: 10, w: 50, h: 20 },
+							text: [{ string: "Target", confidence: 0.9, rect: { x: 10, y: 10, w: 50, h: 20 } }],
+						}),
+					],
+				}),
+			]),
+		condition: { ref: "@e3", text: "Target" },
+		expectedUnread: ["@e3"],
+	},
+	{
+		name: "exact ref with OCR text under a truncated ancestor with overlapping rect",
+		nextLook: () =>
+			identityLook("look-ocr-ancestor", [
+				wireNode("outer", "AXGroup", "Outer", {
+					...UNREAD,
+					nodeIdentity: makeIdentity("outer"),
+					rect: { x: 0, y: 0, w: 300, h: 200 },
+					children: [
+						wireNode("inner", "AXGroup", "Inner", {
+							nodeIdentity: makeIdentity("inner"),
+							rect: { x: 10, y: 10, w: 50, h: 20 },
+							text: [{ string: "Target", confidence: 0.9, rect: { x: 10, y: 10, w: 50, h: 20 } }],
+						}),
+					],
+				}),
+			]),
+		condition: { ref: "@e3", text: "Target" },
+		expectedUnread: ["@e2"],
+	},
+	{
+		name: "exact ref with OCR text under a truncated ancestor missing rect (unknownRegion)",
+		nextLook: () =>
+			identityLook("look-ocr-unknown-region", [
+				wireNode("outer", "AXGroup", "Outer", {
+					...UNREAD,
+					nodeIdentity: makeIdentity("outer"),
+					rect: undefined,
+					children: [
+						wireNode("inner", "AXGroup", "Inner", {
+							nodeIdentity: makeIdentity("inner"),
+							rect: { x: 10, y: 10, w: 50, h: 20 },
+							text: [{ string: "Target", confidence: 0.9, rect: { x: 10, y: 10, w: 50, h: 20 } }],
+						}),
+					],
+				}),
+			]),
+		condition: { ref: "@e3", text: "Target" },
+		expectedUnread: ["@e2"],
+	},
+	{
+		name: "exact ref with unplaced OCR text box under a truncated ancestor",
+		nextLook: () =>
+			identityLook("look-ocr-no-box-rect", [
+				wireNode("outer", "AXGroup", "Outer", {
+					...UNREAD,
+					nodeIdentity: makeIdentity("outer"),
+					rect: { x: 200, y: 200, w: 50, h: 20 },
+					children: [
+						wireNode("inner", "AXGroup", "Inner", {
+							nodeIdentity: makeIdentity("inner"),
+							text: [{ string: "Target", confidence: 0.9 }],
+						}),
+					],
+				}),
+			]),
+		condition: { ref: "@e3", text: "Target" },
+		expectedUnread: ["@e2"],
+	},
+	{
+		name: "subtree scopeRef with redacted pictureOnly child under a truncated ancestor",
+		nextLook: () =>
+			identityLook("look-pic-child", [
+				wireNode("outer", "AXGroup", "Outer", {
+					...UNREAD,
+					nodeIdentity: makeIdentity("outer"),
+					rect: { x: 0, y: 0, w: 300, h: 200 },
+					children: [
+						wireNode("inner", "AXGroup", "Inner", {
+							nodeIdentity: makeIdentity("inner"),
+							children: [
+								wireNode("pic", "AXImage", "Target", {
+									pictureOnly: true,
+									nodeIdentity: makeIdentity("pic"),
+									rect: { x: 10, y: 10, w: 50, h: 20 },
+								}),
+							],
+						}),
+					],
+				}),
+			]),
+		condition: { scopeRef: "@e3", text: "Target" },
+		expectedUnread: ["@e2"],
+	},
+	{
+		name: "exact ref value check on a pictureOnly node redacted under a truncated ancestor",
+		nextLook: () =>
+			identityLook("look-pic-value", [
+				wireNode("outer", "AXGroup", "Outer", {
+					...UNREAD,
+					nodeIdentity: makeIdentity("outer"),
+					rect: { x: 0, y: 0, w: 300, h: 200 },
+					children: [
+						wireNode("inner", "AXImage", "Target", {
+							pictureOnly: true,
+							value: "Target",
+							nodeIdentity: makeIdentity("inner"),
+							rect: { x: 10, y: 10, w: 50, h: 20 },
+						}),
+					],
+				}),
+			]),
+		condition: { ref: "@e3", value: "Target" },
+		expectedUnread: ["@e2"],
+	},
+])(
+	"wait_for refuses unread exemption after dropTextOverProtected redaction for $name",
+	async ({ nextLook, condition, expectedUnread }, { onTestFinished }) => {
+		const fake = await installFakeDesktop(onTestFinished);
+		const { stateId } = await observeWithLook(fake, identityLook("look-1", baseIdentityTree()));
+		fake.waitFor = async () => {
+			fake.lookPayload = nextLook;
+			return { found: true, gone: true, complete: true, nodeCount: 3 };
+		};
+		const result = await fake.call(fake.bridge.executeWaitFor, {
+			stateId,
+			until: "absent",
+			...condition,
+		});
+		assert.deepEqual(
+			[result.details.found, result.details.gone, result.details.inconclusive, result.details.unreadRefs],
+			[false, undefined, true, expectedUnread],
+		);
+	},
+);
+
+test("act_ui refuses unread exemption when dropTextOverProtected strips OCR text on childrenUnread exact scope", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("PI_COMPUTER_USE_HEADLESS", "1");
+	const fake = await installFakeDesktop(onTestFinished);
+	fake.actBatchResult = {
+		outcome: "worked",
+		performed: { delivery: "ax", transaction: true, actionCount: 1 },
+		steps: [{ outcome: "worked", performed: { delivery: "ax" } }],
+	};
+	const { stateId } = await observeWithLook(
+		fake,
+		identityLook("look-1", [
+			wireNode("outer", "AXGroup", "Outer", {
+				nodeIdentity: makeIdentity("outer"),
+				children: [
+					wireButton("inner", "Go", {
+						nodeIdentity: makeIdentity("inner"),
+						text: [{ string: "Target", confidence: 0.9, rect: { x: 10, y: 10, w: 50, h: 20 } }],
+					}),
+				],
+			}),
+		]),
+	);
+	fake.waitFor = async () => {
+		fake.lookPayload = () =>
+			identityLook("look-2", [
+				wireNode("outer", "AXGroup", "Outer", {
+					nodeIdentity: makeIdentity("outer"),
+					children: [
+						wireButton("inner", "Go", {
+							childrenUnread: true,
+							truncated: false,
+							nodeIdentity: makeIdentity("inner"),
+							text: [{ string: "Target", confidence: 0.9, rect: { x: 10, y: 10, w: 50, h: 20 } }],
+						}),
+					],
+				}),
+			]);
+		return { found: true, gone: true, complete: true, nodeCount: 2 };
+	};
+	const result = await fake.call(fake.bridge.executeAct, {
+		stateId,
+		actions: [{ action: "press", ref: "@e3" }],
+		expect: { ref: "@e3", text: "Target", until: "absent", timeoutMs: 250 },
+	});
+	const { execution } = desktopDetails(result);
+	assert.equal(execution.verification?.status, "inconclusive");
+	assert.equal(execution.outcome, "worked");
+	assert.equal(execution.error?.code, "postcondition_inconclusive");
+});
+
+test("dropTextOverProtected redaction outside scope or on role-only checks does not block verified exemption", async ({
+	onTestFinished,
+}) => {
+	const fake = await installFakeDesktop(onTestFinished);
+	const { stateId } = await observeWithLook(fake, identityLook("look-1", baseIdentityTree()));
+	// OCR redaction on a sibling outside `inner` does not block `text` absence on `inner`.
+	fake.waitFor = async () => {
+		fake.lookPayload = () =>
+			identityLook("look-2", [
+				wireNode("outer", "AXGroup", "Outer", {
+					...UNREAD,
+					nodeIdentity: makeIdentity("outer"),
+					rect: { x: 0, y: 0, w: 300, h: 200 },
+					children: [
+						wireNode("inner", "AXGroup", "Inner", { nodeIdentity: makeIdentity("inner") }),
+						wireNode("side", "AXGroup", "Side", {
+							nodeIdentity: makeIdentity("side"),
+							text: [{ string: "Other", confidence: 0.9, rect: { x: 10, y: 10, w: 50, h: 20 } }],
+						}),
+					],
+				}),
+			]);
+		return { found: true, gone: true, complete: true, nodeCount: 3 };
+	};
+	const siblingRedacted = await fake.call(fake.bridge.executeWaitFor, {
+		stateId,
+		text: "Target",
+		until: "absent",
+		scopeRef: "@e3",
+	});
+	assert.deepEqual(
+		[siblingRedacted.details.found, siblingRedacted.details.gone, siblingRedacted.details.inconclusive],
+		[true, true, undefined],
+	);
+	const exactSiblingRedacted = await fake.call(fake.bridge.executeWaitFor, {
+		stateId,
+		text: "Target",
+		until: "absent",
+		ref: "@e3",
+	});
+	assert.deepEqual(
+		[exactSiblingRedacted.details.found, exactSiblingRedacted.details.gone, exactSiblingRedacted.details.inconclusive],
+		[true, true, undefined],
+	);
+
+	// A role-only check does not depend on redacted OCR text boxes, so verified continuity still corroborates.
+	fake.waitFor = async () => {
+		fake.lookPayload = () =>
+			identityLook("look-3", [
+				wireNode("outer", "AXGroup", "Outer", {
+					nodeIdentity: makeIdentity("outer"),
+					children: [
+						wireNode("inner", "AXGroup", "Inner", {
+							childrenUnread: true,
+							truncated: false,
+							nodeIdentity: makeIdentity("inner"),
+							text: [{ string: "Target", confidence: 0.9, rect: { x: 10, y: 10, w: 50, h: 20 } }],
+						}),
+					],
+				}),
+			]);
+		return { found: true, gone: true, complete: true, nodeCount: 2 };
+	};
+	const roleOnly = await fake.call(fake.bridge.executeWaitFor, {
+		stateId,
+		role: "AXButton",
+		until: "absent",
+		ref: "@e3",
+	});
+	assert.deepEqual(
+		[roleOnly.details.found, roleOnly.details.gone, roleOnly.details.inconclusive],
+		[true, true, undefined],
+	);
+});
+
+test("reparented clean scope checks lookalike at original ref and supports value/role drifted checks", async ({
+	onTestFinished,
+}) => {
+	const fake = await installFakeDesktop(onTestFinished);
+	const { stateId } = await observeWithLook(
+		fake,
+		identityLook("look-1", [
+			wireNode("outer", "AXGroup", "Outer", {
+				nodeIdentity: makeIdentity("outer"),
+				children: [wireButton("inner", "Inner", { value: "old", nodeIdentity: makeIdentity("inner") })],
+			}),
+		]),
+	);
+	// Reparented clean `real` matched by identity (`verifiedContinuity: false`) while a lookalike steals `@e3` with `"Target"`.
+	fake.waitFor = async () => {
+		fake.lookPayload = () =>
+			identityLook("look-2", [
+				wireNode("outer", "AXGroup", "Outer", {
+					nodeIdentity: makeIdentity("outer"),
+					children: [
+						wireButton("fake", "Inner", {
+							nodeIdentity: makeIdentity("lookalike"),
+							children: [wireButton("t-fake", "Target", { nodeIdentity: makeIdentity("t-fake") })],
+						}),
+					],
+				}),
+				wireNode("side", "AXGroup", "Side", {
+					nodeIdentity: makeIdentity("side"),
+					children: [wireButton("real", "Moved", { nodeIdentity: makeIdentity("inner") })],
+				}),
+			]);
+		return { found: true, gone: true, complete: true, nodeCount: 4 };
+	};
+	const stolen = await fake.call(fake.bridge.executeWaitFor, {
+		stateId,
+		text: "Target",
+		until: "absent",
+		scopeRef: "@e3",
+	});
+	assert.deepEqual([stolen.details.found, stolen.details.inconclusive], [false, true]);
+	assert.match(fake.text(stolen), /the successor observation still shows the condition/);
+
+	// Verified drifted scope corroborates `value` and `role`-only checks even when a lookalike steals `@e3` with the old value/role.
+	fake.waitFor = async () => {
+		fake.lookPayload = () =>
+			identityLook("look-3", [
+				wireNode("outer", "AXGroup", "Outer", {
+					...UNREAD,
+					nodeIdentity: makeIdentity("outer"),
+					children: [
+						wireButton("fake", "Inner", { value: "old", nodeIdentity: makeIdentity("lookalike") }),
+						wireNode("real", "AXStaticText", "Moved", { value: "new", nodeIdentity: makeIdentity("inner") }),
+					],
+				}),
+			]);
+		return { found: true, gone: true, complete: true, nodeCount: 3 };
+	};
+	const byValue = await fake.call(fake.bridge.executeWaitFor, {
+		stateId,
+		value: "old",
+		until: "absent",
+		ref: "@e3",
+	});
+	assert.deepEqual(
+		[byValue.details.found, byValue.details.gone, byValue.details.inconclusive],
+		[true, true, undefined],
+	);
+	const byRole = await fake.call(fake.bridge.executeWaitFor, {
+		stateId,
+		role: "AXButton",
+		until: "absent",
+		scopeRef: "@e3",
+	});
+	assert.deepEqual([byRole.details.found, byRole.details.gone, byRole.details.inconclusive], [true, true, undefined]);
+});
+
+test("whitespace-padded nodeIdentity and malformed truncated stay inconclusive end-to-end in wait_for", async ({
+	onTestFinished,
+}) => {
+	const fake = await installFakeDesktop(onTestFinished);
+	const { stateId } = await observeWithLook(fake, identityLook("look-1", baseIdentityTree()));
+	for (const nextInner of [
+		wireNode("inner", "AXGroup", "Inner", {
+			nodeIdentity: { ...makeIdentity("inner"), token: " inner " },
+		}),
+		wireNode("inner", "AXGroup", "Inner", {
+			childrenUnread: true,
+			truncated: "true",
+			nodeIdentity: makeIdentity("inner"),
+		}),
+	]) {
+		fake.waitFor = async () => {
+			fake.lookPayload = () =>
+				identityLook("look-2", [
+					wireNode("outer", "AXGroup", "Outer", {
+						...UNREAD,
+						nodeIdentity: makeIdentity("outer"),
+						children: [nextInner],
+					}),
+				]);
+			return { found: true, gone: true, complete: true, nodeCount: 2 };
+		};
+		const result = await fake.call(fake.bridge.executeWaitFor, {
+			stateId,
+			text: "Target",
+			until: "absent",
+			ref: "@e3",
+		});
+		assert.deepEqual([result.details.found, result.details.inconclusive], [false, true]);
+	}
+});
+
+test("expand_ui graft feeds verified nodeIdentity into wait_for and stays inconclusive when graft omits it", async ({
+	onTestFinished,
+}) => {
+	const fake = await installFakeDesktop(onTestFinished);
+	const { stateId } = await observeWithLook(
+		fake,
+		identityLook("look-1", [wireNode("outer", "AXGroup", "Outer", { ...UNREAD, nodeIdentity: makeIdentity("outer") })]),
+	);
+	fake.lookPayload = () => ({
+		lookId: "look-expand",
+		capturedAt: 1,
+		window: {
+			windowId: 100,
+			rootRef: "ax:w1",
+			kind: "window",
+			framePoints: { x: 0, y: 0, w: 300, h: 200 },
+			scaleFactor: 1,
+			isModal: false,
+			role: "AXWindow",
+			subrole: "AXStandardWindow",
+		},
+		outline: wireNode("outer", "AXGroup", "Outer", {
+			truncated: false,
+			nodeIdentity: makeIdentity("outer"),
+			children: [wireNode("inner", "AXGroup", "Inner", { nodeIdentity: makeIdentity("inner") })],
+		}),
+		timings: { captureMs: 0 },
+	});
+	await fake.call(fake.bridge.executeExpandUi, { stateId, ref: "@e2" });
+	fake.waitFor = async () => {
+		fake.lookPayload = () =>
+			identityLook("look-after-expand", [
+				wireNode("outer", "AXGroup", "Outer", {
+					...UNREAD,
+					nodeIdentity: makeIdentity("outer"),
+					children: [wireNode("inner", "AXGroup", "Inner", { nodeIdentity: makeIdentity("inner") })],
+				}),
+			]);
+		return { found: true, gone: true, complete: true, nodeCount: 2 };
+	};
+	const verified = await fake.call(fake.bridge.executeWaitFor, {
+		stateId,
+		text: "Target",
+		until: "absent",
+		ref: "@e3",
+	});
+	assert.deepEqual(
+		[verified.details.found, verified.details.gone, verified.details.inconclusive],
+		[true, true, undefined],
+	);
+
+	// When a scoped graft omits `nodeIdentity` on the expanded child, `wait_for` stays inconclusive under a cut ancestor.
+	const { stateId: stateId2 } = await observeWithLook(
+		fake,
+		identityLook("look-1b", [
+			wireNode("outer", "AXGroup", "Outer", { ...UNREAD, nodeIdentity: makeIdentity("outer") }),
+		]),
+	);
+	fake.lookPayload = () => ({
+		lookId: "look-expand-no-id",
+		capturedAt: 1,
+		window: {
+			windowId: 100,
+			rootRef: "ax:w1",
+			kind: "window",
+			framePoints: { x: 0, y: 0, w: 300, h: 200 },
+			scaleFactor: 1,
+			isModal: false,
+			role: "AXWindow",
+			subrole: "AXStandardWindow",
+		},
+		outline: wireNode("outer", "AXGroup", "Outer", {
+			truncated: false,
+			nodeIdentity: makeIdentity("outer"),
+			children: [wireNode("inner", "AXGroup", "Inner")],
+		}),
+		timings: { captureMs: 0 },
+	});
+	await fake.call(fake.bridge.executeExpandUi, { stateId: stateId2, ref: "@e2" });
+	const unverified = await fake.call(fake.bridge.executeWaitFor, {
+		stateId: stateId2,
+		text: "Target",
+		until: "absent",
+		ref: "@e3",
+	});
+	assert.deepEqual(
+		[unverified.details.found, unverified.details.gone, unverified.details.inconclusive, unverified.details.unreadRefs],
+		[false, undefined, true, ["@e2"]],
+	);
 });

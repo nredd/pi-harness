@@ -2241,21 +2241,28 @@ interface ResolvedAbsenceScope {
 	 * (unscoped, ambiguous identity, or a verified base scope that did not match uniquely in the successor).
 	 */
 	unreadScope: OutlineNode | undefined;
-	/** True only when `scope` and its full ancestor chain match `base.scopeNode` by unique verified identity. */
+	/** True only when the matched scope and its full ancestor chain match `base.scopeNode` by unique verified identity. */
 	verifiedContinuity: boolean;
+}
+
+function nodeInCheckedScope(node: OutlineNode, scope: OutlineNode, scopeExact: boolean): boolean {
+	if (node === scope) return true;
+	if (scopeExact) return false;
+	for (let current = node.parent; current; current = current.parent) if (current === scope) return true;
+	return false;
 }
 
 function resolveAbsenceScope(
 	outline: Outline,
 	condition: ReturnType<typeof validateCondition>,
-	base: AbsenceBaseContext | undefined,
+	base: AbsenceBaseContext,
 ): ResolvedAbsenceScope {
 	if (!condition.scopeRef) {
 		return { presentScope: undefined, unreadScope: undefined, verifiedContinuity: false };
 	}
 	const refScope = nodeByRef(outline, condition.scopeRef);
-	const baseIdentity = parseVerifiedNodeIdentity(base?.scopeNode?.nodeIdentity);
-	if (!base?.scopeNode || !baseIdentity) {
+	const baseIdentity = parseVerifiedNodeIdentity(base.scopeNode?.nodeIdentity);
+	if (!base.scopeNode || !baseIdentity) {
 		return { presentScope: refScope, unreadScope: refScope, verifiedContinuity: false };
 	}
 	const baseSummary = verifiedOutlineIdentitySummary(base.outline);
@@ -2286,42 +2293,48 @@ function resolveAbsenceScope(
  *
  * Unread markers on strict ancestors (or `childrenUnread` on an unprotected exact scope node) are exempted only when
  * `base` carries unique, single-root `VerifiedNodeIdentity` continuity across both the scope node and its full
- * ancestor chain; lookalikes, missing/ambiguous/mismatched identities, and `truncated` on the scope itself stay
+ * ancestor chain and `dropTextOverProtected` did not redact OCR or `pictureOnly` text inside the checked scope for a
+ * `text`/`value` check; lookalikes, missing/ambiguous/mismatched identities, and `truncated` on the scope itself stay
  * inconclusive. `undefined` when corroborated.
  */
 function absenceUnproven(
 	outline: Outline,
 	condition: ReturnType<typeof validateCondition>,
-	base?: AbsenceBaseContext,
+	base: AbsenceBaseContext,
 ): AbsenceUnproven | undefined {
 	const { presentScope, unreadScope, verifiedContinuity } = resolveAbsenceScope(outline, condition, base);
 	const checkCondition = (scopeRef: string | undefined) => outlineConditionPresent(outline, { ...condition, scopeRef });
-	if (
+	const conditionPresent =
 		verifiedContinuity && presentScope
 			? checkCondition(presentScope.ref)
 			: checkCondition(condition.scopeRef) ||
-				(presentScope !== undefined && presentScope.ref !== condition.scopeRef && checkCondition(presentScope.ref))
-	) {
-		return { reason: "present", unreadRefs: [] };
-	}
+				(presentScope !== undefined && presentScope.ref !== condition.scopeRef && checkCondition(presentScope.ref));
+	if (conditionPresent) return { reason: "present", unreadRefs: [] };
 	if (condition.scopeRef && !unreadScope && checkCondition(undefined)) {
 		return { reason: "scope_unmatched", unreadRefs: [] };
 	}
+	const scopeTextRedacted =
+		verifiedContinuity &&
+		unreadScope !== undefined &&
+		outline.textRedactedNodes !== undefined &&
+		(condition.text !== undefined || condition.value !== undefined) &&
+		[...outline.textRedactedNodes].some((node) => nodeInCheckedScope(node, unreadScope, condition.scopeExact));
+	const canExempt = verifiedContinuity && !scopeTextRedacted;
+	const ancestors = new Set(unreadScope ? ancestorNodes(unreadScope) : []);
 	const unreadRefs = outline.nodes
 		.filter((node) => {
 			if (!node.truncated) return false;
 			if (!unreadScope) return true;
-			const isAncestor = node !== unreadScope && nodeWithinScope(unreadScope, node.ref, false);
-			if (isAncestor) return !verifiedContinuity;
+			if (ancestors.has(node)) return !canExempt;
 			if (node === unreadScope) {
 				return !(
 					condition.scopeExact &&
-					verifiedContinuity &&
+					canExempt &&
 					unreadScope.childrenUnread === true &&
 					!isProtectedNode(unreadScope)
 				);
 			}
-			return !condition.scopeExact && nodeWithinScope(node, unreadScope.ref, false);
+			return !condition.scopeExact && nodeInCheckedScope(node, unreadScope, false);
 		})
 		.map((node) => node.ref);
 	return unreadRefs.length > 0 ? { reason: "unread", unreadRefs } : undefined;
@@ -4915,13 +4928,17 @@ scope is an exact `ref`, below it. An unread marker on a strict ancestor (or
 `childrenUnread` on an unprotected exact `ref` scope whose own fields were read)
 is exempted only with unique, single-root `VerifiedNodeIdentity` continuity
 across the scope node and its full ancestor chain between the base look and
-successor look; lookalikes, missing/ambiguous/mismatched identities, `truncated`
-on the scope itself, unread descendants of a subtree `scopeRef`, and incomplete
-helper waits stay `inconclusive`. Element refs are look-local, so a scope ref
-missing from the successor proves nothing while the condition shows anywhere in
-it. Current macOS, Linux, and Windows helpers emit neither `nodeIdentity` nor
+successor look, and only when OCR or `pictureOnly` text in the checked scope
+was not redacted by `dropTextOverProtected` for a `text`/`value` check;
+lookalikes, missing/ambiguous/mismatched identities, `truncated` on the scope
+itself, unread descendants of a subtree `scopeRef`, and incomplete helper waits
+stay `inconclusive`. Element refs are look-local, so a scope ref missing from
+the successor proves nothing while the condition shows anywhere in it. Current
+macOS, Linux, and Windows helpers emit neither `nodeIdentity` nor
 `childrenUnread`, so live looks stay conservative (`inconclusive`) until they
-do. A root closure proven from a complete listing also settles it. Otherwise
+do (Linux helpers must emit explicit `truncated: false` alongside
+`childrenUnread: true`). A root closure proven from a complete listing also
+settles it. Otherwise
 `act_ui` reports the check `inconclusive` with `postcondition_inconclusive`,
 keeping the delivery outcome from before the check (its message claims delivery
 only when that outcome is `worked`), and `wait_for` returns `inconclusive: true`

@@ -54,9 +54,10 @@ export interface OutlineNode {
 	truncated: boolean;
 	/**
 	 * Set when a backend explicitly attests that this node's own fields were read cleanly and only its
-	 * children/descendants are unread (`childrenUnread: true` without `truncated: true` or omitted on Linux).
-	 * Always implies `truncated: true` so other unread checks remain fail-closed.
-	 * Omitted by current macOS, Linux, and Windows native bridges.
+	 * children/descendants are unread (`childrenUnread: true` with `truncated: false`, or with `truncated`
+	 * omitted only on backends that do not set `unmarkedNodesUnread`; Linux sets `unmarkedNodesUnread: true`,
+	 * so omitted `truncated` fails closed there). Always implies `truncated: true` so other unread checks
+	 * remain fail-closed. Omitted by current macOS, Linux, and Windows native bridges.
 	 */
 	childrenUnread?: true;
 	scrollExtent?: OutlineScrollExtent;
@@ -81,6 +82,12 @@ export interface Outline {
 	 * to another element under the same `stateId`; absent, the highest ref in `nodes` counts (#1349).
 	 */
 	refHighWater?: number;
+	/**
+	 * Nodes whose OCR `text` boxes or `pictureOnly` titles were stripped/redacted by `dropTextOverProtected`
+	 * when parsing this look. Not serialized; keeps `absenceUnproven` from corroborating `text`/`value` absence
+	 * after an exempted unread marker caused that redaction.
+	 */
+	textRedactedNodes?: ReadonlySet<OutlineNode>;
 }
 
 export interface LookImage {
@@ -297,8 +304,9 @@ function redactPicture(node: OutlineNode): void {
  * `legacy` (an outline stored before `OUTLINE_FORMAT_VERSION`, whose rects may have invented origins) treats every
  * region as unknown, so any unreadable node drops all of it. Mutates the tree.
  */
-function dropTextOverProtected(root: OutlineNode, legacy = false): void {
+function dropTextOverProtected(root: OutlineNode, legacy = false): Set<OutlineNode> {
 	const nodes = collectNodes(root);
+	const redacted = new Set<OutlineNode>();
 	const regions: Array<{ node: OutlineNode; rect: OutlineRect }> = [];
 	let unknownRegion = false;
 	const addRegion = (node: OutlineNode): void => {
@@ -306,7 +314,7 @@ function dropTextOverProtected(root: OutlineNode, legacy = false): void {
 		else unknownRegion = true;
 	};
 	for (const node of nodes) if (coversUnreadablePixels(node)) addRegion(node);
-	if (!regions.length && !unknownRegion) return;
+	if (!regions.length && !unknownRegion) return redacted;
 	if (legacy) unknownRegion = true;
 
 	const mustDropBox = (owner: OutlineNode, text: OutlineText): boolean => {
@@ -327,14 +335,24 @@ function dropTextOverProtected(root: OutlineNode, legacy = false): void {
 		for (const picture of pictures) {
 			if (isConfirmedReadable(picture) && (!hasArea(picture.rect) || overlaps(region.rect, picture.rect))) {
 				redactPicture(picture);
+				redacted.add(picture);
 				addRegion(picture);
 			}
 		}
 	}
 	// Redacting twice is harmless, so pictures the closure already redacted need no check.
-	if (unknownRegion) for (const picture of pictures) redactPicture(picture);
-	for (const node of nodes)
-		if (isConfirmedReadable(node)) node.text = node.text.filter((text) => !mustDropBox(node, text));
+	if (unknownRegion)
+		for (const picture of pictures) {
+			redactPicture(picture);
+			redacted.add(picture);
+		}
+	for (const node of nodes) {
+		if (!isConfirmedReadable(node)) continue;
+		const filtered = node.text.filter((text) => !mustDropBox(node, text));
+		if (filtered.length < node.text.length) redacted.add(node);
+		node.text = filtered;
+	}
+	return redacted;
 }
 
 /**
@@ -437,7 +455,8 @@ function parseNode(raw: unknown, options: ParseLookOptions, parent?: OutlineNode
 	const wireRef = wireString(record.ref) || undefined;
 	const nodeIdentity = parseVerifiedNodeIdentity(record.nodeIdentity);
 	const ownOrLegacyTruncated =
-		options.unmarkedNodesUnread && typeof record.truncated !== "boolean" ? true : toBoolean(record.truncated);
+		record.truncated === true ||
+		(record.truncated !== false && (record.truncated !== undefined || Boolean(options.unmarkedNodesUnread)));
 	const childrenUnread = record.childrenUnread === true && !ownOrLegacyTruncated;
 	const node: OutlineNode = {
 		ref: "",
@@ -489,8 +508,9 @@ export function parseLookResponse(raw: unknown, options: ParseLookOptions = {}):
 	const window = isRecord(record.window) ? record.window : {};
 	const metadata = isRecord(window.metadata) ? window.metadata : undefined;
 	const root = parseNode(record.outline, options);
-	dropTextOverProtected(root);
+	const textRedactedNodes = dropTextOverProtected(root);
 	const outline = buildOutline(wireString(record.lookId), root);
+	if (textRedactedNodes.size > 0) outline.textRedactedNodes = textRedactedNodes;
 	const readText = isRecord(record.readText) ? record.readText : undefined;
 	const requestedReadText =
 		readText?.requested === "auto" || readText?.requested === "always" || readText?.requested === "never"
