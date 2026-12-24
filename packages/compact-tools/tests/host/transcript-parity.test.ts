@@ -956,6 +956,10 @@ it.each(
 		main = (error as Error).message;
 	}
 	painter.invalidate();
+	const lines = rows(painter);
+	const y = lines.findIndex((line) => text([line]).includes("plain {}"));
+	// A click on the literal text reaches nothing that could fail and leave a notice.
+	painter.handleMouse({ type: "click", button: "left", x: 2, y, width: WIDTH, height: lines.length } as never);
 	const painted = text(rows(painter));
 	broken = false;
 
@@ -963,6 +967,7 @@ it.each(
 	expect(painted).toContain("plain {}");
 	expect(painted).toContain(kind === "native" ? "● Read 2 files" : "▾ Read 2 files");
 	expect(painted).not.toContain("Grouped rows are off");
+	expect(painted).not.toContain("render failed");
 });
 
 /**

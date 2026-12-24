@@ -359,6 +359,8 @@ class Row implements Component {
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		// A click on literal text is not the component's, and Pi would render it again to place it.
+		if (this.failed !== undefined) return undefined;
 		return this.inner.handleMouse?.(event) as TuiMouseEventResult | undefined;
 	}
 
