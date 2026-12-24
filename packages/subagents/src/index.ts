@@ -809,7 +809,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// Child AgentSessions load normal extensions. Re-entering this extension there
 	// would create another manager and leak handlers. Nested orchestration is
 	// injected as scoped custom tools by the existing manager instead.
-	// Children get this from the scope gate in agent-runner.ts, whatever extensions they load.
 	if (inChildSessionContext()) return;
 
 	const diagnosticOwner = Symbol("subagents-activation");
@@ -820,6 +819,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// without the process-wide budget).
 	getBudgetPolicy();
 
+	// Children get the sort from the scope gate in agent-runner.ts, whatever extensions they load.
 	sortPromptSkills(pi);
 
 	// ---- Register custom notification renderer ----

@@ -19,16 +19,28 @@ export function sortPromptSkills(pi: ExtensionAPI): void {
 }
 
 /**
+ * The entries of Pi's own list: the last `<available_skills>` that closes its `<skills>` section before `<model>` or
+ * `<cwd>`. Project context comes earlier and can quote entries. Pi XML-escapes every field, so none can hold a tag.
+ */
+const PI_SKILL_ENTRIES =
+	/^([\s\S]*\n\n<skills>\n(?:(?!<\/skills>)[\s\S])*?<available_skills>\n)([\s\S]*?\n)(?=<\/available_skills>\n<\/skills>\n\n<(?:model|cwd)>\n)/;
+
+const XML_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+
+/** The skill's name as loaded, so both orders compare the same text. */
+const nameOf = (entry: string): string =>
+	(entry.split(/<\/?name>/)[1] as string).replace(
+		/&(amp|lt|gt|quot|apos);/g,
+		(_, key: string) => XML_ENTITIES[key] as string,
+	);
+
+/**
  * The same order for a prompt that is already text. Between runs Pi renders it from its own options, which keep
  * the load order.
  */
 export function sortRenderedSkills(prompt: string): string {
-	const nameOf = (entry: string) => entry.split(/<\/?name>/)[1] as string;
-	// Every run of entries: project context that quotes one comes before the real list.
-	return prompt.replace(/(?: {2}<skill>\n[\s\S]*? {2}<\/skill>\n)+/g, (list) =>
-		list
-			.split(/(?<= {2}<\/skill>\n)(?!$)/)
-			.sort((a, b) => byName(nameOf(a), nameOf(b)))
-			.join(""),
-	);
+	return prompt.replace(PI_SKILL_ENTRIES, (_, head: string, entries: string) => {
+		const sorted = entries.split(/(?<= {2}<\/skill>\n)/).sort((a, b) => byName(nameOf(a), nameOf(b)));
+		return head + sorted.join("");
+	});
 }

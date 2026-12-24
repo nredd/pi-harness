@@ -303,7 +303,7 @@ describe("the copied skills list", () => {
 		const entry = (name: string) =>
 			`  <skill>\n    <name>${name}</name>\n    <location>/${name}</location>\n  </skill>\n`;
 		const prompt = (names: string[]) =>
-			`Head\n<available_skills>\n${names.map(entry).join("")}</available_skills>\nTail`;
+			`Head\n\n<skills>\n<available_skills>\n${names.map(entry).join("")}</available_skills>\n</skills>\n\n<cwd>\n/work\n</cwd>`;
 		cloneSession();
 
 		await runMentionClone(
