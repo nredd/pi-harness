@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { describe, onTestFinished, test, vi } from "vitest";
+import { afterAll, beforeAll, describe, onTestFinished, test, vi } from "vitest";
 import {
 	hasVerifiedAncestorContinuity,
 	parseVerifiedNodeIdentity,
@@ -60,6 +62,20 @@ vi.mock("../src/cdp.ts", async (importOriginal) => ({
 
 let nextTestPid = 20_000;
 const freshPid = () => nextTestPid++;
+let savedAgentDir: string | undefined;
+let isolatedAgentDir: string | undefined;
+
+beforeAll(() => {
+	savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+	isolatedAgentDir = fs.mkdtempSync(path.join(os.tmpdir(), "cu-revocation-"));
+	process.env.PI_CODING_AGENT_DIR = isolatedAgentDir;
+});
+
+afterAll(() => {
+	if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+	if (isolatedAgentDir) fs.rmSync(isolatedAgentDir, { recursive: true, force: true });
+});
 
 function deferred<T = void>() {
 	let resolve!: (value: T | PromiseLike<T>) => void;

@@ -90,6 +90,14 @@ test("desktop results missing a usable target or capture are skipped", async ({ 
 
 test("loosely typed target and capture fields fall back to safe defaults", async ({ onTestFinished }) => {
 	const { fake, details, stateId, restore } = await sessionWith(onTestFinished);
+	const { saveStoredOutline, loadStoredOutline } = await import("../src/outline-store.ts");
+	const { revocation } = await import("../src/revocation.ts");
+	const storedOutline = loadStoredOutline(stateId);
+	assert.ok(storedOutline);
+	assert.equal(
+		saveStoredOutline(stateId, storedOutline, revocation.currentDesktopProvenance({ pid: 12 }, stateId)),
+		true,
+	);
 	details.target.windowTitle = undefined;
 	details.target.windowRef = 4;
 	details.target.nativeWindowRef = 4;

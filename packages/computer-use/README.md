@@ -390,10 +390,77 @@ revocation core (`src/revocation.ts`) at a single synchronous delivery boundary 
   `reconstructStateFromBranch`), so pre-revocation branch history cannot be restored after a
   same-process revocation on the same scope.
 
-Scope limits (tracked separately from `#1921`, `#1924`, and `#1925`): this guarantee is
-**in-process only**. It does not provide durable cross-process revocation ledgers or serialized
-shared-store writes (`#1922`) or browser/CDP protection revocation and full browser/error
-provenance (`#1923`).
+Scope limits (tracked separately from `#1921`, `#1924`, and `#1925`): the in-process boundary
+alone does not handle browser/CDP protection revocation and full browser/error provenance
+(`#1923`). Durable cross-process desktop revocation and shared-store serialization are described
+below.
+
+## Durable revocation ledger and shared-store locking (`#1922`)
+
+Persisted desktop outlines and `RevocationRegistry` share a durable store under
+`<agentDir>/cache/pi-computer-use/`:
+
+- **Separate monotone ledger**: `revocation-ledger.json` (schema `version: 1`) lives outside
+  `outlines/`, so evicting, deleting, or corrupting outline files never loses revocation
+  watermarks. The ledger stores a random `ledgerId`, monotone `nextGeneration`,
+  `maxDesktopRevoked`, `revokedBefore`, `maxDesktopPidRevoked`, and `rootDomainsByPid` (capped at
+  4 domains per PID before folding into the PID-wide watermark).
+- **Bound outline records**: every outline file in `outlines/` uses schema `version: 1` and binds
+  `{ version, ledgerId, stateId, provenance, outline }`, where `provenance` carries `kind`,
+  `scopeKey`, `generation`, `stateId`, `ledgerId`, and optional proven `rootIdentity`.
+  `loadStoredOutlineWithProvenance` verifies the record against the current ledger under the
+  shared lock and returns the actual persisted provenance rather than resetting generation to `0`.
+  `reconstructStateFromBranch` also checks `provenance.scopeKey` and, for Windows proven-root
+  records, confirms `target.windowId` and `target.nativeWindowRef` match `rootIdentity`.
+- **Cross-process serialization and atomic writes**: `commitProtection`, `ensure` (first-time
+  initialization), `saveStoredOutline` (ledger check, monotone `(timestamp, sequence)` filename
+  selection, atomic write, and eviction), and `loadStoredOutlineWithProvenance` execute under an
+  exclusive lock file (`store.lock`, created with `O_CREAT | O_EXCL` at mode `0o600`, carrying
+  `pid`, SHA-256 `hostHash`, `token`, and `createdAt`). Ledger and outline writes use unique
+  same-directory `.tmp` files (`O_CREAT | O_EXCL`, mode `0o600`), `fsync`, atomic `rename`, and
+  best-effort directory `fsync`. `isAllowed` reads the atomically replaced ledger directly so
+  in-process purge listeners never re-enter the lock.
+- **Dead-owner lock reclamation**: a waiter reclaims `store.lock` only after acquiring
+  `store.lock.recover` (`O_CREAT | O_EXCL`), re-reading `store.lock`, and confirming a valid owner
+  record with the same `hostHash` and a dead PID (`ESRCH`). Unparseable/truncated locks,
+  foreign-host locks, symlinks, and a stuck `store.lock.recover` are never stolen; acquisition
+  times out after 5 seconds and fails closed.
+- **Newest-only restore and pre-graft handling**: `loadStoredOutlineWithProvenance` inspects only
+  the newest regular-file entry matching `stateId` (ignoring orphan `.tmp`, stray files,
+  directories, and symlinks) and never falls back to an older copy. `reconstructStateFromBranch`
+  keeps only the newest entry per desktop `resourceKey`. Clean scoped `expand_ui` grafts set
+  `saveOutline: true` and compare-and-swap against `expectedLookId` under `store.lock`, so the
+  post-graft outline replaces the pre-graft file on disk; `reconstructStateFromBranch` also tracks
+  the newest `expand_ui` `lookId` per `stateId` and refuses any stored outline whose `lookId`
+  disagrees. Protected `expand_ui` grafts advance the durable ledger and fail closed on restart.
+- **Compatibility and failure semantics**:
+  - Legacy inline branch outlines (`details.outline`) and legacy outline files
+    (`{ stateId, outline }` without `version`, `ledgerId`, and `provenance`) are refused and
+    never restored, and never trigger fallback to older states for the same root.
+  - Missing `revocation-ledger.json` fails closed whenever `outlines/` contains any entry file or
+    the running process already observed a ledger for that store directory. Deleting and
+    re-creating the ledger yields a new `ledgerId`, refusing older records and writers.
+  - Corrupt, symlinked, schema-invalid, or rolled-back ledgers (lower `nextGeneration` or lowered
+    per-scope watermarks relative to what the process observed) fail closed on reads, saves, and
+    `isAllowed` without overwriting the corrupt file. If `recordProtection` fails to persist
+    durably (corrupt ledger, lock timeout, or I/O error), it still advances in-memory revocation,
+    fires purge listeners synchronously, taints that store directory in the running process, and
+    throws `StateRevokedError`.
+  - Failed `saveStoredOutline` calls clean up their `.tmp` file, keep prior valid entries intact,
+    and return `false`; `finalizeDelivery` turns that refusal into `StateRevokedError` without
+    populating `SavedStates`.
+
+Honest limits:
+
+- Locking and stale-lock recovery protect cooperating processes sharing the same host, PID
+  namespace, and local POSIX filesystem only. Separate PID namespaces, containers, network
+  filesystems, and non-cooperating same-user processes are not guarded.
+- A dead-owner `ESRCH` check cannot prevent a recycled PID from delaying reclamation until manual
+  removal (safe fail-closed). An empty/truncated `store.lock`, foreign-host `store.lock`, or
+  crashed `store.lock.recover` also blocks further durable operations until an operator confirms
+  no helper process is active and removes the stale lock file manually.
+- Browser/CDP protection revocation (`#1923`) and native helper cross-look node identity emission
+  remain separate work.
 
 ## Cross-look node identity narrowing (`#1924`)
 
