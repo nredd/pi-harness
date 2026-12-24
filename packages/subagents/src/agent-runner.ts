@@ -1302,8 +1302,11 @@ async function runClaimedAgent(
 	// Build prompt extras (memory, skill preloading)
 	const extras: PromptExtras = { parentCwd: ctx.cwd, parentPrompt: options.parentPrompt };
 	// A nested child can't pick a directory, so without its own worktree it is still in its parent's.
-	const worktreeBase = options.worktreeBase ?? options.parentPrompt?.worktreeBase;
-	if (worktreeBase) extras.worktreeBase = worktreeBase;
+	const worktreeBases = [options.worktreeBase, ...(options.parentPrompt?.worktreeBases ?? [])].filter(
+		(base) => base !== undefined,
+	);
+	const [worktreeBase, ...outerWorktreeBases] = worktreeBases;
+	if (worktreeBase) Object.assign(extras, { worktreeBase, outerWorktreeBases });
 	if (options.workflow && !options.structuredOutput) extras.workflowChild = true;
 	if (options.planGate?.policy) extras.planMode = true;
 
@@ -1626,7 +1629,7 @@ async function runClaimedAgent(
 							...extras,
 							unplaced: true,
 						}),
-						worktreeBase: extras.worktreeBase,
+						worktreeBases,
 					},
 				})
 			: []),

@@ -17,6 +17,8 @@ export interface PromptExtras {
 	 * to stay in the copy.
 	 */
 	worktreeBase?: string;
+	/** What `worktreeBase` is itself a copy of, and so on: named as off limits too (#1987). */
+	outerWorktreeBases?: string[];
 	/**
 	 * The parent session's directory, from its context. It tells which `<cwd>` in the inherited prompt is Pi's,
 	 * so that one is left out along with `<model>`. Without it they and the deferred tools note stay.
@@ -27,7 +29,7 @@ export interface PromptExtras {
 	/** For a nested agent: what its parent was sent, and what of it to inherit (#1987). */
 	parentPrompt?: ParentPrompt;
 	/**
-	 * Leave out the lines that place this agent: its name, directory and worktree. Set only to build what its own
+	 * Leave out what places this agent: its name, directory, worktree and memory. Set only to build what its own
 	 * nested agents inherit.
 	 */
 	unplaced?: boolean;
@@ -65,8 +67,11 @@ export interface PromptExtras {
 export interface ParentPrompt {
 	sent: string;
 	inherit: string;
-	/** The parent's `worktreeBase`: a child without a worktree of its own runs in the parent's. */
-	worktreeBase?: string;
+	/**
+	 * The parent's `worktreeBase` and `outerWorktreeBases`. A child without a worktree of its own runs in the parent's,
+	 * and a child with one still has to stay out of these.
+	 */
+	worktreeBases?: string[];
 }
 
 /**
@@ -144,10 +149,11 @@ Platform: ${env.platform}`;
 	// and by whatever names the main checkout — the inherited parent prompt in
 	// append mode, or the task prompt in either mode. It follows the latter and
 	// works in the shared tree (#187), so resolve the contradiction explicitly.
+	const offLimits = [extras?.worktreeBase, ...(extras?.outerWorktreeBases ?? [])].join(" or ");
 	const worktreeBlock = extras?.worktreeBase
 		? `\n\n<worktree_isolation>
 Your working directory is an isolated git worktree copy of ${extras.worktreeBase}.
-Work only inside it — never in ${extras.worktreeBase}, even if other instructions name that path as your working directory.
+Work only inside it — never in ${offLimits}, even if other instructions name that path as your working directory.
 </worktree_isolation>`
 		: "";
 
@@ -171,7 +177,7 @@ Do not emulate subagents by running another agent CLI (e.g. \`claude -p\`) from 
 
 	// Build optional extras suffix
 	const extraSections: string[] = [];
-	if (extras?.memoryBlock) {
+	if (extras?.memoryBlock && !extras.unplaced) {
 		extraSections.push(extras.memoryBlock);
 	}
 	if (extras?.skillBlocks?.length) {

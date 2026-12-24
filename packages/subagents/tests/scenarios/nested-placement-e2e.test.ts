@@ -36,17 +36,17 @@ function git(cwd: string, ...args: string[]): void {
 }
 
 /** A committed repo, so worktree copies carry the two append agents. */
-function repo(orchestratorMode = "append"): string {
+function repo(orchestratorMode = "append", orchestratorExtra = "", orchestratorTools = "read"): string {
 	const cwd = realpathSync(makeTestTempDir("nested-placement-", onTestFinished));
 	const agents = join(cwd, ".pi", "agents");
 	mkdirSync(agents, { recursive: true });
-	for (const [name, mode, extra] of [
-		["orchestrator", orchestratorMode, "allowed_subagents: worker\n"],
-		["worker", "append", ""],
+	for (const [name, mode, extra, tools] of [
+		["orchestrator", orchestratorMode, `allowed_subagents: worker\n${orchestratorExtra}`, orchestratorTools],
+		["worker", "append", "", "read"],
 	]) {
 		writeFileSync(
 			join(agents, `${name}.md`),
-			`---\nname: ${name}\ndescription: ${name}\ntools: read\nextensions: false\nprompt_mode: ${mode}\n${extra}---\n`,
+			`---\nname: ${name}\ndescription: ${name}\ntools: ${tools}\nextensions: false\nprompt_mode: ${mode}\n${extra}---\n`,
 		);
 	}
 	git(cwd, "init", "-q", "-b", "main");
@@ -134,6 +134,16 @@ describe("nested agent placement (real git, real pi-mono, faux model)", () => {
 		expect(directories(child)).toHaveLength(1);
 		expect(directories(child)).not.toContain(copy);
 		expect(worktreeSources(child)).toEqual([copy]);
+		// The main checkout stays off limits, though the child is not a copy of it.
+		expect(child).toContain(`never in ${copy} or ${cwd}, even`);
+	});
+
+	it("leaves the parent's memory directory out of what its child inherits", async () => {
+		const cwd = repo("append", "memory: project\n", "read, write, edit");
+		const { parent, child } = await delegate(cwd, { isolation: "worktree" }, {});
+		expect(parent).toContain("agent-memory/orchestrator");
+		expect(child).not.toContain("# Agent Memory");
+		expect(child).not.toContain("agent-memory/orchestrator");
 	});
 
 	it("leaves a replace-mode parent's name and directory out of what its child inherits", async () => {
