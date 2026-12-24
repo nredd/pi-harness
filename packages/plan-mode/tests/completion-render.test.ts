@@ -108,6 +108,15 @@ test("a collapsed failed plan or question row has no background and reads withou
 	}
 });
 
+test("a failed question result drawn without its call is error text, or plain without a theme", () => {
+	const result = { content: [{ type: "text" as const, text: "not in Plan mode" }], details: undefined };
+	const alone = (theme?: Theme) =>
+		renderPlanModeQuestion(result, { expanded: false }, theme, makeContext({ outputPad: 1, isError: true }));
+	const tagged = { ...makeTheme(), fg: (token: string, text: string) => `<${token}>${text}</>` } as unknown as Theme;
+	assert.match(alone(tagged).render(40)[0] ?? "", /^ {3}<error>not in Plan mode<\/> +$/u);
+	assert.equal(alone().render(40)[0]?.trimEnd(), "not in Plan mode");
+});
+
 test("collapsed plan and question rows are quiet lines with the indent of tool activity and one accent", () => {
 	const tokens = ["muted", "accent", "dim", "toolTitle", "toolOutput", "success", "error"];
 	const theme = {
