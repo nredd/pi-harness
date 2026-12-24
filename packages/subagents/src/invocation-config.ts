@@ -1,6 +1,5 @@
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { AgentConfig, IsolationMode, ThinkingLevel } from "./types.ts";
 
@@ -30,7 +29,11 @@ import type { AgentConfig, IsolationMode, ThinkingLevel } from "./types.ts";
  */
 const isolationParamShape = {
 	isolation: Type.Optional(
-		StringEnum(["off", "worktree"] as const, {
+		// Not pi-ai's `StringEnum`: under Bun, extensions load natively and get its non-TypeBox one, on
+		// which `Type.Optional` leaves an `~optional` key that providers receive.
+		Type.Unsafe<IsolationMode>({
+			type: "string",
+			enum: ["off", "worktree"],
 			description:
 				'Isolation mode. Default "off". "off" runs the agent in the current checkout, the same as omitting the field. "worktree" creates a temporary git worktree so the agent works on an isolated copy of the repo (a copy cannot see uncommitted or staged changes in the main checkout).',
 		}),

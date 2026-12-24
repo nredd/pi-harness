@@ -202,7 +202,7 @@ Keep scripted model replies, request assertions and retry scenarios with the pac
 
 The clean run stays idle slightly longer than the watchdog's wake timer. Slower wakes aren't covered, such as its 30 second re-check of a blocked root.
 
-`context-budget.json` pins the fixed costs in bytes, on Node with the pinned Pi. It must match exactly, so a saving is recorded too. Edit it by hand and explain an increase in the PR.
+`context-budget.json` pins the fixed costs in bytes, on Node and Bun with the pinned Pi. It must match exactly, so a saving is recorded too. Edit it by hand and explain an increase in the PR.
 
 ## Required checks
 
