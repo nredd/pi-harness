@@ -1,9 +1,7 @@
 // Retained outline labels never outlive a node's readable classification (#1234): notes, grafts, searches, diffs.
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, beforeAll, describe, onTestFinished, test, vi } from "vitest";
 import { noteForOutline, noteFromLook, renderNote, type WindowNote } from "../src/note.ts";
 import {
@@ -38,18 +36,18 @@ vi.mock("../src/cdp.ts", async (importOriginal) => ({
 const SECRET = "private fixture label";
 const SECRET_VALUE = "hunter2 fixture value";
 let savedAgentDir: string | undefined;
-let isolatedAgentDir: string | undefined;
+let isolatedAgent: { dir: string; remove: () => void } | undefined;
 
 beforeAll(() => {
 	savedAgentDir = process.env.PI_CODING_AGENT_DIR;
-	isolatedAgentDir = fs.mkdtempSync(path.join(os.tmpdir(), "cu-retained-labels-"));
-	process.env.PI_CODING_AGENT_DIR = isolatedAgentDir;
+	isolatedAgent = makeOwnedTempDir("cu-retained-labels-");
+	process.env.PI_CODING_AGENT_DIR = isolatedAgent.dir;
 });
 
 afterAll(() => {
 	if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 	else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
-	if (isolatedAgentDir) fs.rmSync(isolatedAgentDir, { recursive: true, force: true });
+	isolatedAgent?.remove();
 });
 
 /** Simulated seconds `act_ui` may take to settle before the test fails instead of spinning. */

@@ -1393,23 +1393,20 @@ async function captureCurrentTarget(
 	const target = await ensureTargetWindowId(resolved, signal);
 	const preLookProvenance = revocation.currentDesktopProvenance(target);
 	const look = await fetchLook(target, { maxDimension, readText, includeImage }, signal);
-	// Capture whether the base state or pre-look watermark was revoked before this look arrived
-	// (e.g. an overlapping `"global"` or same-PID revocation during `fetchLook`). Still record
-	// protection first so a protected look advances the watermark before failing closed on the revoked state.
-	const baseRevoked =
-		(state.provenance !== undefined && !revocation.isAllowed(state.provenance)) ||
-		!revocation.isAllowed(preLookProvenance);
 	// If the caller held a base state and this look switched roots or lost comparability (including
 	// unproven-to-proven transitions), degrade to PID-wide so protection revokes both roots conservatively.
 	const rootIdentity = alignRootIdentity(
 		state.provenance,
 		desktopRootIdentity(currentPlatformBackend.name, target, look),
 	);
+	// Evaluate base and pre-look provenances against the exact same ledger snapshot that `recordLook`
+	// reads, avoiding a split-read TOCTOU window while still recording protection before rejecting.
+	const priorProvenances = state.provenance !== undefined ? [state.provenance, preLookProvenance] : [preLookProvenance];
 	const recorded = revocation.recordLook(preLookProvenance.scopeKey, look, {
 		rootIdentity,
-		allowNarrowing: !baseRevoked,
+		allowNarrowing: true,
+		priorProvenances,
 	});
-	if (baseRevoked) throw new StateRevokedError();
 	const outline = stabilizeRefs(
 		baseTarget && sameRootIdentity(baseTarget, target) ? baseOutline : undefined,
 		look.parsedOutline!,
@@ -4490,9 +4487,13 @@ function finalizeDelivery<T>(tool: string, result: AgentToolResult<T>, delivery:
 				commit.provenance,
 				commit.expectedLookId === undefined ? undefined : { expectedLookId: commit.expectedLookId },
 			);
-			if (!saved) throw new StateRevokedError();
+			if (!saved) {
+				throw new StateRevokedError(`Could not commit outline '${commit.stateId}' under the revocation ledger.`);
+			}
 		}
+		const enveloped = applyOutputEnvelope(tool, result, outputProvenance);
 		savedStates.saveDesktop(commit.state, commit.resourceKey, commit.epoch, commit.provenance);
+		return enveloped;
 	}
 	return applyOutputEnvelope(tool, result, outputProvenance);
 }
@@ -4596,7 +4597,7 @@ export function reconstructStateFromBranch(ctx: ExtensionContext): void {
 	runtimeState.nextRootRefIndex = 1;
 
 	const restoredResources = new Set<string>();
-	const newestLookIdByState = new Map<string, string>();
+	const newestLookIdByState = new Map<string, string | null>();
 	for (const entry of [...ctx.sessionManager.getBranch()].reverse()) {
 		if ((entry as any)?.type !== "message") continue;
 		const message = (entry as any).message;
@@ -4605,12 +4606,8 @@ export function reconstructStateFromBranch(ctx: ExtensionContext): void {
 
 		const rawDetails = message.details as any;
 		if (rawDetails?.tool === "expand_ui") {
-			if (
-				typeof rawDetails.stateId === "string" &&
-				typeof rawDetails.lookId === "string" &&
-				!newestLookIdByState.has(rawDetails.stateId)
-			) {
-				newestLookIdByState.set(rawDetails.stateId, rawDetails.lookId);
+			if (typeof rawDetails.stateId === "string" && !newestLookIdByState.has(rawDetails.stateId)) {
+				newestLookIdByState.set(rawDetails.stateId, typeof rawDetails.lookId === "string" ? rawDetails.lookId : null);
 			}
 			continue;
 		}
@@ -4689,8 +4686,9 @@ export function reconstructStateFromBranch(ctx: ExtensionContext): void {
 		if (!loaded) continue;
 		if (loaded.provenance.scopeKey !== resourceKey) continue;
 		if (!matchesDesktopTargetRootIdentity(loaded.provenance.rootIdentity, target)) continue;
-		const expectedLookId =
-			newestLookIdByState.get(capture.stateId) ?? (typeof details.lookId === "string" ? details.lookId : undefined);
+		const newestExpandLookId = newestLookIdByState.get(capture.stateId);
+		if (newestExpandLookId === null) continue;
+		const expectedLookId = newestExpandLookId ?? (typeof details.lookId === "string" ? details.lookId : undefined);
 		if (expectedLookId !== undefined && loaded.outline.lookId !== expectedLookId) continue;
 		if (!revocation.isAllowed(loaded.provenance)) continue;
 		const epoch = 0;
