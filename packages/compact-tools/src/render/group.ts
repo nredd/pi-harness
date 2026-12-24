@@ -619,6 +619,9 @@ function renderBlockMemberLines(
 	const { state } = member;
 	const { renderCall, renderResult } = base;
 	try {
+		// Pi cannot: what a run draws is no child of its row, which is what a theme change invalidates.
+		state.callBase?.invalidate?.();
+		state.resultBase?.invalidate?.();
 		const callComp =
 			renderCall &&
 			drawOwn(state, "call", callCtx, (context) => renderCall(member.args, theme, context as never) as Component);

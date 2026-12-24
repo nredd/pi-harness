@@ -336,20 +336,6 @@ it("repaints a row in no run when the only renderer of its tool first throws", a
 	expect(rows.slice(rows.indexOf("flaky"), -1)).toEqual(["flaky", "tag: bad", "output bad"]);
 });
 
-// A failed call is in no run by the time it is expanded, so nothing but the throw repaints its row.
-it("repaints a row in no run when the only renderer of its tool first throws", async () => {
-	const tool = flaky({ renderers: ["renderResult"], failing: true });
-	const scene = await open(tool.extension);
-	await scene.run(calls(read("a.txt"), call("bad")));
-	expect(scene.rows()).toEqual(["● Read a.txt · 2 lines", "own renderResult bad", "Done"]);
-
-	tool.arm("renderResult", Number.POSITIVE_INFINITY);
-	await scene.expand(true);
-
-	const rows = scene.rows();
-	expect(rows.slice(rows.indexOf("flaky"), -1)).toEqual(["flaky", "tag: bad", "output bad"]);
-});
-
 it.each(["head", "middle", "last"] as const)("hands a %s call only its own earlier components", async (position) => {
 	const tool = flaky();
 	const scene = await open(tool.extension);
@@ -415,32 +401,40 @@ it("draws each of two calls that throw in one run where it was made", async () =
 	expect(rows.slice(6).join("\n")).toContain("d.txt");
 });
 
-it.each(["head", "middle", "last"] as const)("invalidates the component it hands a %s call back", async (position) => {
-	let stale = 0;
-	const made: { cached?: boolean; invalidate(): void; render(): readonly string[] }[] = [];
-	const scene = await open((pi) => {
-		registerFlaky(pi, {
-			execute: async () => ({ content: [{ type: "text", text: "output" }], details: {} }),
-			// Keeps what it drew until it is invalidated, as a component that caches colors does.
-			renderCall: (_args, _theme, context) => {
-				const line = (context.lastComponent as (typeof made)[number] | undefined) ?? {
-					invalidate() {
-						this.cached = false;
-					},
-					render: () => ["own renderCall bad"],
-				};
-				if (line.cached) stale++;
-				line.cached = true;
-				made.push(line);
-				return line;
-			},
+it.each(Object.keys(POSITIONS) as Position[])(
+	"redraws the cached component of a %s call on a theme change",
+	async (position) => {
+		let shade = "old";
+		const scene = await open((pi) => {
+			registerFlaky(pi, {
+				execute: async () => ({ content: [{ type: "text", text: "output" }], details: {} }),
+				// Keeps what it drew until it is invalidated, as a component that caches colors does.
+				renderCall: (_args, _theme, context) => {
+					if (context.lastComponent) return context.lastComponent;
+					let cached: string | undefined;
+					return {
+						invalidate() {
+							cached = undefined;
+						},
+						render: () => {
+							cached ??= `own ${shade}`;
+							return [cached];
+						},
+					};
+				},
+			});
 		});
-	});
-	await scene.run(calls(...POSITIONS[position].calls));
+		await scene.run(calls(...POSITIONS[position].calls));
+		expect(scene.rows()).toContain("own old");
 
-	expect(made.length).toBeGreaterThan(new Set(made).size);
-	expect(stale).toBe(0);
-});
+		// What Pi does when the theme changes.
+		shade = "new";
+		scene.host.tui.invalidate();
+		await scene.paint();
+
+		expect(scene.rows()).toContain("own new");
+	},
+);
 
 it.each(FAULTS)("replays a call whose %s throws after a reload and a resume", async (fault) => {
 	const tool = flaky();

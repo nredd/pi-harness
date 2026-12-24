@@ -33,8 +33,6 @@ export function drawOwn<C extends { lastComponent?: Component | undefined }>(
 	const last = state[`${part}Base`];
 	// Kept only when the renderer returns, so that one that throws starts over, as in Pi.
 	state[`${part}Base`] = undefined;
-	// A run never invalidates it, as Pi does a row's components on a theme change.
-	last?.invalidate?.();
 	const component = render({ ...context, blockMember: true, lastComponent: last });
 	state[`${part}Base`] = component;
 	return component;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import type { ExtensionAPI, SessionEntry, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { createReadToolDefinition } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, Text } from "@earendil-works/pi-tui";
+import { type Component, stripTerminalSequences, Text } from "@earendil-works/pi-tui";
 import { beforeEach, test } from "vitest";
 import { createDefaultConfig, setConfig } from "../src/config.ts";
 import { activeGroup, beginTool, type GroupMember, memberOf, resetGrouping, type ToolGroup } from "../src/grouping.ts";
@@ -749,4 +749,27 @@ test("a block row in no run hands Pi a throwing renderer's error and repaints on
 		await Promise.resolve();
 	}
 	assert.equal(repaints, 1);
+});
+
+// Pi hands a row's component back as it is, and invalidates it on a theme change itself.
+test("a block row of its own does not invalidate the component it hands back", () => {
+	setBlockRows(new Map([["Agent", () => true]]));
+	let invalidated = 0;
+	const own: Component = { render: () => ["own"], invalidate: () => void invalidated++ };
+	const handed: (Component | undefined)[] = [];
+	const agentDef = mustResolve("Agent", () => ({
+		...makeAgentBase(),
+		renderResult: (_result, _options, _theme, context) => {
+			handed.push(context.lastComponent);
+			return own;
+		},
+	}));
+	const ctx = makeContext("alone", { lastComponent: new Text() });
+	const result = { content: [{ type: "text" as const, text: "done" }], details: {} };
+
+	renderResult(agentDef, result, { expanded: false, isPartial: true }, ctx);
+	renderResult(agentDef, result, { expanded: false, isPartial: false }, ctx);
+
+	assert.deepEqual(handed, [undefined, own]);
+	assert.equal(invalidated, 0);
 });
