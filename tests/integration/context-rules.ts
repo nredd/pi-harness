@@ -92,8 +92,8 @@ const wakesOf = (run: Run, actor: string): Message[] =>
  * - `prefix`: each request starts with the same actor's previous one and marks its tools, system prompt
  *   and newest user message for caching. This scenario has no compaction or other event that may rewrite
  *   history, so there are no exceptions.
- * - `once`: planted content and the skills list appear at most once per request, and the root ends up with all of
- *   its planted content.
+ * - `once`: planted content appears at most once per request, no `<name>` line opens twice in the system prompt,
+ *   and the root ends up with all of its planted content.
  * - `growth`: every idle turn adds the same number of bytes.
  * - `wakes`: a prompt, a completion or a watchdog nudge explains each message put in front of the root,
  *   with at most one nudge after each of the others. A worker gets its brief and nothing else. Every
@@ -135,9 +135,14 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 		}
 		for (const [n, body] of requests.entries()) {
 			const counts = new Map<string, number>();
-			for (const [marker] of flat(body)
-				.join("\n")
-				.matchAll(/\[\[[A-Z]+(?:_\d+)?\]\]|<available_skills>/g))
+			// A section is a tag alone on its line. Only the system prompt is searched: messages may repeat one.
+			const sections = (body.system ?? []).map((block) => textOf({ content: [block] })).join("\n");
+			for (const [marker] of [
+				...flat(body)
+					.join("\n")
+					.matchAll(/\[\[[A-Z]+(?:_\d+)?\]\]/g),
+				...sections.matchAll(/^<[a-z_]+>$/gm),
+			])
 				counts.set(marker, (counts.get(marker) ?? 0) + 1);
 			for (const [marker, count] of counts) if (count > 1) add("once", `${actor} request ${n} has ${marker} x${count}`);
 		}

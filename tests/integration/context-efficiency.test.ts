@@ -126,6 +126,13 @@ describe("seeded faults", () => {
 				systemPromptOptions.sections.seed = /<available_skills>[\\s\\S]*?<\\/available_skills>/.exec(systemPrompt)?.[0];
 			});`,
 		],
+		[
+			"once",
+			"the directory is named twice",
+			`pi.on("before_agent_start", ({ systemPrompt, systemPromptOptions }: any) => {
+				systemPromptOptions.sections.seed = /<cwd>\\n[\\s\\S]*?\\n<\\/cwd>/.exec(systemPrompt)?.[0];
+			});`,
+		],
 		["growth", "a reminder accumulates", `let n = 0;\n${eachTurn(`"Remember this. ".repeat(++n)`)}`],
 		["growth", "only the last idle turn is padded", padResults(mark(`NOTE_${TICKS - 1}`))],
 		["wakes", "workers get a hidden message", eachTurn(`"Remember this."`, `prompt.includes("[[BRIEF_")`)],

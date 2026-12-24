@@ -67,7 +67,13 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 		vi.stubEnv("PI_CODING_AGENT_DIR", join(cwd, "agent"));
 		// Only used as a valid Model object for createAgentSession; we never rely
 		// on it actually streaming (we assert on the pre-prompt gated tool set).
-		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+		faux = registerFauxProvider({
+			provider: "faux",
+			models: [
+				{ id: "faux-1", contextWindow: 200_000 },
+				{ id: "faux-2", contextWindow: 200_000 },
+			],
+		});
 	});
 	afterEach(() => {
 		vi.unstubAllEnvs();
@@ -86,7 +92,7 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 	async function activeToolsFor(
 		cfg: Partial<AgentConfig>,
 		projectTrusted = true,
-		runOpts: { cwd?: string; configCwd?: string; homeDir?: string; nestedRuntime?: any } = {},
+		runOpts: { cwd?: string; configCwd?: string; homeDir?: string; nestedRuntime?: any; model?: any } = {},
 		parent: { prompt?: string; skillFiles?: string[] } = {},
 	): Promise<string[]> {
 		registerAgents(
@@ -139,7 +145,7 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 			await runAgent(ctx, "e2e", "go", {
 				...runOpts,
 				pi: { ...pi, getCommands: () => commands } as any,
-				model,
+				model: runOpts.model ?? model,
 				onSessionCreated: (s) => {
 					active = s.getActiveToolNames();
 					registered = s.getAllTools().map((t) => t.name);
@@ -554,6 +560,29 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 			expect(await fallbacksFor(undefined)).toEqual([]);
 			expect(await fallbacksFor("nope/missing", true)).toEqual([]);
 		});
+	});
+
+	// #1981: stock Pi writes a child's own `<model>` and `<cwd>`, so the ones it inherits go.
+	it("tells an `append` child and grandchild only their own model and directory", async () => {
+		const root = cwd;
+		onTestFinished(() => {
+			cwd = root;
+		});
+		const sections = (name: string) =>
+			[...lastSession.systemPrompt.matchAll(new RegExp(`<${name}>\n(.*)\n</${name}>`, "g"))].map(([, line]) => line);
+		/** Spawn from a real session's prompt, as stock Pi rendered it. */
+		const spawn = async (dir: string, id: string, prompt?: string, parentDir = root) => {
+			cwd = parentDir;
+			mkdirSync(dir, { recursive: true });
+			await activeToolsFor({ promptMode: "append" }, true, { cwd: dir, model: faux.getModel(id) }, { prompt });
+			expect(sections("cwd")).toEqual([dir]);
+			expect(sections("model")).toEqual([expect.stringContaining(id)]);
+			return lastSession.systemPrompt as string;
+		};
+
+		const parent = await spawn(root, "faux-1");
+		const child = await spawn(join(root, "child"), "faux-2", parent);
+		await spawn(join(root, "grandchild"), "faux-1", child, join(root, "child"));
 	});
 
 	// #1975: an `append` child is told nothing about the parent's skills in its prompt, so its loader gets the files.

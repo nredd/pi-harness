@@ -17,6 +17,11 @@ export interface PromptExtras {
 	 * to stay in the copy.
 	 */
 	worktreeBase?: string;
+	/**
+	 * The parent session's directory, from its context. It tells which `<cwd>` in the inherited prompt is Pi's,
+	 * so that one is left out along with `<model>`. Without it both stay.
+	 */
+	parentCwd?: string;
 	/** Set when the parent was planning at spawn: the child is told it plans too (#437). */
 	planMode?: boolean;
 	/**
@@ -58,6 +63,31 @@ const SKILLS_SECTION =
 	/\n\n<skills>\nThe following skills provide specialized instructions(?:(?!<skills>|<\/available_skills>)[\s\S])*?<\/available_skills>\n<\/skills>(?=\n\n<(?:model|cwd)>\n)(?![\s\S]*<\/skills>\n\n<(?:model|cwd)>\n)/;
 
 /**
+ * Stock Pi's `<model>` and `<cwd>` sections, in that order. Pi appends the child's own after this prompt, so an
+ * inherited pair names a second model and directory. It is still a text match, so it only drops a pair naming the
+ * parent's directory, and only when there is exactly one. A quote of such a pair then keeps both.
+ */
+const MODEL_AND_CWD_SECTIONS =
+	/\n\n<model>\nYou are powered by the model [^\n]*\n<\/model>\n\n<cwd>\n([^\n]*)\n<\/cwd>/g;
+
+/**
+ * `@nredd/pi-deferred-context-engine`'s section. A child that defers tools gets its own, and one without the
+ * extension has none to search for. It is only looked for after Pi's pair, where custom sections go.
+ */
+const DEFERRED_TOOLS_SECTION = /\n\n<deferred_tools>\nSome registered tools are deferred [^\n]*\n<\/deferred_tools>/;
+
+/** Leave out of a parent's prompt what the child's session says about itself. */
+function inheritedPrompt(parentSystemPrompt: string, parentCwd: string | undefined): string {
+	// The skills list is found by the `<model>` or `<cwd>` after it, so it goes first.
+	const prompt = parentSystemPrompt.replace(SKILLS_SECTION, "");
+	const cwd = parentCwd?.replaceAll("\\", "/");
+	const pairs = [...prompt.matchAll(MODEL_AND_CWD_SECTIONS)].filter((match) => match[1] === cwd);
+	const [pair] = pairs;
+	if (!pair || pairs.length > 1) return prompt;
+	return prompt.slice(0, pair.index) + prompt.slice(pair.index + pair[0].length).replace(DEFERRED_TOOLS_SECTION, "");
+}
+
+/**
  * Build the system prompt for an agent from its config.
  *
  * - "replace" mode: env header + config.systemPrompt (full control, no parent identity)
@@ -70,7 +100,8 @@ const SKILLS_SECTION =
  * is prepended; in append mode it follows the shared inherited content, which
  * sibling spawns can then reuse from the provider cache.
  *
- * @param parentSystemPrompt  The parent agent's effective system prompt (for append mode; its skills list is left out).
+ * @param parentSystemPrompt  The parent agent's effective system prompt (for append mode; without its skills list, model, directory
+ * and deferred tools note).
  * @param extras  Optional extra sections to inject (memory, preloaded skills).
  */
 export function buildAgentPrompt(
@@ -129,7 +160,7 @@ Do not emulate subagents by running another agent CLI (e.g. \`claude -p\`) from 
 	const extrasSuffix = extraSections.length > 0 ? `\n\n${extraSections.join("\n")}` : "";
 
 	if (config.promptMode === "append") {
-		const identity = parentSystemPrompt?.replace(SKILLS_SECTION, "") || genericBase;
+		const identity = inheritedPrompt(parentSystemPrompt ?? "", extras?.parentCwd) || genericBase;
 
 		const bridge = `<sub_agent_context>
 You are operating as a sub-agent invoked to handle a specific task.
