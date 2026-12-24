@@ -22,7 +22,7 @@ For `linux-x64`, `scripts/coverage.py` validates `native-linux/metadata.json` (`
 
 Prior to `097a1c82`, the retired `computer-use-linux-native` reference recorded `727` uncovered lines / `106` functions / `1245` regions on `ubuntu-24.04` runs `45225473086` and `45229504804` (`x11.rs` grew `+238/-1` by `794b2c2c`). Deterministic seams and fakes cover pure policy, protocol, state, journal validation, AT-SPI peer interactions, and Windows guard/ref/protocol logic; the remaining uncovered Rust code is dominated by thin live-OS adapters:
 
-- Linux (`native/linux/bridge-rs/src/`): live `x11rb` X11/XTEST/RandR/window calls and `#[ignore]` `live_x11_journal` in `x11.rs`, live session D-Bus/AT-SPI connections in `atspi.rs` and `wayland.rs`, process/signal/display wiring in `main.rs`, and root-only/filesystem error branches in `x11/release_journal.rs`.
+- Linux (`native/linux/bridge-rs/src/`): live `x11rb` X11/XComposite/XTEST/window calls and `#[ignore]` `live_x11_journal` in `x11.rs`, live session D-Bus/AT-SPI connections in `atspi.rs`, live session XDG Desktop Portal D-Bus connections in `wayland.rs`, process/signal/display wiring in `main.rs`, and root-only/filesystem error branches in `x11/release_journal.rs`.
 - Windows (`native/windows/bridge-rs/src/`): `#[cfg(windows)]` Win32/UIA/GDI/`SendInput`/WTS/`CreateMutexW` adapters in `capture.rs`, `desktop.rs`, `input.rs`, `uia.rs`, `window.rs`, and `main.rs`.
 
 Do not treat local Linux/WSL2 measurements or `x86_64-pc-windows-gnu` cross-compile checks as hosted CI or native Windows coverage receipts.

@@ -131,9 +131,11 @@ fn test_unknown_refs_and_parse_edge_cases() {
     let own_el = store.insert_element(NativeHandle::new(20));
     let mut other = RefStore::default();
     let foreign = other.insert_window(NativeHandle::new(1), 0);
-    let foreign_el = RefStore::new().insert_element(NativeHandle::new(2));
+    // `RefStore::new()` does not namespace element IDs across stores today (unlike
+    // `RefStore::default()` window refs), so `@e1` collides across stores.
+    let collided_el = RefStore::new().insert_element(NativeHandle::new(2));
     assert_eq!(store.get_window(&foreign), None);
-    assert_eq!(store.get_element(&foreign_el), Some(NativeHandle::new(20)));
+    assert_eq!(store.get_element(&collided_el), Some(NativeHandle::new(20)));
     assert_eq!(store.get_window(&own), Some(NativeHandle::new(10)));
     assert_eq!(store.get_element(&own_el), Some(NativeHandle::new(20)));
     // An element id past this store's counter is absent.
