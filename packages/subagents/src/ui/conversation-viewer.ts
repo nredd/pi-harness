@@ -96,8 +96,10 @@ interface Anchor {
  *     number | undefined: The new top line, or undefined when none of the text is left.
  */
 function relocate(lines: readonly string[], anchor: Anchor): number | undefined {
-	// A blank line says nothing about where it belongs.
-	const marks = anchor.lines.flatMap((line, i) => (stripTerminalSequences(line).trim() ? [i] : []));
+	// A blank line says nothing about where it belongs, and one too near the end of
+	// the window has too little text after it to be told apart.
+	const last = Math.max(0, anchor.lines.length - ANCHOR_MATCH_LINES);
+	const marks = anchor.lines.flatMap((line, i) => (i <= last && stripTerminalSequences(line).trim() ? [i] : []));
 	const matches = (at: number, from: number): boolean =>
 		at >= 0 && anchor.lines.slice(from, from + ANCHOR_MATCH_LINES).every((line, i) => lines[at + i] === line);
 	// Text that stayed put, or moved by exactly what the transcript grew or shrank.
@@ -208,12 +210,12 @@ export class ConversationViewer implements Component, Focusable {
 
 		this.fullscreen = tui.mode === "fullscreen";
 		this.keys = createViewerKeys(keybindings);
-		// Only its scroll state is used: the viewer slices the lines itself.
-		this.scrollView = new ScrollView(
-			{ render: () => [], invalidate: () => {} },
-			{ follow: "end", scrollbar: this.fullscreen ? scrollbarMode : "hidden" },
-		);
 		this.transcript = openTranscript({ session, tui, host });
+		// Only its scroll state is used: the viewer slices the transcript's lines itself.
+		this.scrollView = new ScrollView(this.transcript, {
+			follow: "end",
+			scrollbar: this.fullscreen ? scrollbarMode : "hidden",
+		});
 		// The painter repaints by itself; this only counts what arrives below a paused viewport.
 		this.unsubscribe = session.subscribe((event) => {
 			if (
@@ -430,7 +432,10 @@ export class ConversationViewer implements Component, Focusable {
 		const x = event.x - 1;
 		if (row < 0 || row >= view.height || line >= view.transcriptLines || x < 0 || x >= this.lastInnerW) return false;
 		const target = { ...event, x, y: line, width: this.lastInnerW, height: view.transcriptLines };
-		return this.transcript.handleMouse(target) !== undefined;
+		if (this.transcript.handleMouse(target) === undefined) return false;
+		// The clicked row stays where it is and grows downward.
+		this.anchor = undefined;
+		return true;
 	}
 
 	render(width: number): string[] {

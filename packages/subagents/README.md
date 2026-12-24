@@ -41,7 +41,7 @@ Or load directly for development:
 pi -e ./src/index.ts
 ```
 
-Requires pi **1.1.0 or newer**: pi 0.86 and 0.87 moved the system prompt and conversation history into the session transcript, and the `@handle` conversation clone and the agent transcript files are built on that model. The `peerDependencies` range declares it, so npm flags an older pi at install time. Transcript streaming uses stock Pi's `message_end` when it arrives before the first `turn_end` (or a `compaction_start` with unflushed messages) in a run, preserving successful retries after omitted failed turns. When a run settles before mode selection it uses the legacy cursor writer for that run and can omit successful retry turns; set `PI_SUBAGENTS_DEBUG=1` to emit a diagnostic for this fallback. Recorded mode omits extension custom messages; the legacy cursor can include post-prompt custom payloads under a `toolResult` label even though they are not tool results.
+Requires pi **1.10.0 or newer**: the conversation viewer paints with the row components and tool renderer resolution of that release, the ones the shared transcript painter in `@nredd/pi-compact-tools` is built on. The `@handle` conversation clone and the agent transcript files also rely on the session transcript holding the system prompt and history (pi 0.86 and 0.87). The `peerDependencies` range declares it, so npm flags an older pi at install time. Transcript streaming uses stock Pi's `message_end` when it arrives before the first `turn_end` (or a `compaction_start` with unflushed messages) in a run, preserving successful retries after omitted failed turns. When a run settles before mode selection it uses the legacy cursor writer for that run and can omit successful retry turns; set `PI_SUBAGENTS_DEBUG=1` to emit a diagnostic for this fallback. Recorded mode omits extension custom messages; the legacy cursor can include post-prompt custom payloads under a `toolResult` label even though they are not tool results.
 
 ### In-process factory, clock and home
 
@@ -316,7 +316,7 @@ In pi's `/settings → TUI mode → fullscreen`, the observer supports:
 
 Observer mouse events are consumed, including at scroll limits, so they do not scroll, select, or click the main view underneath. Closing restores focus without editing the main prompt. The main conversation can still advance as its agent runs.
 
-This is an initial implementation. Mouse text selection, copy-on-select, link activation, and switching agents without leaving the observer are not implemented. pi's global shortcuts remain host-owned: its fullscreen search searches the main transcript, not the observer. The scrollbar, jump indicator, and mouse controls apply only to fullscreen mode; regular mode retains the original viewer.
+This is an initial implementation. Mouse text selection, copy-on-select, link activation, hover, and switching agents without leaving the observer are not implemented. pi's global shortcuts remain host-owned: its fullscreen search searches the main transcript, not the observer. The scrollbar, jump indicator, and mouse controls apply only to fullscreen mode; regular mode keeps the floating box.
 
 ### Live activity
 
@@ -335,6 +335,13 @@ Tools running take precedence (`reading…`, `running command…`). Activity is 
 ### Conversation viewer input
 
 The fullscreen observer uses pi's wheel delta, draggable scrollbar and clickable footer controls (see above). Regular mode keeps the centered floating box and keyboard controls. Both stream the reply being written before it lands in the transcript, and repaint once a second while the agent runs so activity timers count.
+
+The conversation is painted as the main chat paints it: the same message and tool rows, the agent's own extension renderers, and compact-tools' grouped rows when this session has it. The painter is built into this package.
+
+- Rows start collapsed. `ctrl+o` (your `app.tools.expand` binding) expands and collapses the rows of this viewer only, also while you compose. In fullscreen a click expands or collapses the row under the pointer.
+- While you are above the bottom, expanding a row or output arriving higher up keeps the text you are reading in place.
+- Images show as their text fallback.
+- An isolated agent loads no extensions, so its tools use pi's built-in rows.
 
 ### Agent mentions
 
