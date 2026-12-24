@@ -1488,7 +1488,8 @@ async function runClaimedAgent(
 				additionalExtensionPaths,
 				extensionsOverride,
 				noSkills,
-				// An `append` child's prompt drops the parent's skills list, so its loader must find them all.
+				// An `append` child's prompt drops the parent's skills list, so its loader also loads the listed files.
+				// On a shared name the child's own discovery wins.
 				additionalSkillPaths:
 					!noSkills && agentConfig?.promptMode !== "replace" ? inheritedSkillPaths(parentSystemPrompt) : [],
 				noPromptTemplates: true,

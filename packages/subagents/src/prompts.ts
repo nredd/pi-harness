@@ -58,7 +58,7 @@ const SKILLS_SECTION =
  */
 export function inheritedSkillPaths(parentSystemPrompt: string): string[] {
 	const sections = parentSystemPrompt.match(SKILLS_SECTION)?.join("") ?? "";
-	return [...sections.matchAll(/<location>(.*)<\/location>/g)].map(([, path = ""]) =>
+	return (sections.match(/(?<=<location>).*(?=<\/location>)/g) ?? []).map((path) =>
 		path
 			.replaceAll("&lt;", "<")
 			.replaceAll("&gt;", ">")
@@ -81,7 +81,7 @@ export function inheritedSkillPaths(parentSystemPrompt: string): string[] {
  * is prepended; in append mode it follows the shared inherited content, which
  * sibling spawns can then reuse from the provider cache.
  *
- * @param parentSystemPrompt  The parent agent's effective system prompt (for append mode, without its skills list).
+ * @param parentSystemPrompt  The parent agent's effective system prompt (for append mode; its skills list is left out).
  * @param extras  Optional extra sections to inject (memory, preloaded skills).
  */
 export function buildAgentPrompt(
