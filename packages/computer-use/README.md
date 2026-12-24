@@ -372,9 +372,12 @@ root-identity proofs for narrowing same-PID revocation (`#1925`).
 ## Cross-look node identity narrowing (`#1924`)
 
 `src/node-identity.ts` defines the shared, zero-dependency `VerifiedNodeIdentity` contract
-(`source`, `epoch`, `rootInstance`, `token`, `verified: true`) and continuity helpers
-(`parseVerifiedNodeIdentity`, `sameVerifiedNodeIdentity`, `hasVerifiedAncestorContinuity`) reused by
-`RevocationRegistry.recordLook` and exposed for `#1906` without substituting for revocation:
+(`source`, `epoch`, `rootInstance`, `token`, `verified: true`). `RevocationRegistry.recordLook`
+reuses `parseVerifiedNodeIdentity`, `verifiedNodeIdentityKey`, and `verifiedRootInstanceKey`;
+`sameVerifiedNodeIdentity` and `hasVerifiedAncestorContinuity` are `#1906`-facing continuity
+helpers exposed on the same module without substituting for revocation (note that
+`hasVerifiedAncestorContinuity` rejects empty chains, unlike `ancestorKeysForNode` on
+`outline.root`):
 
 - `@e` refs, per-look `wireRef` values, titles, identifiers, descriptions, rects, transient Linux
   `@w` handles, heuristic X11 pairing, and raw D-Bus object paths are never accepted as node
@@ -384,8 +387,8 @@ root-identity proofs for narrowing same-PID revocation (`#1925`).
 - A full non-stale desktop look on a valid PID scope (`desktop-pid:<pid>`, never `"global"`) skips
   revoking older states only when every protected node in the look matches an already-established
   `VerifiedNodeIdentity` at or above the current effective scope watermark, with:
-  - complete, confirmed tree (`truncated` and `unconfirmed` both absent) and no
-    `visualWithheldReason`,
+  - complete, confirmed tree (`node.truncated` and `node.unconfirmed` are both falsy) and no
+    protected withheld visual reason (`isWithheldVisualReason`),
   - one consistent `(source, epoch, rootInstance)` across every identified node in the look and
     no duplicate `VerifiedNodeIdentity` keys,
   - unchanged `role`, `subrole`, `isPassword`, positive-area `rect`, and verified ancestor identity
@@ -408,9 +411,10 @@ Current native bridge limits (all three remain conservative today):
   `nodeIdentity`. D-Bus object paths can be reused by toolkits, so live Linux looks remain
   conservative.
 - **Windows (`native/windows/bridge-rs/src/main.rs`, `src/uia.rs`)**: tracks UIA `runtimeId`
-  helper-internally inside `ElementRecord`, but emits only `win:<look_id>:@eN` and `automationId`
-  on the wire with no `nodeIdentity`. Live Windows looks therefore remain conservative until the
-  helper attests non-reused, window-instance-scoped `runtimeId` continuity on the wire.
+  helper-internally inside `ElementRecord`, but emits `win:<look_id>:@eN` and `identifier` (from
+  `automationId`, blanked when `is_secure`, plus `className` as `subrole`/`description`) with no
+  `runtimeId` or `nodeIdentity` on the wire. Live Windows looks therefore remain conservative until
+  the helper attests non-reused, window-instance-scoped `runtimeId` continuity on the wire.
 
 ## Input delivery safety contract
 

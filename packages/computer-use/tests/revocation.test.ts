@@ -1530,8 +1530,12 @@ describe("cross-look node identity narrowing (#1924)", () => {
 		const establish = (reg = registry, s: typeof scope | "global" = scope) =>
 			reg.recordLook(s, makeParsedLook("init", [pwdChild()], { rootIdentity: rootId }), { allowNarrowing: true });
 
-		// Default allowNarrowing is false (never narrows without explicit full-look opt-in).
+		// Default allowNarrowing is false (never narrows without explicit full-look opt-in), both before and after history exists.
 		assert.equal(registry.recordLook(scope, undefined).revoked, true);
+		assert.equal(
+			registry.recordLook(scope, makeParsedLook("pre-default", [pwdChild()], { rootIdentity: rootId })).revoked,
+			true,
+		);
 		const e1 = establish();
 		assert.equal(e1.protected, true);
 		assert.equal(e1.revoked, true);
@@ -1642,12 +1646,25 @@ describe("cross-look node identity narrowing (#1924)", () => {
 			assert.equal(r.recordLook(scope, corrupted, { allowNarrowing: true }).revoked, true);
 		}
 
-		// Duplicate identity (two protected nodes, or protected + readable), cross-root conflict, and classification conflict taint permanently.
+		// Duplicate identity (two protected nodes, protected + readable, duplicate ancestor, duplicate readable siblings),
+		// cross-root conflict, and classification conflict taint permanently.
 		for (const badLook of [
 			makeParsedLook("dup-prot", [pwdChild(), pwdChild({ ref: "w2" })], { rootIdentity: rootId }),
 			makeParsedLook("dup-mixed", [pwdChild(), wireButton("w2", "Btn", { nodeIdentity: pwdId })], {
 				rootIdentity: rootId,
 			}),
+			makeParsedLook("dup-ancestor", [pwdChild(), wireButton("w2", "Btn", { nodeIdentity: rootId })], {
+				rootIdentity: rootId,
+			}),
+			makeParsedLook(
+				"dup-readable-siblings",
+				[
+					pwdChild(),
+					wireButton("w2", "Btn1", { nodeIdentity: makeIdentity("tok-dup") }),
+					wireButton("w3", "Btn2", { nodeIdentity: makeIdentity("tok-dup") }),
+				],
+				{ rootIdentity: rootId },
+			),
 			makeParsedLook(
 				"root-conflict",
 				[
@@ -1729,6 +1746,11 @@ describe("cross-look node identity narrowing (#1924)", () => {
 				allowNarrowing: true,
 			}).revoked,
 			true,
+		);
+		assert.equal(
+			capReg.recordLook(scope, makeParsedLook("cap-clean", [wireButton("b", "Safe")]), { allowNarrowing: true })
+				.revoked,
+			false,
 		);
 	});
 

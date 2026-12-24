@@ -287,10 +287,7 @@ function taintLookConflicts(history: ScopeProtectionHistory, analysis: LookIdent
 	for (const key of analysis.nonProtectedKeys) {
 		if (taintEntry(history, key)) tainted = true;
 	}
-	for (const key of analysis.duplicateKeys) {
-		if (taintEntry(history, key)) tainted = true;
-	}
-	if (analysis.rootConflict) {
+	if (analysis.rootConflict || analysis.duplicateKeys.size > 0) {
 		for (const key of analysis.seenKeys) {
 			if (taintEntry(history, key)) tainted = true;
 		}
@@ -313,12 +310,12 @@ function taintLookConflicts(history: ScopeProtectionHistory, analysis: LookIdent
 
 function buildEstablishableSnapshots(
 	outline: Outline,
-	history: ScopeProtectionHistory,
+	history: ScopeProtectionHistory | undefined,
 	analysis: LookIdentityAnalysis,
 ): ProtectedSnapshot[] | undefined {
 	if (
-		history.disabled ||
 		analysis.rootConflict ||
+		analysis.duplicateKeys.size > 0 ||
 		analysis.hasIncompleteOrUnconfirmed ||
 		!analysis.rootKey ||
 		analysis.protectedNodes.length === 0
@@ -328,8 +325,7 @@ function buildEstablishableSnapshots(
 	const snapshots: ProtectedSnapshot[] = [];
 	for (const candidate of analysis.protectedNodes) {
 		if (!candidate.key) return undefined;
-		if (analysis.duplicateKeys.has(candidate.key)) return undefined;
-		if (history.nodes.get(candidate.key)?.state === "tainted") return undefined;
+		if (history?.nodes.get(candidate.key)?.state === "tainted") return undefined;
 		if (!hasPositiveRect(candidate.node.rect)) return undefined;
 		const ancestorKeys = ancestorKeysForNode(outline, candidate.node, analysis.rootKey);
 		if (!ancestorKeys) return undefined;
@@ -375,7 +371,14 @@ function storeSnapshots(history: ScopeProtectionHistory, snapshots: ProtectedSna
 	for (const snapshot of snapshots) {
 		history.nodes.set(snapshot.key, {
 			state: "established",
-			record: { ...snapshot, establishedGeneration: generation },
+			record: {
+				role: snapshot.role,
+				subrole: snapshot.subrole,
+				isPassword: snapshot.isPassword,
+				ancestorKeys: snapshot.ancestorKeys,
+				rect: snapshot.rect,
+				establishedGeneration: generation,
+			},
 		});
 	}
 }
@@ -441,7 +444,11 @@ export class RevocationRegistry {
 		const hasProtection = withheld || look.parsedOutline.nodes.some(isProtectedNode);
 		const existingHistory = this.protectionHistory.get(scopeKey);
 		if (!hasProtection) {
-			if (existingHistory && taintLookConflicts(existingHistory, analyzeLookIdentities(look.parsedOutline))) {
+			if (
+				existingHistory &&
+				existingHistory.nodes.size > 0 &&
+				taintLookConflicts(existingHistory, analyzeLookIdentities(look.parsedOutline))
+			) {
 				return {
 					scopeKey,
 					generation: this.recordProtection(scopeKey),
@@ -458,22 +465,26 @@ export class RevocationRegistry {
 				narrowed: false,
 			};
 		}
-		const history =
-			scopeKey !== "global" && options.allowNarrowing === true
-				? (existingHistory ?? this.createHistory(scopeKey))
-				: existingHistory;
+		const shouldInspect =
+			scopeKey !== "global" && (options.allowNarrowing === true || (existingHistory?.nodes.size ?? 0) > 0);
+		if (!shouldInspect) {
+			return { scopeKey, generation: this.recordProtection(scopeKey), protected: true, revoked: true, narrowed: false };
+		}
 		const analysis = analyzeLookIdentities(look.parsedOutline);
-		if (history) taintLookConflicts(history, analysis);
+		if (existingHistory && existingHistory.nodes.size > 0) taintLookConflicts(existingHistory, analysis);
 		const snapshots =
-			history && options.allowNarrowing === true && !withheld
-				? buildEstablishableSnapshots(look.parsedOutline, history, analysis)
+			options.allowNarrowing === true && !withheld && !existingHistory?.disabled
+				? buildEstablishableSnapshots(look.parsedOutline, existingHistory, analysis)
 				: undefined;
 		const currentWatermark = this.watermarkFor("desktop", scopeKey);
-		if (history && snapshots?.every((snapshot) => matchesEstablished(history, snapshot, currentWatermark))) {
+		if (
+			existingHistory &&
+			snapshots?.every((snapshot) => matchesEstablished(existingHistory, snapshot, currentWatermark))
+		) {
 			return { scopeKey, generation: currentWatermark, protected: true, revoked: false, narrowed: true };
 		}
 		const generation = this.recordProtection(scopeKey);
-		if (history && snapshots) storeSnapshots(history, snapshots, generation);
+		if (snapshots) storeSnapshots(existingHistory ?? this.createHistory(scopeKey), snapshots, generation);
 		return { scopeKey, generation, protected: true, revoked: true, narrowed: false };
 	}
 
