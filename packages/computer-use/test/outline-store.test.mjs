@@ -144,11 +144,9 @@ test("a look without a native window is normalized before building a tool result
 	assert.equal(output.details.capture.stateId, "S-missing-window");
 });
 
-test("tool results keep only stateId and lookId; the outline goes to the store at final delivery", async () => {
-	const { testing, loadStoredOutline } = await modules();
-	const outline = outlineOf(4, 7);
-	const cap = capture(outline, "S-big");
-	const provenance = { kind: "desktop", scopeKey: "desktop-pid:1", generation: 0, stateId: "S-big" };
+function createDesktopDelivery(outline, stateId) {
+	const cap = capture(outline, stateId);
+	const provenance = { kind: "desktop", scopeKey: "desktop-pid:1", generation: 0, stateId };
 	const op = {
 		currentTarget: cap.target,
 		currentCapture: cap.capture,
@@ -158,12 +156,20 @@ test("tool results keep only stateId and lookId; the outline goes to the store a
 	};
 	op.delivery.desktopCommit = {
 		state: op,
-		stateId: "S-big",
+		stateId,
 		resourceKey: "desktop-pid:1",
 		epoch: 0,
 		provenance,
+		previousProvenances: [provenance],
 		saveOutline: false,
 	};
+	return { cap, op };
+}
+
+test("tool results keep only stateId and lookId; the outline goes to the store at final delivery", async () => {
+	const { testing, loadStoredOutline } = await modules();
+	const outline = outlineOf(4, 7);
+	const { cap, op } = createDesktopDelivery(outline, "S-big");
 	const result = await testing.runInOperation(
 		() => testing.buildToolResult("observe_ui", "Observed.", cap, {}, undefined, "never"),
 		op,
@@ -180,23 +186,7 @@ test("tool results keep only stateId and lookId; the outline goes to the store a
 });
 
 async function buildAndFinalize(testing, outline, stateId) {
-	const cap = capture(outline, stateId);
-	const provenance = { kind: "desktop", scopeKey: "desktop-pid:1", generation: 0, stateId };
-	const op = {
-		currentTarget: cap.target,
-		currentCapture: cap.capture,
-		currentLook: cap.look,
-		currentOutline: outline,
-		delivery: { provenances: [provenance] },
-	};
-	op.delivery.desktopCommit = {
-		state: op,
-		stateId,
-		resourceKey: "desktop-pid:1",
-		epoch: 0,
-		provenance,
-		saveOutline: false,
-	};
+	const { cap, op } = createDesktopDelivery(outline, stateId);
 	const result = await testing.runInOperation(
 		() => testing.buildToolResult("observe_ui", "Observed.", cap, {}, undefined, "never"),
 		op,

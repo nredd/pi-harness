@@ -108,16 +108,10 @@ async function desktop(shape: Shape, pid = 1) {
 	const { executeExpandUi, executeInspectUi, executeSearchUi } = fake.bridge;
 	/** Every read-only query surface for `stateId` fails closed once protection revoked it. */
 	const assertStateRevoked = async (stateId: string, ref: string) => {
-		for (const [tool, params] of [
-			[executeSearchUi, { stateId, text: SECRET }],
-			[executeExpandUi, { stateId, ref, depth: 3 }],
-			[executeInspectUi, { stateId, ref }],
-		] as const) {
-			await assert.rejects(
-				fake.call(tool as typeof executeSearchUi, params as Parameters<typeof executeSearchUi>[1]),
-				/unavailable or was evicted|revoked/,
-			);
-		}
+		const pattern = /unavailable or was evicted|revoked/;
+		await assert.rejects(fake.call(executeSearchUi, { stateId, text: SECRET }), pattern);
+		await assert.rejects(fake.call(executeExpandUi, { stateId, ref, depth: 3 }), pattern);
+		await assert.rejects(fake.call(executeInspectUi, { stateId, ref }), pattern);
 	};
 	/** Every read-only query surface for `ref`, checked against the secret. */
 	const assertQueriesClean = async (stateId: string, ref: string) => {

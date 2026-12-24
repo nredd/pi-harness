@@ -88,6 +88,18 @@ describe("ResourceScheduler", () => {
 			scheduler.write("w", 0, async () => "again"),
 			StaleResourceStateError,
 		);
+		await assert.rejects(
+			scheduler.write(
+				"w",
+				1,
+				async (next) => next,
+				() => {
+					throw new Error("revoked");
+				},
+			),
+			/revoked/,
+		);
+		assert.equal(scheduler.epoch("w"), 1, "a rejected admission must not advance the epoch");
 		assert.deepEqual(await scheduler.write("w", 1, async (next) => next), { value: 2, epoch: 2 });
 	});
 
@@ -201,6 +213,7 @@ describe("SavedStates", () => {
 
 	test("an unknown state hydrates to nothing", () => assert.deepEqual(new SavedStates().hydrate(undefined), {}));
 
+	const prov = { kind: "desktop", scopeKey: "desktop-pid:7", generation: 0 };
 	test("a desktop state round-trips through the store, including optional note, image and read text", () => {
 		const states = new SavedStates();
 		const look = { image: { jpegBase64: "x", width: 1, height: 2 }, readText: { text: "t" } };
@@ -208,7 +221,7 @@ describe("SavedStates", () => {
 			currentLook: { ...desktopState().currentLook, ...look },
 			currentNote: { windowRef: "@r1", title: "Main", pairing: "exact", regions: [] },
 		});
-		states.saveDesktop(original, "pid:7", 2);
+		states.saveDesktop(original, "pid:7", 2, prov);
 		const hydrated = states.hydrate(states.get("s1"));
 		assert.equal(states.store.size, 1);
 		assert.deepEqual(hydrated.currentTarget, original.currentTarget);
@@ -229,7 +242,7 @@ describe("SavedStates", () => {
 
 	test("without note, image or read text those stay absent", () => {
 		const states = new SavedStates();
-		states.saveDesktop(desktopState(), "pid:7", 2);
+		states.saveDesktop(desktopState(), "pid:7", 2, prov);
 		const stored = states.get("s1");
 		assert.deepEqual(
 			[stored.value.note, stored.value.look.image, stored.value.look.readText],
@@ -244,7 +257,7 @@ describe("SavedStates", () => {
 		"saveDesktop skips a state missing %s",
 		(missing) => {
 			const states = new SavedStates();
-			states.saveDesktop(desktopState({ [missing]: undefined }), "pid:7", 2);
+			states.saveDesktop(desktopState({ [missing]: undefined }), "pid:7", 2, prov);
 			assert.equal(states.store.size, 0);
 		},
 	);

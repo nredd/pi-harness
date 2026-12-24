@@ -520,7 +520,7 @@ function operationState(): OperationState {
 }
 
 function desktopResourceKey(target: Pick<CurrentTarget, "pid">): string {
-	return `desktop-pid:${target.pid}`;
+	return desktopScopeKey(target);
 }
 
 export async function setComputerUseActivity(active: boolean): Promise<void> {
@@ -621,11 +621,16 @@ async function withWindowWriteLock<T>(target: ResolvedTarget | CurrentTarget, wo
 	const state = operationState();
 	const key = desktopResourceKey(target);
 	// Callers run on a hydrated or freshly captured desktop state, which always carries its epoch.
-	const result = await resourceScheduler.write(key, state.epoch!, async (nextEpoch) => {
-		state.resourceKey = key;
-		state.epoch = nextEpoch;
-		return await work();
-	});
+	const result = await resourceScheduler.write(
+		key,
+		state.epoch!,
+		async (nextEpoch) => {
+			state.resourceKey = key;
+			state.epoch = nextEpoch;
+			return await work();
+		},
+		() => revocation.assertAllowed(state.provenance),
+	);
 	return result.value;
 }
 
@@ -1323,17 +1328,15 @@ function captureForLook(look: LookResponse): CurrentCapture {
 	};
 }
 
-async function fetchLook(
-	target: ResolvedTarget,
-	options: {
-		readText: "auto" | "always" | "never";
-		baseLookId?: string;
-		scopeRef?: string;
-		maxDimension?: number;
-		includeImage?: boolean;
-	},
-	signal?: AbortSignal,
-): Promise<LookResponse> {
+interface LookOptions {
+	readText: "auto" | "always" | "never";
+	baseLookId?: string;
+	scopeRef?: string;
+	maxDimension?: number;
+	includeImage?: boolean;
+}
+
+async function fetchLook(target: ResolvedTarget, options: LookOptions, signal?: AbortSignal): Promise<LookResponse> {
 	return await currentPlatformBackend.observe(
 		{
 			target: nativeWindowRequest(target),
@@ -1349,13 +1352,7 @@ async function fetchLook(
 
 async function performLook(
 	target: ResolvedTarget,
-	options: {
-		readText: "auto" | "always" | "never";
-		baseLookId?: string;
-		scopeRef?: string;
-		maxDimension?: number;
-		includeImage?: boolean;
-	},
+	options: LookOptions,
 	signal?: AbortSignal,
 ): Promise<{ look: LookResponse; recorded: RecordedLook }> {
 	const look = await fetchLook(target, options, signal);
@@ -1411,6 +1408,7 @@ async function captureCurrentTarget(
 	state.epoch ??= resourceScheduler.epoch(state.resourceKey);
 	state.provenance = captureProvenance;
 	const delivery = state.delivery!;
+	const previousProvenances = [...delivery.provenances];
 	delivery.provenances = [captureProvenance];
 	delivery.desktopCommit = {
 		state,
@@ -1418,6 +1416,7 @@ async function captureCurrentTarget(
 		resourceKey: state.resourceKey,
 		epoch: state.epoch,
 		provenance: captureProvenance,
+		previousProvenances,
 		saveOutline: false,
 	};
 
@@ -2340,6 +2339,7 @@ async function performWaitFor(params: WaitForParams, signal?: AbortSignal): Prom
 	let target = await resolveCurrentTarget(signal);
 	target = await ensureTargetWindowId(target, signal);
 	const scopeNode = conditionScopeNode(state.currentOutline!, condition);
+	revocation.assertAllowed(state.provenance);
 	const raw = await currentPlatformBackend.waitFor(
 		{
 			...nativeWindowRequest(target),
@@ -2465,6 +2465,9 @@ async function performObserve(
 	const requestedTarget = selection.root
 		? await resolveTargetByWindowSelector(selection.root, signal)
 		: await resolveTargetForObserve(signal);
+	// Bind target provenance before entering the scheduler so fetchLook/stabilizeRefs/setCurrentTarget
+	// errors cannot fall back to unscoped provenance or escape mid-flight revocation.
+	state.delivery!.provenances = [revocation.currentDesktopProvenance(requestedTarget)];
 	const imageMode = normalizeImageMode(image);
 	const resourceKey = desktopResourceKey(requestedTarget);
 	const scheduled = await resourceScheduler.read(resourceKey, async (epoch) => {
@@ -2714,8 +2717,10 @@ async function performExpandUi(
 			resourceKey: state.resourceKey!,
 			epoch: expectedEpoch,
 			provenance: baseProvenance!,
+			previousProvenances: [...state.delivery!.provenances],
 			saveOutline: false,
 			expectedLookId: initialLookId,
+			signal,
 		};
 	}
 	const folded = foldToBudget(outline, { maxDepth: depth, maxNodes: 150 }, [target.ref]);
@@ -3014,7 +3019,11 @@ function clearDesktopOperationState(state: OperationState): void {
 	state.currentOutline = undefined;
 	state.currentNote = undefined;
 	state.provenance = undefined;
-	if (state.delivery) state.delivery.desktopCommit = undefined;
+	const commit = state.delivery?.desktopCommit;
+	if (commit) {
+		state.delivery!.provenances = commit.previousProvenances;
+		state.delivery!.desktopCommit = undefined;
+	}
 }
 
 /** Extension `@r` ref already issued for a helper-native root ref, without creating one. */
@@ -3375,7 +3384,6 @@ async function performDesktopTransaction(
 	const target = await ensureTargetWindowId(await resolveCurrentTarget(signal, { preferModal: false }), signal);
 	return await withWindowWriteLock(target, () =>
 		withDesktopTransaction(async () => {
-			revocation.assertAllowed(state.provenance);
 			const execution = await dispatchUiTransaction(actions, target, look, headless, signal);
 			await normalizeRootDeltaRefs(execution, target);
 			// Both dispatch paths aggregate their steps, which records how many ran.
@@ -4413,7 +4421,13 @@ function finalizeDelivery<T>(tool: string, result: AgentToolResult<T>, delivery:
 	);
 	if (commit) {
 		if (commit.expectedLookId !== undefined) {
-			const stale = expandGraftStaleReason(commit.stateId, commit.expectedLookId, commit.epoch, commit.provenance);
+			const stale = expandGraftStaleReason(
+				commit.stateId,
+				commit.expectedLookId,
+				commit.epoch,
+				commit.provenance,
+				commit.signal,
+			);
 			if (stale) throw stale;
 		}
 		if (commit.saveOutline) {
@@ -4427,10 +4441,11 @@ function finalizeDelivery<T>(tool: string, result: AgentToolResult<T>, delivery:
 function finalizeError(tool: string, error: unknown, delivery: DeliveryContext): Error {
 	if (error instanceof StateRevokedError) return error;
 	if (error instanceof ComputerUseError && error.code === "protected_graft_refused") return error;
-	if (delivery.provenances.length > 0) {
-		const outputProvenance = revocation.allAllowed(delivery.provenances)
-			? deriveOutputProvenance(delivery.provenances)
-			: undefined;
+	const entries = delivery.desktopCommit
+		? [...delivery.provenances, delivery.desktopCommit.provenance]
+		: delivery.provenances;
+	if (entries.length > 0) {
+		const outputProvenance = revocation.allAllowed(entries) ? deriveOutputProvenance(entries) : undefined;
 		if (!outputProvenance) return new StateRevokedError();
 		return boundToolError(tool, error, outputProvenance);
 	}

@@ -12,6 +12,7 @@ import {
 	readStoredOutput,
 	readStoredOutputWithProvenance,
 } from "../src/output.ts";
+import { currentPlatformBackend } from "../src/platform/index.ts";
 import {
 	type DeliveryProvenance,
 	deriveOutputProvenance,
@@ -48,6 +49,23 @@ function deferred<T = void>() {
 		reject = rej;
 	});
 	return { promise, resolve, reject };
+}
+
+function holdNextObserve() {
+	const started = deferred();
+	const release = deferred();
+	const original = currentPlatformBackend.observe;
+	const spy = vi.spyOn(currentPlatformBackend, "observe").mockImplementationOnce(async (request, opts) => {
+		started.resolve();
+		await release.promise;
+		return await original(request, opts);
+	});
+	onTestFinished(() => spy.mockRestore());
+	return { started, release, restore: () => spy.mockRestore() };
+}
+
+function outlineEntries(): string[] {
+	return fs.existsSync(outlineStoreDir()) ? fs.readdirSync(outlineStoreDir()) : [];
 }
 
 async function setupApp(
@@ -185,6 +203,13 @@ describe("RevocationRegistry unit contract", () => {
 			}),
 			true,
 		);
+		assert.equal(
+			lookHasProtection({
+				...clean,
+				window: { ...clean.window, metadata: { visualWithheldReason: "other_reason" } },
+			}),
+			false,
+		);
 		const pwd = { ...clean.outline, isPassword: true };
 		assert.equal(lookHasProtection({ ...clean, parsedOutline: { ...clean.parsedOutline, nodes: [pwd] } }), true);
 	});
@@ -229,12 +254,23 @@ describe("RevocationRegistry unit contract", () => {
 
 		assert.equal(registry.isAllowed(undefined), false);
 		assert.equal(registry.isAllowed({ kind: "desktop", scopeKey: "desktop-pid:0", generation: 0 }), false);
+		assert.equal(
+			registry.isAllowed({
+				kind: "desktop",
+				scopeKey: `desktop-pid:${Number.MAX_SAFE_INTEGER}0` as "desktop-pid:1",
+				generation: 0,
+			}),
+			false,
+		);
 		assert.equal(registry.isAllowed({ kind: "desktop", scopeKey: "cdp:tab1", generation: 0 }), false);
 		assert.equal(registry.isAllowed({ kind: "browser", scopeKey: "cdp:", generation: 0 }), false);
 		assert.equal(registry.isAllowed({ kind: "unscoped", scopeKey: "desktop-pid:1", generation: 0 }), false);
 		assert.equal(registry.isAllowed({ kind: "other" as "desktop", scopeKey: "global", generation: 0 }), false);
 		assert.equal(registry.isAllowed({ kind: "desktop", scopeKey: "desktop-pid:1", generation: -1 }), false);
+		assert.equal(registry.isAllowed({ kind: "desktop", scopeKey: "desktop-pid:1", generation: 1.5 }), false);
 		assert.equal(registry.isAllowed({ kind: "desktop", scopeKey: "desktop-pid:1", generation: 1 }), false);
+		assert.throws(() => registry.browserProvenance("desktop-pid:1"), TypeError);
+		assert.throws(() => registry.browserProvenance("cdp:"), TypeError);
 		assert.equal(registry.allAllowed([]), false);
 		assert.throws(() => registry.assertAllowed(undefined), StateRevokedError);
 		assert.throws(() => registry.assertAllAllowed([d1, d2]), StateRevokedError);
@@ -329,9 +365,6 @@ describe("output store provenance enforcement", () => {
 describe("concurrent look ordering and deferred persistence", () => {
 	test("a slow clean look overtaken by a protected look is refused without writing outline-store or savedStates", async () => {
 		const { fake, pid } = await setupApp();
-		const otherPid = freshPid();
-		fake.roots.push(desktopRoot({ pid: otherPid, appName: `App${otherPid}`, windowId: otherPid * 10 }));
-		fake.apps?.push({ appName: `App${otherPid}`, pid: otherPid, isFrontmost: false });
 		const hold = deferred();
 		const entered = deferred();
 		const slowText = "CLEAN-SLOW-SECRET";
@@ -345,6 +378,8 @@ describe("concurrent look ordering and deferred persistence", () => {
 		onTestFinished(() => {
 			cdpMocks.cdpTabForWindow.mockReset();
 		});
+		const saveSpy = vi.spyOn(SavedStates.prototype, "saveDesktop");
+		onTestFinished(() => saveSpy.mockRestore());
 
 		fake.lookPayload = (request) => {
 			if (firstObserve) {
@@ -360,15 +395,17 @@ describe("concurrent look ordering and deferred persistence", () => {
 
 		const slow = fake.call(fake.bridge.executeObserve, { mode: "semantic" });
 		await entered.promise;
-		const beforeFiles = fs.existsSync(outlineStoreDir()) ? fs.readdirSync(outlineStoreDir()) : [];
+		const beforeFiles = outlineEntries();
 		const fast = await fake.call(fake.bridge.executeObserve, { mode: "semantic" });
 		assert.equal(desktopDetails(fast).lookId, "fast-protected");
 		hold.resolve();
 		await assert.rejects(slow, StateRevokedError);
-		const afterFiles = fs.existsSync(outlineStoreDir()) ? fs.readdirSync(outlineStoreDir()) : [];
+		const afterFiles = outlineEntries();
 		assert.equal(afterFiles.length, beforeFiles.length + 1, "only the protected fresh look persisted to outline-store");
 		const fastStateId = desktopDetails(fast).capture.stateId;
 		assert.ok(loadStoredOutline(fastStateId));
+		assert.equal(saveSpy.mock.calls.length, 1);
+		assert.equal(saveSpy.mock.calls[0][0].currentCapture?.stateId, fastStateId);
 	});
 
 	test("a drifted observe_ui never persists and still revokes older states when the drifted look is protected", async () => {
@@ -401,12 +438,39 @@ describe("concurrent look ordering and deferred persistence", () => {
 			}
 			return originalListRoots?.(query);
 		};
+		const beforeFiles = outlineEntries();
 		fake.lookPayload = (request) => protectedLookPayload("drifted-prot", "macos", request.target.windowId ?? 0);
-		await assert.rejects(
-			fake.call(fake.bridge.executeObserve, { root: windowRef, mode: "semantic" }),
-			/drifted|revoked/,
-		);
+		await assert.rejects(fake.call(fake.bridge.executeObserve, { root: windowRef, mode: "semantic" }), /drifted/);
 		assert.equal(fake.bridge.testing.savedState(first.stateId), undefined);
+		assert.equal(outlineEntries().length, beforeFiles.length);
+	});
+
+	test("observe_ui binds target provenance before fetchLook so large look errors are purged on PID revocation", async () => {
+		const { fake, pid } = await setupApp();
+		const scope = desktopScopeKey({ pid });
+		const secretErr = largeText("LOOK-ERROR-SECRET-");
+		const spy = vi.spyOn(currentPlatformBackend, "observe").mockRejectedValueOnce(new Error(secretErr));
+		onTestFinished(() => spy.mockRestore());
+
+		let caught: unknown;
+		try {
+			await fake.observe();
+		} catch (error) {
+			caught = error;
+		}
+		assert.ok(caught instanceof Error);
+		const errRef = extractOutputRef(caught.message);
+		assert.ok(readStoredOutput(errRef, 0));
+		revocation.recordProtection(scope);
+		assert.equal(readStoredOutput(errRef, 0), undefined, "PID revocation must purge fetchLook error @o page");
+
+		// Mid-flight revocation during a failing fetchLook converts the error to StateRevokedError.
+		const spy2 = vi.spyOn(currentPlatformBackend, "observe").mockImplementationOnce(async () => {
+			revocation.recordProtection(scope);
+			throw new Error(secretErr);
+		});
+		onTestFinished(() => spy2.mockRestore());
+		await assert.rejects(fake.observe(), StateRevokedError);
 	});
 });
 
@@ -428,17 +492,13 @@ describe("protected grafts, stale scoped replies, moved nodes, and Linux handle 
 		const unrelated = await fake.observe({ root: otherRef });
 
 		const secret = "COPIED-OUTSIDE-SCOPE";
-		let protectScoped = false;
 		fake.lookPayload = (request) => {
 			if (request.scopeRef === "grp") {
 				return {
 					...lookPayload({
 						lookId: "scoped-prot",
 						image: false,
-						window: {
-							windowId: request.target.windowId,
-							...(protectScoped ? {} : {}),
-						},
+						window: { windowId: request.target.windowId },
 					}),
 					outline: wireNode("grp", "AXGroup", "Group", {
 						children: [wireNode("p", "AXSecureTextField", secret)],
@@ -457,7 +517,6 @@ describe("protected grafts, stale scoped replies, moved nodes, and Linux handle 
 		};
 		const base = await fake.observe({ root: mainRef });
 		assert.match(base.text, new RegExp(secret));
-		protectScoped = true;
 		await assert.rejects(
 			fake.call(fake.bridge.executeExpandUi, { stateId: base.stateId, ref: "@e2" }),
 			/Scoped expansion encountered protected content.*observe_ui/,
@@ -503,8 +562,6 @@ describe("protected grafts, stale scoped replies, moved nodes, and Linux handle 
 		const peer = await fake.observe();
 		const peerPageRef = extractOutputRef(peer.text);
 
-		const scopedStarted = deferred();
-		const releaseScoped = deferred();
 		fake.lookPayload = (request) => {
 			if (request.scopeRef === "grp") {
 				return protectedLookPayload("scoped-stale-prot", "macos", request.target.windowId ?? pid * 10);
@@ -517,28 +574,23 @@ describe("protected grafts, stale scoped replies, moved nodes, and Linux handle 
 			});
 		};
 		const base = await fake.observe();
-		const { currentPlatformBackend } = await import("../src/platform/index.ts");
-		const origObserve = currentPlatformBackend.observe;
-		vi.spyOn(currentPlatformBackend, "observe").mockImplementationOnce(async (request, opts) => {
-			scopedStarted.resolve();
-			await releaseScoped.promise;
-			return await origObserve(request, opts);
-		});
-
+		const scoped = holdNextObserve();
 		const controller = new AbortController();
 		const expanding = fake.call(fake.bridge.executeExpandUi, { stateId: base.stateId, ref: "@e2" }, controller.signal);
-		await scopedStarted.promise;
+		await scoped.started.promise;
 		controller.abort();
-		releaseScoped.resolve();
+		scoped.release.resolve();
 		await assert.rejects(expanding, StateRevokedError);
 		assert.equal(fake.bridge.testing.savedState(peer.stateId), undefined);
 		assert.equal(fake.bridge.testing.savedState(base.stateId), undefined);
 		assert.equal(readStoredOutput(peerPageRef, 0), undefined);
 	});
 
-	test("a protected scoped reply rejected for changed lookId still revokes unsafe peer states", async () => {
+	test("a protected scoped reply rejected for changed lookId still revokes unsafe peer states and @o pages", async () => {
 		const { fake, pid } = await setupApp();
+		fake.tree = [wireButton("old", largeText("look-peer-"))];
 		const peer = await fake.observe();
+		const peerPageRef = extractOutputRef(peer.text);
 		fake.lookPayload = (request) =>
 			request.scopeRef === "grp"
 				? protectedLookPayload("scoped-changed-look", "macos", request.target.windowId ?? pid * 10)
@@ -549,26 +601,18 @@ describe("protected grafts, stale scoped replies, moved nodes, and Linux handle 
 						children: [wireNode("grp", "AXGroup", "Group", { truncated: true })],
 					});
 		const base = await fake.observe();
-		const scopedStarted = deferred();
-		const releaseScoped = deferred();
-		const { currentPlatformBackend } = await import("../src/platform/index.ts");
-		const origObserve = currentPlatformBackend.observe;
-		vi.spyOn(currentPlatformBackend, "observe").mockImplementationOnce(async (request, opts) => {
-			scopedStarted.resolve();
-			await releaseScoped.promise;
-			return await origObserve(request, opts);
-		});
-
+		const scoped = holdNextObserve();
 		const expanding = fake.call(fake.bridge.executeExpandUi, { stateId: base.stateId, ref: "@e2" });
-		await scopedStarted.promise;
+		await scoped.started.promise;
 		// Simulate another writer changing the stored state's lookId while the scoped look is in flight.
 		const stored = fake.bridge.testing.savedState(base.stateId)!;
 		assert.equal(stored.value.kind, "desktop");
 		stored.value.look.lookId = "mutated-look";
-		releaseScoped.resolve();
+		scoped.release.resolve();
 		await assert.rejects(expanding, StateRevokedError);
 		assert.equal(fake.bridge.testing.savedState(peer.stateId), undefined);
 		assert.equal(fake.bridge.testing.savedState(base.stateId), undefined);
+		assert.equal(readStoredOutput(peerPageRef, 0), undefined);
 	});
 
 	test("a clean scoped reply rejected as stale does not revoke peer states, and pre-fetch staleness skips observe", async () => {
@@ -586,21 +630,13 @@ describe("protected grafts, stale scoped replies, moved nodes, and Linux handle 
 						children: [wireNode("grp", "AXGroup", "Group", { truncated: true })],
 					});
 		const base = await fake.observe();
-		const scopedStarted = deferred();
-		const releaseScoped = deferred();
-		const { currentPlatformBackend } = await import("../src/platform/index.ts");
-		const origObserve = currentPlatformBackend.observe;
-		vi.spyOn(currentPlatformBackend, "observe").mockImplementationOnce(async (request, opts) => {
-			scopedStarted.resolve();
-			await releaseScoped.promise;
-			return await origObserve(request, opts);
-		});
+		const scoped = holdNextObserve();
 		const expanding = fake.call(fake.bridge.executeExpandUi, { stateId: base.stateId, ref: "@e2" });
-		await scopedStarted.promise;
+		await scoped.started.promise;
 		const stored = fake.bridge.testing.savedState(base.stateId)!;
 		assert.equal(stored.value.kind, "desktop");
 		stored.value.look.lookId = "other-look";
-		releaseScoped.resolve();
+		scoped.release.resolve();
 		await assert.rejects(expanding, /State changed before the scoped expansion/);
 		assert.ok(fake.bridge.testing.savedState(base.stateId));
 
@@ -613,17 +649,11 @@ describe("protected grafts, stale scoped replies, moved nodes, and Linux handle 
 
 		// A clean scoped reply whose base state is revoked while fetchLook is in flight fails with StateRevokedError.
 		const sRevoked = await fake.observe();
-		const revStarted = deferred();
-		const revRelease = deferred();
-		vi.spyOn(currentPlatformBackend, "observe").mockImplementationOnce(async (request, opts) => {
-			revStarted.resolve();
-			await revRelease.promise;
-			return await origObserve(request, opts);
-		});
+		const revHold = holdNextObserve();
 		const expandingRevoked = fake.call(fake.bridge.executeExpandUi, { stateId: sRevoked.stateId, ref: "@e2" });
-		await revStarted.promise;
+		await revHold.started.promise;
 		revocation.recordProtection(desktopScopeKey({ pid: fake.frontmostPid }));
-		revRelease.resolve();
+		revHold.release.resolve();
 		await assert.rejects(expandingRevoked, StateRevokedError);
 	});
 
@@ -698,6 +728,7 @@ describe("withheld writes, mid-flight revocations, errors, and session resets", 
 		const { fake } = await setupApp();
 		fake.tree = [wireButton("b", "Save")];
 		const observed = await fake.observe();
+		const beforeFiles = outlineEntries();
 		const saveSpy = vi.spyOn(SavedStates.prototype, "saveDesktop");
 		onTestFinished(() => saveSpy.mockRestore());
 		await fake.call(fake.bridge.executeSearchUi, { stateId: observed.stateId, text: "Save" });
@@ -705,6 +736,26 @@ describe("withheld writes, mid-flight revocations, errors, and session resets", 
 		await fake.call(fake.bridge.executeInspectUi, { stateId: observed.stateId, ref: "@e2" });
 		await fake.call(fake.bridge.executeReadText, { stateId: observed.stateId, ref: "@e2" });
 		assert.equal(saveSpy.mock.calls.length, 0);
+		assert.deepEqual(outlineEntries(), beforeFiles);
+	});
+
+	test("discarded protected post-act capture restores base provenance so terminalDesktopActionResult fails closed", async () => {
+		const { fake, pid } = await setupApp();
+		fake.chromeApps.add(`App${pid}`);
+		fake.tree = [wireButton("b", "Save")];
+		const base = await fake.observe();
+		fake.lookPayload = (request) => protectedLookPayload("post-act-prot", "macos", request.target.windowId ?? pid * 10);
+		cdpMocks.cdpTabForWindow.mockRejectedValueOnce(new Error("cdp console failed"));
+		onTestFinished(() => {
+			cdpMocks.cdpTabForWindow.mockReset();
+		});
+		const beforeFiles = outlineEntries();
+		await assert.rejects(
+			fake.call(fake.bridge.executeAct, { stateId: base.stateId, actions: [{ action: "press", ref: "@e2" }] }),
+			StateRevokedError,
+		);
+		assert.equal(fake.bridge.testing.savedState(base.stateId), undefined);
+		assert.deepEqual(outlineEntries(), beforeFiles);
 	});
 
 	test("read_text, search_ui OCR escalation, wait_for, and act_ui refuse states revoked mid-flight", async () => {
@@ -725,23 +776,18 @@ describe("withheld writes, mid-flight revocations, errors, and session resets", 
 		};
 
 		// Queue read_text behind a protected observe_ui on the same PID so readAt rejects before native readText runs.
-		const protEntered = deferred();
-		const releaseProt = deferred();
-		const { currentPlatformBackend } = await import("../src/platform/index.ts");
-		const origObserve = currentPlatformBackend.observe;
-		const observeSpy = vi.spyOn(currentPlatformBackend, "observe").mockImplementationOnce(async (request, opts) => {
-			protEntered.resolve();
-			await releaseProt.promise;
-			return await origObserve(request, opts);
-		});
+		const held = holdNextObserve();
 		fake.lookPayload = (request) => protectedLookPayload("queue-prot", "macos", request.target.windowId ?? pid * 10);
 		const protecting = fake.call(fake.bridge.executeObserve, { mode: "semantic" });
-		await protEntered.promise;
+		await held.started.promise;
+		const readyBefore = fake.readyCalls;
 		const reading = fake.call(fake.bridge.executeReadText, { stateId: observed.stateId, ref: "@e2" });
-		await new Promise((resolve) => setTimeout(resolve, 10));
-		releaseProt.resolve();
+		await vi.waitFor(() => {
+			assert.ok(fake.readyCalls > readyBefore);
+		});
+		held.release.resolve();
 		await protecting;
-		observeSpy.mockRestore();
+		held.restore();
 		await assert.rejects(reading, StateRevokedError);
 		assert.equal(fake.readTexts.length, 0);
 		fake.lookPayload = undefined;
@@ -754,14 +800,13 @@ describe("withheld writes, mid-flight revocations, errors, and session resets", 
 		);
 
 		const s3 = await fake.observe();
-		fake.waitFor = async () => {
-			revocation.recordProtection(scope);
-			return { found: true, gone: true, complete: true };
-		};
+		const waitsBefore = fake.waits.length;
+		revokeOnce();
 		await assert.rejects(
 			fake.call(fake.bridge.executeWaitFor, { stateId: s3.stateId, text: "Notes", until: "absent" }),
 			StateRevokedError,
 		);
+		assert.equal(fake.waits.length, waitsBefore);
 
 		fake.tree = [wireButton("b", "Save")];
 		const s4 = await fake.observe();
@@ -853,6 +898,7 @@ describe("withheld writes, mid-flight revocations, errors, and session resets", 
 		const observed = await fake.observe();
 		const stored = fake.bridge.testing.savedState(observed.stateId)!;
 		assert.equal(stored.value.kind, "desktop");
+		const lookId = stored.value.look.lookId;
 		assert.throws(
 			() =>
 				fake.bridge.testing.finalizeDelivery(
@@ -866,6 +912,7 @@ describe("withheld writes, mid-flight revocations, errors, and session resets", 
 							resourceKey: stored.resourceKey,
 							epoch: stored.epoch,
 							provenance: stored.provenance!,
+							previousProvenances: [stored.provenance],
 							saveOutline: false,
 							expectedLookId: "wrong-look-id",
 						},
@@ -873,24 +920,30 @@ describe("withheld writes, mid-flight revocations, errors, and session resets", 
 				),
 			/State changed before the scoped expansion/,
 		);
-	});
-
-	test("wait_for browser path and find_roots continue legitimate delivery, and desktop revokes on global scope", async () => {
-		const { fake, pid } = await setupApp();
-		const observed = await fake.observe();
-		const largeFind = Array.from({ length: 40 }, (_, i) =>
-			desktopRoot({ pid: 30_000 + i, appName: `App${i}`, title: "x".repeat(1500) }),
+		const aborted = new AbortController();
+		aborted.abort();
+		assert.throws(
+			() =>
+				fake.bridge.testing.finalizeDelivery(
+					"expand_ui",
+					{ content: [{ type: "text", text: "x" }], details: {} },
+					{
+						provenances: [stored.provenance],
+						desktopCommit: {
+							state: fake.bridge.testing.runInOperation(() => ({})),
+							stateId: observed.stateId,
+							resourceKey: stored.resourceKey,
+							epoch: stored.epoch,
+							provenance: stored.provenance!,
+							previousProvenances: [stored.provenance],
+							saveOutline: false,
+							expectedLookId: lookId,
+							signal: aborted.signal,
+						},
+					},
+				),
+			/Operation aborted/,
 		);
-		fake.listRootsHook = async (query) => (query.pid ? undefined : largeFind);
-		const listed = await fake.call(fake.bridge.executeFind, {});
-		assert.ok(listed.details.windows.length > 0);
-		assert.ok(fake.bridge.testing.savedState(observed.stateId));
-		// Invalid PID protection records `"global"` and revokes every desktop state.
-		revocation.recordProtection(desktopScopeKey({ pid: 0 }));
-		assert.equal(fake.bridge.testing.savedState(observed.stateId), undefined);
-		const fresh = await fake.observe();
-		assert.ok(fake.bridge.testing.savedState(fresh.stateId));
-		assert.ok(pid > 0);
 	});
 
 	test("legitimate act_ui and read_text succeed without revocation", async () => {
@@ -906,5 +959,24 @@ describe("withheld writes, mid-flight revocations, errors, and session resets", 
 		});
 		const nextId = desktopDetails(acted).capture.stateId;
 		assert.ok(fake.bridge.testing.savedState(nextId));
+	});
+
+	test("find_roots oversized output uses unscoped provenance and invalid-PID protection revokes globally", async () => {
+		const { fake } = await setupApp();
+		const observed = await fake.observe();
+		const largeFind = Array.from({ length: 12 }, (_, i) =>
+			desktopRoot({ pid: 30_000 + i, appName: `App${i}`, title: "x".repeat(5000) }),
+		);
+		fake.listRootsHook = async (query) => (query.pid ? undefined : largeFind);
+		const listed = await fake.call(fake.bridge.executeFind, {});
+		const findPageRef = extractOutputRef(fake.text(listed));
+		assert.ok(readStoredOutput(findPageRef, 0));
+		assert.ok(fake.bridge.testing.savedState(observed.stateId));
+		// Invalid PID protection records `"global"` and revokes every desktop state and unscoped @o page.
+		revocation.recordProtection(desktopScopeKey({ pid: 0 }));
+		assert.equal(fake.bridge.testing.savedState(observed.stateId), undefined);
+		assert.equal(readStoredOutput(findPageRef, 0), undefined);
+		const fresh = await fake.observe();
+		assert.ok(fake.bridge.testing.savedState(fresh.stateId));
 	});
 });

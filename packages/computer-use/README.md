@@ -354,7 +354,7 @@ revocation core (`src/revocation.ts`) at a single synchronous delivery boundary 
   (including copies outside the expanded subtree). A protected scoped reply that is rejected as
   stale or aborted still revokes unsafe peer states and derived `@o` pages first.
 - Success results, errors (including `boundToolError` overflow pages), `@o` reads/stores,
-  `SavedStates` writes, and `outline-store` commits all pass through the final delivery check.
+  desktop `SavedStates` writes, and `outline-store` commits all pass through the final delivery check.
   Missing, malformed, future, or revoked provenance fails closed. Full-capture persistence is
   deferred until the final delivery check passes, and cached queries (`search_ui` without OCR
   escalation, cached `expand_ui`, `inspect_ui`, and `read_text`) never write `SavedStates` or

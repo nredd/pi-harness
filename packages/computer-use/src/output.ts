@@ -67,8 +67,7 @@ function boundedPrefix(value: string, maxBytes: number, maxLines: number): strin
 	return new TextDecoder().decode(utf8Prefix(new TextEncoder().encode(lineBounded), maxBytes));
 }
 
-function storeOutput(value: string, provenance: DeliveryProvenance | undefined): StoredOutput {
-	const validated = revocation.assertAllowed(provenance);
+function storeOutput(value: string, provenance: DeliveryProvenance): StoredOutput {
 	const encoded = new TextEncoder().encode(value);
 	const stored = encoded.byteLength > OUTPUT_ENTRY_MAX_BYTES ? utf8Prefix(encoded, OUTPUT_ENTRY_MAX_BYTES) : encoded;
 	outputDirectory ??= mkdtempSync(path.join(os.tmpdir(), "pi-computer-use-output-"));
@@ -81,7 +80,7 @@ function storeOutput(value: string, provenance: DeliveryProvenance | undefined):
 		storedBytes: stored.byteLength,
 		totalBytes: encoded.byteLength,
 		complete: stored.byteLength === encoded.byteLength,
-		provenance: validated,
+		provenance,
 	};
 	outputs.set(entry.ref, entry);
 	outputBytes += entry.storedBytes;

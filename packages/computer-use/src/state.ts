@@ -47,8 +47,11 @@ export interface DesktopCommit {
 	resourceKey: string;
 	epoch: number;
 	provenance: DeliveryProvenance;
+	/** Provenances active before this capture replaced them; restored if the commit is discarded. */
+	previousProvenances: Array<DeliveryProvenance | undefined>;
 	saveOutline: boolean;
 	expectedLookId?: string;
+	signal?: AbortSignal;
 }
 
 /** Provenance and deferred desktop commit tracked across all awaits of one tool invocation. */
@@ -113,6 +116,7 @@ export class SavedStates {
 		this.store.clear();
 	}
 
+	/** Delete every stored record rejected by `isAllowed`. */
 	purgeRevoked(isAllowed: (provenance: DeliveryProvenance | undefined) => boolean): void {
 		this.store.purge((record) => isAllowed(record.provenance));
 	}
@@ -171,7 +175,7 @@ export class SavedStates {
 		};
 	}
 
-	saveDesktop(state: OperationState, resourceKey: string, epoch: number, provenance?: DeliveryProvenance): void {
+	saveDesktop(state: OperationState, resourceKey: string, epoch: number, provenance: DeliveryProvenance): void {
 		if (!state.currentTarget || !state.currentCapture || !state.currentLook || !state.currentOutline) return;
 		this.store.set({
 			stateId: state.currentCapture.stateId,

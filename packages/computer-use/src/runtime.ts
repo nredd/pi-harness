@@ -48,6 +48,7 @@ export class StateStore<T> {
 		this.records.clear();
 	}
 
+	/** Remove every stored record for which `keep` returns `false`. */
 	purge(keep: (record: StoredState<T>) => boolean): void {
 		for (const [stateId, record] of this.records) {
 			if (!keep(record)) this.records.delete(stateId);
@@ -103,9 +104,11 @@ export class ResourceScheduler {
 		resourceKey: string,
 		baseEpoch: number,
 		work: (nextEpoch: number) => Promise<T>,
+		admit?: () => void,
 	): Promise<{ value: T; epoch: number }> {
 		return await this.enqueue(resourceKey, async (record) => {
 			if (record.epoch !== baseEpoch) throw new StaleResourceStateError(resourceKey, baseEpoch, record.epoch);
+			admit?.();
 			const nextEpoch = record.epoch + 1;
 			// Invalidate the base state before dispatch. If native execution becomes
 			// uncertain or throws after a partial effect, later writes still fail safe.

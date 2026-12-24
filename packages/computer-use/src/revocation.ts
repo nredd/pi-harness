@@ -54,8 +54,13 @@ export class StateRevokedError extends Error {
 export const PROTECTED_GRAFT_REFUSED_MESSAGE =
 	"Scoped expansion encountered protected content; unsafe older states and derived output pages were revoked. Call observe_ui for a fresh look.";
 
-const DESKTOP_SCOPE_RE = /^desktop-pid:[1-9]\d*$/;
+const DESKTOP_SCOPE_RE = /^desktop-pid:([1-9]\d*)$/;
 const WITHHELD_VISUAL_REASONS = new Set(["protected_ax_identity_changed", "protected_ax_unconfirmed"]);
+
+function isDesktopScopeKey(scopeKey: string): boolean {
+	const match = DESKTOP_SCOPE_RE.exec(scopeKey);
+	return match !== null && Number.isSafeInteger(Number(match[1]));
+}
 
 /**
  * Derive the conservative desktop revocation scope from a target's PID alone.
@@ -102,7 +107,7 @@ export function deriveOutputProvenance(
 }
 
 function validScopeForKind(kind: DeliveryProvenance["kind"], scopeKey: string): boolean {
-	if (kind === "desktop") return scopeKey === "global" || DESKTOP_SCOPE_RE.test(scopeKey);
+	if (kind === "desktop") return scopeKey === "global" || isDesktopScopeKey(scopeKey);
 	if (kind === "browser") return scopeKey.startsWith("cdp:") && scopeKey.length > 4;
 	if (kind === "unscoped") return scopeKey === "global";
 	return false;
@@ -133,7 +138,7 @@ export class RevocationRegistry {
 	recordProtection(scopeKey: RevocationScopeKey): number {
 		const next = ++this.nextGeneration;
 		this.revokedBefore.set(scopeKey, next);
-		if (scopeKey === "global" || DESKTOP_SCOPE_RE.test(scopeKey)) {
+		if (scopeKey === "global" || isDesktopScopeKey(scopeKey)) {
 			this.maxDesktopRevoked = next;
 		}
 		for (const listener of this.listeners) listener();
@@ -158,8 +163,17 @@ export class RevocationRegistry {
 			: { kind: "desktop", scopeKey, generation, stateId };
 	}
 
+	/** Build desktop provenance stamped with the current watermark for `target`. */
+	currentDesktopProvenance(target: { pid?: number } | undefined, stateId?: string): DeliveryProvenance {
+		const scopeKey = desktopScopeKey(target);
+		return this.desktopProvenance(scopeKey, this.watermarkFor("desktop", scopeKey), stateId);
+	}
+
 	/** Build browser provenance bound to `resourceKey` (`cdp:<targetId>`) at its current watermark. */
 	browserProvenance(resourceKey: string, stateId?: string): DeliveryProvenance {
+		if (!validScopeForKind("browser", resourceKey)) {
+			throw new TypeError(`Invalid browser revocation scope key: '${resourceKey}'.`);
+		}
 		const scopeKey = resourceKey as RevocationScopeKey;
 		const generation = this.watermarkFor("browser", scopeKey);
 		return stateId === undefined
@@ -173,7 +187,7 @@ export class RevocationRegistry {
 	}
 
 	/** Return `true` only when `provenance` is well-formed, not in the future, and at or above its watermark. */
-	isAllowed(provenance: DeliveryProvenance | undefined): boolean {
+	isAllowed(provenance: DeliveryProvenance | undefined): provenance is DeliveryProvenance {
 		if (!provenance || typeof provenance !== "object") return false;
 		if (typeof provenance.scopeKey !== "string" || !validScopeForKind(provenance.kind, provenance.scopeKey)) {
 			return false;
@@ -191,7 +205,7 @@ export class RevocationRegistry {
 	/** Throw `StateRevokedError` unless `provenance` is valid and unrevoked. */
 	assertAllowed(provenance: DeliveryProvenance | undefined): DeliveryProvenance {
 		if (!this.isAllowed(provenance)) throw new StateRevokedError();
-		return provenance!;
+		return provenance;
 	}
 
 	/** Throw `StateRevokedError` unless every entry is allowed and combines to one valid output provenance. */
