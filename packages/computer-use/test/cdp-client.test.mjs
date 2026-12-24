@@ -1022,7 +1022,7 @@ describe("snapshots", () => {
 		const fake = await fakeBrowser({ id: "fake", title: "Form", url: "https://example.test/form" });
 		script(fake, "Hello page", [
 			ax("1", "RootWebArea", "Form", { childIds: ["2", "3", "4", "5", "9"], backendDOMNodeId: 1 }),
-			ax("2", "button", "Save", { parentId: "1", backendDOMNodeId: 11.9 }),
+			ax("2", "button", "Save", { parentId: "1", backendDOMNodeId: 11 }),
 			ax("3", "textbox", "Email", {
 				parentId: "1",
 				backendDOMNodeId: 12,
@@ -1553,5 +1553,44 @@ describe("snapshots", () => {
 		assert.equal(snapshot.text, "Normal visible page");
 		assert.equal(snapshot.targets[0].value, "bob");
 		assert.equal(snapshot.targets[0].isPassword, undefined);
+	});
+
+	test("rejects non-positive and non-integer AX backendDOMNodeId values and fails closed on sensitive pages", async () => {
+		const fake = await fakeBrowser();
+		script(fake, "Clean page", [
+			ax("1", "RootWebArea", "Clean", { childIds: ["2", "3", "4", "5", "6"], backendDOMNodeId: 1 }),
+			ax("2", "button", "Frac", { parentId: "1", backendDOMNodeId: 11.9 }),
+			ax("3", "button", "Zero", { parentId: "1", backendDOMNodeId: 0 }),
+			ax("4", "button", "Neg", { parentId: "1", backendDOMNodeId: -5 }),
+			ax("5", "button", "Unsafe", { parentId: "1", backendDOMNodeId: Number.MAX_SAFE_INTEGER + 1 }),
+			ax("6", "button", "Str", { parentId: "1", backendDOMNodeId: "11" }),
+		]);
+		const clean = await cdpSnapshotForContext("browser:fake");
+		assert(clean);
+		assert.deepEqual(clean.targets, []);
+		assert.equal(clean.protected, undefined);
+
+		script(
+			fake,
+			"Sensitive body",
+			[
+				ax("1", "RootWebArea", "Login", { childIds: ["2", "3"] }),
+				ax("2", "textbox", "Username", { parentId: "1", backendDOMNodeId: 10, value: { value: "alice" } }),
+				ax("3", "textbox", "Secret", { parentId: "1", backendDOMNodeId: 12.9, value: { value: "s3cr3t-frac" } }),
+			],
+			{
+				nodeType: 9,
+				children: [{ nodeType: 1, localName: "input", backendNodeId: 12, attributes: ["type", "password"] }],
+			},
+		);
+		const sensitive = await cdpSnapshotForContext("browser:fake");
+		assert(sensitive);
+		assert.equal(sensitive.protected, true);
+		assert.equal(sensitive.text, "[protected]");
+		assert.equal(JSON.stringify(sensitive.outline).includes("s3cr3t-frac"), false);
+		assert.equal(
+			sensitive.targets.some((target) => target.backendNodeId === 12 || target.value === "s3cr3t-frac"),
+			false,
+		);
 	});
 });

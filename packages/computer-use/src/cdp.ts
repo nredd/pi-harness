@@ -771,7 +771,13 @@ function collectSensitiveDomInputs(root: object): SensitiveDomScan {
 function axNodeIsSensitive(node: Record<string, unknown>, sensitiveBackendNodeIds: Set<number>): boolean {
 	if (node.isPassword === true) return true;
 	const backendNodeId = positiveSafeInt(node.backendDOMNodeId);
-	if (backendNodeId !== undefined && sensitiveBackendNodeIds.has(backendNodeId)) return true;
+	if (
+		sensitiveBackendNodeIds.size > 0 &&
+		((backendNodeId !== undefined && sensitiveBackendNodeIds.has(backendNodeId)) ||
+			(node.backendDOMNodeId !== undefined && backendNodeId === undefined))
+	) {
+		return true;
+	}
 	if (SENSITIVE_AX_ROLES.has(axString(node.role).toLowerCase())) return true;
 	if (axString(node.subrole).toLowerCase() === "axsecuretextfield") return true;
 	if (node.properties === undefined) return false;
@@ -873,7 +879,7 @@ function cdpSnapshotOutline(
 		const effectiveDescription = nodeProtected ? "" : description;
 		const effectiveValue = nodeProtected ? "" : axString(raw?.value);
 		const actions = browserActionsForAxRole(role);
-		const backendNodeId = Number.isFinite(raw?.backendDOMNodeId) ? Math.trunc(raw.backendDOMNodeId) : undefined;
+		const backendNodeId = positiveSafeInt(raw?.backendDOMNodeId);
 		const wireRef = `cdp:${nodeId}`;
 		if (actions.length > 0 && effectiveName && (!actions.includes("click") || backendNodeId)) {
 			targets.push({
