@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createBashToolDefinition, type ExtensionAPI, type ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { createHarness } from "@nredd/pi-test-lib/harness";
-import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { beforeEach, onTestFinished, test } from "vitest";
 import { createDefaultConfig, type DisplayMode, setConfig } from "../src/config.ts";
 import { resetGrouping } from "../src/grouping.ts";
@@ -107,8 +107,7 @@ test("a block row unwraps to the exact renderers it wrapped", () => {
 });
 
 test("a session with compact-tools unwraps to what Pi would have drawn", async () => {
-	const { dir: cwd, remove } = makeOwnedTempDir("compact-tools-transcript-");
-	onTestFinished(remove);
+	const cwd = makeTestTempDir("compact-tools-transcript-", onTestFinished);
 	let pi: ExtensionAPI | undefined;
 	const harness = await createHarness({
 		cwd,
@@ -162,10 +161,8 @@ test("only a complete v1 rows query is accepted", () => {
 });
 
 test("the runtime builder inlines the export and the bundled copy shares the mark", async () => {
-	const owned = makeOwnedTempDir("compact-tools-bundle-");
-	onTestFinished(owned.remove);
-	// The builder compares real paths, and macOS puts its temp directory behind a symlink.
-	const dir = realpathSync(owned.dir);
+	// The builder needs a real package root, and macOS puts its temp directory behind a symlink.
+	const dir = realpathSync(makeTestTempDir("compact-tools-bundle-", onTestFinished));
 	const scope = join(dir, "node_modules", "@nredd");
 	mkdirSync(scope, { recursive: true });
 	mkdirSync(join(dir, "src"));
