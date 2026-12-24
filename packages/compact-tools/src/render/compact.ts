@@ -44,7 +44,7 @@ function isFailed(context: ToolRenderContext, state: RowState): boolean {
 	return context.isError || state.isError;
 }
 
-/** The tint of an expanded card, an export snapshot and a `preview` or `diff` row. */
+/** The tint of an expanded card, an export snapshot and a `preview` or `diff` row that did not fail. */
 function backgroundToken(context: ToolRenderContext, state: RowState): ThemeBg {
 	// The shared state is authoritative: a paint closure may still hold the context
 	// of an earlier frame, and a streaming result must not look finished.
@@ -65,6 +65,20 @@ function quietTone(
 	if (policy.density !== "compact" || isFailed(context, state)) return undefined;
 	if (isSettled(state)) return "done";
 	return !state.hasResult && isHistoricalCall(context.toolCallId) ? "idle" : "live";
+}
+
+/**
+ * The paint of a collapsed transcript row. A failed row and a `compact` one are on the page,
+ * so only a `preview` or `diff` row that did not fail has a block.
+ */
+function collapsedPaint(
+	theme: Theme,
+	context: ToolRenderContext,
+	state: RowState,
+	policy: ReturnType<typeof resolvePolicy>,
+): (text: string) => string {
+	return (text) =>
+		isFailed(context, state) || policy.density === "compact" ? text : theme.bg(backgroundToken(context, state), text);
 }
 
 function innerContext(
@@ -164,8 +178,8 @@ function collapsedRowLines(
 	quiet: ActivityTone | undefined,
 ): string[] {
 	if (quiet) return [activityLine(width, (available) => renderActivityTitle(theme, summary, available, quiet))];
-	// A compact failure keeps its own title and preview, at the indent of the quiet rows around it.
-	const indent = isError && policy.density === "compact" ? rowIndent(width) : "";
+	// A failure keeps its own title and preview, at the indent of the quiet rows around it.
+	const indent = isError ? rowIndent(width) : "";
 	return [
 		indent + renderTitleLine(theme, summary, width - indent.length, false, isError, width),
 		...previewRows(theme, summary, width, policy, isError, `${indent}  `),
@@ -281,8 +295,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 							const failed = isFailed(context, state);
 							return collapsedRowLines(theme, summarize(width), width, currentPolicy, failed, quiet);
 						}),
-					// A collapsed compact row is on the page, quiet or failed.
-					(text) => (currentPolicy.density === "compact" ? text : paint(text)),
+					collapsedPaint(theme, context, state, currentPolicy),
 					context.outputPad,
 				);
 			});
@@ -346,7 +359,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 				}
 
 				const currentPolicy = policy();
-				const paint = (text: string) => theme.bg(backgroundToken(context, state), text);
+				const collapsed = collapsedPaint(theme, context, state, currentPolicy);
 				// Interactive TUI repaints renderCall with the result and returns [] here;
 				// non-repainting snapshots like /export render the compact collapsed row once.
 				return new CompactLines(
@@ -374,7 +387,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 									);
 						}),
 					// An export snapshot keeps its block: the page has no transcript rhythm to match.
-					(text) => (!state.exportSnapshot && currentPolicy.density === "compact" ? text : paint(text)),
+					(text) => (state.exportSnapshot ? theme.bg(backgroundToken(context, state), text) : collapsed(text)),
 					context.outputPad,
 				);
 			});

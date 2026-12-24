@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
 	type AgentToolResult,
 	createBashToolDefinition,
@@ -23,8 +25,9 @@ import {
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
+import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { paintRows } from "@nredd/pi-test-lib/terminal";
-import { beforeEach, test } from "vitest";
+import { beforeEach, test, vi } from "vitest";
 import { createDefaultConfig, presetConfig, setConfig } from "../src/config.ts";
 import { activeGroup, memberOf, resetGrouping } from "../src/grouping.ts";
 import extension from "../src/index.ts";
@@ -1258,6 +1261,79 @@ test("the indent of a failed row does not cost it its stats", () => {
 		resetGrouping();
 		const rows = renderWith("bash", { command: "false" }, output, { definition: bash, error: true, width });
 		assert.match(stripTerminalSequences(rows[1] ?? ""), /^ {3}✗ bash false · exit 1/, `${width}`);
+	}
+});
+
+test("a collapsed failed edit or preview row has no background either, whatever its density", async () => {
+	const output = { content: [{ type: "text", text: "Could not find the exact text in a.ts." }], details: {} };
+	const args = { path: "a.ts", edits: [{ oldText: "a", newText: "b" }] };
+	const preview = createDefaultConfig();
+	preview.tools.read = { mode: "preview" };
+	for (const theme of ["dark", "light"] as const) {
+		initTheme(theme, false);
+		for (const width of [40, 80, 140]) {
+			for (const [name, config, definition] of [
+				["edit", createDefaultConfig(), createEditToolDefinition(cwd)],
+				["read", preview, createReadToolDefinition(cwd)],
+			] as const) {
+				setConfig(config);
+				resetGrouping();
+				const options = { definition: resolveTool(name, () => definition), error: true, width };
+				const rows = renderWith(name, args, output, options).slice(1);
+				const label = `${name} ${theme} ${width}`;
+				assert.equal(rows.length, 2, label);
+				assert.match(stripTerminalSequences(rows[0] ?? ""), new RegExp(`^ {3}✗ ${name} a\\.ts`), label);
+				assert.match(stripTerminalSequences(rows[1] ?? ""), /^ {5}✗ Could not find/, label);
+				for (const cells of await backgrounds(rows, width)) {
+					assert.deepEqual(
+						cells,
+						cells.map(() => undefined),
+						label,
+					);
+				}
+			}
+		}
+	}
+	initTheme("dark", false);
+});
+
+test("an edit that fails after showing its pending diff leaves neither the block nor the diff", async () => {
+	const scratch = makeOwnedTempDir("compact-edit-");
+	try {
+		const path = join(scratch.dir, "a.ts");
+		writeFileSync(path, "const alpha = 1;\n");
+		const edit = resolveTool("edit", () => createEditToolDefinition(scratch.dir));
+		const args = { path, edits: [{ oldText: "alpha = 1", newText: "beta = 2" }] };
+		const component = createComponent("edit", args, undefined, { definition: edit, argsComplete: true });
+		const rows = () => component.render(140);
+		await vi.waitFor(() => assert.match(plain(rows()).join("\n"), /\+1 const beta = 2;/));
+		const pending = await backgrounds(rows().slice(1), 140);
+		assert.ok(pending.every((cells) => cells.every((cell) => cell !== undefined)));
+
+		component.markExecutionStarted();
+		component.updateResult(
+			{ content: [{ type: "text", text: "EACCES: permission denied" }], details: undefined, isError: true },
+			false,
+		);
+		// The very next frame, and the one after the preview's own repaint has had its turn.
+		for (const frame of ["first", "settled"]) {
+			const failed = rows().slice(1);
+			assert.deepEqual(
+				failed.map((row) => stripTerminalSequences(row).trimEnd().replace(path, "a.ts")),
+				["   ✗ edit a.ts", "     ✗ EACCES: permission denied"],
+				frame,
+			);
+			for (const cells of await backgrounds(failed, 140)) {
+				assert.deepEqual(
+					cells,
+					cells.map(() => undefined),
+					frame,
+				);
+			}
+			await tick();
+		}
+	} finally {
+		scratch.remove();
 	}
 });
 

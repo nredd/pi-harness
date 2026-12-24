@@ -45,6 +45,7 @@ interface Stage {
 }
 
 interface Scene {
+	columns?: number;
 	settings?: Record<string, unknown>;
 	/** Continue a saved session, as a resume does. */
 	sessionManager?: SessionManager;
@@ -71,7 +72,7 @@ async function open(scene: Scene = {}): Promise<Stage> {
 	const stage = { shell: deferred<void>() } as Stage;
 	stage.host = await createInteractiveHarness({
 		cwd,
-		columns: 100,
+		columns: scene.columns ?? 100,
 		rows: 50,
 		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls", "Agent", "plan_mode_question"],
 		settings: { hideThinkingBlock: true, terminal: { showImages: false }, ...scene.settings },
@@ -656,6 +657,34 @@ it("joins diff edit rows with surrounding compact activity", async () => {
 	expect(visible(host)).toEqual([" go", "   ● Read 2 files (a.txt, +1) · Edited a.txt"]);
 	await expectSameAfterReload(host);
 });
+
+it.each(["dark", "light"].flatMap((theme) => [40, 80, 140].map((columns) => ({ theme, columns }))))(
+	"paints a failed edit without a background at $columns columns in the $theme theme, live and after reload",
+	async ({ theme, columns }) => {
+		const { host } = await open({ columns, settings: { theme } });
+		host.harness.setResponses([
+			calls(call("edit", { path: "a.txt", edits: [{ oldText: "absent", newText: "gamma" }] })),
+			silent(),
+		]);
+		await host.submit("go");
+		/** The title and error rows of the failed call, checked for their column and painted cells. */
+		const failedRows = () => {
+			const rows = host.viewport();
+			const at = rows.findIndex((row) => row.includes("✗ edit a.txt"));
+			expect(rows[at]).toMatch(/^ {3}✗ edit a\.txt/);
+			expect(rows[at + 1]).toMatch(/^ {5}✗ /);
+			return [at, at + 1].map((index) => ({ text: rows[index], cells: host.terminal.getStyledLine(index) }));
+		};
+		const live = failedRows();
+		expect(new Set(live.flatMap((row) => row.cells.map((cell) => cell.background)))).toEqual(new Set([undefined]));
+		// Not the `reload` helper: its status line wraps at 40 columns.
+		host.input("/reload");
+		host.input("\r");
+		await host.settle();
+		expect(host.viewport().join("")).toContain("Reloaded");
+		expect(failedRows()).toEqual(live);
+	},
+);
 
 it("opens a failed row into its tinted card by a click on any of its columns, and closes it again", async () => {
 	const { host } = await open();
