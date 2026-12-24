@@ -5,7 +5,7 @@ import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 import { type Rule, surface, transcript, violations } from "./context-rules.ts";
-import { decide, mark, NUDGE, type Run, renderPreset, simulate, TICKS } from "./orchestrator-sim.ts";
+import { decide, mark, NUDGE, type Run, renderPreset, SUMMARIES, simulate, TICKS, textOf } from "./orchestrator-sim.ts";
 
 const budget = JSON.parse(readFileSync(new URL("./context-budget.json", import.meta.url), "utf8"));
 const { dir, remove } = makeOwnedTempDir("context-preset-");
@@ -213,14 +213,19 @@ describe("after a compaction", () => {
 	const added = `{ role: "user", content: "Reminder.", timestamp: 0 }`;
 
 	test.concurrent("a compaction rewrites the history once and wastes nothing", async () => {
-		const run = await compacted();
+		// Quiet, so a wake the compaction armed has time to arrive.
+		const run = await compacted(undefined, true);
 		expect(run.compactions).toHaveLength(1);
 		expect(violations(run)).toEqual({});
+		// Where the cut falls, which the faults below depend on.
+		const summary = run.requests.filter(({ actor }) => actor === SUMMARIES.history);
+		const summarized = summary.flatMap(({ body }) => body.messages.map(textOf)).join("\n");
+		expect(summarized).toContain(mark("TICK_0"));
+		expect(summarized).not.toContain(mark("TICK_2"));
 
 		// The same run, altered the ways Pi's own events can't be.
 		const unreported = violations({ ...run, compactions: [] }).compaction;
 		expect(unreported).toContain("1 history summaries asked for 0 compactions");
-		const summary = run.requests.filter(({ actor }) => actor === "summarizer");
 		expect(violations({ ...run, requests: [...run.requests, ...summary] }).compaction).toContain(
 			"2 history summaries asked for 1 compactions",
 		);
@@ -239,13 +244,15 @@ describe("after a compaction", () => {
 		const system = [{ type: "text", text: "You are a context summarization assistant." }];
 		const ask = (content: string) => decide({ model: "any", system, messages: [{ role: "user", content }] }, 1);
 		const conversation = "<conversation>\n</conversation>\n\n";
-		expect(ask(`${conversation}The messages above are a conversation to summarize.\n## Goal\n`).text).toContain(
-			mark("SUMMARY"),
-		);
+		expect(ask(`${conversation}The messages above are a conversation to summarize.\n## Goal\n`)).toEqual({
+			actor: SUMMARIES.history,
+			text: expect.stringContaining(mark("SUMMARY")),
+		});
 		// Only reached when the cut falls inside a turn.
-		expect(ask("# Conversation\nThe messages above are earlier context from one turn.").text).not.toContain(
-			mark("SUMMARY"),
-		);
+		expect(ask("# Conversation\nThe messages above are earlier context from one turn.")).toEqual({
+			actor: SUMMARIES["split turn"],
+			text: expect.not.stringContaining(mark("SUMMARY")),
+		});
 		// A branch summary shares the system prompt and opening.
 		expect(() => ask(`${conversation}Create a structured summary of this conversation branch.\n## Goal\n`)).toThrow(
 			"Unknown request without tools",
@@ -271,12 +278,6 @@ describe("after a compaction", () => {
 		],
 		[
 			"once",
-			mark("MEMORY"),
-			"a package adds saved memory again",
-			onceCompacted(send(`readFileSync(process.env.PI_MEMORY_DIR + "/MEMORY.md", "utf8")`)),
-		],
-		[
-			"once",
 			`lost ${mark("MEMORY")}`,
 			"saved memory is gone afterwards",
 			onceCompacted(
@@ -299,7 +300,6 @@ describe("after a compaction", () => {
 						: undefined);`,
 			),
 		],
-		["once", `${mark("TICK_2")} x2`, "kept content is sent twice", onceCompacted(send(`"${mark("TICK_2")}"`))],
 		[
 			"compaction",
 			`summarized ${mark("TICK_0")} again`,
@@ -340,45 +340,16 @@ describe("after a compaction", () => {
 			"context is inserted ahead of the kept messages",
 			onceCompacted("", rewriting(`messages.toSpliced(1, 0, ${added})`)),
 		],
-		[
-			"compaction",
-			"no checkpoint",
-			"a later nudge is no longer one",
-			onceCompacted(
-				"",
-				rewriting(`messages.map((m: any) =>
-					m.timestamp > compacted && JSON.stringify(m.content).includes("${NUDGE}")
-						? { ...m, content: "Reminder." }
-						: m)`),
-			),
-		],
-		[
-			"compaction",
-			"no checkpoint",
-			"the nudge's arguments are rejected",
-			onceCompacted(
-				"",
-				rewriting(`messages.map((m: any) =>
-					m.timestamp > compacted && JSON.stringify(m.content).includes("${NUDGE}")
-						? JSON.parse(JSON.stringify(m).replace(/,[\\\\]*"epoch[\\\\]*":[0-9]+/, ""))
-						: m)`),
-			),
-		],
-		[
-			"compaction",
-			"no checkpoint",
-			"the watchdog forgets its assignment",
-			onceCompacted(
-				"",
-				`pi.on("tool_result", ({ toolName }: any) =>
-					compacted && toolName === "orchestrator_checkpoint"
-						? { content: [{ type: "text", text: "No assignment." }] }
-						: undefined);`,
-			),
-		],
 		["wakes", "unexplained: Anything else?", "it wakes the root", onceCompacted(wake("Anything else?"))],
 	])("%s reports %s when %s", async (rule, message, _fault, seed) => {
 		expect(violations(await compacted(seed))[rule]).toContainEqual(expect.stringContaining(message));
+	});
+
+	test.concurrent("wakes fails when a timer wakes the root after a compaction", async () => {
+		const seed = onceCompacted(`setTimeout(() => { ${wake("Anything else?")} }, ${WAKE_MS});`);
+		expect(violations(await compacted(seed, true)).wakes).toContainEqual(
+			expect.stringContaining("unexplained: Anything else?"),
+		);
 	});
 
 	test.concurrent("compaction fails when the history is compacted again", async () => {

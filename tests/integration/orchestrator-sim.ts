@@ -23,6 +23,8 @@ const QUIET_MS = WAKE_MS + 2_000;
 export const TICKS = 3;
 /** How stock Pi's summarization system prompt starts. Pi doesn't export it. */
 const SUMMARIZER = "You are a context summarization assistant.";
+/** The actors that answer a compaction's requests: the history's summary, and a cut turn's. */
+export const SUMMARIES = { history: "history-summarizer", "split turn": "turn-summarizer" };
 /** How a session-kit watchdog message starts. */
 export const NUDGE = "Orchestrator watchdog:";
 
@@ -32,7 +34,6 @@ interface Block {
 	name?: string;
 	input?: Record<string, unknown>;
 	content?: string | Block[];
-	is_error?: boolean;
 }
 /** One entry of the request history. Anthropic sends tool results as `user` messages. */
 export interface Message {
@@ -53,7 +54,7 @@ export interface ModelRequest {
 export interface Run {
 	root: string;
 	workers: number;
-	/** Every model request in arrival order, attributed to `root`, `worker-<n>` or `summarizer`. */
+	/** Every model request in arrival order, attributed to `root`, `worker-<n>` or one of `SUMMARIES`. */
 	requests: { actor: string; body: ModelRequest }[];
 	/** Types of the custom entries the root session recorded, which the model may never see. */
 	entries: string[];
@@ -125,7 +126,9 @@ export function decide({ messages, tools = [], system = [] }: ModelRequest, work
 			(history || turn);
 		if (!known) throw new Error(`Unknown request without tools: ${all.slice(0, 300)}`);
 		// Pi joins the two into one summary, so only one of them may carry the mark.
-		return { actor: "summarizer", text: history ? `${mark("SUMMARY")} Synthetic summary.` : "Synthetic turn." };
+		return history
+			? { actor: SUMMARIES.history, text: `${mark("SUMMARY")} Synthetic summary.` }
+			: { actor: SUMMARIES["split turn"], text: "Synthetic turn." };
 	}
 	const last = messages.map((m) => m.role).lastIndexOf("assistant");
 	const latest = messages

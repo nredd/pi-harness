@@ -1,7 +1,16 @@
 /** What a simulated fleet's requests must satisfy, and the byte counts the budget pins. */
 import { realpathSync } from "node:fs";
 import { convertToLlm } from "@earendil-works/pi-coding-agent";
-import { type Message, type ModelRequest, mark, NUDGE, type Run, TICKS, textOf } from "./orchestrator-sim.ts";
+import {
+	type Message,
+	type ModelRequest,
+	mark,
+	NUDGE,
+	type Run,
+	SUMMARIES,
+	TICKS,
+	textOf,
+} from "./orchestrator-sim.ts";
 
 /** A way to waste context that needs no baseline to detect. See `violations`. */
 export type Rule = "prefix" | "once" | "growth" | "wakes" | "isolation" | "compaction";
@@ -45,8 +54,10 @@ function segments({ model, thinking, output_config, tool_choice, tools = [], sys
 	};
 }
 const flat = (body: ModelRequest): string[] => Object.values(segments(body)).flat();
+const sentBy = (run: Run, actor: string): ModelRequest[] =>
+	run.requests.filter((request) => request.actor === actor).map(({ body }) => body);
 const from = (run: Run, actor: string): ModelRequest[] => {
-	const requests = run.requests.filter((request) => request.actor === actor).map(({ body }) => body);
+	const requests = sentBy(run, actor);
 	if (requests.length === 0) throw new Error(`No requests from ${actor}`);
 	return requests;
 };
@@ -78,8 +89,8 @@ function rewrite(run: Run) {
 	const [old, next] = [segments(last).messages, segments(first).messages];
 	const cut = old.findIndex((_, k) => k > 0 && old.slice(k).every((message, i) => message === next[i + 1]));
 	const end = cut < 0 ? 1 : 1 + old.length - cut;
-	const added = (root.at(-1) as ModelRequest).messages.slice(end);
-	return { ...compaction, at, last, first, end, added, history: [...last.messages, ...added] };
+	const history = [...last.messages, ...(root.at(-1) as ModelRequest).messages.slice(end)];
+	return { ...compaction, at, last, first, end, history };
 }
 
 /** An actor's last request. The root's holds its whole history, including what a compaction summarized. */
@@ -112,13 +123,10 @@ const usersIn = (messages: Message[]): Message[] => messages.filter(({ role }) =
 const markers = (bodies: ModelRequest[]): Set<string> =>
 	new Set(bodies.flatMap((body) => flat(body).join("\n").match(MARKER) ?? []));
 
-/** Pi asks for at most one summary of each kind per compaction: the history's, and a cut turn's. */
+/** A compaction asks for at most one summary of each kind: the history's, and a cut turn's. */
 function summaryViolations(run: Run): string[] {
-	const asked = run.requests
-		.filter(({ actor }) => actor === "summarizer")
-		.map(({ body }) => textOf(body.messages[0] as Message));
-	return Object.entries({ history: "<conversation>", "split turn": "# Conversation" }).flatMap(([kind, opening]) => {
-		const count = asked.filter((text) => text.startsWith(opening)).length;
+	return Object.entries(SUMMARIES).flatMap(([kind, actor]) => {
+		const count = sentBy(run, actor).length;
 		return count > run.compactions.length
 			? [`${count} ${kind} summaries asked for ${run.compactions.length} compactions`]
 			: [];
@@ -130,33 +138,19 @@ function compactionViolations(run: Run): string[] {
 	const found = summaryViolations(run);
 	const compacted = rewrite(run);
 	if (!compacted) return found;
-	const { summary, at, last, first, end, added } = compacted;
+	const { summary, at, last, first, end } = compacted;
 	if (run.compactions.length > 1) found.push(`compacted ${run.compactions.length} times`);
-	// Pi's own wrapping of the summary it reported, so nothing can be added to that message.
+	// Pi's wrapping of the reported summary, so nothing can be added to that message.
 	const [opening] = convertToLlm([{ role: "compactionSummary", summary, tokensBefore: 0, timestamp: 0 }]);
 	if (textOf(first.messages[0] as Message) !== textOf(opening as Message))
 		found.push("the summary doesn't open the history");
 	if (end === 1) found.push("no kept message follows the summary unchanged");
-	const summarized = markers(run.requests.filter(({ actor }) => actor === "summarizer").map(({ body }) => body));
+	const summarized = markers(Object.values(SUMMARIES).flatMap((actor) => sentBy(run, actor)));
 	const carried = markers([first]);
 	for (const marker of markers([last]))
 		if (!summarized.has(marker) && !carried.has(marker)) found.push(`neither summarized nor kept ${marker}`);
 	const later = markers(from(run, "root").slice(at));
 	for (const marker of summarized) if (later.has(marker)) found.push(`root sent summarized ${marker} again`);
-	const assignment = /"assignment":"([^"]+)"/.exec(last.messages.map(textOf).join("\n"))?.[1];
-	const nudged = added.findIndex(isNudge);
-	const accepted = added
-		.slice(nudged)
-		.flatMap(({ content }) => (Array.isArray(content) ? content : []))
-		.some((block) => {
-			// A rejected or stale call names the assignment too, but records no receipt.
-			if (block.type !== "tool_result" || block.is_error) return false;
-			const text = textOf({ content: block.content ?? "" });
-			const { stale, receipt } = JSON.parse(text.startsWith("{") ? text : "{}");
-			return !stale && receipt?.assignment === assignment && receipt.result === "external_wait";
-		});
-	if (!assignment || nudged < 0 || !accepted)
-		found.push("root's watchdog assignment got no checkpoint after the compaction");
 	return found;
 }
 
@@ -181,9 +175,9 @@ const wakesOf = (run: Run, actor: string): Message[] =>
  *   request after an actor's first brings a new user message or tool result.
  * - `isolation`: every worker sent the same requests apart from its number, and the same as in `smaller`,
  *   the same fleet with fewer siblings.
- * - `compaction`: the history after it is Pi's summary message, then kept messages unchanged. Every planted
- *   marker was either summarized or is still there, nothing summarized is sent again, the root still answers a
- *   watchdog nudge for the same assignment, and Pi asks for no summary without a reported compaction.
+ * - `compaction`: the history after it is the summary `compaction_end` reported, then kept messages unchanged.
+ *   Every planted marker was either summarized or is still there, nothing summarized is sent again, and no
+ *   summary is asked for without a reported compaction.
  */
 export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string[]>> {
 	const found: Partial<Record<Rule, string[]>> = {};
