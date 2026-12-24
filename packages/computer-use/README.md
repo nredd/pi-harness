@@ -390,10 +390,62 @@ revocation core (`src/revocation.ts`) at a single synchronous delivery boundary 
   `reconstructStateFromBranch`), so pre-revocation branch history cannot be restored after a
   same-process revocation on the same scope.
 
-Scope limits (tracked separately from `#1921` and `#1925`): this guarantee is **in-process only**.
-It does not provide durable cross-process revocation ledgers or serialized shared-store writes
-(`#1922`), browser/CDP protection revocation and full browser/error provenance (`#1923`), or proven
-cross-look node identity narrowing (`#1924`).
+Scope limits (tracked separately from `#1921`, `#1924`, and `#1925`): this guarantee is
+**in-process only**. It does not provide durable cross-process revocation ledgers or serialized
+shared-store writes (`#1922`) or browser/CDP protection revocation and full browser/error
+provenance (`#1923`).
+
+## Cross-look node identity narrowing (`#1924`)
+
+`src/node-identity.ts` defines the shared, zero-dependency `VerifiedNodeIdentity` contract
+(`source`, `epoch`, `rootInstance`, `token`, `verified: true`). `RevocationRegistry.recordLook`
+reuses `parseVerifiedNodeIdentity`, `verifiedNodeIdentityKey`, and `verifiedRootInstanceKey`;
+`sameVerifiedNodeIdentity` and `hasVerifiedAncestorContinuity` are `#1906`-facing continuity
+helpers exposed on the same module without substituting for revocation (note that
+`hasVerifiedAncestorContinuity` rejects empty chains, unlike `ancestorKeysForNode` on
+`outline.root`):
+
+- `@e` refs, per-look `wireRef` values, titles, identifiers, descriptions, rects, transient Linux
+  `@w` handles, heuristic X11 pairing, and raw D-Bus object paths are never accepted as node
+  identity proof.
+- `RevocationRegistry.recordLook` defaults `allowNarrowing` to `false` (conservative whole-state
+  revocation). Scoped `expand_ui` grafts and overlapping externally revoked captures never narrow.
+- A full non-stale desktop look on a valid PID scope (`desktop-pid:<pid>`, never `"global"`) skips
+  revoking older states only when every protected node in the look matches an already-established
+  `VerifiedNodeIdentity` at or above the current effective scope watermark, with:
+  - complete, confirmed tree (`node.truncated` and `node.unconfirmed` are both falsy) and no
+    protected withheld visual reason (`isWithheldVisualReason`),
+  - one consistent `(source, epoch, rootInstance)` across every identified node in the look and
+    no duplicate `VerifiedNodeIdentity` keys,
+  - unchanged `role`, `subrole`, `isPassword`, positive-area `rect`, and verified ancestor identity
+    chain up to `outline.root`,
+  - no taint from an earlier classification or readable-flip conflict, and no scope disablement
+    from an earlier duplicate identity or mixed `(source, epoch, rootInstance)` look.
+- Missing, malformed, unverified, replaced, moved, reparented, grafted, ambiguous, reused, or
+  conflicting identities retain whole-state conservative revocation. Seeing a previously established
+  protected identity as readable or with a changed classification — even alongside an unchanged
+  protected node or in an otherwise clean look — taints that identity permanently for the scope and
+  revokes conservatively PID-wide. Seeing duplicate `VerifiedNodeIdentity` keys or mixed
+  `(source, epoch, rootInstance)` values in any look (clean or protected, regardless of
+  `allowNarrowing` or prior history) disables narrowing permanently for that scope and revokes
+  conservatively PID-wide. Tracking caps at `MAX_TRACKED_PROTECTED_NODES_PER_SCOPE` (4096) per
+  scope; exceeding the cap also disables narrowing for that scope.
+
+Current native bridge limits (all three remain conservative today):
+
+- **macOS (`native/macos/bridge.swift`)**: `refStore.storeElement` mints monotonic
+  `e<epoch>-<nextId>` refs without `CFEqual` deduplication and emits no `nodeIdentity` on the wire.
+  Live macOS looks therefore still trigger conservative whole-state revocation.
+- **Linux (`native/linux/bridge-rs/src/atspi.rs`, `src/state.rs`)**: emits `linux:<look_id>:@eN`
+  and `identifier: node.accessible.path` (without bus destination or reuse protection), and emits no
+  `nodeIdentity`. D-Bus object paths can be reused by toolkits, so live Linux looks remain
+  conservative.
+- **Windows (`native/windows/bridge-rs/src/main.rs`, `src/uia.rs`)**: tracks UIA `runtime_id`
+  (from `uia.rs` `runtimeId`) helper-internally inside `ElementRecord`, but emits `win:<look_id>:@eN`
+  as `ref`, `identifier` (from `automationId`, blanked when `is_secure`), `description` (from
+  `className`, blanked when `is_secure`), and `subrole` (from `className`, unblanked) with no
+  `runtimeId` or `nodeIdentity` on the wire. Live Windows looks therefore remain conservative until
+  the helper attests non-reused, window-instance-scoped `runtimeId` continuity on the wire.
 
 ## Input delivery safety contract
 

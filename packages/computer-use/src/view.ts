@@ -99,7 +99,7 @@ function changedFields(base: OutlineNode, next: OutlineNode): Partial<Omit<Seria
 	const after = comparable(next);
 	const fields: Partial<Omit<SerializedOutlineNode, "children">> = {};
 	for (const key of Object.keys(after) as Array<keyof typeof after>) {
-		if (key === "ref" || key === "wireRef") continue;
+		if (key === "ref" || key === "wireRef" || key === "nodeIdentity") continue;
 		if (JSON.stringify(before[key]) !== JSON.stringify(after[key]))
 			(fields as Record<string, unknown>)[key] = after[key];
 	}

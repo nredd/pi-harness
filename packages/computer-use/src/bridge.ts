@@ -1404,7 +1404,10 @@ async function captureCurrentTarget(
 		state.provenance,
 		desktopRootIdentity(currentPlatformBackend.name, target, look),
 	);
-	const recorded = revocation.recordLook(preLookProvenance.scopeKey, look, rootIdentity);
+	const recorded = revocation.recordLook(preLookProvenance.scopeKey, look, {
+		rootIdentity,
+		allowNarrowing: !baseRevoked,
+	});
 	if (baseRevoked) throw new StateRevokedError();
 	const outline = stabilizeRefs(
 		baseTarget && sameRootIdentity(baseTarget, target) ? baseOutline : undefined,
@@ -2732,11 +2735,16 @@ async function performExpandUi(
 					baseProvenance,
 					desktopRootIdentity(currentPlatformBackend.name, currentTarget, rawScoped),
 				);
-				const recorded = revocation.recordLook(desktopScopeKey(currentTarget), rawScoped, effectiveRootIdentity);
+				// Scoped grafts never narrow revocation (`allowNarrowing` defaults to `false`): scoped rects are
+				// in scoped pixel space and the reply cannot prove copies outside the expanded subtree are safe.
+				const recorded = revocation.recordLook(desktopScopeKey(currentTarget), rawScoped, {
+					rootIdentity: effectiveRootIdentity,
+				});
 				if (staleAfter) throw staleAfter;
 				if (recorded.protected) {
 					throw new ComputerUseError("protected_graft_refused", PROTECTED_GRAFT_REFUSED_MESSAGE);
 				}
+				if (recorded.revoked) throw new StateRevokedError();
 				if (baseProvenance?.rootIdentity && !sameRootIdentityKey(baseProvenance.rootIdentity, recorded.rootIdentity)) {
 					throw new StateRevokedError();
 				}

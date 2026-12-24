@@ -1,4 +1,5 @@
-import { isProtectedNode, type LookResponse } from "./outline.ts";
+import { parseVerifiedNodeIdentity, verifiedNodeIdentityKey, verifiedRootInstanceKey } from "./node-identity.ts";
+import { isProtectedNode, type LookResponse, type Outline, type OutlineNode, type OutlineRect } from "./outline.ts";
 import type { PlatformName } from "./platform/types.ts";
 
 /**
@@ -40,7 +41,6 @@ export interface DesktopRootTargetEvidence {
  * Extension seams:
  * - `#1922`: hydrate and advance a durable cross-process generation ledger behind `RevocationRegistry`.
  * - `#1923`: record browser/CDP revocation events under `kind: "browser"` and `cdp:<targetId>`.
- * - `#1924`: attach proven cross-look node identity evidence without weakening whole-state revocation.
  */
 export interface DeliveryProvenance {
 	/** Origin class checked against its corresponding watermark. */
@@ -55,17 +55,37 @@ export interface DeliveryProvenance {
 	readonly rootIdentity?: DesktopRootIdentity;
 }
 
+/** Options controlling how `recordLook` evaluates root-identity and node-identity narrowing. */
+export interface RecordLookOptions {
+	/** Optional proven comparable root identity for `#1925` same-PID narrowing. */
+	readonly rootIdentity?: DesktopRootIdentity;
+	/**
+	 * Allow skipping whole-state revocation only for a full, non-scoped, non-stale look where every
+	 * protected node carries verified cross-look identity matching prior protection history on this
+	 * scope with unchanged classification, ancestor identity chain, and geometry.
+	 * Defaults to `false` (always conservative).
+	 */
+	readonly allowNarrowing?: boolean;
+}
+
 /** Result returned after inspecting a live native look for protected content. */
 export interface RecordedLook {
 	/** Scope key under which the look was classified and (if protected) revoked. */
 	readonly scopeKey: RevocationScopeKey;
 	/** Generation stamped onto this look (`>=` the scope watermark immediately after recording). */
 	readonly generation: number;
-	/** Whether the look triggered conservative revocation of older unsafe states and derived pages. */
+	/** Whether the look carried protection (protected node, withheld visual, or missing outline). */
 	readonly protected: boolean;
+	/** Whether this look advanced the revocation watermark for `scopeKey`. */
+	readonly revoked: boolean;
+	/** Whether whole-state revocation was skipped because every protected node matched proven prior history. */
+	readonly narrowed: boolean;
 	/** Proven root identity applied to this look, or omitted when revocation remained PID-wide/global. */
 	readonly rootIdentity?: DesktopRootIdentity;
 }
+
+/** Maximum distinct verified protected nodes tracked per scope before falling back to conservative mode. */
+export const MAX_TRACKED_PROTECTED_NODES_PER_SCOPE = 4096;
 
 /** Error raised when retained state or output provenance is missing, invalid, or revoked. */
 export class StateRevokedError extends Error {
@@ -260,6 +280,232 @@ function validScopeForKind(kind: DeliveryProvenance["kind"], scopeKey: string): 
 	return false;
 }
 
+interface ProtectedClassification {
+	readonly role: string;
+	readonly subrole: string;
+	readonly isPassword: boolean;
+}
+
+interface EstablishedProtectedNode extends ProtectedClassification {
+	readonly ancestorKeys: readonly string[];
+	readonly rect: OutlineRect;
+	readonly establishedGeneration: number;
+}
+
+type TrackedProtectedNode =
+	| { readonly state: "established"; readonly record: EstablishedProtectedNode }
+	| { readonly state: "tainted" };
+
+interface ScopeProtectionHistory {
+	readonly nodes: Map<string, TrackedProtectedNode>;
+	disabled: boolean;
+}
+
+interface ProtectedCandidate extends ProtectedClassification {
+	readonly node: OutlineNode;
+	readonly key: string | undefined;
+}
+
+interface ProtectedSnapshot extends ProtectedClassification {
+	readonly key: string;
+	readonly ancestorKeys: readonly string[];
+	readonly rect: OutlineRect;
+}
+
+interface LookIdentityAnalysis {
+	readonly rootKey: string | undefined;
+	readonly rootConflict: boolean;
+	readonly hasIncompleteOrUnconfirmed: boolean;
+	readonly duplicateConflict: boolean;
+	readonly nonProtectedKeys: Set<string>;
+	readonly protectedNodes: ProtectedCandidate[];
+}
+
+function hasPositiveRect(rect: OutlineRect | undefined): rect is OutlineRect {
+	return (
+		rect !== undefined &&
+		Number.isFinite(rect.x) &&
+		Number.isFinite(rect.y) &&
+		Number.isFinite(rect.w) &&
+		Number.isFinite(rect.h) &&
+		rect.w > 0 &&
+		rect.h > 0
+	);
+}
+
+function sameRect(a: OutlineRect, b: OutlineRect): boolean {
+	return a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+	return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+function normalizedRole(node: OutlineNode): string {
+	return node.role.trim().toLowerCase();
+}
+
+function normalizedSubrole(node: OutlineNode): string {
+	return node.subrole.trim().toLowerCase();
+}
+
+function ancestorKeysForNode(outline: Outline, node: OutlineNode, lookRootKey: string): string[] | undefined {
+	if (node === outline.root) return [];
+	const keys: string[] = [];
+	const visited = new Set<OutlineNode>([node]);
+	let current = node.parent;
+	while (current) {
+		if (visited.has(current)) return undefined;
+		visited.add(current);
+		const identity = parseVerifiedNodeIdentity(current.nodeIdentity);
+		if (!identity || verifiedRootInstanceKey(identity) !== lookRootKey) return undefined;
+		keys.unshift(verifiedNodeIdentityKey(identity));
+		if (current === outline.root) return keys;
+		current = current.parent;
+	}
+	return undefined;
+}
+
+function analyzeLookIdentities(outline: Outline): LookIdentityAnalysis {
+	let rootKey: string | undefined;
+	let rootConflict = false;
+	let duplicateConflict = false;
+	let hasIncompleteOrUnconfirmed = false;
+	const seenKeys = new Set<string>();
+	const nonProtectedKeys = new Set<string>();
+	const protectedNodes: ProtectedCandidate[] = [];
+	for (const node of outline.nodes) {
+		if (node.truncated || node.unconfirmed) hasIncompleteOrUnconfirmed = true;
+		const identity = parseVerifiedNodeIdentity(node.nodeIdentity);
+		let key: string | undefined;
+		if (identity) {
+			key = verifiedNodeIdentityKey(identity);
+			const nodeRootKey = verifiedRootInstanceKey(identity);
+			if (rootKey === undefined) rootKey = nodeRootKey;
+			else if (rootKey !== nodeRootKey) rootConflict = true;
+			if (seenKeys.has(key)) duplicateConflict = true;
+			seenKeys.add(key);
+		}
+		if (isProtectedNode(node)) {
+			protectedNodes.push({
+				node,
+				key,
+				role: normalizedRole(node),
+				subrole: normalizedSubrole(node),
+				isPassword: node.isPassword === true,
+			});
+		} else if (key) {
+			nonProtectedKeys.add(key);
+		}
+	}
+	return {
+		rootKey,
+		rootConflict,
+		duplicateConflict,
+		hasIncompleteOrUnconfirmed,
+		nonProtectedKeys,
+		protectedNodes,
+	};
+}
+
+function sameClassification(a: ProtectedClassification, b: ProtectedClassification): boolean {
+	return a.role === b.role && a.subrole === b.subrole && a.isPassword === b.isPassword;
+}
+
+function hasBrokenUniqueness(analysis: LookIdentityAnalysis): boolean {
+	return analysis.rootConflict || analysis.duplicateConflict;
+}
+
+function taintEntry(history: ScopeProtectionHistory, key: string): boolean {
+	const entry = history.nodes.get(key);
+	if (entry?.state !== "established") return false;
+	history.nodes.set(key, { state: "tainted" });
+	return true;
+}
+
+function taintLookConflicts(history: ScopeProtectionHistory, analysis: LookIdentityAnalysis): boolean {
+	let tainted = false;
+	for (const key of analysis.nonProtectedKeys) {
+		if (taintEntry(history, key)) tainted = true;
+	}
+	for (const candidate of analysis.protectedNodes) {
+		if (!candidate.key) continue;
+		const entry = history.nodes.get(candidate.key);
+		if (entry?.state === "established" && !sameClassification(entry.record, candidate)) {
+			taintEntry(history, candidate.key);
+			tainted = true;
+		}
+	}
+	return tainted;
+}
+
+function buildEstablishableSnapshots(
+	outline: Outline,
+	history: ScopeProtectionHistory | undefined,
+	analysis: LookIdentityAnalysis,
+): ProtectedSnapshot[] | undefined {
+	if (analysis.hasIncompleteOrUnconfirmed || !analysis.rootKey) {
+		return undefined;
+	}
+	const snapshots: ProtectedSnapshot[] = [];
+	for (const candidate of analysis.protectedNodes) {
+		if (!candidate.key) return undefined;
+		if (history?.nodes.get(candidate.key)?.state === "tainted") return undefined;
+		if (!hasPositiveRect(candidate.node.rect)) return undefined;
+		const ancestorKeys = ancestorKeysForNode(outline, candidate.node, analysis.rootKey);
+		if (!ancestorKeys) return undefined;
+		snapshots.push({
+			key: candidate.key,
+			role: candidate.role,
+			subrole: candidate.subrole,
+			isPassword: candidate.isPassword,
+			ancestorKeys,
+			rect: { ...candidate.node.rect },
+		});
+	}
+	return snapshots;
+}
+
+function matchesEstablished(
+	history: ScopeProtectionHistory,
+	snapshot: ProtectedSnapshot,
+	currentWatermark: number,
+): boolean {
+	const entry = history.nodes.get(snapshot.key);
+	return (
+		entry?.state === "established" &&
+		entry.record.establishedGeneration >= currentWatermark &&
+		sameClassification(entry.record, snapshot) &&
+		sameStringArray(entry.record.ancestorKeys, snapshot.ancestorKeys) &&
+		sameRect(entry.record.rect, snapshot.rect)
+	);
+}
+
+function storeSnapshots(history: ScopeProtectionHistory, snapshots: ProtectedSnapshot[], generation: number): void {
+	let additions = 0;
+	for (const snapshot of snapshots) {
+		if (!history.nodes.has(snapshot.key)) additions += 1;
+	}
+	if (history.nodes.size + additions > MAX_TRACKED_PROTECTED_NODES_PER_SCOPE) {
+		history.disabled = true;
+		history.nodes.clear();
+		return;
+	}
+	for (const snapshot of snapshots) {
+		history.nodes.set(snapshot.key, {
+			state: "established",
+			record: {
+				role: snapshot.role,
+				subrole: snapshot.subrole,
+				isPassword: snapshot.isPassword,
+				ancestorKeys: snapshot.ancestorKeys,
+				rect: snapshot.rect,
+				establishedGeneration: generation,
+			},
+		});
+	}
+}
+
 /**
  * In-process monotone revocation watermark registry.
  * Preserved across same-process session resets (`shutdownComputerUseSession` and `reconstructStateFromBranch`).
@@ -269,6 +515,7 @@ export class RevocationRegistry {
 	private readonly revokedBefore = new Map<RevocationScopeKey, number>();
 	private readonly maxDesktopPidRevoked = new Map<DesktopPidScopeKey, number>();
 	private readonly rootDomainsByPid = new Map<DesktopPidScopeKey, Map<string, RootDomainWatermark>>();
+	private readonly protectionHistory = new Map<RevocationScopeKey, ScopeProtectionHistory>();
 	private maxDesktopRevoked = 0;
 	private readonly listeners = new Set<() => void>();
 
@@ -330,33 +577,73 @@ export class RevocationRegistry {
 
 	/**
 	 * Classify a live native look immediately on receipt.
-	 * Protected looks revoke older states and derived pages before any later staleness or graft refusal runs.
+	 * Protected looks revoke older states and derived pages before any later staleness or graft refusal runs,
+	 * except when `options.allowNarrowing` is `true` and every protected node matches a previously established
+	 * `VerifiedNodeIdentity` on the same desktop scope with unchanged classification, ancestor chain, and rect.
+	 * Uniqueness breaks (duplicate keys or mixed `(source, epoch, rootInstance)`) permanently disable narrowing
+	 * for the scope and revoke PID-wide on any non-`"global"`, non-disabled scope. Clean looks and protected looks
+	 * also taint tracked identities whose classification flipped or turned readable, revoking PID-wide.
 	 */
 	recordLook(
 		scopeKey: RevocationScopeKey,
 		look: LookResponse | undefined,
-		rootIdentity?: DesktopRootIdentity,
+		options: RecordLookOptions = {},
 	): RecordedLook {
 		if (typeof scopeKey !== "string" || !validScopeForKind("desktop", scopeKey)) {
 			throw new TypeError(`Invalid desktop revocation scope key: '${scopeKey}'.`);
 		}
-		const validatedRoot = validateOptionalRootIdentity(scopeKey, rootIdentity);
-		if (lookHasProtection(look)) {
-			const generation = this.recordProtection(scopeKey, validatedRoot);
-			return {
-				scopeKey,
-				generation,
-				protected: true,
-				...(validatedRoot === undefined ? {} : { rootIdentity: validatedRoot }),
-			};
-		}
-		const generation = this.watermarkFor("desktop", scopeKey, validatedRoot);
-		return {
+		const validatedRoot = validateOptionalRootIdentity(scopeKey, options.rootIdentity);
+		const makeRecorded = (
+			generation: number,
+			isProtected: boolean,
+			revoked: boolean,
+			narrowed: boolean,
+		): RecordedLook => ({
 			scopeKey,
 			generation,
-			protected: false,
+			protected: isProtected,
+			revoked,
+			narrowed,
 			...(validatedRoot === undefined ? {} : { rootIdentity: validatedRoot }),
-		};
+		});
+		if (!look?.parsedOutline) {
+			return makeRecorded(this.recordProtection(scopeKey, validatedRoot), true, true, false);
+		}
+		const withheld = isWithheldVisualReason(look.window.metadata?.visualWithheldReason);
+		const hasProtection = withheld || look.parsedOutline.nodes.some(isProtectedNode);
+		const existingHistory = this.protectionHistory.get(scopeKey);
+		const analysis =
+			scopeKey !== "global" && !existingHistory?.disabled ? analyzeLookIdentities(look.parsedOutline) : undefined;
+		if (analysis && hasBrokenUniqueness(analysis)) {
+			this.disableHistory(scopeKey);
+			return makeRecorded(this.recordProtection(scopeKey), hasProtection, true, false);
+		}
+		if (!hasProtection) {
+			if (analysis && existingHistory && taintLookConflicts(existingHistory, analysis)) {
+				return makeRecorded(this.recordProtection(scopeKey), false, true, false);
+			}
+			return makeRecorded(this.watermarkFor("desktop", scopeKey, validatedRoot), false, false, false);
+		}
+		if (!analysis) {
+			return makeRecorded(this.recordProtection(scopeKey, validatedRoot), true, true, false);
+		}
+		if (existingHistory && taintLookConflicts(existingHistory, analysis)) {
+			return makeRecorded(this.recordProtection(scopeKey), true, true, false);
+		}
+		const snapshots =
+			options.allowNarrowing === true && !withheld
+				? buildEstablishableSnapshots(look.parsedOutline, existingHistory, analysis)
+				: undefined;
+		const currentWatermark = this.watermarkFor("desktop", scopeKey, validatedRoot);
+		if (
+			existingHistory &&
+			snapshots?.every((snapshot) => matchesEstablished(existingHistory, snapshot, currentWatermark))
+		) {
+			return makeRecorded(currentWatermark, true, false, true);
+		}
+		const generation = this.recordProtection(scopeKey, validatedRoot);
+		if (snapshots) storeSnapshots(existingHistory ?? this.createHistory(scopeKey), snapshots, generation);
+		return makeRecorded(generation, true, true, false);
 	}
 
 	/** Build desktop provenance stamped with `scopeKey`, `generation`, and optional proven `rootIdentity`. */
@@ -438,6 +725,18 @@ export class RevocationRegistry {
 		const combined = deriveOutputProvenance(provenances);
 		if (!combined) throw new StateRevokedError();
 		return combined;
+	}
+
+	private createHistory(scopeKey: RevocationScopeKey): ScopeProtectionHistory {
+		const history: ScopeProtectionHistory = { nodes: new Map(), disabled: false };
+		this.protectionHistory.set(scopeKey, history);
+		return history;
+	}
+
+	private disableHistory(scopeKey: RevocationScopeKey): void {
+		const history = this.protectionHistory.get(scopeKey) ?? this.createHistory(scopeKey);
+		history.disabled = true;
+		history.nodes.clear();
 	}
 
 	private watermarkFor(

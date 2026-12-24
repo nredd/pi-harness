@@ -2,7 +2,22 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { describe, onTestFinished, test, vi } from "vitest";
-import { type LookResponse, parseLookResponse } from "../src/outline.ts";
+import {
+	hasVerifiedAncestorContinuity,
+	parseVerifiedNodeIdentity,
+	sameVerifiedNodeIdentity,
+	type VerifiedNodeIdentity,
+	verifiedNodeIdentityKey,
+	verifiedRootInstanceKey,
+} from "../src/node-identity.ts";
+import {
+	graftScopedOutline,
+	type LookResponse,
+	type OutlineNode,
+	parseLookResponse,
+	restoreOutline,
+	serializeOutline,
+} from "../src/outline.ts";
 import { loadStoredOutline, outlineStoreDir } from "../src/outline-store.ts";
 import {
 	applyOutputEnvelope,
@@ -20,12 +35,14 @@ import {
 	desktopRootIdentity,
 	desktopScopeKey,
 	lookHasProtection,
+	MAX_TRACKED_PROTECTED_NODES_PER_SCOPE,
 	RevocationRegistry,
 	revocation,
 	StateRevokedError,
 	sameRootIdentityKey,
 } from "../src/revocation.ts";
 import { SavedStates } from "../src/state.ts";
+import { changesBetween } from "../src/view.ts";
 import { desktopRoot, installFakeDesktop, lookPayload, wireButton, wireNode } from "./support/fake-desktop.mjs";
 import { desktopDetails } from "./support/tool-details.ts";
 
@@ -1459,18 +1476,38 @@ describe("comparable root identity and same-PID narrowing (#1925)", () => {
 			children: [wireNode("pwd", "edit", "secret", { isPassword: true })],
 		});
 
-		const recA = registry.recordLook("desktop-pid:9", cleanLook, rootA);
-		assert.deepEqual(recA, { scopeKey: "desktop-pid:9", generation: 0, protected: false, rootIdentity: rootA });
+		const recA = registry.recordLook("desktop-pid:9", cleanLook, { rootIdentity: rootA });
+		assert.deepEqual(recA, {
+			scopeKey: "desktop-pid:9",
+			generation: 0,
+			protected: false,
+			revoked: false,
+			narrowed: false,
+			rootIdentity: rootA,
+		});
 		const recUnproven = registry.recordLook("desktop-pid:9", cleanLook);
-		assert.deepEqual(recUnproven, { scopeKey: "desktop-pid:9", generation: 0, protected: false });
+		assert.deepEqual(recUnproven, {
+			scopeKey: "desktop-pid:9",
+			generation: 0,
+			protected: false,
+			revoked: false,
+			narrowed: false,
+		});
 		const provA = registry.desktopProvenance("desktop-pid:9", recA.generation, "SA", rootA);
 		const provB = registry.desktopProvenance("desktop-pid:9", 0, "SB", rootB);
 		const provUnproven = registry.desktopProvenance("desktop-pid:9", 0, "SU");
 		const provOtherDomain = registry.desktopProvenance("desktop-pid:9", 0, "SO", otherDomain);
 		const provGlobal = registry.desktopProvenance("global", 0);
 
-		const recProtB = registry.recordLook("desktop-pid:9", protLook, rootB);
-		assert.deepEqual(recProtB, { scopeKey: "desktop-pid:9", generation: 1, protected: true, rootIdentity: rootB });
+		const recProtB = registry.recordLook("desktop-pid:9", protLook, { rootIdentity: rootB });
+		assert.deepEqual(recProtB, {
+			scopeKey: "desktop-pid:9",
+			generation: 1,
+			protected: true,
+			revoked: true,
+			narrowed: false,
+			rootIdentity: rootB,
+		});
 		assert.equal(registry.isAllowed(provA), true, "distinct proven root in the same domain stays allowed");
 		assert.equal(registry.isAllowed(provB), false, "protected root is revoked");
 		assert.equal(registry.isAllowed(provUnproven), false, "unproven same-PID state is revoked");
@@ -1579,7 +1616,10 @@ describe("comparable root identity and same-PID narrowing (#1925)", () => {
 			{ domain: "windows:1", id: "x\0y" },
 		]) {
 			assert.throws(() => registry.recordProtection("desktop-pid:1", badRoot as DesktopRootIdentity), TypeError);
-			assert.throws(() => registry.recordLook("desktop-pid:1", cleanLook, badRoot as DesktopRootIdentity), TypeError);
+			assert.throws(
+				() => registry.recordLook("desktop-pid:1", cleanLook, { rootIdentity: badRoot as DesktopRootIdentity }),
+				TypeError,
+			);
 			assert.throws(
 				() => registry.desktopProvenance("desktop-pid:1", 0, undefined, badRoot as DesktopRootIdentity),
 				TypeError,
@@ -2137,3 +2177,803 @@ describe("comparable root identity and same-PID narrowing (#1925)", () => {
 		assert.equal(winUnid.bridge.testing.savedState(identState.stateId), undefined);
 	});
 });
+
+function makeIdentity(token: string, overrides: Partial<VerifiedNodeIdentity> = {}): VerifiedNodeIdentity {
+	return {
+		source: "macos-ax-element",
+		epoch: "ep1",
+		rootInstance: "root-1",
+		token,
+		verified: true,
+		...overrides,
+	};
+}
+
+function makeParsedLook(
+	lookId: string,
+	children: Record<string, unknown>[],
+	options: {
+		rootIdentity?: unknown;
+		rootRole?: string;
+		rootRect?: { x: number; y: number; w: number; h: number };
+		rootTruncated?: boolean;
+		window?: Record<string, unknown>;
+	} = {},
+): LookResponse {
+	return parseLookResponse({
+		lookId,
+		capturedAt: 1,
+		window: {
+			windowId: 100,
+			framePoints: { x: 0, y: 0, w: 400, h: 300 },
+			scaleFactor: 1,
+			isModal: false,
+			role: options.rootRole ?? "AXWindow",
+			subrole: "",
+			...options.window,
+		},
+		outline: wireNode("root", options.rootRole ?? "AXWindow", "Main", {
+			...(options.rootIdentity !== undefined ? { nodeIdentity: options.rootIdentity } : {}),
+			...(options.rootRect ? { rect: options.rootRect } : { rect: { x: 0, y: 0, w: 400, h: 300 } }),
+			...(options.rootTruncated ? { truncated: true } : {}),
+			children,
+		}),
+		timings: {},
+	});
+}
+
+describe("cross-look node identity seam (#1924 / #1906)", () => {
+	test("validates VerifiedNodeIdentity strictly and exposes #1906 continuity predicates", () => {
+		for (const source of ["macos-ax-element", "windows-uia-runtime-id", "linux-atspi-element"] as const) {
+			const parsed = parseVerifiedNodeIdentity({
+				source,
+				epoch: "ep-1",
+				rootInstance: "r-1",
+				token: "t-1",
+				verified: true,
+				extraIgnored: "drop-me",
+			});
+			assert.deepEqual(parsed, { source, epoch: "ep-1", rootInstance: "r-1", token: "t-1", verified: true });
+			assert.equal("extraIgnored" in parsed!, false);
+		}
+		for (const bad of [
+			undefined,
+			null,
+			"tok",
+			42,
+			[],
+			{ ...makeIdentity("t"), verified: false },
+			{ ...makeIdentity("t"), verified: "true" },
+			{ ...makeIdentity("t"), source: "@e" },
+			{ ...makeIdentity("t"), source: "wireRef" },
+			{ ...makeIdentity("t"), source: 123 },
+			{ ...makeIdentity("t"), epoch: "" },
+			{ ...makeIdentity("t"), epoch: " ep1" },
+			{ ...makeIdentity("t"), rootInstance: "root-1 " },
+			{ ...makeIdentity("t"), token: "" },
+			{ ...makeIdentity("t"), token: 99 },
+		]) {
+			assert.equal(parseVerifiedNodeIdentity(bad), undefined);
+		}
+
+		const a = makeIdentity("e", { epoch: "b:c", rootInstance: "d" });
+		const b = makeIdentity("e", { epoch: "b", rootInstance: "c:d" });
+		assert.notEqual(verifiedNodeIdentityKey(a), verifiedNodeIdentityKey(b));
+		assert.notEqual(verifiedRootInstanceKey(a), verifiedRootInstanceKey(b));
+
+		const id = makeIdentity("tok-1");
+		assert.equal(sameVerifiedNodeIdentity(id, { ...id }), true);
+		assert.equal(sameVerifiedNodeIdentity(undefined, id), false);
+		assert.equal(sameVerifiedNodeIdentity(id, undefined), false);
+		assert.equal(sameVerifiedNodeIdentity(id, makeIdentity("tok-2")), false);
+		assert.equal(sameVerifiedNodeIdentity(id, makeIdentity("tok-1", { epoch: "ep2" })), false);
+		assert.equal(sameVerifiedNodeIdentity(id, makeIdentity("tok-1", { rootInstance: "root-2" })), false);
+		assert.equal(sameVerifiedNodeIdentity(id, makeIdentity("tok-1", { source: "windows-uia-runtime-id" })), false);
+
+		const root = makeIdentity("tok-root");
+		const panel = makeIdentity("tok-panel");
+		const otherRootPanel = makeIdentity("tok-panel", { rootInstance: "root-2" });
+		assert.equal(hasVerifiedAncestorContinuity([], []), false);
+		assert.equal(hasVerifiedAncestorContinuity([{ nodeIdentity: root }], []), false);
+		assert.equal(
+			hasVerifiedAncestorContinuity(
+				[{ nodeIdentity: root }, { nodeIdentity: panel }],
+				[{ nodeIdentity: root }, { nodeIdentity: panel }],
+			),
+			true,
+		);
+		assert.equal(hasVerifiedAncestorContinuity([{ nodeIdentity: undefined }], [{ nodeIdentity: root }]), false);
+		assert.equal(hasVerifiedAncestorContinuity([{ nodeIdentity: root }], [{ nodeIdentity: undefined }]), false);
+		assert.equal(
+			hasVerifiedAncestorContinuity(
+				[{ nodeIdentity: root }, { nodeIdentity: otherRootPanel }],
+				[{ nodeIdentity: root }, { nodeIdentity: otherRootPanel }],
+			),
+			false,
+		);
+		assert.equal(
+			hasVerifiedAncestorContinuity(
+				[{ nodeIdentity: root }, { nodeIdentity: panel }],
+				[{ nodeIdentity: root }, { nodeIdentity: makeIdentity("tok-lookalike") }],
+			),
+			false,
+		);
+		assert.equal(
+			hasVerifiedAncestorContinuity(
+				[{ nodeIdentity: root }, { nodeIdentity: root }],
+				[{ nodeIdentity: root }, { nodeIdentity: root }],
+			),
+			false,
+			"duplicate tokens inside an ancestor chain fail closed",
+		);
+	});
+
+	test("outline parsing, restoration, redaction, graft copying, and diffs handle nodeIdentity safely", () => {
+		const rootId = makeIdentity("tok-root");
+		const btnId = makeIdentity("tok-btn");
+		const look = makeParsedLook(
+			"l-id",
+			[
+				wireButton("b1", "Ok", { nodeIdentity: btnId }),
+				wireButton("b2", "Bad", { nodeIdentity: { source: "title", token: "x", verified: true } }),
+			],
+			{ rootIdentity: rootId },
+		);
+		assert.deepEqual(look.parsedOutline!.nodes[1].nodeIdentity, btnId);
+		assert.equal(look.parsedOutline!.nodes[2].nodeIdentity, undefined);
+
+		const serialized = serializeOutline(look.parsedOutline!);
+		// Inject malformed and unconfirmed nodes into untrusted JSON before restoring.
+		serialized.root.children[0].unconfirmed = true;
+		(serialized.root.children[1] as { nodeIdentity?: unknown }).nodeIdentity = { verified: false };
+		const restored = restoreOutline(serialized);
+		assert.deepEqual(restored.root.nodeIdentity, rootId);
+		assert.equal(restored.root.children[0].nodeIdentity, undefined, "unconfirmed redaction clears nodeIdentity");
+		assert.equal(restored.root.children[1].nodeIdentity, undefined, "malformed restored nodeIdentity is dropped");
+
+		const changedIdLook = makeParsedLook(
+			"l-id-2",
+			[wireButton("b1", "Ok", { nodeIdentity: makeIdentity("tok-btn-other") }), wireButton("b2", "Bad")],
+			{ rootIdentity: rootId },
+		);
+		assert.equal(changesBetween(look.parsedOutline!, changedIdLook.parsedOutline!).changedNodeCount, 0);
+
+		const graftTarget = makeParsedLook(
+			"g-base",
+			[wireNode("p", "AXGroup", "Panel", { nodeIdentity: btnId, truncated: true })],
+			{
+				rootIdentity: rootId,
+			},
+		).parsedOutline!;
+		const graftWithoutId = makeParsedLook("g-sub-1", [], { rootRole: "AXGroup" }).parsedOutline!;
+		graftScopedOutline(graftTarget, "@e2", graftWithoutId);
+		assert.equal(graftTarget.root.children[0].nodeIdentity, undefined);
+		const graftWithId = makeParsedLook("g-sub-2", [], { rootRole: "AXGroup", rootIdentity: btnId }).parsedOutline!;
+		graftScopedOutline(graftTarget, "@e2", graftWithId);
+		assert.deepEqual(graftTarget.root.children[0].nodeIdentity, btnId);
+	});
+});
+
+describe("cross-look node identity narrowing (#1924)", () => {
+	test("positive: already-protected node with proven identity leaves unrelated same-PID state readable across ref renumbering", async () => {
+		const pid = freshPid();
+		const { fake } = await setupApp({
+			pid,
+			extraRoots: [{ pid, windowId: pid * 10 + 2, windowRef: `ax:w${pid}-b`, title: "Secondary" }],
+		});
+		const found = await fake.call(fake.bridge.executeFind, {});
+		const rootA = found.details.windows.find((w) => w.windowId === pid * 10)!.windowRef;
+		const rootB = found.details.windows.find((w) => w.windowId === pid * 10 + 2)!.windowRef;
+		const rootId = makeIdentity("tok-root-a");
+		const pwdId = makeIdentity("tok-pwd-a");
+
+		// L0: clean observation before protection is established (must be revoked by L1).
+		fake.tree = [wireButton("old", largeText("before-establish-"))];
+		const l0 = await fake.observe({ root: rootB });
+		const l0Page = extractOutputRef(l0.text);
+
+		// L1: establishes tok-pwd-a as protected and revokes L0.
+		fake.lookPayload = (request) =>
+			parseableRootPayload("l1", request.target.windowId ?? pid * 10, rootId, [
+				wireNode("e1-pwd", "AXSecureTextField", "secret", {
+					nodeIdentity: pwdId,
+					rect: { x: 10, y: 10, w: 80, h: 24 },
+				}),
+			]);
+		const l1 = await fake.observe({ root: rootA });
+		assert.equal(fake.bridge.testing.savedState(l0.stateId), undefined);
+		assert.equal(readStoredOutput(l0Page, 0), undefined);
+
+		// Unrelated clean look on rootB captured after L1 established tok-pwd-a.
+		fake.lookPayload = undefined;
+		fake.tree = [wireButton("safe", largeText("unrelated-safe-"))];
+		const unrelated = await fake.observe({ root: rootB });
+		const unrelatedPage = extractOutputRef(unrelated.text);
+
+		// Unrelated PID revocation must not invalidate this PID's established history.
+		revocation.recordProtection(desktopScopeKey({ pid: freshPid() }));
+
+		// L2: extra sibling button shifts pwd from @e2 to @e3 and changes wireRef; identity/safety unchanged.
+		fake.lookPayload = (request) =>
+			parseableRootPayload("l2", request.target.windowId ?? pid * 10, rootId, [
+				wireButton("e1-new-btn", "Inserted", { nodeIdentity: makeIdentity("tok-btn-new") }),
+				wireNode("e1-pwd-renumbered", "AXSecureTextField", "secret", {
+					nodeIdentity: pwdId,
+					rect: { x: 10, y: 10, w: 80, h: 24 },
+				}),
+			]);
+		const l2 = await fake.observe({ root: rootA });
+		assert.ok(fake.bridge.testing.savedState(l2.stateId));
+		assert.ok(fake.bridge.testing.savedState(unrelated.stateId), "unrelated same-PID state stays readable");
+		assert.ok(fake.bridge.testing.savedState(l1.stateId), "prior protected state stays readable");
+		assert.ok(readStoredOutput(unrelatedPage, 0), "unrelated @o page stays readable");
+		const inspected = await fake.call(fake.bridge.executeInspectUi, { stateId: unrelated.stateId, ref: "@e2" });
+		assert.match(fake.text(inspected), /unrelated-safe-/);
+	});
+
+	test("negative: scoped expand_ui graft never narrows even for an already-protected verified node", async () => {
+		const pid = freshPid();
+		const { fake } = await setupApp({
+			pid,
+			extraRoots: [{ pid, windowId: pid * 10 + 2, windowRef: `ax:w${pid}-b`, title: "Secondary" }],
+		});
+		const found = await fake.call(fake.bridge.executeFind, {});
+		const rootA = found.details.windows.find((w) => w.windowId === pid * 10)!.windowRef;
+		const rootB = found.details.windows.find((w) => w.windowId === pid * 10 + 2)!.windowRef;
+		const rootId = makeIdentity("tok-root-a");
+		const pwdId = makeIdentity("tok-pwd-a");
+
+		// Establish tok-pwd-a on a full look.
+		fake.lookPayload = (request) =>
+			parseableRootPayload("g-init", request.target.windowId ?? pid * 10, rootId, [
+				wireNode("pwd", "AXSecureTextField", "secret", {
+					nodeIdentity: pwdId,
+					rect: { x: 10, y: 10, w: 80, h: 24 },
+				}),
+			]);
+		await fake.observe({ root: rootA });
+
+		fake.lookPayload = undefined;
+		fake.tree = [wireButton("safe", largeText("graft-peer-"))];
+		const peer = await fake.observe({ root: rootB });
+		const peerPage = extractOutputRef(peer.text);
+
+		fake.lookPayload = (request) =>
+			request.scopeRef === "grp"
+				? {
+						...lookPayload({ lookId: "g-scoped", image: false, window: { windowId: request.target.windowId } }),
+						outline: wireNode("grp", "AXGroup", "Group", {
+							nodeIdentity: rootId,
+							rect: { x: 0, y: 0, w: 400, h: 300 },
+							children: [
+								wireNode("pwd", "AXSecureTextField", "secret", {
+									nodeIdentity: pwdId,
+									rect: { x: 10, y: 10, w: 80, h: 24 },
+								}),
+							],
+						}),
+					}
+				: parseableRootPayload("g-base", request.target.windowId ?? pid * 10, rootId, [
+						wireNode("grp", "AXGroup", "Group", { truncated: true }),
+					]);
+		const base = await fake.observe({ root: rootA });
+		await assert.rejects(
+			fake.call(fake.bridge.executeExpandUi, { stateId: base.stateId, ref: "@e2" }),
+			/Scoped expansion encountered protected content/,
+		);
+		assert.equal(fake.bridge.testing.savedState(peer.stateId), undefined);
+		assert.equal(readStoredOutput(peerPage, 0), undefined);
+	});
+
+	test("negative: ref renumbering, replacement, moved nodes, ambiguous, reused, conflicting, incomplete, and cap limits revoke conservatively", () => {
+		const registry = new RevocationRegistry();
+		const scope = "desktop-pid:42" as const;
+		const rootId = makeIdentity("tok-root");
+		const pwdId = makeIdentity("tok-pwd");
+		const rect = { x: 10, y: 10, w: 80, h: 24 };
+		const pwdChild = (overrides: Record<string, unknown> = {}) =>
+			wireNode("w1", "AXSecureTextField", "secret", { nodeIdentity: pwdId, rect, ...overrides });
+		const establish = (reg = registry, s: typeof scope | "global" = scope) =>
+			reg.recordLook(s, makeParsedLook("init", [pwdChild()], { rootIdentity: rootId }), { allowNarrowing: true });
+
+		// Default allowNarrowing is false (never narrows without explicit full-look opt-in), both before and after history exists.
+		assert.equal(registry.recordLook(scope, undefined).revoked, true);
+		assert.equal(
+			registry.recordLook(scope, makeParsedLook("pre-default", [pwdChild()], { rootIdentity: rootId })).revoked,
+			true,
+		);
+		const e1 = establish();
+		assert.equal(e1.protected, true);
+		assert.equal(e1.revoked, true);
+		assert.equal(e1.narrowed, false);
+		const defaultCall = registry.recordLook(scope, makeParsedLook("def", [pwdChild()], { rootIdentity: rootId }));
+		assert.equal(defaultCall.revoked, true);
+		assert.equal(defaultCall.narrowed, false);
+
+		// Re-establish after default-conservative revocation; verify matching full look narrows.
+		const e2 = establish();
+		const ok = registry.recordLook(scope, makeParsedLook("ok", [pwdChild()], { rootIdentity: rootId }), {
+			allowNarrowing: true,
+		});
+		assert.equal(ok.narrowed, true);
+		assert.equal(ok.revoked, false);
+		assert.equal(ok.generation, e2.generation);
+
+		// Protected root node itself (no ancestors) narrows when identity, classification, and rect match.
+		const rootReg = new RevocationRegistry();
+		const rootProt = () =>
+			makeParsedLook("rp", [], { rootRole: "AXSecureTextField", rootIdentity: pwdId, rootRect: rect });
+		rootReg.recordLook(scope, rootProt(), { allowNarrowing: true });
+		assert.equal(rootReg.recordLook(scope, rootProt(), { allowNarrowing: true }).narrowed, true);
+
+		// Global scope never narrows.
+		const globalReg = new RevocationRegistry();
+		globalReg.recordLook("global", makeParsedLook("g1", [pwdChild()], { rootIdentity: rootId }), {
+			allowNarrowing: true,
+		});
+		assert.equal(
+			globalReg.recordLook("global", makeParsedLook("g2", [pwdChild()], { rootIdentity: rootId }), {
+				allowNarrowing: true,
+			}).narrowed,
+			false,
+		);
+
+		// @e equality / missing nodeIdentity / ref renumbering without identity / replacement token.
+		for (const look of [
+			makeParsedLook("no-id", [wireNode("w1", "AXSecureTextField", "secret", { rect })], { rootIdentity: rootId }),
+			makeParsedLook(
+				"renum-no-id",
+				[wireButton("b0", "Shift"), wireNode("w1", "AXSecureTextField", "secret", { rect })],
+				{ rootIdentity: rootId },
+			),
+			makeParsedLook("replaced", [pwdChild({ nodeIdentity: makeIdentity("tok-pwd-2") })], { rootIdentity: rootId }),
+			makeParsedLook("extra-unproven", [pwdChild(), wireNode("u", "AXSecureTextField", "other", { rect })], {
+				rootIdentity: rootId,
+			}),
+			// Moved rect, missing rect, zero-area rect, non-finite rect.
+			makeParsedLook("moved-rect", [pwdChild({ rect: { x: 25, y: 10, w: 80, h: 24 } })], { rootIdentity: rootId }),
+			makeParsedLook("no-rect", [pwdChild({ rect: undefined })], { rootIdentity: rootId }),
+			makeParsedLook("zero-rect", [pwdChild({ rect: { x: 10, y: 10, w: 0, h: 24 } })], { rootIdentity: rootId }),
+			// Reparented under a new container or missing ancestor identity or mismatched ancestor rootInstance.
+			makeParsedLook(
+				"reparented",
+				[wireNode("panel", "AXGroup", "Panel", { nodeIdentity: makeIdentity("tok-panel"), children: [pwdChild()] })],
+				{ rootIdentity: rootId },
+			),
+			makeParsedLook("missing-root-id", [pwdChild()]),
+			// Incomplete (truncated) or unconfirmed outline, or withheld visual.
+			makeParsedLook("truncated", [pwdChild()], { rootIdentity: rootId, rootTruncated: true }),
+			makeParsedLook("withheld", [pwdChild()], {
+				rootIdentity: rootId,
+				window: { metadata: { visualWithheldReason: "protected_ax_unconfirmed" } },
+			}),
+			// Epoch, rootInstance, and source conflicts.
+			makeParsedLook("diff-epoch", [pwdChild({ nodeIdentity: makeIdentity("tok-pwd", { epoch: "ep2" }) })], {
+				rootIdentity: makeIdentity("tok-root", { epoch: "ep2" }),
+			}),
+			makeParsedLook("diff-root", [pwdChild({ nodeIdentity: makeIdentity("tok-pwd", { rootInstance: "root-2" }) })], {
+				rootIdentity: makeIdentity("tok-root", { rootInstance: "root-2" }),
+			}),
+			makeParsedLook(
+				"diff-source",
+				[pwdChild({ nodeIdentity: makeIdentity("tok-pwd", { source: "windows-uia-runtime-id" }) })],
+				{ rootIdentity: makeIdentity("tok-root", { source: "windows-uia-runtime-id" }) },
+			),
+		]) {
+			const r = new RevocationRegistry();
+			r.recordLook(scope, makeParsedLook("base", [pwdChild()], { rootIdentity: rootId }), { allowNarrowing: true });
+			const next = r.recordLook(scope, look, { allowNarrowing: true });
+			assert.equal(next.narrowed, false, `expected conservative revocation for ${look.lookId}`);
+			assert.equal(next.revoked, true, `expected watermark advance for ${look.lookId}`);
+		}
+
+		// Non-finite rect, detached parent chain, and cyclic parent chain (constructed in memory).
+		for (const mutate of [
+			(node: OutlineNode) => {
+				node.rect = { x: Number.NaN, y: 10, w: 80, h: 24 };
+			},
+			(node: OutlineNode) => {
+				node.unconfirmed = true;
+			},
+			(node: OutlineNode) => {
+				node.parent = { ...node, parent: undefined, nodeIdentity: rootId };
+			},
+			(node: OutlineNode) => {
+				node.parent = node;
+			},
+			(node: OutlineNode) => {
+				node.parent!.nodeIdentity = makeIdentity("tok-root", { rootInstance: "other-root" });
+			},
+		]) {
+			const r = new RevocationRegistry();
+			r.recordLook(scope, makeParsedLook("base", [pwdChild()], { rootIdentity: rootId }), { allowNarrowing: true });
+			const corrupted = makeParsedLook("bad-mem", [pwdChild()], { rootIdentity: rootId });
+			mutate(corrupted.parsedOutline!.nodes[1]);
+			assert.equal(r.recordLook(scope, corrupted, { allowNarrowing: true }).revoked, true);
+		}
+
+		// Duplicate identity (two protected nodes, protected + readable, duplicate ancestor, duplicate readable siblings),
+		// cross-root conflict, and classification conflict taint permanently.
+		for (const badLook of [
+			makeParsedLook("dup-prot", [pwdChild(), pwdChild({ ref: "w2" })], { rootIdentity: rootId }),
+			makeParsedLook("dup-mixed", [pwdChild(), wireButton("w2", "Btn", { nodeIdentity: pwdId })], {
+				rootIdentity: rootId,
+			}),
+			makeParsedLook("dup-ancestor", [pwdChild(), wireButton("w2", "Btn", { nodeIdentity: rootId })], {
+				rootIdentity: rootId,
+			}),
+			makeParsedLook(
+				"dup-readable-siblings",
+				[
+					pwdChild(),
+					wireButton("w2", "Btn1", { nodeIdentity: makeIdentity("tok-dup") }),
+					wireButton("w3", "Btn2", { nodeIdentity: makeIdentity("tok-dup") }),
+				],
+				{ rootIdentity: rootId },
+			),
+			makeParsedLook(
+				"root-conflict",
+				[
+					pwdChild(),
+					wireButton("w2", "Other", { nodeIdentity: makeIdentity("tok-other", { rootInstance: "root-2" }) }),
+				],
+				{ rootIdentity: rootId },
+			),
+			makeParsedLook(
+				"class-conflict",
+				[wireNode("w1", "AXTextField", "secret", { subrole: "AXSecureTextField", nodeIdentity: pwdId, rect })],
+				{ rootIdentity: rootId },
+			),
+		]) {
+			const r = new RevocationRegistry();
+			r.recordLook(scope, makeParsedLook("base", [pwdChild()], { rootIdentity: rootId }), { allowNarrowing: true });
+			assert.equal(r.recordLook(scope, badLook, { allowNarrowing: true }).revoked, true);
+			// Two consecutive clean matching looks: if tainting or disablement were missing, the first would
+			// re-establish and the second would narrow (`revoked: false`).
+			assert.equal(
+				r.recordLook(scope, makeParsedLook("retry-1", [pwdChild()], { rootIdentity: rootId }), { allowNarrowing: true })
+					.revoked,
+				true,
+			);
+			assert.equal(
+				r.recordLook(scope, makeParsedLook("retry-2", [pwdChild()], { rootIdentity: rootId }), { allowNarrowing: true })
+					.revoked,
+				true,
+			);
+		}
+
+		// Clean look containing duplicate tokens permanently disables narrowing for the scope so later looks cannot establish them.
+		const cleanDupReg = new RevocationRegistry();
+		const cleanDup = cleanDupReg.recordLook(
+			scope,
+			makeParsedLook(
+				"clean-dup",
+				[
+					wireButton("w1", "A", { nodeIdentity: makeIdentity("tok-dup") }),
+					wireButton("w2", "B", { nodeIdentity: makeIdentity("tok-dup") }),
+				],
+				{ rootIdentity: rootId },
+			),
+			{ allowNarrowing: true },
+		);
+		assert.equal(cleanDup.protected, false);
+		assert.equal(cleanDup.revoked, true);
+		const dupPwd = wireNode("w1", "AXSecureTextField", "secret", {
+			nodeIdentity: makeIdentity("tok-dup"),
+			rect,
+		});
+		assert.equal(
+			cleanDupReg.recordLook(scope, makeParsedLook("dup-est", [dupPwd], { rootIdentity: rootId }), {
+				allowNarrowing: true,
+			}).revoked,
+			true,
+		);
+		assert.equal(
+			cleanDupReg.recordLook(scope, makeParsedLook("dup-nar", [dupPwd], { rootIdentity: rootId }), {
+				allowNarrowing: true,
+			}).revoked,
+			true,
+		);
+
+		// Previously protected token turning readable in a clean look taints and revokes; unrelated clean look does not.
+		const flipReg = new RevocationRegistry();
+		const established = flipReg.recordLook(scope, makeParsedLook("base", [pwdChild()], { rootIdentity: rootId }), {
+			allowNarrowing: true,
+		});
+		const cleanUnrelated = flipReg.recordLook(scope, makeParsedLook("clean", [wireButton("b", "Safe")]), {
+			allowNarrowing: true,
+		});
+		assert.equal(cleanUnrelated.revoked, false);
+		assert.equal(cleanUnrelated.generation, established.generation);
+		const flipped = flipReg.recordLook(
+			scope,
+			makeParsedLook("flip", [wireButton("w1", "revealed", { nodeIdentity: pwdId })], { rootIdentity: rootId }),
+			{ allowNarrowing: true },
+		);
+		assert.equal(flipped.protected, false);
+		assert.equal(flipped.revoked, true);
+		// Two consecutive matching protected looks prove the flipped token stays tainted permanently.
+		assert.equal(
+			flipReg.recordLook(scope, makeParsedLook("back-1", [pwdChild()], { rootIdentity: rootId }), {
+				allowNarrowing: true,
+			}).revoked,
+			true,
+		);
+		assert.equal(
+			flipReg.recordLook(scope, makeParsedLook("back-2", [pwdChild()], { rootIdentity: rootId }), {
+				allowNarrowing: true,
+			}).revoked,
+			true,
+		);
+		// Clean repeat of the already-tainted token does not trigger another revocation.
+		assert.equal(
+			flipReg.recordLook(
+				scope,
+				makeParsedLook("flip-again", [wireButton("w1", "revealed", { nodeIdentity: pwdId })], { rootIdentity: rootId }),
+				{ allowNarrowing: true },
+			).revoked,
+			false,
+		);
+
+		// Intervening global revocation invalidates establishedGeneration until re-established.
+		const globalInvReg = new RevocationRegistry();
+		globalInvReg.recordLook(scope, makeParsedLook("base", [pwdChild()], { rootIdentity: rootId }), {
+			allowNarrowing: true,
+		});
+		globalInvReg.recordProtection("global");
+		assert.equal(
+			globalInvReg.recordLook(scope, makeParsedLook("after-g", [pwdChild()], { rootIdentity: rootId }), {
+				allowNarrowing: true,
+			}).revoked,
+			true,
+		);
+
+		// Per-scope tracking cap disables narrowing permanently and keeps revocation conservative.
+		const capReg = new RevocationRegistry();
+		const manyChildren = Array.from({ length: MAX_TRACKED_PROTECTED_NODES_PER_SCOPE + 1 }, (_, index) =>
+			pwdChild({ ref: `p${index}`, nodeIdentity: makeIdentity(`tok-cap-${index}`) }),
+		);
+		capReg.recordLook(scope, makeParsedLook("cap-hit", manyChildren, { rootIdentity: rootId }), {
+			allowNarrowing: true,
+		});
+		assert.equal(
+			capReg.recordLook(scope, makeParsedLook("cap-after", [pwdChild()], { rootIdentity: rootId }), {
+				allowNarrowing: true,
+			}).revoked,
+			true,
+		);
+		assert.equal(
+			capReg.recordLook(scope, makeParsedLook("cap-after-2", [pwdChild()], { rootIdentity: rootId }), {
+				allowNarrowing: true,
+			}).revoked,
+			true,
+		);
+		assert.equal(
+			capReg.recordLook(scope, makeParsedLook("cap-clean", [wireButton("b", "Safe")]), { allowNarrowing: true })
+				.revoked,
+			false,
+		);
+	});
+
+	test("negative: overlapping external revocation prevents narrowing even for an already-protected node", async () => {
+		const pid = freshPid();
+		const { fake } = await setupApp({ pid });
+		const rootId = makeIdentity("tok-root-a");
+		const pwdId = makeIdentity("tok-pwd-a");
+		fake.lookPayload = (request) =>
+			parseableRootPayload("ov-init", request.target.windowId ?? pid * 10, rootId, [
+				wireNode("pwd", "AXSecureTextField", "secret", {
+					nodeIdentity: pwdId,
+					rect: { x: 10, y: 10, w: 80, h: 24 },
+				}),
+			]);
+		await fake.observe();
+
+		let externalGen = 0;
+		const original = currentPlatformBackend.observe;
+		const spy = vi.spyOn(currentPlatformBackend, "observe").mockImplementationOnce(async (req, opts) => {
+			externalGen = revocation.recordProtection("global");
+			return await original(req, opts);
+		});
+		onTestFinished(() => spy.mockRestore());
+
+		await assert.rejects(fake.observe(), StateRevokedError);
+		const postOverlapProv = revocation.currentDesktopProvenance({ pid });
+		assert.ok(
+			postOverlapProv.generation > externalGen,
+			"baseRevoked look must force allowNarrowing: false and advance the watermark past externalGen",
+		);
+		// A follow-up matching observe must still revoke postOverlapProv (proving the rejected
+		// overlapping look did not re-establish tok-pwd-a at postOverlapProv.generation).
+		await fake.observe();
+		assert.equal(revocation.isAllowed(postOverlapProv), false);
+	});
+
+	test("tainting one established protected node revokes even when another protected node stays unchanged", () => {
+		const registry = new RevocationRegistry();
+		const scope = "desktop-pid:501" as const;
+		const rootId = makeIdentity("root");
+		const pwd1 = () => wireNode("p1", "AXSecureTextField", "One", { nodeIdentity: makeIdentity("tok-pwd-1") });
+		const pwd2 = () => wireNode("p2", "AXSecureTextField", "Two", { nodeIdentity: makeIdentity("tok-pwd-2") });
+		const readable2 = () => wireNode("p2", "AXTextField", "Two", { nodeIdentity: makeIdentity("tok-pwd-2") });
+
+		const init = registry.recordLook(scope, makeParsedLook("l1", [pwd1(), pwd2()], { rootIdentity: rootId }), {
+			allowNarrowing: true,
+		});
+		assert.equal(init.revoked, true);
+		const peer = registry.desktopProvenance(scope, init.generation, "S-peer");
+
+		const flipped = registry.recordLook(scope, makeParsedLook("l2", [pwd1(), readable2()], { rootIdentity: rootId }), {
+			allowNarrowing: true,
+		});
+		assert.equal(flipped.protected, true);
+		assert.equal(flipped.revoked, true);
+		assert.equal(flipped.narrowed, false);
+		assert.equal(registry.isAllowed(peer), false);
+
+		// tok-pwd-2 is permanently tainted for this scope even if it turns protected again.
+		const back = registry.recordLook(scope, makeParsedLook("l3", [pwd1(), pwd2()], { rootIdentity: rootId }), {
+			allowNarrowing: true,
+		});
+		assert.equal(back.revoked, true);
+		assert.equal(back.narrowed, false);
+		const afterBack = registry.recordLook(scope, makeParsedLook("l4", [pwd1(), pwd2()], { rootIdentity: rootId }), {
+			allowNarrowing: true,
+		});
+		assert.equal(afterBack.revoked, true);
+		assert.equal(afterBack.narrowed, false);
+	});
+
+	test("pre-history allowNarrowing:false looks with broken uniqueness permanently disable narrowing", () => {
+		const rootId = makeIdentity("root");
+		const dupClean = () =>
+			makeParsedLook(
+				"dup-clean",
+				[
+					wireNode("b1", "AXButton", "A", { nodeIdentity: makeIdentity("tok-dup") }),
+					wireNode("b2", "AXButton", "B", { nodeIdentity: makeIdentity("tok-dup") }),
+				],
+				{ rootIdentity: rootId },
+			);
+		const mixedProtected = () =>
+			makeParsedLook(
+				"mix-prot",
+				[
+					wireNode("p1", "AXSecureTextField", "Pwd", {
+						nodeIdentity: makeIdentity("tok-p", { rootInstance: "other-root" }),
+					}),
+				],
+				{ rootIdentity: rootId },
+			);
+		const validProt = (id: string) =>
+			makeParsedLook(id, [wireNode("p1", "AXSecureTextField", "Pwd", { nodeIdentity: makeIdentity("tok-p") })], {
+				rootIdentity: rootId,
+			});
+
+		for (const [scope, badLook, expectProtected] of [
+			["desktop-pid:601", dupClean(), false],
+			["desktop-pid:602", mixedProtected(), true],
+		] as const) {
+			const registry = new RevocationRegistry();
+			const peer = registry.desktopProvenance(scope, 0, "S-pre");
+			const bad = registry.recordLook(scope, badLook);
+			assert.equal(bad.protected, expectProtected);
+			assert.equal(bad.revoked, true);
+			assert.equal(bad.narrowed, false);
+			assert.equal(registry.isAllowed(peer), false);
+			const est = registry.recordLook(scope, validProt("est"), { allowNarrowing: true });
+			assert.equal(est.revoked, true);
+			assert.equal(est.narrowed, false);
+			const retry = registry.recordLook(scope, validProt("retry"), { allowNarrowing: true });
+			assert.equal(retry.revoked, true);
+			assert.equal(retry.narrowed, false);
+		}
+	});
+
+	test("clean scoped expand_ui reply with duplicate nodeIdentity throws StateRevokedError without grafting", async () => {
+		const pid = freshPid();
+		const { fake } = await setupApp({ pid });
+		const rootId = makeIdentity("root");
+		const origObserve = currentPlatformBackend.observe;
+		let count = 0;
+		const spy = vi.spyOn(currentPlatformBackend, "observe").mockImplementation(async (req, opts) => {
+			count += 1;
+			if (count === 1) {
+				return parseLookResponse({
+					...lookPayload({ lookId: "base-exp", image: false, window: { windowId: pid * 10 } }),
+					outline: wireNode("root", "AXWindow", "Main", {
+						nodeIdentity: rootId,
+						rect: { x: 0, y: 0, w: 400, h: 300 },
+						children: [
+							wireNode("panel", "AXGroup", "Panel", {
+								nodeIdentity: makeIdentity("tok-panel"),
+								rect: { x: 10, y: 10, w: 100, h: 100 },
+								truncated: true,
+							}),
+						],
+					}),
+				});
+			}
+			if (req.scopeRef) {
+				return parseLookResponse({
+					...lookPayload({ lookId: "scoped-dup", image: false, window: { windowId: pid * 10 } }),
+					outline: wireNode("panel", "AXGroup", "Panel", {
+						nodeIdentity: makeIdentity("tok-dup"),
+						rect: { x: 10, y: 10, w: 100, h: 100 },
+						children: [wireNode("child", "AXButton", "Go", { nodeIdentity: makeIdentity("tok-dup") })],
+					}),
+				});
+			}
+			return await origObserve(req, opts);
+		});
+		onTestFinished(() => spy.mockRestore());
+		const base = await fake.observe();
+		await assert.rejects(
+			fake.call(fake.bridge.executeExpandUi, { stateId: base.stateId, ref: "@e2" }),
+			StateRevokedError,
+		);
+		assert.equal(fake.bridge.testing.savedState(base.stateId), undefined);
+	});
+
+	test("root-identity narrowing (#1925) composes with node-identity narrowing (#1924)", () => {
+		const registry = new RevocationRegistry();
+		const scope = "desktop-pid:701" as const;
+		const rootA: DesktopRootIdentity = { domain: "windows:aaaa", id: "hwnd:1" };
+		const rootB: DesktopRootIdentity = { domain: "windows:aaaa", id: "hwnd:2" };
+		const rootIdA = makeIdentity("root-a", { rootInstance: "root-a" });
+		const pwdA = () =>
+			wireNode("p1", "AXSecureTextField", "One", { nodeIdentity: makeIdentity("tok-a", { rootInstance: "root-a" }) });
+		const rootIdB = makeIdentity("root-b", { rootInstance: "root-b" });
+		const pwdB = () =>
+			wireNode("p2", "AXSecureTextField", "Two", { nodeIdentity: makeIdentity("tok-b", { rootInstance: "root-b" }) });
+
+		const initA = registry.recordLook(scope, makeParsedLook("a1", [pwdA()], { rootIdentity: rootIdA }), {
+			rootIdentity: rootA,
+			allowNarrowing: true,
+		});
+		assert.equal(initA.revoked, true);
+		const provA = registry.desktopProvenance(scope, initA.generation, "SA", rootA);
+
+		// A protection event on distinct proven rootB leaves rootA's state allowed and its node-identity history valid.
+		const protB = registry.recordLook(scope, makeParsedLook("b1", [pwdB()], { rootIdentity: rootIdB }), {
+			rootIdentity: rootB,
+			allowNarrowing: true,
+		});
+		assert.equal(protB.revoked, true);
+		assert.equal(registry.isAllowed(provA), true);
+
+		const matchA = registry.recordLook(scope, makeParsedLook("a2", [pwdA()], { rootIdentity: rootIdA }), {
+			rootIdentity: rootA,
+			allowNarrowing: true,
+		});
+		assert.equal(matchA.narrowed, true);
+		assert.equal(matchA.revoked, false);
+		assert.equal(registry.isAllowed(provA), true);
+
+		// A PID-wide revocation invalidates both rootA and its established node history.
+		registry.recordProtection(scope);
+		assert.equal(registry.isAllowed(provA), false);
+		const afterPidWide = registry.recordLook(scope, makeParsedLook("a3", [pwdA()], { rootIdentity: rootIdA }), {
+			rootIdentity: rootA,
+			allowNarrowing: true,
+		});
+		assert.equal(afterPidWide.revoked, true);
+		assert.equal(afterPidWide.narrowed, false);
+	});
+});
+
+function parseableRootPayload(
+	lookId: string,
+	windowId: number,
+	rootIdentity: VerifiedNodeIdentity,
+	children: Record<string, unknown>[],
+) {
+	return {
+		...lookPayload({ lookId, image: false, window: { windowId } }),
+		outline: wireNode("root", "AXWindow", "Main", {
+			nodeIdentity: rootIdentity,
+			rect: { x: 0, y: 0, w: 400, h: 300 },
+			children,
+		}),
+	};
+}
