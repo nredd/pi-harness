@@ -47,11 +47,12 @@ export interface PromptExtras {
 
 /**
  * Stock Pi's `<skills>` section. Pi appends the child's own after this prompt, so an inherited one is a second
- * copy, or lists skills the child doesn't have. Only the last one is Pi's: it renders project context, which can
- * quote a section, before its own. Descriptions are XML-escaped, so none can hold these tags.
+ * copy, or lists skills the child doesn't have. Pi's is told from text that quotes one by what follows it,
+ * `<model>` or `<cwd>`, and project context, which comes before it, loses to the later match. Descriptions are
+ * XML-escaped, so none can hold these tags.
  */
 const SKILLS_SECTION =
-	/\n\n<skills>\nThe following skills provide specialized instructions(?:(?!<skills>)[\s\S])*?<\/available_skills>\n<\/skills>(?![\s\S]*<\/available_skills>)/;
+	/\n\n<skills>\nThe following skills provide specialized instructions(?:(?!<skills>|<\/available_skills>)[\s\S])*?<\/available_skills>\n<\/skills>(?=\n\n<(?:model|cwd)>\n)(?![\s\S]*<\/skills>\n\n<(?:model|cwd)>\n)/;
 
 /**
  * Build the system prompt for an agent from its config.
