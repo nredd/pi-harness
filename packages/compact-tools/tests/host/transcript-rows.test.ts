@@ -312,6 +312,33 @@ const start = (toolCallId: string): AgentSessionEvent => ({
 	args: {},
 });
 
+/**
+ * A saved `edit` call whose renderer keeps `invalidate`, as Pi's does until its diff preview is
+ * ready. `late` collects those callbacks.
+ */
+function savedEdit(): { session: TranscriptSession; late: (() => void)[] } {
+	const late: (() => void)[] = [];
+	const session = savedSession(turn([fauxText("Editing"), fauxToolCall("edit", { path: "a.txt", edits: [] })]));
+	session.getToolDefinition = () =>
+		({
+			name: "edit",
+			renderCall: (_args: unknown, _theme: unknown, context: { invalidate: () => void }) => {
+				late.push(context.invalidate);
+				return { render: () => ["edit a.txt"], invalidate() {} };
+			},
+			renderResult: () => ({ render: () => ["edited"], invalidate() {} }),
+		}) as unknown as ReturnType<TranscriptSession["getToolDefinition"]>;
+	return { session, late };
+}
+
+/** Compact, keeping the last message, and return the appended entry. */
+function compact(sessionManager: TranscriptSession["sessionManager"]) {
+	const manager = sessionManager as SessionManager;
+	const kept = [...manager.buildContextEntries()].reverse().find((entry) => entry.type === "message");
+	manager.appendCompaction("summary", (kept as { id: string }).id, 1);
+	return manager.getLeafEntry() as Extract<AgentSessionEvent, { type: "entry_appended" }>["entry"];
+}
+
 it.each([
 	["rebuild", (painter: Painter) => painter.replay()],
 	[
@@ -327,21 +354,17 @@ it.each([
 			painter.redraw();
 		},
 	],
+	[
+		"boundary compaction",
+		(painter: Painter) => {
+			painter.follow({ type: "entry_appended", entry: compact(painter.session.sessionManager) });
+			painter.redraw();
+		},
+	],
 	["dispose", (painter: Painter) => painter.rows.dispose()],
 ])("does not let a late repaint of a row dropped by %s take its call back", async (name, drop) => {
 	const parent = await parentSession();
-	// Pi's edit renderer keeps `invalidate` and calls it when its diff preview is ready.
-	const late: (() => void)[] = [];
-	const session = savedSession(turn([fauxText("Editing"), fauxToolCall("edit", { path: "a.txt", edits: [] })]));
-	session.getToolDefinition = () =>
-		({
-			name: "edit",
-			renderCall: (_args: unknown, _theme: unknown, context: { invalidate: () => void }) => {
-				late.push(context.invalidate);
-				return { render: () => ["edit a.txt"], invalidate() {} };
-			},
-			renderResult: () => ({ render: () => ["edited"], invalidate() {} }),
-		}) as unknown as ReturnType<TranscriptSession["getToolDefinition"]>;
+	const { session, late } = savedEdit();
 	const painter = Painter.open(parent, session);
 	const [dropped] = [...painter.components.values()] as [ToolExecutionComponent];
 	const repaintDropped = late[0] as () => void;
@@ -351,7 +374,8 @@ it.each([
 	repaintDropped();
 	repaintDropped();
 	expect(dropped.render(100).map(plain).filter(Boolean)).toEqual([]);
-	if (name !== "rebuild") return;
+	// `compaction_end` and `dispose` end here: the run they leave takes no further call.
+	if (name !== "rebuild" && name !== "boundary compaction") return;
 	// A call that joins the run still repaints the row that is shown.
 	const next = read("b.txt");
 	painter.follow({ type: "message_start", message: next });
@@ -359,6 +383,23 @@ it.each([
 	await Promise.resolve();
 	expect(painter.lines()).not.toEqual(rows);
 	expect(painter.lines().join()).toContain("2 ");
+});
+
+it("keeps its rows at an appended entry that Pi does not redraw for", async () => {
+	const parent = await parentSession();
+	const { session, late } = savedEdit();
+	const manager = session.sessionManager as SessionManager;
+	const older = compact(manager);
+	compact(manager);
+	const painter = Painter.open(parent, session);
+	const [row] = [...painter.components.values()] as [ToolExecutionComponent];
+	manager.appendCustomEntry("card", {});
+	// An older compaction does not lead the context, and another entry is no compaction.
+	for (const entry of [older, manager.getLeafEntry() as typeof older]) {
+		painter.follow({ type: "entry_appended", entry });
+		(late[0] as () => void)();
+		expect(row.render(100).map(plain).filter(Boolean)).not.toEqual([]);
+	}
 });
 
 it.each([

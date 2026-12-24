@@ -236,6 +236,14 @@ export function createTranscriptRows(
 						handlers[event.type](event);
 						break;
 					case "entry_appended":
+						// Pi redraws its chat for a compaction that leads the context, with no `compaction_end`.
+						// Dropped first, so the regroup cannot bind an old row to its new members.
+						if (
+							event.entry.type === "compaction" &&
+							source.sessionManager.buildContextEntries()[0]?.id === event.entry.id
+						) {
+							guard.drop();
+						}
 						syncTranscriptBoundaries();
 						break;
 					case "compaction_end":
