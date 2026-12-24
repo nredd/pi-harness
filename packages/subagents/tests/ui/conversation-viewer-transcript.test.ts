@@ -65,12 +65,26 @@ function setup(messages: any[], tuiMode: "regular" | "fullscreen", rows = 30) {
 		for (let i = 0; i < count; i++) viewer.handleInput("\x1b[A");
 		render();
 	};
+	const send = (type: string, message: any) => {
+		for (const listener of listeners) listener({ type, message } as never);
+	};
 	const emit = (message: any) => {
 		messages.push(message);
-		for (const listener of listeners) listener({ type: "message_start", message } as never);
-		for (const listener of listeners) listener({ type: "message_end", message } as never);
+		send("message_start", message);
+		send("message_end", message);
 	};
-	return { viewer, render, mouse, body, up, emit };
+	/**
+	 * A reply that starts streaming above what follows, so it can grow there.
+	 *
+	 * Returns:
+	 *     (text: string) => void: Replaces the reply's text.
+	 */
+	const streaming = () => {
+		const reply = (text: string) => ({ role: "assistant", content: [{ type: "text", text }] });
+		send("message_start", reply("first"));
+		return (text: string) => send("message_update", reply(text));
+	};
+	return { viewer, render, mouse, body, up, emit, streaming };
 }
 
 describe.each(["regular", "fullscreen"] as const)("held position (%s)", (tuiMode) => {
@@ -134,16 +148,40 @@ describe.each(["regular", "fullscreen"] as const)("held position (%s)", (tuiMode
 		f.viewer.dispose();
 	});
 
-	it("keeps its place among repeated lines when a row above grows by one", () => {
-		const above = { ...shell(1, "one"), exitCode: undefined as number | undefined };
-		const repeated = ["head-000", ...Array(8).fill("same"), lines("after", 60)].join("\n");
-		const f = setup([above, { role: "user", content: repeated }], tuiMode);
-		f.viewer.handleInput("\x1b[H");
+	it.each([
+		["a run of identical lines", ["head-000", ...Array(8).fill("same"), lines("after", 60)].join("\n"), 0],
+		["repeated blocks", Array.from({ length: 60 }, () => "alpha\nbravo\ncharlie").join("\n"), 60],
+	])("keeps its place in %s when a row above grows", (_name, content, back) => {
+		const f = setup([], tuiMode);
+		const grow = f.streaming();
+		f.emit({ role: "user", content, timestamp: 1 });
 		f.render();
-		while (!f.body()[0]?.includes("head-000")) f.viewer.handleInput("\x1b[B"), f.render();
-		above.output = "one\ntwo";
-		f.viewer.invalidate();
-		expect(f.body()[0]).toContain("head-000");
+		if (back) f.up(back);
+		else {
+			f.viewer.handleInput("\x1b[H");
+			f.render();
+			while (!f.body()[0]?.includes("head-000")) {
+				f.viewer.handleInput("\x1b[B");
+				f.render();
+			}
+		}
+		const count = () =>
+			Number(
+				f
+					.render()
+					.join("\n")
+					.match(/(\d+) lines/)?.[1],
+			);
+		const total = count();
+		const before = f.body().slice(0, 6);
+		// Repeated text looks the same a period away, so check the offset too.
+		const offset = (): number => (f.viewer as any).scrollView.scrollTop;
+		const top = offset();
+		grow("first\n\nsecond");
+		// Fullscreen has no line count in its footer.
+		if (tuiMode === "regular") expect(count()).toBe(total + 2);
+		expect(f.body().slice(0, 6)).toEqual(before);
+		expect(offset()).toBe(top + 2);
 		f.viewer.dispose();
 	});
 
