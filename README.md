@@ -125,8 +125,9 @@ instead of the one-row default; the footer reads it directly, so `/reload` is en
   and sessions.
 
 The writer checks the staged configuration and the candidate executable before replacing
-changed files. CI also runs `make check-integration` and `make check-context` from the completed
-installation to verify all extensions in offline sessions on Node and Bun.
+changed files. From the completed installation, CI also runs `make check-integration` to verify all
+extensions in offline sessions on Node and Bun, and `make check-context` to check how the shipped
+preset uses context.
 
 ### Checking an installation
 

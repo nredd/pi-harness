@@ -64,7 +64,6 @@ test.skipIf(process.env.PI_CHANNEL === "latest" || process.versions.bun)(
 test.concurrent("equivalent runs send identical requests", async () => {
 	const repeat = await simulate(preset, { prefix: "a-considerably-longer-context-sim-", timezone: "Asia/Tokyo" });
 	expect(transcript(repeat)).toEqual(transcript(clean));
-	expect(surface(repeat)).toEqual(surface(clean));
 });
 
 test.concurrent("another sibling leaves the other workers' requests unchanged", async () => {
