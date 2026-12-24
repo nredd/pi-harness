@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createBashToolDefinition, type ExtensionAPI, type ToolRenderers } from "@earendil-works/pi-coding-agent";
@@ -162,8 +162,10 @@ test("only a complete v1 rows query is accepted", () => {
 });
 
 test("the runtime builder inlines the export and the bundled copy shares the mark", async () => {
-	const { dir, remove } = makeOwnedTempDir("compact-tools-bundle-");
-	onTestFinished(remove);
+	const owned = makeOwnedTempDir("compact-tools-bundle-");
+	onTestFinished(owned.remove);
+	// The builder compares real paths, and macOS puts its temp directory behind a symlink.
+	const dir = realpathSync(owned.dir);
 	const scope = join(dir, "node_modules", "@nredd");
 	mkdirSync(scope, { recursive: true });
 	mkdirSync(join(dir, "src"));
