@@ -127,7 +127,7 @@ function fileDirectory(path: string): string | undefined {
  * The nested `vitest.config.*` (`tests/vitest.config.ts`) that every one of `targets` names a file
  * under: the nearest one below the package `root`, not across another package. Finds nothing when a
  * target is not an existing file, when the files disagree, or when anything from `root` up to the
- * git toplevel `repo` already configures Vitest.
+ * git toplevel already configures Vitest.
  */
 export function findNestedConfig(root: string, targets: readonly string[] = []): string | undefined {
 	const configures = (dir: string) => readdirSync(dir).some((name) => CONFIGURES_VITEST.test(name));
@@ -264,7 +264,8 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 					// Vitest 5 exports it from `node.js`, earlier versions from `reporters.js`.
 					writeFileSync(reporter, `export default ${load("node.js")} ?? ${load("reporters.js")};\n`);
 					args[args.indexOf("--reporter=json")] = `--reporter=${reporter}`;
-					args.push(`--config=${config}`);
+					// `list` ignores a config's `shard`; the run would split the files it just checked.
+					args.push(`--config=${config}`, "--shard=1/1");
 				}
 				if (params.name) args.push(`--testNamePattern=${params.name}`);
 				if (params.targets?.length) args.push(...params.targets);

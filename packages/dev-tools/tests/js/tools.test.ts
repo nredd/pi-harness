@@ -619,6 +619,13 @@ describe("js_test with a config that is not next to package.json", () => {
 		expect(existsSync(join(p.dir, "reports"))).toBe(false);
 	}, 60_000);
 
+	it("runs every named file when the config sets `shard`", async () => {
+		const sharded = 'export default { test: { shard: "1/2" } };\n';
+		const files = { "tests/vitest.config.mjs": sharded, "tests/a.test.mjs": PASS, "tests/b.test.mjs": PASS };
+		const r = await runs(files, ["tests/a.test.mjs", "tests/b.test.mjs"]);
+		expect(r, r.text).toMatchObject({ state: "passed", total: 4, config: true });
+	}, 60_000);
+
 	it("keeps a partial path that also matches a package's tests", async () => {
 		const r = await runs({ ...SUITE, "packages/a/package.json": "{}", "packages/a/tests/js/x.test.mjs": PASS }, [
 			"tests/js",

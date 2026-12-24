@@ -333,10 +333,11 @@ annotated, so Plan mode admits it (like `py_test`), though it runs test code and
   outside the repository is never loaded. The result names the config used (`config: <path>`) or
   rejected (`config not used: <path> (reason)`). Only files are compared: a config whose
   `testNamePattern`, `setupFiles` or `globalSetup` changes what runs inside them is still applied.
-  The listing shares `timeout_s` with the run. With a nested config, the JSON reporter is loaded by
-  path so the config's reporter options cannot move the report out of the sandbox
+  The listing shares `timeout_s` with the run. With a nested config, the run also gets
+  `--shard=1/1`, and the JSON reporter is loaded by path so the config's reporter options cannot
+  move the report out of the sandbox
 - argv only, no shell: `node <vitest.mjs> run --coverage.enabled=false --reporter=json
-  --outputFile=<tmp>/r.json --bail=N --allowOnly [--config=PATH] [--testNamePattern=NAME] [targets...]`, or
+  --outputFile=<tmp>/r.json --bail=N --allowOnly [--config=PATH --shard=1/1] [--testNamePattern=NAME] [targets...]`, or
   `bun --bun --no-install <vitest.mjs> ...` for `engine: bun` (`--no-install` stops bunfig auto-install). Flag-like `targets` are refused (there is no `--`: Vitest drops filters after it, so refusal is the only guard)
 - The child gets a disposable `HOME` and `TMPDIR` (plus `TMP`, `TEMP`, `USERPROFILE`, `XDG_*`),
   removed when the run settles, `JITI_FS_CACHE=false`, and `CARGO_HOME`/`RUSTUP_HOME` pinned to
