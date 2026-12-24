@@ -578,3 +578,65 @@ describe("inherited skills list", () => {
 		expect(buildAgentPrompt(getDefaultConfig("Explore"), "/workspace", env, parent)).not.toContain("parent-only");
 	});
 });
+
+describe("inherited model, directory and deferred tools", () => {
+	const DEFERRED =
+		"\n\n<deferred_tools>\nSome registered tools are deferred (schemas hidden). Call search_tools.\n</deferred_tools>";
+	const identity = (model: string, cwd: string) =>
+		`\n\n<model>\nYou are powered by the model ${model} (provider: faux).\n</model>\n\n<cwd>\n${cwd}\n</cwd>`;
+	const PARENT = identity("parent-model", "/parent");
+	const inherited = (parent: string, parentCwd: string | undefined = "/parent") =>
+		buildAgentPrompt(getDefaultConfig("general-purpose"), "/child", env, parent, { parentCwd }).split(
+			"\n\n<sub_agent_context>",
+		)[0];
+
+	it("leaves out the parent's, and keeps the sections around them", () => {
+		const prompt = `Base.${PARENT}\n\n<notes>\na\n</notes>${DEFERRED}\n\n<memory>\nb\n</memory>`;
+		expect(inherited(prompt)).toBe("Base.\n\n<notes>\na\n</notes>\n\n<memory>\nb\n</memory>");
+	});
+
+	it("matches a Windows directory as Pi writes it", () => {
+		expect(inherited(`Base.${identity("parent-model", "C:/work")}`, "C:\\work")).toBe("Base.");
+	});
+
+	const QUOTES = [
+		["a pair for another directory", identity("quoted", "/elsewhere")],
+		["a deferred tools note", DEFERRED],
+		["a lone `<cwd>` section", "\n\n<cwd>\n/parent\n</cwd>"],
+	];
+
+	it.each(QUOTES)("keeps project context that quotes %s", (_, quote) => {
+		const context = `Base.\n\n<project_context>${quote}\n</project_context>`;
+		expect(inherited(`${context}${PARENT}${DEFERRED}`)).toBe(context);
+	});
+
+	it.each(QUOTES.filter(([, quote]) => quote !== DEFERRED))("keeps a later section that quotes %s", (_, quote) => {
+		const note = `\n\n<memory>${quote}\n</memory>`;
+		expect(inherited(`Base.${PARENT}${note}`)).toBe(`Base.${note}`);
+	});
+
+	it("keeps both when a later section quotes the deferred tools note", () => {
+		const rest = `\n\n<memory>${DEFERRED}\n</memory>${DEFERRED}`;
+		expect(inherited(`Base.${PARENT}${rest}`)).toBe(`Base.${rest}`);
+	});
+
+	it.each([
+		["project context", `Base.\n\n<project_context>${PARENT}\n</project_context>${PARENT}`],
+		["a later section", `Base.${PARENT}\n\n<memory>${PARENT}\n</memory>`],
+	])("keeps the whole prompt when %s quotes the parent's own pair", (_, prompt) => {
+		expect(inherited(`${prompt}${DEFERRED}`)).toBe(`${prompt}${DEFERRED}`);
+	});
+
+	it.each([undefined, "/unknown"])("keeps a prompt whole when the parent's directory is %s", (parentCwd) => {
+		const prompt = `Base.${PARENT}${DEFERRED}`;
+		const child = buildAgentPrompt(getDefaultConfig("general-purpose"), "/child", env, prompt, { parentCwd });
+		expect(child.startsWith(`${prompt}\n\n<sub_agent_context>`)).toBe(true);
+	});
+
+	it("leaves them out of replace mode", () => {
+		const child = buildAgentPrompt(getDefaultConfig("Explore"), "/child", env, `Base.${PARENT}${DEFERRED}`, {
+			parentCwd: "/parent",
+		});
+		expect(child).not.toMatch(/<(model|cwd|deferred_tools)>/);
+	});
+});

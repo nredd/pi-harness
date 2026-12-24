@@ -1298,7 +1298,7 @@ async function runClaimedAgent(
 	const settingsManager = SettingsManager.create(configCwd, agentDir, { projectTrusted });
 
 	// Build prompt extras (memory, skill preloading)
-	const extras: PromptExtras = {};
+	const extras: PromptExtras = { parentCwd: ctx.cwd };
 	if (options.worktreeBase) extras.worktreeBase = options.worktreeBase;
 	if (options.workflow && !options.structuredOutput) extras.workflowChild = true;
 	if (options.planGate?.policy) extras.planMode = true;
