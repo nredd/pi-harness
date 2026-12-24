@@ -335,39 +335,73 @@ pub fn extract_elements_from(
 // ---------------------------------------------------------------------------
 
 #[cfg_attr(not(windows), allow(dead_code))]
-const UIA_WINDOW_CONTROL: u32 = 50032;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_PANE_CONTROL: u32 = 50033;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_DOCUMENT_CONTROL: u32 = 50030;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_EDIT_CONTROL: u32 = 50004;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_BUTTON_CONTROL: u32 = 50000;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_CALENDAR_CONTROL: u32 = 50001;
 #[cfg_attr(not(windows), allow(dead_code))]
 const UIA_CHECKBOX_CONTROL: u32 = 50002;
 #[cfg_attr(not(windows), allow(dead_code))]
-const UIA_RADIOBUTTON_CONTROL: u32 = 50007;
-#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_COMBOBOX_CONTROL: u32 = 50003;
 #[cfg_attr(not(windows), allow(dead_code))]
-const UIA_LIST_CONTROL: u32 = 50008;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_LISTITEM_CONTROL: u32 = 50009;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_TREE_CONTROL: u32 = 50020;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_TREEITEM_CONTROL: u32 = 50021;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_MENUITEM_CONTROL: u32 = 50010;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_TEXT_CONTROL: u32 = 50019;
+const UIA_EDIT_CONTROL: u32 = 50004;
 #[cfg_attr(not(windows), allow(dead_code))]
 const UIA_HYPERLINK_CONTROL: u32 = 50005;
 #[cfg_attr(not(windows), allow(dead_code))]
+const UIA_IMAGE_CONTROL: u32 = 50006;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_LISTITEM_CONTROL: u32 = 50007;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_LIST_CONTROL: u32 = 50008;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_MENU_CONTROL: u32 = 50009;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_MENUBAR_CONTROL: u32 = 50010;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_MENUITEM_CONTROL: u32 = 50011;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_PROGRESSBAR_CONTROL: u32 = 50012;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_RADIOBUTTON_CONTROL: u32 = 50013;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_SCROLLBAR_CONTROL: u32 = 50014;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_SLIDER_CONTROL: u32 = 50015;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_SPINNER_CONTROL: u32 = 50016;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_STATUSBAR_CONTROL: u32 = 50017;
+#[cfg_attr(not(windows), allow(dead_code))]
 const UIA_TAB_CONTROL: u32 = 50018;
 #[cfg_attr(not(windows), allow(dead_code))]
-const UIA_TABITEM_CONTROL: u32 = 50022;
+const UIA_TABITEM_CONTROL: u32 = 50019;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_TEXT_CONTROL: u32 = 50020;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_TOOLBAR_CONTROL: u32 = 50021;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_TOOLTIP_CONTROL: u32 = 50022;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_TREE_CONTROL: u32 = 50023;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_TREEITEM_CONTROL: u32 = 50024;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_CUSTOM_CONTROL: u32 = 50025;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_GROUP_CONTROL: u32 = 50026;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_THUMB_CONTROL: u32 = 50027;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_DATAGRID_CONTROL: u32 = 50028;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_DATAITEM_CONTROL: u32 = 50029;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_DOCUMENT_CONTROL: u32 = 50030;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_SPLITBUTTON_CONTROL: u32 = 50031;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_WINDOW_CONTROL: u32 = 50032;
+#[cfg_attr(not(windows), allow(dead_code))]
+const UIA_PANE_CONTROL: u32 = 50033;
 #[cfg_attr(not(windows), allow(dead_code))]
 const UIA_HEADER_CONTROL: u32 = 50034;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -375,23 +409,13 @@ const UIA_HEADERITEM_CONTROL: u32 = 50035;
 #[cfg_attr(not(windows), allow(dead_code))]
 const UIA_TABLE_CONTROL: u32 = 50036;
 #[cfg_attr(not(windows), allow(dead_code))]
-const UIA_IMAGE_CONTROL: u32 = 50031;
+const UIA_TITLEBAR_CONTROL: u32 = 50037;
 #[cfg_attr(not(windows), allow(dead_code))]
-const UIA_SLIDER_CONTROL: u32 = 50013;
+const UIA_SEPARATOR_CONTROL: u32 = 50038;
 #[cfg_attr(not(windows), allow(dead_code))]
-const UIA_PROGRESSBAR_CONTROL: u32 = 50006;
+const UIA_SEMANTICZOOM_CONTROL: u32 = 50039;
 #[cfg_attr(not(windows), allow(dead_code))]
-const UIA_TOOLBAR_CONTROL: u32 = 50016;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_STATUSBAR_CONTROL: u32 = 50014;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_TOOLTIP_CONTROL: u32 = 50015;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_SCROLLBAR_CONTROL: u32 = 50011;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_GROUP_CONTROL: u32 = 50026;
-#[cfg_attr(not(windows), allow(dead_code))]
-const UIA_SEPARATOR_CONTROL: u32 = 50039;
+const UIA_APPBAR_CONTROL: u32 = 50040;
 
 /// Map a UIA control type ID to a semantic role string.
 ///
@@ -399,35 +423,47 @@ const UIA_SEPARATOR_CONTROL: u32 = 50039;
 #[cfg_attr(not(windows), allow(dead_code))]
 fn control_type_to_role(ctrl_type: u32) -> &'static str {
     match ctrl_type {
-        UIA_WINDOW_CONTROL => "window",
-        UIA_PANE_CONTROL => "pane",
-        UIA_DOCUMENT_CONTROL => "document",
-        UIA_EDIT_CONTROL => "edit",
         UIA_BUTTON_CONTROL => "button",
+        UIA_CALENDAR_CONTROL => "calendar",
         UIA_CHECKBOX_CONTROL => "checkbox",
-        UIA_RADIOBUTTON_CONTROL => "radio",
         UIA_COMBOBOX_CONTROL => "comboBox",
-        UIA_LIST_CONTROL => "list",
-        UIA_LISTITEM_CONTROL => "listItem",
-        UIA_TREE_CONTROL => "tree",
-        UIA_TREEITEM_CONTROL => "treeItem",
-        UIA_MENUITEM_CONTROL => "menuItem",
-        UIA_TEXT_CONTROL => "text",
+        UIA_EDIT_CONTROL => "edit",
         UIA_HYPERLINK_CONTROL => "link",
+        UIA_IMAGE_CONTROL => "image",
+        UIA_LISTITEM_CONTROL => "listItem",
+        UIA_LIST_CONTROL => "list",
+        UIA_MENU_CONTROL => "menu",
+        UIA_MENUBAR_CONTROL => "menuBar",
+        UIA_MENUITEM_CONTROL => "menuItem",
+        UIA_PROGRESSBAR_CONTROL => "progressBar",
+        UIA_RADIOBUTTON_CONTROL => "radio",
+        UIA_SCROLLBAR_CONTROL => "scrollBar",
+        UIA_SLIDER_CONTROL => "slider",
+        UIA_SPINNER_CONTROL => "spinner",
+        UIA_STATUSBAR_CONTROL => "statusBar",
         UIA_TAB_CONTROL => "tab",
         UIA_TABITEM_CONTROL => "tabItem",
+        UIA_TEXT_CONTROL => "text",
+        UIA_TOOLBAR_CONTROL => "toolBar",
+        UIA_TOOLTIP_CONTROL => "toolTip",
+        UIA_TREE_CONTROL => "tree",
+        UIA_TREEITEM_CONTROL => "treeItem",
+        UIA_CUSTOM_CONTROL => "custom",
+        UIA_GROUP_CONTROL => "group",
+        UIA_THUMB_CONTROL => "thumb",
+        UIA_DATAGRID_CONTROL => "dataGrid",
+        UIA_DATAITEM_CONTROL => "dataItem",
+        UIA_DOCUMENT_CONTROL => "document",
+        UIA_SPLITBUTTON_CONTROL => "splitButton",
+        UIA_WINDOW_CONTROL => "window",
+        UIA_PANE_CONTROL => "pane",
         UIA_HEADER_CONTROL => "header",
         UIA_HEADERITEM_CONTROL => "headerItem",
         UIA_TABLE_CONTROL => "table",
-        UIA_IMAGE_CONTROL => "image",
-        UIA_SLIDER_CONTROL => "slider",
-        UIA_PROGRESSBAR_CONTROL => "progressBar",
-        UIA_TOOLBAR_CONTROL => "toolBar",
-        UIA_STATUSBAR_CONTROL => "statusBar",
-        UIA_TOOLTIP_CONTROL => "toolTip",
-        UIA_SCROLLBAR_CONTROL => "scrollBar",
-        UIA_GROUP_CONTROL => "group",
+        UIA_TITLEBAR_CONTROL => "titleBar",
         UIA_SEPARATOR_CONTROL => "separator",
+        UIA_SEMANTICZOOM_CONTROL => "semanticZoom",
+        UIA_APPBAR_CONTROL => "appBar",
         _ => "unknown",
     }
 }
@@ -1709,48 +1745,105 @@ mod unit_tests {
     // -- Role mapping (cross-platform) --------------------------------------
 
     #[test]
-    fn test_control_type_to_role_edit() {
-        assert_eq!(control_type_to_role(50004), "edit");
+    fn test_control_type_to_role_all_standard_types() {
+        let cases = [
+            (50000, "button"),
+            (50001, "calendar"),
+            (50002, "checkbox"),
+            (50003, "comboBox"),
+            (50004, "edit"),
+            (50005, "link"),
+            (50006, "image"),
+            (50007, "listItem"),
+            (50008, "list"),
+            (50009, "menu"),
+            (50010, "menuBar"),
+            (50011, "menuItem"),
+            (50012, "progressBar"),
+            (50013, "radio"),
+            (50014, "scrollBar"),
+            (50015, "slider"),
+            (50016, "spinner"),
+            (50017, "statusBar"),
+            (50018, "tab"),
+            (50019, "tabItem"),
+            (50020, "text"),
+            (50021, "toolBar"),
+            (50022, "toolTip"),
+            (50023, "tree"),
+            (50024, "treeItem"),
+            (50025, "custom"),
+            (50026, "group"),
+            (50027, "thumb"),
+            (50028, "dataGrid"),
+            (50029, "dataItem"),
+            (50030, "document"),
+            (50031, "splitButton"),
+            (50032, "window"),
+            (50033, "pane"),
+            (50034, "header"),
+            (50035, "headerItem"),
+            (50036, "table"),
+            (50037, "titleBar"),
+            (50038, "separator"),
+            (50039, "semanticZoom"),
+            (50040, "appBar"),
+        ];
+        for (id, expected) in cases {
+            assert_eq!(control_type_to_role(id), expected, "control type {id}");
+        }
     }
 
+    #[cfg(windows)]
     #[test]
-    fn test_control_type_to_role_button() {
-        assert_eq!(control_type_to_role(50000), "button");
-    }
-
-    #[test]
-    fn test_control_type_to_role_checkbox() {
-        assert_eq!(control_type_to_role(50002), "checkbox");
-    }
-
-    #[test]
-    fn test_control_type_to_role_radio() {
-        assert_eq!(control_type_to_role(50007), "radio");
-    }
-
-    #[test]
-    fn test_control_type_to_role_window() {
-        assert_eq!(control_type_to_role(50032), "window");
-    }
-
-    #[test]
-    fn test_control_type_to_role_pane() {
-        assert_eq!(control_type_to_role(50033), "pane");
-    }
-
-    #[test]
-    fn test_control_type_to_role_menu_item() {
-        assert_eq!(control_type_to_role(50010), "menuItem");
-    }
-
-    #[test]
-    fn test_control_type_to_role_list_item() {
-        assert_eq!(control_type_to_role(50009), "listItem");
-    }
-
-    #[test]
-    fn test_control_type_to_role_document() {
-        assert_eq!(control_type_to_role(50030), "document");
+    fn test_control_type_constants_match_win32() {
+        use windows::Win32::UI::Accessibility as uia;
+        let pairs = [
+            (UIA_BUTTON_CONTROL, uia::UIA_ButtonControlTypeId),
+            (UIA_CALENDAR_CONTROL, uia::UIA_CalendarControlTypeId),
+            (UIA_CHECKBOX_CONTROL, uia::UIA_CheckBoxControlTypeId),
+            (UIA_COMBOBOX_CONTROL, uia::UIA_ComboBoxControlTypeId),
+            (UIA_EDIT_CONTROL, uia::UIA_EditControlTypeId),
+            (UIA_HYPERLINK_CONTROL, uia::UIA_HyperlinkControlTypeId),
+            (UIA_IMAGE_CONTROL, uia::UIA_ImageControlTypeId),
+            (UIA_LISTITEM_CONTROL, uia::UIA_ListItemControlTypeId),
+            (UIA_LIST_CONTROL, uia::UIA_ListControlTypeId),
+            (UIA_MENU_CONTROL, uia::UIA_MenuControlTypeId),
+            (UIA_MENUBAR_CONTROL, uia::UIA_MenuBarControlTypeId),
+            (UIA_MENUITEM_CONTROL, uia::UIA_MenuItemControlTypeId),
+            (UIA_PROGRESSBAR_CONTROL, uia::UIA_ProgressBarControlTypeId),
+            (UIA_RADIOBUTTON_CONTROL, uia::UIA_RadioButtonControlTypeId),
+            (UIA_SCROLLBAR_CONTROL, uia::UIA_ScrollBarControlTypeId),
+            (UIA_SLIDER_CONTROL, uia::UIA_SliderControlTypeId),
+            (UIA_SPINNER_CONTROL, uia::UIA_SpinnerControlTypeId),
+            (UIA_STATUSBAR_CONTROL, uia::UIA_StatusBarControlTypeId),
+            (UIA_TAB_CONTROL, uia::UIA_TabControlTypeId),
+            (UIA_TABITEM_CONTROL, uia::UIA_TabItemControlTypeId),
+            (UIA_TEXT_CONTROL, uia::UIA_TextControlTypeId),
+            (UIA_TOOLBAR_CONTROL, uia::UIA_ToolBarControlTypeId),
+            (UIA_TOOLTIP_CONTROL, uia::UIA_ToolTipControlTypeId),
+            (UIA_TREE_CONTROL, uia::UIA_TreeControlTypeId),
+            (UIA_TREEITEM_CONTROL, uia::UIA_TreeItemControlTypeId),
+            (UIA_CUSTOM_CONTROL, uia::UIA_CustomControlTypeId),
+            (UIA_GROUP_CONTROL, uia::UIA_GroupControlTypeId),
+            (UIA_THUMB_CONTROL, uia::UIA_ThumbControlTypeId),
+            (UIA_DATAGRID_CONTROL, uia::UIA_DataGridControlTypeId),
+            (UIA_DATAITEM_CONTROL, uia::UIA_DataItemControlTypeId),
+            (UIA_DOCUMENT_CONTROL, uia::UIA_DocumentControlTypeId),
+            (UIA_SPLITBUTTON_CONTROL, uia::UIA_SplitButtonControlTypeId),
+            (UIA_WINDOW_CONTROL, uia::UIA_WindowControlTypeId),
+            (UIA_PANE_CONTROL, uia::UIA_PaneControlTypeId),
+            (UIA_HEADER_CONTROL, uia::UIA_HeaderControlTypeId),
+            (UIA_HEADERITEM_CONTROL, uia::UIA_HeaderItemControlTypeId),
+            (UIA_TABLE_CONTROL, uia::UIA_TableControlTypeId),
+            (UIA_TITLEBAR_CONTROL, uia::UIA_TitleBarControlTypeId),
+            (UIA_SEPARATOR_CONTROL, uia::UIA_SeparatorControlTypeId),
+            (UIA_SEMANTICZOOM_CONTROL, uia::UIA_SemanticZoomControlTypeId),
+            (UIA_APPBAR_CONTROL, uia::UIA_AppBarControlTypeId),
+        ];
+        for (ours, win32) in pairs {
+            assert_eq!(ours, win32.0 as u32);
+        }
     }
 
     #[test]
