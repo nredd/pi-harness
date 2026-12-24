@@ -15,7 +15,7 @@ import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
 const WAIT_MS = 45_000;
 const KILL_MS = 5_000;
-/** Little enough that a compaction summarizes the first turns and keeps the later ones. Works from 500 to 700. */
+/** Tokens a compaction keeps. It has to cut between the first two idle turns, 500 to 700 do. */
 const KEEP_RECENT = 600;
 /** Outlasts the watchdog's wake timer, but not its slower re-check of a blocked root. */
 const QUIET_MS = WAKE_MS + 2_000;
@@ -415,6 +415,14 @@ export async function simulate(
 		if (compact) {
 			pi.stdin.write(`${JSON.stringify({ type: "compact" })}\n`);
 			await until("the compaction", () => run.compactions.length > 0);
+			const summarized = run.requests
+				.filter(({ actor }) => actor === SUMMARIES.history)
+				.flatMap(({ body }) => body.messages.map(textOf))
+				.join("\n");
+			if (!summarized.includes(mark("TICK_0")) || summarized.includes(mark("TICK_1")))
+				throw new Error(
+					"The compaction must summarize TICK_0 and keep TICK_1. Prompt sizes changed, adjust KEEP_RECENT.",
+				);
 		}
 		await idle();
 		// One at a time, so the notices keep their order. The harness batches them into one wake.

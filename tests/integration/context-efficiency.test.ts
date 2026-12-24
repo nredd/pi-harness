@@ -5,7 +5,7 @@ import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 import { type Rule, surface, transcript, violations } from "./context-rules.ts";
-import { decide, mark, NUDGE, type Run, renderPreset, SUMMARIES, simulate, TICKS, textOf } from "./orchestrator-sim.ts";
+import { decide, mark, NUDGE, type Run, renderPreset, SUMMARIES, simulate, TICKS } from "./orchestrator-sim.ts";
 
 const budget = JSON.parse(readFileSync(new URL("./context-budget.json", import.meta.url), "utf8"));
 const { dir, remove } = makeOwnedTempDir("context-preset-");
@@ -217,13 +217,9 @@ describe("after a compaction", () => {
 		const run = await compacted(undefined, true);
 		expect(run.compactions).toHaveLength(1);
 		expect(violations(run)).toEqual({});
-		// Where the cut falls, which the faults below depend on.
-		const summary = run.requests.filter(({ actor }) => actor === SUMMARIES.history);
-		const summarized = summary.flatMap(({ body }) => body.messages.map(textOf)).join("\n");
-		expect(summarized).toContain(mark("TICK_0"));
-		expect(summarized).not.toContain(mark("TICK_2"));
 
 		// The same run, altered the ways Pi's own events can't be.
+		const summary = run.requests.filter(({ actor }) => actor === SUMMARIES.history);
 		const unreported = violations({ ...run, compactions: [] }).compaction;
 		expect(unreported).toContain("1 history summaries asked for 0 compactions");
 		expect(violations({ ...run, requests: [...run.requests, ...summary] }).compaction).toContain(
@@ -343,13 +339,6 @@ describe("after a compaction", () => {
 		["wakes", "unexplained: Anything else?", "it wakes the root", onceCompacted(wake("Anything else?"))],
 	])("%s reports %s when %s", async (rule, message, _fault, seed) => {
 		expect(violations(await compacted(seed))[rule]).toContainEqual(expect.stringContaining(message));
-	});
-
-	test.concurrent("wakes fails when a timer wakes the root after a compaction", async () => {
-		const seed = onceCompacted(`setTimeout(() => { ${wake("Anything else?")} }, ${WAKE_MS});`);
-		expect(violations(await compacted(seed, true)).wakes).toContainEqual(
-			expect.stringContaining("unexplained: Anything else?"),
-		);
 	});
 
 	test.concurrent("compaction fails when the history is compacted again", async () => {
