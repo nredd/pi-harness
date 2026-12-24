@@ -647,6 +647,26 @@ function inDisplayOrder(entries: readonly SessionEntry[]): readonly SessionEntry
 	];
 }
 
+/**
+ * Seed from entries that someone else put in display order, and keep that order: what stands above
+ * the leading compaction summary stays there when a later change regroups.
+ */
+export function seedDisplayedGroups(
+	source: TranscriptSource,
+	displayed: readonly SessionEntry[],
+	options: HistoricalSeedOptions,
+): void {
+	const saved = source.buildContextEntries();
+	bindTranscriptSource(source, saved);
+	const summary = leadingCompactionId(saved);
+	const above = displayed.slice(
+		0,
+		displayed.findIndex((entry) => entry.id === summary),
+	);
+	currentRuntime().aboveSummary = summary ? new Set(above.map((entry) => entry.id)) : undefined;
+	seedHistoricalGroups(displayed, options);
+}
+
 /** Reset live grouping and rendered row callbacks after a compaction boundary. */
 export function applyCompactionReset(
 	source: TranscriptSource,

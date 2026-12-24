@@ -140,13 +140,16 @@ class Painter {
 	/** Entry types this painter draws a row for. */
 	readonly draws: ReadonlySet<string>;
 
-	constructor(session: TranscriptSession, rows: TranscriptRows, draws: ReadonlySet<string> = new Set()) {
+	constructor(session: TranscriptSession, rows: TranscriptRows, draws: ReadonlySet<string> = new Set(["compaction"])) {
 		this.session = session;
 		this.rows = rows;
 		this.draws = draws;
 	}
 
-	static source(session: TranscriptSession, draws: ReadonlySet<string> = new Set()): TranscriptRowsQuery["source"] {
+	static source(
+		session: TranscriptSession,
+		draws: ReadonlySet<string> = new Set(["compaction"]),
+	): TranscriptRowsQuery["source"] {
 		return { sessionManager: session.sessionManager, drawsEntry: (entry) => draws.has(entry.type) };
 	}
 
@@ -164,19 +167,28 @@ class Painter {
 		cleanups.push(() => this.close());
 	}
 
+	/** Set by a compaction: the running main chat then draws the summary below what it retained. */
+	private summaryLast = false;
+
+	private entries() {
+		const entries = this.session.sessionManager.buildContextEntries();
+		const [first, ...retained] = entries;
+		return this.summaryLast && first?.type === "compaction" ? [...retained, first] : entries;
+	}
+
 	replay(): void {
 		const { state } = this.session;
 		const streaming = state.streamingMessage?.role === "assistant" ? state.streamingMessage : undefined;
-		this.rows.rebuild({ streaming, running: state.pendingToolCalls });
+		this.rows.rebuild({ entries: this.entries(), streaming, running: state.pendingToolCalls });
 		this.redraw();
 	}
 
 	/** New components for what the session holds, without telling the provider. */
 	redraw(): void {
 		this.components.clear();
-		const { state, sessionManager } = this.session;
+		const { state } = this.session;
 		const streaming = state.streamingMessage?.role === "assistant" ? state.streamingMessage : undefined;
-		for (const entry of sessionManager.buildContextEntries()) {
+		for (const entry of this.entries()) {
 			if (entry.type === "message") this.message(entry.message);
 		}
 		if (streaming) this.message(streaming);
@@ -185,6 +197,13 @@ class Painter {
 
 	follow(event: AgentSessionEvent): void {
 		this.rows.observe(event);
+		if (
+			(event.type === "compaction_end" && event.result) ||
+			(event.type === "entry_appended" && event.entry.type === "compaction")
+		) {
+			this.summaryLast = true;
+			this.replay();
+		}
 		if (event.type === "message_update" || event.type === "message_end") this.message(event.message);
 		if (event.type === "tool_execution_start") this.components.get(event.toolCallId)?.markExecutionStarted();
 		if (event.type === "tool_execution_end") {
@@ -351,14 +370,12 @@ it.each([
 				aborted: false,
 				willRetry: false,
 			});
-			painter.redraw();
 		},
 	],
 	[
 		"boundary compaction",
 		(painter: Painter) => {
 			painter.follow({ type: "entry_appended", entry: compact(painter.session.sessionManager) });
-			painter.redraw();
 		},
 	],
 	["dispose", (painter: Painter) => painter.rows.dispose()],
@@ -374,8 +391,8 @@ it.each([
 	repaintDropped();
 	repaintDropped();
 	expect(dropped.render(100).map(plain).filter(Boolean)).toEqual([]);
-	// `compaction_end` and `dispose` end here: the run they leave takes no further call.
-	if (name !== "rebuild" && name !== "boundary compaction") return;
+	// The others end here: after a compaction the summary ends the run, and a disposed one has none.
+	if (name !== "rebuild") return;
 	// A call that joins the run still repaints the row that is shown.
 	const next = read("b.txt");
 	painter.follow({ type: "message_start", message: next });
@@ -396,7 +413,7 @@ it("keeps its rows at an appended entry that Pi does not redraw for", async () =
 	manager.appendCustomEntry("card", {});
 	// An older compaction does not lead the context, and another entry is no compaction.
 	for (const entry of [older, manager.getLeafEntry() as typeof older]) {
-		painter.follow({ type: "entry_appended", entry });
+		painter.rows.observe({ type: "entry_appended", entry });
 		(late[0] as () => void)();
 		expect(row.render(100).map(plain).filter(Boolean)).not.toEqual([]);
 	}
@@ -587,7 +604,6 @@ it("regroups after the child compacts", async () => {
 		aborted: false,
 		willRetry: false,
 	});
-	painter.redraw();
 	expect(painter.lines().join()).not.toContain("a.txt");
 });
 
@@ -638,4 +654,33 @@ it("answers once, also after /reload", async () => {
 	expect(parent.query(source)).toHaveLength(1);
 	await parent.host.harness.session.reload();
 	expect(parent.query(source)).toHaveLength(1);
+});
+
+it("keeps what a compaction retained above the summary when thinking visibility regroups later", async () => {
+	const parent = await parentSession();
+	const child = await childSession();
+	const painter = Painter.open(parent, child.session);
+	/** A turn that no user message starts, so only the summary can end the run before it. */
+	const proceed = async (path: string) => {
+		child.setResponses([read(path), done()]);
+		await child.session.sendCustomMessage({ customType: "go", content: "go", display: false }, { triggerTurn: true });
+		await child.session.waitForIdle();
+	};
+	await proceed("a.txt");
+	const kept = child.sessionManager
+		.buildContextEntries()
+		.find((entry) => entry.type === "message" && entry.message.role === "assistant");
+	child.sessionManager.appendCompaction("summary", (kept as { id: string }).id, 1);
+	painter.follow({
+		type: "compaction_end",
+		reason: "manual",
+		result: { summary: "summary", firstKeptEntryId: "", tokensBefore: 1 },
+		aborted: false,
+		willRetry: false,
+	});
+	await proceed("b.txt");
+	expect(painter.lines()).toEqual([ONE, "● Read b.txt · 2 lines"]);
+	parent.host.harness.session.settingsManager.setHideThinkingBlock(false);
+	await proceed("c.txt");
+	expect(painter.lines()).toEqual([ONE, "● Read 2 files (b.txt, +1)"]);
 });

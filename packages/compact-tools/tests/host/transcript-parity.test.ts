@@ -699,6 +699,68 @@ it("paints a compaction as the running main chat does, and replays it as /reload
 	expectNoticeOnly(scene.main(), replay, "Reloaded");
 });
 
+/** Compaction keeps the last turn with a call: by `/compact`, or by a `turn_end` draft that Pi commits. */
+it.each(["/compact", "a boundary draft"])(
+	"keeps calls after %s below the summary, through later turns and another compaction",
+	async (kind) => {
+		let armed = false;
+		const lastCall = (sessionManager: ExtensionContext["sessionManager"]): string =>
+			[...sessionManager.getBranch()]
+				.reverse()
+				.find(
+					(entry) =>
+						entry.type === "message" &&
+						entry.message.role === "assistant" &&
+						entry.message.content.some((part) => part.type === "toolCall"),
+				)?.id as string;
+		const compacting = (pi: ExtensionAPI) => {
+			pi.on("session_before_compact", (_event, ctx) => ({
+				compaction: { summary: "SUMMARY", firstKeptEntryId: lastCall(ctx.sessionManager), tokensBefore: 1 },
+			}));
+			pi.on("turn_end", (event) => {
+				if (!armed) return;
+				armed = false;
+				return {
+					entries: [{ type: "compaction", summary: "SUMMARY", firstKeptEntryId: event.messageEntryId as string }],
+				};
+			});
+		};
+		const scene = await openScene({
+			after: [compacting],
+			settings: { compaction: { enabled: false, keepRecentTokens: 1 } },
+		});
+		const live = scene.open();
+		/** A turn with no prose that no user message starts, so only a summary can end the run before it. */
+		const proceed = async (path: string): Promise<void> => {
+			scene.host.harness.setResponses([calls(read(path)), fauxAssistantMessage([])]);
+			scene.pi().sendMessage({ customType: "go", content: "go", display: false }, { triggerTurn: true });
+			await scene.host.harness.session.waitForIdle();
+			await scene.host.settle();
+		};
+		const compactAfter = async (path: string): Promise<void> => {
+			if (kind === "/compact") {
+				await proceed(path);
+				await command(scene, "/compact", "[compaction]");
+			} else {
+				armed = true;
+				await proceed(path);
+			}
+		};
+		await scene.run("go", fauxAssistantMessage([]));
+		for (const [kept, next, later] of [
+			["a.txt", "b.txt", "c.txt"],
+			["c.txt", "a.txt", "b.txt"],
+		] as const) {
+			await compactAfter(kept);
+			await proceed(next);
+			expect(outline(scene.main()).at(-1)).toBe(`● Read ${next} · 2 lines`);
+			await expectParity(scene, { live });
+			await proceed(later);
+			await expectParity(scene, { live });
+		}
+	},
+);
+
 /** Known difference: Pi sends no session event for a move in the tree. */
 it("has a branch summary only once rebuilt", async () => {
 	let target = "";

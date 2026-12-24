@@ -104,6 +104,8 @@ export interface TranscriptRowsQuery {
 
 /** What a session holds beyond its saved entries when its rows are rebuilt. */
 export interface TranscriptSnapshot {
+	/** The source's context entries, in the order the painter draws them. */
+	entries: readonly SessionEntry[];
 	/** The message in progress, absent once it is a saved entry. */
 	streaming?: AssistantMessage;
 	/** IDs of the calls still executing. */
@@ -113,11 +115,7 @@ export interface TranscriptSnapshot {
 /** The grouped rows of one transcript, separate from the main one. */
 export interface TranscriptRows {
 	readonly hiddenThinkingLabel: string | undefined;
-	/**
-	 * Start over from the saved entries of the query's source and `snapshot`. After an observed
-	 * `compaction_end` the painter draws the summary below every other row, and after an appended
-	 * compaction entry at its place in the branch.
-	 */
+	/** Start over from `snapshot`, keeping the order of its entries until the next compaction. */
 	rebuild(snapshot: TranscriptSnapshot): void;
 	/**
 	 * Follow one session event, before the painter updates its rows. After a compaction the
@@ -500,8 +498,6 @@ class Painter implements Transcript {
 				this.echo = undefined;
 			});
 		}
-		this.grouped(() => this.grouping?.rebuild({ ...(streaming && { streaming }), running }));
-
 		const summary = entries[0];
 		if (summaryAt === "last" && summary?.type === "compaction") entries = [...entries.slice(1), summary];
 		else if (summaryAt === "inPlace" && summary?.type === "compaction") {
@@ -510,6 +506,7 @@ class Painter implements Transcript {
 			const kept = entries.slice(1);
 			entries = [...kept.filter((e) => !after.has(e.id)), summary, ...kept.filter((e) => after.has(e.id))];
 		}
+		this.grouped(() => this.grouping?.rebuild({ entries, ...(streaming && { streaming }), running }));
 
 		let turn: string[] = [];
 		for (const entry of entries) {

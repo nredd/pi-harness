@@ -16,14 +16,12 @@ import type {
 import type { Component } from "@earendil-works/pi-tui";
 import { type CompactConfig, cloneConfig } from "./config.ts";
 import {
-	applyLiveCompaction,
-	bindTranscriptSource,
 	type GroupingEvent,
 	type GroupingEventName,
 	type GroupingHost,
 	noteCallStarted,
 	registerGroupingEvents,
-	seedHistoricalGroups,
+	seedDisplayedGroups,
 	syncTranscriptBoundaries,
 } from "./grouping.ts";
 import { isToolCall } from "./history.ts";
@@ -206,10 +204,8 @@ export function createTranscriptRows(
 		rebuild(snapshot) {
 			run(() => {
 				drop();
-				const entries = source.sessionManager.buildContextEntries();
-				bindTranscriptSource(source.sessionManager, entries);
-				const stream = runningTurn(entries, snapshot.running);
-				seedHistoricalGroups(entries, { stream });
+				const stream = runningTurn(snapshot.entries, snapshot.running);
+				seedDisplayedGroups(source.sessionManager, snapshot.entries, { stream });
 				// Its saved calls are not restored ones: they may still report a result.
 				for (const id of stream?.calls.keys() ?? []) runtime.historicalIds.delete(id);
 				turn = "none";
@@ -238,21 +234,16 @@ export function createTranscriptRows(
 						handlers[event.type](event);
 						break;
 					case "entry_appended":
-						// Pi redraws its chat for a compaction that leads the context, with no `compaction_end`.
-						// Dropped first, so the regroup cannot bind an old row to its new members.
+						// The painter calls `rebuild` after a compaction, so only the old rows go here.
 						if (
 							event.entry.type === "compaction" &&
 							source.sessionManager.buildContextEntries()[0]?.id === event.entry.id
 						) {
 							guard.drop();
-						}
-						syncTranscriptBoundaries();
+						} else syncTranscriptBoundaries();
 						break;
 					case "compaction_end":
-						if (!event.result) break;
-						// The painter makes new rows for what the compaction retains.
-						guard.drop();
-						applyLiveCompaction(source.sessionManager);
+						if (event.result) guard.drop();
 				}
 			});
 		},
