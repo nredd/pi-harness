@@ -315,8 +315,15 @@ const start = (toolCallId: string): AgentSessionEvent => ({
 it.each([
 	["rebuild", (painter: Painter) => painter.replay()],
 	[
-		"recreating rows after a regroup",
+		"compaction",
 		(painter: Painter) => {
+			painter.follow({
+				type: "compaction_end",
+				reason: "manual",
+				result: { summary: "summary", firstKeptEntryId: "", tokensBefore: 1 },
+				aborted: false,
+				willRetry: false,
+			});
 			painter.redraw();
 		},
 	],
@@ -344,7 +351,7 @@ it.each([
 	repaintDropped();
 	repaintDropped();
 	expect(dropped.render(100).map(plain).filter(Boolean)).toEqual([]);
-	if (name === "dispose") return;
+	if (name !== "rebuild") return;
 	// A call that joins the run still repaints the row that is shown.
 	const next = read("b.txt");
 	painter.follow({ type: "message_start", message: next });
@@ -543,6 +550,29 @@ it("regroups after the child compacts", async () => {
 	expect(painter.lines().join()).not.toContain("a.txt");
 });
 
+it("keeps two rows of one call ID, as providers may reuse them", async () => {
+	const parent = await parentSession();
+	const reused = () => turn([fauxText("Looking"), fauxToolCall("read", { path: "a.txt" }, { id: "call_0" })]);
+	const painter = Painter.open(parent, savedSession(reused()));
+	const definition = painter.session.getToolDefinition("read");
+	const [first, second] = [0, 1].map(
+		() =>
+			new ToolExecutionComponent(
+				"read",
+				"call_0",
+				{ path: "a.txt" },
+				{},
+				painter.rows.renderers("read", unwrapCompactRenderers(definition, definition)),
+				tui,
+				cwd,
+			),
+	) as [ToolExecutionComponent, ToolExecutionComponent];
+	first.setExpanded(true);
+	second.setExpanded(true);
+	first.setExpanded(false);
+	expect(first.render(100).map(plain).filter(Boolean)).not.toEqual([]);
+});
+
 it("gives a tool without renderers a row of its own", async () => {
 	const parent = await parentSession();
 	const painter = Painter.open(parent, (await childWithReads("a.txt")).session);
@@ -550,8 +580,9 @@ it("gives a tool without renderers a row of its own", async () => {
 	expect(layered).toBeDefined();
 	// A painter can still remove the compact layer from what it was given.
 	expect(unwrapCompactRenderers(layered, undefined)).toBeUndefined();
-	// Renderers with nothing to draw with stay that way.
-	expect(painter.rows.renderers("Agent", { renderShell: "self" })).toEqual({ renderShell: "self" });
+	// What the base renderers say besides drawing is kept, also when they are frozen.
+	const base = Object.freeze({ renderShell: "self" as const });
+	expect({ ...painter.rows.renderers("Agent", base) }.renderShell).toBe("self");
 });
 
 it("ignores a query it cannot read", async () => {

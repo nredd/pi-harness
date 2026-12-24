@@ -94,41 +94,39 @@ function runningTurn(entries: readonly SessionEntry[], running: ReadonlySet<stri
 const DROPPED_ROW: Component = { render: () => [], invalidate() {} };
 
 /**
- * Which row draws each call. Pi's own renderers keep a row's `invalidate` and may call it after the
- * painter dropped that row, which would bind the dropped component back to its call. Pi's renderer
- * state tells the components apart.
+ * Silences the rows a painter has dropped. Pi's own renderers keep a row's `invalidate` and may
+ * call it later, which would bind the dropped component back to its call. Every component has a
+ * renderer state of its own, stamped here with the generation that first drew it.
  */
-function createRowOwners() {
-	const owners = new Map<string, unknown>();
-	const dropped = new WeakSet<object>();
-	const draws = ({ toolCallId, state }: { toolCallId: string; state: object }): boolean => {
-		if (dropped.has(state)) return false;
-		const previous = owners.get(toolCallId);
-		// A state seen for the first time belongs to a newer row of the same call.
-		if (previous && previous !== state) dropped.add(previous as object);
-		owners.set(toolCallId, state);
-		return true;
+function createRowGuard() {
+	let generation = 0;
+	const drawnIn = new WeakMap<object, number>();
+	const isShown = (state: object): boolean => {
+		const born = drawnIn.get(state) ?? generation;
+		drawnIn.set(state, born);
+		return born === generation;
 	};
 	return {
-		/** Drop every row there is. */
+		/** Drop every row drawn so far. */
 		drop(): void {
-			for (const state of owners.values()) dropped.add(state as object);
-			owners.clear();
+			generation++;
 		},
 		/** `renderers` that draw nothing in a dropped row. */
-		guard(renderers: ToolRenderers): ToolRenderers {
+		wrap(renderers: ToolRenderers): ToolRenderers {
 			const { renderCall, renderResult } = renderers;
-			// Copied by descriptor: a spread would lose the hidden mark of the compact layer.
-			const guarded: ToolRenderers = Object.defineProperties({}, Object.getOwnPropertyDescriptors(renderers));
+			// A clone by descriptor keeps the hidden mark of the compact layer and works on frozen objects.
+			const clone: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(renderers);
 			if (renderCall) {
-				guarded.renderCall = (args, theme, context) =>
-					draws(context) ? renderCall(args, theme, context) : DROPPED_ROW;
+				const value: typeof renderCall = (args, theme, context) =>
+					isShown(context.state) ? renderCall(args, theme, context) : DROPPED_ROW;
+				clone.renderCall = { value, enumerable: true };
 			}
 			if (renderResult) {
-				guarded.renderResult = (result, options, theme, context) =>
-					draws(context) ? renderResult(result, options, theme, context) : DROPPED_ROW;
+				const value: typeof renderResult = (result, options, theme, context) =>
+					isShown(context.state) ? renderResult(result, options, theme, context) : DROPPED_ROW;
+				clone.renderResult = { value, enumerable: true };
 			}
-			return guarded;
+			return Object.create(Object.getPrototypeOf(renderers), clone) as ToolRenderers;
 		},
 	};
 }
@@ -169,10 +167,10 @@ export function createTranscriptRows(
 	/** How much of the assistant message in progress grouping has seen. */
 	let turn: "none" | "seeded" | "seen" = "none";
 
-	const rows = createRowOwners();
+	const guard = createRowGuard();
 	/** Forget every row and the transcript source. The painter makes new rows after this. */
 	const drop = (): void => {
-		rows.drop();
+		guard.drop();
 		handlers.session_shutdown({});
 	};
 
@@ -210,6 +208,8 @@ export function createTranscriptRows(
 				bindTranscriptSource(source.sessionManager, entries);
 				const stream = runningTurn(entries, snapshot.running);
 				seedHistoricalGroups(entries, { stream });
+				// Its saved calls are not restored ones: they may still report a result.
+				for (const id of stream?.calls.keys() ?? []) runtime.historicalIds.delete(id);
 				turn = "none";
 				if (!snapshot.streaming) return;
 				// The message in progress is grouped as if it had streamed here.
@@ -239,13 +239,16 @@ export function createTranscriptRows(
 						syncTranscriptBoundaries();
 						break;
 					case "compaction_end":
-						if (event.result) applyLiveCompaction(source.sessionManager);
+						if (!event.result) break;
+						// The painter makes new rows for what the compaction retains.
+						guard.drop();
+						applyLiveCompaction(source.sessionManager);
 				}
 			});
 		},
 		renderers(toolName, base) {
 			const layered = resolver(toolName, () => base);
-			return layered && rows.guard(layered);
+			return layered && guard.wrap(layered);
 		},
 		dispose() {
 			run(drop);
