@@ -841,6 +841,229 @@ it("keeps grouping when a tool's result renderer throws", async () => {
 	await expectParity(scene, { replayed: scene.open() });
 });
 
+/** A `plain` tool whose `method` throws, the first `times` calls of each row. */
+const brittle = (method: "renderCall" | "renderResult", times: number) => (pi: ExtensionAPI) => {
+	const draw = (which: string, context: { state: { threw?: number } }): Component => {
+		if (which === method && (context.state.threw ?? 0) < times) {
+			context.state.threw = (context.state.threw ?? 0) + 1;
+			throw new Error("renderer boom");
+		}
+		return new Text(`plain ${which}`, 0, 0);
+	};
+	pi.registerTool({
+		name: "plain",
+		label: "plain",
+		description: "plain",
+		parameters: Type.Object({}),
+		execute: async () => ({ content: [{ type: "text", text: "plain result" }], details: {} }),
+		renderCall: (_args, _theme, context) => draw("renderCall", context),
+		renderResult: (_result, _options, _theme, context) => draw("renderResult", context),
+	});
+};
+
+/** Draws `plain` with its own renderers, as compact-tools leaves a `native` tool to do. */
+function nativePlain(): void {
+	const scratch = makeOwnedTempDir("parity-config-");
+	cleanups.push(scratch.remove);
+	const config = join(scratch.dir, "config.json");
+	writeFileSync(config, JSON.stringify({ tools: { plain: { mode: "native" } } }));
+	vi.stubEnv("PI_COMPACT_TOOLS_CONFIG", config);
+}
+
+/** `plain` inside a run, heading one alone, and a run after it that shows grouping is still on. */
+const AROUND_PLAIN = [
+	calls(read("a.txt"), fauxToolCall("plain", {}), read("b.txt")),
+	calls(fauxText("Prose"), fauxToolCall("plain", {})),
+	calls(fauxText("Prose"), read("a.txt"), read("b.txt")),
+	turnDone(),
+];
+
+it.each(
+	(["native", "compact"] as const).flatMap((kind) =>
+		(["renderCall", "renderResult"] as const).flatMap((method) =>
+			[1, Number.POSITIVE_INFINITY].map((times) => [kind, method, times] as const),
+		),
+	),
+)("keeps grouping as the main chat does when a %s tool's %s throws %s times", async (kind, method, times) => {
+	if (kind === "native") nativePlain();
+	const scene = await openScene({ after: [brittle(method, times)] });
+	const live = scene.open();
+	await scene.run("go", ...AROUND_PLAIN);
+	// A row replayed from a saved call renders once per method, so one that throws only once shows
+	// Pi's fallback until its next update.
+	const painters: Record<string, Transcript> = times === 1 ? { live } : { live, replayed: scene.open() };
+	await expectParity(scene, painters);
+	const replayed = scene.open();
+	await scene.host.settle();
+	for (const painter of [live, replayed]) {
+		expect(text(rows(painter))).not.toContain("Grouped rows are off");
+		expect(text(rows(painter))).toContain("● Read 2 files");
+	}
+});
+
+/** A `plain` tool whose `method` returns a component that throws in `render` while `broken()`. */
+const fragile =
+	(method: "renderCall" | "renderResult", broken: () => boolean, fails?: "fails") => (pi: ExtensionAPI) => {
+		const draw = (which: string): Component => ({
+			render: () => {
+				if (which === method && broken()) throw new Error("late boom");
+				return [`plain ${which}`];
+			},
+			invalidate() {},
+		});
+		pi.registerTool({
+			name: "plain",
+			label: "plain",
+			description: "plain",
+			parameters: Type.Object({}),
+			execute: async () => {
+				if (fails) throw new Error("tool failed");
+				return { content: [{ type: "text", text: "plain result" }], details: {} };
+			},
+			renderCall: () => draw("renderCall"),
+			renderResult: () => draw("renderResult"),
+		});
+	};
+
+/**
+ * A component that throws while it renders ends the main chat's frame. The painter's row shows its
+ * literal text, and the groups stay.
+ */
+it.each(
+	(["native", "compact"] as const).flatMap((kind) =>
+		(["renderCall", "renderResult"] as const).map((method) => [kind, method] as const),
+	),
+)("keeps grouping when a lone %s tool's %s component throws while rendering", async (kind, method) => {
+	if (kind === "native") nativePlain();
+	let broken = false;
+	const scene = await openScene({ after: [fragile(method, () => broken)] });
+	await scene.run(
+		"go",
+		calls(read("a.txt"), read("b.txt")),
+		// Alone, so that a compact row draws the tool's own component once expanded.
+		calls(fauxText("Prose"), fauxToolCall("plain", {})),
+		turnDone(),
+	);
+	const painter = scene.open();
+	if (kind === "compact") {
+		await scene.expandMain(true);
+		painter.toggleExpanded();
+	}
+	await scene.host.settle();
+
+	// Broken only between frames of the host, which would not survive one.
+	broken = true;
+	let main = "";
+	try {
+		scene.painted();
+	} catch (error) {
+		main = (error as Error).message;
+	}
+	painter.invalidate();
+	const lines = rows(painter);
+	const y = lines.findIndex((line) => text([line]).includes("plain {}"));
+	// A click on the literal text reaches nothing that could fail and leave a notice.
+	painter.handleMouse({ type: "click", button: "left", x: 2, y, width: WIDTH, height: lines.length } as never);
+	const painted = text(rows(painter));
+	broken = false;
+
+	expect(main).toBe("late boom");
+	expect(painted).toContain("plain {}");
+	expect(painted).toContain(kind === "native" ? "● Read 2 files" : "▾ Read 2 files");
+	expect(painted).not.toContain("Grouped rows are off");
+	expect(painted).not.toContain("render failed");
+});
+
+it("keeps later calls visible when a failed row becomes a group head", async () => {
+	let broken = false;
+	const scene = await openScene({ after: [fragile("renderResult", () => broken)] });
+	const live = scene.open();
+	live.toggleExpanded();
+	await scene.run(
+		"go",
+		calls(fauxToolCall("plain", {})),
+		() => {
+			broken = true;
+			live.invalidate();
+			expect(text(rows(live))).toContain("plain {}");
+			broken = false;
+			return calls(read("b.txt"));
+		},
+		turnDone(),
+	);
+	expect(text(rows(live))).toContain("b.txt");
+});
+
+/**
+ * A failed row can come to head a run, and then draws the calls of the rows after it, or leave
+ * one. Either way it must not hide them behind the literal text it showed before.
+ */
+it.each(
+	(["native", "compact"] as const).flatMap((kind) =>
+		(["renderCall", "renderResult"] as const).flatMap((method) =>
+			([undefined, "fails"] as const).map((fails) => [kind, method, fails ?? "succeeds", fails] as const),
+		),
+	),
+)("shows the calls after a %s row whose %s component keeps throwing and %s", async (kind, method, _, fails) => {
+	if (kind === "native") nativePlain();
+	// Broken only while the painter draws, as the host would not survive one of its own frames.
+	let broken = false;
+	const scene = await openScene({ after: [fragile(method, () => broken, fails)] });
+	const live = scene.open();
+	live.toggleExpanded();
+	const paint = () => {
+		broken = true;
+		try {
+			live.invalidate();
+			return text(rows(live));
+		} finally {
+			broken = false;
+		}
+	};
+	await scene.run(
+		"go",
+		calls(fauxToolCall("plain", {})),
+		() => {
+			expect(paint()).toContain("plain {}");
+			return calls(read("a.txt"));
+		},
+		calls(read("b.txt")),
+		turnDone(),
+	);
+
+	for (const expanded of [true, false, true]) {
+		const painted = paint();
+		// An expanded run lists its calls, and a collapsed one counts them in its header.
+		for (const later of expanded ? ["read a.txt", "read b.txt"] : ["Read 2 files (a.txt, +1)"]) {
+			expect(painted).toContain(later);
+		}
+		// Trying the row again piles nothing up.
+		expect(paint()).toBe(painted);
+		expect(painted).not.toContain("Grouped rows are off");
+		expect(painted).not.toContain("render failed");
+		live.toggleExpanded();
+	}
+});
+
+/**
+ * An expanded run draws a member's result component itself and falls back to the result's text,
+ * so the main chat survives this one. It never draws a member's call component.
+ */
+it("paints a result component that throws inside an expanded run as the main chat does", async () => {
+	const scene = await openScene({ after: [fragile("renderResult", () => true)] });
+	const live = scene.open();
+	await scene.run("go", calls(read("a.txt"), fauxToolCall("plain", {}), read("b.txt")), turnDone());
+	const painters = { live, replayed: scene.open() };
+
+	await expectParity(scene, painters);
+	for (const painter of Object.values(painters)) {
+		painter.toggleExpanded();
+		expect(text(rows(painter))).toContain("plain result");
+		expect(text(rows(painter))).not.toContain("plain renderResult");
+		expect(text(rows(painter))).not.toContain("Grouped rows are off");
+	}
+});
+
 const edit = () => fauxToolCall("edit", { path: "a.txt", edits: [{ oldText: "alpha", newText: "gamma" }] });
 
 /** Where an `edit` stands in its run, which once changed how an expanded replay drew its diff. */
