@@ -92,6 +92,7 @@ import { assertHomeHonored, createHomePackageManager } from "./resource-loader.t
 import { createRosterTools } from "./roster-tools.ts";
 import { WRITER_CLAIM_MARKER_TYPE } from "./saved-child-session.ts";
 import { preloadSkills } from "./skill-loader.ts";
+import { sortPromptSkills } from "./skill-order.ts";
 import { isStaleCtxError } from "./stale-ctx.ts";
 import { createStructuredCapture, createStructuredOutputTool, structuredRetryPrompt } from "./structured-output.ts";
 import {
@@ -532,6 +533,7 @@ function scopeGateExtension(
 		hidden: true,
 		factory: (ext) => {
 			monitors.bind(ext);
+			sortPromptSkills(ext);
 			ext.on("model_select", (event) => selection.observe(event.model));
 			ext.on(
 				"tool_call",

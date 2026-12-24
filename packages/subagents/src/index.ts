@@ -240,6 +240,7 @@ import {
 	TierSettingsTargetError,
 	type ToolDescriptionMode,
 } from "./settings.ts";
+import { sortPromptSkills } from "./skill-order.ts";
 import {
 	CHILD_DEFERRED_FLAG,
 	formatDeferredTodoLine,
@@ -817,6 +818,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// registered: an incompatible reload must not load half an extension (or continue
 	// without the process-wide budget).
 	getBudgetPolicy();
+
+	// Children get the sort from the scope gate in agent-runner.ts, whatever extensions they load.
+	sortPromptSkills(pi);
 
 	// ---- Register custom notification renderer ----
 	// Core collapses a custom message to this renderer's first line and draws the
