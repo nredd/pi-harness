@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 import type { CompactConfig } from "./config.ts";
 import type { GroupMember, ToolGroup, TranscriptSource } from "./grouping.ts";
 import type { ToolBlock, TranscriptVisibility } from "./history.ts";
@@ -41,6 +42,11 @@ export interface CompactRuntime extends TranscriptVisibility {
 	/** Whether Pi drew thinking rows when the runs were last planned. */
 	thinkingShown: boolean;
 	lastWorkingHeadline: string | undefined;
+	/**
+	 * Cuts a result before its text is drawn in full. A viewer's grouping sets it; the main
+	 * transcript draws everything.
+	 */
+	capResult?: (result: AgentToolResult<unknown>) => AgentToolResult<unknown>;
 }
 
 /** Allocate an isolated empty runtime for a session registration or test. */
