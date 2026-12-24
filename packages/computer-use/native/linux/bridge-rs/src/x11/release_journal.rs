@@ -993,15 +993,22 @@ mod tests {
             .contains("mode 0644, expected 0600"));
 
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        let bad_payloads = [
-            "not json",
-            r#"{"version":2,"server":{"token":"t","session_id":null,"boot_id":null},"releases":[{"event":3,"detail":37,"ambiguous":false}]}"#,
-            r#"{"version":1,"server":{"token":"t","session_id":null,"boot_id":null},"releases":[]}"#,
-            r#"{"version":1,"server":{"token":"t","session_id":null,"boot_id":null},"releases":[{"event":3,"detail":37,"ambiguous":false},{"event":3,"detail":37,"ambiguous":false}]}"#,
+        fs::write(&path, "not json").unwrap();
+        assert!(Journal::open(home.path()).is_err());
+
+        let semantic_payloads = [
+            r#"{"version":2,"server":{"server_id":"server","session_id":null,"boot_id":"boot"},"releases":[{"event":3,"detail":37,"ambiguous":false}]}"#,
+            r#"{"version":1,"server":{"server_id":"server","session_id":null,"boot_id":"boot"},"releases":[]}"#,
+            r#"{"version":1,"server":{"server_id":"server","session_id":null,"boot_id":"boot"},"releases":[{"event":3,"detail":37,"ambiguous":false},{"event":3,"detail":37,"ambiguous":false}]}"#,
         ];
-        for payload in bad_payloads {
+        for payload in semantic_payloads {
             fs::write(&path, payload).unwrap();
-            assert!(Journal::open(home.path()).is_err(), "{payload}");
+            assert!(
+                Journal::open(home.path())
+                    .unwrap_err()
+                    .contains("invalid release-debt record"),
+                "{payload}"
+            );
         }
     }
 }

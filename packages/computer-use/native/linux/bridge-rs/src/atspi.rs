@@ -4314,12 +4314,15 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let source = dir.path().join("idle.c");
             let binary = dir.path().join("idle");
+            // Self-exit after 60s so even a SIGKILLed test runner leaves no orphan behind.
             std::fs::write(
                 &source,
-                "#include <unistd.h>\nint main(void) { for (;;) pause(); }\n",
+                "#include <unistd.h>\nint main(void) { sleep(60); return 0; }\n",
             )
             .unwrap();
-            let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+            let compiler = std::env::var_os("CC")
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "cc".into());
             let output = std::process::Command::new(&compiler)
                 .arg(&source)
                 .arg("-o")
@@ -4341,13 +4344,15 @@ mod tests {
     fn spawn_idle_binary(path: &Path) -> RunningProcess {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
+        // Compile before opening `path` so `cc` never inherits the writable fd or leaves an empty file on error.
+        let bytes = idle_stub_bytes();
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o755)
             .open(path)
             .unwrap();
-        file.write_all(idle_stub_bytes()).unwrap();
+        file.write_all(bytes).unwrap();
         drop(file);
         // Another test thread forking while the binary was open for writing leaks that write fd into
         // its child until it execs, so exec of the fresh file can fail ETXTBSY (rust-lang/rust#114554).

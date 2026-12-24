@@ -487,20 +487,21 @@ starts the helper executable as a directly owned child on a private `cu-owned-*`
 `npm run coverage:rust` needs Rust `1.97.1` with `llvm-tools-preview` and `cargo-llvm-cov` `0.9.1`, with
 that rustup toolchain first on `PATH` (never a Homebrew `rustc` sysroot). The producer hashes
 `Cargo.toml`, `Cargo.lock` and every file recursively under `src/` and `tests/`, including nested
-fixture sources. Directory entries are not file inputs; linked/special inputs fail explicitly rather
-than escape the crate or disappear from metadata. It clears any stale `coverage.json` and
-`metadata.json` from `--output` before running and publishes both only after validation succeeds so
-[repository coverage accounting](../../scripts/coverage.py) can reject stale Linux Rust exports.
-Windows Rust coverage is excluded from CI and accounting (see
-[docs/coverage.md](../../docs/coverage.md#windows-rust-producer-exclusion-and-historical-lcov-reconciliation-1919));
-`--crate windows` remains opt-in for manual native Windows hosts only and refuses non-`win32` hosts.
-This inventory does not select or exclude LLVM regions:
+fixture sources. Directory entries are not file inputs; linked/special inputs (including `Cargo.toml`,
+`Cargo.lock`, `src/`, and `tests/`) fail explicitly rather than escape the crate or disappear from
+metadata. This inventory does not select or exclude LLVM regions:
 
 ```sh
 rustup toolchain install 1.97.1 --profile minimal --component llvm-tools-preview
 cargo +1.97.1 install cargo-llvm-cov --version 0.9.1 --locked
 export PATH="$(dirname "$(rustup which --toolchain 1.97.1 cargo)"):$PATH"
 ```
+
+Before running, `rust-coverage.mjs` clears any stale `coverage.json` and `metadata.json` from
+`--output` and publishes both only after validation succeeds. Windows Rust coverage is excluded
+from CI and accounting (see
+[docs/coverage.md](../../docs/coverage.md#windows-rust-producer-exclusion-and-historical-lcov-reconciliation-1919));
+`--crate windows` remains opt-in for manual native Windows hosts only and refuses non-`win32` hosts.
 
 The Linux Rust integration suite tests X11 root enrichment with synthetic snapshots: it checks
 process ID filtering, title and geometry ranking, one-to-one window assignment, and propagation of

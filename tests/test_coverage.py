@@ -379,48 +379,74 @@ def test_native_rejects_duplicates_and_impossible_counts(matrix: Path) -> None:
 def test_rejects_excluded_windows_and_unknown_hosts() -> None:
     with pytest.raises(ValueError, match="Windows Rust coverage is excluded"):
         gate.account(["windows-x64"], "12-2-sha")
-    with pytest.raises(ValueError, match="Unsupported coverage hosts"):
+    with pytest.raises(ValueError, match="Windows Rust coverage is excluded"):
         gate.account(["linux-x64", "win32"], "12-2-sha")
+    with pytest.raises(ValueError, match=r"^Unsupported coverage hosts \['macos-x64'\]$"):
+        gate.account(["macos-x64"], "12-2-sha")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("crate", "windows"),
+        ("platform", "darwin"),
+        ("arch", "arm64"),
+        ("tool", "cargo-llvm-cov "),
+        ("sourceHashes", {}),
+    ],
+)
+def test_native_rejects_invalid_metadata_fields(matrix: Path, field: str, value: object) -> None:
+    folder = matrix / "reports-computer-use-linux-x64-12-2-sha"
+    meta_path = folder / "native-linux/metadata.json"
+    meta = json.loads(meta_path.read_text())
+    meta[field] = value
+    write(meta_path, meta)
+    with pytest.raises(ValueError, match="Stale or invalid Linux Rust coverage metadata"):
+        gate.native(folder, "linux-x64")
+
+
+@pytest.mark.parametrize("data", [[], [{}, {}], {}])
+def test_native_rejects_invalid_export_data(matrix: Path, data: object) -> None:
+    folder = matrix / "reports-computer-use-linux-x64-12-2-sha"
+    write(folder / "native-linux/coverage.json", {"data": data})
+    with pytest.raises(ValueError, match="Invalid Linux Rust coverage export data"):
+        gate.native(folder, "linux-x64")
 
 
 def test_native_rejects_stale_or_unexpected_reports(matrix: Path) -> None:
     folder = matrix / "reports-computer-use-linux-x64-12-2-sha"
     stale_windows = folder / "native-windows"
-    stale_windows.mkdir()
+    stale_windows.write_text("stale")
     with pytest.raises(ValueError, match="native-windows"):
         gate.native(folder, "linux-x64")
-    stale_windows.rmdir()
+    stale_windows.unlink()
 
     arm_folder = matrix / "reports-computer-use-linux-arm64-12-2-sha"
     (arm_folder / "native-linux").mkdir()
     with pytest.raises(ValueError, match="native-linux"):
         gate.native(arm_folder, "linux-arm64")
 
-    meta_path = folder / "native-linux/metadata.json"
-    meta = json.loads(meta_path.read_text())
-    meta["sourceHashes"]["src/main.rs"] = "0" * 64
-    write(meta_path, meta)
-    with pytest.raises(ValueError, match="Stale or invalid Linux Rust coverage metadata"):
-        gate.native(folder, "linux-x64")
 
-    meta["sourceHashes"] = gate.rust_hashes(Path("packages/computer-use/native/linux/bridge-rs"))
-    meta["arch"] = "arm64"
-    write(meta_path, meta)
-    with pytest.raises(ValueError, match="Stale or invalid Linux Rust coverage metadata"):
-        gate.native(folder, "linux-x64")
-
-    meta["arch"] = "x64"
-    write(meta_path, meta)
-    cov_path = folder / "native-linux/coverage.json"
-    write(cov_path, {"data": []})
-    with pytest.raises(ValueError, match="Invalid Linux Rust coverage export data"):
-        gate.native(folder, "linux-x64")
-
-
-def test_rust_hashes_rejects_symlink_inputs(matrix: Path) -> None:
-    del matrix
+@pytest.mark.usefixtures("matrix")
+def test_rust_hashes_rejects_symlink_and_missing_inputs() -> None:
     crate_root = Path("packages/computer-use/native/linux/bridge-rs")
     link = crate_root / "tests/linked.rs"
     link.symlink_to(crate_root / "Cargo.toml")
-    with pytest.raises(ValueError, match="Unsupported native source input"):
+    with pytest.raises(ValueError, match=r"tests/linked\.rs"):
+        gate.rust_hashes(crate_root)
+    link.unlink()
+
+    cargo_toml = crate_root / "Cargo.toml"
+    cargo_real = crate_root / "Cargo.toml.real"
+    cargo_toml.rename(cargo_real)
+    cargo_toml.symlink_to(cargo_real)
+    with pytest.raises(ValueError, match=r"Cargo\.toml"):
+        gate.rust_hashes(crate_root)
+    cargo_toml.unlink()
+    cargo_real.rename(cargo_toml)
+
+    tests_dir = crate_root / "tests"
+    tests_real = crate_root / "tests.real"
+    tests_dir.rename(tests_real)
+    with pytest.raises(ValueError, match="tests"):
         gate.rust_hashes(crate_root)

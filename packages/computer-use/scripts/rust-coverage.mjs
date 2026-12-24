@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import {
 	copyFileSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -55,13 +56,21 @@ export function parseArgs(args, platform = process.platform) {
  * @returns {Record<string, string>} Stable relative-path SHA256 inventory.
  */
 export function collectSourceHashes(crateRoot) {
-	const files = (directory) =>
-		readdirSync(path.join(crateRoot, directory), { withFileTypes: true }).flatMap((entry) => {
+	const requireType = (name, kind) => {
+		const entry = lstatSync(path.join(crateRoot, name));
+		if (kind === "file" ? !entry.isFile() : !entry.isDirectory())
+			throw new Error(`Unsupported native source input: ${name}`);
+	};
+	for (const name of ["Cargo.toml", "Cargo.lock"]) requireType(name, "file");
+	const files = (directory) => {
+		requireType(directory, "dir");
+		return readdirSync(path.join(crateRoot, directory), { withFileTypes: true }).flatMap((entry) => {
 			const name = `${directory}/${entry.name}`;
 			if (entry.isDirectory()) return files(name);
 			if (entry.isFile()) return [name];
 			throw new Error(`Unsupported native source input: ${name}`);
 		});
+	};
 	return Object.fromEntries(
 		["Cargo.toml", "Cargo.lock", ...files("src"), ...files("tests")].sort().map((name) => [
 			name,
@@ -127,7 +136,9 @@ export function runCoverage(args, spawn = spawnSync) {
 			);
 		return result.stdout;
 	};
-	const writeMetadata = () =>
+	let metadataWritten = false;
+	const writeMetadata = () => {
+		metadataWritten = true;
 		writeFileSync(
 			path.join(run, "metadata.json"),
 			JSON.stringify(
@@ -147,7 +158,7 @@ export function runCoverage(args, spawn = spawnSync) {
 				2,
 			),
 		);
-	let published = false;
+	};
 	try {
 		execute(["test", "--locked", "--manifest-path", manifest, "--no-report"]);
 		for (const [format, filename] of [
@@ -174,9 +185,9 @@ export function runCoverage(args, spawn = spawnSync) {
 		}
 		const report = JSON.parse(readFileSync(path.join(run, "coverage.json"), "utf8"));
 		if (
-			!report.data?.some((data) =>
-				data.files?.some((file) => file.filename.replaceAll("\\", "/").includes(`${crate}/bridge-rs/src/`)),
-			)
+			!Array.isArray(report.data) ||
+			report.data.length !== 1 ||
+			!report.data[0]?.files?.some((file) => file.filename.replaceAll("\\", "/").includes(`/${crate}/bridge-rs/src/`))
 		)
 			throw new Error("Coverage report has no intended crate source");
 		if (!readFileSync(path.join(run, "lcov.info"), "utf8").replaceAll("\\", "/").includes(`${crate}/bridge-rs/src/`))
@@ -187,9 +198,8 @@ export function runCoverage(args, spawn = spawnSync) {
 		writeMetadata();
 		copyFileSync(path.join(run, "coverage.json"), path.join(directory, "coverage.json"));
 		copyFileSync(path.join(run, "metadata.json"), path.join(directory, "metadata.json"));
-		published = true;
 	} finally {
-		if (!published) writeMetadata();
+		if (!metadataWritten) writeMetadata();
 		console.log(`Rust coverage reports: ${run}`);
 	}
 }

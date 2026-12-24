@@ -17,7 +17,7 @@ from pathlib import Path
 
 LOGGER = logging.getLogger(__name__)
 METRICS = ("lines", "functions", "branches", "statements")
-SUPPORTED_HOSTS = {"linux-x64", "linux-arm64", "macos-arm64"}
+LLVM_COV_TOOL_RE = re.compile(r"cargo-llvm-cov \d+\.\d+\.\d+")
 NATIVE_REPORTS = {
     "linux-x64": {"native-linux"},
     "linux-arm64": set(),
@@ -157,31 +157,41 @@ def python_report(path: Path, expected: set[str]) -> int:
 
 def rust_hashes(crate_root: Path) -> dict[str, str]:
     """Hash every native crate input matching rust-coverage.mjs collectSourceHashes."""
-    inputs = [crate_root / "Cargo.toml", crate_root / "Cargo.lock"]
+    inputs: list[Path] = []
+    for name in ("Cargo.toml", "Cargo.lock"):
+        entry = crate_root / name
+        if entry.is_symlink() or not entry.is_file():
+            raise ValueError(f"Unsupported native source input: {name}")
+        inputs.append(entry)
     for subdir in ("src", "tests"):
-        for entry in (crate_root / subdir).rglob("*"):
+        root = crate_root / subdir
+        if root.is_symlink() or not root.is_dir():
+            raise ValueError(f"Unsupported native source input: {subdir}")
+        for entry in root.rglob("*"):
             if entry.is_symlink() or not (entry.is_dir() or entry.is_file()):
                 raise ValueError(
                     f"Unsupported native source input: {entry.relative_to(crate_root).as_posix()}"
                 )
             if entry.is_file():
                 inputs.append(entry)
-    return {
+    pairs = {
         path.relative_to(crate_root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in sorted(inputs)
+        for path in inputs
     }
+    return dict(sorted(pairs.items()))
 
 
 def validate_linux_rust_metadata(path: Path, crate_root: Path) -> None:
     """Reject stale or mismatched Linux Rust metadata before reading coverage totals."""
     metadata = json.loads((path / "native-linux/metadata.json").read_text())
+    tool = metadata.get("tool") if isinstance(metadata, dict) else None
     if (
         not isinstance(metadata, dict)
         or metadata.get("crate") != "linux"
         or metadata.get("platform") != "linux"
         or metadata.get("arch") != "x64"
-        or not isinstance(metadata.get("tool"), str)
-        or not metadata["tool"].startswith("cargo-llvm-cov ")
+        or not isinstance(tool, str)
+        or LLVM_COV_TOOL_RE.fullmatch(tool) is None
         or metadata.get("sourceHashes") != rust_hashes(crate_root)
     ):
         raise ValueError("Stale or invalid Linux Rust coverage metadata")
@@ -190,9 +200,7 @@ def validate_linux_rust_metadata(path: Path, crate_root: Path) -> None:
 def native(path: Path, target: str) -> str:
     """Report the deferred computer-use native signals separately from the zero-miss gate."""
     actual_native = {
-        entry.name
-        for entry in path.iterdir()
-        if entry.is_dir() and (entry.name.startswith("native-") or entry.name == "swift")
+        entry.name for entry in path.iterdir() if entry.name.startswith("native-") or entry.name == "swift"
     }
     expected_native = NATIVE_REPORTS[target]
     if actual_native != expected_native:
@@ -262,12 +270,11 @@ def account(targets: list[str], identity: str) -> list[str]:
     """Check each package and host independently, then the two shared producers."""
     if not targets or len(set(targets)) != len(targets):
         raise ValueError("Expected a nonempty list of distinct hosts")
-    unsupported = sorted(set(targets) - SUPPORTED_HOSTS)
+    unsupported = sorted(set(targets) - NATIVE_REPORTS.keys())
     if unsupported:
-        raise ValueError(
-            f"Unsupported coverage hosts {unsupported}; "
-            "Windows Rust coverage is excluded and WSL2 reports as linux"
-        )
+        windows = any(host == "win32" or host.startswith("windows") for host in unsupported)
+        suffix = "; Windows Rust coverage is excluded and WSL2 reports as linux" if windows else ""
+        raise ValueError(f"Unsupported coverage hosts {unsupported}{suffix}")
     packages = sorted(p.parent for p in Path("packages").glob("*/package.json"))
     jobs = {f"reports-{p.name}-{t}-{identity}": (p, t) for p in packages for t in targets}
     scripts = f"reports-scripts-{identity}"
