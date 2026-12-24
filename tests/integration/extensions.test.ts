@@ -45,6 +45,11 @@ test("all checkout extensions coexist in one stock Pi session", async ({ onTestF
 			registered.filter((name) => !tools.has(name)),
 			[],
 		);
+		// Includes deferred tools, which reach the model once promoted.
+		assert.deepEqual(
+			session.getAllTools().flatMap((t) => (JSON.stringify(t.parameters).includes("~optional") ? [t.name] : [])),
+			[],
+		);
 		console.log(registered.length, "unique extension tools,", tools.size, "including builtins");
 	} finally {
 		try {

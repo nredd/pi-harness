@@ -52,14 +52,17 @@ test("a fleet uses context without waste", () => {
 	expect(violations(clean)).toEqual({});
 });
 
-// Stock Pi's own prompt is part of the count, so only the pinned release has a budget. Bun serializes
-// some optional tool parameters with an extra key.
-test.skipIf(process.env.PI_CHANNEL === "latest" || process.versions.bun)(
-	"fixed costs match the reviewed budget",
-	() => {
-		expect(surface(clean), "Explain the change in the PR, then edit context-budget.json by hand").toEqual(budget);
-	},
-);
+test("no tool schema sends TypeBox's optional marker", () => {
+	const marked = clean.requests
+		.flatMap(({ body }) => body.tools ?? [])
+		.filter((t) => JSON.stringify(t).includes("~optional"));
+	expect([...new Set(marked.map(({ name }) => name))]).toEqual([]);
+});
+
+// Stock Pi's own prompt is part of the count, so only the pinned release has a budget.
+test.skipIf(process.env.PI_CHANNEL === "latest")("fixed costs match the reviewed budget", () => {
+	expect(surface(clean), "Explain the change in the PR, then edit context-budget.json by hand").toEqual(budget);
+});
 
 test.concurrent("equivalent runs send identical requests", async () => {
 	const repeat = await simulate(preset, { prefix: "a-considerably-longer-context-sim-", timezone: "Asia/Tokyo" });
@@ -72,7 +75,7 @@ test.concurrent("another sibling leaves the other workers' requests unchanged", 
 });
 
 describe("seeded faults", () => {
-	test.concurrent.each<[Rule, string, string]>([
+	test.concurrent.each<[Rule, string, string, string?]>([
 		[
 			"prefix",
 			"an early message is rewritten on every request",
@@ -125,6 +128,23 @@ describe("seeded faults", () => {
 			`pi.on("before_agent_start", ({ systemPrompt, systemPromptOptions }: any) => {
 				systemPromptOptions.sections.seed = /<available_skills>[\\s\\S]*?<\\/available_skills>/.exec(systemPrompt)?.[0];
 			});`,
+			"<available_skills>",
+		],
+		[
+			"once",
+			"the directory is named twice",
+			`pi.on("before_agent_start", ({ systemPrompt, systemPromptOptions }: any) => {
+				systemPromptOptions.sections.seed = /<cwd>\\n[\\s\\S]*?\\n<\\/cwd>/.exec(systemPrompt)?.[0];
+			});`,
+			"<cwd>",
+		],
+		[
+			"once",
+			"a section with a digit and a hyphen opens twice",
+			`pi.on("before_agent_start", ({ systemPromptOptions }: any) => {
+				systemPromptOptions.sections["seed-2"] = "x\\n</seed-2>\\n\\n<seed-2>\\nx";
+			});`,
+			"<seed-2>",
 		],
 		["growth", "a reminder accumulates", `let n = 0;\n${eachTurn(`"Remember this. ".repeat(++n)`)}`],
 		["growth", "only the last idle turn is padded", padResults(mark(`NOTE_${TICKS - 1}`))],
@@ -140,8 +160,10 @@ describe("seeded faults", () => {
 			pi.on("context", ({ messages }: any) =>
 				({ messages: messages.filter((message: any) => !JSON.stringify(message).includes("Removed.")) }));`,
 		],
-	])("%s fails when %s", async (rule, _fault, body) => {
-		expect(violations(await simulate(preset, { seed: extension(body) }))).toHaveProperty(rule);
+	])("%s fails when %s", async (rule, _fault, body, tag) => {
+		const found = violations(await simulate(preset, { seed: extension(body) }));
+		// Workers inherit a seeded section and add their own, so a tag fault has to show in the root.
+		expect(found[rule]).toContainEqual(tag ? `root request 0 has ${tag} x2` : expect.any(String));
 	});
 
 	test.concurrent.each([`TICK_${TICKS - 1}`, "REPORT_1"])(
