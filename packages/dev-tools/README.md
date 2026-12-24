@@ -324,7 +324,8 @@ annotated, so Plan mode admits it (like `py_test`), though it runs test code and
   `pretest` script is NOT run; every result says so (`pretestRun: false`)
 - A root with no `vitest.config.*` or `vite.config.*` of its own gets `--config` for the nearest
   `vitest.config.{ts,mts,cts,js,mjs,cjs}` below it, e.g. `tests/vitest.config.ts`. The search walks
-  up from each target that is an existing path (`file:line` too), else from `cwd`. It is skipped
+  up from each target that is an existing path (`file:line` too) or a partial path below an existing
+  root entry (`tests/integration/audit`), else from `cwd`. It is skipped
   inside another package (a `package.json` below the root) and when targets disagree. Vitest still
   runs from the root, so the config's `include` and relative paths resolve there; a plain name
   filter from the root does not find it. A config that resolves outside the repository is a fixed

@@ -618,6 +618,13 @@ describe("js_test with a config that is not next to package.json", () => {
 		const p = project("none", {}, { ...NESTED, "tests/unit/vitest.config.cts": "" });
 		const root = realpathSync(p.dir);
 		expect(findNestedConfig(root, root, ["tests/unit/a.test.mjs"])).toBe(join(root, "tests/unit/vitest.config.cts"));
+		// Partial path filters start at their nearest existing directory, not at `cwd`.
+		expect(findNestedConfig(root, root, ["tests/uni"])).toBe(join(root, "tests/vitest.config.mjs"));
+		expect(findNestedConfig(root, root, ["tests/unit/sub/a"])).toBe(join(root, "tests/unit/vitest.config.cts"));
+		mkdirSync(join(p.dir, "pkgs/a/tests"), { recursive: true });
+		writeFileSync(join(p.dir, "pkgs/a/package.json"), "{}");
+		expect(findNestedConfig(root, join(root, "tests"), ["pkgs/a/tests/x"])).toBeUndefined();
+		expect(findNestedConfig(root, join(root, "tests"), ["nowhere/x"])).toBe(join(root, "tests/vitest.config.mjs"));
 		const outside = makeTestTempDir("pi-js-outside-", onTestFinished);
 		writeFileSync(join(outside, "vitest.config.ts"), "");
 		symlinkSync(outside, join(p.dir, "linked"));

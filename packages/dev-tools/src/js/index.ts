@@ -112,9 +112,21 @@ function directoryOf(path: string): string | undefined {
 }
 
 /**
+ * `directoryOf` a target. A missing path that goes below an existing entry of `root` is a partial
+ * path filter (`tests/integration/audit`), so it starts at its nearest existing directory.
+ */
+function targetDirectory(root: string, path: string): string | undefined {
+	const found = directoryOf(path);
+	if (found) return found;
+	const below = relative(root, path);
+	const first = below.split(sep, 1).join("");
+	return first !== below && existsSync(join(root, first)) ? targetDirectory(root, dirname(path)) : undefined;
+}
+
+/**
  * The `vitest.config.*` to name for a package `root` that has no Vitest or Vite config of its own,
  * so a config next to the tests (`tests/vitest.config.ts`) applies. Searches upwards from each
- * target that is an existing path, else from `cwd`, stopping below `root`; a directory inside
+ * target that names a path, else from `cwd`, stopping below `root`; a directory inside
  * another package finds nothing. Every start must agree, so a mixed run keeps Vitest's defaults.
  */
 export function findNestedConfig(root: string, cwd: string, targets: readonly string[] = []): string | undefined {
@@ -129,7 +141,7 @@ export function findNestedConfig(root: string, cwd: string, targets: readonly st
 	};
 	const from = directoryOf(cwd);
 	const starts = targets.length
-		? targets.map((target) => directoryOf(resolve(root, target.replace(LINE_SUFFIX, ""))) ?? from)
+		? targets.map((target) => targetDirectory(root, resolve(root, target.replace(LINE_SUFFIX, ""))) ?? from)
 		: [from];
 	const found = new Set(starts.map(nearest));
 	return found.size === 1 ? [...found][0] : undefined;
