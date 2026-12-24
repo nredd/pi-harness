@@ -45,6 +45,7 @@ interface Stage {
 }
 
 interface Scene {
+	columns?: number;
 	settings?: Record<string, unknown>;
 	/** Continue a saved session, as a resume does. */
 	sessionManager?: SessionManager;
@@ -71,7 +72,7 @@ async function open(scene: Scene = {}): Promise<Stage> {
 	const stage = { shell: deferred<void>() } as Stage;
 	stage.host = await createInteractiveHarness({
 		cwd,
-		columns: 100,
+		columns: scene.columns ?? 100,
 		rows: 50,
 		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls", "Agent", "plan_mode_question"],
 		settings: { hideThinkingBlock: true, terminal: { showImages: false }, ...scene.settings },
@@ -630,12 +631,12 @@ it("keeps a failed call and an image result on their own rows and out of the run
 	]);
 	await host.submit("go");
 	const rows = visible(host);
-	expect(rows[3]).toMatch(/^ {3}✗ ENOENT/);
+	expect(rows[3]).toMatch(/^ {5}✗ ENOENT/);
 	rows.splice(3, 1);
 	expect(rows).toEqual([
 		" go",
 		BOTH,
-		" ✗ read missing.txt",
+		"   ✗ read missing.txt",
 		"   ● Read c.txt · 2 lines",
 		"   ● Read dot.png · 1 image",
 		BOTH,
@@ -657,6 +658,49 @@ it("joins diff edit rows with surrounding compact activity", async () => {
 	await expectSameAfterReload(host);
 });
 
+it.each(["dark", "light"].flatMap((theme) => [40, 80, 140].map((columns) => ({ theme, columns }))))(
+	"paints a failed edit without a background at $columns columns in the $theme theme, live and after reload",
+	async ({ theme, columns }) => {
+		const { host } = await open({ columns, settings: { theme } });
+		host.harness.setResponses([
+			calls(call("edit", { path: "a.txt", edits: [{ oldText: "absent", newText: "gamma" }] })),
+			silent(),
+		]);
+		await host.submit("go");
+		/** The title and error rows of the failed call, checked for their column and painted cells. */
+		const failedRows = () => {
+			const rows = host.viewport();
+			const at = rows.findIndex((row) => row.includes("✗ edit a.txt"));
+			expect(rows[at]).toMatch(/^ {3}✗ edit a\.txt/);
+			expect(rows[at + 1]).toMatch(/^ {5}✗ /);
+			return [at, at + 1].map((index) => ({ text: rows[index], cells: host.terminal.getStyledLine(index) }));
+		};
+		const live = failedRows();
+		expect(new Set(live.flatMap((row) => row.cells.map((cell) => cell.background)))).toEqual(new Set([undefined]));
+		// Not the `reload` helper: its status line wraps at 40 columns.
+		host.input("/reload");
+		host.input("\r");
+		await host.settle();
+		expect(host.viewport().join("")).toContain("Reloaded");
+		expect(failedRows()).toEqual(live);
+	},
+);
+
+it("opens a failed row into its tinted card by a click on any of its columns, and closes it again", async () => {
+	const { host } = await open();
+	host.harness.setResponses([read("missing.txt"), silent()]);
+	await host.submit("go");
+	const collapsed = visible(host);
+	const title = () => host.viewport().findIndex((row) => row.includes("read missing.txt"));
+	for (const column of [0, 3, 40]) {
+		await host.click(column, title());
+		// The expanded card is stock Pi's: the title without its mark.
+		expect(visible(host)[1], String(column)).toBe(" read missing.txt");
+		await host.click(column, title());
+		expect(visible(host), String(column)).toEqual(collapsed);
+	}
+});
+
 it("keeps the calls of an interrupted turn on their own failed rows", async () => {
 	const { host } = await open();
 	host.harness.setResponses([
@@ -664,7 +708,7 @@ it("keeps the calls of an interrupted turn on their own failed rows", async () =
 		turn([call("read", { path: "b.txt" })], { stopReason: "error", errorMessage: "boom" }),
 	]);
 	await host.submit("go");
-	const failed = [" go", A, " ✗ read b.txt", "   ✗ boom"];
+	const failed = [" go", A, "   ✗ read b.txt", "     ✗ boom"];
 	expect(visible(host)).toEqual([
 		...failed,
 		" If this looks like a pi bug, use /bug to send a report to the developers.",
@@ -706,7 +750,7 @@ it("replays a resumed session to the rows the live session painted, and splits a
 		BOTH,
 		" Looking further",
 		"   ● Read c.txt · 2 lines",
-		" ✗ read missing.txt",
+		"   ✗ read missing.txt",
 		A,
 	]);
 	const { sessionManager } = first.host.harness;

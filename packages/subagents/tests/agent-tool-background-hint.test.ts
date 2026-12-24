@@ -230,7 +230,7 @@ describe("Agent interaction rendering", () => {
 });
 
 describe("Agent tool — ctrl+b hint on a running foreground call", () => {
-	it("renders a 1-line quiet collapsed row through stock Pi and keeps the block for expanded and error output", () => {
+	it("renders a 1-line quiet collapsed row through stock Pi, keeps the block for expanded output and draws none for errors", () => {
 		initTheme("dark", false);
 		const tool = agentTool();
 		expect(tool.renderShell).toBe("self");
@@ -332,11 +332,14 @@ describe("Agent tool — ctrl+b hint on a running foreground call", () => {
 			},
 			false,
 		);
-		expect(component.render(120).slice(1).every(tinted)).toBe(true);
-		const errorLines = component.render(120).slice(1).map(stripTerminalSequences);
+		const errorRaw = component.render(120).slice(1);
+		expect(errorRaw.some(tinted)).toBe(false);
+		expect(errorRaw[0]).toContain(stock.fg("error", "✗"));
+		expect(errorRaw[1]).toContain(stock.fg("error", "pre-execution failure"));
+		const errorLines = errorRaw.map(stripTerminalSequences);
 		expect(errorLines).toHaveLength(2);
-		expect(errorLines[0]!.startsWith(" ▸ Interacted with")).toBe(true);
-		expect(errorLines[1]!.startsWith(" pre-execution failure")).toBe(true);
+		expect(errorLines[0]!.startsWith("   ✗ Interacted with")).toBe(true);
+		expect(errorLines[1]!.startsWith("   pre-execution failure")).toBe(true);
 
 		component.updateResult(
 			{

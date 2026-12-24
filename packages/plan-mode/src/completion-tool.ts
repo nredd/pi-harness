@@ -3,7 +3,9 @@ import { type Component, Markdown } from "@earendil-works/pi-tui";
 import { isExportCall } from "@nredd/pi-compact-tools/row";
 import {
 	EMPTY_COMPONENT,
+	failedPlanTone,
 	isQuietPlanRow,
+	planResultLine,
 	planRowHeader,
 	planRowState,
 	planToolRow,
@@ -161,7 +163,7 @@ export function planTitle(plan: unknown): string {
  * `renderCall` (`renderShell: "self"`): renders one row with `paddingY: 0`:
  * `● plan proposed · <planTitle>` collapsed (`○` until the result arrives), a quiet indented line without a tint. Expanded above a
  * completed plan it is a shaded `▾ plan proposed` alone, because the Markdown body supplies the title.
- * A failed row keeps its error block.
+ * A collapsed failed row is `✗` and error text on the same line, without a tint.
  */
 export function renderPlanModeCompletionCall(args: unknown, theme?: Theme, context?: ToolRenderContext): Component {
 	const state = completionRowState(context);
@@ -173,6 +175,7 @@ export function renderPlanModeCompletionCall(args: unknown, theme?: Theme, conte
 	const expanded = Boolean(context?.expanded);
 	const quiet = isQuietPlanRow(expanded, Boolean(state?.exportSnapshot), context);
 	const header = singleLineComponent(() => {
+		const failed = failedPlanTone(expanded, Boolean(state?.exportSnapshot), context);
 		if (expanded && state?.showingPlan) return planRowHeader("plan proposed", "", true, theme);
 		const resultPlan = planFromCompletionDetails(state?.result?.details);
 		if (context?.isError && !resultPlan) {
@@ -182,13 +185,13 @@ export function renderPlanModeCompletionCall(args: unknown, theme?: Theme, conte
 					.split("\n")
 					.find((text) => text.trim())
 					?.trim() ?? "error";
-			return planRowHeader("plan error", errorLine, expanded, theme);
+			return planRowHeader("plan error", errorLine, expanded, theme, failed);
 		}
 		const rawPlan = isRecord(args) && typeof args.plan === "string" ? args.plan : resultPlan;
 		const tone = context?.isPartial ? "live" : "done";
-		return planRowHeader("plan proposed", planTitle(rawPlan), expanded, theme, quiet ? tone : undefined);
+		return planRowHeader("plan proposed", planTitle(rawPlan), expanded, theme, quiet ? tone : failed);
 	});
-	return planToolRow(header, { quiet, exportSnapshot: Boolean(state?.exportSnapshot) }, theme, context);
+	return planToolRow(header, { expanded, exportSnapshot: Boolean(state?.exportSnapshot) }, theme, context);
 }
 
 /**
@@ -221,7 +224,7 @@ export function renderPlanModeCompletion(
 		if (state) state.showingPlan = Boolean(showPlan);
 		return planToolRow(
 			new Markdown(showPlan ? plan : markdown, 0, 0, getMarkdownTheme()),
-			{ quiet: false, exportSnapshot: Boolean(state?.exportSnapshot) },
+			{ expanded, exportSnapshot: Boolean(state?.exportSnapshot) },
 			theme,
 			context,
 		);
@@ -231,10 +234,11 @@ export function renderPlanModeCompletion(
 		: (planModeCompletionMarkdown(result)
 				.split("\n")
 				.find((text) => text.trim()) ?? "plan");
+	const failed = failedPlanTone(false, Boolean(state?.exportSnapshot), context);
 	return planToolRow(
-		singleLineComponent(() => line),
+		singleLineComponent(() => planResultLine(line, theme, failed)),
 		{
-			quiet: isQuietPlanRow(false, Boolean(state?.exportSnapshot), context),
+			expanded: false,
 			exportSnapshot: Boolean(state?.exportSnapshot),
 		},
 		theme,

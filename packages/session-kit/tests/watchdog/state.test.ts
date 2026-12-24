@@ -7,6 +7,7 @@ import {
 	eventId,
 	humanInput,
 	materialEvent,
+	pill,
 	reconcile,
 	recordDecision,
 	resume,
@@ -187,5 +188,34 @@ describe("orchestrator watchdog state", () => {
 		const state = startAssignment("assignment");
 		expect(materialEvent(state, "")).toBe(state);
 		expect(recordDecision(state, "quiet")).toBe(state);
+	});
+});
+
+describe("orchestrator footer pill", () => {
+	const active = startAssignment("assignment");
+	const answer = (result: "actionable" | "owner_wait" | "external_wait" | "complete") =>
+		reconcile(active, { assignment: "assignment", epoch: 0, result });
+	const ignored = recordDecision(recordDecision(materialEvent(active, "w:1"), "nudge"), "stall");
+
+	it.each([
+		["no assignment", undefined, undefined],
+		["stopped", stop(active), undefined],
+		["stopped while stalled and suspended", stop(suspend(ignored)), undefined],
+		["complete", answer("complete"), undefined],
+		["suspended", suspend(active), ["◇ orchestrator: paused", "muted"]],
+		["suspended with a stall", suspend(ignored), ["◇ orchestrator: paused", "muted"]],
+		["suspended while owner_wait", suspend(answer("owner_wait")), ["◇ orchestrator: paused", "muted"]],
+		["stalled", ignored, ["◆ orchestrator: stalled", "warning"]],
+		[
+			"stalled after owner_wait",
+			{ ...answer("owner_wait"), stall: "cap" as const },
+			["◆ orchestrator: stalled", "warning"],
+		],
+		["owner_wait", answer("owner_wait"), ["◆ orchestrator: needs you", "warning"]],
+		["external_wait", answer("external_wait"), ["◆ orchestrator", "accent"]],
+		["actionable", answer("actionable"), ["◆ orchestrator", "accent"]],
+		["active", active, ["◆ orchestrator", "accent"]],
+	])("%s", (_name, state, expected) => {
+		expect(pill(state)).toEqual(expected && { label: expected[0], color: expected[1] });
 	});
 });

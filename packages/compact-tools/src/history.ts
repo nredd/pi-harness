@@ -12,6 +12,8 @@ export interface TranscriptVisibility {
 	/** Whether Pi draws a row for the thinking of an assistant message: the text, or a label in its place. */
 	showThinking?: () => boolean;
 	entryRenderers?: ReadonlyMap<string, (data: unknown) => boolean>;
+	/** A painter's own answer for whether it draws a row for an entry. It replaces the rules for entries. */
+	drawsEntry?: (entry: SessionEntry) => boolean;
 	blockRows?: ReadonlyMap<string, BlockRowJoinable>;
 }
 
@@ -148,6 +150,7 @@ export function noticeMayFollow(visibility: TranscriptVisibility): boolean {
 
 /** Whether a non-message entry puts visible content between tool rows. */
 export function entryBreaksGroup(entry: SessionEntry, visibility: TranscriptVisibility): boolean {
+	if (visibility.drawsEntry) return visibility.drawsEntry(entry);
 	if (entry.type === "custom_message") return entry.display;
 	if (entry.type === "custom") return visibility.entryRenderers?.get(entry.customType)?.(entry.data) === true;
 	if (entry.type === "usage") return entry.kind === "cache_warm" && visibility.showCacheWarming?.() === true;

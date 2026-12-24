@@ -1,6 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { DefaultResourceLoader, type ExtensionAPI, SettingsManager } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import {
 	createHarness,
@@ -15,7 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createSessionKit } from "../../src/index.ts";
 import { PLAN_STATE_ENTRY } from "../../src/shared.ts";
 import { configFor, spoken } from "../fixtures/session.ts";
-import { advance, type Notify, notifyMock, reconcileTurn } from "../fixtures/watchdog.ts";
+import { advance, loadOrchestrator, type Notify, notifyMock, reconcileTurn } from "../fixtures/watchdog.ts";
 
 describe("watchdog runtime", () => {
 	let cleanup: (() => void) | undefined;
@@ -41,30 +39,10 @@ describe("watchdog runtime", () => {
 		const root = makeTestTempDir("watchdog-runtime-", (fn) => {
 			cleanup = fn;
 		});
-		const agentDir = join(root, "agent");
-		mkdirSync(join(agentDir, "prompts"), { recursive: true });
-		if (template) writeFileSync(join(agentDir, "prompts", "orchestrator.md"), "Drive the queue: $ARGUMENTS\n");
-		const skillPaths: string[] = [];
-		if (skill) {
-			const skillDir = join(root, "skills", "orchestrator");
-			mkdirSync(skillDir, { recursive: true });
-			const skillFile = join(skillDir, "SKILL.md");
-			writeFileSync(
-				skillFile,
-				"---\nname: orchestrator\ndescription: Drive the fleet\ndisable-model-invocation: true\n---\nSkill fleet loop.\n",
-			);
-			skillPaths.push(skillFile);
-		}
-		const loader = new DefaultResourceLoader({
-			cwd: root,
-			agentDir,
-			settingsManager: SettingsManager.inMemory(),
-			noExtensions: true,
-			noSkills: !skill,
-			additionalSkillPaths: skillPaths,
-			noThemes: true,
-			noContextFiles: true,
-			extensionFactories: [
+		const loader = await loadOrchestrator(root, {
+			template,
+			skill,
+			factories: (agentDir) => [
 				...(extra ? [extra] : []),
 				createSessionKit({
 					config: configFor("watchdog"),
@@ -77,7 +55,6 @@ describe("watchdog runtime", () => {
 				},
 			],
 		});
-		await loader.reload();
 		h = await createHarness({
 			cwd: root,
 			resourceLoader: loader,

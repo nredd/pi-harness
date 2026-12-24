@@ -5,7 +5,9 @@ import { isExportCall } from "@nredd/pi-compact-tools/row";
 import { withBlockedUiContext } from "./blocked-ui.ts";
 import {
 	EMPTY_COMPONENT,
+	failedPlanTone,
 	isQuietPlanRow,
+	planResultLine,
 	planRowHeader,
 	planRowState,
 	planToolRow,
@@ -410,8 +412,8 @@ function questionCallHeaders(args: unknown): string {
  * `renderCall` (`renderShell: "self"`): renders one row with `paddingY: 0`.
  * Collapsed shows `● plan question · <Header → Answer>` once settled (or `○ plan question · <Header>`
  * while partial) as a quiet indented line without a tint; a cancelled question has a dim bullet and stays muted.
- * Expanded shows a shaded `▾ plan question · ...` above the full Q&A body. A failed row keeps its
- * error block.
+ * Expanded shows a shaded `▾ plan question · ...` above the full Q&A body. A collapsed failed row is
+ * `✗` and error text on the same line, without a tint.
  */
 export function renderPlanModeQuestionCall(args: unknown, theme?: Theme, context?: ToolRenderContext): Component {
 	const state = questionRowState(context);
@@ -427,9 +429,10 @@ export function renderPlanModeQuestionCall(args: unknown, theme?: Theme, context
 		const details = state?.result?.details;
 		const cancelled = isPlanModeQuestionDetails(details) && details.cancelled;
 		const tone = cancelled ? "idle" : context?.isPartial ? "live" : "done";
-		return planRowHeader("plan question", detail, expanded, theme, quiet ? tone : undefined);
+		const failed = failedPlanTone(expanded, Boolean(state?.exportSnapshot), context);
+		return planRowHeader("plan question", detail, expanded, theme, quiet ? tone : failed);
 	});
-	return planToolRow(header, { quiet, exportSnapshot: Boolean(state?.exportSnapshot) }, theme, context);
+	return planToolRow(header, { expanded, exportSnapshot: Boolean(state?.exportSnapshot) }, theme, context);
 }
 
 export function planModeQuestionCallSummary(args: unknown): string {
@@ -454,11 +457,14 @@ export function renderPlanModeQuestion(
 	const hasHeader = state?.hasCall && !state.exportSnapshot;
 	if (!expanded && hasHeader) return EMPTY_COMPONENT;
 	const text = expanded ? planModeQuestionExpandedText(result, hasHeader) : planModeQuestionCollapsedText(result);
-	const body: Component = expanded ? new Text(text, 0, 0) : singleLineComponent(() => text);
+	const failed = failedPlanTone(expanded, Boolean(state?.exportSnapshot), context);
+	const body: Component = expanded
+		? new Text(text, 0, 0)
+		: singleLineComponent(() => planResultLine(text, theme, failed));
 	return planToolRow(
 		body,
 		{
-			quiet: isQuietPlanRow(expanded, Boolean(state?.exportSnapshot), context),
+			expanded,
 			exportSnapshot: Boolean(state?.exportSnapshot),
 		},
 		theme,

@@ -148,16 +148,47 @@ const ASSISTANT_MARKDOWN =
 	`## Findings\n\n${PARAGRAPH}\n\n- the first observation, which wraps\n` +
 	"- the second observation\n\n```ts\nconst x = compute(input);\n```\n";
 
-/** A tool result: arbitrary bytes, rendered raw, capped by the viewer at 16 KB. */
+/** A tool result: plain output lines. */
 const TOOL_RESULT = `${PARAGRAPH}\n${PARAGRAPH}\n`;
+
+/** What the shared transcript painter reads of a session holding `messages`. */
+export function viewerSession(messages: any[]) {
+	// Built on demand, so a test may change `messages` before the first frame.
+	const entries = () =>
+		messages.map((message, i) => ({
+			type: "message",
+			id: `e${i}`,
+			parentId: i ? `e${i - 1}` : null,
+			timestamp: new Date(NOW).toISOString(),
+			message,
+		}));
+	return {
+		messages,
+		subscribe: () => () => {},
+		dispose: () => {},
+		getSessionStats: () => ({ tokens: { input: 0, output: 0, cacheWrite: 0 } }),
+		sessionManager: { buildContextEntries: entries, getCwd: () => "/repo" },
+		state: { pendingToolCalls: new Set<string>() },
+		retryAttempt: 0,
+		getToolDefinition: () => undefined,
+		extensionRunner: {
+			getMarkdownTransformers: () => [],
+			getMessageRenderer: () => undefined,
+			getEntryRenderer: () => undefined,
+			getUIContext: () => ({ theme: perfTheme }),
+			resolveToolRenderers: (_name: string, base: () => unknown) => base(),
+		},
+	} as any;
+}
+
+/** The `pi` of the session showing a viewer, with no grouped rows to offer. */
+export const perfHost = { events: { emit: () => {} }, getSettings: () => ({}) } as any;
 
 /**
  * A synthetic transcript of `n` messages, cycling user → assistant → toolResult.
  *
- * Message objects are stable across renders on purpose: the viewer's Markdown
- * cache is a `WeakMap` keyed by the message, so reusing one session across
- * iterations measures the warm path a real viewer sees on its second frame
- * onward. Build a fresh session to measure the cold one.
+ * A mounted viewer's rows cache their lines, so rendering one viewer again measures
+ * the warm path. Mount a new viewer to measure the cold one.
  */
 export function makeSession(n: number) {
 	const messages: any[] = [];
@@ -170,23 +201,20 @@ export function makeSession(n: number) {
 				role: "assistant",
 				content: [
 					{ type: "text", text: `${ASSISTANT_MARKDOWN}\n(message ${i})` },
-					{ type: "toolCall", name: "read" },
+					{ type: "toolCall", id: `call-${i}`, name: "read", arguments: { path: `file-${i}.ts` } },
 				],
+				stopReason: "toolUse",
 			});
 		} else {
 			messages.push({
 				role: "toolResult",
 				toolName: "read",
+				toolCallId: `call-${i - 1}`,
 				content: [{ type: "text", text: `${TOOL_RESULT}(result ${i})` }],
 			});
 		}
 	}
-	return {
-		messages,
-		subscribe: () => () => {},
-		dispose: () => {},
-		getSessionStats: () => ({ tokens: { input: 0, output: 0, cacheWrite: 0 } }),
-	} as any;
+	return viewerSession(messages);
 }
 
 // ---- Render harnesses ----
@@ -232,9 +260,18 @@ export function mountWidget(
 	};
 }
 
+/**
+ * `ab.mjs` runs these fixtures against older trees, whose constructors took no
+ * `host`. `length` counts the parameters before the first default.
+ */
+function withHost(Ctor: { length: number }, lengthWithoutHost: number, args: unknown[]): unknown[] {
+	return Ctor.length > lengthWithoutHost ? [perfHost, ...args] : args;
+}
+
 /** Drive `FleetList`: same idea, but its widget renders at an explicit width. */
 export function mountFleet(FleetList: any, records: unknown[]) {
-	const fleet = new FleetList(makeManager(records), makeActivity(records as { id: string; toolUses: number }[]));
+	const args = [makeManager(records), makeActivity(records as { id: string; toolUses: number }[])];
+	const fleet = new (FleetList as any)(...withHost(FleetList, 2, args));
 	let factory: any;
 	fleet.setUICtx({
 		setWidget: (_key: string, content: any) => {
@@ -257,19 +294,8 @@ export function mountFleet(FleetList: any, records: unknown[]) {
 }
 
 /** Construct a `ConversationViewer` over a synthetic session. */
-export function mountViewer(Viewer: any, session: any, record: unknown = makeRecord(0), markdownMode?: () => string) {
-	const viewer = new Viewer(
-		perfTui(120, 40),
-		session,
-		record,
-		undefined,
-		perfTheme,
-		() => {},
-		undefined,
-		undefined,
-		undefined,
-		false,
-		markdownMode,
-	);
+export function mountViewer(Viewer: any, session: any, record: unknown = makeRecord(0)) {
+	const args = [perfTui(120, 40), session, record, undefined, perfTheme, () => {}];
+	const viewer = new Viewer(...withHost(Viewer, 9, args));
 	return viewer;
 }

@@ -13,7 +13,7 @@ import {
 	getAssistantTexts,
 	getUserTexts,
 } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
+import { chatOf, createInteractiveHarness } from "../src/interactive.ts";
 import { sandboxAgentDir } from "../src/sandbox.ts";
 
 test("closing blocks pending editor dispatch, repaint, new input and reload", async () => {
@@ -468,6 +468,27 @@ test("viewport rows the emulator cannot supply read as blank", async () => {
 			.mockReturnValue({ active: { viewportY: 0, getLine: () => undefined } } as never);
 		expect(host.viewport()).toEqual(["", "", "", ""]);
 		buffer.mockRestore();
+	} finally {
+		await host.dispose();
+	}
+});
+
+test("chatOf finds the container of the transcript rows", async () => {
+	const host = await createInteractiveHarness({});
+	try {
+		expect(() => chatOf(host.tui)).toThrow("No chat container");
+		host.harness.setResponses([fauxAssistantMessage("an answer")]);
+		await host.submit("a question");
+		const painted = chatOf(host.tui).render(80).join("\n");
+		expect(painted).toContain("a question");
+		// Each kind of link is followed, and a cycle ends.
+		const chat = chatOf(host.tui);
+		for (const link of ["child", "content", "component", "viewport", "layout"]) {
+			const node: Record<string, unknown> = { children: [chat] };
+			const root: Record<string, unknown> = { [link]: node };
+			node.children = [root, chat];
+			expect(chatOf(root)).toBe(chat);
+		}
 	} finally {
 		await host.dispose();
 	}

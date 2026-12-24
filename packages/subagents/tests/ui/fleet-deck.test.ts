@@ -39,6 +39,7 @@ import {
 } from "../../src/ui/fleet-list.ts";
 import { FLEET_STATE_ENTRY } from "../../src/ui/fleet-state.ts";
 import { bootPi } from "../fixtures/boot-extension.ts";
+import { perfHost } from "../fixtures/perf-fixtures.ts";
 import { answer, ScenarioSession, spawn } from "../fixtures/scenario-session.ts";
 
 const theme = {
@@ -104,11 +105,10 @@ function createFleetHarness(agents: AgentRecord[] = []) {
 		steer: vi.fn(),
 	} as unknown as AgentManager;
 	const fleet = new FleetList(
+		perfHost,
 		manager,
 		new Map(),
 		() => false,
-		undefined,
-		undefined,
 		undefined,
 		undefined,
 		() => false,

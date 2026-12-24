@@ -9,6 +9,7 @@ import { ConversationViewer } from "../src/ui/conversation-viewer.ts";
 import { FleetList, type FleetUICtx } from "../src/ui/fleet-list.ts";
 import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION } from "../src/ui/fleet-state.ts";
 import { bootPi } from "./fixtures/boot-extension.ts";
+import { perfHost, viewerSession } from "./fixtures/perf-fixtures.ts";
 
 const TYPE = "colored-reviewer";
 const DISPLAY_NAME = "Code Reviewer";
@@ -114,10 +115,12 @@ describe("custom agent color runtime surfaces", () => {
 			expect(output.endsWith("\u001b[49m")).toBe(true);
 			expect(output.slice(0, -"\u001b[49m".length)).not.toContain("\u001b[49m");
 			expect(render({ isPartial: true, isError: false, expanded: true })).toContain("<toolPendingBg>");
-			// A failed or blocked call keeps the error block even when collapsed, at the padding column.
+			// A failed or blocked call has no block when collapsed either: its mark and wording,
+			// at the indent of the quiet rows, with the agent color as text.
 			const failed = render({ isPartial: false, isError: true, outputPad: 1 });
-			expect(failed.startsWith("<toolErrorBg> ▸ Interacted with ")).toBe(true);
-			expect(failed.split("<toolErrorBg>")).toHaveLength(3);
+			expect(failed).not.toMatch(/<tool\w+Bg>/);
+			expect(failed).not.toContain("\u001b[48;");
+			expect(failed.startsWith("   <error>✗</error> Interacted with ")).toBe(true);
 			// A clipped row keeps its block: every column is on a background through the ellipsis to the
 			// right edge, as a terminal paints it. The badge keeps its own color before it.
 			const tint = "\u001b[48;5;17m";
@@ -142,7 +145,7 @@ describe("custom agent color runtime surfaces", () => {
 				expect(cells.slice(cut).map((cell) => cell.background)).toEqual(cells.slice(cut).map(() => 17));
 			};
 			await shaded(clip({ isPartial: true, isError: false, expanded: true }), 80);
-			await shaded(clip({ isPartial: false, isError: true }), 80);
+			await shaded(clip({ isPartial: false, isError: true, expanded: true }), 80);
 			// The quiet row clips inside its width and has no background at all.
 			const quietClip = clip({ isPartial: true, isError: false });
 			expect(stripTerminalSequences(quietClip)).toMatch(/^ {3}<muted>○<\/muted> .*… $/);
@@ -310,8 +313,8 @@ describe("custom agent color runtime surfaces", () => {
 			listAgents: () => [record],
 			abort: vi.fn(() => true),
 			steer: vi.fn(() => true),
-		} as unknown as ConstructorParameters<typeof FleetList>[0];
-		const fleet = new FleetList(manager, new Map());
+		} as unknown as ConstructorParameters<typeof FleetList>[1];
+		const fleet = new FleetList(perfHost, manager, new Map());
 		let factory: WidgetFactory | undefined;
 		fleet.setUICtx({
 			setWidget: (_key, content) => {
@@ -350,10 +353,11 @@ describe("custom agent color runtime surfaces", () => {
 	it("renders the conversation viewer header with the display name and color", () => {
 		const record = makeRecord();
 		const viewer = new ConversationViewer(
+			perfHost,
 			{ terminal: { rows: 30, columns: 120 }, requestRender: vi.fn() } as unknown as ConstructorParameters<
 				typeof ConversationViewer
-			>[0],
-			record.session!,
+			>[1],
+			viewerSession([]),
 			record,
 			undefined,
 			theme,
