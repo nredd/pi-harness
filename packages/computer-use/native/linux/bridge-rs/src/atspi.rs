@@ -594,9 +594,9 @@ impl AtspiClient {
 
     /// Verify that the bus daemon reports `getpid()` for this helper's own unique bus name.
     /// Concurrent callers coalesce via `get_or_try_init`; mismatches and lookup failures are
-    /// never cached as verified. Two namespaces can still collide on the same numeric PID
-    /// when `ProcessFD` is unavailable; with `ProcessFD`, kernel `fdinfo` reports `Pid: 0` for
-    /// a process outside this helper's PID namespace.
+    /// never cached as verified. Two namespaces can still collide on the same numeric PID when
+    /// `ProcessFD` is unavailable, or for out-of-scope PIDs skipped before `verify_pidfd` in a
+    /// PID-scoped listing.
     async fn check_pid_namespace(&self) -> Result<(), ProtocolError> {
         let Some(self_name) = self.self_bus_name.as_deref() else {
             if self.connection.is_bus() {
@@ -613,7 +613,7 @@ impl AtspiClient {
                     .connection_pid_for(self_name)
                     .await?
                     .map_err(atspi_error)?;
-                if local_pid == 0 || u64::from(bus_pid) != local_pid {
+                if u64::from(bus_pid) != local_pid {
                     return Err(ProtocolError::new(
                         format!(
                             "AT-SPI2 PID namespace mismatch: bus reported PID {bus_pid} for helper connection, local PID is {local_pid}"
@@ -668,26 +668,28 @@ impl AtspiClient {
         if let Err(error) = self.check_pid_namespace().await {
             return Ok((0, Err(error)));
         }
-        let (cred_pid, process_fd) =
-            match self.connection_credentials(&accessible.destination).await {
-                Ok(Ok(map)) => match parse_credentials(map) {
-                    Ok(parsed) => parsed,
-                    Err(error) => return Ok((0, Err(error))),
-                },
-                Ok(Err(error)) if connection_gone(&error) => return Err(atspi_error(error)),
-                Ok(Err(error)) if credentials_unavailable(&error) => (None, None),
-                Ok(Err(error)) => return Ok((0, Err(atspi_error(error)))),
-                Err(error) if error.code == ErrorCode::Timeout => return Err(error),
+        let (cred_pid, process_fd) = match classify_owner_lookup(
+            self.connection_credentials(&accessible.destination).await,
+            true,
+        ) {
+            OwnerLookup::Found(Ok(map)) => match parse_credentials(map) {
+                Ok(parsed) => parsed,
                 Err(error) => return Ok((0, Err(error))),
-            };
+            },
+            OwnerLookup::Found(Err(_)) => (None, None),
+            OwnerLookup::Abort(error) => return Err(error),
+            OwnerLookup::Fatal(error) => return Ok((0, Err(error))),
+        };
         let pid = match cred_pid {
             Some(pid) => pid,
-            None => match self.connection_pid_for(&accessible.destination).await {
-                Ok(Ok(pid)) => u64::from(pid),
-                Ok(Err(error)) if connection_gone(&error) => return Err(atspi_error(error)),
-                Ok(Err(error)) => return Ok((0, Err(atspi_error(error)))),
-                Err(error) if error.code == ErrorCode::Timeout => return Err(error),
-                Err(error) => return Ok((0, Err(error))),
+            None => match classify_owner_lookup(
+                self.connection_pid_for(&accessible.destination).await,
+                false,
+            ) {
+                OwnerLookup::Found(Ok(pid)) => u64::from(pid),
+                OwnerLookup::Found(Err(error)) => return Ok((0, Err(error))),
+                OwnerLookup::Abort(error) => return Err(error),
+                OwnerLookup::Fatal(error) => return Ok((0, Err(error))),
             },
         };
         if scope.is_some_and(|wanted| !wanted.contains(&pid)) {
@@ -750,16 +752,12 @@ impl AtspiClient {
             path: REGISTRY_ROOT.to_owned(),
         };
         let applications = self.children(&registry).await?;
-        let namespace_ok = match self.check_pid_namespace().await {
-            Ok(()) => true,
-            Err(error) if filter_pids.is_some() => return Err(error),
-            Err(_) => false,
-        };
+        self.check_pid_namespace().await?;
         let filter: Option<Arc<[u64]>> = filter_pids.map(Arc::from);
         let per_app = read_bounded(applications, bound, |app| {
             let client = self.clone();
             let filter = filter.clone();
-            async move { client.app_roots(app, filter.as_deref(), namespace_ok).await }
+            async move { client.app_roots(app, filter.as_deref()).await }
         })
         .await?;
         Ok(per_app.into_iter().flatten().collect())
@@ -771,18 +769,13 @@ impl AtspiClient {
         &self,
         app: AccessibleRef,
         filter_pids: Option<&[u64]>,
-        namespace_ok: bool,
     ) -> Result<Vec<RootSnapshot>, ProtocolError> {
-        let (pid, attribution) = if !namespace_ok {
-            (0, Ok(ProcessAttribution::unidentified()))
-        } else {
-            // A PID-scoped inventory proves absence, so an app it could not read must fail it.
-            scoped_inventory(
-                filter_pids,
-                self.bus_owner(&app, filter_pids).await,
-                (0, Ok(ProcessAttribution::unidentified())),
-            )?
-        };
+        // A PID-scoped inventory proves absence, so an app it could not read must fail it.
+        let (pid, attribution) = scoped_inventory(
+            filter_pids,
+            self.bus_owner(&app, filter_pids).await,
+            (0, Ok(ProcessAttribution::unidentified())),
+        )?;
         // A failed check leaves the owner unknown: a PID-scoped inventory fails in this app's
         // slot rather than list its root without identity or prove absence; an unscoped one
         // keeps it unidentified.
@@ -1643,9 +1636,7 @@ pub fn process_attribution(proc_root: &Path, pid: u64) -> ProcessAttribution {
     let Some(full_path) = target.to_str().filter(|path| path.starts_with('/')) else {
         return ProcessAttribution::unidentified();
     };
-    let Some(link_name) = full_path.rsplit('/').next() else {
-        return ProcessAttribution::unidentified();
-    };
+    let link_name = full_path.rsplit_once('/').map_or(full_path, |(_, n)| n);
     let name = link_name.strip_suffix(" (deleted)").unwrap_or(link_name);
     if name.is_empty() {
         return ProcessAttribution::unidentified();
@@ -1887,16 +1878,20 @@ fn parse_snap_unit(body: &str) -> Vec<String> {
     let Some(rest) = body.strip_prefix("snap.") else {
         return Vec::new();
     };
-    let parts: Vec<&str> = rest.split('.').collect();
-    match parts.as_slice() {
-        [snap_name, app_name] if is_snap_token(snap_name) && is_snap_token(app_name) => vec![
-            "snap".to_owned(),
-            format!("snap.{snap_name}.{app_name}"),
-            (*snap_name).to_owned(),
-            (*app_name).to_owned(),
-        ],
-        [snap_name, "hook", _] if is_snap_token(snap_name) => {
-            vec!["snap".to_owned(), (*snap_name).to_owned()]
+    let mut parts = rest.split('.');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(snap_name), Some(app_name), None, None)
+            if is_snap_token(snap_name) && is_snap_token(app_name) =>
+        {
+            vec![
+                "snap".to_owned(),
+                format!("snap.{snap_name}.{app_name}"),
+                snap_name.to_owned(),
+                app_name.to_owned(),
+            ]
+        }
+        (Some(snap_name), Some("hook"), Some(_), None) if is_snap_token(snap_name) => {
+            vec!["snap".to_owned(), snap_name.to_owned()]
         }
         _ => Vec::new(),
     }
@@ -2163,8 +2158,12 @@ fn read_bounded_proc_file(path: &Path, max_bytes: usize, delimiter: u8) -> Optio
 }
 
 fn current_pid() -> u64 {
-    let raw = rustix::process::getpid().as_raw_nonzero().get();
-    u64::try_from(raw).unwrap_or(0)
+    u64::from(
+        rustix::process::getpid()
+            .as_raw_nonzero()
+            .get()
+            .unsigned_abs(),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2188,10 +2187,7 @@ fn parse_pidfd_pid(fdinfo: &str) -> PidfdState {
             return PidfdState::Invalid;
         };
         found = Some(if parsed > 0 {
-            match u64::try_from(parsed) {
-                Ok(pid) => PidfdState::Live(pid),
-                Err(_) => return PidfdState::Invalid,
-            }
+            PidfdState::Live(parsed.unsigned_abs())
         } else {
             PidfdState::Absent
         });
@@ -2381,6 +2377,30 @@ fn unavailable(error: impl std::fmt::Display) -> ProtocolError {
 /// `ProcessFD` is unavailable), empty when rejected or unidentified, or the error of a check
 /// that could not tell (#1294, #1912).
 type Attribution = Result<ProcessAttribution, ProtocolError>;
+
+enum OwnerLookup<T> {
+    Found(Result<T, ProtocolError>),
+    /// `NameHasNoOwner` or `Timeout`: handled by `scoped_inventory` on the outer `Err` path.
+    Abort(ProtocolError),
+    /// Any other lookup failure, kept on the inner `Err` path so scoped listings fail closed.
+    Fatal(ProtocolError),
+}
+
+fn classify_owner_lookup<T>(
+    result: Result<zbus::Result<T>, ProtocolError>,
+    allow_unavailable: bool,
+) -> OwnerLookup<T> {
+    match result {
+        Ok(Ok(value)) => OwnerLookup::Found(Ok(value)),
+        Ok(Err(error)) if connection_gone(&error) => OwnerLookup::Abort(atspi_error(error)),
+        Ok(Err(error)) if allow_unavailable && credentials_unavailable(&error) => {
+            OwnerLookup::Found(Err(atspi_error(error)))
+        }
+        Ok(Err(error)) => OwnerLookup::Fatal(atspi_error(error)),
+        Err(error) if error.code == ErrorCode::Timeout => OwnerLookup::Abort(error),
+        Err(error) => OwnerLookup::Fatal(error),
+    }
+}
 
 /// The bus no longer has the connection, so its owner is gone.
 fn connection_gone(error: &zbus::Error) -> bool {
@@ -5528,9 +5548,7 @@ mod tests {
         );
         // Hold a separate UnixStream fd to exercise the non-pidfd descriptor case below; the
         // delayed-hangup simulation itself is `unix_pids` continuing to report `owner_pid`.
-        let (sock_a, _sock_b) = std::os::unix::net::UnixStream::pair().unwrap();
-        let _non_pidfd_stream = sock_a.try_clone().unwrap();
-        drop(sock_a);
+        let (non_pidfd_stream, _peer_stream) = std::os::unix::net::UnixStream::pair().unwrap();
 
         // Live `ProcessFD` binds the owner and never falls back to `GetConnectionUnixProcessID`.
         let creds = HashMap::from([(
@@ -5601,7 +5619,7 @@ mod tests {
         .await;
 
         // Non-pidfd FD (UnixStream) fails identity verification with no fallback.
-        let non_pidfd = Arc::new(OwnedFd::from(_non_pidfd_stream));
+        let non_pidfd = Arc::new(OwnedFd::from(non_pidfd_stream));
         let bad_fd_creds = HashMap::from([(
             ":1.42".to_owned(),
             CredsReply::Map {
@@ -5958,10 +5976,8 @@ mod tests {
             None,
             async |client, creds_req, _unix_req| {
                 let client = client.with_self_bus_identity(":1.99", 1234);
-                let roots = client.list_roots(None).await.unwrap();
-                assert_eq!(roots[0].pid, 0);
-                assert_eq!(roots[0].executable, None);
-                assert!(roots[0].sandbox_aliases.is_empty());
+                let error = client.list_roots(None).await.unwrap_err();
+                assert!(error.message.contains("PID namespace mismatch"), "{error}");
                 assert!(creds_req.lock().unwrap().is_empty());
                 for wanted in [25361_u64, 99999] {
                     let error = client.list_roots(Some(&[wanted])).await.unwrap_err();
@@ -5985,9 +6001,10 @@ mod tests {
             None,
             async |client, creds_req, unix_req| {
                 let client = client.with_self_bus_identity(":1.99", 1234);
-                let roots = client.list_roots(None).await.unwrap();
-                assert_eq!(roots[0].pid, 0);
-                assert_eq!(roots[0].executable, None);
+                assert_eq!(
+                    client.list_roots(None).await.unwrap_err().code,
+                    ErrorCode::InternalError
+                );
                 assert!(creds_req.lock().unwrap().is_empty());
                 assert_eq!(unix_req.lock().unwrap().len(), 1);
                 assert_eq!(
@@ -6037,11 +6054,10 @@ mod tests {
             async |connection| {
                 let client = AtspiClient::from_connection(connection, STALLED_REQUEST_TIMEOUT)
                     .with_self_bus_identity(":1.99", 1234);
-                let roots = client.list_roots(None).await.unwrap();
-                assert_eq!(roots.len(), 2);
-                assert!(roots
-                    .iter()
-                    .all(|root| root.pid == 0 && root.executable.is_none()));
+                assert_eq!(
+                    client.list_roots(None).await.unwrap_err().code,
+                    ErrorCode::InternalError
+                );
                 assert_eq!(multi_unix_req.lock().unwrap().len(), 1);
             },
         )
@@ -6076,7 +6092,8 @@ mod tests {
                 assert!(error.message.contains("PID namespace mismatch"), "{error}");
                 let error = client.exact_root(&target).await.unwrap_err();
                 assert!(error.message.contains("PID namespace mismatch"), "{error}");
-                assert!(client.list_roots(None).await.unwrap().is_empty());
+                let error = client.list_roots(None).await.unwrap_err();
+                assert!(error.message.contains("PID namespace mismatch"), "{error}");
                 assert_eq!(empty_unix_req.lock().unwrap().len(), 3);
             },
         )

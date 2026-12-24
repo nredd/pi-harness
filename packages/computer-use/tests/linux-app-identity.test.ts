@@ -829,4 +829,6 @@ test("Linux sandbox block aliases never identify, admit, or unblock a root", asy
 	// Any matching sandbox alias blocks the identified root; non-matching aliases never unblock it.
 	writeFileSync(userFile, JSON.stringify({ blocked_apps: ["MY-SNAP"] }));
 	expect((await openListed())[405]).toEqual({ appId: "editor", blocked: true, unresolved: undefined });
+	writeFileSync(userFile, JSON.stringify({ blocked_apps: ["editor"] }));
+	expect((await openListed())[405]).toEqual({ appId: "editor", blocked: true, unresolved: undefined });
 });
