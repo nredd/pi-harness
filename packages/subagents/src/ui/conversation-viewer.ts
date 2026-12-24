@@ -5,7 +5,7 @@
  * conversation itself is painted by the shared transcript painter.
  */
 
-import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import {
 	type Component,
 	type Focusable,
@@ -21,7 +21,7 @@ import {
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
-import { openTranscript, type Transcript } from "@nredd/pi-compact-tools/transcript";
+import { openTranscript, type Transcript, type TranscriptOptions } from "@nredd/pi-compact-tools/transcript";
 import { renderAgentName } from "../agent-color.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import type { AgentRecord } from "../types.ts";
@@ -120,7 +120,7 @@ export class ConversationViewer implements Component, Focusable {
 	private readonly clock: Clock;
 	constructor(
 		/** The `pi` of the session showing the viewer, not of the one it shows. */
-		host: Pick<ExtensionAPI, "events" | "getSettings">,
+		host: TranscriptOptions["host"],
 		tui: TUI,
 		session: AgentSession,
 		record: AgentRecord,

@@ -1,8 +1,21 @@
 /** Stock interactive mode on the suite's AgentSession. The terminal is headless; the runtime is built by the fixture. */
 
 import { randomUUID } from "node:crypto";
-import { AgentSessionRuntime, InteractiveMode, initTheme } from "@earendil-works/pi-coding-agent";
-import { Container, getKeybindings, setKeybindings, type Terminal, type TUI } from "@earendil-works/pi-tui";
+import {
+	AgentSessionRuntime,
+	InteractiveMode,
+	initTheme,
+	ToolExecutionComponent,
+	UserMessageComponent,
+} from "@earendil-works/pi-coding-agent";
+import {
+	type Component,
+	Container,
+	getKeybindings,
+	setKeybindings,
+	type Terminal,
+	type TUI,
+} from "@earendil-works/pi-tui";
 import xterm from "@xterm/headless";
 import chalk from "chalk";
 import { deferred } from "./deferred.js";
@@ -20,6 +33,40 @@ export interface InteractiveHarnessOptions extends HarnessOptions {
 export type InteractiveHarness = Awaited<ReturnType<typeof createInteractiveHarness>>;
 
 let active = false;
+
+/**
+ * The container stock interactive mode keeps its transcript rows in. It is found by the user or
+ * tool row in it, so look for it while it holds one and keep the result.
+ *
+ * Parameters:
+ *     root (unknown): A component tree, such as `host.tui`.
+ *
+ * Returns:
+ *     Component: The chat container.
+ *
+ * Raises:
+ *     Error: When no container under `root` holds such a row.
+ */
+export function chatOf(root: unknown): Component {
+	const seen = new Set<unknown>();
+	type Node = Component & Record<"child" | "content" | "component" | "viewport" | "layout", unknown>;
+	const walk = (node: unknown): Component | undefined => {
+		if (!node || typeof node !== "object" || seen.has(node)) return undefined;
+		seen.add(node);
+		const { children = [], child, content, component, viewport, layout } = node as Node & { children?: unknown[] };
+		if (children.some((c) => c instanceof ToolExecutionComponent || c instanceof UserMessageComponent)) {
+			return node as Component;
+		}
+		for (const next of [...children, child, content, component, viewport, layout]) {
+			const found = walk(next);
+			if (found) return found;
+		}
+		return undefined;
+	};
+	const chat = walk(root);
+	if (!chat) throw new Error("No chat container");
+	return chat;
+}
 
 /** Mount the owned offline session in InteractiveMode, without entering the CLI's process loop. */
 export async function createInteractiveHarness({

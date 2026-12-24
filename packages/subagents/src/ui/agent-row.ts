@@ -15,7 +15,7 @@ import {
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { clipRow, type RowTone, rowBullet } from "@nredd/pi-compact-tools/row";
+import { clipRow, failureMark, type RowTone, rowBullet } from "@nredd/pi-compact-tools/row";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { formatClock } from "../model-call.ts";
 import { modelSelectionNote } from "../model-selection.ts";
@@ -177,11 +177,11 @@ function statusOf(
 					: "stopped",
 			};
 		case "aborted":
-			return { tone: "failed", icon: theme.fg("error", "✗"), text: "aborted (max turns exceeded)" };
+			return { tone: "failed", icon: failureMark(theme), text: "aborted (max turns exceeded)" };
 		case "error":
 			return {
 				tone: "failed",
-				icon: theme.fg("error", "✗"),
+				icon: failureMark(theme),
 				text: `error: ${record?.error ?? details.error ?? "unknown"}`,
 			};
 		case "queued":

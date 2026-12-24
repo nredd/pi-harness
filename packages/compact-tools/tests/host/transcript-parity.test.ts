@@ -7,13 +7,7 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-	createEventBus,
-	type ExtensionAPI,
-	type ExtensionContext,
-	ToolExecutionComponent,
-	UserMessageComponent,
-} from "@earendil-works/pi-coding-agent";
+import { createEventBus, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	type Component,
 	resetCapabilitiesCache,
@@ -23,15 +17,15 @@ import {
 } from "@earendil-works/pi-tui";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { createHarness, fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@nredd/pi-test-lib/harness";
-import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { chatOf, createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { Type } from "@sinclair/typebox";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import registerCompactTools from "../../src/index.ts";
 import { BLOCK_ROWS_QUERY_EVENT, isBlockRowsQuery } from "../../src/row.ts";
 import { openTranscript, type Transcript } from "../../src/transcript.ts";
+import { calls, click, command, expectNoticeOnly, type View, WIDTH } from "./helpers.ts";
 
-const WIDTH = 100;
 const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWpMIQAAAABJRU5ErkJggg==";
 type ToolContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 const cleanups: (() => unknown)[] = [];
@@ -71,28 +65,6 @@ function stable(lines: readonly string[]): string[] {
 		const timed = padded.replace(ANY_DURATION, "T").replace(/,i=\d+/g, ",i=N");
 		return timed.includes("T") && timed !== padded ? timed.replace(PADDING, "") : timed;
 	});
-}
-
-/** The container stock interactive mode keeps its transcript rows in. */
-function chatOf(host: InteractiveHarness): Component {
-	const seen = new Set<unknown>();
-	type Node = Component & { children?: unknown[]; child?: unknown; content?: unknown; component?: unknown };
-	const walk = (node: unknown): Component | undefined => {
-		if (!node || typeof node !== "object" || seen.has(node)) return undefined;
-		seen.add(node);
-		const { children = [], child, content, component } = node as Node;
-		if (children.some((c) => c instanceof ToolExecutionComponent || c instanceof UserMessageComponent)) {
-			return node as Component;
-		}
-		for (const next of [...children, child, content, component]) {
-			const found = walk(next);
-			if (found) return found;
-		}
-		return undefined;
-	};
-	const chat = walk(host.tui);
-	if (!chat) throw new Error("No chat container");
-	return chat;
 }
 
 interface SceneOptions {
@@ -155,7 +127,7 @@ async function openScene({ before = [], after = [], settings = {} }: SceneOption
 	/** The main chat's rows as painted, durations included. */
 	const painted = (): string[] => {
 		// Found once: after a compaction it may hold no row the search recognises.
-		chat ??= chatOf(host);
+		chat ??= chatOf(host.tui);
 		const lines = [...chat.render(WIDTH)];
 		// Expanding the main chat appends a status line of its own, under a spacer.
 		for (let at = lines.length - 1; at >= 0; at--) {
@@ -204,8 +176,6 @@ const outline = (lines: readonly string[]): string[] =>
 		.map((line) => line.trim())
 		.filter((line) => /^([●▸▾⎿✗✔]|CARD|FRAMED|Prose|Done|after|ok)/.test(line));
 
-const calls = (...blocks: Parameters<typeof fauxAssistantMessage>[0] & unknown[]) =>
-	fauxAssistantMessage(blocks, { stopReason: "toolUse" });
 const read = (path: string) => fauxToolCall("read", { path });
 const turnDone = () => fauxAssistantMessage("Done");
 
@@ -294,27 +264,6 @@ const extensions = [
 		add("apply", [{ type: "text", text: "applied" }], { diff: "-1 before\n+1 after" });
 	},
 ];
-
-/** The main transcript starts with `rows`, then has one notice of its own and nothing else. */
-function expectNoticeOnly(main: readonly string[], rows: readonly string[], notice: string): void {
-	expect(main.slice(0, rows.length)).toEqual(rows);
-	const rest = main
-		.slice(rows.length)
-		.map((line) => stripTerminalSequences(line).trim())
-		.filter(Boolean);
-	expect(rest).toHaveLength(1);
-	expect(rest[0]).toContain(notice);
-}
-
-/** A built-in editor command, which Pi handles from raw input. */
-async function command(scene: Scene, line: string, shown: string): Promise<void> {
-	scene.host.input(line);
-	scene.host.input("\r");
-	await vi.waitFor(async () => {
-		await scene.host.settle();
-		expect(scene.host.viewport().join("\n")).toContain(shown);
-	});
-}
 
 const SKILL = '<skill name="tidy" location="/skills/tidy.md">\nSweep the floor.\n</skill>';
 
@@ -977,17 +926,6 @@ function answering(name: "bare" | "blank", output: string) {
 	};
 }
 
-type View = { render(width: number): readonly string[]; handleMouse?: Transcript["handleMouse"] };
-
-/** Click the first line of `view` that `matches`, after the `skip` earlier ones. */
-function click(view: View, matches: RegExp, skip = 0): void {
-	const lines = view.render(WIDTH).map((line) => stripTerminalSequences(line));
-	const y = lines.flatMap((line, row) => (matches.test(line) ? [row] : []))[skip];
-	expect(y, `a line matching ${matches}`).toBeDefined();
-	const at = { type: "click", button: "left", x: 4, y, screenX: 4, screenY: y, width: WIDTH, height: lines.length };
-	view.handleMouse?.(at as Parameters<Transcript["handleMouse"]>[0]);
-}
-
 /** A run of two calls of `name`, open by a click in the main chat and in a painter, bodies closed. */
 async function openedRun(name: "bare" | "blank", output: string) {
 	const scene = await openScene({ after: [answering(name, output)] });
@@ -995,7 +933,7 @@ async function openedRun(name: "bare" | "blank", output: string) {
 	await scene.run("go", calls(fauxToolCall(name, {}), fauxToolCall(name, {})), turnDone());
 	const replayed = scene.open();
 	scene.main();
-	const chat = chatOf(scene.host) as View;
+	const chat = chatOf(scene.host.tui) as View;
 	const views = { main: chat, live, replayed };
 	for (const view of Object.values(views)) click(view, new RegExp(name));
 	await scene.host.settle();
@@ -1009,7 +947,7 @@ it.each(["bare", "blank"] as const)("cuts the clicked-open body of a %s result",
 	const { scene, live, replayed } = await openedRun(name, NUMBERED.join("\n"));
 	// Closed, the previews and their counts are those of the whole result.
 	for (const painter of [live, replayed]) expect(rows(painter)).toEqual(scene.main());
-	const chat = chatOf(scene.host) as View;
+	const chat = chatOf(scene.host.tui) as View;
 	for (const view of [chat, live, replayed]) click(view, /▸/);
 	await scene.host.settle();
 	expect(text(scene.main())).toContain("line 1999");
@@ -1118,7 +1056,7 @@ it.each(["alone", "in a group"])("cuts the result of an unknown tool %s, but not
 	await scene.host.settle();
 	if (grouped) {
 		// Expanded, a group still has its bodies closed.
-		for (const view of [chatOf(scene.host) as View, painter]) click(view, /▸.*bare/);
+		for (const view of [chatOf(scene.host.tui) as View, painter]) click(view, /▸.*bare/);
 		await scene.host.settle();
 	}
 	expect(text(scene.main())).toContain("END");

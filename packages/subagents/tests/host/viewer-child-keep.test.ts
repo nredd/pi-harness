@@ -5,16 +5,11 @@
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { registerFauxProvider } from "@earendil-works/pi-ai/compat";
-import {
-	AgentSession,
-	type ExtensionAPI,
-	ToolExecutionComponent,
-	UserMessageComponent,
-} from "@earendil-works/pi-coding-agent";
+import { AgentSession, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { openTranscript, type Transcript } from "@nredd/pi-compact-tools/transcript";
 import { configureFauxModels } from "@nredd/pi-test-lib/faux-models";
 import { fauxToolCall as call, fauxAssistantMessage, fauxText } from "@nredd/pi-test-lib/harness";
-import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { chatOf, createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { afterEach, expect, it } from "vitest";
 import registerCompactTools from "../../../compact-tools/src/index.ts";
 import { isolateStackHome, loadExtension, packageDir } from "./support.ts";
@@ -31,30 +26,6 @@ afterEach(async () => {
 /** Painted rows with styles and blank lines kept. Only running clocks and prompt marks are dropped. */
 const stable = (lines: readonly string[]) =>
 	lines.map((line) => line.replace(PROMPT_ZONES, "").replace(/\d[\d.]*(ms|s)\b/g, "T"));
-
-/** The main chat container of a stock host. */
-function chatOf(root: unknown): { render(width: number): string[] } {
-	const seen = new Set<unknown>();
-	const walk = (node: any): any => {
-		if (!node || typeof node !== "object" || seen.has(node)) return undefined;
-		seen.add(node);
-		if (node.children?.some?.((c: unknown) => c instanceof ToolExecutionComponent || c instanceof UserMessageComponent))
-			return node;
-		for (const next of [
-			...(node.children ?? []),
-			node.child,
-			node.content,
-			node.component,
-			node.viewport,
-			node.layout,
-		]) {
-			const found = walk(next);
-			if (found) return found;
-		}
-		return undefined;
-	};
-	return walk(root);
-}
 
 const calls = (...blocks: Parameters<typeof fauxAssistantMessage>[0] & unknown[]) =>
 	fauxAssistantMessage(blocks, { stopReason: "toolUse" });

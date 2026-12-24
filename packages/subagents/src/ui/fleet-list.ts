@@ -24,6 +24,7 @@ import {
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
+import type { TranscriptOptions } from "@nredd/pi-compact-tools/transcript";
 import { hasAgentBadge, renderAgentName } from "../agent-color.ts";
 import { type AgentManager, isTopLevelAgent, markConsumed } from "../agent-manager.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
@@ -658,7 +659,7 @@ export class FleetList {
 	private viewingTaskId: string | undefined;
 	private viewingSteps = false;
 
-	private readonly host: ConstructorParameters<typeof ConversationViewer>[0];
+	private readonly host: TranscriptOptions["host"];
 	private manager: AgentManager;
 	private agentActivity: Map<string, AgentActivity>;
 	private showCost: () => boolean;
@@ -670,7 +671,7 @@ export class FleetList {
 	private readonly options: { sessionFor?: (record: AgentRecord) => AgentRecord["session"] };
 	constructor(
 		/** This session's `pi`, which the viewer paints transcripts with. */
-		host: ConstructorParameters<typeof ConversationViewer>[0],
+		host: TranscriptOptions["host"],
 		manager: AgentManager,
 		agentActivity: Map<string, AgentActivity>,
 		/**

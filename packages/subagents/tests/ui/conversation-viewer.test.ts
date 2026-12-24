@@ -1,12 +1,10 @@
 import { initTheme } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentRecord } from "../../src/types.ts";
-import type { ViewerBackgroundAction } from "../../src/ui/conversation-viewer.ts";
+import { ConversationViewer, type ViewerBackgroundAction } from "../../src/ui/conversation-viewer.ts";
 import { perfHost, viewerSession } from "../fixtures/perf-fixtures.ts";
-
-const { visibleWidth } = await import("@earendil-works/pi-tui");
-const { ConversationViewer } = await import("../../src/ui/conversation-viewer.ts");
 
 initTheme("dark");
 

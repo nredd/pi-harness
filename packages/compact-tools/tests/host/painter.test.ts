@@ -4,23 +4,18 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-	type ExtensionAPI,
-	type ExtensionContext,
-	ToolExecutionComponent,
-	UserMessageComponent,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Component, stripTerminalSequences, Text } from "@earendil-works/pi-tui";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@nredd/pi-test-lib/harness";
-import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { chatOf, createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { Type } from "@sinclair/typebox";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import registerCompactTools from "../../src/index.ts";
 import { openTranscript, type Transcript } from "../../src/transcript.ts";
+import { calls, click, command, expectNoticeOnly, type View, WIDTH } from "./helpers.ts";
 
-const WIDTH = 100;
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -31,28 +26,6 @@ function stable(lines: readonly string[]): string[] {
 	return lines
 		.filter((line) => !line.includes("use /bug to send a report"))
 		.map((line) => line.replace(/\d[\d.]*(ms|s)\b/g, "T"));
-}
-
-/** The container stock interactive mode keeps its transcript rows in. */
-function chatOf(host: InteractiveHarness): Component {
-	const seen = new Set<unknown>();
-	type Node = Component & { children?: unknown[]; child?: unknown; content?: unknown; component?: unknown };
-	const walk = (node: unknown): Component | undefined => {
-		if (!node || typeof node !== "object" || seen.has(node)) return undefined;
-		seen.add(node);
-		const { children = [], child, content, component } = node as Node;
-		if (children.some((c) => c instanceof ToolExecutionComponent || c instanceof UserMessageComponent)) {
-			return node as Component;
-		}
-		for (const next of [...children, child, content, component]) {
-			const found = walk(next);
-			if (found) return found;
-		}
-		return undefined;
-	};
-	const chat = walk(host.tui);
-	if (!chat) throw new Error("No chat container");
-	return chat;
 }
 
 interface Scene {
@@ -109,14 +82,11 @@ async function open(factories: ((pi: ExtensionAPI) => void)[] = [], settings = {
 	let chat: Component | undefined;
 	scene.main = () => {
 		// Found once: after a compaction it may hold no row the search recognises.
-		chat ??= chatOf(host);
+		chat ??= chatOf(host.tui);
 		return stable(chat.render(WIDTH));
 	};
 	return scene;
 }
-
-const calls = (...blocks: Parameters<typeof fauxAssistantMessage>[0] & unknown[]) =>
-	fauxAssistantMessage(blocks, { stopReason: "toolUse" });
 
 const RUN = [
 	calls(
@@ -179,23 +149,6 @@ async function prompt(
 	scene.host.harness.setResponses(responses);
 	await scene.host.submit(text);
 	await scene.host.settle();
-}
-
-/** A built-in editor command, which Pi handles from raw input. */
-async function command(scene: Scene, text: string, shown: string) {
-	scene.host.input(text);
-	scene.host.input("\r");
-	await vi.waitFor(async () => {
-		await scene.host.settle();
-		expect(scene.host.viewport().join("\n")).toContain(shown);
-	});
-}
-
-/** `main` is `replay` followed by nothing but the notice the main transcript adds itself. */
-function expectNoticeOnly(main: string[], replay: string[], notice: string) {
-	expect(main.slice(0, replay.length)).toEqual(replay);
-	const rest = main.slice(replay.length).filter((line) => line.trim() !== "");
-	expect(rest).toEqual([expect.stringContaining(notice)]);
 }
 
 it("paints a skill block", async () => {
@@ -484,19 +437,7 @@ function long(name: Draws, answer = longResult) {
 	};
 }
 
-type Clickable = Pick<Transcript, "render" | "handleMouse">;
-
-/** Click the first painted line that `matches`, after the `skip` earlier ones. */
-function click(view: Clickable, matches: RegExp, skip = 0) {
-	const lines = view.render(WIDTH).map((line) => stripTerminalSequences(line));
-	const rows = lines.flatMap((line, row) => (matches.test(line) ? [row] : []));
-	const y = rows[skip] as number;
-	expect(y, `${matches} in:\n${lines.slice(0, 40).join("\n")}`).toBeDefined();
-	const at = { type: "click", button: "left", x: 4, y, screenX: 4, screenY: y, width: WIDTH, height: lines.length };
-	view.handleMouse(at as never);
-}
-
-const painted = (view: Clickable) => view.render(WIDTH).map((line) => stripTerminalSequences(line));
+const painted = (view: View) => view.render(WIDTH).map((line) => stripTerminalSequences(line));
 
 /** A run of three long results in a grouped session. */
 async function longRun(name: Draws, answer?: (call: number) => string) {
@@ -508,7 +449,7 @@ async function longRun(name: Draws, answer?: (call: number) => string) {
 }
 
 /** Open the run, then the body of its second call, and return that body's lines. */
-function openSecondBody(view: Clickable, name: Draws): string[] {
+function openSecondBody(view: View, name: Draws): string[] {
 	click(view, new RegExp(name));
 	click(view, /▸/, 1);
 	const shown = painted(view);
@@ -557,7 +498,7 @@ it.each(["bare", "blank"] as const)(
 	async (name) => {
 		const { scene } = await longRun(name);
 		scene.main();
-		const chat = chatOf(scene.host) as Component & Clickable;
+		const chat = chatOf(scene.host.tui) as Component & View;
 		expect(openSecondBody(chat, name)).toHaveLength(2000);
 	},
 );
@@ -568,7 +509,7 @@ it.each(["drawn", "bare", "blank"] as const)(
 		// Under the cap per preview, but far over it in all: the counts are of the full result.
 		const { scene, painter } = await longRun(name);
 		scene.main();
-		const chat = chatOf(scene.host) as Component & Clickable;
+		const chat = chatOf(scene.host.tui) as Component & View;
 		click(chat, new RegExp(name));
 		click(painter, new RegExp(name));
 		expect(painted(chat).join("\n")).toContain("1996 more lines");

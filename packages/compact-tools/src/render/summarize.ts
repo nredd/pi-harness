@@ -1160,11 +1160,7 @@ export type MemberStatus = "success" | "error" | "pending";
 /** Render a grouped member's single-line title inside an expanded activity card. */
 export function renderMemberTitle(theme: Theme, summary: Summary, width: number, status: MemberStatus): string {
 	const mark =
-		status === "error"
-			? theme.fg("error", "✗")
-			: status === "success"
-				? theme.fg("success", "✓")
-				: theme.fg("dim", "▸");
+		status === "error" ? failureMark(theme) : status === "success" ? theme.fg("success", "✓") : theme.fg("dim", "▸");
 	const statsText = summary.stats && width >= 50 ? ` ${theme.fg("muted", `· ${summary.stats}`)}` : "";
 	return renderTitle(summary, width, toolName(theme, mark, summary), statsText, toolInk(theme));
 }
@@ -1183,7 +1179,7 @@ function renderPreviewText(theme: Theme, summary: Summary, text: string, width: 
 	const safe = previewSafe(text);
 	let painted = theme.fg("toolOutput", safe);
 	if (summary.previewKind === "error") {
-		painted = theme.fg("error", `✗ ${safe}`);
+		painted = `${failureMark(theme)} ${theme.fg("error", safe)}`;
 	} else if (summary.previewKind === "diff") {
 		if (safe.startsWith("+")) painted = theme.fg("toolDiffAdded", safe);
 		else if (safe.startsWith("-")) painted = theme.fg("toolDiffRemoved", safe);
