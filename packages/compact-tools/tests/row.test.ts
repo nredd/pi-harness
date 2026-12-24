@@ -132,11 +132,14 @@ test("the ellipsis and what follows it are plain text, and a cut link ends", asy
 	assert.equal(stripTerminalSequences(clipRow(hyperlink("abc", url), 1)), "…");
 });
 
-test("the shared entry is the only export and stands alone", () => {
+test("the shared entries are the only exports and each stands alone", () => {
 	const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-	assert.deepEqual(manifest.exports, { "./row": "./src/row.ts" });
-	// Consumers bundle this one file, so it may import stock Pi and nothing of this package.
-	const source = readFileSync(new URL("../src/row.ts", import.meta.url), "utf8");
-	const imports = [...source.matchAll(/from "([^"]+)"/g)].map((match) => match[1]);
-	assert.deepEqual([...new Set(imports)], ["@earendil-works/pi-tui"]);
+	assert.deepEqual(manifest.exports, { "./row": "./src/row.ts", "./transcript": "./src/transcript.ts" });
+	// Consumers bundle each file alone, so it may import stock Pi and nothing of this package.
+	for (const path of Object.values<string>(manifest.exports)) {
+		const source = readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+		const imports = [...source.matchAll(/(?:from|import\()\s*"([^"]+)"/g)].map((match) => match[1] as string);
+		assert.ok(imports.length > 0, path);
+		for (const specifier of imports) assert.match(specifier, /^@earendil-works\/pi-(coding-agent|tui)$/, path);
+	}
 });
