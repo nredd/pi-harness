@@ -1928,15 +1928,12 @@ function browserContextForOperation(): string | undefined {
 	return isBrowserContextId(contextId) ? contextId : undefined;
 }
 
-function isBrowserOperationRevoked(
+function browserPriorProvenances(
 	preSnapshot: DeliveryProvenance,
 	baseProvenance: DeliveryProvenance | undefined,
 	ignoreBase = false,
-): boolean {
-	return (
-		!revocation.isAllowed(preSnapshot) ||
-		(!ignoreBase && baseProvenance !== undefined && !revocation.isAllowed(baseProvenance))
-	);
+): DeliveryProvenance[] {
+	return !ignoreBase && baseProvenance !== undefined ? [preSnapshot, baseProvenance] : [preSnapshot];
 }
 
 function appendDeliveryProvenance(delivery: DeliveryContext, provenance: DeliveryProvenance): void {
@@ -1971,20 +1968,18 @@ function bindBrowserTargetProvenance(resourceKey: string): DeliveryProvenance {
 async function readAndRecordBrowserSnapshot(
 	contextId: string,
 	resourceKey: string,
-	checkExternalRevoked: () => boolean,
+	priorProvenances: readonly DeliveryProvenance[],
 	missingMessage: string,
 ): Promise<{ browser: CdpPageSnapshot; recorded: RecordedBrowserSnapshot }> {
-	if (checkExternalRevoked()) throw new StateRevokedError();
+	if (!revocation.allAllowed(priorProvenances)) throw new StateRevokedError();
 	const browser = await cdpSnapshotForContext(contextId);
-	const revokedDuringAwait = checkExternalRevoked();
 	if (!browser) {
-		if (revokedDuringAwait) throw new StateRevokedError();
+		if (!revocation.allAllowed(priorProvenances)) throw new StateRevokedError();
 		throw new Error(missingMessage);
 	}
-	// Record protection before rejecting on an overlapping external revocation so a protected late
-	// snapshot still advances the watermark past that external event.
-	const recorded = revocation.recordBrowserSnapshot(resourceKey, browser);
-	if (revokedDuringAwait) throw new StateRevokedError();
+	// Check `priorProvenances` inside `recordBrowserSnapshot` against the same ledger snapshot
+	// (and inside `store.lock` on protection commits) so concurrent revocations cannot be missed.
+	const recorded = revocation.recordBrowserSnapshot(resourceKey, browser, priorProvenances);
 	return { browser, recorded };
 }
 
@@ -2093,7 +2088,7 @@ async function refreshBrowserSnapshot(
 	const { browser, recorded } = await readAndRecordBrowserSnapshot(
 		contextId,
 		resourceKey,
-		() => isBrowserOperationRevoked(expectedWatermark, baseProvenance, options.baseRevokedByPoll),
+		browserPriorProvenances(expectedWatermark, baseProvenance, options.baseRevokedByPoll),
 		`Browser root '${contextId}' is no longer available. Call find_roots and observe_ui again.`,
 	);
 	const effectiveBase = options.baseRevokedByPoll ? undefined : base;
@@ -2539,7 +2534,7 @@ async function performWaitFor(params: WaitForParams, signal?: AbortSignal): Prom
 		const baseSnapshot = state.browserSnapshot!;
 		const baseProvenance = state.provenance;
 		const preWaitProvenance = revocation.browserProvenance(resourceKey);
-		const checkRevoked = () => isBrowserOperationRevoked(preWaitProvenance, baseProvenance);
+		const priorProvenances = browserPriorProvenances(preWaitProvenance, baseProvenance);
 		conditionScopeNode(restoreOutline(baseSnapshot.outline), condition);
 		const deadline = Date.now() + timeoutMs;
 		const finish = (
@@ -2604,7 +2599,7 @@ async function performWaitFor(params: WaitForParams, signal?: AbortSignal): Prom
 				const captured = await readAndRecordBrowserSnapshot(
 					contextId,
 					resourceKey,
-					checkRevoked,
+					priorProvenances,
 					`Browser root '${contextId}' is no longer available. Call find_roots and observe_ui again.`,
 				);
 				if (captured.recorded.revoked) throw new StateRevokedError();
@@ -2617,7 +2612,7 @@ async function performWaitFor(params: WaitForParams, signal?: AbortSignal): Prom
 			if (present !== gone) return finish(snapshot, epoch, recorded, true);
 			await sleep(200, signal);
 		} while (Date.now() < deadline);
-		if (checkRevoked()) throw new StateRevokedError();
+		if (!revocation.allAllowed(priorProvenances)) throw new StateRevokedError();
 		return finish(snapshot, epoch, recorded, false, true);
 	}
 
@@ -2744,7 +2739,7 @@ async function performObserve(
 				await readAndRecordBrowserSnapshot(
 					browserContextId,
 					resourceKey,
-					() => isBrowserOperationRevoked(preSnapshot, state.provenance),
+					browserPriorProvenances(preSnapshot, state.provenance),
 					`Browser context '${browserContextId}' is no longer available. Call find_roots again.`,
 				),
 		);
@@ -3891,9 +3886,10 @@ async function performBrowserTransaction(
 		const baseProvenance = state.provenance;
 		let expectedWatermark = revocation.browserProvenance(resourceKey);
 		let baseRevokedByPoll = false;
-		const checkExternalRevoked = () => isBrowserOperationRevoked(expectedWatermark, baseProvenance, baseRevokedByPoll);
 		const ensureActive = () => {
-			if (checkExternalRevoked()) throw new StateRevokedError();
+			if (!revocation.allAllowed(browserPriorProvenances(expectedWatermark, baseProvenance, baseRevokedByPoll))) {
+				throw new StateRevokedError();
+			}
 		};
 		for (const { action, target } of prepared) {
 			ensureActive();
@@ -3948,7 +3944,7 @@ async function performBrowserTransaction(
 				const { browser: snapshot, recorded } = await readAndRecordBrowserSnapshot(
 					contextId,
 					resourceKey,
-					checkExternalRevoked,
+					browserPriorProvenances(expectedWatermark, baseProvenance, baseRevokedByPoll),
 					`Browser root '${contextId}' is no longer available. Observe it again.`,
 				);
 				if (recorded.revoked) {
@@ -4657,7 +4653,7 @@ async function performLaunchBrowser(
 			await readAndRecordBrowserSnapshot(
 				page.contextId,
 				resourceKey,
-				() => isBrowserOperationRevoked(preSnapshot, state?.provenance),
+				browserPriorProvenances(preSnapshot, state?.provenance),
 				"Managed browser page could not be observed after launch.",
 			),
 	);
@@ -4808,12 +4804,14 @@ function finalizeDelivery<T>(tool: string, result: AgentToolResult<T>, delivery:
 		return enveloped;
 	}
 	if (browserCommit) {
+		const enveloped = applyOutputEnvelope(tool, result, outputProvenance);
 		savedStates.saveBrowser(
 			browserCommit.snapshot,
 			browserCommit.resourceKey,
 			browserCommit.epoch,
 			browserCommit.provenance,
 		);
+		return enveloped;
 	}
 	return applyOutputEnvelope(tool, result, outputProvenance);
 }

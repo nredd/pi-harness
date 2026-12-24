@@ -345,7 +345,7 @@ revocation core (`src/revocation.ts`) at a single synchronous delivery boundary 
   `password text`/`unknown`, Windows `isPassword` from protocol `7`, missing/blank roles, or
   `[protected]` markers), a withheld visual reason (`protected_ax_identity_changed` or
   `protected_ax_unconfirmed`), or a missing outline.
-- Protection advances a monotone process-local generation and synchronously purges older desktop
+- Protection advances a ledger-backed monotone generation and synchronously purges older desktop
   states from `SavedStates` and derived `@o` output files from `output.ts`. Unrelated PIDs remain
   readable. Titles, `@e` refs, transient Linux `@w` handles, and heuristic X11 pairing are never
   treated as identity proof.

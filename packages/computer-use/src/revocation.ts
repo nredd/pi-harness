@@ -610,6 +610,13 @@ export class RevocationRegistry {
 		return { generation: updated.generation, priorRevoked };
 	}
 
+	private priorRevokedChecker(
+		priors: readonly (DeliveryProvenance | undefined)[] | undefined,
+	): (candidate: RevocationLedgerSnapshot, status: "ok" | "absent") => boolean {
+		return (candidate, status) =>
+			priors !== undefined && !priors.every((entry) => this.isAllowedAgainstSnapshot(entry, candidate, status));
+	}
+
 	/**
 	 * Classify a live native look immediately on receipt.
 	 * Protected looks revoke older states and derived pages before any later staleness or graft refusal runs,
@@ -632,9 +639,7 @@ export class RevocationRegistry {
 		const snapshot = this.persistent ? this.ensureLedgerSnapshot(dir) : this.inMemorySnapshot;
 		const activeLedgerId = this.persistent ? snapshot.ledgerId : undefined;
 		const historyMap = this.historyMapFor(dir);
-		const priors = options.priorProvenances;
-		const checkPriorsRevoked = (candidate: RevocationLedgerSnapshot, status: "ok" | "absent"): boolean =>
-			priors !== undefined && !priors.every((entry) => this.isAllowedAgainstSnapshot(entry, candidate, status));
+		const checkPriorsRevoked = this.priorRevokedChecker(options.priorProvenances);
 		const priorRevoked = checkPriorsRevoked(snapshot, this.persistent ? "ok" : "absent");
 		const allowNarrowing = options.allowNarrowing === true && !priorRevoked;
 		const finalize = (
@@ -759,13 +764,21 @@ export class RevocationRegistry {
 	 * Protected snapshots (sensitive inputs, incomplete DOM/AX inspection, protected targets, or
 	 * protected outline nodes) advance `scopeKey` (`cdp:<targetId>`) via `commitProtection` and
 	 * synchronously purge older browser states and derived `@o` pages before any later staleness refusal.
+	 * Optional `priorProvenances` are checked against the same ledger snapshot (and inside `store.lock`
+	 * on protected commits) so concurrent cross-process revocations still fail closed with `StateRevokedError`.
 	 */
-	recordBrowserSnapshot(scopeKey: string, snapshot: CdpPageSnapshot | undefined): RecordedBrowserSnapshot {
+	recordBrowserSnapshot(
+		scopeKey: string,
+		snapshot: CdpPageSnapshot | undefined,
+		priorProvenances?: readonly (DeliveryProvenance | undefined)[],
+	): RecordedBrowserSnapshot {
 		if (typeof scopeKey !== "string" || !isBrowserScopeKey(scopeKey)) {
 			throw new TypeError(`Invalid browser revocation scope key: '${scopeKey}'.`);
 		}
+		const checkPriorsRevoked = this.priorRevokedChecker(priorProvenances);
 		if (browserSnapshotHasProtection(snapshot)) {
-			const committed = this.commitProtection(scopeKey, undefined);
+			const committed = this.commitProtection(scopeKey, undefined, checkPriorsRevoked);
+			if (committed.priorRevoked) throw new StateRevokedError();
 			return {
 				scopeKey,
 				generation: committed.generation,
@@ -775,6 +788,9 @@ export class RevocationRegistry {
 			};
 		}
 		const ledgerSnapshot = this.persistent ? this.ensureLedgerSnapshot(storeRootDir()) : this.inMemorySnapshot;
+		if (checkPriorsRevoked(ledgerSnapshot, this.persistent ? "ok" : "absent")) {
+			throw new StateRevokedError();
+		}
 		return {
 			scopeKey,
 			generation: ledgerWatermarkFor(ledgerSnapshot, "browser", scopeKey),

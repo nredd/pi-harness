@@ -1742,5 +1742,42 @@ describe("durable revocation ledger and shared-store locking (#1922)", () => {
 			ledgerId: rec1.ledgerId,
 		});
 		assert.throws(() => revocation.browserProvenance("cdp:tab-1", undefined, 0, "  "), TypeError);
+
+		// Concurrent revocation arriving before recordBrowserSnapshot reads the ledger (clean) or acquires
+		// store.lock (protected) fails closed with StateRevokedError instead of returning a post-revocation generation.
+		const raceDir = makeTestTempDir("cu-browser-race-", onTestFinished);
+		vi.stubEnv("PI_CODING_AGENT_DIR", raceDir);
+		const preBrowser = revocation.browserProvenance("cdp:tab-race", "snap-0");
+		const initialLedger = readLedgerRaw();
+		const externalRevoked = JSON.stringify({
+			...initialLedger,
+			nextGeneration: 1,
+			maxDesktopRevoked: 0,
+			revokedBefore: { "cdp:tab-race": 1 },
+			maxDesktopPidRevoked: {},
+			rootDomainsByPid: {},
+		});
+		fs.writeFileSync(revocationLedgerPath(), externalRevoked);
+		assert.throws(
+			() => revocation.recordBrowserSnapshot("cdp:tab-race", { ...cleanTab, targetId: "tab-race" }, [preBrowser]),
+			StateRevokedError,
+		);
+		const protRaceDir = makeTestTempDir("cu-browser-prot-race-", onTestFinished);
+		vi.stubEnv("PI_CODING_AGENT_DIR", protRaceDir);
+		const preProtBrowser = revocation.browserProvenance("cdp:tab-race", "snap-0");
+		const initialProtLedger = readLedgerRaw();
+		fsFaults.seedLedgerOnFirstLock = JSON.stringify({
+			...initialProtLedger,
+			nextGeneration: 1,
+			maxDesktopRevoked: 0,
+			revokedBefore: { "cdp:tab-race": 1 },
+			maxDesktopPidRevoked: {},
+			rootDomainsByPid: {},
+		});
+		assert.throws(
+			() => revocation.recordBrowserSnapshot("cdp:tab-race", { ...protTab, targetId: "tab-race" }, [preProtBrowser]),
+			StateRevokedError,
+		);
+		assert.equal(readLedgerRaw().nextGeneration, 2);
 	});
 });
