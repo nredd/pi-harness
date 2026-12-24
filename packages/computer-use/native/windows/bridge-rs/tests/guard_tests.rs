@@ -395,3 +395,80 @@ fn uncertain_delivery_is_never_replayed() {
     assert!(result.unwrap_err().outcome_uncertain());
     assert_eq!(deliveries.get(), 1);
 }
+
+#[test]
+fn uncertain_if_and_observe_after_delivery_preserve_existing_uncertainty() {
+    let plain = ProtocolError::new("plain", ErrorCode::CaptureFailed);
+    let unchanged = windows_bridge::guard::uncertain_if(false, plain);
+    assert!(!unchanged.outcome_uncertain());
+    assert_eq!(unchanged.message, "plain");
+
+    let upgraded = windows_bridge::guard::uncertain_if(true, unchanged);
+    assert!(upgraded.outcome_uncertain());
+    assert_eq!(upgraded.message, "plain");
+
+    let already = ProtocolError::uncertain("original uncertain", ErrorCode::InternalError);
+    let kept = windows_bridge::guard::uncertain_if(true, already.clone());
+    assert!(kept.outcome_uncertain());
+    assert_eq!(kept.message, "original uncertain");
+
+    let observed: Result<(), ProtocolError> =
+        windows_bridge::guard::observe_after_delivery(|| Err(already));
+    let observed_err = observed.unwrap_err();
+    assert!(observed_err.outcome_uncertain());
+    assert_eq!(observed_err.message, "original uncertain");
+}
+
+#[test]
+fn bounds_validate_path_and_hit_ancestry_edge_cases() {
+    assert!(WINDOW.valid());
+    assert!(WINDOW.contains(-1000.0, 20.0));
+    assert!(!WINDOW.contains(-200.0, 20.0));
+    assert!(!WINDOW.contains(-1000.0, 620.0));
+    assert!(!WINDOW.contains(f64::NAN, 20.0));
+    assert!(!(Bounds {
+        x: f64::MAX,
+        y: 0.0,
+        width: f64::MAX,
+        height: 1.0,
+    })
+    .valid());
+
+    assert_eq!(
+        windows_bridge::guard::validate_path(WINDOW, None, &[], |_, _| Ok(true))
+            .unwrap_err()
+            .code,
+        ErrorCode::CoordinateBlocked
+    );
+    assert_eq!(
+        windows_bridge::guard::validate_path(WINDOW, None, &[(-950.5, 50.0)], |_, _| Ok(true))
+            .unwrap_err()
+            .code,
+        ErrorCode::CoordinateBlocked
+    );
+    assert_eq!(
+        windows_bridge::guard::validate_path(WINDOW, Some(CONTROL), &[(-950.0, 50.0)], |_, _| Ok(
+            true
+        ),)
+        .unwrap_err()
+        .code,
+        ErrorCode::CoordinateBlocked
+    );
+
+    assert_eq!(
+        windows_bridge::guard::hit_ancestry(&[], 0, |n| Ok(vec![*n]), |_| Ok(None))
+            .unwrap_err()
+            .code,
+        ErrorCode::StaleRef
+    );
+    assert_eq!(
+        windows_bridge::guard::hit_ancestry(&[2], 0, |_| Ok(vec![]), |_| Ok(None))
+            .unwrap_err()
+            .code,
+        ErrorCode::StaleRef
+    );
+    assert!(
+        !windows_bridge::guard::hit_ancestry(&[999], 0, |n| Ok(vec![*n]), |n| Ok(Some(n + 1)),)
+            .unwrap()
+    );
+}

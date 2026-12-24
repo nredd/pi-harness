@@ -925,4 +925,83 @@ mod tests {
         assert!(path.exists());
         drop(holder);
     }
+
+    #[test]
+    fn read_boot_id_from_validates_file_type_size_and_utf8() {
+        let proc_root = tempfile::tempdir().unwrap();
+        assert!(read_boot_id_from(proc_root.path())
+            .unwrap_err()
+            .contains("cannot open"));
+
+        let dir = proc_root.path().join("sys/kernel/random");
+        fs::create_dir_all(&dir).unwrap();
+        let boot_id = dir.join("boot_id");
+
+        fs::create_dir(&boot_id).unwrap();
+        assert!(read_boot_id_from(proc_root.path())
+            .unwrap_err()
+            .contains("not a regular file"));
+        fs::remove_dir(&boot_id).unwrap();
+
+        let real = proc_root.path().join("real");
+        fs::write(&real, b"01234567-89ab-cdef-0123-456789abcdef\n").unwrap();
+        symlink(&real, &boot_id).unwrap();
+        assert!(read_boot_id_from(proc_root.path())
+            .unwrap_err()
+            .contains("cannot open"));
+        fs::remove_file(&boot_id).unwrap();
+
+        fs::write(&boot_id, vec![b'a'; MAX_BOOT_ID_BYTES + 1]).unwrap();
+        assert!(read_boot_id_from(proc_root.path())
+            .unwrap_err()
+            .contains("exceeds"));
+
+        fs::write(&boot_id, [0xff, 0xfe]).unwrap();
+        assert!(read_boot_id_from(proc_root.path())
+            .unwrap_err()
+            .contains("not valid UTF-8"));
+
+        for bad in ["\n", "abc def\n", "abc\x07def\n"] {
+            fs::write(&boot_id, bad).unwrap();
+            assert!(read_boot_id_from(proc_root.path())
+                .unwrap_err()
+                .contains("does not contain a boot id"));
+        }
+
+        fs::write(&boot_id, b"  01234567-89ab-cdef-0123-456789abcdef \n").unwrap();
+        assert_eq!(
+            read_boot_id_from(proc_root.path()).unwrap(),
+            "01234567-89ab-cdef-0123-456789abcdef"
+        );
+    }
+
+    #[test]
+    fn clean_absolute_and_record_validation_fail_closed() {
+        assert!(!is_clean_absolute(Path::new("relative/path")));
+        assert!(!is_clean_absolute(Path::new("/tmp/../etc")));
+        assert!(is_clean_absolute(Path::new("/tmp/x")));
+
+        let home = tempfile::tempdir().unwrap();
+        drop(Journal::open(home.path()).unwrap());
+        let dir = home.path().join(DIR);
+        let path = dir.join(RECORD);
+
+        fs::write(&path, b"{}").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(Journal::open(home.path())
+            .unwrap_err()
+            .contains("mode 0644, expected 0600"));
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let bad_payloads = [
+            "not json",
+            r#"{"version":2,"server":{"token":"t","session_id":null,"boot_id":null},"releases":[{"event":3,"detail":37,"ambiguous":false}]}"#,
+            r#"{"version":1,"server":{"token":"t","session_id":null,"boot_id":null},"releases":[]}"#,
+            r#"{"version":1,"server":{"token":"t","session_id":null,"boot_id":null},"releases":[{"event":3,"detail":37,"ambiguous":false},{"event":3,"detail":37,"ambiguous":false}]}"#,
+        ];
+        for payload in bad_payloads {
+            fs::write(&path, payload).unwrap();
+            assert!(Journal::open(home.path()).is_err(), "{payload}");
+        }
+    }
 }

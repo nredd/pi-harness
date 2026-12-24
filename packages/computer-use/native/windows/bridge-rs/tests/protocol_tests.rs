@@ -188,17 +188,31 @@ fn test_serialize_target_not_found_error() {
 
 #[test]
 fn test_error_code_display() {
-    assert_eq!(
-        ErrorCode::CapabilityDeferred.to_string(),
-        "capability_deferred"
-    );
-    assert_eq!(
-        ErrorCode::UnsupportedCommand.to_string(),
-        "unsupported_command"
-    );
-    assert_eq!(ErrorCode::InvalidRequest.to_string(), "invalid_request");
-    assert_eq!(ErrorCode::TargetNotFound.to_string(), "target_not_found");
-    assert_eq!(ErrorCode::InternalError.to_string(), "internal_error");
+    for (code, expected) in [
+        (ErrorCode::CapabilityDeferred, "capability_deferred"),
+        (ErrorCode::UnsupportedCommand, "unsupported_command"),
+        (ErrorCode::InvalidRequest, "invalid_request"),
+        (ErrorCode::TargetNotFound, "target_not_found"),
+        (ErrorCode::InternalError, "internal_error"),
+        (ErrorCode::UnsupportedPlatform, "unsupported_platform"),
+        (ErrorCode::CaptureFailed, "capture_failed"),
+        (ErrorCode::RootStale, "root_stale"),
+        (ErrorCode::StaleLook, "stale_look"),
+        (ErrorCode::StaleRef, "stale_ref"),
+        (
+            ErrorCode::CoordinateUnavailableForRoot,
+            "coordinate_unavailable_for_root",
+        ),
+        (ErrorCode::CoordinateBlocked, "coordinate_blocked"),
+        (ErrorCode::AppBlocked, "app_blocked"),
+        (ErrorCode::ForegroundRequired, "foreground_required"),
+        (ErrorCode::OccludedTarget, "occluded_target"),
+        (ErrorCode::SecureTextUnreadable, "secure_text_unreadable"),
+    ] {
+        assert_eq!(code.to_string(), expected);
+    }
+    let error = ProtocolError::new("boom", ErrorCode::AppBlocked);
+    assert_eq!(error.to_string(), "[app_blocked] boom");
 }
 
 // ---------------------------------------------------------------------------

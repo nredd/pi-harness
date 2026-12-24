@@ -5372,4 +5372,80 @@ mod wire_tests {
         served.join().unwrap();
         assert!(withdrawn_listed.is_empty());
     }
+
+    #[test]
+    fn session_kind_policy_keysyms_and_cleanup_error_helpers() {
+        assert_eq!(SessionKind::X11.as_str(), "x11");
+        assert_eq!(SessionKind::Wayland.as_str(), "wayland");
+        assert_eq!(SessionKind::Headless.as_str(), "headless");
+
+        assert_eq!(
+            PhysicalPolicy::parse(None).unwrap(),
+            PhysicalPolicy::Default
+        );
+        assert_eq!(
+            PhysicalPolicy::parse(Some("default")).unwrap(),
+            PhysicalPolicy::Default
+        );
+        assert_eq!(
+            PhysicalPolicy::parse(Some("background")).unwrap(),
+            PhysicalPolicy::Background
+        );
+        assert_eq!(
+            PhysicalPolicy::parse(Some("foreground")).unwrap(),
+            PhysicalPolicy::Foreground
+        );
+        assert_eq!(
+            PhysicalPolicy::parse(Some("ax_only")).unwrap(),
+            PhysicalPolicy::AxOnly
+        );
+        assert_eq!(
+            PhysicalPolicy::parse(Some("invalid")).unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+
+        assert_eq!(named_keysym("escape"), Some(0xff1b));
+        assert_eq!(named_keysym("backspace"), Some(0xff08));
+        assert_eq!(named_keysym("delete"), Some(0xffff));
+        assert_eq!(named_keysym("space"), Some(0x20));
+        assert_eq!(named_keysym("left"), Some(0xff51));
+        assert_eq!(named_keysym("up"), Some(0xff52));
+        assert_eq!(named_keysym("right"), Some(0xff53));
+        assert_eq!(named_keysym("down"), Some(0xff54));
+        assert_eq!(named_keysym("home"), Some(0xff50));
+        assert_eq!(named_keysym("end"), Some(0xff57));
+        assert_eq!(named_keysym("pageup"), Some(0xff55));
+        assert_eq!(named_keysym("pagedown"), Some(0xff56));
+        assert_eq!(named_keysym("shift"), Some(0xffe1));
+        assert_eq!(named_keysym("option"), Some(0xffe9));
+        assert_eq!(named_keysym("cmd"), Some(0xffeb));
+        assert_eq!(named_keysym("a"), Some(u32::from(b'a')));
+        assert_eq!(named_keysym("f0"), None);
+        assert_eq!(named_keysym("f36"), None);
+        assert_eq!(named_keysym("unknown"), None);
+
+        let input = Input::with_state(
+            crate::testing::RecordingSink::default(),
+            Arc::new(InputState::default()),
+        );
+        assert!(input.with_cleanup_error(Ok(())).is_ok());
+        input
+            .cleanup_error
+            .replace(Some(err("journal write failed", ErrorCode::InputUnsafe)));
+        let only_cleanup = input.with_cleanup_error(Ok(())).unwrap_err();
+        assert_eq!(only_cleanup.code, ErrorCode::InputUnsafe);
+        assert_eq!(only_cleanup.message, "journal write failed");
+
+        input
+            .cleanup_error
+            .replace(Some(err("journal clear failed", ErrorCode::InputUnsafe)));
+        let combined = input
+            .with_cleanup_error(Err(err("action failed", ErrorCode::CoordinateBlocked)))
+            .unwrap_err();
+        assert_eq!(combined.code, ErrorCode::CoordinateBlocked);
+        assert_eq!(
+            combined.message,
+            "action failed; cleanup: journal clear failed"
+        );
+    }
 }

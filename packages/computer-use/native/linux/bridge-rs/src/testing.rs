@@ -363,3 +363,23 @@ impl InputSink for RecordingSink {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::x11::InputSink;
+
+    #[test]
+    fn from_script_loads_held_entries_and_cancel_after_triggers_state() {
+        let state = Arc::new(InputState::default());
+        let sink = RecordingSink::scripted(&serde_json::json!({
+            "held": [[true, 1], [false, 37], ["bad", 2]]
+        }))
+        .cancel_after(1, Arc::clone(&state));
+        assert_eq!(sink.is_down(true, 1).unwrap(), Some(true));
+        assert_eq!(sink.is_down(false, 37).unwrap(), Some(true));
+        assert!(!state.is_cancelled());
+        sink.post(KEY_PRESS_EVENT, 38, 0, 0).unwrap();
+        assert!(state.is_cancelled());
+    }
+}

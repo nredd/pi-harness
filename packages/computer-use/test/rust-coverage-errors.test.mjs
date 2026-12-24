@@ -87,6 +87,7 @@ test("a missing or broken cargo-llvm-cov reports the pinned install docs", () =>
 
 test("a failed cargo step reports the exit status, keeps the log and still writes metadata", () => {
 	writeFileSync(path.join(output, "coverage.json"), "stale report");
+	writeFileSync(path.join(output, "metadata.json"), "stale metadata");
 	const { spawn, calls } = fakeCargo({ failOn: "test" });
 	assert.throws(
 		() => runCoverage(["--output", output], spawn),
@@ -97,6 +98,11 @@ test("a failed cargo step reports the exit status, keeps the log and still write
 		existsSync(path.join(output, "coverage.json")),
 		false,
 		"a failed run cannot reuse stale accounting output",
+	);
+	assert.equal(
+		existsSync(path.join(output, "metadata.json")),
+		false,
+		"a failed run cannot reuse stale accounting metadata",
 	);
 	assert.match(readFileSync(path.join(runDir(), "run.log"), "utf8"), /boom/);
 	const metadata = JSON.parse(readFileSync(path.join(runDir(), "metadata.json"), "utf8"));

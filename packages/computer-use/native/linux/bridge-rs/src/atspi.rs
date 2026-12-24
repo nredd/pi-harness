@@ -4208,11 +4208,149 @@ mod tests {
         }
     }
 
+    struct MultiAction {
+        names: Vec<&'static str>,
+        called: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
+    }
+
+    #[zbus::interface(name = "org.a11y.atspi.Action")]
+    impl MultiAction {
+        #[zbus(property, name = "NActions")]
+        fn n_actions(&self) -> i32 {
+            self.names.len() as i32
+        }
+
+        fn get_name(&self, index: i32) -> &str {
+            self.names.get(index as usize).copied().unwrap_or("")
+        }
+
+        fn do_action(&self, index: i32) -> bool {
+            self.called.lock().unwrap().push(index);
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn press_selects_named_action_and_skips_empty_action_list() {
+        let called = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let empty = MultiAction {
+            names: Vec::new(),
+            called: std::sync::Arc::clone(&called),
+        };
+        let multi = MultiAction {
+            names: vec!["secondary", "activate"],
+            called: std::sync::Arc::clone(&called),
+        };
+        with_peer(
+            |server| server.serve_at("/empty", empty)?.serve_at("/multi", multi),
+            async |connection| {
+                let client = AtspiClient::from_connection(connection, STALLED_REQUEST_TIMEOUT);
+                let mut empty_node = NodeSnapshot::minimal(AccessibleRef {
+                    destination: ":1.42".into(),
+                    path: "/empty".into(),
+                });
+                empty_node.interfaces.insert(ACTION.into());
+                assert!(!client.press(&empty_node).await.unwrap());
+
+                let mut multi_node = NodeSnapshot::minimal(AccessibleRef {
+                    destination: ":1.42".into(),
+                    path: "/multi".into(),
+                });
+                multi_node.interfaces.insert(ACTION.into());
+                assert!(client.press(&multi_node).await.unwrap());
+
+                let plain = NodeSnapshot::minimal(AccessibleRef {
+                    destination: ":1.42".into(),
+                    path: "/multi".into(),
+                });
+                assert_eq!(
+                    client.set_text(&plain, "hi").await.unwrap_err().code,
+                    ErrorCode::CapabilityDeferred
+                );
+            },
+        )
+        .await;
+        assert_eq!(*called.lock().unwrap(), vec![1]);
+    }
+
+    #[test]
+    fn field_or_default_and_read_cmdline_handle_errors_safely() {
+        let mut incomplete = false;
+        assert_eq!(field_or_default(Ok("ok".to_owned()), &mut incomplete), "ok");
+        assert!(!incomplete);
+        assert_eq!(
+            field_or_default::<String>(
+                Err(ProtocolError::new("other", ErrorCode::InternalError)),
+                &mut incomplete
+            ),
+            ""
+        );
+        assert!(!incomplete);
+        assert_eq!(
+            field_or_default::<String>(
+                Err(ProtocolError::new("slow", ErrorCode::Timeout)),
+                &mut incomplete
+            ),
+            ""
+        );
+        assert!(incomplete);
+
+        let fixture = ProcFixture::new(&[]);
+        assert!(read_cmdline(&fixture.0.join("missing")).is_none());
+        assert!(read_cmdline(&fixture.0).is_none());
+        let target = fixture.0.join("real");
+        std::fs::write(&target, b"cmd\0").unwrap();
+        let link = fixture.0.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(read_cmdline(&link).is_none());
+    }
+
     #[cfg(target_os = "linux")]
-    fn spawn_copied_sleep(path: &Path) -> RunningProcess {
-        std::fs::copy("/bin/sleep", path).unwrap();
-        // Another test thread forking while the copy was open for writing leaks that write fd into
-        // its child until it execs, so exec of the fresh copy can fail ETXTBSY (rust-lang/rust#114554).
+    fn idle_stub_bytes() -> &'static [u8] {
+        // Avoid copying `/bin/sleep`: Ubuntu 26.04 ships uutils coreutils multicall
+        // binaries that exit with `unknown program 'python3'` when run under a renamed exe.
+        static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        BYTES.get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("idle.c");
+            let binary = dir.path().join("idle");
+            std::fs::write(
+                &source,
+                "#include <unistd.h>\nint main(void) { for (;;) pause(); }\n",
+            )
+            .unwrap();
+            let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+            let output = std::process::Command::new(&compiler)
+                .arg(&source)
+                .arg("-o")
+                .arg(&binary)
+                .output()
+                .unwrap_or_else(|error| panic!("running {}: {error}", compiler.to_string_lossy()));
+            assert!(
+                output.status.success(),
+                "compiling idle stub with {} failed ({}): {}",
+                compiler.to_string_lossy(),
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            std::fs::read(&binary).unwrap()
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn spawn_idle_binary(path: &Path) -> RunningProcess {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(path)
+            .unwrap();
+        file.write_all(idle_stub_bytes()).unwrap();
+        drop(file);
+        // Another test thread forking while the binary was open for writing leaks that write fd into
+        // its child until it execs, so exec of the fresh file can fail ETXTBSY (rust-lang/rust#114554).
         // The fd closes on that exec, so retry the spawn briefly.
         let spawn_deadline = std::time::Instant::now() + Duration::from_secs(5);
         let child = loop {
@@ -4243,7 +4381,7 @@ mod tests {
             );
             assert!(
                 child.0.try_wait().unwrap().is_none(),
-                "copied sleep exited before {} populated",
+                "idle binary exited before {} populated",
                 cmdline_path.display()
             );
             std::thread::sleep(Duration::from_millis(1));
@@ -4255,7 +4393,7 @@ mod tests {
     #[test]
     fn procfs_literal_deleted_filename_keeps_script_aliases() {
         let fixture = ProcFixture::new(&[]);
-        let child = spawn_copied_sleep(&fixture.0.join("python3 (deleted)"));
+        let child = spawn_idle_binary(&fixture.0.join("python3 (deleted)"));
         let executable = process_executable(Path::new("/proc"), child.0.id().into()).unwrap();
         assert_eq!(executable.name, "python3");
         assert_eq!(executable.block_aliases(), ["python3 (deleted)", "60"]);
@@ -4266,7 +4404,7 @@ mod tests {
     fn procfs_unlinked_hard_linked_interpreter_keeps_script_aliases() {
         let fixture = ProcFixture::new(&[]);
         let path = fixture.0.join("python3");
-        let child = spawn_copied_sleep(&path);
+        let child = spawn_idle_binary(&path);
         std::fs::hard_link(&path, fixture.0.join("python3 (deleted)")).unwrap();
         std::fs::remove_file(path).unwrap();
         let executable = process_executable(Path::new("/proc"), child.0.id().into()).unwrap();
@@ -4278,7 +4416,7 @@ mod tests {
     fn procfs_unlinked_interpreter_keeps_script_aliases() {
         let fixture = ProcFixture::new(&[]);
         let path = fixture.0.join("python3");
-        let child = spawn_copied_sleep(&path);
+        let child = spawn_idle_binary(&path);
         std::fs::remove_file(path).unwrap();
         let executable = process_executable(Path::new("/proc"), child.0.id().into()).unwrap();
         assert_eq!(executable.name, "python3");

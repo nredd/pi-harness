@@ -80,7 +80,11 @@ export function collectSourceHashes(crateRoot) {
  */
 export function runCoverage(args, spawn = spawnSync) {
 	const { crate, output } = parseArgs(args);
-	if (output) rmSync(path.join(output, "coverage.json"), { force: true });
+	if (output) {
+		for (const filename of ["coverage.json", "metadata.json"]) {
+			rmSync(path.join(output, filename), { force: true });
+		}
+	}
 	const version = spawn("cargo", ["llvm-cov", "--version"], { encoding: "utf8" });
 	if (version.error || version.status !== 0)
 		throw new Error(
@@ -123,6 +127,27 @@ export function runCoverage(args, spawn = spawnSync) {
 			);
 		return result.stdout;
 	};
+	const writeMetadata = () =>
+		writeFileSync(
+			path.join(run, "metadata.json"),
+			JSON.stringify(
+				{
+					crate,
+					platform: process.platform,
+					arch: process.arch,
+					sourceHashes,
+					// LLVM regions are independent units, never invented branches or statements.
+					unmeasured: ["branches", "statements"],
+					tool: version.stdout.trim(),
+					elapsedSeconds: (Date.now() - started) / 1000,
+					commands,
+					commandSeconds,
+				},
+				null,
+				2,
+			),
+		);
+	let published = false;
 	try {
 		execute(["test", "--locked", "--manifest-path", manifest, "--no-report"]);
 		for (const [format, filename] of [
@@ -158,28 +183,13 @@ export function runCoverage(args, spawn = spawnSync) {
 			throw new Error("LCOV report has no intended crate source");
 		if (!readFileSync(path.join(run, "summary.txt"), "utf8").includes("TOTAL"))
 			throw new Error("Coverage summary has no totals");
-		// Stable accounting entry, published only after the raw producer succeeds.
+		// Stable accounting entries, published only after the raw producer succeeds.
+		writeMetadata();
 		copyFileSync(path.join(run, "coverage.json"), path.join(directory, "coverage.json"));
+		copyFileSync(path.join(run, "metadata.json"), path.join(directory, "metadata.json"));
+		published = true;
 	} finally {
-		writeFileSync(
-			path.join(run, "metadata.json"),
-			JSON.stringify(
-				{
-					crate,
-					platform: process.platform,
-					arch: process.arch,
-					sourceHashes,
-					// LLVM regions are independent units, never invented branches or statements.
-					unmeasured: ["branches", "statements"],
-					tool: version.stdout.trim(),
-					elapsedSeconds: (Date.now() - started) / 1000,
-					commands,
-					commandSeconds,
-				},
-				null,
-				2,
-			),
-		);
+		if (!published) writeMetadata();
 		console.log(`Rust coverage reports: ${run}`);
 	}
 }

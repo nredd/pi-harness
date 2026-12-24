@@ -112,6 +112,7 @@ test("collects tests once with locked manifests and renders all formats from iso
 		readdirSync(output).find((entry) => entry.startsWith("linux-") || entry.startsWith("windows-")),
 	);
 	assert.deepEqual(readFileSync(path.join(output, "coverage.json")), readFileSync(path.join(run, "coverage.json")));
+	assert.deepEqual(readFileSync(path.join(output, "metadata.json")), readFileSync(path.join(run, "metadata.json")));
 	assert.ok(commands.slice(1).every(({ args }) => args.includes("--disable-default-ignore-filename-regex")));
 	assert.match(readFileSync(path.join(run, "summary.txt"), "utf8"), /TOTAL/);
 	const metadata = JSON.parse(readFileSync(path.join(run, "metadata.json"), "utf8"));

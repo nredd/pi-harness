@@ -122,3 +122,22 @@ fn test_default_stores_namespace_window_refs_per_lifetime() {
         format!("@w{}", old.to_string()[2..].parse::<u64>().unwrap() + 1)
     );
 }
+
+#[test]
+fn test_unknown_refs_and_parse_edge_cases() {
+    use windows_bridge::refs::WindowRef;
+    let mut store = RefStore::new();
+    let foreign = RefStore::new().insert_window(NativeHandle::new(1), 0);
+    let foreign_el = RefStore::new().insert_element(NativeHandle::new(2));
+    assert_eq!(store.get_window(&foreign), None);
+    assert_eq!(store.get_element(&foreign_el), None);
+
+    let own = store.insert_window(NativeHandle::new(10), 0);
+    let own_el = store.insert_element(NativeHandle::new(20));
+    assert_eq!(store.get_window(&own), Some(NativeHandle::new(10)));
+    assert_eq!(store.get_element(&own_el), Some(NativeHandle::new(20)));
+
+    assert_eq!(WindowRef::parse("  @w42 \n").unwrap().to_string(), "@w42");
+    assert!(WindowRef::parse("@w-1").is_none());
+    assert!(WindowRef::parse("@w99999999999999999999999").is_none());
+}
