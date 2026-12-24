@@ -450,6 +450,32 @@ Current native bridge limits (all three remain conservative today):
   `runtimeId` or `nodeIdentity` on the wire. Live Windows looks therefore remain conservative until
   the helper attests non-reused, window-instance-scoped `runtimeId` continuity on the wire.
 
+### Exact-absence identity continuity (`#1906`)
+
+`absenceUnproven` in `src/bridge.ts` reuses `src/node-identity.ts` (`parseVerifiedNodeIdentity`,
+`sameVerifiedNodeIdentity`, `hasVerifiedAncestorContinuity`, `verifiedNodeIdentityKey`, and
+`verifiedRootInstanceKey`) without substituting for retained-state revocation. Both `wait_for` and
+`act_ui` carry the pre-wait base outline and scope node into the successor check:
+
+- An unread marker (`truncated: true`) on a strict ancestor of the scope, or `childrenUnread: true`
+  (parsed only when own fields are not `truncated` and never on restored outlines; always implies
+  `truncated: true` so revocation and other unread checks stay fail-closed) on an unprotected exact
+  `ref` scope, is exempted only when both outlines have unique, single-`(source, epoch,
+  rootInstance)` verified identities, the scope matches uniquely by `sameVerifiedNodeIdentity`, and
+  either both nodes are the outline root or the full ancestor chain matches via
+  `hasVerifiedAncestorContinuity`.
+- Lookalikes (same role, title, `@e` ref, `wireRef`, or structural path without matching verified
+  identity continuity), missing, malformed, unverified, reparented, duplicate, or mixed-root
+  identities, `truncated` on the scope itself, unread subtree `scopeRef` nodes or descendants, and
+  incomplete helper `waitFor` replies remain `inconclusive`. When a base scope carries verified
+  identity that fails to match uniquely in the successor, any unread node anywhere in the successor
+  keeps absence `inconclusive`.
+- Current native helper wire limits: macOS, Linux, and Windows emit neither `nodeIdentity` nor
+  `childrenUnread` today (only `truncated: true` when children or own fields fail to read or a walk
+  is budget-cut), so live looks stay `inconclusive` under unread ancestors or exact scopes until the
+  native helpers emit attested `nodeIdentity` (and, for exact-scope unread children,
+  `childrenUnread` without `truncated`).
+
 ## Input delivery safety contract
 
 These rules apply to every OS and transport. They describe required behavior, not current parity.
@@ -2166,9 +2192,13 @@ incomplete. The successor observation, captured from the exact root the wait rea
 (its native ref or window id, never a same-title window and never a foreground
 modal that opened meanwhile), must neither show the
 condition nor mark a node `truncated` in the scope, above it or, unless the
-scope is an exact `ref`, below it. Element refs are look-local, so a scope ref
-missing from the successor proves nothing while the condition shows anywhere in
-it. A root closure proven from a complete listing also settles it. Otherwise
+scope is an exact `ref`, below it. An unread marker on a strict ancestor (or
+`childrenUnread` on an unprotected exact `ref` scope whose own fields were read)
+is exempted only with verified cross-look `nodeIdentity` and ancestor-chain
+continuity (see [Exact-absence identity continuity](#exact-absence-identity-continuity-1906)).
+Element refs are look-local, so a scope ref missing from the successor proves
+nothing while the condition shows anywhere in it. A root closure proven from a
+complete listing also settles it. Otherwise
 `act_ui` reports the check `inconclusive` with `postcondition_inconclusive`,
 keeping the delivery outcome from before the check (its message claims delivery
 only when that outcome is `worked`), and `wait_for` returns `inconclusive: true`
@@ -2178,10 +2208,11 @@ identity afterward, `wait_for` returns `inconclusive: true` with `observationErr
 state. A `wait_for` that timed out while the helper still saw the condition is a
 failed wait (`found: false`, `timedOut: true`), not an inconclusive one, and a
 failed successor observation after it, or after any presence wait, is an error.
-Known gap: `truncated` does not say whether a node's own fields or only its
-descendants are unread, so an exact `ref` scope whose own `AXChildren` read keeps
-failing on macOS stays `inconclusive`, though nothing below it can hold the
-condition (#1310).
+Known gap: current macOS, Linux, and Windows helpers emit neither `nodeIdentity`
+nor `childrenUnread` (`truncated` does not say whether a node's own fields or
+only its descendants are unread), so live looks stay `inconclusive` under an
+unread ancestor or an exact `ref` scope whose own `AXChildren` read keeps
+failing on macOS (#1310, #1906).
 
 Batch steps only when the second step does not need to inspect the result of the first:
 

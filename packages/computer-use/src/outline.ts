@@ -52,6 +52,13 @@ export interface OutlineNode {
 	offscreen: boolean;
 	pictureOnly: boolean;
 	truncated: boolean;
+	/**
+	 * Set when a backend explicitly attests that this node's own fields were read cleanly and only its
+	 * children/descendants are unread (`childrenUnread: true` without `truncated: true` or omitted on Linux).
+	 * Always implies `truncated: true` so other unread checks remain fail-closed.
+	 * Omitted by current macOS, Linux, and Windows native bridges.
+	 */
+	childrenUnread?: true;
 	scrollExtent?: OutlineScrollExtent;
 	text: OutlineText[];
 	/**
@@ -225,6 +232,7 @@ function redactRetained(node: OutlineNode): void {
 	node.text = [];
 	node.unconfirmed = true;
 	delete node.nodeIdentity;
+	delete node.childrenUnread;
 }
 
 /** Whether a cached query may echo `node`'s text: it is readable and no scoped graft redacted it. */
@@ -428,6 +436,9 @@ function parseNode(raw: unknown, options: ParseLookOptions, parent?: OutlineNode
 	const record = isRecord(raw) ? raw : {};
 	const wireRef = wireString(record.ref) || undefined;
 	const nodeIdentity = parseVerifiedNodeIdentity(record.nodeIdentity);
+	const ownOrLegacyTruncated =
+		options.unmarkedNodesUnread && typeof record.truncated !== "boolean" ? true : toBoolean(record.truncated);
+	const childrenUnread = record.childrenUnread === true && !ownOrLegacyTruncated;
 	const node: OutlineNode = {
 		ref: "",
 		wireRef,
@@ -453,8 +464,8 @@ function parseNode(raw: unknown, options: ParseLookOptions, parent?: OutlineNode
 		focused: toBoolean(record.focused),
 		offscreen: toBoolean(record.offscreen),
 		pictureOnly: toBoolean(record.pictureOnly),
-		truncated:
-			options.unmarkedNodesUnread && typeof record.truncated !== "boolean" ? true : toBoolean(record.truncated),
+		truncated: ownOrLegacyTruncated || childrenUnread,
+		...(childrenUnread ? { childrenUnread: true as const } : {}),
 		scrollExtent: isRecord(record.scrollExtent)
 			? {
 					seen: Math.max(0, Math.trunc(toNumber(record.scrollExtent.seen))),
@@ -988,6 +999,8 @@ function normalizeRestored(raw: SerializedOutlineNode, parent?: OutlineNode): Ou
 	const nodeIdentity = parseVerifiedNodeIdentity(record.nodeIdentity);
 	if (nodeIdentity) node.nodeIdentity = nodeIdentity;
 	else delete node.nodeIdentity;
+	if (record.childrenUnread === true) node.truncated = true;
+	delete node.childrenUnread;
 	if (record.unconfirmed === true) redactRetained(node);
 	else delete node.unconfirmed;
 	return node;
@@ -1058,6 +1071,12 @@ function copyNodeFields(target: OutlineNode, source: OutlineNode, preserveWireRe
 	target.pictureOnly = source.pictureOnly;
 	// A scoped look that still could not read the subtree leaves the node unread.
 	target.truncated = source.truncated;
+	if (source.childrenUnread === true) {
+		target.childrenUnread = true;
+		target.truncated = true;
+	} else {
+		delete target.childrenUnread;
+	}
 	target.scrollExtent = source.scrollExtent ? { ...source.scrollExtent } : undefined;
 	target.text = source.text.map((text) => ({ ...text, rect: text.rect ? { ...text.rect } : undefined }));
 	// The source is a fresh look, so its classification is current.

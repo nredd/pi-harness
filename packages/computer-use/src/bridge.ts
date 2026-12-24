@@ -64,6 +64,13 @@ import {
 import { withDesktopTransaction, withPhysicalInput } from "./desktop.ts";
 import { normalizeFindParams } from "./find-params.ts";
 import {
+	hasVerifiedAncestorContinuity,
+	parseVerifiedNodeIdentity,
+	sameVerifiedNodeIdentity,
+	verifiedNodeIdentityKey,
+	verifiedRootInstanceKey,
+} from "./node-identity.ts";
+import {
 	noteAfterAct,
 	noteForOutline,
 	noteFromLook,
@@ -75,6 +82,7 @@ import {
 	controlLine,
 	foldToBudget,
 	graftScopedOutline,
+	isProtectedNode,
 	type LookResponse,
 	nodeByRef,
 	type Outline,
@@ -2192,29 +2200,129 @@ interface AbsenceUnproven {
 	unreadRefs: string[];
 }
 
+/** Pre-wait base context carried across `wait_for`/`act_ui` into `absenceUnproven`. */
+interface AbsenceBaseContext {
+	outline: Outline;
+	scopeNode: OutlineNode | undefined;
+}
+
+/**
+ * Inspect every node in `outline` for unique verified identities under one `(source, epoch, rootInstance)`.
+ * Duplicate keys or mixed root instances mark the outline ambiguous so no unread marker can be exempted.
+ */
+function verifiedOutlineIdentitySummary(outline: Outline): { rootKey: string | undefined; ambiguous: boolean } {
+	let rootKey: string | undefined;
+	const seenKeys = new Set<string>();
+	for (const node of outline.nodes) {
+		const identity = parseVerifiedNodeIdentity(node.nodeIdentity);
+		if (!identity) continue;
+		const currentRoot = verifiedRootInstanceKey(identity);
+		if (rootKey === undefined) rootKey = currentRoot;
+		else if (currentRoot !== rootKey) return { rootKey: undefined, ambiguous: true };
+		const key = verifiedNodeIdentityKey(identity);
+		if (seenKeys.has(key)) return { rootKey: undefined, ambiguous: true };
+		seenKeys.add(key);
+	}
+	return { rootKey, ambiguous: false };
+}
+
+/** Ancestor chain of `node` from the outline root down to `node.parent` (empty for the root itself). */
+function ancestorNodes(node: OutlineNode): OutlineNode[] {
+	const chain: OutlineNode[] = [];
+	for (let current = node.parent; current; current = current.parent) chain.unshift(current);
+	return chain;
+}
+
+interface ResolvedAbsenceScope {
+	/** Node used to test whether the condition is still present. */
+	presentScope: OutlineNode | undefined;
+	/**
+	 * Node used to filter unread markers; `undefined` keeps any unread node anywhere inconclusive
+	 * (unscoped, ambiguous identity, or a verified base scope that did not match uniquely in the successor).
+	 */
+	unreadScope: OutlineNode | undefined;
+	/** True only when `scope` and its full ancestor chain match `base.scopeNode` by unique verified identity. */
+	verifiedContinuity: boolean;
+}
+
+function resolveAbsenceScope(
+	outline: Outline,
+	condition: ReturnType<typeof validateCondition>,
+	base: AbsenceBaseContext | undefined,
+): ResolvedAbsenceScope {
+	if (!condition.scopeRef) {
+		return { presentScope: undefined, unreadScope: undefined, verifiedContinuity: false };
+	}
+	const refScope = nodeByRef(outline, condition.scopeRef);
+	const baseIdentity = parseVerifiedNodeIdentity(base?.scopeNode?.nodeIdentity);
+	if (!base?.scopeNode || !baseIdentity) {
+		return { presentScope: refScope, unreadScope: refScope, verifiedContinuity: false };
+	}
+	const baseSummary = verifiedOutlineIdentitySummary(base.outline);
+	const succSummary = verifiedOutlineIdentitySummary(outline);
+	if (baseSummary.ambiguous || succSummary.ambiguous) {
+		return { presentScope: refScope, unreadScope: undefined, verifiedContinuity: false };
+	}
+	const matched =
+		baseSummary.rootKey === succSummary.rootKey
+			? outline.nodes.find((node) => sameVerifiedNodeIdentity(baseIdentity, node.nodeIdentity))
+			: undefined;
+	if (!matched) {
+		// `base.scopeNode` carried verified identity, so a ref-matched node without that identity is a lookalike,
+		// not the scope; any unread node anywhere in the successor may still hide the real scope.
+		return { presentScope: refScope, unreadScope: undefined, verifiedContinuity: false };
+	}
+	const isRootScope = base.scopeNode === base.outline.root && matched === outline.root;
+	const verifiedContinuity =
+		isRootScope || hasVerifiedAncestorContinuity(ancestorNodes(base.scopeNode), ancestorNodes(matched));
+	return { presentScope: matched, unreadScope: matched, verifiedContinuity };
+}
+
 /**
  * Why a successor outline cannot corroborate a `gone` condition: it still shows the condition, or a node that is
  * the condition's scope, above it, or (unless exact) inside it is unread (`truncated`). Absence is corroborated here on
- * every platform. Element wire refs are look-local and
- * public refs carry over structurally, so a moved scope can arrive under a fresh ref: a scope ref missing from the
- * successor proves nothing while the condition shows anywhere in it. `undefined` when corroborated.
+ * every platform. Element wire refs are look-local and public refs carry over structurally, so a moved scope can arrive
+ * under a fresh ref: a scope ref missing from the successor proves nothing while the condition shows anywhere in it.
+ *
+ * Unread markers on strict ancestors (or `childrenUnread` on an unprotected exact scope node) are exempted only when
+ * `base` carries unique, single-root `VerifiedNodeIdentity` continuity across both the scope node and its full
+ * ancestor chain; lookalikes, missing/ambiguous/mismatched identities, and `truncated` on the scope itself stay
+ * inconclusive. `undefined` when corroborated.
  */
 function absenceUnproven(
 	outline: Outline,
 	condition: ReturnType<typeof validateCondition>,
+	base?: AbsenceBaseContext,
 ): AbsenceUnproven | undefined {
-	if (outlineConditionPresent(outline, condition)) return { reason: "present", unreadRefs: [] };
-	const scope = condition.scopeRef ? nodeByRef(outline, condition.scopeRef) : undefined;
-	if (condition.scopeRef && !scope && outlineConditionPresent(outline, { ...condition, scopeRef: undefined }))
+	const { presentScope, unreadScope, verifiedContinuity } = resolveAbsenceScope(outline, condition, base);
+	const checkCondition = (scopeRef: string | undefined) => outlineConditionPresent(outline, { ...condition, scopeRef });
+	if (
+		verifiedContinuity && presentScope
+			? checkCondition(presentScope.ref)
+			: checkCondition(condition.scopeRef) ||
+				(presentScope !== undefined && presentScope.ref !== condition.scopeRef && checkCondition(presentScope.ref))
+	) {
+		return { reason: "present", unreadRefs: [] };
+	}
+	if (condition.scopeRef && !unreadScope && checkCondition(undefined)) {
 		return { reason: "scope_unmatched", unreadRefs: [] };
+	}
 	const unreadRefs = outline.nodes
-		.filter(
-			(node) =>
-				node.truncated &&
-				(!scope ||
-					nodeWithinScope(scope, node.ref, false) ||
-					(!condition.scopeExact && nodeWithinScope(node, scope.ref, false))),
-		)
+		.filter((node) => {
+			if (!node.truncated) return false;
+			if (!unreadScope) return true;
+			const isAncestor = node !== unreadScope && nodeWithinScope(unreadScope, node.ref, false);
+			if (isAncestor) return !verifiedContinuity;
+			if (node === unreadScope) {
+				return !(
+					condition.scopeExact &&
+					verifiedContinuity &&
+					unreadScope.childrenUnread === true &&
+					!isProtectedNode(unreadScope)
+				);
+			}
+			return !condition.scopeExact && nodeWithinScope(node, unreadScope.ref, false);
+		})
 		.map((node) => node.ref);
 	return unreadRefs.length > 0 ? { reason: "unread", unreadRefs } : undefined;
 }
@@ -2408,7 +2516,9 @@ async function performWaitFor(params: WaitForParams, signal?: AbortSignal): Prom
 	const matches = searchOutline(refreshed.outline, text, role, undefined, 1);
 	const foundTarget = matches[0];
 	const helperIncomplete = gone && raw.incomplete === true;
-	const unproven = absenceClaimed ? absenceUnproven(refreshed.outline, condition) : undefined;
+	const unproven = absenceClaimed
+		? absenceUnproven(refreshed.outline, condition, { outline: baseView.outline, scopeNode })
+		: undefined;
 	const inconclusive = helperIncomplete || unproven !== undefined;
 	const details: WaitForDetails = {
 		tool: "wait_for",
@@ -3503,7 +3613,7 @@ async function performDesktopTransaction(
 					target.windowId > 0,
 				);
 				if (provisional) {
-					const unproven = absenceUnproven(capture.outline, condition!);
+					const unproven = absenceUnproven(capture.outline, condition!, { outline: baseView.outline, scopeNode });
 					if (unproven) settleUnprovenAbsence(execution, provisional.fallback, absenceUnprovenMessage(unproven));
 					provisional = undefined;
 				}
@@ -4801,9 +4911,17 @@ incomplete. The successor observation, captured from the exact root the wait rea
 (its native ref or window id, never a same-title window and never a foreground
 modal that opened meanwhile), must neither show the
 condition nor mark a node `truncated` in the scope, above it or, unless the
-scope is an exact `ref`, below it. Element refs are look-local, so a scope ref
+scope is an exact `ref`, below it. An unread marker on a strict ancestor (or
+`childrenUnread` on an unprotected exact `ref` scope whose own fields were read)
+is exempted only with unique, single-root `VerifiedNodeIdentity` continuity
+across the scope node and its full ancestor chain between the base look and
+successor look; lookalikes, missing/ambiguous/mismatched identities, `truncated`
+on the scope itself, unread descendants of a subtree `scopeRef`, and incomplete
+helper waits stay `inconclusive`. Element refs are look-local, so a scope ref
 missing from the successor proves nothing while the condition shows anywhere in
-it. A root closure proven from a complete listing also settles it. Otherwise
+it. Current macOS, Linux, and Windows helpers emit neither `nodeIdentity` nor
+`childrenUnread`, so live looks stay conservative (`inconclusive`) until they
+do. A root closure proven from a complete listing also settles it. Otherwise
 `act_ui` reports the check `inconclusive` with `postcondition_inconclusive`,
 keeping the delivery outcome from before the check (its message claims delivery
 only when that outcome is `worked`), and `wait_for` returns `inconclusive: true`
