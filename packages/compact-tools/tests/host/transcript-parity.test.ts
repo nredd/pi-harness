@@ -1,6 +1,9 @@
 /**
  * The painter with real grouped rows against what stock `InteractiveMode` paints for the same
- * session: raw ANSI and blank lines. Only durations and random image IDs are normalized.
+ * session: raw ANSI and blank lines. Only durations and random image IDs are normalized. Lines that
+ * only the main transcript has are taken out before comparing: its status line after an expand or
+ * collapse, and the `/bug` hint, which is a known difference. Each known difference in the
+ * `compact-tools` README that changes rows has a case that fails if it disappears.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,13 +13,21 @@ import {
 	ToolExecutionComponent,
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
-import { type Component, stripTerminalSequences, Text } from "@earendil-works/pi-tui";
-import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@nredd/pi-test-lib/harness";
+import {
+	type Component,
+	resetCapabilitiesCache,
+	setCapabilities,
+	stripTerminalSequences,
+	Text,
+} from "@earendil-works/pi-tui";
+import { deferred } from "@nredd/pi-test-lib/deferred";
+import { createHarness, fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { Type } from "@sinclair/typebox";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import registerCompactTools from "../../src/index.ts";
+import { BLOCK_ROWS_QUERY_EVENT, isBlockRowsQuery } from "../../src/row.ts";
 import { openTranscript, type Transcript } from "../../src/transcript.ts";
 
 const WIDTH = 100;
@@ -34,9 +45,26 @@ afterEach(async () => {
 	vi.unstubAllEnvs();
 });
 
-/** The only two normalizations: running times and durations, and random Kitty image IDs. */
+const SGR = String.raw`(?:\x1b\[[\d;]*m)*`;
+const DURATION = String.raw`(?:\d+m )?\d[\d.]*(?:ms|s)\b`;
+/** A duration with its separator, which a run faster than 1ms does not have at all. */
+const DURATION_SEGMENT = new RegExp(`${SGR} · ${SGR}${DURATION}${SGR}`, "g");
+const ANY_DURATION = new RegExp(DURATION, "g");
+const PADDING = new RegExp(String.raw` +(?=${SGR}$)`);
+
+/**
+ * The only two normalizations. Running times and durations: the ` · 1.2s` segment goes, any other
+ * one reads `T`, and the padding of those rows and of row headers, which their width changes, goes
+ * too. Random Kitty image IDs.
+ */
 function stable(lines: readonly string[]): string[] {
-	return lines.map((line) => line.replace(/\d[\d.]*(ms|s)\b/g, "T").replace(/,i=\d+/g, ",i=N"));
+	return lines.map((line) => {
+		const timed = line
+			.replace(DURATION_SEGMENT, "")
+			.replace(ANY_DURATION, "T")
+			.replace(/,i=\d+/g, ",i=N");
+		return timed !== line || /[●▸▾]/.test(line) ? timed.replace(PADDING, "") : timed;
+	});
 }
 
 /** The container stock interactive mode keeps its transcript rows in. */
@@ -80,7 +108,21 @@ async function openScene({ before = [], after = [], settings = {} }: SceneOption
 		cwd,
 		columns: WIDTH,
 		rows: 50,
-		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls", "plain", "picture"],
+		initialActiveToolNames: [
+			"bash",
+			"read",
+			"edit",
+			"write",
+			"grep",
+			"find",
+			"ls",
+			"plain",
+			"picture",
+			"patch",
+			"apply",
+			"Agent",
+			"gated",
+		],
 		settings: { terminal: { showImages: false }, ...settings },
 		extensionFactories: [
 			...before,
@@ -106,8 +148,9 @@ async function openScene({ before = [], after = [], settings = {} }: SceneOption
 		chat ??= chatOf(host);
 		const lines = stable(chat.render(WIDTH));
 		// Expanding the main chat appends a status line of its own, under a spacer.
-		const status = lines.findIndex((line) => line.includes("Tool output: "));
-		if (status >= 0) lines.splice(status - 1, 2);
+		for (let at = lines.length - 1; at >= 0; at--) {
+			if (lines[at]?.includes("Tool output: ")) lines.splice(at - 1, 2);
+		}
 		return lines;
 	};
 	const expandMain = async (expanded: boolean): Promise<void> => {
@@ -122,7 +165,8 @@ async function openScene({ before = [], after = [], settings = {} }: SceneOption
 		await host.submit(text);
 		await host.settle();
 	};
-	return { host, open, main, expandMain, run, pi: () => pi as ExtensionAPI };
+	const theme = () => (ui as ExtensionContext["ui"]).theme;
+	return { host, open, main, expandMain, run, theme, pi: () => pi as ExtensionAPI };
 }
 
 type Scene = Awaited<ReturnType<typeof openScene>>;
@@ -130,9 +174,17 @@ type Scene = Awaited<ReturnType<typeof openScene>>;
 const rows = (painter: Transcript): string[] => stable(painter.render(WIDTH));
 const text = (lines: readonly string[]): string => lines.map((line) => stripTerminalSequences(line)).join("\n");
 
+/** Group headers, lone rows and the cards between them: where the runs of a transcript end. */
+const outline = (lines: readonly string[]): string[] =>
+	text(lines)
+		.split("\n")
+		.map((line) => line.trim())
+		.filter((line) => /^([●▸▾⎿✗✔]|CARD|FRAMED|Prose|Done|after|ok)/.test(line));
+
 const calls = (...blocks: Parameters<typeof fauxAssistantMessage>[0] & unknown[]) =>
 	fauxAssistantMessage(blocks, { stopReason: "toolUse" });
 const read = (path: string) => fauxToolCall("read", { path });
+const turnDone = () => fauxAssistantMessage("Done");
 
 /** Runs that group across turns, and everything that splits or leaves a run in a plain session. */
 const RUN = [
@@ -189,7 +241,15 @@ async function expectParity(scene: Scene, painters: Record<string, Transcript>):
 	}
 }
 
+/** Tells compact-tools that `card` entries draw a row, as an extension with a card has to. */
+const declareCard = (pi: ExtensionAPI) => {
+	pi.events.on("pi-harness:entry-renderers:v1:query", (query) => {
+		(query as { register(type: string, visible: () => boolean): void }).register("card", () => true);
+	});
+};
+
 const extensions = [
+	declareCard,
 	(pi: ExtensionAPI) => {
 		pi.registerEntryRenderer("card", (entry) => new Text(`CARD ${(entry.data as { n: number }).n}`, 1, 0));
 		pi.registerEntryRenderer("silent", () => undefined);
@@ -197,16 +257,18 @@ const extensions = [
 		pi.on("user_bash", () => ({
 			result: { output: "shell-output\n", exitCode: 0, cancelled: false, truncated: false },
 		}));
-		const add = (name: string, content: ToolContent[]) =>
+		const add = (name: string, content: ToolContent[], details: object = {}) =>
 			pi.registerTool({
 				name,
 				label: name,
 				description: name,
 				parameters: Type.Object({}),
-				execute: async () => ({ content, details: {} }),
+				execute: async () => ({ content, details }),
 			});
 		add("plain", [{ type: "text", text: "plain result" }]);
 		add("picture", [{ type: "image", data: PIXEL, mimeType: "image/png" }]);
+		add("patch", [{ type: "text", text: "-old\n+new" }]);
+		add("apply", [{ type: "text", text: "applied" }], { diff: "-1 before\n+1 after" });
 	},
 ];
 
@@ -224,25 +286,45 @@ const SKILL = '<skill name="tidy" location="/skills/tidy.md">\nSweep the floor.\
 
 const SPLITS: [string, (scene: Scene) => Promise<void>, string[]][] = [
 	[
-		"a custom entry and displayed and hidden custom messages",
+		"custom entries, custom messages and prose inside one run",
 		async (scene) => {
-			await scene.run("go", calls(read("a.txt")), calls(read("b.txt")), fauxAssistantMessage([]));
-			scene.pi().appendEntry("card", { n: 1 });
-			scene.pi().appendEntry("silent", {});
-			await scene.run("again", calls(read("a.txt")), calls(read("b.txt")), fauxAssistantMessage([]));
-			scene.pi().sendMessage({ customType: "note", content: "hidden note", display: false });
-			await scene.run("more", calls(read("a.txt")), fauxAssistantMessage([]));
-			scene.pi().sendMessage({ customType: "framed", content: "framed note", display: true });
-			await scene.run("last", calls(read("c.txt")), fauxAssistantMessage([]));
+			// A response factory runs between two turns of the run, so no user message splits it.
+			const after = (act: () => void, path: string) => () => {
+				act();
+				return calls(read(path));
+			};
+			const send = (customType: string, content: string, display: boolean) =>
+				scene.pi().sendMessage({ customType, content, display }, { deliverAs: "steer" });
+			await scene.run(
+				"go",
+				calls(read("a.txt")),
+				after(() => scene.pi().appendEntry("silent", {}), "b.txt"),
+				after(() => scene.pi().appendEntry("card", { n: 1 }), "c.txt"),
+				after(() => send("note", "hidden note", false), "a.txt"),
+				after(() => send("framed", "framed note", true), "b.txt"),
+				calls(read("c.txt")),
+				calls(fauxText("Prose"), read("a.txt")),
+				calls(read("b.txt")),
+				turnDone(),
+			);
 		},
-		["CARD 1", "FRAMED framed note"],
+		[
+			"● Read 2 files (a.txt, +1)",
+			"CARD 1",
+			"● Read 3 files (c.txt, +2)",
+			"FRAMED framed note",
+			"● Read c.txt · 2 lines",
+			"Prose",
+			"● Read 2 files (a.txt, +1)",
+			"Done",
+		],
 	],
 	[
 		"a skill block",
 		async (scene) => {
 			await scene.run(SKILL, calls(read("a.txt"), read("b.txt")), fauxAssistantMessage("ok"));
 		},
-		["tidy"],
+		["● Read 2 files (a.txt, +1)", "ok"],
 	],
 	[
 		"failed calls",
@@ -254,7 +336,7 @@ const SPLITS: [string, (scene: Scene) => Promise<void>, string[]][] = [
 				fauxAssistantMessage("Done"),
 			);
 		},
-		["read missing"],
+		["● Read 2 files (a.txt, +1)", "✗ read missing", "● Read 2 files (c.txt, +1)", "Done"],
 	],
 	...(["error", "aborted", "length"] as const).map((stopReason): (typeof SPLITS)[number] => [
 		`a turn that stopped with ${stopReason}`,
@@ -263,15 +345,21 @@ const SPLITS: [string, (scene: Scene) => Promise<void>, string[]][] = [
 			await scene.run("go", calls(read("a.txt"), read("b.txt")), stopped, fauxAssistantMessage("after"));
 			await scene.run("again", calls(read("a.txt")), calls(read("b.txt")), fauxAssistantMessage("after"));
 		},
-		stopReason === "error" ? ["use /bug"] : ["after"],
+		// A response cut at the token limit is answered by another one in the same run.
+		stopReason === "length"
+			? ["● Read 2 files (a.txt, +1)", "✗ read c.txt", "after", "● Read 2 files (a.txt, +1)", "after"]
+			: ["● Read 2 files (a.txt, +1)", "✗ read c.txt", "● Read 2 files (a.txt, +1)", "after"],
 	]),
 ];
 
-it.each(SPLITS)("splits grouped runs as the main chat does at %s", async (_name, drive, shown) => {
+it.each(SPLITS)("splits grouped runs as the main chat does at %s", async (name, drive, shape) => {
 	const scene = await openScene({ after: extensions });
 	const live = scene.open();
 	await drive(scene);
-	for (const part of shown) expect(text(scene.main())).toContain(part);
+	// Known difference: an errored turn has the hint in the main chat only.
+	if (name.endsWith("error")) expect(text(scene.main())).toContain("use /bug to send a report");
+	// Pinned, since a rule both sides share would change both alike. Error lines vary by path.
+	expect(outline(scene.main()).filter((line) => !/^✗ (?!read )/.test(line))).toEqual(shape);
 	const painters = { live, replayed: scene.open() };
 	await expectParity(scene, painters);
 	await command(scene, "/reload", "Reloaded");
@@ -282,36 +370,74 @@ it.each(SPLITS)("splits grouped runs as the main chat does at %s", async (_name,
 	expect(rows(replayed)).toEqual(reloaded.slice(0, rows(replayed).length));
 });
 
-it("replays a user shell command between runs", async () => {
+it("replays a user shell command between runs, which an open painter lacks until then", async () => {
 	const scene = await openScene({ after: extensions });
+	const live = scene.open();
 	await scene.run("go", calls(read("a.txt"), read("b.txt")), fauxAssistantMessage([]));
 	await command(scene, "!make noise", "shell-output");
 	await scene.run("again", calls(read("a.txt"), read("b.txt")), fauxAssistantMessage("Done"));
+	expect(text(rows(live))).not.toContain("shell-output");
 	await expectParity(scene, { replayed: scene.open() });
 });
 
-/**
- * MISMATCH, pending a source fix: a replayed painter draws the word diff of a grouped `edit` that
- * heads its run with reverse video, which the main chat does not. Turn into `it` once fixed.
- */
-it.fails("paints the grouped edit body of a replay as the main chat does", async () => {
-	const scene = await openScene();
+/** The rows that differ, as `[main, painter]`, when both have the same number of rows. */
+function differing(main: readonly string[], painted: readonly string[]): [string, string][] {
+	expect(painted).toHaveLength(main.length);
+	return main.flatMap((line, index) => (line === painted[index] ? [] : [[line, painted[index] as string]]));
+}
+
+const plain = (pairs: [string, string][]): [string, string][] =>
+	pairs.map(([a, b]) => [stripTerminalSequences(a).trim(), stripTerminalSequences(b).trim()]);
+
+const without = (lines: string[], start: number, count: number): string[] => [
+	...lines.slice(0, start),
+	...lines.slice(start + count),
+];
+
+/** The expanded main chat and an expanded replay of it. */
+async function expandedPair(scene: Scene): Promise<[string[], string[]]> {
+	const replayed = scene.open();
+	await scene.expandMain(true);
+	replayed.toggleExpanded();
+	await scene.host.settle();
+	return [scene.main(), rows(replayed)];
+}
+
+/** Known difference: the painter's size cap stands in for the result renderer these tools lack. */
+it("shows the expanded result of a tool without a renderer as capped plain text", async () => {
+	const scene = await openScene({ after: extensions });
 	await scene.run(
 		"go",
-		calls(fauxToolCall("edit", { path: "a.txt", edits: [{ oldText: "alpha", newText: "gamma" }] }), read("b.txt")),
+		calls(
+			fauxToolCall("plain", {}),
+			read("a.txt"),
+			fauxToolCall("picture", {}),
+			fauxToolCall("patch", {}),
+			fauxToolCall("apply", {}),
+		),
 		fauxAssistantMessage("Done"),
 	);
-	await expectParity(scene, { replayed: scene.open() });
-});
-
-/**
- * MISMATCH, pending a source fix: the painter gives a tool that has no result renderer one of its
- * own, so an expanded row draws its text and images differently. Turn into `it` once fixed.
- */
-it.fails("paints the expanded result of a tool without a renderer as the main chat does", async () => {
-	const scene = await openScene({ after: extensions });
-	await scene.run("go", calls(fauxToolCall("plain", {}), fauxToolCall("picture", {})), fauxAssistantMessage("Done"));
-	await expectParity(scene, { replayed: scene.open() });
+	const [main, painted] = await expandedPair(scene);
+	const theme = scene.theme();
+	// The diff in `details` is not drawn, only the result text.
+	const at = (lines: string[], part: string) => lines.findIndex((line) => stripTerminalSequences(line).trim() === part);
+	const [before, applied] = [at(main, "-1 before"), at(painted, "applied")];
+	expect(at(main, "+1 after")).toBe(before + 1);
+	const pairs = differing(without(main, before, 2), without(painted, applied, 1));
+	// The text is the same but takes the tool output color, and the image line is Pi's fallback.
+	expect(plain(pairs)).toEqual([
+		["plain result", "plain result"],
+		["[1 image]", "[Image: [image/png] 1x1]"],
+		["-old", "-old"],
+		["+new", "+new"],
+	]);
+	const [plainPair, , oldPair] = pairs;
+	const [mainText, paintedText, paintedOld] = [plainPair?.[0], plainPair?.[1], oldPair?.[1]];
+	expect(paintedText).toContain(theme.fg("toolOutput", "plain result"));
+	expect(mainText).not.toContain(theme.fg("toolOutput", "plain result"));
+	expect(main[before]).toContain(theme.getFgAnsi("toolDiffRemoved"));
+	expect(painted[applied]).toContain(theme.fg("toolOutput", "applied"));
+	expect(paintedOld).toContain(theme.fg("toolOutput", "-old"));
 });
 
 it("paints another tool and an image result that stay collapsed as the main chat does", async () => {
@@ -328,4 +454,342 @@ it("paints another tool and an image result that stay collapsed as the main chat
 	expect(text(scene.main())).toContain("Used picture");
 	expect(rows(live)).toEqual(scene.main());
 	expect(rows(replayed)).toEqual(scene.main());
+});
+
+/** Known difference: the drawn session's own nested agents stay outside the groups. */
+it("does not group a nested `Agent` row", async () => {
+	const agent = (pi: ExtensionAPI) => {
+		pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+			if (isBlockRowsQuery(query)) query.register("Agent", () => true);
+		});
+		pi.registerTool({
+			name: "Agent",
+			label: "Agent",
+			description: "Agent",
+			parameters: Type.Object({}),
+			execute: async () => ({ content: [{ type: "text", text: "done" }], details: {} }),
+			renderShell: "self",
+			renderCall: () => new Text("   ● Explore  scan", 0, 0),
+			renderResult: () => new Text("", 0, 0),
+		});
+	};
+	const scene = await openScene({ after: [agent] });
+	// Opened before the run, so its rows show durations as the main chat's do.
+	const live = scene.open();
+	await scene.run("go", calls(read("a.txt")), calls(fauxToolCall("Agent", {})), calls(read("b.txt")), turnDone());
+	const block = (lines: string[]) => {
+		const all = lines.map((line) => stripTerminalSequences(line).trimEnd());
+		return all.slice(
+			all.findIndex((line) => line.includes("● Read")),
+			all.indexOf(" Done"),
+		);
+	};
+	expect(block(scene.main())).toEqual(["   ● Read a.txt", "   ● Explore  scan", "   ● Read b.txt", ""]);
+	// Unjoined, each read is a lone row, which shows its line count instead of the run's duration.
+	const own = ["   ● Read a.txt · 2 lines", "", "   ● Explore  scan", "", "   ● Read b.txt · 2 lines", ""];
+	expect(block(rows(live))).toEqual(own);
+});
+
+/** Known difference: the painter takes renderers from the tool, not from the session's resolvers. */
+it("compacts a row that a resolver ahead of compact-tools answers in the main chat", async () => {
+	const own = (pi: ExtensionAPI) => {
+		pi.registerToolRenderer((name, next) =>
+			name === "read"
+				? { renderCall: () => new Text("OWN READ", 0, 0), renderResult: () => new Text("", 0, 0) }
+				: next(),
+		);
+	};
+	const scene = await openScene({ before: [own] });
+	await scene.run("go", calls(read("a.txt")), turnDone());
+	const replayed = scene.open();
+	await scene.host.settle();
+	expect(text(scene.main())).toContain("OWN READ");
+	expect(text(scene.main())).not.toContain("● Read");
+	expect(text(rows(replayed))).not.toContain("OWN READ");
+	expect(text(rows(replayed))).toContain("● Read a.txt");
+});
+
+/** Known difference: an expanded result is cut before its renderer sees it. */
+it("cuts a long expanded result", async () => {
+	const long = (pi: ExtensionAPI) => {
+		pi.registerTool({
+			name: "plain",
+			label: "plain",
+			description: "plain",
+			parameters: Type.Object({}),
+			execute: async () => ({ content: [{ type: "text", text: `${"x\n".repeat(9_000)}END` }], details: {} }),
+		});
+	};
+	const scene = await openScene({ after: [long] });
+	await scene.run("go", calls(fauxToolCall("plain", {})), turnDone());
+	const [main, painted] = await expandedPair(scene);
+	expect(text(main)).toContain("END");
+	expect(text(painted)).not.toContain("END");
+	expect(text(painted)).toContain("... (truncated, 2003 more characters)");
+});
+
+/** Known difference: Pi exports no Mermaid transformer. */
+it("shows a Mermaid diagram as source", async () => {
+	const scene = await openScene();
+	await scene.run("go", fauxAssistantMessage("```mermaid\ngraph LR\n  A --> B\n```"));
+	const replayed = scene.open();
+	await scene.host.settle();
+	expect(text(scene.main())).not.toContain("A --> B");
+	expect(text(rows(replayed))).toContain("A --> B");
+});
+
+const NOTICES = { notices: { cacheMisses: true, cacheWarming: true, reasoningDrops: true, compactionCosts: true } };
+
+/**
+ * Known difference: Pi's notices are absent, and so is the split that each one makes in a run of
+ * the main chat.
+ */
+it("has none of Pi's notices and groups across where they stand", async () => {
+	const scene = await openScene({ settings: { ...NOTICES, compaction: { enabled: false, keepRecentTokens: 1 } } });
+	const model = scene.host.harness.session.model as { provider: string; id: string };
+	const usage = { input: 100_000, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 100_001 };
+	const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.5 };
+	scene.host.harness.session.sessionManager.appendUsage("cache_warm", model.provider, model.id, { ...usage, cost });
+	const dropped = {
+		...calls(read("b.txt")),
+		diagnostics: [
+			{
+				type: "anthropic_input_transformations",
+				timestamp: 0,
+				details: { transformations: [{ type: "thinking_dropped" }] },
+			},
+		],
+	};
+	// The prompt is large enough for the missed cache to be worth a notice.
+	scene.host.harness.setResponses([calls(read("a.txt")), dropped, calls(read("c.txt")), turnDone()]);
+	await scene.host.harness.session.prompt("x ".repeat(60_000));
+	await scene.host.settle();
+	// Pi shows this one only as the response ends.
+	expect(text(scene.main())).toContain("Anthropic dropped 1 thinking block");
+	await command(scene, "/reload", "Reloaded");
+	const notices = ["Cache miss", "Cache warmed"];
+	const replayed = scene.open();
+	await scene.host.settle();
+	for (const notice of notices) {
+		expect(text(scene.main())).toContain(notice);
+		expect(text(rows(replayed))).not.toContain(notice);
+	}
+	expect(text(rows(replayed))).not.toContain("thinking block");
+	expect(text(rows(replayed))).toContain("● Read 3 files");
+	expect(text(scene.main())).not.toContain("● Read 3 files");
+
+	scene.host.harness.setResponses([fauxAssistantMessage("SUMMARY"), fauxAssistantMessage("SUMMARY")]);
+	await command(scene, "/compact", "[compaction]");
+	await command(scene, "/reload", "Reloaded");
+	const compacted = scene.open();
+	await scene.host.settle();
+	expect(text(scene.main())).toContain("tokens billed");
+	expect(text(rows(compacted))).not.toContain("tokens billed");
+});
+
+it("paints a compaction as the running main chat does, and replays it as /reload does", async () => {
+	const scene = await openScene({ settings: { compaction: { enabled: false, keepRecentTokens: 1 } } });
+	const live = scene.open();
+	await scene.run("one", calls(read("a.txt"), read("b.txt")), turnDone());
+	await scene.run("two", calls(read("a.txt")), calls(read("c.txt")), turnDone());
+	scene.host.harness.setResponses([fauxAssistantMessage("SUMMARY"), fauxAssistantMessage("SUMMARY")]);
+	scene.main();
+	await command(scene, "/compact", "[compaction]");
+	expect(text(scene.main())).toContain("[compaction]");
+	expect(rows(live)).toEqual(scene.main());
+	const replay = rows(scene.open());
+	await command(scene, "/reload", "Reloaded");
+	const reloaded = scene.main();
+	expect(reloaded.slice(0, replay.length)).toEqual(replay);
+	expect(text(reloaded.slice(replay.length)).trim()).toMatch(/^Session compacted 1 time|Reloaded/);
+});
+
+/** Known difference: Pi sends no session event for a move in the tree. */
+it("has a branch summary only once rebuilt", async () => {
+	let target = "";
+	const move = (pi: ExtensionAPI) => {
+		pi.registerCommand("back", {
+			handler: async (_args, ctx) => {
+				await ctx.navigateTree(target, { summarize: true });
+			},
+		});
+	};
+	const scene = await openScene({ after: [move] });
+	const live = scene.open();
+	await scene.run("one", calls(read("a.txt")), turnDone());
+	target = scene.host.harness.session.sessionManager.getLeafId() as string;
+	await scene.run("two", calls(read("b.txt")), turnDone());
+	scene.host.harness.setResponses([fauxAssistantMessage("BRANCH NOTES")]);
+	await scene.host.submit("/back");
+	await scene.host.settle();
+	expect(text(scene.main())).toContain("[branch]");
+	expect(text(rows(live))).not.toContain("[branch]");
+	const replay = rows(scene.open());
+	expect(scene.main().slice(0, replay.length)).toEqual(replay);
+});
+
+it("keeps the partial answer of a run that throws mid-answer, with its calls grouped", async () => {
+	const scene = await openScene();
+	const throughout = scene.open();
+	let midway: Transcript | undefined;
+	scene.host.harness.session.subscribe((event) => {
+		if (midway || event.type !== "message_update" || event.message.role !== "assistant") return;
+		if (event.message.content.filter((part) => part.type === "toolCall").length < 2) return;
+		midway = scene.open();
+		// Pi calls listeners unguarded, so this fails the run.
+		throw new Error("stream broke");
+	});
+	await scene.run("go", calls(fauxText("Partial answer"), read("a.txt"), read("b.txt")));
+	for (const part of ["Partial answer", "stream broke"]) expect(text(scene.main())).toContain(part);
+	await expectParity(scene, { throughout, midway: midway as Transcript });
+});
+
+it("ends with the main chat's rows when opened at any event of a run", async () => {
+	const gate = { release: () => {}, waiting: deferred<void>() };
+	const gated = (pi: ExtensionAPI) => {
+		pi.registerTool({
+			name: "gated",
+			label: "gated",
+			description: "gated",
+			parameters: Type.Object({}),
+			execute: (_id, _params, _signal, onUpdate) =>
+				new Promise((resolve) => {
+					onUpdate?.({ content: [{ type: "text", text: "PARTIAL" }], details: {} });
+					gate.release = () => resolve({ content: [{ type: "text", text: "ok" }], details: {} });
+					gate.waiting.resolve();
+				}),
+			renderCall: () => new Text("gated call", 0, 0),
+			renderResult: (result) => new Text((result.content[0] as { text: string }).text, 0, 0),
+		});
+	};
+	const scene = await openScene({ after: [gated] });
+	const painters: Record<string, Transcript> = {};
+	let count = 0;
+	scene.host.harness.session.subscribe((event) => {
+		const at = `${count++}:${event.type}`;
+		painters[at] = scene.open();
+		queueMicrotask(() => {
+			painters[`${at}:micro`] = scene.open();
+		});
+	});
+	scene.host.harness.setResponses([
+		calls(fauxThinking("**Plan**"), fauxText("Reading"), read("a.txt"), fauxToolCall("gated", {})),
+		calls(read("b.txt")),
+		calls(read("c.txt")),
+		turnDone(),
+	]);
+	const running = scene.host.submit("go");
+	await gate.waiting.promise;
+	await scene.host.settle();
+	// Known difference: output from before a painter opened is missing until the next update.
+	const late = scene.open();
+	painters.late = late;
+	await scene.expandMain(true);
+	late.toggleExpanded();
+	await scene.host.settle();
+	expect(text(scene.main())).toContain("PARTIAL");
+	expect(text(rows(late))).not.toContain("PARTIAL");
+	late.toggleExpanded();
+	await scene.expandMain(false);
+	gate.release();
+	await running;
+	await scene.host.settle();
+	expect(Object.keys(painters).length).toBeGreaterThan(30);
+	await expectParity(scene, painters);
+});
+
+/** Known difference: thinking text follows the drawn session's extensions, not the showing one's. */
+it("draws another session's thinking as that session would", async () => {
+	const scene = await openScene();
+	const child = await createHarness();
+	cleanups.push(() => child.cleanup());
+	child.setResponses([fauxAssistantMessage([fauxThinking("**One**\n\n**Two**"), fauxText("Done")])]);
+	await child.session.prompt("go");
+	await scene.run("go", fauxAssistantMessage([fauxThinking("**One**\n\n**Two**"), fauxText("Done")]));
+	const painter = openTranscript({ session: child.session, tui: scene.host.tui, host: scene.pi() });
+	cleanups.push(() => painter.dispose());
+	await scene.host.settle();
+	expect(text(scene.main())).toContain("One · Two");
+	expect(text(rows(painter))).not.toContain("One · Two");
+	expect(text(rows(painter))).toMatch(/One *\n *\n *Two/);
+});
+
+/** compact-tools catches a throwing result renderer itself, so grouping stays on in both. */
+it("keeps grouping when a tool's result renderer throws", async () => {
+	const broken = (pi: ExtensionAPI) => {
+		pi.registerTool({
+			name: "plain",
+			label: "plain",
+			description: "plain",
+			parameters: Type.Object({}),
+			execute: async () => ({ content: [{ type: "text", text: "plain result" }], details: {} }),
+			renderCall: () => new Text("plain call", 0, 0),
+			renderResult: () => {
+				throw new Error("renderer boom");
+			},
+		});
+	};
+	const scene = await openScene({ after: [broken] });
+	await scene.run("go", calls(read("a.txt"), read("b.txt")), calls(fauxToolCall("plain", {})), turnDone());
+	await expectParity(scene, { replayed: scene.open() });
+});
+
+const edit = () => fauxToolCall("edit", { path: "a.txt", edits: [{ oldText: "alpha", newText: "gamma" }] });
+
+/** Where an `edit` stands in its run, which once changed how an expanded replay drew its diff. */
+it.each([
+	["heading its run", () => [calls(edit(), read("b.txt"))]],
+	["later in its run", () => [calls(read("b.txt"), edit())]],
+	["heading a run across turns", () => [calls(edit()), calls(read("b.txt"))]],
+	["later in a run across turns", () => [calls(read("b.txt")), calls(edit())]],
+	["alone", () => [calls(edit())]],
+])("paints the diff of an edit %s as the main chat does", async (_name, responses) => {
+	const scene = await openScene();
+	const live = scene.open();
+	await scene.run("go", ...responses(), turnDone());
+	const painters = { live, replayed: scene.open() };
+	await expectParity(scene, painters);
+	await scene.expandMain(true);
+	await scene.host.settle();
+	expect(text(scene.main())).toContain("+1 gamma");
+});
+
+/** Known difference: the main chat only splits a run at a card whose extension declares it. */
+it("splits a run at an undeclared card, where the main chat does not", async () => {
+	const undeclared = (pi: ExtensionAPI) => {
+		pi.registerEntryRenderer("card", () => new Text("CARD", 1, 0));
+	};
+	const scene = await openScene({ after: [undeclared] });
+	const live = scene.open();
+	const withCard = () => {
+		scene.pi().appendEntry("card", {});
+		return calls(read("b.txt"));
+	};
+	await scene.run("go", calls(read("a.txt")), withCard, calls(read("c.txt")), turnDone());
+	const replayed = scene.open();
+	await scene.host.settle();
+	expect(outline(scene.main())).toEqual(["● Read 3 files (a.txt, +2)", "CARD", "Done"]);
+	const split = ["● Read a.txt · 2 lines", "CARD", "● Read 2 files (b.txt, +1)", "Done"];
+	expect(outline(rows(live))).toEqual(split);
+	expect(outline(rows(replayed))).toEqual(split);
+});
+
+/** Known difference: a sliced viewport can cut an image sequence, so the painter never draws one. */
+it("shows the text fallback where the main chat draws an image", async () => {
+	setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false });
+	cleanups.push(resetCapabilitiesCache);
+	const scene = await openScene({ after: extensions, settings: { terminal: { showImages: true } } });
+	const live = scene.open();
+	await scene.run("go", calls(fauxToolCall("picture", {})), turnDone());
+	const replayed = scene.open();
+	await scene.expandMain(true);
+	live.toggleExpanded();
+	replayed.toggleExpanded();
+	await scene.host.settle();
+	const sequence = "\x1b_G";
+	expect(scene.main().join("\n")).toContain(sequence);
+	for (const painter of [live, replayed]) {
+		expect(rows(painter).join("\n")).not.toContain(sequence);
+		expect(text(rows(painter))).toContain("[Image: [image/png] 1x1]");
+	}
 });

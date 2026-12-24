@@ -73,6 +73,12 @@ Known differences from the main transcript:
 - Pi's cache-miss, cache-warming, reasoning-drop and compaction-cost notices are absent
 - An errored turn has no `/bug` hint line
 - Images show their text fallback
+- An expanded result of a tool with no result renderer is capped plain text: the whole text takes the tool output color, an image reads `[Image: [image/png] 1x1]` where the main transcript has `[1 image]`, and compact-tools draws neither its diff colors nor a diff from `details`
+- An expanded result past the size cap is cut before its renderer sees it
+- The drawn session's own nested `Agent` rows are not grouped with the calls around them
+- A tool renderer resolver that loads before compact-tools and answers by itself changes only the main transcript
+- Calls stay in one group across a point where the main transcript has one of the notices above
+- A card from an entry renderer that does not declare itself, as described under [Grouping](#grouping), splits a run here and not in the main transcript
 - Output that Pi draws itself, such as a `!` command, and a diff that a renderer draws from `details` are not capped. Nor is a result whose renderer throws, which Pi then draws in full, or that of a tool the session no longer knows
 - A transcript opened after a compaction puts the summary first, as the main one does after `/reload`
 - A shell command you run in that session, and the branch summary left by moving in its tree, appear when the transcript is next rebuilt: Pi sends no session event for them
