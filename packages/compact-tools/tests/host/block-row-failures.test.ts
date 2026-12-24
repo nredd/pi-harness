@@ -436,6 +436,23 @@ it.each(Object.keys(POSITIONS) as Position[])(
 	},
 );
 
+it("leaves Pi idle when a component a run draws asks for a frame each time it is invalidated", async () => {
+	const scene = await open((pi) => {
+		registerFlaky(pi, {
+			execute: async () => ({ content: [{ type: "text", text: "output" }], details: {} }),
+			renderCall: (_args, _theme, context) =>
+				context.lastComponent ?? { invalidate: () => scene.host.tui.requestRender(), render: () => ["own"] },
+		});
+	});
+	await scene.run(calls(...POSITIONS.middle.calls));
+	expect(scene.rows()).toContain("own");
+
+	// Not `paint`, which forces frames.
+	const render = vi.spyOn(chatOf(scene.host.tui), "render");
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	expect(render).not.toHaveBeenCalled();
+});
+
 it.each(FAULTS)("replays a call whose %s throws after a reload and a resume", async (fault) => {
 	const tool = flaky();
 	const scene = await open(tool.extension);
