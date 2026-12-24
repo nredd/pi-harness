@@ -14,7 +14,7 @@
  * Tools:
  *   memory_write   — write to MEMORY.md or daily log
  *   memory_forget  — delete matching memory entries and create a recovery record
- *   memory_restore — restore entries from a memory_forget recovery record
+ *   memory_restore — restore entries from a recovery record
  *   memory_read    — read any memory file or list daily logs
  *   scratchpad     — add/check/uncheck/clear items on the scratchpad checklist
  *   memory_search  — search across all memory files via qmd (keyword, semantic, or deep)
@@ -2313,6 +2313,7 @@ export default function (pi: ExtensionAPI) {
 					content: stamped,
 					source: "agent",
 					...(supersededEntryIds.length > 0 ? { supersededEntryIds } : {}),
+					...(recovery ? { recoveryId: recovery.id } : {}),
 				});
 				const mat = materializeJournals(MEMORY_DIR);
 				await maybeScheduleQmdForChanges(mat.changedFiles);
@@ -2327,7 +2328,7 @@ export default function (pi: ExtensionAPI) {
 						target,
 						mode: "overwrite",
 						entryId,
-						...(recovery ? { recoveryId: recovery.id, recoveryPath: recoveryPath(recovery.id) } : {}),
+						...(recovery ? { recoveryId: recovery.id } : {}),
 						sessionId: sid,
 						timestamp: ts,
 						qmdUpdateMode: getQmdUpdateMode(),
@@ -2808,11 +2809,11 @@ export default function (pi: ExtensionAPI) {
 		name: "memory_restore",
 		label: "Memory Restore",
 		description: [
-			"Restore entries removed by memory_forget using the recovery ID returned by that tool.",
+			"Restore entries removed by memory_forget, memory_consolidate or a memory_write overwrite, using the returned recovery ID.",
 			"Restoration is idempotent and appends only missing entries, so later memory writes survive.",
 		].join("\n"),
 		parameters: Type.Object({
-			recoveryId: Type.String({ description: "Recovery ID returned by memory_forget" }),
+			recoveryId: Type.String({ description: "Recovery ID returned by the removal or overwrite" }),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
 			const preMat = syncCurrentMemory();
@@ -2842,7 +2843,12 @@ export default function (pi: ExtensionAPI) {
 
 			for (let i = 0; i < record.removedContent.length; i++) {
 				const entry = record.removedContent[i] as string;
-				if (existing.includes(entry)) continue;
+				// A replacement often reuses the old wording, so an overwritten entry is present only as a whole entry.
+				const present =
+					record.reason === "overwrite"
+						? preMat.state.longTermEntries.some((active) => active.content === entry)
+						: existing.includes(entry);
+				if (present) continue;
 				restoredCount++;
 				const knownId = record.removedEntryIds?.[i];
 				if (knownId && preMat.state.tombstonedIds.has(knownId)) {

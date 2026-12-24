@@ -241,6 +241,14 @@ describe("memory_write", () => {
 		expect(merged.text).toContain("Consolidated 1 entry");
 	});
 
+	test("restores an overwritten entry whose text is part of the replacement", async () => {
+		fs.writeFileSync(path.join(memory.dir, "MEMORY.md"), "Use tabs\n");
+		const replaced = await overwrite("Use tabs only in Makefiles");
+		const { result } = await runTool(tools, "memory_restore", { recoveryId: replaced.result.details.recoveryId });
+		expect(result.details.restored).toBe(1);
+		expect(memoryFile()).toMatch(/^Use tabs$/m);
+	});
+
 	test("saves no recovery record when there is nothing to replace", async () => {
 		const { text, result } = await overwrite("fresh");
 		expect(text).toBe("Overwrote MEMORY.md.");
