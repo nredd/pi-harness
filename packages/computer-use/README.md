@@ -460,21 +460,24 @@ Current native bridge limits (all three remain conservative today):
 - An unread marker (`truncated: true`) on a strict ancestor of the scope, or `childrenUnread: true`
   (parsed with `truncated: false`, or with `truncated` omitted only on backends that do not set
   `unmarkedNodesUnread`; Linux sets `unmarkedNodesUnread: true`, so omitted `truncated` fails closed
-  there, malformed non-boolean `truncated` values fail closed on every backend, restored outlines
-  strip `childrenUnread`, and `childrenUnread: true` always implies `truncated: true` so revocation
-  and other unread checks stay fail-closed) on an unprotected exact `ref` scope, is exempted only
-  when both outlines have unique, single-`(source, epoch, rootInstance)` verified identities, the
-  scope matches uniquely by `sameVerifiedNodeIdentity`, either both nodes are the outline root or
-  the full ancestor chain matches via `hasVerifiedAncestorContinuity`, and `dropTextOverProtected`
-  did not strip OCR `text` or redact a `pictureOnly` node inside the checked scope for a
-  `text`/`value` check.
+  there, malformed non-boolean `truncated` or `childrenUnread` values fail closed on every
+  backend, restored outlines strip `childrenUnread`, and `childrenUnread: true` always implies
+  `truncated: true` so revocation and other unread checks stay fail-closed) on an exact `ref`
+  scope, is exempted only when both outlines have unique, single-`(source, epoch, rootInstance)`
+  verified identities, the scope matches uniquely by `sameVerifiedNodeIdentity`, either both nodes
+  are the outline root or the full ancestor chain matches via `hasVerifiedAncestorContinuity`, no
+  node on either the base or successor scope/ancestor chain is protected or unclassified (blocking
+  protected <-> readable flips and protected ancestors), and `dropTextOverProtected` did not strip
+  OCR `text` or redact a `pictureOnly` node inside the checked scope for a `text`/`value` check.
 - Lookalikes (same role, title, `@e` ref, `wireRef`, or structural path without matching verified
   identity continuity), missing, malformed, unverified, reparented, duplicate, or mixed-root
-  identities, `truncated` on the scope itself, unread subtree `scopeRef` nodes or descendants,
+  identities, protected or unclassified nodes (or protected <-> readable flips) on the scope or
+  ancestor chain, `truncated` on the scope itself, unread subtree `scopeRef` nodes or descendants,
   `text`/`value` checks after OCR or `pictureOnly` redaction in the checked scope, and incomplete
   helper `waitFor` replies remain `inconclusive`. When a base scope carries verified identity that
   fails to match uniquely in the successor, any unread node anywhere in the successor keeps absence
-  `inconclusive`.
+  `inconclusive`. Note: `#1906` checks uniqueness within the `(base, successor)` pair only and does
+  not yet query sticky cross-look `#1924` scope disablement or taint from `RevocationRegistry`.
 - Current native helper wire limits: macOS, Linux, and Windows emit neither `nodeIdentity` nor
   `childrenUnread` today (only `truncated: true` when children or own fields fail to read or a walk
   is budget-cut), so live looks stay `inconclusive` under unread ancestors or exact scopes until the

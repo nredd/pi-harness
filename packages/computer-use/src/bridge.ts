@@ -2233,22 +2233,44 @@ function ancestorNodes(node: OutlineNode): OutlineNode[] {
 	return chain;
 }
 
-interface ResolvedAbsenceScope {
-	/** Node used to test whether the condition is still present. */
-	presentScope: OutlineNode | undefined;
-	/**
-	 * Node used to filter unread markers; `undefined` keeps any unread node anywhere inconclusive
-	 * (unscoped, ambiguous identity, or a verified base scope that did not match uniquely in the successor).
-	 */
-	unreadScope: OutlineNode | undefined;
-	/** True only when the matched scope and its full ancestor chain match `base.scopeNode` by unique verified identity. */
-	verifiedContinuity: boolean;
-}
+type ResolvedAbsenceScope =
+	| {
+			/** Node used to test whether the condition is still present. */
+			presentScope: OutlineNode | undefined;
+			/**
+			 * Node used to filter unread markers; `undefined` keeps any unread node anywhere inconclusive
+			 * (unscoped, ambiguous identity, or a verified base scope that did not match uniquely in the successor).
+			 */
+			unreadScope: OutlineNode | undefined;
+			verifiedContinuity: false;
+	  }
+	| {
+			presentScope: OutlineNode;
+			unreadScope: OutlineNode;
+			/** Strict ancestors of `unreadScope` (empty when `unreadScope` is the outline root). */
+			ancestors: ReadonlySet<OutlineNode>;
+			/** True only when the matched scope and its full ancestor chain match `base.scopeNode` by unique verified identity. */
+			verifiedContinuity: true;
+			/** True when any node on the verified base or successor scope/ancestor chain is protected or unclassified. */
+			chainProtected: boolean;
+	  };
 
 function nodeInCheckedScope(node: OutlineNode, scope: OutlineNode, scopeExact: boolean): boolean {
 	if (node === scope) return true;
 	if (scopeExact) return false;
 	for (let current = node.parent; current; current = current.parent) if (current === scope) return true;
+	return false;
+}
+
+function hasRedactedTextInScope(
+	redacted: ReadonlySet<OutlineNode> | undefined,
+	scope: OutlineNode,
+	scopeExact: boolean,
+): boolean {
+	if (!redacted) return false;
+	for (const node of redacted) {
+		if (nodeInCheckedScope(node, scope, scopeExact)) return true;
+	}
 	return false;
 }
 
@@ -2279,10 +2301,22 @@ function resolveAbsenceScope(
 		// not the scope; any unread node anywhere in the successor may still hide the real scope.
 		return { presentScope: refScope, unreadScope: undefined, verifiedContinuity: false };
 	}
+	const baseAncestors = ancestorNodes(base.scopeNode);
+	const succAncestors = ancestorNodes(matched);
 	const isRootScope = base.scopeNode === base.outline.root && matched === outline.root;
-	const verifiedContinuity =
-		isRootScope || hasVerifiedAncestorContinuity(ancestorNodes(base.scopeNode), ancestorNodes(matched));
-	return { presentScope: matched, unreadScope: matched, verifiedContinuity };
+	const verifiedContinuity = isRootScope || hasVerifiedAncestorContinuity(baseAncestors, succAncestors);
+	if (!verifiedContinuity) {
+		return { presentScope: matched, unreadScope: matched, verifiedContinuity: false };
+	}
+	const chainProtected =
+		[base.scopeNode, ...baseAncestors].some(isProtectedNode) || [matched, ...succAncestors].some(isProtectedNode);
+	return {
+		presentScope: matched,
+		unreadScope: matched,
+		ancestors: new Set(succAncestors),
+		verifiedContinuity: true,
+		chainProtected,
+	};
 }
 
 /**
@@ -2291,48 +2325,45 @@ function resolveAbsenceScope(
  * every platform. Element wire refs are look-local and public refs carry over structurally, so a moved scope can arrive
  * under a fresh ref: a scope ref missing from the successor proves nothing while the condition shows anywhere in it.
  *
- * Unread markers on strict ancestors (or `childrenUnread` on an unprotected exact scope node) are exempted only when
- * `base` carries unique, single-root `VerifiedNodeIdentity` continuity across both the scope node and its full
- * ancestor chain and `dropTextOverProtected` did not redact OCR or `pictureOnly` text inside the checked scope for a
- * `text`/`value` check; lookalikes, missing/ambiguous/mismatched identities, and `truncated` on the scope itself stay
- * inconclusive. `undefined` when corroborated.
+ * Unread markers on strict ancestors (or `childrenUnread` on an exact scope node) are exempted only when `base`
+ * carries unique, single-root `VerifiedNodeIdentity` continuity across both the scope node and its full ancestor
+ * chain, no node on either chain is protected or unclassified, and `dropTextOverProtected` did not redact OCR or
+ * `pictureOnly` text inside the checked scope for a `text`/`value` check; lookalikes, missing/ambiguous/mismatched
+ * identities, and `truncated` on the scope itself stay inconclusive. `undefined` when corroborated.
  */
 function absenceUnproven(
 	outline: Outline,
 	condition: ReturnType<typeof validateCondition>,
 	base: AbsenceBaseContext,
 ): AbsenceUnproven | undefined {
-	const { presentScope, unreadScope, verifiedContinuity } = resolveAbsenceScope(outline, condition, base);
+	const resolved = resolveAbsenceScope(outline, condition, base);
+	const { presentScope, unreadScope } = resolved;
 	const checkCondition = (scopeRef: string | undefined) => outlineConditionPresent(outline, { ...condition, scopeRef });
-	const conditionPresent =
-		verifiedContinuity && presentScope
-			? checkCondition(presentScope.ref)
-			: checkCondition(condition.scopeRef) ||
-				(presentScope !== undefined && presentScope.ref !== condition.scopeRef && checkCondition(presentScope.ref));
+	const conditionPresent = resolved.verifiedContinuity
+		? checkCondition(resolved.presentScope.ref)
+		: checkCondition(condition.scopeRef) ||
+			(presentScope !== undefined && presentScope.ref !== condition.scopeRef && checkCondition(presentScope.ref));
 	if (conditionPresent) return { reason: "present", unreadRefs: [] };
 	if (condition.scopeRef && !unreadScope && checkCondition(undefined)) {
 		return { reason: "scope_unmatched", unreadRefs: [] };
 	}
-	const scopeTextRedacted =
-		verifiedContinuity &&
-		unreadScope !== undefined &&
-		outline.textRedactedNodes !== undefined &&
-		(condition.text !== undefined || condition.value !== undefined) &&
-		[...outline.textRedactedNodes].some((node) => nodeInCheckedScope(node, unreadScope, condition.scopeExact));
-	const canExempt = verifiedContinuity && !scopeTextRedacted;
-	const ancestors = new Set(unreadScope ? ancestorNodes(unreadScope) : []);
+	const canExempt =
+		resolved.verifiedContinuity &&
+		!resolved.chainProtected &&
+		!(
+			(condition.text !== undefined || condition.value !== undefined) &&
+			hasRedactedTextInScope(outline.textRedactedNodes, resolved.unreadScope, condition.scopeExact)
+		);
+	const ancestors = resolved.verifiedContinuity
+		? resolved.ancestors
+		: new Set(unreadScope ? ancestorNodes(unreadScope) : []);
 	const unreadRefs = outline.nodes
 		.filter((node) => {
 			if (!node.truncated) return false;
 			if (!unreadScope) return true;
 			if (ancestors.has(node)) return !canExempt;
 			if (node === unreadScope) {
-				return !(
-					condition.scopeExact &&
-					canExempt &&
-					unreadScope.childrenUnread === true &&
-					!isProtectedNode(unreadScope)
-				);
+				return !(condition.scopeExact && canExempt && unreadScope.childrenUnread === true);
 			}
 			return !condition.scopeExact && nodeInCheckedScope(node, unreadScope, false);
 		})
@@ -4928,8 +4959,9 @@ scope is an exact `ref`, below it. An unread marker on a strict ancestor (or
 `childrenUnread` on an unprotected exact `ref` scope whose own fields were read)
 is exempted only with unique, single-root `VerifiedNodeIdentity` continuity
 across the scope node and its full ancestor chain between the base look and
-successor look, and only when OCR or `pictureOnly` text in the checked scope
-was not redacted by `dropTextOverProtected` for a `text`/`value` check;
+successor look, with no protected or unclassified node on either chain, and
+only when OCR or `pictureOnly` text in the checked scope was not redacted by
+`dropTextOverProtected` for a `text`/`value` check;
 lookalikes, missing/ambiguous/mismatched identities, `truncated` on the scope
 itself, unread descendants of a subtree `scopeRef`, and incomplete helper waits
 stay `inconclusive`. Element refs are look-local, so a scope ref missing from

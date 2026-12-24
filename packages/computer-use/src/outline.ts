@@ -84,8 +84,8 @@ export interface Outline {
 	refHighWater?: number;
 	/**
 	 * Nodes whose OCR `text` boxes or `pictureOnly` titles were stripped/redacted by `dropTextOverProtected`
-	 * when parsing this look. Not serialized; keeps `absenceUnproven` from corroborating `text`/`value` absence
-	 * after an exempted unread marker caused that redaction.
+	 * when parsing this look (whether caused by an unread node, a protected node, or `unknownRegion`). Not
+	 * serialized; keeps `absenceUnproven` from corroborating `text`/`value` absence after redaction in scope.
 	 */
 	textRedactedNodes?: ReadonlySet<OutlineNode>;
 }
@@ -438,9 +438,10 @@ function parseText(raw: unknown, ownValueOf?: string): OutlineText[] {
 /** How a backend's look payload is read. */
 export interface ParseLookOptions {
 	/**
-	 * Read a node without a boolean `truncated` marker as unread. Set only for a backend whose helper
-	 * always emits the marker and can return partial trees (Linux AT-SPI2), so an omitted marker is
-	 * unknown completeness, not proof the node was fully read.
+	 * Read a node with an omitted (`undefined`) `truncated` marker as unread. Set only for a backend whose
+	 * helper always emits `truncated` and can return partial trees (Linux AT-SPI2), so an omitted marker is
+	 * unknown completeness, not proof the node was fully read. Present non-boolean `truncated` or
+	 * `childrenUnread` values fail closed as unread on every backend.
 	 */
 	unmarkedNodesUnread?: boolean;
 	/**
@@ -454,10 +455,13 @@ function parseNode(raw: unknown, options: ParseLookOptions, parent?: OutlineNode
 	const record = isRecord(raw) ? raw : {};
 	const wireRef = wireString(record.ref) || undefined;
 	const nodeIdentity = parseVerifiedNodeIdentity(record.nodeIdentity);
-	const ownOrLegacyTruncated =
-		record.truncated === true ||
-		(record.truncated !== false && (record.truncated !== undefined || Boolean(options.unmarkedNodesUnread)));
-	const childrenUnread = record.childrenUnread === true && !ownOrLegacyTruncated;
+	const childrenUnreadMalformed = record.childrenUnread !== undefined && typeof record.childrenUnread !== "boolean";
+	const ownOrUnknownTruncated =
+		childrenUnreadMalformed ||
+		(typeof record.truncated === "boolean"
+			? record.truncated
+			: record.truncated !== undefined || Boolean(options.unmarkedNodesUnread));
+	const childrenUnread = record.childrenUnread === true && !ownOrUnknownTruncated;
 	const node: OutlineNode = {
 		ref: "",
 		wireRef,
@@ -483,7 +487,7 @@ function parseNode(raw: unknown, options: ParseLookOptions, parent?: OutlineNode
 		focused: toBoolean(record.focused),
 		offscreen: toBoolean(record.offscreen),
 		pictureOnly: toBoolean(record.pictureOnly),
-		truncated: ownOrLegacyTruncated || childrenUnread,
+		truncated: ownOrUnknownTruncated || childrenUnread,
 		...(childrenUnread ? { childrenUnread: true as const } : {}),
 		scrollExtent: isRecord(record.scrollExtent)
 			? {
@@ -1019,7 +1023,8 @@ function normalizeRestored(raw: SerializedOutlineNode, parent?: OutlineNode): Ou
 	const nodeIdentity = parseVerifiedNodeIdentity(record.nodeIdentity);
 	if (nodeIdentity) node.nodeIdentity = nodeIdentity;
 	else delete node.nodeIdentity;
-	if (record.childrenUnread === true) node.truncated = true;
+	const rawChildrenUnread: unknown = record.childrenUnread;
+	if (rawChildrenUnread !== undefined && rawChildrenUnread !== false) node.truncated = true;
 	delete node.childrenUnread;
 	if (record.unconfirmed === true) redactRetained(node);
 	else delete node.unconfirmed;

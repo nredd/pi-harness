@@ -1289,7 +1289,7 @@ test.for([
 				isPassword: true,
 				nodeIdentity: makeIdentity("inner"),
 			}),
-		expectedUnread: ["@e3"],
+		expectedUnread: ["@e2", "@e3"],
 	},
 	{
 		name: "subtree scopeRef with childrenUnread on the scope node despite verified identity",
@@ -1453,16 +1453,35 @@ test("outline preserves childrenUnread safely across parse, graft, redaction, an
 	assert.equal(restored.nodes[1].truncated, true);
 	assert.equal(restored.nodes[1].childrenUnread, undefined);
 
-	// Malformed non-boolean `truncated` values fail closed on every backend, even with `childrenUnread: true`.
+	// Malformed non-boolean `truncated` or `childrenUnread` values fail closed on every backend.
 	for (const bad of ["true", 1, null]) {
-		const malformed = parseLookResponse({
-			lookId: `l-bad-${String(bad)}`,
+		const malformedTruncated = parseLookResponse({
+			lookId: `l-bad-t-${String(bad)}`,
 			outline: wireNode("w", "AXWindow", "Main", {
 				children: [wireNode("a", "AXGroup", "A", { childrenUnread: true, truncated: bad })],
 			}),
 		}).parsedOutline;
-		assert.deepEqual([malformed?.nodes[1].truncated, malformed?.nodes[1].childrenUnread], [true, undefined]);
+		assert.deepEqual(
+			[malformedTruncated?.nodes[1].truncated, malformedTruncated?.nodes[1].childrenUnread],
+			[true, undefined],
+		);
+		const malformedChildren = parseLookResponse({
+			lookId: `l-bad-c-${String(bad)}`,
+			outline: wireNode("w", "AXWindow", "Main", {
+				children: [wireNode("a", "AXGroup", "A", { childrenUnread: bad, truncated: false })],
+			}),
+		}).parsedOutline;
+		assert.deepEqual(
+			[malformedChildren?.nodes[1].truncated, malformedChildren?.nodes[1].childrenUnread],
+			[true, undefined],
+		);
 	}
+	const tamperedChildren = serializeOutline(parsed);
+	tamperedChildren.root.children[0].truncated = false;
+	Object.assign(tamperedChildren.root.children[0], { childrenUnread: "true" });
+	const restoredMalformed = restoreOutline(tamperedChildren);
+	assert.equal(restoredMalformed.nodes[1].truncated, true);
+	assert.equal(restoredMalformed.nodes[1].childrenUnread, undefined);
 
 	// Graft copies `childrenUnread` (implying `truncated: true`), clears it when clean, and redacts it on protected grafts.
 	const target = parseLookResponse({
@@ -1869,16 +1888,22 @@ test("whitespace-padded nodeIdentity and malformed truncated stay inconclusive e
 }) => {
 	const fake = await installFakeDesktop(onTestFinished);
 	const { stateId } = await observeWithLook(fake, identityLook("look-1", baseIdentityTree()));
-	for (const nextInner of [
-		wireNode("inner", "AXGroup", "Inner", {
-			nodeIdentity: { ...makeIdentity("inner"), token: " inner " },
-		}),
-		wireNode("inner", "AXGroup", "Inner", {
-			childrenUnread: true,
-			truncated: "true",
-			nodeIdentity: makeIdentity("inner"),
-		}),
-	]) {
+	for (const [nextInner, expectedUnread] of [
+		[
+			wireNode("inner", "AXGroup", "Inner", {
+				nodeIdentity: { ...makeIdentity("inner"), token: " inner " },
+			}),
+			["@e2"],
+		],
+		[
+			wireNode("inner", "AXGroup", "Inner", {
+				childrenUnread: true,
+				truncated: "true",
+				nodeIdentity: makeIdentity("inner"),
+			}),
+			["@e3"],
+		],
+	] as const) {
 		fake.waitFor = async () => {
 			fake.lookPayload = () =>
 				identityLook("look-2", [
@@ -1896,7 +1921,10 @@ test("whitespace-padded nodeIdentity and malformed truncated stay inconclusive e
 			until: "absent",
 			ref: "@e3",
 		});
-		assert.deepEqual([result.details.found, result.details.inconclusive], [false, true]);
+		assert.deepEqual(
+			[result.details.found, result.details.inconclusive, result.details.unreadRefs],
+			[false, true, expectedUnread],
+		);
 	}
 });
 
@@ -1988,5 +2016,209 @@ test("expand_ui graft feeds verified nodeIdentity into wait_for and stays inconc
 	assert.deepEqual(
 		[unverified.details.found, unverified.details.gone, unverified.details.inconclusive, unverified.details.unreadRefs],
 		[false, undefined, true, ["@e2"]],
+	);
+});
+
+test.for([
+	{
+		name: "protected base scope flipping to readable childrenUnread exact scope",
+		baseTree: () => [
+			wireNode("outer", "AXGroup", "Outer", {
+				nodeIdentity: makeIdentity("outer"),
+				children: [wireNode("inner", "AXSecureTextField", "Secret", { nodeIdentity: makeIdentity("inner") })],
+			}),
+		],
+		nextLook: () =>
+			identityLook("look-flip-1", [
+				wireNode("outer", "AXGroup", "Outer", {
+					...UNREAD,
+					nodeIdentity: makeIdentity("outer"),
+					children: [
+						wireNode("inner", "AXGroup", "Inner", {
+							childrenUnread: true,
+							truncated: false,
+							nodeIdentity: makeIdentity("inner"),
+						}),
+					],
+				}),
+			]),
+		expectedUnread: ["@e2", "@e3"],
+	},
+	{
+		name: "readable base scope flipping to protected under a truncated ancestor",
+		baseTree: () => baseIdentityTree(),
+		nextLook: () =>
+			identityLook("look-flip-2", [
+				wireNode("outer", "AXGroup", "Outer", {
+					...UNREAD,
+					nodeIdentity: makeIdentity("outer"),
+					children: [wireNode("inner", "AXSecureTextField", "Secret", { nodeIdentity: makeIdentity("inner") })],
+				}),
+			]),
+		expectedUnread: ["@e2"],
+	},
+	{
+		name: "protected ancestor on successor with truncated marker",
+		baseTree: () => baseIdentityTree(),
+		nextLook: () =>
+			identityLook("look-prot-anc", [
+				wireNode("outer", "AXSecureTextField", "Outer", {
+					...UNREAD,
+					nodeIdentity: makeIdentity("outer"),
+					children: [wireNode("inner", "AXGroup", "Inner", { nodeIdentity: makeIdentity("inner") })],
+				}),
+			]),
+		expectedUnread: ["@e2"],
+	},
+	{
+		name: "protected ancestor on base flipping to readable truncated ancestor on successor",
+		baseTree: () => [
+			wireNode("outer", "AXSecureTextField", "Outer", {
+				nodeIdentity: makeIdentity("outer"),
+				children: [wireNode("inner", "AXGroup", "Inner", { nodeIdentity: makeIdentity("inner") })],
+			}),
+		],
+		nextLook: () =>
+			identityLook("look-prot-anc-flip", [
+				wireNode("outer", "AXGroup", "Outer", {
+					...UNREAD,
+					nodeIdentity: makeIdentity("outer"),
+					children: [wireNode("inner", "AXGroup", "Inner", { nodeIdentity: makeIdentity("inner") })],
+				}),
+			]),
+		expectedUnread: ["@e2"],
+	},
+])(
+	"wait_for refuses unread exemption on protected chain or flip: $name",
+	async ({ baseTree, nextLook, expectedUnread }, { onTestFinished }) => {
+		const fake = await installFakeDesktop(onTestFinished);
+		const { stateId } = await observeWithLook(fake, identityLook("look-1", baseTree()));
+		fake.waitFor = async () => {
+			fake.lookPayload = nextLook;
+			return { found: true, gone: true, complete: true, nodeCount: 2 };
+		};
+		const result = await fake.call(fake.bridge.executeWaitFor, {
+			stateId,
+			text: "Target",
+			until: "absent",
+			ref: "@e3",
+		});
+		assert.deepEqual(
+			[result.details.found, result.details.gone, result.details.inconclusive, result.details.unreadRefs],
+			[false, undefined, true, expectedUnread],
+		);
+	},
+);
+
+test("wait_for catches transitive pictureOnly redaction, protected pictureOnly exact role check, and Linux non-own OCR text", async ({
+	onTestFinished,
+}) => {
+	const fake = await installFakeDesktop(onTestFinished);
+	const { stateId } = await observeWithLook(fake, identityLook("look-1", baseIdentityTree()));
+	// Sibling `pic` overlaps truncated `outer`, gets redacted, joins `regions`, and strips `inner`'s non-overlapping OCR box.
+	fake.waitFor = async () => {
+		fake.lookPayload = () =>
+			identityLook("look-transitive", [
+				wireNode("outer", "AXGroup", "Outer", {
+					...UNREAD,
+					nodeIdentity: makeIdentity("outer"),
+					rect: { x: 0, y: 0, w: 20, h: 20 },
+					children: [
+						wireNode("pic", "AXImage", "Badge", {
+							pictureOnly: true,
+							nodeIdentity: makeIdentity("pic"),
+							rect: { x: 10, y: 10, w: 100, h: 20 },
+						}),
+						wireNode("inner", "AXGroup", "Inner", {
+							nodeIdentity: makeIdentity("inner"),
+							rect: { x: 80, y: 10, w: 40, h: 20 },
+							text: [{ string: "Target", confidence: 0.9, rect: { x: 80, y: 10, w: 40, h: 20 } }],
+						}),
+					],
+				}),
+			]);
+		return { found: true, gone: true, complete: true, nodeCount: 3 };
+	};
+	const transitive = await fake.call(fake.bridge.executeWaitFor, {
+		stateId,
+		text: "Target",
+		until: "absent",
+		ref: "@e3",
+	});
+	assert.deepEqual(
+		[transitive.details.found, transitive.details.inconclusive, transitive.details.unreadRefs],
+		[false, true, ["@e2"]],
+	);
+
+	// A `pictureOnly` exact scope with `childrenUnread: true` is redacted to `[protected]` and stays inconclusive even for a role-only check.
+	// Re-observe because the redacted `pic` in `look-transitive` triggered `#1924` revocation of `stateId`.
+	const { stateId: picState } = await observeWithLook(fake, identityLook("look-pic-base", baseIdentityTree()));
+	fake.waitFor = async () => {
+		fake.lookPayload = () =>
+			identityLook("look-pic-role", [
+				wireNode("outer", "AXGroup", "Outer", {
+					nodeIdentity: makeIdentity("outer"),
+					children: [
+						wireNode("inner", "AXImage", "Icon", {
+							pictureOnly: true,
+							childrenUnread: true,
+							truncated: false,
+							nodeIdentity: makeIdentity("inner"),
+						}),
+					],
+				}),
+			]);
+		return { found: true, gone: true, complete: true, nodeCount: 2 };
+	};
+	const picRole = await fake.call(fake.bridge.executeWaitFor, {
+		stateId: picState,
+		role: "AXButton",
+		until: "absent",
+		ref: "@e3",
+	});
+	assert.deepEqual(
+		[picRole.details.found, picRole.details.inconclusive, picRole.details.unreadRefs],
+		[false, true, ["@e3"]],
+	);
+
+	// Linux `{ ownValueText: true, unmarkedNodesUnread: true }`: non-matching OCR box `"Target"` is dropped and blocks exemption.
+	fake.parseOptions = { ownValueText: true, unmarkedNodesUnread: true };
+	const { stateId: linuxState } = await observeWithLook(
+		fake,
+		identityLook("look-linux-base", baseIdentityTree(), { truncated: false }),
+	);
+	fake.waitFor = async () => {
+		fake.lookPayload = () =>
+			identityLook(
+				"look-linux-next",
+				[
+					wireNode("outer", "AXGroup", "Outer", {
+						truncated: true,
+						nodeIdentity: makeIdentity("outer"),
+						rect: { x: 0, y: 0, w: 300, h: 200 },
+						children: [
+							wireNode("inner", "AXGroup", "Inner", {
+								truncated: false,
+								value: "Other",
+								nodeIdentity: makeIdentity("inner"),
+								rect: { x: 10, y: 10, w: 50, h: 20 },
+								text: [{ string: "Target", confidence: 0.9, rect: { x: 10, y: 10, w: 50, h: 20 } }],
+							}),
+						],
+					}),
+				],
+				{ truncated: false },
+			);
+		return { found: true, gone: true, complete: true, nodeCount: 2 };
+	};
+	const linuxResult = await fake.call(fake.bridge.executeWaitFor, {
+		stateId: linuxState,
+		text: "Target",
+		until: "absent",
+		ref: "@e3",
+	});
+	assert.deepEqual(
+		[linuxResult.details.found, linuxResult.details.inconclusive, linuxResult.details.unreadRefs],
+		[false, true, ["@e2"]],
 	);
 });
