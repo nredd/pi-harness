@@ -1377,11 +1377,14 @@ async function captureCurrentTarget(
 	const baseOutline = state.currentOutline;
 	const baseTarget = state.currentTarget;
 	const target = await ensureTargetWindowId(resolved, signal);
+	const preLookProvenance = revocation.currentDesktopProvenance(target);
 	const look = await fetchLook(target, { maxDimension, readText, includeImage }, signal);
-	// Capture whether the base state was already revoked before this look arrived (e.g. an external
-	// `"global"` revocation). Still record protection first so a protected look advances the watermark
-	// before failing closed on the revoked base state.
-	const baseRevoked = state.provenance !== undefined && !revocation.isAllowed(state.provenance);
+	// Capture whether the base state or pre-look watermark was revoked before this look arrived
+	// (e.g. an overlapping `"global"` or same-PID revocation during `fetchLook`). Still record
+	// protection first so a protected look advances the watermark before failing closed on the revoked state.
+	const baseRevoked =
+		(state.provenance !== undefined && !revocation.isAllowed(state.provenance)) ||
+		!revocation.isAllowed(preLookProvenance);
 	const recorded = revocation.recordLook(desktopScopeKey(target), look);
 	if (baseRevoked) throw new StateRevokedError();
 	const outline = stabilizeRefs(
@@ -2052,6 +2055,7 @@ async function performReadText(
 					: currentPlatformBackend.name === "windows"
 						? await resolveCurrentTarget(signal)
 						: undefined;
+			revocation.assertAllowed(state.provenance);
 			return await currentPlatformBackend.readText(
 				{
 					...(target ? { pid: target.pid, windowId: target.windowId } : {}),

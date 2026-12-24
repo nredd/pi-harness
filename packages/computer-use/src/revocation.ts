@@ -147,6 +147,12 @@ export class RevocationRegistry {
 	 * Desktop revocations also advance `maxDesktopRevoked` so unknown-PID `"global"` desktop states fail closed.
 	 */
 	recordProtection(scopeKey: RevocationScopeKey): number {
+		if (
+			typeof scopeKey !== "string" ||
+			!(scopeKey === "global" || isDesktopScopeKey(scopeKey) || isBrowserScopeKey(scopeKey))
+		) {
+			throw new TypeError(`Invalid revocation scope key: '${scopeKey}'.`);
+		}
 		const next = ++this.nextGeneration;
 		this.revokedBefore.set(scopeKey, next);
 		if (scopeKey === "global" || isDesktopScopeKey(scopeKey)) {
@@ -161,6 +167,9 @@ export class RevocationRegistry {
 	 * Protected looks revoke older states and derived pages before any later staleness or graft refusal runs.
 	 */
 	recordLook(scopeKey: RevocationScopeKey, look: LookResponse | undefined): RecordedLook {
+		if (typeof scopeKey !== "string" || !validScopeForKind("desktop", scopeKey)) {
+			throw new TypeError(`Invalid desktop revocation scope key: '${scopeKey}'.`);
+		}
 		if (lookHasProtection(look)) {
 			return { scopeKey, generation: this.recordProtection(scopeKey), protected: true };
 		}

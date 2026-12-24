@@ -1119,4 +1119,106 @@ describe("withheld writes, mid-flight revocations, errors, and session resets", 
 		const fresh = await fake.observe();
 		assert.ok(fake.bridge.testing.savedState(fresh.stateId));
 	});
+
+	test("recordProtection and recordLook reject invalid scope keys", () => {
+		const registry = new RevocationRegistry();
+		for (const bad of ["", "desktop-pid:0", "desktop-pid:-1", "cdp:   ", "bogus", 42]) {
+			assert.throws(() => registry.recordProtection(bad as "global"), TypeError);
+		}
+		for (const bad of ["", "desktop-pid:0", "cdp:tab1", "bogus", 42]) {
+			assert.throws(() => registry.recordLook(bad as "global", undefined), TypeError);
+		}
+	});
+
+	test("fresh observe_ui fails closed when overlapping global or desktop revocation lands during fetchLook", async () => {
+		const pid = freshPid();
+		const otherPid = freshPid();
+		const { fake } = await setupApp({ pid });
+		const saveSpy = vi.spyOn(SavedStates.prototype, "saveDesktop");
+		onTestFinished(() => saveSpy.mockRestore());
+
+		// Valid-PID fresh observe overlapped by `"global"` revocation; clean reply must not persist.
+		const filesBeforeClean = outlineEntries();
+		saveSpy.mockClear();
+		const original = currentPlatformBackend.observe;
+		const globalRevokeOnce = vi.spyOn(currentPlatformBackend, "observe").mockImplementationOnce(async (req, opts) => {
+			const result = await original(req, opts);
+			revocation.recordProtection("global");
+			return result;
+		});
+		onTestFinished(() => globalRevokeOnce.mockRestore());
+		await assert.rejects(fake.observe(), StateRevokedError);
+		assert.equal(saveSpy.mock.calls.length, 0);
+		assert.deepEqual(outlineEntries(), filesBeforeClean);
+
+		// Valid-PID fresh observe overlapped by `"global"` revocation where in-flight look is protected:
+		// watermark must still advance beyond the external `"global"` revocation before failing closed.
+		const probeState = await fake.observe();
+		const priorProvenance = fake.bridge.testing.savedState(probeState.stateId)?.provenance;
+		assert.ok(priorProvenance);
+		let externalGen = 0;
+		const savedTree = fake.tree;
+		fake.tree = [wireNode("pwd", "AXSecureTextField", "secret-label")];
+		const globalThenProtected = vi
+			.spyOn(currentPlatformBackend, "observe")
+			.mockImplementationOnce(async (req, opts) => {
+				externalGen = revocation.recordProtection("global");
+				return await original(req, opts);
+			});
+		onTestFinished(() => globalThenProtected.mockRestore());
+		saveSpy.mockClear();
+		await assert.rejects(fake.observe(), StateRevokedError);
+		fake.tree = savedTree;
+		assert.equal(saveSpy.mock.calls.length, 0);
+		assert.equal(revocation.isAllowed(priorProvenance), false);
+		assert.equal(
+			revocation.isAllowed(revocation.desktopProvenance(desktopScopeKey({ pid }), externalGen)),
+			false,
+			"protected in-flight look must still advance the scope watermark past the external revocation",
+		);
+
+		// Invalid-PID (`"global"`) fresh observe overlapped by a `desktop-pid:<other>` revocation.
+		const invalidRoot = desktopRoot({ pid: 0, appName: "NoPid", windowRef: "ax:nopid", windowId: 777, title: "X" });
+		fake.frontmostPid = 0;
+		fake.frontmost = { appName: "NoPid", pid: 0, windowId: 777 };
+		fake.listRootsHook = async () => [invalidRoot];
+		const desktopRevokeOnce = vi.spyOn(currentPlatformBackend, "observe").mockImplementationOnce(async (req, opts) => {
+			const result = await original(req, opts);
+			revocation.recordProtection(desktopScopeKey({ pid: otherPid }));
+			return result;
+		});
+		onTestFinished(() => desktopRevokeOnce.mockRestore());
+		saveSpy.mockClear();
+		const filesBeforeInvalid = outlineEntries();
+		await assert.rejects(fake.observe(), StateRevokedError);
+		assert.equal(saveSpy.mock.calls.length, 0);
+		assert.deepEqual(outlineEntries(), filesBeforeInvalid);
+	});
+
+	test("read_text re-checks revocation after target revalidation before calling readText RPC", async () => {
+		const pid = freshPid();
+		const { fake } = await setupApp({ platform: "windows", pid });
+		fake.tree = [wireButton("b", "Save")];
+		let readTextCalls = 0;
+		fake.readTextResult = async () => {
+			readTextCalls += 1;
+			return { text: "secret", offset: 0, limit: 100, totalChars: 6, hasMore: false };
+		};
+		const observed = await fake.observe();
+		const origListRoots = fake.listRootsHook;
+		let armed = true;
+		fake.listRootsHook = async (query) => {
+			const roots = await origListRoots?.(query);
+			if (armed) {
+				armed = false;
+				revocation.recordProtection(desktopScopeKey({ pid }));
+			}
+			return roots;
+		};
+		await assert.rejects(
+			fake.call(fake.bridge.executeReadText, { stateId: observed.stateId, ref: "@e2" }),
+			StateRevokedError,
+		);
+		assert.equal(readTextCalls, 0);
+	});
 });
