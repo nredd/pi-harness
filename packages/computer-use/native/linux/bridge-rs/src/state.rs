@@ -201,6 +201,7 @@ mod tests {
             name: format!("root {n}"),
             app_name: format!("app {n}"),
             executable: None,
+            sandbox_aliases: Vec::new(),
             wm_class: None,
             class_candidates: Vec::new(),
             role: "frame".into(),

@@ -56,8 +56,9 @@ interface PlatformAppIdentity {
 	bundleId?: string;
 	/**
 	 * Linux block-only names: the X11 `WM_CLASS` instance and class, a literal `exe` link name ending in
-	 * ` (deleted)`, and an interpreter's script or module name from `/proc/<pid>/cmdline`. A match refuses
-	 * the root; these names never admit or identify one.
+	 * ` (deleted)`, an interpreter's script or module name from `/proc/<pid>/cmdline`, and Flatpak or Snap
+	 * sandbox host, cgroup, path, or single-target launcher aliases. A match refuses the root; these names
+	 * never admit or identify one.
 	 */
 	blockAliases?: string[];
 }
