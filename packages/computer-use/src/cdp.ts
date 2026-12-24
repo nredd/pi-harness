@@ -605,7 +605,7 @@ export async function cdpSnapshotForContext(contextId: string): Promise<CdpPageS
 		]);
 		const snapshotId = randomUUID();
 		const domUnverified = !domScan.complete || domScan.unmappedSensitiveInput;
-		const { targets, outline, hasProtectedNode } = cdpSnapshotOutline(
+		const { targets, outline, hasProtectedNode, axMalformed } = cdpSnapshotOutline(
 			snapshotId,
 			domUnverified ? [] : nodes,
 			domScan.backendNodeIds,
@@ -624,7 +624,7 @@ export async function cdpSnapshotForContext(contextId: string): Promise<CdpPageS
 			targets,
 			outline,
 			...(isProtected ? { protected: true as const } : {}),
-			...(domUnverified || !axComplete ? { outlineIncomplete: true as const } : {}),
+			...(domUnverified || !axComplete || axMalformed ? { outlineIncomplete: true as const } : {}),
 			diagnostics: { cdp: "connected", targetCount: targets.length },
 		};
 	} finally {
@@ -768,9 +768,7 @@ function collectSensitiveDomInputs(root: object): SensitiveDomScan {
 	return { backendNodeIds, hasSensitiveInput, unmappedSensitiveInput, complete };
 }
 
-function axNodeIsSensitive(raw: unknown, sensitiveBackendNodeIds: Set<number>): boolean {
-	if (!isPlainObject(raw)) return true;
-	const node = raw;
+function axNodeIsSensitive(node: Record<string, unknown>, sensitiveBackendNodeIds: Set<number>): boolean {
 	if (node.isPassword === true) return true;
 	const backendNodeId = positiveSafeInt(node.backendDOMNodeId);
 	if (backendNodeId !== undefined && sensitiveBackendNodeIds.has(backendNodeId)) return true;
@@ -813,22 +811,41 @@ function cdpSnapshotOutline(
 	snapshotId: string,
 	nodes: unknown[],
 	sensitiveBackendNodeIds: Set<number>,
-): { targets: CdpSnapshotTarget[]; outline: SerializedOutline; hasProtectedNode: boolean } {
+): { targets: CdpSnapshotTarget[]; outline: SerializedOutline; hasProtectedNode: boolean; axMalformed: boolean } {
 	const records = new Map<string, any>();
-	for (const raw of nodes as any[]) {
-		const nodeId = String(raw?.nodeId ?? "");
-		if (nodeId) records.set(nodeId, raw);
-	}
-	// Propagate sensitivity through all `childIds` edges before building so orphan-parent, shared,
-	// or cyclic descendants of any sensitive node are redacted in every copy.
-	const sensitiveNodeIds = new Set<string>();
-	const queue: string[] = [];
-	for (const [nodeId, raw] of records) {
-		if (axNodeIsSensitive(raw, sensitiveBackendNodeIds)) {
-			sensitiveNodeIds.add(nodeId);
-			queue.push(nodeId);
+	const protectedRawIds = new Set<string>();
+	let hasProtectedIdless = false;
+	let axMalformed = false;
+	for (const raw of nodes) {
+		if (!isPlainObject(raw) || (raw.childIds !== undefined && !Array.isArray(raw.childIds))) {
+			axMalformed = true;
+			break;
+		}
+		const nodeId = String(raw.nodeId ?? "");
+		const nodeProtected = axNodeIsSensitive(raw, sensitiveBackendNodeIds) || rawAxNodeIsProtected(raw);
+		if (nodeId) {
+			if (records.has(nodeId)) {
+				axMalformed = true;
+				break;
+			}
+			records.set(nodeId, raw);
+			if (nodeProtected) protectedRawIds.add(nodeId);
+		} else if (nodeProtected) {
+			if (Array.isArray(raw.childIds) && raw.childIds.length > 0) {
+				axMalformed = true;
+				break;
+			}
+			hasProtectedIdless = true;
 		}
 	}
+	if (axMalformed) {
+		const fallback = cdpSnapshotOutline(snapshotId, [], sensitiveBackendNodeIds);
+		return { ...fallback, hasProtectedNode: true, axMalformed: true };
+	}
+	// Propagate sensitivity through all `childIds` edges before building so orphan-parent, shared,
+	// or cyclic descendants of any sensitive or protected node are redacted in every copy.
+	const sensitiveNodeIds = new Set<string>(protectedRawIds);
+	const queue = Array.from(protectedRawIds);
 	for (let index = 0; index < queue.length; index += 1) {
 		const raw = records.get(queue[index]);
 		if (!Array.isArray(raw?.childIds)) continue;
@@ -940,12 +957,8 @@ function cdpSnapshotOutline(
 	return {
 		targets,
 		outline: serializeOutline(parsed),
-		hasProtectedNode:
-			parsed.nodes.some(isProtectedNode) ||
-			nodes.some(
-				(node) =>
-					axNodeIsSensitive(node, sensitiveBackendNodeIds) || rawAxNodeIsProtected(node as Record<string, unknown>),
-			),
+		hasProtectedNode: parsed.nodes.some(isProtectedNode) || protectedRawIds.size > 0 || hasProtectedIdless,
+		axMalformed: false,
 	};
 }
 

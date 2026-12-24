@@ -418,10 +418,12 @@ with no parallel guard:
     fires on `target.isPassword`). When any sensitive DOM/AX signal, protected node, or
     incomplete/failed DOM or AX inspection occurs (`DOM.getDocument` error, non-document root
     without `nodeType === 9`, truncated `children`/`shadowRoots`/`childNodeCount`, or a sensitive
-    DOM element lacking a positive safe integer `backendNodeId`; `Accessibility.getFullAXTree` error
-    or non-array `nodes`), the snapshot sets `protected: true` and redacts non-empty `snapshot.text`
-    to `[protected]`; when DOM inspection is incomplete or unmapped, unverified AX nodes are also
-    dropped rather than exposed in `outline` or `targets`. `read_text` on the outline root of a
+    DOM element lacking a positive safe integer `backendNodeId`; `Accessibility.getFullAXTree` error,
+    non-array `nodes`, non-plain-object AX entries/properties, duplicate `nodeId`s, non-array
+    `childIds`, or id-less sensitive nodes with `childIds`), the snapshot sets `protected: true`
+    and redacts non-empty `snapshot.text` to `[protected]`; when DOM inspection is
+    incomplete/unmapped or the AX tree is malformed (`outlineIncomplete: true`), unverified AX nodes
+    are also dropped rather than exposed in `outline` or `targets`. `read_text` on the outline root of a
     protected snapshot also redacts non-empty text to `[protected]`.
 - **Shared revocation and delivery (`src/revocation.ts`, `src/state.ts`, `src/bridge.ts`)**:
   - `RevocationRegistry.recordBrowserSnapshot` reuses `browserSnapshotHasProtection` (backed by
@@ -495,10 +497,10 @@ module:
   protection-committing branches inside `recordLook` re-check `priorProvenances` against the
   pre-increment ledger snapshot inside `store.lock` before committing so a concurrent revocation
   still throws `StateRevokedError` after durably advancing the ledger.
-- **Dead-owner lock reclamation**: a waiter reclaims `store.lock` only after exclusively
-  publishing `store.lock.recover` (temp file + `fsync` + `linkSync`, never stealing an existing
-  `store.lock.recover`), re-reading `store.lock`, and confirming a valid owner record with the same
-  `hostHash` and a dead PID (`ESRCH`). Live-PID locks are never stolen by timeout; unparseable/truncated
+- **Dead-owner lock reclamation**: a waiter first pre-checks `store.lock` read-only (valid owner,
+  same `hostHash`, dead PID via `ESRCH`) before exclusively publishing `store.lock.recover` (temp
+  file + `fsync` + `linkSync`, never stealing an existing `store.lock.recover`), then re-reads
+  `store.lock` authoritatively inside `store.lock.recover` before unlinking it. Live-PID locks are never stolen by timeout; unparseable/truncated
   locks, foreign-host locks, symlinks, and a stuck `store.lock.recover` are never stolen.
   Acquisition times out after 5 seconds and fails closed.
 - **Newest-only restore and pre-graft handling**: `loadStoredOutlineWithProvenance` inspects only

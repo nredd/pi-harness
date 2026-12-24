@@ -42,6 +42,8 @@ const fsFaults = vi.hoisted(() => ({
 	openNonExistThrowOnce: false,
 	openDirThrowOnce: false,
 	linkNonExistThrowOnce: false,
+	recoverLinkCalls: 0,
+	swapLockToLiveOnRecoverLink: false,
 	seedLedgerOnFirstLock: "",
 	swapLockOnNextRename: "",
 }));
@@ -136,6 +138,17 @@ vi.mock("node:fs", async (importOriginal) => {
 				const ledgerPath = path.join(path.dirname(String(args[1])), "revocation-ledger.json");
 				actual.writeFileSync(ledgerPath, content, { mode: 0o600 });
 			}
+			if (String(args[1]).endsWith("store.lock.recover")) {
+				fsFaults.recoverLinkCalls += 1;
+				if (fsFaults.swapLockToLiveOnRecoverLink) {
+					fsFaults.swapLockToLiveOnRecoverLink = false;
+					actual.writeFileSync(
+						path.join(path.dirname(String(args[1])), "store.lock"),
+						JSON.stringify({ pid: process.pid, hostHash: HOST_HASH, token: "swapped-live", createdAt: 1 }),
+						{ mode: 0o600 },
+					);
+				}
+			}
 			if (fsFaults.linkNonExistThrowOnce && String(args[1]).endsWith("store.lock")) {
 				fsFaults.linkNonExistThrowOnce = false;
 				throw Object.assign(new Error("EPERM link simulated"), { code: "EPERM" });
@@ -176,6 +189,8 @@ function resetFsFaults(): void {
 	fsFaults.openNonExistThrowOnce = false;
 	fsFaults.openDirThrowOnce = false;
 	fsFaults.linkNonExistThrowOnce = false;
+	fsFaults.recoverLinkCalls = 0;
+	fsFaults.swapLockToLiveOnRecoverLink = false;
 	fsFaults.seedLedgerOnFirstLock = "";
 	fsFaults.swapLockOnNextRename = "";
 }
@@ -1612,10 +1627,21 @@ describe("durable revocation ledger and shared-store locking (#1922)", () => {
 			{ mode: 0o600 },
 		);
 		fs.utimesSync(sharedStoreLockPath(), staleDate, staleDate);
+		fsFaults.recoverLinkCalls = 0;
 		withTimeoutClock(() => {
 			assert.equal(saveStoredOutline("S-stuck", makeOutline("l"), stuckProv), false);
 		});
+		assert.equal(fsFaults.recoverLinkCalls, 0);
 		assert.equal(fs.existsSync(sharedStoreLockPath()), true);
+		assert.equal(fs.existsSync(path.join(storeRootDir(), "store.lock.recover")), false);
+		// If store.lock flips from dead to live right as store.lock.recover is linked, the re-read leaves it intact.
+		fs.writeFileSync(sharedStoreLockPath(), deadOwner, { mode: 0o600 });
+		fsFaults.swapLockToLiveOnRecoverLink = true;
+		withTimeoutClock(() => {
+			assert.equal(saveStoredOutline("S-stuck", makeOutline("l-swap"), stuckProv), false);
+		});
+		assert.equal(fs.existsSync(sharedStoreLockPath()), true);
+		assert.equal(JSON.parse(fs.readFileSync(sharedStoreLockPath(), "utf8")).token, "swapped-live");
 		fs.writeFileSync(sharedStoreLockPath(), deadOwner, { mode: 0o600 });
 		fs.writeFileSync(path.join(storeRootDir(), "store.lock.recover"), deadOwner, { mode: 0o600 });
 		withTimeoutClock(() => {

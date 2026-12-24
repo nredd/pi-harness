@@ -1069,12 +1069,10 @@ describe("snapshots", () => {
 			ax("b", "checkbox", "Loop", { parentId: "a", backendDOMNodeId: 2, childIds: ["a", "b", "ghost"] }),
 			{ role: { value: "radio" }, name: { value: "Anonymous" }, backendDOMNodeId: 3 },
 			ax("c", "slider", "Orphan", { parentId: "missing", backendDOMNodeId: 4 }),
-			null,
 		]);
 		const snapshot = await cdpSnapshotForContext("browser:fake");
 		assert(snapshot);
 		assert.deepEqual(snapshot.targets.map((target) => target.name).sort(), ["Anonymous", "First", "Loop", "Orphan"]);
-		assert.equal(snapshot.protected, true, "non-object AX entry fails closed as protected");
 		assert.match(JSON.stringify(snapshot.outline), /Browser page/, "several roots are wrapped in a synthetic document");
 	});
 
@@ -1392,15 +1390,58 @@ describe("snapshots", () => {
 		assert.equal(badPropItemSnap?.protected, true);
 		assert.equal(badPropItemSnap?.text, "[protected]");
 
-		// Duplicate nodeIds and id-less orphan entries are inspected on `nodes`, not overwritten `records`.
+		// Malformed AX trees (non-object entries, duplicate nodeIds, non-array childIds, or id-less
+		// sensitive nodes with childIds) drop the unverified outline so descendants cannot leak.
+		script(fake, "Non-object AX body", [ax("1", "RootWebArea", "Clean", { childIds: [] }), null]);
+		const nullAxSnap = await cdpSnapshotForContext("browser:fake");
+		assert.equal(nullAxSnap?.protected, true);
+		assert.equal(nullAxSnap?.outlineIncomplete, true);
+		assert.deepEqual(nullAxSnap?.targets, []);
+		assert.equal(nullAxSnap?.text, "[protected]");
+
 		script(fake, "Duplicate id body", [
 			ax("1", "RootWebArea", "Clean", { childIds: ["2"] }),
-			ax("2", "unknown", "Hidden"),
-			ax("2", "button", "Decoy"),
+			ax("2", "combobox", "Password", { isPassword: true, childIds: ["3"] }),
+			ax("2", "combobox", "Decoy", { childIds: ["3"] }),
+			ax("3", "button", "s3cr3t-otp", { backendDOMNodeId: 99 }),
 		]);
 		const dupSnap = await cdpSnapshotForContext("browser:fake");
 		assert.equal(dupSnap?.protected, true);
+		assert.equal(dupSnap?.outlineIncomplete, true);
+		assert.deepEqual(dupSnap?.targets, []);
 		assert.equal(dupSnap?.text, "[protected]");
+		assert.equal(JSON.stringify(dupSnap?.outline).includes("s3cr3t-otp"), false);
+
+		script(fake, "Id-less sensitive childIds body", [
+			ax("1", "RootWebArea", "Clean", { childIds: ["3"] }),
+			{ isPassword: true, role: { value: "combobox" }, name: { value: "Hidden" }, childIds: ["3"] },
+			ax("3", "button", "s3cr3t-idless", { backendDOMNodeId: 99 }),
+		]);
+		const idlessChildSnap = await cdpSnapshotForContext("browser:fake");
+		assert.equal(idlessChildSnap?.protected, true);
+		assert.equal(idlessChildSnap?.outlineIncomplete, true);
+		assert.deepEqual(idlessChildSnap?.targets, []);
+		assert.equal(JSON.stringify(idlessChildSnap?.outline).includes("s3cr3t-idless"), false);
+
+		script(fake, "Bad childIds body", [
+			ax("1", "RootWebArea", "Clean", { childIds: "bad" }),
+			ax("2", "button", "s3cr3t-bad-children", { backendDOMNodeId: 99 }),
+		]);
+		const badChildIdsSnap = await cdpSnapshotForContext("browser:fake");
+		assert.equal(badChildIdsSnap?.protected, true);
+		assert.equal(badChildIdsSnap?.outlineIncomplete, true);
+		assert.deepEqual(badChildIdsSnap?.targets, []);
+		assert.equal(JSON.stringify(badChildIdsSnap?.outline).includes("s3cr3t-bad-children"), false);
+
+		script(fake, "Unknown parent body", [
+			ax("1", "RootWebArea", "Clean", { childIds: ["2"] }),
+			ax("2", "unknown", "Custom", { parentId: "1", childIds: ["3"] }),
+			ax("3", "StaticText", "s3cr3t-custom-child", { parentId: "2" }),
+		]);
+		const unknownParentSnap = await cdpSnapshotForContext("browser:fake");
+		assert.equal(unknownParentSnap?.protected, true);
+		assert.equal(unknownParentSnap?.outlineIncomplete, undefined);
+		assert.equal(JSON.stringify(unknownParentSnap?.outline).includes("s3cr3t-custom-child"), false);
 
 		script(fake, "Id-less orphan body", [
 			ax("1", "RootWebArea", "Clean", { childIds: [] }),

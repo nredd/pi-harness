@@ -2168,7 +2168,7 @@ async function performReadText(
 			"read_text requires ref for desktop contexts. Call observe_ui/inspect_ui and use a text-bearing outline ref.",
 		);
 	const node = outlineNodeByRef(ref);
-	if (isProtectedNode(node)) {
+	if (!isConfirmedReadable(node)) {
 		throw new ComputerUseError("secure_text_unreadable", `Cannot read text from protected element '${ref}'.`);
 	}
 	const state = operationState();

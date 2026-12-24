@@ -939,7 +939,12 @@ mod native {
         // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
         let ctrl_type = unsafe { element.CurrentControlType() }
             .map_err(|e| format!("CurrentControlType: {e}"))?;
-        if super::control_type_to_role(ctrl_type.0 as u32) == "unknown" {
+        let is_unknown_role = u32::try_from(ctrl_type.0)
+            .ok()
+            .map(super::control_type_to_role)
+            .unwrap_or("unknown")
+            == "unknown";
+        if is_unknown_role {
             return Err("Secure text is unreadable".to_owned());
         }
         // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
@@ -1235,9 +1240,18 @@ mod native {
                 ));
             }
             // SAFETY: element is a live owned COM interface on this initialized thread.
-            let password = unsafe { element.CurrentIsPassword() }
-                .map_err(|error| before_delivery(format!("CurrentIsPassword: {error}")))?
-                .as_bool();
+            let ctrl_type = unsafe { element.CurrentControlType() }
+                .map_err(|error| before_delivery(format!("CurrentControlType: {error}")))?;
+            let is_unknown_role = u32::try_from(ctrl_type.0)
+                .ok()
+                .map(super::control_type_to_role)
+                .unwrap_or("unknown")
+                == "unknown";
+            // SAFETY: element is a live owned COM interface on this initialized thread.
+            let password = is_unknown_role
+                || unsafe { element.CurrentIsPassword() }
+                    .map_err(|error| before_delivery(format!("CurrentIsPassword: {error}")))?
+                    .as_bool();
             crate::window::ensure_instance(hwnd, instance, Ok(()))?;
             let value = BSTR::from(text);
             // SAFETY: pattern is owned and value remains live throughout SetValue.

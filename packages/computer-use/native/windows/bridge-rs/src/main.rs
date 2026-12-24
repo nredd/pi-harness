@@ -819,7 +819,7 @@ fn outline_from_elements(
         let parent_runtime_id = parse_runtime_id(raw, "parentRuntimeId", true)?;
         let is_secure = raw.get("isPassword").and_then(Value::as_bool).unwrap_or(true)
             || role.trim().is_empty()
-            || role.eq_ignore_ascii_case("unknown");
+            || role.trim().eq_ignore_ascii_case("unknown");
         let displayed_value = if is_secure {
             ""
         } else {
@@ -1578,6 +1578,17 @@ fn resolved_executable(
     Ok((executable, points))
 }
 
+fn read_text_error_from_uia(message: String) -> ProtocolError {
+    if message == "Secure text is unreadable" {
+        ProtocolError::new(
+            "Refers to a secure text field; refusing to read its value",
+            ErrorCode::SecureTextUnreadable,
+        )
+    } else {
+        stale_ref_from_uia(message)
+    }
+}
+
 fn stale_ref_from_uia(message: String) -> ProtocolError {
     if message == window::STALE_INSTANCE {
         window::unverified_instance(true)
@@ -1865,7 +1876,7 @@ fn handle_read_text_with<Root>(
         acquire_root,
         |root| read_in_root(root, &element),
     )
-    .map_err(|error| owned_walk_error(error, "Read", stale_ref_from_uia))?;
+    .map_err(|error| owned_walk_error(error, "Read", read_text_error_from_uia))?;
     let characters = text.chars().collect::<Vec<_>>();
     let end = offset.saturating_add(limit).min(characters.len());
     let slice = if offset >= characters.len() {
@@ -2627,6 +2638,15 @@ mod tests {
         });
         assert_eq!(result.unwrap_err().code, ErrorCode::CoordinateBlocked);
         assert_eq!(reads, 0);
+    }
+
+    #[test]
+    fn read_maps_live_secure_refusal_to_secure_text_unreadable() {
+        let (result, reads) = scripted_read(&[Some(7), Some(7), Some(7)], Ok(()), || {
+            Err("Secure text is unreadable".to_owned())
+        });
+        assert_eq!(result.unwrap_err().code, ErrorCode::SecureTextUnreadable);
+        assert_eq!(reads, 1);
     }
 
     #[test]

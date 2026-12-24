@@ -649,16 +649,22 @@ function releaseOwnedLock(filePath: string, token: string): void {
 	}
 }
 
+function isDeadSameHostLock(lockPath: string): boolean {
+	const raw = readRegularFileUtf8(lockPath);
+	if (raw.status !== "ok") return false;
+	const owner = parseLockOwner(raw.text);
+	return Boolean(owner && owner.hostHash === HOST_HASH && !isProcessAlive(owner.pid));
+}
+
 function tryReclaimDeadLock(rootDir: string, lockPath: string, ownerPayload: string, token: string): void {
+	// Pre-check read-only before creating `store.lock.recover` so contention on a live/foreign/corrupt
+	// lock never spawns recovery files or fsync storms (and `SIGKILL` cannot strand `store.lock.recover`).
+	if (!isDeadSameHostLock(lockPath)) return;
 	const recoverPath = recoverLockPath(rootDir);
 	// Never steal an existing `store.lock.recover`: uncoordinated path unlinking breaks mutual exclusion.
 	if (!tryCreateOwnerLockFile(rootDir, recoverPath, ownerPayload)) return;
 	try {
-		const raw = readRegularFileUtf8(lockPath);
-		if (raw.status !== "ok") return;
-		const owner = parseLockOwner(raw.text);
-		if (!owner || owner.hostHash !== HOST_HASH || isProcessAlive(owner.pid)) return;
-		removeQuietly(lockPath);
+		if (isDeadSameHostLock(lockPath)) removeQuietly(lockPath);
 	} finally {
 		releaseOwnedLock(recoverPath, token);
 	}
