@@ -128,6 +128,8 @@ async function openScene({ before = [], after = [], settings = {} }: SceneOption
 			"Agent",
 			"gated",
 			"counted",
+			"bare",
+			"blank",
 		],
 		settings: { terminal: { showImages: false }, ...settings },
 		extensionFactories: [
@@ -900,4 +902,89 @@ it.each([
 	await scene.expandMain(true);
 	await scene.host.settle();
 	expect(text(scene.main())).toContain(shown);
+});
+
+/** A tool that answers `output`, drawn by compact-tools or by a renderer that draws nothing. */
+function answering(name: "bare" | "blank", output: string) {
+	return (pi: ExtensionAPI) => {
+		pi.registerTool({
+			name,
+			label: name,
+			description: name,
+			parameters: Type.Object({}),
+			execute: async () => ({ content: [{ type: "text", text: output }], details: {} }),
+			...(name === "blank" && { renderResult: () => new Text("", 0, 0) }),
+		});
+	};
+}
+
+type View = { render(width: number): readonly string[]; handleMouse?: Transcript["handleMouse"] };
+
+/** Click the first line of `view` that `matches`, after the `skip` earlier ones. */
+function click(view: View, matches: RegExp, skip = 0): void {
+	const lines = view.render(WIDTH).map((line) => stripTerminalSequences(line));
+	const y = lines.flatMap((line, row) => (matches.test(line) ? [row] : []))[skip];
+	expect(y, `a line matching ${matches}`).toBeDefined();
+	const at = { type: "click", button: "left", x: 4, y, screenX: 4, screenY: y, width: WIDTH, height: lines.length };
+	view.handleMouse?.(at as Parameters<Transcript["handleMouse"]>[0]);
+}
+
+/** A run of two calls of `name`, open by a click in the main chat and in a painter, bodies closed. */
+async function openedRun(name: "bare" | "blank", output: string) {
+	const scene = await openScene({ after: [answering(name, output)] });
+	const live = scene.open();
+	await scene.run("go", calls(fauxToolCall(name, {}), fauxToolCall(name, {})), turnDone());
+	const replayed = scene.open();
+	scene.main();
+	const chat = chatOf(scene.host) as View;
+	const views = { main: chat, live, replayed };
+	for (const view of Object.values(views)) click(view, new RegExp(name));
+	await scene.host.settle();
+	return { scene, ...views };
+}
+
+const NUMBERED = Array.from({ length: 2000 }, (_, line) => `line ${String(line).padStart(4, "0")} ..........`);
+
+/** Known difference: a painter cuts a body opened by clicking, which the main chat draws in full. */
+it.each(["bare", "blank"] as const)("cuts the clicked-open body of a %s result", async (name) => {
+	const { scene, live, replayed } = await openedRun(name, NUMBERED.join("\n"));
+	// Closed, the previews and their counts are those of the whole result.
+	for (const painter of [live, replayed]) expect(rows(painter)).toEqual(scene.main());
+	const chat = chatOf(scene.host) as View;
+	for (const view of [chat, live, replayed]) click(view, /▸/);
+	await scene.host.settle();
+	expect(text(scene.main())).toContain("line 1999");
+	for (const painter of [live, replayed]) {
+		expect(text(rows(painter))).toContain("line 0100");
+		expect(text(rows(painter))).not.toContain("line 1999");
+		expect(text(rows(painter))).toContain("... (truncated, ");
+	}
+});
+
+/** Known difference: the same cut, where an expanded renderer leaves the result to be drawn as text. */
+it("cuts the expanded row of a result whose renderer draws nothing", async () => {
+	const scene = await openScene({ after: [answering("blank", NUMBERED.join("\n"))] });
+	await scene.run("go", calls(fauxToolCall("blank", {})), turnDone());
+	const [main, painted] = await expandedPair(scene);
+	expect(text(main)).toContain("line 1999");
+	expect(text(painted)).not.toContain("line 1999");
+	expect(text(painted)).toContain("... (truncated, ");
+});
+
+/** Known difference: the truncation note takes a preview line when the cap falls within the first three. */
+it("shows the truncation note in a closed preview whose first lines pass the cap", async () => {
+	const long = `first ${"y".repeat(17_000)}`;
+	const { scene, live, replayed } = await openedRun("bare", [long, "second", "third", "fourth", "fifth"].join("\n"));
+	expect(text(scene.main())).toContain("second");
+	for (const painter of [live, replayed]) {
+		expect(text(rows(painter))).not.toContain("second");
+		expect(text(rows(painter))).toContain("... (truncated, ");
+	}
+});
+
+it("keeps the closed preview of the main chat when the cap falls in its fourth line", async () => {
+	const lines = Array.from({ length: 6 }, (_, line) => `line ${line} ${"y".repeat(5_000)}`);
+	const { scene, live, replayed } = await openedRun("bare", lines.join("\n"));
+	expect(text(scene.main())).toContain("line 3");
+	for (const painter of [live, replayed]) expect(rows(painter)).toEqual(scene.main());
 });

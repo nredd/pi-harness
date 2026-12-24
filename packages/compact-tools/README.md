@@ -64,7 +64,7 @@ Built-in one-line English summarizers cover stock tools (`read`, `write`, `edit`
 - Settings (`outputPad`, `hideThinkingBlock`, `terminal.imageWidthCells`, `markdown.codeBlockIndent`) come from `host.getSettings()`. Theme comes from Pi
 - Tool, message and entry renderers come from the drawn session. A tool's missing renderers are filled from the built-in of the same name, and the compact-tools layer is taken off, so without a grouping answer that session's compact-tools changes nothing
 - On `pi.events` the painter emits `pi-harness:transcript-rows:v1:query`; the first complete `TranscriptRows` answer groups its rows. compact-tools answers it with its grouped rows
-- An expanded tool result is cut to 16,000 characters before its renderer sees it
+- An expanded tool result is cut to 16,000 characters before its renderer sees it. So is the text of a body opened by clicking, and of a result whose renderer draws nothing
 - A failure never reaches the caller. If a tool row throws while grouping is on, grouping is dropped, the rows are rebuilt as Pi's and one error line says so. Any other row that throws shows its literal text until that text changes
 
 Known differences from the main transcript:
@@ -76,6 +76,7 @@ Known differences from the main transcript:
 - The drawn session's own nested `Agent` rows are not grouped with the calls around them
 - A tool renderer resolver that loads before compact-tools and answers by itself replaces compact rows in the main transcript only. An expanded lone row here draws with its renderers, under the compact one
 - A card from an entry renderer that does not declare itself, as described near the top of this page, splits a run here and not in the main transcript
+- The main transcript draws in full a body opened by clicking, and a result whose renderer draws nothing, which the cap above cuts here. Where the cap falls within the first three lines of a result, its closed preview also shows the truncation note in place of the next line
 - Output that Pi draws itself, such as a `!` command, and a diff that a renderer draws from `details` are not capped. Nor is a result whose renderer throws, which Pi then draws in full, or that of a tool the session no longer knows
 - A transcript opened after a compaction puts the summary first, as the main one does after `/reload`
 - A shell command you run in that session, and the branch summary left by moving in its tree, appear when the transcript is next rebuilt: Pi sends no session event for them
