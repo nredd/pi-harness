@@ -221,6 +221,19 @@ has still not been delivered (the result was read some other way), the wake proc
 notice or a `get_subagent_result` call ends the wait, the same rule `/goal` holds its nudge on. Only agents
 whose start this session saw are waited for.
 
+**Footer pill.** While an assignment is open, a root TUI session shows a filled pill in the footer. The words
+carry the state without color; the first match wins:
+
+| State | Pill | Theme color |
+|---|---|---|
+| no assignment, stopped or complete | none | |
+| suspended (stalled or not) | `◇ orchestrator: paused` | `muted` |
+| stalled | `◆ orchestrator: stalled` | `warning` |
+| last reconciliation `owner_wait` | `◆ orchestrator: needs you` | `warning` |
+| otherwise | `◆ orchestrator` | `accent` |
+
+Children, print, JSON and RPC sessions publish nothing. A theme switch recolors the pill at its next change.
+
 **Reload.** A `/reload` that discards an assignment (other than a stopped one) while agents this session
 started are still running prints one warning, `orchestrator watchdog disarmed by reload; agents still
 running: N. Start a new /orchestrator to re-arm it`. The agents keep running and their completion notices
