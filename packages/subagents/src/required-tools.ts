@@ -18,7 +18,8 @@ import { assertValidRequiredTools } from "./required-tools-input.ts";
 import type { AgentConfig } from "./types.ts";
 
 const NESTED_DELEGATION_TOOL_NAMES = ["Agent", "get_subagent_result", "steer_subagent", "stop_subagent"] as const;
-const BLOCKED_WORKFLOW_TOOL_NAMES: ReadonlySet<string> = new Set(["Workflow", "workflow"]);
+/** Other extensions' workflow tools, refused inside a subagent: their results go to the top-level session. */
+export const BLOCKED_WORKFLOW_TOOL_NAMES: ReadonlySet<string> = new Set(["Workflow", "workflow"]);
 const EXCLUDED_ORCHESTRATION_TOOL_NAMES: ReadonlySet<string> = new Set([...NESTED_DELEGATION_TOOL_NAMES, LIST_AGENTS]);
 
 const LATE_REGISTRATION_HINT = "Extension tools must be registered by the end of session_start.";

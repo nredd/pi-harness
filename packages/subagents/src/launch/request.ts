@@ -67,7 +67,7 @@ export type DeliveryMode =
 	| { mode: "detached" };
 
 export type ActivityBinding =
-	| { kind: "tracked"; surface: "session"; turnCap: number | undefined; onStreamUpdate?: () => void }
+	| { kind: "tracked"; turnCap: number | undefined; onStreamUpdate?: () => void }
 	| { kind: "untracked"; reason: "nested-reports-through-parent" };
 
 export type TranscriptBinding =

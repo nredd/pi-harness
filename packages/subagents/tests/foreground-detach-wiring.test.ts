@@ -37,7 +37,6 @@ vi.mock("../src/ui/fleet-list.ts", () => ({
 			fleet = this as any;
 		}
 		setUICtx = vi.fn();
-		setWorkflowSource = vi.fn();
 		setParkedSource = vi.fn();
 		setScheduledSource = vi.fn();
 		setSteps = vi.fn();

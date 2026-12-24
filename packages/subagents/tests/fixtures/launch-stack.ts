@@ -291,46 +291,33 @@ export const heldTool = { turn: 3, tool: "inspect_fixture" };
 
 type LaunchStack = Awaited<ReturnType<typeof bootLaunchStack>>;
 
-/** The launch a lane's warm-up drives; `kind` names it in a hook failure. */
-export interface WarmLaunch {
-	kind: string;
-	/** Starts the attempt against a fresh stack; settles once the tool has answered. */
-	start(stack: LaunchStack): Promise<{
-		isError?: boolean;
-		content?: { type: string; text?: string }[];
-	}>;
-}
-
-/** A background `Agent` call, the warm-up unless the lane says otherwise. */
-const agentLaunch: WarmLaunch = { kind: "Agent", start: (stack) => stack.agent({ run_in_background: true }) };
-
 /** Under Vitest's default 10 s `hookTimeout`, so a stuck phase names itself instead of the bare hook timeout. */
 const WARM_UP_DEADLINE_MS = 9_000;
 
 /**
- * Drive one launch to the runner, let it settle and shut its stack down, for a lane's `beforeAll`.
+ * Drive one background `Agent` launch to the runner, let it settle and shut its stack down, for a lane's `beforeAll`.
  *
  * The first launch in a test process runs the host path cold (`char:10` ran 125-175 ms cold vs
  * 20-30 ms warm). Paying that here keeps it out of every case's 5 s timeout. The original 5 s
  * timeouts in #1245 (including `char:15`) were NOT reproduced under load, so this is a mitigation
  * of the measured cold cost, not a verified fix for them.
  *
- * @param launch What to warm; failures read `warm-up <kind>: <phase>`.
+ * Failures read `warm-up Agent: <phase>`.
  */
-export async function warmLaunchStack({ kind, start }: WarmLaunch = agentLaunch) {
+export async function warmLaunchStack() {
 	const cleanups: (() => Promise<void>)[] = [];
 	const failed = (what: string, error: unknown) =>
-		new Error(`warm-up ${kind}: ${what}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+		new Error(`warm-up Agent: ${what}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 	let stuck = "";
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const expired = new Error();
 	const deadline = new Promise<never>((_resolve, reject) => {
 		timer = setTimeout(() => {
-			expired.message = `warm-up ${kind}: ${stuck}`;
+			expired.message = `warm-up Agent: ${stuck}`;
 			reject(expired);
 		}, WARM_UP_DEADLINE_MS);
 	});
-	/** Bound one phase by the shared deadline; a failure names the launch kind and the phase. */
+	/** Bound one phase by the shared deadline; a failure names the phase. */
 	async function phase<T>(name: string, ifStuck: string, work: Promise<T>): Promise<T> {
 		stuck = `${ifStuck} (${name})`;
 		try {
@@ -346,10 +333,10 @@ export async function warmLaunchStack({ kind, start }: WarmLaunch = agentLaunch)
 			bootLaunchStack({}, (cleanup) => cleanups.push(cleanup)),
 		);
 		const gate = stack.holdAt(heldTool);
-		const result = await phase("launching", "launch never answered", start(stack));
+		const result = await phase("launching", "launch never answered", stack.agent({ run_in_background: true }));
 		if (result.isError) {
-			const text = result.content?.map((part) => part.text ?? "").join("\n");
-			throw new Error(`warm-up ${kind}: launch answered with error: ${text}`);
+			const text = result.content?.map((part: { text?: string }) => part.text ?? "").join("\n");
+			throw new Error(`warm-up Agent: launch answered with error: ${text}`);
 		}
 		await phase("waiting for held runner", "runner never reached", expectHeld(gate));
 		gate.release();

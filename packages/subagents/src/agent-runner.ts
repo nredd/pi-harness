@@ -80,6 +80,7 @@ import {
 import { type PlanGate, type PlanToolPolicy, planGateReason } from "./plan-mode-children.ts";
 import { buildAgentPrompt, type PromptExtras } from "./prompts.ts";
 import {
+	BLOCKED_WORKFLOW_TOOL_NAMES,
 	registerSessionPlanScope,
 	registerSessionToolScope,
 	validateResumeTools,
@@ -115,12 +116,6 @@ export const SUBAGENT_TOOL_NAMES = {
 	STOP: "stop_subagent",
 	LIST: LIST_AGENTS,
 } as const;
-
-/**
- * Other extensions' workflow tools, which must fail inside a subagent with an
- * explanation: their results are delivered to the top-level session.
- */
-const BLOCKED_IN_SUBAGENT: ReadonlySet<string> = new Set(["Workflow", "workflow"]);
 
 /** Names of tools registered by this extension that subagents must NOT inherit. */
 const EXCLUDED_TOOL_NAMES: string[] = Object.values(SUBAGENT_TOOL_NAMES);
@@ -335,10 +330,8 @@ export function installExtensionToolScope(
 		/**
 		 * Injected `customTools` to keep active regardless of the built-in list.
 		 *
-		 * Two kinds arrive here and they are blocked for different reasons: opt-in
-		 * nested-delegation tools share EXCLUDED_TOOL_NAMES' names, and
-		 * StructuredOutput is simply not a built-in, so neither survives a `keep`
-		 * seeded from `toolNames`.
+		 * The opt-in nested-delegation tools: they share EXCLUDED_TOOL_NAMES' names,
+		 * so none survives a `keep` seeded from `toolNames`.
 		 */
 		readmitToolNames: Set<string>;
 		/** Receives the scope check the child's execution boundary applies. */
@@ -1392,7 +1385,7 @@ async function runClaimedAgent(
 	const childCallGate: ChildCallGate = {};
 	const selection = childSelection(options.modelSelection.model);
 	const childMonitors = createChildMonitorTracker();
-	const boundaryDecide = childBoundaryDecision(childCallGate, effectiveCwd, BLOCKED_IN_SUBAGENT);
+	const boundaryDecide = childBoundaryDecision(childCallGate, effectiveCwd, BLOCKED_WORKFLOW_TOOL_NAMES);
 	const extensionsOverride = (base: LoadExtensionsResult): LoadExtensionsResult => {
 		selection.registrations(base.runtime);
 		return applyChildBoundary(filterExtensions ? filterExtensions(base) : base, {
@@ -1562,13 +1555,12 @@ async function runClaimedAgent(
 				})
 			: []),
 	];
-	const nestedToolNames = new Set(nestedTools.map((tool) => tool.name));
 
 	// A foreign `workflow` tool loads in the child and is refused by the scope hook.
 	const workflowError = agentAvailable ? NESTED_WORKFLOW_ERROR : NESTED_WORKFLOW_NO_AGENT_ERROR;
 	// Re-admitted together at every gate below. `disallowed_tools` is applied HERE:
 	// a nested delegation tool is an opt-in the agent's own frontmatter can take back.
-	const readmitToolNames = new Set([...nestedToolNames].filter((name) => !disallowedSet?.has(name)));
+	const readmitToolNames = new Set(nestedTools.map((tool) => tool.name).filter((name) => !disallowedSet?.has(name)));
 
 	// ─── Tool scoping ───────────────────────────────────────────────────────
 	//
@@ -1608,14 +1600,12 @@ async function runClaimedAgent(
 		// tools (whose names would otherwise be dropped as EXCLUDED_TOOL_NAMES).
 		sessionTools = [
 			...toolNames.filter((t) => !EXCLUDED_TOOL_NAMES.includes(t) && !disallowedSet?.has(t)),
-			...[...nestedToolNames].filter((t) => !disallowedSet?.has(t)),
+			...readmitToolNames,
 		];
 	} else {
 		// Deny the orchestration tools EXCEPT the nested ones this agent opted into —
 		// those are injected as customTools and must survive the registry gate.
-		const denyTools = new Set<string>(
-			EXCLUDED_TOOL_NAMES.filter((t) => !nestedToolNames.has(t) && !readmitToolNames.has(t)),
-		);
+		const denyTools = new Set<string>(EXCLUDED_TOOL_NAMES.filter((t) => !readmitToolNames.has(t)));
 		// Keep only the built-ins the agent asked for — deny the rest.
 		for (const name of [...BUILTIN_TOOL_NAMES, ...ownedBuiltinNames]) {
 			if (!builtinToolNameSet.has(name)) denyTools.add(name);
@@ -1675,7 +1665,7 @@ async function runClaimedAgent(
 		model: childModel,
 		tools: sessionTools,
 		// SDK tools carry stock's `<sdk:name>` provenance; guarded like every other tool.
-		customTools: [...nestedTools].map((tool) =>
+		customTools: nestedTools.map((tool) =>
 			guardDefinition(tool, () => ({ path: `<sdk:${tool.name}>`, source: "sdk" }), boundaryDecide),
 		),
 		resourceLoader: loader,

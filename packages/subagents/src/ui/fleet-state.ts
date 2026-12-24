@@ -124,7 +124,7 @@ export function fleetAlert(value: unknown): FleetAlert | undefined {
 }
 
 /**
- * At most N detailed alerts plus four exact overflow counters in RAM. Each transition
+ * At most N detailed alerts plus two exact overflow counters in RAM. Each transition
  * checkpoints bounded state. For an overflow id, scan the active branch backwards for
  * its last transition (O(journal length) time, O(1) extra space). The host already owns
  * that journal; no extra id/ack set, file, or global registry is retained here.
