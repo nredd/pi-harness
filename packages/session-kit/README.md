@@ -353,8 +353,8 @@ Attribution uses child names, `subagents:record`, Agent dispatch/result IDs and 
 across relocated/symlinked roots. The recorded type takes precedence over the child name, then
 the requested dispatch type. If a recorded path is absent, same-name copies must agree in
 session ID and JSONL content. Divergent backups or missing parent joins produce `unmatched-session`
-diagnostics and `complete: false`. Workflow grouping requires persisted native `subagents:workflow`
-progress with record IDs, so most history shows workflow `unknown`. Missing types stay `unknown`;
+diagnostics and `complete: false`. Workflow grouping needs the `subagents:workflow` progress
+that only sessions from before #1997 have, the rest shows workflow `unknown`. Missing types stay `unknown`;
 missing/deleted children add to `missingSessions`/`unmatchedSessions`, never invented usage.
 
 Review labels are INFERRED, not compliance evidence: `review-standards`, `review-spec`,

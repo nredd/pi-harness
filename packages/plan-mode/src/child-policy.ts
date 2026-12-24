@@ -33,8 +33,11 @@ export const PLAN_MODE_STATE_VERSION = 1;
  */
 export const PLAN_MODE_GATE_QUERY = "pi-plan-mode:gate-query";
 
-/** `@nredd/pi-subagents` tools that start or resume a child; refused in Plan without a gate. */
-export const SUBAGENT_SPAWN_TOOLS: ReadonlySet<string> = new Set(["Agent", "steer_subagent"]);
+/**
+ * `@nredd/pi-subagents` tools that start or resume a child; refused in Plan without a gate.
+ * Only older builds have `SubagentWorkflow`. Some of them answer no gate, so it stays listed.
+ */
+export const SUBAGENT_SPAWN_TOOLS: ReadonlySet<string> = new Set(["Agent", "SubagentWorkflow", "steer_subagent"]);
 
 /** Tools Plan mode never runs while planning, in the planner or in a child it started. */
 export const BLOCKED_MUTATING_TOOLS: ReadonlySet<string> = new Set(["edit", "write", "update_steps"]);

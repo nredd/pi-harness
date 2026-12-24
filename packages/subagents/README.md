@@ -851,7 +851,7 @@ Instead of hard-aborting at the turn limit, agents get a graceful shutdown:
 1. At `max_turns` — steering message: *"Wrap up immediately — provide your final answer now."*
 2. Up to 5 grace turns to finish cleanly
 3. Hard abort only after the grace period
-4. A run that fired the limit and did not end on a finished answer (text, no pending tool call) settles as incomplete: `aborted: true` with the failure "The agent reached its turn limit without a complete report." There is no extra tool-free report turn (removed for the stock child runtime, #1715). A provider error on the last turn is kept as the failure, and a captured structured payload counts as a complete report.
+4. A run that fired the limit and did not end on a finished answer (text, no pending tool call) settles as incomplete: `aborted: true` with the failure "The agent reached its turn limit without a complete report." There is no extra tool-free report turn (removed for the stock child runtime, #1715). A provider error on the last turn is kept as the failure.
 
 A resumed agent gets a fresh budget: `max_turns` is counted from the resume prompt, capped by the lower of the agent definition and the resume call (or original invocation if the call omits it), with the project default as a fallback. The same settlement applies on resume: no report turn is sent.
 
