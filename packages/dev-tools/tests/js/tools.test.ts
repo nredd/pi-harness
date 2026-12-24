@@ -603,6 +603,22 @@ describe("js_test with a config that is not next to package.json", () => {
 		expect(existsSync(join(p.dir, "tests", "__snapshots__"))).toBe(false);
 	}, 60_000);
 
+	it("keeps the report in the sandbox when the config sets `json` reporter options", async () => {
+		const p = project(
+			"real",
+			{},
+			{
+				"tests/vitest.config.mjs": `export default { test: { reporters: [["json", { outputFile: "reports/out.json" }]] } };\n`,
+				"tests/b.test.mjs": PASS,
+			},
+		);
+		const h = host();
+		const r = await h.call("js_test", { targets: ["tests/b.test.mjs"] }, p.dir);
+		expect(json(r), h.text(r)).toMatchObject({ state: "passed", counts: { total: 2 } });
+		expect(h.text(r)).toContain("config: tests/vitest.config.mjs");
+		expect(existsSync(join(p.dir, "reports"))).toBe(false);
+	}, 60_000);
+
 	it("keeps a partial path that also matches a package's tests", async () => {
 		const r = await runs({ ...SUITE, "packages/a/package.json": "{}", "packages/a/tests/js/x.test.mjs": PASS }, [
 			"tests/js",
@@ -667,7 +683,7 @@ describe("js_test with a config that is not next to package.json", () => {
 		const find = (files: Record<string, string>, targets: string[], pkg = ".") => {
 			const p = project("none", {}, { "tests/vitest.config.mjs": "", "tests/unit/a.test.mjs": "", ...files });
 			const repo = realpathSync(p.dir);
-			const found = findNestedConfig(join(repo, pkg), repo, targets);
+			const found = findNestedConfig(join(repo, pkg), targets);
 			return found && relative(repo, found);
 		};
 		const FILE = "tests/unit/a.test.mjs";

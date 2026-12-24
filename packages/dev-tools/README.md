@@ -332,7 +332,9 @@ annotated, so Plan mode admits it (like `py_test`), though it runs test code and
   from the root, so the config's `include` and relative paths resolve there. A config that resolves
   outside the repository is never loaded. The result names the config used (`config: <path>`) or
   rejected (`config not used: <path> (reason)`). Only files are compared: a config whose
-  `testNamePattern` or `setupFiles` changes what runs inside them is still applied
+  `testNamePattern`, `setupFiles` or `globalSetup` changes what runs inside them is still applied.
+  The listing shares `timeout_s` with the run. With a nested config, the JSON reporter is loaded by
+  path so the config's reporter options cannot move the report out of the sandbox
 - argv only, no shell: `node <vitest.mjs> run --coverage.enabled=false --reporter=json
   --outputFile=<tmp>/r.json --bail=N --allowOnly [--config=PATH] [--testNamePattern=NAME] [targets...]`, or
   `bun --bun --no-install <vitest.mjs> ...` for `engine: bun` (`--no-install` stops bunfig auto-install). Flag-like `targets` are refused (there is no `--`: Vitest drops filters after it, so refusal is the only guard)

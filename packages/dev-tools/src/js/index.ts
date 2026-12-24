@@ -6,9 +6,20 @@
  * The child gets a disposable `HOME` and `TMPDIR`, removed when the run settles.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
@@ -118,11 +129,9 @@ function fileDirectory(path: string): string | undefined {
  * target is not an existing file, when the files disagree, or when anything from `root` up to the
  * git toplevel `repo` already configures Vitest.
  */
-export function findNestedConfig(root: string, repo: string, targets: readonly string[] = []): string | undefined {
-	for (let dir = root; ; dir = dirname(dir)) {
-		if (readdirSync(dir).some((name) => CONFIGURES_VITEST.test(name))) return undefined;
-		if (dir === repo) break;
-	}
+export function findNestedConfig(root: string, targets: readonly string[] = []): string | undefined {
+	const configures = (dir: string) => readdirSync(dir).some((name) => CONFIGURES_VITEST.test(name));
+	if (walkUp(root, (dir) => configures(dir) || undefined)) return undefined;
 	const nearest = (start: string | undefined) => {
 		let config: string | undefined;
 		for (let dir = start; dir?.startsWith(root + sep); dir = dirname(dir)) {
@@ -196,7 +205,7 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 			const bad = flagLike(params.targets, "target");
 			if (bad) return failed(bad);
 			// Vitest still runs from `root`, so a nested config's `include` and relative paths resolve there.
-			let config = findNestedConfig(root, repo, params.targets);
+			let config = findNestedConfig(root, params.targets);
 			let unused: string | undefined;
 			// A config that resolves outside the repository is never loaded: the run keeps Vitest's defaults.
 			if (config && !realpathSync(config).startsWith(repo + sep)) {
@@ -246,7 +255,17 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 					// `CI=true` would otherwise make a committed `test.only` a failure; keep it a focused run.
 					"--allowOnly",
 				];
-				if (config) args.push(`--config=${config}`);
+				if (config) {
+					// A nested config's `json` reporter options would beat `--outputFile`; a reporter named by
+					// path takes none of them.
+					const reporter = join(sandbox, "json-reporter.mjs");
+					const load = (entry: string) =>
+						`(await import(${JSON.stringify(pathToFileURL(join(dirname(vitest), "dist", entry)).href)})).JsonReporter`;
+					// Vitest 5 exports it from `node.js`, earlier versions from `reporters.js`.
+					writeFileSync(reporter, `export default ${load("node.js")} ?? ${load("reporters.js")};\n`);
+					args[args.indexOf("--reporter=json")] = `--reporter=${reporter}`;
+					args.push(`--config=${config}`);
+				}
 				if (params.name) args.push(`--testNamePattern=${params.name}`);
 				if (params.targets?.length) args.push(...params.targets);
 				const r = await vitestRun(args);
