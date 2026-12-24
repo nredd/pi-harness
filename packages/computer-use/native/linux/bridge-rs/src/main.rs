@@ -2489,16 +2489,22 @@ mod tests {
         }
     }
 
+    type TextHook = Box<dyn FnMut() + Send>;
+
     struct PeerText {
         reads: Arc<AtomicUsize>,
-        transition: Option<(watch::Sender<Option<u32>>, Option<u32>)>,
+        hook: Option<Mutex<TextHook>>,
     }
 
     impl PeerText {
         fn new(reads: Arc<AtomicUsize>) -> Self {
+            Self { reads, hook: None }
+        }
+
+        fn with_hook(reads: Arc<AtomicUsize>, hook: impl FnMut() + Send + 'static) -> Self {
             Self {
                 reads,
-                transition: None,
+                hook: Some(Mutex::new(Box::new(hook))),
             }
         }
     }
@@ -2507,8 +2513,8 @@ mod tests {
     impl PeerText {
         fn get_text(&self, _start: i32, _end: i32) -> &str {
             self.reads.fetch_add(1, Ordering::SeqCst);
-            if let Some((role, next)) = &self.transition {
-                role.send(*next).unwrap();
+            if let Some(hook) = &self.hook {
+                (hook.lock().unwrap())();
             }
             "private fixture text"
         }
@@ -2999,10 +3005,12 @@ mod tests {
                     )?
                     .serve_at(
                         "/window",
-                        PeerText {
-                            reads: Arc::clone(&reads),
-                            transition: Some((role.clone(), next)),
-                        },
+                        PeerText::with_hook(Arc::clone(&reads), {
+                            let role = role.clone();
+                            move || {
+                                role.send(next).unwrap();
+                            }
+                        }),
                     )
                 },
                 async |connection| {
@@ -4503,15 +4511,38 @@ mod tests {
         }
     }
 
+    fn run_hook_locked(
+        script: &mut RoleScript,
+        select: impl Fn(&mut RoleScript) -> &mut Option<ScriptHook>,
+    ) {
+        if let Some(mut hook) = select(script).take() {
+            hook(script);
+            *select(script) = Some(hook);
+        }
+    }
+
+    struct ScriptedComponent {
+        script: Arc<Mutex<RoleScript>>,
+        on_extents: Mutex<Option<ScriptHook>>,
+    }
+
+    #[zbus::interface(name = "org.a11y.atspi.Component")]
+    impl ScriptedComponent {
+        fn get_extents(&self, _coord_type: u32) -> (i32, i32, i32, i32) {
+            if let Some(hook) = self.on_extents.lock().unwrap().as_mut() {
+                hook(&mut self.script.lock().unwrap());
+            }
+            (0, 0, 100, 40)
+        }
+    }
+
     #[zbus::interface(name = "org.a11y.atspi.Accessible")]
     impl ScriptedAccessible {
         #[zbus(property)]
         fn name(&self) -> &str {
-            let mut script = self.script.lock().unwrap();
-            if let Some(mut hook) = script.on_name.take() {
-                hook(&mut script);
-                script.on_name = Some(hook);
-            }
+            run_hook_locked(&mut self.script.lock().unwrap(), |script| {
+                &mut script.on_name
+            });
             self.name
         }
 
@@ -4538,10 +4569,7 @@ mod tests {
                 let mut script = self.script.lock().unwrap();
                 script.role_calls += 1;
                 let call = script.role_calls;
-                if let Some(mut hook) = script.on_role.take() {
-                    hook(&mut script);
-                    script.on_role = Some(hook);
-                }
+                run_hook_locked(&mut script, |script| &mut script.on_role);
                 let reply = script.role_queue.pop_front().unwrap_or(script.role);
                 (call, reply)
             };
@@ -4554,11 +4582,9 @@ mod tests {
         }
 
         fn get_children(&self) -> Vec<(&str, OwnedObjectPath)> {
-            let mut script = self.script.lock().unwrap();
-            if let Some(mut hook) = script.on_children.take() {
-                hook(&mut script);
-                script.on_children = Some(hook);
-            }
+            run_hook_locked(&mut self.script.lock().unwrap(), |script| {
+                &mut script.on_children
+            });
             self.children
                 .iter()
                 .map(|path| (":1.1", OwnedObjectPath::try_from(*path).unwrap()))
@@ -4577,42 +4603,12 @@ mod tests {
         fn parent(&self) -> zbus::fdo::Result<(&str, OwnedObjectPath)> {
             let mut script = self.script.lock().unwrap();
             script.parent_calls += 1;
-            if let Some(mut hook) = script.on_parent.take() {
-                hook(&mut script);
-                script.on_parent = Some(hook);
-            }
+            run_hook_locked(&mut script, |script| &mut script.on_parent);
+            drop(script);
             let Some(path) = self.parent else {
                 return Err(zbus::fdo::Error::UnknownProperty("Parent".into()));
             };
             Ok((":1.1", OwnedObjectPath::try_from(path).unwrap()))
-        }
-    }
-
-    type TextHook = Box<dyn FnMut(usize) + Send>;
-
-    struct HookedText {
-        reads: Arc<AtomicUsize>,
-        hook: Arc<Mutex<Option<TextHook>>>,
-    }
-
-    #[zbus::interface(name = "org.a11y.atspi.Text")]
-    impl HookedText {
-        fn get_text(&self, _start: i32, _end: i32) -> &str {
-            let call = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
-            if let Some(hook) = self.hook.lock().unwrap().as_mut() {
-                hook(call);
-            }
-            "private fixture text"
-        }
-    }
-
-    fn hooked_text(
-        reads: &Arc<AtomicUsize>,
-        hook: impl FnMut(usize) + Send + 'static,
-    ) -> HookedText {
-        HookedText {
-            reads: Arc::clone(reads),
-            hook: Arc::new(Mutex::new(Some(Box::new(hook)))),
         }
     }
 
@@ -4771,7 +4767,7 @@ mod tests {
                 )?
                 .serve_at(
                     "/window/panel/f1",
-                    hooked_text(&field1_reads, move |_| {
+                    PeerText::with_hook(Arc::clone(&field1_reads), move || {
                         if armed_hook.swap(false, Ordering::SeqCst) {
                             panel_trigger
                                 .lock()
@@ -4865,13 +4861,14 @@ mod tests {
     }
 
     /// Non-`TEXT` nodes recheck `GetRoleName` as well as `GetRole`, and nodes that flip protected
-    /// during `GetChildren` and flip back are redacted (or refused when they are the scope).
+    /// during `GetChildren` or `GetExtents` and flip back are redacted (or refused when scoped).
     #[tokio::test]
     async fn role_name_flip_on_non_text_and_flip_during_get_children_and_back_fail_closed() {
         let (state, root_ref) = peer_root_state();
         let window_script = RoleScript::new(23, "frame");
         let plain_script = RoleScript::new(60, "label");
         let leaf_panel_script = RoleScript::new(39, "panel");
+        let extents_script = RoleScript::new(39, "panel");
         let armed_plain = Arc::new(AtomicBool::new(true));
         plain_script.lock().unwrap().on_name = Some(Box::new(move |script| {
             if armed_plain.swap(false, Ordering::SeqCst) {
@@ -4884,13 +4881,22 @@ mod tests {
                 script.role_queue.push_back(Some(PASSWORD_ROLE));
             }
         }));
+        let armed_extents = Arc::new(AtomicBool::new(true));
+        let extents_component = ScriptedComponent {
+            script: Arc::clone(&extents_script),
+            on_extents: Mutex::new(Some(Box::new(move |script| {
+                if armed_extents.swap(false, Ordering::SeqCst) {
+                    script.role_queue.push_back(Some(PASSWORD_ROLE));
+                }
+            }))),
+        };
         with_peer(
             |peer| {
                 peer.serve_at(
                     "/window",
                     ScriptedAccessible::new(
                         "Window",
-                        vec!["/window/plain", "/window/leaf"],
+                        vec!["/window/plain", "/window/leaf", "/window/extents"],
                         None,
                         false,
                         window_script,
@@ -4916,7 +4922,22 @@ mod tests {
                         leaf_panel_script,
                     ),
                 )?
-                .serve_at("/window/leaf", PeerText::new(Arc::new(AtomicUsize::new(0))))
+                .serve_at("/window/leaf", PeerText::new(Arc::new(AtomicUsize::new(0))))?
+                .serve_at(
+                    "/window/extents",
+                    ScriptedAccessible::new(
+                        "extents secret",
+                        vec![],
+                        Some("/window"),
+                        true,
+                        extents_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/extents",
+                    PeerText::new(Arc::new(AtomicUsize::new(0))),
+                )?
+                .serve_at("/window/extents", extents_component)
             },
             async |connection| {
                 let look = peer_request(
@@ -4931,14 +4952,19 @@ mod tests {
                 let text = look.to_string();
                 assert!(!text.contains("plain secret"), "{text}");
                 assert!(!text.contains("leaf secret"), "{text}");
+                assert!(!text.contains("extents secret"), "{text}");
                 assert!(!text.contains("private fixture text"), "{text}");
                 let plain = &look["outline"]["children"][0];
                 let leaf = &look["outline"]["children"][1];
+                let extents = &look["outline"]["children"][2];
                 assert_eq!(plain["title"], "[protected]", "{text}");
                 assert_eq!(plain["truncated"], true, "{text}");
                 assert_eq!(leaf["title"], "[protected]", "{text}");
                 assert_eq!(leaf["truncated"], true, "{text}");
                 assert_eq!(leaf["value"], "", "{text}");
+                assert_eq!(extents["title"], "[protected]", "{text}");
+                assert_eq!(extents["truncated"], true, "{text}");
+                assert_eq!(extents["value"], "", "{text}");
             },
         )
         .await;
@@ -5015,19 +5041,21 @@ mod tests {
         .await;
     }
 
-    /// Once an ancestor turns protected during traversal, deeper queued descendants under it are
-    /// skipped without reading them.
+    /// Once a grandparent turns protected during traversal (while a sibling is read after
+    /// `sub1` already queued `field`), popping `field` walks `parent_of` multi-hop (`sub1 ->
+    /// panel`) via `is_excluded` and skips `field` with zero RPCs.
     #[tokio::test]
     async fn sticky_turned_ancestor_prunes_deeper_descendants_without_reading() {
         let (state, root_ref) = peer_root_state();
         let window_script = RoleScript::new(23, "frame");
         let panel_script = RoleScript::new(39, "panel");
-        let subpanel_script = RoleScript::new(39, "panel");
+        let sub1_script = RoleScript::new(39, "panel");
+        let sub2_script = RoleScript::new(39, "panel");
         let field_script = RoleScript::new(61, "entry");
         let field_reads = Arc::new(AtomicUsize::new(0));
         let panel_trigger = Arc::clone(&panel_script);
         let armed = Arc::new(AtomicBool::new(true));
-        subpanel_script.lock().unwrap().on_children = Some(Box::new(move |_| {
+        sub2_script.lock().unwrap().on_children = Some(Box::new(move |_| {
             if armed.swap(false, Ordering::SeqCst) {
                 panel_trigger
                     .lock()
@@ -5036,6 +5064,7 @@ mod tests {
                     .push_back(Some(PASSWORD_ROLE));
             }
         }));
+        let sub1_check = Arc::clone(&sub1_script);
         let field_check = Arc::clone(&field_script);
         with_peer(
             |peer| {
@@ -5053,34 +5082,44 @@ mod tests {
                     "/window/panel",
                     ScriptedAccessible::new(
                         "Panel",
-                        vec!["/window/panel/sub"],
+                        vec!["/window/panel/sub1", "/window/panel/sub2"],
                         Some("/window"),
                         false,
                         panel_script,
                     ),
                 )?
                 .serve_at(
-                    "/window/panel/sub",
+                    "/window/panel/sub1",
                     ScriptedAccessible::new(
-                        "Subpanel",
-                        vec!["/window/panel/sub/field"],
+                        "Subpanel1",
+                        vec!["/window/panel/sub1/field"],
                         Some("/window/panel"),
                         false,
-                        subpanel_script,
+                        sub1_script,
                     ),
                 )?
                 .serve_at(
-                    "/window/panel/sub/field",
+                    "/window/panel/sub2",
+                    ScriptedAccessible::new(
+                        "Subpanel2",
+                        vec![],
+                        Some("/window/panel"),
+                        false,
+                        sub2_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel/sub1/field",
                     ScriptedAccessible::new(
                         CONTAINED_SECRET,
                         vec![],
-                        Some("/window/panel/sub"),
+                        Some("/window/panel/sub1"),
                         true,
                         field_script,
                     ),
                 )?
                 .serve_at(
-                    "/window/panel/sub/field",
+                    "/window/panel/sub1/field",
                     PeerText::new(Arc::clone(&field_reads)),
                 )
             },
@@ -5096,13 +5135,17 @@ mod tests {
                 .unwrap();
                 let text = look.to_string();
                 assert!(!text.contains(CONTAINED_SECRET), "{text}");
-                assert!(!text.contains("Subpanel"), "{text}");
+                assert!(!text.contains("Subpanel1"), "{text}");
+                assert!(!text.contains("Subpanel2"), "{text}");
                 let panel = &look["outline"]["children"][0];
                 assert_eq!(panel["title"], "[protected]", "{text}");
                 assert_eq!(panel["truncated"], true, "{text}");
                 assert_eq!(panel["children"], json!([]), "{text}");
                 assert_eq!(field_reads.load(Ordering::SeqCst), 0);
+                // `field` was queued by `sub1` before `sub2` flipped `panel`, then pruned by the
+                // 2-hop `is_excluded` check without reading `field` or rechecking `sub1`.
                 assert_eq!(field_check.lock().unwrap().role_calls, 0);
+                assert_eq!(sub1_check.lock().unwrap().role_calls, 3);
             },
         )
         .await;
@@ -5334,7 +5377,7 @@ mod tests {
                 )?
                 .serve_at(
                     "/window/panel/field",
-                    hooked_text(&Arc::new(AtomicUsize::new(0)), move |_| {
+                    PeerText::with_hook(Arc::new(AtomicUsize::new(0)), move || {
                         let mut script = panel_trigger.lock().unwrap();
                         script.role = Some(20);
                         script.role_name = "dialog";
@@ -5384,6 +5427,40 @@ mod tests {
                     .await
                     .unwrap_err();
                 assert_eq!(err.code, ErrorCode::SecureTextUnreadable);
+            },
+        )
+        .await;
+
+        // Persistent `GetRole` failure on `start` during `snapshot_impl` still reports the
+        // trailing scope check's own error (`InternalError`), not `SecureTextUnreadable`.
+        let window_script = RoleScript::new(23, "frame");
+        let panel_script = RoleScript::new(39, "panel");
+        panel_script.lock().unwrap().on_children = Some(Box::new(|script| {
+            script.role = None;
+        }));
+        with_peer(
+            |peer| {
+                peer.serve_at(
+                    "/window",
+                    ScriptedAccessible::new(
+                        "Window",
+                        vec!["/window/panel"],
+                        None,
+                        false,
+                        window_script,
+                    ),
+                )?
+                .serve_at(
+                    "/window/panel",
+                    ScriptedAccessible::new("Panel", vec![], Some("/window"), false, panel_script),
+                )
+            },
+            async |connection| {
+                let err = AtspiClient::from_connection(connection, Duration::from_secs(2))
+                    .snapshot_within(&root, &panel, 64, 4)
+                    .await
+                    .unwrap_err();
+                assert_eq!(err.code, ErrorCode::InternalError);
             },
         )
         .await;
