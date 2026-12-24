@@ -424,6 +424,18 @@ describe("memory_forget and memory_restore", () => {
 		expect(again.text).toContain("was already restored at");
 	});
 
+	test("forgets a whole entry when a later paragraph matches in another case", async () => {
+		write(
+			"MEMORY.md",
+			"<!-- 2026-07-01 10:00:00 [abc] -->\nBalance fact\n\nSupporting detail is STALE.\n\n<!-- 2026-07-03 09:00:00 [def] -->\nPrefers dark mode\n",
+		);
+		const forgot = await runTool(tools, "memory_forget", { match: "Detail Is Stale" });
+		expect(forgot.text).toContain("Removed 1 entry");
+		expect(fs.readFileSync(path.join(memory.dir, "MEMORY.md"), "utf-8")).toBe(
+			"<!-- 2026-07-03 09:00:00 [def] -->\nPrefers dark mode",
+		);
+	});
+
 	test("restores a single entry into an empty file and notices when it is already back", async () => {
 		await runTool(tools, "memory_write", { target: "long_term", content: "only fact" });
 		const forgot = await runTool(tools, "memory_forget", { match: "only fact" });
