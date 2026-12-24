@@ -902,24 +902,28 @@ it.each(
 });
 
 /** A `plain` tool whose `method` returns a component that throws in `render` while `broken()`. */
-const fragile = (method: "renderCall" | "renderResult", broken: () => boolean) => (pi: ExtensionAPI) => {
-	const draw = (which: string): Component => ({
-		render: () => {
-			if (which === method && broken()) throw new Error("late boom");
-			return [`plain ${which}`];
-		},
-		invalidate() {},
-	});
-	pi.registerTool({
-		name: "plain",
-		label: "plain",
-		description: "plain",
-		parameters: Type.Object({}),
-		execute: async () => ({ content: [{ type: "text", text: "plain result" }], details: {} }),
-		renderCall: () => draw("renderCall"),
-		renderResult: () => draw("renderResult"),
-	});
-};
+const fragile =
+	(method: "renderCall" | "renderResult", broken: () => boolean, fails?: "fails") => (pi: ExtensionAPI) => {
+		const draw = (which: string): Component => ({
+			render: () => {
+				if (which === method && broken()) throw new Error("late boom");
+				return [`plain ${which}`];
+			},
+			invalidate() {},
+		});
+		pi.registerTool({
+			name: "plain",
+			label: "plain",
+			description: "plain",
+			parameters: Type.Object({}),
+			execute: async () => {
+				if (fails) throw new Error("tool failed");
+				return { content: [{ type: "text", text: "plain result" }], details: {} };
+			},
+			renderCall: () => draw("renderCall"),
+			renderResult: () => draw("renderResult"),
+		});
+	};
 
 /**
  * A component that throws while it renders ends the main chat's frame. The painter's row shows its
@@ -968,6 +972,77 @@ it.each(
 	expect(painted).toContain(kind === "native" ? "● Read 2 files" : "▾ Read 2 files");
 	expect(painted).not.toContain("Grouped rows are off");
 	expect(painted).not.toContain("render failed");
+});
+
+it("keeps later calls visible when a failed row becomes a group head", async () => {
+	let broken = false;
+	const scene = await openScene({ after: [fragile("renderResult", () => broken)] });
+	const live = scene.open();
+	live.toggleExpanded();
+	await scene.run(
+		"go",
+		calls(fauxToolCall("plain", {})),
+		() => {
+			broken = true;
+			live.invalidate();
+			expect(text(rows(live))).toContain("plain {}");
+			broken = false;
+			return calls(read("b.txt"));
+		},
+		turnDone(),
+	);
+	expect(text(rows(live))).toContain("b.txt");
+});
+
+/**
+ * A failed row can come to head a run, and then draws the calls of the rows after it, or leave
+ * one. Either way it must not hide them behind the literal text it showed before.
+ */
+it.each(
+	(["native", "compact"] as const).flatMap((kind) =>
+		(["renderCall", "renderResult"] as const).flatMap((method) =>
+			([undefined, "fails"] as const).map((fails) => [kind, method, fails ?? "succeeds", fails] as const),
+		),
+	),
+)("shows the calls after a %s row whose %s component keeps throwing and %s", async (kind, method, _, fails) => {
+	if (kind === "native") nativePlain();
+	// Broken only while the painter draws, as the host would not survive one of its own frames.
+	let broken = false;
+	const scene = await openScene({ after: [fragile(method, () => broken, fails)] });
+	const live = scene.open();
+	live.toggleExpanded();
+	const paint = () => {
+		broken = true;
+		try {
+			live.invalidate();
+			return text(rows(live));
+		} finally {
+			broken = false;
+		}
+	};
+	await scene.run(
+		"go",
+		calls(fauxToolCall("plain", {})),
+		() => {
+			expect(paint()).toContain("plain {}");
+			return calls(read("a.txt"));
+		},
+		calls(read("b.txt")),
+		turnDone(),
+	);
+
+	for (const expanded of [true, false, true]) {
+		const painted = paint();
+		// An expanded run lists its calls, and a collapsed one counts them in its header.
+		for (const later of expanded ? ["read a.txt", "read b.txt"] : ["Read 2 files (a.txt, +1)"]) {
+			expect(painted).toContain(later);
+		}
+		// Trying the row again piles nothing up.
+		expect(paint()).toBe(painted);
+		expect(painted).not.toContain("Grouped rows are off");
+		expect(painted).not.toContain("render failed");
+		live.toggleExpanded();
+	}
 });
 
 /**

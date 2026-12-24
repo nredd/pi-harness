@@ -387,7 +387,7 @@ describe("failures", () => {
 		expect(painter.handleMouse({ row: 0 } as never)).toBeUndefined();
 	});
 
-	it("shows a throwing row as its literal text until the text is replaced", async () => {
+	it("shows a throwing row as its literal text and tries it again at each render", async () => {
 		let broken = true;
 		const clicked = vi.fn();
 		const { definitions, open, emit } = await scene();
@@ -404,12 +404,13 @@ describe("failures", () => {
 		const announce = (v: string) => emit({ type: "message_update", message: assistant([call("1", "frail", { v })]) });
 		announce("\x1b[31mone");
 		expect(plain(painter.render(WIDTH))).toContain('frail {"v":');
-		broken = false;
-		// Unchanged content is not tried again.
-		expect(plain(painter.render(WIDTH))).toContain("one");
+		// A click on the literal text is not the component's.
 		painter.handleMouse({ type: "click", x: 0, y: 1, width: WIDTH, height: 9 } as never);
-		announce("two");
+		expect(clicked).not.toHaveBeenCalled();
+		broken = false;
 		expect(plain(painter.render(WIDTH))).toContain("mended");
+		painter.handleMouse({ type: "click", x: 0, y: 1, width: WIDTH, height: 9 } as never);
+		expect(clicked).toHaveBeenCalled();
 	});
 
 	it("hands a tool's component back to it while grouping, with clicks and redraws", async () => {
@@ -442,13 +443,11 @@ describe("failures", () => {
 
 	it("caps a literal row and keeps control characters out of it", async () => {
 		const { definitions, open, start, emit } = await scene();
-		let renders = 0;
 		definitions.frail = {
 			name: "frail",
 			renderShell: "self",
 			renderCall: () => ({
 				render: () => {
-					renders++;
 					return throwing();
 				},
 				invalidate() {},
@@ -457,12 +456,8 @@ describe("failures", () => {
 		const painter = open();
 		start(call("1", "frail"));
 		expect(plain(painter.render(WIDTH))).toContain("frail {}");
-		painter.render(WIDTH);
-		expect(renders).toBe(1);
 		emit({ type: "tool_execution_update", toolCallId: "1", partialResult: output(`more\x07 ${"w".repeat(20_000)}`) });
 		const shown = painter.render(WIDTH);
-		// Changed content is tried once more.
-		expect(renders).toBe(2);
 		expect(plain(shown)).toContain("more");
 		expect(plain(shown)).toContain("wwww");
 		expect(shown.length).toBeLessThan(200);

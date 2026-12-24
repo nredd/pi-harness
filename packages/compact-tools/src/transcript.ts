@@ -325,9 +325,14 @@ function markToolFailures(tool: string, renderers: ToolRenderers): ToolRenderers
 	} as ToolRenderers;
 }
 
-/** One row of the transcript. A row that throws shows its literal text until that text changes. */
+/**
+ * One row of the transcript.
+ * A row that throws shows its literal text, and is tried again at each render: what it draws can
+ * change under it, as when it comes to head a run and draw the calls of the rows after it.
+ */
 class Row implements Component {
-	private failed: string | undefined;
+	/** Whether the row shows its literal text. */
+	private failed = false;
 	inner: Component & { setExpanded?: (expanded: boolean) => void };
 	private readonly literal: () => string;
 	/** Returns true when the failure is handled and the row is about to be replaced. */
@@ -341,26 +346,24 @@ class Row implements Component {
 
 	replace(inner: Row["inner"]): void {
 		this.inner = inner;
-		this.failed = undefined;
 	}
 
 	render(width: number): readonly string[] {
-		if (this.failed === undefined || this.literal() !== this.failed) {
-			this.failed = undefined;
-			try {
-				return this.inner.render(width);
-			} catch (error) {
-				if (this.onError(error)) return [];
-				this.failed = this.literal();
-			}
+		try {
+			const lines = this.inner.render(width);
+			this.failed = false;
+			return lines;
+		} catch (error) {
+			if (this.onError(error)) return [];
+			this.failed = true;
+			const text = printable(this.literal()).slice(0, RESULT_MAX_CHARS);
+			return ["", ...wrapTextWithAnsi(text, width)];
 		}
-		const text = printable(this.literal()).slice(0, RESULT_MAX_CHARS);
-		return ["", ...wrapTextWithAnsi(text, width)];
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
 		// A click on literal text is not the component's, and Pi would render it again to place it.
-		if (this.failed !== undefined) return undefined;
+		if (this.failed) return undefined;
 		return this.inner.handleMouse?.(event) as TuiMouseEventResult | undefined;
 	}
 
