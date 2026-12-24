@@ -74,7 +74,7 @@ async function open(factories: ((pi: ExtensionAPI) => void)[] = [], settings = {
 		cwd,
 		columns: WIDTH,
 		rows: 50,
-		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls", "gated", "slow", "bare"],
+		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls", "gated", "slow", "bare", "drawn"],
 		settings: { terminal: { showImages: false }, ...settings },
 		extensionFactories: [
 			(pi) => {
@@ -446,6 +446,66 @@ it.each([1, 3])("caps each long grouped result of %i calls to a tool with no res
 	const shown = stripTerminalSequences(live.render(WIDTH).join("\n"));
 	expect(shown).not.toContain("TAIL");
 	expect(shown.match(/truncated, 1004 more/g)).toHaveLength(calling);
+});
+
+/** 2000 lines of 20 characters, well over the cap, each naming its call. */
+const longResult = (call: number) =>
+	Array.from({ length: 2000 }, (_, line) => `c${call} line ${String(line).padStart(4, "0")} ......`).join("\n");
+
+/** A tool which answers long, with a result renderer of its own when `renderResult` says so. */
+function long(name: string, renderResult: boolean) {
+	return (pi: ExtensionAPI) => {
+		pi.registerTool({
+			name,
+			label: name,
+			description: name,
+			parameters: Type.Object({ call: Type.Number() }),
+			execute: async (_id, { call }) => ({
+				content: [{ type: "text" as const, text: longResult(call) }],
+				details: {},
+			}),
+			...(renderResult && {
+				renderResult: (result: { content: { type: string; text?: string }[] }) =>
+					new Text(result.content.map((part) => part.text ?? "").join(""), 0, 0),
+			}),
+		});
+	};
+}
+
+/** Click the first painted line that `matches`, at or after the `skip` earlier ones. */
+function click(painter: Transcript, matches: RegExp, skip = 0) {
+	const lines = painter.render(WIDTH).map((line) => stripTerminalSequences(line));
+	const rows = lines.flatMap((line, row) => (matches.test(line) ? [row] : []));
+	const y = rows[skip] as number;
+	expect(y, `${matches} in:\n${lines.slice(0, 40).join("\n")}`).toBeDefined();
+	const at = { type: "click", button: "left", x: 4, y, screenX: 4, screenY: y, width: WIDTH, height: lines.length };
+	painter.handleMouse(at as never);
+}
+
+/** Open a run of three long results, then the body of its second call, and return that body's lines. */
+async function openedBody(name: string, renderResult: boolean): Promise<string[]> {
+	const scene = await open([registerCompactTools, long(name, renderResult)]);
+	const painter = scene.open();
+	const batch = [1, 2, 3].map((call) => fauxToolCall(name, { call }));
+	await prompt(scene, "go", calls(...batch), fauxAssistantMessage("Done"));
+	click(painter, new RegExp(name));
+	click(painter, /▸/, 1);
+	const shown = painter.render(WIDTH).map((line) => stripTerminalSequences(line));
+	expect(shown.join("\n")).toContain("▾");
+	const body = shown.filter((line) => line.includes("c2 line"));
+	expect(body.length).toBeGreaterThan(100);
+	return body;
+}
+
+// Each drawn line stands for at least 20 characters of the result.
+it("caps the body of a grouped result opened by clicking, drawn by the tool's renderer", async () => {
+	expect((await openedBody("drawn", true)).length * 20).toBeLessThanOrEqual(16_000);
+});
+
+// Known gap: for a tool with no result renderer, `render/group.ts` draws the text of the result it
+// kept from the collapsed row, which no renderer of the painter's sees.
+it.fails("caps the body of a grouped result opened by clicking, with no result renderer", async () => {
+	expect((await openedBody("bare", false)).length * 20).toBeLessThanOrEqual(16_000);
 });
 
 it("keeps the partial answer when a run throws mid-stream", async () => {
