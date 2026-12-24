@@ -75,9 +75,17 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 		if (coordination(pi).quotaParked.size > 0) return "quota is parked. It wakes without a resume when the park lifts";
 		return undefined;
 	};
-	// The tool schema can be deferred, so the wake text carries both exact argument shapes.
-	const prompt = (): string =>
-		`Orchestrator watchdog: reconcile the current assignment and queue, respecting authority, capacity and dependencies. Call ${TOOL} with exactly {"action":"status"}, then send the "reconcile" object it returns with "result" added: {"action":"reconcile","assignment":"<returned string>","epoch":<returned integer, not a string>,"result":${RECONCILIATIONS.map((r) => `"${r}"`).join("|")}}. Send no other fields. Status only reads the previous receipt; every nudge requires a fresh reconcile, even at the same epoch. Use "actionable" only if you can act now, "owner_wait" or "external_wait" if blocked, or "complete" if done. Do not infer readiness.`;
+	/** The ready-to-send `reconcile` arguments for the current assignment and epoch, without `result`. */
+	const reconcileArguments = ({ assignment, epoch }: WatchdogState) => ({
+		action: "reconcile" as const,
+		assignment,
+		epoch,
+	});
+	// The tool schema can be deferred, so the wake text carries the exact `reconcile` arguments. It names
+	// the assignment and epoch it was raised for, so no `status` call is needed first; an epoch that has
+	// moved since is answered as stale.
+	const prompt = (current: WatchdogState): string =>
+		`Orchestrator watchdog: reconcile the current assignment and queue, respecting authority, capacity and dependencies. Call ${TOOL} with ${JSON.stringify(reconcileArguments(current))} plus "result": ${RECONCILIATIONS.map((r) => `"${r}"`).join("|")}. Keep "epoch" an integer and send no other fields; every nudge requires a fresh reconcile, even at the same epoch. Use "actionable" only if you can act now, "owner_wait" or "external_wait" if blocked, or "complete" if done. Do not infer readiness.`;
 	const stall = (ctx: ExtensionContext, current: WatchdogState): void => {
 		state = recordDecision(current, "stall");
 		const reason =
@@ -86,19 +94,14 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 				: "reconciliation was not completed";
 		ctx.ui.notify(`orchestrator watchdog stalled: ${reason}; /orchestrator-watchdog resume or stop`, "warning");
 	};
-	/** The one nudge sequence: a stall is surfaced, a nudge is recorded and reported as `true`. */
-	const evaluate = (ctx: ExtensionContext, current: WatchdogState): boolean => {
+	/** The one nudge sequence: a stall is surfaced, a nudge is recorded and returned as the message to send. */
+	const evaluate = (ctx: ExtensionContext, current: WatchdogState) => {
 		const decision = decide(current);
 		if (decision === "stall") stall(ctx, current);
-		if (decision !== "nudge") return false;
+		if (decision !== "nudge") return undefined;
 		state = recordDecision(current, decision);
-		return true;
+		return { customType: "session-kit:orchestrator-watchdog", content: prompt(current), display: false };
 	};
-	const nudgeMessage = () => ({
-		customType: "session-kit:orchestrator-watchdog",
-		content: prompt(),
-		display: false,
-	});
 	/** The status text last handed to Pi: `setStatus` always repaints, so only a change is sent. */
 	let published: string | undefined;
 	/** Only the TUI shows the pill. Children never hold an assignment, so theirs is always absent. */
@@ -137,8 +140,8 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 				if (state && ctx && eligible(ctx) && !holdForNotice()) {
 					state = unblock(state);
 					// A running turn evaluates at its own yield; a wake never interrupts it.
-					if (ctx.isIdle() && !ctx.hasPendingMessages() && evaluate(ctx, state))
-						pi.sendMessage(nudgeMessage(), { triggerTurn: true, deliverAs: "followUp" });
+					const nudge = ctx.isIdle() && !ctx.hasPendingMessages() ? evaluate(ctx, state) : undefined;
+					if (nudge) pi.sendMessage(nudge, { triggerTurn: true, deliverAs: "followUp" });
 				} else state = state && defer(state);
 				reschedule();
 			},
@@ -309,9 +312,10 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 				agents.awaitingNotice() > 0
 			)
 				return;
-			if (!evaluate(ctx, state)) return;
+			const nudge = evaluate(ctx, state);
+			if (!nudge) return;
 			return {
-				entries: [...settle.entries, { type: "custom_message", ...nudgeMessage() }],
+				entries: [...settle.entries, { type: "custom_message", ...nudge }],
 				continue: true,
 			};
 		}),
@@ -351,7 +355,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 		]),
 		async execute(_id, params) {
 			if (!state || state.status === "stopped") throw new Error("No active orchestrator assignment");
-			// Why nothing was recorded, when only the epoch moved since `status` was read.
+			// Why nothing was recorded, when only the epoch moved since the nudge or `status` named it.
 			let stale: string | undefined;
 			if (params.action === "reconcile") {
 				const next = reconcile(state, params);
@@ -366,7 +370,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 						"Stale checkpoint; re-read status and reconcile the current assignment and epoch in the same turn",
 					);
 				} else {
-					// A material event between `status` and `reconcile` is routine, not a failed call: the
+					// A material event between the nudge or `status` and `reconcile` is routine, not a failed call: the
 					// root retries with the arguments returned here, and an unrecorded receipt is nudged again.
 					stale = `Stale checkpoint: epoch ${params.epoch} is no longer current, so nothing was recorded. Send the returned reconcile object with result added.`;
 				}
@@ -383,7 +387,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 							...(stale && { stale: true, note: stale }),
 							// Ready-to-send follow-up arguments: the caller only adds one `result` from `results`.
 							...((stale || params.action === "status") && {
-								reconcile: { action: "reconcile", assignment: state.assignment, epoch: state.epoch },
+								reconcile: reconcileArguments(state),
 								results: RECONCILIATIONS,
 							}),
 						}),

@@ -126,15 +126,12 @@ function decide({ messages, tools = [] }: ModelRequest, workers: number): Decisi
 		}
 		const tick = /\[\[TICK_(\d+)\]\]/.exec(latest)?.[1];
 		if (tick) return { actor, calls: [read(`tick-${tick}.txt`)] };
-		const checkpoint = (input: Record<string, unknown>) => ({
-			actor,
-			calls: [{ name: "orchestrator_checkpoint", input }],
-		});
-		if (latest.includes(NUDGE)) return checkpoint({ action: "status" });
-		if (textOf(messages[last] as Message).includes('{"action":"status"}')) {
-			const receipt = /"reconcile":\s*(\{[^}]*\})/.exec(latest)?.[1];
-			if (!receipt) throw new Error(`No reconcile receipt in the checkpoint status: ${latest.slice(0, 300)}`);
-			return checkpoint({ ...JSON.parse(receipt), result: "external_wait" });
+		const nudge = latest.indexOf(NUDGE);
+		if (nudge >= 0) {
+			const args = /\{"action":"reconcile"[^}]*\}/.exec(latest.slice(nudge))?.[0];
+			if (!args) throw new Error(`No reconcile arguments in the watchdog nudge: ${latest.slice(nudge, nudge + 300)}`);
+			const input = { ...JSON.parse(args), result: "external_wait" };
+			return { actor, calls: [{ name: "orchestrator_checkpoint", input }] };
 		}
 		return { actor, text: "Acknowledged.", hold: "fleet" };
 	}

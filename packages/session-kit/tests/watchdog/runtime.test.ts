@@ -13,7 +13,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createSessionKit } from "../../src/index.ts";
 import { PLAN_STATE_ENTRY } from "../../src/shared.ts";
 import { configFor, spoken } from "../fixtures/session.ts";
-import { advance, loadOrchestrator, type Notify, notifyMock, reconcileTurn } from "../fixtures/watchdog.ts";
+import {
+	advance,
+	loadOrchestrator,
+	type Notify,
+	notifyMock,
+	nudgeArguments,
+	reconcileNudge,
+	reconcileTurn,
+} from "../fixtures/watchdog.ts";
 
 describe("watchdog runtime", () => {
 	let cleanup: (() => void) | undefined;
@@ -266,13 +274,10 @@ describe("watchdog runtime", () => {
 		const nudge = session.session.messages.find(
 			(message) => message.role === "custom" && message.customType === "session-kit:orchestrator-watchdog",
 		);
+		// A deferred schema is invisible up front, so the wake text carries the exact reconcile arguments.
 		expect(nudge).toMatchObject({
-			content: expect.stringContaining("every nudge requires a fresh reconcile, even at the same epoch"),
-		});
-		// A deferred schema is invisible up front, so the wake text carries both exact argument shapes.
-		expect(nudge).toMatchObject({
-			content: expect.stringContaining(
-				'Call orchestrator_checkpoint with exactly {"action":"status"}, then send the "reconcile" object it returns with "result" added: {"action":"reconcile","assignment":"<returned string>","epoch":<returned integer, not a string>,"result":"actionable"|"owner_wait"|"external_wait"|"complete"}. Send no other fields.',
+			content: expect.stringMatching(
+				/Call orchestrator_checkpoint with \{"action":"reconcile","assignment":"[0-9a-f-]{36}","epoch":0\} plus "result": "actionable"\|"owner_wait"\|"external_wait"\|"complete"\. Keep "epoch" an integer and send no other fields; every nudge requires a fresh reconcile, even at the same epoch\./,
 			),
 		});
 		const statusResult = session.eventsOfType("tool_execution_end").at(-1);
@@ -801,6 +806,67 @@ describe("watchdog runtime", () => {
 		await advanceBy(3_600_000);
 		expect(notify).not.toHaveBeenCalled();
 		expect(session.getPendingResponseCount()).toBe(1);
+	});
+
+	it("answers each nudge with one checkpoint call, naming the epoch it was raised for", async () => {
+		const session = await start();
+		const named: ReturnType<typeof nudgeArguments>[] = [];
+		const answer = (ctx: CheckpointMessages) => {
+			named.push(nudgeArguments(ctx));
+			return reconcileNudge("external_wait")(ctx);
+		};
+		session.setResponses([
+			fauxAssistantMessage("armed"),
+			answer,
+			fauxAssistantMessage("first"),
+			answer,
+			fauxAssistantMessage("second"),
+			fauxAssistantMessage("unexpected"),
+		]);
+		await session.session.prompt("/orchestrator queue");
+		events.emit("subagents:completed", { id: "w1", wakesParent: true, settleSeq: 1 });
+		await advanceBy();
+		events.emit("subagents:completed", { id: "w2", wakesParent: true, settleSeq: 2 });
+		await advanceBy();
+		await advanceBy(3_600_000);
+		expect(spoken(session)).toEqual(["armed", "first", "second"]);
+		const assignment = named[0]?.assignment;
+		expect(named).toEqual([
+			{ action: "reconcile", assignment, epoch: 1 },
+			{ action: "reconcile", assignment, epoch: 2 },
+		]);
+		const ends = session.eventsOfType("tool_execution_end");
+		expect(ends.map((event) => event.isError)).toEqual([false, false]);
+		expect(notify).not.toHaveBeenCalled();
+	});
+
+	it("answers a nudge whose epoch has moved as stale, and records the retry", async () => {
+		const session = await start();
+		let stale: ReturnType<typeof lastCheckpoint> | undefined;
+		session.setResponses([
+			fauxAssistantMessage("armed"),
+			(ctx: CheckpointMessages) => {
+				events.emit("subagents:completed", { id: "racing-worker", wakesParent: true, settleSeq: 2 });
+				return reconcileNudge("owner_wait")(ctx);
+			},
+			(ctx: CheckpointMessages) => {
+				stale = lastCheckpoint(ctx);
+				return fauxAssistantMessage(
+					[fauxToolCall("orchestrator_checkpoint", { ...stale.reconcile, result: "owner_wait" })],
+					{ stopReason: "toolUse" },
+				);
+			},
+			fauxAssistantMessage("recovered"),
+			fauxAssistantMessage("unexpected"),
+		]);
+		await session.session.prompt("/orchestrator queue");
+		events.emit("subagents:completed", { id: "w1", wakesParent: true, settleSeq: 1 });
+		await advanceBy();
+		await advanceBy(3_600_000);
+		expect(stale).toMatchObject({ epoch: 2, stale: true, reconcile: { epoch: 2 } });
+		expect(spoken(session)).toEqual(["armed", "recovered"]);
+		expect(session.eventsOfType("tool_execution_end").map((event) => event.isError)).toEqual([false, false]);
+		expect(notify).not.toHaveBeenCalled();
 	});
 
 	it.each([

@@ -75,3 +75,23 @@ export function reconcileTurn(result: Reconciliation) {
 		},
 	];
 }
+
+/** The `reconcile` arguments named by the latest watchdog nudge the model was shown. */
+export function nudgeArguments(ctx: { messages: readonly { role: string }[] }) {
+	const nudge = ctx.messages
+		.filter((m) => m.role === "user")
+		.map((m) => getMessageText(m as never))
+		.filter((text) => text.startsWith("Orchestrator watchdog:"))
+		.at(-1);
+	const json = /\{"action":"reconcile"[^}]*\}/.exec(nudge ?? "")?.[0];
+	if (!json) throw new Error(`No reconcile arguments in the watchdog nudge: ${nudge}`);
+	return JSON.parse(json) as { action: "reconcile"; assignment: string; epoch: number };
+}
+
+/** One faux response: answer the latest nudge with its own `reconcile` arguments plus a `result`. */
+export function reconcileNudge(result: Reconciliation) {
+	return (ctx: { messages: readonly { role: string }[] }) =>
+		fauxAssistantMessage([fauxToolCall("orchestrator_checkpoint", { ...nudgeArguments(ctx), result })], {
+			stopReason: "toolUse",
+		});
+}
