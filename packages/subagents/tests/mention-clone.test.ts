@@ -298,6 +298,22 @@ describe("cloning the conversation", () => {
 	});
 });
 
+describe("the copied skills list", () => {
+	it("is in name order, though an idle session renders it in load order", async () => {
+		const entry = (name: string) =>
+			`  <skill>\n    <name>${name}</name>\n    <location>/${name}</location>\n  </skill>\n`;
+		const prompt = (names: string[]) =>
+			`Head\n<available_skills>\n${names.map(entry).join("")}</available_skills>\nTail`;
+		cloneSession();
+
+		await runMentionClone(
+			opts({ ctx: mainCtx({ getSystemPrompt: vi.fn(() => prompt(["tdd-b", "zeta", "tdd", "Mid"])) }) }),
+		);
+
+		expect(loaders[0].options.systemPromptOverride("base")).toBe(prompt(["Mid", "tdd", "tdd-b", "zeta"]));
+	});
+});
+
 describe("attributing the spawn to the real session", () => {
 	it("runs the real Agent handler with the MAIN context, not the fork's", async () => {
 		// The handler reads cwd, model and sessionManager.getSessionId() off this

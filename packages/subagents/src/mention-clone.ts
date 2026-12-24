@@ -66,6 +66,7 @@ import { errorMessage } from "./error-message.ts";
 import { resolveAgentDir } from "./home-paths.ts";
 import { agentMentionReminder } from "./mention.ts";
 import { createHomeResourceLoader } from "./resource-loader.ts";
+import { sortRenderedSkills } from "./skill-order.ts";
 import type { SubagentType } from "./types.ts";
 
 export interface MentionCloneOptions {
@@ -142,7 +143,7 @@ export async function runMentionClone(opts: MentionCloneOptions): Promise<Mentio
 		// agentDir — extensions contribute to it per turn. Everything the loader
 		// would add on top (AGENTS.md, skills, APPEND_SYSTEM.md) is already in the
 		// rendered prompt, so it is suppressed, as agent-runner does.
-		const systemPrompt = ctx.getSystemPrompt();
+		const systemPrompt = sortRenderedSkills(ctx.getSystemPrompt());
 		const agentDir = resolveAgentDir(opts.homeDir);
 		const loader = createHomeResourceLoader(
 			{
