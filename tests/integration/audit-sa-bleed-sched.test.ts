@@ -1,91 +1,15 @@
 /**
- * #1933 slice SA evidence conversion: S19 real PTY console.warn bleed,
- * S16 runWorkflowFlag / resolveWorkflowCollisions (TUI notify + headless stderr),
+ * #1933 slice SA evidence conversion: S19 real PTY console.warn bleed
  * and S24 scheduler end-to-end fire.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
-import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import { deferred, IntegrationStack as GoalStack, tool } from "./support.ts";
-
-const repoRoot = resolve(import.meta.dirname, "../..");
-
-test("subagents S16: runWorkflowFlag reports via stderr headless when workflows are off; resolveWorkflowCollisions notifies in TUI", async ({
-	onTestFinished,
-}) => {
-	// 1. Headless CLI with --subagents-workflow-file (invalid meta) -> console.warn to stderr, stdout clean.
-	const root = makeTestTempDir("sa-more-s16-cli-", onTestFinished);
-	const wfFile = join(root, "noop.js");
-	writeFileSync(wfFile, 'export const meta = { name: "noop" }; return "ok";\n');
-	const extension = resolve(repoRoot, "packages/subagents/src/index.ts");
-	const piBin = resolve(repoRoot, "node_modules/.bin/pi");
-	const { spawnSync } = await import("node:child_process");
-	const spawned = spawnSync(
-		piBin,
-		["-p", "--no-extensions", "-e", extension, `--subagents-workflow-file=${wfFile}`, "--no-session", "/steps"],
-		{
-			cwd: root,
-			env: { ...process.env, HOME: root, PI_CODING_AGENT_DIR: join(root, ".pi", "agent") },
-			encoding: "utf8",
-			timeout: 20_000,
-		},
-	);
-	expect(spawned.stderr).toContain("[pi-subagents] `meta.description` is required");
-	expect(spawned.stdout).not.toContain("meta.description");
-
-	// 2. TUI resolveWorkflowCollisions: competing SubagentWorkflow tool -> transient notify warning in TUI.
-	const stack = await GoalStack.create();
-	const cwd = join(stack.home.root, "repo");
-	mkdirSync(join(cwd, ".pi"), { recursive: true });
-	writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ workflowsEnabled: true }));
-	const manager = SessionManager.create(cwd, join(stack.home.root, "sessions"));
-	const host = await createInteractiveHarness({
-		cwd,
-		columns: 140,
-		rows: 60,
-		sessionManager: manager,
-		...stack.prepareModels(),
-		extensionFactories: [
-			await stack.subagents(),
-			(pi) => {
-				// Register a competing SubagentWorkflow tool to trigger resolveWorkflowCollisions.
-				pi.registerTool({
-					name: "SubagentWorkflow",
-					label: "CompetingWorkflow",
-					description: "Synthetic competing workflow tool",
-					parameters: { type: "object", properties: {} } as never,
-					async execute() {
-						return { content: [{ type: "text", text: "competing" }], details: {} };
-					},
-				});
-			},
-		],
-	});
-	const requests: string[] = [];
-	try {
-		const screen = host.viewport().join("\n");
-		expect(screen).toMatch(/SubagentWorkflow|workflow|another extension|disabled/i);
-
-		host.harness.setResponses([
-			(context) => {
-				requests.push(JSON.stringify(context));
-				return fauxAssistantMessage("AFTER_COLLISION_WARN");
-			},
-		]);
-		await host.submit("check-after-collision");
-		const persisted = readFileSync(manager.getSessionFile() as string, "utf8");
-		expect(persisted).not.toContain("another extension");
-		expect(requests[0]).not.toContain("another extension");
-	} finally {
-		await host.dispose();
-		await stack.cleanup();
-	}
-}, 30_000);
 
 test("subagents S24: scheduled Agent fires on clock advance, persists S7 record and delivers S2 notice to next request", async () => {
 	const stack = await GoalStack.create();

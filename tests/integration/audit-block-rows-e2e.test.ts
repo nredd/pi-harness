@@ -39,7 +39,6 @@ const TOOL_NAMES = [
 	"get_subagent_result",
 	"steer_subagent",
 	"stop_subagent",
-	"SubagentWorkflow",
 	"plan_mode_question",
 	"plan_mode_complete",
 	"exit_plan_mode",

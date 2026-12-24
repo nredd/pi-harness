@@ -2,7 +2,7 @@
  * #1933 slice SA: the real subagents extension loaded into the stock TUI host with faux providers.
  * Each probe inspects the live viewport, the session JSONL and the next outgoing parent request independently.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { clearInterval, clearTimeout, setInterval, setTimeout } from "node:timers";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -39,22 +39,8 @@ async function open(factories: ExtensionFactory[], opts: { rows?: number; column
 		sessionManager: manager,
 		...stack.prepareModels(),
 		useModelRuntimeStream: true,
-		initialActiveToolNames: [
-			"Agent",
-			"get_subagent_result",
-			"steer_subagent",
-			"stop_subagent",
-			"SubagentWorkflow",
-			"update_steps",
-		],
-		allowedToolNames: [
-			"Agent",
-			"get_subagent_result",
-			"steer_subagent",
-			"stop_subagent",
-			"SubagentWorkflow",
-			"update_steps",
-		],
+		initialActiveToolNames: ["Agent", "get_subagent_result", "steer_subagent", "stop_subagent", "update_steps"],
+		allowedToolNames: ["Agent", "get_subagent_result", "steer_subagent", "stop_subagent", "update_steps"],
 		extensionFactories: factories,
 	});
 	return { h: host.harness, manager };
@@ -361,52 +347,6 @@ test("real subagents: @mention (default model mode) runs a hidden clone turn: to
 	expect(seen[0]?.toolNames).toEqual(["Agent"]);
 	expect(json(seen[0]?.messages)).toContain("seed-user-text");
 	expect(json(seen[0]?.messages)).toContain("do the mention thing");
-});
-
-test("real subagents: SubagentWorkflow tool row, workflow notification, task persistence, hidden vs visible", async () => {
-	stack = await GoalStack.create();
-	seen.length = 0;
-	const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
-	if (!child) throw new Error("child");
-	child.setResponses([fauxAssistantMessage("WF-CHILD-RESULT")]);
-	const cwd = join(stack.home.root, "repo");
-	mkdirSync(join(cwd, ".pi"), { recursive: true });
-	writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ workflowsEnabled: true }));
-	const completed = deferred<void>();
-	const observe: ExtensionFactory = (pi) => {
-		pi.events.on("subagents:completed", () => completed.resolve());
-	};
-	const { h, manager } = await open([
-		await stack.subagents(),
-		stack.router([{ provider: "kid", id: "child" }]),
-		observe,
-	]);
-	const script = `export const meta = { name: "sa-wf", description: "audit probe" };\nreturn await agent("do it", { model: "kid/child" });\n`;
-	h.setResponses([
-		tool("SubagentWorkflow", { script }),
-		async () => {
-			for (let i = 0; i < 100 && !json(entries(manager.getSessionFile() as string)).includes("sa-wf"); i += 1)
-				await sleep(50);
-			stack.clock.advance(10_000);
-			await sleep(300);
-			return fauxAssistantMessage("PARENT-WAITING");
-		},
-		spy(fauxAssistantMessage("PARENT-AFTER-WF")),
-	]);
-	await host?.submit("run-wf");
-	const screen = host?.viewport().join("\n") ?? "";
-	const rows = entries(manager.getSessionFile() as string);
-	// (a) tool row, a transient-chrome completion line, and the assistant text
-	expect(screen).toContain("SubagentWorkflow");
-	expect(screen).toContain("Workflow sa-wf");
-	// (c) the notification is a persisted display:true steer message
-	const note = rows.find((r) => r.customType === "subagent-notification");
-	expect(note?.display).toBe(true);
-	// (d) the model sees the full task-notification XML, including the local state-dir script path
-	expect(seen).toHaveLength(1);
-	expect(json(seen[0]?.messages)).toContain("<task-notification>");
-	expect(json(seen[0]?.messages)).toContain("tasks/wf_");
-	expect(json(seen[0]?.messages)).toContain("WF-CHILD-RESULT");
 });
 
 test("real subagents: failed foreground child is an error tool row, a record entry, and an error result in the next request", async () => {

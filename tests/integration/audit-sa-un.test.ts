@@ -1,15 +1,13 @@
 /**
- * #1933 slice SA evidence conversion: unresolved rows S3 (real-clock print/JSON when parent settles
- * before background child finishes) and S15 (detached --subagents-workflow-file completion).
+ * #1933 slice SA evidence conversion: unresolved row S3 (real-clock print/JSON when parent settles
+ * before background child finishes).
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
-import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
-import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import { createSubagentsExtension } from "../../packages/subagents/src/index.ts";
 import { IntegrationStack as GoalStack, tool } from "./support.ts";
@@ -96,74 +94,3 @@ for (const mode of ["text", "json"] as const) {
 		}
 	}, 15_000);
 }
-
-test("subagents S15: detached --subagents-workflow-file persists workflow entry + display:false workflow-result and delivers to next request", async ({
-	onTestFinished,
-}) => {
-	const root = makeTestTempDir("sa-more-s15-", onTestFinished);
-	const cwd = join(root, "repo");
-	const homeDir = join(root, "home");
-	mkdirSync(join(cwd, ".pi"), { recursive: true });
-	mkdirSync(homeDir, { recursive: true });
-	writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ workflowsEnabled: true }));
-	const wfFile = join(root, "detached.js");
-	writeFileSync(
-		wfFile,
-		'export const meta = { name: "sa-detached", description: "audit probe" };\nreturn "DETACHED_WF_DONE_S15";\n',
-	);
-	const manager = SessionManager.create(cwd, join(root, "sessions"));
-	const host = await createInteractiveHarness({
-		cwd,
-		columns: 140,
-		rows: 60,
-		sessionManager: manager,
-		extensionFactories: [
-			(pi) => {
-				const origGetFlag = pi.getFlag.bind(pi);
-				pi.getFlag = (name: string) => (name === "subagents-workflow-file" ? wfFile : origGetFlag(name));
-				createSubagentsExtension({ homeDir })(pi);
-			},
-		],
-	});
-	const requests: string[] = [];
-	try {
-		const initialScreen = host.viewport().join("\n");
-		expect(initialScreen).toContain("Running workflow sa-detached");
-
-		// Wait for detached workflow to complete and record its workflow entry in SessionManager
-		// (SessionManager flushes the JSONL file to disk on the first assistant turn).
-		for (let i = 0; i < 60; i += 1) {
-			const entriesJson = JSON.stringify(manager.getEntries());
-			if (entriesJson.includes("DETACHED_WF_DONE_S15")) break;
-			await sleep(50);
-		}
-		const entriesBeforeTurn = JSON.stringify(manager.getEntries());
-		expect(entriesBeforeTurn).toContain('"customType":"subagents:workflow"');
-		expect(entriesBeforeTurn).not.toContain("Running workflow sa-detached");
-
-		// Trigger next turn: deliverAs: "nextTurn" workflow-result enters the provider request,
-		// while remaining display:false (absent from viewport).
-		host.harness.setResponses([
-			(context) => {
-				requests.push(JSON.stringify(context));
-				return fauxAssistantMessage("ACK_DETACHED_WF");
-			},
-		]);
-		await host.submit("check detached workflow");
-
-		const finalScreen = host.viewport().join("\n");
-		expect(finalScreen).toContain("ACK_DETACHED_WF");
-		expect(finalScreen).not.toContain("DETACHED_WF_DONE_S15");
-
-		const file = manager.getSessionFile() as string;
-		const persisted = readFileSync(file, "utf8");
-		expect(persisted).toContain('"customType":"subagents:workflow"');
-		expect(persisted).toContain('"customType":"workflow-result"');
-		expect(persisted).toContain('"display":false');
-		expect(requests[0]).toContain("DETACHED_WF_DONE_S15");
-		expect(requests[0]).toContain("<task-notification>");
-		expect(requests[0]).not.toContain("Running workflow sa-detached");
-	} finally {
-		await host.dispose();
-	}
-}, 15_000);
