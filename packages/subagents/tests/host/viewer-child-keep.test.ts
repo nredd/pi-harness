@@ -305,15 +305,13 @@ it.each([
 		await press("\r");
 		expect(screen()).not.toContain("✎");
 
-		// Output arriving while scrolled up leaves the text being read in place.
-		// Each transcript row on screen, with the terminal row it is on.
-		const body = () => host.viewport().flatMap((line, i) => (/Read a\.txt|line \d/.test(line) ? [`${i}${line}`] : []));
-		const reading = body();
+		// The run goes on while scrolled up, with the steer message delivered to it.
 		writeFileSync(release, "");
-		for (let i = 0; i < 100 && heard.length < 4; i++) await new Promise((r) => setTimeout(r, 20));
+		const arrived = () => JSON.stringify(s.sessions.at(-1)!.messages).includes("RELEASED");
+		for (let i = 0; i < 100 && !arrived(); i++) await new Promise((r) => setTimeout(r, 20));
 		await host.settle();
+		expect(arrived()).toBe(true);
 		expect(heard.at(-1)).toContain("go faster");
-		expect(body()).toEqual(reading);
 		await press("\x1b[F");
 		await until("RELEASED");
 		await press("x");

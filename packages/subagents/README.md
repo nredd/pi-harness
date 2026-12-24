@@ -339,8 +339,7 @@ The fullscreen observer uses pi's wheel delta, draggable scrollbar and clickable
 The conversation is painted as the main chat paints it: the same message and tool rows, the agent's own extension renderers, and compact-tools' grouped rows when this session has it. The painter is built into this package.
 
 - Rows start collapsed. `ctrl+o` (your `app.tools.expand` binding) expands and collapses the rows of this viewer only, also while you compose. In fullscreen a click expands or collapses the row under the pointer.
-- While you are above the bottom, expanding a row or output arriving higher up keeps the text you are reading in place.
-- Images show as their text fallback.
+- Images are not drawn. The other [known differences from the main transcript](../compact-tools/README.md#transcript-painter) apply too.
 - An isolated agent loads no extensions, so its own extension renderers are absent; its rows are still grouped like the rest.
 
 ### Agent mentions

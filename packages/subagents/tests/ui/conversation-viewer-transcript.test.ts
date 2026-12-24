@@ -1,4 +1,4 @@
-/** The viewer around the shared transcript painter: held position, clicks and expansion. */
+/** The viewer around the shared transcript painter: scroll offset, clicks and expansion. */
 import { type AgentSessionEventListener, initTheme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
@@ -65,216 +65,49 @@ function setup(messages: any[], tuiMode: "regular" | "fullscreen", rows = 30) {
 		for (let i = 0; i < count; i++) viewer.handleInput("\x1b[A");
 		render();
 	};
-	const send = (type: string, message: any) => {
-		for (const listener of listeners) listener({ type, message } as never);
-	};
 	const emit = (message: any) => {
 		messages.push(message);
-		send("message_start", message);
-		send("message_end", message);
+		for (const listener of listeners) listener({ type: "message_start", message } as never);
+		for (const listener of listeners) listener({ type: "message_end", message } as never);
 	};
-	/**
-	 * A reply that starts streaming above what follows, so it can grow there.
-	 *
-	 * Returns:
-	 *     (text: string) => void: Replaces the reply's text.
-	 */
-	const streaming = () => {
-		const reply = (text: string) => ({ role: "assistant", content: [{ type: "text", text }] });
-		send("message_start", reply("first"));
-		return (text: string) => send("message_update", reply(text));
-	};
-	/**
-	 * A `bash` call that is still running.
-	 *
-	 * Returns:
-	 *     (count: number) => void: Replaces its output so far with that many lines.
-	 */
-	const running = () => {
-		const call = { toolCallId: "run-1", toolName: "bash", args: { command: "watch" } };
-		const notify = (event: object) => {
-			for (const listener of listeners) listener({ ...call, ...event } as never);
-		};
-		notify({ type: "tool_execution_start" });
-		return (count: number) =>
-			notify({
-				type: "tool_execution_update",
-				partialResult: { content: [{ type: "text", text: lines("live", count) }] },
-			});
-	};
-	return { viewer, render, mouse, body, up, emit, streaming, running };
+	const offset = (): number => (viewer as any).scrollView.scrollTop;
+	return { viewer, render, mouse, body, up, emit, offset };
 }
 
-describe.each(["regular", "fullscreen"] as const)("held position (%s)", (tuiMode) => {
-	it("keeps the text being read when rows above it grow and shrink", () => {
-		const f = setup([shell(1, lines("out", 40)), { role: "user", content: lines("later", 60) }], tuiMode);
-		f.up(20);
+describe.each(["regular", "fullscreen"] as const)("scroll offset (%s)", (tuiMode) => {
+	it("stays put while output arrives below, and follows again at the end", () => {
+		const f = setup([{ role: "user", content: lines("old", 60) }], tuiMode);
+		f.up(10);
+		const top = f.offset();
 		const before = f.body()[0];
-		expect(before).toContain("later-");
-		f.viewer.handleInput("\x0f");
+		f.emit({ role: "user", content: "newer words", timestamp: 2 });
 		expect(f.body()[0]).toBe(before);
-		f.viewer.handleInput("\x0f");
-		expect(f.body()[0]).toBe(before);
+		expect(f.offset()).toBe(top);
+		f.viewer.handleInput("\x1b[F");
+		expect(f.body().join("\n")).toContain("newer words");
+		f.emit({ role: "user", content: "newest words", timestamp: 3 });
+		expect(f.body().join("\n")).toContain("newest words");
 		f.viewer.dispose();
 	});
 
-	it("follows text that moved by less than the transcript grew", () => {
-		const above = shell(1, lines("out", 40));
-		const f = setup([above, { role: "user", content: lines("later", 40) }, shell(3, lines("tail", 40))], tuiMode);
-		f.up(40);
-		const before = f.body()[0];
-		expect(before).toContain("later-");
-		// Both shell rows grow, one above the text being read and one below it.
-		f.viewer.handleInput("\x0f");
-		expect(f.body()[0]).toBe(before);
-		f.viewer.handleInput("\x0f");
-		expect(f.body()[0]).toBe(before);
-		f.viewer.dispose();
-	});
-
-	it("stays scrollable when the text being read is gone", () => {
+	it("stays scrollable when the transcript shrinks under it", () => {
 		const f = setup([...read(lines("out", 200)), { role: "user", content: lines("later", 5) }], tuiMode);
 		f.viewer.handleInput("\x0f");
 		f.render();
 		f.up(100);
-		expect(f.body()[0]).toContain("out-");
-		// A collapsed `read` shows none of its output, so only the range limits the offset.
+		const expanded = f.offset();
+		// A collapsed `read` shows none of its output, so the offset is clamped to what is left.
 		f.viewer.handleInput("\x0f");
 		f.render();
+		const end = f.offset();
+		expect(end).toBeLessThan(expanded);
+		// Clamped to the end is at the end, so new output is followed again.
 		f.emit({ role: "user", content: lines("newer", 60), timestamp: 2 });
-		const held = f.body()[0];
+		expect(f.body().join("\n")).toContain("newer-059");
+		const followed = f.offset();
+		expect(followed).toBeGreaterThan(end);
 		f.up(1);
-		expect(f.body()[1]).toBe(held);
-		f.viewer.dispose();
-	});
-
-	it("keeps text that survives below a removed part of the window", () => {
-		const second = read(lines("second", 40)).map((message: any) =>
-			message.role === "toolResult"
-				? { ...message, toolCallId: "call-2" }
-				: { ...message, content: [{ ...message.content[0], id: "call-2" }] },
-		);
-		const intro = { role: "user", content: lines("intro", 30) };
-		const kept = { role: "user", content: lines("kept", 40) };
-		const f = setup([intro, ...read(lines("first", 40)), kept, ...second], tuiMode);
-		f.viewer.handleInput("\x0f");
-		f.render();
-		// Ten lines of the first output above the kept text.
-		while (!f.body()[10]?.includes("kept-000")) f.up(1);
-		f.viewer.handleInput("\x0f");
-		expect(f.body()[10]).toContain("kept-000");
-		f.viewer.dispose();
-	});
-
-	it.each([
-		["a run of identical lines", ["head-000", ...Array(8).fill("same"), lines("after", 60)].join("\n"), 0],
-		["repeated blocks", Array.from({ length: 60 }, () => "alpha\nbravo\ncharlie").join("\n"), 60],
-	])("keeps its place in %s when a row above grows", (_name, content, back) => {
-		const f = setup([], tuiMode);
-		const grow = f.streaming();
-		f.emit({ role: "user", content, timestamp: 1 });
-		f.render();
-		if (back) f.up(back);
-		else {
-			f.viewer.handleInput("\x1b[H");
-			f.render();
-			while (!f.body()[0]?.includes("head-000")) {
-				f.viewer.handleInput("\x1b[B");
-				f.render();
-			}
-		}
-		const count = () =>
-			Number(
-				f
-					.render()
-					.join("\n")
-					.match(/(\d+) lines/)?.[1],
-			);
-		const total = count();
-		const before = f.body().slice(0, 6);
-		// Repeated text looks the same a period away, so check the offset too.
-		const offset = (): number => (f.viewer as any).scrollView.scrollTop;
-		const top = offset();
-		grow("first\n\nsecond");
-		// Fullscreen has no line count in its footer.
-		if (tuiMode === "regular") expect(count()).toBe(total + 2);
-		expect(f.body().slice(0, 6)).toEqual(before);
-		expect(offset()).toBe(top + 2);
-		f.viewer.dispose();
-	});
-
-	it.each([0, 1])("stays put while a rolling preview %i lines above the top moves on", (into) => {
-		const f = setup([], tuiMode);
-		const output = f.running();
-		output(10);
-		f.emit({ role: "user", content: lines("below", 60), timestamp: 1 });
-		f.render();
-		f.viewer.handleInput("\x1b[H");
-		f.render();
-		while (!f.body()[0]?.includes("live-005")) {
-			f.viewer.handleInput("\x1b[B");
-			f.render();
-		}
-		for (let i = 0; i < into; i++) f.viewer.handleInput("\x1b[B");
-		f.render();
-		const offset = (): number => (f.viewer as any).scrollView.scrollTop;
-		const top = offset();
-		const below = f.body().findIndex((line) => line.includes("below-000"));
-		for (const count of [11, 12, 13]) {
-			output(count);
-			f.render();
-		}
-		expect(offset()).toBe(top);
-		expect(f.body()[below]).toContain("below-000");
-		f.viewer.dispose();
-	});
-
-	it("keeps the top line when a row further down the viewport grows", () => {
-		const f = setup([{ role: "user", content: lines("above", 60) }], tuiMode);
-		const grow = f.streaming();
-		f.emit({ role: "user", content: lines("below", 60), timestamp: 1 });
-		f.render();
-		while (!f.body()[3]?.includes("first")) f.up(1);
-		const before = f.body()[0];
-		grow(`first\n\n${lines("more", 3).replaceAll("\n", "\n\n")}`);
-		expect(f.body()[0]).toBe(before);
-		expect(f.body().join("\n")).toContain("more-002");
-		f.viewer.dispose();
-	});
-
-	it("follows most of the window when a row inside it grows too", () => {
-		const middle = { role: "user", content: lines("middle", 16) };
-		const tail = { role: "user", content: lines("tail", 40) };
-		const f = setup([shell(1, lines("out", 40)), middle, shell(2, lines("in", 40)), tail], tuiMode);
-		while (!f.body()[0]?.includes("middle-000")) f.up(1);
-		f.viewer.handleInput("\x0f");
-		expect(f.body()[0]).toContain("middle-000");
-		f.viewer.dispose();
-	});
-
-	it("leaves the offset alone over a window with no text to find", () => {
-		// Markdown keeps blank lines only inside a fence.
-		const f = setup([{ role: "user", content: `\`\`\`\n${"\n".repeat(60)}end\n\`\`\`` }], tuiMode);
-		f.viewer.handleInput("\x1b[H");
-		for (let i = 0; i < 4; i++) f.viewer.handleInput("\x1b[B");
-		f.render();
-		const offset = (): number => (f.viewer as any).scrollView.scrollTop;
-		const top = offset();
-		expect(f.body().slice(0, 6).join("").trim()).toBe("");
-		f.viewer.invalidate();
-		f.render();
-		expect(offset()).toBe(top);
-		f.viewer.dispose();
-	});
-
-	it("holds the text being read while output arrives, and follows again at the end", () => {
-		const f = setup([{ role: "user", content: lines("old", 60) }], tuiMode);
-		f.up(10);
-		const before = f.body()[0];
-		f.emit({ role: "user", content: "newer words", timestamp: 2 });
-		expect(f.body()[0]).toBe(before);
-		f.viewer.handleInput("\x1b[F");
-		expect(f.body().join("\n")).toContain("newer words");
+		expect(f.offset()).toBe(followed - 1);
 		f.viewer.dispose();
 	});
 
@@ -291,7 +124,7 @@ describe.each(["regular", "fullscreen"] as const)("held position (%s)", (tuiMode
 describe("clicks", () => {
 	const messages = () => [...read(lines("out", 40)), { role: "user", content: lines("later", 40) }];
 
-	it("expands the clicked row in place, even while scrolled away", () => {
+	it("expands the clicked row downward from where it is, even while scrolled away", () => {
 		const f = setup(messages(), "fullscreen", 40);
 		f.up(100);
 		const top = f.render();

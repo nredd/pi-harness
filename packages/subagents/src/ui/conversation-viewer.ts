@@ -47,8 +47,6 @@ const MIN_VIEWPORT = 3;
 /** Height ceiling shared by the overlay's `maxHeight` and the viewer's internal viewport cap. */
 export const VIEWPORT_HEIGHT_PCT = 70;
 const SCROLLBAR_WIDTH = 1;
-/** Consecutive lines that have to agree before the viewport follows them. */
-const ANCHOR_MATCH_LINES = 3;
 
 /** Follow the active renderer, not a setting that may require a restart. */
 export function getConversationOverlayOptions(tui: Pick<TUI, "mode">): OverlayOptions {
@@ -78,56 +76,6 @@ const STOP_CONFIRM = "x again to STOP";
  */
 const PROMPT_ZONES = /\x1b\]133;[ABC](?:\x07|\x1b\\)/g;
 
-/** The transcript lines on screen in the last frame, while the viewer was above the bottom. */
-interface Anchor {
-	top: number;
-	width: number;
-	total: number;
-	lines: string[];
-}
-
-/**
- * Where the anchored text starts now. Rows above or inside the viewport can change
- * height, so the same offset may show other text. The viewport stays put while its
- * top text has not moved, and otherwise follows where most of that text went.
- *
- * Returns:
- *     number | undefined: The new top line, or undefined when none of the text is left.
- */
-function relocate(lines: readonly string[], anchor: Anchor): number | undefined {
-	const { top } = anchor;
-	/** Whether the window's text from its line `i` on is at transcript line `at`. */
-	const holds = (i: number, at: number): boolean =>
-		anchor.lines.slice(i, i + ANCHOR_MATCH_LINES).every((line, k) => lines[at + k] === line);
-	// A blank line says nothing about where it belongs, and one too near the end of
-	// the window has too little text after it to be told apart.
-	const last = Math.max(0, anchor.lines.length - ANCHOR_MATCH_LINES);
-	const marks = new Map<string, number[]>();
-	let topMark: number | undefined;
-	for (const [i, line] of anchor.lines.slice(0, last + 1).entries()) {
-		if (!stripTerminalSequences(line).trim()) continue;
-		topMark ??= i;
-		marks.set(line, [...(marks.get(line) ?? []), i]);
-	}
-	if (topMark === undefined) return undefined;
-	// The common frame, and the cheap one. It also keeps a preview that rolls on a
-	// few lines lower, such as a running command's, from pulling the view along.
-	if (holds(topMark, top + topMark)) return top;
-	/** Per candidate shift, how many of the window's lines are found there. */
-	const found = new Map<number, number>();
-	for (const [at, line] of lines.entries()) {
-		for (const i of marks.get(line) ?? []) {
-			if (holds(i, at)) found.set(at - top - i, (found.get(at - top - i) ?? 0) + 1);
-		}
-	}
-	// Repeated text matches at several shifts: of those holding most of the window,
-	// take the one nearest to no move or to the transcript's change in size.
-	const grown = lines.length - anchor.total;
-	const drift = (shift: number): number => Math.min(Math.abs(shift), Math.abs(shift - grown));
-	const [best] = [...found].sort(([a, x], [b, y]) => y - x || drift(a) - drift(b));
-	return best && Math.max(0, top + best[0]);
-}
-
 export class ConversationViewer implements Component, Focusable {
 	focused = false;
 	private readonly fullscreen: boolean;
@@ -145,7 +93,6 @@ export class ConversationViewer implements Component, Focusable {
 		  }
 		| undefined;
 	private readonly transcript: Transcript;
-	private anchor: Anchor | undefined;
 	private scrollbarGrabOffset: number | undefined;
 	private footerTargets: { start: number; end: number; key: string }[] = [];
 	private latestTarget: { row: number; start: number; end: number } | undefined;
@@ -414,10 +361,7 @@ export class ConversationViewer implements Component, Focusable {
 		const x = event.x - 1;
 		if (row < 0 || row >= view.height || line >= view.transcriptLines || x < 0 || x >= this.lastInnerW) return false;
 		const target = { ...event, x, y: line, width: this.lastInnerW, height: view.transcriptLines };
-		if (this.transcript.handleMouse(target) === undefined) return false;
-		// The clicked row stays where it is and grows downward.
-		this.anchor = undefined;
-		return true;
+		return this.transcript.handleMouse(target) !== undefined;
 	}
 
 	render(width: number): string[] {
@@ -496,7 +440,10 @@ export class ConversationViewer implements Component, Focusable {
 		const total = head.length + transcript.length + tail.length;
 		const viewportHeight = this.viewportHeight();
 		const maxScroll = Math.max(0, total - viewportHeight);
-		this.holdPosition(transcript, innerW, total, viewportHeight);
+		// While paused the offset stays as it is, clamped to the content, as in the main chat.
+		this.scrollView.updateLayout(total, viewportHeight, () => {
+			if (!this.closed) this.tui.requestRender();
+		});
 		const following = this.scrollView.isFollowingEnd;
 		if (following) this.newMessages = 0;
 
@@ -506,14 +453,6 @@ export class ConversationViewer implements Component, Focusable {
 			const line = head[i] ?? transcript[i - head.length] ?? tail[i - head.length - transcript.length]!;
 			visible.push(line.replace(PROMPT_ZONES, ""));
 		}
-		this.anchor = following
-			? undefined
-			: {
-					top: visibleStart,
-					width: innerW,
-					total: transcript.length,
-					lines: transcript.slice(visibleStart, visibleStart + viewportHeight),
-				};
 		// Match Pi's scrollbar geometry: rounded size, at least two rows when available.
 		const thumbHeight = Math.min(
 			viewportHeight,
@@ -742,22 +681,6 @@ export class ConversationViewer implements Component, Focusable {
 		// The flag leads the (possibly very long) canonical model id, never clipping a warning flag.
 		const rest = parts.length > 0 ? this.theme.fg("dim", parts.join(" · ")) : "";
 		return withLeadingFlag(`${this.theme.fg("dim", "  ↳")} `, flag, rest, width, { carrier: this.record });
-	}
-
-	/**
-	 * Keep the text being read in place when a row above the viewport changes
-	 * height, and tell the scroll view how much content there is now.
-	 */
-	private holdPosition(transcript: readonly string[], width: number, total: number, viewportHeight: number): void {
-		const { anchor } = this;
-		const top = this.scrollView.scrollTop;
-		// Only while nothing else moved the viewport since that frame.
-		const held = !this.scrollView.isFollowingEnd && anchor?.width === width && anchor.top === top;
-		const moved = held ? relocate(transcript, anchor) : undefined;
-		this.scrollView.updateLayout(total, viewportHeight, () => {
-			if (!this.closed) this.tui.requestRender();
-		});
-		if (moved !== undefined && moved !== top) this.scrollView.scrollTo(moved);
 	}
 
 	/** The viewer's own lines around the transcript: the empty state, or the activity line. */
