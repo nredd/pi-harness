@@ -19,11 +19,13 @@ export function sortPromptSkills(pi: ExtensionAPI): void {
 }
 
 /**
- * The entries of Pi's own list: the last `<available_skills>` that closes its `<skills>` section before `<model>` or
- * `<cwd>`. Project context comes earlier and can quote entries. Pi XML-escapes every field, so none can hold a tag.
+ * The entries of Pi's own list: the last `<skills>` section, opening with Pi's sentence, that closes before
+ * `<model>` or `<cwd>`. Project context comes earlier and can quote entries. Only Pi's whole entry shape matches,
+ * and Pi XML-escapes every field, so none can hold a tag. A whole section quoted word for word where Pi has no
+ * list is still sorted, the limit `SKILLS_SECTION` in prompts.ts has too.
  */
 const PI_SKILL_ENTRIES =
-	/^([\s\S]*\n\n<skills>\n(?:(?!<\/skills>)[\s\S])*?<available_skills>\n)([\s\S]*?\n)(?=<\/available_skills>\n<\/skills>\n\n<(?:model|cwd)>\n)/;
+	/^([\s\S]*\n\n<skills>\nThe following skills provide specialized instructions(?:(?!<\/skills>)[\s\S])*?<available_skills>\n)((?: {2}<skill>\n {4}<name>[^<]*<\/name>\n {4}<description>[^<]*<\/description>\n {4}<location>[^<]*<\/location>\n {2}<\/skill>\n)+)(?=<\/available_skills>\n<\/skills>\n\n<(?:model|cwd)>\n)/;
 
 const XML_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 

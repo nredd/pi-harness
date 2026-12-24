@@ -69,6 +69,14 @@ it("sorts only Pi's own list in a rendered prompt, by the names as loaded", () =
 	// Escaped, "a<b" would sort before "a-b".
 	expect(sortRenderedSkills(section(["a<b", "a-b"]))).toBe(section(["a-b", "a<b"]));
 	expect(sortRenderedSkills(head)).toBe(head);
+	// Where Pi has no list, a quoted one that isn't in Pi's whole entry shape stays as it is.
+	const abbreviated = section(["zeta", "alpha"]).replace(
+		"</skill>\n</available_skills>",
+		"</skill>\n  ...\n</available_skills>",
+	);
+	expect(sortRenderedSkills(abbreviated)).toBe(abbreviated);
+	const noIntro = section(["zeta", "alpha"]).replace("The following skills", "These skills");
+	expect(sortRenderedSkills(noIntro)).toBe(noIntro);
 });
 
 it("sends a child that loads no extensions its skills by name, the same on every turn", async ({ onTestFinished }) => {
