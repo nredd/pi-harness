@@ -418,7 +418,7 @@ describe("buildAgentPrompt", () => {
 		it("names the parent checkout and follows the env block in both modes", () => {
 			for (const promptMode of ["replace", "append"] as const) {
 				const prompt = buildAgentPrompt(worktreeConfig(promptMode), "/wt/copy", env, "Parent.", {
-					worktreeBase: "/repo",
+					worktreeBases: ["/repo"],
 				});
 				expect(prompt).toContain("isolated git worktree copy of /repo");
 				expect(prompt).toContain("never in /repo, even if other instructions name that path");
@@ -428,7 +428,7 @@ describe("buildAgentPrompt", () => {
 
 		it("stays out of the cacheable inherited prefix", () => {
 			const prompt = buildAgentPrompt(worktreeConfig("append"), "/wt/copy", env, "Parent prompt.", {
-				worktreeBase: "/repo",
+				worktreeBases: ["/repo"],
 			});
 			expect(prompt.startsWith("Parent prompt.")).toBe(true);
 			expect(prompt.indexOf("<worktree_isolation>")).toBeGreaterThan(prompt.indexOf("<sub_agent_context>"));
@@ -492,7 +492,7 @@ describe("buildAgentPrompt", () => {
 
 		it("composes with worktree isolation rather than displacing it", () => {
 			const prompt = buildAgentPrompt(childConfig("append"), "/wt/copy", env, "Parent.", {
-				worktreeBase: "/repo",
+				worktreeBases: ["/repo"],
 				workflowChild: true,
 			});
 			expect(prompt).toContain("<worktree_isolation>");

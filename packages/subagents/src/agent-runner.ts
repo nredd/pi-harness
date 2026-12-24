@@ -1300,13 +1300,11 @@ async function runClaimedAgent(
 	const settingsManager = SettingsManager.create(configCwd, agentDir, { projectTrusted });
 
 	// Build prompt extras (memory, skill preloading)
-	const extras: PromptExtras = { parentCwd: ctx.cwd, parentPrompt: options.parentPrompt };
 	// A nested child can't pick a directory, so without its own worktree it is still in its parent's.
 	const worktreeBases = [options.worktreeBase, ...(options.parentPrompt?.worktreeBases ?? [])].filter(
 		(base) => base !== undefined,
 	);
-	const [worktreeBase, ...outerWorktreeBases] = worktreeBases;
-	if (worktreeBase) Object.assign(extras, { worktreeBase, outerWorktreeBases });
+	const extras: PromptExtras = { parentCwd: ctx.cwd, parentPrompt: options.parentPrompt, worktreeBases };
 	if (options.workflow && !options.structuredOutput) extras.workflowChild = true;
 	if (options.planGate?.policy) extras.planMode = true;
 

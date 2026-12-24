@@ -12,13 +12,10 @@ export interface PromptExtras {
 	/** Preloaded skill contents to inject. */
 	skillBlocks?: { name: string; content: string }[];
 	/**
-	 * Parent directory the worktree copy was created from. Set only for
-	 * `isolation: "worktree"` spawns — triggers the block that tells the agent
-	 * to stay in the copy.
+	 * For an agent that runs in a worktree: the directory it is a copy of, then what that one is itself a copy of,
+	 * and so on (#1987). Triggers the block that tells the agent to stay in the copy and out of all of these.
 	 */
-	worktreeBase?: string;
-	/** What `worktreeBase` is itself a copy of, and so on: named as off limits too (#1987). */
-	outerWorktreeBases?: string[];
+	worktreeBases?: string[];
 	/**
 	 * The parent session's directory, from its context. It tells which `<cwd>` in the inherited prompt is Pi's,
 	 * so that one is left out along with `<model>`. Without it they and the deferred tools note stay.
@@ -68,7 +65,7 @@ export interface ParentPrompt {
 	sent: string;
 	inherit: string;
 	/**
-	 * The parent's `worktreeBase` and `outerWorktreeBases`. A child without a worktree of its own runs in the parent's,
+	 * The parent's {@link PromptExtras.worktreeBases}. A child without a worktree of its own runs in the parent's,
 	 * and a child with one still has to stay out of these.
 	 */
 	worktreeBases?: string[];
@@ -149,11 +146,11 @@ Platform: ${env.platform}`;
 	// and by whatever names the main checkout — the inherited parent prompt in
 	// append mode, or the task prompt in either mode. It follows the latter and
 	// works in the shared tree (#187), so resolve the contradiction explicitly.
-	const offLimits = [extras?.worktreeBase, ...(extras?.outerWorktreeBases ?? [])].join(" or ");
-	const worktreeBlock = extras?.worktreeBase
+	const worktreeBases = extras?.worktreeBases ?? [];
+	const worktreeBlock = worktreeBases.length
 		? `\n\n<worktree_isolation>
-Your working directory is an isolated git worktree copy of ${extras.worktreeBase}.
-Work only inside it — never in ${offLimits}, even if other instructions name that path as your working directory.
+Your working directory is an isolated git worktree copy of ${worktreeBases[0]}.
+Work only inside it — never in ${worktreeBases.join(" or ")}, even if other instructions name that path as your working directory.
 </worktree_isolation>`
 		: "";
 

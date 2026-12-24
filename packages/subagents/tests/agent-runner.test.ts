@@ -605,15 +605,15 @@ describe("agent-runner final output capture", () => {
 		}
 	});
 
-	it("forwards worktreeBase to the prompt builder, and omits it otherwise", async () => {
+	it("tells the prompt builder what the worktree is a copy of", async () => {
 		const { session } = createSession("ISOLATED");
 		createAgentSession.mockResolvedValue({ session });
 
 		await runAgent(ctx, "Explore", "Say ISOLATED", { pi, cwd: "/wt/copy", worktreeBase: "/repo" });
-		expect(vi.mocked(buildAgentPrompt).mock.lastCall![4]).toMatchObject({ worktreeBase: "/repo" });
+		expect(vi.mocked(buildAgentPrompt).mock.lastCall![4]).toMatchObject({ worktreeBases: ["/repo"] });
 
 		await runAgent(ctx, "Explore", "Say ISOLATED", { pi });
-		expect(vi.mocked(buildAgentPrompt).mock.lastCall![4]).not.toHaveProperty("worktreeBase");
+		expect(vi.mocked(buildAgentPrompt).mock.lastCall![4]).toMatchObject({ worktreeBases: [] });
 	});
 
 	it("marks a workflow child so its prompt says the final text is the return value", async () => {
