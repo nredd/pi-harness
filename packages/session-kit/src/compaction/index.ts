@@ -1,14 +1,16 @@
 /**
  * Long-Running Compaction Engine:
- * - KV-cache-aligned stale tool-output micro-compaction (`context` hook)
  * - Zero-stall background pre-compaction (`turn_end` -> `session_before_compact`)
  * - Deterministic Orchestration Spine prepended to `CompactionResult.summary` and stored in `details`
+ *
+ * No `context` hook: history the provider may have cached is only rewritten by a compaction. A change
+ * to an earlier message re-sends everything the cache no longer matches, which costs more than a
+ * shorter history saves.
  */
 
 import { DEFAULT_COMPACTION_SETTINGS, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Clock } from "../clock.ts";
 import { type CompactionConfig, DEFAULT_COMPACTION_CONFIG } from "../config.ts";
-import { MicroCompactor } from "./micro.ts";
 import {
 	type CompactRunner,
 	defaultCompactRunner,
@@ -25,7 +27,7 @@ export interface CompactionModuleOptions {
 	runCompact?: CompactRunner;
 }
 
-/** Register KV-cache micro-compaction, background/idle pre-compaction, and Orchestration Spine enrichment. */
+/** Register background/idle pre-compaction, and Orchestration Spine enrichment. */
 export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}): void {
 	const settings = options.settings ?? DEFAULT_COMPACTION_SETTINGS;
 	const compactionConfig = options.compaction ?? DEFAULT_COMPACTION_CONFIG;
@@ -36,7 +38,6 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 				compactionModel: compactionConfig.model,
 				events: pi.events,
 			}));
-	const micro = new MicroCompactor();
 	const precompact = new PrecompactManager(runCompact, {
 		compactionModel: compactionConfig.model,
 		events: pi.events,
@@ -46,7 +47,6 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 	});
 
 	const resetAll = (): void => {
-		micro.reset();
 		precompact.reset();
 	};
 
@@ -54,11 +54,6 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 	pi.on("session_compact", resetAll);
 	pi.on("session_tree", resetAll);
 	pi.on("session_shutdown", resetAll);
-
-	pi.on("context", (event) => {
-		const compacted = micro.apply(event.messages);
-		return compacted ? { messages: compacted } : undefined;
-	});
 
 	pi.on("turn_end", (_event, ctx) => {
 		precompact.maybeStart(ctx, settings);

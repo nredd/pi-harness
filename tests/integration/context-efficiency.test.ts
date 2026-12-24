@@ -52,6 +52,15 @@ test("a fleet uses context without waste", () => {
 	expect(violations(clean)).toEqual({});
 });
 
+// Tick notes big enough for a hook that shortens old tool results to rewrite them.
+test.concurrent("a long run with big tool results never rewrites its history", async () => {
+	const seed = extension(`pi.on("tool_result", ({ content }: any) =>
+		JSON.stringify(content).includes("[[NOTE_")
+			? { content: [...content, { type: "text", text: "Padding. ".repeat(700) }] }
+			: undefined);`);
+	expect(violations(await simulate(preset, { seed }))).toEqual({});
+});
+
 test("no tool schema sends TypeBox's optional marker", () => {
 	const marked = clean.requests
 		.flatMap(({ body }) => body.tools ?? [])
