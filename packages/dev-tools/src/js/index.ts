@@ -267,7 +267,7 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 					// `list` compares files only. Keep the config from splitting them, filtering their tests or
 					// updating snapshots; a caller's `name` comes later and wins.
 					args.push(`--config=${config}`, "--shard=1/1", "--no-update");
-					if (params.name === undefined) args.push("--testNamePattern=.*");
+					if (!params.name) args.push("--testNamePattern=.*");
 				}
 				if (params.name) args.push(`--testNamePattern=${params.name}`);
 				if (params.targets?.length) args.push(...params.targets);

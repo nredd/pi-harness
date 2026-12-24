@@ -633,6 +633,8 @@ describe("js_test with a config that is not next to package.json", () => {
 		const h = host();
 		const r = await h.call("js_test", { targets: ["tests/a.test.mjs"] }, p.dir);
 		expect(json(r).counts, h.text(r)).toMatchObject({ total: 1, skipped: 0 });
+		const empty = await h.call("js_test", { targets: ["tests/a.test.mjs"], name: "" }, p.dir);
+		expect(json(empty).counts, h.text(empty)).toMatchObject({ total: 1, skipped: 0 });
 		expect(h.text(r)).toContain("config: tests/vitest.config.mjs");
 		expect(existsSync(join(p.dir, "tests", "__snapshots__"))).toBe(false);
 		const named = await h.call("js_test", { targets: ["tests/a.test.mjs"], name: "nothing-matches" }, p.dir);
