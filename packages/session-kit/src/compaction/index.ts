@@ -3,9 +3,9 @@
  * - Zero-stall background pre-compaction (`turn_end` -> `session_before_compact`)
  * - Deterministic Orchestration Spine prepended to `CompactionResult.summary` and stored in `details`
  *
- * No `context` hook: history the provider may have cached is only rewritten by a compaction. A change
- * to an earlier message re-sends everything the cache no longer matches, which costs more than a
- * shorter history saves.
+ * No `context` hook: this feature only rewrites history by compaction. A change to an earlier message
+ * re-sends everything the provider's prompt cache no longer matches, which costs more than a shorter
+ * history saves.
  */
 
 import { DEFAULT_COMPACTION_SETTINGS, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -46,14 +46,10 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 		onDiscardedUsage: (record) => pi.appendUsage(record),
 	});
 
-	const resetAll = (): void => {
-		precompact.reset();
-	};
-
-	pi.on("session_start", resetAll);
-	pi.on("session_compact", resetAll);
-	pi.on("session_tree", resetAll);
-	pi.on("session_shutdown", resetAll);
+	pi.on("session_start", () => precompact.reset());
+	pi.on("session_compact", () => precompact.reset());
+	pi.on("session_tree", () => precompact.reset());
+	pi.on("session_shutdown", () => precompact.reset());
 
 	pi.on("turn_end", (_event, ctx) => {
 		precompact.maybeStart(ctx, settings);
