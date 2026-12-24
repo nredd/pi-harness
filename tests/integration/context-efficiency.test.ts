@@ -235,11 +235,19 @@ describe("after a compaction", () => {
 		expect(violations({ ...run, requests }).wakes).toContainEqual(expect.stringContaining("has nothing new in it"));
 	});
 
-	test("the server refuses Pi's branch summary, which only its instruction tells apart", () => {
-		const content =
-			"<conversation>\n</conversation>\n\nCreate a structured summary of this conversation branch.\n## Goal\n";
+	test("the server answers only Pi's two compaction summaries, and marks one of them", () => {
 		const system = [{ type: "text", text: "You are a context summarization assistant." }];
-		expect(() => decide({ model: "any", system, messages: [{ role: "user", content }] }, 1)).toThrow(
+		const ask = (content: string) => decide({ model: "any", system, messages: [{ role: "user", content }] }, 1);
+		const conversation = "<conversation>\n</conversation>\n\n";
+		expect(ask(`${conversation}The messages above are a conversation to summarize.\n## Goal\n`).text).toContain(
+			mark("SUMMARY"),
+		);
+		// Only reached when the cut falls inside a turn.
+		expect(ask("# Conversation\nThe messages above are earlier context from one turn.").text).not.toContain(
+			mark("SUMMARY"),
+		);
+		// A branch summary shares the system prompt and opening.
+		expect(() => ask(`${conversation}Create a structured summary of this conversation branch.\n## Goal\n`)).toThrow(
 			"Unknown request without tools",
 		);
 	});
@@ -341,6 +349,18 @@ describe("after a compaction", () => {
 				rewriting(`messages.map((m: any) =>
 					m.timestamp > compacted && JSON.stringify(m.content).includes("${NUDGE}")
 						? { ...m, content: "Reminder." }
+						: m)`),
+			),
+		],
+		[
+			"compaction",
+			"no checkpoint",
+			"the nudge's arguments are rejected",
+			onceCompacted(
+				"",
+				rewriting(`messages.map((m: any) =>
+					m.timestamp > compacted && JSON.stringify(m.content).includes("${NUDGE}")
+						? JSON.parse(JSON.stringify(m).replace(/,[\\\\]*"epoch[\\\\]*":[0-9]+/, ""))
 						: m)`),
 			),
 		],

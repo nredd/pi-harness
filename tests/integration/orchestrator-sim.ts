@@ -32,6 +32,7 @@ interface Block {
 	name?: string;
 	input?: Record<string, unknown>;
 	content?: string | Block[];
+	is_error?: boolean;
 }
 /** One entry of the request history. Anthropic sends tool results as `user` messages. */
 export interface Message {
@@ -123,7 +124,8 @@ export function decide({ messages, tools = [], system = [] }: ModelRequest, work
 			messages.filter(({ role }) => role !== "system").length === 1 &&
 			(history || turn);
 		if (!known) throw new Error(`Unknown request without tools: ${all.slice(0, 300)}`);
-		return { actor: "summarizer", text: `${mark("SUMMARY")} Synthetic summary.` };
+		// Pi joins the two into one summary, so only one of them may carry the mark.
+		return { actor: "summarizer", text: history ? `${mark("SUMMARY")} Synthetic summary.` : "Synthetic turn." };
 	}
 	const last = messages.map((m) => m.role).lastIndexOf("assistant");
 	const latest = messages

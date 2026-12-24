@@ -74,12 +74,12 @@ function rewrite(run: Run) {
 	const root = from(run, "root");
 	const at = run.requests.slice(0, compaction.before).filter(({ actor }) => actor === "root").length;
 	const [last, first] = [root[at - 1], root[at]];
-	if (!last || !first) throw new Error("The compaction has no root request on both sides of it");
+	if (!last || !first) throw new Error(`Root request ${at} of ${root.length} can't be on both sides of the compaction`);
 	const [old, next] = [segments(last).messages, segments(first).messages];
 	const cut = old.findIndex((_, k) => k > 0 && old.slice(k).every((message, i) => message === next[i + 1]));
 	const end = cut < 0 ? 1 : 1 + old.length - cut;
 	const added = (root.at(-1) as ModelRequest).messages.slice(end);
-	return { ...compaction, at, first, end, added, history: [...last.messages, ...added] };
+	return { ...compaction, at, last, first, end, added, history: [...last.messages, ...added] };
 }
 
 /** An actor's last request. The root's holds its whole history, including what a compaction summarized. */
@@ -130,31 +130,31 @@ function compactionViolations(run: Run): string[] {
 	const found = summaryViolations(run);
 	const compacted = rewrite(run);
 	if (!compacted) return found;
-	const { summary, before, at, first, end, added } = compacted;
+	const { summary, at, last, first, end, added } = compacted;
 	if (run.compactions.length > 1) found.push(`compacted ${run.compactions.length} times`);
 	// Pi's own wrapping of the summary it reported, so nothing can be added to that message.
 	const [opening] = convertToLlm([{ role: "compactionSummary", summary, tokensBefore: 0, timestamp: 0 }]);
 	if (textOf(first.messages[0] as Message) !== textOf(opening as Message))
 		found.push("the summary doesn't open the history");
 	if (end === 1) found.push("no kept message follows the summary unchanged");
-	const last = from(run, "root")[at - 1] as ModelRequest;
 	const summarized = markers(run.requests.filter(({ actor }) => actor === "summarizer").map(({ body }) => body));
 	const carried = markers([first]);
 	for (const marker of markers([last]))
 		if (!summarized.has(marker) && !carried.has(marker)) found.push(`neither summarized nor kept ${marker}`);
-	const later = markers(
-		run.requests
-			.slice(before)
-			.filter(({ actor }) => actor === "root")
-			.map(({ body }) => body),
-	);
+	const later = markers(from(run, "root").slice(at));
 	for (const marker of summarized) if (later.has(marker)) found.push(`root sent summarized ${marker} again`);
 	const assignment = /"assignment":"([^"]+)"/.exec(last.messages.map(textOf).join("\n"))?.[1];
 	const nudged = added.findIndex(isNudge);
 	const accepted = added
 		.slice(nudged)
 		.flatMap(({ content }) => (Array.isArray(content) ? content : []))
-		.some(({ type, content }) => type === "tool_result" && JSON.stringify(content).includes(assignment as string));
+		.some((block) => {
+			// A rejected or stale call names the assignment too, but records no receipt.
+			if (block.type !== "tool_result" || block.is_error) return false;
+			const text = textOf({ content: block.content ?? "" });
+			const { stale, receipt } = JSON.parse(text.startsWith("{") ? text : "{}");
+			return !stale && receipt?.assignment === assignment && receipt.result === "external_wait";
+		});
 	if (!assignment || nudged < 0 || !accepted)
 		found.push("root's watchdog assignment got no checkpoint after the compaction");
 	return found;
@@ -225,7 +225,7 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 			const counts = new Map<string, number>();
 			for (const [marker] of flat(body)
 				.join("\n")
-				.matchAll(new RegExp(`${MARKER.source}|<available_skills>`, "g")))
+				.matchAll(/\[\[[A-Z]+(?:_\d+)?\]\]|<available_skills>/g))
 				counts.set(marker, (counts.get(marker) ?? 0) + 1);
 			for (const [marker, count] of counts) if (count > 1) add("once", `${actor} request ${n} has ${marker} x${count}`);
 		}
