@@ -125,12 +125,15 @@ import type {
 } from "./platform/types.ts";
 import {
 	type DeliveryProvenance,
+	type DesktopRootIdentity,
 	deriveOutputProvenance,
+	desktopRootIdentity,
 	desktopScopeKey,
 	isWithheldVisualReason,
 	PROTECTED_GRAFT_REFUSED_MESSAGE,
 	revocation,
 	StateRevokedError,
+	sameRootIdentityKey,
 } from "./revocation.ts";
 import { scoreWindow, shouldPreferForegroundModalWindow } from "./root-selection.ts";
 import { ResourceScheduler } from "./runtime.ts";
@@ -999,6 +1002,7 @@ function toResolvedTarget(app: HelperApp, window: HelperWindow): ResolvedTarget 
 		windowId: typeof window.windowId === "number" ? window.windowId : 0,
 		nativeWindowRef: window.windowRef,
 		rootKind: window.kind,
+		...(window.instanceUnavailable ? { instanceUnavailable: true as const } : {}),
 		framePoints: window.framePoints,
 		scaleFactor: window.scaleFactor,
 		isMinimized: window.isMinimized,
@@ -1036,6 +1040,7 @@ function setCurrentTarget(target: ResolvedTarget): void {
 		windowRef: target.windowRef,
 		nativeWindowRef: target.nativeWindowRef,
 		rootKind: target.rootKind,
+		...(target.instanceUnavailable ? { instanceUnavailable: true as const } : {}),
 	};
 }
 
@@ -1365,6 +1370,14 @@ function noteWindowForTarget(target: ResolvedTarget | CurrentTarget, look?: Look
 	};
 }
 
+function alignRootIdentity(
+	base: DeliveryProvenance | undefined,
+	next: DesktopRootIdentity | undefined,
+): DesktopRootIdentity | undefined {
+	if (base !== undefined && !sameRootIdentityKey(base.rootIdentity, next)) return undefined;
+	return next;
+}
+
 /** Capture `resolved`, the root the caller already resolved, as the new current state. */
 async function captureCurrentTarget(
 	signal: AbortSignal | undefined,
@@ -1385,7 +1398,13 @@ async function captureCurrentTarget(
 	const baseRevoked =
 		(state.provenance !== undefined && !revocation.isAllowed(state.provenance)) ||
 		!revocation.isAllowed(preLookProvenance);
-	const recorded = revocation.recordLook(desktopScopeKey(target), look);
+	// If the caller held a base state and this look switched roots or lost comparability (including
+	// unproven-to-proven transitions), degrade to PID-wide so protection revokes both roots conservatively.
+	const rootIdentity = alignRootIdentity(
+		state.provenance,
+		desktopRootIdentity(currentPlatformBackend.name, target, look),
+	);
+	const recorded = revocation.recordLook(preLookProvenance.scopeKey, look, rootIdentity);
 	if (baseRevoked) throw new StateRevokedError();
 	const outline = stabilizeRefs(
 		baseTarget && sameRootIdentity(baseTarget, target) ? baseOutline : undefined,
@@ -1394,7 +1413,12 @@ async function captureCurrentTarget(
 	look.parsedOutline = outline;
 	look.outline = outline.root;
 	const capture = captureForLook(look);
-	const captureProvenance = revocation.desktopProvenance(recorded.scopeKey, recorded.generation, capture.stateId);
+	const captureProvenance = revocation.desktopProvenance(
+		recorded.scopeKey,
+		recorded.generation,
+		capture.stateId,
+		recorded.rootIdentity,
+	);
 
 	setCurrentTarget(target);
 	state.currentCapture = capture;
@@ -2704,10 +2728,17 @@ async function performExpandUi(
 				// protected and stale/aborted, `recordLook` still revokes first, then `throw staleAfter`
 				// is converted to `StateRevokedError` by `finalizeError`.
 				const staleAfter = expandGraftStaleReason(stateId, initialLookId, expectedEpoch, baseProvenance, signal);
-				const recorded = revocation.recordLook(desktopScopeKey(currentTarget), rawScoped);
+				const effectiveRootIdentity = alignRootIdentity(
+					baseProvenance,
+					desktopRootIdentity(currentPlatformBackend.name, currentTarget, rawScoped),
+				);
+				const recorded = revocation.recordLook(desktopScopeKey(currentTarget), rawScoped, effectiveRootIdentity);
 				if (staleAfter) throw staleAfter;
 				if (recorded.protected) {
 					throw new ComputerUseError("protected_graft_refused", PROTECTED_GRAFT_REFUSED_MESSAGE);
+				}
+				if (baseProvenance?.rootIdentity && !sameRootIdentityKey(baseProvenance.rootIdentity, recorded.rootIdentity)) {
+					throw new StateRevokedError();
 				}
 				return rawScoped;
 			})

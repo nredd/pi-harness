@@ -30,6 +30,8 @@ export interface CurrentTarget {
 	nativeWindowRef?: string;
 	/** The root's kind when it was resolved: a CG window id never re-identifies a sheet as a window or back. */
 	rootKind?: string;
+	/** Windows: discovery could not bind this root to a verifiable window instance. */
+	instanceUnavailable?: true;
 }
 
 export interface CurrentCapture {

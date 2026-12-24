@@ -345,15 +345,41 @@ revocation core (`src/revocation.ts`) at a single synchronous delivery boundary 
   `password text`/`unknown`, Windows `isPassword` from protocol `7`, missing/blank roles, or
   `[protected]` markers), a withheld visual reason (`protected_ax_identity_changed` or
   `protected_ax_unconfirmed`), or a missing outline.
-- Protection advances a monotone process-local generation for `desktop-pid:<pid>` (or `"global"`
-  when a target lacks a valid positive integer PID) and synchronously purges older desktop states
-  from `SavedStates` and derived `@o` output files from `output.ts`. Unrelated PIDs remain readable.
-  Renumbered `@e` refs, titles, transient Linux `@w` handles, and heuristic X11 pairing are never
+- Protection advances a monotone process-local generation and synchronously purges older desktop
+  states from `SavedStates` and derived `@o` output files from `output.ts`. Unrelated PIDs remain
+  readable. Titles, `@e` refs, transient Linux `@w` handles, and heuristic X11 pairing are never
   treated as identity proof.
+- Same-PID narrowing applies only when `desktopRootIdentity` proves comparable platform
+  window-instance evidence across both the target and the look; otherwise revocation stays PID-wide
+  (`desktop-pid:<pid>`) or `"global"` when the PID is invalid:
+  - **Windows**: requires matching lifetime-nonced `@w<id>` refs (`RefStore::default()`, high 32-bit
+    nonce `1..=0xffffffff` and low 32-bit sequence `>= 1` parsed with `BigInt`; random 32-bit nonce
+    collisions are `~2^-32`), matching positive safe integer `windowId` (HWND), `kind: "window"` on
+    both target and look, `role: "Window"`, and no `instanceUnavailable` flag on the target.
+    Narrowing keys on `hwnd:<windowId>` inside `windows:<nonce-hex>`, so same-HWND reuse within a
+    lifetime revokes older states for that HWND while distinct HWNDs stay readable, and helper
+    restarts with a new nonce revoke every state from prior lifetimes (domains and their per-root
+    maps are folded into the PID-wide watermark past 4 domains).
+  - **macOS**: remains PID-wide. The macOS helper's `windowElement` can fall back to heuristic CG
+    window pairing and echo the caller's `windowRef`/`windowId`, `sheetElements` discards
+    `sheetInventory(of:).complete` (emitting `sheetCount: 0` on failed reads), and sheets observed
+    as standalone roots carry no `parentWindowRef` (CG window IDs alone never establish sheet/parent
+    relationships). Narrowing stays disabled until the macOS helper attests same-epoch non-fallback
+    ref resolution and complete sheet inventory.
+  - **Linux**: remains PID-wide because inventory `@w` handles churn and reset, `windowId` comes
+    from heuristic X11 pairing, `look` omits `busName`/`objectPath`, and AT-SPI object paths are
+    app-controlled without kernel non-reuse proof.
+  - Any proven-root protection event also advances the PID-wide unproven watermark so unidentifiable
+    roots, sheets, and branch-restored states on that PID fail closed, and any unproven/PID-wide
+    protection event revokes all proven-root states on that PID and clears the PID's per-root maps.
 - A protected scoped `expand_ui` graft refuses with `protected_graft_refused` and requires a fresh
   `observe_ui` look after revoking all unsafe older states and derived `@o` pages on that scope
   (including copies outside the expanded subtree). A protected scoped reply that is rejected as
-  stale or aborted still revokes unsafe peer states and derived `@o` pages first.
+  stale or aborted still revokes unsafe peer states and derived `@o` pages first. Whenever a base
+  state is present and a live capture or scoped graft switches roots, loses comparability, or moves
+  from an unproven base to a proven root, `alignRootIdentity` degrades to PID-wide so protected
+  replies revoke both roots; a clean scoped graft that loses comparability on a narrowed base fails
+  closed with `StateRevokedError`.
 - Success results, errors (including `boundToolError` overflow pages), `@o` reads/stores,
   desktop `SavedStates` writes, and `outline-store` commits all pass through the final delivery check.
   Missing, malformed, future, or revoked provenance fails closed. Full-capture persistence is
@@ -364,11 +390,10 @@ revocation core (`src/revocation.ts`) at a single synchronous delivery boundary 
   `reconstructStateFromBranch`), so pre-revocation branch history cannot be restored after a
   same-process revocation on the same scope.
 
-Scope limits (tracked separately from `#1921`): this guarantee is **in-process only**. It does not
-provide durable cross-process revocation ledgers or serialized shared-store writes (`#1922`),
-browser/CDP protection revocation and full browser/error provenance (`#1923`), proven cross-look
-node identity narrowing (`#1924`), or platform root-identity proofs for narrowing same-PID
-revocation (`#1925`).
+Scope limits (tracked separately from `#1921` and `#1925`): this guarantee is **in-process only**.
+It does not provide durable cross-process revocation ledgers or serialized shared-store writes
+(`#1922`), browser/CDP protection revocation and full browser/error provenance (`#1923`), or proven
+cross-look node identity narrowing (`#1924`).
 
 ## Input delivery safety contract
 

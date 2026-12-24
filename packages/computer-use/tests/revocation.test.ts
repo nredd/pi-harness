@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { describe, onTestFinished, test, vi } from "vitest";
-import type { LookResponse } from "../src/outline.ts";
+import { type LookResponse, parseLookResponse } from "../src/outline.ts";
 import { loadStoredOutline, outlineStoreDir } from "../src/outline-store.ts";
 import {
 	applyOutputEnvelope,
@@ -15,12 +15,15 @@ import {
 import { currentPlatformBackend } from "../src/platform/index.ts";
 import {
 	type DeliveryProvenance,
+	type DesktopRootIdentity,
 	deriveOutputProvenance,
+	desktopRootIdentity,
 	desktopScopeKey,
 	lookHasProtection,
 	RevocationRegistry,
 	revocation,
 	StateRevokedError,
+	sameRootIdentityKey,
 } from "../src/revocation.ts";
 import { SavedStates } from "../src/state.ts";
 import { desktopRoot, installFakeDesktop, lookPayload, wireButton, wireNode } from "./support/fake-desktop.mjs";
@@ -1220,5 +1223,917 @@ describe("withheld writes, mid-flight revocations, errors, and session resets", 
 			StateRevokedError,
 		);
 		assert.equal(readTextCalls, 0);
+	});
+});
+
+function makeLook(
+	overrides: {
+		window?: Record<string, unknown>;
+		children?: ReturnType<typeof wireNode>[];
+		parsedOutline?: LookResponse["parsedOutline"];
+	} = {},
+): LookResponse {
+	const raw = lookPayload({
+		lookId: "root-id-look",
+		image: false,
+		window: overrides.window,
+		children: overrides.children ?? [wireButton("b", "Ok")],
+	});
+	const parsed = parseLookResponse(raw);
+	return "parsedOutline" in overrides ? { ...parsed, parsedOutline: overrides.parsedOutline } : parsed;
+}
+
+function windowsLifetimeRef(nonce: bigint, seq: bigint): string {
+	return `@w${((nonce << 32n) | seq).toString(10)}`;
+}
+
+async function setupMultiRootApp(
+	platform: "macos" | "linux" | "windows",
+	pid: number,
+	entries: Array<{
+		windowRef?: string;
+		windowId?: number;
+		kind?: "window" | "sheet" | "dialog" | "popover" | "menu";
+		title?: string;
+		instanceUnavailable?: true;
+		metadata?: Record<string, unknown>;
+	}>,
+) {
+	const appId = platform === "windows" ? "notes.exe" : platform === "linux" ? "notes" : undefined;
+	const roots = entries.map((entry, index) =>
+		desktopRoot({
+			pid,
+			appName: `App${pid}`,
+			bundleId: `com.example.app${pid}`,
+			appId,
+			windowRef: entry.windowRef,
+			rootRef: entry.windowRef,
+			windowId: entry.windowId,
+			kind: entry.kind ?? "window",
+			title: entry.title ?? `Window ${index + 1}`,
+			isFocused: index === 0,
+			zOrder: index,
+			...(entry.instanceUnavailable ? { instanceUnavailable: true as const } : {}),
+			...(entry.metadata ? { metadata: entry.metadata } : {}),
+		}),
+	);
+	const fake = await installFakeDesktop(onTestFinished, { platform, roots });
+	fake.frontmostPid = pid;
+	fake.apps = [
+		{
+			appName: `App${pid}`,
+			appId,
+			bundleId: `com.example.app${pid}`,
+			pid,
+			isFrontmost: true,
+		},
+	];
+	fake.frontmost = {
+		appName: `App${pid}`,
+		appId,
+		bundleId: `com.example.app${pid}`,
+		pid,
+		windowId: roots[0]?.windowId,
+	};
+	return fake;
+}
+
+describe("comparable root identity and same-PID narrowing (#1925)", () => {
+	test("desktopRootIdentity enforces Windows lifetime-nonced proofs and keeps macOS and Linux PID-wide", () => {
+		const highNonceA = 0x8000_0001n;
+		const highNonceB = 0x8000_0002n;
+		const winRefA = windowsLifetimeRef(highNonceA, 1n);
+		const winRefB = windowsLifetimeRef(highNonceB, 1n);
+		const winTarget = { pid: 10, windowId: 500, nativeWindowRef: winRefA, rootKind: "window" };
+		const winLook = makeLook({ window: { windowId: 500, rootRef: winRefA, kind: "window", role: "Window" } });
+		assert.deepEqual(desktopRootIdentity("windows", winTarget, winLook), {
+			domain: `windows:${highNonceA.toString(16)}`,
+			id: "hwnd:500",
+		});
+		assert.notDeepEqual(
+			desktopRootIdentity(
+				"windows",
+				{ ...winTarget, nativeWindowRef: winRefB },
+				makeLook({ window: { windowId: 500, rootRef: winRefB, kind: "window", role: "Window" } }),
+			),
+			desktopRootIdentity("windows", winTarget, winLook),
+		);
+
+		// Missing, global, missing outline, withheld visual, non-window, instanceUnavailable, and bad role stay PID-wide.
+		assert.equal(desktopRootIdentity("windows", undefined, winLook), undefined);
+		assert.equal(desktopRootIdentity("windows", { ...winTarget, pid: 0 }, winLook), undefined);
+		assert.equal(desktopRootIdentity("windows", winTarget, makeLook({ parsedOutline: undefined })), undefined);
+		assert.equal(
+			desktopRootIdentity(
+				"windows",
+				winTarget,
+				makeLook({
+					window: {
+						windowId: 500,
+						rootRef: winRefA,
+						kind: "window",
+						role: "Window",
+						metadata: { visualWithheldReason: "protected_ax_identity_changed" },
+					},
+				}),
+			),
+			undefined,
+		);
+		assert.equal(desktopRootIdentity("windows", { ...winTarget, rootKind: "dialog" }, winLook), undefined);
+		assert.equal(
+			desktopRootIdentity(
+				"windows",
+				winTarget,
+				makeLook({ window: { windowId: 500, rootRef: winRefA, kind: "dialog", role: "Window" } }),
+			),
+			undefined,
+		);
+		assert.equal(desktopRootIdentity("windows", { ...winTarget, instanceUnavailable: true }, winLook), undefined);
+		assert.equal(
+			desktopRootIdentity(
+				"windows",
+				winTarget,
+				makeLook({ window: { windowId: 500, rootRef: winRefA, kind: "window", role: "Menu" } }),
+			),
+			undefined,
+		);
+		assert.equal(desktopRootIdentity("windows", { ...winTarget, nativeWindowRef: undefined }, winLook), undefined);
+		assert.equal(
+			desktopRootIdentity(
+				"windows",
+				winTarget,
+				makeLook({ window: { windowId: 500, rootRef: winRefB, kind: "window", role: "Window" } }),
+			),
+			undefined,
+		);
+		assert.equal(
+			desktopRootIdentity(
+				"windows",
+				winTarget,
+				makeLook({ window: { windowId: 501, rootRef: winRefA, kind: "window", role: "Window" } }),
+			),
+			undefined,
+		);
+		// Direct non-integer HWND bypasses parseLookResponse coercion and fails positiveSafeInt.
+		const fractionalLook = { ...winLook, window: { ...winLook.window, windowId: 1.5 } };
+		assert.equal(desktopRootIdentity("windows", { ...winTarget, windowId: 1.5 }, fractionalLook), undefined);
+		assert.equal(
+			desktopRootIdentity(
+				"windows",
+				{ ...winTarget, windowId: 0 },
+				makeLook({ window: { windowId: 0, rootRef: winRefA, kind: "window", role: "Window" } }),
+			),
+			undefined,
+		);
+		for (const badWinRef of ["@w1", "ax:w1", `@w${(1n << 64n).toString(10)}`, `@w${(1n << 32n).toString(10)}`]) {
+			assert.equal(
+				desktopRootIdentity(
+					"windows",
+					{ ...winTarget, nativeWindowRef: badWinRef },
+					makeLook({ window: { windowId: 500, rootRef: badWinRef, kind: "window", role: "Window" } }),
+				),
+				undefined,
+			);
+		}
+
+		// macOS remains PID-wide pending helper-side non-fallback ref resolution and sheet-inventory completeness.
+		assert.equal(
+			desktopRootIdentity(
+				"macos",
+				{ pid: 10, windowId: 101, nativeWindowRef: "wabcd1234-1", rootKind: "window" },
+				makeLook({
+					window: {
+						windowId: 101,
+						rootRef: "wabcd1234-1",
+						kind: "window",
+						role: "AXWindow",
+						metadata: { sheetCount: 0 },
+					},
+				}),
+			),
+			undefined,
+		);
+
+		// Linux remains PID-wide even with distinct @w handles, X11 pairing, and busName/objectPath metadata.
+		assert.equal(
+			desktopRootIdentity(
+				"linux",
+				{ pid: 10, windowId: 77, nativeWindowRef: "@w1", rootKind: "window" },
+				makeLook({
+					window: {
+						windowId: 77,
+						rootRef: "@w1",
+						kind: "window",
+						role: "frame",
+						metadata: { x11Pairing: "paired", busName: ":1.42", objectPath: "/org/a11y/atspi/accessible/1" },
+					},
+				}),
+			),
+			undefined,
+		);
+
+		assert.equal(sameRootIdentityKey(undefined, undefined), true);
+		assert.equal(sameRootIdentityKey(undefined, { domain: "windows:a", id: "hwnd:1" }), false);
+		assert.equal(
+			sameRootIdentityKey({ domain: "windows:a", id: "hwnd:1" }, { domain: "windows:a", id: "hwnd:1" }),
+			true,
+		);
+		assert.equal(
+			sameRootIdentityKey({ domain: "windows:a", id: "hwnd:1" }, { domain: "windows:a", id: "hwnd:2" }),
+			false,
+		);
+		assert.equal(
+			sameRootIdentityKey({ domain: "windows:a", id: "hwnd:1" }, { domain: "windows:b", id: "hwnd:1" }),
+			false,
+		);
+	});
+
+	test("RevocationRegistry isolates roots within one domain, fails closed across domains, and folds superseded domains", () => {
+		const registry = new RevocationRegistry();
+		const rootA: DesktopRootIdentity = { domain: "windows:aaaa", id: "hwnd:1" };
+		const rootB: DesktopRootIdentity = { domain: "windows:aaaa", id: "hwnd:2" };
+		const otherDomain: DesktopRootIdentity = { domain: "windows:bbbb", id: "hwnd:1" };
+		const cleanLook = makeLook({ window: { windowId: 1, rootRef: "@w1", kind: "window", role: "Window" } });
+		const protLook = makeLook({
+			window: { windowId: 2, rootRef: "@w2", kind: "window", role: "Window" },
+			children: [wireNode("pwd", "edit", "secret", { isPassword: true })],
+		});
+
+		const recA = registry.recordLook("desktop-pid:9", cleanLook, rootA);
+		assert.deepEqual(recA, { scopeKey: "desktop-pid:9", generation: 0, protected: false, rootIdentity: rootA });
+		const recUnproven = registry.recordLook("desktop-pid:9", cleanLook);
+		assert.deepEqual(recUnproven, { scopeKey: "desktop-pid:9", generation: 0, protected: false });
+		const provA = registry.desktopProvenance("desktop-pid:9", recA.generation, "SA", rootA);
+		const provB = registry.desktopProvenance("desktop-pid:9", 0, "SB", rootB);
+		const provUnproven = registry.desktopProvenance("desktop-pid:9", 0, "SU");
+		const provOtherDomain = registry.desktopProvenance("desktop-pid:9", 0, "SO", otherDomain);
+		const provGlobal = registry.desktopProvenance("global", 0);
+
+		const recProtB = registry.recordLook("desktop-pid:9", protLook, rootB);
+		assert.deepEqual(recProtB, { scopeKey: "desktop-pid:9", generation: 1, protected: true, rootIdentity: rootB });
+		assert.equal(registry.isAllowed(provA), true, "distinct proven root in the same domain stays allowed");
+		assert.equal(registry.isAllowed(provB), false, "protected root is revoked");
+		assert.equal(registry.isAllowed(provUnproven), false, "unproven same-PID state is revoked");
+		assert.equal(registry.isAllowed(provOtherDomain), false, "incomparable domain state is revoked");
+		assert.equal(registry.isAllowed(provGlobal), false, "unknown-PID global state is revoked");
+
+		// Unproven PID-wide protection revokes all proven roots in that PID and clears nested domain maps.
+		const recProtNoRoot = registry.recordLook("desktop-pid:9", protLook);
+		assert.equal(recProtNoRoot.protected, true);
+		assert.equal(recProtNoRoot.rootIdentity, undefined);
+		assert.equal(registry.isAllowed(provA), false);
+
+		// Domain folding past 4 domains per PID folds prior domain maxima into `revokedBefore`,
+		// rejecting pre-fold states inside the 5th domain as well as prior domains.
+		const foldRegistry = new RevocationRegistry();
+		const d1: DesktopRootIdentity = { domain: "windows:0001", id: "hwnd:1" };
+		const d2: DesktopRootIdentity = { domain: "windows:0002", id: "hwnd:1" };
+		const d3: DesktopRootIdentity = { domain: "windows:0003", id: "hwnd:1" };
+		const d4: DesktopRootIdentity = { domain: "windows:0004", id: "hwnd:1" };
+		const d5a: DesktopRootIdentity = { domain: "windows:0005", id: "hwnd:1" };
+		const d5b: DesktopRootIdentity = { domain: "windows:0005", id: "hwnd:2" };
+		const preFoldD5b = foldRegistry.desktopProvenance("desktop-pid:7", 0, "S5B-old", d5b);
+		foldRegistry.recordProtection("desktop-pid:7", d1);
+		foldRegistry.recordProtection("desktop-pid:7", d2);
+		foldRegistry.recordProtection("desktop-pid:7", d3);
+		const gen4a = foldRegistry.recordProtection("desktop-pid:7", d4);
+		const gen4b = foldRegistry.recordProtection("desktop-pid:7", d4);
+		assert.ok(gen4b > gen4a);
+		const postFoldD5b = foldRegistry.desktopProvenance("desktop-pid:7", gen4b, "S5B", d5b);
+		const gen5 = foldRegistry.recordProtection("desktop-pid:7", d5a);
+		assert.equal(foldRegistry.isAllowed(preFoldD5b), false, "pre-fold generation < folded watermark is rejected");
+		assert.equal(foldRegistry.isAllowed(postFoldD5b), true, "distinct root at folded watermark stays allowed");
+		assert.equal(foldRegistry.isAllowed(foldRegistry.desktopProvenance("desktop-pid:7", gen4b, "S5A", d5a)), false);
+		assert.equal(foldRegistry.isAllowed(foldRegistry.desktopProvenance("desktop-pid:7", gen5, "S5A", d5a)), true);
+
+		// PID-wide revocation higher than earlier folded domains stays monotone across subsequent folds.
+		const highFoldRegistry = new RevocationRegistry();
+		const pWide = highFoldRegistry.recordProtection("desktop-pid:8");
+		highFoldRegistry.recordProtection("desktop-pid:8", d1);
+		highFoldRegistry.recordProtection("desktop-pid:8", d2);
+		highFoldRegistry.recordProtection("desktop-pid:8", d3);
+		const d4Gen = highFoldRegistry.recordProtection("desktop-pid:8", d4);
+		highFoldRegistry.recordProtection("desktop-pid:8", d5a);
+		assert.equal(
+			highFoldRegistry.isAllowed(highFoldRegistry.desktopProvenance("desktop-pid:8", pWide - 1, "old", d5b)),
+			false,
+		);
+		assert.equal(
+			highFoldRegistry.isAllowed(highFoldRegistry.desktopProvenance("desktop-pid:8", d4Gen, "new", d5b)),
+			true,
+		);
+	});
+
+	test("RevocationRegistry defensively copies rootIdentity, validates inputs, and checks deriveOutputProvenance", () => {
+		const registry = new RevocationRegistry();
+		const rootA: DesktopRootIdentity = { domain: "windows:aaaa", id: "hwnd:1" };
+		const cleanLook = makeLook({ window: { windowId: 1, rootRef: "@w1", kind: "window", role: "Window" } });
+		const mutable: DesktopRootIdentity = { domain: "windows:1111", id: "hwnd:1" };
+		const copied = registry.desktopProvenance("desktop-pid:3", 0, "S3", mutable);
+		(mutable as { id: string }).id = "hwnd:9";
+		assert.deepEqual(copied.rootIdentity, { domain: "windows:1111", id: "hwnd:1" });
+		assert.deepEqual(
+			deriveOutputProvenance([
+				copied,
+				{
+					kind: "desktop",
+					scopeKey: "desktop-pid:3",
+					generation: 0,
+					rootIdentity: { domain: "windows:1111", id: "hwnd:1" },
+				},
+			]),
+			{
+				kind: "desktop",
+				scopeKey: "desktop-pid:3",
+				generation: 0,
+				rootIdentity: { domain: "windows:1111", id: "hwnd:1" },
+			},
+		);
+		assert.equal(
+			deriveOutputProvenance([
+				copied,
+				{
+					kind: "desktop",
+					scopeKey: "desktop-pid:3",
+					generation: 0,
+					rootIdentity: { domain: "windows:1111", id: "hwnd:2" },
+				},
+			]),
+			undefined,
+		);
+		assert.equal(
+			deriveOutputProvenance([copied, { kind: "desktop", scopeKey: "desktop-pid:3", generation: 0 }]),
+			undefined,
+		);
+
+		assert.throws(() => registry.desktopProvenance(42 as unknown as "global", 0), TypeError);
+		assert.throws(() => registry.browserProvenance(42 as unknown as string), TypeError);
+		for (const badRoot of [
+			null,
+			"bogus",
+			{ domain: "", id: "x" },
+			{ domain: " windows:1 ", id: "x" },
+			{ domain: "windows:1\0x", id: "x" },
+			{ domain: "windows:1", id: "" },
+			{ domain: "windows:1", id: " x " },
+			{ domain: "windows:1", id: "x\0y" },
+		]) {
+			assert.throws(() => registry.recordProtection("desktop-pid:1", badRoot as DesktopRootIdentity), TypeError);
+			assert.throws(() => registry.recordLook("desktop-pid:1", cleanLook, badRoot as DesktopRootIdentity), TypeError);
+			assert.throws(
+				() => registry.desktopProvenance("desktop-pid:1", 0, undefined, badRoot as DesktopRootIdentity),
+				TypeError,
+			);
+			assert.equal(
+				registry.isAllowed({
+					kind: "desktop",
+					scopeKey: "desktop-pid:1",
+					generation: 0,
+					rootIdentity: badRoot as DesktopRootIdentity,
+				}),
+				false,
+			);
+		}
+		assert.throws(() => registry.recordProtection("global", rootA), TypeError);
+		assert.throws(() => registry.recordProtection("cdp:tab1", rootA), TypeError);
+		assert.throws(() => registry.desktopProvenance("global", 0, undefined, rootA), TypeError);
+		assert.equal(
+			registry.isAllowed({ kind: "desktop", scopeKey: "global", generation: 0, rootIdentity: rootA }),
+			false,
+		);
+		assert.equal(
+			registry.isAllowed({ kind: "browser", scopeKey: "cdp:t1", generation: 0, rootIdentity: rootA }),
+			false,
+		);
+	});
+
+	test("Windows isolates distinct HWNDs in one lifetime, revokes same-HWND reuse and helper restarts, and keeps unbound roots PID-wide", async () => {
+		const pid = freshPid();
+		const nonce1 = 0x8000_0001n;
+		const nonce2 = 0x8000_0002n;
+		const refA = windowsLifetimeRef(nonce1, 1n);
+		const refB = windowsLifetimeRef(nonce1, 2n);
+		const refAReused = windowsLifetimeRef(nonce1, 3n);
+		const refRestart = windowsLifetimeRef(nonce2, 1n);
+		const fake = await setupMultiRootApp("windows", pid, [
+			{ windowRef: refA, windowId: 701, title: "Win A" },
+			{ windowRef: refB, windowId: 702, title: "Win B" },
+		]);
+		const found = await fake.call(fake.bridge.executeFind, {});
+		const refs = new Map(found.details.windows.map((w) => [w.windowTitle, w.windowRef]));
+
+		let protectRef: string | undefined;
+		fake.lookPayload = (request) => {
+			const r = request.target.rootRef ?? "";
+			const window = {
+				windowId: request.target.windowId ?? 0,
+				rootRef: r,
+				kind: "window",
+				role: "Window",
+				metadata: {},
+			};
+			if (r === protectRef) {
+				return protectedLookPayload(`win-prot-${r}`, "windows", request.target.windowId ?? 0, window);
+			}
+			return lookPayload({
+				lookId: `win-clean-${r}`,
+				image: false,
+				window,
+				children: [wireButton("b", r === refA ? largeText("winA-page-") : "Body")],
+			});
+		};
+
+		const stateA = await fake.observe({ root: refs.get("Win A") });
+		const pageA = extractOutputRef(stateA.text);
+		const stateB = await fake.observe({ root: refs.get("Win B") });
+		const branchDetails = JSON.parse(JSON.stringify(stateA.result.details));
+		assert.deepEqual(fake.bridge.testing.savedState(stateA.stateId)?.provenance?.rootIdentity, {
+			domain: `windows:${nonce1.toString(16)}`,
+			id: "hwnd:701",
+		});
+
+		// Protecting distinct HWND 702 revokes Win B and leaves Win A and its @o page readable.
+		protectRef = refB;
+		await fake.observe({ root: refs.get("Win B") });
+		assert.equal(fake.bridge.testing.savedState(stateB.stateId), undefined);
+		assert.ok(fake.bridge.testing.savedState(stateA.stateId));
+		assert.ok(readStoredOutput(pageA, 0));
+
+		// Reusing HWND 701 with a new instance ref inside the same lifetime revokes older stateA.
+		fake.roots = [
+			desktopRoot({
+				pid,
+				appName: `App${pid}`,
+				appId: "notes.exe",
+				windowRef: refAReused,
+				windowId: 701,
+				title: "Win A Replaced",
+				isFocused: true,
+			}),
+		];
+		const reusedFind = await fake.call(fake.bridge.executeFind, {});
+		protectRef = refAReused;
+		await fake.observe({ root: reusedFind.details.windows[0].windowRef });
+		assert.equal(fake.bridge.testing.savedState(stateA.stateId), undefined);
+		assert.equal(readStoredOutput(pageA, 0), undefined);
+
+		// Reconstructed branch state stays PID-wide and is revoked by the same-PID protection event.
+		await fake.bridge.shutdownComputerUseSession();
+		fake.bridge.reconstructStateFromBranch({
+			...fake.ctx,
+			sessionManager: {
+				getBranch: () => [
+					{ type: "message", message: { role: "toolResult", toolName: "observe_ui", details: branchDetails } },
+				],
+			},
+		} as unknown as ExtensionContext);
+		assert.equal(fake.bridge.testing.savedState(stateA.stateId), undefined);
+
+		// Helper restart (different high-32-bit nonce above 2^53) revokes prior lifetime.
+		fake.roots = [
+			desktopRoot({
+				pid,
+				appName: `App${pid}`,
+				appId: "notes.exe",
+				windowRef: refA,
+				windowId: 701,
+				title: "Win A",
+				isFocused: true,
+			}),
+		];
+		const beforeRestartFind = await fake.call(fake.bridge.executeFind, {});
+		protectRef = undefined;
+		const freshA = await fake.observe({ root: beforeRestartFind.details.windows[0].windowRef });
+		fake.roots = [
+			desktopRoot({
+				pid,
+				appName: `App${pid}`,
+				appId: "notes.exe",
+				windowRef: refRestart,
+				windowId: 703,
+				title: "After Restart",
+				isFocused: true,
+			}),
+		];
+		const afterRestartFind = await fake.call(fake.bridge.executeFind, {});
+		protectRef = refRestart;
+		await fake.observe({ root: afterRestartFind.details.windows[0].windowRef });
+		assert.equal(fake.bridge.testing.savedState(freshA.stateId), undefined);
+
+		// Frontmost root with instanceUnavailable: true stays PID-wide (no rootIdentity attached).
+		fake.roots = [
+			desktopRoot({
+				pid,
+				appName: `App${pid}`,
+				appId: "notes.exe",
+				windowRef: refRestart,
+				windowId: 703,
+				title: "Unbound Frontmost",
+				isFocused: true,
+				instanceUnavailable: true,
+			}),
+		];
+		fake.frontmost = { appName: `App${pid}`, appId: "notes.exe", pid, windowId: 703 };
+		protectRef = undefined;
+		const unbound = await fake.observe();
+		assert.equal(fake.bridge.testing.savedState(unbound.stateId)?.provenance?.rootIdentity, undefined);
+	});
+
+	test("Windows scoped expand_ui fails closed on clean root loss and degrades to PID-wide on protected mismatch", async () => {
+		const pid = freshPid();
+		const nonce = 0x8000_0003n;
+		const refMain = windowsLifetimeRef(nonce, 1n);
+		const refOther = windowsLifetimeRef(nonce, 2n);
+		const fake = await setupMultiRootApp("windows", pid, [
+			{ windowRef: refMain, windowId: 501, title: "Main" },
+			{ windowRef: refOther, windowId: 502, title: "Other" },
+		]);
+		const found = await fake.call(fake.bridge.executeFind, {});
+		const refs = new Map(found.details.windows.map((w) => [w.windowTitle, w.windowRef]));
+
+		let scopedRole = "Window";
+		let scopedRootRef = refMain;
+		let scopedProtected = false;
+		fake.lookPayload = (request) => {
+			if (request.scopeRef === "grp") {
+				const window = {
+					windowId: request.target.windowId ?? 0,
+					rootRef: scopedRootRef,
+					kind: "window",
+					role: scopedRole,
+					metadata: {},
+				};
+				if (scopedProtected) {
+					return protectedLookPayload("win-scoped-prot", "windows", request.target.windowId ?? 0, window);
+				}
+				return lookPayload({ lookId: "win-scoped-clean", image: false, window, children: [wireButton("c", "Child")] });
+			}
+			return lookPayload({
+				lookId: `win-full-${request.target.rootRef}`,
+				image: false,
+				window: {
+					windowId: request.target.windowId ?? 0,
+					rootRef: request.target.rootRef,
+					kind: "window",
+					role: "Window",
+					metadata: {},
+				},
+				children: [wireNode("grp", "group", "Group", { truncated: true })],
+			});
+		};
+
+		const other = await fake.observe({ root: refs.get("Other") });
+		const main = await fake.observe({ root: refs.get("Main") });
+
+		// Clean scoped reply that loses comparability (role becomes Menu) fails closed without mutating the outline.
+		scopedRole = "Menu";
+		await assert.rejects(
+			fake.call(fake.bridge.executeExpandUi, { stateId: main.stateId, ref: "@e2" }),
+			StateRevokedError,
+		);
+		assert.ok(fake.bridge.testing.savedState(other.stateId));
+		const mainState = fake.bridge.testing.savedState(main.stateId);
+		assert.equal(mainState?.value.kind, "desktop");
+		assert.equal(mainState.value.look.lookId, `win-full-${refMain}`);
+
+		// Protected scoped reply claiming a different proven root revokes BOTH Main and Other (PID-wide).
+		scopedRole = "Window";
+		scopedRootRef = refOther;
+		scopedProtected = true;
+		await assert.rejects(
+			fake.call(fake.bridge.executeExpandUi, { stateId: main.stateId, ref: "@e2" }),
+			/Scoped expansion encountered protected content/,
+		);
+		assert.equal(fake.bridge.testing.savedState(main.stateId), undefined);
+		assert.equal(fake.bridge.testing.savedState(other.stateId), undefined);
+
+		// Unproven base state with a protected scoped reply that claims a proven root still revokes PID-wide.
+		scopedProtected = false;
+		const freshOther = await fake.observe({ root: refs.get("Other") });
+		assert.ok(fake.bridge.testing.savedState(freshOther.stateId)?.provenance?.rootIdentity);
+		const origLook = fake.lookPayload;
+		fake.lookPayload = (request) =>
+			request.scopeRef === "grp"
+				? protectedLookPayload("win-scoped-prot-2", "windows", request.target.windowId ?? 0, {
+						windowId: request.target.windowId ?? 0,
+						rootRef: refMain,
+						kind: "window",
+						role: "Window",
+						metadata: {},
+					})
+				: lookPayload({
+						lookId: "win-unproven-base",
+						image: false,
+						window: {
+							windowId: request.target.windowId ?? 0,
+							rootRef: refMain,
+							kind: "window",
+							role: "Menu",
+							metadata: {},
+						},
+						children: [wireNode("grp", "group", "Group", { truncated: true })],
+					});
+		const unprovenMain = await fake.observe({ root: refs.get("Main") });
+		assert.equal(fake.bridge.testing.savedState(unprovenMain.stateId)?.provenance?.rootIdentity, undefined);
+		await assert.rejects(
+			fake.call(fake.bridge.executeExpandUi, { stateId: unprovenMain.stateId, ref: "@e2" }),
+			/Scoped expansion encountered protected content/,
+		);
+		assert.equal(fake.bridge.testing.savedState(unprovenMain.stateId), undefined);
+		assert.equal(fake.bridge.testing.savedState(freshOther.stateId), undefined);
+		fake.lookPayload = origLook;
+	});
+
+	test("captureCurrentTarget degrades to PID-wide on both proven-to-other and unproven-to-proven transitions", async () => {
+		const pid = freshPid();
+		const nonce = 0x8000_0004n;
+		const refBase = windowsLifetimeRef(nonce, 1n);
+		const refOther = windowsLifetimeRef(nonce, 2n);
+		const refSibling = windowsLifetimeRef(nonce, 3n);
+		const fake = await setupMultiRootApp("windows", pid, [
+			{ windowRef: refBase, windowId: 601, title: "Base" },
+			{ windowRef: refOther, windowId: 602, title: "Other" },
+			{ windowRef: refSibling, windowId: 603, title: "Sibling" },
+		]);
+		const found = await fake.call(fake.bridge.executeFind, {});
+		const refs = new Map(found.details.windows.map((w) => [w.windowTitle, w.windowRef]));
+
+		let baseUnproven = false;
+		fake.lookPayload = (request) => {
+			const isOther = request.target.rootRef === refOther;
+			const role = request.target.rootRef === refBase && baseUnproven ? "Menu" : "Window";
+			const window = {
+				windowId: request.target.windowId ?? 0,
+				rootRef: request.target.rootRef,
+				kind: "window",
+				role,
+				metadata: {},
+			};
+			return isOther
+				? protectedLookPayload("other-prot", "windows", request.target.windowId ?? 0, window)
+				: lookPayload({
+						lookId: `clean-${request.target.rootRef}`,
+						image: false,
+						window,
+						children: [wireButton("b", "Save")],
+					});
+		};
+
+		// Proven base -> protected different proven root (via schema-bypassing stateId) revokes base too.
+		const base = await fake.observe({ root: refs.get("Base") });
+		assert.ok(fake.bridge.testing.savedState(base.stateId)?.provenance?.rootIdentity);
+		await fake.call(
+			fake.bridge.executeObserve,
+			Object.assign({ root: refs.get("Other"), mode: "semantic" as const }, { stateId: base.stateId }),
+		);
+		assert.equal(fake.bridge.testing.savedState(base.stateId), undefined);
+
+		// Unproven base -> protected proven root revokes an unrelated proven sibling too (alignRootIdentity degrades to PID-wide).
+		const sibling = await fake.observe({ root: refs.get("Sibling") });
+		assert.ok(fake.bridge.testing.savedState(sibling.stateId)?.provenance?.rootIdentity);
+		baseUnproven = true;
+		const unprovenBase = await fake.observe({ root: refs.get("Base") });
+		assert.equal(fake.bridge.testing.savedState(unprovenBase.stateId)?.provenance?.rootIdentity, undefined);
+		await fake.call(
+			fake.bridge.executeObserve,
+			Object.assign({ root: refs.get("Other"), mode: "semantic" as const }, { stateId: unprovenBase.stateId }),
+		);
+		assert.equal(fake.bridge.testing.savedState(unprovenBase.stateId), undefined);
+		assert.equal(fake.bridge.testing.savedState(sibling.stateId), undefined);
+	});
+
+	test("macOS remains PID-wide across distinct windows, sheets (own or shared CG id), attached sheets, and helper restarts", async () => {
+		const pid = freshPid();
+		const fake = await setupMultiRootApp("macos", pid, [
+			{ windowRef: "wabcd1234-1", windowId: 101, title: "Doc 1" },
+			{ windowRef: "wabcd1234-2", windowId: 102, title: "Doc 2" },
+			{ windowRef: "wabcd1234-3", windowId: 205, kind: "sheet", title: "Save Sheet" },
+			{ windowRef: "cgmenu:300", windowId: 300, title: "Menu" },
+		]);
+		const found = await fake.call(fake.bridge.executeFind, {});
+		const refs = new Map(found.details.windows.map((w) => [w.windowTitle, w.windowRef]));
+
+		let protectRef: string | undefined;
+		let sheetCount = 0;
+		fake.lookPayload = (request) => {
+			const r = request.target.rootRef ?? "";
+			const isSheet = r === "wabcd1234-3" || r === "wabcd1234-4";
+			const window = {
+				windowId: request.target.windowId ?? 0,
+				rootRef: r,
+				kind: isSheet ? "sheet" : "window",
+				role: isSheet ? "AXSheet" : "AXWindow",
+				metadata: { sheetCount },
+			};
+			if (r === protectRef) {
+				return protectedLookPayload(`mac-prot-${r}`, "macos", request.target.windowId ?? 0, window);
+			}
+			return lookPayload({
+				lookId: `mac-clean-${r}`,
+				image: false,
+				window,
+				children: [wireButton("b", r === "wabcd1234-1" ? largeText("mac-doc1-") : "Body")],
+			});
+		};
+
+		// Even two AXWindow roots with sheetCount: 0 stay PID-wide until macOS attests ref and sheet completeness.
+		const doc1 = await fake.observe({ root: refs.get("Doc 1") });
+		const doc1Page = extractOutputRef(doc1.text);
+		assert.equal(fake.bridge.testing.savedState(doc1.stateId)?.provenance?.rootIdentity, undefined);
+		protectRef = "wabcd1234-2";
+		await fake.observe({ root: refs.get("Doc 2") });
+		assert.equal(fake.bridge.testing.savedState(doc1.stateId), undefined);
+		assert.equal(readStoredOutput(doc1Page, 0), undefined);
+
+		// Sheet with its own CG windowId revokes Doc 1.
+		protectRef = undefined;
+		const beforeSheet = await fake.observe({ root: refs.get("Doc 1") });
+		protectRef = "wabcd1234-3";
+		await fake.observe({ root: refs.get("Save Sheet") });
+		assert.equal(fake.bridge.testing.savedState(beforeSheet.stateId), undefined);
+
+		// Sheet sharing Doc 1's CG windowId and parent window with sheetCount: 1 both revoke PID-wide.
+		protectRef = undefined;
+		const beforeShared = await fake.observe({ root: refs.get("Doc 2") });
+		fake.roots = [
+			desktopRoot({
+				pid,
+				appName: `App${pid}`,
+				bundleId: `com.example.app${pid}`,
+				windowRef: "wabcd1234-4",
+				windowId: 101,
+				kind: "sheet",
+				title: "Shared Sheet",
+				isFocused: true,
+			}),
+		];
+		const sharedFind = await fake.call(fake.bridge.executeFind, {});
+		protectRef = "wabcd1234-4";
+		await fake.observe({ root: sharedFind.details.windows[0].windowRef });
+		assert.equal(fake.bridge.testing.savedState(beforeShared.stateId), undefined);
+
+		fake.roots = [
+			desktopRoot({
+				pid,
+				appName: `App${pid}`,
+				bundleId: `com.example.app${pid}`,
+				windowRef: "wabcd1234-1",
+				windowId: 101,
+				title: "Doc 1",
+				isFocused: true,
+			}),
+		];
+		const doc1Re = await fake.call(fake.bridge.executeFind, {});
+		protectRef = undefined;
+		const beforeAttached = await fake.observe({ root: doc1Re.details.windows[0].windowRef });
+		sheetCount = 1;
+		protectRef = "wabcd1234-1";
+		await fake.observe({ root: doc1Re.details.windows[0].windowRef });
+		assert.equal(fake.bridge.testing.savedState(beforeAttached.stateId), undefined);
+	});
+
+	test("Linux stays PID-wide across distinct windows, @w handle churn, @w handle reuse, and unidentifiable roots", async () => {
+		const pid = freshPid();
+		const fake = await setupMultiRootApp("linux", pid, [
+			{
+				windowRef: "@w1",
+				windowId: 801,
+				title: "Linux Doc 1",
+				metadata: { x11Pairing: "paired", busName: ":1.42", objectPath: "/org/a11y/atspi/accessible/1" },
+			},
+			{
+				windowRef: "@w2",
+				windowId: 802,
+				title: "Linux Doc 2",
+				metadata: { x11Pairing: "paired", busName: ":1.42", objectPath: "/org/a11y/atspi/accessible/2" },
+			},
+		]);
+		const found = await fake.call(fake.bridge.executeFind, {});
+		const refs = new Map(found.details.windows.map((w) => [w.windowTitle, w.windowRef]));
+
+		let protectRef: string | undefined;
+		fake.lookPayload = (request) => {
+			const r = request.target.rootRef ?? "";
+			const window = {
+				windowId: request.target.windowId ?? 0,
+				rootRef: r,
+				kind: "window",
+				role: "frame",
+				metadata: { x11Pairing: "paired", busName: ":1.42", objectPath: `/org/a11y/atspi/accessible/${r}` },
+			};
+			if (r === protectRef) {
+				return protectedLookPayload(`lin-prot-${r}`, "linux", request.target.windowId ?? 0, window);
+			}
+			return lookPayload({
+				lookId: `lin-clean-${r}`,
+				image: false,
+				window,
+				children: [wireButton("b", r === "@w1" ? largeText("linux-doc1-") : "Doc2")],
+			});
+		};
+
+		// Distinct windows with x11Pairing: "paired" and busName/objectPath still stay PID-wide.
+		const doc1 = await fake.observe({ root: refs.get("Linux Doc 1") });
+		const doc1Page = extractOutputRef(doc1.text);
+		assert.equal(fake.bridge.testing.savedState(doc1.stateId)?.provenance?.rootIdentity, undefined);
+		protectRef = "@w2";
+		await fake.observe({ root: refs.get("Linux Doc 2") });
+		assert.equal(fake.bridge.testing.savedState(doc1.stateId), undefined);
+		assert.equal(readStoredOutput(doc1Page, 0), undefined);
+
+		// @w handle churn: @w1 renumbered to @w3 after listing turnover still revokes the older @w1 state and @o page.
+		protectRef = undefined;
+		const beforeChurn = await fake.observe({ root: refs.get("Linux Doc 1") });
+		const beforeChurnPage = extractOutputRef(beforeChurn.text);
+		fake.roots = [
+			desktopRoot({
+				pid,
+				appName: `App${pid}`,
+				appId: "notes",
+				windowRef: "@w3",
+				rootRef: "@w3",
+				windowId: 801,
+				title: "Linux Doc 1",
+				isFocused: true,
+				metadata: { x11Pairing: "paired", busName: ":1.42", objectPath: "/org/a11y/atspi/accessible/1" },
+			}),
+		];
+		const churnedFind = await fake.call(fake.bridge.executeFind, {});
+		protectRef = "@w3";
+		await fake.observe({ root: churnedFind.details.windows[0].windowRef });
+		assert.equal(fake.bridge.testing.savedState(beforeChurn.stateId), undefined);
+		assert.equal(readStoredOutput(beforeChurnPage, 0), undefined);
+
+		// @w handle reuse: @w1 reused with the same busName, objectPath, and windowId revokes older state.
+		fake.roots = [
+			desktopRoot({
+				pid,
+				appName: `App${pid}`,
+				appId: "notes",
+				windowRef: "@w1",
+				rootRef: "@w1",
+				windowId: 801,
+				title: "Linux Doc 1 Reused",
+				isFocused: true,
+				metadata: { x11Pairing: "paired", busName: ":1.42", objectPath: "/org/a11y/atspi/accessible/1" },
+			}),
+		];
+		const reusedFind = await fake.call(fake.bridge.executeFind, {});
+		protectRef = undefined;
+		const beforeReuse = await fake.observe({ root: reusedFind.details.windows[0].windowRef });
+		const beforeReusePage = extractOutputRef(beforeReuse.text);
+		protectRef = "@w1";
+		await fake.observe({ root: reusedFind.details.windows[0].windowRef });
+		assert.equal(fake.bridge.testing.savedState(beforeReuse.stateId), undefined);
+		assert.equal(readStoredOutput(beforeReusePage, 0), undefined);
+
+		// Unidentifiable root (neither positive windowId nor nativeWindowRef): observe_ui refuses it,
+		// and direct PID-wide revocation invalidates identifiable states on that PID.
+		const pidUnid = freshPid();
+		const fakeUnid = await setupMultiRootApp("linux", pidUnid, [
+			{ windowRef: undefined, windowId: 0, title: "Unid 1" },
+		]);
+		fakeUnid.roots = [
+			desktopRoot({
+				pid: pidUnid,
+				appName: `App${pidUnid}`,
+				appId: "notes",
+				windowRef: undefined,
+				rootRef: undefined,
+				windowId: 0,
+				title: "Unid 1",
+				isFocused: true,
+			}),
+		];
+		fakeUnid.frontmost = { appName: `App${pidUnid}`, appId: "notes", pid: pidUnid, windowId: 0 };
+		await assert.rejects(fakeUnid.observe(), /The current controlled window is no longer available/);
+		assert.equal(
+			desktopRootIdentity(
+				"windows",
+				{ pid: pidUnid, windowId: 0, nativeWindowRef: undefined, rootKind: "window" },
+				makeLook({ window: { windowId: 0, rootRef: undefined, kind: "window", role: "Window" } }),
+			),
+			undefined,
+		);
+		const nonce = 0x8000_0005n;
+		const winUnid = await setupMultiRootApp("windows", pidUnid, [
+			{ windowRef: windowsLifetimeRef(nonce, 1n), windowId: 901, title: "Identifiable" },
+		]);
+		winUnid.lookPayload = (req) =>
+			lookPayload({
+				lookId: "ident-clean",
+				image: false,
+				window: {
+					windowId: req.target.windowId ?? 0,
+					rootRef: req.target.rootRef,
+					kind: "window",
+					role: "Window",
+					metadata: {},
+				},
+			});
+		const identState = await winUnid.observe();
+		assert.ok(winUnid.bridge.testing.savedState(identState.stateId)?.provenance?.rootIdentity);
+		revocation.recordProtection(desktopScopeKey({ pid: pidUnid }));
+		assert.equal(winUnid.bridge.testing.savedState(identState.stateId), undefined);
 	});
 });
