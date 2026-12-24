@@ -57,12 +57,12 @@ function createViewer(keybindings?: ViewerKeybindings) {
 		undefined,
 		keybindings,
 	);
-	viewer.render(80); // sets lastInnerW and scrolls to bottom (autoScroll)
+	viewer.render(80); // sets lastInnerW and scrolls to bottom (follows the end)
 	return viewer;
 }
 
 function scrollOffset(viewer: ConversationViewer): number {
-	return (viewer as any).scrollOffset;
+	return (viewer as any).scrollView.scrollTop;
 }
 
 describe("viewer-keys", () => {

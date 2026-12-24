@@ -148,7 +148,7 @@ const ASSISTANT_MARKDOWN =
 	`## Findings\n\n${PARAGRAPH}\n\n- the first observation, which wraps\n` +
 	"- the second observation\n\n```ts\nconst x = compute(input);\n```\n";
 
-/** A tool result: arbitrary bytes, rendered raw, capped by the viewer at 16 KB. */
+/** A tool result: plain output lines. */
 const TOOL_RESULT = `${PARAGRAPH}\n${PARAGRAPH}\n`;
 
 /** What the shared transcript painter reads of a session holding `messages`. */
@@ -262,13 +262,18 @@ export function mountWidget(
 	};
 }
 
+/**
+ * `ab.mjs` runs these fixtures against older trees, whose constructors took no
+ * `host`. `length` counts the parameters before the first default.
+ */
+function withHost(Ctor: { length: number }, lengthWithoutHost: number, args: unknown[]): unknown[] {
+	return Ctor.length > lengthWithoutHost ? [perfHost, ...args] : args;
+}
+
 /** Drive `FleetList`: same idea, but its widget renders at an explicit width. */
 export function mountFleet(FleetList: any, records: unknown[]) {
-	const fleet = new FleetList(
-		perfHost,
-		makeManager(records),
-		makeActivity(records as { id: string; toolUses: number }[]),
-	);
+	const args = [makeManager(records), makeActivity(records as { id: string; toolUses: number }[])];
+	const fleet = new (FleetList as any)(...withHost(FleetList, 2, args));
 	let factory: any;
 	fleet.setUICtx({
 		setWidget: (_key: string, content: any) => {
@@ -293,7 +298,6 @@ export function mountFleet(FleetList: any, records: unknown[]) {
 /** Construct a `ConversationViewer` over a synthetic session. */
 export function mountViewer(Viewer: any, session: any, record: unknown = makeRecord(0)) {
 	const args = [perfTui(120, 40), session, record, undefined, perfTheme, () => {}];
-	// Trees older than the shared painter take no `host`, and have no `clickTranscript`.
-	const viewer = Viewer.prototype.clickTranscript ? new Viewer(perfHost, ...args) : new Viewer(...args);
+	const viewer = new Viewer(...withHost(Viewer, 9, args));
 	return viewer;
 }

@@ -5,15 +5,6 @@ import type { AgentRecord } from "../../src/types.ts";
 import type { ViewerBackgroundAction } from "../../src/ui/conversation-viewer.ts";
 import { perfHost, viewerSession } from "../fixtures/perf-fixtures.ts";
 
-// ── Mock wrapTextWithAnsi ──────────────────────────────────────────────
-// We need to control what wrapTextWithAnsi returns to simulate the
-// upstream bug (returning lines wider than requested width).
-// vi.mock is hoisted and intercepts before conversation-viewer.ts binds
-// its import.
-/** Bumped per `new Markdown(...)`, so a test can assert the per-message cache holds. */
-/** Bumped per Markdown render attempt, including failed ones. */
-/** Forces the Markdown component to throw, for the viewer's fallback path. */
-
 const { visibleWidth } = await import("@earendil-works/pi-tui");
 const { ConversationViewer } = await import("../../src/ui/conversation-viewer.ts");
 

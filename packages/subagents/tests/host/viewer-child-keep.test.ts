@@ -216,7 +216,9 @@ it.each([false, true])(
 		for (const view of rows) expect(view).toEqual(want);
 		main.harness.session.extensionRunner.getUIContext().setToolsExpanded(true);
 		const wantExpanded = stable(chatOf(main.tui).render(W));
-		for (const view of expanded) expect(wantExpanded.slice(0, view.length)).toEqual(view);
+		// The host reports the toggle below its chat rows.
+		expect(wantExpanded.at(-1)).toContain("Tool output: expanded");
+		for (const view of expanded) expect(view).toEqual(wantExpanded.slice(0, -2));
 	},
 	30_000,
 );
@@ -232,18 +234,28 @@ it.each([
 		const s = await stage(isolated, tuiMode);
 		const { host } = s;
 		const long = Array.from({ length: 60 }, (_, i) => `line ${i}`).join("\n\n");
-		const wait = isolated ? call("bash", { command: "sleep 30" }) : call("gated", {});
+		const release = join(process.env.PI_CODING_AGENT_DIR!, "release");
+		const hold = (command: string) => call("bash", { command });
 		const [first, second] = childTurns(fauxAssistantMessage("unused"));
-		const child = [first!, second!, calls(fauxText(long), wait)];
+		const child = [
+			first!,
+			second!,
+			// Running until the test releases it, so output can arrive on cue.
+			calls(fauxText(long), hold(`while [ ! -e '${release}' ]; do sleep 0.05; done`)),
+			calls(fauxText("RELEASED"), hold("sleep 30")),
+		];
+		const heard: string[] = [];
 		host.harness.setResponses([
 			s.spawn(true),
 			// Parent and child turns interleave; each takes its own next one.
 			...Array.from(
 				{ length: 8 },
-				() => (context: { messages: { role: string; sections?: { preamble?: string } }[] }) =>
-					context.messages[0]?.sections?.preamble?.includes("sub-agent")
-						? (child.shift() ?? fauxAssistantMessage("CHILD DONE"))
-						: fauxAssistantMessage("PARENT DONE"),
+				() => (context: { messages: { role: string; sections?: { preamble?: string } }[] }) => {
+					if (!context.messages[0]?.sections?.preamble?.includes("sub-agent"))
+						return fauxAssistantMessage("PARENT DONE");
+					heard.push(JSON.stringify(context.messages));
+					return child.shift() ?? fauxAssistantMessage("CHILD DONE");
+				},
 			),
 		]);
 		await host.submit("go");
@@ -258,7 +270,7 @@ it.each([
 			await host.settle();
 			expect(screen()).toContain(text);
 		};
-		await until(isolated ? "running command…" : "gated…");
+		await until("running command…");
 		await press("\x1b[97;6u"); // ctrl+shift+a expands the fleet list
 		await until("↓ to manage");
 		await press("\x1b[B");
@@ -292,6 +304,18 @@ it.each([
 		await press("go faster");
 		await press("\r");
 		expect(screen()).not.toContain("✎");
+
+		// Output arriving while scrolled up leaves the text being read in place.
+		// Each transcript row on screen, with the terminal row it is on.
+		const body = () => host.viewport().flatMap((line, i) => (/Read a\.txt|line \d/.test(line) ? [`${i}${line}`] : []));
+		const reading = body();
+		writeFileSync(release, "");
+		for (let i = 0; i < 100 && heard.length < 4; i++) await new Promise((r) => setTimeout(r, 20));
+		await host.settle();
+		expect(heard.at(-1)).toContain("go faster");
+		expect(body()).toEqual(reading);
+		await press("\x1b[F");
+		await until("RELEASED");
 		await press("x");
 		await press("x");
 		// The stop controls go once the run has ended.

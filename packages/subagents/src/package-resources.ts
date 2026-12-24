@@ -375,7 +375,7 @@ interface ConfiguredPackageRow {
 /**
  * Build a read-only view of pi's configured packages.
  *
- * Feature-detected rather than assumed: the peer range `>=1.1.0` is open-ended,
+ * Feature-detected rather than assumed: the peer range is open-ended,
  * so a later pi that drops or renames this API contributes no packages instead
  * of failing activation.
  */

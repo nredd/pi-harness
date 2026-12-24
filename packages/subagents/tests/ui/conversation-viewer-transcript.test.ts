@@ -100,15 +100,61 @@ describe.each(["regular", "fullscreen"] as const)("held position (%s)", (tuiMode
 		f.viewer.dispose();
 	});
 
-	it("keeps its offset when the text being read is gone", () => {
-		const f = setup(read(lines("out", 200)), tuiMode);
+	it("stays scrollable when the text being read is gone", () => {
+		const f = setup([...read(lines("out", 200)), { role: "user", content: lines("later", 5) }], tuiMode);
 		f.viewer.handleInput("\x0f");
 		f.render();
 		f.up(100);
 		expect(f.body()[0]).toContain("out-");
 		// A collapsed `read` shows none of its output, so only the range limits the offset.
 		f.viewer.handleInput("\x0f");
-		expect(f.body().join("\n")).toContain("clicked.ts");
+		f.render();
+		f.emit({ role: "user", content: lines("newer", 60), timestamp: 2 });
+		const held = f.body()[0];
+		f.up(1);
+		expect(f.body()[1]).toBe(held);
+		f.viewer.dispose();
+	});
+
+	it("keeps text that survives below a removed part of the window", () => {
+		const second = read(lines("second", 40)).map((message: any) =>
+			message.role === "toolResult"
+				? { ...message, toolCallId: "call-2" }
+				: { ...message, content: [{ ...message.content[0], id: "call-2" }] },
+		);
+		const intro = { role: "user", content: lines("intro", 30) };
+		const kept = { role: "user", content: lines("kept", 40) };
+		const f = setup([intro, ...read(lines("first", 40)), kept, ...second], tuiMode);
+		f.viewer.handleInput("\x0f");
+		f.render();
+		// Ten lines of the first output above the kept text.
+		while (!f.body()[10]?.includes("kept-000")) f.up(1);
+		f.viewer.handleInput("\x0f");
+		expect(f.body()[10]).toContain("kept-000");
+		f.viewer.dispose();
+	});
+
+	it("keeps its place among repeated lines when a row above grows by one", () => {
+		const above = { ...shell(1, "one"), exitCode: undefined as number | undefined };
+		const repeated = ["head-000", ...Array(8).fill("same"), lines("after", 60)].join("\n");
+		const f = setup([above, { role: "user", content: repeated }], tuiMode);
+		f.viewer.handleInput("\x1b[H");
+		f.render();
+		while (!f.body()[0]?.includes("head-000")) f.viewer.handleInput("\x1b[B"), f.render();
+		above.output = "one\ntwo";
+		f.viewer.invalidate();
+		expect(f.body()[0]).toContain("head-000");
+		f.viewer.dispose();
+	});
+
+	it("holds the text being read while output arrives, and follows again at the end", () => {
+		const f = setup([{ role: "user", content: lines("old", 60) }], tuiMode);
+		f.up(10);
+		const before = f.body()[0];
+		f.emit({ role: "user", content: "newer words", timestamp: 2 });
+		expect(f.body()[0]).toBe(before);
+		f.viewer.handleInput("\x1b[F");
+		expect(f.body().join("\n")).toContain("newer words");
 		f.viewer.dispose();
 	});
 
@@ -139,17 +185,21 @@ describe("clicks", () => {
 		f.viewer.dispose();
 	});
 
+	// Events without a `y` aim at the expandable row, so only the guard under test stops them.
 	it.each([
 		["the header", { y: 0 }],
 		["the footer", { y: 39 }],
-		["the left margin", { x: 0, y: 4 }],
+		["the left margin", { x: 0 }],
 		["a row with nothing to expand", { y: 20 }],
-		["another button", { button: "right" as const, y: 4 }],
-		["the scrollbar", { x: 99, y: 4 }],
-	])("changes nothing on %s", (_where, event) => {
+		["another button", { button: "right" as const }],
+		["the scrollbar", { x: 99 }],
+	])("changes nothing on %s", (_where, event: Partial<TuiMouseEvent>) => {
 		const f = setup(messages(), "fullscreen", 40);
+		f.up(100);
 		const before = f.render();
-		expect(f.mouse(event)).toMatchObject({ handled: true });
+		const clickable = before.findIndex((line) => line.includes("clicked.ts"));
+		expect(clickable).toBeGreaterThan(0);
+		expect(f.mouse({ y: clickable, ...event })).toMatchObject({ handled: true });
 		expect(f.render()).toEqual(before);
 		f.viewer.dispose();
 	});

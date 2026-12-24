@@ -341,7 +341,7 @@ The conversation is painted as the main chat paints it: the same message and too
 - Rows start collapsed. `ctrl+o` (your `app.tools.expand` binding) expands and collapses the rows of this viewer only, also while you compose. In fullscreen a click expands or collapses the row under the pointer.
 - While you are above the bottom, expanding a row or output arriving higher up keeps the text you are reading in place.
 - Images show as their text fallback.
-- An isolated agent loads no extensions, so its tools use pi's built-in rows.
+- An isolated agent loads no extensions, so its own extension renderers are absent; its rows are still grouped like the rest.
 
 ### Agent mentions
 
@@ -1563,7 +1563,7 @@ This is useful for creating agents that inherit extension tools but should not h
 
 ## Architecture
 
-Pi loads the generated `dist/index.ts` bundle. Edit `src/` and run `npm run build` in this package. The package check and npm prepack rebuild it. The bundle includes the [quiet row look](../compact-tools/README.md#shared-row-look) from `@nredd/pi-compact-tools/row`. `compact-tools` is an exact workspace development dependency, so the archive loads without that workspace. Rebuild after changing `packages/compact-tools/src/row.ts`.
+Pi loads the generated `dist/index.ts` bundle. Edit `src/` and run `npm run build` in this package. The package check and npm prepack rebuild it. The bundle includes the [quiet row look](../compact-tools/README.md#shared-row-look) from `@nredd/pi-compact-tools/row` and the conversation viewer's transcript painter from `@nredd/pi-compact-tools/transcript`. `compact-tools` is an exact workspace development dependency, so the archive loads without that workspace. Rebuild after changing either one, or anything they import from `packages/compact-tools/src/`.
 
 ```
 examples/
