@@ -658,6 +658,7 @@ export class FleetList {
 	private viewingTaskId: string | undefined;
 	private viewingSteps = false;
 
+	private readonly host: ConstructorParameters<typeof ConversationViewer>[0];
 	private manager: AgentManager;
 	private agentActivity: Map<string, AgentActivity>;
 	private showCost: () => boolean;
@@ -668,6 +669,8 @@ export class FleetList {
 	private readonly clock: Clock;
 	private readonly options: { sessionFor?: (record: AgentRecord) => AgentRecord["session"] };
 	constructor(
+		/** This session's `pi`, which the viewer paints transcripts with. */
+		host: ConstructorParameters<typeof ConversationViewer>[0],
 		manager: AgentManager,
 		agentActivity: Map<string, AgentActivity>,
 		/**
@@ -699,6 +702,7 @@ export class FleetList {
 		/** @internal Host/test session lookup; a session can disappear after roster construction. */
 		options: { sessionFor?: (record: AgentRecord) => AgentRecord["session"] } = {},
 	) {
+		this.host = host;
 		this.manager = manager;
 		this.agentActivity = agentActivity;
 		this.showCost = showCost;
@@ -1426,6 +1430,7 @@ export class FleetList {
 					overlayOptions = getConversationOverlayOptions(tui);
 					this.viewerClose = () => done(undefined);
 					return new ConversationViewer(
+						this.host,
 						tui,
 						session,
 						record,

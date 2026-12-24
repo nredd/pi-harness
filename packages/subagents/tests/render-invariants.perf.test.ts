@@ -15,6 +15,7 @@
  * Every bound here is an upper bound, never an equality: making one of these
  * paths cheaper must not turn a test red.
  */
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /** Counters for the pi-tui leaves the viewer wraps its text with. */
@@ -55,18 +56,24 @@ beforeEach(() => {
 	counts.markdownRender = 0;
 });
 
+// The viewer paints with Pi's rows, which fail into plain text without its theme.
+initTheme("dark");
+
 describe("ConversationViewer — cost stays linear in transcript length", () => {
 	/** Leaf calls one render makes over a transcript of `n` messages. */
 	function wrapsFor(n: number): number {
 		const viewer = mountViewer(ConversationViewer, makeSession(n));
-		viewer.render(120); // prime, so caches are warm and only steady state counts
+		const painted = viewer.render(120).join("\n"); // prime, so caches are warm and only steady state counts
+		// Real rows, not the painter's plain-text fallback for a row that failed.
+		expect(painted).toContain(`file-${n - 2}.ts`);
+		expect(painted).not.toContain("## Findings");
 		counts.wrap = 0;
 		counts.markdownRender = 0;
 		viewer.render(120);
 		return counts.wrap + counts.markdownRender;
 	}
 
-	// The viewer rebuilds every line of the transcript on every frame, so the work
+	// The painter walks every row of the transcript on every frame, so the work
 	// is expected to grow with it. What must not happen is growing FASTER than it:
 	// ten times the messages, at most ~ten times the work. A quadratic here is
 	// invisible on a short conversation and locks the TUI on a long one.
@@ -78,11 +85,10 @@ describe("ConversationViewer — cost stays linear in transcript length", () => 
 		expect(large / small).toBeLessThanOrEqual(11);
 	});
 
-	// #259's WeakMap is keyed by the message object. If a refactor ever rebuilds
-	// messages, or keys the cache on something that changes per frame, every frame
-	// re-parses the whole transcript as Markdown — a cost this suite measured at
-	// roughly 10x the warm path. Nothing else in the suite would notice.
-	it("re-renders without re-parsing: the markdown cache survives a frame", () => {
+	// Pi's rows cache their lines. If the viewer ever rebuilt them, every frame
+	// would re-parse the whole transcript as Markdown -- a cost this suite measured
+	// at roughly 10x the warm path. Nothing else in the suite would notice.
+	it("re-renders without re-parsing: the rows survive a frame", () => {
 		const viewer = mountViewer(ConversationViewer, makeSession(60));
 		viewer.render(120);
 		const afterFirst = counts.markdownNew;

@@ -1,5 +1,7 @@
 /** Fleet keys must act on the visible owner and recover after failed overlays. */
+
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentManager } from "../src/agent-manager.ts";
@@ -7,12 +9,13 @@ import type { AgentRecord } from "../src/types.ts";
 import type { Theme } from "../src/ui/agent-widget.ts";
 import type { ConversationViewer } from "../src/ui/conversation-viewer.ts";
 import { FleetList, type FleetUICtx } from "../src/ui/fleet-list.ts";
+import { perfHost, viewerSession } from "./fixtures/perf-fixtures.ts";
 
 const theme: Theme = { fg: (_color, text) => text, bold: (text) => text };
 
 function fixture(sessionFor?: (record: AgentRecord) => AgentRecord["session"]) {
 	const clock = new FakeClock();
-	const session = { messages: [], subscribe: () => () => {} } as unknown as AgentSession;
+	const session = viewerSession([]) as unknown as AgentSession;
 	const record = {
 		id: "observed",
 		type: "general-purpose",
@@ -43,7 +46,7 @@ function fixture(sessionFor?: (record: AgentRecord) => AgentRecord["session"]) {
 		getFocusedComponent: () => ({ getText: () => "", setText: () => {} }),
 	};
 	const custom = vi.fn((factory: Parameters<FleetUICtx["custom"]>[0]) => {
-		viewer = factory(tui, theme, {}, finish) as ConversationViewer;
+		viewer = factory(tui, theme, new KeybindingsManager(TUI_KEYBINDINGS), finish) as ConversationViewer;
 		return overlay;
 	});
 	const ui = {
@@ -56,6 +59,7 @@ function fixture(sessionFor?: (record: AgentRecord) => AgentRecord["session"]) {
 		custom,
 	} as unknown as FleetUICtx;
 	const fleet = new FleetList(
+		perfHost,
 		{ listAgents: () => [record], abort, steer } as unknown as AgentManager,
 		new Map(),
 		() => false,

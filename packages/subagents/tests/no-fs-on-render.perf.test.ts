@@ -37,6 +37,11 @@ const { AgentWidget } = await import("../src/ui/agent-widget.ts");
 const { ConversationViewer } = await import("../src/ui/conversation-viewer.ts");
 const { makeFleet, makeSession, mountViewer, mountWidget } = await import("./fixtures/perf-fixtures.ts");
 
+// The viewer paints with Pi's rows, which fail into plain text without its theme.
+// Imported here: loading Pi reads files, which the counting mock above records.
+const { initTheme } = await import("@earendil-works/pi-coding-agent");
+initTheme("dark");
+
 describe("a rendered frame touches no filesystem", () => {
 	it("AgentWidget.render", () => {
 		const w = mountWidget(AgentWidget, makeFleet({ running: 5, queued: 3, finished: 2 }));
@@ -52,7 +57,8 @@ describe("a rendered frame touches no filesystem", () => {
 
 	it("ConversationViewer.render", () => {
 		const viewer = mountViewer(ConversationViewer, makeSession(40));
-		viewer.render(120);
+		// Real rows, not the painter's plain-text fallback for a row that failed.
+		expect(viewer.render(120).join("\n")).toContain("file-37.ts");
 		FS_CALLS.length = 0;
 
 		viewer.render(120);

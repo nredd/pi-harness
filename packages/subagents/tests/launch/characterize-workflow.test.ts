@@ -40,10 +40,10 @@ it.each([
 			// The default selection stays on the completed invocation while its resume runs.
 			if (resume) expect(inspector).toContain("❯ ✔ child");
 		});
-		expect(viewer).toContain(`[Tool: ${heldTool.tool}]`);
+		expect(viewer).toContain(heldTool.tool);
 		// Unlike the top-level widget fallback, the workflow viewer omits the footer entirely.
 		expect(viewer).not.toContain("▍");
-		if (resume) expect(viewer).toContain(`[Tool: ${prior.tool}]`);
+		if (resume) expect(viewer).toContain(prior.tool);
 	} finally {
 		try {
 			stack.closeOverlays();

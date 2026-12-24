@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { expect, onTestFinished, vi } from "vitest";
@@ -10,6 +11,7 @@ import { createSubagentsExtension } from "../../src/index.ts";
 import { SubagentScheduler } from "../../src/schedule.ts";
 import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION } from "../../src/ui/fleet-state.ts";
 import { bootPi, ctx, flush, hermeticDir } from "./boot-extension.ts";
+import { viewerSession } from "./perf-fixtures.ts";
 import { OWNED_TRANSCRIPT } from "./writer-claim.ts";
 
 vi.mock("../../src/agent-runner.ts", async (original) => ({
@@ -180,12 +182,10 @@ export async function bootLaunchStack(
 		const id = options.agentId!;
 		const file = options.resumeSessionFile ?? join(env.dir, `${id}.jsonl`);
 		if (!options.resumeSessionFile) writeFileSync(file, OWNED_TRANSCRIPT);
+		const painted = viewerSession([]);
 		const session = {
-			messages: [],
-			subscribe: () => () => {},
-			dispose: () => {},
-			sessionManager: { getSessionFile: () => file },
-			getSessionStats: () => ({ tokens: { input: 0, output: 0, cacheWrite: 0 } }),
+			...painted,
+			sessionManager: { ...painted.sessionManager, getSessionFile: () => file },
 		} as unknown as AgentSession;
 		sessions.set(session, id);
 		options.onSessionCreated?.(session);
@@ -251,7 +251,7 @@ export async function bootLaunchStack(
 		expect(row.widget).not.toContain(tool);
 		expect(row.widget).not.toContain("↻");
 		expect(row.fleet).toMatch(/running/i);
-		expect(await openViewer(id)).toContain(`[Tool: ${tool}]`);
+		expect(await openViewer(id)).toContain(tool);
 	}
 	const registry = Reflect.get(globalThis, Symbol.for("pi-subagents:manager")) as {
 		spawn: typeof manager.spawn;
@@ -297,6 +297,9 @@ export async function bootLaunchStack(
 		widget,
 	};
 }
+
+/** The viewer paints with Pi's rows, which need its theme. */
+initTheme("dark");
 
 export const heldTool = { turn: 3, tool: "inspect_fixture" };
 

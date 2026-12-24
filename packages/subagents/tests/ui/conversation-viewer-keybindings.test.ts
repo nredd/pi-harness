@@ -1,9 +1,11 @@
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentRecord } from "../../src/types.ts";
 import { ConversationViewer } from "../../src/ui/conversation-viewer.ts";
 import type { ViewerKeybindings } from "../../src/ui/viewer-keys.ts";
 import { createViewerKeys } from "../../src/ui/viewer-keys.ts";
+import { perfHost, viewerSession } from "../fixtures/perf-fixtures.ts";
 
 const CTRL_P = "\x10";
 const CTRL_N = "\x0e";
@@ -11,6 +13,7 @@ const UP = "\x1b[A";
 const DOWN = "\x1b[B";
 const SHIFT_UP = "\x1b[1;2A";
 const SHIFT_DOWN = "\x1b[1;2B";
+initTheme("dark");
 const PAGE_UP = "\x1b[5~";
 const PAGE_DOWN = "\x1b[6~";
 
@@ -30,10 +33,7 @@ function createViewer(keybindings?: ViewerKeybindings) {
 		role: "user",
 		content: `message ${i}`,
 	}));
-	const session = {
-		messages,
-		subscribe: vi.fn(() => vi.fn()),
-	} as any;
+	const session = viewerSession(messages);
 	const record = {
 		id: "test-1",
 		type: "general-purpose",
@@ -46,13 +46,23 @@ function createViewer(keybindings?: ViewerKeybindings) {
 		fg: (_color: string, text: string) => text,
 		bold: (text: string) => text,
 	} as any;
-	const viewer = new ConversationViewer(tui, session, record, undefined, theme, vi.fn(), undefined, keybindings);
-	viewer.render(80); // sets lastInnerW and scrolls to bottom (autoScroll)
+	const viewer = new ConversationViewer(
+		perfHost,
+		tui,
+		session,
+		record,
+		undefined,
+		theme,
+		vi.fn(),
+		undefined,
+		keybindings,
+	);
+	viewer.render(80); // sets lastInnerW and scrolls to bottom (follows the end)
 	return viewer;
 }
 
 function scrollOffset(viewer: ConversationViewer): number {
-	return (viewer as any).scrollOffset;
+	return (viewer as any).scrollView.scrollTop;
 }
 
 describe("viewer-keys", () => {
@@ -72,6 +82,13 @@ describe("viewer-keys", () => {
 		expect(keys.scrollDown(CTRL_N)).toBe(false);
 		expect(keys.pageUp(PAGE_UP)).toBe(true);
 		expect(keys.pageDown(PAGE_DOWN)).toBe(true);
+		expect(keys.toggleExpanded("\x0f")).toBe(true);
+	});
+
+	it("expands with the user's binding of app.tools.expand", () => {
+		const keys = createViewerKeys({ matches: (data, id) => id === "app.tools.expand" && data === CTRL_P });
+		expect(keys.toggleExpanded(CTRL_P)).toBe(true);
+		expect(keys.toggleExpanded("\x0f")).toBe(false);
 	});
 
 	it("keeps the k/j and shift+arrow aliases with and without a manager", () => {

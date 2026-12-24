@@ -15,6 +15,7 @@ import {
 	formatFleetTokens,
 } from "../../src/ui/fleet-list.ts";
 import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION, type FleetJournalEntry } from "../../src/ui/fleet-state.ts";
+import { perfHost } from "../fixtures/perf-fixtures.ts";
 
 // ---- Key sequences (see node_modules/@earendil-works/pi-tui/dist/keys.js) ----
 const DOWN = "\x1b[B";
@@ -191,6 +192,7 @@ function harness(
 
 	const manager = fakeManager(agents);
 	const fleet = new FleetList(
+		perfHost,
 		manager,
 		new Map(),
 		undefined,
@@ -299,7 +301,16 @@ describe("FleetList detached agents", () => {
 			notify: () => {},
 			custom: (() => new Promise(() => {})) as FleetUICtx["custom"],
 		} as FleetUICtx;
-		const fleet = new FleetList(fakeManager(own), new Map(), undefined, undefined, undefined, undefined, orphans);
+		const fleet = new FleetList(
+			perfHost,
+			fakeManager(own),
+			new Map(),
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			orphans,
+		);
 		fleet.restoreSession([EXPANDED], () => {});
 		fleet.setUICtx(ui);
 		fleet.update();
@@ -532,7 +543,7 @@ describe("FleetList navigation", () => {
 		try {
 			const listAgents = vi.fn((): AgentRecord[] => []);
 			const manager = { listAgents, abort: () => true } as unknown as AgentManager;
-			const fleet = new FleetList(manager, new Map());
+			const fleet = new FleetList(perfHost, manager, new Map());
 			fleet.setUICtx({
 				setWidget: () => {},
 				onTerminalInput: () => () => {},
@@ -556,7 +567,7 @@ describe("FleetList navigation", () => {
 			const agents = [makeRecord({ id: "a1" })];
 			const listAgents = vi.fn(() => agents);
 			const manager = { listAgents, abort: () => true } as unknown as AgentManager;
-			const fleet = new FleetList(manager, new Map());
+			const fleet = new FleetList(perfHost, manager, new Map());
 			fleet.setUICtx({
 				setWidget: () => {},
 				onTerminalInput: () => () => {},
@@ -1126,7 +1137,7 @@ describe("FleetList re-registration after core disposes it", () => {
 			notify: () => {},
 			custom: (() => new Promise(() => {})) as FleetUICtx["custom"],
 		};
-		const fleet = new FleetList(fakeManager([makeRecord()]), new Map());
+		const fleet = new FleetList(perfHost, fakeManager([makeRecord()]), new Map());
 		fleet.setUICtx(ui);
 		fleet.update();
 		return { fleet, registered };
@@ -1175,7 +1186,7 @@ describe("FleetList cost display", () => {
 
 	function row(showCost: boolean, cost: number, activity?: Map<string, AgentActivity>): string {
 		const record = makeRecord({ lifetimeUsage: { input: 13100, output: 0, cacheWrite: 0, cost } });
-		const fleet = new FleetList(fakeManager([record]), activity ?? new Map(), () => showCost);
+		const fleet = new FleetList(perfHost, fakeManager([record]), activity ?? new Map(), () => showCost);
 		let factory: WidgetFactory | undefined;
 		const ui: FleetUICtx = {
 			setWidget: (_k, c) => {
@@ -1239,6 +1250,7 @@ describe("FleetList model and activity", () => {
 
 	function row(record: AgentRecord, showModel: boolean, activity?: Map<string, AgentActivity>): string {
 		const fleet = new FleetList(
+			perfHost,
 			fakeManager([record]),
 			activity ?? new Map(),
 			undefined,
@@ -1321,6 +1333,7 @@ describe("FleetList model and activity", () => {
 			],
 		]);
 		const fleet = new FleetList(
+			perfHost,
 			fakeManager(agents),
 			activity,
 			() => true,
@@ -1584,6 +1597,7 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 			setTimeout: () => ({ cancel() {}, unref() {} }),
 		};
 		const fleet = new FleetList(
+			perfHost,
 			fakeManager(agents),
 			activity,
 			() => extra.showCost ?? false,

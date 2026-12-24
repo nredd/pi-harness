@@ -1,4 +1,5 @@
 import type { AgentSession, AgentSessionEventListener } from "@earendil-works/pi-coding-agent";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import {
 	Input,
 	ScrollView,
@@ -17,6 +18,9 @@ import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentRecord } from "../../src/types.ts";
 import { ConversationViewer, getConversationOverlayOptions } from "../../src/ui/conversation-viewer.ts";
+import { perfHost, viewerSession } from "../fixtures/perf-fixtures.ts";
+
+initTheme("dark");
 
 function setup(
 	rows = 20,
@@ -25,19 +29,26 @@ function setup(
 	scrollbar: ScrollViewScrollbar = "always",
 	mode: TuiMode = "fullscreen",
 	clock = new FakeClock(),
+	content?: string,
 ) {
 	const terminal = { rows, columns };
 	const tui = host ?? ({ mode, terminal, requestRender: vi.fn(), handleMouse: () => undefined } as unknown as TUI);
 	const messages = [
-		{ role: "user", content: Array.from({ length: 100 }, (_, i) => `row-${i.toString().padStart(3, "0")}`).join("\n") },
+		{
+			role: "user",
+			content: content ?? Array.from({ length: 100 }, (_, i) => `row-${i.toString().padStart(3, "0")}`).join("\n"),
+		},
 	];
 	const unsubscribe = vi.fn();
-	let listener: AgentSessionEventListener = () => {};
+	const listeners = new Set<AgentSessionEventListener>();
 	const session = {
-		messages,
+		...viewerSession(messages),
 		subscribe: (onEvent: AgentSessionEventListener) => {
-			listener = onEvent;
-			return unsubscribe;
+			listeners.add(onEvent);
+			return () => {
+				listeners.delete(onEvent);
+				unsubscribe();
+			};
 		},
 	} as unknown as AgentSession;
 	const record = {
@@ -51,6 +62,7 @@ function setup(
 	const stop = vi.fn();
 	const steer = vi.fn();
 	const viewer = new ConversationViewer(
+		perfHost,
 		tui,
 		session,
 		record,
@@ -90,8 +102,17 @@ function setup(
 		expect(y).toBeGreaterThanOrEqual(0);
 		return mouse({ type: "press", button: "left", x: lines[y]!.indexOf(label), y });
 	};
-	const emit: AgentSessionEventListener = (event) => listener(event);
-	return { viewer, record, tui, terminal, messages, render, mouse, click, done, stop, steer, unsubscribe, emit };
+	const emit: AgentSessionEventListener = (event) => {
+		for (const listener of listeners) listener(event);
+	};
+	/** A message arriving as the session delivers it. */
+	const say = (text: string) => {
+		const message = { role: "user" as const, content: text, timestamp: messages.length };
+		messages.push(message);
+		emit({ type: "message_start", message });
+		emit({ type: "message_end", message });
+	};
+	return { viewer, record, tui, terminal, messages, render, mouse, click, done, stop, steer, unsubscribe, emit, say };
 }
 
 function firstRow(lines: string[]): string | undefined {
@@ -190,16 +211,16 @@ describe("fullscreen conversation observer", () => {
 	});
 
 	it("wheel scrolling pauses follow until the observer reaches the bottom again", () => {
-		const { render, mouse, messages } = setup();
+		const { render, mouse, say } = setup();
 		const bottom = firstRow(render());
 		expect(mouse({ wheelDelta: -5 })).toMatchObject({ handled: true });
 		const paused = firstRow(render());
 		expect(paused).not.toBe(bottom);
-		messages[0]!.content += "\nrow-100";
+		say("row-100");
 		expect(firstRow(render())).toBe(paused);
 		mouse({ wheelDelta: 1000 });
 		expect(render().join("\n")).toContain("row-100");
-		messages[0]!.content += "\nrow-101";
+		say("row-101");
 		expect(render().join("\n")).toContain("row-101");
 		mouse({ wheelDelta: -1000 });
 		expect(render().join("\n")).toContain("row-000");
@@ -218,9 +239,9 @@ describe("fullscreen conversation observer", () => {
 	it("scrolls one line per arrow key", () => {
 		const { render, viewer } = setup();
 		try {
-			expect(firstRow(render())).toBe("row-084");
+			expect(firstRow(render())).toBe("row-085");
 			viewer.handleInput("\x1b[A");
-			expect(firstRow(render())).toBe("row-083");
+			expect(firstRow(render())).toBe("row-084");
 		} finally {
 			viewer.dispose();
 		}
@@ -232,7 +253,7 @@ describe("fullscreen conversation observer", () => {
 			render();
 			mouse({ wheelDelta: -10 }); // off the bottom, so a phantom delta either way would show
 			const before = firstRow(render());
-			expect(before).toBe("row-074");
+			expect(before).toBe("row-075");
 			expect(mouse({})).toEqual({ handled: true, render: true });
 			expect(firstRow(render())).toBe(before);
 		} finally {
@@ -249,7 +270,7 @@ describe("fullscreen conversation observer", () => {
 			expect(lines.join("\n")).toContain("row-099");
 			expect(mouse({ type: "press", button: "left", x: 99, y: 2 })).toMatchObject({ handled: true, capture: true });
 			expect(mouse({ type: "drag", button: "left", x: 99, y: 1000 })).toEqual({ handled: true, render: true });
-			expect(render().join("\n")).toContain("[User]");
+			expect(render().join("\n")).toContain("row-000");
 		} finally {
 			viewer.dispose();
 		}
@@ -318,9 +339,8 @@ describe("fullscreen conversation observer", () => {
 	});
 
 	it("always shows a full-height thumb when the conversation fits", () => {
-		const { render, messages, viewer } = setup(20, 100, undefined, "always");
+		const { render, viewer } = setup(20, 100, undefined, "always", "fullscreen", new FakeClock(), "short");
 		try {
-			messages[0]!.content = "short";
 			expect(render().filter((line) => line.endsWith("┃"))).toHaveLength(16);
 		} finally {
 			viewer.dispose();
@@ -328,10 +348,10 @@ describe("fullscreen conversation observer", () => {
 	});
 
 	it.each(["auto", "hidden"] as const)("does not reserve a content column in %s mode", (mode) => {
-		const { render, messages, viewer } = setup(20, 100, undefined, mode);
+		const { render, viewer } = setup(20, 100, undefined, mode, "fullscreen", new FakeClock(), "x".repeat(99));
 		try {
-			messages[0]!.content = "x".repeat(99);
-			expect(render()).toContain(` ${"x".repeat(99)}`);
+			// A user row pads one column each side of the transcript's 99.
+			expect(stripTerminalSequences(render().join("\n"))).toContain(` ${"x".repeat(97)}`);
 		} finally {
 			viewer.dispose();
 		}
@@ -367,7 +387,7 @@ describe("fullscreen conversation observer", () => {
 	});
 
 	it("counts new messages while scrolled away and resumes following with Ctrl+End", () => {
-		const { render, mouse, messages, emit, viewer } = setup();
+		const { render, mouse, messages, emit, say, viewer } = setup();
 		expect(render().join("\n")).not.toContain("Ctrl+End");
 		mouse({ wheelDelta: -10 });
 		const paused = firstRow(render());
@@ -384,7 +404,7 @@ describe("fullscreen conversation observer", () => {
 		viewer.handleInput("\x1b[1;5F");
 		expect(render().join("\n")).toContain("new message 5");
 		expect(render().join("\n")).not.toContain("Ctrl+End");
-		messages.push({ role: "user", content: "following again" });
+		say("following again");
 		expect(render().join("\n")).toContain("following again");
 		mouse({ wheelDelta: -10 });
 		expect(render().join("\n")).toContain("[ ↓ Jump to latest message · Ctrl+End ]");
@@ -558,7 +578,7 @@ describe("fullscreen conversation observer", () => {
 		expect(done).toHaveBeenCalledExactlyOnceWith(undefined);
 		expect(stop).not.toHaveBeenCalled();
 		viewer.dispose();
-		expect(unsubscribe).toHaveBeenCalledOnce();
+		expect(unsubscribe).toHaveBeenCalledTimes(2); // the viewer and its painter
 	});
 
 	it("keeps a draft when the agent finishes before the user submits", () => {
@@ -712,7 +732,7 @@ describe("observer input isolation in Pi's fullscreen renderer", () => {
 			tui.renderNow();
 			expect(done).toHaveBeenCalledOnce();
 			expect(stop).not.toHaveBeenCalled();
-			expect(unsubscribe).toHaveBeenCalledOnce();
+			expect(unsubscribe).toHaveBeenCalledTimes(2); // the viewer and its painter
 			expect(tui.hasOverlay()).toBe(false);
 			expect(tui.getFocusedComponent()).toBe(editor);
 			expect(main.scrollTop).toBe(position);

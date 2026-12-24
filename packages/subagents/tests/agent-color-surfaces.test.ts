@@ -9,6 +9,7 @@ import { ConversationViewer } from "../src/ui/conversation-viewer.ts";
 import { FleetList, type FleetUICtx } from "../src/ui/fleet-list.ts";
 import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION } from "../src/ui/fleet-state.ts";
 import { bootPi } from "./fixtures/boot-extension.ts";
+import { perfHost, viewerSession } from "./fixtures/perf-fixtures.ts";
 
 const TYPE = "colored-reviewer";
 const DISPLAY_NAME = "Code Reviewer";
@@ -310,8 +311,8 @@ describe("custom agent color runtime surfaces", () => {
 			listAgents: () => [record],
 			abort: vi.fn(() => true),
 			steer: vi.fn(() => true),
-		} as unknown as ConstructorParameters<typeof FleetList>[0];
-		const fleet = new FleetList(manager, new Map());
+		} as unknown as ConstructorParameters<typeof FleetList>[1];
+		const fleet = new FleetList(perfHost, manager, new Map());
 		let factory: WidgetFactory | undefined;
 		fleet.setUICtx({
 			setWidget: (_key, content) => {
@@ -350,10 +351,11 @@ describe("custom agent color runtime surfaces", () => {
 	it("renders the conversation viewer header with the display name and color", () => {
 		const record = makeRecord();
 		const viewer = new ConversationViewer(
+			perfHost,
 			{ terminal: { rows: 30, columns: 120 }, requestRender: vi.fn() } as unknown as ConstructorParameters<
 				typeof ConversationViewer
-			>[0],
-			record.session!,
+			>[1],
+			viewerSession([]),
 			record,
 			undefined,
 			theme,

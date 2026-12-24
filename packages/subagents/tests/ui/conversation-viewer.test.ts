@@ -1,52 +1,14 @@
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentRecord } from "../../src/types.ts";
 import type { ViewerBackgroundAction } from "../../src/ui/conversation-viewer.ts";
+import { perfHost, viewerSession } from "../fixtures/perf-fixtures.ts";
 
-// ── Mock wrapTextWithAnsi ──────────────────────────────────────────────
-// We need to control what wrapTextWithAnsi returns to simulate the
-// upstream bug (returning lines wider than requested width).
-// vi.mock is hoisted and intercepts before conversation-viewer.ts binds
-// its import.
-
-let wrapOverride: ((text: string, width: number) => string[]) | null = null;
-/** Bumped per `new Markdown(...)`, so a test can assert the per-message cache holds. */
-let markdownConstructions = 0;
-/** Bumped per Markdown render attempt, including failed ones. */
-let markdownRenderCalls = 0;
-/** Forces the Markdown component to throw, for the viewer's fallback path. */
-let markdownThrows = false;
-
-vi.mock("@earendil-works/pi-tui", async (importOriginal) => {
-	const original = await importOriginal<typeof import("@earendil-works/pi-tui")>();
-	return {
-		...original,
-		Markdown: class extends original.Markdown {
-			constructor(...args: ConstructorParameters<typeof original.Markdown>) {
-				markdownConstructions++;
-				super(...args);
-			}
-			render(width: number): readonly string[] {
-				markdownRenderCalls++;
-				// Real trigger is ~54 nested blockquotes overflowing pi-tui's recursive
-				// renderer. Forced rather than reproduced: a real overflow costs ~2.4s
-				// and its depth depends on the platform's stack limit, so reproducing it
-				// makes the test both slow and liable to stop triggering silently.
-				if (markdownThrows) throw new RangeError("Maximum call stack size exceeded");
-				return super.render(width);
-			}
-		},
-		wrapTextWithAnsi: (...args: [string, number]) => {
-			if (wrapOverride) return wrapOverride(...args);
-			return original.wrapTextWithAnsi(...args);
-		},
-	};
-});
-
-// Must import AFTER vi.mock declaration (vitest hoists vi.mock but the
-// dynamic import of the test subject must happen after)
 const { visibleWidth } = await import("@earendil-works/pi-tui");
-const { ConversationViewer, RESULT_MAX_CHARS } = await import("../../src/ui/conversation-viewer.ts");
+const { ConversationViewer } = await import("../../src/ui/conversation-viewer.ts");
+
+initTheme("dark");
 
 // ── Helpers ────────────────────────────────────────────────────────────
 
@@ -58,12 +20,7 @@ function mockTui(rows = 40, columns = 80) {
 }
 
 function mockSession(messages: any[] = []) {
-	return {
-		messages,
-		subscribe: vi.fn(() => vi.fn()),
-		dispose: vi.fn(),
-		getSessionStats: () => ({ tokens: { input: 0, output: 0, cacheWrite: 0 } }),
-	} as any;
+	return { ...viewerSession(messages), subscribe: vi.fn(() => vi.fn()), dispose: vi.fn() };
 }
 
 const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
@@ -96,17 +53,11 @@ function assertAllLinesFit(lines: string[], width: number) {
 
 // ── Tests ──────────────────────────────────────────────────────────────
 
-beforeEach(() => {
-	wrapOverride = null;
-	markdownConstructions = 0;
-	markdownRenderCalls = 0;
-	markdownThrows = false;
-});
-
 describe("ConversationViewer invocation line", () => {
 	/** The `↳` metadata row for a record, or "" when the viewer renders none. */
 	function invocationLine(invocation: AgentRecord["invocation"]): string {
 		const viewer = new ConversationViewer(
+			perfHost,
 			mockTui(30, 200),
 			mockSession([]),
 			mockRecord({ invocation }),
@@ -150,6 +101,7 @@ describe("ConversationViewer invocation line", () => {
 
 	it("names the model fallback on the row, between the model and the tags", () => {
 		const viewer = new ConversationViewer(
+			perfHost,
 			mockTui(30, 200),
 			mockSession([]),
 			mockRecord({
@@ -186,6 +138,7 @@ describe("ConversationViewer live activity", () => {
 			},
 		};
 		const viewer = new ConversationViewer(
+			perfHost,
 			mockTui(30, columns),
 			mockSession([{ role: "user", content: "go" }]),
 			mockRecord({ status: "running", startedAt: clock.now() - 300_000 }),
@@ -226,6 +179,7 @@ describe("ConversationViewer cost display", () => {
 			lifetimeUsage: { input: 1000, output: 200, cacheWrite: 0, cost },
 		} as Partial<AgentRecord>);
 		const viewer = new ConversationViewer(
+			perfHost,
 			mockTui(30, 200),
 			mockSession([]),
 			record,
@@ -262,7 +216,15 @@ describe("ConversationViewer cost display", () => {
 describe("ConversationViewer", () => {
 	it("closes with Ctrl+C when not composing", () => {
 		const done = vi.fn();
-		const viewer = new ConversationViewer(mockTui(), mockSession(), mockRecord(), undefined, ansiTheme(), done);
+		const viewer = new ConversationViewer(
+			perfHost,
+			mockTui(),
+			mockSession(),
+			mockRecord(),
+			undefined,
+			ansiTheme(),
+			done,
+		);
 
 		viewer.handleInput("\x03");
 
@@ -276,6 +238,7 @@ describe("ConversationViewer", () => {
 		it("no line exceeds width with empty messages", () => {
 			for (const w of widths) {
 				const viewer = new ConversationViewer(
+					perfHost,
 					mockTui(30, w),
 					mockSession([]),
 					mockRecord(),
@@ -294,6 +257,7 @@ describe("ConversationViewer", () => {
 			];
 			for (const w of widths) {
 				const viewer = new ConversationViewer(
+					perfHost,
 					mockTui(30, w),
 					mockSession(messages),
 					mockRecord(),
@@ -309,6 +273,7 @@ describe("ConversationViewer", () => {
 			const width = 40;
 			for (let prefixLength = 0; prefixLength < width; prefixLength++) {
 				const viewer = new ConversationViewer(
+					perfHost,
 					mockTui(30, width),
 					mockSession([]),
 					mockRecord({ description: `${"a".repeat(prefixLength)}界more` }),
@@ -335,6 +300,7 @@ describe("ConversationViewer", () => {
 			];
 			for (const w of widths) {
 				const viewer = new ConversationViewer(
+					perfHost,
 					mockTui(30, w),
 					mockSession(messages),
 					mockRecord(),
@@ -351,6 +317,7 @@ describe("ConversationViewer", () => {
 			const messages = [{ role: "toolResult", toolUseId: "t1", content: [{ type: "text", text: ansiText }] }];
 			for (const w of widths) {
 				const viewer = new ConversationViewer(
+					perfHost,
 					mockTui(30, w),
 					mockSession(messages),
 					mockRecord(),
@@ -367,6 +334,7 @@ describe("ConversationViewer", () => {
 			const messages = [{ role: "assistant", content: [{ type: "text", text: `Check this link: ${url}` }] }];
 			for (const w of widths) {
 				const viewer = new ConversationViewer(
+					perfHost,
 					mockTui(30, w),
 					mockSession(messages),
 					mockRecord(),
@@ -385,6 +353,7 @@ describe("ConversationViewer", () => {
 			const messages = [{ role: "toolResult", toolUseId: "t1", content: [{ type: "text", text: table }] }];
 			for (const w of widths) {
 				const viewer = new ConversationViewer(
+					perfHost,
 					mockTui(30, w),
 					mockSession(messages),
 					mockRecord(),
@@ -410,6 +379,7 @@ describe("ConversationViewer", () => {
 			];
 			for (const w of widths) {
 				const viewer = new ConversationViewer(
+					perfHost,
 					mockTui(30, w),
 					mockSession(messages),
 					mockRecord(),
@@ -438,6 +408,7 @@ describe("ConversationViewer", () => {
 			];
 			for (const w of widths) {
 				const viewer = new ConversationViewer(
+					perfHost,
 					mockTui(30, w),
 					mockSession(messages),
 					mockRecord({ status: "running" }),
@@ -461,6 +432,7 @@ describe("ConversationViewer", () => {
 			];
 			for (const w of widths) {
 				const viewer = new ConversationViewer(
+					perfHost,
 					mockTui(30, w),
 					mockSession(messages),
 					mockRecord(),
@@ -479,6 +451,7 @@ describe("ConversationViewer", () => {
 			];
 			for (const w of [8, 10, 15, 20]) {
 				const viewer = new ConversationViewer(
+					perfHost,
 					mockTui(30, w),
 					mockSession(messages),
 					mockRecord(),
@@ -495,6 +468,7 @@ describe("ConversationViewer", () => {
 			const messages = [{ role: "toolResult", toolUseId: "t1", content: [{ type: "text", text }] }];
 			for (const w of widths) {
 				const viewer = new ConversationViewer(
+					perfHost,
 					mockTui(30, w),
 					mockSession(messages),
 					mockRecord(),
@@ -507,58 +481,16 @@ describe("ConversationViewer", () => {
 		});
 	});
 
-	describe("Markdown rendering", () => {
-		function viewerFor(
-			messages: any[],
-			/** Tall enough that the assertion reads the whole transcript, not the scrolled window. */
-			rows = 200,
-		) {
-			return new ConversationViewer(
-				mockTui(rows, 80),
-				mockSession(messages),
-				mockRecord({ status: "completed" }),
-				undefined,
-				ansiTheme(),
-				vi.fn(),
-			);
-		}
-
+	describe("footer", () => {
 		const assistant = (text: string) => [{ role: "assistant", content: [{ type: "text", text }] }];
-		const result = (text: string) => [{ role: "toolResult", toolUseId: "t1", content: [{ type: "text", text }] }];
-
-		it("renders assistant Markdown instead of raw source markers", () => {
-			const out = strip(viewerFor(assistant("# Heading\n\n- first\n- second\n\n**bold**")).render(80).join("\n"));
-
-			expect(out).toContain("Heading");
-			expect(out).not.toContain("# Heading");
-			expect(out).not.toContain("**bold**");
-			expect(out).toContain("bold");
-		});
-
-		// A tool result is arbitrary bytes, and a Markdown pass rewrites several
-		// constructs that occur constantly in real command output. Each line here is
-		// a rewrite reproduced against pi-tui.
-		it("leaves tool results byte-exact", () => {
-			const raw = ["#!/bin/sh", "# section", "3) alpha", "7) beta", "9) gamma", "Section", "---", "next"].join("\n");
-			const out = strip(viewerFor(result(raw)).render(80).join("\n"));
-
-			for (const line of raw.split("\n")) expect(out).toContain(line);
-		});
-
-		it("does not renumber ordered lists or drop backslash escapes in assistant text", () => {
-			const out = strip(viewerFor(assistant("3) alpha\n7) beta\n9) gamma\n\n\\*kept\\*")).render(80).join("\n"));
-
-			expect(out).toContain("3) alpha");
-			expect(out).not.toContain("4. beta");
-			expect(out).toContain("\\*kept\\*");
-		});
 
 		it("`m` does nothing: no redraw, no close, no footer control", () => {
 			const tui = mockTui(200, 80);
 			const done = vi.fn();
 			const viewer = new ConversationViewer(
+				perfHost,
 				tui,
-				mockSession([...assistant("# Heading"), ...result("## raw")]),
+				mockSession([...assistant("# Heading"), { role: "user", content: "## raw" }]),
 				mockRecord({ status: "completed" }),
 				undefined,
 				ansiTheme(),
@@ -576,6 +508,7 @@ describe("ConversationViewer", () => {
 
 		it("keeps the footer's navigation hints intact at 80 columns", () => {
 			const viewer = new ConversationViewer(
+				perfHost,
 				mockTui(200, 80),
 				mockSession(assistant("hi")),
 				mockRecord({ status: "running" }),
@@ -593,291 +526,6 @@ describe("ConversationViewer", () => {
 			expect(footer).toContain("x stop");
 			expect(footer).toContain("Esc close");
 		});
-
-		it("caps a tool result at RESULT_MAX_CHARS, not 500, and says what it dropped", () => {
-			const lines = Array.from({ length: 3000 }, (_, i) => `line ${i}`);
-			const out = strip(
-				viewerFor(result(lines.join("\n")), 4000)
-					.render(80)
-					.join("\n"),
-			);
-
-			expect(out).toContain("line 100"); // far past the old 500-char cut
-			expect(out).not.toContain("line 2999"); // but still bounded
-			expect(out).toMatch(/\.\.\. \(truncated, [\d.]+[kM]? more characters\)/);
-		});
-
-		it("reports the exact omitted character count", () => {
-			// UTF-16 code units, so the astral character here counts as two.
-			const text = `${"x".repeat(RESULT_MAX_CHARS)}😀x`;
-			const viewer = viewerFor(result(text));
-			const content = ((viewer as any).buildContentLines(76) as string[]).map(strip);
-
-			expect(content).toContain("... (truncated, 3 more characters)");
-		});
-
-		it("names a single omitted character in the singular", () => {
-			const viewer = viewerFor(result("x".repeat(RESULT_MAX_CHARS + 1)));
-			const content = ((viewer as any).buildContentLines(76) as string[]).map(strip);
-
-			expect(content).toContain("... (truncated, 1 more character)");
-		});
-
-		it("abbreviates a large omitted count so the notice fits a narrow frame", () => {
-			// The notice goes through truncateToWidth at innerW (width - 4). An exact
-			// count runs to seven digits on a multi-megabyte result and pushes the
-			// notice past 46, where the unit is cut off and only a number survives.
-			const text = `${"x".repeat(RESULT_MAX_CHARS)}${"y".repeat(1_100_000)}`;
-			const note = viewerFor(result(text))
-				.render(50)
-				.map(strip)
-				.find((l) => l.includes("truncated,"));
-
-			expect(note).toContain("1.1M more characters)");
-		});
-
-		it("rounds into the M bracket rather than reporting 1000k", () => {
-			// 999,999 / 1000 rounds to 1000.0 — the bracket has to be picked against
-			// the rounded value, not the raw one.
-			const text = `${"x".repeat(RESULT_MAX_CHARS)}${"y".repeat(999_999)}`;
-			const note = strip(viewerFor(result(text)).render(80).join("\n"))
-				.split("\n")
-				.find((l) => l.includes("truncated,"));
-
-			expect(note).toContain("1M more characters");
-		});
-
-		it("falls back to literal wrapping once for an unsafe streaming prefix", () => {
-			// render() is on the TUI's critical path, so a parser throw must degrade
-			// rather than take the overlay down with it.
-			const messages = assistant("# heading");
-			const viewer = viewerFor(messages);
-			markdownThrows = true;
-
-			expect(() => viewer.render(80)).not.toThrow();
-			expect(strip(viewer.render(80).join("\n"))).toContain("# heading");
-
-			// An append-only delta keeps the unsafe prefix, so it must stay literal
-			// without retrying the recursive parser on every streamed update.
-			messages[0]!.content[0]!.text += "\nmore";
-			expect(strip(viewer.render(80).join("\n"))).toContain("more");
-			expect(markdownRenderCalls).toBe(1);
-
-			markdownThrows = false;
-			expect(strip(viewer.render(80).join("\n"))).toContain("# heading");
-			expect(markdownRenderCalls).toBe(1);
-
-			// Replacing the failed content can remove the unsafe prefix, so it gets
-			// one fresh Markdown attempt instead of staying literal forever.
-			messages[0]!.content[0]!.text = "## safe";
-			const replaced = strip(viewer.render(80).join("\n"));
-			expect(markdownRenderCalls).toBe(2);
-			expect(replaced).toContain("safe");
-			expect(replaced).not.toContain("## safe");
-		});
-
-		it("tracks a tool result that keeps growing past the cap", () => {
-			// The live case: the capped prefix never changes, so the parse is reused,
-			// but the character count being held back has to keep moving.
-			const msg = { role: "toolResult", toolUseId: "t", content: [{ type: "text", text: `${"row\n".repeat(4500)}` }] };
-			const viewer = viewerFor([msg]);
-			const elided = () => {
-				const m = strip(((viewer as any).buildContentLines(76) as string[]).join("\n")).match(
-					/truncated, ([\d.]+)([kM]?) more/,
-				);
-				return Number(m?.[1]) * (m?.[2] === "M" ? 1e6 : m?.[2] === "k" ? 1e3 : 1);
-			};
-
-			const before = elided();
-			msg.content[0]!.text += "row\n".repeat(1000);
-			const after = elided();
-
-			expect(before).toBeGreaterThan(0);
-			expect(after).toBeGreaterThan(before);
-			expect(markdownConstructions).toBe(0); // results take the literal path
-		});
-
-		it("leaves a result under the cap untouched", () => {
-			// Deliberately between the old 500-char cap and the new one, so the test
-			// discriminates the cap's value and not merely its existence.
-			const text = `head\n${"filler line\n".repeat(200)}tail`;
-			const out = strip(viewerFor(result(text), 600).render(80).join("\n"));
-
-			expect(text.length).toBeLessThan(RESULT_MAX_CHARS);
-			expect(out).toContain("head");
-			expect(out).toContain("tail");
-			expect(out).not.toContain("truncated");
-		});
-
-		it("caps bash output with the same rule as a tool result", () => {
-			const messages = [{ role: "bashExecution", command: "yes", output: "y\n".repeat(20000) }];
-			const out = strip(viewerFor(messages).render(80).join("\n"));
-
-			expect(out).toMatch(/\.\.\. \(truncated, [\d.]+[kM]? more characters\)/);
-		});
-
-		it("keeps tool results dim", () => {
-			const viewer = viewerFor(result("plain result text"));
-			const line = (viewer as any).buildContentLines(76).find((l: string) => strip(l).includes("plain result text"));
-
-			expect(line).toContain("\x1b[38;5;240m");
-		});
-
-		it("reuses one Markdown per message across renders", () => {
-			const viewer = viewerFor(assistant("# Heading"));
-			viewer.render(80);
-			const afterFirst = markdownConstructions;
-			viewer.render(80);
-			viewer.render(80);
-
-			expect(afterFirst).toBe(1);
-			expect(markdownConstructions).toBe(afterFirst);
-		});
-
-		it("re-renders a message whose text is still streaming", () => {
-			const messages = assistant("# One");
-			const viewer = viewerFor(messages);
-			expect(strip(viewer.render(80).join("\n"))).toContain("One");
-
-			messages[0]!.content[0]!.text = "# Two";
-			const out = strip(viewer.render(80).join("\n"));
-
-			expect(out).toContain("Two");
-			expect(out).not.toContain("One");
-			expect(markdownConstructions).toBe(1);
-		});
-
-		it("renders Markdown to fit, so the overwidth clamp never has to cut it", () => {
-			const text = `# ${"Heading ".repeat(20)}\n\n| a | b |\n|---|---|\n| ${"x".repeat(90)} | 2 |\n\n\`\`\`js\nconst x = ${"1".repeat(120)};\n\`\`\``;
-			// From 20 up: below that the `[Assistant]` role label is itself wider than
-			// the viewport, so the clamp legitimately fires on chrome rather than content.
-			// Narrower widths stay covered by the wrapTextWithAnsi safety net above.
-			for (const w of [20, 40, 80, 120]) {
-				const viewer = new ConversationViewer(
-					mockTui(30, w),
-					mockSession(assistant(text)),
-					mockRecord(),
-					undefined,
-					ansiTheme(),
-					vi.fn(),
-				);
-				const content = (viewer as any).buildContentLines(w) as string[];
-
-				assertAllLinesFit(content, w);
-				// `truncateToWidth` is the #7 backstop, not what keeps these in bounds —
-				// if it fires on Markdown output, content is being silently cut.
-				expect(content.filter((l) => strip(l).endsWith("..."))).toEqual([]);
-			}
-		});
-	});
-
-	describe("safety net against upstream wrapTextWithAnsi bugs", () => {
-		// These tests call buildContentLines() directly (via the private method)
-		// because render() has its own truncation via row(). The safety net in
-		// buildContentLines is what prevents the TUI crash — it must clamp
-		// independently of render().
-
-		/** Call the private buildContentLines method directly. */
-		function callBuildContentLines(viewer: InstanceType<typeof ConversationViewer>, width: number): string[] {
-			return (viewer as any).buildContentLines(width);
-		}
-
-		it("mock is intercepting wrapTextWithAnsi", async () => {
-			const { wrapTextWithAnsi } = await import("@earendil-works/pi-tui");
-			wrapOverride = () => ["MOCK_SENTINEL"];
-			expect(wrapTextWithAnsi("anything", 10)).toEqual(["MOCK_SENTINEL"]);
-			wrapOverride = null;
-		});
-
-		it("clamps overwidth lines from toolResult content", () => {
-			const w = 80;
-			wrapOverride = () => ["X".repeat(w + 50)];
-
-			const messages = [{ role: "toolResult", toolUseId: "t1", content: [{ type: "text", text: "output" }] }];
-			const viewer = new ConversationViewer(
-				mockTui(30, w),
-				mockSession(messages),
-				mockRecord(),
-				undefined,
-				ansiTheme(),
-				vi.fn(),
-			);
-			assertAllLinesFit(callBuildContentLines(viewer, w), w);
-		});
-
-		it("clamps overwidth lines from user message content", () => {
-			const w = 80;
-			wrapOverride = () => ["Y".repeat(w + 100)];
-
-			const messages = [{ role: "user", content: "hello" }];
-			const viewer = new ConversationViewer(
-				mockTui(30, w),
-				mockSession(messages),
-				mockRecord(),
-				undefined,
-				ansiTheme(),
-				vi.fn(),
-			);
-			assertAllLinesFit(callBuildContentLines(viewer, w), w);
-		});
-
-		it("clamps overwidth lines from assistant message content", () => {
-			const w = 80;
-			wrapOverride = () => ["Z".repeat(w + 100)];
-
-			const messages = [{ role: "assistant", content: [{ type: "text", text: "response" }] }];
-			const viewer = new ConversationViewer(
-				mockTui(30, w),
-				mockSession(messages),
-				mockRecord(),
-				undefined,
-				ansiTheme(),
-				vi.fn(),
-			);
-			assertAllLinesFit(callBuildContentLines(viewer, w), w);
-		});
-
-		it("clamps overwidth lines from bashExecution output", () => {
-			const w = 80;
-			wrapOverride = () => ["B".repeat(w + 100)];
-
-			const messages = [
-				{
-					role: "bashExecution",
-					command: "ls",
-					output: "out",
-					exitCode: 0,
-					cancelled: false,
-					truncated: false,
-					timestamp: Date.now(),
-				},
-			];
-			const viewer = new ConversationViewer(
-				mockTui(30, w),
-				mockSession(messages),
-				mockRecord(),
-				undefined,
-				ansiTheme(),
-				vi.fn(),
-			);
-			assertAllLinesFit(callBuildContentLines(viewer, w), w);
-		});
-
-		it("clamps overwidth lines that also contain ANSI codes", () => {
-			const w = 80;
-			wrapOverride = () => [`\x1b[1m\x1b[31m${"W".repeat(w + 30)}\x1b[0m`];
-
-			const messages = [{ role: "toolResult", toolUseId: "t1", content: [{ type: "text", text: "output" }] }];
-			const viewer = new ConversationViewer(
-				mockTui(30, w),
-				mockSession(messages),
-				mockRecord(),
-				undefined,
-				ansiTheme(),
-				vi.fn(),
-			);
-			assertAllLinesFit(callBuildContentLines(viewer, w), w);
-		});
 	});
 
 	describe("stop key", () => {
@@ -887,6 +535,7 @@ describe("ConversationViewer", () => {
 			const done = vi.fn();
 			const onStop = vi.fn();
 			const viewer = new ConversationViewer(
+				perfHost,
 				mockTui(30, W),
 				mockSession(),
 				mockRecord({ status: "running" }),
@@ -909,6 +558,7 @@ describe("ConversationViewer", () => {
 			const onStop = vi.fn();
 			const tui = mockTui(30, W);
 			const viewer = new ConversationViewer(
+				perfHost,
 				tui,
 				mockSession(),
 				mockRecord({ status: "running" }),
@@ -935,6 +585,7 @@ describe("ConversationViewer", () => {
 		it("any other key disarms the confirm", () => {
 			const onStop = vi.fn();
 			const viewer = new ConversationViewer(
+				perfHost,
 				mockTui(30, W),
 				mockSession(),
 				mockRecord({ status: "running" }),
@@ -956,6 +607,7 @@ describe("ConversationViewer", () => {
 		it("does not offer or perform stop once the agent is no longer running", () => {
 			const onStop = vi.fn();
 			const viewer = new ConversationViewer(
+				perfHost,
 				mockTui(30, W),
 				mockSession(),
 				mockRecord({ status: "completed" }),
@@ -973,6 +625,7 @@ describe("ConversationViewer", () => {
 
 		it("no stop affordance when no onStop handler is provided (read-only history)", () => {
 			const viewer = new ConversationViewer(
+				perfHost,
 				mockTui(30, W),
 				mockSession(),
 				mockRecord({ status: "running" }),
@@ -993,6 +646,7 @@ describe("ConversationViewer", () => {
 
 		const backgroundViewer = (record: AgentRecord, action?: ViewerBackgroundAction, width = W) =>
 			new ConversationViewer(
+				perfHost,
 				mockTui(30, width),
 				mockSession([]),
 				record,
@@ -1078,6 +732,7 @@ describe("ConversationViewer", () => {
 			const onSteer = opts.onSteer ?? vi.fn();
 			const tui = mockTui(30, W);
 			const viewer = new ConversationViewer(
+				perfHost,
 				tui,
 				mockSession(),
 				mockRecord({ status: opts.status ?? "running" }),
@@ -1148,6 +803,7 @@ describe("ConversationViewer", () => {
 
 		it("no steer affordance when no onSteer handler is provided", () => {
 			const viewer = new ConversationViewer(
+				perfHost,
 				mockTui(30, W),
 				mockSession(),
 				mockRecord({ status: "running" }),
@@ -1163,6 +819,7 @@ describe("ConversationViewer", () => {
 			for (const w of [40, 80, 120]) {
 				const tui = mockTui(30, w);
 				const viewer = new ConversationViewer(
+					perfHost,
 					tui,
 					mockSession(),
 					mockRecord({ status: "running" }),
