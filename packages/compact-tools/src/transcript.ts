@@ -225,7 +225,7 @@ function printable(text: string): string {
 }
 
 /** Cut the text blocks of `result` to {@link RESULT_MAX_CHARS} in total and say how much is gone. */
-function capResult(result: ToolResult): ToolResult {
+export function capResult(result: ToolResult): ToolResult {
 	let total = 0;
 	for (const part of result.content) if (part.type === "text") total += part.text.length;
 	if (total <= RESULT_MAX_CHARS) return result;
@@ -996,28 +996,13 @@ class Painter implements Transcript {
 				: undefined;
 		const grouped = this.grouped(() => rows.renderers(name, bare ?? capped));
 		if (this.groupingError !== undefined) return capped;
-		return grouped && this.watched(bare ? this.cappedAround(grouped, capped as ToolRenderers) : grouped);
-	}
-
-	/**
-	 * The cap around grouped renderers of a tool with no result renderer. Where grouping leaves the
-	 * result to Pi, `native` draws it.
-	 */
-	private cappedAround(grouped: ToolRenderers, native: ToolRenderers): ToolRenderers {
-		const { renderShell, renderCall, renderResult } = grouped;
-		if (!renderResult) return { renderShell, renderCall, renderResult: native.renderResult } as ToolRenderers;
-		// Grouping takes new content for a new result, so each is cut once.
-		const cut = new WeakMap<ToolResult["content"], ToolResult["content"]>();
-		return {
-			renderShell,
-			renderCall,
-			renderResult: (result, options, theme, context) => {
-				if (!options.expanded) return renderResult(result, options, theme, context);
-				const content = cut.get(result.content) ?? capResult(result).content;
-				cut.set(result.content, content);
-				return renderResult({ ...result, content }, options, theme, context);
-			},
-		} as ToolRenderers;
+		if (!grouped || !bare || grouped.renderResult) return grouped && this.watched(grouped);
+		// Grouping leaves this tool to Pi, which draws the result, so it takes the capped fallback.
+		return this.watched({
+			renderShell: grouped.renderShell,
+			renderCall: grouped.renderCall,
+			renderResult: capped?.renderResult,
+		} as ToolRenderers);
 	}
 
 	/** Pi's merge of the tool's own renderers with the built-in ones of the same name. */
