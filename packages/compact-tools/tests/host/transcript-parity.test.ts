@@ -50,20 +50,25 @@ const DURATION = String.raw`(?:\d+m )?\d[\d.]*(?:ms|s)\b`;
 /** A duration with its separator, which a run faster than 1ms does not have at all. */
 const DURATION_SEGMENT = new RegExp(`${SGR} · ${SGR}${DURATION}${SGR}`, "g");
 const ANY_DURATION = new RegExp(DURATION, "g");
-const PADDING = new RegExp(String.raw` +(?=${SGR}$)`);
+const TRAILING_SGR = new RegExp(`(?=${SGR}$)`);
+const PADDING = new RegExp(` +(?=${SGR}$)`);
 
 /**
- * The only two normalizations. Running times and durations: the ` · 1.2s` segment goes, any other
- * one reads `T`, and the padding of those rows and of row headers, which their width changes, goes
- * too. Random Kitty image IDs.
+ * The only two normalizations. Running times and durations: a ` · 1.2s` segment goes and its width
+ * returns to the row's padding, so the row reads as one without a duration. Any other duration
+ * reads `T`, and that row loses its padding, which the duration's width changes. Random Kitty
+ * image IDs.
  */
 function stable(lines: readonly string[]): string[] {
 	return lines.map((line) => {
-		const timed = line
-			.replace(DURATION_SEGMENT, "")
-			.replace(ANY_DURATION, "T")
-			.replace(/,i=\d+/g, ",i=N");
-		return timed !== line || /[●▸▾]/.test(line) ? timed.replace(PADDING, "") : timed;
+		let removed = 0;
+		const untimed = line.replace(DURATION_SEGMENT, (segment) => {
+			removed += stripTerminalSequences(segment).length;
+			return "";
+		});
+		const padded = untimed.replace(TRAILING_SGR, " ".repeat(removed));
+		const timed = padded.replace(ANY_DURATION, "T").replace(/,i=\d+/g, ",i=N");
+		return timed.includes("T") && timed !== padded ? timed.replace(PADDING, "") : timed;
 	});
 }
 
@@ -122,6 +127,7 @@ async function openScene({ before = [], after = [], settings = {} }: SceneOption
 			"apply",
 			"Agent",
 			"gated",
+			"counted",
 		],
 		settings: { terminal: { showImages: false }, ...settings },
 		extensionFactories: [
@@ -143,16 +149,18 @@ async function openScene({ before = [], after = [], settings = {} }: SceneOption
 		return painter;
 	};
 	let chat: Component | undefined;
-	const main = (): string[] => {
+	/** The main chat's rows as painted, durations included. */
+	const painted = (): string[] => {
 		// Found once: after a compaction it may hold no row the search recognises.
 		chat ??= chatOf(host);
-		const lines = stable(chat.render(WIDTH));
+		const lines = [...chat.render(WIDTH)];
 		// Expanding the main chat appends a status line of its own, under a spacer.
 		for (let at = lines.length - 1; at >= 0; at--) {
 			if (lines[at]?.includes("Tool output: ")) lines.splice(at - 1, 2);
 		}
 		return lines;
 	};
+	const main = (): string[] => stable(painted());
 	const expandMain = async (expanded: boolean): Promise<void> => {
 		(ui as ExtensionContext["ui"]).setToolsExpanded(expanded);
 		await host.settle();
@@ -166,7 +174,7 @@ async function openScene({ before = [], after = [], settings = {} }: SceneOption
 		await host.settle();
 	};
 	const theme = () => (ui as ExtensionContext["ui"]).theme;
-	return { host, open, main, expandMain, run, theme, pi: () => pi as ExtensionAPI };
+	return { host, open, main, painted, expandMain, run, theme, pi: () => pi as ExtensionAPI };
 }
 
 type Scene = Awaited<ReturnType<typeof openScene>>;
@@ -272,6 +280,17 @@ const extensions = [
 	},
 ];
 
+/** The main transcript starts with `rows`, then has one notice of its own and nothing else. */
+function expectNoticeOnly(main: readonly string[], rows: readonly string[], notice: string): void {
+	expect(main.slice(0, rows.length)).toEqual(rows);
+	const rest = main
+		.slice(rows.length)
+		.map((line) => stripTerminalSequences(line).trim())
+		.filter(Boolean);
+	expect(rest).toHaveLength(1);
+	expect(rest[0]).toContain(notice);
+}
+
 /** A built-in editor command, which Pi handles from raw input. */
 async function command(scene: Scene, line: string, shown: string): Promise<void> {
 	scene.host.input(line);
@@ -284,7 +303,8 @@ async function command(scene: Scene, line: string, shown: string): Promise<void>
 
 const SKILL = '<skill name="tidy" location="/skills/tidy.md">\nSweep the floor.\n</skill>';
 
-const SPLITS: [string, (scene: Scene) => Promise<void>, string[]][] = [
+/** Each with the outline of its runs, and whether the main chat alone adds the `/bug` hint. */
+const SPLITS: [string, (scene: Scene) => Promise<void>, string[], boolean?][] = [
 	[
 		"custom entries, custom messages and prose inside one run",
 		async (scene) => {
@@ -349,15 +369,16 @@ const SPLITS: [string, (scene: Scene) => Promise<void>, string[]][] = [
 		stopReason === "length"
 			? ["● Read 2 files (a.txt, +1)", "✗ read c.txt", "after", "● Read 2 files (a.txt, +1)", "after"]
 			: ["● Read 2 files (a.txt, +1)", "✗ read c.txt", "● Read 2 files (a.txt, +1)", "after"],
+		stopReason === "error",
 	]),
 ];
 
-it.each(SPLITS)("splits grouped runs as the main chat does at %s", async (name, drive, shape) => {
+it.each(SPLITS)("splits grouped runs as the main chat does at %s", async (_name, drive, shape, bugHint = false) => {
 	const scene = await openScene({ after: extensions });
 	const live = scene.open();
 	await drive(scene);
 	// Known difference: an errored turn has the hint in the main chat only.
-	if (name.endsWith("error")) expect(text(scene.main())).toContain("use /bug to send a report");
+	if (bugHint) expect(text(scene.main())).toContain("use /bug to send a report");
 	// Pinned, since a rule both sides share would change both alike. Error lines vary by path.
 	expect(outline(scene.main()).filter((line) => !/^✗ (?!read )/.test(line))).toEqual(shape);
 	const painters = { live, replayed: scene.open() };
@@ -367,7 +388,7 @@ it.each(SPLITS)("splits grouped runs as the main chat does at %s", async (name, 
 	await scene.host.settle();
 	// The reload notice is the main transcript's own, below the rows, and so is the `/bug` hint.
 	const reloaded = scene.main().filter((line) => !line.includes("use /bug to send a report"));
-	expect(rows(replayed)).toEqual(reloaded.slice(0, rows(replayed).length));
+	expectNoticeOnly(reloaded, rows(replayed), "Reloaded");
 });
 
 it("replays a user shell command between runs, which an open painter lacks until then", async () => {
@@ -490,8 +511,11 @@ it("does not group a nested `Agent` row", async () => {
 	expect(block(rows(live))).toEqual(own);
 });
 
-/** Known difference: the painter takes renderers from the tool, not from the session's resolvers. */
-it("compacts a row that a resolver ahead of compact-tools answers in the main chat", async () => {
+/**
+ * Known difference: compact-tools ignores such a resolver in the painter's compact rows. An
+ * expanded lone row draws with the renderers under compact-tools, which are that resolver's.
+ */
+it("keeps compact rows where a resolver ahead of compact-tools answers in the main chat", async () => {
 	const own = (pi: ExtensionAPI) => {
 		pi.registerToolRenderer((name, next) =>
 			name === "read"
@@ -507,25 +531,50 @@ it("compacts a row that a resolver ahead of compact-tools answers in the main ch
 	expect(text(scene.main())).not.toContain("● Read");
 	expect(text(rows(replayed))).not.toContain("OWN READ");
 	expect(text(rows(replayed))).toContain("● Read a.txt");
+	await scene.expandMain(true);
+	replayed.toggleExpanded();
+	await scene.host.settle();
+	expect(text(scene.main())).not.toContain("alpha");
+	expect(text(rows(replayed))).toContain("OWN READ");
+	expect(text(rows(replayed))).toContain("alpha");
 });
 
 /** Known difference: an expanded result is cut before its renderer sees it. */
-it("cuts a long expanded result", async () => {
+it("cuts a long expanded result before a renderer sees it", async () => {
+	const output = `${"x\n".repeat(9_000)}END`;
 	const long = (pi: ExtensionAPI) => {
-		pi.registerTool({
-			name: "plain",
-			label: "plain",
-			description: "plain",
-			parameters: Type.Object({}),
-			execute: async () => ({ content: [{ type: "text", text: `${"x\n".repeat(9_000)}END` }], details: {} }),
+		const add = (name: string, renderers: object) =>
+			pi.registerTool({
+				name,
+				label: name,
+				description: name,
+				parameters: Type.Object({}),
+				execute: async () => ({ content: [{ type: "text", text: output }], details: {} }),
+				...renderers,
+			});
+		add("plain", {});
+		add("counted", {
+			renderCall: () => new Text("counted", 0, 0),
+			renderResult: (result: { content: { text?: string }[] }) =>
+				new Text(`received ${result.content[0]?.text?.length}`, 0, 0),
 		});
 	};
 	const scene = await openScene({ after: [long] });
-	await scene.run("go", calls(fauxToolCall("plain", {})), turnDone());
+	// Prose between them keeps each a lone row, whose whole result an expanded view shows.
+	await scene.run(
+		"go",
+		calls(fauxToolCall("plain", {})),
+		calls(fauxText("then"), fauxToolCall("counted", {})),
+		turnDone(),
+	);
 	const [main, painted] = await expandedPair(scene);
 	expect(text(main)).toContain("END");
 	expect(text(painted)).not.toContain("END");
 	expect(text(painted)).toContain("... (truncated, 2003 more characters)");
+	expect(text(main)).toContain(`received ${output.length}`);
+	const received = Number(/received (\d+)/.exec(text(painted))?.[1]);
+	expect(received).toBeGreaterThanOrEqual(16_000);
+	expect(received).toBeLessThan(output.length);
 });
 
 /** Known difference: Pi exports no Mermaid transformer. */
@@ -541,8 +590,7 @@ it("shows a Mermaid diagram as source", async () => {
 const NOTICES = { notices: { cacheMisses: true, cacheWarming: true, reasoningDrops: true, compactionCosts: true } };
 
 /**
- * Known difference: Pi's notices are absent, and so is the split that each one makes in a run of
- * the main chat.
+ * Known difference: Pi's notices are absent, and so are the splits the main chat makes for them.
  */
 it("has none of Pi's notices and groups across where they stand", async () => {
 	const scene = await openScene({ settings: { ...NOTICES, compaction: { enabled: false, keepRecentTokens: 1 } } });
@@ -561,11 +609,13 @@ it("has none of Pi's notices and groups across where they stand", async () => {
 		],
 	};
 	// The prompt is large enough for the missed cache to be worth a notice.
+	const live = scene.open();
 	scene.host.harness.setResponses([calls(read("a.txt")), dropped, calls(read("c.txt")), turnDone()]);
 	await scene.host.harness.session.prompt("x ".repeat(60_000));
 	await scene.host.settle();
 	// Pi shows this one only as the response ends.
 	expect(text(scene.main())).toContain("Anthropic dropped 1 thinking block");
+	expect(text(rows(live))).not.toContain("thinking block");
 	await command(scene, "/reload", "Reloaded");
 	const notices = ["Cache miss", "Cache warmed"];
 	const replayed = scene.open();
@@ -574,7 +624,6 @@ it("has none of Pi's notices and groups across where they stand", async () => {
 		expect(text(scene.main())).toContain(notice);
 		expect(text(rows(replayed))).not.toContain(notice);
 	}
-	expect(text(rows(replayed))).not.toContain("thinking block");
 	expect(text(rows(replayed))).toContain("● Read 3 files");
 	expect(text(scene.main())).not.toContain("● Read 3 files");
 
@@ -585,6 +634,47 @@ it("has none of Pi's notices and groups across where they stand", async () => {
 	await scene.host.settle();
 	expect(text(scene.main())).toContain("tokens billed");
 	expect(text(rows(compacted))).not.toContain("tokens billed");
+});
+
+/** Known difference: with either setting on, the main chat ends a run at every turn. */
+it.each(["cacheMisses", "reasoningDrops"])("groups across turns that draw no notice, with %s on", async (key) => {
+	const scene = await openScene({ settings: { notices: { [key]: true } } });
+	await scene.run("go", calls(read("a.txt")), calls(read("b.txt")), turnDone());
+	const replayed = scene.open();
+	await scene.host.settle();
+	expect(outline(scene.main())).toEqual(["● Read a.txt · 2 lines", "● Read b.txt · 2 lines", "Done"]);
+	expect(outline(rows(replayed))).toEqual(["● Read 2 files (a.txt, +1)", "Done"]);
+});
+
+it("groups across a cache-warming entry inside a run", async () => {
+	const scene = await openScene({ settings: { notices: { cacheWarming: true } } });
+	const { provider, id } = scene.host.harness.session.model as { provider: string; id: string };
+	const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2 };
+	const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.5 };
+	const warmed = () => {
+		scene.host.harness.session.sessionManager.appendUsage("cache_warm", provider, id, { ...usage, cost });
+		return calls(read("b.txt"));
+	};
+	await scene.run("go", calls(read("a.txt")), warmed, turnDone());
+	await command(scene, "/reload", "Reloaded");
+	const replayed = scene.open();
+	await scene.host.settle();
+	expect(outline(scene.main())).toEqual(["● Read a.txt · 2 lines", "● Read b.txt · 2 lines", "Done"]);
+	expect(text(scene.main())).toContain("Cache warmed");
+	expect(outline(rows(replayed))).toEqual(["● Read 2 files (a.txt, +1)", "Done"]);
+});
+
+/** A replay reads the stored times that `/reload` does, so nothing needs normalizing. */
+it("shows the durations the main chat shows after /reload", async () => {
+	const scene = await openScene();
+	const slow = () => new Promise<ReturnType<typeof calls>>((done) => setTimeout(() => done(calls(read("b.txt"))), 20));
+	await scene.run("go", calls(read("a.txt")), slow, turnDone());
+	await command(scene, "/reload", "Reloaded");
+	const replayed = scene.open();
+	await scene.host.settle();
+	const painted = replayed.render(WIDTH);
+	expect(text(painted)).toMatch(/● Read 2 files \(a\.txt, \+1\) · \d[\d.]*m?s/);
+	expectNoticeOnly(scene.painted(), painted, "Reloaded");
 });
 
 it("paints a compaction as the running main chat does, and replays it as /reload does", async () => {
@@ -598,10 +688,12 @@ it("paints a compaction as the running main chat does, and replays it as /reload
 	expect(text(scene.main())).toContain("[compaction]");
 	expect(rows(live)).toEqual(scene.main());
 	const replay = rows(scene.open());
+	// Known difference: the replay puts the summary first, which the running main chat does not.
+	const summaryFirst = (lines: string[]) => text(lines).indexOf("[compaction]") < text(lines).indexOf("Done");
+	expect(summaryFirst(replay)).toBe(true);
+	expect(summaryFirst(scene.main())).toBe(false);
 	await command(scene, "/reload", "Reloaded");
-	const reloaded = scene.main();
-	expect(reloaded.slice(0, replay.length)).toEqual(replay);
-	expect(text(reloaded.slice(replay.length)).trim()).toMatch(/^Session compacted 1 time|Reloaded/);
+	expectNoticeOnly(scene.main(), replay, "Reloaded");
 });
 
 /** Known difference: Pi sends no session event for a move in the tree. */
@@ -625,7 +717,8 @@ it("has a branch summary only once rebuilt", async () => {
 	expect(text(scene.main())).toContain("[branch]");
 	expect(text(rows(live))).not.toContain("[branch]");
 	const replay = rows(scene.open());
-	expect(scene.main().slice(0, replay.length)).toEqual(replay);
+	expect(text(replay)).toContain("[branch]");
+	expectNoticeOnly(scene.main(), replay, "Navigated");
 });
 
 it("keeps the partial answer of a run that throws mid-answer, with its calls grouped", async () => {
