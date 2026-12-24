@@ -558,8 +558,13 @@ class Painter implements Transcript {
 				this.pending.clear();
 				break;
 			case "message_start":
-				if (event.message.role === "assistant") this.stream(event.message);
-				else this.addOnce(event.message);
+				if (event.message.role === "assistant") {
+					// As in Pi, each message gets a new row and an unfinished one stays: a failed run announces its
+					// error without ending the partial answer. A painter opened during this event already drew
+					// this very object from `state.streamingMessage`.
+					if (this.live?.message !== event.message) this.live = undefined;
+					this.stream(event.message);
+				} else this.addOnce(event.message);
 				break;
 			case "message_update":
 				if (event.message.role === "assistant") this.stream(event.message);
