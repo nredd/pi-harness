@@ -10,7 +10,7 @@ import {
 	ToolExecutionComponent,
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
-import { type Component, Text } from "@earendil-works/pi-tui";
+import { type Component, stripTerminalSequences, Text } from "@earendil-works/pi-tui";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
@@ -389,6 +389,36 @@ it("paints a custom entry appended while a message streams", async () => {
 	await prompt(scene, "go", fauxAssistantMessage("streamed answer"));
 	expect(scene.main().join("\n")).toContain("CARD 7");
 	expect(stable(live.render(WIDTH))).toEqual(scene.main());
+});
+
+it("keeps the partial answer when a run throws mid-stream", async () => {
+	const scene = await open();
+	const throughout = scene.open();
+	let midway: Transcript | undefined;
+	let atFailure: Transcript | undefined;
+	const session = scene.host.harness.session;
+	session.subscribe((event) => {
+		if (event.type === "message_start" && event.message.role === "assistant" && event.message.errorMessage) {
+			// A painter opened now draws the message from the state, then also receives this event.
+			expect(session.state.streamingMessage).toBe(event.message);
+			atFailure = scene.open();
+		}
+		if (midway || event.type !== "message_update" || event.message.role !== "assistant") return;
+		if (!event.message.content.some((part) => part.type === "toolCall")) return;
+		midway = scene.open();
+		// Pi calls listeners unguarded, so this fails the run.
+		throw new Error("stream broke");
+	});
+	await prompt(scene, "go", calls(fauxText("Partial answer"), fauxToolCall("read", { path: "a.txt" })));
+	for (const part of ["Partial answer", "read a.txt", "stream broke"]) {
+		expect(stripTerminalSequences(scene.main().join("\n"))).toContain(part);
+	}
+	expect(stable(throughout.render(WIDTH))).toEqual(scene.main());
+	expect(stable((midway as Transcript).render(WIDTH))).toEqual(scene.main());
+	// The partial answer was never saved, so this one has the failure message only, and only once.
+	expect(
+		stripTerminalSequences((atFailure as Transcript).render(WIDTH).join("\n")).match(/Error: stream/g),
+	).toHaveLength(1);
 });
 
 it("ends with the same rows when opened at any event of a run", async () => {
