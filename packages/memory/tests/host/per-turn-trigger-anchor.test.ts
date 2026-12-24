@@ -54,7 +54,7 @@ function makeSolidPngBase64(width: number, height: number): string {
 }
 
 // Pi resizes a prompt image wider than 2000px and appends a hint to the prompt, which is all these tests need.
-// Keep it one pixel high: resizing 2400x2400 took about 1 s of CPU per test and timed out on a busy machine.
+// One pixel high keeps the resize cheap.
 const OVERSIZED_PNG = makeSolidPngBase64(2001, 1);
 
 type RecordedMessage = { role: string; customType?: string; content?: unknown };
