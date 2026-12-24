@@ -109,8 +109,6 @@ function createFleetHarness(agents: AgentRecord[] = []) {
 		() => false,
 		undefined,
 		undefined,
-		undefined,
-		undefined,
 		() => false,
 		() => [],
 		clock,

@@ -13,6 +13,7 @@ import {
 	eventId,
 	humanInput,
 	materialEvent,
+	pill,
 	RECONCILIATIONS,
 	type Reconciliation,
 	reconcile,
@@ -27,6 +28,7 @@ import {
 } from "./state.ts";
 
 const TOOL = "orchestrator_checkpoint";
+const STATUS_KEY = "session-kit-orchestrator";
 const WAKE_MS = 4_000;
 /** A wake that finds the root blocked (Plan mode has no exit signal) re-checks at this cadence. */
 const BLOCKED_RECHECK_MS = 30_000;
@@ -96,11 +98,24 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 		content: prompt(),
 		display: false,
 	});
+	/** The status text last handed to Pi: `setStatus` always repaints, so only a change is sent. */
+	let published: string | undefined;
+	/** Only the TUI shows the pill. Children never hold an assignment, so theirs is always absent. */
+	const publish = (): void => {
+		if (context?.mode !== "tui") return;
+		const { theme } = context.ui;
+		const shown = pill(state);
+		const text = shown && theme.inverse(theme.bold(theme.fg(shown.color, ` ${shown.label} `)));
+		if (text === published) return;
+		published = text;
+		context.ui.setStatus(STATUS_KEY, text);
+	};
 	/**
 	 * The only place the wake timer is created or cancelled (it otherwise only expires): after every
 	 * event it is made to match `shouldBeArmed`, so nothing can drop a pending wake without re-evaluating.
 	 */
 	const reschedule = (): void => {
+		publish();
 		const current = state;
 		if (!context || !current || !shouldBeArmed(current)) {
 			timer?.cancel();
@@ -208,9 +223,10 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 				"warning",
 			);
 		agents.dispose();
-		context = undefined;
 		shared.getWatchdog = undefined;
+		// While the context is still set, so this clears the pill and forgets what was published.
 		disarm();
+		context = undefined;
 	});
 	const hasOrchestratorEntry = (): boolean =>
 		pi

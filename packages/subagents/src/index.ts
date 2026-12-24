@@ -259,7 +259,6 @@ import type {
 	NotificationDetails,
 	NotificationViewDetails,
 	SubagentType,
-	ViewerMarkdownMode,
 	WidgetMode,
 } from "./types.ts";
 import { createMentionProvider, mentionRoster, type TypeInfo } from "./ui/agent-mention.ts";
@@ -969,28 +968,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		showModel = b;
 		widget.update();
 		fleet.update();
-	}
-	/**
-	 * How much of the conversation viewer renders as Markdown. Read through a
-	 * getter by the viewer rather than captured like `showCost`, because the
-	 * viewer's `m` key writes back here while the overlay is on screen.
-	 */
-	let viewerMarkdown: ViewerMarkdownMode = "assistant";
-	function getViewerMarkdown(): ViewerMarkdownMode {
-		return viewerMarkdown;
-	}
-	function setViewerMarkdown(mode: ViewerMarkdownMode): void {
-		viewerMarkdown = mode;
-	}
-	/**
-	 * The viewer's `m` key, from either entry point: set the mode and persist it,
-	 * so the key and `/agents → Settings` stay one setting rather than one per
-	 * entry point. `ctx` carries only the warning a failed write notifies with,
-	 * and the fleet list may be acting without one.
-	 */
-	function chooseViewerMarkdown(mode: ViewerMarkdownMode, ctx?: ExtensionCommandContext): void {
-		setViewerMarkdown(mode);
-		persistSettings(ctx, `Viewer markdown set to ${mode}`);
 	}
 	const pendingUsage = new PendingUsagePool();
 	/** Result characters a completion notice carries per agent; `0` keeps the preview (see notification-result.ts). */
@@ -2481,13 +2458,11 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	const runningDetached = () => listRunningDetached(currentCtx?.sessionManager?.getSessionFile?.());
 	// Claude Code-style FleetView: navigable list of main + subagents below the editor.
 	// The trailing arguments keep a conversation overlay opened here identical to
-	// one opened from `/agents`: same settings on the way in, same persist out.
+	// one opened from `/agents`.
 	const fleet = new FleetList(
 		manager,
 		agentActivity,
 		isShowCostEnabled,
-		getViewerMarkdown,
-		(mode) => chooseViewerMarkdown(mode, currentCtx as unknown as ExtensionCommandContext | undefined),
 		getFullscreenScrollbar,
 		backgroundActionFor,
 		isShowModelEnabled,
@@ -2884,7 +2859,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			setReportUsage,
 			setShowCost,
 			setShowModel,
-			setViewerMarkdown,
 			setPackageAgents: setPackageAgentsGate,
 			setPackageWorkflows: setPackageWorkflowsGate,
 		},
@@ -4877,8 +4851,6 @@ Terse command-style prompts produce shallow, generic work.
 					keybindings,
 					(message: string) => manager.steer(record.id, message),
 					showCost,
-					getViewerMarkdown,
-					(mode) => chooseViewerMarkdown(mode, ctx),
 					getFullscreenScrollbar(),
 					backgroundActionFor(record, (message) => ctx.ui.notify(message, "info")),
 					clock,
@@ -5344,7 +5316,6 @@ Write the file using the write tool. Only write the file, nothing else.`;
 			reportUsage: isReportUsageEnabled(),
 			showCost: isShowCostEnabled(),
 			showModel: isShowModelEnabled(),
-			viewerMarkdown: getViewerMarkdown(),
 			packageAgents: getPackageAgentsGate(),
 			packageWorkflows: getPackageWorkflowsGate(),
 		} satisfies SubagentsSettings;
@@ -5568,14 +5539,6 @@ Write the file using the write tool. Only write the file, nothing else.`;
 					values: ["on", "off"],
 				},
 				{
-					id: "viewerMarkdown",
-					label: "Viewer markdown",
-					description:
-						"How much of the conversation viewer renders as Markdown. assistant = assistant text only (default); all = tool results too, for tools that emit Markdown — accepting that a Markdown pass over a diff or a log eats `#` comments, swallows a `---` line and re-fences indented output; off = everything verbatim. `m` in the viewer cycles the same setting (footer: raw / md / md+).",
-					currentValue: getViewerMarkdown(),
-					values: ["off", "assistant", "all"],
-				},
-				{
 					id: "fleetView",
 					label: "Fleet view",
 					description: "Claude Code-style main+subagents list below the editor (↓/← to navigate, Enter to view)",
@@ -5777,9 +5740,6 @@ Write the file using the write tool. Only write the file, nothing else.`;
 				const enabled = value === "on";
 				setShowModel(enabled);
 				notifyApplied(ctx, `Model display ${enabled ? "enabled" : "disabled"}`);
-			} else if (id === "viewerMarkdown") {
-				setViewerMarkdown(value as ViewerMarkdownMode);
-				notifyApplied(ctx, `Viewer markdown set to ${value}`);
 			} else if (id === "fleetView") {
 				const enabled = value === "on";
 				setFleetViewEnabled(enabled);
@@ -5899,28 +5859,6 @@ Write the file using the write tool. Only write the file, nothing else.`;
 	// the right toast. Successful saves show info; persistence failures downgrade
 	// to warning so users aren't silently reverted on restart. Event fires regardless
 	// of outcome so listeners see the in-memory change.
-	/**
-	 * Persist + broadcast the settings, silent on success — for a change whose
-	 * feedback is the UI it just changed: the viewer's `m` key, where a
-	 * notification per press would talk over the overlay it is describing.
-	 *
-	 * A *failed* write still speaks. Every other settings path warns when the
-	 * value is session-only, and swallowing it here would leave a preference
-	 * looking persisted when the next session will not have it.
-	 */
-	function persistSettings(ctx: ExtensionCommandContext | undefined, changeMsg: string): void {
-		const { message, level } = saveAndEmitChanged(
-			snapshotSettings(),
-			changeMsg,
-			(event, payload) => pi.events.emit(event, payload),
-			ctx?.cwd,
-		);
-		// `ctx` is absent only on the fleet path between sessions, where
-		// `currentCtx` has been cleared and there is no UI to carry the warning to.
-		// The write still happens.
-		if (level === "warning") ctx?.ui.notify(message, level);
-	}
-
 	function notifyApplied(ctx: ExtensionCommandContext, successMsg: string) {
 		const { message, level } = saveAndEmitChanged(
 			snapshotSettings(),

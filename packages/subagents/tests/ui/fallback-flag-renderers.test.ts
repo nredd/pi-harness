@@ -111,8 +111,6 @@ function fleetLine(rec: AgentRecord, width: number, renderTheme = theme): string
 		undefined,
 		undefined,
 		undefined,
-		undefined,
-		undefined,
 		() => true,
 	);
 	let factory: any;

@@ -59,8 +59,6 @@ function fixture(sessionFor?: (record: AgentRecord) => AgentRecord["session"]) {
 		{ listAgents: () => [record], abort, steer } as unknown as AgentManager,
 		new Map(),
 		() => false,
-		undefined,
-		undefined,
 		() => "hidden",
 		(_record, notify) => {
 			notify("background action prepared");
