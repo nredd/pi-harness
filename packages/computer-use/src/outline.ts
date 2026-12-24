@@ -1,3 +1,5 @@
+import { parseVerifiedNodeIdentity, type VerifiedNodeIdentity } from "./node-identity.ts";
+
 export interface OutlineRect {
 	x: number;
 	y: number;
@@ -24,6 +26,11 @@ export interface OutlineScrollExtent {
 export interface OutlineNode {
 	ref: string;
 	wireRef?: string;
+	/**
+	 * Optional backend-attested cross-look native identity (`#1924`, `#1906`).
+	 * Omitted by current macOS, Linux, and Windows native bridges; never synthesized from `@e`, `wireRef`, or labels.
+	 */
+	nodeIdentity?: VerifiedNodeIdentity;
 	role: string;
 	subrole: string;
 	identifier: string;
@@ -217,6 +224,7 @@ function redactRetained(node: OutlineNode): void {
 	node.value = "";
 	node.text = [];
 	node.unconfirmed = true;
+	delete node.nodeIdentity;
 }
 
 /** Whether a cached query may echo `node`'s text: it is readable and no scoped graft redacted it. */
@@ -419,9 +427,11 @@ export interface ParseLookOptions {
 function parseNode(raw: unknown, options: ParseLookOptions, parent?: OutlineNode): OutlineNode {
 	const record = isRecord(raw) ? raw : {};
 	const wireRef = wireString(record.ref) || undefined;
+	const nodeIdentity = parseVerifiedNodeIdentity(record.nodeIdentity);
 	const node: OutlineNode = {
 		ref: "",
 		wireRef,
+		...(nodeIdentity ? { nodeIdentity } : {}),
 		role: wireString(record.role),
 		subrole: wireString(record.subrole),
 		identifier: wireString(record.identifier),
@@ -975,6 +985,9 @@ function normalizeRestored(raw: SerializedOutlineNode, parent?: OutlineNode): Ou
 	if (!node.rect) delete node.rect;
 	if (record.isPassword === true) node.isPassword = true;
 	else delete node.isPassword;
+	const nodeIdentity = parseVerifiedNodeIdentity(record.nodeIdentity);
+	if (nodeIdentity) node.nodeIdentity = nodeIdentity;
+	else delete node.nodeIdentity;
 	if (record.unconfirmed === true) redactRetained(node);
 	else delete node.unconfirmed;
 	return node;
@@ -1020,6 +1033,9 @@ function rebuildIndexes(outline: Outline): void {
 
 function copyNodeFields(target: OutlineNode, source: OutlineNode, preserveWireRef: boolean): void {
 	if (!preserveWireRef) target.wireRef = source.wireRef;
+	const nodeIdentity = parseVerifiedNodeIdentity(source.nodeIdentity);
+	if (nodeIdentity) target.nodeIdentity = nodeIdentity;
+	else delete target.nodeIdentity;
 	target.role = source.role;
 	target.subrole = source.subrole;
 	target.identifier = source.identifier;

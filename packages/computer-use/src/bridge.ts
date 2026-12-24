@@ -1385,7 +1385,7 @@ async function captureCurrentTarget(
 	const baseRevoked =
 		(state.provenance !== undefined && !revocation.isAllowed(state.provenance)) ||
 		!revocation.isAllowed(preLookProvenance);
-	const recorded = revocation.recordLook(desktopScopeKey(target), look);
+	const recorded = revocation.recordLook(desktopScopeKey(target), look, { allowNarrowing: !baseRevoked });
 	if (baseRevoked) throw new StateRevokedError();
 	const outline = stabilizeRefs(
 		baseTarget && sameRootIdentity(baseTarget, target) ? baseOutline : undefined,
@@ -2704,6 +2704,8 @@ async function performExpandUi(
 				// protected and stale/aborted, `recordLook` still revokes first, then `throw staleAfter`
 				// is converted to `StateRevokedError` by `finalizeError`.
 				const staleAfter = expandGraftStaleReason(stateId, initialLookId, expectedEpoch, baseProvenance, signal);
+				// Scoped grafts never narrow revocation (`allowNarrowing` defaults to `false`): scoped rects are
+				// in scoped pixel space and the reply cannot prove copies outside the expanded subtree are safe.
 				const recorded = revocation.recordLook(desktopScopeKey(currentTarget), rawScoped);
 				if (staleAfter) throw staleAfter;
 				if (recorded.protected) {
