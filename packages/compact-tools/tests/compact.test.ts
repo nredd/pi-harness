@@ -48,6 +48,7 @@ function makeResolver() {
 		registerCommand(name: string) {
 			calls.push(`registerCommand:${name}`);
 		},
+		events: { on() {}, emit() {} },
 		getFlag() {
 			return undefined;
 		},
