@@ -1,7 +1,7 @@
 /** Stock Pi in RPC mode with the shipped preset, driven through `/orchestrator` by a loopback model server. */
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { cpSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
@@ -15,10 +15,16 @@ import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
 const WAIT_MS = 45_000;
 const KILL_MS = 5_000;
+/** Tokens a compaction keeps. It has to cut between the first two idle turns, 500 to 700 do. */
+const KEEP_RECENT = 600;
 /** Outlasts the watchdog's wake timer, but not its slower re-check of a blocked root. */
 const QUIET_MS = WAKE_MS + 2_000;
 /** Idle turns while the workers run, compared with each other for growth. */
 export const TICKS = 3;
+/** How stock Pi's summarization system prompt starts. Pi doesn't export it. */
+const SUMMARIZER = "You are a context summarization assistant.";
+/** The actors that answer a compaction's requests: the history's summary, and a cut turn's. */
+export const SUMMARIES = { history: "history-summarizer", "split turn": "turn-summarizer" };
 /** How a session-kit watchdog message starts. */
 export const NUDGE = "Orchestrator watchdog:";
 
@@ -48,16 +54,19 @@ export interface ModelRequest {
 export interface Run {
 	root: string;
 	workers: number;
-	/** Every model request in arrival order, attributed to `root` or `worker-<n>`. */
+	/** Every model request in arrival order, attributed to `root`, `worker-<n>` or one of `SUMMARIES`. */
 	requests: { actor: string; body: ModelRequest }[];
 	/** Types of the custom entries the root session recorded, which the model may never see. */
 	entries: string[];
+	/** Each compaction Pi reported for the root, with the number of requests that had arrived by then. */
+	compactions: { summary: string; before: number }[];
 }
 /** The parts of an RPC output line that the driver reads. */
 interface RpcFrame {
 	type?: string;
 	success?: boolean;
 	entry?: { customType?: string; data?: { status: string; description: string } };
+	result?: { summary?: string };
 }
 /** What a run may vary. The defaults are the clean two-worker fleet. */
 export interface SimulationOptions {
@@ -67,6 +76,8 @@ export interface SimulationOptions {
 	timezone?: string;
 	/** Leave the root idle while the workers run and again after the last report, to catch timer wakes. */
 	quiet?: boolean;
+	/** Compact the root, as `/compact` does, after its idle turns and while the workers still wait. */
+	compact?: boolean;
 	/** Change the rendered agent directory before Pi starts. */
 	seed?: (agentDir: string) => void;
 }
@@ -98,8 +109,27 @@ export function textOf({ content }: Pick<Message, "content">): string {
  * Choose the next reply from the request alone, as a model would. A scripted queue of replies would
  * lose its place on the first extra wake, which is one of the faults under test.
  */
-function decide({ messages, tools = [] }: ModelRequest, workers: number): Decision {
+export function decide({ messages, tools = [], system = [] }: ModelRequest, workers: number): Decision {
 	const all = messages.map(textOf).join("\n");
+	// Only Pi's compaction request has no tools. It has no actor, so only its exact shape is answered.
+	if (tools.length === 0) {
+		// Pi asks for the history's summary, and apart from it for the start of a turn the cut falls inside.
+		// Pi's branch summary shares the system prompt and opening, so the instruction tells them apart.
+		const history =
+			all.startsWith("<conversation>\n") &&
+			/\nThe messages above are (a conversation to summarize|NEW conversation messages)/.test(all);
+		const turn = all.startsWith("# Conversation\n") && all.includes("\nThe messages above are earlier context from");
+		// Trailing system messages only carry output settings.
+		const known =
+			textOf({ content: system }).startsWith(SUMMARIZER) &&
+			messages.filter(({ role }) => role !== "system").length === 1 &&
+			(history || turn);
+		if (!known) throw new Error(`Unknown request without tools: ${all.slice(0, 300)}`);
+		// Pi joins the two into one summary, so only one of them may carry the mark.
+		return history
+			? { actor: SUMMARIES.history, text: `${mark("SUMMARY")} Synthetic summary.` }
+			: { actor: SUMMARIES["split turn"], text: "Synthetic turn." };
+	}
 	const last = messages.map((m) => m.role).lastIndexOf("assistant");
 	const latest = messages
 		.slice(last + 1)
@@ -109,9 +139,11 @@ function decide({ messages, tools = [] }: ModelRequest, workers: number): Decisi
 		name: tools.find((tool) => tool.name.toLowerCase() === "read")?.name ?? "read",
 		input: { path },
 	});
-	if (all.includes(mark("SCOPE"))) {
+	// A compaction leaves the root only its summary to be known by.
+	const compacted = all.includes(mark("SUMMARY"));
+	if (all.includes(mark("SCOPE")) || compacted) {
 		const actor = "root";
-		if (last < 0) {
+		if (last < 0 && !compacted) {
 			const calls = Array.from({ length: workers }, (_, n) => ({
 				name: "Agent",
 				input: {
@@ -197,7 +229,14 @@ export function renderPreset(agentDir: string, home: string): void {
  */
 export async function simulate(
 	preset: string,
-	{ workers = 2, prefix = "context-sim-", timezone = "UTC", quiet = false, seed }: SimulationOptions = {},
+	{
+		workers = 2,
+		prefix = "context-sim-",
+		timezone = "UTC",
+		quiet = false,
+		compact = false,
+		seed,
+	}: SimulationOptions = {},
 ): Promise<Run> {
 	const { dir, remove } = makeOwnedTempDir(prefix);
 	const cleanups: (() => unknown)[] = [remove];
@@ -222,7 +261,7 @@ export async function simulate(
 		for (let n = 0; n < TICKS; n++)
 			writeFileSync(join(cwd, `tick-${n}.txt`), `${mark(`NOTE_${n}`)} synthetic progress\n`);
 
-		const run: Run = { root, workers, requests: [], entries: [] };
+		const run: Run = { root, workers, requests: [], entries: [], compactions: [] };
 		const held = new Map<string, () => void>();
 		const reported = new Set<string>();
 		const waiters = new Set<() => void>();
@@ -289,6 +328,13 @@ export async function simulate(
 			join(agentDir, "models.json"),
 			JSON.stringify({ providers: { anthropic: { baseUrl, apiKey: "synthetic" } } }),
 		);
+		if (compact) {
+			// The default keeps more recent history than this whole session has.
+			const path = join(agentDir, "settings.json");
+			const settings = JSON.parse(readFileSync(path, "utf8"));
+			settings.compaction.keepRecentTokens = KEEP_RECENT;
+			writeFileSync(path, JSON.stringify(settings));
+		}
 		seed?.(agentDir);
 
 		const pi = spawn(process.execPath, [CLI, "--mode", "rpc", "--offline", "--approve", "--agent-dir", agentDir], {
@@ -322,7 +368,11 @@ export async function simulate(
 			stderr += text;
 		});
 		const record = (line: string) => {
-			const { type, success, entry }: RpcFrame = decodeStockRpcLine(line);
+			const { type, success, entry, result }: RpcFrame = decodeStockRpcLine(line);
+			if (type === "compaction_end") {
+				if (!result?.summary) throw new Error(`Compaction failed: ${line}`);
+				run.compactions.push({ summary: result.summary, before: run.requests.length });
+			}
 			if (type === "agent_settled") settled++;
 			if (type === "response" && !success) throw new Error(`Pi refused a command: ${line}`);
 			if (type !== "entry_appended" || !entry?.customType) return;
@@ -362,6 +412,19 @@ export async function simulate(
 		};
 		await prompt(`/orchestrator ${mark("SCOPE")} synthetic fleet`, mark("SCOPE"));
 		for (let n = 0; n < TICKS; n++) await prompt(mark(`TICK_${n}`), mark(`TICK_${n}`));
+		if (compact) {
+			pi.stdin.write(`${JSON.stringify({ type: "compact" })}\n`);
+			await until("the compaction", () => run.compactions.length > 0);
+			const summarized = (actor: string, tick: number) =>
+				run.requests.some(
+					(r) => r.actor === actor && r.body.messages.some((m) => textOf(m).includes(mark(`TICK_${tick}`))),
+				);
+			const tooMuch = Object.values(SUMMARIES).some((actor) => summarized(actor, 1));
+			if (tooMuch || !summarized(SUMMARIES.history, 0))
+				throw new Error(
+					`The compaction must summarize TICK_0 and keep TICK_1. ${tooMuch ? "Raise" : "Lower"} KEEP_RECENT, now ${KEEP_RECENT}, because prompt sizes changed.`,
+				);
+		}
 		await idle();
 		// One at a time, so the notices keep their order. The harness batches them into one wake.
 		for (let n = 0; n < workers; n++) {
@@ -371,7 +434,7 @@ export async function simulate(
 		await absorbed(mark(`REPORT_${workers - 1}`));
 		await idle();
 		// A copy, because stopping Pi races with any request it still sends.
-		return { ...run, requests: [...run.requests], entries: [...run.entries] };
+		return { ...run, requests: [...run.requests], entries: [...run.entries], compactions: [...run.compactions] };
 	} finally {
 		for (const cleanup of cleanups.reverse()) await cleanup();
 	}
