@@ -37,6 +37,37 @@ export class EmptyFallback implements Component {
 	}
 }
 
+/**
+ * A tool's component on a row of its own, where Pi calls `render` outside any `try`. One that
+ * throws draws nothing in that frame and reports it.
+ */
+export class Guarded implements Component {
+	private readonly inner: Component;
+	private readonly draw: (width: number) => readonly string[];
+	private readonly onThrow: () => void;
+	readonly handleMouse?: (event: TuiMouseEvent) => TuiMouseEventResult | undefined;
+
+	constructor(inner: Component, draw: (width: number) => readonly string[], onThrow: () => void) {
+		this.inner = inner;
+		this.draw = draw;
+		this.onThrow = onThrow;
+		if (inner.handleMouse) this.handleMouse = (event) => inner.handleMouse?.(event);
+	}
+
+	render(width: number): readonly string[] {
+		try {
+			return this.draw(width);
+		} catch {
+			this.onThrow();
+			return [];
+		}
+	}
+
+	invalidate(): void {
+		this.inner.invalidate?.();
+	}
+}
+
 /** Blank rows may still carry background or reset escapes; those are not content. */
 function hasVisibleText(lines: readonly string[]): boolean {
 	for (const line of lines) {

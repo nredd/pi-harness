@@ -17,6 +17,7 @@ import { clipRow, rowBullet, type SnapshotContext } from "../row.ts";
 import { type CompactRuntime, currentRuntime, isBlockRowTool, withRuntime } from "../runtime.ts";
 import { isSettled } from "../state.ts";
 import { formatDuration, recordOf, textOf } from "../util.ts";
+import { drawOwn, leaveRun, renderOwn } from "./block.ts";
 import type { ToolRenderContext } from "./context.ts";
 import { activityInk, activityLine } from "./line.ts";
 import { diffBodyLines } from "./result-text.ts";
@@ -615,20 +616,37 @@ function renderBlockMemberLines(
 				args: member.args,
 				invalidate: memberInvalidate,
 			};
-	const callComp = base.renderCall?.(member.args, theme, callCtx as never);
-	const resultComp =
-		member.state.hasResult && member.state.result !== undefined
-			? base.renderResult?.(
-					member.state.result,
-					{ expanded, isPartial: Boolean(member.state.isPartial) },
-					theme,
-					callCtx as never,
-				)
-			: undefined;
-	const lines: string[] = [];
-	if (callComp) lines.push(...callComp.render(width));
-	if (resultComp) lines.push(...resultComp.render(width));
-	return lines;
+	const { state } = member;
+	const { renderCall, renderResult } = base;
+	try {
+		const callComp =
+			renderCall &&
+			drawOwn(state, "call", callCtx, (context) => renderCall(member.args, theme, context as never) as Component);
+		const result = state.hasResult ? state.result : undefined;
+		const resultComp =
+			renderResult && result !== undefined
+				? drawOwn(
+						state,
+						"result",
+						callCtx,
+						(context) =>
+							renderResult(
+								result,
+								{ expanded, isPartial: Boolean(state.isPartial) },
+								theme,
+								context as never,
+							) as Component,
+					)
+				: undefined;
+		const lines: string[] = [];
+		if (callComp) lines.push(...renderOwn(state, "call", callComp, width));
+		if (resultComp) lines.push(...renderOwn(state, "result", resultComp, width));
+		return lines;
+	} catch {
+		// The member's own row has no rows until it is repainted, so it shows from the next frame.
+		leaveRun(member, state);
+		return [];
+	}
 }
 
 /** Collapsible activity card component rendered by the head member of a {@link ToolGroup}. */

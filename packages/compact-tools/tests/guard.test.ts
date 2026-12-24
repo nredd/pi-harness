@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
 import { test } from "vitest";
-import { EmptyFallback } from "../src/render/guard.ts";
+import { EmptyFallback, Guarded } from "../src/render/guard.ts";
 import { clickAt } from "./test-helpers.ts";
 
 const component = (lines: string[]): Component => ({ render: () => lines, invalidate() {} });
@@ -66,4 +66,32 @@ test("stops routing mouse events to a component that is no longer drawn", () => 
 	fallback.render(80);
 	assert.equal(fallback.handleMouse(clickAt(0)), undefined);
 	assert.equal(events.length, 0);
+});
+
+test("passes mouse events and invalidation through a guarded component", () => {
+	let invalidated = false;
+	const inner: Component = {
+		render: () => ["visible"],
+		invalidate: () => {
+			invalidated = true;
+		},
+		handleMouse: () => ({ handled: true }),
+	};
+	const guarded = new Guarded(
+		inner,
+		(width) => inner.render(width),
+		() => assert.fail("nothing threw"),
+	);
+	assert.deepEqual(guarded.render(80), ["visible"]);
+	assert.deepEqual(guarded.handleMouse?.(clickAt(0)), { handled: true });
+	guarded.invalidate();
+	assert.equal(invalidated, true);
+	assert.equal(
+		new Guarded(
+			component([]),
+			() => [],
+			() => {},
+		).handleMouse,
+		undefined,
+	);
 });
