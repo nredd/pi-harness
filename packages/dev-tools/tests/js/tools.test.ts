@@ -559,10 +559,8 @@ describe("js_test `config`", () => {
 		const params = { targets: ["tests/a.test.mjs"], cwd: join(p.dir, "tests") };
 		const without = await h.call("js_test", params, p.dir);
 		expect(json(without).failures[0]?.message).toContain("timed out in 20ms");
-		expect(h.text(without)).not.toContain("config:");
 		const r = await h.call("js_test", { ...params, config: "tests/vitest.config.mjs" }, p.dir);
 		expect(json(r), h.text(r)).toMatchObject({ state: "passed", counts: { total: 1 } });
-		expect(h.text(r)).toContain("config: tests/vitest.config.mjs");
 	}, 60_000);
 
 	it("passes the real path, and nothing without `config`", async () => {
@@ -582,12 +580,6 @@ describe("js_test `config`", () => {
 		await host().call("js_test", { config: "linked.config.mjs" }, p.dir);
 		expect(p.logged().argv).toContain(`--config=${join(realpathSync(p.dir), "tests", "vitest.config.mjs")}`);
 	});
-
-	it("names the config when the run ends abnormally", async () => {
-		const p = project("fake", { hang: true }, FILES);
-		const r = await host().call("js_test", { config: "tests/vitest.config.mjs", timeout_s: 1 }, p.dir);
-		expect(json(r).error).toMatch(/\(config: tests\/vitest\.config\.mjs\)$/);
-	}, 30_000);
 
 	it("refuses anything but a file inside the repository, without running Vitest", async () => {
 		const outside = makeTestTempDir("pi-js-outside-", onTestFinished);

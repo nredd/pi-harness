@@ -8,7 +8,7 @@
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { join, relative, resolve, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
@@ -120,7 +120,8 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 			name: Type.Optional(Type.String({ description: "`--testNamePattern=` regular expression." })),
 			config: Type.Optional(
 				Type.String({
-					description: "For tests the root config misses, from the package root: tests/vitest.config.ts.",
+					description:
+						"Vitest config file, relative to the package root, e.g. `tests/vitest.config.ts`. Default: Vitest's own lookup.",
 				}),
 			),
 			bail: Type.Optional(Type.Integer({ minimum: 1, description: "Stop after this many failed tests. Default 5." })),
@@ -185,7 +186,7 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 					signal,
 				});
 				const abnormal = abnormalExit(r, "vitest");
-				if (abnormal) return failed(config ? `${abnormal} (config: ${params.config})` : abnormal);
+				if (abnormal) return failed(abnormal);
 				// `abnormalExit` already returned for a null exit code.
 				const exit = r.exitCode as number;
 				const parsed = existsSync(report) ? parseVitestReport(readFileSync(report, "utf8"), root) : undefined;
@@ -203,7 +204,6 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 				const lines = [
 					`js_test: ${state} (${engine}) ${counts.passed} passed, ${counts.failed} failed, ${counts.skipped} skipped of ${counts.total} in ${seconds(r.durationMs)}${dropped > 0 ? `, ${dropped} more failures not shown` : ""}; ${PRETEST_NOTE}`,
 				];
-				if (config) lines.push(`config: ${relative(root, config)}`);
 				if (state === "error")
 					lines.push(
 						output === ""
