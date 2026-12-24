@@ -10,11 +10,13 @@ import {
 	ToolExecutionComponent,
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
+import { type Component, Text } from "@earendil-works/pi-tui";
+import { deferred } from "@nredd/pi-test-lib/deferred";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { afterEach, expect, it } from "vitest";
+import { Type } from "@sinclair/typebox";
+import { afterEach, expect, it, vi } from "vitest";
 import { openTranscript, type Transcript } from "../../src/transcript.ts";
 
 const WIDTH = 100;
@@ -23,9 +25,11 @@ afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-/** Keeps ANSI styles and blank lines, and drops only running clocks. */
+/** Keeps ANSI styles and blank lines; drops running clocks and Pi's own `/bug` hint, a known difference. */
 function stable(lines: readonly string[]): string[] {
-	return lines.map((line) => line.replace(/\d[\d.]*(ms|s)\b/g, "T"));
+	return lines
+		.filter((line) => !line.includes("use /bug to send a report"))
+		.map((line) => line.replace(/\d[\d.]*(ms|s)\b/g, "T"));
 }
 
 /** The container stock interactive mode keeps its transcript rows in. */
@@ -69,7 +73,7 @@ async function open(factories: ((pi: ExtensionAPI) => void)[] = [], settings = {
 		cwd,
 		columns: WIDTH,
 		rows: 50,
-		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls"],
+		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls", "gated", "slow"],
 		settings: { terminal: { showImages: false }, ...settings },
 		extensionFactories: [
 			(pi) => {
@@ -88,7 +92,12 @@ async function open(factories: ((pi: ExtensionAPI) => void)[] = [], settings = {
 		cleanups.push(() => painter.dispose());
 		return painter;
 	};
-	scene.main = () => stable(chatOf(host).render(WIDTH));
+	let chat: Component | undefined;
+	scene.main = () => {
+		// Found once: after a compaction it may hold no row the search recognises.
+		chat ??= chatOf(host);
+		return stable(chat.render(WIDTH));
+	};
 	return scene;
 }
 
@@ -116,4 +125,211 @@ it("paints replayed and live user, assistant and tool rows as the main transcrip
 	for (const part of ["go", "Reading", "alpha", "gamma", "Done"]) expect(scene.main().join("\n")).toContain(part);
 	expect(stable(live.render(WIDTH))).toEqual(scene.main());
 	expect(stable(scene.open().render(WIDTH))).toEqual(scene.main());
+});
+
+/** Live from the start, replayed afterwards, and both against the main transcript. */
+async function parity(drive: (scene: Scene) => Promise<void>, shown: string[], settings = {}, factories = extensions) {
+	const scene = await open(factories, settings);
+	const live = scene.open();
+	await drive(scene);
+	await scene.host.settle();
+	for (const part of shown) expect(scene.main().join("\n")).toContain(part);
+	return { scene, live: stable(live.render(WIDTH)), replay: stable(scene.open().render(WIDTH)) };
+}
+
+async function expectParity(...args: Parameters<typeof parity>) {
+	const { scene, live, replay } = await parity(...args);
+	expect(live).toEqual(scene.main());
+	expect(replay).toEqual(scene.main());
+}
+
+const extensions = [
+	(pi: ExtensionAPI) => {
+		pi.registerEntryRenderer("card", (entry) => new Text(`CARD ${(entry.data as { n: number }).n}`, 1, 0));
+		pi.registerEntryRenderer("silent", () => undefined);
+		pi.registerEntryRenderer("broken", () => {
+			throw new Error("entry boom");
+		});
+		pi.registerMessageRenderer("framed", (message) => new Text(`FRAMED ${message.content}`, 1, 0));
+		pi.on("user_bash", () => ({
+			result: { output: "shell-output\n", exitCode: 3, cancelled: false, truncated: true },
+		}));
+	},
+];
+
+async function prompt(
+	scene: Scene,
+	text: string,
+	...responses: Parameters<Scene["host"]["harness"]["setResponses"]>[0]
+) {
+	scene.host.harness.setResponses(responses);
+	await scene.host.submit(text);
+	await scene.host.settle();
+}
+
+/** A built-in editor command, which Pi handles from raw input. */
+async function command(scene: Scene, text: string, shown: string) {
+	scene.host.input(text);
+	scene.host.input("\r");
+	await vi.waitFor(async () => {
+		await scene.host.settle();
+		expect(scene.host.viewport().join("\n")).toContain(shown);
+	});
+}
+
+it("paints a skill block", async () => {
+	const skill = '<skill name="tidy" location="/skills/tidy.md">\nSweep the floor.\n</skill>';
+	await expectParity(
+		async (scene) => {
+			await prompt(scene, skill, fauxAssistantMessage("ok"));
+			await prompt(scene, `${skill}\n\nstart here`, fauxAssistantMessage("ok"));
+		},
+		["tidy", "start here"],
+	);
+});
+
+it("paints custom messages and custom entries, shown, hidden and throwing", async () => {
+	await expectParity(
+		async (scene) => {
+			scene.pi.appendEntry("card", { n: 1 });
+			await prompt(scene, "go", fauxAssistantMessage("ok"));
+			scene.pi.sendMessage({ customType: "note", content: "plain note", display: true });
+			scene.pi.sendMessage({ customType: "framed", content: "framed note", display: true });
+			scene.pi.sendMessage({ customType: "note", content: "hidden note", display: false });
+			for (const type of ["silent", "broken", "unknown"]) scene.pi.appendEntry(type, {});
+			scene.pi.appendEntry("card", { n: 2 });
+		},
+		["CARD 1", "plain note", "FRAMED framed note", "entry boom", "CARD 2"],
+	);
+});
+
+it.each([
+	["a failed turn", "error", "provider fell over", "provider fell over"],
+	["an aborted turn", "aborted", undefined, "Operation aborted"],
+	["a turn cut at the length limit", "length", undefined, "Partial"],
+] as const)("paints %s", async (_name, stopReason, errorMessage, shown) => {
+	await expectParity(
+		async (scene) => {
+			const failed = fauxAssistantMessage([fauxText("Partial"), fauxToolCall("read", { path: "a.txt" })], {
+				stopReason,
+				...(errorMessage && { errorMessage }),
+			});
+			await prompt(scene, "go", failed, fauxAssistantMessage("after"));
+			await prompt(scene, "again", fauxAssistantMessage(fauxText("Only text"), { stopReason, errorMessage }));
+		},
+		[shown],
+	);
+});
+
+it("paints hidden thinking, no outer padding and a narrower code indent from the parent's settings", async () => {
+	await expectParity(
+		async (scene) => {
+			await prompt(
+				scene,
+				"go",
+				calls(fauxThinking("secret"), fauxToolCall("read", { path: "a.txt" })),
+				fauxAssistantMessage("```\ncode\n```"),
+			);
+		},
+		["Thinking...", "code"],
+		{ hideThinkingBlock: true, outputPad: 0, markdown: { codeBlockIndent: "      " } },
+	);
+});
+
+it("replays a user shell command", async () => {
+	const { scene, replay } = await parity(
+		async (scene) => {
+			await prompt(scene, "go", fauxAssistantMessage("ok"));
+			await command(scene, "!make noise", "shell-output");
+			await command(scene, "!!make more", "make more");
+		},
+		["shell-output"],
+	);
+	expect(replay).toEqual(scene.main());
+});
+
+it("paints a compaction where the running main transcript puts it, and first when replayed", async () => {
+	const scene = await open(extensions, { compaction: { enabled: false, keepRecentTokens: 1 } });
+	const live = scene.open();
+	await prompt(scene, "one", fauxAssistantMessage("first answer"));
+	await prompt(scene, "two", fauxAssistantMessage("second answer"));
+	scene.host.harness.setResponses([fauxAssistantMessage("SUMMARY"), fauxAssistantMessage("SUMMARY")]);
+	scene.main();
+	await command(scene, "/compact", "[compaction]");
+	expect(scene.main().join("\n")).toContain("[compaction]");
+	expect(stable(live.render(WIDTH))).toEqual(scene.main());
+	const replay = stable(scene.open().render(WIDTH));
+	await command(scene, "/reload", "Reloaded");
+	// The reload notice is the main transcript's own.
+	expect(scene.main().slice(0, replay.length)).toEqual(replay);
+});
+
+it("paints a branch summary after moving in the tree", async () => {
+	let target = "";
+	const move = (pi: ExtensionAPI) => {
+		pi.registerCommand("back", {
+			handler: async (_args, ctx) => {
+				await ctx.navigateTree(target, { summarize: true });
+			},
+		});
+	};
+	const scene = await open([...extensions, move]);
+	await prompt(scene, "one", fauxAssistantMessage("first answer"));
+	target = scene.host.harness.session.sessionManager.getLeafId() as string;
+	await prompt(scene, "two", fauxAssistantMessage("second answer"));
+	scene.host.harness.setResponses([fauxAssistantMessage("BRANCH NOTES")]);
+	await scene.host.submit("/back");
+	await scene.host.settle();
+	expect(scene.main().join("\n")).toContain("[branch]");
+	const replay = stable(scene.open().render(WIDTH));
+	expect(scene.main().slice(0, replay.length)).toEqual(replay);
+});
+
+it("ends with the same rows when opened at any event of a run", async () => {
+	const gate = { release: () => {}, waiting: deferred<void>() };
+	const gated = (pi: ExtensionAPI) => {
+		pi.registerTool({
+			name: "gated",
+			label: "gated",
+			description: "gated",
+			parameters: Type.Object({}),
+			execute: (_id, _params, _signal, onUpdate) =>
+				new Promise((resolve) => {
+					onUpdate?.({ content: [{ type: "text", text: "partial" }], details: {} });
+					gate.release = () => resolve({ content: [{ type: "text", text: "ok" }], details: {} });
+					gate.waiting.resolve();
+				}),
+		});
+	};
+	const scene = await open([...extensions, gated]);
+	const painters = new Map<string, Transcript>();
+	let count = 0;
+	scene.host.harness.session.subscribe((event) => {
+		const at = `${count++}:${event.type}`;
+		painters.set(at, scene.open());
+		queueMicrotask(() => painters.set(`${at}:micro`, scene.open()));
+	});
+	scene.host.harness.setResponses([
+		calls(
+			fauxThinking("**Plan**"),
+			fauxText("Reading"),
+			fauxToolCall("read", { path: "a.txt" }),
+			fauxToolCall("gated", {}),
+		),
+		calls(fauxToolCall("read", { path: "missing" })),
+		fauxAssistantMessage("Done"),
+	]);
+	const running = scene.host.submit("go");
+	await gate.waiting.promise;
+	painters.set("half-finished batch", scene.open());
+	gate.release();
+	await running;
+	await scene.host.settle();
+	scene.pi.sendMessage({ customType: "note", content: "late note", display: true });
+	scene.pi.appendEntry("card", { n: 3 });
+	await scene.host.settle();
+	expect(painters.size).toBeGreaterThan(40);
+	const main = JSON.stringify(scene.main());
+	const differ = [...painters].filter(([, p]) => JSON.stringify(stable(p.render(WIDTH))) !== main).map(([at]) => at);
+	expect(differ).toEqual([]);
 });
