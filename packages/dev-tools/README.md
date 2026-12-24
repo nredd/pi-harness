@@ -322,14 +322,15 @@ annotated, so Plan mode admits it (like `py_test`), though it runs test code and
   `<dir>/node_modules/vitest/vitest.mjs`, searched from the root up to the git toplevel. Missing
   vitest is a fixed error: the tool never runs `npx`, an install or an npm script. The package
   `pretest` script is NOT run; every result says so (`pretestRun: false`)
-- A root with no `vitest.config.*` or `vite.config.*` of its own gets `--config` for the nearest
-  `vitest.config.{ts,mts,cts,js,mjs,cjs}` below it, e.g. `tests/vitest.config.ts`. The search walks
-  up from each target that is an existing path (`file:line` too) or a partial path below an existing
-  root entry (`tests/integration/audit`), else from `cwd`. It is skipped
-  inside another package (a `package.json` below the root) and when targets disagree. Vitest still
-  runs from the root, so the config's `include` and relative paths resolve there; a plain name
-  filter from the root does not find it. A config that resolves outside the repository is a fixed
-  error. The result names the config used (`config: <path>`)
+- A nested config such as `tests/vitest.config.ts` gets `--config` only when all of these hold:
+  there is at least one target, every target (`file:line` too) is an existing file, they share the
+  nearest `vitest.config.{ts,mts,cts,js,mjs,cjs}` below the package root (not across another
+  `package.json`), nothing from the package root up to the git toplevel configures Vitest (a
+  `vite.config`, or a `vitest.config`, `.workspace` or `.projects` file), and
+  `vitest list --filesOnly` with the config selects every file it selects without. Directories,
+  partial paths, bare filters and a run without targets keep Vitest's defaults. Vitest still runs
+  from the root, so the config's `include` and relative paths resolve there. A config that resolves
+  outside the repository is a fixed error. The result names the config used (`config: <path>`)
 - argv only, no shell: `node <vitest.mjs> run --coverage.enabled=false --reporter=json
   --outputFile=<tmp>/r.json --bail=N --allowOnly [--config=PATH] [--testNamePattern=NAME] [targets...]`, or
   `bun --bun --no-install <vitest.mjs> ...` for `engine: bun` (`--no-install` stops bunfig auto-install). Flag-like `targets` are refused (there is no `--`: Vitest drops filters after it, so refusal is the only guard)

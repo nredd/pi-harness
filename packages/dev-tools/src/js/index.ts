@@ -6,7 +6,7 @@
  * The child gets a disposable `HOME` and `TMPDIR`, removed when the run settles.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -97,54 +97,51 @@ export function findVitest(root: string): string | undefined {
 	});
 }
 
-function configIn(dir: string, stem: "vite" | "vitest"): string | undefined {
-	return CONFIG_EXTENSIONS.map((ext) => join(dir, `${stem}.config.${ext}`)).find((path) => existsSync(path));
-}
+/** A file that already configures a Vitest run started at or below its directory. */
+const CONFIGURES_VITEST = /^(vite\.config|vitest\.(config|workspace|projects))(\.([cm]?[jt]s|json))?$/;
 
-/** `path` with symlinks resolved, or its directory when it is a file. A missing path finds nothing. */
-function directoryOf(path: string): string | undefined {
+/** The directory of `path`, symlinks resolved, when it is an existing file. */
+function fileDirectory(path: string): string | undefined {
 	try {
 		const real = realpathSync(path);
-		return statSync(real).isDirectory() ? real : dirname(real);
+		return statSync(real).isFile() ? dirname(real) : undefined;
 	} catch {
 		return undefined;
 	}
 }
 
 /**
- * `directoryOf` a target. A missing path that goes below an existing entry of `root` is a partial
- * path filter (`tests/integration/audit`), so it starts at its nearest existing directory.
+ * The nested `vitest.config.*` (`tests/vitest.config.ts`) that every one of `targets` names a file
+ * under: the nearest one below the package `root`, not across another package. Finds nothing when a
+ * target is not an existing file, when the files disagree, or when anything from `root` up to the
+ * git toplevel `repo` already configures Vitest.
  */
-function targetDirectory(root: string, path: string): string | undefined {
-	const found = directoryOf(path);
-	if (found) return found;
-	const below = relative(root, path);
-	const first = below.split(sep, 1).join("");
-	return first !== below && existsSync(join(root, first)) ? targetDirectory(root, dirname(path)) : undefined;
-}
-
-/**
- * The `vitest.config.*` to name for a package `root` that has no Vitest or Vite config of its own,
- * so a config next to the tests (`tests/vitest.config.ts`) applies. Searches upwards from each
- * target that names a path, else from `cwd`, stopping below `root`; a directory inside
- * another package finds nothing. Every start must agree, so a mixed run keeps Vitest's defaults.
- */
-export function findNestedConfig(root: string, cwd: string, targets: readonly string[] = []): string | undefined {
-	if (configIn(root, "vitest") ?? configIn(root, "vite")) return undefined;
+export function findNestedConfig(root: string, repo: string, targets: readonly string[] = []): string | undefined {
+	for (let dir = root; ; dir = dirname(dir)) {
+		if (readdirSync(dir).some((name) => CONFIGURES_VITEST.test(name))) return undefined;
+		if (dir === repo) break;
+	}
 	const nearest = (start: string | undefined) => {
 		let config: string | undefined;
 		for (let dir = start; dir?.startsWith(root + sep); dir = dirname(dir)) {
 			if (existsSync(join(dir, "package.json"))) return undefined;
-			config ??= configIn(dir, "vitest");
+			config ??= CONFIG_EXTENSIONS.map((ext) => join(dir, `vitest.config.${ext}`)).find((path) => existsSync(path));
 		}
 		return config;
 	};
-	const from = directoryOf(cwd);
-	const starts = targets.length
-		? targets.map((target) => targetDirectory(root, resolve(root, target.replace(LINE_SUFFIX, ""))) ?? from)
-		: [from];
-	const found = new Set(starts.map(nearest));
+	const found = new Set(
+		targets.map((target) => nearest(fileDirectory(resolve(root, target.replace(LINE_SUFFIX, ""))))),
+	);
 	return found.size === 1 ? [...found][0] : undefined;
+}
+
+/** The files in a `vitest list --filesOnly --json` report; a missing or unreadable report lists none. */
+function listedFiles(report: string): string[] | undefined {
+	try {
+		return (JSON.parse(readFileSync(report, "utf8")) as { file: string }[]).map((entry) => entry.file);
+	} catch {
+		return undefined;
+	}
 }
 
 const Counts = Type.Object({
@@ -197,7 +194,7 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 			const bad = flagLike(params.targets, "target");
 			if (bad) return failed(bad);
 			// Vitest still runs from `root`, so a nested config's `include` and relative paths resolve there.
-			const config = findNestedConfig(root, cwd, params.targets);
+			let config = findNestedConfig(root, repo, params.targets);
 			if (config && !realpathSync(config).startsWith(repo + sep))
 				return failed(`${config} resolves outside the repository`);
 			const engine = params.engine ?? "node";
@@ -206,6 +203,27 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 				mkdirSync(join(sandbox, "home"));
 				mkdirSync(join(sandbox, "tmp"));
 				const report = join(sandbox, "r.json");
+				const vitestRun = (args: string[]) =>
+					run({
+						cmd: engine === "bun" ? (options.bunBin ?? "bun") : (options.nodeBin ?? "node"),
+						args: engine === "bun" ? ["--bun", "--no-install", ...args] : args,
+						cwd: root,
+						env: sandboxEnv(sandbox),
+						timeoutMs: timeoutMs(params, 600),
+						signal,
+					});
+				if (config) {
+					// Filters are substrings and the config has its own `include`: name it only when it loses no file.
+					const files = (params.targets as string[]).map((target) => target.replace(LINE_SUFFIX, ""));
+					const list = async (flags: string[]) => {
+						const out = join(sandbox, `list-${flags.length}.json`);
+						await vitestRun([vitest, "list", "--filesOnly", `--json=${out}`, ...flags, ...files]);
+						return listedFiles(out);
+					};
+					const before = await list([]);
+					const after = await list([`--config=${config}`]);
+					if (!before || !after || !before.every((file) => after.includes(file))) config = undefined;
+				}
 				const args = [
 					vitest,
 					"run",
@@ -219,14 +237,7 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 				if (config) args.push(`--config=${config}`);
 				if (params.name) args.push(`--testNamePattern=${params.name}`);
 				if (params.targets?.length) args.push(...params.targets);
-				const r = await run({
-					cmd: engine === "bun" ? (options.bunBin ?? "bun") : (options.nodeBin ?? "node"),
-					args: engine === "bun" ? ["--bun", "--no-install", ...args] : args,
-					cwd: root,
-					env: sandboxEnv(sandbox),
-					timeoutMs: timeoutMs(params, 600),
-					signal,
-				});
+				const r = await vitestRun(args);
 				const abnormal = abnormalExit(r, "vitest");
 				if (abnormal) return failed(abnormal);
 				// `abnormalExit` already returned for a null exit code.
