@@ -16,7 +16,8 @@ import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@nre
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { Type } from "@sinclair/typebox";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import registerCompactTools from "../../src/index.ts";
 import { openTranscript, type Transcript } from "../../src/transcript.ts";
 
 const WIDTH = 100;
@@ -73,7 +74,7 @@ async function open(factories: ((pi: ExtensionAPI) => void)[] = [], settings = {
 		cwd,
 		columns: WIDTH,
 		rows: 50,
-		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls", "gated", "slow"],
+		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls", "gated", "slow", "bare"],
 		settings: { terminal: { showImages: false }, ...settings },
 		extensionFactories: [
 			(pi) => {
@@ -389,6 +390,62 @@ it("paints a custom entry appended while a message streams", async () => {
 	await prompt(scene, "go", fauxAssistantMessage("streamed answer"));
 	expect(scene.main().join("\n")).toContain("CARD 7");
 	expect(stable(live.render(WIDTH))).toEqual(scene.main());
+});
+
+/** A tool with no renderers of its own, which answers with `text`, or with no content at all. */
+function bare(pi: ExtensionAPI) {
+	pi.registerTool({
+		name: "bare",
+		label: "bare",
+		description: "bare",
+		parameters: Type.Object({ text: Type.Optional(Type.String()) }),
+		execute: async (_id, { text }) => ({
+			content: text === undefined ? [] : [{ type: "text" as const, text }],
+			details: {},
+		}),
+	});
+}
+
+const BARE_RESULTS = [
+	["no content", {}],
+	["an empty text", { text: "" }],
+	["only whitespace", { text: "  \n\t " }],
+	["tabs", { text: "a\tb\n\tc" }],
+] as const;
+
+describe.each([
+	["native", [bare]],
+	["grouped", [registerCompactTools, bare]],
+])("a tool with no result renderer, %s", (_mode, factories) => {
+	it.each(
+		BARE_RESULTS.flatMap(([name, args]) => [[name, "alone", args, 1] as const, [name, "in a run", args, 3] as const]),
+	)("paints %s %s as the main transcript does", async (_name, _place, args, calling) => {
+		const scene = await open(factories);
+		const live = scene.open();
+		const batch = Array.from({ length: calling }, () => fauxToolCall("bare", args));
+		await prompt(scene, "go", calls(...batch), fauxAssistantMessage("Done"));
+		const replay = scene.open();
+		for (const painter of [live, replay]) expect(stable(painter.render(WIDTH))).toEqual(scene.main());
+		scene.host.input("\x0f");
+		await scene.host.settle();
+		for (const painter of [live, replay]) {
+			painter.toggleExpanded();
+			expectNoticeOnly(scene.main(), stable(painter.render(WIDTH)), "Tool output: expanded");
+		}
+	});
+});
+
+it.each([1, 3])("caps each long grouped result of %i calls to a tool with no result renderer", async (calling) => {
+	const scene = await open([registerCompactTools, bare]);
+	const live = scene.open();
+	const batch = Array.from({ length: calling }, () => fauxToolCall("bare", { text: `${"x".repeat(17_000)}TAIL` }));
+	await prompt(scene, "go", calls(...batch), fauxAssistantMessage("Done"));
+	live.toggleExpanded();
+	// A repaint gets the same cut result, so grouping does not take it for a new one.
+	live.invalidate();
+	const shown = stripTerminalSequences(live.render(WIDTH).join("\n"));
+	expect(shown).not.toContain("TAIL");
+	expect(shown.match(/truncated, 1004 more/g)).toHaveLength(calling);
 });
 
 it("keeps the partial answer when a run throws mid-stream", async () => {

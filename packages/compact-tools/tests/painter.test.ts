@@ -201,6 +201,18 @@ describe("renderers", () => {
 		expect(plain(painter.render(WIDTH))).toBe(collapsed);
 	});
 
+	it("keeps Pi's capped fallback where grouping leaves a tool to Pi", async () => {
+		// A tool in `native` density gets its input back.
+		const { definitions, providers, save, open } = await scene();
+		definitions.bare = { name: "bare" };
+		providers.push(provider({ renderers: (_name, base) => base }).answer);
+		save(assistant([call("1", "bare")]));
+		save(toolResult("1", "bare", `${"x".repeat(17_000)}TAIL`));
+		const painter = open();
+		painter.toggleExpanded();
+		expect(plain(painter.render(WIDTH))).toContain("truncated, 1004 more characters");
+	});
+
 	it("shows an image as its text fallback", async () => {
 		const { definitions, save, open } = await scene();
 		definitions.bare = { name: "bare" };

@@ -989,9 +989,35 @@ class Painter implements Transcript {
 		const capped = native && this.capped(native);
 		const rows = this.grouping;
 		if (!rows) return capped;
-		const grouped = this.grouped(() => rows.renderers(name, capped));
+		// With no result renderer, grouping draws the text itself. It must see none, as in the main chat.
+		const bare =
+			native && !native.renderResult
+				? ({ renderShell: native.renderShell, renderCall: native.renderCall } as ToolRenderers)
+				: undefined;
+		const grouped = this.grouped(() => rows.renderers(name, bare ?? capped));
 		if (this.groupingError !== undefined) return capped;
-		return grouped && this.watched(grouped);
+		return grouped && this.watched(bare ? this.cappedAround(grouped, capped as ToolRenderers) : grouped);
+	}
+
+	/**
+	 * The cap around grouped renderers of a tool with no result renderer. Where grouping leaves the
+	 * result to Pi, `native` draws it.
+	 */
+	private cappedAround(grouped: ToolRenderers, native: ToolRenderers): ToolRenderers {
+		const { renderShell, renderCall, renderResult } = grouped;
+		if (!renderResult) return { renderShell, renderCall, renderResult: native.renderResult } as ToolRenderers;
+		// Grouping takes new content for a new result, so each is cut once.
+		const cut = new WeakMap<ToolResult["content"], ToolResult["content"]>();
+		return {
+			renderShell,
+			renderCall,
+			renderResult: (result, options, theme, context) => {
+				if (!options.expanded) return renderResult(result, options, theme, context);
+				const content = cut.get(result.content) ?? capResult(result).content;
+				cut.set(result.content, content);
+				return renderResult({ ...result, content }, options, theme, context);
+			},
+		} as ToolRenderers;
 	}
 
 	/** Pi's merge of the tool's own renderers with the built-in ones of the same name. */
