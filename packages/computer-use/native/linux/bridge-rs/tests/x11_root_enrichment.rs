@@ -26,6 +26,7 @@ fn root(pid: u64, name: &str, frame: Option<Rect>) -> RootSnapshot {
         name: name.into(),
         app_name: "Fixture".into(),
         executable: None,
+        sandbox_aliases: Vec::new(),
         wm_class: None,
         class_candidates: Vec::new(),
         role: "frame".into(),

@@ -6,13 +6,14 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use zbus::proxy::CacheProperties;
-use zbus::zvariant::OwnedObjectPath;
+use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value as ZValue};
 use zbus::{Address, Connection, Proxy};
 
 use crate::x11::{admit_before, InputState};
@@ -46,11 +47,17 @@ const EDITABLE_TEXT: &str = "org.a11y.atspi.EditableText";
 pub const TEXT: &str = "org.a11y.atspi.Text";
 /// The procfs mount that attributes an accessibility bus PID to its executable.
 pub const PROC_ROOT: &str = "/proc";
-/// Bus proxies whose connection PID is not the application's, e.g. Flatpak's
-/// accessibility bus proxy, which every sandboxed app shares.
-const BUS_PROXY_EXECUTABLES: [&str; 1] = ["xdg-dbus-proxy"];
-/// The most of an interpreter's `/proc/<pid>/cmdline` read for its script aliases (#1333).
+/// Sandbox and bus-proxy executables whose connection PID is not a directly identifiable app,
+/// e.g. Flatpak's shared `xdg-dbus-proxy`, `bwrap`, `flatpak`, `snap`, and `snap-confine`.
+/// Roots owned by these stay unidentified (`executable: None`) and fail closed, while reporting
+/// strictly scoped block-only aliases (#1912).
+const SANDBOX_HOST_EXECUTABLES: [&str; 5] =
+    ["xdg-dbus-proxy", "bwrap", "flatpak", "snap", "snap-confine"];
+/// The most of a `/proc/<pid>/cmdline` or `/proc/<pid>/cgroup` read (#1333, #1912).
 const MAX_CMDLINE_BYTES: usize = 32 * 1024;
+/// The most of `/proc/self/fdinfo/<fd>` read when verifying a `ProcessFD` pidfd (#1912).
+/// An oversized `fdinfo` fails verification rather than silently truncating duplicate keys.
+const MAX_FDINFO_BYTES: usize = 16 * 1024;
 /// The longest script alias reported, a file name's usual limit.
 const MAX_SCRIPT_ALIAS_BYTES: usize = 255;
 /// Script extensions whose stem is also an alias, so `tool` blocks `tool.py`.
@@ -103,6 +110,28 @@ impl Executable {
     }
 }
 
+/// Attribution read from `proc_root/<pid>`: the policy identity when the owning process is
+/// itself an app (never a sandbox host), plus strictly block-only sandbox aliases.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProcessAttribution {
+    pub executable: Option<Executable>,
+    /// Block-only names from sandbox hosts (`xdg-dbus-proxy`, `bwrap`, `flatpak`, `snap`,
+    /// `snap-confine`), cgroup scopes, Snap `/snap/<name>/<rev>/` paths, or strictly parsed
+    /// single-target launcher argv. Never identify, admit or unblock a root.
+    pub sandbox_aliases: Vec<String>,
+}
+
+impl ProcessAttribution {
+    /// Empty attribution for an unidentified or rejected bus owner.
+    pub fn unidentified() -> Self {
+        Self::default()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.executable.is_none() && self.sandbox_aliases.is_empty()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RootSnapshot {
     pub accessible: AccessibleRef,
@@ -111,6 +140,8 @@ pub struct RootSnapshot {
     pub app_name: String,
     /// The policy identity: the executable of the root's own bus owner, `None` when unattributable.
     pub executable: Option<Executable>,
+    /// Block-only sandbox aliases from the root's verified owning process (#1912).
+    pub sandbox_aliases: Vec<String>,
     /// X11 `WM_CLASS` (instance, class) of the paired window. App-supplied metadata, not identity.
     pub wm_class: Option<(String, String)>,
     /// `WM_CLASS` of every window tied for an ambiguous pairing: never attributed to the root,
@@ -129,6 +160,8 @@ pub struct RootSnapshot {
 pub struct LiveRoot {
     pub pid: u64,
     pub executable: Option<Executable>,
+    /// Block-only sandbox aliases from the root's verified owning process (#1912).
+    pub sandbox_aliases: Vec<String>,
     /// The live accessible name, empty when unreadable or protected: no title evidence.
     pub name: String,
     /// The live screen extents, `None` when unreadable: no geometry evidence.
@@ -196,6 +229,14 @@ pub struct AtspiClient {
     deadline: Option<Instant>,
     /// The procfs mount used to attribute root PIDs to executables.
     proc_root: Arc<Path>,
+    /// This helper's own unique D-Bus name, used to detect a bus PID namespace mismatch (#1912).
+    self_bus_name: Option<Arc<str>>,
+    /// This helper's own PID from `getpid()`, compared against the bus-reported PID for
+    /// `self_bus_name`.
+    local_pid: u64,
+    /// Memoizes a confirmed same-PID-namespace check for this connection; mismatches and lookup
+    /// failures are never cached as verified.
+    namespace_verified: Arc<tokio::sync::OnceCell<()>>,
 }
 
 impl AtspiClient {
@@ -222,6 +263,9 @@ impl AtspiClient {
     /// Use an established accessibility connection with a per-request deadline, and
     /// the helper-wide input state's shutdown flag.
     pub fn from_connection(connection: Connection, request_timeout: Duration) -> Self {
+        let self_bus_name = connection
+            .unique_name()
+            .map(|name| Arc::from(name.as_str()));
         Self {
             connection,
             request_timeout,
@@ -229,6 +273,19 @@ impl AtspiClient {
             input: InputState::shared(),
             deadline: None,
             proc_root: Arc::from(Path::new(PROC_ROOT)),
+            self_bus_name,
+            local_pid: current_pid(),
+            namespace_verified: Arc::new(tokio::sync::OnceCell::new()),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_self_bus_identity(self, self_bus_name: &str, local_pid: u64) -> Self {
+        Self {
+            self_bus_name: Some(Arc::from(self_bus_name)),
+            local_pid,
+            namespace_verified: Arc::new(tokio::sync::OnceCell::new()),
+            ..self
         }
     }
 
@@ -479,9 +536,20 @@ impl AtspiClient {
         })
     }
 
+    async fn dbus_proxy(&self) -> Result<Proxy<'_>, ProtocolError> {
+        Proxy::new(
+            &self.connection,
+            DBUS_DESTINATION,
+            DBUS_ROOT,
+            DBUS_INTERFACE,
+        )
+        .await
+        .map_err(atspi_error)
+    }
+
     async fn application_pid(&self, accessible: &AccessibleRef) -> Result<u64, ProtocolError> {
         let connection_pid = self
-            .connection_pid(accessible)
+            .connection_pid_for(&accessible.destination)
             .await?
             .map_err(atspi_error)?;
         Ok(u64::from(connection_pid))
@@ -494,62 +562,161 @@ impl AtspiClient {
         &self,
         accessible: &AccessibleRef,
     ) -> Result<zbus::Result<u32>, ProtocolError> {
-        let bus = Proxy::new(
-            &self.connection,
-            DBUS_DESTINATION,
-            DBUS_ROOT,
-            DBUS_INTERFACE,
-        )
-        .await
-        .map_err(atspi_error)?;
+        self.connection_pid_for(&accessible.destination).await
+    }
+
+    async fn connection_pid_for(
+        &self,
+        destination: &str,
+    ) -> Result<zbus::Result<u32>, ProtocolError> {
+        let bus = self.dbus_proxy().await?;
         let member = "GetConnectionUnixProcessID";
         wait_for_reply(
             self.request_timeout,
             member,
-            bus.call(member, &(accessible.destination.as_str())),
+            bus.call(member, &(destination)),
         )
         .await
     }
 
-    /// The connection PID of `accessible`'s bus owner and that process's executable. Only a
+    /// The bus's reply to `GetConnectionCredentials`, kept as the bus sent it so a caller can
+    /// distinguish an unavailable facility (`UnknownMethod` / `NotSupported`) from a gone
+    /// connection (`NameHasNoOwner`) or a failed lookup.
+    async fn connection_credentials(
+        &self,
+        destination: &str,
+    ) -> Result<zbus::Result<HashMap<String, OwnedValue>>, ProtocolError> {
+        let bus = self.dbus_proxy().await?;
+        let member = "GetConnectionCredentials";
+        wait_for_reply(
+            self.request_timeout,
+            member,
+            bus.call(member, &(destination)),
+        )
+        .await
+    }
+
+    /// Verify that the bus daemon reports `getpid()` for this helper's own unique bus name.
+    /// A mismatch or lookup failure refuses attribution rather than interpreting foreign PIDs
+    /// against this helper's `/proc`. Two namespaces can still collide on the same numeric PID
+    /// when `ProcessFD` is unavailable; with `ProcessFD`, kernel `fdinfo` reports `Pid: 0` for
+    /// a process outside this helper's PID namespace.
+    async fn check_pid_namespace(&self) -> Result<(), ProtocolError> {
+        if self.namespace_verified.initialized() {
+            return Ok(());
+        }
+        let Some(self_name) = self.self_bus_name.as_deref() else {
+            if self.connection.is_bus() {
+                return Err(atspi_error(
+                    "cannot verify PID namespace without a unique bus name",
+                ));
+            }
+            return Ok(());
+        };
+        let bus_pid = self
+            .connection_pid_for(self_name)
+            .await?
+            .map_err(atspi_error)?;
+        if self.local_pid == 0 || u64::from(bus_pid) != self.local_pid {
+            return Err(ProtocolError::new(
+                format!(
+                    "AT-SPI2 PID namespace mismatch: bus reported PID {bus_pid} for helper connection, local PID is {}",
+                    self.local_pid
+                ),
+                ErrorCode::InternalError,
+            ));
+        }
+        let _ = self.namespace_verified.set(());
+        Ok(())
+    }
+
+    /// The connection PID of `accessible`'s bus owner and that process's attribution. Only a
     /// unique connection name (`:1.42`) is attributed: a well-known name can change owner between
     /// requests, so it stays unidentified.
     ///
-    /// The bus reports the PID the connection had when it connected, so the `exe` read counts
-    /// only when the same connection still reports that PID after it (#1294). That only rejects
-    /// a reused PID once the bus has already dropped the owner's connection: it does not prove
-    /// the read reached the owner. A socket another process inherited keeps the connection, and
-    /// a bus can answer before it processes the owner's hangup, so both still return the old
-    /// PID; the `exe` changing before the read under two equal replies goes unnoticed (#1333).
+    /// When the bus provides `GetConnectionCredentials` `ProcessFD`, the helper verifies the
+    /// pidfd's `/proc/self/fdinfo/<fd>` `Pid:` matches `pid` both before and after reading
+    /// `/proc/<pid>`, refusing identity on failure without falling back to the bus PID recheck.
+    /// That rejects PID reuse after exit and reap even when another process inherited the bus
+    /// socket or the bus has not processed the owner's hangup. It is NOT atomic with the `/proc`
+    /// reads and does not detect `execve()` in the same process instance.
     ///
-    /// The outer error is the first lookup failing, or the recheck finding the connection gone
-    /// (`NameHasNoOwner`): the owner is gone, as if the first lookup had failed. The inner
-    /// result is the identity: unidentified on a changed PID, an error when the recheck itself
-    /// failed or timed out, which says nothing about the owner.
+    /// Only when `GetConnectionCredentials` is unavailable (`UnknownMethod` / `NotSupported`) or
+    /// omits `ProcessFD` does the helper fall back to the existing `GetConnectionUnixProcessID`
+    /// recheck after reading (#1294). A failed lookup, timeout, or malformed credential entry
+    /// fails closed without falling back.
     ///
     /// A PID outside `scope` is returned unidentified straight after the first lookup, with no
-    /// `exe` read and no recheck, so a PID-scoped inventory spends one lookup per unrelated app.
+    /// `/proc` read and no recheck, so a PID-scoped inventory spends one lookup per unrelated app.
     async fn bus_owner(
         &self,
         accessible: &AccessibleRef,
         scope: Option<&[u64]>,
     ) -> Result<(u64, Attribution), ProtocolError> {
-        let pid = self.application_pid(accessible).await?;
-        if !accessible.destination.starts_with(':')
-            || scope.is_some_and(|wanted| !wanted.contains(&pid))
-        {
-            return Ok((pid, Ok(None)));
+        self.bus_owner_with(accessible, scope, process_attribution)
+            .await
+    }
+
+    async fn bus_owner_with(
+        &self,
+        accessible: &AccessibleRef,
+        scope: Option<&[u64]>,
+        read: impl FnOnce(&Path, u64) -> ProcessAttribution,
+    ) -> Result<(u64, Attribution), ProtocolError> {
+        if !accessible.destination.starts_with(':') {
+            let pid = self.application_pid(accessible).await?;
+            return Ok((pid, Ok(ProcessAttribution::unidentified())));
         }
-        let Some(executable) = process_executable(&self.proc_root, pid) else {
-            return Ok((pid, Ok(None)));
+        if let Err(error) = self.check_pid_namespace().await {
+            return Ok((0, Err(error)));
+        }
+        let (cred_pid, process_fd) =
+            match self.connection_credentials(&accessible.destination).await {
+                Ok(Ok(map)) => match parse_credentials(map) {
+                    Ok(parsed) => parsed,
+                    Err(error) => return Ok((0, Err(error))),
+                },
+                Ok(Err(error)) if connection_gone(&error) => return Err(atspi_error(error)),
+                Ok(Err(error)) if credentials_unavailable(&error) => (None, None),
+                Ok(Err(error)) => return Ok((0, Err(atspi_error(error)))),
+                Err(error) => return Err(error),
+            };
+        let pid = match cred_pid {
+            Some(pid) => pid,
+            None => self.application_pid(accessible).await?,
         };
-        let attribution = match self.connection_pid(accessible).await {
-            Ok(Ok(again)) => Ok((u64::from(again) == pid).then_some(executable)),
+        if scope.is_some_and(|wanted| !wanted.contains(&pid)) {
+            return Ok((pid, Ok(ProcessAttribution::unidentified())));
+        }
+        if let Some(fd) = process_fd {
+            match verify_pidfd(&fd, pid) {
+                Ok(true) => {}
+                Ok(false) => return Ok((pid, Ok(ProcessAttribution::unidentified()))),
+                Err(error) => return Ok((pid, Err(error))),
+            }
+            let attribution = read(&self.proc_root, pid);
+            let verified = match verify_pidfd(&fd, pid) {
+                Ok(true) => Ok(attribution),
+                Ok(false) => Ok(ProcessAttribution::unidentified()),
+                Err(error) => Err(error),
+            };
+            return Ok((pid, verified));
+        }
+        let attribution = read(&self.proc_root, pid);
+        if attribution.is_empty() {
+            return Ok((pid, Ok(attribution)));
+        }
+        let verified = match self.connection_pid(accessible).await {
+            Ok(Ok(again)) => Ok(if u64::from(again) == pid {
+                attribution
+            } else {
+                ProcessAttribution::unidentified()
+            }),
             Ok(Err(error)) if connection_gone(&error) => return Err(atspi_error(error)),
             Ok(Err(error)) => Err(atspi_error(error)),
             Err(error) => Err(error),
         };
-        Ok((pid, attribution))
+        Ok((pid, verified))
     }
 
     /// Every application's roots, or only those of the processes `filter_pids` names: a
@@ -595,21 +762,28 @@ impl AtspiClient {
         app: AccessibleRef,
         filter_pids: Option<&[u64]>,
     ) -> Result<Vec<RootSnapshot>, ProtocolError> {
-        // A PID-scoped inventory proves absence, so an app it could not read must fail it.
-        let (pid, attribution) = scoped_inventory(
-            filter_pids,
-            self.bus_owner(&app, filter_pids).await,
-            (0, Ok(None)),
-        )?;
+        let (pid, attribution) = match self.check_pid_namespace().await {
+            Err(error) if filter_pids.is_some() => return Err(error),
+            Err(_) => (0, Ok(ProcessAttribution::unidentified())),
+            Ok(()) => {
+                // A PID-scoped inventory proves absence, so an app it could not read must fail it.
+                scoped_inventory(
+                    filter_pids,
+                    self.bus_owner(&app, filter_pids).await,
+                    (0, Ok(ProcessAttribution::unidentified())),
+                )?
+            }
+        };
+        // A failed check leaves the owner unknown: a PID-scoped inventory fails in this app's
+        // slot rather than list its root without identity or prove absence; an unscoped one
+        // keeps it unidentified.
+        let attribution = match attribution {
+            Err(error) if filter_pids.is_some() => return Err(error),
+            attribution => attribution.unwrap_or_default(),
+        };
         if filter_pids.is_some_and(|wanted| !wanted.contains(&pid)) {
             return Ok(Vec::new());
         }
-        // A failed recheck leaves the owner unknown: a PID-scoped inventory fails in this app's
-        // slot rather than list its root without identity, an unscoped one keeps it unidentified.
-        let executable = match attribution {
-            Err(error) if filter_pids.is_some() => return Err(error),
-            attribution => attribution.unwrap_or(None),
-        };
         let app_name = self
             .checked_metadata(&app, async || {
                 self.string_property(&app, "Name").await.unwrap_or_default()
@@ -620,10 +794,14 @@ impl AtspiClient {
         let mut roots = Vec::new();
         for window in windows {
             // A window on another connection belongs to a process this entry's owner does
-            // not vouch for: it never inherits that identity, so it is unidentified.
-            let executable = executable
-                .clone()
-                .filter(|_| window.destination == app.destination);
+            // not vouch for: it never inherits that identity or its block aliases.
+            let same_owner = window.destination == app.destination;
+            let executable = attribution.executable.clone().filter(|_| same_owner);
+            let sandbox_aliases = if same_owner {
+                attribution.sandbox_aliases.clone()
+            } else {
+                Vec::new()
+            };
             let (role, name) = self
                 .checked_metadata(&window, async || {
                     (
@@ -651,6 +829,7 @@ impl AtspiClient {
                 },
                 app_name: app_name.clone(),
                 executable,
+                sandbox_aliases,
                 wm_class: None,
                 class_candidates: Vec::new(),
                 role,
@@ -680,7 +859,7 @@ impl AtspiClient {
         for app in self.children(&registry).await? {
             if app.destination == root.destination && self.children(&app).await?.contains(root) {
                 let (pid, attribution) = self.bus_owner(root, None).await?;
-                let executable = attribution?;
+                let attribution = attribution?;
                 let name = self
                     .checked_metadata(root, async || {
                         self.string_property(root, "Name").await.unwrap_or_default()
@@ -689,7 +868,8 @@ impl AtspiClient {
                     .unwrap_or_default();
                 return Ok(Some(LiveRoot {
                     pid,
-                    executable,
+                    executable: attribution.executable,
+                    sandbox_aliases: attribution.sandbox_aliases,
                     name,
                     frame: self.bounds(root).await,
                 }));
@@ -1123,19 +1303,27 @@ where
         .collect()
 }
 
-/// The executable's block-only aliases, then the non-empty names of every ambiguous class
-/// candidate, each once.
+/// The executable's block-only aliases, sandbox aliases, then the non-empty names of every
+/// ambiguous class candidate, each once and excluding the primary executable identity.
 fn block_aliases(root: &RootSnapshot) -> Vec<&str> {
-    let mut aliases = root
+    let identity = root
         .executable
         .as_ref()
-        .map(Executable::block_aliases)
-        .unwrap_or_default();
-    for (instance, class) in &root.class_candidates {
-        for name in [instance.as_str(), class.as_str()] {
-            if !name.is_empty() && !aliases.contains(&name) {
-                aliases.push(name);
-            }
+        .map(|executable| executable.name.as_str());
+    let mut aliases = Vec::new();
+    let candidates = root
+        .executable
+        .iter()
+        .flat_map(Executable::block_aliases)
+        .chain(root.sandbox_aliases.iter().map(String::as_str))
+        .chain(
+            root.class_candidates
+                .iter()
+                .flat_map(|(instance, class)| [instance.as_str(), class.as_str()]),
+        );
+    for alias in candidates {
+        if !alias.is_empty() && Some(alias) != identity && !aliases.contains(&alias) {
+            aliases.push(alias);
         }
     }
     aliases
@@ -1420,21 +1608,87 @@ fn contradicts_readable_role(role_name: &str) -> bool {
 }
 
 /// The executable of `pid` under `proc_root`, or `None` when it cannot be attributed: PID 0,
-/// an unreadable or non-UTF-8 `exe` link, a relative target, or a shared bus proxy.
+/// an unreadable or non-UTF-8 `exe` link, a relative target, or a sandbox/bus-proxy host.
 /// A ` (deleted)` link suffix is ambiguous (a replaced binary, or a file literally named so),
 /// so the identity drops it and the literal basename stays a block-only alias.
 /// An interpreter reports script aliases from its `cmdline` ([`hosted_aliases`]), even
 /// when the suffix could be part of a literal filename.
 pub fn process_executable(proc_root: &Path, pid: u64) -> Option<Executable> {
+    process_attribution(proc_root, pid).executable
+}
+
+/// The full attribution of `pid` under `proc_root`: the executable identity for non-host apps
+/// plus strictly block-only sandbox aliases for Flatpak (`xdg-dbus-proxy`, `bwrap`, `flatpak`,
+/// cgroup scopes) and Snap (`snap`, `snap-confine`, `/snap/<name>/<rev>/`, cgroup scopes).
+/// Unreadable `exe` links return empty attribution with no `cgroup` or `cmdline` reads.
+pub fn process_attribution(proc_root: &Path, pid: u64) -> ProcessAttribution {
     if pid == 0 {
-        return None;
+        return ProcessAttribution::unidentified();
     }
     let process = proc_root.join(pid.to_string());
-    let target = std::fs::read_link(process.join("exe")).ok()?;
-    let link_name = target.to_str()?.strip_prefix('/')?.rsplit('/').next()?;
+    let Ok(target) = std::fs::read_link(process.join("exe")) else {
+        return ProcessAttribution::unidentified();
+    };
+    let Some(full_path) = target.to_str().filter(|path| path.starts_with('/')) else {
+        return ProcessAttribution::unidentified();
+    };
+    let Some(link_name) = full_path.rsplit('/').next() else {
+        return ProcessAttribution::unidentified();
+    };
     let name = link_name.strip_suffix(" (deleted)").unwrap_or(link_name);
-    if name.is_empty() || BUS_PROXY_EXECUTABLES.contains(&name) {
-        return None;
+    if name.is_empty() {
+        return ProcessAttribution::unidentified();
+    }
+    let mut sandbox_aliases = Vec::new();
+    let cgroup_aliases = read_bounded_proc_file(&process.join("cgroup"), MAX_CMDLINE_BYTES, b'\n')
+        .map(|bytes| cgroup_sandbox_aliases(&bytes))
+        .unwrap_or_default();
+    let snap_path = snap_path_aliases(full_path);
+
+    if SANDBOX_HOST_EXECUTABLES.contains(&name) {
+        push_unique(&mut sandbox_aliases, name);
+        if link_name != name {
+            push_unique(&mut sandbox_aliases, link_name);
+        }
+        match name {
+            "bwrap" => {
+                if let Some(cmd) = read_cmdline(&process.join("cmdline"))
+                    .and_then(|bytes| bwrap_command_alias(&bytes))
+                {
+                    push_unique(&mut sandbox_aliases, &cmd);
+                }
+            }
+            "flatpak" => {
+                if let Some(app_id) = read_cmdline(&process.join("cmdline"))
+                    .and_then(|bytes| flatpak_run_alias(&bytes))
+                {
+                    push_unique(&mut sandbox_aliases, &app_id);
+                }
+            }
+            "snap-confine" => {
+                if let Some(bytes) = read_cmdline(&process.join("cmdline")) {
+                    for alias in snap_confine_aliases(&bytes) {
+                        push_unique(&mut sandbox_aliases, &alias);
+                    }
+                }
+            }
+            // Never read `xdg-dbus-proxy` or `snap` argv: proxy filter flags, bus paths, and
+            // unallowlisted launcher options are unrelated to app identity.
+            _ => {}
+        }
+        for alias in snap_path.iter().chain(cgroup_aliases.iter()) {
+            push_unique(&mut sandbox_aliases, alias);
+        }
+        return ProcessAttribution {
+            executable: None,
+            sandbox_aliases,
+        };
+    }
+
+    for alias in snap_path.iter().chain(cgroup_aliases.iter()) {
+        if alias != name {
+            push_unique(&mut sandbox_aliases, alias);
+        }
     }
     let aliases = Interpreter::of(name)
         .and_then(|interpreter| {
@@ -1442,11 +1696,254 @@ pub fn process_executable(proc_root: &Path, pid: u64) -> Option<Executable> {
             Some(hosted_aliases(interpreter, &cmdline))
         })
         .unwrap_or_default();
-    Some(Executable {
-        name: name.to_owned(),
-        link_name: link_name.to_owned(),
-        script_aliases: aliases,
-    })
+    ProcessAttribution {
+        executable: Some(Executable {
+            name: name.to_owned(),
+            link_name: link_name.to_owned(),
+            script_aliases: aliases,
+        }),
+        sandbox_aliases,
+    }
+}
+
+fn push_unique(aliases: &mut Vec<String>, candidate: &str) {
+    if !candidate.is_empty() && !aliases.iter().any(|existing| existing == candidate) {
+        aliases.push(candidate.to_owned());
+    }
+}
+
+/// Extract only the command basename from a `bwrap` command line using an exact flag/arity
+/// allowlist from `bwrap --help`. Stops at `--args` (whose FD contents can alter parsing),
+/// `--help`, `--version`, any unknown option, any `=` option, or non-UTF-8 token before the
+/// command, and never reads command arguments.
+fn bwrap_command_alias(cmdline: &[u8]) -> Option<String> {
+    let mut tokens = cmdline.split(|&byte| byte == 0).skip(1);
+    let mut options = true;
+    while let Some(raw) = tokens.next() {
+        if raw.is_empty() {
+            return None;
+        }
+        let token = std::str::from_utf8(raw).ok()?;
+        if options && token == "--" {
+            options = false;
+            continue;
+        }
+        if options && token.starts_with('-') {
+            if token.contains('=') {
+                return None;
+            }
+            let skip = match token {
+                "--unshare-all"
+                | "--share-net"
+                | "--unshare-user"
+                | "--unshare-user-try"
+                | "--unshare-ipc"
+                | "--unshare-pid"
+                | "--unshare-net"
+                | "--unshare-uts"
+                | "--unshare-cgroup"
+                | "--unshare-cgroup-try"
+                | "--disable-userns"
+                | "--assert-userns-disabled"
+                | "--level-prefix"
+                | "--clearenv"
+                | "--new-session"
+                | "--die-with-parent"
+                | "--as-pid-1" => 0,
+                "--argv0" | "--userns" | "--userns2" | "--pidns" | "--uid" | "--gid"
+                | "--hostname" | "--chdir" | "--unsetenv" | "--lock-file" | "--sync-fd"
+                | "--remount-ro" | "--overlay-src" | "--tmp-overlay" | "--ro-overlay"
+                | "--exec-label" | "--file-label" | "--proc" | "--dev" | "--tmpfs" | "--mqueue"
+                | "--dir" | "--seccomp" | "--add-seccomp-fd" | "--block-fd"
+                | "--userns-block-fd" | "--info-fd" | "--json-status-fd" | "--cap-add"
+                | "--cap-drop" | "--perms" | "--size" => 1,
+                "--setenv" | "--bind" | "--bind-try" | "--dev-bind" | "--dev-bind-try"
+                | "--ro-bind" | "--ro-bind-try" | "--bind-fd" | "--ro-bind-fd" | "--file"
+                | "--bind-data" | "--ro-bind-data" | "--symlink" | "--chmod" => 2,
+                "--overlay" => 3,
+                _ => return None,
+            };
+            for _ in 0..skip {
+                std::str::from_utf8(tokens.next()?).ok()?;
+            }
+            continue;
+        }
+        let basename = token.rsplit('/').next()?;
+        return is_hosted_name(basename).then(|| basename.to_owned());
+    }
+    None
+}
+
+/// Extract only the Flatpak reverse-DNS app ID from `flatpak run <app-id> ...`; stops before
+/// any option so `--env=...` and unallowlisted launcher flags are never parsed or disclosed.
+fn flatpak_run_alias(cmdline: &[u8]) -> Option<String> {
+    let mut tokens = cmdline.split(|&byte| byte == 0).skip(1);
+    if tokens.next()? != b"run" {
+        return None;
+    }
+    let target = std::str::from_utf8(tokens.next()?).ok()?;
+    is_flatpak_app_id(target).then(|| target.to_owned())
+}
+
+/// Extract only the security tag from `snap-confine <snap.pkg.app> ...`; stops before any flag.
+fn snap_confine_aliases(cmdline: &[u8]) -> Vec<String> {
+    let mut tokens = cmdline.split(|&byte| byte == 0).skip(1);
+    let Some(tag) = tokens.next().and_then(|raw| std::str::from_utf8(raw).ok()) else {
+        return Vec::new();
+    };
+    parse_snap_unit(tag, false)
+}
+
+/// Extract Flatpak and Snap sandbox aliases from `/proc/<pid>/cgroup` lines.
+fn cgroup_sandbox_aliases(cgroup: &[u8]) -> Vec<String> {
+    let mut aliases = Vec::new();
+    for raw_line in cgroup.split(|&byte| byte == b'\n') {
+        let Ok(line) = std::str::from_utf8(raw_line) else {
+            continue;
+        };
+        let Some(path) = line.splitn(3, ':').nth(2) else {
+            continue;
+        };
+        let Some(unit) = path.rsplit('/').next() else {
+            continue;
+        };
+        if let Some(app_id) = parse_flatpak_unit(unit) {
+            push_unique(&mut aliases, "flatpak");
+            push_unique(&mut aliases, &app_id);
+        }
+        for alias in parse_snap_unit(unit, true) {
+            push_unique(&mut aliases, &alias);
+        }
+    }
+    aliases
+}
+
+/// Extract Snap aliases from `/snap/<name>/<rev>/...` or `/var/lib/snapd/snap/<name>/<rev>/...`.
+fn snap_path_aliases(full_path: &str) -> Vec<String> {
+    let Some(rest) = full_path
+        .strip_prefix("/snap/")
+        .or_else(|| full_path.strip_prefix("/var/lib/snapd/snap/"))
+    else {
+        return Vec::new();
+    };
+    let mut parts = rest.split('/');
+    let (Some(snap_name), Some(rev), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
+        return Vec::new();
+    };
+    if snap_name == "bin" || !is_snap_token(snap_name) || !is_snap_revision(rev) {
+        return Vec::new();
+    }
+    vec!["snap".to_owned(), snap_name.to_owned()]
+}
+
+fn parse_flatpak_unit(unit: &str) -> Option<String> {
+    let (is_service, body) = if let Some(body) = unit.strip_suffix(".service") {
+        (true, body)
+    } else {
+        (false, unit.strip_suffix(".scope")?)
+    };
+    let rest = body
+        .strip_prefix("app-flatpak-")
+        .or_else(|| body.strip_prefix("flatpak-"))?;
+    let app_id = if is_service {
+        match rest.split_once('@') {
+            Some((id, instance)) if !instance.is_empty() => id,
+            Some(_) => return None,
+            None => rest,
+        }
+    } else {
+        let (id, suffix) = rest.rsplit_once('-')?;
+        if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        id
+    };
+    is_flatpak_app_id(app_id).then(|| app_id.to_owned())
+}
+
+fn parse_snap_unit(unit: &str, expect_unit_suffix: bool) -> Vec<String> {
+    let body = if expect_unit_suffix {
+        if let Some(body) = unit.strip_suffix(".service") {
+            body
+        } else if let Some(body) = unit.strip_suffix(".scope") {
+            let Some(trimmed) = strip_trailing_uuid(body) else {
+                return Vec::new();
+            };
+            trimmed
+        } else {
+            return Vec::new();
+        }
+    } else {
+        unit
+    };
+    let Some(rest) = body.strip_prefix("snap.") else {
+        return Vec::new();
+    };
+    let parts: Vec<&str> = rest.split('.').collect();
+    match parts.as_slice() {
+        [snap_name, app_name] if is_snap_token(snap_name) && is_snap_token(app_name) => vec![
+            "snap".to_owned(),
+            format!("snap.{snap_name}.{app_name}"),
+            (*snap_name).to_owned(),
+            (*app_name).to_owned(),
+        ],
+        [snap_name, "hook", _] if is_snap_token(snap_name) => {
+            vec!["snap".to_owned(), (*snap_name).to_owned()]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn strip_trailing_uuid(body: &str) -> Option<&str> {
+    let uuid_len = 36;
+    if body.len() <= uuid_len + 1 {
+        return None;
+    }
+    let split = body.len() - uuid_len;
+    if body.as_bytes().get(split - 1) != Some(&b'-') {
+        return None;
+    }
+    let candidate = &body[split..];
+    is_uuid(candidate).then_some(&body[..split - 1])
+}
+
+fn is_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn is_flatpak_app_id(id: &str) -> bool {
+    is_hosted_name(id)
+        && id.split('.').count() >= 3
+        && id.split('.').all(|segment| {
+            !segment.is_empty()
+                && segment.as_bytes()[0].is_ascii_alphanumeric()
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        })
+}
+
+fn is_snap_token(token: &str) -> bool {
+    is_hosted_name(token)
+        && token.as_bytes()[0].is_ascii_alphanumeric()
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn is_snap_revision(revision: &str) -> bool {
+    revision == "current"
+        || (!revision.is_empty() && revision.bytes().all(|byte| byte.is_ascii_digit()))
+        || revision
+            .strip_prefix('x')
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// An interpreter whose executable is the host, not the app: its hosted script or module
@@ -1618,6 +2115,12 @@ fn matches_versioned_name(name: &str, base: &str) -> bool {
 /// `cmdline` at `path`, read only from a regular file and at most [`MAX_CMDLINE_BYTES`], or
 /// `None` when it cannot be read. A longer one keeps only its complete leading tokens.
 fn read_cmdline(path: &Path) -> Option<Vec<u8>> {
+    read_bounded_proc_file(path, MAX_CMDLINE_BYTES, 0)
+}
+
+/// Read at most `max_bytes` from a regular procfs file at `path`, truncating after the last
+/// `delimiter` when oversized so no partial token or line is parsed.
+fn read_bounded_proc_file(path: &Path, max_bytes: usize, delimiter: u8) -> Option<Vec<u8>> {
     use std::io::Read;
     if !std::fs::symlink_metadata(path).ok()?.file_type().is_file() {
         return None;
@@ -1627,18 +2130,105 @@ fn read_cmdline(path: &Path) -> Option<Vec<u8>> {
         return None;
     }
     let mut bytes = Vec::new();
-    file.take(MAX_CMDLINE_BYTES as u64 + 1)
+    file.take(max_bytes as u64 + 1)
         .read_to_end(&mut bytes)
         .ok()?;
-    if bytes.len() > MAX_CMDLINE_BYTES {
-        bytes.truncate(MAX_CMDLINE_BYTES);
+    if bytes.len() > max_bytes {
+        bytes.truncate(max_bytes);
         let complete = bytes
             .iter()
-            .rposition(|&byte| byte == 0)
+            .rposition(|&byte| byte == delimiter)
             .map_or(0, |end| end + 1);
         bytes.truncate(complete);
     }
     Some(bytes)
+}
+
+/// Read a small regular procfs file whole, keeping I/O errors distinct from oversized or
+/// non-regular files so `fdinfo` failures are not confused with missing facilities.
+fn read_exact_proc_file(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, std::io::Error> {
+    use std::io::Read;
+    if !std::fs::symlink_metadata(path)?.file_type().is_file() {
+        return Ok(None);
+    }
+    let file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Ok(None);
+    }
+    Ok(Some(bytes))
+}
+
+fn current_pid() -> u64 {
+    let raw = rustix::process::getpid().as_raw_nonzero().get();
+    u64::try_from(raw).unwrap_or(0)
+}
+
+/// Parse the single `Pid:` entry from a Linux pidfd's `/proc/self/fdinfo/<fd>`.
+/// Returns `Ok(Some(pid))` for a live or unreaped process in this PID namespace,
+/// `Ok(None)` for a reaped process (`-1`) or one outside this namespace (`0`), and
+/// `Err(())` when the content is not a valid pidfd `fdinfo` (missing, duplicate, or invalid).
+fn parse_pidfd_pid(fdinfo: &str) -> Result<Option<u64>, ()> {
+    let mut found = None;
+    for line in fdinfo.lines() {
+        let Some(value) = line.strip_prefix("Pid:") else {
+            continue;
+        };
+        if found.is_some() {
+            return Err(());
+        }
+        let parsed: i64 = value.trim().parse().map_err(|_| ())?;
+        found = Some(if parsed > 0 {
+            Some(u64::try_from(parsed).map_err(|_| ())?)
+        } else {
+            None
+        });
+    }
+    found.ok_or(())
+}
+
+/// Verify that `fd` is a pidfd referencing `expected_pid` in this helper's PID namespace.
+/// `Ok(false)` is a failed identity check (reaped, foreign namespace, wrong PID, or non-pidfd);
+/// `Err` means `fdinfo` could not be read to verify the descriptor.
+fn verify_pidfd(fd: &OwnedFd, expected_pid: u64) -> Result<bool, ProtocolError> {
+    let path = Path::new(PROC_ROOT)
+        .join("self/fdinfo")
+        .join(fd.as_raw_fd().to_string());
+    verify_pidfd_at(&path, expected_pid)
+}
+
+fn verify_pidfd_at(path: &Path, expected_pid: u64) -> Result<bool, ProtocolError> {
+    let bytes = read_exact_proc_file(path, MAX_FDINFO_BYTES)
+        .map_err(|error| atspi_error(format!("reading ProcessFD fdinfo failed: {error}")))?
+        .ok_or_else(|| atspi_error("ProcessFD fdinfo is not a bounded regular file"))?;
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return Ok(false);
+    };
+    Ok(matches!(parse_pidfd_pid(text), Ok(Some(actual)) if actual == expected_pid))
+}
+
+fn parse_credentials(
+    mut map: HashMap<String, OwnedValue>,
+) -> Result<(Option<u64>, Option<OwnedFd>), ProtocolError> {
+    let process_id = match map.remove("ProcessID") {
+        None => None,
+        Some(value) => match ZValue::from(value) {
+            ZValue::U32(pid) if pid > 0 => Some(u64::from(pid)),
+            _ => return Err(atspi_error("invalid ProcessID in GetConnectionCredentials")),
+        },
+    };
+    let process_fd = match map.remove("ProcessFD") {
+        None => None,
+        Some(value) => match ZValue::from(value) {
+            ZValue::Fd(fd) => Some(OwnedFd::try_from(fd).map_err(atspi_error)?),
+            _ => return Err(atspi_error("invalid ProcessFD in GetConnectionCredentials")),
+        },
+    };
+    Ok((process_id, process_fd))
 }
 
 /// The block-only names of the script or module `interpreter` runs per its NUL-separated
@@ -1779,14 +2369,39 @@ fn unavailable(error: impl std::fmt::Display) -> ProtocolError {
     )
 }
 
-/// A bus owner's executable once the bus still reported its PID after the read, `None` when it
-/// stays unidentified, or the error of a recheck that could not tell (#1294).
-type Attribution = Result<Option<Executable>, ProtocolError>;
+/// A bus owner's attribution once verified by `ProcessFD` (or by the bus PID recheck when
+/// `ProcessFD` is unavailable), empty when rejected or unidentified, or the error of a check
+/// that could not tell (#1294, #1912).
+type Attribution = Result<ProcessAttribution, ProtocolError>;
 
 /// The bus no longer has the connection, so its owner is gone.
 fn connection_gone(error: &zbus::Error) -> bool {
     matches!(error, zbus::Error::MethodError(name, _, _)
         if name.as_str() == "org.freedesktop.DBus.Error.NameHasNoOwner")
+        || matches!(
+            error,
+            zbus::Error::FDO(error) if matches!(**error, zbus::fdo::Error::NameHasNoOwner(_))
+        )
+}
+
+/// `GetConnectionCredentials` is unavailable on this bus (not a failed identity check).
+fn credentials_unavailable(error: &zbus::Error) -> bool {
+    matches!(
+        error,
+        zbus::Error::FDO(error)
+            if matches!(
+                **error,
+                zbus::fdo::Error::UnknownMethod(_) | zbus::fdo::Error::NotSupported(_)
+            )
+    ) || matches!(
+        error,
+        zbus::Error::MethodError(name, _, _)
+            if matches!(
+                name.as_str(),
+                "org.freedesktop.DBus.Error.UnknownMethod"
+                    | "org.freedesktop.DBus.Error.NotSupported"
+            )
+    )
 }
 
 /// The provider replied `org.freedesktop.DBus.Error.UnknownProperty`: the object does not
@@ -2924,6 +3539,7 @@ mod tests {
                 link_name: "fixture-editor".into(),
                 script_aliases: Vec::new(),
             }),
+            sandbox_aliases: Vec::new(),
             wm_class: Some(("fixture".into(), "Fixture".into())),
             class_candidates: Vec::new(),
             role: "frame".into(),
@@ -4442,5 +5058,936 @@ mod tests {
             executable.block_aliases(),
             ["ruby3.1 (deleted)", "tool.rb", "tool"]
         );
+    }
+
+    #[test]
+    fn sandbox_hosts_stay_unidentified_with_block_only_aliases_and_no_argv_leaks() {
+        let fixture = ProcFixture::new(&[
+            (1, "/usr/bin/xdg-dbus-proxy"),
+            (2, "/usr/bin/xdg-dbus-proxy (deleted)"),
+            (3, "/usr/bin/bwrap"),
+            (4, "/usr/bin/bwrap (deleted)"),
+            (5, "/usr/bin/flatpak"),
+            (6, "/usr/bin/flatpak (deleted)"),
+            (7, "/usr/bin/snap"),
+            (8, "/usr/lib/snapd/snap-confine"),
+            (9, "/usr/lib/snapd/snap-confine (deleted)"),
+        ]);
+        let proc = fixture.0.as_path();
+        let write_proc = |pid: u64, file: &str, contents: &[u8]| {
+            std::fs::write(proc.join(pid.to_string()).join(file), contents).unwrap();
+        };
+        write_proc(
+            1,
+            "cmdline",
+            b"xdg-dbus-proxy\0unix:path=/run/secret/bus\0--filter\0--own=org.secret.App\0--args=9\0",
+        );
+        write_proc(
+            1,
+            "cgroup",
+            b"0::/user.slice/app.slice/app-flatpak-org.keepassxc.KeePassXC-4242.scope\n",
+        );
+        write_proc(
+            3,
+            "cmdline",
+            b"bwrap\0--ro-bind\0/usr\0/usr\0--setenv\0TOKEN\0secret\0--overlay\0rw\0work\0dst\0--\0/app/bin/keepassxc\0--pass\0hunter2\0",
+        );
+        write_proc(
+            3,
+            "cgroup",
+            b"0::/user.slice/app.slice/app-flatpak-org.keepassxc.KeePassXC-4242.scope\n",
+        );
+        write_proc(
+            5,
+            "cmdline",
+            b"flatpak\0run\0org.keepassxc.KeePassXC\0--secret\0hunter2\0",
+        );
+        write_proc(7, "cmdline", b"snap\0run\0--secret\0keepassxc\0hunter2\0");
+        write_proc(
+            8,
+            "cmdline",
+            b"snap-confine\0snap.keepassxc.keepassxc\0/usr/lib/snapd/snap-exec\0hunter2\0",
+        );
+        write_proc(
+            9,
+            "cmdline",
+            b"snap-confine\0--base\0core22\0snap.keepassxc.keepassxc\0",
+        );
+
+        let expected: &[(u64, &[&str])] = &[
+            (1, &["xdg-dbus-proxy", "flatpak", "org.keepassxc.KeePassXC"]),
+            (2, &["xdg-dbus-proxy", "xdg-dbus-proxy (deleted)"]),
+            (
+                3,
+                &["bwrap", "keepassxc", "flatpak", "org.keepassxc.KeePassXC"],
+            ),
+            (4, &["bwrap", "bwrap (deleted)"]),
+            (5, &["flatpak", "org.keepassxc.KeePassXC"]),
+            (6, &["flatpak", "flatpak (deleted)"]),
+            (7, &["snap"]),
+            (
+                8,
+                &[
+                    "snap-confine",
+                    "snap",
+                    "snap.keepassxc.keepassxc",
+                    "keepassxc",
+                ],
+            ),
+            (9, &["snap-confine", "snap-confine (deleted)"]),
+        ];
+        for &(pid, aliases) in expected {
+            let attribution = process_attribution(proc, pid);
+            assert_eq!(
+                attribution.executable, None,
+                "pid {pid} must stay unidentified"
+            );
+            assert_eq!(attribution.sandbox_aliases, aliases, "pid {pid}");
+            let root = RootSnapshot {
+                accessible: AccessibleRef {
+                    destination: ":1.42".into(),
+                    path: "/window".into(),
+                },
+                pid,
+                name: "Sandbox".into(),
+                app_name: "Sandbox".into(),
+                executable: attribution.executable,
+                sandbox_aliases: attribution.sandbox_aliases,
+                wm_class: None,
+                class_candidates: Vec::new(),
+                role: "frame".into(),
+                frame: None,
+                x11_window: None,
+                is_focused: false,
+                is_minimized: false,
+                z_order: None,
+            };
+            let json = root_json("@w1", &root, 0);
+            assert!(json["appId"].is_null(), "pid {pid}");
+            assert!(json["processName"].is_null(), "pid {pid}");
+            assert_eq!(json["blockAliases"], json!(aliases), "pid {pid}");
+            let serialized = json.to_string();
+            for secret in [
+                "hunter2",
+                "TOKEN",
+                "secret",
+                "snap-exec",
+                "org.secret.App",
+                "work",
+            ] {
+                assert!(!serialized.contains(secret), "pid {pid} leaked {secret}");
+            }
+        }
+        // `flatpak run` with options before the app ID stops without reading option tokens.
+        assert_eq!(
+            flatpak_run_alias(b"flatpak\0run\0--env=SECRET=val\0org.example.App\0"),
+            None
+        );
+        assert_eq!(flatpak_run_alias(b"flatpak\0list\0org.example.App\0"), None);
+    }
+
+    #[test]
+    fn bwrap_command_alias_respects_exact_allowlist_and_stops_on_ambiguous_flags() {
+        let cases: &[(&[u8], Option<&str>)] = &[
+            (
+                b"bwrap\0--unshare-all\0--share-net\0--uid\x001000\0--setenv\0KEY\0VAL\0--overlay\0rw\0wk\0dst\0/app/bin/editor\0--token\0secret\0",
+                Some("editor"),
+            ),
+            (
+                b"bwrap\0--ro-bind\0/usr\0/usr\0--\0-dash\0secret\0",
+                Some("-dash"),
+            ),
+            (b"bwrap\0--args\x0042\0/app/bin/keepassxc\0", None),
+            (b"bwrap\0--help\0/app/bin/keepassxc\0", None),
+            (b"bwrap\0--version\0/app/bin/keepassxc\0", None),
+            (b"bwrap\0--unknown\0secret\0/app/bin/keepassxc\0", None),
+            (b"bwrap\0--uid=1000\0/app/bin/keepassxc\0", None),
+            (b"bwrap\0--ro-bind\0/usr\0", None),
+            (b"bwrap\0--uid\0\xff\0/app/bin/keepassxc\0", None),
+            (b"bwrap\0--ro-bind\0/usr\0/usr\0", None),
+            (b"bwrap\0--unshare-all\0\0", None),
+            (b"bwrap\0--\0..\0", None),
+            (b"bwrap\0--\0bad\x07name\0", None),
+        ];
+        for &(cmdline, expected) in cases {
+            assert_eq!(
+                bwrap_command_alias(cmdline).as_deref(),
+                expected,
+                "{:?}",
+                String::from_utf8_lossy(cmdline)
+            );
+        }
+    }
+
+    #[test]
+    fn flatpak_and_snap_cgroup_and_path_aliases_are_strict() {
+        let fixture = ProcFixture::new(&[
+            (1, "/app/bin/editor"),
+            (2, "/snap/keepassxc/1234/usr/bin/keepassxc"),
+            (3, "/var/lib/snapd/snap/my-snap/x2/bin/gui"),
+            (4, "/snap/suite/current/bin/editor"),
+            (5, "/snap/bin/keepassxc"),
+            (6, "/snap/bad/notrev/bin/tool"),
+        ]);
+        let proc = fixture.0.as_path();
+        std::fs::write(
+            proc.join("1/cgroup"),
+            b"0::/user.slice/app-flatpak-org.gnome.Text-Editor-12345.scope\n1:name=systemd:/flatpak-org.example.App@abc.service\n",
+        )
+        .unwrap();
+        let attr1 = process_attribution(proc, 1);
+        assert_eq!(attr1.executable.as_ref().unwrap().name, "editor");
+        assert_eq!(
+            attr1.sandbox_aliases,
+            ["flatpak", "org.gnome.Text-Editor", "org.example.App"]
+        );
+
+        std::fs::write(
+            proc.join("2/cgroup"),
+            b"0::/user.slice/snap.keepassxc.keepassxc-12345678-1234-1234-1234-123456789abc.scope\n",
+        )
+        .unwrap();
+        let attr2 = process_attribution(proc, 2);
+        assert_eq!(attr2.executable.as_ref().unwrap().name, "keepassxc");
+        assert_eq!(attr2.sandbox_aliases, ["snap", "snap.keepassxc.keepassxc"]);
+
+        let attr3 = process_attribution(proc, 3);
+        assert_eq!(attr3.executable.as_ref().unwrap().name, "gui");
+        assert_eq!(attr3.sandbox_aliases, ["snap", "my-snap"]);
+
+        std::fs::write(
+            proc.join("4/cgroup"),
+            b"0::/user.slice/snap.suite.editor.service\n",
+        )
+        .unwrap();
+        let attr4 = process_attribution(proc, 4);
+        assert_eq!(attr4.executable.as_ref().unwrap().name, "editor");
+        assert_eq!(
+            attr4.sandbox_aliases,
+            ["snap", "suite", "snap.suite.editor"]
+        );
+
+        assert!(process_attribution(proc, 5).sandbox_aliases.is_empty());
+        assert!(process_attribution(proc, 6).sandbox_aliases.is_empty());
+
+        // Hooks emit only `snap` and `<snap_name>`, never `hook` or the hook name.
+        assert_eq!(
+            cgroup_sandbox_aliases(
+                b"0::/system.slice/snap.my-snap.hook.configure-12345678-1234-1234-1234-123456789abc.scope\n"
+            ),
+            ["snap", "my-snap"]
+        );
+        // Malformed, non-UTF-8, or unrelated units emit no aliases.
+        for bad in [
+            &b"0::/user.slice/app-gnome-keepassxc-123.scope\n"[..],
+            b"0::/user.slice/app-flatpak-two.parts-123.scope\n",
+            b"0::/user.slice/app-flatpak-org.example.App-notdigits.scope\n",
+            b"0::/user.slice/app-flatpak-org.example.App@.service\n",
+            b"0::/user.slice/app-flatpak-org.example.App.scope\n",
+            b"0::/user.slice/snap.pkg.app-notauuid.scope\n",
+            b"0::/user.slice/snap.pkg.app-1234.scope\n",
+            b"0::/user.slice/\xff\n",
+            b"malformed-line\n",
+        ] {
+            assert!(
+                cgroup_sandbox_aliases(bad).is_empty(),
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        assert!(snap_path_aliases("/snap/onlyname").is_empty());
+    }
+
+    #[test]
+    fn parse_pidfd_pid_distinguishes_live_reaped_foreign_ns_and_non_pidfd() {
+        assert_eq!(
+            parse_pidfd_pid("pos:\t0\nPid:\t1234\nNSpid:\t1234\n"),
+            Ok(Some(1234))
+        );
+        assert_eq!(parse_pidfd_pid("Pid:\t-1\nNSpid:\t-1\n"), Ok(None));
+        assert_eq!(parse_pidfd_pid("Pid:\t0\n"), Ok(None));
+        assert_eq!(parse_pidfd_pid("pos:\t0\nflags:\t02000000\n"), Err(()));
+        assert_eq!(parse_pidfd_pid("Pid:\t1\nPid:\t2\n"), Err(()));
+        assert_eq!(parse_pidfd_pid("Pid:\tabc\n"), Err(()));
+
+        let fixture = ProcFixture::new(&[]);
+        let missing = verify_pidfd_at(&fixture.0.join("missing"), 1).unwrap_err();
+        assert_eq!(missing.code, ErrorCode::InternalError);
+        assert!(missing.message.contains("reading ProcessFD fdinfo failed"));
+        let dir_err = verify_pidfd_at(&fixture.0, 1).unwrap_err();
+        assert!(dir_err.message.contains("not a bounded regular file"));
+        let oversized = fixture.0.join("oversized");
+        std::fs::write(&oversized, vec![b'x'; MAX_FDINFO_BYTES + 1]).unwrap();
+        let size_err = verify_pidfd_at(&oversized, 1).unwrap_err();
+        assert!(size_err.message.contains("not a bounded regular file"));
+        let invalid_utf8 = fixture.0.join("badutf8");
+        std::fs::write(&invalid_utf8, [0xff, 0xfe]).unwrap();
+        assert!(!verify_pidfd_at(&invalid_utf8, 1).unwrap());
+    }
+
+    #[derive(Clone)]
+    enum CredsPid {
+        U32(u32),
+        Str(&'static str),
+    }
+
+    #[derive(Clone)]
+    enum CredsReply {
+        Map {
+            pid: Option<CredsPid>,
+            fd: Option<Arc<OwnedFd>>,
+            bad_fd: bool,
+            extra_user_id: bool,
+        },
+        UnknownMethod,
+        NotSupported,
+        Gone,
+        Failed,
+        Stalled,
+    }
+
+    struct CredentialsBus {
+        creds: Arc<Mutex<HashMap<String, CredsReply>>>,
+        unix_pids: Arc<Mutex<HashMap<String, zbus::fdo::Result<u32>>>>,
+        unix_pid_requests: Arc<Mutex<Vec<String>>>,
+        creds_requests: Arc<Mutex<Vec<String>>>,
+        stall: Option<StalledReply>,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.DBus")]
+    impl CredentialsBus {
+        #[zbus(name = "GetConnectionCredentials")]
+        async fn get_connection_credentials(
+            &self,
+            name: &str,
+        ) -> zbus::fdo::Result<HashMap<String, OwnedValue>> {
+            self.creds_requests.lock().unwrap().push(name.to_owned());
+            let reply = self
+                .creds
+                .lock()
+                .unwrap()
+                .get(name)
+                .cloned()
+                .unwrap_or(CredsReply::UnknownMethod);
+            match reply {
+                CredsReply::Map {
+                    pid,
+                    fd,
+                    bad_fd,
+                    extra_user_id,
+                } => {
+                    let mut map = HashMap::new();
+                    if let Some(pid) = pid {
+                        let value = match pid {
+                            CredsPid::U32(pid) => ZValue::U32(pid),
+                            CredsPid::Str(text) => ZValue::Str(text.into()),
+                        };
+                        map.insert("ProcessID".to_owned(), OwnedValue::try_from(value).unwrap());
+                    }
+                    if bad_fd {
+                        map.insert(
+                            "ProcessFD".to_owned(),
+                            OwnedValue::try_from(ZValue::U32(42)).unwrap(),
+                        );
+                    } else if let Some(fd) = fd {
+                        let dup = fd.try_clone().unwrap();
+                        map.insert(
+                            "ProcessFD".to_owned(),
+                            OwnedValue::try_from(ZValue::Fd(zbus::zvariant::Fd::from(dup)))
+                                .unwrap(),
+                        );
+                    }
+                    if extra_user_id {
+                        map.insert(
+                            "UnixUserID".to_owned(),
+                            OwnedValue::try_from(ZValue::U32(1000)).unwrap(),
+                        );
+                    }
+                    Ok(map)
+                }
+                CredsReply::UnknownMethod => {
+                    Err(zbus::fdo::Error::UnknownMethod("unavailable".into()))
+                }
+                CredsReply::NotSupported => {
+                    Err(zbus::fdo::Error::NotSupported("unavailable".into()))
+                }
+                CredsReply::Gone => Err(zbus::fdo::Error::NameHasNoOwner(format!("{name} gone"))),
+                CredsReply::Failed => Err(zbus::fdo::Error::Failed(format!("{name} failed"))),
+                CredsReply::Stalled => self.stall.as_ref().unwrap().wait().await,
+            }
+        }
+
+        #[zbus(name = "GetConnectionUnixProcessID")]
+        fn get_connection_unix_process_id(&self, name: &str) -> zbus::fdo::Result<u32> {
+            self.unix_pid_requests.lock().unwrap().push(name.to_owned());
+            self.unix_pids
+                .lock()
+                .unwrap()
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| Err(zbus::fdo::Error::Failed(format!("unexpected {name}"))))
+        }
+    }
+
+    async fn with_credentials_bus<T>(
+        creds: HashMap<String, CredsReply>,
+        unix_pids: HashMap<String, zbus::fdo::Result<u32>>,
+        proc_root: &Path,
+        stall: Option<StalledReply>,
+        exercise: impl AsyncFnOnce(AtspiClient, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>) -> T,
+    ) -> T {
+        let unix_pid_requests = Arc::new(Mutex::new(Vec::new()));
+        let creds_requests = Arc::new(Mutex::new(Vec::new()));
+        let bus = CredentialsBus {
+            creds: Arc::new(Mutex::new(creds)),
+            unix_pids: Arc::new(Mutex::new(unix_pids)),
+            unix_pid_requests: Arc::clone(&unix_pid_requests),
+            creds_requests: Arc::clone(&creds_requests),
+            stall,
+        };
+        with_peer(
+            |server| {
+                let node = |name, role, children: &'static [(&str, &str)]| TreeNode {
+                    name,
+                    role,
+                    children,
+                    has_text: false,
+                    parent: None,
+                };
+                server
+                    .serve_at(FIXTURE_DBUS_ROOT, bus)?
+                    .serve_at(
+                        FIXTURE_REGISTRY_ROOT,
+                        node("Registry", "desktop", &[(":1.42", "/app")]),
+                    )?
+                    .serve_at(
+                        "/app",
+                        node(
+                            "App",
+                            "application",
+                            &[(":1.42", "/app/window"), (":1.43", "/other/window")],
+                        ),
+                    )?
+                    .serve_at("/app/window", node("Main", "frame", &[]))?
+                    .serve_at("/other/window", node("Foreign", "frame", &[]))
+            },
+            async |connection| {
+                let client = AtspiClient::from_connection(connection, STALLED_REQUEST_TIMEOUT)
+                    .with_proc_root(proc_root);
+                exercise(client, creds_requests, unix_pid_requests).await
+            },
+        )
+        .await
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn process_fd_binding_rejects_inherited_fd_delayed_hangup_and_pid_reuse() {
+        let fixture = ProcFixture::new(&[]);
+        let exe_path = fixture.0.join("stub");
+        let mut owner = spawn_idle_binary(&exe_path);
+        let owner_pid = owner.0.id();
+        let owner_pid_u64 = u64::from(owner_pid);
+        let pid_dir = fixture.0.join(owner_pid.to_string());
+        std::fs::create_dir_all(&pid_dir).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/bwrap", pid_dir.join("exe")).unwrap();
+        std::fs::write(pid_dir.join("cmdline"), b"bwrap\0--\0/app/bin/editor\0").unwrap();
+        let owner_pidfd = Arc::new(
+            rustix::process::pidfd_open(
+                rustix::process::Pid::from_raw(i32::try_from(owner_pid).unwrap()).unwrap(),
+                rustix::process::PidfdFlags::empty(),
+            )
+            .unwrap(),
+        );
+        // Simulate a sibling holding an inherited bus socket endpoint after the owner exits.
+        let (sock_a, _sock_b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let _inherited = sock_a.try_clone().unwrap();
+        drop(sock_a);
+
+        // Live `ProcessFD` binds the owner and never falls back to `GetConnectionUnixProcessID`.
+        let creds = HashMap::from([(
+            ":1.42".to_owned(),
+            CredsReply::Map {
+                pid: Some(CredsPid::U32(owner_pid)),
+                fd: Some(Arc::clone(&owner_pidfd)),
+                bad_fd: false,
+                extra_user_id: false,
+            },
+        )]);
+        let unix_pids = HashMap::from([(":1.42".to_owned(), Ok(owner_pid))]);
+        with_credentials_bus(
+            creds.clone(),
+            unix_pids.clone(),
+            &fixture.0,
+            None,
+            async |client, _creds_req, unix_req| {
+                let roots = client.list_roots(None).await.unwrap();
+                assert_eq!(roots.len(), 2);
+                // Own window gets sandbox aliases, stays unidentified because exe is `bwrap`.
+                assert_eq!(roots[0].executable, None);
+                assert_eq!(roots[0].sandbox_aliases, ["bwrap", "editor"]);
+                // Foreign window inherits neither executable nor sandbox aliases.
+                assert_eq!(roots[1].executable, None);
+                assert!(roots[1].sandbox_aliases.is_empty());
+                assert!(unix_req.lock().unwrap().is_empty());
+                // Scope filter skips `/proc` and `GetConnectionUnixProcessID` for unrelated PID.
+                assert!(client
+                    .list_roots(Some(&[owner_pid_u64 + 1]))
+                    .await
+                    .unwrap()
+                    .is_empty());
+                assert!(unix_req.lock().unwrap().is_empty());
+            },
+        )
+        .await;
+
+        // Owner exits and is reaped while the inherited socket keeps the connection open and the
+        // bus still reports the old PID (delayed hangup), with the PID reused by another binary.
+        let _ = owner.0.kill();
+        let _ = owner.0.wait();
+        std::fs::remove_file(pid_dir.join("exe")).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/reused-pid", pid_dir.join("exe")).unwrap();
+        with_credentials_bus(
+            creds.clone(),
+            unix_pids.clone(),
+            &fixture.0,
+            None,
+            async |client, _creds_req, unix_req| {
+                let roots = client.list_roots(None).await.unwrap();
+                assert_eq!(roots[0].executable, None);
+                assert!(roots[0].sandbox_aliases.is_empty());
+                assert!(unix_req.lock().unwrap().is_empty());
+                let live = client
+                    .exact_root(&AccessibleRef {
+                        destination: ":1.42".into(),
+                        path: "/app/window".into(),
+                    })
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(live.executable, None);
+                assert!(live.sandbox_aliases.is_empty());
+                assert!(unix_req.lock().unwrap().is_empty());
+            },
+        )
+        .await;
+
+        // Non-pidfd FD (UnixStream) fails identity verification with no fallback.
+        let non_pidfd = Arc::new(OwnedFd::from(_inherited));
+        let bad_fd_creds = HashMap::from([(
+            ":1.42".to_owned(),
+            CredsReply::Map {
+                pid: Some(CredsPid::U32(owner_pid)),
+                fd: Some(non_pidfd),
+                bad_fd: false,
+                extra_user_id: false,
+            },
+        )]);
+        with_credentials_bus(
+            bad_fd_creds,
+            unix_pids.clone(),
+            &fixture.0,
+            None,
+            async |client, _creds_req, unix_req| {
+                let roots = client.list_roots(None).await.unwrap();
+                assert_eq!(roots[0].executable, None);
+                assert!(roots[0].sandbox_aliases.is_empty());
+                assert!(unix_req.lock().unwrap().is_empty());
+            },
+        )
+        .await;
+
+        // Wrong live pidfd (belongs to another live process) fails with no fallback.
+        let other = spawn_idle_binary(&fixture.0.join("other-stub"));
+        let other_pid = other.0.id();
+        let other_pidfd = Arc::new(
+            rustix::process::pidfd_open(
+                rustix::process::Pid::from_raw(i32::try_from(other_pid).unwrap()).unwrap(),
+                rustix::process::PidfdFlags::empty(),
+            )
+            .unwrap(),
+        );
+        let wrong_pidfd_creds = HashMap::from([(
+            ":1.42".to_owned(),
+            CredsReply::Map {
+                pid: Some(CredsPid::U32(owner_pid)),
+                fd: Some(Arc::clone(&other_pidfd)),
+                bad_fd: false,
+                extra_user_id: false,
+            },
+        )]);
+        with_credentials_bus(
+            wrong_pidfd_creds,
+            unix_pids.clone(),
+            &fixture.0,
+            None,
+            async |client, _creds_req, unix_req| {
+                let roots = client.list_roots(None).await.unwrap();
+                assert_eq!(roots[0].executable, None);
+                assert!(roots[0].sandbox_aliases.is_empty());
+                assert!(unix_req.lock().unwrap().is_empty());
+            },
+        )
+        .await;
+
+        // ProcessFD present without ProcessID still binds against `GetConnectionUnixProcessID`.
+        let other_dir = fixture.0.join(other_pid.to_string());
+        std::fs::create_dir_all(&other_dir).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/fixture-editor", other_dir.join("exe")).unwrap();
+        let fd_only_creds = HashMap::from([(
+            ":1.42".to_owned(),
+            CredsReply::Map {
+                pid: None,
+                fd: Some(Arc::clone(&other_pidfd)),
+                bad_fd: false,
+                extra_user_id: false,
+            },
+        )]);
+        with_credentials_bus(
+            fd_only_creds,
+            HashMap::from([(":1.42".to_owned(), Ok(other_pid))]),
+            &fixture.0,
+            None,
+            async |client, _creds_req, unix_req| {
+                let roots = client.list_roots(None).await.unwrap();
+                assert_eq!(executable_name(&roots[0]), Some("fixture-editor"));
+                assert_eq!(unix_req.lock().unwrap().len(), 1);
+            },
+        )
+        .await;
+
+        // Mid-read exit + reap (between pre-read and post-read `verify_pidfd`) discards identity.
+        let mut mid = spawn_idle_binary(&fixture.0.join("mid-stub"));
+        let mid_pid = mid.0.id();
+        let mid_pidfd = Arc::new(
+            rustix::process::pidfd_open(
+                rustix::process::Pid::from_raw(i32::try_from(mid_pid).unwrap()).unwrap(),
+                rustix::process::PidfdFlags::empty(),
+            )
+            .unwrap(),
+        );
+        let mid_creds = HashMap::from([(
+            ":1.42".to_owned(),
+            CredsReply::Map {
+                pid: Some(CredsPid::U32(mid_pid)),
+                fd: Some(mid_pidfd),
+                bad_fd: false,
+                extra_user_id: false,
+            },
+        )]);
+        with_credentials_bus(
+            mid_creds,
+            HashMap::from([(":1.42".to_owned(), Ok(mid_pid))]),
+            &fixture.0,
+            None,
+            async |client, _creds_req, unix_req| {
+                let app = AccessibleRef {
+                    destination: ":1.42".into(),
+                    path: "/app".into(),
+                };
+                let (pid, attr) = client
+                    .bus_owner_with(&app, None, |_proc, _pid| {
+                        let _ = mid.0.kill();
+                        let _ = mid.0.wait();
+                        ProcessAttribution {
+                            executable: Some(Executable {
+                                name: "reused-pid".into(),
+                                link_name: "reused-pid".into(),
+                                script_aliases: Vec::new(),
+                            }),
+                            sandbox_aliases: vec!["bwrap".into()],
+                        }
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(pid, u64::from(mid_pid));
+                assert_eq!(attr.unwrap(), ProcessAttribution::unidentified());
+                assert!(unix_req.lock().unwrap().is_empty());
+            },
+        )
+        .await;
+
+        // Real `/proc` unreaped zombie yields empty attribution (`exe` is `ENOENT`), and
+        // `verify_pidfd` refuses once reaped.
+        let mut zombie = spawn_idle_binary(&fixture.0.join("zombie-stub"));
+        let z_pid = zombie.0.id();
+        let z_pidfd = rustix::process::pidfd_open(
+            rustix::process::Pid::from_raw(i32::try_from(z_pid).unwrap()).unwrap(),
+            rustix::process::PidfdFlags::empty(),
+        )
+        .unwrap();
+        let _ = zombie.0.kill();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while std::fs::read_link(Path::new("/proc").join(z_pid.to_string()).join("exe")).is_ok() {
+            assert!(Instant::now() < deadline, "zombie exe remained readable");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            process_attribution(Path::new("/proc"), u64::from(z_pid)),
+            ProcessAttribution::unidentified()
+        );
+        let _ = zombie.0.wait();
+        assert!(!verify_pidfd(&z_pidfd, u64::from(z_pid)).unwrap());
+    }
+
+    #[tokio::test]
+    async fn credentials_unavailable_falls_back_but_lookup_failures_and_malformed_do_not() {
+        let fixture = ProcFixture::new(&[(25361, "/usr/bin/fixture-editor")]);
+        let unix_pids = HashMap::from([(":1.42".to_owned(), Ok(25361))]);
+
+        // Unavailable facilities fall back to `GetConnectionUnixProcessID`.
+        for (reply, expected_unix_calls) in [
+            (CredsReply::UnknownMethod, 2),
+            (CredsReply::NotSupported, 2),
+            (
+                CredsReply::Map {
+                    pid: Some(CredsPid::U32(25361)),
+                    fd: None,
+                    bad_fd: false,
+                    extra_user_id: false,
+                },
+                1,
+            ),
+            (
+                CredsReply::Map {
+                    pid: None,
+                    fd: None,
+                    bad_fd: false,
+                    extra_user_id: true,
+                },
+                2,
+            ),
+        ] {
+            let creds = HashMap::from([(":1.42".to_owned(), reply)]);
+            with_credentials_bus(
+                creds,
+                unix_pids.clone(),
+                &fixture.0,
+                None,
+                async |client, _creds_req, unix_req| {
+                    let roots = client.list_roots(None).await.unwrap();
+                    assert_eq!(executable_name(&roots[0]), Some("fixture-editor"));
+                    assert_eq!(unix_req.lock().unwrap().len(), expected_unix_calls);
+                },
+            )
+            .await;
+        }
+
+        // Lookup failures and malformed credentials fail closed with NO fallback.
+        for reply in [
+            CredsReply::Failed,
+            CredsReply::Map {
+                pid: Some(CredsPid::U32(0)),
+                fd: None,
+                bad_fd: false,
+                extra_user_id: false,
+            },
+            CredsReply::Map {
+                pid: Some(CredsPid::Str("bad")),
+                fd: None,
+                bad_fd: false,
+                extra_user_id: false,
+            },
+            CredsReply::Map {
+                pid: Some(CredsPid::U32(25361)),
+                fd: None,
+                bad_fd: true,
+                extra_user_id: false,
+            },
+        ] {
+            let creds = HashMap::from([(":1.42".to_owned(), reply)]);
+            with_credentials_bus(
+                creds,
+                unix_pids.clone(),
+                &fixture.0,
+                None,
+                async |client, _creds_req, unix_req| {
+                    let roots = client.list_roots(None).await.unwrap();
+                    assert_eq!(roots[0].executable, None);
+                    assert!(roots[0].sandbox_aliases.is_empty());
+                    assert_eq!(
+                        client.list_roots(Some(&[25361])).await.unwrap_err().code,
+                        ErrorCode::InternalError
+                    );
+                    assert_eq!(
+                        client
+                            .exact_root(&AccessibleRef {
+                                destination: ":1.42".into(),
+                                path: "/app/window".into(),
+                            })
+                            .await
+                            .unwrap_err()
+                            .code,
+                        ErrorCode::InternalError
+                    );
+                    assert!(unix_req.lock().unwrap().is_empty());
+                },
+            )
+            .await;
+        }
+
+        // `NameHasNoOwner` on `GetConnectionCredentials` treats the connection as gone.
+        with_credentials_bus(
+            HashMap::from([(":1.42".to_owned(), CredsReply::Gone)]),
+            unix_pids.clone(),
+            &fixture.0,
+            None,
+            async |client, _creds_req, unix_req| {
+                assert!(client.list_roots(Some(&[25361])).await.unwrap().is_empty());
+                assert_eq!(
+                    client
+                        .exact_root(&AccessibleRef {
+                            destination: ":1.42".into(),
+                            path: "/app/window".into(),
+                        })
+                        .await
+                        .unwrap_err()
+                        .code,
+                    ErrorCode::InternalError
+                );
+                assert!(unix_req.lock().unwrap().is_empty());
+            },
+        )
+        .await;
+
+        // Stalled `GetConnectionCredentials` times out without falling back.
+        let (stall, mut requests) = StalledReply::new();
+        with_credentials_bus(
+            HashMap::from([(":1.42".to_owned(), CredsReply::Stalled)]),
+            unix_pids,
+            &fixture.0,
+            Some(stall),
+            async |client, _creds_req, unix_req| {
+                let (result, received) =
+                    tokio::join!(client.list_roots(Some(&[25361])), requests.recv());
+                assert_eq!(received, Some(()));
+                assert_eq!(result.unwrap_err().code, ErrorCode::Timeout);
+                assert!(unix_req.lock().unwrap().is_empty());
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pid_namespace_mismatch_and_lookup_failure_refuse_identity() {
+        let fixture = ProcFixture::new(&[(25361, "/usr/bin/fixture-editor")]);
+        let creds = HashMap::new();
+        let target = AccessibleRef {
+            destination: ":1.42".into(),
+            path: "/app/window".into(),
+        };
+
+        // Matching helper PID verifies once and caches across calls.
+        with_credentials_bus(
+            creds.clone(),
+            HashMap::from([
+                (":1.99".to_owned(), Ok(1234)),
+                (":1.42".to_owned(), Ok(25361)),
+            ]),
+            &fixture.0,
+            None,
+            async |client, _creds_req, unix_req| {
+                let client = client.with_self_bus_identity(":1.99", 1234);
+                let roots = client.list_roots(None).await.unwrap();
+                assert_eq!(executable_name(&roots[0]), Some("fixture-editor"));
+                let _ = client.exact_root(&target).await.unwrap().unwrap();
+                let self_calls = unix_req
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|name| name.as_str() == ":1.99")
+                    .count();
+                assert_eq!(self_calls, 1);
+            },
+        )
+        .await;
+
+        // Mismatched PID refuses identity, never reads target credentials, and refuses scoped absence.
+        with_credentials_bus(
+            creds.clone(),
+            HashMap::from([(":1.99".to_owned(), Ok(9999))]),
+            &fixture.0,
+            None,
+            async |client, creds_req, _unix_req| {
+                let client = client.with_self_bus_identity(":1.99", 1234);
+                let roots = client.list_roots(None).await.unwrap();
+                assert_eq!(roots[0].pid, 0);
+                assert_eq!(roots[0].executable, None);
+                assert!(roots[0].sandbox_aliases.is_empty());
+                assert!(creds_req.lock().unwrap().is_empty());
+                for wanted in [25361_u64, 99999] {
+                    let error = client.list_roots(Some(&[wanted])).await.unwrap_err();
+                    assert!(error.message.contains("PID namespace mismatch"), "{error}");
+                }
+                let error = client.exact_root(&target).await.unwrap_err();
+                assert!(error.message.contains("PID namespace mismatch"), "{error}");
+                assert!(creds_req.lock().unwrap().is_empty());
+            },
+        )
+        .await;
+
+        // Self-PID lookup failure refuses identity rather than assuming same namespace.
+        with_credentials_bus(
+            creds,
+            HashMap::from([(
+                ":1.99".to_owned(),
+                Err(zbus::fdo::Error::Failed("down".into())),
+            )]),
+            &fixture.0,
+            None,
+            async |client, creds_req, _unix_req| {
+                let client = client.with_self_bus_identity(":1.99", 1234);
+                let roots = client.list_roots(None).await.unwrap();
+                assert_eq!(roots[0].pid, 0);
+                assert_eq!(roots[0].executable, None);
+                assert!(creds_req.lock().unwrap().is_empty());
+                assert_eq!(
+                    client.list_roots(Some(&[25361])).await.unwrap_err().code,
+                    ErrorCode::InternalError
+                );
+                assert_eq!(
+                    client.exact_root(&target).await.unwrap_err().code,
+                    ErrorCode::InternalError
+                );
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn failed_ownership_recheck_discloses_no_sandbox_aliases() {
+        let script = [(Lookup::Pid(25361), None), (Lookup::Failed, None)];
+        with_scripted_owner(&script, async |client| {
+            // Re-run via `bus_owner_with` returning a sandbox attribution against the failing recheck.
+            let app = AccessibleRef {
+                destination: ":1.42".into(),
+                path: "/app".into(),
+            };
+            let (_pid, attr) = client
+                .bus_owner_with(&app, None, |_proc, _pid| ProcessAttribution {
+                    executable: None,
+                    sandbox_aliases: vec!["bwrap".into(), "keepassxc".into()],
+                })
+                .await
+                .unwrap();
+            assert!(attr.is_err());
+        })
+        .await;
+        let changed = [(Lookup::Pid(25361), None), (Lookup::Pid(25362), None)];
+        with_scripted_owner(&changed, async |client| {
+            let app = AccessibleRef {
+                destination: ":1.42".into(),
+                path: "/app".into(),
+            };
+            let (_pid, attr) = client
+                .bus_owner_with(&app, None, |_proc, _pid| ProcessAttribution {
+                    executable: None,
+                    sandbox_aliases: vec!["bwrap".into(), "keepassxc".into()],
+                })
+                .await
+                .unwrap();
+            assert_eq!(attr.unwrap(), ProcessAttribution::unidentified());
+        })
+        .await;
     }
 }
