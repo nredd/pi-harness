@@ -13,7 +13,6 @@
  * because the caller starts the agent directly on `spawned: false` and a
  * rejection would instead lose the mention entirely.
  */
-import { formatSkillsForPrompt, type Skill } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { inChildSessionContext } from "../src/child-context.ts";
 
@@ -296,22 +295,6 @@ describe("cloning the conversation", () => {
 		await runMentionClone(opts());
 
 		expect(session.prompt).toHaveBeenCalledWith(`find the flaky test\n\n${agentMentionReminder("Explore")}`);
-	});
-});
-
-describe("the copied skills list", () => {
-	it("is in name order, though an idle session renders it in load order", async () => {
-		const prompt = (names: string[]) => {
-			const skills = names.map((name) => ({ name, description: name, filePath: `/${name}` }) as Skill);
-			return `Head\n\n<skills>\n${formatSkillsForPrompt(skills).trim()}\n</skills>\n\n<cwd>\n/work\n</cwd>`;
-		};
-		cloneSession();
-
-		await runMentionClone(
-			opts({ ctx: mainCtx({ getSystemPrompt: vi.fn(() => prompt(["tdd-b", "zeta", "tdd", "Mid"])) }) }),
-		);
-
-		expect(loaders[0].options.systemPromptOverride("base")).toBe(prompt(["Mid", "tdd", "tdd-b", "zeta"]));
 	});
 });
 

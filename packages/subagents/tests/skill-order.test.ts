@@ -6,19 +6,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getCurrentSystemPrompt, type TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
-import {
-	type AgentSession,
-	type ExtensionAPI,
-	type ExtensionContext,
-	formatSkillsForPrompt,
-	type Skill,
-} from "@earendil-works/pi-coding-agent";
+import type { AgentSession, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { fauxModelRegistry } from "@nredd/pi-test-lib/faux-models";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, expect, it, vi } from "vitest";
 import { setRememberAgents } from "../src/agent-runner.ts";
 import { registerAgents } from "../src/agent-types.ts";
-import { sortRenderedSkills } from "../src/skill-order.ts";
 import type { AgentConfig } from "../src/types.ts";
 import { bootPi } from "./fixtures/boot-extension.ts";
 import subagentsExtension from "./fixtures/home-extension.ts";
@@ -51,32 +44,6 @@ it("sorts the root's skills by name, in this run's options only", () => {
 	expect(() =>
 		booted.lifecycle.get("before_agent_start")?.({ systemPromptOptions: {} } as never, {} as never),
 	).not.toThrow();
-});
-
-it("sorts only Pi's own list in a rendered prompt, by the names as loaded", () => {
-	const section = (names: string[]) => {
-		const skills = names.map((name) => ({ name, description: name, filePath: `/${name}` }) as Skill);
-		return `\n\n<skills>\n${formatSkillsForPrompt(skills).trim()}\n</skills>\n\n<cwd>\n/work\n</cwd>`;
-	};
-	// Project context that quotes entries, one left open, and a whole list.
-	const quoted =
-		"  <skill>\n    <name>x</name>\n" +
-		"  <skill>\n    <name>z</name>\n  </skill>\n  <skill>\n    <name>a</name>\n  </skill>\n" +
-		"<available_skills>\n";
-	const head = `<project_context>\n${quoted}</project_context>`;
-
-	expect(sortRenderedSkills(head + section(LOAD_ORDER))).toBe(head + section(NAME_ORDER));
-	// Escaped, "a<b" would sort before "a-b".
-	expect(sortRenderedSkills(section(["a<b", "a-b"]))).toBe(section(["a-b", "a<b"]));
-	expect(sortRenderedSkills(head)).toBe(head);
-	// Where Pi has no list, a quoted one that isn't in Pi's whole entry shape stays as it is.
-	const abbreviated = section(["zeta", "alpha"]).replace(
-		"</skill>\n</available_skills>",
-		"</skill>\n  ...\n</available_skills>",
-	);
-	expect(sortRenderedSkills(abbreviated)).toBe(abbreviated);
-	const noIntro = section(["zeta", "alpha"]).replace("The following skills", "These skills");
-	expect(sortRenderedSkills(noIntro)).toBe(noIntro);
 });
 
 it("sends a child that loads no extensions its skills by name, the same on every turn", async ({ onTestFinished }) => {
@@ -136,8 +103,4 @@ it("sends a child that loads no extensions its skills by name, the same on every
 
 	const listed = prompts.map((prompt) => [...prompt.matchAll(/<name>(.*)<\/name>/g)].map((match) => match[1]));
 	expect(listed).toEqual([NAME_ORDER, NAME_ORDER]);
-	// Idle, Pi renders the list in load order again. That is the text the mention clone copies.
-	const idle = session?.systemPrompt ?? "";
-	expect(idle).not.toBe(prompts[1]);
-	expect(sortRenderedSkills(idle)).toBe(prompts[1]);
 });
