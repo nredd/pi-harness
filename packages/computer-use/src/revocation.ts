@@ -268,9 +268,12 @@ export function lookHasProtection(look: LookResponse | undefined): boolean {
  */
 export function browserSnapshotHasProtection(snapshot: CdpPageSnapshot | undefined): boolean {
 	if (!snapshot || !Array.isArray(snapshot.targets) || !snapshot.outline?.root) return true;
+	if (snapshot.protected !== undefined && typeof snapshot.protected !== "boolean") return true;
 	if (snapshot.protected === true) return true;
-	if (snapshot.targets.some((target) => !target || typeof target !== "object" || target.isPassword === true))
-		return true;
+	for (let index = 0; index < snapshot.targets.length; index += 1) {
+		const target = snapshot.targets[index];
+		if (!target || typeof target !== "object" || target.isPassword === true) return true;
+	}
 	try {
 		return restoreOutline(snapshot.outline).nodes.some(isProtectedNode);
 	} catch {

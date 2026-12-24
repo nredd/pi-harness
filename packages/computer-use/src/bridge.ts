@@ -141,6 +141,7 @@ import {
 import { scoreWindow, shouldPreferForegroundModalWindow } from "./root-selection.ts";
 import { ResourceScheduler } from "./runtime.ts";
 import {
+	type BrowserCommit,
 	type CurrentCapture,
 	type CurrentTarget,
 	type DeliveryContext,
@@ -1940,15 +1941,17 @@ function appendDeliveryProvenance(delivery: DeliveryContext, provenance: Deliver
 	}
 }
 
-function stageBrowserCommit(
-	delivery: DeliveryContext,
-	snapshot: CdpPageSnapshot,
-	resourceKey: string,
-	epoch: number,
-	provenance: DeliveryProvenance,
-): void {
-	delivery.provenances = [provenance];
-	delivery.browserCommit = { resourceKey, epoch, provenance, snapshot };
+function stageBrowserCommit(delivery: DeliveryContext, commit: BrowserCommit): void {
+	delivery.provenances = [commit.provenance];
+	delivery.browserCommit = commit;
+}
+
+function deliveryProvenanceEntries(delivery: DeliveryContext): Array<DeliveryProvenance | undefined> {
+	return [
+		...delivery.provenances,
+		...(delivery.desktopCommit ? [delivery.desktopCommit.provenance] : []),
+		...(delivery.browserCommit ? [delivery.browserCommit.provenance] : []),
+	];
 }
 
 function bindBrowserTargetProvenance(resourceKey: string): DeliveryProvenance {
@@ -2013,7 +2016,7 @@ function browserObservationResult(
 	const applied = recorded ?? revocation.recordBrowserSnapshot(resourceKey, browser);
 	const provenance = revocation.browserProvenance(resourceKey, browser.snapshotId, applied.generation);
 	const delivery = savedStates.operations.getStore()?.delivery;
-	if (delivery) stageBrowserCommit(delivery, browser, resourceKey, epoch, provenance);
+	if (delivery) stageBrowserCommit(delivery, { resourceKey, epoch, provenance, snapshot: browser });
 	// Never diff a fresh protected snapshot against a base state its protection just revoked.
 	const effectiveBase = applied.revoked ? undefined : base;
 	const currentOutline = restoreOutline(browser.outline);
@@ -2391,7 +2394,12 @@ async function performWaitFor(params: WaitForParams, signal?: AbortSignal): Prom
 			timedOut?: boolean,
 		): AgentToolResult<WaitForDetails> => {
 			const provenance = revocation.browserProvenance(resourceKey, lastSnapshot.snapshotId, recorded.generation);
-			stageBrowserCommit(state.delivery!, lastSnapshot, resourceKey, lastEpoch, provenance);
+			stageBrowserCommit(state.delivery!, {
+				resourceKey,
+				epoch: lastEpoch,
+				provenance,
+				snapshot: lastSnapshot,
+			});
 			const successorOutline = restoreOutline(lastSnapshot.outline);
 			const transition = changesBetween(restoreOutline(baseSnapshot.outline), successorOutline);
 			const useDiff = !transition.useFullView;
@@ -4604,11 +4612,7 @@ function assertKnownRootNotBlocked(tool: string, params: PolicyPreflightParams, 
 function finalizeDelivery<T>(tool: string, result: AgentToolResult<T>, delivery: DeliveryContext): AgentToolResult<T> {
 	const commit = delivery.desktopCommit;
 	const browserCommit = delivery.browserCommit;
-	const outputProvenance = revocation.assertAllAllowed([
-		...delivery.provenances,
-		...(commit ? [commit.provenance] : []),
-		...(browserCommit ? [browserCommit.provenance] : []),
-	]);
+	const outputProvenance = revocation.assertAllAllowed(deliveryProvenanceEntries(delivery));
 	if (commit) {
 		if (commit.expectedLookId !== undefined) {
 			const stale = expandGraftStaleReason(
@@ -4639,11 +4643,7 @@ function finalizeDelivery<T>(tool: string, result: AgentToolResult<T>, delivery:
 function finalizeError(tool: string, error: unknown, delivery: DeliveryContext): Error {
 	if (error instanceof StateRevokedError) return error;
 	if (error instanceof ComputerUseError && error.code === "protected_graft_refused") return error;
-	const entries = [
-		...delivery.provenances,
-		...(delivery.desktopCommit ? [delivery.desktopCommit.provenance] : []),
-		...(delivery.browserCommit ? [delivery.browserCommit.provenance] : []),
-	];
+	const entries = deliveryProvenanceEntries(delivery);
 	if (entries.length > 0) {
 		const outputProvenance = revocation.allAllowed(entries) ? deriveOutputProvenance(entries) : undefined;
 		if (!outputProvenance) return new StateRevokedError();

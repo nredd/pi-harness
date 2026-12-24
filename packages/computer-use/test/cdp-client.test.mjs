@@ -1326,7 +1326,7 @@ describe("snapshots", () => {
 		}
 		assert(axSnapshot.targets.every((target) => target.isPassword === true && target.name === "[protected]"));
 
-		// Missing, array, non-document, and failing DOM roots all fail closed and drop unverified AX nodes.
+		// Missing, array, non-document, truncated, and failing DOM roots all fail closed and drop unverified AX nodes.
 		fake.handle("Runtime.evaluate", () => ({ result: { value: "Unverified body" } }));
 		fake.handle("Accessibility.getFullAXTree", () => ({
 			nodes: [
@@ -1338,6 +1338,11 @@ describe("snapshots", () => {
 			() => ({}),
 			() => ({ root: [] }),
 			() => ({ root: { nodeType: 1, localName: "div" } }),
+			() => ({ root: { nodeType: 9 } }),
+			() => ({ root: { nodeType: 9, children: "bad" } }),
+			() => ({ root: { nodeType: 9, childNodeCount: -1, children: [] } }),
+			() => ({ root: { nodeType: 9, childNodeCount: 2, children: [{ nodeType: 1, localName: "div", children: [] }] } }),
+			() => ({ root: { nodeType: 9, children: [{ nodeType: 1, localName: "div", shadowRoots: "bad" }] } }),
 			() => cdpError("DOM unavailable"),
 		]) {
 			fake.handle("DOM.getDocument", domReply);
@@ -1346,6 +1351,55 @@ describe("snapshots", () => {
 			assert.equal(badDom?.text, "[protected]");
 			assert.deepEqual(badDom?.targets, []);
 			assert.equal(JSON.stringify(badDom?.outline).includes("dom-fail-secret"), false);
+		}
+
+		// Orphan-parent descendant of a sensitive AX node and an unreferenced cyclic sensitive AX node both fail closed.
+		script(fake, "Visible body with secret", [
+			ax("1", "RootWebArea", "Page", { childIds: ["2"] }),
+			ax("2", "combobox", "Expiry", {
+				parentId: "1",
+				backendDOMNodeId: 23,
+				isPassword: true,
+				childIds: ["3"],
+			}),
+			ax("3", "MenuListOption", "12-orphan-secret", {
+				value: { value: "12" },
+				backendDOMNodeId: 24,
+				childIds: ["2", "999"],
+			}),
+		]);
+		const orphanSnap = await cdpSnapshotForContext("browser:fake");
+		assert.equal(orphanSnap?.protected, true);
+		assert.equal(orphanSnap?.text, "[protected]");
+		assert.equal(JSON.stringify(orphanSnap?.outline).includes("12-orphan-secret"), false);
+
+		script(fake, "Cyclic secret body", [
+			ax("1", "RootWebArea", "Page", { childIds: [] }),
+			ax("2", "textbox", "Hidden pwd", { parentId: "1", isPassword: true, value: { value: "cyc-secret" } }),
+		]);
+		const cyclicSnap = await cdpSnapshotForContext("browser:fake");
+		assert.equal(cyclicSnap?.protected, true);
+		assert.equal(cyclicSnap?.text, "[protected]");
+		assert.equal(JSON.stringify(cyclicSnap?.outline).includes("cyc-secret"), false);
+
+		// Non-positive sensitive DOM backendNodeId (0 or -1) is treated as unmapped and drops unverified AX nodes.
+		for (const badId of [0, -1, 1.5]) {
+			script(
+				fake,
+				"Body",
+				[
+					ax("1", "RootWebArea", "Page", { childIds: ["2"] }),
+					ax("2", "textbox", "Card", { parentId: "1", backendDOMNodeId: badId, value: { value: "unmapped-secret" } }),
+				],
+				{
+					nodeType: 9,
+					children: [{ nodeType: 1, localName: "input", backendNodeId: badId, attributes: ["type", "password"] }],
+				},
+			);
+			const unmappedBad = await cdpSnapshotForContext("browser:fake");
+			assert.equal(unmappedBad?.protected, true);
+			assert.deepEqual(unmappedBad?.targets, []);
+			assert.equal(JSON.stringify(unmappedBad?.outline).includes("unmapped-secret"), false);
 		}
 	});
 
@@ -1379,7 +1433,7 @@ describe("snapshots", () => {
 						attributes: ["type", "text", "autocomplete", "username"],
 					},
 					{ nodeType: 1, localName: "input", backendNodeId: 13, attributes: ["type", 123] },
-					{ nodeType: 1, localName: "input", backendNodeId: 14 },
+					{ nodeType: 1, localName: "input", backendNodeId: 14, childNodeCount: 0 },
 					{ nodeType: 1, localName: "textarea", backendNodeId: 11, attributes: ["autocomplete", "off"] },
 					{ nodeType: 1, localName: "div", attributes: ["type", "password"] },
 					{ nodeType: 1 },

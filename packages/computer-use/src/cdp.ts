@@ -178,11 +178,11 @@ export class CdpTab {
 				Array.isArray(result.root) ||
 				(result.root as { nodeType?: unknown }).nodeType !== 9
 			) {
-				return { backendNodeIds: new Set(), hasSensitiveInput: false, unmappedSensitiveInput: false, complete: false };
+				return incompleteDomScan();
 			}
 			return collectSensitiveDomInputs(result.root);
 		} catch {
-			return { backendNodeIds: new Set(), hasSensitiveInput: false, unmappedSensitiveInput: false, complete: false };
+			return incompleteDomScan();
 		}
 	}
 
@@ -698,20 +698,42 @@ function isSensitiveDomElement(node: Record<string, unknown>): boolean {
 	return hasSensitiveAutocomplete(attrs.get("autocomplete") ?? "");
 }
 
-function finiteInt(value: unknown): number | undefined {
-	return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : undefined;
+function incompleteDomScan(): SensitiveDomScan {
+	return { backendNodeIds: new Set(), hasSensitiveInput: false, unmappedSensitiveInput: false, complete: false };
+}
+
+function positiveSafeInt(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function truncatedDomChildren(node: Record<string, unknown>): boolean {
+	if (node.children !== undefined && !Array.isArray(node.children)) return true;
+	if (node.shadowRoots !== undefined && !Array.isArray(node.shadowRoots)) return true;
+	if (node.childNodeCount !== undefined) {
+		if (
+			typeof node.childNodeCount !== "number" ||
+			!Number.isSafeInteger(node.childNodeCount) ||
+			node.childNodeCount < 0
+		)
+			return true;
+		if (node.childNodeCount > 0 && (!Array.isArray(node.children) || node.children.length < node.childNodeCount))
+			return true;
+	}
+	return node.nodeType === 9 && !Array.isArray(node.children) && node.childNodeCount !== 0;
 }
 
 function collectSensitiveDomInputs(root: object): SensitiveDomScan {
 	const backendNodeIds = new Set<number>();
 	let hasSensitiveInput = false;
 	let unmappedSensitiveInput = false;
+	let complete = true;
 	const visit = (raw: unknown): void => {
 		if (!raw || typeof raw !== "object") return;
 		const node = raw as Record<string, unknown>;
+		if (truncatedDomChildren(node)) complete = false;
 		if (isSensitiveDomElement(node)) {
 			hasSensitiveInput = true;
-			const backendNodeId = finiteInt(node.backendNodeId);
+			const backendNodeId = positiveSafeInt(node.backendNodeId);
 			if (backendNodeId !== undefined) backendNodeIds.add(backendNodeId);
 			else unmappedSensitiveInput = true;
 		}
@@ -720,14 +742,14 @@ function collectSensitiveDomInputs(root: object): SensitiveDomScan {
 		if (node.contentDocument && typeof node.contentDocument === "object") visit(node.contentDocument);
 	};
 	visit(root);
-	return { backendNodeIds, hasSensitiveInput, unmappedSensitiveInput, complete: true };
+	return { backendNodeIds, hasSensitiveInput, unmappedSensitiveInput, complete };
 }
 
 function axNodeIsSensitive(raw: unknown, sensitiveBackendNodeIds: Set<number>): boolean {
 	if (!raw || typeof raw !== "object") return false;
 	const node = raw as Record<string, unknown>;
 	if (node.isPassword === true) return true;
-	const backendNodeId = finiteInt(node.backendDOMNodeId);
+	const backendNodeId = positiveSafeInt(node.backendDOMNodeId);
 	if (backendNodeId !== undefined && sensitiveBackendNodeIds.has(backendNodeId)) return true;
 	if (SENSITIVE_AX_ROLES.has(axString(node.role).toLowerCase())) return true;
 	if (axString(node.subrole).toLowerCase() === "axsecuretextfield") return true;
@@ -764,6 +786,27 @@ function cdpSnapshotOutline(
 		const nodeId = String(raw?.nodeId ?? "");
 		if (nodeId) records.set(nodeId, raw);
 	}
+	// Propagate sensitivity through all `childIds` edges before building so orphan-parent, shared,
+	// or cyclic descendants of any sensitive node are redacted in every copy.
+	const sensitiveNodeIds = new Set<string>();
+	const queue: string[] = [];
+	for (const [nodeId, raw] of records) {
+		if (axNodeIsSensitive(raw, sensitiveBackendNodeIds)) {
+			sensitiveNodeIds.add(nodeId);
+			queue.push(nodeId);
+		}
+	}
+	for (let index = 0; index < queue.length; index += 1) {
+		const raw = records.get(queue[index]);
+		if (!Array.isArray(raw?.childIds)) continue;
+		for (const rawChildId of raw.childIds) {
+			const childId = String(rawChildId);
+			if (!sensitiveNodeIds.has(childId) && records.has(childId)) {
+				sensitiveNodeIds.add(childId);
+				queue.push(childId);
+			}
+		}
+	}
 	const targets: CdpSnapshotTarget[] = [];
 	const build = (raw: any, seen: Set<string>, ancestorSensitive = false): any => {
 		const nodeId = String(raw?.nodeId ?? randomUUID());
@@ -773,13 +816,14 @@ function cdpSnapshotOutline(
 		const subrole = axString(raw?.subrole);
 		const name = axString(raw?.name);
 		const description = axString(raw?.description);
-		const sensitive = ancestorSensitive || axNodeIsSensitive(raw, sensitiveBackendNodeIds);
+		const sensitive =
+			ancestorSensitive || sensitiveNodeIds.has(nodeId) || axNodeIsSensitive(raw, sensitiveBackendNodeIds);
 		const nodeProtected = sensitive || isProtectedNode({ role, subrole, title: name, description });
 		const effectiveName = nodeProtected ? PROTECTED_LABEL : name;
 		const effectiveDescription = nodeProtected ? "" : description;
 		const effectiveValue = nodeProtected ? "" : axString(raw?.value);
 		const actions = browserActionsForAxRole(role);
-		const backendNodeId = finiteInt(raw?.backendDOMNodeId);
+		const backendNodeId = Number.isFinite(raw?.backendDOMNodeId) ? Math.trunc(raw.backendDOMNodeId) : undefined;
 		const wireRef = `cdp:${nodeId}`;
 		if (actions.length > 0 && effectiveName && (!actions.includes("click") || backendNodeId)) {
 			targets.push({
@@ -860,7 +904,12 @@ function cdpSnapshotOutline(
 	const modelRefByWire = parsed.wireRefToRef;
 	// Every target's node was built into `rawOutline`, and `buildOutline` maps every node with a wire ref.
 	for (const target of targets) target.ref = modelRefByWire.get(target.ref)!;
-	return { targets, outline: serializeOutline(parsed), hasProtectedNode: parsed.nodes.some(isProtectedNode) };
+	return {
+		targets,
+		outline: serializeOutline(parsed),
+		hasProtectedNode:
+			parsed.nodes.some(isProtectedNode) || nodes.some((node) => axNodeIsSensitive(node, sensitiveBackendNodeIds)),
+	};
 }
 
 function browserActionsForAxRole(role: string): string[] {
