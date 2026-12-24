@@ -1074,6 +1074,7 @@ describe("snapshots", () => {
 		const snapshot = await cdpSnapshotForContext("browser:fake");
 		assert(snapshot);
 		assert.deepEqual(snapshot.targets.map((target) => target.name).sort(), ["Anonymous", "First", "Loop", "Orphan"]);
+		assert.equal(snapshot.protected, true, "non-object AX entry fails closed as protected");
 		assert.match(JSON.stringify(snapshot.outline), /Browser page/, "several roots are wrapped in a synthetic document");
 	});
 
@@ -1344,6 +1345,7 @@ describe("snapshots", () => {
 			() => ({ root: { nodeType: 9, children: [{ nodeType: 1, localName: "div", shadowRoots: "bad" }] } }),
 			() => ({ root: { nodeType: 9, children: [{ nodeType: 1, localName: "div", attributes: "bad" }] } }),
 			() => ({ root: { nodeType: 9, children: [{ nodeType: 1, localName: "iframe" }] } }),
+			() => ({ root: { nodeType: 9, children: [{ nodeType: 1, localName: "frame" }] } }),
 			() => ({
 				root: { nodeType: 9, children: [{ nodeType: 1, localName: "iframe", contentDocument: { nodeType: 1 } }] },
 			}),
@@ -1380,12 +1382,33 @@ describe("snapshots", () => {
 		assert.equal(templateSnap?.outlineIncomplete, undefined);
 		assert.equal(templateSnap?.text, "[protected]");
 
-		script(fake, "Bad props body", [
-			ax("1", "RootWebArea", "Clean", { properties: "bad" }),
-		]);
+		script(fake, "Bad props body", [ax("1", "RootWebArea", "Clean", { properties: "bad" })]);
 		const badPropsSnap = await cdpSnapshotForContext("browser:fake");
 		assert.equal(badPropsSnap?.protected, true);
 		assert.equal(badPropsSnap?.text, "[protected]");
+
+		script(fake, "Bad prop item body", [ax("1", "RootWebArea", "Clean", { properties: [null] })]);
+		const badPropItemSnap = await cdpSnapshotForContext("browser:fake");
+		assert.equal(badPropItemSnap?.protected, true);
+		assert.equal(badPropItemSnap?.text, "[protected]");
+
+		// Duplicate nodeIds and id-less orphan entries are inspected on `nodes`, not overwritten `records`.
+		script(fake, "Duplicate id body", [
+			ax("1", "RootWebArea", "Clean", { childIds: ["2"] }),
+			ax("2", "unknown", "Hidden"),
+			ax("2", "button", "Decoy"),
+		]);
+		const dupSnap = await cdpSnapshotForContext("browser:fake");
+		assert.equal(dupSnap?.protected, true);
+		assert.equal(dupSnap?.text, "[protected]");
+
+		script(fake, "Id-less orphan body", [
+			ax("1", "RootWebArea", "Clean", { childIds: [] }),
+			{ parentId: "1", role: { value: "unknown" }, name: { value: "Orphan" } },
+		]);
+		const idlessOrphanSnap = await cdpSnapshotForContext("browser:fake");
+		assert.equal(idlessOrphanSnap?.protected, true);
+		assert.equal(idlessOrphanSnap?.text, "[protected]");
 
 		// Rootless cyclic AX subgraphs with unclassified roles still mark the snapshot protected.
 		script(fake, "Cyclic unknown body", [
@@ -1459,7 +1482,6 @@ describe("snapshots", () => {
 					parentId: "1",
 					backendDOMNodeId: 12,
 					properties: [
-						null,
 						{ name: 42, value: { value: true } },
 						{ name: "protected", value: "yes" },
 						{ name: "protected", value: { value: false } },

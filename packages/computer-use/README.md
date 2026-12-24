@@ -447,8 +447,10 @@ with no parallel guard:
   - Browser revocation watermarks survive same-process `shutdownComputerUseSession` resets and are
     persisted in the durable ledger (`#1922`).
 - **Honest limits**:
-  - Single-target `DOM.getDocument` does not inspect cross-origin out-of-process iframes (OOPIFs),
-    inert `<template>` contents, or CSS masking (such as `-webkit-text-security: disc`).
+  - `DOM.getDocument` walks `templateContent` when present and marks `iframe`/`frame` elements
+    lacking a document `contentDocument` (including cross-origin out-of-process iframes)
+    incomplete/fail-closed; CSS masking (such as `-webkit-text-security: disc`) remains outside
+    DOM inspection.
   - Tab `title` and `url` from `/json/list` are not redacted by snapshot redaction.
   - CDP console piggyback attached to native desktop Chrome observations carries desktop provenance
     (`desktop-pid:<pid>`) and is not inspected for password fields.
@@ -478,11 +480,14 @@ module:
 - **Cross-process serialization and atomic writes**: `commitLedgerProtection`, `ensureLedger`
   (first-time initialization), `saveStoredOutline` (ledger check, monotone `(timestamp, sequence)`
   filename selection, atomic write, and eviction), and `loadStoredOutlineWithProvenance` execute
-  under an exclusive lock file (`store.lock`, created with `O_CREAT | O_EXCL` at mode `0o600`,
-  carrying `pid`, truncated 32-hex SHA-256 `hostHash`, `token`, and `createdAt`). Ledger and outline writes use
-  unique same-directory `.tmp` files (`O_CREAT | O_EXCL`, mode `0o600`), `fsync`, atomic `rename`,
-  and best-effort directory `fsync`; `withSharedStoreLock` removes a newly created `store.lock` if
-  closing its descriptor fails. `isAllowed` reads the atomically replaced ledger directly
+  under an exclusive lock file (`store.lock`, published from a unique same-directory `.tmp` file
+  created with `O_CREAT | O_EXCL` at mode `0o600`, `fsync`, `close`, hard-link `linkSync`, and
+  best-effort directory `fsync`, carrying `pid`, truncated 32-hex SHA-256 `hostHash`, `token`, and
+  `createdAt`). Publishing via `linkSync` eliminates empty/truncated `store.lock` and
+  `store.lock.recover` windows under `SIGKILL`, and cleans up the `.tmp` file if descriptor close
+  or linking fails. Ledger and outline writes use unique same-directory `.tmp` files
+  (`O_CREAT | O_EXCL`, mode `0o600`), `fsync`, atomic `rename`, and best-effort directory `fsync`.
+  `isAllowed` reads the atomically replaced ledger directly
   (rejecting symlinked `storeRootDir()` and rejecting unbound `ledgerId: undefined` whenever a
   ledger is active), and `onRevoke` purges listeners against a single sweep snapshot without
   re-entering the lock or re-reading the ledger per entry. `captureCurrentTarget` evaluates base
@@ -490,11 +495,12 @@ module:
   protection-committing branches inside `recordLook` re-check `priorProvenances` against the
   pre-increment ledger snapshot inside `store.lock` before committing so a concurrent revocation
   still throws `StateRevokedError` after durably advancing the ledger.
-- **Dead-owner lock reclamation**: a waiter reclaims `store.lock` only after acquiring
-  `store.lock.recover` (`O_CREAT | O_EXCL`), re-reading `store.lock`, and confirming a valid owner
-  record with the same `hostHash` and a dead PID (`ESRCH`). Unparseable/truncated locks,
-  foreign-host locks, symlinks, and a stuck `store.lock.recover` are never stolen; acquisition
-  times out after 5 seconds and fails closed.
+- **Dead-owner lock reclamation**: a waiter reclaims `store.lock` only after exclusively
+  publishing `store.lock.recover` (temp file + `fsync` + `linkSync`, never stealing an existing
+  `store.lock.recover`), re-reading `store.lock`, and confirming a valid owner record with the same
+  `hostHash` and a dead PID (`ESRCH`). Live-PID locks are never stolen by timeout; unparseable/truncated
+  locks, foreign-host locks, symlinks, and a stuck `store.lock.recover` are never stolen.
+  Acquisition times out after 5 seconds and fails closed.
 - **Newest-only restore and pre-graft handling**: `loadStoredOutlineWithProvenance` inspects only
   the newest entry matching `OUTLINE_ENTRY_NAME` for `stateId`; if that newest matching entry is
   non-regular (symlink or directory), corrupt, legacy, or stale, it fails closed instead of
@@ -524,8 +530,9 @@ module:
     process, and throws `StateRevokedError`.
   - Failed `saveStoredOutline` calls clean up their `.tmp` file, keep prior valid entries intact,
     and return `false`; `finalizeDelivery` turns that refusal into `StateRevokedError` naming
-    `commit.stateId`, and runs `applyOutputEnvelope` before `savedStates.saveDesktop` so a
-    concurrent revocation cannot leave a revoked state cached in `SavedStates`.
+    `commit.stateId`, and runs `applyOutputEnvelope` before `savedStates.saveDesktop` and
+    `savedStates.saveBrowser` so a concurrent revocation cannot leave a revoked state cached in
+    `SavedStates`.
 
 Honest limits:
 

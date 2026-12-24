@@ -769,8 +769,8 @@ function collectSensitiveDomInputs(root: object): SensitiveDomScan {
 }
 
 function axNodeIsSensitive(raw: unknown, sensitiveBackendNodeIds: Set<number>): boolean {
-	if (!raw || typeof raw !== "object") return false;
-	const node = raw as Record<string, unknown>;
+	if (!isPlainObject(raw)) return true;
+	const node = raw;
 	if (node.isPassword === true) return true;
 	const backendNodeId = positiveSafeInt(node.backendDOMNodeId);
 	if (backendNodeId !== undefined && sensitiveBackendNodeIds.has(backendNodeId)) return true;
@@ -779,7 +779,7 @@ function axNodeIsSensitive(raw: unknown, sensitiveBackendNodeIds: Set<number>): 
 	if (node.properties === undefined) return false;
 	if (!Array.isArray(node.properties)) return true;
 	for (const rawProp of node.properties) {
-		if (!rawProp || typeof rawProp !== "object") continue;
+		if (!isPlainObject(rawProp)) return true;
 		const prop = rawProp as { name?: unknown; value?: unknown };
 		const propName = typeof prop.name === "string" ? prop.name.trim().toLowerCase() : "";
 		const propValue =
@@ -942,8 +942,10 @@ function cdpSnapshotOutline(
 		outline: serializeOutline(parsed),
 		hasProtectedNode:
 			parsed.nodes.some(isProtectedNode) ||
-			nodes.some((node) => axNodeIsSensitive(node, sensitiveBackendNodeIds)) ||
-			Array.from(records.values()).some(rawAxNodeIsProtected),
+			nodes.some(
+				(node) =>
+					axNodeIsSensitive(node, sensitiveBackendNodeIds) || rawAxNodeIsProtected(node as Record<string, unknown>),
+			),
 	};
 }
 

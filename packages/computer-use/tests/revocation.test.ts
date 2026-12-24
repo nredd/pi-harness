@@ -1077,6 +1077,20 @@ describe("withheld writes, mid-flight revocations, errors, and session resets", 
 		});
 		const nextId = desktopDetails(acted).capture.stateId;
 		assert.ok(fake.bridge.testing.savedState(nextId));
+
+		// Desktop read_text refuses protected / unknown-role elements without calling the backend.
+		let readCalled = false;
+		fake.tree = [wireNode("c", "unknown", "Custom PIN")];
+		fake.readTextResult = async () => {
+			readCalled = true;
+			return { text: "9876", offset: 0, limit: 100, totalChars: 4, hasMore: false };
+		};
+		const customObs = await fake.observe();
+		await assert.rejects(
+			fake.call(fake.bridge.executeReadText, { stateId: customObs.stateId, ref: "@e2" }),
+			(error: Error & { code?: string }) => error.code === "secure_text_unreadable",
+		);
+		assert.equal(readCalled, false);
 	});
 
 	test("schema-bypassing observe_ui preserves stateId provenance and fails closed if revoked before fetchLook", async () => {
@@ -3194,6 +3208,8 @@ describe("browser/CDP revocation provenance and redaction (#1923)", () => {
 		assert.equal(browserSnapshotHasProtection({ ...clean, targets: [null as never] }), true);
 		assert.equal(browserSnapshotHasProtection({ ...clean, targets: new Array(1) }), true);
 		assert.equal(browserSnapshotHasProtection({ ...clean, protected: "yes" as unknown as true }), true);
+		assert.equal(browserSnapshotHasProtection({ ...clean, outlineIncomplete: "yes" as unknown as true }), true);
+		assert.equal(browserSnapshotHasProtection({ ...clean, outlineIncomplete: true }), true);
 		assert.equal(browserSnapshotHasProtection({ ...clean, outline: { lookId: "s1", root: undefined as never } }), true);
 		assert.equal(browserSnapshotHasProtection({ ...clean, outline: { lookId: "s1", root: {} as never } }), true);
 		assert.equal(browserSnapshotHasProtection({ ...clean, protected: true }), true);

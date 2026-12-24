@@ -249,6 +249,8 @@ export function browserSnapshotHasProtection(snapshot: CdpPageSnapshot | undefin
 	if (!snapshot || !Array.isArray(snapshot.targets) || !snapshot.outline?.root) return true;
 	if (snapshot.protected !== undefined && typeof snapshot.protected !== "boolean") return true;
 	if (snapshot.protected === true) return true;
+	if (snapshot.outlineIncomplete !== undefined && typeof snapshot.outlineIncomplete !== "boolean") return true;
+	if (snapshot.outlineIncomplete === true) return true;
 	for (let index = 0; index < snapshot.targets.length; index += 1) {
 		const target = snapshot.targets[index];
 		if (!target || typeof target !== "object" || target.isPassword === true) return true;

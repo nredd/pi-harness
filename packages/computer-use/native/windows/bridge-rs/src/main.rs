@@ -817,7 +817,9 @@ fn outline_from_elements(
         let automation_id = raw.get("automationId").and_then(Value::as_str).unwrap_or("").to_owned();
         let runtime_id = parse_runtime_id(raw, "runtimeId", false)?;
         let parent_runtime_id = parse_runtime_id(raw, "parentRuntimeId", true)?;
-        let is_secure = raw.get("isPassword").and_then(Value::as_bool).unwrap_or(true);
+        let is_secure = raw.get("isPassword").and_then(Value::as_bool).unwrap_or(true)
+            || role.trim().is_empty()
+            || role.eq_ignore_ascii_case("unknown");
         let displayed_value = if is_secure {
             ""
         } else {
@@ -3390,6 +3392,24 @@ mod tests {
                     "canSetValue": true
                 }
             }),
+            json!({
+                "ref": "@e4",
+                "role": "unknown",
+                "label": "Custom widget",
+                "automationId": "custom-pin",
+                "runtimeId": [1, 4],
+                "parentRuntimeId": [],
+                "className": "CustomPin",
+                "value": "9876",
+                "isPassword": false,
+                "bounds": { "x": 10, "y": 110, "width": 120, "height": 24 },
+                "capabilities": {
+                    "isEnabled": true,
+                    "isOffscreen": false,
+                    "isKeyboardFocusable": true,
+                    "canSetValue": true
+                }
+            }),
         ];
         let (outline, records) = outline_from_elements(
             "@w1", "look-1", "window", &root, &elements, true, 0.0, 0.0, 800.0, 600.0, 800.0, 600.0,
@@ -3398,7 +3418,31 @@ mod tests {
 
         assert_eq!(outline["isPassword"], json!(false));
         let children = outline["children"].as_array().expect("outline children");
-        assert_eq!(children.len(), 3);
+        assert_eq!(children.len(), 4);
+        let custom = &children[3];
+        assert_eq!(custom["role"], json!("unknown"));
+        assert_eq!(custom["isPassword"], json!(true));
+        assert_eq!(custom["title"], json!("[protected]"));
+        assert_eq!(custom["value"], json!(""));
+        let custom_record = records.get("win:look-1:@e4").expect("custom record");
+        assert!(custom_record.is_secure);
+        let mut state = HelperState::new(1);
+        let mut look = look_with_element(1.0);
+        look.pid = 7;
+        look.hwnd = 22;
+        look.instance = owned_by(7);
+        look.elements = records.clone();
+        state.insert_look("look-1".to_owned(), look);
+        let denied = handle_read_text_with(
+            &json!({ "lookId": "look-1", "elementRef": "win:look-1:@e4", "pid": 7, "windowId": 22 }),
+            &Mutex::new(state),
+            |_| Some(owned_by(7)),
+            |_, _| Ok(()),
+            |_| Ok(()),
+            |_, _| panic!("custom unknown element must be refused before reading text"),
+        )
+        .expect_err("unknown role must refuse read_text");
+        assert_eq!(denied.code, ErrorCode::SecureTextUnreadable);
 
         // Password edit is flagged and redacted on every text-bearing field.
         let pwd = &children[0];

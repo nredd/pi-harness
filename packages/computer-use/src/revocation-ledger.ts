@@ -109,7 +109,6 @@ const debugLog = debuglog("pi-computer-use");
 const DESKTOP_SCOPE_RE = /^desktop-pid:([1-9]\d*)$/;
 const CANONICAL_HWND_ID_RE = /^hwnd:([1-9]\d*)$/;
 const LOCK_TIMEOUT_MS = 5_000;
-const STALE_LOCK_MS = 60_000;
 const LOCK_RETRY_MIN_MS = 2;
 const LOCK_RETRY_MAX_MS = 20;
 const LEDGER_KEYS = new Set([
@@ -632,6 +631,7 @@ function tryCreateOwnerLockFile(rootDir: string, targetPath: string, ownerPayloa
 		fd = undefined;
 		closeSync(toClose);
 		linkSync(tmp, targetPath);
+		fsyncDirectoryBestEffort(rootDir);
 		return true;
 	} catch (error) {
 		if (errnoCode(error) === "EEXIST") return false;
@@ -640,21 +640,6 @@ function tryCreateOwnerLockFile(rootDir: string, targetPath: string, ownerPayloa
 		if (fd !== undefined) closeQuietly(fd, tmp);
 		removeQuietly(tmp);
 	}
-}
-
-function isOwnLockReclaimable(filePath: string): boolean {
-	let stats: Stats;
-	try {
-		stats = lstatSync(filePath);
-	} catch {
-		return false;
-	}
-	if (!stats.isFile()) return false;
-	const raw = readRegularFileUtf8(filePath);
-	if (raw.status !== "ok") return false;
-	const owner = parseLockOwner(raw.text);
-	if (!owner || owner.hostHash !== HOST_HASH) return false;
-	return !isProcessAlive(owner.pid) || Date.now() - stats.mtimeMs >= STALE_LOCK_MS;
 }
 
 function releaseOwnedLock(filePath: string, token: string): void {
@@ -666,15 +651,14 @@ function releaseOwnedLock(filePath: string, token: string): void {
 
 function tryReclaimDeadLock(rootDir: string, lockPath: string, ownerPayload: string, token: string): void {
 	const recoverPath = recoverLockPath(rootDir);
-	let acquired = tryCreateOwnerLockFile(rootDir, recoverPath, ownerPayload);
-	if (!acquired) {
-		if (!isOwnLockReclaimable(recoverPath)) return;
-		removeQuietly(recoverPath);
-		acquired = tryCreateOwnerLockFile(rootDir, recoverPath, ownerPayload);
-		if (!acquired) return;
-	}
+	// Never steal an existing `store.lock.recover`: uncoordinated path unlinking breaks mutual exclusion.
+	if (!tryCreateOwnerLockFile(rootDir, recoverPath, ownerPayload)) return;
 	try {
-		if (isOwnLockReclaimable(lockPath)) removeQuietly(lockPath);
+		const raw = readRegularFileUtf8(lockPath);
+		if (raw.status !== "ok") return;
+		const owner = parseLockOwner(raw.text);
+		if (!owner || owner.hostHash !== HOST_HASH || isProcessAlive(owner.pid)) return;
+		removeQuietly(lockPath);
 	} finally {
 		releaseOwnedLock(recoverPath, token);
 	}
@@ -688,12 +672,8 @@ export function withSharedStoreLock<T>(rootDir: string, work: () => T): T {
 	const ownerPayload = JSON.stringify({ pid: process.pid, hostHash: HOST_HASH, token, createdAt: Date.now() });
 	const deadline = Date.now() + LOCK_TIMEOUT_MS;
 	let delayMs = LOCK_RETRY_MIN_MS;
-	let acquired = false;
-	while (!acquired) {
-		if (tryCreateOwnerLockFile(rootDir, lockPath, ownerPayload)) {
-			acquired = true;
-			break;
-		}
+	while (true) {
+		if (tryCreateOwnerLockFile(rootDir, lockPath, ownerPayload)) break;
 		tryReclaimDeadLock(rootDir, lockPath, ownerPayload, token);
 		if (Date.now() >= deadline) {
 			throw new Error(`Timed out acquiring shared store lock '${lockPath}'.`);

@@ -141,9 +141,15 @@ pub fn build_element_json<S: ElementSource>(
     };
 
     let ctrl_res = source.control_type();
+    let role = ctrl_res
+        .as_ref()
+        .copied()
+        .map(control_type_to_role)
+        .unwrap_or("unknown");
     let password_res = source.is_password();
-    // Fail closed if password status could not be read: never read or expose name or value text.
-    let is_password = password_res.as_ref().copied().unwrap_or(true);
+    // Fail closed if password status could not be read or the control type is unclassified (`unknown`):
+    // never read or expose name or value text.
+    let is_password = password_res.as_ref().copied().unwrap_or(true) || role == "unknown";
     let name_res = if is_password {
         Ok(String::new())
     } else {
@@ -173,7 +179,6 @@ pub fn build_element_json<S: ElementSource>(
         || value_res.is_err()
         || signals_res.is_err();
 
-    let role = ctrl_res.map(control_type_to_role).unwrap_or("unknown");
     let name = name_res.unwrap_or_default();
     let automation_id = auto_res.unwrap_or_default();
     let class_name = class_res.unwrap_or_default();
@@ -931,6 +936,12 @@ mod native {
         automation_id: &str,
     ) -> Result<String, String> {
         let element = find_in_root(&root, runtime_id_target, automation_id)?;
+        // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
+        let ctrl_type = unsafe { element.CurrentControlType() }
+            .map_err(|e| format!("CurrentControlType: {e}"))?;
+        if super::control_type_to_role(ctrl_type.0 as u32) == "unknown" {
+            return Err("Secure text is unreadable".to_owned());
+        }
         // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
         if unsafe { element.CurrentIsPassword() }
             .map_err(|e| format!("CurrentIsPassword: {e}"))?
@@ -2258,6 +2269,29 @@ mod unit_tests {
                     );
                 }
             }
+        }
+
+        // Custom/unclassified control types must stay fail-closed even when IsPassword reports false.
+        let custom_read = build_element_json(
+            &mut store,
+            &FakeElement {
+                control_type: Ok(UIA_CUSTOM_CONTROL),
+                password: Ok(false),
+                name: Ok("Custom PIN".to_owned()),
+                value: Ok(("1234".to_owned(), Some(false))),
+                ..Default::default()
+            },
+            vec![1],
+            vec![99],
+        );
+        match custom_read {
+            ElementRead::Included(custom) => {
+                assert_eq!(custom["role"], json!("unknown"));
+                assert_eq!(custom["isPassword"], json!(true));
+                assert_eq!(custom["label"], json!(""));
+                assert_eq!(custom["value"], json!(""));
+            }
+            other => panic!("expected included fail-closed custom element, got {other:?}"),
         }
     }
 
