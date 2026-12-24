@@ -84,9 +84,7 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 	};
 	// Pi binds getSettings after extension registration, so every read of it stays lazy.
 	const getSettings = () => pi.getSettings();
-	const { runtime, run, resolver } = createGroupingInstance(groupingHost, getSettings, () => {
-		if (!blockRowsQueried) queryBlockRows();
-	});
+	const { runtime, run, resolver } = createGroupingInstance(groupingHost, getSettings);
 	runtime.showCacheWarming = () => pi.getSettings().notices?.cacheWarming === true;
 	runtime.showCacheMisses = () => pi.getSettings().notices?.cacheMisses === true;
 	runtime.showReasoningDrops = () => pi.getSettings().notices?.reasoningDrops === true;
@@ -96,7 +94,10 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 		// makes the rebuilt rows use the real densities instead of the built-in default.
 		loadConfig();
 	});
-	pi.registerToolRenderer(resolver);
+	pi.registerToolRenderer((toolName, next) => {
+		if (!blockRowsQueried) queryBlockRows();
+		return resolver(toolName, next);
+	});
 	// A viewer of another session asks for grouped rows of its own, with this session's live settings.
 	pi.events.on(TRANSCRIPT_ROWS_QUERY_EVENT, (query) => {
 		if (!isTranscriptRowsQuery(query)) return;

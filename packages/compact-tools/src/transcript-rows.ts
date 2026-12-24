@@ -11,7 +11,9 @@ import type {
 	ExtensionAPI,
 	SessionEntry,
 	ToolRendererResolver,
+	ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
+import type { Component } from "@earendil-works/pi-tui";
 import { type CompactConfig, cloneConfig } from "./config.ts";
 import {
 	applyLiveCompaction,
@@ -24,11 +26,11 @@ import {
 	seedHistoricalGroups,
 	syncTranscriptBoundaries,
 } from "./grouping.ts";
-import { isToolCall, messageBreaksGroup, type TranscriptVisibility } from "./history.ts";
+import { isToolCall } from "./history.ts";
 import { compactToolsResolver } from "./render/compact.ts";
 import { type AssistantStream, type CompactRuntime, createRuntime, withRuntime } from "./runtime.ts";
 import { suppressesThinkingLabel } from "./thinking.ts";
-import type { TranscriptRows, TranscriptRowsQuery, TranscriptSnapshot } from "./transcript.ts";
+import type { TranscriptRows, TranscriptRowsQuery } from "./transcript.ts";
 
 /** One set of grouping state with the resolver and events that drive it. */
 export interface GroupingInstance {
@@ -45,16 +47,11 @@ export interface GroupingInstance {
  * Parameters:
  *     host (GroupingHost): Where the lifecycle handlers subscribe.
  *     getSettings (ExtensionAPI["getSettings"]): Settings of the session that shows the rows.
- *     beforeResolve (() => void): Runs against the instance before each row is resolved.
  *
  * Returns:
  *     GroupingInstance: State that no other instance reads or writes.
  */
-export function createGroupingInstance(
-	host: GroupingHost,
-	getSettings: ExtensionAPI["getSettings"],
-	beforeResolve: () => void = () => {},
-): GroupingInstance {
+export function createGroupingInstance(host: GroupingHost, getSettings: ExtensionAPI["getSettings"]): GroupingInstance {
 	// Each instance owns its config and row state, so concurrent sessions, cached in-process
 	// subagents and open viewers never share rows.
 	const runtime = createRuntime();
@@ -64,49 +61,76 @@ export function createGroupingInstance(
 	registerGroupingEvents({
 		on: (event, handler) => host.on(event, (payload, ctx) => run(() => handler(payload, ctx))),
 	});
-	const resolver: ToolRendererResolver = (toolName, next) =>
-		run(() => {
-			beforeResolve();
-			return compactToolsResolver(toolName, next);
-		});
+	const resolver: ToolRendererResolver = (toolName, next) => run(() => compactToolsResolver(toolName, next));
 	return { runtime, run, resolver };
 }
 
-type AssistantMessage = NonNullable<TranscriptSnapshot["streaming"]>;
 type MessageEvent = Extract<AgentSessionEvent, { type: "message_start" | "message_update" | "message_end" }>;
 
 /**
- * The assistant turn that is still in progress: the message being streamed, else the last saved
- * one while any of its calls is executing.
+ * The last saved assistant turn, while any of its calls is executing.
  *
  * Parameters:
  *     entries (readonly SessionEntry[]): The saved context entries.
- *     snapshot (TranscriptSnapshot): What the session holds beyond them.
- *     visibility (TranscriptVisibility): What the painter draws.
+ *     running (ReadonlySet<string>): IDs of the calls still executing.
  *
  * Returns:
- *     AssistantStream | undefined: The stream to seed, if a turn is in progress.
+ *     AssistantStream | undefined: The ended stream to seed, if that turn is still in progress.
  */
-function liveTurn(
-	entries: readonly SessionEntry[],
-	{ streaming, running }: TranscriptSnapshot,
-	visibility: TranscriptVisibility,
-): AssistantStream | undefined {
-	const saved = (): AssistantMessage | undefined => {
-		for (let index = entries.length - 1; index >= 0; index--) {
-			const entry = entries[index] as SessionEntry;
-			if (entry.type === "message" && entry.message.role === "assistant") return entry.message;
-		}
-		return undefined;
+function runningTurn(entries: readonly SessionEntry[], running: ReadonlySet<string>): AssistantStream | undefined {
+	for (let index = entries.length - 1; index >= 0; index--) {
+		const entry = entries[index] as SessionEntry;
+		if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+		const { content } = entry.message;
+		const calls: AssistantStream["calls"] = new Map();
+		for (const part of content) if (isToolCall(part)) calls.set(part.id, part);
+		if (![...calls.keys()].some((id) => running.has(id))) return undefined;
+		return { phase: "ended", nextBlock: content.length, calls };
+	}
+	return undefined;
+}
+
+/** A row that draws nothing, for a component the painter no longer shows. */
+const DROPPED_ROW: Component = { render: () => [], invalidate() {} };
+
+/**
+ * Which row draws each call. Pi's own renderers keep a row's `invalidate` and may call it after the
+ * painter dropped that row, which would bind the dropped component back to its call. Pi's renderer
+ * state tells the components apart.
+ */
+function createRowOwners() {
+	const owners = new Map<string, unknown>();
+	const dropped = new WeakSet<object>();
+	const draws = ({ toolCallId, state }: { toolCallId: string; state: object }): boolean => {
+		if (dropped.has(state)) return false;
+		const previous = owners.get(toolCallId);
+		// A state seen for the first time belongs to a newer row of the same call.
+		if (previous && previous !== state) dropped.add(previous as object);
+		owners.set(toolCallId, state);
+		return true;
 	};
-	const message = streaming ?? saved();
-	if (!message) return undefined;
-	const calls: AssistantStream["calls"] = new Map();
-	for (const part of message.content) if (isToolCall(part)) calls.set(part.id, part);
-	if (!streaming && ![...calls.keys()].some((id) => running.has(id))) return undefined;
-	let phase: AssistantStream["phase"] = "ended";
-	if (streaming) phase = messageBreaksGroup(streaming, visibility) ? "separated" : "joining";
-	return { phase, nextBlock: message.content.length, calls };
+	return {
+		/** Drop every row there is. */
+		drop(): void {
+			for (const state of owners.values()) dropped.add(state as object);
+			owners.clear();
+		},
+		/** `renderers` that draw nothing in a dropped row. */
+		guard(renderers: ToolRenderers): ToolRenderers {
+			const { renderCall, renderResult } = renderers;
+			// Copied by descriptor: a spread would lose the hidden mark of the compact layer.
+			const guarded: ToolRenderers = Object.defineProperties({}, Object.getOwnPropertyDescriptors(renderers));
+			if (renderCall) {
+				guarded.renderCall = (args, theme, context) =>
+					draws(context) ? renderCall(args, theme, context) : DROPPED_ROW;
+			}
+			if (renderResult) {
+				guarded.renderResult = (result, options, theme, context) =>
+					draws(context) ? renderResult(result, options, theme, context) : DROPPED_ROW;
+			}
+			return guarded;
+		},
+	};
 }
 
 /**
@@ -145,13 +169,10 @@ export function createTranscriptRows(
 	/** How much of the assistant message in progress grouping has seen. */
 	let turn: "none" | "seeded" | "seen" = "none";
 
-	/**
-	 * Forget every row. The painter drops their components, so no repaint, queued or later, may
-	 * reach one: it would bind the dropped component back to the call it drew.
-	 */
+	const rows = createRowOwners();
+	/** Forget every row and the transcript source. The painter makes new rows after this. */
 	const drop = (): void => {
-		for (const member of runtime.members.values()) member.invalidate = undefined;
-		// Shutdown drops the transcript source and every row without repainting.
+		rows.drop();
 		handlers.session_shutdown({});
 	};
 
@@ -187,11 +208,15 @@ export function createTranscriptRows(
 				drop();
 				const entries = source.sessionManager.buildContextEntries();
 				bindTranscriptSource(source.sessionManager, entries);
-				const stream = liveTurn(entries, snapshot, runtime);
+				const stream = runningTurn(entries, snapshot.running);
 				seedHistoricalGroups(entries, { stream });
-				// Its saved calls are not restored ones: they may still report a result.
-				for (const id of stream?.calls.keys() ?? []) runtime.historicalIds.delete(id);
-				turn = snapshot.streaming ? "seeded" : "none";
+				turn = "none";
+				if (!snapshot.streaming) return;
+				// The message in progress is grouped as if it had streamed here.
+				const event = { message: snapshot.streaming };
+				handlers.message_start(event);
+				handlers.message_update(event);
+				turn = "seeded";
 			});
 		},
 		observe(event) {
@@ -219,7 +244,8 @@ export function createTranscriptRows(
 			});
 		},
 		renderers(toolName, base) {
-			return resolver(toolName, () => base);
+			const layered = resolver(toolName, () => base);
+			return layered && rows.guard(layered);
 		},
 		dispose() {
 			run(drop);

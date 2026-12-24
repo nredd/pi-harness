@@ -11,7 +11,7 @@ import {
 	SessionManager,
 	ToolExecutionComponent,
 } from "@earendil-works/pi-coding-agent";
-import type { TUI } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, type TUI } from "@earendil-works/pi-tui";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import {
 	createHarness,
@@ -165,10 +165,17 @@ class Painter {
 	}
 
 	replay(): void {
+		const { state } = this.session;
+		const streaming = state.streamingMessage?.role === "assistant" ? state.streamingMessage : undefined;
+		this.rows.rebuild({ streaming, running: state.pendingToolCalls });
+		this.redraw();
+	}
+
+	/** New components for what the session holds, without telling the provider. */
+	redraw(): void {
 		this.components.clear();
 		const { state, sessionManager } = this.session;
 		const streaming = state.streamingMessage?.role === "assistant" ? state.streamingMessage : undefined;
-		this.rows.rebuild({ streaming, running: state.pendingToolCalls });
 		for (const entry of sessionManager.buildContextEntries()) {
 			if (entry.type === "message") this.message(entry.message);
 		}
@@ -224,12 +231,7 @@ class Painter {
 	}
 }
 
-const plain = (line: string): string =>
-	line
-		// biome-ignore lint/suspicious/noControlCharactersInRegex: terminal styling.
-		.replace(/\u001b(\[[\d;]*m|\]133;[A-Z]\u0007)/g, "")
-		.trim()
-		.replace(DURATION, "");
+const plain = (line: string): string => stripTerminalSequences(line).trim().replace(DURATION, "");
 
 /** The main transcript's tool rows. */
 async function mainRows(parent: Parent): Promise<string[]> {
@@ -311,30 +313,45 @@ const start = (toolCallId: string): AgentSessionEvent => ({
 });
 
 it.each([
-	["rebuild", (painter: Painter) => painter.rows.rebuild({ running: new Set() })],
+	["rebuild", (painter: Painter) => painter.replay()],
+	[
+		"recreating rows after a regroup",
+		(painter: Painter) => {
+			painter.redraw();
+		},
+	],
 	["dispose", (painter: Painter) => painter.rows.dispose()],
-])("runs no queued repaint of a row dropped by %s", async (_name, drop) => {
+])("does not let a late repaint of a row dropped by %s take its call back", async (name, drop) => {
 	const parent = await parentSession();
-	const painter = Painter.open(
-		parent,
-		savedSession(turn([fauxToolCall("read", { path: "a.txt" }), fauxToolCall("read", { path: "b.txt" })])),
-	);
-	painter.lines();
+	// Pi's edit renderer keeps `invalidate` and calls it when its diff preview is ready.
+	const late: (() => void)[] = [];
+	const session = savedSession(turn([fauxText("Editing"), fauxToolCall("edit", { path: "a.txt", edits: [] })]));
+	session.getToolDefinition = () =>
+		({
+			name: "edit",
+			renderCall: (_args: unknown, _theme: unknown, context: { invalidate: () => void }) => {
+				late.push(context.invalidate);
+				return { render: () => ["edit a.txt"], invalidate() {} };
+			},
+			renderResult: () => ({ render: () => ["edited"], invalidate() {} }),
+		}) as unknown as ReturnType<TranscriptSession["getToolDefinition"]>;
+	const painter = Painter.open(parent, session);
+	const [dropped] = [...painter.components.values()] as [ToolExecutionComponent];
+	const repaintDropped = late[0] as () => void;
+	dropped.updateResult({ content: [], details: undefined, isError: false });
+	drop(painter);
+	const rows = painter.lines();
+	repaintDropped();
+	repaintDropped();
+	expect(dropped.render(100).map(plain).filter(Boolean)).toEqual([]);
+	if (name === "dispose") return;
+	// A call that joins the run still repaints the row that is shown.
+	const next = read("b.txt");
+	painter.follow({ type: "message_start", message: next });
+	painter.follow({ type: "message_update", message: next, assistantMessageEvent: {} as never });
 	await Promise.resolve();
-	let repaints = 0;
-	const requestRender = tui.requestRender;
-	tui.requestRender = () => {
-		repaints++;
-	};
-	try {
-		const [, second] = [...painter.components.keys()];
-		painter.rows.observe(start(second as string));
-		drop(painter);
-		await Promise.resolve();
-		expect(repaints).toBe(0);
-	} finally {
-		tui.requestRender = requestRender;
-	}
+	expect(painter.lines()).not.toEqual(rows);
+	expect(painter.lines().join()).toContain("2 ");
 });
 
 it.each([
@@ -522,18 +539,19 @@ it("regroups after the child compacts", async () => {
 		aborted: false,
 		willRetry: false,
 	});
-	// The painter redraws what Pi retained.
-	painter.components.clear();
-	for (const entry of child.sessionManager.buildContextEntries()) {
-		if (entry.type === "message") painter.follow({ type: "message_end", message: entry.message });
-	}
+	painter.redraw();
 	expect(painter.lines().join()).not.toContain("a.txt");
 });
 
 it("gives a tool without renderers a row of its own", async () => {
 	const parent = await parentSession();
 	const painter = Painter.open(parent, (await childWithReads("a.txt")).session);
-	expect(painter.rows.renderers("unheard_of", undefined)).toBeDefined();
+	const layered = painter.rows.renderers("unheard_of", undefined);
+	expect(layered).toBeDefined();
+	// A painter can still remove the compact layer from what it was given.
+	expect(unwrapCompactRenderers(layered, undefined)).toBeUndefined();
+	// Renderers with nothing to draw with stay that way.
+	expect(painter.rows.renderers("Agent", { renderShell: "self" })).toEqual({ renderShell: "self" });
 });
 
 it("ignores a query it cannot read", async () => {

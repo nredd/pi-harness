@@ -196,7 +196,7 @@ export function seedHistoricalGroups(entries: readonly SessionEntry[], options: 
 	}
 
 	runtime.historicalIds.clear();
-	for (const id of plan.toolCallIds) runtime.historicalIds.add(id);
+	for (const id of plan.toolCallIds) if (!stream?.calls.has(id)) runtime.historicalIds.add(id);
 	for (const id of runtime.renderedRows.keys()) {
 		if (!plan.toolCallIds.has(id) && !stream?.calls.has(id)) runtime.renderedRows.delete(id);
 	}
