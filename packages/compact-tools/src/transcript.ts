@@ -1,17 +1,57 @@
 /**
- * The contract for painting another session's transcript with stock Pi's rows, shared with other
- * packages as `@nredd/pi-compact-tools/transcript`. It must not import any other module of this
- * package: consumers bundle this file alone.
+ * Paints another session's transcript with stock Pi's rows, shared with other packages as
+ * `@nredd/pi-compact-tools/transcript`. It must not import any other module of this package:
+ * consumers bundle this file alone.
+ *
+ * Row order, spacing and the event rules follow Pi's `InteractiveMode`
+ * (`modes/interactive/interactive-mode.ts`): `renderSessionItems`, `addMessageToChat`,
+ * `addCustomEntryToChat` and `handleEvent`. The renderer merge follows `withBuiltInRenderers`
+ * (`core/tools/renderers/index.ts`), the result fallback `ToolExecutionComponent` and the custom
+ * entry row `CustomEntryComponent`, which Pi does not export.
  */
-import type {
-	AgentSession,
-	AgentSessionEvent,
-	ExtensionAPI,
-	SessionEntry,
-	SessionManager,
-	ToolRenderers,
+import {
+	type AgentSession,
+	type AgentSessionEvent,
+	AssistantMessageComponent,
+	BashExecutionComponent,
+	BranchSummaryMessageComponent,
+	CompactionSummaryMessageComponent,
+	CustomMessageComponent,
+	createBashToolDefinition,
+	createEditToolDefinition,
+	createFindToolDefinition,
+	createGrepToolDefinition,
+	createLsToolDefinition,
+	createPowerShellToolDefinition,
+	createReadToolDefinition,
+	createWriteToolDefinition,
+	type ExtensionAPI,
+	getMarkdownTheme,
+	keyHint,
+	keyText,
+	parseSkillBlock,
+	type SessionEntry,
+	type SessionManager,
+	SkillInvocationMessageComponent,
+	sessionEntryToContextMessages,
+	ToolExecutionComponent,
+	type ToolRenderers,
+	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
-import type { Component, TUI, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
+import {
+	Box,
+	type Component,
+	Container,
+	getImageDimensions,
+	imageFallback,
+	Spacer,
+	stripTerminalSequences,
+	Text,
+	type TUI,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
+	wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
 
 /** An assistant message as a session holds it. */
 type AssistantMessage = Extract<AgentSession["messages"][number], { role: "assistant" }>;
@@ -111,4 +151,839 @@ export function unwrapCompactRenderers(
 	const mark = (renderers as CompactMarked | undefined)?.[COMPACT_MARK];
 	if (!mark) return renderers;
 	return mark === true ? merged : mark.base;
+}
+
+/** Characters of a tool result that an expanded row draws. */
+const RESULT_MAX_CHARS = 16_000;
+/** Lines of a collapsed result that Pi draws for a tool without a result renderer. */
+const FALLBACK_PREVIEW_LINES = 10;
+
+const BUILT_IN_DEFINITIONS: Record<string, (cwd: string) => unknown> = {
+	read: createReadToolDefinition,
+	bash: createBashToolDefinition,
+	powershell: createPowerShellToolDefinition,
+	edit: createEditToolDefinition,
+	write: createWriteToolDefinition,
+	grep: createGrepToolDefinition,
+	find: createFindToolDefinition,
+	ls: createLsToolDefinition,
+};
+
+type Message = AgentSession["messages"][number];
+type ToolResult = Parameters<NonNullable<ToolRenderers["renderResult"]>>[0];
+type Theme = Parameters<NonNullable<ToolRenderers["renderResult"]>>[2];
+type CustomEntry = Extract<SessionEntry, { type: "custom" }>;
+type MessageMeta = { id?: string; timestamp?: string };
+
+/** A call's row and what it last showed. */
+interface ToolRow {
+	component: ToolExecutionComponent;
+	args: unknown;
+	result?: { content: ToolResult["content"] };
+}
+
+function errorText(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+/** The text of a message's content, for the places that draw or repeat it. */
+function contentText(content: unknown, thinking = false): string {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	return content
+		.map((part: { type?: string; text?: string; thinking?: string }) => {
+			if (part.type === "text") return part.text ?? "";
+			return thinking && part.type === "thinking" ? (part.thinking ?? "") : "";
+		})
+		.join("");
+}
+
+/** Text as it may go to the terminal: no escape sequences and no control characters. */
+function printable(text: string): string {
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: removing them is the point.
+	return stripTerminalSequences(text).replace(/[\x00-\x08\x0b-\x1f\ufff9-\ufffb]/g, "");
+}
+
+/** Cut the text blocks of `result` to {@link RESULT_MAX_CHARS} in total and say how much is gone. */
+function capResult(result: ToolResult): ToolResult {
+	let total = 0;
+	for (const part of result.content) if (part.type === "text") total += part.text.length;
+	if (total <= RESULT_MAX_CHARS) return result;
+	let left = RESULT_MAX_CHARS;
+	const content: ToolResult["content"] = [];
+	for (const part of result.content) {
+		if (part.type !== "text") {
+			content.push(part);
+			continue;
+		}
+		if (left === 0) continue;
+		const text = part.text.slice(0, left);
+		left -= text.length;
+		const note = left === 0 ? `\n... (truncated, ${total - RESULT_MAX_CHARS} more characters)` : "";
+		content.push({ ...part, text: text + note });
+	}
+	return { ...result, content };
+}
+
+/** The text Pi shows for a result, with images as their text fallback. */
+function resultText(content: ToolResult["content"]): string {
+	const text: string[] = [];
+	const images: string[] = [];
+	for (const part of content) {
+		if (part.type === "text") text.push(printable(part.text));
+		else {
+			const size = getImageDimensions(part.data, part.mimeType) ?? undefined;
+			images.push(imageFallback(part.mimeType, size));
+		}
+	}
+	return [text.join("\n"), images.join("\n")].filter(Boolean).join("\n");
+}
+
+/** What Pi draws for a result when the tool has no result renderer. */
+function fallbackResult(result: ToolResult, expanded: boolean, theme: Theme): Component {
+	const output = resultText(result.content);
+	if (!output) return new Container();
+	const lines = output.split("\n");
+	const shown = expanded ? lines : lines.slice(0, FALLBACK_PREVIEW_LINES);
+	let text = shown.map((line) => theme.fg("toolOutput", line)).join("\n");
+	const remaining = lines.length - shown.length;
+	if (remaining > 0) {
+		text += `${theme.fg("muted", `\n... (${remaining} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
+	}
+	return new Text(text, 0, 0);
+}
+
+/**
+ * One row of the transcript. A row that throws shows its literal text until that text is replaced:
+ * an appended delta keeps whatever broke the renderer, so it is not tried again.
+ */
+class Row implements Component {
+	private failed: string | undefined;
+	readonly inner: Component & { setExpanded?: (expanded: boolean) => void };
+	private readonly literal: () => string;
+	/** Returns true when the failure is handled and the row is about to be replaced. */
+	private readonly onError: (error: unknown) => boolean;
+
+	constructor(inner: Row["inner"], literal: () => string, onError: (error: unknown) => boolean) {
+		this.inner = inner;
+		this.literal = literal;
+		this.onError = onError;
+	}
+
+	render(width: number): readonly string[] {
+		if (this.failed === undefined || !this.literal().startsWith(this.failed)) {
+			this.failed = undefined;
+			try {
+				return this.inner.render(width);
+			} catch (error) {
+				if (this.onError(error)) return [];
+				this.failed = this.literal();
+			}
+		}
+		const text = printable(this.literal()).slice(0, RESULT_MAX_CHARS);
+		return ["", ...wrapTextWithAnsi(text, width)];
+	}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		return this.inner.handleMouse?.(event) as TuiMouseEventResult | undefined;
+	}
+
+	setExpanded(expanded: boolean): void {
+		this.inner.setExpanded?.(expanded);
+	}
+
+	invalidate(): void {
+		this.inner.invalidate?.();
+	}
+}
+
+/** The painter behind {@link openTranscript}. */
+class Painter implements Transcript {
+	private readonly container = new Container();
+	private readonly session: TranscriptSession;
+	private readonly tui: TUI;
+	private readonly host: TranscriptOptions["host"];
+	private rows: TranscriptRows | undefined;
+	private groupingError: unknown;
+	/** The one error row, shown under the transcript. */
+	private notice: string | undefined;
+	private expanded = false;
+	private disposed = false;
+	private unsubscribe: (() => void) | undefined;
+	/** The assistant message being streamed. */
+	private live: { component: AssistantMessageComponent; row: Row; message: Message } | undefined;
+	/** Calls without a final result. */
+	private readonly pending = new Map<string, ToolRow>();
+	/** Unresolved calls of a turn that had ended when it was read, so their arguments are complete. */
+	private seeded = new Set<string>();
+	private drawnMessages = new WeakSet<object>();
+	private readonly drawnEntries = new Set<string>();
+	/** A custom message Pi saved before announcing it, while that announcement may still arrive. */
+	private echo: { customType: string; content: unknown } | undefined;
+	/** How to finish each call whose base renderer last saw a partial result, to stop its timer. */
+	private readonly partials = new Map<string, () => void>();
+
+	constructor({ session, tui, host }: TranscriptOptions) {
+		this.session = session;
+		this.tui = tui;
+		this.host = host;
+		// Subscribing and reading happen in one synchronous step, so no event falls between them.
+		this.guard(() => {
+			this.unsubscribe = session.subscribe((event) => this.handle(event));
+		});
+		this.guard(() => {
+			this.rows = this.queryRows();
+		});
+		this.guard(() => this.paint());
+	}
+
+	render(width: number): readonly string[] {
+		if (this.disposed) return [];
+		this.recover();
+		let lines = this.container.render(width);
+		if (this.groupingError !== undefined && this.rows) {
+			this.recover();
+			lines = this.container.render(width);
+		}
+		if (this.notice === undefined) return lines;
+		const theme = this.theme();
+		return [...lines, "", ...new Text(theme.fg("error", `Error: ${this.notice}`), 1, 0).render(width)];
+	}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		let result: TuiMouseEventResult | undefined;
+		this.guard(() => {
+			result = this.container.handleMouse(event);
+		});
+		return result;
+	}
+
+	toggleExpanded(): void {
+		this.expanded = !this.expanded;
+		for (const child of this.container.children) {
+			if (child instanceof Row) this.guard(() => child.setExpanded(this.expanded));
+		}
+		this.tui.requestRender();
+	}
+
+	invalidate(): void {
+		for (const child of this.container.children) this.guard(() => child.invalidate?.());
+	}
+
+	dispose(): void {
+		if (this.disposed) return;
+		this.disposed = true;
+		this.guard(() => this.unsubscribe?.());
+		this.finishPartials();
+		this.guard(() => this.rows?.dispose());
+		this.rows = undefined;
+		this.container.clear();
+	}
+
+	private guard(action: () => void): void {
+		try {
+			action();
+		} catch (error) {
+			this.notice ??= errorText(error);
+		}
+	}
+
+	/** Run a call into grouping. Its failure turns grouping off at the next render. */
+	private grouped<T>(action: () => T): T | undefined {
+		try {
+			return action();
+		} catch (error) {
+			this.failGrouping(error);
+			return undefined;
+		}
+	}
+
+	private failGrouping(error: unknown): void {
+		this.groupingError ??= error;
+		this.tui.requestRender();
+	}
+
+	/** Rows to use now, none once grouping has failed. */
+	private get grouping(): TranscriptRows | undefined {
+		return this.groupingError === undefined ? this.rows : undefined;
+	}
+
+	/**
+	 * Drop failed grouping and rebuild with native rows. It waits for a render, because by then Pi
+	 * has saved every message whose event it has sent.
+	 */
+	private recover(): void {
+		if (this.groupingError === undefined || !this.rows) return;
+		const rows = this.rows;
+		this.finishPartials();
+		this.guard(() => rows.dispose());
+		this.rows = undefined;
+		this.notice ??= `Grouped rows are off for this transcript: ${errorText(this.groupingError)}`;
+		this.guard(() => this.paint());
+	}
+
+	private queryRows(): TranscriptRows | undefined {
+		let answer: TranscriptRows | undefined;
+		const query: TranscriptRowsQuery = {
+			version: 1,
+			source: {
+				sessionManager: this.session.sessionManager,
+				drawsEntry: (entry) => this.drawsEntry(entry),
+			},
+			provide: (rows) => {
+				const methods = ["rebuild", "observe", "renderers", "dispose"] as const;
+				if (methods.every((name) => typeof rows?.[name] === "function")) answer ??= rows;
+			},
+		};
+		this.host.events.emit(TRANSCRIPT_ROWS_QUERY_EVENT, query);
+		return answer;
+	}
+
+	private drawsEntry(entry: SessionEntry): boolean {
+		if (entry.type === "custom") return this.entryRow(entry) !== undefined;
+		if (entry.type === "custom_message") return entry.display;
+		return entry.type === "compaction" || (entry.type === "branch_summary" && Boolean(entry.summary));
+	}
+
+	/**
+	 * Draw the saved entries and the turn in progress from scratch. `liveCompaction` puts the
+	 * summary where the running main transcript does, after what was already on screen.
+	 */
+	private paint(liveCompaction = false): void {
+		this.finishPartials();
+		this.container.clear();
+		this.pending.clear();
+		this.drawnEntries.clear();
+		this.drawnMessages = new WeakSet();
+		this.live = undefined;
+
+		const { sessionManager, state } = this.session;
+		let entries = sessionManager.buildContextEntries();
+		const streaming = state.streamingMessage?.role === "assistant" ? state.streamingMessage : undefined;
+		const running = new Set(state.pendingToolCalls);
+		const last = entries.at(-1);
+		if (last?.type === "custom_message") {
+			this.echo = last;
+			queueMicrotask(() => {
+				this.echo = undefined;
+			});
+		}
+		this.grouped(() => this.grouping?.rebuild({ ...(streaming && { streaming }), running }));
+
+		const summary = entries[0];
+		if (liveCompaction && summary?.type === "compaction") {
+			const branch = sessionManager.getBranch();
+			const after = new Set(branch.slice(branch.findIndex((entry) => entry.id === summary.id) + 1).map((e) => e.id));
+			const kept = entries.slice(1);
+			entries = [...kept.filter((e) => !after.has(e.id)), summary, ...kept.filter((e) => after.has(e.id))];
+		}
+
+		let turn: string[] = [];
+		for (const entry of entries) {
+			this.drawnEntries.add(entry.id);
+			if (entry.type === "custom") {
+				this.addEntry(entry);
+				continue;
+			}
+			for (const message of sessionEntryToContextMessages(entry)) {
+				const meta = { id: entry.id, timestamp: entry.timestamp };
+				if (message.role === "assistant") turn = this.replayAssistant(message, meta);
+				else if (message.role === "toolResult") this.applyResult(message);
+				else this.addMessage(message, meta);
+				this.drawnMessages.add(message);
+			}
+		}
+
+		this.seeded = new Set(streaming ? [] : turn.filter((id) => this.pending.has(id)));
+		const executing = [...this.seeded].some((id) => running.has(id));
+		for (const [id, row] of this.pending) {
+			if (executing && this.seeded.has(id)) row.component.setArgsComplete();
+			if (running.has(id)) row.component.markExecutionStarted();
+		}
+		if (streaming) this.stream(streaming);
+	}
+
+	private handle(event: AgentSessionEvent): void {
+		if (this.disposed) return;
+		// Pi calls listeners unguarded, so nothing may escape this one.
+		this.guard(() => {
+			this.grouped(() => this.grouping?.observe(event));
+			this.apply(event);
+		});
+		this.guard(() => this.tui.requestRender());
+	}
+
+	private apply(event: AgentSessionEvent): void {
+		switch (event.type) {
+			case "message_start":
+				if (event.message.role === "assistant") this.stream(event.message);
+				else this.addOnce(event.message);
+				break;
+			case "message_update":
+				if (event.message.role === "assistant") this.stream(event.message);
+				break;
+			case "message_end":
+				if (event.message.role === "assistant") this.finish(event.message);
+				else if (event.message.role === "toolResult") this.applyResult(event.message);
+				else this.addOnce(event.message);
+				break;
+			case "tool_execution_start": {
+				// Nested calls are shown inside their parent's row.
+				if (event.parentToolCallId) break;
+				const row = this.ensureTool(event.toolCallId, event.toolName, event.args);
+				if (this.seeded.has(event.toolCallId)) row.component.setArgsComplete();
+				row.component.markExecutionStarted();
+				break;
+			}
+			case "tool_execution_update": {
+				const row = this.pending.get(event.toolCallId);
+				if (row) this.setResult(row, { ...event.partialResult, isError: false }, true);
+				break;
+			}
+			case "tool_execution_end": {
+				const row = this.pending.get(event.toolCallId);
+				if (!row) break;
+				this.setResult(row, { ...event.result, isError: event.isError, durationMs: event.durationMs });
+				this.pending.delete(event.toolCallId);
+				break;
+			}
+			case "agent_end":
+				if (this.live) this.container.removeChild(this.live.row);
+				this.live = undefined;
+				this.pending.clear();
+				break;
+			case "entry_appended":
+				this.appended(event.entry);
+				break;
+			case "compaction_end":
+				if (event.aborted) {
+					if (event.reason === "manual") this.addError("Error: Compaction cancelled");
+					else this.addLine("dim", "Auto-compaction cancelled", 1);
+				} else if (event.result) this.paint(true);
+				else if (event.errorMessage) {
+					if (event.reason === "manual") this.addError(`Error: ${event.errorMessage}`);
+					else this.addLine("error", event.errorMessage, 1);
+				}
+				break;
+			case "auto_retry_end":
+				if (!event.success) {
+					this.addError(`Error: Retry failed after ${event.attempt} attempts: ${event.finalError || "Unknown error"}`);
+				}
+				break;
+			case "summarization_retry_scheduled":
+				this.addError(`Error: ${event.errorMessage}`);
+		}
+	}
+
+	private appended(entry: SessionEntry): void {
+		if (entry.type === "compaction") {
+			this.paint(true);
+			return;
+		}
+		if (this.drawnEntries.has(entry.id)) return;
+		this.drawnEntries.add(entry.id);
+		if (entry.type === "custom") this.addEntry(entry);
+		else if (entry.type === "custom_message") {
+			for (const message of sessionEntryToContextMessages(entry)) this.addMessage(message, {});
+		}
+	}
+
+	private settings() {
+		const settings = this.host.getSettings();
+		return {
+			outputPad: settings.outputPad === 0 ? 0 : 1,
+			hideThinking: settings.hideThinkingBlock ?? false,
+			imageWidthCells: settings.terminal?.imageWidthCells ?? 60,
+			codeBlockIndent: settings.markdown?.codeBlockIndent ?? "  ",
+		};
+	}
+
+	/** The arguments Pi's Markdown rows share. */
+	private markdown() {
+		const { codeBlockIndent, outputPad } = this.settings();
+		return {
+			theme: { ...getMarkdownTheme(), codeBlockIndent },
+			outputPad,
+			transformers: this.session.extensionRunner.getMarkdownTransformers(),
+		};
+	}
+
+	private theme(): Theme {
+		return this.session.extensionRunner.getUIContext().theme;
+	}
+
+	private row(component: Row["inner"], literal: () => string, tool = false): Row {
+		const row = new Row(component, literal, (error) => {
+			if (!tool || !this.grouping) return false;
+			this.failGrouping(error);
+			return true;
+		});
+		this.container.addChild(row);
+		return row;
+	}
+
+	private addSpacer(): void {
+		this.container.addChild(new Spacer(1));
+	}
+
+	private addLine(color: "dim" | "error", message: string, padding: number): void {
+		this.addSpacer();
+		const line: Component = {
+			render: (width) => new Text(this.theme().fg(color, message), padding, 0).render(width),
+			invalidate() {},
+		};
+		this.row(line, () => message);
+	}
+
+	private addError(message: string): void {
+		this.addLine("error", message, this.settings().outputPad);
+	}
+
+	/** Draw a user or custom message that arrived by event, unless it was already drawn. */
+	private addOnce(message: Message): void {
+		if (this.drawnMessages.has(message)) return;
+		if (message.role === "custom" && this.echo) {
+			if (this.echo.customType === message.customType && this.echo.content === message.content) return;
+		}
+		this.drawnMessages.add(message);
+		this.addMessage(message, {});
+	}
+
+	/** Pi's `addMessageToChat`, without the assistant and tool result roles. */
+	private addMessage(message: Message, { id, timestamp }: MessageMeta): void {
+		const { theme, outputPad, transformers } = this.markdown();
+		let component: Row["inner"];
+		let literal: string;
+		switch (message.role) {
+			case "user": {
+				const text = contentText(message.content);
+				if (!text) return;
+				if (this.container.children.length > 0) this.addSpacer();
+				const skill = parseSkillBlock(text);
+				if (!skill) {
+					component = new UserMessageComponent(text, theme, outputPad, transformers, id, timestamp);
+					literal = text;
+					break;
+				}
+				const block = new SkillInvocationMessageComponent(skill, theme, outputPad, transformers, id, timestamp);
+				block.setExpanded(this.expanded);
+				this.row(block, () => skill.content);
+				const { userMessage } = skill;
+				if (!userMessage) return;
+				this.addSpacer();
+				component = new UserMessageComponent(userMessage, theme, outputPad, transformers, id, timestamp);
+				literal = userMessage;
+				break;
+			}
+			case "bashExecution": {
+				const shell = new BashExecutionComponent(message.command, this.tui, message.excludeFromContext, outputPad);
+				if (message.output) shell.appendOutput(message.output);
+				shell.setComplete(
+					message.exitCode,
+					message.cancelled,
+					// Pi's row only reads that the output was truncated.
+					message.truncated ? ({ truncated: true } as Parameters<typeof shell.setComplete>[2]) : undefined,
+					message.fullOutputPath,
+					message.fullOutputError,
+				);
+				component = shell;
+				literal = `${message.command}\n${message.output}`;
+				break;
+			}
+			case "custom": {
+				if (!message.display) return;
+				const renderer = this.session.extensionRunner.getMessageRenderer(message.customType);
+				component = new CustomMessageComponent(message, renderer, theme, outputPad, transformers, id, timestamp);
+				literal = contentText(message.content);
+				break;
+			}
+			case "compactionSummary":
+				this.addSpacer();
+				component = new CompactionSummaryMessageComponent(message, theme, outputPad, transformers, id, timestamp);
+				literal = message.summary;
+				break;
+			case "branchSummary":
+				this.addSpacer();
+				component = new BranchSummaryMessageComponent(message, theme, outputPad, transformers, id, timestamp);
+				literal = message.summary;
+				break;
+			default:
+				return;
+		}
+		if ("setExpanded" in component) component.setExpanded?.(this.expanded);
+		this.row(component, () => literal);
+	}
+
+	/** Pi's `CustomEntryComponent`: nothing when the renderer draws nothing. */
+	private entryRow(entry: CustomEntry): Row["inner"] | undefined {
+		const renderer = this.session.extensionRunner.getEntryRenderer(entry.customType);
+		if (!renderer) return undefined;
+		const { outputPad } = this.settings();
+		let expanded = this.expanded;
+		const root = new Container();
+		const build = (): boolean => {
+			root.clear();
+			const theme = this.theme();
+			let component: Component | undefined;
+			try {
+				component = renderer(entry, { expanded, keyText, keyHint }, theme);
+			} catch (error) {
+				const box = new Box(outputPad, 1, (text) => theme.bg("customMessageBg", text));
+				const failure = `[${entry.customType}] renderer failed: ${errorText(error)}`;
+				box.addChild(new Text(theme.fg("error", failure), 0, 0));
+				component = box;
+			}
+			if (!component) return false;
+			root.addChild(new Spacer(1));
+			root.addChild(component);
+			return true;
+		};
+		if (!build()) return undefined;
+		return {
+			render: (width) => root.render(width),
+			handleMouse: (event: TuiMouseEvent) => root.handleMouse(event),
+			setExpanded: (next: boolean) => {
+				if (next === expanded) return;
+				expanded = next;
+				build();
+			},
+			invalidate: () => {
+				root.invalidate();
+				build();
+			},
+		};
+	}
+
+	private addEntry(entry: CustomEntry): void {
+		const component = this.entryRow(entry);
+		if (!component) return;
+		const row = this.row(component, () => entry.customType);
+		// An entry appended during a stream goes above the streaming message.
+		if (!this.live) return;
+		const { children } = this.container;
+		children.pop();
+		children.splice(children.indexOf(this.live.row), 0, row);
+	}
+
+	private assistant(message: Message | undefined, { id, timestamp }: MessageMeta): AssistantMessageComponent {
+		const { theme, outputPad, transformers } = this.markdown();
+		return new AssistantMessageComponent(
+			message as Extract<Message, { role: "assistant" }> | undefined,
+			this.settings().hideThinking,
+			theme,
+			this.grouped(() => this.grouping?.hiddenThinkingLabel) ?? "Thinking...",
+			outputPad,
+			transformers,
+			id,
+			timestamp,
+		);
+	}
+
+	private assistantText(message: Message): string {
+		return contentText((message as { content: unknown }).content, !this.settings().hideThinking);
+	}
+
+	/** The message Pi shows for a turn that was aborted or failed, and nothing for any other. */
+	private failure(message: Extract<Message, { role: "assistant" }>): string | undefined {
+		if (message.stopReason === "error") return message.errorMessage || "Error";
+		if (message.stopReason !== "aborted") return undefined;
+		const attempts = this.session.retryAttempt;
+		if (attempts === 0) return "Operation aborted";
+		return `Aborted after ${attempts} retry attempt${attempts > 1 ? "s" : ""}`;
+	}
+
+	/** One saved assistant turn. Returns the IDs of its calls. */
+	private replayAssistant(message: Extract<Message, { role: "assistant" }>, meta: MessageMeta): string[] {
+		this.row(this.assistant(message, meta), () => this.assistantText(message));
+		const failure = this.failure(message);
+		const calls: string[] = [];
+		for (const part of message.content) {
+			if (part.type !== "toolCall") continue;
+			const row = this.addTool(part.id, part.name, part.arguments);
+			calls.push(part.id);
+			if (failure === undefined) this.pending.set(part.id, row);
+			else this.setResult(row, { content: [{ type: "text", text: failure }], isError: true });
+		}
+		return calls;
+	}
+
+	/** Show the assistant message in progress and a row for each call it has announced. */
+	private stream(message: Extract<Message, { role: "assistant" }>): void {
+		let live = this.live;
+		if (!live) {
+			const component = this.assistant(undefined, {});
+			const row = this.row(component, () => this.assistantText(this.live?.message ?? message));
+			live = { component, row, message };
+			this.live = live;
+		}
+		live.message = message;
+		live.component.updateContent(message, true);
+		for (const part of message.content) {
+			if (part.type !== "toolCall") continue;
+			const row = this.pending.get(part.id);
+			if (row) {
+				row.args = part.arguments;
+				row.component.updateArgs(part.arguments);
+			} else this.ensureTool(part.id, part.name, part.arguments);
+		}
+	}
+
+	private finish(message: Extract<Message, { role: "assistant" }>): void {
+		if (this.drawnMessages.has(message)) return;
+		if (!this.live) this.stream(message);
+		const live = this.live as NonNullable<Painter["live"]>;
+		const failure = this.failure(message);
+		// The session's own message is left as it is.
+		const shown = message.stopReason === "aborted" ? { ...message, errorMessage: failure as string } : message;
+		live.message = shown;
+		live.component.updateContent(shown, false);
+		for (const row of this.pending.values()) {
+			if (failure === undefined) row.component.setArgsComplete();
+			else this.setResult(row, { content: [{ type: "text", text: failure }], isError: true });
+		}
+		if (failure !== undefined) this.pending.clear();
+		this.drawnMessages.add(message);
+		this.live = undefined;
+	}
+
+	/** A saved result completes a call that has none yet. */
+	private applyResult(message: Extract<Message, { role: "toolResult" }>): void {
+		const row = this.pending.get(message.toolCallId);
+		if (!row) return;
+		this.setResult(row, message);
+		this.pending.delete(message.toolCallId);
+	}
+
+	private setResult(row: ToolRow, result: Parameters<ToolExecutionComponent["updateResult"]>[0], partial = false) {
+		row.result = result as ToolRow["result"];
+		row.component.updateResult(result, partial);
+	}
+
+	private ensureTool(id: string, name: string, args: unknown): ToolRow {
+		let row = this.pending.get(id);
+		if (!row) {
+			row = this.addTool(id, name, args);
+			this.pending.set(id, row);
+		}
+		return row;
+	}
+
+	private addTool(id: string, name: string, args: unknown): ToolRow {
+		const { outputPad, imageWidthCells } = this.settings();
+		const component = new ToolExecutionComponent(
+			name,
+			id,
+			args,
+			// Images show their text fallback: a sliced viewport can cut an image sequence.
+			{ showImages: false, imageWidthCells, outputPad },
+			this.definition(name) as ConstructorParameters<typeof ToolExecutionComponent>[4],
+			this.tui,
+			this.session.sessionManager.getCwd(),
+		);
+		component.setExpanded(this.expanded);
+		const row: ToolRow = { component, args };
+		this.row(component, () => `${name} ${JSON.stringify(row.args)}\n${resultText(row.result?.content ?? [])}`, true);
+		return row;
+	}
+
+	/**
+	 * The renderers of a row: the child's chain, without the compact-tools layer, capped, and then
+	 * grouped if a provider answered.
+	 */
+	private definition(name: string): ToolRenderers | undefined {
+		let base: ToolRenderers | undefined;
+		let native: ToolRenderers | undefined;
+		this.guard(() => {
+			base = this.baseRenderers(name);
+			native = base;
+			const resolved = this.session.extensionRunner.resolveToolRenderers(name, () => base);
+			native = unwrapCompactRenderers(resolved, base);
+		});
+		const capped = native && this.capped(native);
+		const rows = this.grouping;
+		if (!rows) return capped;
+		const grouped = this.grouped(() => rows.renderers(name, capped));
+		if (this.groupingError !== undefined) return capped;
+		return grouped && this.watched(grouped);
+	}
+
+	/** Pi's merge of the tool's own renderers with the built-in ones of the same name. */
+	private baseRenderers(name: string): ToolRenderers | undefined {
+		const own = this.session.getToolDefinition(name) as ToolRenderers | undefined;
+		const create = Object.hasOwn(BUILT_IN_DEFINITIONS, name) ? BUILT_IN_DEFINITIONS[name] : undefined;
+		const builtIn = create?.(this.session.sessionManager.getCwd()) as ToolRenderers | undefined;
+		if (!builtIn) return own;
+		const source = own ?? builtIn;
+		return {
+			renderShell: source.renderShell,
+			renderCall: own?.renderCall ?? builtIn.renderCall,
+			renderResult: own?.renderResult ?? builtIn.renderResult,
+		} as ToolRenderers;
+	}
+
+	/** Cap what an expanded row draws, and remember partial results so their timers can stop. */
+	private capped(base: ToolRenderers): ToolRenderers {
+		const { renderResult } = base;
+		return {
+			renderShell: base.renderShell,
+			renderCall: base.renderCall,
+			renderResult: (result, options, theme, context) => {
+				const shown = options.expanded ? capResult(result) : result;
+				if (!renderResult) return fallbackResult(shown, options.expanded, theme);
+				let component: Component | undefined;
+				if (options.isPartial) {
+					this.partials.set(context.toolCallId, () => {
+						const final = { ...context, isPartial: false, lastComponent: component };
+						renderResult(shown, { ...options, isPartial: false }, theme, final);
+					});
+				} else this.partials.delete(context.toolCallId);
+				component = renderResult(shown, options, theme, context);
+				return component;
+			},
+		} as ToolRenderers;
+	}
+
+	/** Grouped renderers, with their failures counted against grouping. Pi itself swallows them. */
+	private watched(renderers: ToolRenderers): ToolRenderers {
+		const watch = <A extends unknown[], R>(render: ((...args: A) => R) | undefined) =>
+			render &&
+			((...args: A): R => {
+				try {
+					return render(...args);
+				} catch (error) {
+					this.failGrouping(error);
+					throw error;
+				}
+			});
+		return {
+			renderShell: renderers.renderShell,
+			renderCall: watch(renderers.renderCall),
+			renderResult: watch(renderers.renderResult),
+		} as ToolRenderers;
+	}
+
+	private finishPartials(): void {
+		for (const finish of this.partials.values()) {
+			try {
+				finish();
+			} catch {
+				// The row is being dropped, so what it would have drawn no longer matters.
+			}
+		}
+		this.partials.clear();
+	}
+}
+
+/**
+ * Paint `session` with stock Pi's rows and follow it until the transcript is disposed.
+ *
+ * Parameters:
+ *     options (TranscriptOptions): The session to draw, the TUI that shows it and the `pi` of
+ *         the session that shows it.
+ *
+ * Returns:
+ *     Transcript: The component. It never throws: a failure shows as an error row.
+ */
+export function openTranscript(options: TranscriptOptions): Transcript {
+	return new Painter(options);
 }
