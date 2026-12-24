@@ -135,13 +135,14 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 		}
 		for (const [n, body] of requests.entries()) {
 			const counts = new Map<string, number>();
-			// A section is a tag alone on its line. Only the system prompt is searched: messages may repeat one.
+			// A section is a tag alone on its line, and only counts in the system prompt: messages may repeat one.
 			const sections = (body.system ?? []).map((block) => textOf({ content: [block] })).join("\n");
 			for (const [marker] of [
 				...flat(body)
 					.join("\n")
-					.matchAll(/\[\[[A-Z]+(?:_\d+)?\]\]/g),
-				...sections.matchAll(/^<[a-z][a-z0-9_-]*>$/gm),
+					.matchAll(/\[\[[A-Z]+(?:_\d+)?\]\]|<available_skills>/g),
+				// The skills list is counted above, wherever it is.
+				...sections.matchAll(/^<(?!available_skills>)[a-z][a-z0-9_-]*>$/gm),
 			])
 				counts.set(marker, (counts.get(marker) ?? 0) + 1);
 			for (const [marker, count] of counts) if (count > 1) add("once", `${actor} request ${n} has ${marker} x${count}`);

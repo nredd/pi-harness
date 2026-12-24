@@ -620,25 +620,6 @@ describe("inherited model, directory and deferred tools", () => {
 		expect(inherited(`Base.${PARENT}${rest}`)).toBe(`Base.${rest}`);
 	});
 
-	it.each(["append", "replace"] as const)(
-		"leaves out the env block of an `%s` parent that is a child",
-		(promptMode) => {
-			const config = { ...getDefaultConfig("general-purpose"), promptMode };
-			const parent = buildAgentPrompt(config, "/parent", env, "Base.");
-			const named = (parentCwd: string) =>
-				buildAgentPrompt(getDefaultConfig("general-purpose"), "/child", env, parent, { parentCwd })
-					.split("\n")
-					.filter((line) => line.startsWith("Working directory: "));
-			expect(named("/parent")).toEqual(["Working directory: /child"]);
-			expect(named("/elsewhere")).toEqual(["Working directory: /parent", "Working directory: /child"]);
-		},
-	);
-
-	it("keeps an env block that this extension did not write", () => {
-		const block = "Base.\n\n# Environment\nWorking directory: /parent\nNot a git repository\nPlatform: linux";
-		expect(inherited(block)).toBe(block);
-	});
-
 	it.each([
 		["project context", `Base.\n\n<project_context>${PARENT}\n</project_context>${PARENT}`],
 		["a later section", `Base.${PARENT}\n\n<memory>${PARENT}\n</memory>`],

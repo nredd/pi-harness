@@ -71,13 +71,6 @@ const MODEL_AND_CWD_SECTIONS =
 	/\n\n<model>\nYou are powered by the model [^\n]*\n<\/model>\n\n<cwd>\n([^\n]*)\n<\/cwd>/g;
 
 /**
- * The env block `buildAgentPrompt` wrote into a parent that is itself a child, found by the line it writes before
- * it. It names the parent's directory, so it goes by the same rule as Pi's pair.
- */
-const ENVIRONMENT_BLOCK =
-	/(?<=<active_agent name="[^\n]*"\/>|to handle a specific task autonomously\.)\n\n# Environment\nWorking directory: ([^\n]*)\n(?:Git repository: yes\nBranch: [^\n]*|Not a git repository)\nPlatform: [^\n]*/g;
-
-/**
  * `@nredd/pi-deferred-context-engine`'s section. A child that defers tools gets its own, and one without the
  * extension has none to search for. It is only looked for after Pi's pair, and only dropped when there is
  * exactly one. A later section quoting it then keeps both, but if the parent has none of its own, the quote is
@@ -85,29 +78,16 @@ const ENVIRONMENT_BLOCK =
  */
 const DEFERRED_TOOLS_SECTION = /\n\n<deferred_tools>\nSome registered tools are deferred [^\n]*\n<\/deferred_tools>/g;
 
-/** `prompt` without `match`. */
-function cut(prompt: string, match: RegExpMatchArray & { index: number }): string {
-	return prompt.slice(0, match.index) + prompt.slice(match.index + match[0].length);
-}
-
-/** The one match of `section` naming `directory`; none when there are several, as one of them is a quote. */
-function onlyNaming(prompt: string, section: RegExp, directory: string | undefined) {
-	const [match, ...others] = [...prompt.matchAll(section)].filter((found) => found[1] === directory);
-	return others.length === 0 ? match : undefined;
-}
-
-/** Leave out of a parent's prompt what the child's prompt says about itself. */
+/** Leave out of a parent's prompt the model, directory, skills and deferred tools that the child's says itself. */
 function inheritedPrompt(parentSystemPrompt: string, parentCwd: string | undefined): string {
 	// The skills list is found by the `<model>` or `<cwd>` after it, so it goes first.
-	let prompt = parentSystemPrompt.replace(SKILLS_SECTION, "");
-	const pair = onlyNaming(prompt, MODEL_AND_CWD_SECTIONS, parentCwd?.replaceAll("\\", "/"));
-	if (pair) {
-		const after = cut(prompt, pair).slice(pair.index);
-		const [deferred, ...others] = after.matchAll(DEFERRED_TOOLS_SECTION);
-		prompt = prompt.slice(0, pair.index) + (deferred && others.length === 0 ? cut(after, deferred) : after);
-	}
-	const environment = onlyNaming(prompt, ENVIRONMENT_BLOCK, parentCwd);
-	return environment ? cut(prompt, environment) : prompt;
+	const prompt = parentSystemPrompt.replace(SKILLS_SECTION, "");
+	const cwd = parentCwd?.replaceAll("\\", "/");
+	const [pair, ...quotes] = [...prompt.matchAll(MODEL_AND_CWD_SECTIONS)].filter((match) => match[1] === cwd);
+	if (!pair || quotes.length > 0) return prompt;
+	const after = prompt.slice(pair.index + pair[0].length);
+	const notes = after.match(DEFERRED_TOOLS_SECTION);
+	return prompt.slice(0, pair.index) + (notes?.length === 1 ? after.replace(notes[0], "") : after);
 }
 
 /**
@@ -123,8 +103,8 @@ function inheritedPrompt(parentSystemPrompt: string, parentCwd: string | undefin
  * is prepended; in append mode it follows the shared inherited content, which
  * sibling spawns can then reuse from the provider cache.
  *
- * @param parentSystemPrompt  The parent agent's effective system prompt (for append mode; without its skills list, model, directory,
- * env block and deferred tools note).
+ * @param parentSystemPrompt  The parent agent's effective system prompt (for append mode; without its skills list, model, directory
+ * and deferred tools note).
  * @param extras  Optional extra sections to inject (memory, preloaded skills).
  */
 export function buildAgentPrompt(
