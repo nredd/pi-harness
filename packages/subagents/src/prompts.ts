@@ -19,7 +19,7 @@ export interface PromptExtras {
 	worktreeBase?: string;
 	/**
 	 * The parent session's directory, from its context. It tells which `<cwd>` in the inherited prompt is Pi's,
-	 * so that one is left out along with `<model>`. Without it both stay.
+	 * so that one is left out along with `<model>`. Without it they and the deferred tools note stay.
 	 */
 	parentCwd?: string;
 	/** Set when the parent was planning at spawn: the child is told it plans too (#437). */
