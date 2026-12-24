@@ -48,7 +48,7 @@ else # root
 .DEFAULT_GOAL := help
 PACKAGES := $(patsubst packages/%/package.json,%,$(wildcard packages/*/package.json))
 PACKS := $(ROOT)/artifacts/archives
-.PHONY: help install harness-install harness-config harness-doctor check prek check-packages check-contracts check-integration check-scripts check-coverage fold-changelog clean
+.PHONY: help install harness-install harness-config harness-doctor check prek check-packages check-contracts check-integration check-context check-scripts check-coverage fold-changelog clean
 
 help:
 	@printf '%s\n' 'make install           Install developer tools and register prek' \
@@ -60,6 +60,7 @@ help:
 		'make check-contracts   Check package boundaries, changelogs and tarballs' \
 		'make check-packages    Test each package and its external consumer' \
 		'make check-integration Load all checkout extensions together' \
+		'make check-context     Fail when a simulated fleet wastes context' \
 		'make check-scripts     Run Python tests' \
 		'make check-coverage    Validate the collected reports' \
 		'make fold-changelog PACKAGE=<directory>'
@@ -84,7 +85,7 @@ install:
 check check-packages: export BUILD_ARCHIVES := 1
 check: prek
 	$(MAKE) check-packages REUSE_ARCHIVES=1
-	$(MAKE) check-integration check-scripts check-coverage
+	$(MAKE) check-integration check-context check-scripts check-coverage
 
 prek:
 	prek run -c .pre-commit-config.yml --all-files
@@ -107,10 +108,19 @@ check-packages:
 		$(MAKE) -C packages/$$name check contract TARBALL="$$(echo "$(PACKS)"/nredd-pi-$$name-*.tgz)"; \
 	done
 
+CONTEXT_TEST := tests/integration/context-efficiency.test.ts
 check-integration:
-	node packages/test-lib/src/run-vitest.ts node --config tests/vitest.config.ts --coverage --reporter=verbose
+	node packages/test-lib/src/run-vitest.ts node --config tests/vitest.config.ts --coverage --reporter=verbose \
+		--exclude $(CONTEXT_TEST)
 	node packages/test-lib/src/run-vitest.ts bun --config tests/vitest.config.ts --reporter=verbose \
-		--coverage.reportsDirectory=artifacts/reports-integration-local/bun
+		--coverage.reportsDirectory=artifacts/reports-integration-local/bun --exclude $(CONTEXT_TEST)
+
+# The fleet runs in child processes, so there is no coverage to collect.
+check-context:
+	@set -e; for engine in node bun; do \
+		node packages/test-lib/src/run-vitest.ts $$engine --config tests/vitest.config.ts --reporter=verbose \
+			--coverage.enabled=false $(CONTEXT_TEST); \
+	done
 
 check-scripts:
 	$(PYTHON) -m pytest tests --ignore=tests/test_private_probe_addresses.py --cov=scripts --cov-report=term-missing --cov-report=json:artifacts/reports-scripts-local/scripts.json

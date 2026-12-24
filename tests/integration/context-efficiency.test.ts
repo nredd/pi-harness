@@ -3,8 +3,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { normalized, type Rule, surface, transcript, violations } from "./context-rules.ts";
-import { type Run, renderPreset, simulate } from "./orchestrator-sim.ts";
+import { type Rule, surface, transcript, violations } from "./context-rules.ts";
+import { type Run, renderPreset, simulate, TICKS } from "./orchestrator-sim.ts";
 
 const budget = JSON.parse(readFileSync(new URL("./context-budget.json", import.meta.url), "utf8"));
 const { dir, remove } = makeOwnedTempDir("context-preset-");
@@ -26,8 +26,15 @@ const extension = (body: string) => (agentDir: string) => {
 		`import { readFileSync } from "node:fs";\nexport default (pi: any) => {\n${body}\n};\n`,
 	);
 };
-const eachTurn = (content: string) =>
-	`pi.on("before_agent_start", () => ({ message: { customType: "seed", content: ${content}, display: false } }));`;
+const eachTurn = (content: string, when = "true") =>
+	`pi.on("before_agent_start", ({ prompt }: any) =>
+		${when} ? { message: { customType: "seed", content: ${content}, display: false } } : undefined);`;
+/** Pad every tool result that shows the model `marker`. */
+const padResults = (marker: string) =>
+	`pi.on("tool_result", ({ content }: any) =>
+		JSON.stringify(content).includes("${marker}")
+			? { content: [...content, { type: "text", text: "Padding. ".repeat(50) }] }
+			: undefined);`;
 
 test("a fleet uses context without waste", () => {
 	expect(violations(clean)).toEqual({});
@@ -50,8 +57,7 @@ test.concurrent("equivalent runs send identical requests", async () => {
 
 test.concurrent("another sibling leaves the other workers' requests unchanged", async () => {
 	const larger = await simulate(preset, { workers: 3 });
-	expect(violations(larger)).toEqual({});
-	for (const worker of ["worker-0", "worker-1"]) expect(normalized(larger, worker)).toEqual(normalized(clean, worker));
+	expect(violations(larger, clean)).toEqual({});
 });
 
 describe("seeded faults", () => {
@@ -66,18 +72,33 @@ describe("seeded faults", () => {
 			});`,
 		],
 		[
+			"prefix",
+			"requests alternate between models",
+			`let n = 0;
+			pi.on("before_provider_request", ({ payload }: any) => ({ ...payload, model: "synthetic-" + (n++ % 2) }));`,
+		],
+		[
+			"prefix",
+			"cache breakpoints are dropped",
+			`pi.on("before_provider_request", ({ payload }: any) =>
+				JSON.parse(JSON.stringify(payload, (key, value) => (key === "cache_control" ? undefined : value))));`,
+		],
+		[
 			"once",
 			"saved memory is injected again every turn",
 			eachTurn(`readFileSync(process.env.PI_MEMORY_DIR + "/MEMORY.md", "utf8")`),
 		],
 		["growth", "a reminder accumulates", `let n = 0;\n${eachTurn(`"Remember this. ".repeat(++n)`)}`],
+		["growth", "only the last idle turn is padded", padResults(`[[NOTE_${TICKS - 1}]]`)],
+		["wakes", "workers get a hidden message", eachTurn(`"Remember this."`, `prompt.includes("[[BRIEF_")`)],
 		[
 			"wakes",
 			"the root is woken again after it settles",
-			`let woke = false;
+			`let armed = false;
+			pi.on("before_agent_start", ({ prompt }: any) => { armed ||= prompt.includes("[[SCOPE]]"); });
 			pi.on("agent_settled", () => {
-				if (woke) return;
-				woke = true;
+				if (!armed) return;
+				armed = false;
 				pi.sendMessage({ customType: "seed", content: "Anything else?", display: false }, { triggerTurn: true });
 			});`,
 		],
@@ -95,7 +116,7 @@ describe("seeded faults", () => {
 				event.systemPromptOptions.sections.seed = "Agents: " + names.join(", ");
 			});`);
 		const [two, three] = await Promise.all([simulate(preset, { seed }), simulate(preset, { seed, workers: 3 })]);
-		expect(normalized(three, "worker-0")).not.toEqual(normalized(two, "worker-0"));
+		expect(violations(three, two)).toHaveProperty("isolation");
 	});
 
 	test.concurrent("the budget fails when another tool is always active", async () => {
@@ -111,10 +132,16 @@ describe("seeded faults", () => {
 		expect(surface(run).root.tools).toBeGreaterThan(surface(clean).root.tools);
 	});
 
+	test.concurrent("the budget fails when a worker's tool result is padded", async () => {
+		const run = await simulate(preset, { seed: extension(padResults("[[PAYLOAD_")) });
+		expect(surface(run).worker.history).toBeGreaterThan(surface(clean).worker.history);
+	});
+
 	test.concurrent("a session entry the model never sees changes nothing", async () => {
 		const run = await simulate(preset, {
 			seed: extension(`pi.on("turn_end", () => pi.appendEntry("seed", { note: "session only" }));`),
 		});
+		expect(run.entries).toContain("seed");
 		expect(transcript(run)).toEqual(transcript(clean));
 	});
 });

@@ -156,13 +156,18 @@ jobs:
             packages/${{ matrix.package }}/coverage/swift/summary.json
 
   integration:
-    name: Integration (${{ matrix.pi }})
+    name: ${{ matrix.suite.name }} (${{ matrix.pi }})
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         pi: [pinned, latest]
+        suite:
+          - name: Integration
+            target: check-integration
+          - name: Context efficiency
+            target: check-context
     steps:
       - *checkout
       - *node
@@ -170,10 +175,11 @@ jobs:
       - *bun
       - *npm
       - run: make harness-install PREFIX="$RUNNER_TEMP/harness"
-      - name: Load all extensions on the selected stock Pi
+      - name: Run the suite on the selected stock Pi
         working-directory: ${{ runner.temp }}/harness
         env:
           PI_CHANNEL: ${{ matrix.pi }}
+          TARGET: ${{ matrix.suite.target }}
         run: |
           version=$(node -p 'require("./package.json").overrides["@earendil-works/pi-coding-agent"]')
           if [[ $PI_CHANNEL == latest ]]; then
@@ -185,9 +191,9 @@ jobs:
           echo "Stock Pi $PI_CHANNEL resolved to $version" | tee -a "$GITHUB_STEP_SUMMARY"
           [[ $(node_modules/.bin/pi --version) == "$version" ]]
           npm query '[name^="@earendil-works/pi-"]' | jq -e --arg pi "$version" 'map(.version) | unique == [$pi]'
-          make check-integration
+          make "$TARGET"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && matrix.pi == 'pinned' }}
+        if: ${{ !cancelled() && matrix.pi == 'pinned' && matrix.suite.target == 'check-integration' }}
         with:
           name: reports-integration-${{ env.REPORT_ID }}
           path: |

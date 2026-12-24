@@ -1,14 +1,15 @@
 /** What a simulated fleet's requests must satisfy, and the byte counts the budget pins. */
 import { realpathSync } from "node:fs";
-import { type Message, type ModelRequest, mark, type Run, report, TICKS, textOf } from "./orchestrator-sim.ts";
+import { type Message, type ModelRequest, mark, NUDGE, type Run, TICKS, textOf } from "./orchestrator-sim.ts";
 
-export type Rule = "prefix" | "once" | "growth" | "wakes";
+/** A way to waste context that needs no baseline to detect. See `violations`. */
+export type Rule = "prefix" | "once" | "growth" | "wakes" | "isolation";
 
 /** Drop cache breakpoints, which move to the newest message without changing the cached prefix. */
 const withoutBreakpoints = (value: unknown): string =>
 	JSON.stringify(value, (key, inner) => (key === "cache_control" ? undefined : inner));
 
-/** Replace what differs between equivalent runs: locations, identities, dates and durations. */
+/** Replace what differs between equivalent runs: locations, identities, dates, durations and the host. */
 function normalize(text: string, root: string): string {
 	let result = text;
 	for (const [path, name] of [
@@ -21,12 +22,17 @@ function normalize(text: string, root: string): string {
 		.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{3}(?![0-9a-f])/g, "<AGENT>")
 		.replace(/toolu_\d+_\d+/g, "<CALL>")
 		.replace(/<duration_ms>\d+/g, "<duration_ms>0")
+		.replace(/Platform: \w+/g, "Platform: <PLATFORM>")
 		.replace(/\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?Z?)?/g, "<DATE>");
 }
 
-/** Split a request where the provider's prefix cache does: each tool, system block and message in order. */
-function segments({ tools = [], system = [], messages }: ModelRequest) {
+/**
+ * Split a request where the provider's prefix cache does: each tool, system block and message in order.
+ * The cache is also separate per model and per thinking configuration, so those come first.
+ */
+function segments({ model, thinking, tools = [], system = [], messages }: ModelRequest) {
 	return {
+		settings: [JSON.stringify({ model, thinking })],
 		tools: tools.map(withoutBreakpoints),
 		system: system.map(withoutBreakpoints),
 		messages: messages.map(({ content, ...rest }) =>
@@ -50,28 +56,29 @@ export const normalized = (run: Run, actor: string): string[][] =>
 export const transcript = (run: Run): Record<string, string[][]> =>
 	Object.fromEntries(actorsOf(run).map((actor) => [actor, normalized(run, actor)]));
 
+const COMPLETION = "<task-notification>";
 const finalRequest = (run: Run, actor: string): ModelRequest => {
 	const last = from(run, actor).at(-1);
 	if (!last) throw new Error(`No requests from ${actor}`);
 	return last;
 };
 
-/** Bytes the root's history gains per idle turn, from one tick to the next, ignoring counters. */
+/** Bytes the root's history gains in each idle turn, up to the next tick or the first completion, ignoring counters. */
 function idleTurns(run: Run): number[] {
 	const { messages } = segments(finalRequest(run, "root"));
 	const history = messages.map((m) => normalize(m, run.root).replace(/(epoch\\*":\s*)\d+/g, "$10"));
-	const starts = Array.from({ length: TICKS }, (_, n) => history.findIndex((m) => m.includes(mark(`TICK_${n}`))));
-	return starts
-		.slice(1)
-		.map((end, n) => history.slice(starts[n], end).reduce((sum, m) => sum + Buffer.byteLength(m), 0));
+	const edges = [...Array.from({ length: TICKS }, (_, n) => mark(`TICK_${n}`)), COMPLETION].map((edge) =>
+		history.findIndex((m) => m.includes(edge)),
+	);
+	return edges.slice(1).map((end, n) => history.slice(edges[n], end).reduce((sum, m) => sum + Buffer.byteLength(m), 0));
 }
 
 const isPrompt = (m: Message): boolean => /\[\[(?:SCOPE|TICK_\d+)\]\]/.test(textOf(m));
-const isCompletion = (m: Message): boolean => textOf(m).includes("<task-notification>");
-const isNudge = (m: Message): boolean => textOf(m).includes("Orchestrator watchdog:");
-/** Messages that started or extended a root turn, which is every user message except tool results. */
-const wakesOf = (run: Run): Message[] =>
-	finalRequest(run, "root").messages.filter(
+const isCompletion = (m: Message): boolean => textOf(m).includes(COMPLETION);
+const isNudge = (m: Message): boolean => textOf(m).includes(NUDGE);
+/** Messages the harness or the user put in front of an actor, which is every user message except tool results. */
+const wakesOf = (run: Run, actor: string): Message[] =>
+	finalRequest(run, actor).messages.filter(
 		({ role, content }) =>
 			role === "user" && !(Array.isArray(content) && content.some((block) => block.type === "tool_result")),
 	);
@@ -79,14 +86,16 @@ const wakesOf = (run: Run): Message[] =>
 /**
  * Check the rules that need no baseline.
  *
- * - `prefix`: each request starts with the same actor's previous one. This scenario has no compaction
- *   or other event that may rewrite history, so there are no exceptions.
+ * - `prefix`: each request starts with the same actor's previous one and marks its system prompt and
+ *   newest user message for caching. This scenario has no compaction or other event that may rewrite
+ *   history, so there are no exceptions.
  * - `once`: planted content appears at most once per request, and the root ends up with all of its own.
  * - `growth`: every idle turn adds the same number of bytes.
- * - `wakes`: a prompt, a completion or a watchdog nudge explains each root wake, with at most one
- *   nudge for each of the others.
+ * - `wakes`: a prompt, a completion or a watchdog nudge explains each message put in front of the root,
+ *   with at most one nudge for each of the others. A worker gets its brief and nothing else.
+ * - `isolation`: every worker of `smaller`, the same fleet with fewer siblings, sent the same requests.
  */
-export function violations(run: Run): Partial<Record<Rule, string[]>> {
+export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string[]>> {
 	const found: Partial<Record<Rule, string[]>> = {};
 	const add = (rule: Rule, message: string) => {
 		found[rule] = [...(found[rule] ?? []), message];
@@ -102,6 +111,12 @@ export function violations(run: Run): Partial<Record<Rule, string[]>> {
 					"prefix",
 					`${actor} request ${n + 1} changed segment ${at} of ${previous.length}: ${next[at]?.slice(0, 200)}`,
 				);
+		}
+		for (const [n, { system, messages }] of requests.entries()) {
+			const newest = messages.filter(({ role }) => role === "user").at(-1);
+			for (const [name, part] of Object.entries({ "system prompt": system?.at(-1), "newest user message": newest }))
+				if (!JSON.stringify(part ?? null).includes('"cache_control"'))
+					add("prefix", `${actor} request ${n} has no cache breakpoint on its ${name}`);
 		}
 		for (const [n, body] of requests.entries()) {
 			const counts = new Map<string, number>();
@@ -123,13 +138,21 @@ export function violations(run: Run): Partial<Record<Rule, string[]>> {
 		if (!final.includes(marker)) add("once", `root lost ${marker}`);
 	const turns = idleTurns(run);
 	if (new Set(turns).size > 1) add("growth", `idle turns added ${turns.join(", ")} bytes`);
-	const wakes = wakesOf(run);
-	for (const wake of wakes)
-		if (!isPrompt(wake) && !isCompletion(wake) && !isNudge(wake))
-			add("wakes", `unexplained: ${textOf(wake).slice(0, 200)}`);
+	const wakes = wakesOf(run, "root");
+	const unexplained = [
+		...wakes.filter((wake) => !isPrompt(wake) && !isCompletion(wake) && !isNudge(wake)),
+		...actorsOf(run)
+			.slice(1)
+			.flatMap((worker, n) => wakesOf(run, worker).filter((wake) => !textOf(wake).includes(mark(`BRIEF_${n}`)))),
+	];
+	for (const wake of unexplained) add("wakes", `unexplained: ${textOf(wake).slice(0, 200)}`);
 	const nudges = wakes.filter(isNudge).length;
 	const causes = wakes.filter((wake) => isPrompt(wake) || isCompletion(wake)).length;
 	if (nudges > causes) add("wakes", `${nudges} nudges for ${causes} prompts and completions`);
+	if (smaller)
+		for (const worker of actorsOf(smaller).slice(1))
+			if (JSON.stringify(normalized(run, worker)) !== JSON.stringify(normalized(smaller, worker)))
+				add("isolation", `${worker} sent different requests with ${run.workers} workers than with ${smaller.workers}`);
 	return found;
 }
 
@@ -145,11 +168,15 @@ export function surface(run: Run) {
 			tools: bytes(tools),
 			system: bytes(system),
 			firstMessage: bytes(messages.slice(0, 1)),
+			history: bytes(segments(finalRequest(run, actor)).messages),
 			requests: from(run, actor).length,
 		};
 	};
-	const wakes = wakesOf(run);
-	const reports = bytes(Array.from({ length: run.workers }, (_, n) => report(n)));
+	const wakes = wakesOf(run, "root");
+	const completions = wakes.filter(isCompletion);
+	const reports = bytes(
+		completions.flatMap((m) => [...textOf(m).matchAll(/<result>([\s\S]*?)<\/result>/g)].map(([, text = ""]) => text)),
+	);
 	return {
 		root: fixed("root"),
 		worker: fixed("worker-0"),
@@ -157,6 +184,6 @@ export function surface(run: Run) {
 		nudges: wakes.filter(isNudge).length,
 		// A report is payload and its wrapper is overhead, so they are counted apart.
 		reports,
-		completionOverhead: bytes(wakes.filter(isCompletion).map(withoutBreakpoints)) - reports,
+		completionOverhead: bytes(completions.map(withoutBreakpoints)) - reports,
 	};
 }
