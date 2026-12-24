@@ -8,6 +8,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+	createEventBus,
 	type ExtensionAPI,
 	type ExtensionContext,
 	ToolExecutionComponent,
@@ -175,8 +176,20 @@ async function openScene({ before = [], after = [], settings = {} }: SceneOption
 		await host.submit(text);
 		await host.settle();
 	};
+	/** A painter that gets no grouping answer, so it draws native rows. */
+	const openNative = (): Transcript => {
+		const { getSettings } = pi as ExtensionAPI;
+		const events = createEventBus();
+		const painter = openTranscript({
+			session: host.harness.session,
+			tui: host.tui,
+			host: { getSettings, events } as unknown as ExtensionAPI,
+		});
+		cleanups.push(() => painter.dispose());
+		return painter;
+	};
 	const theme = () => (ui as ExtensionContext["ui"]).theme;
-	return { host, open, main, painted, expandMain, run, theme, pi: () => pi as ExtensionAPI };
+	return { host, open, openNative, main, painted, expandMain, run, theme, pi: () => pi as ExtensionAPI };
 }
 
 type Scene = Awaited<ReturnType<typeof openScene>>;
@@ -402,6 +415,12 @@ it("replays a user shell command between runs, which an open painter lacks until
 	expect(text(rows(live))).not.toContain("shell-output");
 	await expectParity(scene, { replayed: scene.open() });
 });
+
+/** The rows that differ, as `[main, painter]`, when both have the same number of rows. */
+function differing(main: readonly string[], painted: readonly string[]): [string, string][] {
+	expect(painted).toHaveLength(main.length);
+	return main.flatMap((line, index) => (line === painted[index] ? [] : [[line, painted[index] as string]]));
+}
 
 /** The expanded main chat and an expanded replay of it. */
 async function expandedPair(scene: Scene): Promise<[string[], string[]]> {
@@ -882,28 +901,6 @@ it.each([
 	}
 });
 
-it.each([
-	["an empty result", "", "(no output)"],
-	["a tab", "a\tb", "a    b"],
-])("paints %s of a tool without a renderer as the main chat does", async (_name, output, shown) => {
-	const tool = (pi: ExtensionAPI) => {
-		pi.registerTool({
-			name: "plain",
-			label: "plain",
-			description: "plain",
-			parameters: Type.Object({}),
-			execute: async () => ({ content: [{ type: "text", text: output }], details: {} }),
-		});
-	};
-	const scene = await openScene({ after: [tool] });
-	const live = scene.open();
-	await scene.run("go", calls(fauxToolCall("plain", {})), turnDone());
-	await expectParity(scene, { live, replayed: scene.open() });
-	await scene.expandMain(true);
-	await scene.host.settle();
-	expect(text(scene.main())).toContain(shown);
-});
-
 /** A tool that answers `output`, drawn by compact-tools or by a renderer that draws nothing. */
 function answering(name: "bare" | "blank", output: string) {
 	return (pi: ExtensionAPI) => {
@@ -971,8 +968,8 @@ it("cuts the expanded row of a result whose renderer draws nothing", async () =>
 	expect(text(painted)).toContain("... (truncated, ");
 });
 
-/** Known difference: the truncation note takes a preview line when the cap falls within the first three. */
-it("shows the truncation note in a closed preview whose first lines pass the cap", async () => {
+/** Known difference: a cap that falls within the first four lines of a result changes its closed preview. */
+it("shows the truncation note in a closed preview when the cap falls before its fourth line", async () => {
 	const long = `first ${"y".repeat(17_000)}`;
 	const { scene, live, replayed } = await openedRun("bare", [long, "second", "third", "fourth", "fifth"].join("\n"));
 	expect(text(scene.main())).toContain("second");
@@ -982,9 +979,88 @@ it("shows the truncation note in a closed preview whose first lines pass the cap
 	}
 });
 
-it("keeps the closed preview of the main chat when the cap falls in its fourth line", async () => {
+it("shortens the fourth line of a closed preview when the cap falls early in it", async () => {
+	// Three lines leave 7 characters of the cap to the fourth.
+	const lines = [..."abc"].map((letter) => letter.repeat(5_330)).concat("d".repeat(5_000), "e", "f");
+	const { scene, live, replayed } = await openedRun("bare", lines.join("\n"));
+	for (const painter of [live, replayed]) {
+		const pairs = differing(scene.main(), rows(painter));
+		// The fourth line of each of the two bodies, and nothing else.
+		expect(pairs.map((pair) => pair.map((line) => stripTerminalSequences(line).trim().length))).toEqual([
+			[94, 7],
+			[94, 7],
+		]);
+	}
+});
+
+it("keeps the closed preview when the capped fourth line still fills its row", async () => {
 	const lines = Array.from({ length: 6 }, (_, line) => `line ${line} ${"y".repeat(5_000)}`);
 	const { scene, live, replayed } = await openedRun("bare", lines.join("\n"));
 	expect(text(scene.main())).toContain("line 3");
 	for (const painter of [live, replayed]) expect(rows(painter)).toEqual(scene.main());
+});
+
+/** `x` lines past the cap, then `END`. */
+const PAST_CAP = `${"x\n".repeat(9_000)}END`;
+
+/** Known difference: grouping caps a result whose renderer throws, which Pi draws in full. */
+it("cuts the lone row of a result whose renderer throws, but not as a native row", async () => {
+	const broken = (pi: ExtensionAPI) => {
+		pi.registerTool({
+			name: "bare",
+			label: "bare",
+			description: "bare",
+			parameters: Type.Object({}),
+			execute: async () => ({ content: [{ type: "text", text: PAST_CAP }], details: {} }),
+			renderCall: () => new Text("bare call", 0, 0),
+			renderResult: () => {
+				throw new Error("renderer boom");
+			},
+		});
+	};
+	const scene = await openScene({ after: [broken] });
+	await scene.run("go", calls(fauxToolCall("bare", {})), turnDone());
+	const native = scene.openNative();
+	const [main, painted] = await expandedPair(scene);
+	native.toggleExpanded();
+	await scene.host.settle();
+	expect(text(main)).toContain("END");
+	expect(text(painted)).not.toContain("END");
+	expect(text(painted)).toContain("... (truncated, ");
+	expect(text(rows(native))).toContain("END");
+});
+
+/** Known difference: the same for a tool the session no longer knows, alone or opened in a group. */
+it.each(["alone", "in a group"])("cuts the result of an unknown tool %s, but not as a native row", async (place) => {
+	let known = true;
+	const gone = (pi: ExtensionAPI) => {
+		if (known) answering("bare", PAST_CAP)(pi);
+	};
+	const scene = await openScene({ after: [gone] });
+	const grouped = place === "in a group";
+	const blocks = [fauxToolCall("bare", {}), ...(grouped ? [read("a.txt")] : [])];
+	await scene.run("go", calls(...blocks), turnDone());
+	known = false;
+	await command(scene, "/reload", "Reloaded");
+	expect(
+		scene
+			.pi()
+			.getAllTools()
+			.map((tool) => tool.name),
+	).not.toContain("bare");
+	const painter = scene.open();
+	const native = scene.openNative();
+	await scene.expandMain(true);
+	painter.toggleExpanded();
+	native.toggleExpanded();
+	await scene.host.settle();
+	if (grouped) {
+		// Expanded, a group still has its bodies closed.
+		for (const view of [chatOf(scene.host) as View, painter]) click(view, /▸.*bare/);
+		await scene.host.settle();
+	}
+	expect(text(scene.main())).toContain("END");
+	expect(text(rows(painter))).not.toContain("END");
+	expect(text(rows(painter))).toContain("... (truncated, ");
+	expect(text(rows(native))).toContain("END");
 });

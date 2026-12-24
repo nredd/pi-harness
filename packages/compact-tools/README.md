@@ -76,8 +76,11 @@ Known differences from the main transcript:
 - The drawn session's own nested `Agent` rows are not grouped with the calls around them
 - A tool renderer resolver that loads before compact-tools and answers by itself replaces compact rows in the main transcript only. An expanded lone row here draws with its renderers, under the compact one
 - A card from an entry renderer that does not declare itself, as described near the top of this page, splits a run here and not in the main transcript
-- The main transcript draws in full a body opened by clicking, and a result whose renderer draws nothing, which the cap above cuts here. Where the cap falls within the first three lines of a result, its closed preview also shows the truncation note in place of the next line
-- Output that Pi draws itself, such as a `!` command, and a diff that a renderer draws from `details` are not capped. Nor is a result whose renderer throws, which Pi then draws in full, or that of a tool the session no longer knows
+- The 16,000-character cap of an expanded result also applies where the main transcript draws more:
+  - a body opened by clicking, and a result whose renderer draws nothing: up to 64 KiB there
+  - with grouping on, a result whose renderer throws or whose tool the session no longer knows: all of it there, and here in native rows
+  - a closed preview, when the cap falls within the first four lines of a result: the line it falls in can be cut short, and the truncation note takes any preview line left after it
+- Output that Pi draws itself, such as a `!` command, and a diff that a renderer draws from `details` are not capped
 - A transcript opened after a compaction puts the summary first, as the main one does after `/reload`
 - A shell command you run in that session, and the branch summary left by moving in its tree, appear when the transcript is next rebuilt: Pi sends no session event for them
 - Partial output produced before the transcript was opened is missing until the next update
