@@ -156,4 +156,36 @@ describe("mention clone tool reachability against real pi-mono", () => {
 		// The parent's tools are withdrawn: the invisible turn can call Agent and nothing else.
 		expect(getCurrentTools(seen!.messages).map((t) => t.name)).toEqual(["Agent"]);
 	});
+
+	it("the clone is told its model and directory once, and about no deferred tools (#1987)", async () => {
+		const model = faux.getModel();
+		const backend = fauxModelBackend(model);
+		const note =
+			"<deferred_tools>\nSome registered tools are deferred (schemas hidden). Call search_tools.\n</deferred_tools>";
+		const prompt = `Base.\n\n<model>\nYou are powered by the model parent (provider: faux).\n</model>\n\n<cwd>\n${cwd}\n</cwd>\n\n${note}`;
+		let seen: Context | undefined;
+		faux.setResponses([
+			(context: Context) => {
+				seen = context;
+				return fauxAssistantMessage("done");
+			},
+		]);
+		const ctx: any = {
+			cwd,
+			model,
+			getSystemPrompt: () => prompt,
+			modelRegistry: { ...backend.modelRegistry, runtime: backend.modelRuntime },
+			sessionManager: { getBranch: () => [] },
+		};
+
+		const agentTool = { name: "Agent", description: "Launch.", parameters: Type.Object({}), execute: vi.fn() };
+
+		await runMentionClone({ ctx, type: "Explore", message: "go", agentTool: agentTool as any });
+
+		const sent = getCurrentSystemPrompt(seen!.messages)!;
+		expect(sent).toContain("Base.");
+		expect(sent.match(/<model>/g)).toHaveLength(1);
+		expect(sent.match(/<cwd>/g)).toHaveLength(1);
+		expect(sent).not.toContain("<deferred_tools>");
+	});
 });

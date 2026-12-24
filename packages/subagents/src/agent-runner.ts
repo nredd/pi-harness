@@ -80,7 +80,7 @@ import {
 	type NestedAgentManager,
 } from "./nested-tools.ts";
 import { type PlanGate, type PlanToolPolicy, planGateReason } from "./plan-mode-children.ts";
-import { buildAgentPrompt, type PromptExtras } from "./prompts.ts";
+import { buildAgentPrompt, type ParentPrompt, type PromptExtras } from "./prompts.ts";
 import {
 	registerSessionPlanScope,
 	registerSessionToolScope,
@@ -750,6 +750,8 @@ export interface RunOptions {
 	 * session and read per call; the manager sets `policy` per run.
 	 */
 	planGate?: PlanGate;
+	/** The spawning agent's own prompt, when a nested `Agent` call started this child. */
+	parentPrompt?: ParentPrompt;
 	/**
 	 * This agent's own background children (#1490). After every prompt the run waits on
 	 * it and prompts each wake, so it settles only once none is outstanding.
@@ -1298,8 +1300,10 @@ async function runClaimedAgent(
 	const settingsManager = SettingsManager.create(configCwd, agentDir, { projectTrusted });
 
 	// Build prompt extras (memory, skill preloading)
-	const extras: PromptExtras = { parentCwd: ctx.cwd };
-	if (options.worktreeBase) extras.worktreeBase = options.worktreeBase;
+	const extras: PromptExtras = { parentCwd: ctx.cwd, parentPrompt: options.parentPrompt };
+	// A nested child can't pick a directory, so without its own worktree it is still in its parent's.
+	const worktreeBase = options.worktreeBase ?? options.parentPrompt?.worktreeBase;
+	if (worktreeBase) extras.worktreeBase = worktreeBase;
 	if (options.workflow && !options.structuredOutput) extras.workflowChild = true;
 	if (options.planGate?.policy) extras.planMode = true;
 
@@ -1365,16 +1369,15 @@ async function runClaimedAgent(
 	if (nestingToolRefusal !== undefined) throw new Error(nestingToolRefusal);
 
 	// Build system prompt from agent config
-	let systemPrompt: string;
-	if (agentConfig) {
-		systemPrompt = buildAgentPrompt(agentConfig, effectiveCwd, env, parentSystemPrompt, extras);
-	} else {
+	let promptConfig = agentConfig;
+	if (!promptConfig) {
 		// Unknown type fallback: spread the canonical general-purpose config (defensive —
 		// unreachable in practice since index.ts resolves unknown types before calling runAgent).
 		const fallback = DEFAULT_AGENTS.get("general-purpose");
 		if (!fallback) throw new Error(`No fallback config available for unknown type "${type}"`);
-		systemPrompt = buildAgentPrompt({ ...fallback, name: type }, effectiveCwd, env, parentSystemPrompt, extras);
+		promptConfig = { ...fallback, name: type };
 	}
+	const systemPrompt = buildAgentPrompt(promptConfig, effectiveCwd, env, parentSystemPrompt, extras);
 
 	// When skills is string[], we've already preloaded them into the prompt.
 	// Still pass noSkills: true since we don't need the skill loader to load them again.
@@ -1617,6 +1620,14 @@ async function runClaimedAgent(
 					homeDir: options.homeDir,
 					configCwd,
 					projectTrusted,
+					parentPrompt: {
+						sent: systemPrompt,
+						inherit: buildAgentPrompt(promptConfig, effectiveCwd, env, parentSystemPrompt, {
+							...extras,
+							unplaced: true,
+						}),
+						worktreeBase: extras.worktreeBase,
+					},
 				})
 			: []),
 	];

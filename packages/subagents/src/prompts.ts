@@ -24,6 +24,13 @@ export interface PromptExtras {
 	parentCwd?: string;
 	/** Set when the parent was planning at spawn: the child is told it plans too (#437). */
 	planMode?: boolean;
+	/** For a nested agent: what its parent was sent, and what of it to inherit (#1987). */
+	parentPrompt?: ParentPrompt;
+	/**
+	 * Leave out the lines that place this agent: its name, directory and worktree. Set only to build what its own
+	 * nested agents inherit.
+	 */
+	unplaced?: boolean;
 	/**
 	 * Set only for a workflow's own children, and only when they have no
 	 * `StructuredOutput` tool to answer through.
@@ -48,6 +55,18 @@ export interface PromptExtras {
 	 * cap, quota admission and usage reporting.
 	 */
 	nestingDisabled?: boolean;
+}
+
+/**
+ * A prompt as its agent was sent it, and the same prompt built without the lines that place that agent. Both come
+ * from {@link buildAgentPrompt}, so nothing has to be recognised: {@link sent} is swapped for {@link inherit} only
+ * where it appears whole. Anywhere else the parent's prompt is inherited as it is.
+ */
+export interface ParentPrompt {
+	sent: string;
+	inherit: string;
+	/** The parent's `worktreeBase`: a child without a worktree of its own runs in the parent's. */
+	worktreeBase?: string;
 }
 
 /**
@@ -79,7 +98,7 @@ const MODEL_AND_CWD_SECTIONS =
 const DEFERRED_TOOLS_SECTION = /\n\n<deferred_tools>\nSome registered tools are deferred [^\n]*\n<\/deferred_tools>/g;
 
 /** Leave out of a parent's prompt the model, directory, skills and deferred tools that the child's says itself. */
-function inheritedPrompt(parentSystemPrompt: string, parentCwd: string | undefined): string {
+export function inheritedPrompt(parentSystemPrompt: string, parentCwd: string | undefined): string {
 	// The skills list is found by the `<model>` or `<cwd>` after it, so it goes first.
 	const prompt = parentSystemPrompt.replace(SKILLS_SECTION, "");
 	const cwd = parentCwd?.replaceAll("\\", "/");
@@ -163,7 +182,11 @@ Do not emulate subagents by running another agent CLI (e.g. \`claude -p\`) from 
 	const extrasSuffix = extraSections.length > 0 ? `\n\n${extraSections.join("\n")}` : "";
 
 	if (config.promptMode === "append") {
-		const identity = inheritedPrompt(parentSystemPrompt ?? "", extras?.parentCwd) || genericBase;
+		const parent = extras?.parentPrompt;
+		const raw = parentSystemPrompt ?? "";
+		// A function, so `$` in the prompt is not read as a replacement pattern.
+		const unplacedParent = parent ? raw.replace(parent.sent, () => parent.inherit) : raw;
+		const identity = inheritedPrompt(unplacedParent, extras?.parentCwd) || genericBase;
 
 		const bridge = `<sub_agent_context>
 You are operating as a sub-agent invoked to handle a specific task.
@@ -190,10 +213,7 @@ You are operating as a sub-agent invoked to handle a specific task.
 			identity +
 			"\n\n" +
 			bridge +
-			"\n\n" +
-			activeAgentTag +
-			envBlock +
-			worktreeBlock +
+			(extras?.unplaced ? "" : `\n\n${activeAgentTag}${envBlock}${worktreeBlock}`) +
 			planModeBlock +
 			workflowBlock +
 			nestingBlock +
@@ -204,14 +224,12 @@ You are operating as a sub-agent invoked to handle a specific task.
 
 	// "replace" mode — env header + the config's full system prompt
 	const replaceHeader = `You are a pi coding agent sub-agent.
-You have been invoked to handle a specific task autonomously.
-
-${envBlock}`;
+You have been invoked to handle a specific task autonomously.`;
 
 	return (
-		activeAgentTag +
+		(extras?.unplaced ? "" : activeAgentTag) +
 		replaceHeader +
-		worktreeBlock +
+		(extras?.unplaced ? "" : `\n\n${envBlock}${worktreeBlock}`) +
 		planModeBlock +
 		workflowBlock +
 		nestingBlock +

@@ -640,3 +640,28 @@ describe("inherited model, directory and deferred tools", () => {
 		expect(child).not.toMatch(/<(model|cwd|deferred_tools)>/);
 	});
 });
+
+describe("a nested agent's inherited placement (#1987)", () => {
+	function inherited(change: (sent: string) => string) {
+		const config = getDefaultConfig("general-purpose");
+		const build = (cwd: string, parent: string, extras?: Parameters<typeof buildAgentPrompt>[4]) =>
+			buildAgentPrompt(config, cwd, env, parent, extras);
+		const parentPrompt = {
+			sent: build("/parent", "Costs $& $1."),
+			inherit: build("/parent", "Costs $& $1.", { unplaced: true }),
+		};
+		const parent = change(parentPrompt.sent);
+		return { parent, parentPrompt, child: build("/child", parent, { parentPrompt }) };
+	}
+
+	it("swaps the parent's prompt where it appears whole, `$` and all", () => {
+		const { parentPrompt, child } = inherited((sent) => `${sent}\n\nLater.`);
+		expect(child.startsWith(`${parentPrompt.inherit}\n\nLater.`)).toBe(true);
+		expect(child).not.toContain("Working directory: /parent");
+	});
+
+	it("inherits a parent prompt that has changed since as it is", () => {
+		const { parent, child } = inherited((sent) => sent.replace("Costs", "Cost"));
+		expect(child.startsWith(`${parent}\n\n<sub_agent_context>`)).toBe(true);
+	});
+});

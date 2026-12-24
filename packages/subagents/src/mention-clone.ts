@@ -65,6 +65,7 @@ import { bindChildResourceLoader, runInChildSessionContext } from "./child-conte
 import { errorMessage } from "./error-message.ts";
 import { resolveAgentDir } from "./home-paths.ts";
 import { agentMentionReminder } from "./mention.ts";
+import { inheritedPrompt } from "./prompts.ts";
 import { createHomeResourceLoader } from "./resource-loader.ts";
 import type { SubagentType } from "./types.ts";
 
@@ -141,8 +142,10 @@ export async function runMentionClone(opts: MentionCloneOptions): Promise<Mentio
 		// The live system prompt, not the one the clone would build from cwd and
 		// agentDir — extensions contribute to it per turn. Everything the loader
 		// would add on top (AGENTS.md, skills, APPEND_SYSTEM.md) is already in the
-		// rendered prompt, so it is suppressed, as agent-runner does.
-		const systemPrompt = ctx.getSystemPrompt();
+		// rendered prompt, so it is suppressed, as agent-runner does. Pi appends the
+		// clone's own `<model>` and `<cwd>`, and the clone loads no extensions and
+		// can't read a skill, so those sections are left out as for a child (#1987).
+		const systemPrompt = inheritedPrompt(ctx.getSystemPrompt(), ctx.cwd);
 		const agentDir = resolveAgentDir(opts.homeDir);
 		const loader = createHomeResourceLoader(
 			{
