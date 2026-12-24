@@ -72,8 +72,7 @@ Known differences from the main transcript:
 - Mermaid diagrams show as source
 - Pi's cache-miss, cache-warming, reasoning-drop and compaction-cost notices are absent. Calls stay in one group where the main transcript ends a run for them: at a cache-warming notice, and at every turn while the cache-miss or reasoning-drop notice is on
 - An errored turn has no `/bug` hint line
-- Images show their text fallback
-- An expanded result of a tool with no result renderer is capped plain text: the whole text takes the tool output color, an image reads `[Image: [image/png] 1x1]` where the main transcript has `[1 image]`, and compact-tools draws neither its diff colors nor a diff from `details`
+- Images are not drawn. Where the main transcript draws one below a tool row, this one has only what the row writes for it, such as `[1 image]`
 - The drawn session's own nested `Agent` rows are not grouped with the calls around them
 - A tool renderer resolver that loads before compact-tools and answers by itself replaces compact rows in the main transcript only. An expanded lone row here draws with its renderers, under the compact one
 - A card from an entry renderer that does not declare itself, as described near the top of this page, splits a run here and not in the main transcript

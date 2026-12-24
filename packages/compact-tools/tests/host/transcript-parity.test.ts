@@ -401,20 +401,6 @@ it("replays a user shell command between runs, which an open painter lacks until
 	await expectParity(scene, { replayed: scene.open() });
 });
 
-/** The rows that differ, as `[main, painter]`, when both have the same number of rows. */
-function differing(main: readonly string[], painted: readonly string[]): [string, string][] {
-	expect(painted).toHaveLength(main.length);
-	return main.flatMap((line, index) => (line === painted[index] ? [] : [[line, painted[index] as string]]));
-}
-
-const plain = (pairs: [string, string][]): [string, string][] =>
-	pairs.map(([a, b]) => [stripTerminalSequences(a).trim(), stripTerminalSequences(b).trim()]);
-
-const without = (lines: string[], start: number, count: number): string[] => [
-	...lines.slice(0, start),
-	...lines.slice(start + count),
-];
-
 /** The expanded main chat and an expanded replay of it. */
 async function expandedPair(scene: Scene): Promise<[string[], string[]]> {
 	const replayed = scene.open();
@@ -424,41 +410,32 @@ async function expandedPair(scene: Scene): Promise<[string[], string[]]> {
 	return [scene.main(), rows(replayed)];
 }
 
-/** Known difference: the painter's size cap stands in for the result renderer these tools lack. */
-it("shows the expanded result of a tool without a renderer as capped plain text", async () => {
+/** compact-tools draws these results itself, from text, images and a `details` diff. */
+it.each([
+	[
+		"grouped",
+		"-1 before",
+		() => [calls(...["plain", "picture", "patch", "apply"].map((name) => fauxToolCall(name, {})))],
+	],
+	[
+		"alone",
+		"applied",
+		() => ["plain", "picture", "patch", "apply"].map((name) => calls(fauxText(name), fauxToolCall(name, {}))),
+	],
+])("paints results of tools without a renderer, %s, as the main chat does", async (_name, applied, responses) => {
 	const scene = await openScene({ after: extensions });
-	await scene.run(
-		"go",
-		calls(
-			fauxToolCall("plain", {}),
-			read("a.txt"),
-			fauxToolCall("picture", {}),
-			fauxToolCall("patch", {}),
-			fauxToolCall("apply", {}),
-		),
-		fauxAssistantMessage("Done"),
-	);
-	const [main, painted] = await expandedPair(scene);
+	const live = scene.open();
+	await scene.run("go", ...responses(), turnDone());
+	await expectParity(scene, { live, replayed: scene.open() });
+	await scene.expandMain(true);
+	await scene.host.settle();
 	const theme = scene.theme();
-	// The diff in `details` is not drawn, only the result text.
-	const at = (lines: string[], part: string) => lines.findIndex((line) => stripTerminalSequences(line).trim() === part);
-	const [before, applied] = [at(main, "-1 before"), at(painted, "applied")];
-	expect(at(main, "+1 after")).toBe(before + 1);
-	const pairs = differing(without(main, before, 2), without(painted, applied, 1));
-	// The text is the same but takes the tool output color, and the image line is Pi's fallback.
-	expect(plain(pairs)).toEqual([
-		["plain result", "plain result"],
-		["[1 image]", "[Image: [image/png] 1x1]"],
-		["-old", "-old"],
-		["+new", "+new"],
-	]);
-	const [plainPair, , oldPair] = pairs;
-	const [mainText, paintedText, paintedOld] = [plainPair?.[0], plainPair?.[1], oldPair?.[1]];
-	expect(paintedText).toContain(theme.fg("toolOutput", "plain result"));
-	expect(mainText).not.toContain(theme.fg("toolOutput", "plain result"));
-	expect(main[before]).toContain(theme.getFgAnsi("toolDiffRemoved"));
-	expect(painted[applied]).toContain(theme.fg("toolOutput", "applied"));
-	expect(paintedOld).toContain(theme.fg("toolOutput", "-old"));
+	// Expanded, so that a parity of two empty or collapsed rows cannot pass.
+	const main = scene.main().join("\n");
+	expect(main).toContain("plain result");
+	expect(main).toContain("[1 image]");
+	expect(main).toContain(`${theme.getFgAnsi("toolDiffRemoved")}-old`);
+	expect(text(scene.main())).toContain(applied);
 });
 
 it("paints another tool and an image result that stay collapsed as the main chat does", async () => {
@@ -868,48 +845,40 @@ it("splits a run at an undeclared card, where the main chat does not", async () 
 });
 
 /** Known difference: a sliced viewport can cut an image sequence, so the painter never draws one. */
-it("shows the text fallback where the main chat draws an image", async () => {
+it.each([
+	["grouped", [fauxToolCall("picture", {}), read("a.txt")]],
+	["alone", [fauxToolCall("picture", {})]],
+])("leaves out only the image the main chat draws under a %s row", async (_name, blocks) => {
 	setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false });
 	cleanups.push(resetCapabilitiesCache);
 	const scene = await openScene({ after: extensions, settings: { terminal: { showImages: true } } });
 	const live = scene.open();
-	await scene.run("go", calls(fauxToolCall("picture", {})), turnDone());
+	await scene.run("go", calls(...blocks), turnDone());
 	const replayed = scene.open();
 	await scene.expandMain(true);
 	live.toggleExpanded();
 	replayed.toggleExpanded();
 	await scene.host.settle();
-	const sequence = "\x1b_G";
-	expect(scene.main().join("\n")).toContain(sequence);
+	const main = scene.main();
+	const image = main.findIndex((line) => line.includes("\x1b_G"));
+	expect(image).toBeGreaterThan(0);
+	// The image takes a spacer above its sequence, and the empty rows it covers below.
+	const after = main.findIndex((line, index) => index > image && stripTerminalSequences(line).trim() !== "");
 	for (const painter of [live, replayed]) {
-		expect(rows(painter).join("\n")).not.toContain(sequence);
-		expect(text(rows(painter))).toContain("[Image: [image/png] 1x1]");
+		const painted = rows(painter);
+		expect(text(painted)).toContain("[1 image]");
+		expect(painted.join("\n")).not.toContain("\x1b_G");
+		expect(painted.slice(0, image - 1)).toEqual(main.slice(0, image - 1));
+		expect(painted.slice(image - 1).filter((line) => stripTerminalSequences(line).trim())).toEqual(
+			main.slice(after).filter((line) => stripTerminalSequences(line).trim()),
+		);
 	}
 });
 
-/** A lone row is where the main chat colors diff-looking result text. */
-it("draws diff-looking text of a tool without a renderer in one color", async () => {
-	const scene = await openScene({ after: extensions });
-	await scene.run("go", calls(fauxToolCall("patch", {})), turnDone());
-	const [main, painted] = await expandedPair(scene);
-	const theme = scene.theme();
-	for (const [line, color] of [
-		["-old", "toolDiffRemoved"],
-		["+new", "toolDiffAdded"],
-	] as const) {
-		expect(main.join("\n")).toContain(theme.getFgAnsi(color) + line);
-		expect(painted.join("\n")).toContain(theme.fg("toolOutput", line));
-	}
-});
-
-/**
- * MISMATCH, awaiting a ruling: for a tool without a renderer, an expanded replay drops the
- * `(no output)` line of an empty result and expands a tab to 3 columns, not 4.
- */
-it.fails.each([
-	["an empty result", ""],
-	["a tab", "a\tb"],
-])("paints %s of a tool without a renderer as the main chat does", async (_name, output) => {
+it.each([
+	["an empty result", "", "(no output)"],
+	["a tab", "a\tb", "a    b"],
+])("paints %s of a tool without a renderer as the main chat does", async (_name, output, shown) => {
 	const tool = (pi: ExtensionAPI) => {
 		pi.registerTool({
 			name: "plain",
@@ -920,8 +889,10 @@ it.fails.each([
 		});
 	};
 	const scene = await openScene({ after: [tool] });
+	const live = scene.open();
 	await scene.run("go", calls(fauxToolCall("plain", {})), turnDone());
-	const [main, painted] = await expandedPair(scene);
-	// Color is a known difference, so only the text is compared here.
-	expect(text(painted)).toEqual(text(main));
+	await expectParity(scene, { live, replayed: scene.open() });
+	await scene.expandMain(true);
+	await scene.host.settle();
+	expect(text(scene.main())).toContain(shown);
 });
