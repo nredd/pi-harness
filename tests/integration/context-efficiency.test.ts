@@ -258,6 +258,21 @@ describe("after a compaction", () => {
 		expect(violations({ ...run, requests }).wakes).toContainEqual(expect.stringContaining("has nothing new in it"));
 	});
 
+	test.each<[string, boolean]>([
+		["accepts", true],
+		["rejects", false],
+	])("prefix %s a system message that comes last, %s for its breakpoint", (_verdict, marked) => {
+		const requests = clean.requests.map((request) => {
+			const messages = JSON.parse(
+				JSON.stringify(request.body.messages, (key, value) => (key === "cache_control" ? undefined : value)),
+			);
+			const text = { type: "text", text: "Updated.", ...(marked ? { cache_control: { type: "ephemeral" } } : {}) };
+			return { ...request, body: { ...request.body, messages: [...messages, { role: "system", content: [text] }] } };
+		});
+		const missing = (violations({ ...clean, requests }).prefix ?? []).filter((m) => m.includes("newest user message"));
+		expect(missing).toHaveLength(marked ? 0 : requests.length);
+	});
+
 	test("the server answers only Pi's two compaction summaries, and marks one of them", () => {
 		const system = [{ type: "text", text: "You are a context summarization assistant." }];
 		const ask = (content: string) => decide({ model: "any", system, messages: [{ role: "user", content }] }, 1);

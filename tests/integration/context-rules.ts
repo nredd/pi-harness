@@ -165,8 +165,8 @@ const wakesOf = (run: Run, actor: string): Message[] =>
  * Check the rules that need no baseline.
  *
  * - `prefix`: each request starts with the same actor's previous one and marks its tools, system prompt
- *   and newest user message for caching. The one exception is a compaction Pi reports: the root's next request
- *   may replace its messages.
+ *   and newest user message for caching, or a system message that comes last. The one exception is a
+ *   compaction Pi reports: the root's next request may replace its messages.
  * - `once`: planted content and the skills list appear at most once per request, no other lone `<name>` line
  *   appears twice in the system prompt, and the root ends up with all of its planted content.
  * - `growth`: every idle turn adds the same number of bytes.
@@ -205,11 +205,14 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 			if (compacted?.at === n) seen = usersIn(messages.slice(0, compacted.end)).length;
 			if (received.length <= seen) add("wakes", `${actor} request ${n} has nothing new in it`);
 			seen = received.length;
+			// Pi's adapter marks the last message, which can be a system message.
+			const last = messages.at(-1);
+			const markedLast = last?.role === "system" && JSON.stringify(last).includes('"cache_control"');
 			const parts = {
 				// Deferred tools follow the breakpoint, because they aren't part of the cached prompt.
 				tools: tools?.filter((tool) => !tool.defer_loading).at(-1),
 				"system prompt": system?.at(-1),
-				"newest user message": received.at(-1),
+				"newest user message": markedLast ? last : received.at(-1),
 			};
 			for (const [name, part] of Object.entries(parts))
 				if (!JSON.stringify(part ?? null).includes('"cache_control"'))
