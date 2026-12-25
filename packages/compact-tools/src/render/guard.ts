@@ -43,9 +43,9 @@ export class EmptyFallback implements Component {
 }
 
 /**
- * A tool's component on a row of its own, where Pi calls `render` outside any `try`. One that
- * throws draws nothing in that frame and reports it. A container, so that mouse events, focus and
- * with it the keyboard still reach the tool's component.
+ * A tool's component on a row of its own, where Pi calls `render` and `invalidate` outside any
+ * `try`. One that throws there is reported, and draws nothing in that frame. A container, so that
+ * mouse events, focus and with it the keyboard still reach the tool's component.
  */
 export class Guarded extends Container {
 	private readonly onThrow: (error: unknown) => void;
@@ -62,6 +62,14 @@ export class Guarded extends Container {
 		} catch (error) {
 			this.onThrow(error);
 			return [];
+		}
+	}
+
+	override invalidate(): void {
+		try {
+			super.invalidate();
+		} catch (error) {
+			this.onThrow(error);
 		}
 	}
 }

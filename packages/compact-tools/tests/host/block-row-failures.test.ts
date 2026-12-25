@@ -446,12 +446,16 @@ it.each(
 });
 
 it.each(
-	(["head", "middle", "last"] as const).flatMap((position) =>
-		INVALIDATE_FAULTS.map((fault) => [position, fault] as const),
+	(Object.keys(POSITIONS) as Position[]).flatMap((position) =>
+		INVALIDATE_FAULTS.flatMap((fault) =>
+			(["from its start", "once it is drawn"] as const).map((when) => [position, fault, when] as const),
+		),
 	),
-)("draws a %s call whose %s throws on a theme change", async (position, fault) => {
+)("draws a %s call whose %s throws %s", async (position, fault, when) => {
 	const tool = flaky();
 	const scene = await open(tool.extension);
+	// A call has a row of its own until the next one joins it, so from its start is before its group.
+	if (when === "from its start") tool.arm(fault, Number.POSITIVE_INFINITY);
 	await scene.run(calls(...POSITIONS[position].calls));
 	tool.arm(fault, Number.POSITIVE_INFINITY);
 	scene.host.tui.invalidate();
