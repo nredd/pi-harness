@@ -33,7 +33,7 @@ it("active disk snapshot restores paused", async () => {
 	expect(spoken(restored)).toEqual(["after restore"]);
 	expect(restored.getPendingResponseCount()).toBe(1);
 	expect(nudges(restored)).toEqual([]);
-	expect(restored.session.getActiveToolNames()).not.toContain("goal_update");
+	expect(restored.session.getActiveToolNames()).toContain("goal_update");
 	restored.cleanup();
 
 	const resumed = await fixture.start(config, { sessionManager: SessionManager.open(file) });

@@ -141,19 +141,25 @@ test.concurrent("a goal resends nothing on a model without native tool changes",
 });
 
 // Taken out in the first turn, the tool is added by the next one, when the goal extension puts it back. The shipped
-// deferred-tools policy brings back any other tool a seed could take out, and defers any it could register.
+// deferred-tools policy brings back a pinned tool a seed takes out and defers any it registers, so the seed also
+// drops the pin on `goal_update`.
 test.concurrent.each([
 	["added", mark("SCOPE")],
 	["removed", mark("TICK_1")],
 ])("prefix fails when a tool is %s in the middle of a session without native tool changes", async (_change, turn) => {
-	const run = await goalFleet(
-		// From `agent_start`, because the goal extension's own `before_agent_start` handler runs after a seeded one.
-		extension(`let now = false;
+	// From `agent_start`, because the goal extension's own `before_agent_start` handler runs after a seeded one.
+	const takeOut = extension(`let now = false;
 		pi.on("before_agent_start", ({ prompt }: any) => { now = prompt.includes("${turn}"); });
 		pi.on("agent_start", () => {
 			if (now) pi.setActiveTools(pi.getActiveTools().filter((name: string) => name !== "goal_update"));
-		});`),
-	);
+		});`);
+	const run = await goalFleet((agentDir) => {
+		const path = join(agentDir, "deferred-tools.json");
+		const config = JSON.parse(readFileSync(path, "utf8"));
+		config.alwaysActive = config.alwaysActive.filter((name: string) => name !== "goal_update");
+		writeFileSync(path, JSON.stringify(config));
+		takeOut(agentDir);
+	});
 	expect(violations(run).prefix).toContainEqual(expect.stringContaining("changed segment"));
 });
 
