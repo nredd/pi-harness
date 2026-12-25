@@ -3,6 +3,7 @@
 import { mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { git } from "@nredd/pi-test-lib/git";
+import { createRecordingContext } from "@nredd/pi-test-lib/pi";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { registerGhTools } from "../../src/gh/index.ts";
@@ -112,12 +113,28 @@ describe("remote forms", () => {
 		"C:/repos/r",
 		"ftp://ghe.example/o/r",
 		"hg::https://ghe.example/o/r",
-		"ssh://git@[::1]/o/r",
-		"https://",
-		"secret:x@ghe.example:o/r",
-		"git@-oProxyCommand=x:o/r",
 	])("finds no host in %s", async (url) => {
 		await expectRefusal(checkout({ origin: url }), /the checkout has no remote with a host/);
+	});
+
+	const unusable = [
+		"ssh://git@[::1]/o/r",
+		"https://ghe.example./o/r",
+		"https://",
+		"https://ghe.example:99999999/o/r",
+		"secret:x@ghe.example:o/r",
+		"git@-oProxyCommand=x:o/r",
+	];
+
+	it.each(unusable)("refuses the host of %s", async (url) => {
+		await expectRefusal(checkout({ origin: url }), /host is not a plain host name, or `ssh -G` failed/);
+	});
+
+	it.each(unusable)("does not drop %s and take the other host", async (url) => {
+		const dir = checkout({ origin: url, mirror: "https://github.com/x/y" });
+		await expectRefusal(dir, /several hosts/, "repos/private/repo");
+		await expectRefusal(dir, /several hosts/, "user");
+		await expectHost(dir, "github.com", "repos/x/y");
 	});
 
 	it("applies insteadOf", async () => {
@@ -141,17 +158,24 @@ describe("ssh aliases", () => {
 		["ssh://git@github-443/o/r.git", "github.com", "-G github-443"],
 		["git@ghe-work:o/r.git", "ghe.example", "-G ghe-work"],
 		["git@ssh.github.com:o/r.git", "github.com", "-G ssh.github.com"],
-		["git@broken:o/r.git", "broken", "-G broken"],
 	])("translates %s", async (url, host, call) => {
 		await expectHost(checkout({ origin: url }), host);
 		expect(lines(sshLog)).toEqual([call]);
 	});
 
+	it("refuses an alias ssh cannot translate, alone or beside another host", async () => {
+		await expectRefusal(checkout({ origin: "git@broken:o/r.git" }), /or `ssh -G` failed/);
+		const mixed = checkout({ origin: "git@broken:o/r", mirror: "https://github.com/x/y" });
+		await expectRefusal(mixed, /several hosts/, "user");
+		await expectRefusal(mixed, /or `ssh -G` failed/, "repos/o/r");
+		expect(lines(sshLog)).toEqual(["-G broken", "-G broken", "-G broken"]);
+	});
+
 	it("never asks ssh about an https remote or an unsafe name", async () => {
 		await expectHost(checkout({ origin: "https://github-work/o/r" }), "github-work");
 		rmSync(ghLog);
-		await expectRefusal(checkout({ origin: "git@a$(id):o/r" }), /no remote with a host/);
-		await expectRefusal(checkout({ origin: "git@-oProxyCommand=x:o/r" }), /no remote with a host/);
+		await expectRefusal(checkout({ origin: "git@a$(id):o/r" }), /not a plain host name/);
+		await expectRefusal(checkout({ origin: "git@-oProxyCommand=x:o/r" }), /not a plain host name/);
 		expect(lines(sshLog)).toEqual([]);
 	});
 
@@ -224,6 +248,19 @@ describe("checkouts", () => {
 		await expectRefusal(plain, /^gh api: no host to send this to: `cwd` is not in a git checkout\./);
 		await expectRefusal(checkout({}), /the checkout has no remote with a host/);
 		await expectRefusal(join(root, "no-such-dir"), /`git remote -v` failed in `cwd`/);
+	});
+
+	it("reports an abort as one, without advice about cwd", async () => {
+		const tool = mock.tools.get("gh_api");
+		const result = (await tool?.execute(
+			"id",
+			{ path: "user" },
+			AbortSignal.abort(),
+			undefined,
+			createRecordingContext({ cwd: checkout({ origin: "https://ghe.example/o/r" }) }).ctx,
+		)) as unknown as Parameters<typeof mock.text>[0];
+		expect(mock.text(result)).toMatch(/^gh api: `git remote -v`: aborted after [\d.]+s$/);
+		expect(lines(ghLog)).toEqual([]);
 	});
 
 	it("resolves from a subdirectory and a linked worktree", async () => {
@@ -338,6 +375,9 @@ describe("where the reset is asked", () => {
 		["no checkout", () => root, {}],
 		["two hosts", () => checkout({ a: "https://ghe.example/o/r", b: "https://ghe2.invalid/o/r" }), {}],
 		["an unreadable GH_REPO", () => checkout({ a: "https://ghe.example/o/r" }), { GH_REPO: "a b/o/r" }],
+		["an scp GH_REPO", () => checkout({ a: "https://ghe.example/o/r" }), { GH_REPO: "git@ghe2.invalid:o/r" }],
+		["a URL GH_REPO", () => checkout({ a: "https://ghe.example/o/r" }), { GH_REPO: "https://ghe2.invalid/o/r/" }],
+		["a longer GH_REPO", () => checkout({ a: "https://ghe.example/o/r" }), { GH_REPO: "x/ghe2.invalid/o/r" }],
 	])("keeps the failure and asks no one with %s", async (_name, dir, env) => {
 		Object.assign(process.env, env);
 		const cwd = dir();

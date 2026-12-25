@@ -370,9 +370,7 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 			const at = { cwd: p.cwd ?? ctx.cwd, signal, timeoutMs: timeoutMs(p, DEFAULT_TIMEOUT_S), sshBin: options.sshBin };
 			const target = await resolveHost(at, p.path);
 			if ("problem" in target) {
-				return failed(
-					`gh api: no host to send this to: ${target.problem}. Pass \`cwd\`, a checkout with a remote on the host you mean`,
-				);
+				return failed(`gh api: ${target.problem}`);
 			}
 			const args = apiArgs(p.path, target.host);
 			return exec(

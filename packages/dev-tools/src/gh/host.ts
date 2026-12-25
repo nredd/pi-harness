@@ -5,9 +5,10 @@
  * can hold credentials: no URL, host or git output goes into a message.
  */
 
-import { run } from "../core/index.ts";
+import { abnormalExit, run } from "../core/index.ts";
 import { git } from "../git/run.ts";
 
+/** Where and how to look for the host. */
 export interface HostOptions {
 	cwd: string;
 	timeoutMs?: number;
@@ -16,12 +17,14 @@ export interface HostOptions {
 	sshBin?: string;
 }
 
+/** The host, or why there is none: a whole message for the model. */
 export type Host = { host: string } | { problem: string };
 
 /** A plain lower-case host name: no port, user, path or leading `-`, nothing a shell reads. */
 const HOST = /^[a-z0-9]+(?:[._-]+[a-z0-9]+)*$/;
 const MAX_HOST = 253;
 
+/** Why `host` may not reach `gh --hostname`, if it may not. */
 export function assertHost(host: string): string | undefined {
 	return host.length <= MAX_HOST && HOST.test(host) ? undefined : "host must be a plain lower-case host name";
 }
@@ -32,19 +35,22 @@ interface RemoteUrl {
 	path: string;
 }
 
-/** `https`, `http`, `ssh`, `git` URLs and `[user@]host:path`. `file://`, local paths and drive letters have no host. */
+/**
+ * `https`, `http`, `ssh`, `git` URLs and `[user@]host:path`. `file://`, local paths and drive letters have no
+ * host: undefined. A broken URL of these forms does name one, so it stays, with an empty `name`.
+ */
 function parseRemoteUrl(url: string): RemoteUrl | undefined {
 	const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(url)?.[1]?.toLowerCase();
 	if (scheme !== undefined) {
-		if (!["https", "http", "ssh", "git"].includes(scheme) || !URL.canParse(url)) return undefined;
-		const parsed = new URL(url);
-		return { name: parsed.hostname, ssh: scheme === "ssh", path: parsed.pathname };
+		if (!["https", "http", "ssh", "git"].includes(scheme)) return undefined;
+		const parsed = URL.canParse(url) ? new URL(url) : undefined;
+		return { name: parsed?.hostname ?? "", ssh: scheme === "ssh", path: parsed?.pathname ?? "" };
 	}
 	// A slash before the colon is a local path, one letter is a drive, `::` is a transport helper.
 	const [, name, path] = /^(?:[^/:@]*@)?([^/:@]{2,}):(?!:)(.*)$/.exec(url) ?? [];
+	if (name === undefined || path === undefined) return undefined;
 	// `secret:x@host:path` would read the secret as the host.
-	if (name === undefined || path === undefined || /^[^/]*@/.test(path)) return undefined;
-	return { name, ssh: true, path };
+	return /^[^/]*@/.test(path) ? { name: "", ssh: false, path: "" } : { name, ssh: true, path };
 }
 
 /** `owner/repo` as a remote path or an API path spells it, for comparison. */
@@ -68,7 +74,7 @@ function remoteUrls(listing: string): RemoteUrl[] {
 	return [...new Map([...push, ...fetch]).values()];
 }
 
-/** The host name `ssh` connects to for an alias; the alias itself when `ssh` cannot say. */
+/** The host name `ssh` connects to for an alias; the alias itself without `ssh`, empty when `ssh` fails. */
 async function sshHostName(alias: string, opts: HostOptions): Promise<string> {
 	// `ssh -G` runs the user's `Match exec` lines with the name in them: only a plain host name gets there.
 	if (assertHost(alias.toLowerCase())) return alias;
@@ -79,7 +85,8 @@ async function sshHostName(alias: string, opts: HostOptions): Promise<string> {
 		timeoutMs: opts.timeoutMs,
 		signal: opts.signal,
 	});
-	return (r.exitCode === 0 ? /^hostname (\S+)/m.exec(r.stdout)?.[1] : undefined) ?? alias;
+	if (r.spawnError) return alias;
+	return (r.exitCode === 0 ? /^hostname (\S+)/m.exec(r.stdout)?.[1] : undefined) ?? "";
 }
 
 async function hostOf(remote: RemoteUrl, opts: HostOptions): Promise<string> {
@@ -88,30 +95,39 @@ async function hostOf(remote: RemoteUrl, opts: HostOptions): Promise<string> {
 	return host === "ssh.github.com" ? "github.com" : host;
 }
 
+function noHost(why: string): Host {
+	return { problem: `no host to send this to: ${why}. Pass \`cwd\`, a checkout with a remote on the host you mean` };
+}
+
 /**
  * The one host of the remotes of `cwd`. With several, the one whose remote has the `OWNER/REPO` that the
- * REST `path` names; anything less certain is a problem, never a guess.
+ * REST `path` names; anything less certain is a problem, never a guess. A remote whose host cannot be used
+ * still counts, so that another one does not look like the only one.
  */
 export async function resolveHost(opts: HostOptions, path?: string): Promise<Host> {
 	const r = await git(["remote", "-v"], { cwd: opts.cwd, timeoutMs: opts.timeoutMs, signal: opts.signal });
+	// Not the checkout's fault, so no advice about `cwd`.
+	if (r.aborted || r.timedOut) return { problem: abnormalExit(r, "`git remote -v`") as string };
 	if (r.exitCode !== 0) {
-		if (/not a git repository/i.test(r.stderr)) return { problem: "`cwd` is not in a git checkout" };
-		return { problem: "`git remote -v` failed in `cwd`" };
+		const outside = /not a git repository/i.test(r.stderr);
+		return noHost(outside ? "`cwd` is not in a git checkout" : "`git remote -v` failed in `cwd`");
 	}
 	const remotes: { host: string; slug: string }[] = [];
 	for (const remote of remoteUrls(r.stdout)) {
-		const host = await hostOf(remote, opts);
-		if (!assertHost(host)) remotes.push({ host, slug: slug(remote.path) });
+		remotes.push({ host: await hostOf(remote, opts), slug: slug(remote.path) });
 	}
 	const [first, ...others] = new Set(remotes.map((remote) => remote.host));
-	if (first === undefined) return { problem: "the checkout has no remote with a host" };
-	if (others.length === 0) return { host: first };
-	const named = /^\/?repos\/([^/?]+\/[^/?]+)/i.exec(path ?? "")?.[1];
-	const [match, ...more] = new Set(
-		remotes.filter((remote) => named !== undefined && remote.slug === slug(named)).map((remote) => remote.host),
-	);
-	if (match !== undefined && more.length === 0) return { host: match };
-	return { problem: "its remotes are on several hosts and the path does not single one out" };
+	if (first === undefined) return noHost("the checkout has no remote with a host");
+	let host: string | undefined = first;
+	if (others.length > 0) {
+		const named = /^\/?repos\/([^/?]+\/[^/?]+)/i.exec(path ?? "")?.[1];
+		const matches = remotes.filter((remote) => named !== undefined && remote.slug === slug(named));
+		const [match, ...more] = new Set(matches.map((remote) => remote.host));
+		host = more.length === 0 ? match : undefined;
+	}
+	if (host === undefined) return noHost("its remotes are on several hosts and the path does not single one out");
+	if (assertHost(host)) return noHost("that remote's host is not a plain host name, or `ssh -G` failed for it");
+	return { host };
 }
 
 /**
@@ -125,8 +141,10 @@ export async function typedCallHost(
 	const override = repo ?? process.env.GH_REPO;
 	if (override) {
 		const parts = override.split("/");
+		// `gh` also takes URL forms in `GH_REPO`; their host is not worth parsing for a hint.
+		if (/[:@]/.test(override) || parts.length > 3) return undefined;
 		if (parts.length < 3) return {};
-		const host = (parts.at(-3) as string).toLowerCase();
+		const host = (parts[0] as string).toLowerCase();
 		return assertHost(host) ? undefined : { host };
 	}
 	if (process.env.GH_HOST) return {};

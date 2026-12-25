@@ -9,7 +9,7 @@
 
 import { existsSync } from "node:fs";
 import { abnormalExit, type RunResult, run } from "../core/index.ts";
-import { assertHost } from "./host.ts";
+import { assertHost, type HostOptions } from "./host.ts";
 
 /** Fixed `<group> <subcommand>` pairs a tool may run. Everything else is refused. */
 const READ_COMMANDS: ReadonlySet<string> = new Set([
@@ -126,14 +126,9 @@ export function assertReadOnlyArgv(args: readonly string[]): string | undefined 
 	return undefined;
 }
 
-export interface GhRunOptions {
-	cwd: string;
-	timeoutMs?: number;
-	signal?: AbortSignal;
+export interface GhRunOptions extends HostOptions {
 	/** Test seam: the gh binary. */
 	ghBin?: string;
-	/** Test seam: the ssh binary that resolves remote host aliases. */
-	sshBin?: string;
 	/** In-memory cap per stream. Default 2 MiB. */
 	maxBytes?: number;
 }
@@ -309,6 +304,8 @@ function rateLines(body: string): RateLine[] | undefined {
 	for (const name of ["core", "graphql"]) {
 		const r = resources[name];
 		if (!r || typeof r.remaining !== "number" || typeof r.limit !== "number" || typeof r.reset !== "number") continue;
+		// The host is picked by a checkout: a reset no `Date` can hold would throw in the formatter.
+		if (Number.isNaN(new Date(r.reset * 1000).getTime())) continue;
 		lines.push({ name, remaining: r.remaining, limit: r.limit, reset: r.reset });
 	}
 	return lines.length > 0 ? lines : undefined;

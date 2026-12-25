@@ -230,6 +230,9 @@ describe("diagnostics", () => {
 			"rate limit: core 0/5000 resets 2026-01-01T00:10:00.000Z (in 10m); wait for the reset, do not retry",
 		);
 		expect(formatRateLimit("not json", now)).toBeUndefined();
+		// A host picks these numbers: one no date can hold must not throw.
+		const huge = '{"resources":{"core":{"limit":1,"remaining":0,"reset":1e300}}}';
+		expect(formatRateLimit(huge, now)).toBeUndefined();
 		expect(formatRateLimit("{}", now)).toBeUndefined();
 		expect(formatRateLimit('{"resources":{"core":{}}}', now)).toBeUndefined();
 	});

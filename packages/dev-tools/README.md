@@ -204,9 +204,10 @@ of `cwd` (`git remote -v`, so `insteadOf` applies; no request) and passes it as 
   counts with its fetch URL (else its push URL), SSH aliases go through `ssh -G <alias>` (without `ssh` the name
   stays) and `ssh.github.com` means `github.com`
 - With one host over all remotes, that one. With several, the host of the remote that has the `OWNER/REPO` of a
-  `repos/OWNER/REPO...` path
-- Otherwise (no checkout, no remote with a host, several hosts and no single match) it refuses without running
-  `gh`: pass `cwd`, a checkout with a remote on the host you mean. That also goes for `rate_limit`, `user` and
+  `repos/OWNER/REPO...` path. A remote whose host cannot be used (an IPv6 address, a trailing dot, a broken URL,
+  a failing `ssh -G`) still counts as a host of its own
+- Otherwise (no checkout, no remote with a host, several hosts and no single match, or an unusable host) it
+  refuses without running `gh`: pass `cwd`, a checkout with a remote on the host you mean. That also goes for `rate_limit`, `user` and
   public repositories: there is no fallback to a default host
 - A checkout names its own remotes (think of a submodule), and `gh api --hostname` sends `GH_ENTERPRISE_TOKEN`/
   `GITHUB_ENTERPRISE_TOKEN` to any host and `GH_TOKEN`/`GITHUB_TOKEN` to any `*.ghe.com`. So all four are unset
@@ -215,7 +216,9 @@ of `cwd` (`git remote -v`, so `insteadOf` applies; no request) and passes it as 
   without one, so it sees the path
 
 The `rate_limit` question after a 403/429 goes to the host the failed call went to. When that is unknown (a typed
-tool without `repo` whose `cwd` remotes are on several hosts) the reset is reported as unknown.
+tool without `repo` whose `cwd` remotes are on several hosts, or a URL in `GH_REPO`) the reset is reported as
+unknown. After a typed call that went to `gh`'s default host (`repo`, `GH_HOST`), the question goes there too and
+keeps the environment as that call had it.
 
 No mutation path, by construction:
 
