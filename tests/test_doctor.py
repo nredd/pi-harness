@@ -140,6 +140,7 @@ def test_installed_checkout_is_read_only(
         "wsl-computer-use": "skip",
         "compact-tools": "skip",
         "session-kit": "skip",
+        "hidden-models": "skip",
     }
     assert snapshot() == before
     monkeypatch.setenv("PI_CODING_AGENT_DIR", home.as_uri())
@@ -983,3 +984,226 @@ def test_session_kit_doctor_rejects_invalid_configs(home: Path, payload: dict, r
 def test_session_kit_doctor_rejects_malformed_or_non_object_json(home: Path, raw: str) -> None:
     (home / "pi-session-kit.json").write_text(raw)
     assert checks(home)["session-kit"] == "fail"
+
+
+CANARY = "canary"
+CATALOG_MODEL = {
+    "id": "canary-model",
+    "name": "canary-model",
+    "api": "canary-api",
+    "provider": "canary-provider",
+    "baseUrl": "https://canary.invalid/v1",
+    "reasoning": False,
+    "input": ["text"],
+    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+    "contextWindow": 128000,
+    "maxTokens": 16384,
+    "canaryExtensionKey": "canary-extra",
+}
+ADVICE = "delete each entry, or change single fields with `modelOverrides`"
+
+
+def hidden(home: Path, provider: object, *, catalog: object = None) -> doctor.Check:
+    """Run the doctor on a synthetic catalog and `models.json` provider, and check nothing leaks."""
+    models = [CATALOG_MODEL] if catalog is None else catalog
+    write(home / "models-store.json", {"canary-provider": {"models": models, "checkedAt": 1}})
+    write(home / "models.json", {"providers": {"canary-provider": provider}})
+    return hidden_row(home)
+
+
+def hidden_row(home: Path) -> doctor.Check:
+    rows = doctor.run_doctor(home, strict=True)
+    assert CANARY not in repr(rows)
+    return next(row for row in rows if row.name == "hidden-models")
+
+
+@pytest.mark.parametrize(
+    ("catalog", "entry", "fields"),
+    [
+        ({}, {}, "none"),
+        ({"name": "canary display"}, {}, "name"),
+        ({"contextWindow": 256000}, {}, "contextWindow"),
+        ({"maxTokens": 9}, {}, "maxTokens"),
+        ({}, {"cost": {"input": 7, "output": 0, "cacheRead": 0, "cacheWrite": 0}}, "cost"),
+        ({"reasoning": True, "input": ["text", "image"]}, {}, "reasoning, input"),
+        ({"thinkingLevelMap": {"off": "canary"}}, {}, "thinkingLevelMap"),
+        (
+            {"inputLimits": {"maxImages": 1}, "promptCache": {"short": 1}},
+            {},
+            "inputLimits, promptCache",
+        ),
+        (
+            {"samplingParams": {"canary": 1}, "samplingParamsByThinkingLevel": {"low": {"canary": 1}}},
+            {},
+            "samplingParams, samplingParamsByThinkingLevel",
+        ),
+        ({"headers": {"canary": "canary"}, "compat": {"canary": True}}, {}, "headers, compat"),
+        ({}, {"api": "canary-other", "baseUrl": "https://canary.invalid/other"}, "api, baseUrl"),
+        ({"compat": {}, "reasoning": None, "headers": {}}, {}, "none"),
+    ],
+)
+def test_hidden_model_names_the_fields_that_differ(
+    home: Path, catalog: dict, entry: dict, fields: str
+) -> None:
+    row = hidden(home, {"models": [{"id": "canary-model", **entry}]}, catalog=[CATALOG_MODEL | catalog])
+    assert (row.status, row.verified) == ("warn", 1)
+    assert row.reason.startswith("models.json entries replacing a model in Pi's catalog: 1; ")
+    assert f"fields that differ now: {fields};" in row.reason
+    assert ADVICE in row.reason
+
+
+def test_hidden_models_counts_every_entry_and_joins_their_fields(home: Path) -> None:
+    second = CATALOG_MODEL | {"id": "canary-second", "name": "canary-second", "maxTokens": 9}
+    entries = [{"id": "canary-model", "contextWindow": 5}, {"id": "canary-second"}, {"id": "canary-own"}]
+    row = hidden(home, {"models": entries}, catalog=[CATALOG_MODEL, second])
+    assert (row.status, row.verified) == ("warn", 3)
+    assert "catalog: 2; fields that differ now: contextWindow, maxTokens;" in row.reason
+    assert doctor.main(["--agent-dir", str(home)]) == 0
+
+
+@pytest.mark.parametrize(
+    ("provider", "catalog", "fields"),
+    [
+        # Provider settings reach the catalog model too, so only what the entry changes differs.
+        (
+            {"baseUrl": "https://canary.invalid/proxy", "compat": {"canary": 1}, "models": [{}]},
+            {},
+            "none",
+        ),
+        ({"api": "canary-other", "models": [{}]}, {}, "api"),
+        (
+            {"oauth": "radius", "baseUrl": "https://canary.invalid/gateway", "models": [{}]},
+            {},
+            "baseUrl",
+        ),
+        # `modelOverrides` also applies on top of an entry.
+        (
+            {"models": [{}], "modelOverrides": {"canary-model": {"contextWindow": 5}}},
+            {"contextWindow": 256000},
+            "none",
+        ),
+        (
+            {"models": [{}], "modelOverrides": {"canary-model": {"cost": {"input": 3}}}},
+            {"cost": {"input": 1, "output": 2, "cacheRead": 0, "cacheWrite": 0}},
+            "cost",
+        ),
+        (
+            {
+                "models": [{"headers": {"canary": "entry"}}],
+                "modelOverrides": {"canary-model": {"headers": {"canary": "override"}}},
+            },
+            {},
+            "headers",
+        ),
+        (
+            {
+                "models": [{}],
+                "modelOverrides": {"canary-model": {"compat": {"chatTemplateKwargs": {"canary": 1}}}},
+            },
+            {"compat": {"chatTemplateKwargs": {"canary": 2}}},
+            "none",
+        ),
+    ],
+)
+def test_hidden_model_compares_what_pi_would_use(
+    home: Path, provider: dict, catalog: dict, fields: str
+) -> None:
+    provider = provider | {"models": [{"id": "canary-model", **model} for model in provider["models"]]}
+    row = hidden(home, provider, catalog=[CATALOG_MODEL | catalog])
+    assert f"fields that differ now: {fields};" in row.reason
+
+
+def test_hidden_models_reads_models_json_like_pi(home: Path) -> None:
+    write(home / "models-store.json", {"canary-provider": {"models": [CATALOG_MODEL]}})
+    (home / "models.json").write_text(
+        '\ufeff// canary comment\n{"providers": {"canary-provider": {"baseUrl": "https://canary.invalid/v1",'
+        '\n  "models": [{"id": "canary-model",},], // canary\n},},}\n'
+    )
+    assert "catalog: 1; fields that differ now: none;" in hidden_row(home).reason
+
+
+@pytest.mark.parametrize(
+    "provider",
+    [
+        {"models": [{"id": "canary-unknown"}]},
+        {"modelOverrides": {"canary-model": {"contextWindow": 5}}},
+        {"baseUrl": "https://canary.invalid/proxy"},
+    ],
+)
+def test_hidden_models_allows_entries_that_hide_nothing(home: Path, provider: dict) -> None:
+    assert hidden(home, provider).status in ("pass", "skip")
+
+
+def test_hidden_models_ignores_a_broken_catalog_without_entries(home: Path) -> None:
+    write(home / "models.json", {"providers": {"canary-provider": {"baseUrl": "https://canary.invalid"}}})
+    (home / "models-store.json").write_text('{"canary":')
+    assert hidden_row(home).status == "skip"
+
+
+def test_hidden_models_needs_both_files(home: Path) -> None:
+    assert hidden_row(home).status == "skip"
+    write(home / "models.json", {"providers": {"canary-other": {"models": [{"id": "canary-model"}]}}})
+    assert hidden_row(home).status == "skip"
+    write(home / "models-store.json", {"canary-provider": {"models": [CATALOG_MODEL]}})
+    row = hidden_row(home)
+    assert (row.status, row.verified) == ("pass", 1)
+    (home / "models.json").unlink()
+    assert hidden_row(home).status == "skip"
+
+
+@pytest.mark.parametrize(
+    "store",
+    [
+        {"canary-provider": "canary"},
+        {"canary-provider": {"models": "canary"}},
+        {"canary-provider": {"models": ["canary", None, {}, {"id": ["canary"]}]}},
+        {"canary-provider": {"models": [CATALOG_MODEL | {"type": "image"}]}},
+    ],
+)
+def test_hidden_models_skips_unusable_catalog_entries(home: Path, store: dict) -> None:
+    write(home / "models-store.json", store)
+    write(home / "models.json", {"providers": {"canary-provider": {"models": [{"id": "canary-model"}]}}})
+    assert hidden_row(home).status == "pass"
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("models.json", '{"canary":'),
+        ("models.json", '["canary"]'),
+        ("models.json", "{}"),
+        ("models.json", '{"providers": ["canary"]}'),
+        ("models.json", '{"providers": {"canary-provider": "canary"}}'),
+        ("models.json", '{"providers": {"canary-provider": {"models": 7}}}'),
+        ("models.json", '{"providers": {"canary-provider": {"models": ["canary"]}}}'),
+        ("models.json", '{"providers": {"canary-provider": {"models": [{"id": ["canary"]}]}}}'),
+        ("models.json", '{"providers": {"canary-provider": {"models": [{"id": 7}]}}}'),
+        (
+            "models.json",
+            '{"providers": {"canary-provider": {"models": [{"id": "canary-model"}], "modelOverrides": []}}}',
+        ),
+        (
+            "models.json",
+            '{"providers": {"canary-provider": {"models": [{"id": "canary-model", "headers": 7}]}}}',
+        ),
+        ("models.json", " " * (1024 * 1024 + 1)),
+        ("models-store.json", '{"canary":'),
+        ("models-store.json", '["canary"]'),
+        ("models-store.json", "[" * 100_000),
+        ("models-store.json", " " * (16 * 1024 * 1024 + 1)),
+    ],
+)
+def test_hidden_models_warns_when_it_cannot_compare(home: Path, name: str, content: str) -> None:
+    write(home / "models-store.json", {"canary-provider": {"models": [CATALOG_MODEL]}})
+    write(home / "models.json", {"providers": {"canary-provider": {"models": [{"id": "canary-model"}]}}})
+    (home / name).write_text(content)
+    row = hidden_row(home)
+    assert (row.status, row.verified) == ("warn", 0)
+    assert row.reason == "could not compare models.json with Pi's catalog: unreadable or malformed input"
+
+
+def test_hidden_models_reads_a_catalog_larger_than_one_mebibyte(home: Path) -> None:
+    large = [CATALOG_MODEL | {"id": f"canary-{index}"} for index in range(5000)]
+    row = hidden(home, {"models": [{"id": "canary-4999"}]}, catalog=large)
+    assert (home / "models-store.json").stat().st_size > 1024 * 1024
+    assert (row.status, row.verified) == ("warn", 1)

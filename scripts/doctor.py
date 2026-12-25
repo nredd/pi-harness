@@ -59,6 +59,28 @@ RETIRED = ("npm:@nredd/pi-", "npm:@vanillagreen/pi-tool-renderer", "git:github.c
 MODEL = re.compile(r"[^/\s]+/\S+")
 ID = re.compile(r"[a-z0-9][a-z0-9._-]*")
 LIMIT = 1024 * 1024
+# Pi's fetched catalogs hold hundreds of models per provider.
+STORE_LIMIT = 16 * LIMIT
+JSON_STRING = r'"(?:\\.|[^"\\])*"'
+# What a `models` entry gets for a field it leaves out, and how many object levels Pi merges when
+# `modelOverrides` sets that field (None: it can't). `name`, `api`, `baseUrl` and `compat` also inherit.
+MODEL_FIELDS: dict[str, tuple[object, int | None]] = {
+    "name": (None, 0),
+    "api": (None, None),
+    "baseUrl": (None, None),
+    "reasoning": (False, 0),
+    "thinkingLevelMap": (None, 1),
+    "input": (["text"], 0),
+    "inputLimits": (None, 3),
+    "cost": ({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}, 1),
+    "promptCache": (None, 1),
+    "contextWindow": (128000, 0),
+    "maxTokens": (16384, 0),
+    "samplingParams": (None, 1),
+    "samplingParamsByThinkingLevel": (None, 2),
+    "headers": (None, None),
+    "compat": (None, 2),
+}
 
 
 @dataclass(frozen=True)
@@ -80,7 +102,7 @@ def require(condition: object, reason: str) -> None:
         raise Finding(reason)
 
 
-def read(path: Path, *, private: bool = False) -> str:
+def read(path: Path, *, private: bool = False, limit: int = LIMIT) -> str:
     """Check the opened file, including for pipes or a replaced enterprise manifest."""
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | (os.O_NOFOLLOW if private else 0))
     try:
@@ -89,10 +111,10 @@ def read(path: Path, *, private: bool = False) -> str:
         if private:
             require(not info.st_mode & 0o077, "enterprise manifest grants group or other access")
         with os.fdopen(fd, "rb", closefd=False) as stream:
-            data = stream.read(LIMIT + 1)
+            data = stream.read(limit + 1)
     finally:
         os.close(fd)
-    require(len(data) <= LIMIT, "file exceeds 1 MiB")
+    require(len(data) <= limit, f"file exceeds {limit // LIMIT} MiB")
     return data.decode("utf-8")
 
 
@@ -100,8 +122,8 @@ def invalid_number(_: str) -> None:
     raise Finding("invalid JSON number")
 
 
-def document(path: Path, *, private: bool = False) -> dict[str, Any]:
-    value = json.loads(read(path, private=private), parse_constant=invalid_number)
+def document(path: Path, *, private: bool = False, limit: int = LIMIT) -> dict[str, Any]:
+    value = json.loads(read(path, private=private, limit=limit), parse_constant=invalid_number)
     require(isinstance(value, dict), "expected a JSON object")
     return value
 
@@ -538,6 +560,104 @@ def session_kit(agent_dir: Path) -> int:
     return 1
 
 
+def overridden(value: object, override: object, depth: int) -> object:
+    """Apply a `modelOverrides` value to a field, merging `depth` levels of objects as Pi does."""
+    if not depth or not isinstance(override, dict):
+        return override
+    base = value if isinstance(value, dict) else {}
+    return base | {key: overridden(base.get(key), item, depth - 1) for key, item in override.items()}
+
+
+def differing_fields(entry: dict, provider: dict, listed: dict, override: dict) -> set[str]:
+    """Name the fields in which a `models` entry makes Pi's model differ from its catalog model."""
+    base_url = provider.get("baseUrl")
+    kept = listed | {
+        "baseUrl": listed.get("baseUrl")
+        if provider.get("oauth") == "radius"
+        else base_url or listed.get("baseUrl"),
+        "compat": overridden(listed.get("compat"), provider.get("compat") or {}, 2),
+    }
+    replaced = {field: default for field, (default, _) in MODEL_FIELDS.items()} | {"name": entry["id"]}
+    replaced |= entry
+    replaced["api"] = entry.get("api") or provider.get("api") or listed.get("api")
+    replaced["baseUrl"] = entry.get("baseUrl") or base_url or listed.get("baseUrl")
+    replaced["compat"] = overridden(provider.get("compat"), entry.get("compat") or {}, 2)
+    for field, (_, depth) in MODEL_FIELDS.items():
+        if depth is not None and field in override:
+            kept[field] = overridden(kept.get(field), override[field], depth)
+            replaced[field] = overridden(replaced[field], override[field], depth)
+    # An entry's own headers win over its override's, which in turn win over the catalog's.
+    headers = dict(override.get("headers") or {})
+    kept["headers"] = dict(listed.get("headers") or {}) | headers
+    replaced["headers"] = headers | dict(entry.get("headers") or {})
+    return {field for field in MODEL_FIELDS if (kept.get(field) or None) != (replaced[field] or None)}
+
+
+def catalog_model(store: dict, provider: str, model: str) -> dict | None:
+    """Find a chat model in `models-store.json`, which extensions may also write to."""
+    listed = store.get(provider)
+    models = listed.get("models") if isinstance(listed, dict) else None
+    return next(
+        (
+            item
+            for item in (models if isinstance(models, list) else [])
+            if isinstance(item, dict) and item.get("id") == model and item.get("type", "chat") == "chat"
+        ),
+        None,
+    )
+
+
+def hidden_models(agent: Path) -> tuple[int, str]:
+    """Look for `models.json` entries that replace a model in Pi's fetched catalog.
+
+    Parameters:
+        agent (Path): Global Pi agent directory.
+
+    Returns:
+        tuple[int, str]: Count of compared entries and a warning, empty when nothing is hidden.
+            Never fails: replacing a model can be deliberate, for example behind a proxy.
+    """
+    config_path, store_path = agent / "models.json", agent / "models-store.json"
+    if not (config_path.exists() and store_path.exists()):
+        return 0, ""
+    fields: set[str] = set()
+    compared = hidden = 0
+    try:
+        # Pi accepts a byte order mark, `//` comments and trailing commas in this file.
+        text = read(config_path).removeprefix("\ufeff")
+        text = re.sub(rf"{JSON_STRING}|//[^\n]*", lambda m: m[0] if m[0][0] == '"' else "", text)
+        text = re.sub(
+            rf"{JSON_STRING}|,(\s*[}}\]])", lambda m: m[1] or (m[0] if m[0][0] == '"' else ""), text
+        )
+        providers = json.loads(text)["providers"]
+        entries = [
+            (name, provider, entry)
+            for name, provider in providers.items()
+            for entry in provider.get("models", [])
+        ]
+        if not entries:
+            return 0, ""
+        store = document(store_path, limit=STORE_LIMIT)
+        for name, provider, entry in entries:
+            model = entry.get("id")
+            require(isinstance(model, str), "invalid model id")
+            override = provider.get("modelOverrides", {}).get(model, {})
+            compared += 1
+            if listed := catalog_model(store, name, model):
+                hidden += 1
+                fields |= differing_fields(entry, provider, listed, override)
+    except (Finding, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return 0, "could not compare models.json with Pi's catalog: unreadable or malformed input"
+    if not hidden:
+        return compared, ""
+    names = ", ".join(field for field in MODEL_FIELDS if field in fields) or "none"
+    return compared, (
+        f"models.json entries replacing a model in Pi's catalog: {hidden}; fields that differ now: {names};"
+        " they also hide later catalog changes; delete each entry, or change single fields with"
+        " `modelOverrides`; to find them, compare the `models` ids in models.json with models-store.json"
+    )
+
+
 def run_doctor(
     agent: Path,
     *,
@@ -606,6 +726,7 @@ def run_doctor(
     check("wsl-computer-use", lambda: wsl_computer_use(agent, enabled))
     check("compact-tools", lambda: compact_tools(agent, enabled))
     check("session-kit", lambda: session_kit(agent))
+    check("hidden-models", lambda: hidden_models(agent))
     return rows
 
 
