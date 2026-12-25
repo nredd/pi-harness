@@ -493,6 +493,7 @@ function scopeGateExtension(
 	gate: ChildCallGate,
 	selection: ReturnType<typeof childSelection>,
 	monitors: ReturnType<typeof createChildMonitorTracker>,
+	stopsWarming: () => boolean,
 ): InlineExtension {
 	return {
 		name: SCOPE_GATE_NAME,
@@ -500,6 +501,7 @@ function scopeGateExtension(
 		factory: (ext) => {
 			monitors.bind(ext);
 			sortPromptSkills(ext);
+			ext.on("cache_warming_decision", () => (stopsWarming() ? { action: "stop" } : undefined));
 			ext.on("model_select", (event) => selection.observe(event.model));
 			ext.on(
 				"tool_call",
@@ -1392,6 +1394,10 @@ async function runClaimedAgent(
 	const selection = childSelection(options.modelSelection.model);
 	const childMonitors = createChildMonitorTracker();
 	const boundaryDecide = childBoundaryDecision(childCallGate, effectiveCwd, BLOCKED_WORKFLOW_TOOL_NAMES);
+	// Most finished children are never resumed (#2011): without a `cacheWarming` choice of the user's, Pi's idle
+	// refreshes end with the run.
+	const stopsWarming = (): boolean =>
+		!childMonitors.isLive() && sessionSettingsManager.getGlobalSettings().cacheWarming === undefined;
 	const extensionsOverride = (base: LoadExtensionsResult): LoadExtensionsResult => {
 		selection.registrations(base.runtime);
 		return applyChildBoundary(filterExtensions ? filterExtensions(base) : base, {
@@ -1415,7 +1421,7 @@ async function runClaimedAgent(
 					{ name: "codemode", factory: createCodemodeExtension(), builtin: true, replaceable: true },
 					{ name: "tool-search", factory: createToolSearchExtension(), builtin: true, replaceable: true },
 					{ name: "mcp", factory: createMcpExtension(), builtin: true, replaceable: true },
-					scopeGateExtension(boundaryDecide, childCallGate, selection, childMonitors),
+					scopeGateExtension(boundaryDecide, childCallGate, selection, childMonitors, stopsWarming),
 				],
 				// Mirrors pi's CLI: `--no-mcp` keeps MCP out of subagents too, and `--no-extensions`
 				// keeps all the built-ins out. Discovered extensions still follow `extensions:`.

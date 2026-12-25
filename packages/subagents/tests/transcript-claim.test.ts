@@ -587,6 +587,60 @@ describe("session watermarks", () => {
 	});
 });
 
+describe("a settled session's own appends (#2011)", () => {
+	/** A settled session over a real transcript, and Pi's way of appending to it. */
+	function settled() {
+		const { file } = transcript();
+		const entries: object[] = [{ type: "message", id: "a" }];
+		const session = { sessionManager: { getEntries: () => [...entries] } };
+		recordSessionWatermark(session, file);
+		const append = (entry: object) => {
+			entries.push(entry);
+			appendFileSync(file, `${JSON.stringify(entry)}\n`);
+		};
+		return { file, session, append };
+	}
+	const own = { type: "usage", id: "b", kind: "cache_warm" };
+	const changed = "modified by another process";
+
+	it("accepts what the session appended and nothing else", () => {
+		const { file, session, append } = settled();
+		append(own);
+		append({ type: "custom", id: "c" });
+		expect(() => verifySessionWatermark(session, file)).not.toThrow();
+		// The same kind of entry written by someone else is refused by its bytes, not its type.
+		appendFileSync(file, `${JSON.stringify({ ...own, id: "d" })}\n`);
+		expect(() => verifySessionWatermark(session, file)).toThrow(changed);
+	});
+
+	it.each(["before", "after"])("refuses a foreign write %s an own append", (when) => {
+		const { file, session, append } = settled();
+		if (when === "before") appendFileSync(file, "foreign\n");
+		append(own);
+		if (when === "after") appendFileSync(file, "foreign\n");
+		expect(() => verifySessionWatermark(session, file)).toThrow(changed);
+	});
+
+	it("refuses foreign bytes of the same length as its own entry", () => {
+		const { file, session, append } = settled();
+		const before = readFileSync(file);
+		append(own);
+		writeFileSync(file, Buffer.concat([before, Buffer.alloc(JSON.stringify(own).length + 1, "x")]));
+		expect(() => verifySessionWatermark(session, file)).toThrow(changed);
+	});
+
+	it("refuses a replaced or deleted file, own appends included", () => {
+		const { file, session, append } = settled();
+		append(own);
+		const copy = `${file}.copy`;
+		writeFileSync(copy, readFileSync(file));
+		renameSync(copy, file);
+		expect(() => verifySessionWatermark(session, file)).toThrow(changed);
+		unlinkSync(file);
+		expect(() => verifySessionWatermark(session, file)).toThrow(changed);
+	});
+});
+
 describe("macOS writer recovery", () => {
 	const boot = "9e9d59c2-1616-47b1-a84d-71f75b183c59";
 	const local = "/dev/disk1 on /Volumes/My Disk (apfs, local, journaled)\n";

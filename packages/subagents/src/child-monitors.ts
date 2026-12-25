@@ -161,6 +161,8 @@ export interface ChildMonitorState {
 
 interface MonitorTracker extends ChildMonitorState {
 	bind(ext: Pick<ExtensionAPI, "events">): void;
+	/** Whether a run or resume is under way, waits between its turns included. */
+	isLive(): boolean;
 	setSessionId(sessionId: string | undefined): void;
 }
 
@@ -258,6 +260,9 @@ export function createChildMonitorTracker(): MonitorTracker {
 					reply({ version: CHILD_MONITOR_GATE_VERSION, admitted: false, reason: decision.reason });
 				}
 			});
+		},
+		isLive() {
+			return liveRun;
 		},
 		setSessionId(sessionId) {
 			if (sessionId !== undefined) expectedSessionId = sessionId;

@@ -11,7 +11,10 @@
  * Every run that writes a persisted child transcript holds a claim for the
  * whole run and removes it when the run settles, recording a size/identity
  * watermark on the in-memory session so a later in-process resume detects
- * foreign writes. A claim or takeover lock left by a crash is taken over or
+ * foreign writes. The file may have grown since only by exactly what that
+ * session appended itself (a prompt cache refresh, say).
+ *
+ * A claim or takeover lock left by a crash is taken over or
  * retired only on a local Linux or macOS filesystem when its holder is
  * verifiably gone: same host, same verified PID domain, and either
  * `kill(pid, 0)` reports `ESRCH` or, on Linux only, the start time proves PID
@@ -95,6 +98,13 @@ export interface TranscriptWatermark {
 	readonly file: string;
 	readonly identity: string;
 	readonly size: number;
+}
+
+/** The part of an in-memory session a watermark reads: the entries its manager holds, in file order. */
+interface WatermarkedSession {
+	readonly sessionManager?: {
+		getEntries?(): readonly unknown[];
+	};
 }
 
 interface ClaimHolder {
@@ -658,7 +668,7 @@ function linkCount(file: string): number {
 	}
 }
 
-const sessionWatermarks = new WeakMap<object, TranscriptWatermark>();
+const sessionWatermarks = new WeakMap<object, TranscriptWatermark & { readonly entries: number }>();
 
 /** Snapshot `file`'s canonical identity (`dev:ino`) and byte size, or `"missing"` / `-1` before first flush. */
 export function transcriptWatermark(file: string): TranscriptWatermark {
@@ -672,21 +682,48 @@ export function transcriptWatermark(file: string): TranscriptWatermark {
 }
 
 /** Record the settled transcript watermark for an in-memory session while its writer claim is held. */
-export function recordSessionWatermark(session: object, canonicalFile: string): TranscriptWatermark {
+export function recordSessionWatermark(session: WatermarkedSession, canonicalFile: string): TranscriptWatermark {
 	const watermark = transcriptWatermark(canonicalFile);
-	sessionWatermarks.set(session, watermark);
+	const entries = session.sessionManager?.getEntries?.().length ?? 0;
+	sessionWatermarks.set(session, { ...watermark, entries });
 	return watermark;
+}
+
+/** Whether `file` holds exactly `bytes` from offset `start` to its end (`size`). */
+function endsWith(file: string, size: number, start: number, bytes: Buffer): boolean {
+	if (size !== start + bytes.length) return false;
+	if (bytes.length === 0) return true;
+	const fd = openSync(file, "r");
+	try {
+		// Zero-filled, so a short read cannot compare equal to JSON.
+		const found = Buffer.alloc(bytes.length);
+		readSync(fd, found, 0, found.length, start);
+		return found.equals(bytes);
+	} finally {
+		closeSync(fd);
+	}
 }
 
 /**
  * Verify an in-memory session's transcript was not modified, replaced, or deleted
  * by another process since this process last settled it. Must be called under the claim.
+ *
+ * An idle session still appends to its own file without a claim (#2011), so what
+ * follows the watermark must be, byte for byte, the entries its manager gained
+ * since, as Pi writes them. Anything else refuses, whatever it looks like.
  */
-export function verifySessionWatermark(session: object, canonicalFile: string): void {
+export function verifySessionWatermark(session: WatermarkedSession, canonicalFile: string): void {
 	const expected = sessionWatermarks.get(session);
 	if (expected === undefined) return;
 	const current = transcriptWatermark(canonicalFile);
-	if (current.file !== expected.file || current.identity !== expected.identity || current.size !== expected.size) {
+	const own = session.sessionManager?.getEntries?.().slice(expected.entries) ?? [];
+	const appended = Buffer.from(own.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+	// Before the first flush there is no file, and the identity alone decides.
+	if (
+		current.file !== expected.file ||
+		current.identity !== expected.identity ||
+		(expected.size >= 0 && !endsWith(canonicalFile, current.size, expected.size, appended))
+	) {
 		throw new Error(
 			`child session was modified by another process since it last settled (stale in-memory session; evict or restart to reopen): ${canonicalFile}`,
 		);
