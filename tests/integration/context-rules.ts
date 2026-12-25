@@ -1,7 +1,7 @@
 /** What a simulated fleet's requests must satisfy, and the byte counts the budget pins. */
 import { realpathSync } from "node:fs";
 import { convertToLlm } from "@earendil-works/pi-coding-agent";
-import { sent } from "./context-wires.ts";
+import { sent, WIRES } from "./context-wires.ts";
 import {
 	type Message,
 	type ModelRequest,
@@ -10,6 +10,7 @@ import {
 	type Run,
 	STANDING,
 	SUMMARIES,
+	TICKS,
 	textOf,
 } from "./orchestrator-sim.ts";
 
@@ -108,7 +109,7 @@ function finalRequest(run: Run, actor: string): ModelRequest {
 function idleTurns(run: Run): number[] {
 	const { messages } = segments(finalRequest(run, "root"));
 	const history = messages.map((m) => normalize(m, run.root).replace(/(epoch\\*":\s*)\d+/g, "$10"));
-	const edges = [...Array.from({ length: run.ticks }, (_, n) => mark(`TICK_${n}`)), COMPLETION].map((edge) =>
+	const edges = [...Array.from({ length: TICKS }, (_, n) => mark(`TICK_${n}`)), COMPLETION].map((edge) =>
 		history.findIndex((m) => m.includes(edge)),
 	);
 	return edges.slice(1).map((end, n) => history.slice(edges[n], end).reduce((sum, m) => sum + Buffer.byteLength(m), 0));
@@ -148,9 +149,13 @@ function compactionViolations(run: Run): string[] {
 	const [opening] = convertToLlm([{ role: "compactionSummary", summary, tokensBefore: 0, timestamp: 0 }]);
 	if (textOf(first.messages[0] as Message) !== textOf(opening as Message))
 		found.push("the summary doesn't open the history");
-	// A compaction in the middle of a turn can keep nothing that was sent before.
-	if (end === 1 && !run.standing) found.push("no kept message follows the summary unchanged");
 	const summarized = markers(Object.values(SUMMARIES).flatMap((actor) => sentBy(run, actor)));
+	// A compaction in the middle of a turn may keep nothing that was sent before. Everything sent is then in the
+	// summary's requests, or in a summary that nobody asked for here.
+	const gone = new Set([...summarized, ...(textOf(first.messages[0] as Message).match(MARKER) ?? [])]);
+	const before = markers([{ ...last, system: [], tools: [] }]);
+	if (end === 1 && [...before].some((marker) => !gone.has(marker)))
+		found.push("no kept message follows the summary unchanged");
 	const carried = markers([first]);
 	for (const marker of markers([last]))
 		if (!summarized.has(marker) && !carried.has(marker)) found.push(`neither summarized nor kept ${marker}`);
@@ -175,9 +180,12 @@ function triggerViolations({ trigger, requests, compactions }: Run): string[] {
 	const summarizers = new Set(Object.values(SUMMARIES));
 	for (const [n, { actor, tokens }] of requests.entries()) {
 		if (actor !== "root" || tokens <= trigger) continue;
-		// A summary is under way from its request until the compaction that puts it in place.
+		// A summary is under way from its request until it's written. The root's next request after that may
+		// already be on its way, so it passes too.
 		const since = compactions.filter(({ before }) => before <= n).at(-1)?.before ?? 0;
-		if (!requests.slice(since, n).some((earlier) => summarizers.has(earlier.actor)))
+		const underway = ({ actor, answered = n }: Run["requests"][number]) =>
+			summarizers.has(actor) && !requests.slice(answered, n).some((later) => later.actor === "root");
+		if (!requests.slice(since, n).some(underway))
 			found.push(`root sent ${tokens} tokens, above the trigger of ${trigger}, with no summary under way`);
 	}
 	if (compactions.length !== 1) found.push(`compacted ${compactions.length} times, not 1`);
@@ -213,8 +221,8 @@ const wakesOf = (run: Run, actor: string): Message[] =>
  *   request after an actor's first brings a new user message or tool result.
  * - `isolation`: every worker sent the same requests apart from its number, and the same as in `smaller`,
  *   the same fleet with fewer siblings.
- * - `compaction`: the history after it is the summary Pi reported, then kept messages unchanged. Every planted
- *   marker was either summarized or is still there, nothing summarized is sent again, and no summary is asked
+ * - `compaction`: the history after it is the summary Pi reported, then kept messages unchanged, unless all that
+ *   was sent before is summarized. Every planted marker was either summarized or is still there, nothing summarized is sent again, and no summary is asked
  *   for without a reported compaction. With `STANDING`, the path rule and the memory fact are sent again.
  * - `trigger`: with a trigger set, the root compacts once, only when its context is above it, and is left with at
  *   most 80% of it. It sends a request above the trigger only while a summary is being written.
@@ -261,8 +269,7 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 				"system prompt": system?.at(-1),
 				"newest user message": markedLast ? last : received.at(-1),
 			};
-			// Only Anthropic's format marks what to cache. The others cache whatever prefix repeats.
-			for (const [name, part] of run.wire === "anthropic-messages" ? Object.entries(parts) : [])
+			for (const [name, part] of WIRES[run.wire].breakpoints ? Object.entries(parts) : [])
 				if (!JSON.stringify(part ?? null).includes('"cache_control"'))
 					add("prefix", `${actor} request ${n} has no cache breakpoint on its ${name}`);
 		}
@@ -288,7 +295,7 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 		names.flatMap((name) => Array.from({ length: count }, (_, n) => mark(`${name}_${n}`)));
 	for (const marker of [
 		...["SCOPE", "RULES", "MEMORY"].map(mark),
-		...each(run.ticks, "TICK", "NOTE"),
+		...each(TICKS, "TICK", "NOTE"),
 		...each(run.workers, "BRIEF", "REPORT"),
 	])
 		if (!final.includes(marker)) add("once", `root lost ${marker}`);

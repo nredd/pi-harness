@@ -43,7 +43,7 @@ afterAll(remove);
  * - `first`: the whole request.
  * - `file`: half the system prompt and tools, which no compaction removes, but no more than one `read` returns.
  * - `trigger`: room for the first file but not for two. A compaction on the second turn keeps that turn's file, and
- *   is left with the system prompt, tools and that file, which is under 80% of it up to about 36,000 tokens of
+ *   is left with the system prompt, tools and that file, which is under 80% of it up to about 30,000 tokens of
  *   system prompt and tools.
  */
 function sizes(wire: WireName) {
@@ -111,29 +111,31 @@ describe("seeded compaction faults", () => {
 
 		// The same run with a summary under way, as one written in the background would be.
 		const over = run.requests.flatMap(({ actor, tokens }, n) => (actor === "root" && tokens > trigger ? [n] : []));
-		const summary = { ...(run.requests[0] as Run["requests"][number]), actor: SUMMARIES.history, tokens: 0 };
-		const asked = (at: number) => ({
+		const summary = { body: (run.requests[0] as Run["requests"][number]).body, actor: SUMMARIES.history, tokens: 0 };
+		const asked = (at: number, request: Run["requests"][number] = summary) => ({
 			...run,
-			requests: [...run.requests.slice(0, at), summary, ...run.requests.slice(at)],
+			requests: [...run.requests.slice(0, at), request, ...run.requests.slice(at)],
 		});
 		const flagged = (altered: Run) => violations(altered).trigger?.filter((message) => above.test(message)) ?? [];
 		expect(over.length).toBeGreaterThan(1);
 		expect(flagged(asked(over[0] as number))).toEqual([]);
 		expect(flagged(asked(over[1] as number))).toHaveLength(1);
+		// Written at once and left unused: only the request that may already be on its way passes.
+		const written = { ...summary, answered: (over[0] as number) + 1 };
+		expect(flagged(asked(over[0] as number, written))).toHaveLength(over.length - 1);
 		// Once a compaction has put that summary in place, the next request above the trigger needs its own.
 		const before = (over[1] as number) + 1;
 		const placed = { ...asked(over[0] as number), compactions: [{ summary: "", tokens: trigger + 1, before }] };
 		expect(flagged(placed)).toHaveLength(over.length - 1);
 	});
 
-	test.concurrent("trigger fails when the reserve sets it 5,000 tokens or more too low", async () => {
-		const options = routed();
-		// A file's size, so the first one already crosses what is left.
-		const more = Math.max(5_000, sizes(wire).file);
+	test.concurrent("trigger fails when the reserve sets it 5,000 tokens too low", async () => {
+		// Less than 5,000 above the first file, so that file already crosses what is left, whatever the prompt's size.
+		const options = routed(sizes(wire).first + sizes(wire).file + 4_000);
 		const seed = (agentDir: string) => {
 			const path = join(agentDir, "settings.json");
 			const settings = JSON.parse(readFileSync(path, "utf8"));
-			settings.compaction.modelOverrides["router/default"].reserveTokens = WINDOW - options.auto.trigger + more;
+			settings.compaction.modelOverrides["router/default"].reserveTokens = WINDOW - options.auto.trigger + 5_000;
 			writeFileSync(path, JSON.stringify(settings));
 		};
 		const found = violations(await simulate(preset, { ...options, seed }));
@@ -148,23 +150,44 @@ describe("seeded compaction faults", () => {
 		expect(found.trigger).toContainEqual(expect.stringMatching(full));
 	});
 
-	test.concurrent("compaction fails when nobody announces a compaction", async () => {
-		// Once the second idle turn has read its file, summarize everything before its reply from `turn_end`, so Pi
-		// fires neither `session_before_compact` nor `session_compact`. The summary keeps every planted marker.
-		const seed = extension(`let done = false;
+	/**
+	 * Once the second idle turn has read its file, put a compaction in place from `turn_end`, so Pi fires neither
+	 * `session_before_compact` nor `session_compact`. It keeps the history from the last message of the `keep` role,
+	 * and its summary every planted marker before that.
+	 */
+	const unannounced = (keep: "assistant" | "user", more = "") =>
+		extension(`let done = false;
 		pi.on("turn_end", ({ message, entries }: any, ctx: any) => {
 			const branch = ctx.sessionManager.getBranch();
 			const read = branch.some((e: any) => e.message?.role === "toolResult" && JSON.stringify(e).includes("[[NOTE_1]]"));
 			if (done || !read || message.content.some((block: any) => block.type === "toolCall")) return undefined;
 			done = true;
-			const kept = branch.filter((e: any) => e.message?.role === "assistant").at(-1);
+			const kept = branch.filter((e: any) => e.message?.role === "${keep}").at(-1);
 			const old = branch.slice(0, branch.indexOf(kept)).filter((e: any) => e.message && e.message.role !== "system");
 			const markers = new Set(JSON.stringify(old).match(/\\[\\[[A-Z]+(?:_\\d+)?\\]\\]/g));
 			const summary = [...markers, "Synthetic summary."].join(" ");
 			return { entries: [...entries, { type: "compaction", summary, firstKeptEntryId: kept.id }] };
-		});`);
-		const run = await simulate(preset, { standing: true, seed });
+		});
+		${more}`);
+
+	test.concurrent("compaction fails when nobody announces a compaction", async () => {
+		const run = await simulate(preset, { standing: true, seed: unannounced("assistant") });
 		expect(run.compactions).toHaveLength(1);
 		expect(violations(run)).toEqual({ compaction: ["the path rule wasn't sent again after the compaction"] });
+	});
+
+	test.concurrent("compaction fails when a kept message that was sent before is changed", async () => {
+		const seed = unannounced(
+			"user",
+			`pi.on("context", ({ messages }: any) => {
+				const edit = { type: "text", text: "Edited." };
+				const edited = (m: any) => m.role === "user" && JSON.stringify(m.content).includes("[[TICK_1]]");
+				return done
+					? { messages: messages.map((m: any) => (edited(m) ? { ...m, content: [...m.content, edit] } : m)) }
+					: undefined;
+			});`,
+		);
+		const run = await simulate(preset, { standing: true, seed });
+		expect(violations(run).compaction).toContain("no kept message follows the summary unchanged");
 	});
 });

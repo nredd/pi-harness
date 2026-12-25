@@ -40,15 +40,14 @@ export interface Run {
 	wire: WireName;
 	/** Whether the run planted `STANDING`, which every compaction has to send again. */
 	standing: boolean;
-	/** Idle turns the root took while the workers ran. */
-	ticks: number;
 	/** Context tokens above which the root must compact by itself, when the scenario sets a trigger. */
 	trigger?: number;
 	/**
 	 * Every model request in arrival order, attributed to `root`, `worker-<n>` or one of `SUMMARIES`, with the
-	 * context tokens it costs at four bytes a token.
+	 * context tokens it costs at four bytes a token. `answered` is the number of requests that had arrived when the
+	 * reply went out.
 	 */
-	requests: { actor: string; body: ModelRequest; tokens: number }[];
+	requests: { actor: string; body: ModelRequest; tokens: number; answered?: number }[];
 	/** Types of the custom entries the root session recorded, which the model may never see. */
 	entries: string[];
 	/** Each compaction of the root: Pi's size of the context then, and the number of requests that had arrived. */
@@ -77,8 +76,6 @@ export interface SimulationOptions {
 	quiet?: boolean;
 	/** Compact the root, as `/compact` does, after its idle turns and while the workers still wait. */
 	compact?: boolean;
-	/** Idle turns, `TICKS` unless set. */
-	ticks?: number;
 	/** Characters added to the file that each idle turn reads, by turn. A turn without an entry reads a few. */
 	payload?: number[];
 	/** Make the root compact by itself. See `Auto`. */
@@ -222,7 +219,6 @@ export async function simulate(
 		timezone = "UTC",
 		quiet = false,
 		compact = false,
-		ticks = TICKS,
 		payload = [],
 		auto,
 		standing = auto !== undefined,
@@ -248,14 +244,15 @@ export async function simulate(
 		symlinkSync(execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), join(bin, "git"));
 		git(cwd, "init", "-q");
 		writeFileSync(join(cwd, "AGENTS.md"), `${mark("RULES")} Synthetic project rule.\n`);
-		writeFileSync(join(memory, "MEMORY.md"), `${mark("MEMORY")} Synthetic durable fact.\n`);
+		const fact = `${mark("MEMORY")} Synthetic durable fact.\n`;
+		writeFileSync(join(memory, "MEMORY.md"), fact);
 		for (let n = 0; n < workers; n++)
 			writeFileSync(join(cwd, `payload-${n}.txt`), `${mark(`PAYLOAD_${n}`)} ${"lorem ipsum ".repeat(40)}\n`);
 		const filler = (chars = 0) =>
 			Array.from({ length: Math.ceil(chars / 50) }, (_, n) =>
 				`line ${String(n).padStart(4, "0")} ${"lorem ipsum ".repeat(4)}`.slice(0, 49),
 			).join("\n");
-		for (let n = 0; n < ticks; n++)
+		for (let n = 0; n < TICKS; n++)
 			writeFileSync(join(cwd, `tick-${n}.txt`), `${mark(`NOTE_${n}`)} synthetic progress\n${filler(payload[n])}`);
 
 		if (standing) {
@@ -267,7 +264,6 @@ export async function simulate(
 			workers,
 			wire: wireName,
 			standing,
-			ticks,
 			trigger: auto?.trigger,
 			requests: [],
 			entries: [],
@@ -338,6 +334,7 @@ export async function simulate(
 					// Real usage follows the length of the run's paths and reaches the completion notice, so only a
 					// scenario with a trigger reports it. The rest report the one token they always have.
 					response.end(wire.events(body.model, id, auto ? tokens : 1, decision));
+					Object.assign(run.requests[id - 1] as object, { answered: run.requests.length });
 				} catch (error) {
 					response.writeHead(400).end();
 					fail(error);
@@ -357,16 +354,14 @@ export async function simulate(
 			...(auto && { modelOverrides: { [auto.model]: { contextWindow: WINDOW } } }),
 		};
 		writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers: { [wire.provider]: provider } }));
-		const codex = wireName === "openai-codex-responses";
-		if (compact || auto || direct || codex) {
+		if (compact || auto || direct || wire.settings) {
 			const path = join(agentDir, "settings.json");
 			const settings = JSON.parse(readFileSync(path, "utf8"));
 			// The default keeps more recent history than this whole session has.
 			if (compact || auto) settings.compaction.keepRecentTokens = KEEP_RECENT;
 			if (auto) settings.compaction.modelOverrides = { [auto.under]: { reserveTokens: WINDOW - auto.trigger } };
 			if (direct) Object.assign(settings, { defaultProvider: wire.provider, defaultModel: direct });
-			// Codex otherwise opens a WebSocket, which carries the same request.
-			if (codex) settings.transport = "sse";
+			Object.assign(settings, wire.settings);
 			writeFileSync(path, JSON.stringify(settings));
 		}
 		// An open item makes the compaction write a handoff, which changes the memory files.
@@ -451,11 +446,10 @@ export async function simulate(
 			if (failure) throw failure;
 		};
 		await prompt(`/orchestrator ${mark("SCOPE")} synthetic fleet`, mark("SCOPE"));
-		for (let n = 0; n < ticks; n++) {
+		for (let n = 0; n < TICKS; n++) {
 			await prompt(mark(`TICK_${n}`), mark(`TICK_${n}`));
 			// Written behind the memory tools, so only a compaction refreshes the snapshot.
-			if (standing && n === 0)
-				writeFileSync(join(memory, "MEMORY.md"), `${mark("MEMORY")} Synthetic durable fact.\n${STANDING.memory}\n`);
+			if (standing && n === 0) writeFileSync(join(memory, "MEMORY.md"), `${fact}${STANDING.memory}\n`);
 		}
 		if (compact) {
 			pi.stdin.write(`${JSON.stringify({ type: "compact" })}\n`);

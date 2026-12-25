@@ -34,8 +34,8 @@ export interface Message {
 const SENT = new WeakMap<Message, string>();
 /** A message that isn't Anthropic's exactly as it was sent, so a byte the reading drops still shows as a change. */
 export const sent = (message: Message): string | undefined => SENT.get(message);
-function read(wire: unknown, message: Message): Message {
-	SENT.set(message, JSON.stringify(wire));
+function asSent(item: unknown, message: Message): Message {
+	SENT.set(message, JSON.stringify(item));
 	return message;
 }
 /** The parts of a model request that the policy and the rules read. */
@@ -61,6 +61,10 @@ export interface Wire {
 	/** The built-in provider that speaks it, and the key its entry in `models.json` needs. */
 	provider: string;
 	credentials: Record<string, unknown>;
+	/** What `settings.json` needs for Pi to speak this format. */
+	settings?: Record<string, unknown>;
+	/** Whether a request marks what to cache. The other formats cache whatever prefix repeats. */
+	breakpoints?: true;
 	/** The request path below the server's root. */
 	path: string;
 	read(body: unknown): ModelRequest;
@@ -75,6 +79,7 @@ const sse = (events: Events, name: (event: Events[number]) => string | undefined
 const anthropic: Wire = {
 	provider: "anthropic",
 	credentials: { apiKey: "synthetic" },
+	breakpoints: true,
 	path: "/v1/messages",
 	read: (body) => body as ModelRequest,
 	events(model, id, tokens, { calls, text: answer }) {
@@ -124,18 +129,18 @@ const joined = (content: unknown): string =>
 /** One OpenAI Responses input item as a message. */
 function openAiMessage(item: Item): Message {
 	if (item.type === "function_call")
-		return read(item, {
+		return asSent(item, {
 			role: "assistant",
 			content: [{ type: "tool_use", name: item.name, input: JSON.parse(String(item.arguments || "{}")) }],
 		});
 	if (item.type === "function_call_output")
-		return read(item, { role: "user", content: [{ type: "tool_result", content: joined(item.output) }] });
+		return asSent(item, { role: "user", content: [{ type: "tool_result", content: joined(item.output) }] });
 	if (item.type === "message" || item.type === undefined) {
 		const role = item.role === "developer" ? "system" : String(item.role);
-		return read(item, { role, content: text(joined(item.content)) });
+		return asSent(item, { role, content: text(joined(item.content)) });
 	}
 	// Reasoning and settings have nothing the policy reads.
-	return read(item, { role: "system", content: [] });
+	return asSent(item, { role: "system", content: [] });
 }
 
 /** Both OpenAI Responses formats. The system prompt is the first developer item, and Codex puts its tools before it. */
@@ -228,6 +233,8 @@ const claim = Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chat
 const codex: Wire = {
 	provider: "openai-codex",
 	credentials: { apiKey: `e30.${claim.toString("base64")}.c2ln` },
+	// Codex otherwise opens a WebSocket, which carries the same request.
+	settings: { transport: "sse" },
 	path: "/codex/responses",
 	read: openAiRead,
 	events: openAiEvents,
@@ -237,13 +244,13 @@ const codex: Wire = {
 function googleMessage(step: Item): Message {
 	if (step.type === "function_call") {
 		const input = step.arguments as Record<string, unknown>;
-		return read(step, { role: "assistant", content: [{ type: "tool_use", name: step.name, input }] });
+		return asSent(step, { role: "assistant", content: [{ type: "tool_use", name: step.name, input }] });
 	}
 	if (step.type === "function_result")
-		return read(step, { role: "user", content: [{ type: "tool_result", content: joined(step.result) }] });
-	if (step.type === "thought") return read(step, { role: "assistant", content: [] });
+		return asSent(step, { role: "user", content: [{ type: "tool_result", content: joined(step.result) }] });
+	if (step.type === "thought") return asSent(step, { role: "assistant", content: [] });
 	const role = step.type === "user_input" ? "user" : "assistant";
-	return read(step, { role, content: text(joined(step.content)) });
+	return asSent(step, { role, content: text(joined(step.content)) });
 }
 
 const google: Wire = {
@@ -292,11 +299,12 @@ const google: Wire = {
 	},
 };
 
-/** Every format, by the name Pi gives its API. */
-export const WIRES = {
+/** The name Pi gives a format's API. */
+export type WireName = "anthropic-messages" | "openai-responses" | "openai-codex-responses" | "google-interactions";
+/** Every format. */
+export const WIRES: Record<WireName, Wire> = {
 	"anthropic-messages": anthropic,
 	"openai-responses": openai,
 	"openai-codex-responses": codex,
 	"google-interactions": google,
-} satisfies Record<string, Wire>;
-export type WireName = keyof typeof WIRES;
+};
