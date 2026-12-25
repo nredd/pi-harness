@@ -24,6 +24,12 @@ export async function reachable(refs: readonly WeakRef<object>[]): Promise<numbe
 	return new Set(refs.map((ref) => ref.deref()).filter((target) => target !== undefined)).size;
 }
 
+/**
+ * How many of 40 or more may be left although nothing holds them. Bun also keeps what its stack happens to point at,
+ * 7 of 44 at worst so far. A leak keeps all of them.
+ */
+export const STRAYS = 20;
+
 /** What a tool drew for one part of its row, and whether each draw was handed what the one before returned. */
 export interface DrawRecord {
 	drawn: WeakRef<object>[];

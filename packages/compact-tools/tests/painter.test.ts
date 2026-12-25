@@ -20,7 +20,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { type Component, stripTerminalSequences, Text, type TUI, visibleWidth } from "@earendil-works/pi-tui";
 import { createHarness } from "@nredd/pi-test-lib/harness";
-import { reachable } from "@nredd/pi-test-lib/retention";
+import { reachable, STRAYS } from "@nredd/pi-test-lib/retention";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDefaultConfig, setConfig } from "../src/config.ts";
@@ -150,7 +150,7 @@ describe("renderers", () => {
 		end("1", "done");
 		for (const { drawn, handed } of records) {
 			expect(drawn.length).toBeGreaterThanOrEqual(40);
-			expect(await reachable(drawn)).toBeLessThanOrEqual(6);
+			expect(await reachable(drawn)).toBeLessThanOrEqual(STRAYS);
 			expect(handed).not.toContain(false);
 		}
 		expect(plain(painter.render(WIDTH))).toContain("kept");

@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { collector, reachable, recordDraws } from "../src/retention.ts";
+import { collector, reachable, recordDraws, STRAYS } from "../src/retention.ts";
 
 it("counts each object that is still held once", async () => {
 	const held = { name: "held" };
@@ -7,8 +7,7 @@ it("counts each object that is still held once", async () => {
 	for (let n = 0; n < 40; n++) refs.push(new WeakRef({ name: `${n}` }));
 	const left = await reachable(refs);
 	expect(left).toBeGreaterThanOrEqual(1);
-	// An engine's stack can still point at the last few.
-	expect(left).toBeLessThanOrEqual(6);
+	expect(left).toBeLessThanOrEqual(STRAYS);
 	expect(held.name).toBe("held");
 });
 

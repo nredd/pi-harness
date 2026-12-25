@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { ToolExecutionComponent, type ToolRenderers } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
-import { reachable } from "@nredd/pi-test-lib/retention";
+import { reachable, STRAYS } from "@nredd/pi-test-lib/retention";
 import { beforeEach, test } from "vitest";
 import { createDefaultConfig, setConfig } from "../src/config.ts";
 import { memberOf, resetGrouping } from "../src/grouping.ts";
@@ -15,8 +15,6 @@ import { keeper, stockTheme, textResult } from "./test-helpers.ts";
 const theme = stockTheme();
 const ui = { requestRender() {} } as unknown as TUI;
 const REDRAWS = 40;
-/** What a row may hold: its two current parts, and what an engine's stack still points at. */
-const HELD = 6;
 
 beforeEach(() => {
 	setConfig(createDefaultConfig());
@@ -44,7 +42,7 @@ async function assertFlat({ records }: ReturnType<typeof keeper>) {
 	for (const { drawn, handed } of records) {
 		assert.ok(drawn.length >= REDRAWS, `drawn ${drawn.length} times`);
 		const held = await reachable(drawn);
-		assert.ok(held <= HELD, `${held} of ${drawn.length} components are still held`);
+		assert.ok(held <= STRAYS, `${held} of ${drawn.length} components are still held`);
 		assert.ok(!handed.includes(false), "a draw did not get the component before it");
 	}
 }
@@ -59,7 +57,7 @@ test("a collapsed row lets go of the results it showed before", async () => {
 		component.render(80);
 	}
 	const held = await reachable(results);
-	assert.ok(held <= HELD, `${held} of ${REDRAWS} results are still held`);
+	assert.ok(held <= STRAYS, `${held} of ${REDRAWS} results are still held`);
 	assert.ok(component.render(80).length > 0);
 });
 
