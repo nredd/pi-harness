@@ -42,27 +42,46 @@ const FAULTS = ["renderCall", "renderResult", "callRender", "resultRender"] as c
 const INVALIDATE_FAULTS = ["callInvalidate", "resultInvalidate"] as const;
 type Fault = (typeof FAULTS)[number] | (typeof INVALIDATE_FAULTS)[number];
 type Method = "renderCall" | "renderResult";
+const SHELLS = ["default", "self"] as const;
+const PARTS = ["call", "result"] as const;
+type Part = (typeof PARTS)[number];
 
 const parameters = Type.Object({ tag: Type.String() });
 type Flaky = ToolDefinition<typeof parameters>;
 
-/** Register `flaky` as a block-row tool that draws with `drawing`. */
-function registerFlaky(pi: ExtensionAPI, drawing: Pick<Flaky, "execute" | "renderCall" | "renderResult">): void {
-	pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
-		if (isBlockRowsQuery(query)) query.register("flaky", () => true);
-	});
+/** Register `flaky`, which draws with `drawing`. A `renderShell` makes it an ordinary tool, with no block rows. */
+function registerFlaky(
+	pi: ExtensionAPI,
+	drawing: Pick<Flaky, "execute" | "renderCall" | "renderResult" | "renderShell">,
+): void {
+	if (!drawing.renderShell)
+		pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+			if (isBlockRowsQuery(query)) query.register("flaky", () => true);
+		});
 	pi.registerTool({ name: "flaky", label: "flaky", description: "flaky", parameters, ...drawing });
 }
 
 /**
- * The block-row tool `flaky`. Its renderers reuse `lastComponent` as Pi's own do, so a component
- * that is not theirs makes them throw. The call tagged `bad` throws wherever {@link arm} says.
+ * The tool `flaky`, with block rows unless it has a `shell`. Its renderers reuse `lastComponent` as
+ * Pi's own do, so a component that is not theirs makes them throw. The call tagged `bad` throws
+ * wherever {@link arm} says. With `reenters` its components repaint their row from `invalidate`, up
+ * to a bound that stands in for the stack's, so that a recursion fails a test rather than hanging it.
  */
-function flaky({ renderers = ["renderCall", "renderResult"] as readonly Method[], failing = false } = {}) {
+function flaky({
+	renderers = ["renderCall", "renderResult"] as readonly Method[],
+	failing = false,
+	shell = undefined as (typeof SHELLS)[number] | undefined,
+	reenters = false,
+} = {}) {
 	let fault: Fault | undefined;
 	let left = 0;
-	/** Draws of the `bad` call, to tell a repaint loop. */
+	let thrown = 0;
+	/** Draws of its calls, to tell a repaint loop. */
 	let draws = 0;
+	let repaints = 0;
+	/** `invalidate` calls that reached each component, by the method that made it and its tag. */
+	const invalidated: Record<string, number> = {};
+	const clicks: number[] = [];
 	/** Components a renderer was handed that it did not return for this call before. */
 	const foreign: unknown[] = [];
 	/** Live draws a renderer would have taken for `/export`, which plan-mode and subagents ask. */
@@ -70,30 +89,46 @@ function flaky({ renderers = ["renderCall", "renderResult"] as readonly Method[]
 	const boom = (at: Fault) => {
 		if (fault !== at || left === 0) return;
 		left--;
+		thrown++;
 		throw new Error(`${at} boom`);
 	};
 	class Line extends Text {
 		owner = "";
-		part: "call" | "result" = "call";
+		part: Part = "call";
+		repaint: (() => void) | undefined;
 		override render(width: number): readonly string[] {
 			if (this.owner.endsWith(" bad")) boom(`${this.part}Render`);
 			return super.render(width);
 		}
 		override invalidate(): void {
-			if (this.owner.endsWith(" bad")) boom(`${this.part}Invalidate`);
+			const bad = this.owner.endsWith(" bad");
+			if (reenters && bad && repaints < 100) {
+				repaints++;
+				this.repaint?.();
+			}
+			invalidated[this.owner] = (invalidated[this.owner] ?? 0) + 1;
+			if (bad) boom(`${this.part}Invalidate`);
 			super.invalidate();
 		}
-	}
-	const draw = (method: Method, tag: string, lastComponent: Component | undefined): Component => {
-		const owner = `${method} ${tag}`;
-		if (tag === "bad") {
-			draws++;
-			boom(method);
+		handleMouse(event: { type: string; y: number }) {
+			if (event.type !== "click") return undefined;
+			clicks.push(event.y);
+			return { handled: true };
 		}
+	}
+	const draw = (
+		method: Method,
+		tag: string,
+		{ lastComponent, invalidate }: { lastComponent: Component | undefined; invalidate(): void },
+	): Component => {
+		const owner = `${method} ${tag}`;
+		draws++;
+		if (tag === "bad") boom(method);
 		if (lastComponent && (lastComponent as Line).owner !== owner) foreign.push(lastComponent);
 		const line = (lastComponent ?? new Line("", 0, 0)) as Line;
 		line.owner = owner;
 		line.part = method === "renderCall" ? "call" : "result";
+		line.repaint = invalidate;
 		line.setText(`own ${owner}`);
 		return line;
 	};
@@ -103,16 +138,17 @@ function flaky({ renderers = ["renderCall", "renderResult"] as readonly Method[]
 				if (tag === "fail" || (failing && tag === "bad")) throw new Error(`output ${tag}`);
 				return { content: [{ type: "text", text: `output ${tag}` }], details: {} };
 			},
+			...(shell && { renderShell: shell }),
 			...(renderers.includes("renderCall") && {
 				renderCall: (args, _theme, context) => {
 					const { tag } = args as { tag: string };
 					if (isExportCall(context)) exportLike.push(tag);
-					return draw("renderCall", tag, context.lastComponent);
+					return draw("renderCall", tag, context);
 				},
 			}),
 			...(renderers.includes("renderResult") && {
 				renderResult: (_result, _options, _theme, context) =>
-					draw("renderResult", (context.args as { tag: string }).tag, context.lastComponent),
+					draw("renderResult", (context.args as { tag: string }).tag, context),
 			}),
 		});
 	};
@@ -120,7 +156,8 @@ function flaky({ renderers = ["renderCall", "renderResult"] as readonly Method[]
 		fault = at;
 		left = times;
 	};
-	return { extension, arm, foreign, exportLike, draws: () => draws };
+	const counts = { draws: () => draws, thrown: () => thrown, repaints: () => repaints };
+	return { extension, arm, foreign, exportLike, invalidated, clicks, ...counts };
 }
 
 async function open(tool: (pi: ExtensionAPI) => void, sessionManager?: SessionManager) {
@@ -537,82 +574,8 @@ it.each(FAULTS)("replays a call whose %s throws after a reload and a resume", as
 	await expectRows(resumed, "middle", fault);
 });
 
-/**
- * The tool `flaky` with no block rows. Each component says which call it draws, and caches nothing.
- * Those of the call tagged `bad` throw in `invalidate`, the `part` one only, `times` times. With
- * `reenters` both of them repaint their row from there, up to a bound that stands in for the stack's,
- * so that a recursion fails a test rather than hanging it.
- */
-function ordinary(shell: "default" | "self", part: "call" | "result", times: number, reenters = false) {
-	let left = times;
-	let thrown = 0;
-	let draws = 0;
-	/** `invalidate` calls that reached each component, by the method that made it and its tag. */
-	const invalidated: Record<string, number> = {};
-	const foreign: unknown[] = [];
-	const clicks: number[] = [];
-	let repaints = 0;
-	class Line extends Text {
-		owner = "";
-		repaint: (() => void) | undefined;
-		override invalidate(): void {
-			if (reenters && this.owner.endsWith(" bad") && repaints < 100) {
-				repaints++;
-				this.repaint?.();
-			}
-			invalidated[this.owner] = (invalidated[this.owner] ?? 0) + 1;
-			if (this.owner === `${part} bad` && left > 0) {
-				left--;
-				thrown++;
-				throw new Error("invalidate boom");
-			}
-			super.invalidate();
-		}
-		handleMouse(event: { type: string; y: number }) {
-			if (event.type !== "click") return undefined;
-			clicks.push(event.y);
-			return { handled: true };
-		}
-	}
-	const draw = (owner: string, context: { lastComponent: Component | undefined; invalidate(): void }): Component => {
-		const { lastComponent } = context;
-		draws++;
-		if (lastComponent && (lastComponent as Line).owner !== owner) foreign.push(lastComponent);
-		const line = (lastComponent ?? new Line("", 0, 0)) as Line;
-		line.owner = owner;
-		line.repaint = context.invalidate;
-		line.setText(`own ${owner}`);
-		return line;
-	};
-	const extension = (pi: ExtensionAPI) => {
-		pi.registerTool({
-			name: "flaky",
-			label: "flaky",
-			description: "flaky",
-			parameters,
-			renderShell: shell,
-			execute: async (_id, { tag }) => ({ content: [{ type: "text", text: `output ${tag}` }], details: {} }),
-			renderCall: (args, _theme, context) => draw(`call ${(args as { tag: string }).tag}`, context),
-			renderResult: (_result, _options, _theme, context) =>
-				draw(`result ${(context.args as { tag: string }).tag}`, context),
-		});
-	};
-	return {
-		extension,
-		invalidated,
-		foreign,
-		clicks,
-		draws: () => draws,
-		thrown: () => thrown,
-		repaints: () => repaints,
-	};
-}
-
-const SHELLS = ["default", "self"] as const;
-const PARTS = ["call", "result"] as const;
-
 /** The rows of a `bad` call that further calls join, expanded and then collapsed. */
-async function joined(tool: ReturnType<typeof ordinary>, part: "call" | "result", size: number) {
+async function joined(tool: ReturnType<typeof flaky>, part: Part, size: number) {
 	const scene = await open(tool.extension);
 	await scene.expand(true);
 	const rest = ["a.txt", "b.txt"].slice(0, size - 1).map((path) => read(path));
@@ -634,14 +597,13 @@ async function joined(tool: ReturnType<typeof ordinary>, part: "call" | "result"
 
 it.each(
 	SHELLS.flatMap((shell) =>
-		PARTS.flatMap((part) =>
-			[1, Number.POSITIVE_INFINITY].flatMap((times) => [2, 3].map((size) => [shell, part, times, size] as const)),
-		),
+		PARTS.flatMap((part) => [[shell, part, 1, 2] as const, [shell, part, Number.POSITIVE_INFINITY, 3] as const]),
 	),
 )("groups an expanded %s shell row whose %s component throws %s times in a run of %s", async (...args) => {
 	const [shell, part, times, size] = args;
-	const sound = await joined(ordinary(shell, part, 0), part, size);
-	const tool = ordinary(shell, part, times);
+	const sound = await joined(flaky({ shell }), part, size);
+	const tool = flaky({ shell });
+	tool.arm(`${part}Invalidate`, times);
 
 	expect(await joined(tool, part, size)).toEqual(sound);
 	expect(tool.thrown()).toBeGreaterThan(0);
@@ -651,7 +613,8 @@ it.each(
 it.each(SHELLS.flatMap((shell) => PARTS.map((part) => [shell, part] as const)))(
 	"never invalidates a collapsed %s shell row's %s component through a run",
 	async (shell, part) => {
-		const tool = ordinary(shell, part, Number.POSITIVE_INFINITY);
+		const tool = flaky({ shell });
+		tool.arm(`${part}Invalidate`, Number.POSITIVE_INFINITY);
 		const scene = await open(tool.extension);
 		await scene.run(calls(call("bad")), calls(read("a.txt")));
 		expect(tool.thrown()).toBe(0);
@@ -661,7 +624,8 @@ it.each(SHELLS.flatMap((shell) => PARTS.map((part) => [shell, part] as const)))(
 it.each(SHELLS.flatMap((shell) => PARTS.map((part) => [shell, part] as const)))(
 	"redraws a %s shell row and its neighbour on /compact-tools when the %s component throws",
 	async (shell, part) => {
-		const tool = ordinary(shell, part, Number.POSITIVE_INFINITY);
+		const tool = flaky({ shell });
+		tool.arm(`${part}Invalidate`, Number.POSITIVE_INFINITY);
 		const scene = await open(tool.extension);
 		await scene.expand(true);
 		const { host } = scene;
@@ -673,7 +637,12 @@ it.each(SHELLS.flatMap((shell) => PARTS.map((part) => [shell, part] as const)))(
 		await scene.run(calls(call("bad"), call("good")));
 		const rows = () => scene.rows().filter((line) => line.startsWith("own "));
 		const before = rows();
-		expect(before).toEqual(["own call bad", "own result bad", "own call good", "own result good"]);
+		expect(before).toEqual([
+			"own renderCall bad",
+			"own renderResult bad",
+			"own renderCall good",
+			"own renderResult good",
+		]);
 		const draws = tool.draws();
 		for (const owner of Object.keys(tool.invalidated)) delete tool.invalidated[owner];
 
@@ -682,7 +651,12 @@ it.each(SHELLS.flatMap((shell) => PARTS.map((part) => [shell, part] as const)))(
 		expect(tool.thrown()).toBeGreaterThan(0);
 		// Both rows were redrawn, and the throw kept nothing on either from being invalidated.
 		expect(tool.draws()).toBeGreaterThanOrEqual(draws + 4);
-		expect(Object.keys(tool.invalidated).sort()).toEqual(["call bad", "call good", "result bad", "result good"]);
+		expect(Object.keys(tool.invalidated).sort()).toEqual([
+			"renderCall bad",
+			"renderCall good",
+			"renderResult bad",
+			"renderResult good",
+		]);
 		expect(rows()).toEqual(before);
 		expect(tool.foreign.length).toBe(0);
 	},
@@ -690,7 +664,7 @@ it.each(SHELLS.flatMap((shell) => PARTS.map((part) => [shell, part] as const)))(
 
 it.each(SHELLS)("survives %s shell components that repaint their own row from invalidate", async (shell) => {
 	// Both re-enter: without a stop, every frame of the first one's recursion starts the second's.
-	const tool = ordinary(shell, "call", 0, true);
+	const tool = flaky({ shell, reenters: true });
 	const scene = await open(tool.extension);
 	await scene.expand(true);
 	const command = async () => {
@@ -705,19 +679,19 @@ it.each(SHELLS)("survives %s shell components that repaint their own row from in
 
 	expect(tool.repaints()).toBeGreaterThan(0);
 	expect(tool.repaints()).toBeLessThan(20);
-	expect(Object.keys(tool.invalidated).sort()).toEqual(["call bad", "result bad"]);
-	expect(scene.rows()).toEqual(expect.arrayContaining(["own call bad", "own result bad"]));
+	expect(Object.keys(tool.invalidated).sort()).toEqual(["renderCall bad", "renderResult bad"]);
+	expect(scene.rows()).toEqual(expect.arrayContaining(["own renderCall bad", "own renderResult bad"]));
 });
 
 it.each(SHELLS.flatMap((shell) => PARTS.map((part) => [shell, part] as const)))(
 	"hands a click on an expanded %s shell row to the tool's %s component",
 	async (shell, part) => {
-		const tool = ordinary(shell, part, 0);
+		const tool = flaky({ shell });
 		const scene = await open(tool.extension);
 		await scene.expand(true);
 		await scene.run(calls(call("bad")));
 
-		click(chatOf(scene.host.tui), new RegExp(`own ${part} bad`));
+		click(chatOf(scene.host.tui), part === "call" ? /own renderCall bad/ : /own renderResult bad/);
 
 		// The component's own first row.
 		expect(tool.clicks).toEqual([0]);

@@ -70,15 +70,15 @@ export function onePass(row: object, pass: () => void): void {
  */
 export class GuardedInvalidate extends Container {
 	private readonly row: object;
-	protected readonly onThrow: (error: unknown) => void;
 
-	/** Without `onThrow` the component stays on its row and draws whatever it then renders. */
-	constructor(inner: Component, row: object, onThrow: (error: unknown) => void = () => {}) {
+	constructor(inner: Component, row: object) {
 		super();
 		this.addChild(inner);
 		this.row = row;
-		this.onThrow = onThrow;
 	}
+
+	/** Dropped: the component stays on its row, which is drawn again with whatever it then renders. */
+	protected onThrow(_error: unknown): void {}
 
 	override invalidate(): void {
 		onePass(this.row, () => {
@@ -96,6 +96,17 @@ export class GuardedInvalidate extends Container {
  * `render` is reported too, and draws nothing in that frame.
  */
 export class Guarded extends GuardedInvalidate {
+	private readonly report: (error: unknown) => void;
+
+	constructor(inner: Component, row: object, report: (error: unknown) => void) {
+		super(inner, row);
+		this.report = report;
+	}
+
+	protected override onThrow(error: unknown): void {
+		this.report(error);
+	}
+
 	override render(width: number): readonly string[] {
 		try {
 			return super.render(width);
