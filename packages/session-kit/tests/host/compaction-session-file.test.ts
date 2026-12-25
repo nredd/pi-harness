@@ -1,11 +1,14 @@
 /** Summaries point at the session file, and the model's shell has `$PI_SESSION_FILE` to follow the pointer (#2014). */
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { createHarness, fauxAssistantMessage, type Harness } from "@nredd/pi-test-lib/harness";
+import { createHarness, fauxAssistantMessage, fauxToolCall, type Harness } from "@nredd/pi-test-lib/harness";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, describe, expect, it, type TestContext, vi } from "vitest";
 import { runTools } from "../../../dev-tools/tests/fixtures/session.ts";
 import { register as registerCompaction } from "../../src/compaction/index.ts";
+import { defaultConfig } from "../../src/config.ts";
+import { register as registerMonitor } from "../../src/monitor/index.ts";
 import { register as registerTasks } from "../../src/tasks/index.ts";
 
 const LINE =
@@ -43,6 +46,7 @@ async function start(onTestFinished: TestContext["onTestFinished"], persisted = 
 					},
 				}),
 			(pi) => registerTasks(pi, { monitorRoot: join(root, "monitors") }),
+			(pi) => registerMonitor(pi, defaultConfig(), join(root, "monitors")),
 		],
 	});
 	harnesses.push(h);
@@ -76,6 +80,27 @@ describe("the pointer at the session file", () => {
 		await turn(h);
 		await turn(h);
 		expect((await h.session.compact()).summary).toBe("SUMMARY");
+	});
+
+	it("gives a monitor the session's own variables too", async ({ onTestFinished }) => {
+		vi.stubEnv("PI_SESSION_FILE", "/synthetic/outer-session.jsonl");
+		vi.stubEnv("PI_SESSION_ID", "outer");
+		const h = await start(onTestFinished);
+		const out = join(h.cwd, "env.txt");
+		const script = `echo "$PI_SESSION_ID|$PI_SESSION_FILE" > ${out}.tmp && mv ${out}.tmp ${out}`;
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("monitor_start", { name: "env", argv: ["/bin/sh", "-c", script] }), {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("started"),
+			fauxAssistantMessage("woken"),
+		]);
+		await h.session.prompt("go");
+		await vi.waitFor(() => expect(existsSync(out)).toBe(true));
+		expect(readFileSync(out, "utf8").trim()).toBe(
+			`${h.sessionManager.getSessionId()}|${h.sessionManager.getSessionFile()}`,
+		);
+		await h.session.waitForIdle();
 	});
 
 	it("names the session's own file in the shell, whatever this process inherited", async ({ onTestFinished }) => {

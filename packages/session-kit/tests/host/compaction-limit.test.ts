@@ -19,6 +19,7 @@ import { loadExtension } from "../../../subagents/tests/host/support.ts";
 import { register as registerCompaction } from "../../src/compaction/index.ts";
 import { type CompactRunner, defaultCompactRunner } from "../../src/compaction/precompact.ts";
 import { DEFAULT_COMPACTION_CONFIG } from "../../src/config.ts";
+import { PLAN_MODE_STATE_SNAPSHOT_EVENT } from "../../src/contracts.ts";
 
 type Reply = ReturnType<typeof fauxAssistantMessage>;
 
@@ -156,6 +157,36 @@ describe("a model at its limit", () => {
 		expect(h.session.getContextUsage()?.tokens).toBeLessThan(30_000);
 		expect(h.eventsOfType("compaction_start")).toEqual([]);
 		expect(h.eventsOfType("entry_appended").filter((event) => event.entry.type === "compaction")).toHaveLength(1);
+	});
+
+	it("has `todo` remind of its steps when the state block is cut off before them", async ({ onTestFinished }) => {
+		const { h, requests, script } = await world(onTestFinished, {
+			before: [
+				await loadExtension("todo"),
+				(pi) => {
+					pi.events.on(PLAN_MODE_STATE_SNAPSHOT_EVENT, (query) => {
+						(query as { reply: (snapshot: unknown) => void }).reply({
+							active: true,
+							mode: "manual",
+							phase: "executing",
+							replanTriggers: ["a long trigger ".repeat(400)],
+						});
+					});
+				},
+			],
+		});
+		const steps = [{ title: "LAND-IT", status: "pending" }];
+		script(
+			fauxAssistantMessage(fauxToolCall("update_steps", { steps }), { stopReason: "toolUse" }),
+			...toTheLimit(),
+			work(SMALL),
+			work(SMALL),
+		);
+		await h.session.prompt("TASK-START");
+		const swapped = requests.findIndex((request) => request.includes("SUMMARY"));
+		expect(swapped).toBeGreaterThan(0);
+		expect(requests[swapped]).not.toContain("Steps:");
+		expect(requests[swapped]).toContain("LAND-IT");
 	});
 
 	it("compacts a second time in the same task, on top of the first summary", async ({ onTestFinished }) => {

@@ -548,9 +548,12 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			refreshTiers(ctx);
 		};
 		pi.on("session_tree", resetSessionState);
-		pi.on("session_compact", resetSessionState);
-		// A compaction an extension returns from `turn_end` fires no `session_compact`.
 		let compacted: string | undefined;
+		pi.on("session_compact", (event, ctx) => {
+			compacted = getLatestCompactionEntry(ctx.sessionManager.getBranch())?.id;
+			resetSessionState(event, ctx);
+		});
+		// A compaction an extension returns from `turn_end` fires no `session_compact`.
 		pi.on("turn_start", (event, ctx) => {
 			const latest = getLatestCompactionEntry(ctx.sessionManager.getBranch())?.id;
 			if (latest === compacted) return;

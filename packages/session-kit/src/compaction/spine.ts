@@ -33,7 +33,8 @@ const MAX_GOAL_TEXT_CHARS = 1_000;
 const clipGoalText = (text: string) =>
 	text.length > MAX_GOAL_TEXT_CHARS ? `${text.slice(0, MAX_GOAL_TEXT_CHARS)} ...[truncated]` : text;
 
-const SPINE_TAG_RE = /^<orchestration_state>[\s\S]*?<\/orchestration_state>\s*/;
+/** A rendered state block: both tags on lines of their own, so prose that names a tag is left alone. */
+const STATE_BLOCK_RE = /^<orchestration_state>\n[\s\S]*?\n<\/orchestration_state>$\n*/gm;
 
 /** How the line that sends the orchestrator back to its skill opens. The kept tail may still hold the text. */
 const REREAD = "You are the orchestrator and a compaction may have summarized your instructions away";
@@ -43,11 +44,12 @@ const HISTORY = "The full history from before this summary, including complete t
 const HISTORY_LINE = `${HISTORY}, is in the file named by $PI_SESSION_FILE. Search it for exact values that are missing here.`;
 
 /**
- * Drop those two lines, or a copy a summarizer made of one, from an earlier summary. They hold only for
- * the session and assignment they were rendered for, and only a new render may say them again.
+ * The inverse of {@link enrichCompactionResult}: drop the state block and those two lines, or copies of them,
+ * from a summary. They hold only for the moment, session and assignment they were rendered for, and only a
+ * new render may say them again.
  */
 export function withoutRenderedLines(summary: string): string {
-	return summary.replace(new RegExp(`.*(?:${REREAD}|${HISTORY}).*\\n?`, "g"), "");
+	return summary.replace(STATE_BLOCK_RE, "").replace(new RegExp(`.*(?:${REREAD}|${HISTORY}).*\\n?`, "g"), "");
 }
 
 /** Structured file operations summary included in the spine. */
@@ -277,9 +279,9 @@ export function enrichCompactionResult(
 	const existingDetails =
 		typeof result.details === "object" && result.details !== null ? (result.details as Record<string, unknown>) : {};
 	const block = formatOrchestrationSpine(spine, MAX_SPINE_CHARS, true);
-	// A summarizer can copy either line out of what it read.
+	// A summarizer can copy any of this out of what it read, and Pi copies a previous summary word for word.
 	const written = withoutRenderedLines(result.summary).trimEnd();
-	const body = block ? `${block}\n\n${written.replace(SPINE_TAG_RE, "")}` : written;
+	const body = block ? `${block}\n\n${written}` : written;
 	const summary = sessionFile ? `${body}\n\n${HISTORY_LINE}` : body;
 	return {
 		...result,

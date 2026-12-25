@@ -25,6 +25,7 @@ import { boundTail } from "../monitor/output.ts";
 import { ensureRoot, rootDir } from "../monitor/pidfiles.ts";
 import type { MonitorProcess, SpawnOptions } from "../monitor/process.ts";
 import { report, reportDiagnostic } from "../report.ts";
+import { sessionEnv } from "../session-env.ts";
 import { coordination } from "../shared.ts";
 import { readPersistedSchedules, SCHEDULE_STATE_ENTRY_TYPE, TaskEngine } from "./engine.ts";
 import { checkPlanModeBash, checkPlanModeManageTask } from "./plan-guard.ts";
@@ -43,22 +44,6 @@ const NOT_AVAILABLE = "task engine is not available in this session";
 
 function textResult(out: string, details?: unknown, isError = false) {
 	return { content: [{ type: "text" as const, text: out }], details, isError };
-}
-
-/**
- * What Pi's `bash` tool, which this one replaces, puts into a command's environment about its session.
- * Values this process inherited describe the session that started it, so they never pass through.
- */
-function sessionEnv(ctx: ExtensionContext): NodeJS.ProcessEnv {
-	const { PI_SESSION_ID, PI_SESSION_FILE, PI_PROVIDER, PI_MODEL, PI_REASONING_LEVEL, ...env } = process.env;
-	const file = ctx.sessionManager.getSessionFile();
-	return {
-		...env,
-		PI_SESSION_ID: ctx.sessionManager.getSessionId(),
-		...(file ? { PI_SESSION_FILE: file } : {}),
-		...(ctx.model ? { PI_PROVIDER: ctx.model.provider, PI_MODEL: ctx.model.id } : {}),
-		...(ctx.thinkingLevel ? { PI_REASONING_LEVEL: ctx.thinkingLevel } : {}),
-	};
 }
 
 /** Register the unified task engine, extended `bash`, `manage_task`, `schedule`, and wakeup outbox. */

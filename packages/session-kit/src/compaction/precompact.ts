@@ -161,12 +161,24 @@ export interface PrecompactManagerOptions {
 	minNetSavingsTokens?: number;
 	/** Callback invoked when a completed pre-compaction result with usage is discarded unconsumed. */
 	onDiscardedUsage?: (record: UsageRecord) => void;
+	/** Called for the first of a row of failed background summaries. */
+	onFirstFailure?: (ctx: ExtensionContext, reason: string) => void;
+}
+
+/** When a background summary is due, and what it is for. */
+export interface StartOptions {
+	/** Context tokens that make it due. Default: 75% of Pi's own budget. */
+	thresholdTokens?: number;
+	/** The limit of the model that answered, kept with the summary. */
+	limit?: number;
 }
 
 /** A finished background summary and the files it covers. */
 export interface ReadySummary {
 	result: CompactionResult;
 	fileOps: FileOperations;
+	/** The model limit it was written for, where there was one. */
+	limit?: number;
 }
 
 /** Resolve the compaction target model from `compactionModel` (if available & authorized), falling back to `ctx.model`. */
@@ -260,8 +272,10 @@ export class PrecompactManager {
 	private inFlightSessionId: string | undefined;
 	private inFlightAbort: AbortController | undefined;
 	private inFlightPromise: Promise<void> | undefined;
-	/** Context size when the last summary failed. */
+	/** Context size when the last summary failed, and how many failed in a row. */
 	private failedAt: number | undefined;
+	private failures = 0;
+	private readonly onFirstFailure: PrecompactManagerOptions["onFirstFailure"];
 	private readonly compactionModel: string | undefined;
 	private readonly events: RouterEventBus | undefined;
 	private readonly minNetSavingsTokens: number;
@@ -275,6 +289,7 @@ export class PrecompactManager {
 		this.events = options.events;
 		this.minNetSavingsTokens = options.minNetSavingsTokens ?? DEFAULT_COMPACTION_CONFIG.minNetSavingsTokens;
 		this.onDiscardedUsage = options.onDiscardedUsage;
+		this.onFirstFailure = options.onFirstFailure;
 	}
 
 	private discardReady(): void {
@@ -293,19 +308,21 @@ export class PrecompactManager {
 	/**
 	 * Start a summary in the background, unless this session has one ready or in flight.
 	 *
-	 * The context has to hold `thresholdTokens`, or without that 75% of Pi's own budget.
+	 * After a failed one the context has to grow by `keepRecentTokens` first, twice as far after each further
+	 * failure, so a summarizer that keeps failing isn't paid again and again.
 	 */
 	maybeStart(
 		ctx: ExtensionContext,
 		settings: ResolvedCompactionSettings = DEFAULT_COMPACTION_SETTINGS,
-		thresholdTokens?: number,
+		{ thresholdTokens, limit }: StartOptions = {},
 	): boolean {
 		const usage = ctx.getContextUsage();
 		if (!usage || usage.tokens === null) return false;
 		const due =
 			thresholdTokens === undefined ? shouldPrecompact(usage, settings.reserveTokens) : usage.tokens >= thresholdTokens;
 		if (!due) return false;
-		if (this.failedAt !== undefined && usage.tokens < this.failedAt + settings.keepRecentTokens) return false;
+		const wait = settings.keepRecentTokens * 2 ** (this.failures - 1);
+		if (this.failedAt !== undefined && usage.tokens < this.failedAt + wait) return false;
 		const sessionId = ctx.sessionManager.getSessionId();
 		if (this.inFlightPromise && this.inFlightSessionId === sessionId) return false;
 		const branch = ctx.sessionManager.getBranch();
@@ -321,8 +338,13 @@ export class PrecompactManager {
 		this.inFlightAbort?.abort();
 		const controller = new AbortController();
 		const tokens = usage.tokens;
-		const fail = () => {
-			if (this.inFlightAbort === controller) this.failedAt = tokens;
+		const fail = (error?: unknown) => {
+			if (this.inFlightAbort !== controller) return;
+			this.failedAt = tokens;
+			this.failures++;
+			if (this.failures > 1) return;
+			const reason = error === undefined ? "no model or credentials for it" : String(error);
+			this.onFirstFailure?.(ctx, reason);
 		};
 		this.inFlightSessionId = sessionId;
 		this.inFlightAbort = controller;
@@ -338,7 +360,7 @@ export class PrecompactManager {
 				fail();
 				return;
 			}
-			this.failedAt = undefined;
+			this.forgetFailures();
 			this.discardReady();
 			this.ready = {
 				sessionId,
@@ -346,6 +368,7 @@ export class PrecompactManager {
 				baseCompactionId: getLatestCompactionEntry([...branch])?.id,
 				fileOps: preparation.fileOps,
 				result,
+				limit,
 				provider: targetModel?.provider,
 				model: targetModel?.id,
 			};
@@ -388,7 +411,11 @@ export class PrecompactManager {
 		if (!ready || ready.sessionId !== sessionId) return undefined;
 		const latest = getLatestCompactionEntry([...branch]);
 		if (latest?.id === ready.baseCompactionId && branch.some((entry) => entry.id === ready.firstKeptEntryId)) {
-			return { result: { ...ready.result, firstKeptEntryId: ready.firstKeptEntryId }, fileOps: ready.fileOps };
+			return {
+				result: { ...ready.result, firstKeptEntryId: ready.firstKeptEntryId },
+				fileOps: ready.fileOps,
+				limit: ready.limit,
+			};
 		}
 		if (latest?.firstKeptEntryId === ready.firstKeptEntryId) this.ready = undefined;
 		else this.discardReady();
@@ -402,12 +429,19 @@ export class PrecompactManager {
 		return summary;
 	}
 
+	/** Start counting failed summaries from none, as a new session does. */
+	forgetFailures(): void {
+		this.failedAt = undefined;
+		this.failures = 0;
+	}
+
 	/** Abort any summary being written and discard the finished one. */
 	reset(): void {
 		this.inFlightAbort?.abort();
 		this.inFlightAbort = undefined;
 		this.inFlightSessionId = undefined;
 		this.inFlightPromise = undefined;
+		// The context is about to shrink or change, but the summarizer that failed is the same one.
 		this.failedAt = undefined;
 		this.discardReady();
 	}

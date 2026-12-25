@@ -74,7 +74,7 @@ function fakeCtx(mode = "tui", sessionId = "sess-A", entries: Any[] = []) {
 	return {
 		mode,
 		cwd: process.cwd(),
-		sessionManager: { getSessionId: () => sessionId, getBranch: () => entries },
+		sessionManager: { getSessionId: () => sessionId, getSessionFile: () => undefined, getBranch: () => entries },
 		ui: { notify: vi.fn(), setWidget: vi.fn() },
 	};
 }

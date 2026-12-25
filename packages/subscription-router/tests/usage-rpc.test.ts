@@ -1857,6 +1857,7 @@ describe("@<tier> shorthand, /router UX, cooldown visibility and lifecycle hygie
 		expect(appendEntry).toHaveBeenCalledTimes(2);
 
 		// `session_compact` clears persisted deduplication state as well.
+		sessionManager.appendCompaction("summary", null, 1);
 		await h.handlers.get("session_compact")?.({}, ctx);
 		await route.route(req, reqCtx);
 		expect(appendEntry).toHaveBeenCalledTimes(3);
