@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { initTheme, type ToolDefinition, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
-import { reachable, recordDraws, STRAYS } from "@nredd/pi-test-lib/retention";
+import { DRAWS, reachable, recordDraws, STRAYS } from "@nredd/pi-test-lib/retention";
 import { test } from "vitest";
 import { renderPlanModeCompletion, renderPlanModeCompletionCall } from "../src/completion-tool.ts";
 import { renderPlanModeQuestion, renderPlanModeQuestionCall } from "../src/question-tool.ts";
@@ -20,10 +20,10 @@ for (const [name, renderCall, renderResult] of [
 		row.updateResult({ content: [{ type: "text", text: "done" }], details: undefined, isError: false }, false);
 		for (const expanded of [false, true]) {
 			row.setExpanded(expanded);
-			for (let n = 0; n < 40; n++) row.invalidate();
+			for (let n = 0; n < DRAWS; n++) row.invalidate();
 		}
 		for (const { drawn } of [call.record, result.record]) {
-			assert.ok(drawn.length >= 80);
+			assert.ok(drawn.length >= 2 * DRAWS);
 			const held = await reachable(drawn);
 			assert.ok(held <= STRAYS, `${held} of ${drawn.length} components are still held`);
 		}
