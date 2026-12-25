@@ -270,10 +270,10 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					// the diff emphasis: Pi paints changed words with reverse video, which becomes a
 					// saturated red/green block in the terminal. NoInverse turns that into bold text.
 					if (selfShell && baseCall) {
-						return editEmphasis(toolName, new GuardedInvalidate(baseCall));
+						return editEmphasis(toolName, new GuardedInvalidate(baseCall, state));
 					}
 					const inner = baseCall
-						? new GuardedInvalidate(baseCall)
+						? new GuardedInvalidate(baseCall, state)
 						: new CompactLines(
 								(width) =>
 									withRuntime(runtime, () => [renderTitleLine(theme, summarize(width), width, true, state.isError)]),
@@ -344,7 +344,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					const text = textOf(result);
 					const previewOwnsBody = typeof recordOf(result.details)?.diff === "string" && !hasDiffBody(text);
 					state.resultBase = rendered;
-					const held = new GuardedInvalidate(rendered);
+					const held = new GuardedInvalidate(rendered, state);
 					const inner =
 						!selfShell && base?.renderResult && text.trim() && !previewOwnsBody
 							? new EmptyFallback(held, () => fallbackResult(result, theme, padX, runtime))
@@ -463,7 +463,7 @@ function ownRowPart(
 	};
 	try {
 		const component = drawOwn(state, part, context, render);
-		return new Guarded(component, (error) => {
+		return new Guarded(component, state, (error) => {
 			state[`${part}Broken`] = { cause: error };
 			leave(error);
 		});

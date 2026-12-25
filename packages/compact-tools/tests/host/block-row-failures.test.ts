@@ -542,9 +542,11 @@ it.each(FAULTS)("replays a call whose %s throws after a reload and a resume", as
 
 /**
  * The tool `flaky` with no block rows. Each component says which call it draws, and caches nothing.
- * Those of the call tagged `bad` throw in `invalidate`, the `part` one only, `times` times.
+ * Those of the call tagged `bad` throw in `invalidate`, the `part` one only, `times` times. With
+ * `reenters` both of them repaint their row from there, up to a bound that stands in for the stack's,
+ * so that a recursion fails a test rather than hanging it.
  */
-function ordinary(shell: "default" | "self", part: "call" | "result", times: number) {
+function ordinary(shell: "default" | "self", part: "call" | "result", times: number, reenters = false) {
 	let left = times;
 	let thrown = 0;
 	let draws = 0;
@@ -552,9 +554,15 @@ function ordinary(shell: "default" | "self", part: "call" | "result", times: num
 	const invalidated: Record<string, number> = {};
 	const foreign: unknown[] = [];
 	const clicks: number[] = [];
+	let repaints = 0;
 	class Line extends Text {
 		owner = "";
+		repaint: (() => void) | undefined;
 		override invalidate(): void {
+			if (reenters && this.owner.endsWith(" bad") && repaints < 100) {
+				repaints++;
+				this.repaint?.();
+			}
 			invalidated[this.owner] = (invalidated[this.owner] ?? 0) + 1;
 			if (this.owner === `${part} bad` && left > 0) {
 				left--;
@@ -569,11 +577,13 @@ function ordinary(shell: "default" | "self", part: "call" | "result", times: num
 			return { handled: true };
 		}
 	}
-	const draw = (owner: string, lastComponent: Component | undefined): Component => {
+	const draw = (owner: string, context: { lastComponent: Component | undefined; invalidate(): void }): Component => {
+		const { lastComponent } = context;
 		draws++;
 		if (lastComponent && (lastComponent as Line).owner !== owner) foreign.push(lastComponent);
 		const line = (lastComponent ?? new Line("", 0, 0)) as Line;
 		line.owner = owner;
+		line.repaint = context.invalidate;
 		line.setText(`own ${owner}`);
 		return line;
 	};
@@ -585,12 +595,20 @@ function ordinary(shell: "default" | "self", part: "call" | "result", times: num
 			parameters,
 			renderShell: shell,
 			execute: async (_id, { tag }) => ({ content: [{ type: "text", text: `output ${tag}` }], details: {} }),
-			renderCall: (args, _theme, context) => draw(`call ${(args as { tag: string }).tag}`, context.lastComponent),
+			renderCall: (args, _theme, context) => draw(`call ${(args as { tag: string }).tag}`, context),
 			renderResult: (_result, _options, _theme, context) =>
-				draw(`result ${(context.args as { tag: string }).tag}`, context.lastComponent),
+				draw(`result ${(context.args as { tag: string }).tag}`, context),
 		});
 	};
-	return { extension, invalidated, foreign, clicks, draws: () => draws, thrown: () => thrown };
+	return {
+		extension,
+		invalidated,
+		foreign,
+		clicks,
+		draws: () => draws,
+		thrown: () => thrown,
+		repaints: () => repaints,
+	};
 }
 
 const SHELLS = ["default", "self"] as const;
@@ -604,14 +622,14 @@ async function joined(tool: ReturnType<typeof ordinary>, part: "call" | "result"
 	// A result is only there to invalidate once its turn has run, so those calls join from later turns.
 	await scene.run(...(part === "call" ? [calls(call("bad"), ...rest)] : [call("bad"), ...rest].map((c) => calls(c))));
 	const expanded = scene.rows();
-	await scene.expand(false);
-	const collapsed = scene.rows();
-	// Nothing left to repaint: Pi draws no frame of its own.
+	// Nothing left to repaint while the rows still hold the tool's components: Pi draws no frame.
 	const draws = tool.draws();
 	const render = vi.spyOn(chatOf(scene.host.tui), "render");
 	await new Promise((resolve) => setTimeout(resolve, 50));
 	expect(render).not.toHaveBeenCalled();
 	expect(tool.draws()).toBe(draws);
+	await scene.expand(false);
+	const collapsed = scene.rows();
 	// The next case opens a host of its own.
 	await scene.host.dispose();
 	return { expanded, collapsed };
@@ -673,14 +691,38 @@ it.each(SHELLS.flatMap((shell) => PARTS.map((part) => [shell, part] as const)))(
 	},
 );
 
-it.each(SHELLS)("hands a click on an expanded %s shell row to the tool's component", async (shell) => {
-	const tool = ordinary(shell, "call", 0);
+it.each(SHELLS)("survives %s shell components that repaint their own row from invalidate", async (shell) => {
+	// Both re-enter: without a stop, every frame of the first one's recursion starts the second's.
+	const tool = ordinary(shell, "call", 0, true);
 	const scene = await open(tool.extension);
 	await scene.expand(true);
+	const command = async () => {
+		await scene.host.submit("/compact-tools group off");
+		await scene.paint();
+	};
+	// A row that stays alone holds both components again after the repaint.
+	await command();
 	await scene.run(calls(call("bad")));
 
-	click(chatOf(scene.host.tui), /own call bad/);
+	await command();
 
-	// The component's own first row.
-	expect(tool.clicks).toEqual([0]);
+	expect(tool.repaints()).toBeGreaterThan(0);
+	expect(tool.repaints()).toBeLessThan(20);
+	expect(Object.keys(tool.invalidated).sort()).toEqual(["call bad", "result bad"]);
+	expect(scene.rows()).toEqual(expect.arrayContaining(["own call bad", "own result bad"]));
 });
+
+it.each(SHELLS.flatMap((shell) => PARTS.map((part) => [shell, part] as const)))(
+	"hands a click on an expanded %s shell row to the tool's %s component",
+	async (shell, part) => {
+		const tool = ordinary(shell, part, 0);
+		const scene = await open(tool.extension);
+		await scene.expand(true);
+		await scene.run(calls(call("bad")));
+
+		click(chatOf(scene.host.tui), new RegExp(`own ${part} bad`));
+
+		// The component's own first row.
+		expect(tool.clicks).toEqual([0]);
+	},
+);
