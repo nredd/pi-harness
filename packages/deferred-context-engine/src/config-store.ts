@@ -156,7 +156,8 @@ function readPinRecord(file: string): Map<string, number> {
 	if (!fs.existsSync(file)) return new Map();
 	const raw: unknown = JSON.parse(readConfigText(file));
 
-	if (!isJsonObject(raw) || !isJsonObject(raw.pins)) throw new Error(`Invalid pin record at ${file}: expected a "pins" object`);
+	if (!isJsonObject(raw) || !isJsonObject(raw.pins))
+		throw new Error(`Invalid pin record at ${file}: expected a "pins" object`);
 
 	return new Map(
 		Object.entries(raw.pins).filter((entry): entry is [string, number] => Number.isInteger(entry[1]) && entry[1] >= 0),
