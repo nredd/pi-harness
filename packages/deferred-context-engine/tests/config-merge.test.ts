@@ -155,7 +155,7 @@ describe("config store", () => {
 			skipped: [],
 		});
 
-		// The engine's own pins follow the same live policy, and only under `persist`.
+		// Recorded pins follow the same live policy, and only under `persist`.
 		expect(recordPins(["weather", "keep", "auto"], file)).toEqual({
 			added: ["auto"],
 			alreadyPinned: ["keep"],
@@ -164,7 +164,7 @@ describe("config store", () => {
 		expect(recordPins([], file)).toEqual({ added: [], alreadyPinned: [], skipped: [] });
 		fs.writeFileSync(file, JSON.stringify({ promotionLifetime: "session", alwaysActive: [] }));
 		expect(recordPins(["later"])).toEqual({ added: [], alreadyPinned: [], skipped: ["later"] });
-		expect(heldPins()).toEqual(["auto"]);
+		expect(heldPins().map(([name]) => name)).toEqual(["auto"]);
 
 		fs.writeFileSync(file, JSON.stringify({ enabled: false, promotionLifetime: "persist", alwaysActive: [] }));
 		expect(addAlwaysActive(["later"], file)).toEqual([]);

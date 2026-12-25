@@ -999,33 +999,6 @@ def test_a_new_dialog_pin_during_preflight_aborts_the_update(
     assert get(path) == current
 
 
-def test_record_which_pins_the_preset_shipped(agent: Path) -> None:
-    path = agent / "deferred-tools.json"
-    put(path, {"alwaysActive": ["mine"]})
-    put(agent / "deferred-tools.pins.json", {"pins": {"recorded": 3}})
-    assert configure(agent) == 0
-    shipped = get(agent / "deferred-tools.preset.json")["alwaysActive"]
-    assert shipped
-    assert "mine" not in shipped
-    assert set(shipped) < set(get(agent / "deferred-tools.preset.json")["neverDefer"])
-    assert "recorded" not in get(path)["alwaysActive"]
-    assert get(agent / "deferred-tools.pins.json") == {"pins": {"recorded": 3}}
-    assert not (agent / "deferred-tools.json.lock").exists()
-
-
-def test_a_busy_deferred_tools_writer_aborts_the_update(
-    agent: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    path = agent / "deferred-tools.json"
-    put(path, {"alwaysActive": ["mine"]})
-    lock = agent / "deferred-tools.json.lock"
-    lock.write_text("{}")
-    assert configure(agent) == 1
-    assert "deferred-tools.json.lock" in caplog.text
-    assert get(path) == {"alwaysActive": ["mine"]}
-    assert lock.read_text() == "{}"
-
-
 def test_removing_router_keeps_an_explicit_physical_startup_model(agent: Path) -> None:
     path = agent / "settings.json"
     put(

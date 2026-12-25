@@ -3,7 +3,6 @@ import {
 	blockedToolsCautionWarnings,
 	emptyPinReplaceWarnings,
 	hasBlockedConfig,
-	IDLE_SESSION_LIMIT,
 	listPins,
 	loadConfig,
 	removeBlockedTools,
@@ -177,30 +176,14 @@ export function createDeferredCommand(
 	}
 
 	function pins(_parsed: DeferredCommand, ctx: CommandContext) {
-		const { preset, pins: listed } = listPins(userConfigPath());
+		const { always, recorded } = listPins(userConfigPath());
+		const rows = [
+			...always.map((name) => `${name} (alwaysActive)`),
+			...recorded.map(([name, day]) => `${name} (recorded, last used ${day})`),
+		];
+		const hint = "# drop with /deferred unpin <name>…; a pin the preset ships comes back with the next configure";
 
-		if (listed.length === 0) {
-			report(ctx, "Deferred pins", "no pins besides the preset's");
-
-			return;
-		}
-
-		const rows = listed.map(({ name, idle }) =>
-			idle === undefined
-				? `${name} (alwaysActive)`
-				: `${name} (kept after promotion, unused for ${idle} of ${IDLE_SESSION_LIMIT} sessions)`,
-		);
-
-		report(
-			ctx,
-			"Deferred pins",
-			[
-				`# ${preset ? "pins the preset did not ship" : "all pins, no preset list found"} (drop with /deferred unpin <name>…)`,
-				...rows,
-				// Without the preset's list, such a command would take the preset's pins out too.
-				...(preset ? [`# example: /deferred unpin ${listed.map(({ name }) => name).join(" ")}`] : []),
-			].join("\n"),
-		);
+		report(ctx, "Deferred pins", rows.length ? [hint, ...rows].join("\n") : "no pins");
 	}
 
 	function unpin(parsed: DeferredCommand, ctx: CommandContext) {
@@ -212,13 +195,11 @@ export function createDeferredCommand(
 			return;
 		}
 
-		const { removed, shipped, missing } = removePins(names, userConfigPath());
-
-		// The running tool list stays as it is; only later conversations start without the pin.
-		controller.keepPinned(removed.filter((name) => controller.heldNames().includes(name)));
+		// The running session keeps its list: nothing is reloaded here.
+		const { removed, missing } = removePins(names, userConfigPath());
 		const parts = [
-			removed.length && `unpinned: ${removed.join(", ")} (from the next conversation)`,
-			shipped.length && `kept (shipped by the preset or built in): ${shipped.join(", ")}`,
+			removed.length &&
+				`unpinned: ${removed.join(", ")} (from the next session; a pin the preset ships comes back with the next configure)`,
 			missing.length && `not pinned: ${missing.join(", ")}`,
 		];
 

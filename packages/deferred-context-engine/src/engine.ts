@@ -86,9 +86,6 @@ export function orderByPriority(names: string[], priority: unknown): string[] {
 	return ordered;
 }
 
-/** Session entry type listing the pins a conversation holds. */
-export const SESSION_PINS_ENTRY = "dce-session-pins";
-
 /**
  * Build the deferral controller for one host. `withheld` names the tools whose own extension is
  * keeping them inactive right now; it is read on every synchronize.
@@ -102,12 +99,12 @@ export function createDeferredController(
 	const deferred = new Set<string>();
 	const manuallyDeferred = new Set<string>();
 	const promoted = new Set<string>();
+	/** Promotions no settlement has recorded as a pin yet. */
+	const unrecorded = new Set<string>();
+	/** Recorded pins read at `session_start`; a session never re-reads them. */
+	let sessionPins: ReadonlySet<string> = new Set();
 	/** Human break-glass: names exempt from isBlocked until reload clears the set. */
 	const sessionUnblocked = new Set<string>();
-	/** Pins this conversation holds besides `alwaysActive`; they stay until the next one. */
-	let sessionPins: ReadonlySet<string> = new Set();
-	/** The list last saved with the conversation. */
-	let savedKey = "";
 	const schemaCompactor = createSchemaCompactor(() => allTools(), SPINE_NAMES);
 	const applyCompaction = () => schemaCompactor.apply(config, promoted);
 	const compactionStats = () => schemaCompactor.stats();
@@ -286,7 +283,10 @@ export function createDeferredController(
 	}
 
 	function synchronize({ resetPromotions = false }: SyncOptions = {}) {
-		if (resetPromotions) promoted.clear();
+		if (resetPromotions) {
+			promoted.clear();
+			unrecorded.clear();
+		}
 		deferred.clear();
 
 		const tools = allTools();
@@ -321,30 +321,6 @@ export function createDeferredController(
 		const active = transitions.write(next);
 
 		return settleTransition(active, (resolved) => finishSynchronize(resolved, names, blocked));
-	}
-
-	function setSessionPins(names: Iterable<string>): void {
-		sessionPins = new Set(names);
-		pinCache = null;
-		guardCache = null;
-	}
-
-	/** Every pin in force besides the built-in ones. */
-	const heldNames = () => [...pinNames()].filter((name) => !SPINE_NAMES.has(name)).sort();
-
-	/** Keep the pins in force with the conversation, so a reload or resume finds the same ones. */
-	function savePins({ again = false }: { again?: boolean } = {}): void {
-		const names = heldNames();
-		const key = JSON.stringify(names);
-
-		if (!again && key === savedKey) return;
-		savedKey = key;
-		pi.appendEntry?.(SESSION_PINS_ENTRY, { names });
-	}
-
-	function keepPinned(names: string[]): void {
-		setSessionPins([...sessionPins, ...names]);
-		savePins();
 	}
 
 	function setConfig(nextConfig: Config, { resetPromotions = true, clearSessionUnblocks = true }: SyncOptions = {}) {
@@ -402,6 +378,7 @@ export function createDeferredController(
 
 			for (const name of [...landed, ...confirmed]) {
 				promoted.add(name);
+				unrecorded.add(name);
 				manuallyDeferred.delete(name);
 				deferred.delete(name);
 			}
@@ -554,6 +531,21 @@ export function createDeferredController(
 		return [...promoted].sort();
 	}
 
+	function holdPins(names: Iterable<string>): void {
+		sessionPins = new Set(names);
+		pinCache = null;
+		guardCache = null;
+	}
+
+	/** Promotions still in force that no settlement has recorded (sorted). */
+	function unrecordedPromotions() {
+		return [...unrecorded].filter((name) => promoted.has(name)).sort();
+	}
+
+	function markRecorded(names: string[]): void {
+		for (const name of names) unrecorded.delete(name);
+	}
+
 	/** Config+prefix blocked names among registered tools (ignores session unblock). */
 	function configuredBlockedNames() {
 		return allNames()
@@ -637,17 +629,11 @@ export function createDeferredController(
 		hasDeferred,
 		isNameBlocked: nameIsBlocked,
 		isNameDeferred: deferredByPolicy,
-		isSessionPin: (name: string) => sessionPins.has(name),
-		savePins,
-		heldNames,
-		keepPinned,
 		promote: (names: unknown[]) => transitions.serialize(() => promote(names)),
 		promotedNames,
-		/** Start a conversation on `names`; nothing is saved for it yet. */
-		startPins: (names: string[]) => {
-			savedKey = "";
-			setSessionPins(names);
-		},
+		unrecordedPromotions,
+		markRecorded,
+		holdPins,
 		sessionUnblock: (names: unknown[], options?: { activate?: boolean }) =>
 			transitions.serialize(() => sessionUnblock(names, options)),
 		setConfig: (next: Config, options?: SyncOptions) => transitions.serialize(() => setConfig(next, options)),

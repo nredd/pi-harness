@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { classifyAlwaysActive, mergeConfig, packageDefaults, SPINE_NAMES } from "./config.ts";
+import { classifyAlwaysActive, mergeConfig, packageDefaults } from "./config.ts";
 import { isJsonObject, parseUserConfig } from "./config-parse.ts";
 import { readConfigText, userConfigPath } from "./config-paths.ts";
-import { isString, uniqueNames } from "./decode.ts";
+import { uniqueNames } from "./decode.ts";
 import type { Dict, UserConfig } from "./types.ts";
 
 // Resolve once before reading and replacing: a configured symlink is not the file
@@ -62,12 +62,8 @@ function withConfigLock<T>(file: string, update: (file: string) => T): T {
 	}
 }
 
-/** Run `update` under the config lock, with the config read strictly inside it. */
-function updateUserConfig<T>(
-	configPath: string,
-	update: (file: string, loaded: { raw: Dict; user: UserConfig }) => T,
-): T {
-	return withConfigLock(configPath, (file) => update(file, readUserConfig(file)));
+function updateUserConfig<T>(file: string, update: (file: string, loaded: { raw: Dict; user: UserConfig }) => T): T {
+	return withConfigLock(file, (resolved) => update(resolved, readUserConfig(resolved)));
 }
 
 function writeUserConfig(file: string, raw: Dict): void {
@@ -106,7 +102,7 @@ export function removeBlockedTools(
 }
 
 /** Outcome of a locked attempt to pin names. */
-export interface PinResult {
+export interface PersistAlwaysActiveResult {
 	added: string[];
 	alreadyPinned: string[];
 	skipped: string[];
@@ -116,7 +112,7 @@ export interface PinResult {
 export function persistAlwaysActive(
 	names: unknown[],
 	{ configPath = userConfigPath() }: { configPath?: string } = {},
-): PinResult {
+): PersistAlwaysActiveResult {
 	const clean = uniqueNames(names);
 
 	if (clean.length === 0) return { added: [], alreadyPinned: [], skipped: [] };
@@ -145,22 +141,23 @@ export function addAlwaysActive(names: unknown[], configPath: string = userConfi
 }
 
 /*
- * Pins the engine makes itself (`promotionLifetime: "persist"`) live in a record next to the config,
- * apart from `alwaysActive`, so only they can expire. The record holds, per tool, how many prompted
- * sessions have started since the last call. Counting sessions leaves the wall clock out of it, and an
- * older version of the engine or of the installer ignores the file instead of rejecting a config key.
+ * Pins made without a prompt (`promotionLifetime: "persist"`) live in a record next to the config, not
+ * in `alwaysActive`, so only they can lapse. It holds the day each tool was last called or promoted.
  */
 
-/** Prompted sessions without a call after which new sessions no longer hold a recorded pin. */
-export const IDLE_SESSION_LIMIT = 30;
+/** Days without a use after which new sessions no longer hold a recorded pin. */
+const PIN_IDLE_DAYS = 30;
 
-const sibling = (configPath: string, kind: "pins" | "preset"): string => {
+/** The UTC day `daysAgo` days back, as `YYYY-MM-DD`; these compare as strings. */
+export const utcDay = (daysAgo = 0): string => new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 10);
+
+const pinRecordPath = (configPath: string): string => {
 	const { dir, name } = path.parse(configPath);
 
-	return path.join(dir, `${name}.${kind}.json`);
+	return path.join(dir, `${name}.pins.json`);
 };
 
-function readPinRecord(file: string): Map<string, number> {
+function readPins(file: string): Map<string, string> {
 	if (!fs.existsSync(file)) return new Map();
 	let raw: unknown;
 
@@ -170,161 +167,101 @@ function readPinRecord(file: string): Map<string, number> {
 		throw new Error(`Invalid pin record at ${file}: ${(cause as Error).message}`, { cause });
 	}
 
-	if (!isJsonObject(raw) || !isJsonObject(raw.pins))
+	if (!isJsonObject(raw) || !isJsonObject(raw.pins)) {
 		throw new Error(`Invalid pin record at ${file}: expected a "pins" object`);
+	}
 
 	return new Map(
-		Object.entries(raw.pins).filter((entry): entry is [string, number] => Number.isInteger(entry[1]) && entry[1] >= 0),
+		Object.entries(raw.pins).filter((entry): entry is [string, string] => /^\d{4}-\d{2}-\d{2}$/.test(String(entry[1]))),
 	);
 }
 
-/** Whether a recorded pin is still held by new sessions. */
-const isLive = (idle: number): boolean => idle < IDLE_SESSION_LIMIT;
-
-// The record shares the config's lock: every writer of either goes through `withConfigLock`. Counting
-// doesn't read the config, so a key this version doesn't know can't stop it.
-function updatePins<T>(configPath: string, change: (pins: Map<string, number>, file: string) => T): T {
-	return withConfigLock(configPath, (file) => {
-		const record = configFile(sibling(configPath, "pins"));
-		const pins = readPinRecord(record);
+// The record is written under the config's lock. Renewing doesn't read the config itself, so a key
+// this version doesn't know can't stop it.
+function updatePins<T>(configPath: string, change: (pins: Map<string, string>, config: string) => T): T {
+	return withConfigLock(configPath, (config) => {
+		const file = configFile(pinRecordPath(configPath));
+		const pins = readPins(file);
 		const before = JSON.stringify([...pins]);
-		const result = change(pins, file);
+		const result = change(pins, config);
 
-		if (JSON.stringify([...pins]) !== before) writeUserConfig(record, { pins: Object.fromEntries(pins) });
+		if (JSON.stringify([...pins]) !== before) writeUserConfig(file, { pins: Object.fromEntries(pins) });
 
 		return result;
 	});
 }
 
-/**
- * Recorded pins a new session starts with. A pin left unused for `IDLE_SESSION_LIMIT` sessions is not
- * one of them, but its entry stays: a later call brings it back, and only `removePins` deletes it.
- */
-export function heldPins(configPath: string = userConfigPath()): string[] {
-	const pins = readPinRecord(sibling(configPath, "pins"));
+/** Recorded pins used recently enough to hold, with their day. A day in the future is recent. */
+export function heldPins(configPath: string = userConfigPath()): [name: string, day: string][] {
+	const oldest = utcDay(PIN_IDLE_DAYS);
 
-	return [...pins].filter(([, idle]) => isLive(idle)).map(([name]) => name);
+	return [...readPins(pinRecordPath(configPath))].filter(([, day]) => day >= oldest);
 }
 
-/** Count one more session against every recorded pin, up to the limit. */
-export function agePins(configPath: string = userConfigPath()): void {
-	if (!fs.existsSync(sibling(configPath, "pins"))) return;
+/** Set a recorded pin's day to today. Reads without the lock first: most tools need no write. */
+export function renewPin(name: string, configPath: string = userConfigPath()): void {
+	const today = utcDay();
+	const day = readPins(pinRecordPath(configPath)).get(name);
+
+	if (day === undefined || day === today) return;
 
 	updatePins(configPath, (pins) => {
-		for (const [name, idle] of pins) pins.set(name, Math.min(idle + 1, IDLE_SESSION_LIMIT));
+		if (pins.has(name)) pins.set(name, today);
 	});
 }
 
-/** Record a call of a recorded pin. Writes only when the count isn't zero already. */
-export function notePinUse(name: string, configPath: string = userConfigPath()): void {
-	let idle: number | undefined;
-
-	// Read without the lock first: most calls need no write. Session start and settlement report a bad record.
-	try {
-		idle = readPinRecord(sibling(configPath, "pins")).get(name);
-	} catch {
-		return;
-	}
-
-	if (!idle) return;
-
-	updatePins(configPath, (pins) => {
-		if (pins.has(name)) pins.set(name, 0);
-	});
-}
-
-/** Pin promoted names in the record, under the live policy. `alwaysActive` stays the user's. */
-export function recordPins(names: unknown[], configPath: string = userConfigPath()): PinResult {
+/** Record promoted names as used today, under the live policy. `alwaysActive` stays untouched. */
+export function recordPins(names: unknown[], configPath: string = userConfigPath()): PersistAlwaysActiveResult {
 	const clean = uniqueNames(names);
 
 	if (clean.length === 0) return { added: [], alreadyPinned: [], skipped: [] };
 
-	return updatePins(configPath, (pins, file) => {
-		const { user } = readUserConfig(file);
-		const live = mergeConfig(packageDefaults(), user);
+	return updatePins(configPath, (pins, config) => {
+		const live = mergeConfig(packageDefaults(), readUserConfig(config).user);
 
-		if (!live.enabled || live.promotionLifetime !== "persist") {
-			return { added: [], alreadyPinned: [], skipped: clean };
-		}
+		if (!live.enabled || live.promotionLifetime !== "persist") return { added: [], alreadyPinned: [], skipped: clean };
 
 		const { added, alreadyPinned, skipped } = classifyAlwaysActive(clean, live);
-		const held = (name: string) => isLive(pins.get(name) ?? IDLE_SESSION_LIMIT);
-		const fresh = added.filter((name) => !held(name));
-		const recorded = added.filter(held);
+		const oldest = utcDay(PIN_IDLE_DAYS);
+		const held = (name: string) => (pins.get(name) ?? "") >= oldest;
+		const result = {
+			added: added.filter((name) => !held(name)),
+			alreadyPinned: [...alreadyPinned, ...added.filter(held)],
+			skipped,
+		};
 
-		for (const name of added) pins.set(name, 0);
+		for (const name of added) pins.set(name, utcDay());
 
-		return { added: fresh, alreadyPinned: [...alreadyPinned, ...recorded], skipped };
+		return result;
 	});
 }
 
-/** A list a preset shipped, as its installer recorded it. Missing or unreadable: empty. */
-function shippedNames(configPath: string, key: "alwaysActive" | "neverDefer"): Set<string> {
-	try {
-		const raw: unknown = JSON.parse(readConfigText(sibling(configPath, "preset")));
+/** The config's `alwaysActive` entries and the recorded pins still held, for `/deferred pins`. */
+export function listPins(configPath: string): { always: string[]; recorded: [name: string, day: string][] } {
+	const { user } = readUserConfig(configFile(configPath));
 
-		return new Set(uniqueNames(isJsonObject(raw) ? (raw[key] ?? []) : []));
-	} catch {
-		return new Set();
-	}
+	return { always: uniqueNames(user.alwaysActive ?? []), recorded: heldPins(configPath) };
 }
 
-/** A pin that no preset shipped; `idle` is set for the engine's own pins. */
-export interface ListedPin {
-	name: string;
-	idle?: number;
-}
-
-/**
- * Pins the preset didn't ship: the user's `alwaysActive` entries, then the engine's own.
- * `preset` is false when no installer recorded what it shipped, so every pin is listed.
- */
-export function listPins(configPath: string): { preset: boolean; pins: ListedPin[] } {
-	const shipped = shippedNames(configPath, "alwaysActive");
-	const user = uniqueNames(readUserConfig(configFile(configPath)).user.alwaysActive ?? []).filter(isString);
-	const recorded = readPinRecord(sibling(configPath, "pins"));
-	const own = (name: string) => !shipped.has(name) && !SPINE_NAMES.has(name);
-
-	return {
-		preset: shipped.size > 0,
-		pins: [
-			...user.filter(own).map((name) => ({ name })),
-			...[...recorded]
-				.filter(([name, idle]) => isLive(idle) && own(name) && !user.includes(name))
-				.map(([name, idle]) => ({ name, idle })),
-		],
-	};
-}
-
-/** Take names out of the record, `alwaysActive` and its `neverDefer` mirror. Preset pins and guards stay. */
-export function removePins(
-	names: unknown[],
-	configPath: string,
-): { removed: string[]; shipped: string[]; missing: string[] } {
+/** Drop names from the record and `alwaysActive`; only a name from there loses its `neverDefer` entry. */
+export function removePins(names: unknown[], configPath: string): { removed: string[]; missing: string[] } {
 	const clean = uniqueNames(names);
-	const kept = new Set([...shippedNames(configPath, "alwaysActive"), ...SPINE_NAMES]);
-	const guards = shippedNames(configPath, "neverDefer");
 
-	return updatePins(configPath, (pins, file) => {
-		const { raw } = readUserConfig(file);
+	return updatePins(configPath, (pins, config) => {
+		const { raw } = readUserConfig(config);
 		const always: unknown[] = Array.isArray(raw.alwaysActive) ? raw.alwaysActive : [];
-		const shipped = clean.filter((name) => kept.has(name));
-		const removed = clean.filter((name) => !kept.has(name) && (pins.has(name) || always.includes(name)));
-		const missing = clean.filter((name) => !shipped.includes(name) && !removed.includes(name));
-		const gone = new Set<unknown>(removed);
+		const removed = clean.filter((name) => pins.has(name) || always.includes(name));
+		const unpinned = new Set<unknown>(removed.filter((name) => always.includes(name)));
 
 		for (const name of removed) pins.delete(name);
 
-		if (always.some((name) => gone.has(name))) {
-			raw.alwaysActive = always.filter((name) => !gone.has(name));
+		if (unpinned.size > 0) {
+			raw.alwaysActive = always.filter((name) => !unpinned.has(name));
 
-			if (Array.isArray(raw.neverDefer)) {
-				raw.neverDefer = raw.neverDefer.filter((name) => !gone.has(name) || guards.has(name as string));
-			}
-
-			writeUserConfig(file, raw);
+			if (Array.isArray(raw.neverDefer)) raw.neverDefer = raw.neverDefer.filter((name) => !unpinned.has(name));
+			writeUserConfig(config, raw);
 		}
 
-		return { removed, shipped, missing };
+		return { removed, missing: clean.filter((name) => !removed.includes(name)) };
 	});
 }

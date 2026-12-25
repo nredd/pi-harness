@@ -376,13 +376,12 @@ export function classifyAlwaysActive(
 
 export {
 	addAlwaysActive,
-	agePins,
 	heldPins,
-	IDLE_SESSION_LIMIT,
 	listPins,
-	notePinUse,
 	persistAlwaysActive,
 	recordPins,
 	removeBlockedTools,
 	removePins,
+	renewPin,
+	utcDay,
 } from "./config-store.ts";

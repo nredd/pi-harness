@@ -25,8 +25,6 @@ export interface FakeHost {
 	commands: Map<string, { handler: (args: unknown, ctx: Dict) => Promise<void> }>;
 	registered: Map<string, Dict>;
 	notices: Notice[];
-	/** Session entries: what `appendEntry` wrote. */
-	entries: Dict[];
 	/** Called on every `getActiveTools` read; lets a test change state mid-transition. */
 	onRead?: () => void;
 	/** Replace `setActiveTools`, e.g. to make the host reject or defer a write. */
@@ -64,7 +62,6 @@ export async function createHost(
 		commands: new Map(),
 		registered: new Map(),
 		notices: [],
-		entries: [],
 		setActiveTools: (names) => {
 			host.active = [...new Set(names)];
 		},
@@ -91,9 +88,6 @@ export async function createHost(
 			host.tools.push(tool as ToolLike);
 			host.active = [...new Set([...host.active, tool.name])];
 			host.registered.set(tool.name, tool);
-		},
-		appendEntry: (customType: string, data: unknown) => {
-			host.entries.push({ type: "custom", customType, data });
 		},
 		registerCommand: (name: string, command: { handler: (args: unknown, ctx: Dict) => Promise<void> }) => {
 			host.commands.set(name, command);
