@@ -223,10 +223,11 @@ uv run python -m tests.live.compaction --model anthropic/<id> --limit 367000 --o
 - `--runs` is the number of `full` and of `compacted` runs, 12 by default and 3 for a model that never gets near its limit. `none` always runs 3 times
 - `--out` keeps the plan, the session files and the report. Run the same command again to resume. Other values need a new directory
 - No run starts once Pi has reported `--budget` dollars. A run already going still finishes
-- The first request sizes the session, so that it passes the limit and stays within the window and below the next price step
+- Up to four requests size the session first, so that it passes the limit and leaves room below the window and the next price step
 - A run that dies is run once more and then counts as failed. Two such runs in a row stop the script
 - `--extension` loads an extension that registers the provider, `--login` points at another Pi agent directory
-- Start one at a time: a model can read other directories in `$TMPDIR`
+- The model's shell gets a short environment without your keys. Pass a key that Pi reads from a variable with `--keep-env NAME`
+- The model runs as you: it can read your files, also the login Pi uses, and other directories in `$TMPDIR`. Start one test at a time. The report warns about tool calls that name this checkout or `--out`
 
 ## Required checks
 

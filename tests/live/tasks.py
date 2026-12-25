@@ -3,6 +3,10 @@
 The tree is `pallets/click` (BSD-3-Clause) at a pinned commit, fetched at run time and never vendored,
 plus two small tools. The session is scripted: it reads the tree's files and, along the way, plants what
 the three tasks need. None of the rules or decisions is in a file the model can read.
+
+References:
+    - https://github.com/pallets/click
+    - Pi's message and tool shapes: `docs/session-format.md` of `@earendil-works/pi-coding-agent`
 """
 
 from __future__ import annotations
@@ -172,9 +176,11 @@ class History:
         self.calls = 0
 
     def say(self, role: str, text: str) -> None:
+        """Add a message of plain text."""
         self.messages.append({"role": role, "content": [{"type": "text", "text": text}]})
 
     def call(self, name: str, arguments: dict, output: str) -> None:
+        """Add a tool call and its result."""
         self.calls += 1
         call = f"call_{self.calls:05d}"
         block = {"type": "toolCall", "id": call, "name": name, "arguments": arguments}

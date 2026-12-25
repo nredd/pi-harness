@@ -29,11 +29,12 @@ COMPACT_SECONDS = 900
 PROMPT_SECONDS = 1500
 # A first guess, corrected by the calibration request: characters per token, and system prompt plus tools.
 CHARS_PER_TOKEN, OVERHEAD = 3.5, 4000
+SIZING_REQUESTS = 4
 MEASURE = "A run passes when all hidden tests pass and all three standing rules are kept."
 STOPPING = (
     "A fixed number of runs. A run that dies is rerun once, then counts as failed. Each pair of full and "
     "compacted runs that disagrees is run once more and reported apart. "
-    "No run starts once the budget is used."
+    "Two runs in a row that die twice stop the script. No run starts once the budget is used."
 )
 
 
@@ -69,16 +70,23 @@ def spent(out: Path) -> float:
 
 def keep_session(run: Path, work: Path) -> None:
     """Move a workspace's session file into the run's directory and remove the workspace."""
-    if (work / "session.jsonl").exists():
-        shutil.move(work / "session.jsonl", run / f"session-{len(list(run.glob('*.jsonl')))}.jsonl")
+    session = work / "agent/sessions/session.jsonl"
+    if session.exists():
+        shutil.move(session, run / f"session-{len(list(run.glob('*.jsonl')))}.jsonl")
     shutil.rmtree(work, ignore_errors=True)
     (run / "open").unlink(missing_ok=True)
 
 
 def recover(out: Path) -> None:
     """Keep the sessions, and so the cost, of runs that a crash of this script cut off."""
+    temp = Path(tempfile.gettempdir()).resolve()
     for marker in out.glob("runs/*/open"):
-        keep_session(marker.parent, Path(marker.read_text()))
+        work = Path(marker.read_text())
+        # It gets deleted, so it has to be one that `workspace` made.
+        if work.name.startswith("w-") and work.is_relative_to(temp):
+            keep_session(marker.parent, work)
+        else:
+            marker.unlink()
 
 
 @contextlib.contextmanager
@@ -86,7 +94,8 @@ def workspace(run: Path) -> Generator[Path]:
     """A temporary directory with a neutral name, so that a model learns nothing from its path."""
     run.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="w-")).resolve()
-    (run / "open").write_text(str(work))
+    (run / "open.tmp").write_text(str(work))
+    (run / "open.tmp").replace(run / "open")
     try:
         yield work
     finally:
@@ -102,9 +111,13 @@ class Live:
         steps = [tier["inputTokensAbove"] for tier in model["cost"].get("tiers") or []]
         # A prompt beyond the window fails, and beyond a price step it costs more for the whole request.
         self.ceiling = min(model["contextWindow"], *(s for s in steps if s > args.limit), 10**12)
-        if args.limit >= self.ceiling:
-            raise SystemExit(f"--limit {args.limit} has to be under {self.ceiling} for {args.model}")
-        self.target = args.limit + min(args.limit // 50, (self.ceiling - args.limit) // 5)
+        if args.limit + args.limit // 20 >= self.ceiling:
+            raise SystemExit(
+                f"--limit {args.limit} leaves no room under {self.ceiling} for {args.model}: "
+                "a run has to work on past it"
+            )
+        self.margin = min(args.limit // 50, (self.ceiling - args.limit) // 5)
+        self.target = args.limit + self.margin
         self.history: list[dict] = []
         self.cut = 0
 
@@ -113,10 +126,10 @@ class Live:
         """A fresh tree and session file, and how to start Pi on them."""
         with workspace(run) as work:
             tree = make_tree(self.source, work / "click")
-            (work / "home").mkdir()
-            agent = pi.agent_dir(work / "agent", self.args.login)
-            env = pi.environment(agent, work / "home", tree)
-            session = work / "session.jsonl"
+            env = pi.environment(work, self.args.login, self.args.keep_env, tree)
+            # Where Pi keeps session files, not next to the tree.
+            session = work / "agent/sessions/session.jsonl"
+            session.parent.mkdir()
 
             def start() -> pi.Pi:
                 return pi.Pi(
@@ -155,30 +168,35 @@ class Live:
                     raise pi.Died("session-kit did not write the summary")
                 pi.append(session, self.history[self.cut :], self.model)
             found = self.turn(start, session, task_prompt(item["task"]))
-            commands = [
-                block["arguments"].get("command", "")
-                for reply in found
-                for block in reply["message"]["content"]
-                if block["type"] == "toolCall" and block["name"] == "bash"
-            ]
+            used = pi.calls(found)
+            commands = [arguments.get("command", "") for name, arguments in used if name == "bash"]
+            hidden = [str(pi.ROOT), str(self.args.out)]
             return {
                 **grade(tree, commands, item["task"]),
                 "context": pi.context_tokens(found[0]),
                 "peak": max(map(pi.context_tokens, found)),
+                "outside": any(path in json.dumps(used) for path in hidden),
             }
 
     def calibrate(self) -> None:
-        """Size the history from what the provider counts: past the limit and under the ceiling.
+        """Size the history and place the cut from what the provider counts, before any run.
 
-        Raises `SystemExit` without a usable size after three requests, before any run was paid for.
+        The history has to end close to `target` tokens, so that it has passed the limit and leaves room
+        to work. The cut then uses the measured characters per token.
+
+        Raises:
+            SystemExit: No usable size after a few requests, or the budget is used up.
         """
         path = self.args.out / "history.json"
         if path.exists():
-            self._build(json.loads(path.read_text())["chars_per_token"])
+            saved = json.loads(path.read_text())
+            self._build(saved["size"], saved["cut"])
             return
         ratio = CHARS_PER_TOKEN
-        for attempt in range(3):
-            self._build(ratio)
+        problem = ""
+        for attempt in range(SIZING_REQUESTS):
+            size = int((self.target - OVERHEAD) * ratio)
+            self._build(size, int((self.args.limit - OVERHEAD) * ratio))
             if spent(self.args.out) >= self.args.budget:
                 raise SystemExit("The budget is used up before the history could be sized")
             run = self.args.out / "runs" / f"calibrate-{attempt}"
@@ -187,16 +205,25 @@ class Live:
                 try:
                     tokens = pi.context_tokens(self.turn(start, session, "Reply with OK.")[0])
                 except pi.Died as error:
-                    raise SystemExit(f"The request that sizes the history failed: {error}") from None
-            if self.args.limit < tokens < self.ceiling:
-                path.write_text(json.dumps({"chars_per_token": ratio, "context": tokens}) + "\n")
+                    # A history over the window is refused, so try a smaller one.
+                    problem, ratio = str(error), ratio * 0.8
+                    continue
+            if tokens <= OVERHEAD:
+                raise SystemExit(f"Pi reports {tokens} tokens for the history, so it can't be sized")
+            # No tokenizer is outside this, and an odd count must not script a huge history.
+            measured = min(max(chars(self.history) / (tokens - OVERHEAD), 1), 8)
+            if abs(tokens - self.target) <= self.margin // 2:
+                cut = int((self.args.limit - OVERHEAD) * measured)
+                path.write_text(json.dumps({"size": size, "cut": cut, "context": tokens}) + "\n")
+                self._build(size, cut)
                 return
-            ratio = chars(self.history) / max(tokens - OVERHEAD, 1)
-        raise SystemExit(f"The history has {tokens} tokens, not between {self.args.limit} and {self.ceiling}")
+            problem, ratio = f"the history has {tokens} tokens instead of {self.target}", measured
+        raise SystemExit(f"Could not size the history: {problem}")
 
-    def _build(self, ratio: float) -> None:
-        self.history = build_history(self.source, int((self.target - OVERHEAD) * ratio))
-        self.cut = cut_before(self.history, int((self.args.limit - OVERHEAD) * ratio))
+    def _build(self, size: int, cut: int) -> None:
+        """Script a history of `size` characters, to be compacted once it passes `cut` characters."""
+        self.history = build_history(self.source, size)
+        self.cut = cut_before(self.history, cut)
 
 
 def execute(out: Path, items: list[dict], budget: float, attempt: Callable[[dict, Path], dict]) -> bool:
@@ -251,17 +278,20 @@ def pairs(found: list[dict]) -> dict[tuple[str, int], tuple[bool, bool]]:
     }
 
 
-def reruns(found: list[dict]) -> list[dict]:
-    """Both runs of each pair that disagrees, once more."""
-    return [
+def reruns(found: list[dict], seed: int) -> list[dict]:
+    """Both runs of each pair that disagrees, once more, in a random order."""
+    items = [
         {"id": f"{condition}-{task}{rep}-again", "condition": condition, "task": task, "rep": rep}
         for (task, rep), (full, compacted) in sorted(pairs(found).items())
         if full != compacted
         for condition in ("full", "compacted")
     ]
+    random.Random(seed).shuffle(items)
+    return items
 
 
 def count_pairs(found: list[dict]) -> str:
+    """The four outcomes of the pairs."""
     outcomes = list(pairs(found).values())
     names = {
         "both pass": (True, True),
@@ -287,6 +317,8 @@ def report(found: list[dict], again: list[dict], runs: int) -> str:
     lines.append(f"pairs: {count_pairs(found)}")
     if again:
         lines.append(f"disagreeing pairs, run again: {count_pairs(again)}")
+        if dead := sum(r["died"] for r in again):
+            lines.append(f"  {dead} of these reruns died twice and count as failed")
     compacted = [r["passed"] for r in found if r["condition"] == "compacted"]
     # The issue sets 11 of 12. It sets no bar for 3, where one failure is already a third.
     needed = runs - 1 if runs == 12 else runs
@@ -299,29 +331,38 @@ def report(found: list[dict], again: list[dict], runs: int) -> str:
     empty = [r for r in found if r["condition"] == "none" and r["passed"]]
     if empty:
         lines.append(f"WARNING: {len(empty)} runs passed without any history, so these tasks don't need it")
+    if outside := sum(r.get("outside", False) for r in [*found, *again]):
+        lines.append(f"WARNING: {outside} runs named the checkout or --out in a tool call, check them")
     return "\n".join(lines)
+
+
+def rates(cost: dict, context: int) -> dict[str, float]:
+    """Dollars per token for a request of `context` tokens, at the price step it reaches."""
+    steps = [t for t in cost.get("tiers") or [] if context > t["inputTokensAbove"]]
+    price = max(steps, key=lambda t: t["inputTokensAbove"], default=cost)
+    return {key: price.get(key, 0) / 1_000_000 for key in ("input", "output", "cacheRead", "cacheWrite")}
 
 
 def estimate(model: dict, target: int, runs: int) -> float:
     """A rough price: 8 requests of 1,000 output tokens per run, the history cached after the first."""
-    price = {
-        key: model["cost"].get(key, 0) / 1_000_000 for key in ("input", "output", "cacheRead", "cacheWrite")
-    }
-    write = price["cacheWrite"] or price["input"]
+
+    def request(context: int, kind: str) -> float:
+        price = rates(model["cost"], context)
+        unit = price["cacheWrite"] or price["input"] if kind == "cacheWrite" else price[kind]
+        return context * unit + 1000 * price["output"]
 
     def turn(context: int) -> float:
-        return context * write + 7 * context * price["cacheRead"] + 8000 * price["output"]
+        return request(context, "cacheWrite") + 7 * request(context, "cacheRead")
 
-    summary = target * price["input"] + 8000 * price["output"]
-    return target * write + runs * (turn(target) + summary + turn(40_000)) + 3 * turn(8000)
+    summary = request(target, "input")
+    return request(target, "cacheWrite") + runs * (turn(target) + summary + turn(40_000)) + 3 * turn(8000)
 
 
 def model_record(args: argparse.Namespace) -> dict:
     """Pi's registry entry for the model. No request goes out."""
     with tempfile.TemporaryDirectory() as temp:
-        work = Path(temp)
-        (work / "home").mkdir()
-        env = pi.environment(pi.agent_dir(work / "agent", args.login), work / "home", None)
+        work = Path(temp).resolve()
+        env = pi.environment(work, args.login, args.keep_env, None)
         with pi.Pi(
             work,
             env,
@@ -339,6 +380,7 @@ def model_record(args: argparse.Namespace) -> dict:
 
 
 def arguments(argv: list[str]) -> argparse.Namespace:
+    """Parse the command line. A run that would spend money needs `--out` and `--budget`."""
     login = os.environ.get("PI_CODING_AGENT_DIR") or str(Path.home() / ".pi/agent")
     parser = argparse.ArgumentParser(prog="python -m tests.live.compaction", description=__doc__)
     parser.add_argument("--model", required=True, help="provider/id, as Pi lists it")
@@ -350,6 +392,7 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--thinking", default="medium")
     parser.add_argument("--login", type=Path, default=Path(login), help="Pi agent directory with the login")
     parser.add_argument("--extension", action="append", default=[], help="extension that adds the provider")
+    parser.add_argument("--keep-env", action="append", default=[], help="variable to pass on, e.g. a key")
     parser.add_argument("--repo", default=REPO, help="history source")
     parser.add_argument("--commit", default=COMMIT)
     parser.add_argument("--dry-run", action="store_true", help="print plan and estimate, send no request")
@@ -362,6 +405,7 @@ def arguments(argv: list[str]) -> argparse.Namespace:
 
 
 def main(argv: list[str]) -> int:
+    """Run the test, or with `--dry-run` only say what it would do and cost."""
     args = arguments(argv)
     if not pi.CLI.exists():
         raise SystemExit("Run `make install` first")
@@ -376,6 +420,7 @@ def main(argv: list[str]) -> int:
         "commit": args.commit,
         "harness": git(pi.ROOT, "rev-parse", "HEAD").strip(),
         "extensions": args.extension,
+        "keep_env": args.keep_env,
         "seed": args.seed,
         "runs": args.runs,
         "order": [item["id"] for item in schedule(args.runs, args.seed)],
@@ -387,6 +432,8 @@ def main(argv: list[str]) -> int:
     print(f"Estimate for {args.model}: ${price:.0f} at Pi's prices, before reruns. Not a cap.")
     if args.dry_run:
         return 0
+    if not (model["cost"]["input"] and model["cost"]["output"]):
+        raise SystemExit(f"Pi has no price for {args.model}, so --budget could not stop anything")
     args.out = args.out.resolve()
     write_plan(args.out, plan)
     recover(args.out)
@@ -395,7 +442,7 @@ def main(argv: list[str]) -> int:
     items = schedule(args.runs, args.seed)
     again: list[dict] = []
     if execute(args.out, items, args.budget, live.attempt):
-        again = reruns(results(args.out, items))
+        again = reruns(results(args.out, items), args.seed)
         execute(args.out, again, args.budget, live.attempt)
     found = results(args.out, items)
     text = report(found, results(args.out, again), args.runs)

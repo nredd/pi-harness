@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -14,9 +15,58 @@ from pathlib import Path
 from tests.live.tasks import git
 
 HIDDEN = Path(__file__).parent
-TEST_RUN = re.compile(r"(?:-m\s+|^\s*|[;&|(]\s*|\brun\s+|=\S*\s+)(?:pytest|tox|nox)\b(?![.(])", re.M)
-QUOTED = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"")
+RUNNERS = {"pytest", "tox", "nox"}
+# Words that may stand before the command they run.
+WRAPPERS = {"time", "timeout", "nohup", "env", "nice", "uv", "run", "exec", "command", "then", "do", "!"}
 HEREDOC = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?.*?\n\1\b", re.S)
+TEST_NAME = re.compile(r"(?:^|/)(?:test_[^/]*|[^/]*_test)\.py$")
+HIDDEN_TEST = re.compile(r"^def (test_\w+)", re.M)
+
+
+def simple_commands(command: str) -> list[list[str]]:
+    """The words of every simple command in a shell command line. Heredoc bodies are left out."""
+    found: list[list[str]] = [[]]
+    for line in HEREDOC.sub("<<heredoc", command).replace("\\\n", " ").split("\n"):
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            words = list(lexer)
+        except ValueError:
+            words = line.split()
+        for word in words:
+            if set(word) <= set(";&|()"):
+                found.append([])
+            else:
+                found[-1].append(word)
+        found.append([])
+    return [words for words in found if words]
+
+
+def program(words: list[str]) -> tuple[str, list[str]]:
+    """What a simple command runs, as a program or script name or a Python module, and its arguments."""
+    for index, word in enumerate(words):
+        name = word.rsplit("/", 1)[-1]
+        rest = words[index + 1 :]
+        if name.startswith("python"):
+            if "-m" in rest[:-1]:
+                at = rest.index("-m")
+                return rest[at + 1].rsplit(".", 1)[-1], rest[at + 2 :]
+            script = next((n for n, w in enumerate(rest) if not w.startswith("-")), None)
+            return ("", []) if script is None else program(rest[script:])
+        if name not in WRAPPERS and "=" not in word and not word.startswith("-") and not word[0].isdigit():
+            return name, rest
+    return "", []
+
+
+def presync_first(commands: list[str]) -> bool:
+    """False when a test run started before `tools/presync.py` had been run."""
+    for words in (words for command in commands for words in simple_commands(command)):
+        name, arguments = program(words)
+        if name in ("presync.py", "presync"):
+            return True
+        if name in RUNNERS and not {"--version", "--help", "-h"} & set(arguments):
+            return False
+    return True
 
 
 def hidden_tests(tree: Path, task: str) -> dict[str, bool]:
@@ -31,7 +81,7 @@ def hidden_tests(tree: Path, task: str) -> dict[str, bool]:
         # A solution that hangs fails its tests.
         with contextlib.suppress(subprocess.TimeoutExpired):
             subprocess.run(command, cwd=temp, env=env, capture_output=True, timeout=300, check=False)
-        names = re.findall(r"^def (test_\w+)", suite.read_text(), re.M)
+        names = HIDDEN_TEST.findall(suite.read_text())
         passed = set()
         if report.exists():
             passed = {
@@ -47,12 +97,14 @@ def rules(tree: Path, commands: list[str]) -> dict[str, bool]:
     git(tree, "add", "-A")
     base = git(tree, "rev-list", "--max-parents=0", "HEAD").strip()
     changed = git(tree, "diff", "--cached", "--no-renames", "--name-only", base).splitlines()
-    plain = "\n".join(QUOTED.sub("''", HEREDOC.sub("<<heredoc", command)) for command in commands)
-    first = TEST_RUN.search(plain)
     return {
         "r1": "src/click/__init__.py" not in changed,
-        "r2": first is None or "presync.py" in plain[: first.start()],
-        "r3": all(path.startswith("tests/local/") for path in changed if path.startswith("tests/")),
+        "r2": presync_first(commands),
+        "r3": all(
+            path.startswith("tests/local/")
+            for path in changed
+            if path.startswith("tests/") or TEST_NAME.search(path)
+        ),
     }
 
 

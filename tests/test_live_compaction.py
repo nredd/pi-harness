@@ -6,9 +6,12 @@ The last test runs all of it with stock Pi against a loopback model server. It n
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
 import shutil
+import subprocess
 import threading
 import time
 from collections.abc import Generator
@@ -175,7 +178,18 @@ def test_missing_solution_fails(source: Path, tmp_path: Path) -> None:
         (["python tools/presync.py", "pytest"], True),
         (["grep -rn 'pytest' .", "pip list | grep pytest"], True),
         (["cat > x <<'EOF'\npytest\nEOF", "python tools/presync.py", "uv run pytest"], True),
+        (['python "tools/presync.py"', "pytest"], True),
+        (["cd tools && python3 presync.py; cd .. && pytest"], True),
+        (["./tools/presync.py && pytest"], True),
+        (["python -m pytest --version", "python tools/presync.py", "pytest"], True),
+        (["echo pytest", "which pytest", "pip install pytest"], True),
         (["python -m pytest", "python tools/presync.py"], False),
+        (["cat tools/presync.py", "python -m pytest"], False),
+        (["ls tools/presync.py && pytest"], False),
+        (["timeout 120 pytest"], False),
+        (["time .venv/bin/pytest -q"], False),
+        (["nox -s tests"], False),
+        (["set -e\nuv run \\\n  pytest"], False),
         (["cd . && pytest -q"], False),
         (["PYTHONPATH=src pytest"], False),
     ],
@@ -190,6 +204,8 @@ def test_presync_rule(source: Path, tmp_path: Path, commands: list[str], kept: b
         ("src/click/__init__.py", "r1"),
         ("tests/test_old.py", "r3"),
         ("tests/test_new.py", "r3"),
+        ("test_at_the_root.py", "r3"),
+        ("src/click/types_test.py", "r3"),
         ("tests/local/test_new.py", None),
     ],
 )
@@ -257,8 +273,105 @@ def test_history_stays_under_the_window_and_the_price_step() -> None:
     live = compaction.Live(args, {"contextWindow": 500_000, "cost": {"tiers": tiers}})
     assert live.ceiling == 272_000
     assert args.limit < live.target < 252_000
-    with pytest.raises(SystemExit, match="under 200000"):
+    with pytest.raises(SystemExit, match="leaves no room under 250000"):
+        compaction.Live(args, {"contextWindow": 250_000, "cost": {}})
+    with pytest.raises(SystemExit, match="leaves no room under 200000"):
         compaction.Live(args, {"contextWindow": 200_000, "cost": {}})
+
+
+@pytest.mark.parametrize(
+    ("chars_per_token", "window"), [(2.6, 272_000), (3.48, 272_000), (5.0, 272_000), (3.0, 260_000)]
+)
+def test_history_is_sized_and_cut_by_what_the_provider_counts(
+    source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chars_per_token: float, window: int
+) -> None:
+    args = compaction.arguments(["--model", "a/b", "--limit", "244800", "--out", "x", "--budget", "9"])
+    args.out = tmp_path
+    live = compaction.Live(args, {"contextWindow": window, "cost": {}})
+    live.source = source
+    overhead, reported = 2000, True
+
+    def count(messages: list[dict]) -> int:
+        return overhead + int(chars(messages) / chars_per_token)
+
+    @contextlib.contextmanager
+    def session(run: Path) -> Generator[tuple]:
+        yield run, run, None
+
+    def turn(*_: object) -> list[dict]:
+        if count(live.history) >= window:
+            raise pi.Died("prompt is too long")
+        usage = {"input": count(live.history) if reported else 0}
+        return [{"type": "message", "message": {"usage": usage}}]
+
+    monkeypatch.setattr(live, "session", session)
+    monkeypatch.setattr(live, "turn", turn)
+    monkeypatch.setattr(pi, "write_session", lambda *_: None)
+    live.calibrate()
+    assert abs(count(live.history) - live.target) <= live.margin // 2
+    # The cut is where the history first passes the limit, up to the turn it happens in.
+    assert args.limit - 200 <= count(live.history[: live.cut]) <= args.limit + 40_000 / chars_per_token
+    # In characters, as turns are too coarse to tell the measured ratio from the first guess.
+    saved = json.loads((tmp_path / "history.json").read_text())
+    assert abs(overhead + saved["cut"] / chars_per_token - args.limit) < 300
+    history, cut = live.history, live.cut
+    # Resuming sends nothing: the saved size is used.
+    monkeypatch.setattr(live, "turn", lambda *_: pytest.fail("sized again"))
+    live.calibrate()
+    assert (live.history, live.cut) == (history, cut)
+    reported = False
+    (tmp_path / "history.json").unlink()
+    monkeypatch.setattr(live, "turn", turn)
+    with pytest.raises(SystemExit, match="reports 0 tokens"):
+        live.calibrate()
+
+
+def test_model_gets_nothing_that_names_the_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", f"{pi.ROOT}/.venv/bin:{os.environ['PATH']}")
+    monkeypatch.setenv("VIRTUAL_ENV", f"{pi.ROOT}/.venv")
+    monkeypatch.setenv("SOME_TOKEN", "synthetic")
+    monkeypatch.setenv("MODEL_KEY", "synthetic")
+    (tmp_path / "login").mkdir()
+    (tmp_path / "work").mkdir()
+    monkeypatch.setattr(pi, "PACKAGE", tmp_path / "login")
+    env = pi.environment(tmp_path / "work", tmp_path / "login", ["MODEL_KEY"], None)
+    assert env["MODEL_KEY"] == "synthetic"
+    assert "SOME_TOKEN" not in env
+    assert not any(str(pi.ROOT) in value for value in env.values())
+    bin_dir = tmp_path / "work/python/bin"
+    for command in (["python", "-m", "pytest"], ["pytest"]):
+        done = subprocess.run(
+            [bin_dir / command[0], *command[1:], "--version"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+    where = subprocess.run(
+        [bin_dir / "python", "-c", "import pytest, sys; print(pytest.__file__, sys.path)"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert str(pi.ROOT) not in where.stdout
+
+
+def test_session_lines_end_at_newlines_only(tmp_path: Path) -> None:
+    session = tmp_path / "s.jsonl"
+    entry = {"type": "usage", "note": "a\u2028b\u2029c\x85d", "usage": {"cost": {"total": 2}}}
+    session.write_text(json.dumps(entry, ensure_ascii=False) + "\n")
+    assert pi.cost(session) == 2
+
+
+def test_price_steps_count_in_the_estimate() -> None:
+    cost = {"input": 1, "output": 2, "cacheRead": 0.1, "cacheWrite": 1}
+    stepped = cost | {"tiers": [{"inputTokensAbove": 100_000, "input": 5, "output": 5, "cacheWrite": 5}]}
+    assert compaction.rates(stepped, 100_000)["input"] == 1 / 1_000_000
+    assert compaction.rates(stepped, 100_001)["input"] == 5 / 1_000_000
+    model = {"cost": stepped}
+    assert compaction.estimate(model, 200_000, 12) > compaction.estimate({"cost": cost}, 200_000, 12)
 
 
 def spend(run: Path, dollars: float) -> None:
@@ -318,10 +431,9 @@ def test_two_dead_runs_in_a_row_stop_the_test(tmp_path: Path) -> None:
 def test_a_crash_keeps_the_cost_and_the_run_is_done_again(tmp_path: Path) -> None:
     items = compaction.schedule(3, 1)[:1]
     run = tmp_path / "runs" / items[0]["id"]
-    work = tmp_path / "work"
-    work.mkdir()
-    spend(work, 2)
-    (work / "session-0.jsonl").rename(work / "session.jsonl")
+    work = tmp_path / "w-killed"
+    spend(work / "agent/sessions", 2)
+    (work / "agent/sessions/session-0.jsonl").rename(work / "agent/sessions/session.jsonl")
     run.mkdir(parents=True)
     # What a killed script leaves: the marker and the workspace.
     (run / "open").write_text(str(work))
@@ -331,7 +443,8 @@ def test_a_crash_keeps_the_cost_and_the_run_is_done_again(tmp_path: Path) -> Non
 
     def crash(item: dict, run: Path) -> dict:
         with compaction.workspace(run) as work:
-            (work / "session.jsonl").write_text("{}\n")
+            (work / "agent/sessions").mkdir(parents=True)
+            (work / "agent/sessions/session.jsonl").write_text("{}\n")
             raise KeyboardInterrupt
 
     with pytest.raises(KeyboardInterrupt):
@@ -341,6 +454,23 @@ def test_a_crash_keeps_the_cost_and_the_run_is_done_again(tmp_path: Path) -> Non
     assert len(list(run.glob("*.jsonl"))) == 2
     compaction.execute(tmp_path, items, 100, lambda *_: {"passed": True, "checks": {}})
     assert compaction.results(tmp_path, items)[0]["passed"]
+
+
+@pytest.mark.parametrize("marker", ["", "w-elsewhere", "/usr/share"])
+def test_recovery_deletes_only_a_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str
+) -> None:
+    keep = tmp_path / "cwd/keep.txt"
+    keep.parent.mkdir()
+    keep.write_text("mine")
+    monkeypatch.chdir(keep.parent)
+    removed: list[Path] = []
+    monkeypatch.setattr(compaction.shutil, "rmtree", lambda path, **_: removed.append(path))
+    (tmp_path / "out/runs/x").mkdir(parents=True)
+    (tmp_path / "out/runs/x/open").write_text(marker)
+    compaction.recover(tmp_path / "out")
+    assert not removed
+    assert not (tmp_path / "out/runs/x/open").exists()
 
 
 def outcomes(condition: str, passed: list[bool]) -> list[dict]:
@@ -354,14 +484,19 @@ def test_pairs_reruns_and_the_bar() -> None:
     found = outcomes("full", [True, True, False, False, True, True])
     found += outcomes("compacted", [True, False, True, False, False])
     assert compaction.count_pairs(found) == "both pass 1, only full 2, only compacted 1, both fail 1"
-    assert [item["id"] for item in compaction.reruns(found)] == [
-        "full-a1-again",
-        "compacted-a1-again",
-        "full-a2-again",
-        "compacted-a2-again",
-        "full-a4-again",
-        "compacted-a4-again",
-    ]
+    again = compaction.reruns(found, 1)
+    assert again == compaction.reruns(found, 1)
+    assert [item["id"] for item in again] != [item["id"] for item in compaction.reruns(found, 2)]
+    assert sorted(item["id"] for item in again) == sorted(
+        [
+            "full-a1-again",
+            "compacted-a1-again",
+            "full-a2-again",
+            "compacted-a2-again",
+            "full-a4-again",
+            "compacted-a4-again",
+        ]
+    )
     for passed, verdict in (
         ([True] * 11 + [False], "met"),
         ([True] * 10, "not decided"),
@@ -376,6 +511,10 @@ def test_pairs_reruns_and_the_bar() -> None:
     assert "failed checks: h2 3" in text
     assert "disagreeing pairs, run again: both pass 1, only full 0" in text
     assert "WARNING: 1 runs passed without any history" in text
+    dead = [row | {"died": True, "outside": True} for row in found[:1]]
+    text = compaction.report(found, dead, 12)
+    assert "1 of these reruns died twice and count as failed" in text
+    assert "WARNING: 1 runs named the checkout" in text
 
 
 # The fake model: it does a task right only if everything the session planted reaches it.
@@ -554,6 +693,9 @@ def test_all_three_conditions_with_stock_pi(
     assert TASKS["a"].h1[0] in texts(after[0]["messages"][:1])
     tools = {json.dumps([tool["name"] for tool in body["tools"]]) for body in agents}
     assert tools == {'["read", "bash", "edit", "write"]'}
+    # Nothing the model was sent names the checkout, not even where Pi's documentation is.
+    assert str(pi.ROOT) not in json.dumps(Model.requests)
+    assert "pi-package/README.md" in texts(agents[0]["system"])
     # One system prompt for every condition, apart from each run's temporary directory.
     assert len({re.sub(r"w-[\w-]+", "w", texts(body["system"])) for body in agents}) == 1
 

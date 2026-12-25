@@ -1,26 +1,40 @@
-"""Stock Pi in RPC mode with this checkout's `session-kit`, and the session files it reads and writes."""
+"""Stock Pi in RPC mode with this checkout's `session-kit`, and the session files it reads and writes.
+
+The model under test gets its own Python, its own copy of Pi's documentation and a short environment,
+so that nothing names this checkout, which holds the rules and the hidden tests.
+
+References:
+    - RPC mode: `docs/rpc.md` and `docs/rpc-commands.md` of `@earendil-works/pi-coding-agent`
+    - Session files: `docs/session-format.md` of the same package
+"""
 
 from __future__ import annotations
 
+import importlib.metadata
 import json
 import os
 import queue
 import secrets
+import shutil
 import subprocess
-import sys
 import threading
 import time
+import venv
 from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-CLI = ROOT / "node_modules/@earendil-works/pi-coding-agent/dist/cli.js"
-SESSION_KIT = ROOT / "packages/session-kit/src/index.ts"
-# Every `session-kit` feature but `compaction`, so it adds no tool, prompt text or request of its own.
-OTHER_FEATURES = (
-    *("titles", "rules", "goal", "loop", "monitor", "tasks", "ergonomics", "inspector"),
-    *("diff", "stats", "mon", "watchdog"),
+PACKAGE = ROOT / "node_modules/@earendil-works/pi-coding-agent"
+CLI = PACKAGE / "dist/cli.js"
+SESSION_KIT = Path(__file__).resolve().parent / "kit.ts"
+# What a model's shell and Pi get from the caller. Anything else, keys above all, needs `--keep-env`.
+KEPT_ENV = (
+    *("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "TZ", "USER", "LOGNAME", "SHELL"),
+    *("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"),
+    *("SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"),
 )
+# What a model needs to write and run a test.
+PYTHON_PACKAGES = ("pytest", "pluggy", "iniconfig", "packaging", "pygments")
 
 
 class Died(RuntimeError):
@@ -35,21 +49,45 @@ def agent_dir(target: Path, login: Path) -> Path:
         if (login / name).exists():
             (target / name).symlink_to((login / name).resolve())
     (target / "settings.json").write_text(json.dumps({"compaction": {"enabled": False}}))
-    kit: dict = {feature: {"enabled": False} for feature in OTHER_FEATURES}
-    # No background summary: it would be a paid request that nothing uses.
-    kit["compaction"] = {"minNetSavingsTokens": 10**12}
-    (target / "pi-session-kit.json").write_text(json.dumps(kit))
     return target
 
 
-def environment(agent: Path, home: Path, tree: Path | None) -> dict[str, str]:
-    """The caller's environment without its Pi session, with a private home and the tree importable."""
-    # What would tell the model where it was started from goes too.
-    drop = ("PI_", "VIRTUAL_ENV", "PWD", "OLDPWD", "INIT_CWD")
-    env = {key: value for key, value in os.environ.items() if not key.startswith(drop)}
-    env |= {"PI_CODING_AGENT_DIR": str(agent), "HOME": str(home)}
-    # This interpreter's directory holds the `python` with pytest that the model's commands get.
-    env["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{env.get('PATH', '')}"
+def model_python(target: Path) -> Path:
+    """A virtual environment with pytest, copied from this one without its path. Returns its `bin`."""
+    venv.create(target, symlinks=True)
+    site = next(target.glob("lib/python*/site-packages"))
+    for name in PYTHON_PACKAGES:
+        for file in importlib.metadata.distribution(name).files or []:
+            if ".." not in file.parts and "__pycache__" not in file.parts:
+                (site / file).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(str(file.locate()), site / file)
+    script = target / "bin/pytest"
+    script.write_text(f"#!{target}/bin/python\nimport pytest\n\nraise SystemExit(pytest.console_main())\n")
+    script.chmod(0o755)
+    return target / "bin"
+
+
+def environment(work: Path, login: Path, keep: list[str], tree: Path | None) -> dict[str, str]:
+    """Set up `work` for one Pi process and return its environment.
+
+    Parameters:
+        work: An empty directory, which gets the home, the agent directory, the model's Python and a
+            copy of Pi's documentation, which the system prompt names.
+        login: The agent directory whose credentials and models Pi uses.
+        keep: Further variables of the caller to pass on, for a key that Pi reads from one.
+        tree: The project whose `src` the model can import.
+
+    Returns:
+        The environment, which names nothing under this checkout.
+    """
+    env = {key: value for key, value in os.environ.items() if key in KEPT_ENV or key in keep}
+    path = env.get("PATH", "").split(os.pathsep)
+    path = [entry for entry in path if not Path(entry).resolve().is_relative_to(ROOT)]
+    env["PATH"] = os.pathsep.join([str(model_python(work / "python")), *path])
+    (work / "home").mkdir()
+    shutil.copytree(PACKAGE, work / "pi-package", ignore=shutil.ignore_patterns("node_modules"))
+    env |= {"HOME": str(work / "home"), "PI_PACKAGE_DIR": str(work / "pi-package")}
+    env["PI_CODING_AGENT_DIR"] = str(agent_dir(work / "agent", login))
     if tree:
         env["PYTHONPATH"] = str(tree / "src")
     return env
@@ -91,6 +129,7 @@ class Pi:
         return self
 
     def __exit__(self, *_: object) -> None:
+        """Stop the process."""
         self.process.terminate()
         try:
             self.process.wait(timeout=10)
@@ -100,6 +139,7 @@ class Pi:
         self.errors.close()
 
     def _pump(self) -> None:
+        """Queue the output lines, then `None`."""
         assert self.process.stdout
         for line in self.process.stdout:
             self.records.put(line)
@@ -126,21 +166,24 @@ class Pi:
                     return record
         except queue.Empty:
             raise Died(f"`{command['type']}` took over {timeout:.0f} s") from None
-        except BrokenPipeError:
-            raise Died(f"Pi closed its input: {self._stderr()}") from None
+        except BrokenPipeError as error:
+            raise Died(f"Pi closed its input: {self._stderr()}") from error
 
     def _stderr(self) -> str:
+        """The end of what Pi wrote to standard error."""
         return Path(self.errors.name).read_text(errors="replace")[-1000:]
 
 
 def _now() -> str:
+    """The time as Pi writes it."""
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def entries(session: Path) -> list[dict]:
     """The entries of a session file. A line cut off by a kill is skipped."""
     found = []
-    for line in session.read_text().splitlines():
+    # Only "\n" ends a line: Pi leaves U+2028 and U+2029 unescaped inside them.
+    for line in session.read_text().split("\n"):
         try:
             found.append(json.loads(line))
         except ValueError:
@@ -201,3 +244,13 @@ def replies(session: Path, after: str) -> list[dict]:
         elif started and message.get("role") == "assistant":
             found.append(entry)
     return found
+
+
+def calls(replies: list[dict]) -> list[tuple[str, dict]]:
+    """`(tool, arguments)` of every tool call in these replies."""
+    return [
+        (block["name"], block["arguments"])
+        for reply in replies
+        for block in reply["message"]["content"]
+        if block["type"] == "toolCall"
+    ]
