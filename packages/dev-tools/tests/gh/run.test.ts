@@ -47,6 +47,7 @@ describe("assertReadOnlyArgv", () => {
 		["workflow", "run", "x"],
 		["repo", "delete", "o/r"],
 		["auth", "token"],
+		["auth", "token", "--hostname", "ghe.example"],
 		["secret", "list"],
 		["extension", "exec", "x"],
 		["alias", "set", "a", "b"],
@@ -124,8 +125,8 @@ describe("validation", () => {
 
 	it("checks repo and filters", () => {
 		expect(assertRepo("nredd/pi-harness")).toBeUndefined();
-		expect(assertRepo("h.com/o/r")).toBeUndefined();
-		for (const bad of ["x", "-o/r", "a/b/c/d", "o/r --web", "-h.com/o/r", "x.github.com/o/r"])
+		expect(assertRepo("ghe.example/o/r")).toBeUndefined();
+		for (const bad of ["x", "-o/r", "a/b/c/d", "o/r --web", "-ghe.example/o/r", "x.github.com/o/r"])
 			expect(assertRepo(bad)).toBeTruthy();
 		expect(assertFilter("is:open", "search")).toBeUndefined();
 		expect(assertFilter("", "search")).toBeTruthy();
@@ -197,6 +198,8 @@ describe("diagnostics", () => {
 			const r = await gh(apiArgs("rate_limit"), { cwd: bin });
 			expect(r.exitCode).toBe(0);
 			expect(r.stdout).toContain('"core"');
+			// A named host asks the same binary for its login first.
+			expect((await gh(apiArgs("user", "ghe.example"), { cwd: bin })).exitCode).toBe(0);
 		} finally {
 			process.env.PATH = real;
 			dispose?.();

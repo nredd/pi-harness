@@ -8,12 +8,21 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { resolveHost } from "../../src/gh/host.ts";
 import { registerGhTools } from "../../src/gh/index.ts";
-import { apiArgs, assertReadOnlyArgv } from "../../src/gh/run.ts";
+import { apiArgs, assertReadOnlyArgv, loginCheck } from "../../src/gh/run.ts";
 import { createToolHost } from "../fixtures/tool-host.ts";
 
 const FIXTURES = join(import.meta.dirname, "..", "fixtures", "gh");
 const TOKENS = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
-const ENV = [...TOKENS, "GH_HOST", "GH_REPO", "FAKE_GH_MODE", "FAKE_GH_LOG", "FAKE_SSH_LOG", "FAKE_GH_RL"];
+const ENV = [
+	...TOKENS,
+	"GH_HOST",
+	"GH_REPO",
+	"FAKE_GH_MODE",
+	"FAKE_GH_LOG",
+	"FAKE_GH_LOGINS",
+	"FAKE_SSH_LOG",
+	"FAKE_GH_RL",
+];
 const ALL_SET = TOKENS.map((key) => `${key}=set`).join(" ");
 const ALL_UNSET = TOKENS.map((key) => `${key}=unset`).join(" ");
 
@@ -39,7 +48,7 @@ beforeEach(() => {
 	process.env.FAKE_SSH_LOG = sshLog;
 });
 afterEach(() => {
-	for (const file of [ghLog, `${ghLog}.env`, sshLog]) rmSync(file, { force: true });
+	for (const file of [ghLog, `${ghLog}.env`, `${ghLog}.auth`, sshLog]) rmSync(file, { force: true });
 });
 afterAll(() => {
 	for (const [key, value] of Object.entries(saved)) {
@@ -549,6 +558,107 @@ describe("where the reset is asked", () => {
 		);
 		expect(await limited(cwd, {}, "forbidden")).toMatch(/^gh issue view: forbidden\nstderr: "[^\n]*"$/);
 		expect(asked()).toEqual([]);
+	});
+});
+
+describe("hosts without a stored login", () => {
+	const refused =
+		/: refused: `gh` has no stored login for that host, so nothing is sent there\. Run `gh auth login`, or name the host in `GH_HOST`$/;
+	const logins = () => lines(`${ghLog}.auth`);
+	const checked = (host: string) => `auth token --hostname ${host} ${ALL_UNSET}`;
+	/** Each way a call can name a host. */
+	const ways: [string, (host: string) => Promise<{ isError: boolean; content: { text: string }[] }>][] = [
+		["gh_api host", (host) => mock.call("gh_api", { path: "user", host }, root)],
+		[
+			"a remote for gh_api",
+			(host) => mock.call("gh_api", { path: "user" }, checkout({ origin: `https://${host}/o/r` })),
+		],
+		["HOST/OWNER/REPO", (host) => mock.call("gh_issue_view", { number: 1, repo: `${host}/o/r` }, root)],
+		[
+			"a remote for repo",
+			(host) => mock.call("gh_issue_view", { number: 1, repo: "o/r" }, checkout({ origin: `https://${host}/o/r` })),
+		],
+	];
+
+	it.each(ways)("are refused before a request, named by %s", async (_name, call) => {
+		process.env.FAKE_GH_LOGINS = "ghe.example";
+		for (const key of TOKENS) process.env[key] = "synthetic-env-token";
+		for (const host of ["stranger.invalid", "x.ghe.example"]) {
+			const result = await call(host);
+			expect(result.isError).toBe(true);
+			expect(mock.text(result as never)).toMatch(refused);
+		}
+		expect(lines(ghLog)).toEqual([]);
+		// Environment tokens are unset for the question, or `gh` answers yes for any host.
+		expect(logins()).toEqual([checked("stranger.invalid"), checked("x.ghe.example")]);
+	});
+
+	it.each(ways)("are not asked about with a stored login, named by %s", async (_name, call) => {
+		process.env.FAKE_GH_LOGINS = "ghe.example";
+		const result = await call("ghe.example");
+		expect(result.isError, mock.text(result as never)).toBe(false);
+		expect(logins()).toEqual([checked("ghe.example")]);
+		expect(lines(ghLog)).toHaveLength(1);
+	});
+
+	it.each(ways)("asks nothing for github.com and GH_HOST, named by %s", async (_name, call) => {
+		process.env.FAKE_GH_LOGINS = "";
+		process.env.GH_HOST = "GHE.example";
+		for (const host of ["github.com", "ghe.example"]) expect((await call(host)).isError).toBe(false);
+		expect(logins()).toEqual([]);
+		expect(lines(ghLog)).toHaveLength(2);
+	});
+
+	it("asks nothing where gh picks the host", async () => {
+		process.env.FAKE_GH_LOGINS = "";
+		for (const params of [{ number: 1 }, { number: 1, repo: "o/r" }]) {
+			expect((await mock.call("gh_issue_view", params, root)).isError).toBe(false);
+		}
+		expect(logins()).toEqual([]);
+	});
+
+	it("does not fall back to the mirror of a host without a login", async () => {
+		process.env.FAKE_GH_LOGINS = "";
+		const dir = checkout({ origin: "https://stranger.invalid/o/private", mirror: "https://github.com/o/mirror" });
+		expect((await api(dir, "repos/o/private")).text).toMatch(refused);
+		expect((await typed(dir, "o/private")).text).toMatch(refused);
+		expect(lines(ghLog)).toEqual([]);
+	});
+
+	it("keeps no output of the question, which prints the token", async () => {
+		process.env.FAKE_GH_LOGINS = "ghe.example";
+		const r = await loginCheck("ghe.example", { cwd: root, ghBin: join(FIXTURES, "fake-gh.mjs") });
+		expect(r).toMatchObject({ exitCode: 0, stdout: "", stderr: "" });
+		expect(r.stdoutDropped).toBeGreaterThan(0);
+	});
+
+	it("never shows the token, whatever becomes of the call", async () => {
+		process.env.FAKE_GH_LOGINS = "ghe.example";
+		const results: unknown[] = [];
+		for (const mode of ["ok", "notfound", "rate", "forbidden", "silent"]) {
+			process.env.FAKE_GH_MODE = mode;
+			results.push((await api(checkout({ origin: "https://ghe.example/o/r" }))).result);
+			results.push((await typed(root, "ghe.example/o/r")).result);
+		}
+		expect(JSON.stringify(results)).not.toContain("stored-login-");
+		expect([...lines(ghLog), ...logins()].join("\n")).not.toContain("stored-login-");
+	});
+
+	it("keeps a failure whose rate_limit question is refused", async () => {
+		process.env.FAKE_GH_LOGINS = "once";
+		process.env.FAKE_GH_MODE = "rate";
+		const { text } = await api(checkout({ origin: "https://ghe.example/o/r" }));
+		expect(text).toMatch(
+			/^gh api: rate limited\n.*\nrate limit: reset unknown \(gh api rate_limit failed\); do not retry$/,
+		);
+		expect(lines(ghLog)).toEqual([sentTo("ghe.example")]);
+	});
+
+	it("says what is wrong when the question itself cannot be asked", async () => {
+		const host = createToolHost();
+		registerGhTools(host.pi, { ghBin: join(root, "no-such-gh") });
+		const result = await host.call("gh_api", { path: "user", host: "ghe.example" }, root);
+		expect(host.text(result)).toBe("gh api: gh not installed");
 	});
 });
 

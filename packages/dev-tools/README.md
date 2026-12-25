@@ -196,7 +196,9 @@ agents; see the [preset README](../preset/README.md#github-reads-for-read-only-a
 Every tool takes `cwd`, `timeout_s` (default 60, max 300) and, except `gh_api`, `repo` (`OWNER/REPO` or
 `HOST/OWNER/REPO`, default: the repo of `cwd`).
 
-Where a request goes:
+Where a request goes: a host named in the call (by you or by a checkout's remote) must be `github.com`, the host
+in `GH_HOST`, or one `gh` has a stored login for. Any other is refused before a request, so neither a path nor a
+repository name reaches it (`gh auth login --hostname <host>` adds a login). Which host that is:
 
 - A host the caller names, `gh_api {host}` or `repo: "HOST/OWNER/REPO"`, is used as it is, checkout or not
 - `repo: "OWNER/REPO"` goes to the host of `cwd`'s remotes, passed to `gh` as `--repo=HOST/OWNER/REPO`, also
@@ -226,8 +228,7 @@ Tokens:
   `--repo=HOST/...`, sends `GH_ENTERPRISE_TOKEN`/`GITHUB_ENTERPRISE_TOKEN` to any such host and
   `GH_TOKEN`/`GITHUB_TOKEN` to any `*.ghe.com`. So all four are unset unless that host is `github.com` or the one
   `GH_HOST` names, whoever named it; to use an environment token on another host, set
-  `GH_HOST`. Logins stored by `gh` still go to their own host only. A host without a login or token is asked
-  without one, so it sees the path
+  `GH_HOST`. Logins stored by `gh` still go to their own host only
 
 The `rate_limit` question after a 403/429 goes to the host the failed call named. A typed call that named none
 asks `gh`'s default host (`repo` outside a checkout, `GH_HOST`) with the environment as that call had it, or the
@@ -239,7 +240,9 @@ No mutation path, by construction:
 - No tool accepts a subcommand or raw argv. Each builds argv from a fixed read subcommand, and the single
   `gh()` runner re-checks the final argv against an allowlist (`issue|pr view|list`, `pr diff|checks`,
   `run view`, `api --hostname <host> --method GET -- <path>` with a plain host name, and `api --method GET -- rate_limit`
-  for the default host) and a flag allowlist, with at most one `--repo=[HOST/]OWNER/REPO`, before spawning. `pr merge`,
+  for the default host) and a flag allowlist, with at most one `--repo=[HOST/]OWNER/REPO`, before spawning. The one
+  other call is `auth token --hostname <host>`, the offline login check: the environment tokens are unset for it,
+  and since it prints the token none of its output is kept, only the exit code. `pr merge`,
   `issue close`, `run rerun`, `--web`, `-f`/`--input` and every other command or flag are refused without running `gh`
 - `gh_api` accepts `method` only to refuse it: anything but `GET` (POST, PATCH, PUT, DELETE) is an error.
   The path is validated: no host or scheme, no `..` or `//`, no leading `-`, no placeholders, no `graphql`

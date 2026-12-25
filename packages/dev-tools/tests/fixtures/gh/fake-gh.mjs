@@ -1,14 +1,39 @@
 #!/usr/bin/env node
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 
+/** What the fake prints as a stored token, in two halves so that no scanner reads one here. */
+const SYNTHETIC_LOGIN = "stored-login-" + "0123456789abcdef";
 const args = process.argv.slice(2);
 const { FAKE_GH_MODE: mode = "ok", FAKE_GH_LOG: log, FAKE_GH_RL: rate, GH_DEBUG: debug, GH_TOKEN: token } = process.env;
+// Set or unset only, never the value.
+const tokens = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
+const state = tokens.map((key) => `${key}=${process.env[key] === undefined ? "unset" : "set"}`).join(" ");
+
+/**
+ * `gh auth token --hostname <host>`: prints the token. `FAKE_GH_LOGINS` lists the hosts with a stored login, all
+ * of them when unset; `once` answers yes a single time. As in `gh`, an environment token answers for any host.
+ */
+function authToken(host) {
+	const { FAKE_GH_LOGINS: logins } = process.env;
+	const asked = log && existsSync(`${log}.auth`);
+	if (log) appendFileSync(`${log}.auth`, `${args.join(" ")} ${state}\n`);
+	const stored = logins === undefined || (logins === "once" ? !asked : logins.split(",").includes(host));
+	if (stored || tokens.some((key) => process.env[key] !== undefined)) {
+		console.log(SYNTHETIC_LOGIN);
+		console.error(SYNTHETIC_LOGIN);
+	} else {
+		console.error(`no oauth token found for ${host}`);
+		process.exitCode = 1;
+	}
+}
+
+if (args[0] === "auth") {
+	authToken(args[3]);
+	process.exit();
+}
 if (log) {
 	appendFileSync(log, `${args.join(" ")}\n`);
-	// Set or unset only, never the value.
-	const tokens = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
-	const state = tokens.map((key) => `${key}=${process.env[key] === undefined ? "unset" : "set"}`);
-	appendFileSync(`${log}.env`, `${state.join(" ")}\n`);
+	appendFileSync(`${log}.env`, `${state}\n`);
 }
 
 const auth = "To get started with GitHub CLI, please run: gh auth login";

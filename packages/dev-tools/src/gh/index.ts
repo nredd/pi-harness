@@ -135,7 +135,8 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 			args = [...args, `--repo=${target.repo}`];
 			host = target.host;
 		}
-		const r = await runGh(args, opts);
+		const r = await runGh(args, opts).catch((e: Error) => e);
+		if (r instanceof Error) return failed(`${spec.what}: ${r.message}`);
 		const failure = ghFailure(r, spec.what, { accepts: spec.accepts, bin: options.ghBin, cwd: opts.cwd });
 		if (failure) {
 			const note =

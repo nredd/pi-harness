@@ -4,7 +4,8 @@
  * There is no mutation path by construction: tools never pass a caller-built subcommand. Each tool
  * builds argv from a fixed read subcommand, and `gh()` re-checks the final argv against an
  * allowlist (read subcommands, an allowlisted flag set, or a validated GET `api` path and host) before it
- * spawns. Anything else is refused without running `gh`. It also keeps environment tokens from other hosts.
+ * spawns. Anything else is refused without running `gh`. A host it names must be `github.com`, `GH_HOST` or one
+ * with a stored login, and environment tokens stay with the first two.
  */
 
 import { existsSync } from "node:fs";
@@ -155,26 +156,62 @@ export interface GhRunOptions extends HostOptions {
 
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
 
-/**
- * A host named in the argv (`--hostname`, `--repo=HOST/...`) gets `GH_ENTERPRISE_TOKEN`, and on `*.ghe.com`
- * `GH_TOKEN`, from `gh`, whoever it is, and a checkout can pick it. So environment tokens reach only
- * `github.com` and the host `GH_HOST` names; `gh`'s own stored logins stay with their hosts.
- */
-function ghEnv(args: readonly string[]): Readonly<Record<string, string | undefined>> {
-	const host = argvHost(args);
-	if (host === undefined || host === "github.com" || host === process.env.GH_HOST?.toLowerCase()) return GH_ENV;
-	return { ...GH_ENV, ...Object.fromEntries(TOKEN_ENV.map((key) => [key, undefined])) };
+/** Every environment token unset. */
+const NO_TOKENS = Object.fromEntries(TOKEN_ENV.map((key) => [key, undefined]));
+
+/** `github.com` and the host `GH_HOST` names: environment tokens may go there, and no login is asked for. */
+function isOwnHost(host: string): boolean {
+	return host === "github.com" || host === process.env.GH_HOST?.toLowerCase();
 }
 
-/** Run `gh` with an allowlisted argv, or refuse without spawning. */
+/**
+ * A host named in the argv (`--hostname`, `--repo=HOST/...`) gets `GH_ENTERPRISE_TOKEN`, and on `*.ghe.com`
+ * `GH_TOKEN`, from `gh`, whoever it is, and a checkout can pick it. So environment tokens reach only the own
+ * hosts; `gh`'s own stored logins stay with their hosts.
+ */
+function ghEnv(host: string | undefined): Readonly<Record<string, string | undefined>> {
+	return host === undefined || isOwnHost(host) ? GH_ENV : { ...GH_ENV, ...NO_TOKENS };
+}
+
+const NO_LOGIN =
+	"refused: `gh` has no stored login for that host, so nothing is sent there. Run `gh auth login`, or name the host in `GH_HOST`";
+
+/**
+ * Ask `gh`, offline, whether it has a stored login for `host`. Not on the read allowlist: this fixed argv is the
+ * only `auth` call. It prints the token, so none of its output is kept (`maxBytes: 0`) and only the exit code
+ * counts. Environment tokens are unset, or it says yes for any host.
+ */
+export function loginCheck(host: string, opts: GhRunOptions): Promise<RunResult> {
+	return run({
+		cmd: opts.ghBin ?? "gh",
+		args: ["auth", "token", "--hostname", host],
+		cwd: opts.cwd,
+		env: { ...GH_ENV, ...NO_TOKENS },
+		timeoutMs: opts.timeoutMs,
+		signal: opts.signal,
+		maxBytes: 0,
+	});
+}
+
+/**
+ * Run `gh` with an allowlisted argv, or refuse without spawning. An argv that names a host runs only for an own
+ * host or one with a stored login, and throws `refused: ...` for any other. When `gh` cannot even be asked, that
+ * result is returned.
+ */
 export async function gh(args: readonly string[], opts: GhRunOptions): Promise<RunResult> {
 	const refusal = assertReadOnlyArgv(args);
 	if (refusal) throw new Error(`refused: ${refusal}`);
+	const host = argvHost(args);
+	if (host !== undefined && !isOwnHost(host)) {
+		const login = await loginCheck(host, opts);
+		if (abnormalExit(login, "gh auth token")) return login;
+		if (login.exitCode !== 0) throw new Error(NO_LOGIN);
+	}
 	return run({
 		cmd: opts.ghBin ?? "gh",
 		args,
 		cwd: opts.cwd,
-		env: ghEnv(args),
+		env: ghEnv(host),
 		timeoutMs: opts.timeoutMs,
 		signal: opts.signal,
 		maxBytes: opts.maxBytes ?? DEFAULT_MAX_BYTES,
@@ -342,20 +379,22 @@ export function formatRateLimit(body: string, now: number = Date.now()): string 
 	return `rate limit: ${parts.join("; ")}; wait for the reset, do not retry`;
 }
 
-function readRateLimit(opts: GhRunOptions, host: string | undefined): Promise<RunResult> {
-	return gh(apiArgs("rate_limit", host), { ...opts, timeoutMs: 15_000, maxBytes: 64 * 1024 });
+/** The `rate_limit` answer, undefined when refused: a hint never turns a failure into a refusal. */
+function readRateLimit(opts: GhRunOptions, host: string | undefined): Promise<RunResult | undefined> {
+	const args = apiArgs("rate_limit", host);
+	return gh(args, { ...opts, timeoutMs: 15_000, maxBytes: 64 * 1024 }).catch(() => undefined);
 }
 
 /** Ask `host`'s `rate_limit` (not counted against the limit) once for the reset; never retries the call. */
 export async function rateLimitNote(opts: GhRunOptions, host?: string): Promise<string> {
 	const r = await readRateLimit(opts, host);
-	if (r.exitCode !== 0) return "rate limit: reset unknown (gh api rate_limit failed); do not retry";
+	if (r?.exitCode !== 0) return "rate limit: reset unknown (gh api rate_limit failed); do not retry";
 	return formatRateLimit(r.stdout) ?? "rate limit: reset unknown; do not retry";
 }
 
 /** Like `rateLimitNote`, for a 403 that may be a permission error: a note only when a resource is at 0. */
 export async function exhaustedRateLimitNote(opts: GhRunOptions, host?: string): Promise<string | undefined> {
 	const r = await readRateLimit(opts, host);
-	if (r.exitCode !== 0 || !rateLines(r.stdout)?.some((line) => line.remaining === 0)) return undefined;
+	if (r?.exitCode !== 0 || !rateLines(r.stdout)?.some((line) => line.remaining === 0)) return undefined;
 	return formatRateLimit(r.stdout);
 }
