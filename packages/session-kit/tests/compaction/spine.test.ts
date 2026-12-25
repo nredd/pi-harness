@@ -1,4 +1,4 @@
-import type { CompactionResult, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { CompactionResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { describe, expect, it } from "vitest";
 import {
@@ -6,12 +6,14 @@ import {
 	enrichCompactionResult,
 	formatOrchestrationSpine,
 	hasOrchestrationState,
+	MAX_SPINE_CHARS,
 } from "../../src/compaction/spine.ts";
 import { defaultConfig } from "../../src/config.ts";
 import { PLAN_MODE_STATE_SNAPSHOT_EVENT, STEPS_QUERY_EVENT, TASKS_QUERY_EVENT } from "../../src/contracts.ts";
 import { register as registerGoal } from "../../src/goal/index.ts";
 import { coordination } from "../../src/shared.ts";
 import { register as registerWatchdog } from "../../src/watchdog/index.ts";
+import { startAssignment, stop, type WatchdogState, type WatchdogStatus } from "../../src/watchdog/state.ts";
 
 function fakeCtx(sessionId = "s1"): ExtensionContext {
 	return {
@@ -227,5 +229,60 @@ describe("Orchestration Spine", () => {
 		for (const h of liveRec.handlers.get("session_start") ?? []) await h({}, liveCtx);
 		expect(coordination(liveRec.pi).getGoal).toBeTypeOf("function");
 		expect(coordination(liveRec.pi).getWatchdog).toBeTypeOf("function");
+	});
+
+	describe("the line that sends the root back to the orchestrator skill", () => {
+		const path = "/synthetic/skills/orchestrator/SKILL.md";
+		const line = `You are the orchestrator and a compaction summarized your instructions away, so read \`${path}\` before you go on.`;
+		const assigned = (status: WatchdogStatus, skill = true) => {
+			const { pi } = createRecordingPi(
+				skill ? { commands: [{ name: "skill:orchestrator", source: "skill", sourceInfo: { path } as never }] } : {},
+			);
+			let state: WatchdogState = { ...startAssignment("a-1"), status };
+			coordination(pi).getWatchdog = () => state;
+			return { pi, stopAssignment: () => (state = stop(state)) };
+		};
+		const compact = (pi: ExtensionAPI, summary = "Summary body") =>
+			enrichCompactionResult(
+				{ summary, firstKeptEntryId: "e1", tokensBefore: 1000 },
+				collectOrchestrationSpine(pi, fakeCtx()),
+			).summary;
+		const count = (text: string) => text.split(line).length - 1;
+
+		it.each<WatchdogStatus>(["active", "suspended"])("is there once while the assignment is %s", (status) => {
+			expect(count(compact(assigned(status).pi))).toBe(1);
+		});
+
+		it("is left out for a stopped assignment, without the skill and outside a compaction", () => {
+			expect(compact(assigned("stopped").pi)).not.toContain(path);
+			expect(compact(assigned("active", false).pi)).not.toContain("You are the orchestrator");
+			// `/handoff` renders the same block for a session that has no assignment.
+			const { pi } = assigned("active");
+			expect(formatOrchestrationSpine(collectOrchestrationSpine(pi, fakeCtx()))).not.toContain(path);
+		});
+
+		it("survives the cut behind a long goal", () => {
+			const { pi } = assigned("active");
+			coordination(pi).getGoal = () => ({
+				objective: "Ship it. ".repeat(MAX_SPINE_CHARS),
+				status: "active",
+				turns: 1,
+				maxTurns: 5,
+				tokens: 0,
+			});
+			const summary = compact(pi);
+			expect(summary).toContain("...[truncated]");
+			expect(count(summary)).toBe(1);
+		});
+
+		it("stays single over a second compaction, and goes once the assignment is stopped", () => {
+			const { pi, stopAssignment } = assigned("active");
+			const second = compact(pi, compact(pi));
+			expect(count(second)).toBe(1);
+			stopAssignment();
+			const third = compact(pi, second);
+			expect(third).toContain("Orchestrator: [stopped]");
+			expect(third).not.toContain(path);
+		});
 	});
 });

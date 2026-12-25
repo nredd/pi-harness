@@ -89,7 +89,7 @@ export function ensureProvenance(brief: string, provenance: HandoffProvenance): 
 
 /** Draft a handoff brief using the Orchestration Spine + model synthesis, falling back offline. */
 export async function draftHandoffBrief(
-	pi: Pick<ExtensionAPI, "events" | "getSessionName"> & Partial<Pick<ExtensionAPI, "appendUsage">>,
+	pi: Pick<ExtensionAPI, "events" | "getCommands" | "getSessionName"> & Partial<Pick<ExtensionAPI, "appendUsage">>,
 	ctx: ExtensionContext,
 	focus: string,
 ): Promise<{ brief: string; provenance: HandoffProvenance; spine: OrchestrationSpine; synthesized: boolean }> {

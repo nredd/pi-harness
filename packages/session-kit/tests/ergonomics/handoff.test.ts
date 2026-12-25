@@ -371,7 +371,7 @@ describe("/handoff", () => {
 		expect(fallbackHost.rec.usages).toEqual([{ kind: "handoff", provider: "test", model: "m1", usage }]);
 
 		const drafted = await draftHandoffBrief(
-			{ events: fallbackHost.pi.events, getSessionName: () => "S" },
+			{ events: fallbackHost.pi.events, getCommands: () => [], getSessionName: () => "S" },
 			fallbackHost.ctx,
 			"",
 		);
