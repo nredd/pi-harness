@@ -12,6 +12,9 @@ import { git } from "@nredd/pi-test-lib/git";
 import { isolatedHomeEnv } from "@nredd/pi-test-lib/isolated-home";
 import { decodeStockRpcLine } from "@nredd/pi-test-lib/stock-rpc";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { FINALIZE_PLAN_PROMPT } from "../../packages/plan-mode/src/finalization-request.ts";
+import { formatHistoryImplementationPrompt } from "../../packages/plan-mode/src/fresh-implementation.ts";
+import { formatImplementationHandoff } from "../../packages/plan-mode/src/message-transform.ts";
 import { LIMIT_SHARE } from "../../packages/session-kit/src/compaction/limit.ts";
 import { BLOCKED_RECHECK_MS, WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 import { type Answer, type Message, type ModelRequest, WIRES, type WireName } from "./context-wires.ts";
@@ -42,6 +45,8 @@ export interface Run {
 	nested: boolean;
 	/** Whether the root was in Plan mode while its workers reported. */
 	blocked: boolean;
+	/** Whether the root went through `planCycle`. */
+	planned: boolean;
 	/** Whether the run planted `STANDING`, which every compaction has to send again. */
 	standing: boolean;
 	/** Context tokens above which the root must compact by itself, when the scenario sets a trigger. */
@@ -63,6 +68,10 @@ export interface Run {
 /** The parts of an RPC output line that the driver reads. */
 interface RpcFrame {
 	type?: string;
+	id?: string;
+	method?: string;
+	title?: string;
+	options?: string[];
 	success?: boolean;
 	entry?: {
 		type?: string;
@@ -90,6 +99,8 @@ export interface SimulationOptions {
 	 * has found it there, and wait for the slower re-check to nudge it.
 	 */
 	blocked?: boolean;
+	/** Take the root through Plan mode after its idle turns, while the workers wait. See `planCycle`. */
+	planned?: boolean;
 	/** Give the root a `/goal` before its idle turns, which it completes at once. */
 	goal?: boolean;
 	/** Compact the root, as `/compact` does, after its idle turns and while the workers still wait. */
@@ -222,6 +233,8 @@ export function decide(
 		}
 		if (latest.includes(mark("GOAL")) && !latest.includes("Goal marked"))
 			return { actor, calls: [{ name: "goal_update", input: { status: "complete", evidence: "synthetic" } }] };
+		const planning = planReply(latest, read);
+		if (planning) return { actor, ...planning };
 		const tick = /\[\[TICK_(\d+)\]\]/.exec(latest)?.[1];
 		if (tick) return { actor, calls: [read(`tick-${tick}.txt`)] };
 		const nudge = latest.indexOf(NUDGE);
@@ -250,6 +263,30 @@ export function decide(
 	if (!all.includes(mark(`PAYLOAD_${worker}`))) return { actor, calls: [read(`payload-${worker}.txt`)] };
 	if (nested && !all.includes(mark(`DONE_${worker}`))) return { actor, text: "Waiting." };
 	return { actor, text: report(Number(worker)), hold: "release" };
+}
+
+/** The plan the root submits, the second time after the first was not approved. */
+export const planText = (revision: number): string => `${mark(`PROPOSAL_${revision}`)} synthetic plan`;
+
+/**
+ * The root's replies in Plan mode and to what comes out of it: it looks around before it plans, asks before it submits
+ * a second plan, and reads a file to carry an approved one out. What was just asked decides, latest first.
+ */
+function planReply(latest: string, read: (path: string) => { name: string; input: Record<string, unknown> }) {
+	const complete = (revision: number) => ({
+		calls: [{ name: "plan_mode_complete", input: { plan: planText(revision) } }],
+	});
+	// The prompt that carries an approved plan out holds the plan, so it's told from the one that asks for it.
+	if (latest.includes(mark("BUILT"))) return { text: "Implemented.", hold: "fleet" as const };
+	// Both hand-offs: the one that carries the plan, and the one that points at it in the history.
+	const handoffs = [formatImplementationHandoff(""), formatHistoryImplementationPrompt()];
+	if (handoffs.some((handoff) => latest.includes(handoff))) return { calls: [read("build.txt")] };
+	// `/plan finalize`, which lifts the decline gate, asks for the second plan.
+	if (latest.includes(FINALIZE_PLAN_PROMPT)) return complete(2);
+	if (latest.includes(mark("SURVEY"))) return complete(1);
+	if (latest.includes(mark("PLAN"))) return { calls: [read("survey.txt")] };
+	if (/\[\[(REVISE|FOLLOW|AGAIN|AFTER)\]\]/.test(latest)) return { text: "Noted.", hold: "fleet" as const };
+	return undefined;
 }
 
 /** A call that starts an agent in the background. */
@@ -288,6 +325,7 @@ export async function simulate(
 		timezone = "UTC",
 		quiet = false,
 		blocked = false,
+		planned = false,
 		goal = false,
 		compact = false,
 		payload = [],
@@ -343,6 +381,8 @@ export async function simulate(
 		for (let n = 0; n < TICKS; n++)
 			writeFileSync(join(cwd, `tick-${n}.txt`), `${mark(`NOTE_${n}`)} synthetic progress\n${filler(payload[n])}`);
 
+		writeFileSync(join(cwd, "survey.txt"), `${mark("SURVEY")} synthetic finding\n`);
+		writeFileSync(join(cwd, "build.txt"), `${mark("BUILT")} synthetic result\n`);
 		if (standing) {
 			mkdirSync(join(cwd, ".pi", "rules"), { recursive: true });
 			writeFileSync(join(cwd, ".pi", "rules", "ticks.md"), `---\npaths: ["tick-*.txt"]\n---\n${STANDING.rule}\n`);
@@ -353,6 +393,7 @@ export async function simulate(
 			wire: wireName,
 			nested,
 			blocked,
+			planned,
 			standing,
 			trigger,
 			requests: [],
@@ -517,8 +558,16 @@ export async function simulate(
 		pi.stderr.setEncoding("utf8").on("data", (text: string) => {
 			stderr += text;
 		});
+		/** What the user picks each time a plan is ready. */
+		const choices = ["Stay in Plan mode", "Implement here"];
 		const record = (line: string) => {
-			const { type, success, entry, result }: RpcFrame = decodeStockRpcLine(line);
+			const frame: RpcFrame = decodeStockRpcLine(line);
+			const { type, success, entry, result } = frame;
+			// Plan mode asks what to do with a plan, and holds the run's end until it's told.
+			if (type === "extension_ui_request" && frame.method === "select") {
+				const value = frame.title === "Proposed plan ready" ? choices.shift() : frame.options?.[0];
+				pi.stdin.write(`${JSON.stringify({ type: "extension_ui_response", id: frame.id, value })}\n`);
+			}
 			if (type === "compaction_end" && !result?.summary) throw new Error(`Compaction failed: ${line}`);
 			// Pi reports its own compaction with `compaction_end`, and one an extension returns from `turn_end` only
 			// as its entry.
@@ -568,6 +617,21 @@ export async function simulate(
 			pi.stdin.write(`${JSON.stringify({ type: "prompt", message: `/plan ${command}` })}\n`);
 			await until(`/plan ${command}`, () => changes() > before);
 		};
+		/**
+		 * Plan, don't approve, ask for another look, approve that plan and have it implemented, follow up, then enter
+		 * Plan mode once more and leave it again.
+		 */
+		const planCycle = async () => {
+			await plan("start");
+			await prompt(mark("PLAN"), mark("PLAN"));
+			await prompt(mark("REVISE"), mark("REVISE"));
+			await prompt("/plan finalize", mark("BUILT"));
+			await prompt(mark("FOLLOW"), mark("FOLLOW"));
+			await plan("start");
+			await prompt(mark("AGAIN"), mark("AGAIN"));
+			await plan("exit");
+			await prompt(mark("AFTER"), mark("AFTER"));
+		};
 		const idle = async () => {
 			if (quiet) await sleep(QUIET_MS);
 			if (failure) throw failure;
@@ -595,6 +659,7 @@ export async function simulate(
 				);
 		}
 		await idle();
+		if (planned) await planCycle();
 		if (blocked) await plan("start");
 		// One at a time, so the notices keep their order. The harness batches them into one wake.
 		for (let n = 0; n < workers; n++) {

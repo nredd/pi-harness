@@ -2,6 +2,10 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { convertToLlm, stripFrontmatter } from "@earendil-works/pi-coding-agent";
+import { createDeclineContractMessage } from "../../packages/plan-mode/src/decline-contract.ts";
+import { FINALIZE_PLAN_PROMPT } from "../../packages/plan-mode/src/finalization-request.ts";
+import { formatHistoryImplementationPrompt } from "../../packages/plan-mode/src/fresh-implementation.ts";
+import { formatImplementationHandoff, PLAN_CLEARED_MESSAGE } from "../../packages/plan-mode/src/message-transform.ts";
 import { modeContractContent } from "../../packages/plan-mode/src/mode-contract.ts";
 import { kickoffPrompt, newGoal } from "../../packages/session-kit/src/goal/state.ts";
 import { nudgeText } from "../../packages/session-kit/src/watchdog/index.ts";
@@ -9,7 +13,7 @@ import { BACKGROUND_WAKE_HEADER, formatBackgroundWake } from "../../packages/sub
 import { RESULT_FRAMING } from "../../packages/subagents/src/notification-result.ts";
 import type { AgentRecord } from "../../packages/subagents/src/types.ts";
 import { type Message, type ModelRequest, sent, WIRES } from "./context-wires.ts";
-import { mark, NUDGE, type Run, SCOPE_ARGS, STANDING, SUMMARIES, TICKS, textOf } from "./orchestrator-sim.ts";
+import { mark, NUDGE, planText, type Run, SCOPE_ARGS, STANDING, SUMMARIES, TICKS, textOf } from "./orchestrator-sim.ts";
 
 /** A way to waste context that needs no baseline to detect. See `violations`. */
 export type Rule = "prefix" | "once" | "growth" | "wakes" | "isolation" | "compaction" | "trigger";
@@ -143,7 +147,17 @@ function idleTurns(run: Run): number[] {
 	return edges.slice(1).map((end, n) => history.slice(edges[n], end).reduce((sum, m) => sum + Buffer.byteLength(m), 0));
 }
 
-const isPrompt = (m: Message): boolean => /\[\[(?:SCOPE|TICK_\d+|GOAL)\]\]/.test(textOf(m));
+/** What the root is asked in Plan mode and after it, and the prompts Plan mode sends for the user. */
+const PLANNING = ["PLAN", "REVISE", "FOLLOW", "AGAIN", "AFTER"];
+const SENT_FOR_USER = [
+	FINALIZE_PLAN_PROMPT,
+	formatImplementationHandoff(planText(2)),
+	formatHistoryImplementationPrompt(),
+];
+const isPrompt = (m: Message): boolean =>
+	/\[\[(?:SCOPE|TICK_\d+|GOAL)\]\]/.test(textOf(m)) ||
+	PLANNING.some((name) => textOf(m) === mark(name)) ||
+	SENT_FOR_USER.includes(textOf(m));
 /** A completion message carries one report for each notice in it. */
 const isCompletion = (m: Message): boolean => {
 	const notices = textOf(m).split(COMPLETION).length - 1;
@@ -156,6 +170,7 @@ const isNudge = (m: Message): boolean => textOf(m).includes(NUDGE);
  */
 function asTyped(text: string): boolean {
 	if (/^\[\[TICK_\d+\]\]$/.test(text)) return true;
+	if (PLANNING.some((name) => text === mark(name)) || SENT_FOR_USER.includes(text)) return true;
 	// `/goal` puts its own words around the objective.
 	if (text === kickoffPrompt(newGoal(mark("GOAL")), false)) return true;
 	const skill = /^<skill name="orchestrator" location="([^"]+\/orchestrator\/SKILL\.md)">\n/.exec(text)?.[1];
@@ -261,8 +276,12 @@ function altered(run: Run): string[] {
 	return found;
 }
 /** What Plan mode tells the model when it's entered or left, exactly. */
-const contractOf = (m: Message): string | undefined =>
-	(["plan", "plan-auto", "normal"] as const).find((mode) => textOf(m) === modeContractContent(mode));
+const contractOf = (m: Message): string | undefined => {
+	const text = textOf(m);
+	if (text === createDeclineContractMessage(1).content) return "declined";
+	if (text === PLAN_CLEARED_MESSAGE.content) return "cleared";
+	return (["plan", "plan-auto", "normal"] as const).find((mode) => text === modeContractContent(mode));
+};
 const usersIn = (messages: Message[]): Message[] => messages.filter(({ role }) => role === "user");
 
 /** Every planted marker anywhere in these requests. */
@@ -382,12 +401,14 @@ const wakesOf = (run: Run, actor: string): Message[] =>
  * - `once`: planted content and the skills list appear at most once per request, no other lone `<name>` line
  *   appears twice in the system prompt, and the root ends up with all of its planted content. Only a nested
  *   agent may have the two sections it inherits from an `append` caller twice. A worker that loses the report
- *   of its own agent fails it too.
+ *   of its own agent fails it too. An approved plan may be there three times, in the call that submitted it, that
+ *   call's result and the hand-off, and a root that planned keeps all of it, also after the plan is cleared.
  * - `growth`: every idle turn adds the same number of bytes. Not checked with `STANDING`, which one turn reads
  *   first.
  * - `wakes`: a prompt, a completion or a watchdog nudge explains each message put in front of the root,
  *   apart from what Plan mode says of itself, with at most one nudge after each prompt and completion. Plan mode says
- *   each thing once: that it's entered, then that it's left, and nothing in a run that never enters it. A worker
+ *   each thing once: that it's entered, that a plan was declined and that it's left, in the order the run does them,
+ *   and nothing in a run that never enters it. A worker
  *   gets its brief, and nothing else but the one report of an agent it started. None of these messages holds more
  *   than it should: a prompt is what was typed, after the skill's file for `/orchestrator`, a brief
  *   what the `Agent` call says, and a notice and a nudge have their known text. Every request after an actor's
@@ -475,9 +496,11 @@ export function violations(run: Run, other?: Run): Partial<Record<Rule, string[]
 				...sections.matchAll(/^<(?!available_skills>)[a-z][a-z0-9_-]*>$/gm),
 			])
 				counts.set(marker, (counts.get(marker) ?? 0) + 1);
+			// An approved plan is in the call that submitted it, that call's result and the hand-off.
+			const allowed = (marker: string) =>
+				marker.startsWith("[[PROPOSAL_") ? 3 : actor.startsWith("nested-") && INHERITED.includes(marker) ? 2 : 1;
 			for (const [marker, count] of counts)
-				if (count > (actor.startsWith("nested-") && INHERITED.includes(marker) ? 2 : 1))
-					add("once", `${actor} request ${n} has ${marker} x${count}`);
+				if (count > allowed(marker)) add("once", `${actor} request ${n} has ${marker} x${count}`);
 		}
 	}
 	// A report that reached its caller twice is caught above, one that never did here.
@@ -498,6 +521,8 @@ export function violations(run: Run, other?: Run): Partial<Record<Rule, string[]
 		...["SCOPE", "RULES", "MEMORY"].map(mark),
 		...each(TICKS, "TICK", "NOTE"),
 		...each(run.workers, "BRIEF", "REPORT"),
+		// What was planned stays.
+		...(run.planned ? [...PLANNING, "SURVEY", "PROPOSAL_1", "PROPOSAL_2", "BUILT"].map(mark) : []),
 	])
 		if (!final.includes(marker)) add("once", `root lost ${marker}`);
 	const turns = idleTurns(run);
@@ -515,10 +540,19 @@ export function violations(run: Run, other?: Run): Partial<Record<Rule, string[]
 			}),
 	];
 	for (const wake of unexplained) add("wakes", `unexplained: ${textOf(wake).slice(0, 200)}`);
-	const announced = run.blocked ? ["plan", "normal"] : [];
+	const announced = run.planned
+		? ["plan", "declined", "normal", "plan", "normal"]
+		: run.blocked
+			? ["plan", "normal"]
+			: [];
 	for (const [n, { messages }] of sentBy(run, "root").entries()) {
 		const said = usersIn(messages).flatMap((m) => contractOf(m) ?? []);
-		if (said.some((mode, i) => mode !== announced[i]))
+		// Only a run that planned can supersede a plan it guaranteed, and only once.
+		const cleared = said.filter((mode) => mode === "cleared").length;
+		if (
+			cleared > (run.planned ? 1 : 0) ||
+			said.filter((mode) => mode !== "cleared").some((mode, i) => mode !== announced[i])
+		)
 			add("wakes", `root request ${n} has Plan mode say ${said.join(", ")}`);
 	}
 	for (const message of altered(run)) add("wakes", message);

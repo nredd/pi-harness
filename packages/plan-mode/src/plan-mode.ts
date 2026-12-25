@@ -38,7 +38,7 @@ import {
 	renderPlanModeCompletion,
 	renderPlanModeCompletionCall,
 } from "./completion-tool.ts";
-import { createDeclineContractMessage, DECLINE_GATE_ERROR } from "./decline-contract.ts";
+import { createDeclineContractMessage, DECLINE_GATE_ERROR, declineSaid } from "./decline-contract.ts";
 import { isStaleExtensionContextError } from "./extension-runtime.ts";
 import {
 	createFinalizationRequestCoordinator,
@@ -49,7 +49,6 @@ import {
 import {
 	formatAutoImplementationHandoff,
 	formatHistoryImplementationPrompt,
-	formatImplementationHandoff,
 	formatTransferredPlanPrompt,
 	startFreshImplementationFromState,
 } from "./fresh-implementation.ts";
@@ -59,10 +58,12 @@ import {
 	implementationRetentionPreview,
 } from "./implementation-retention.ts";
 import {
+	formatImplementationHandoff,
 	invalidPlanMessage,
 	latestAssistantStopReason,
 	latestAssistantText,
 	messageTextContent,
+	PLAN_CLEARED_MESSAGE,
 	parseProposedPlan,
 } from "./message-transform.ts";
 import {
@@ -105,6 +106,7 @@ import {
 } from "./question-tool.ts";
 import { assertPlanModeHelperToolsAvailable, planModeHelperToolsAvailable } from "./required-tools.ts";
 import { preflightSavedPlanImplementation, savedPlanBlocksNewWorkflow } from "./saved-plan-preflight.ts";
+import { newSentContext, replaySentContext, SENT_CONTEXT_ENTRY_TYPE, sentContext } from "./sent-context.ts";
 import {
 	awaitPlanModeSettingsWrites,
 	configuredImplementationPlanRetention,
@@ -1134,22 +1136,26 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 
 	pi.on("context_with_system", async (event, ctx) => {
 		resolvePendingWorkflowToolPolicy(ctx);
-		const result = implementationRetention.transformContext(event.messages, state);
-		const guardedMessages = guardTrailingAutoTransition(result.messages);
-		if (result.clearActiveImplementationId) clearActiveImplementation(ctx);
+		// What earlier requests held goes back first, so nothing is added twice.
+		const sent = replaySentContext(
+			guardTrailingAutoTransition(event.messages),
+			sentContext(ctx.sessionManager.getBranch()),
+		);
+		const history = implementationRetention.transformContext(sent, state);
 		const expectedContract: PlanModeContract = state.enabled
 			? state.executionMode === "auto"
 				? "plan-auto"
 				: "plan"
 			: "normal";
 		const messages =
-			state.enabled || modeContractsRelevant
-				? reconcileModeContract(guardedMessages, expectedContract)
-				: guardedMessages;
+			state.enabled || modeContractsRelevant ? reconcileModeContract(history, expectedContract) : history;
 		const withDecline =
-			state.enabled && state.reproposalReview === "required"
+			state.enabled && state.reproposalReview === "required" && !declineSaid(messages, state.declinedPlans)
 				? [...messages, createDeclineContractMessage(state.declinedPlans, Date.now())]
 				: messages;
+		const before = new Set<unknown>(sent);
+		for (const record of newSentContext(withDecline, (message) => !before.has(message)))
+			pi.appendEntry(SENT_CONTEXT_ENTRY_TYPE, record);
 		return { messages: withDecline as typeof event.messages };
 	});
 
@@ -1281,8 +1287,10 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 				}
 			}
 		}
-		const settledImplementationId = implementationRetention.implementationSettled(state.activeImplementation);
-		if (settledImplementationId) clearActiveImplementation(ctx);
+		const stopReason = latestAssistantStopReason(ctx.sessionManager.getBranch());
+		const finished = !event.aborted && stopReason !== "aborted" && stopReason !== "error";
+		const run = { finished, auto: state.executionMode === "auto" };
+		if (implementationRetention.implementationSettled(state.activeImplementation, run)) clearActiveImplementation(ctx);
 
 		if (finalizationRequest.hasPendingRequest() && state.enabled && workflowMutex.isOwner(workflowOwner)) {
 			if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
@@ -1349,7 +1357,8 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 				awaitingAction: false,
 				...DECLINE_RESET,
 				savedPlan: undefined,
-				activeImplementation: undefined,
+				// The plan under review still applies, and is put back like during its execution.
+				activeImplementation: phase === "review" ? previousState.activeImplementation : undefined,
 				pendingImplementationRuntime: undefined,
 				selectedToolNames: candidate.selectedToolNames,
 				selectedToolKeys: candidate.selectedToolKeys,
@@ -1363,6 +1372,8 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			persistState();
 			planModelSwitch.start(ctx, false, executionMode === "auto" ? "@deep" : undefined);
 			updateUi(ctx);
+			// A review during `/plan auto` execution is of the plan that still applies.
+			if (previousState.activeImplementation && phase !== "review") publishPlanCleared();
 			return true;
 		} catch (error: unknown) {
 			rollbackNewActivation(previousState, ctx);
@@ -1388,7 +1399,8 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		}
 		if (sendPlanModeUserMessage(prompt, ctx)) return;
 		if (wasEnabled) return;
-		rollbackNewActivation(previousState, ctx, previousOwner);
+		// The model was already told that a guaranteed plan no longer applies, so it isn't brought back.
+		rollbackNewActivation({ ...previousState, activeImplementation: undefined }, ctx, previousOwner);
 	}
 
 	function beginAutoExecution(plan: string, ctx: ExtensionContext) {
@@ -1412,13 +1424,10 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			executionMode: "auto",
 			phase: "executing",
 			replanTriggers: replanTriggers.length > 0 ? replanTriggers : undefined,
-			activeImplementation: {
-				id: randomUUID(),
-				plan,
-				source: EXIT_PLAN_MODE_TOOL_NAME,
-				startedAt: Date.now(),
-				retention,
-			},
+			activeImplementation:
+				retention === "clear-on-start"
+					? undefined
+					: { id: randomUUID(), plan, source: EXIT_PLAN_MODE_TOOL_NAME, startedAt: Date.now(), retention },
 			workflowToolPolicy: undefined,
 			manualThinkingLevel: undefined,
 		};
@@ -1464,6 +1473,14 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		);
 	}
 
+	/**
+	 * A plan that is cleared or superseded stays in the history where it was sent, so the model has to be told not to
+	 * follow it.
+	 */
+	function publishPlanCleared() {
+		pi.sendMessage({ ...PLAN_CLEARED_MESSAGE }, { triggerTurn: false });
+	}
+
 	function exitPlanMode(ctx: ExtensionContext) {
 		if (!allowModeTransition(ctx, "leave or clear Plan mode")) return false;
 		// Annotated so TS does not alias-narrow `state` below, where it is reassigned as disabled.
@@ -1471,6 +1488,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		if ((wasEnabled || modeContractsRelevant) && !publishModeContract("normal", ctx)) {
 			return false;
 		}
+		if (state.activeImplementation) publishPlanCleared();
 		advanceWorkflowGeneration();
 		readyPresentationIntent = undefined;
 		workflowAllowedToolNames = undefined;
@@ -1756,13 +1774,16 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 	}
 
 	function planModeDisableNotification() {
+		// Plan mode only holds an active plan during an `/plan auto` review.
+		if (state.enabled) {
+			const left = state.latestPlan ? "Plan mode disabled. Proposed plan discarded." : "Plan mode disabled.";
+			return state.activeImplementation ? `${left} Active implementation plan cleared.` : left;
+		}
 		return state.activeImplementation
 			? "Active implementation plan cleared."
 			: state.savedPlan
 				? "Saved plan cleared."
-				: state.latestPlan
-					? "Plan mode disabled. Proposed plan discarded."
-					: "Plan mode disabled.";
+				: "Plan mode disabled.";
 	}
 
 	function requestFinalPlan(ctx: ExtensionContext) {
@@ -1811,6 +1832,8 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		if (!allowModeTransition(ctx, "save the plan and leave Plan mode")) return;
 
 		if (!publishModeContract("normal", ctx)) return;
+		// Saving drops a plan under review, as leaving does.
+		if (state.activeImplementation) publishPlanCleared();
 		advanceWorkflowGeneration();
 		readyPresentationIntent = undefined;
 		workflowAllowedToolNames = undefined;
@@ -1952,7 +1975,6 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		if (wasEnabled) releaseWorkflowOwner();
 	}
 
-	/** Callers derive the id from `state.activeImplementation` synchronously, so it is still current. */
 	function clearActiveImplementation(ctx: ExtensionContext) {
 		advanceWorkflowGeneration();
 		state = { ...state, activeImplementation: undefined };
@@ -2798,8 +2820,6 @@ export {
 	extractProposedPlan,
 	latestAssistantText,
 	parseProposedPlan,
-	stripProposedPlanBlocks,
-	stripProposedPlanBlocksFromMessage,
 } from "./message-transform.ts";
 export {
 	createModeContractMessage,

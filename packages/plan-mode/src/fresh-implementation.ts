@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import type { ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { PLAN_HISTORY_IMPLEMENTATION_PROMPT } from "./message-transform.ts";
+import { formatImplementationHandoff, PLAN_HISTORY_IMPLEMENTATION_PROMPT } from "./message-transform.ts";
 import { createModeContractMessage } from "./mode-contract.ts";
 import { createPlanApproval, PLAN_APPROVAL_ENTRY_TYPE } from "./plan-approval.ts";
 import type { ImplementationPlanRetention } from "./settings.ts";
@@ -41,10 +41,6 @@ export type FreshImplementationResult =
 	| { kind: "partial" }
 	| { kind: "rejected" }
 	| { kind: "stale" };
-
-export function formatImplementationHandoff(plan: string) {
-	return `Plan mode is now disabled. Full tool access is restored. Implement this proposed plan now:\n\n${plan}`;
-}
 
 /**
  * Format the implementation handoff prompt for `/plan auto` execution, including

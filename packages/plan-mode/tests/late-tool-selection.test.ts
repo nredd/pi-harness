@@ -179,7 +179,7 @@ test("tool calls stay fail-closed when context_with_system never fires", async (
 test("a resolved allowlist stays frozen when its active workflow is restored", async () => {
 	const fixture = await startPlan({ configured: [LATE_TOOL] });
 	await runContext(fixture);
-	const resolvedState = fixture.mock.entries.at(-1)?.data as
+	const resolvedState = fixture.mock.entries.filter((entry) => entry.customType === "plan-mode-state").at(-1)?.data as
 		| {
 				workflowToolPolicy?: {
 					allowedNames?: string[];

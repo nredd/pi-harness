@@ -229,8 +229,7 @@ test("/plan auto full two-phase lifecycle: plan -> exit_plan_mode -> execute -> 
 		active: true,
 		mode: "auto",
 		phase: "executing",
-		planTitle: "Build Feature X",
-		plan: planText,
+		// No plan here: `clear-on-start` guarantees none, so the hand-off in the history is the only copy.
 		replanTriggers: ["Existing tests fail", "API mismatch"],
 	});
 	// update_steps and request_plan_review are admitted during execution!

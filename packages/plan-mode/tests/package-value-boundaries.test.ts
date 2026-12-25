@@ -5,13 +5,6 @@ import { keyHint, keyText, type Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, visibleWidth } from "@earendil-works/pi-tui";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished, test } from "vitest";
-import {
-	findHistoryImplementationArtifact,
-	latestAssistantStopReason,
-	PLAN_HISTORY_IMPLEMENTATION_PROMPT,
-	stripPlanModeCompletionCallsFromMessage,
-	stripProposedPlanBlocksFromMessage,
-} from "../src/message-transform.ts";
 import { exportPlanToFile, exportStoredPlan, resolvePlanExportPath } from "../src/plan-export.ts";
 import { planModeStatusText, renderPlanMessage, updatePlanModeUi } from "../src/presentation.ts";
 import {
@@ -74,36 +67,6 @@ test("question fallback renders only text blocks and remains invalidatable", () 
 	assert.deepEqual(
 		component.render(80).map((line) => line.trim()),
 		["▸ plan question · Scope"],
-	);
-});
-
-test("message transforms preserve scalar content and honor user boundaries", () => {
-	assert.equal(latestAssistantStopReason([{ role: "user", content: "hello" }]), undefined);
-	const scalar = { role: "assistant", content: "plain text" };
-	assert.equal(stripPlanModeCompletionCallsFromMessage(scalar), scalar);
-	const wrapper = {
-		type: "message",
-		message: { role: "assistant", content: "<proposed_plan>\nsecret\n</proposed_plan>" },
-	};
-	assert.deepEqual(stripProposedPlanBlocksFromMessage(wrapper), {
-		type: "message",
-		message: { role: "assistant", content: "" },
-	});
-	assert.deepEqual(
-		findHistoryImplementationArtifact([
-			{ role: "custom", customType: "proposed-plan", content: "# Plan" },
-			{ role: "user", content: PLAN_HISTORY_IMPLEMENTATION_PROMPT },
-		]),
-		{ messageIndex: 0, kind: "presentation" },
-	);
-	assert.equal(
-		findHistoryImplementationArtifact([
-			{ role: "assistant", content: [{ type: "toolCall", id: "old", name: "plan_mode_complete" }] },
-			{ role: "user", content: "different task" },
-			{ role: "toolResult", toolName: "plan_mode_complete", toolCallId: "old" },
-			{ role: "user", content: PLAN_HISTORY_IMPLEMENTATION_PROMPT },
-		]),
-		undefined,
 	);
 });
 

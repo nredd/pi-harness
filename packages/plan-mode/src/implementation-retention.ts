@@ -1,14 +1,7 @@
 import {
-	findHistoryImplementationArtifact,
 	injectActiveImplementationContext,
-	isEmptyAssistantMessage,
 	messageContainsExactPlanModeImplementationHandoff,
-	messageContainsInactivePlanModeArtifact,
-	messageContainsLegacyPlanModeContextArtifact,
-	messageContainsPlanModeImplementationContextArtifact,
-	messageContainsPlanModeImplementationHandoff,
-	stripPlanModeCompletionCallsFromMessage,
-	stripProposedPlanBlocksFromMessage,
+	messageContainsLegacyPlanModeArtifact,
 } from "./message-transform.ts";
 import type { ImplementationPlanRetention } from "./settings.ts";
 import type { ActiveImplementationPlan, PlanModeState } from "./state.ts";
@@ -29,15 +22,18 @@ export function implementationRetentionPreview(retention: ImplementationPlanRete
 	}[retention];
 }
 
-export interface ImplementationContextResult {
-	messages: unknown[];
-	clearActiveImplementationId?: string;
-}
-
 export interface ImplementationRetentionCoordinator {
 	restore(activeImplementation: ActiveImplementationPlan | undefined): void;
-	transformContext(messages: unknown[], state: PlanModeState): ImplementationContextResult;
-	implementationSettled(activeImplementation: ActiveImplementationPlan | undefined): string | undefined;
+	/** The history to send, with a guaranteed plan put back if nothing shows it. */
+	transformContext(messages: unknown[], state: PlanModeState): unknown[];
+	/**
+	 * Whether a settled run ended the guarantee for the first one. Esc and provider errors don't finish a run, and
+	 * `/plan auto` goes on after one settles, e.g. when a background worker reports, until its steps are all done.
+	 */
+	implementationSettled(
+		activeImplementation: ActiveImplementationPlan | undefined,
+		run: { finished: boolean; auto: boolean },
+	): boolean;
 	reset(): void;
 }
 
@@ -48,81 +44,42 @@ export function createImplementationRetentionCoordinator(): ImplementationRetent
 	return {
 		restore(activeImplementation) {
 			restoredImplementationAwaitingContext =
-				activeImplementation && activeImplementation.retention !== "keep" ? activeImplementation.id : undefined;
+				activeImplementation?.retention === "clear-after-first-run" ? activeImplementation.id : undefined;
 		},
 		transformContext(messages, state) {
-			const messagesWithoutLegacyContext = messages.filter(
-				(message) => !messageContainsLegacyPlanModeContextArtifact(message),
-			);
-			if (state.enabled) {
-				return {
-					messages: messagesWithoutLegacyContext.filter(
-						(message) =>
-							!messageContainsPlanModeImplementationContextArtifact(message) &&
-							!messageContainsPlanModeImplementationHandoff(message),
-					),
-				};
-			}
+			// Nothing else is left out: what a request held stays, also once a plan is cleared or superseded.
+			const history = messages.filter((message) => !messageContainsLegacyPlanModeArtifact(message));
+			// Plan mode only holds one during an `/plan auto` review, where it is still guaranteed.
+			const { activeImplementation } = state;
+			if (!activeImplementation) return history;
 
-			const activeImplementation = state.activeImplementation;
-			const inactiveMessages = activeImplementation
-				? messagesWithoutLegacyContext
-				: messagesWithoutLegacyContext.filter(
-						(message) =>
-							!messageContainsPlanModeImplementationContextArtifact(message) &&
-							!messageContainsPlanModeImplementationHandoff(message),
-					);
-			const historyArtifact = activeImplementation ? undefined : findHistoryImplementationArtifact(inactiveMessages);
-			const historyArtifactMessage = historyArtifact ? inactiveMessages[historyArtifact.messageIndex] : undefined;
-			const historyToolCallMessage =
-				historyArtifact?.toolCallMessageIndex !== undefined
-					? inactiveMessages[historyArtifact.toolCallMessageIndex]
-					: undefined;
-			const filteredMessages = inactiveMessages
-				.filter((message) => message === historyArtifactMessage || !messageContainsInactivePlanModeArtifact(message))
-				.map((message) =>
-					message === historyArtifactMessage && historyArtifact?.kind === "legacy"
-						? message
-						: stripProposedPlanBlocksFromMessage(message),
-				)
-				.map((message) =>
-					stripPlanModeCompletionCallsFromMessage(
-						message,
-						message === historyToolCallMessage ? historyArtifact?.toolCallId : undefined,
-					),
-				)
-				.filter((message) => !isEmptyAssistantMessage(message));
-			if (!activeImplementation) return { messages: filteredMessages };
-
-			const contextualMessages = injectActiveImplementationContext(filteredMessages, activeImplementation);
+			const contextualMessages = injectActiveImplementationContext(history, activeImplementation);
 			// A busy /plan implement queues its handoff behind an older run. Do not arm cleanup
 			// until that exact handoff reaches context; a restored session has no older run to drain.
 			const deliveredCurrentHandoff =
 				restoredImplementationAwaitingContext === activeImplementation.id ||
-				filteredMessages.some((message) =>
+				history.some((message) =>
 					messageContainsExactPlanModeImplementationHandoff(message, activeImplementation.plan),
 				);
-			if (!deliveredCurrentHandoff) return { messages: contextualMessages };
+			if (!deliveredCurrentHandoff) return contextualMessages;
 			restoredImplementationAwaitingContext = undefined;
 
 			if (activeImplementation.retention === "clear-after-first-run") {
 				implementationWithDeliveredContext = activeImplementation.id;
 			}
-			return {
-				messages: contextualMessages,
-				clearActiveImplementationId:
-					activeImplementation.retention === "clear-on-start" ? activeImplementation.id : undefined,
-			};
+			return contextualMessages;
 		},
-		implementationSettled(activeImplementation) {
+		implementationSettled(activeImplementation, { finished, auto }) {
 			if (
+				!finished ||
+				auto ||
 				activeImplementation?.retention !== "clear-after-first-run" ||
 				implementationWithDeliveredContext !== activeImplementation.id
 			) {
-				return undefined;
+				return false;
 			}
 			implementationWithDeliveredContext = undefined;
-			return activeImplementation.id;
+			return true;
 		},
 		reset() {
 			implementationWithDeliveredContext = undefined;

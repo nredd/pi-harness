@@ -16,7 +16,7 @@ function stateEntry(data: Record<string, unknown>) {
 }
 
 function latestState(mock: ReturnType<typeof createPlanPi>) {
-	return mock.entries.at(-1)?.data as {
+	return mock.entries.filter((entry) => entry.customType === "plan-mode-state").at(-1)?.data as {
 		activeImplementation?: {
 			id: string;
 			plan: string;
@@ -138,127 +138,6 @@ test("conversation-history implementation uses a short prompt without active-pla
 	}
 	await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
 	assert.equal(latestState(mock).activeImplementation, undefined);
-});
-
-test("conversation-history context keeps only the latest completed plan before kickoff", async () => {
-	const mock = createPlanPi({ activeTools: ["read", "edit"] });
-	planMode(mock.pi);
-	const context = createPlanContext();
-	const contextHook = mock.handlers.get("context_with_system")?.[0];
-	assert.ok(contextHook);
-	const completion = (id: string, plan: string) => [
-		{
-			role: "assistant",
-			content: [{ type: "toolCall", id, name: "plan_mode_complete", arguments: { plan } }],
-		},
-		{
-			role: "toolResult",
-			toolCallId: id,
-			toolName: "plan_mode_complete",
-			content: [{ type: "text", text: `**Proposed Plan**\n\n${plan}` }],
-			details: { version: 1, source: "plan_mode_complete", plan },
-		},
-	];
-	const oldCompletion = completion("old-plan", "# Old plan");
-	const duplicateCurrentCall = {
-		role: "assistant",
-		content: [
-			{
-				type: "toolCall",
-				id: "current-plan",
-				name: "plan_mode_complete",
-				arguments: { plan: "# Corrupt duplicate" },
-			},
-		],
-	};
-	const currentCompletion = completion("current-plan", PLAN);
-	const kickoff = { role: "user", content: "Implement the plan." };
-	const transformed = (await contextHook(
-		{ messages: [...oldCompletion, duplicateCurrentCall, ...currentCompletion, kickoff] },
-		context.ctx,
-	)) as { messages: unknown[] };
-
-	assert.deepEqual(transformed.messages, [...currentCompletion, kickoff]);
-});
-
-test("conversation-history context does not revive plans across user or summary boundaries", async () => {
-	const mock = createPlanPi({ activeTools: ["read", "edit"] });
-	planMode(mock.pi);
-	const context = createPlanContext();
-	const contextHook = mock.handlers.get("context_with_system")?.[0];
-	assert.ok(contextHook);
-	const planCall = {
-		role: "assistant",
-		content: [{ type: "toolCall", id: "complete-plan", name: "plan_mode_complete", arguments: {} }],
-	};
-	const planResult = {
-		role: "toolResult",
-		toolCallId: "complete-plan",
-		toolName: "plan_mode_complete",
-		content: [{ type: "text", text: PLAN }],
-	};
-	const kickoff = { role: "user", content: "Implement the plan." };
-	const completedWork = { role: "assistant", content: "Implementation finished." };
-	const unrelated = { role: "user", content: "Do unrelated work." };
-	const laterKickoff = { role: "user", content: "Implement the plan." };
-	const afterUserBoundary = (await contextHook(
-		{ messages: [planCall, planResult, unrelated, completedWork, laterKickoff] },
-		context.ctx,
-	)) as { messages: unknown[] };
-	assert.deepEqual(afterUserBoundary.messages, [unrelated, completedWork, laterKickoff]);
-
-	const followUp = { role: "user", content: "Continue with verification." };
-	const naturalHistory = (await contextHook(
-		{ messages: [planCall, planResult, kickoff, completedWork, followUp] },
-		context.ctx,
-	)) as { messages: unknown[] };
-	assert.deepEqual(naturalHistory.messages, [planCall, planResult, kickoff, completedWork, followUp]);
-
-	const summary = { role: "compactionSummary", summary: "The older plan is summarized." };
-	const afterSummaryBoundary = (await contextHook(
-		{ messages: [planCall, planResult, summary, laterKickoff] },
-		context.ctx,
-	)) as { messages: unknown[] };
-	assert.deepEqual(afterSummaryBoundary.messages, [summary, laterKickoff]);
-});
-
-test("conversation-history context drops orphaned completion results", async () => {
-	const mock = createPlanPi({ activeTools: ["read", "edit"] });
-	planMode(mock.pi);
-	const context = createPlanContext();
-	const contextHook = mock.handlers.get("context_with_system")?.[0];
-	assert.ok(contextHook);
-	const orphanedResult = {
-		role: "toolResult",
-		toolCallId: "missing-call",
-		toolName: "plan_mode_complete",
-		content: [{ type: "text", text: PLAN }],
-	};
-	const kickoff = { role: "user", content: "Implement the plan." };
-	const transformed = (await contextHook({ messages: [orphanedResult, kickoff] }, context.ctx)) as {
-		messages: unknown[];
-	};
-
-	assert.deepEqual(transformed.messages, [kickoff]);
-});
-
-test("conversation-history context preserves a legacy proposed plan without reinjection", async () => {
-	const mock = createPlanPi({ activeTools: ["read", "edit"] });
-	planMode(mock.pi);
-	const context = createPlanContext();
-	const contextHook = mock.handlers.get("context_with_system")?.[0];
-	assert.ok(contextHook);
-	const proposedPlan = {
-		role: "assistant",
-		content: `<proposed_plan>\n${PLAN}\n</proposed_plan>`,
-	};
-	const kickoff = { role: "user", content: "Implement the plan." };
-	const transformed = (await contextHook({ messages: [proposedPlan, kickoff] }, context.ctx)) as {
-		messages: unknown[];
-	};
-
-	assert.deepEqual(transformed.messages, [proposedPlan, kickoff]);
-	assert.doesNotMatch(JSON.stringify(transformed.messages), /plan-mode-implementation-context/);
 });
 
 test("first-run ignores older settlement and clears only after its handoff context settles", async () => {
@@ -428,12 +307,14 @@ test("restored cleanup policies re-arm safely in the replacement session", async
 			{ messages: [{ role: "user", content: "Continue after resume" }] },
 			context.ctx,
 		)) as { messages: unknown[] };
-		assert.match(JSON.stringify(transformed.messages), /Retained plan/);
-		if (retention === "clear-after-first-run") {
+		// `clear-on-start` guarantees nothing, so the one an older version saved is dropped.
+		if (retention === "clear-on-start") assert.doesNotMatch(JSON.stringify(transformed.messages), /Retained plan/);
+		else {
+			assert.match(JSON.stringify(transformed.messages), /Retained plan/);
 			assert.equal(context.statuses.get("plan-mode"), "plan implementing");
 			await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
 		}
-		assert.equal(latestState(mock).activeImplementation, undefined);
+		assert.equal(latestState(mock)?.activeImplementation, undefined);
 		assert.equal(context.statuses.get("plan-mode"), undefined);
 	}
 });

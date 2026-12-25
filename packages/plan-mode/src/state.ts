@@ -152,13 +152,17 @@ export function restorePlanModeState(entries: unknown[], stateEntryType: string)
 	const persistedPlan = enabled ? normalizePersistedPlan(entry.data.latestPlan) : undefined;
 	const recoveredPlan = enabled && !persistedPlan ? latestCompletionPlan(branch.slice(stateEntryIndex + 1)) : undefined;
 	const latestPlan = persistedPlan ?? recoveredPlan;
-	const activeImplementation = enabled ? undefined : normalizeActiveImplementation(entry.data.activeImplementation);
+	const executionMode = normalizeExecutionMode(entry.data.executionMode);
+	const phase = normalizePhase(entry.data.phase, enabled, executionMode);
+	// Plan mode replaces an implementation, except for an `/plan auto` review of it. `clear-on-start` guarantees
+	// nothing, and older versions saved one for it.
+	const persisted =
+		enabled && phase !== "review" ? undefined : normalizeActiveImplementation(entry.data.activeImplementation);
+	const activeImplementation = persisted?.retention === "clear-on-start" ? undefined : persisted;
 	const savedPlan = enabled || activeImplementation ? undefined : normalizeSavedPlan(entry.data.savedPlan);
 	const pendingImplementationRuntime = enabled
 		? undefined
 		: normalizePendingImplementationRuntime(entry.data.pendingImplementationRuntime);
-	const executionMode = normalizeExecutionMode(entry.data.executionMode);
-	const phase = normalizePhase(entry.data.phase, enabled, executionMode);
 	const replanTriggers =
 		enabled || activeImplementation || executionMode === "auto" ? stringArray(entry.data.replanTriggers) : undefined;
 	const base: PlanModeStateBase = {

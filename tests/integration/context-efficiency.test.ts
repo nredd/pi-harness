@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { formatImplementationHandoff, PLAN_CLEARED_MESSAGE } from "../../packages/plan-mode/src/message-transform.ts";
 import { modeContractContent } from "../../packages/plan-mode/src/mode-contract.ts";
 import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 import { BACKGROUND_WAKE_HEADER } from "../../packages/subagents/src/background-wake.ts";
@@ -248,6 +249,50 @@ describe.concurrent("nested agents", () => {
 	])("%s reports %s when %s", async (rule, message, _fault, seed) => {
 		expect(violations(await fleet(seed), flat)[rule]).toContainEqual(expect.stringContaining(message));
 	});
+});
+
+describe.concurrent("a plan made, approved, implemented and followed up in Plan mode", () => {
+	/** How often a request holds the notice that a guaranteed plan no longer applies. */
+	const clearedNotices = (run: Run): number =>
+		Math.max(
+			...run.requests.map(({ body }) => body.messages.filter((m) => textOf(m) === PLAN_CLEARED_MESSAGE.content).length),
+		);
+
+	test("wastes nothing and keeps the plan", async () => {
+		const run = await simulate(preset, { planned: true });
+		expect(violations(run)).toEqual({});
+		expect(clearedNotices(run)).toBe(0);
+	}, 120_000);
+
+	// Only `keep` still guarantees the plan when Plan mode starts again, which supersedes it.
+	test.each([
+		["keep", 1],
+		["clear-on-start", 0],
+	])(
+		"does so with the plan's retention set to %s",
+		async (retention, notices) => {
+			const seed = (agentDir: string) => {
+				const path = join(agentDir, "pi-plan-mode.json");
+				const settings = JSON.parse(readFileSync(path, "utf8"));
+				writeFileSync(path, JSON.stringify({ ...settings, implementationPlanRetention: retention }));
+			};
+			const run = await simulate(preset, { planned: true, seed });
+			expect(violations(run)).toEqual({});
+			expect(clearedNotices(run)).toBe(notices);
+		},
+		120_000,
+	);
+
+	// What `clear-after-first-run` did: the hand-off left the history once the run that had it settled.
+	test("prefix fails when the hand-off goes after the first run", async () => {
+		const handoff = JSON.stringify(formatImplementationHandoff("").trim());
+		const seed = extension(`pi.on("context", ({ messages }: any) =>
+			JSON.stringify(messages).includes("[[FOLLOW]]")
+				? { messages: messages.filter((m: any) => !JSON.stringify(m.content).includes(${handoff})) }
+				: undefined);`);
+		const found = violations(await simulate(preset, { planned: true, seed }));
+		expect(found.prefix).toContainEqual(expect.stringContaining("changed segment"));
+	}, 120_000);
 });
 
 describe.concurrent("seeded faults", () => {

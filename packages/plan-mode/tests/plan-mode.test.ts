@@ -14,8 +14,6 @@ import planMode, {
 	extractProposedPlan,
 	latestAssistantText,
 	parseProposedPlan,
-	stripProposedPlanBlocks,
-	stripProposedPlanBlocksFromMessage,
 } from "../src/plan-mode.ts";
 import { planModeQuestionAnswered } from "../src/question-tool.ts";
 import { createCustomSelectorHarness, createPlanContext, createPlanPi } from "./fixtures/support.ts";
@@ -1526,7 +1524,7 @@ test("active Plan UI advertises the completion tool rather than legacy XML", asy
 	assert.doesNotMatch(activeMenu, /proposed_plan/);
 });
 
-test("inactive context discards completed-plan tool results", async () => {
+test("completed-plan calls and results stay in the context, in Plan mode and out of it", async () => {
 	const mock = createPlanPi({ activeTools: ["read"] });
 	planMode(mock.pi);
 	const context = createPlanContext();
@@ -1562,13 +1560,7 @@ test("inactive context discards completed-plan tool results", async () => {
 	const inactive = (await contextHook({ messages: allMessages }, context.ctx)) as {
 		messages: unknown[];
 	};
-	assert.deepEqual(inactive.messages, [
-		{
-			...assistantWithCalls,
-			content: [assistantWithCalls.content[0], assistantWithCalls.content[2]],
-		},
-		unrelatedResult,
-	]);
+	assert.deepEqual(inactive.messages, allMessages);
 
 	await mock.commands.get("plan")?.handler("start", context.ctx);
 	const active = (await contextHook({ messages: allMessages }, context.ctx)) as {
@@ -1596,20 +1588,8 @@ test("Plan prompt requires the standalone completion contract", () => {
 	assert.doesNotMatch(prompt, /<proposed_plan>/i);
 });
 
-test("proposed-plan helpers extract and remove plan blocks", () => {
+test("proposed-plan helpers extract a plan block", () => {
 	assert.equal(extractProposedPlan("Intro\n<proposed_plan>\n# Plan\n</proposed_plan>"), "# Plan");
-	assert.equal(stripProposedPlanBlocks("A\n<proposed_plan>\nsecret\n</proposed_plan>\nB"), "A\n\nB");
-	assert.equal(
-		stripProposedPlanBlocks("A<proposed_plan>malformed</proposed_plan>B"),
-		"A<proposed_plan>malformed</proposed_plan>B",
-	);
-	assert.deepEqual(
-		stripProposedPlanBlocksFromMessage({
-			role: "assistant",
-			content: [{ type: "text", text: "Keep\n<proposed_plan>\nremove\n</proposed_plan>" }],
-		}),
-		{ role: "assistant", content: [{ type: "text", text: "Keep\n" }] },
-	);
 	assert.equal(
 		latestAssistantText([
 			{ role: "user", content: "ignore" },

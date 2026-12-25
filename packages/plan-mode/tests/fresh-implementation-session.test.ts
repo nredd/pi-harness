@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { test } from "vitest";
 import {
-	formatImplementationHandoff,
 	formatTransferredPlanPrompt,
 	startFreshImplementationFromState,
 	startFreshImplementationSession,
 } from "../src/fresh-implementation.ts";
+import { formatImplementationHandoff } from "../src/message-transform.ts";
 import { PLAN_APPROVAL_ENTRY_TYPE } from "../src/plan-approval.ts";
 import planMode from "../src/plan-mode.ts";
 import { createCustomSelectorHarness, createPlanContext, createPlanPi, showReadyPlanMenu } from "./fixtures/support.ts";
@@ -472,6 +472,8 @@ test("fresh destination adopts setup state before kickoff for guaranteed-plan po
 			context.ctx,
 		)) as { messages: unknown[] };
 		assert.match(JSON.stringify(firstContext.messages), /Fresh implementation plan/);
+		// The kickoff is the exact hand-off, so nothing is added that a later request would have to keep.
+		assert.doesNotMatch(JSON.stringify(firstContext.messages), /plan-mode-implementation-context/);
 		assert.equal(context.statuses.get("plan-mode"), "plan implementing");
 		await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
 		assert.equal(context.statuses.get("plan-mode"), retention === "keep" ? "plan implementing" : undefined);

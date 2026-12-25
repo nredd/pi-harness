@@ -19,7 +19,7 @@ Differences from upstream. The presentational ones come first; the ready-plan fl
 - `Edit plan…` in the ready-plan chooser (or `Ctrl+G` while it is open), the RPC ready selector and the saved-plan menu opens the plan in `ctx.ui.editor`, which Pi wires to `externalEditor`/`$VISUAL`/`$EDITOR` through its own `Ctrl+G` (RPC uses its `editor` dialog). Saving replaces the stored plan with the same 50,000-character limit and empty-plan rejection as `plan_mode_complete`, persists it with the Plan state as source `user_edit` so reload, resume and tree moves restore it, and reopens the menu on the edited plan. The model is told once through a hidden `plan-mode-plan-edit` message carrying a unified diff. Implement here, Start fresh, `/plan show`, export and `pi-plan-mode:plan-approved` all use the edited text verbatim. Editing is refused while an agent run is active. A cancelled or unchanged edit changes nothing. An edit refused after the editor closes (run started, rejected, or the plan changed meanwhile) is reported and not applied, and its text prefills the editor the next time you edit the same plan in this session; a tree move or session switch drops it. Editing is not a decline.
 - Declined plans (decline gate). Escape / `Stay in Plan mode` on a ready plan, or sending a message while a plan awaits action, counts as a decline (`declinedPlans`, once per proposal, persisted with the Plan state). Editing the plan is not a decline. The counter resets when a new planning workflow starts or Plan mode exits.
   - Hard gate: after a decline `plan_mode_complete` returns an error until `plan_mode_question` runs in explicit `reproposal_confirmation` mode and its canonical `Re-propose now` choice is selected, or you run `/plan finalize`. Ordinary clarification, `Not yet`, cancellation, custom text, and answer-label inference never grant permission. A `<proposed_plan>` block is ignored with a warning while blocked.
-  - Contract: with 1 decline the model is told to restate what changed and what is open and re-verify the facts your feedback touched. With 2 or more it must list every thread raised since the last proposal as resolved/open. Before either replacement, confirmation mode uses its fixed review-only question and tool-produced `Re-propose now` / `Not yet` choices, not model-provided labels. On `ui_unavailable` it tells the user to run `/plan finalize`; after cancellation or `Not yet`, it continues material planning or awaits input rather than repeating the confirmation. `declinedPlans` remains historical while persisted `reproposalReview` derives both the guard and injected contract. The text is injected per request (`src/decline-contract.ts`), not into the stable Plan contract. Upstream's "clarification-only, resubmit the unchanged plan" rule is removed.
+  - Contract: with 1 decline the model is told to restate what changed and what is open and re-verify the facts your feedback touched. With 2 or more it must list every thread raised since the last proposal as resolved/open. Before either replacement, confirmation mode uses its fixed review-only question and tool-produced `Re-propose now` / `Not yet` choices, not model-provided labels. On `ui_unavailable` it tells the user to run `/plan finalize`; after cancellation or `Not yet`, it continues material planning or awaits input rather than repeating the confirmation. `declinedPlans` remains historical while persisted `reproposalReview` derives both the guard and injected contract. The text (`src/decline-contract.ts`) is added to the request once and kept in place, not put into the stable Plan contract. Upstream's "clarification-only, resubmit the unchanged plan" rule is removed.
 - Bash policy (`src/tool-policy.ts`), tightened and extended:
   - A `safeSubcommands` prefix approves only its own segment; the rest of a compound command is validated independently. Redirections and pipes into interpreters are rejected. Upstream trusts the whole command.
   - `cd <dir>` and `git -C <dir>` are allowed under the cwd or a `trustedDirectories` entry (new global-only setting); `cd` moves the effective directory for later segments. The policy helpers take `{ workingDirectory, trustedDirectories, homeDir }` after `safeSubcommands`; `homeDir` drives `~/` expansion.
@@ -289,7 +289,7 @@ If guaranteed-plan persistence fails, the complete request is placed in the dest
 If a guaranteed-plan kickoff fails, the destination retains the active plan; send a message to continue, use `/plan exit` to clear it, or resume the parent planning session.
 
 A saved plan appears as `plan saved` and remains available after reload, resume, branch-local fork, and compaction in that session.
-It does not expire automatically, cross into a new session, or participate in ordinary model context.
+It does not expire automatically or cross into a new session, and Plan mode never puts it back into a request. The call that submitted it and its result stay in the history.
 Open `/plan` to Show, Edit, Implement here, Start fresh and implement, Export, open Settings, or Clear it; `/plan show`, `/plan implement`, `/plan export [path]`, and `/plan exit`/`off` retain their direct routes in TUI and RPC.
 Fresh implementation checks idle state, the selected model, and authentication before session replacement; Implement here keeps its established preflight behavior.
 Starting another workflow with `/plan start`, `/plan <prompt>`, or `/plan tools` is blocked until the saved plan is implemented or cleared, so the single saved slot is never silently overwritten.
@@ -310,30 +310,31 @@ Implement here sends `Implement the plan.` and leaves the accepted plan in ordin
 After `Edit plan…`, history holds the earlier proposal, so Implement here sends the complete edited plan in its prompt, like a saved plan.
 Start fresh and implement, or implementing a saved plan here, puts the complete plan in one ordinary initial user prompt because no reliable planning conversation is present.
 Later model calls then rely on Pi's normal conversation history and compaction behavior.
-**Through first implementation run** guarantees the exact plan throughout that run, including retries, compaction retries, and queued continuation, then clears active-plan state at `agent_settled`.
+**Through first implementation run** guarantees the exact plan throughout that run, including retries, compaction retries, and queued continuation, then clears active-plan state at `agent_settled`. A run that is aborted or ends in a provider error doesn't count, so the guarantee lasts until one finishes. Under `/plan auto` it lasts while the plan executes, since a run also settles while background workers go on, and ends once all steps are done. A plan with a failed step, or without a checklist, stays guaranteed until `/plan exit` or your next message while idle, which starts planning again.
 **Until manually cleared** guarantees the exact plan across later turns, resume, and manual or automatic compaction until `/plan exit` or supersession.
-The guaranteed policies avoid a duplicate context block while the original implementation handoff remains available and inject one hidden canonical copy after that handoff is compacted away.
+The guaranteed policies avoid a duplicate context block while the original implementation handoff remains available and put one hidden canonical copy back after that handoff is compacted away: behind the summary, or at the end once the model has answered since. The `/plan auto` hand-off counts as one too.
+Clearing only ends the guarantee: what a request already held stays, and after the next compaction the plan isn't put back.
 Reinjection can consume up to the existing 50,000-character plan limit in model context.
 Cleanup is bound to the matching implementation, so an older run settling cannot clear a newer handoff.
 
 While a guaranteed plan is active, `/plan show` displays the accepted plan.
 Interactive `/plan` offers Show, Export plan…, Settings, Start a new plan, and Clear; `/plan exit` and `/plan off` are the direct clear routes.
 Settings changes never alter the policy already captured by an active guaranteed-plan implementation.
-Automatic first-run cleanup removes the active status and future injected context after the triggering implementation run has received the complete plan.
+Automatic first-run cleanup removes the active status after the triggering implementation run has received the complete plan. The hand-off stays in the history, and so does a copy put back during that run.
 Starting a new Plan-mode workflow or implementing a replacement plan supersedes an active guaranteed plan.
 The extension deliberately does not infer completion from assistant prose or agent settlement under **Until manually cleared**, so clear the active plan when it no longer applies.
 Under **Off — conversation history only**, implementation messages remain ordinary conversation history and there is no active plan for `/plan exit` to remove.
 Choosing Stay before implementation keeps the plan ready.
 Revision feedback starts another Plan-mode turn and clears the previous implementable plan until an updated completion arrives.
 Any reply to a ready plan counts as a decline (see Declined plans); the agent can clarify normally, but a replacement requires explicit `reproposal_confirmation` permission instead of label-text inference.
-Before saving or implementation, exit/off discards the ready plan and removes its completion result from later non-Plan model context.
+Before saving or implementation, exit/off discards the ready plan. The call that submitted it and its result stay in the history.
 
 While Plan mode is enabled, the extension also publishes a compact status for Pi statuslines.
 With `@narumitw/pi-statusline`, this appears in the extension status area:
 
 - `plan active`: Plan mode is enabled and still gathering context or drafting a plan.
 - `plan ready`: A completed plan is stored until you implement it, export it, save it, continue planning, or exit Plan mode.
-- `plan saved`: One completed plan is stored outside model context in the current session until you implement or clear it.
+- `plan saved`: One completed plan is stored in the current session until you implement or clear it, apart from the history that already holds it.
 - `plan implementing`: The exact accepted plan is guaranteed under **Through first implementation run** or **Until manually cleared**.
 - `plan auto`: Automatic planning is active or the executor is idle between runs.
 - `plan review`: The planner is reviewing an execution request.
@@ -341,7 +342,7 @@ With `@narumitw/pi-statusline`, this appears in the extension status area:
 
 You can also exit directly.
 Before implementation, direct exit discards the latest proposed plan; while a plan is saved, it clears that saved plan.
-During a guaranteed-plan implementation, it removes both the original implementation handoff and the extension's canonical active-plan block from later model calls; an earlier Pi-generated compaction summary may still describe prior work:
+During a guaranteed-plan implementation, it ends the guarantee. The hand-off and a copy of the plan already sent stay in the history until a compaction, so a hidden message appended after them tells the model that the plan no longer applies. Starting a new planning workflow does the same. An `/plan auto` review isn't a new workflow: the plan stays guaranteed there, and `/plan exit` or `/plan save` from it sends the same message:
 
 ```text
 /plan exit
@@ -360,8 +361,10 @@ Plan uses Pi’s `context_with_system` hook so filtering history keeps prompt an
 If the hook is never emitted, Plan still sends its transition contract messages and keeps `tool_call` enforcement, but the request-time work below does not happen: inserting the effective contract (or a fallback when compaction removed the transition), the decline contract, plan retention, and late tool-selection resolution or revalidation.
 If the host swallows a handler error, any of that work done before the error may already have happened, and the rest is skipped for that request.
 `tool_call` enforcement does not depend on the hook, so tools outside the provisional allowlist stay blocked.
-After compaction, the leading system message and summaries precede both the mode fallback and any restored implementation plan.
-The hook filters repeated legacy `plan-mode-context` artifacts but preserves current transition messages.
+After compaction, the leading system message and summaries precede the mode fallback and a restored implementation plan. A plan restored after the model has answered since then goes to the end, so nothing sent moves.
+Nothing a request held is taken out or moved later, so clearing or superseding a plan, leaving Plan mode and entering it again cost no cache. What the hook adds by itself, the plan and the mode contract after a compaction and the decline contract, it remembers as `plan-mode-sent-context` session entries and puts back in the same place until the next compaction.
+A session saved by an older version gets back what its requests left out, e.g. the hand-off of a plan that `/plan exit` cleared, with no message saying so. It gets them once, and that one request sends its history uncached.
+Two exceptions: `plan-mode-context` and `proposed-plan` messages that older versions saved are left out of every request, and a superseded auto-mode hand-off or review message that is still the last message has its text replaced for that request, so a stale instruction doesn't run. Once another message follows it, its own text is sent again, which changes that one place a second time.
 If compaction removes the effective transition, the hook inserts one canonical fallback at a deterministic retained-history boundary.
 Repeated transforms leave that fallback in place instead of moving it to the newest turn.
 An inactive legacy state entry does not inject a Normal contract, so sessions that never entered Plan mode keep their ordinary context after resume or reload.

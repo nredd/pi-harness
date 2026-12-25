@@ -1,15 +1,14 @@
-import { PLAN_MODE_COMPLETE_TOOL_NAME } from "./completion-tool.ts";
 import { leadingSummaryBoundary } from "./mode-contract.ts";
-import { PLAN_MESSAGE_TYPE } from "./presentation.ts";
+import { AUTO_HANDOFF_MESSAGE_TYPE, PLAN_MESSAGE_TYPE } from "./presentation.ts";
 import type { ActiveImplementationPlan } from "./state.ts";
 
 const PLAN_CONTEXT_MESSAGE_TYPE = "plan-mode-context";
 export const PLAN_IMPLEMENTATION_CONTEXT_MESSAGE_TYPE = "plan-mode-implementation-context";
-const PLAN_IMPLEMENTATION_HANDOFF_PREFIX =
-	"Plan mode is now disabled. Full tool access is restored. Implement this proposed plan now:";
+export function formatImplementationHandoff(plan: string) {
+	return `Plan mode is now disabled. Full tool access is restored. Implement this proposed plan now:\n\n${plan}`;
+}
 export const PLAN_HISTORY_IMPLEMENTATION_PROMPT = "Implement the plan.";
 const PROPOSED_PLAN_PATTERN = /^<proposed_plan>[\t ]*\r?\n([\s\S]*?)\r?\n<\/proposed_plan>[\t ]*$/gm;
-const PROPOSED_PLAN_BLOCK_PATTERN = /^<proposed_plan>[\t ]*\r?\n[\s\S]*?\r?\n<\/proposed_plan>[\t ]*$/gm;
 
 export type ProposedPlanParseResult =
 	| { kind: "absent" }
@@ -83,37 +82,40 @@ export function messageTextContent(message: unknown) {
 	return messageText((message as { message?: SessionMessage })?.message ?? (message as SessionMessage));
 }
 
-export function messageContainsLegacyPlanModeContextArtifact(message: unknown) {
-	return unwrapSessionMessage(message).customType === PLAN_CONTEXT_MESSAGE_TYPE;
+/**
+ * Messages that older versions saved to the session and nothing sends now: the context repeated per request and the
+ * copy of a proposal for display. They are left out of every request, so this never changes what a request held.
+ */
+export function messageContainsLegacyPlanModeArtifact(message: unknown) {
+	const { customType } = unwrapSessionMessage(message);
+	return customType === PLAN_CONTEXT_MESSAGE_TYPE || customType === PLAN_MESSAGE_TYPE;
 }
 
-export function messageContainsPlanModeImplementationContextArtifact(message: unknown) {
+function messageContainsPlanModeImplementationContextArtifact(message: unknown) {
 	return unwrapSessionMessage(message).customType === PLAN_IMPLEMENTATION_CONTEXT_MESSAGE_TYPE;
 }
 
-export function injectActiveImplementationContext(messages: unknown[], activeImplementation: ActiveImplementationPlan) {
-	let foundCurrentContext = false;
-	let foundCurrentHandoff = false;
-	const expectedContext = activeImplementationContextContent(activeImplementation);
-	const messagesWithoutStaleContext = messages.filter((message) => {
-		if (messageContainsPlanModeImplementationContextArtifact(message)) {
-			const candidate = unwrapSessionMessage(message);
-			if (!foundCurrentContext && candidate.content === expectedContext) {
-				foundCurrentContext = true;
-				return true;
-			}
-			return false;
-		}
-		if (!messageContainsPlanModeImplementationHandoff(message)) return true;
-		if (!foundCurrentHandoff && messageContainsExactPlanModeImplementationHandoff(message, activeImplementation.plan)) {
-			foundCurrentHandoff = true;
-			return true;
-		}
-		return false;
-	});
-	if (foundCurrentHandoff || foundCurrentContext) return messagesWithoutStaleContext;
+/** The newest of the summaries that open the history, if it was compacted or branched. */
+export function latestSummary(messages: unknown[]) {
+	const message = messages[leadingSummaryBoundary(messages) - 1];
+	return isSummaryMessage(message) ? message : undefined;
+}
 
-	const insertionIndex = leadingSummaryBoundary(messagesWithoutStaleContext);
+/**
+ * Puts the exact plan back when neither the hand-off nor an earlier copy still shows it. Right after a compaction it
+ * goes behind the summaries, where the history is rewritten anyway, so the user's newest message stays last. Once the
+ * model has answered since then, or without a summary, it goes to the end, so nothing that was sent moves.
+ */
+export function injectActiveImplementationContext(messages: unknown[], activeImplementation: ActiveImplementationPlan) {
+	const expectedContext = activeImplementationContextContent(activeImplementation);
+	const shown = messages.some(
+		(message) =>
+			messageContainsExactPlanModeImplementationHandoff(message, activeImplementation.plan) ||
+			(messageContainsPlanModeImplementationContextArtifact(message) &&
+				unwrapSessionMessage(message).content === expectedContext),
+	);
+	if (shown) return messages;
+
 	const contextMessage = {
 		role: "custom" as const,
 		customType: PLAN_IMPLEMENTATION_CONTEXT_MESSAGE_TYPE,
@@ -121,109 +123,28 @@ export function injectActiveImplementationContext(messages: unknown[], activeImp
 		display: false,
 		timestamp: activeImplementation.startedAt,
 	};
-	return [
-		...messagesWithoutStaleContext.slice(0, insertionIndex),
-		contextMessage,
-		...messagesWithoutStaleContext.slice(insertionIndex),
-	];
+	const behind = leadingSummaryBoundary(messages);
+	const time = (message: unknown) => unwrapSessionMessage(message).timestamp ?? 0;
+	// Kept messages are older than the compaction, an older branch summary right behind its own among them. A reply
+	// that is newer was requested with everything before it.
+	const compactedAt = Math.max(...messages.slice(0, behind).filter(isSummaryMessage).map(time));
+	const sentSince = messages.some(
+		(message) => unwrapSessionMessage(message).role === "assistant" && time(message) > compactedAt,
+	);
+	const at = latestSummary(messages) && !sentSince ? behind : messages.length;
+	return [...messages.slice(0, at), contextMessage, ...messages.slice(at)];
 }
 
 function activeImplementationContextContent(activeImplementation: ActiveImplementationPlan) {
 	return `[ACTIVE IMPLEMENTATION PLAN]\n\nThe user approved the exact implementation plan below. Continue following it until the user explicitly clears or supersedes it. The exact plan is the remainder of this message:\n\n${activeImplementation.plan}`;
 }
 
-export function messageContainsInactivePlanModeArtifact(message: unknown) {
-	const candidate = unwrapSessionMessage(message);
-	return (
-		candidate.customType === PLAN_MESSAGE_TYPE ||
-		(candidate.role === "toolResult" && candidate.toolName === PLAN_MODE_COMPLETE_TOOL_NAME)
-	);
-}
-
-interface HistoryImplementationArtifact {
-	messageIndex: number;
-	kind: "completion" | "legacy" | "presentation";
-	toolCallId?: string;
-	toolCallMessageIndex?: number;
-}
-
-// The kickoff text is intentionally generic, so only trust a plan artifact in the same
-// uninterrupted user/summary segment and require a complete tool-call/result pair.
-export function findHistoryImplementationArtifact(messages: unknown[]): HistoryImplementationArtifact | undefined {
-	for (let index = messages.length - 1; index >= 0; index -= 1) {
-		const candidate = unwrapSessionMessage(messages[index]);
-		if (candidate.role !== "user" || contentText(candidate.content).trim() !== PLAN_HISTORY_IMPLEMENTATION_PROMPT) {
-			continue;
-		}
-		const artifact = findHistoryImplementationArtifactBeforeKickoff(messages, index);
-		if (artifact) return artifact;
-	}
-	return undefined;
-}
-
-function findHistoryImplementationArtifactBeforeKickoff(
-	messages: unknown[],
-	kickoffIndex: number,
-): HistoryImplementationArtifact | undefined {
-	for (let index = kickoffIndex - 1; index >= 0; index -= 1) {
-		const candidate = unwrapSessionMessage(messages[index]);
-		if (candidate.role === "user" || isSummaryMessage(messages[index])) return undefined;
-		if (candidate.role === "toolResult" && candidate.toolName === PLAN_MODE_COMPLETE_TOOL_NAME) {
-			const toolCallId = candidate.toolCallId;
-			const toolCallMessageIndex = toolCallId
-				? findPlanModeCompletionCallMessageIndex(messages, index, toolCallId)
-				: undefined;
-			if (toolCallId && toolCallMessageIndex !== undefined) {
-				return {
-					messageIndex: index,
-					kind: "completion",
-					toolCallId,
-					toolCallMessageIndex,
-				};
-			}
-			continue;
-		}
-		if (candidate.customType === PLAN_MESSAGE_TYPE) {
-			return { messageIndex: index, kind: "presentation" };
-		}
-		if (candidate.role === "assistant" && contentText(candidate.content).match(PROPOSED_PLAN_BLOCK_PATTERN)) {
-			return { messageIndex: index, kind: "legacy" };
-		}
-	}
-	return undefined;
-}
-
-function findPlanModeCompletionCallMessageIndex(messages: unknown[], endIndex: number, toolCallId: string) {
-	for (let index = endIndex - 1; index >= 0; index -= 1) {
-		const candidate = unwrapSessionMessage(messages[index]);
-		if (candidate.role === "user" || isSummaryMessage(messages[index])) return undefined;
-		if (!Array.isArray(candidate.content)) continue;
-		if (
-			candidate.content.some((block) => {
-				const toolCall = block as { type?: string; id?: string; name?: string };
-				return (
-					toolCall.type === "toolCall" && toolCall.id === toolCallId && toolCall.name === PLAN_MODE_COMPLETE_TOOL_NAME
-				);
-			})
-		) {
-			return index;
-		}
-	}
-	return undefined;
-}
-
-export function messageContainsPlanModeImplementationHandoff(message: unknown) {
-	const candidate = unwrapSessionMessage(message);
-	return (
-		candidate.role === "user" &&
-		contentText(candidate.content).trimStart().startsWith(PLAN_IMPLEMENTATION_HANDOFF_PREFIX)
-	);
-}
-
+/** Whether this is the hand-off of `plan`: the prompt of `/plan implement`, or the message of `/plan auto`. */
 export function messageContainsExactPlanModeImplementationHandoff(message: unknown, plan: string) {
 	const candidate = unwrapSessionMessage(message);
+	if (candidate.customType === AUTO_HANDOFF_MESSAGE_TYPE) return candidate.details?.plan === plan;
 	if (candidate.role !== "user") return false;
-	return contentText(candidate.content).trim() === `${PLAN_IMPLEMENTATION_HANDOFF_PREFIX}\n\n${plan}`.trim();
+	return contentText(candidate.content).trim() === formatImplementationHandoff(plan).trim();
 }
 
 function isSummaryMessage(message: unknown) {
@@ -231,78 +152,24 @@ function isSummaryMessage(message: unknown) {
 	return role === "compactionSummary" || role === "branchSummary";
 }
 
-export function stripProposedPlanBlocksFromMessage<T>(message: T): T {
-	return replaceAssistantContent(message, stripProposedPlanBlocksFromContent);
-}
+/** What the model is told when a guaranteed plan is cleared or superseded. */
+export const PLAN_CLEARED_MESSAGE = {
+	customType: "plan-mode-plan-cleared",
+	content:
+		"The approved implementation plan no longer applies. Don't carry it out, also where it appears above, unless the user asks for it again.",
+	display: false,
+} as const;
 
-export function stripPlanModeCompletionCallsFromMessage<T>(message: T, preservedToolCallId?: string): T {
-	return replaceAssistantContent(message, (content) => {
-		if (!Array.isArray(content)) return content;
-		const nextContent = content.filter((block) => {
-			const candidate = block as { type?: string; id?: string; name?: string };
-			return !(
-				candidate.type === "toolCall" &&
-				candidate.name === PLAN_MODE_COMPLETE_TOOL_NAME &&
-				(!preservedToolCallId || candidate.id !== preservedToolCallId)
-			);
-		});
-		return nextContent.length === content.length ? content : nextContent;
-	});
-}
-
-export function isEmptyAssistantMessage(message: unknown) {
-	const candidate = unwrapSessionMessage(message);
-	return candidate.role === "assistant" && Array.isArray(candidate.content) && candidate.content.length === 0;
-}
-
-function replaceAssistantContent<T>(message: T, transform: (content: unknown) => unknown): T {
-	const candidate = unwrapSessionMessage(message);
-	if (candidate.role !== "assistant") return message;
-
-	const content = transform(candidate.content);
-	if (content === candidate.content) return message;
-
-	if (isSessionMessageEntry(message)) {
-		return { ...message, message: { ...candidate, content } };
-	}
-	return { ...candidate, content } as T;
-}
-
-function unwrapSessionMessage(message: unknown) {
+export function unwrapSessionMessage(message: unknown) {
 	const entry = message as { message?: unknown } | null | undefined;
 	return (entry?.message ?? message ?? {}) as {
 		role?: string;
 		customType?: string;
-		toolName?: string;
 		toolCallId?: string;
+		timestamp?: number;
 		content?: unknown;
+		details?: { plan?: unknown };
 	};
-}
-
-function isSessionMessageEntry<T>(message: T): message is T & { message: SessionMessage } {
-	return typeof message === "object" && message !== null && "message" in message;
-}
-
-function stripProposedPlanBlocksFromContent(content: unknown) {
-	if (typeof content === "string") return stripProposedPlanBlocks(content);
-	if (!Array.isArray(content)) return content;
-
-	let changed = false;
-	const nextContent = content.map((block) => {
-		const textBlock = block as TextBlock;
-		if (textBlock.type !== "text" || typeof textBlock.text !== "string") return block;
-
-		const text = stripProposedPlanBlocks(textBlock.text);
-		if (text === textBlock.text) return block;
-
-		changed = true;
-		return { ...textBlock, text };
-	});
-	return changed ? nextContent : content;
-}
-
-export function stripProposedPlanBlocks(text: string) {
-	return text.replace(PROPOSED_PLAN_BLOCK_PATTERN, "");
 }
 
 function messageText(message: SessionMessage) {
