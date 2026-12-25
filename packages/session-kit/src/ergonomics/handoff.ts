@@ -18,7 +18,12 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { isChildSession } from "../child.ts";
 import { extractFileOpsFromMessages } from "../compaction/precompact.ts";
-import { collectOrchestrationSpine, formatOrchestrationSpine, type OrchestrationSpine } from "../compaction/spine.ts";
+import {
+	collectOrchestrationSpine,
+	formatOrchestrationSpine,
+	type OrchestrationSpine,
+	withoutRereadLine,
+} from "../compaction/spine.ts";
 import { notifyDiagnostic } from "../report.ts";
 import { emitRouterOutcome } from "../router-admit.ts";
 import { contentText } from "../titles/logic.ts";
@@ -53,7 +58,11 @@ export function formatProvenance(provenance: HandoffProvenance): string {
 }
 
 function summarizeRecentMessages(messages: ReturnType<typeof buildSessionContext>["messages"]): string {
-	const llm = convertToLlm(messages).slice(-MAX_RECENT_MESSAGES);
+	// A compaction summary becomes a user message, so its excerpt could carry the line to the new session.
+	const carried = messages.map((m) =>
+		m.role === "compactionSummary" ? { ...m, summary: withoutRereadLine(m.summary) } : m,
+	);
+	const llm = convertToLlm(carried).slice(-MAX_RECENT_MESSAGES);
 	const lines: string[] = [];
 	for (const msg of llm) {
 		const role = msg.role;

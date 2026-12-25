@@ -1,6 +1,7 @@
 import type { CompactionResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { register as registerCompaction } from "../../src/compaction/index.ts";
 import {
 	collectOrchestrationSpine,
 	enrichCompactionResult,
@@ -233,7 +234,7 @@ describe("Orchestration Spine", () => {
 
 	describe("the line that sends the root back to the orchestrator skill", () => {
 		const path = "/synthetic/skills/orchestrator/SKILL.md";
-		const line = `You are the orchestrator and a compaction summarized your instructions away, so read \`${path}\` before you go on.`;
+		const line = `You are the orchestrator and a compaction may have summarized your instructions away, so read \`${path}\` before you go on.`;
 		const assigned = (status: WatchdogStatus, skill = true) => {
 			const { pi } = createRecordingPi(
 				skill ? { commands: [{ name: "skill:orchestrator", source: "skill", sourceInfo: { path } as never }] } : {},
@@ -283,6 +284,26 @@ describe("Orchestration Spine", () => {
 			const third = compact(pi, second);
 			expect(third).toContain("Orchestrator: [stopped]");
 			expect(third).not.toContain(path);
+		});
+
+		// A summarizer is asked to preserve the previous summary, so it could copy the line past its assignment.
+		it("is taken out of the previous summary the next compaction reads", async () => {
+			const { pi, handlers } = createRecordingPi();
+			const runCompact = vi.fn(async () => undefined);
+			registerCompaction(pi, { runCompact });
+			const previousSummary = `${compact(assigned("active").pi)}\n\n- ${line}\nKept text`;
+			await handlers.get("session_before_compact")?.[0]?.(
+				{ preparation: { previousSummary }, customInstructions: "focus" },
+				fakeCtx(),
+			);
+			expect(runCompact).toHaveBeenCalledWith(
+				{ previousSummary: expect.stringContaining("Orchestrator: [active]") },
+				expect.anything(),
+				undefined,
+				"focus",
+			);
+			expect(JSON.stringify(runCompact.mock.calls)).not.toContain("You are the orchestrator");
+			expect(JSON.stringify(runCompact.mock.calls)).toContain("Kept text");
 		});
 	});
 });

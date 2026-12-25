@@ -118,7 +118,7 @@ describe("watchdog runtime", () => {
 		const { watchdog } = collectOrchestrationSpine(kitApi, {
 			sessionManager: directSkill.session.sessionManager,
 		} as unknown as ExtensionContext);
-		expect(readFileSync(watchdog?.instructions ?? "", "utf8")).toContain("Skill fleet loop.");
+		expect(readFileSync(watchdog?.skillPath ?? "", "utf8")).toContain("Skill fleet loop.");
 	});
 
 	it("does not arm when /skill:orchestrator fails to expand", async () => {

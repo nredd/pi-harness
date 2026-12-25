@@ -26,6 +26,17 @@ export const MAX_SPINE_CHARS = 4_000;
 
 const SPINE_TAG_RE = /^<orchestration_state>[\s\S]*?<\/orchestration_state>\s*/;
 
+/** How the line that sends the orchestrator back to its skill opens. The kept tail may still hold the text. */
+const REREAD = "You are the orchestrator and a compaction may have summarized your instructions away";
+
+/**
+ * Drop that line, or a copy a summarizer made of it, from an earlier summary. It holds only for the
+ * assignment it was rendered for, and only a new render may say it again.
+ */
+export function withoutRereadLine(summary: string): string {
+	return summary.replace(new RegExp(`.*${REREAD}.*\\n?`, "g"), "");
+}
+
 /** Structured file operations summary included in the spine. */
 export interface SpineFileOps {
 	read: readonly string[];
@@ -50,7 +61,7 @@ export interface OrchestrationSpine {
 		receipt?: string;
 		stall?: string;
 		/** The `orchestrator` skill file, while the assignment isn't stopped. */
-		instructions?: string;
+		skillPath?: string;
 	};
 	plan?: PlanModeStateOverview;
 	steps?: readonly { title: string; status: string }[];
@@ -129,14 +140,14 @@ export function collectOrchestrationSpine(
 		};
 	}
 	if (watchdog) {
-		const instructions = watchdog.status === "stopped" ? undefined : orchestratorSkill(pi)?.sourceInfo.path;
+		const skillPath = watchdog.status === "stopped" ? undefined : orchestratorSkill(pi)?.sourceInfo.path;
 		spine.watchdog = {
 			assignment: watchdog.assignment,
 			status: watchdog.status,
 			epoch: watchdog.epoch,
 			...(watchdog.receipt ? { receipt: watchdog.receipt.result } : {}),
 			...(watchdog.stall ? { stall: watchdog.stall } : {}),
-			...(instructions ? { instructions } : {}),
+			...(skillPath ? { skillPath } : {}),
 		};
 	}
 	if (plan && (plan.active || plan.planTitle || plan.plan)) {
@@ -179,10 +190,8 @@ export function formatOrchestrationSpine(
 	if (!hasOrchestrationState(spine)) return "";
 	const lines: string[] = [];
 	// First, because the block is cut from the end and a goal's objective has no length limit.
-	if (compacted && spine.watchdog?.instructions) {
-		lines.push(
-			`You are the orchestrator and a compaction summarized your instructions away, so read \`${spine.watchdog.instructions}\` before you go on.`,
-		);
+	if (compacted && spine.watchdog?.skillPath) {
+		lines.push(`${REREAD}, so read \`${spine.watchdog.skillPath}\` before you go on.`);
 	}
 	if (spine.goal) {
 		const reason = spine.goal.reason ? ` (${spine.goal.reason})` : "";
