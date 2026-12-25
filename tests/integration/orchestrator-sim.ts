@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setImmediate as nextTurn, setTimeout as sleep } from "node:timers/promises";
 import { zstdDecompressSync } from "node:zlib";
@@ -264,6 +265,11 @@ export async function simulate(
 			string,
 		];
 		for (const path of [cwd, home, memory, bin]) mkdirSync(path);
+		// Pi compiles its extensions into `$TMPDIR/jiti`. Each run has a `$TMPDIR` of its own, so without a shared
+		// cache it would compile the whole harness again. That took most of the time on Node.
+		const compiled = join(tmpdir(), "context-sim-jiti");
+		mkdirSync(compiled, { recursive: true });
+		symlinkSync(compiled, join(root, "jiti"));
 		cpSync(preset, agentDir, { recursive: true });
 		// Only git, so optional host tools can't change the active tool set.
 		symlinkSync(execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), join(bin, "git"));
