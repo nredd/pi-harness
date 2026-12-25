@@ -52,7 +52,7 @@ configuration and setup entry from instrumentation. The setup calls the measured
 
 After `make install`, run `make check`. For a targeted investigation run the package's `check`, look at `packages/<name>/coverage/<signal>/lcov.info`, then rerun `make check-coverage` with all package, Integration and Scripts reports present. Use `make clean` before rebuilding if diagnosing stale local output.
 
-Hosted artifacts are named with the package, host, run ID, attempt and tested commit. To replay a PR run, use a clean checkout of that head and substitute its actual identifiers.
+Hosted artifacts are named with the package, host, run ID, attempt and tested commit. The macOS job checks every package and puts all their reports into one artifact, without a package in its name. To replay a PR run, use a clean checkout of that head and substitute its actual identifiers.
 
 ```sh
 uv sync
@@ -60,4 +60,4 @@ gh run download "$RUN" --pattern "reports-*-$RUN-$ATTEMPT-$SHA" --dir artifacts
 REPORT_ID="$RUN-$ATTEMPT-$SHA" uv run --no-sync python -m scripts.coverage linux-x64
 ```
 
-One macOS job checks every package and uploads their reports together. For a full run add them with `gh run download "$RUN" --name "macos-arm64-$RUN-$ATTEMPT-$SHA" --dir artifacts` and append `linux-arm64 macos-arm64` to the command. Use an empty `artifacts/` directory for each replay. Missing or unexpected producers, missing engines, mismatched source sets, duplicate source identities, inconsistent totals and partial counters fail the check. Rerun the whole workflow to produce a fresh, complete set for a new attempt. `artifacts/coverage.md` records the result even on failure.
+For a full run add the macOS reports with `gh run download "$RUN" --name "macos-arm64-$RUN-$ATTEMPT-$SHA" --dir artifacts` and append `linux-arm64 macos-arm64` to the command. Use an empty `artifacts/` directory for each replay. Missing or unexpected producers, missing engines, mismatched source sets, duplicate source identities, inconsistent totals and partial counters fail the check. Rerun the whole workflow to produce a fresh, complete set for a new attempt. `artifacts/coverage.md` records the result even on failure.

@@ -177,19 +177,28 @@ jobs:
       - *install
       - name: Build the workspace
         run: npm run build
-      - name: Pack and inspect the workspaces
-        run: |
-          mkdir archives
-          npm pack --silent --workspaces --pack-destination archives
-          PYTHONPATH="$RUNNER_TEMP" uv run --no-sync python -m scripts.packages archive archives
-      - name: Run every package's tests and external consumer, also after a failure
+      # The package job's steps for one package after the other. A broken one must not hide the others' results.
+      - name: Pack, inspect and test each package, also after a failure
+        if: ${{ !cancelled() }}
+        # A step that runs out of time fails, but the finished reports are still uploaded.
+        timeout-minutes: 100
         run: |
           mkdir reports
           failed=()
           for folder in packages/*; do
             package=${folder#packages/}
+            archive=archives/$package
             echo "::group::$package"
-            make -C "$folder" check contract TARBALL="$(echo "$PWD"/archives/nredd-pi-"$package"-*.tgz)" || failed+=("$package")
+            if ! {
+              mkdir -p "$archive" &&
+                npm pack --silent -w "$folder" --pack-destination "$archive" &&
+                PYTHONPATH="$RUNNER_TEMP" uv run --no-sync python -m scripts.packages archive "$archive" --package "$package" &&
+                shasum -a 512 "$archive"/*.tgz > "$archive/SHA512SUMS" &&
+                make -C "$folder" check contract TARBALL="$(echo "$PWD/$archive"/*.tgz)" &&
+                shasum -a 512 -c "$archive/SHA512SUMS"
+            }; then
+              failed+=("$package")
+            fi
             mv "$folder/coverage" "reports/reports-$package-macos-arm64-$REPORT_ID" || true
             echo '::endgroup::'
           done
