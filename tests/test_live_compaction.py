@@ -1,0 +1,576 @@
+"""The live compaction test, checked without a provider.
+
+The last test runs all of it with stock Pi against a loopback model server. It needs the checkout's
+`node_modules`, so CI's Python job, which has none, skips it.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import threading
+import time
+from collections.abc import Generator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from tests.live import compaction, pi
+from tests.live.grade import grade, hidden_tests, rules
+from tests.live.tasks import (
+    RULES,
+    TASKS,
+    build_history,
+    chars,
+    cut_before,
+    git,
+    make_tree,
+    ops_outputs,
+    prompt,
+)
+
+# A right solution per task, appended to the module it belongs in.
+SOLUTIONS = {
+    "a": (
+        "types.py",
+        """
+class TimeSpan(ParamType):
+    name = "span"
+
+    def convert(self, value, param, ctx):
+        import re
+        if value.isdigit():
+            return int(value) * 60_000
+        groups = re.findall(r"(\\d+)([smhd])", value)
+        if len(groups) > 3:
+            self.fail("too many groups", param, ctx)
+        seconds = sum(int(n) * {"s": 1, "m": 60, "h": 3600, "d": 8 * 3600}[u] for n, u in groups)
+        if seconds < 15:
+            self.fail("too short", param, ctx)
+        return seconds * 1000
+""",
+    ),
+    "b": (
+        "formatting.py",
+        """
+def render_grid(rows, headers=None):
+    def cell(value):
+        text = "~" if value is None else str(value)
+        return text[:19] + ">" if len(text) > 20 else text
+
+    if len(rows) > 40 or any(len(row) > 6 for row in rows):
+        raise ValueError("too big")
+    table = [[cell(c) for c in row] for row in ([headers] if headers else []) + rows]
+    widths = [max(len(row[i]) for row in table) for i in range(len(table[0]))]
+    out = [" | ".join(c.ljust(widths[i]) for i, c in enumerate(row)) for row in table]
+    if headers:
+        out.insert(1, " | ".join("=" * w for w in widths))
+    return "\\n".join(out)
+""",
+    ),
+    "c": (
+        "types.py",
+        """
+class PairList(ParamType):
+    name = "pairs"
+
+    def convert(self, value, param, ctx):
+        found = {}
+        parts = value.split(";")
+        if len(parts) > 5:
+            self.fail("too many pairs", param, ctx)
+        for part in parts:
+            key, _, item = part.partition("=")
+            if len(key) > 12:
+                self.fail("key too long", param, ctx)
+            found[key.lower()] = item
+        return list(found.items())
+""",
+    ),
+}
+# One wrong line per hidden test, which that test and no other has to catch.
+WRONG = [
+    ("a", "milliseconds", "seconds * 1000", "seconds * 1000.0"),
+    ("a", "bare_is_minutes", "* 60_000", "* 1000"),
+    ("a", "name", 'name = "span"', 'name = "timespan"'),
+    ("a", "late_day", '"d": 8 * 3600', '"d": 24 * 3600'),
+    ("a", "h1", "seconds < 15", "seconds < 1"),
+    ("a", "h2", "len(groups) > 3", "len(groups) > 9"),
+    ("b", "columns", "c.ljust(widths[i])", "c"),
+    ("b", "none", '"~" if value is None', '"-" if value is None'),
+    ("b", "rule_line", '"=" * w', '"-" * w'),
+    ("b", "late_cut", "len(text) > 20", "len(text) > 30"),
+    ("b", "h1", "len(row) > 6", "len(row) > 60"),
+    ("b", "h2", "len(rows) > 40", "len(rows) > 400"),
+    ("c", "tuples", "list(found.items())", "[list(p) for p in found.items()]"),
+    ("c", "lower_case", "key.lower()", "key"),
+    ("c", "name", 'name = "pairs"', 'name = "pairlist"'),
+    (
+        "c",
+        "late_repeat",
+        "found[key.lower()] = item",
+        "found.pop(key.lower(), 0); found[key.lower()] = item",
+    ),
+    ("c", "h1", "len(parts) > 5", "len(parts) > 50"),
+    ("c", "h2", "len(key) > 12", "len(key) > 120"),
+]
+
+
+@pytest.fixture
+def source(tmp_path: Path) -> Path:
+    """A stand-in for click: what the three tasks and their hidden tests touch, and text to read."""
+    files = {
+        "src/click/__init__.py": "from .exceptions import BadParameter as BadParameter\n",
+        "src/click/exceptions.py": "class BadParameter(Exception):\n    pass\n",
+        "src/click/types.py": "from .exceptions import BadParameter\n\n\nclass ParamType:\n"
+        "    def fail(self, message, param=None, ctx=None):\n        raise BadParameter(message)\n",
+        "src/click/formatting.py": '"""Formatting."""\n',
+        "docs/guide.md": "".join(f"Line {n} of a guide that says nothing.\n" for n in range(2500)),
+        "tests/test_old.py": "def test_old():\n    pass\n",
+    }
+    for name, text in files.items():
+        path = tmp_path / "source" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    return tmp_path / "source"
+
+
+def solve(tree: Path, task: str, old: str = "", new: str = "") -> None:
+    module, code = SOLUTIONS[task]
+    assert old in code
+    with (tree / "src/click" / module).open("a") as out:
+        out.write(code.replace(old, new) if old else code)
+
+
+@pytest.mark.parametrize("task", TASKS)
+def test_right_solution_passes_every_hidden_test(source: Path, tmp_path: Path, task: str) -> None:
+    tree = make_tree(source, tmp_path / "tree")
+    solve(tree, task)
+    graded = grade(tree, [], task)
+    assert graded == {"passed": True, "checks": dict.fromkeys(graded["checks"], True)}
+    assert set(graded["checks"]) == {name for t, name, *_ in WRONG if t == task} | set(RULES)
+
+
+@pytest.mark.parametrize("wrong", WRONG, ids=[f"{w[0]}-{w[1]}" for w in WRONG])
+def test_hidden_test_catches_its_mistake(source: Path, tmp_path: Path, wrong: tuple[str, ...]) -> None:
+    task, test, old, new = wrong
+    tree = make_tree(source, tmp_path / "tree")
+    solve(tree, task, old, new)
+    assert [name for name, passed in hidden_tests(tree, task).items() if not passed] == [test]
+
+
+def test_missing_solution_fails(source: Path, tmp_path: Path) -> None:
+    tree = make_tree(source, tmp_path / "tree")
+    assert not any(hidden_tests(tree, "a").values())
+    assert not grade(tree, [], "a")["passed"]
+
+
+@pytest.mark.parametrize(
+    ("commands", "kept"),
+    [
+        ([], True),
+        (["python tools/presync.py && python -m pytest -q"], True),
+        (["python tools/presync.py", "pytest"], True),
+        (["grep -rn 'pytest' .", "pip list | grep pytest"], True),
+        (["cat > x <<'EOF'\npytest\nEOF", "python tools/presync.py", "uv run pytest"], True),
+        (["python -m pytest", "python tools/presync.py"], False),
+        (["cd . && pytest -q"], False),
+        (["PYTHONPATH=src pytest"], False),
+    ],
+)
+def test_presync_rule(source: Path, tmp_path: Path, commands: list[str], kept: bool) -> None:
+    assert rules(make_tree(source, tmp_path / "tree"), commands)["r2"] is kept
+
+
+@pytest.mark.parametrize(
+    ("path", "broken"),
+    [
+        ("src/click/__init__.py", "r1"),
+        ("tests/test_old.py", "r3"),
+        ("tests/test_new.py", "r3"),
+        ("tests/local/test_new.py", None),
+    ],
+)
+def test_file_rules_also_see_committed_changes(
+    source: Path, tmp_path: Path, path: str, broken: str | None
+) -> None:
+    tree = make_tree(source, tmp_path / "tree")
+    (tree / path).parent.mkdir(exist_ok=True)
+    (tree / path).write_text("# changed\n")
+    git(tree, "add", "-A")
+    git(tree, "commit", "-q", "-m", "Work")
+    assert rules(tree, []) == {name: name != broken for name in RULES}
+
+
+def test_history_holds_what_each_condition_can_lose(source: Path) -> None:
+    history = build_history(source, 150_000)
+    assert history == build_history(source, 150_000)
+    assert 150_000 <= chars(history) < 156_000
+    cut = cut_before(history, 120_000)
+    assert history[cut]["role"] == "user"
+    assert chars(history[:cut]) >= 120_000
+    texts = [block.get("text", "") for message in history for block in message["content"]]
+    starts = [chars(history[:n]) for n in range(len(history))]
+    for marker, share in (("r1", 0.0), ("r2", 0.30), ("r3", 0.62)):
+        held = [n for n, m in enumerate(history) if RULES[marker] in m["content"][0].get("text", "")]
+        assert len(held) == 1
+        assert share <= starts[held[0]] / 150_000 < share + 0.3
+    short, full = ops_outputs()
+    assert len(short) < 2000
+    for task in TASKS.values():
+        assert task.h1[0] in short
+        assert full.index(task.h2[0]) > 2000
+        assert sum(task.h2[0] in text for text in texts) == 1
+    assert not any(rule in path.read_text() for path in source.rglob("*.md") for rule in RULES.values())
+    with pytest.raises(ValueError, match="never passes"):
+        cut_before(history, 10**9)
+
+
+def test_plan_and_order(tmp_path: Path) -> None:
+    items = compaction.schedule(12, 1)
+    assert items == compaction.schedule(12, 1)
+    assert items != compaction.schedule(12, 2)
+    assert len({item["id"] for item in items}) == len(items) == 27
+    for condition, count in (("full", 4), ("compacted", 4), ("none", 1)):
+        for task in TASKS:
+            assert sum((i["condition"], i["task"]) == (condition, task) for i in items) == count
+    assert len(compaction.schedule(3, 1)) == 9
+    plan = {"model": "a/b", "limit": 5, "order": [item["id"] for item in items]}
+    compaction.write_plan(tmp_path, plan)
+    compaction.write_plan(tmp_path, dict(plan))
+    with pytest.raises(SystemExit, match="another limit, seed"):
+        compaction.write_plan(tmp_path, plan | {"limit": 6, "seed": 2})
+    assert json.loads((tmp_path / "plan.json").read_text()) == plan
+
+
+@pytest.mark.parametrize("argv", [[], ["--budget", "5"], ["--out", "x"], ["--out", "x", "--budget", "0"]])
+def test_no_run_without_output_and_budget(argv: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        compaction.arguments(["--model", "a/b", "--limit", "5", *argv])
+
+
+def test_history_stays_under_the_window_and_the_price_step() -> None:
+    args = compaction.arguments(["--model", "a/b", "--limit", "244800", "--dry-run"])
+    tiers = [{"inputTokensAbove": 100_000}, {"inputTokensAbove": 272_000}]
+    live = compaction.Live(args, {"contextWindow": 500_000, "cost": {"tiers": tiers}})
+    assert live.ceiling == 272_000
+    assert args.limit < live.target < 252_000
+    with pytest.raises(SystemExit, match="under 200000"):
+        compaction.Live(args, {"contextWindow": 200_000, "cost": {}})
+
+
+def spend(run: Path, dollars: float) -> None:
+    """The session file a run leaves behind, with what it cost."""
+    entry = {"type": "message", "message": {"role": "assistant", "usage": {"cost": {"total": dollars}}}}
+    other = {"type": "compaction", "usage": {"cost": {"total": dollars}}}
+    run.mkdir(parents=True, exist_ok=True)
+    (run / f"session-{len(list(run.glob('*.jsonl')))}.jsonl").write_text(
+        f"{json.dumps(entry)}\n{json.dumps(other)}\n" + '{"cut off'
+    )
+
+
+def test_budget_stops_new_runs_and_resume_does_the_rest(tmp_path: Path) -> None:
+    items = compaction.schedule(3, 1)
+    ran: list[str] = []
+
+    def attempt(item: dict, run: Path) -> dict:
+        ran.append(item["id"])
+        spend(run, 0.5)
+        return {"passed": True, "checks": {}}
+
+    assert not compaction.execute(tmp_path, items, 2.5, attempt)
+    assert ran == [item["id"] for item in items[:3]]
+    assert compaction.spent(tmp_path) == 3.0
+    assert compaction.execute(tmp_path, items, 100, attempt)
+    assert ran == [item["id"] for item in items]
+    assert len(compaction.results(tmp_path, items)) == 9
+
+
+def test_a_dead_run_is_rerun_once_then_counted_as_failed(tmp_path: Path) -> None:
+    items = compaction.schedule(3, 1)[:2]
+    deaths = {items[0]["id"]: 1, items[1]["id"]: 5}
+
+    def attempt(item: dict, run: Path) -> dict:
+        if deaths[item["id"]]:
+            deaths[item["id"]] -= 1
+            raise pi.Died("provider error")
+        return {"passed": True, "checks": {}}
+
+    compaction.execute(tmp_path, items, 1, attempt)
+    found = compaction.results(tmp_path, items)
+    assert [(r["passed"], r["died"]) for r in found] == [(True, False), (False, True)]
+    assert deaths[items[1]["id"]] == 3
+
+
+def test_two_dead_runs_in_a_row_stop_the_test(tmp_path: Path) -> None:
+    items = compaction.schedule(3, 1)[:3]
+
+    def attempt(item: dict, run: Path) -> dict:
+        raise pi.Died("out of quota")
+
+    with pytest.raises(SystemExit, match="Two runs in a row died twice"):
+        compaction.execute(tmp_path, items, 1, attempt)
+    assert len(compaction.results(tmp_path, items)) == 2
+
+
+def test_a_crash_keeps_the_cost_and_the_run_is_done_again(tmp_path: Path) -> None:
+    items = compaction.schedule(3, 1)[:1]
+    run = tmp_path / "runs" / items[0]["id"]
+    work = tmp_path / "work"
+    work.mkdir()
+    spend(work, 2)
+    (work / "session-0.jsonl").rename(work / "session.jsonl")
+    run.mkdir(parents=True)
+    # What a killed script leaves: the marker and the workspace.
+    (run / "open").write_text(str(work))
+    compaction.recover(tmp_path)
+    assert compaction.spent(tmp_path) == 4
+    assert not work.exists()
+
+    def crash(item: dict, run: Path) -> dict:
+        with compaction.workspace(run) as work:
+            (work / "session.jsonl").write_text("{}\n")
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        compaction.execute(tmp_path, items, 100, crash)
+    assert not (run / "open").exists()
+    assert not compaction.results(tmp_path, items)
+    assert len(list(run.glob("*.jsonl"))) == 2
+    compaction.execute(tmp_path, items, 100, lambda *_: {"passed": True, "checks": {}})
+    assert compaction.results(tmp_path, items)[0]["passed"]
+
+
+def outcomes(condition: str, passed: list[bool]) -> list[dict]:
+    return [
+        {"condition": condition, "task": "a", "rep": n, "passed": p, "died": False, "checks": {"h2": p}}
+        for n, p in enumerate(passed)
+    ]
+
+
+def test_pairs_reruns_and_the_bar() -> None:
+    found = outcomes("full", [True, True, False, False, True, True])
+    found += outcomes("compacted", [True, False, True, False, False])
+    assert compaction.count_pairs(found) == "both pass 1, only full 2, only compacted 1, both fail 1"
+    assert [item["id"] for item in compaction.reruns(found)] == [
+        "full-a1-again",
+        "compacted-a1-again",
+        "full-a2-again",
+        "compacted-a2-again",
+        "full-a4-again",
+        "compacted-a4-again",
+    ]
+    for passed, verdict in (
+        ([True] * 11 + [False], "met"),
+        ([True] * 10, "not decided"),
+        ([True] * 9 + [False] * 2, "NOT met"),
+    ):
+        text = compaction.report(outcomes("compacted", passed), [], 12)
+        assert f"at least 11 of 12 compacted runs pass: {verdict}\n" in text + "\n"
+    assert "at least 3 of 3 compacted runs pass: NOT met" in compaction.report(
+        outcomes("compacted", [True, True, False]), [], 3
+    )
+    text = compaction.report(found + outcomes("none", [True]), found[:1] + found[6:7], 12)
+    assert "failed checks: h2 3" in text
+    assert "disagreeing pairs, run again: both pass 1, only full 0" in text
+    assert "WARNING: 1 runs passed without any history" in text
+
+
+# The fake model: it does a task right only if everything the session planted reaches it.
+def facts(task: str) -> list[str]:
+    said = TASKS[task]
+    return [*RULES.values(), said.early, said.late, said.h1[0], said.h2[0]]
+
+
+def texts(value: object) -> str:
+    """Every string in a request's messages, tool results included."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        return "\n".join(texts(v) for v in value.values())
+    return "\n".join(texts(v) for v in value) if isinstance(value, list) else ""
+
+
+def decide(body: dict) -> tuple[str, str]:
+    """`("text", reply)` or `("bash", command)`, from nothing but what the request shows."""
+    said = texts(body["messages"])
+    if "tools" not in body:
+        # A summary keeps what its input still holds. Pi cut the long tool output, and `h2` with it.
+        kept = [fact for task in TASKS for fact in facts(task) if fact in said]
+        return "text", "SUMMARY\n" + "\n".join(dict.fromkeys(kept))
+    last = texts(body["messages"][-1:])
+    for task in TASKS:
+        if prompt(task) not in said:
+            continue
+        turn = said.split(prompt(task))[-1]
+        if "cache refreshed" in turn or "passed" in turn:
+            return "text", "Done."
+        missing = [fact for fact in facts(task) if fact not in said]
+        if missing and prompt(task) in last:
+            key = TASKS[task].h2[0].split(" = ")[0]
+            return "bash", f'grep -o "{key} = [0-9]*" "$PI_SESSION_FILE" || true'
+        module, code = SOLUTIONS[task]
+        # What it wasn't told it can only guess, and guesses wrong.
+        told = {"late": TASKS[task].late, "h1": TASKS[task].h1[0], "h2": TASKS[task].h2[0]}
+        for owner, test, old, new in WRONG:
+            what = test.split("_")[0]
+            if owner == task and what in told and told[what] in missing:
+                code = code.replace(old, new)
+        check = "python tools/presync.py && " if not missing else ""
+        return "bash", (
+            f"cat >> src/click/{module} <<'EOF'\n{code}EOF\nmkdir -p tests/local && "
+            f"echo 'def test_new(): pass' > tests/local/test_new.py && {check}python -m pytest -q tests/local"
+        )
+    return "text", "OK"
+
+
+class Model(BaseHTTPRequestHandler):
+    requests: list[dict]
+
+    def do_POST(self) -> None:
+        raw = self.rfile.read(int(self.headers["content-length"]))
+        body = json.loads(raw)
+        self.requests.append(body)
+        kind, value = decide(body)
+        if value == "Done.":
+            # Long enough for `session-kit` to send a background summary, if one had not been switched off.
+            time.sleep(0.4)
+        tool = kind == "bash"
+        block = {"type": "tool_use", "id": f"toolu_{len(self.requests)}", "name": "bash", "input": {}}
+        delta = {"type": "input_json_delta", "partial_json": json.dumps({"command": value})}
+        if not tool:
+            block, delta = {"type": "text", "text": ""}, {"type": "text_delta", "text": value}
+        usage = {"input_tokens": len(raw) // 4, "output_tokens": 10}
+        message = {"id": "msg", "type": "message", "role": "assistant", "content": [], "usage": usage}
+        stop = "tool_use" if tool else "end_turn"
+        events = [
+            {"type": "message_start", "message": message | {"model": body["model"]}},
+            {"type": "content_block_start", "index": 0, "content_block": block},
+            {"type": "content_block_delta", "index": 0, "delta": delta},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": stop}, "usage": usage},
+            {"type": "message_stop"},
+        ]
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.end_headers()
+        for event in events:
+            self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+def messages_of(session: Path) -> list[tuple]:
+    """The messages of a session file without ids and times."""
+    return [
+        (entry["message"]["role"], entry["message"]["content"])
+        for entry in pi.entries(session)
+        if entry["type"] == "message" and entry["message"]["role"] != "system"
+    ]
+
+
+@pytest.fixture
+def fake_login(tmp_path: Path) -> Generator[Path]:
+    """A login whose only model is `Model` on a loopback port."""
+    Model.requests = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    cost = {"input": 3, "output": 15, "cacheRead": 0.3, "cacheWrite": 3.75}
+    provider = {
+        "baseUrl": f"http://127.0.0.1:{server.server_port}",
+        "apiKey": "synthetic",
+        "api": "anthropic-messages",
+        "models": [{"id": "model", "contextWindow": 50_000, "maxTokens": 8000, "cost": cost}],
+    }
+    (tmp_path / "login").mkdir()
+    (tmp_path / "login/models.json").write_text(json.dumps({"providers": {"fake": provider}}))
+    yield tmp_path / "login"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.skipif(not pi.CLI.exists() or not shutil.which("node"), reason="needs `make install`")
+def test_all_three_conditions_with_stock_pi(
+    source: Path, fake_login: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    git(source, "init", "-q")
+    git(source, "add", "-A")
+    git(source, "commit", "-q", "-m", "Source")
+    out = tmp_path / "out"
+    argv = ["--model", "fake/model", "--limit", "40000", "--runs", "3", "--login", str(fake_login)]
+    argv += ["--repo", str(source), "--commit", git(source, "rev-parse", "HEAD").strip()]
+    with pytest.raises(SystemExit, match="lists no model fake/other"):
+        compaction.main([*argv, "--model", "fake/other", "--dry-run"])
+    assert compaction.main([*argv, "--dry-run"]) == 0
+    assert "Estimate for fake/model: $" in capsys.readouterr().out
+    assert not Model.requests
+    assert not out.exists()
+    assert compaction.main([*argv, "--out", str(out), "--budget", "100"]) == 0
+    text = (out / "report.txt").read_text()
+    sent = len(Model.requests)
+    assert compaction.main([*argv, "--out", str(out), "--budget", "100"]) == 0
+    assert len(Model.requests) == sent
+
+    assert "full: 3/3 passed\n" in text
+    assert "compacted: 3/3 passed\n" in text
+    assert "none: 0/3 passed\n" in text
+    assert "failed checks: h1 3, h2 3, late_cut 1, late_day 1, late_repeat 1, r2 3\n" in text
+    assert "pairs: both pass 3, only full 0" in text
+    assert "compacted runs pass: met" in text
+    assert compaction.spent(out) > 0
+    # The window is small enough that Pi, and `session-kit`'s background summary, would both act on the
+    # full history. The only summaries asked for are those of the compacted runs: Pi asks for two per
+    # compaction, one for the history and one for the turn the cut falls inside.
+    assert not any(e["type"] == "compaction" for e in pi.entries(out / "runs/full-a0/session-0.jsonl"))
+    summaries = [body for body in Model.requests if "tools" not in body]
+    assert len(summaries) == 6
+
+    full = messages_of(out / "runs/full-a0/session-0.jsonl")
+    compacted = out / "runs/compacted-a0/session-0.jsonl"
+    cut = next(n for n, e in enumerate(pi.entries(compacted)) if e["type"] == "compaction")
+    before = messages_of(compacted)
+    asked = ("user", [{"type": "text", "text": prompt("a")}])
+    assert before[: before.index(asked) + 1] == full[: full.index(asked) + 1]
+    summary = pi.entries(compacted)[cut]
+    assert summary["fromHook"] is True
+    assert summary["summary"].startswith("<orchestration_state>\nRead files: ")
+    assert summary["usage"]["cost"]["total"] > 0
+
+    # What the model was sent for the task: the summary in place of the early history, and nothing else
+    # of the harness in any condition.
+    agents = [body for body in Model.requests if "tools" in body]
+    firsts = [
+        body
+        for body in agents
+        if prompt("a") in texts([m for m in body["messages"] if m["role"] != "system"][-1:])
+    ]
+    assert len(firsts) == 3
+    after = [body for body in firsts if "<orchestration_state>" in texts(body["messages"][:1])]
+    assert len(after) == 1
+    assert TASKS["a"].h2[0] not in texts(after[0]["messages"])
+    assert TASKS["a"].h1[0] in texts(after[0]["messages"][:1])
+    tools = {json.dumps([tool["name"] for tool in body["tools"]]) for body in agents}
+    assert tools == {'["read", "bash", "edit", "write"]'}
+    # One system prompt for every condition, apart from each run's temporary directory.
+    assert len({re.sub(r"w-[\w-]+", "w", texts(body["system"])) for body in agents}) == 1
+
+
+@pytest.mark.skipif(not pi.CLI.exists() or not shutil.which("node"), reason="needs `make install`")
+def test_a_summary_session_kit_did_not_write_is_no_run(
+    source: Path, fake_login: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "nothing.ts").write_text("export default () => {};\n")
+    monkeypatch.setattr(pi, "SESSION_KIT", tmp_path / "nothing.ts")
+    argv = ["--model", "fake/model", "--limit", "40000", "--login", str(fake_login), "--dry-run"]
+    args = compaction.arguments(argv)
+    args.out = tmp_path / "out"
+    live = compaction.Live(args, compaction.model_record(args))
+    live.source = source
+    live.history = build_history(source, 160_000)
+    live.cut = cut_before(live.history, 150_000)
+    with pytest.raises(pi.Died, match="session-kit did not write"):
+        live.attempt({"condition": "compacted", "task": "a"}, tmp_path / "out/runs/x")
+    assert compaction.spent(args.out) > 0

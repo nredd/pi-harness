@@ -207,6 +207,27 @@ The clean run stays idle slightly longer than the watchdog's wake timer. Slower 
 
 `context-budget.json` pins the fixed costs in bytes, on Node and Bun with the pinned Pi. It must match exactly, so a saving is recorded too. Edit it by hand and explain an increase in the PR.
 
+### Does compacting earlier make the work worse?
+
+`tests/live/compaction.py` answers this for one model and one limit. **It spends real quota with your Pi login.** CI and `make check` never run it against a provider.
+
+It gives the model a scripted session over [`pallets/click`](https://github.com/pallets/click) (BSD-3-Clause, fetched at a pinned commit) and then one of three small features to build. `full` keeps the whole session, `compacted` compacts it with stock Pi and this checkout's `session-kit` where it passes the limit, and `none` drops it, to show that the features need it. Hidden tests and three rules grade each run without knowing the condition.
+
+```sh
+make install
+uv run python -m tests.live.compaction --model anthropic/<id> --limit 367000 --dry-run
+uv run python -m tests.live.compaction --model anthropic/<id> --limit 367000 --out <directory> --budget <dollars>
+```
+
+- `--dry-run` prints the plan and a rough price without sending a request. The model has to be one your login lists
+- `--runs` is the number of `full` and of `compacted` runs, 12 by default and 3 for a model that never gets near its limit. `none` always runs 3 times
+- `--out` keeps the plan, the session files and the report. Run the same command again to resume. Other values need a new directory
+- No run starts once Pi has reported `--budget` dollars. A run already going still finishes
+- The first request sizes the session, so that it passes the limit and stays within the window and below the next price step
+- A run that dies is run once more and then counts as failed. Two such runs in a row stop the script
+- `--extension` loads an extension that registers the provider, `--login` points at another Pi agent directory
+- Start one at a time: a model can read other directories in `$TMPDIR`
+
 ## Required checks
 
 Every PR, including a documentation change, runs the following GitHub Actions checks. Select each check directly in the main branch ruleset. The same-repository coverage comment is informational.
