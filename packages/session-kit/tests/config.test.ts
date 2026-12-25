@@ -46,36 +46,20 @@ describe("parseConfig", () => {
 	});
 	it("parses valid compaction settings and ignores invalid or out-of-range values", () => {
 		const valid = parseConfig({
-			compaction: {
-				model: "  @fast  ",
-				idlePrecompactMs: 0,
-				idleThresholdPercent: 75,
-				minNetSavingsTokens: 1_500,
-			},
+			compaction: { model: "  @fast  ", minNetSavingsTokens: 1_500 },
 		});
-		expect(valid.compaction).toEqual({
-			model: "@fast",
-			idlePrecompactMs: 0,
-			idleThresholdPercent: 75,
-			minNetSavingsTokens: 1_500,
-		});
+		expect(valid.compaction).toEqual({ model: "@fast", minNetSavingsTokens: 1_500 });
 
-		const invalid = parseConfig({
-			compaction: {
-				model: "   ",
-				idlePrecompactMs: -1,
-				idleThresholdPercent: 0,
-				minNetSavingsTokens: 1.5,
-			},
-		});
+		const invalid = parseConfig({ compaction: { model: "   ", minNetSavingsTokens: 1.5 } });
 		expect(invalid.compaction).toEqual(defaultConfig().compaction);
-
-		expect(
-			parseConfig({
-				compaction: { model: 42, idlePrecompactMs: 1.5, idleThresholdPercent: 101, minNetSavingsTokens: -1 },
-			}).compaction,
-		).toEqual(defaultConfig().compaction);
+		expect(parseConfig({ compaction: { model: 42, minNetSavingsTokens: -1 } }).compaction).toEqual(
+			defaultConfig().compaction,
+		);
 		expect(parseConfig({ compaction: null }).compaction).toEqual(defaultConfig().compaction);
+	});
+	it("still loads a file with the keys of the removed idle pass", () => {
+		const old = parseConfig({ compaction: { model: "@fast", idlePrecompactMs: 60_000, idleThresholdPercent: 75 } });
+		expect(old.compaction).toEqual({ ...defaultConfig().compaction, model: "@fast" });
 	});
 	it("loads the default path only under the explicitly disposable agent directory", () => {
 		const dir = makeTestTempDir("kit-default-config-", onTestFinished);

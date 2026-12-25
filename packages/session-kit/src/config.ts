@@ -30,18 +30,12 @@ export type Feature = (typeof FEATURES)[number];
 export interface CompactionConfig {
 	/** Optional explicit compaction model (`provider/id` or `@<tier>`). */
 	model?: string;
-	/** Idle delay in ms after `agent_end` before starting pre-TTL pre-compaction (`0` disables). */
-	idlePrecompactMs: number;
-	/** Context usage percent threshold (`1..100`) for idle pre-compaction. */
-	idleThresholdPercent: number;
-	/** Minimum net token savings required before running background or idle pre-compaction. */
+	/** How many tokens a compaction has to remove before a background summary is paid for. */
 	minNetSavingsTokens: number;
 }
 
 /** Default compaction engine settings. */
 export const DEFAULT_COMPACTION_CONFIG: Readonly<CompactionConfig> = {
-	idlePrecompactMs: 25 * 60_000,
-	idleThresholdPercent: 50,
 	minNetSavingsTokens: 4_000,
 };
 
@@ -88,17 +82,6 @@ export function parseConfig(raw: unknown): KitConfig {
 		if (typeof c.model === "string") {
 			const trimmed = c.model.trim();
 			if (trimmed.length > 0) config.compaction.model = trimmed;
-		}
-		if (typeof c.idlePrecompactMs === "number" && Number.isInteger(c.idlePrecompactMs) && c.idlePrecompactMs >= 0) {
-			config.compaction.idlePrecompactMs = c.idlePrecompactMs;
-		}
-		if (
-			typeof c.idleThresholdPercent === "number" &&
-			Number.isFinite(c.idleThresholdPercent) &&
-			c.idleThresholdPercent >= 1 &&
-			c.idleThresholdPercent <= 100
-		) {
-			config.compaction.idleThresholdPercent = c.idleThresholdPercent;
 		}
 		if (
 			typeof c.minNetSavingsTokens === "number" &&

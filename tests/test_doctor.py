@@ -947,6 +947,7 @@ def test_doctor_module_cli_subprocess(home: Path) -> None:
             "mon": {"enabled": False},
             "watchdog": {"enabled": True},
         },
+        # Keys of the removed idle pass, which an older file can still have.
         {"titles": {}, "compaction": {"idleThresholdPercent": 100}},
     ],
 )
@@ -968,13 +969,6 @@ def test_session_kit_doctor_accepts_valid_configs(home: Path, payload: dict) -> 
         ({"titles": {"model": "no-provider"}}, "invalid session-kit model"),
         ({"titles": {"model": "@bad tier"}}, "invalid session-kit model"),
         ({"compaction": {"model": 123}}, "invalid session-kit model"),
-        ({"compaction": {"idlePrecompactMs": -1}}, "invalid session-kit idlePrecompactMs"),
-        ({"compaction": {"idlePrecompactMs": True}}, "invalid session-kit idlePrecompactMs"),
-        ({"compaction": {"idlePrecompactMs": 1.5}}, "invalid session-kit idlePrecompactMs"),
-        ({"compaction": {"idleThresholdPercent": 0}}, "invalid session-kit idleThresholdPercent"),
-        ({"compaction": {"idleThresholdPercent": 101}}, "invalid session-kit idleThresholdPercent"),
-        ({"compaction": {"idleThresholdPercent": True}}, "invalid session-kit idleThresholdPercent"),
-        ({"compaction": {"idleThresholdPercent": "50"}}, "invalid session-kit idleThresholdPercent"),
         ({"compaction": {"minNetSavingsTokens": -5}}, "invalid session-kit minNetSavingsTokens"),
         ({"compaction": {"minNetSavingsTokens": False}}, "invalid session-kit minNetSavingsTokens"),
     ],

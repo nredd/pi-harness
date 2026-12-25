@@ -8,8 +8,12 @@
  * than a shorter history saves.
  */
 
-import { DEFAULT_COMPACTION_SETTINGS, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { Clock } from "../clock.ts";
+import {
+	type CompactionResult,
+	DEFAULT_COMPACTION_SETTINGS,
+	type ExtensionAPI,
+	type ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import { type CompactionConfig, DEFAULT_COMPACTION_CONFIG } from "../config.ts";
 import {
 	type CompactRunner,
@@ -21,15 +25,30 @@ import { collectOrchestrationSpine, enrichCompactionResult, withoutRenderedLines
 
 /** Injectable options for the compaction extension module. */
 export interface CompactionModuleOptions {
+	/** What holds where Pi's settings files say nothing. */
 	settings?: ResolvedCompactionSettings;
 	compaction?: CompactionConfig;
-	clock?: Clock;
 	runCompact?: CompactRunner;
 }
 
-/** Register background/idle pre-compaction, and Orchestration Spine enrichment. */
+/** Pi's compaction settings as they are now, resolved for the selected model as Pi does. */
+function liveSettings(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	defaults: ResolvedCompactionSettings,
+): ResolvedCompactionSettings {
+	const saved = pi.getSettings().compaction;
+	const own = ctx.model && saved?.modelOverrides?.[`${ctx.model.provider}/${ctx.model.id}`];
+	return {
+		enabled: saved?.enabled ?? defaults.enabled,
+		reserveTokens: own?.reserveTokens ?? saved?.reserveTokens ?? defaults.reserveTokens,
+		keepRecentTokens: own?.keepRecentTokens ?? saved?.keepRecentTokens ?? defaults.keepRecentTokens,
+	};
+}
+
+/** Register background pre-compaction and Orchestration Spine enrichment. */
 export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}): void {
-	const settings = options.settings ?? DEFAULT_COMPACTION_SETTINGS;
+	const defaults = options.settings ?? DEFAULT_COMPACTION_SETTINGS;
 	const compactionConfig = options.compaction ?? DEFAULT_COMPACTION_CONFIG;
 	const run: CompactRunner =
 		options.runCompact ??
@@ -49,10 +68,16 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 	const precompact = new PrecompactManager(runCompact, {
 		compactionModel: compactionConfig.model,
 		events: pi.events,
-		clock: options.clock,
 		minNetSavingsTokens: compactionConfig.minNetSavingsTokens,
 		onDiscardedUsage: (record) => pi.appendUsage(record),
 	});
+
+	// Stores what Pi writes: the spine above the summary and the line for the session file below it.
+	const finished = (
+		ctx: ExtensionContext,
+		result: CompactionResult,
+		fileOps: Parameters<typeof collectOrchestrationSpine>[2],
+	) => enrichCompactionResult(result, collectOrchestrationSpine(pi, ctx, fileOps), ctx.sessionManager.getSessionFile());
 
 	pi.on("session_start", () => precompact.reset());
 	pi.on("session_compact", () => precompact.reset());
@@ -60,34 +85,22 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 	pi.on("session_shutdown", () => precompact.reset());
 
 	pi.on("turn_end", (_event, ctx) => {
-		precompact.maybeStart(ctx, settings);
-	});
-
-	pi.on("agent_start", () => {
-		precompact.cancelIdle();
-	});
-
-	pi.on("agent_end", (_event, ctx) => {
-		precompact.scheduleIdle(ctx, settings, compactionConfig.idlePrecompactMs, compactionConfig.idleThresholdPercent);
+		precompact.maybeStart(ctx, liveSettings(pi, ctx, defaults));
 	});
 
 	pi.on("session_before_compact", async (event, ctx) => {
 		const sessionId = ctx.sessionManager.getSessionId();
-		const spine = collectOrchestrationSpine(pi, ctx, event.preparation.fileOps);
 		if (!event.customInstructions) {
-			const keepRecentTokens = event.preparation.settings?.keepRecentTokens ?? settings.keepRecentTokens;
-			const ready = precompact.takeReady(
-				sessionId,
-				event.preparation.firstKeptEntryId,
-				ctx.sessionManager.getBranch(),
-				keepRecentTokens,
-			);
+			// A summary being written now is the one to use, not a second one.
+			await precompact.wait(sessionId, event.signal);
+			if (event.signal.aborted) return undefined;
+			const ready = precompact.take(sessionId, ctx.sessionManager.getBranch());
 			if (ready) {
 				return {
-					compaction: enrichCompactionResult(
-						{ ...ready, tokensBefore: event.preparation.tokensBefore },
-						spine,
-						ctx.sessionManager.getSessionFile(),
+					compaction: finished(
+						ctx,
+						{ ...ready.result, tokensBefore: event.preparation.tokensBefore },
+						event.preparation.fileOps,
 					),
 				};
 			}
@@ -95,7 +108,7 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 		try {
 			const result = await runCompact(event.preparation, ctx, event.signal, event.customInstructions);
 			if (!result) return undefined;
-			return { compaction: enrichCompactionResult(result, spine, ctx.sessionManager.getSessionFile()) };
+			return { compaction: finished(ctx, result, event.preparation.fileOps) };
 		} catch {
 			return undefined;
 		}

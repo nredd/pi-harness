@@ -73,8 +73,6 @@ Optional `~/.pi/agent/pi-session-kit.json` (respects `PI_CODING_AGENT_DIR`):
   "compaction": {
     "enabled": true,
     "model": "@fast",
-    "idlePrecompactMs": 1500000,
-    "idleThresholdPercent": 50,
     "minNetSavingsTokens": 4000
   },
   "ergonomics": { "enabled": true },
@@ -123,7 +121,7 @@ Compatible with stock Pi `1.10.0`. The `tasks` module registers a unified per-se
 
 The `compaction` module adds two layers on top of stock Pi `1.10.0` compaction. It never rewrites history between compactions, so between them it leaves the provider's prompt cache intact:
 
-- Zero-stall background and pre-TTL idle pre-compaction (`turn_end` / `agent_end` -> `session_before_compact`): starts asynchronous compaction when context usage reaches 75% of `contextWindow - reserveTokens` (or after `compaction.idlePrecompactMs`, default 25m, when `agent_end` usage is at least `compaction.idleThresholdPercent`, default 50%, cancelled on `agent_start`), guards against tiny folds via `compaction.minNetSavingsTokens` (default `4000`), resolves `compaction.model` (`provider/id` or `@<tier>`, including `pi-virtual` models via `modelRegistry.streamSimple`), preflights cached `router:rpc:admit` (fail-open 100ms), emits `router:outcome` with the reported usage for physical responses, serves exact or anchored cached results within `1.5 * keepRecentTokens`, and records `pi.appendUsage({ kind: "precompact_discarded", ... })` only when a cached pre-compaction is discarded unconsumed.
+- Zero-stall background pre-compaction (`turn_end` -> `session_before_compact`): starts asynchronous compaction when context usage reaches 75% of `contextWindow - reserveTokens`, one summary at a time. A finished summary is used however far the session has moved on, as long as the entry it keeps from is on the branch and no newer compaction came: everything from that entry on stays word for word. When Pi's trigger fires while the summary is still being written, it waits for that one. It skips a compaction that would remove fewer than `compaction.minNetSavingsTokens` tokens (default `4000`), waits for the context to grow by `keepRecentTokens` after a failed summary, resolves `compaction.model` (`provider/id` or `@<tier>`, including `pi-virtual` models via `modelRegistry.streamSimple`), preflights cached `router:rpc:admit` (fail-open 100ms), emits `router:outcome` with the reported usage for physical responses, and records `pi.appendUsage({ kind: "precompact_discarded", ... })` only when a finished summary is discarded unused.
 - Deterministic Orchestration Spine: collects live state from `/goal`, `/orchestrator` watchdog, `pi-plan-mode:state-snapshot`, `pi-harness:steps:v1:query`, `pi-harness:tasks:v1:query`, and `fileOps`, prepending a bounded `<orchestration_state>` block to `CompactionResult.summary` and attaching structured metadata in `CompactionResult.details`. While an orchestrator assignment isn't stopped and the `orchestrator` skill is loaded, a compaction's block opens with a line that tells the root to read the skill file again (not `/handoff`'s).
 - Every summary `session-kit` writes ends with one line that says the file named by `$PI_SESSION_FILE` has the full history with complete tool output, since a summarizer only reads the first 2,000 characters of each tool result. A session without a file gets no such line. When `session-kit`'s summarizer fails, Pi writes its own summary, without this line and without the `<orchestration_state>` block.
 

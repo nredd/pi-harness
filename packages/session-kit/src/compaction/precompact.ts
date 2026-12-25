@@ -1,9 +1,8 @@
 /**
- * Zero-stall background pre-compaction cache.
+ * The background summary of a session: at most one, written while the task goes on.
  *
- * When context usage crosses 75% of `contextWindow - reserveTokens` on `turn_end`, starts an
- * asynchronous compaction keyed by `(sessionId, firstKeptEntryId)`. When `session_before_compact`
- * fires, returns the ready result immediately if its key matches, or falls back cleanly.
+ * It stays usable while the entry it keeps from (its anchor) is on the branch and no newer compaction
+ * came, however far the session has moved on: everything from the anchor on stays word for word.
  */
 
 import {
@@ -19,7 +18,6 @@ import {
 	type SessionEntry,
 	type UsageRecord,
 } from "@earendil-works/pi-coding-agent";
-import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { DEFAULT_COMPACTION_CONFIG } from "../config.ts";
 import { emitRouterOutcome, queryRouterAdmit, type RouterEventBus } from "../router-admit.ts";
 import { parseTierOrModelRef } from "../titles/logic.ts";
@@ -152,18 +150,16 @@ export interface PrecompactManagerOptions {
 	compactionModel?: string;
 	/** Optional event bus for router admission preflight. */
 	events?: RouterEventBus;
-	/** Clock used for pre-TTL idle pre-compaction timers. Defaults to {@link realClock}. */
-	clock?: Clock;
-	/** Minimum net token savings required before running background or idle pre-compaction. */
+	/** How many tokens a compaction has to remove before a background summary is paid for. */
 	minNetSavingsTokens?: number;
 	/** Callback invoked when a completed pre-compaction result with usage is discarded unconsumed. */
 	onDiscardedUsage?: (record: UsageRecord) => void;
 }
 
-/** Options for {@link PrecompactManager.maybeStart}. */
-export interface MaybeStartOptions {
-	/** Context usage percent threshold override (used by idle pre-compaction). */
-	thresholdPercent?: number;
+/** A finished background summary and the files it covers. */
+export interface ReadySummary {
+	result: CompactionResult;
+	fileOps: FileOperations;
 }
 
 /** Resolve the compaction target model from `compactionModel` (if available & authorized), falling back to `ctx.model`. */
@@ -178,16 +174,6 @@ export function resolveCompactionModel(ctx: ExtensionContext, compactionModel?: 
 		}
 	}
 	return ctx.model;
-}
-
-/** Whether compacting `tokensBefore` down to `keepRecentTokens` yields enough net savings. */
-export function hasSufficientNetSavings(
-	tokensBefore: number,
-	keepRecentTokens: number,
-	minNetSavingsTokens: number,
-): boolean {
-	if (tokensBefore <= 0 || minNetSavingsTokens <= 0) return true;
-	return tokensBefore - keepRecentTokens >= minNetSavingsTokens + Math.ceil(keepRecentTokens * 0.15);
 }
 
 /** Default compaction runner backed by Pi's `compact()` and `ctx.modelRegistry`. */
@@ -252,40 +238,28 @@ export async function defaultCompactRunner(
 	);
 }
 
-function isAnchorWithinWindow(
-	pathEntries: readonly SessionEntry[],
-	firstKeptEntryId: string,
-	keepRecentTokens: number,
-): boolean {
-	const projectedEntries = buildSessionProjection([...pathEntries]).entries;
-	const prevCompactionIndex = projectedEntries.findIndex(
-		(entry) => entry.sourceEntry.type === "compaction" && entry.messages.length > 0,
-	);
-	const anchorIdx = projectedEntries.findIndex((entry) => entry.sourceEntry.id === firstKeptEntryId);
-	if (anchorIdx <= prevCompactionIndex) return false;
-	const tokensFromAnchor = projectedEntries
-		.slice(anchorIdx)
-		.flatMap((entry) => entry.messages)
-		.reduce((sum, msg) => sum + estimateTokens(msg), 0);
-	return tokensFromAnchor <= Math.floor(keepRecentTokens * 1.5);
+/** The newest compaction on the branch. */
+function latestCompaction(branch: readonly SessionEntry[]) {
+	return [...branch].reverse().find((entry) => entry.type === "compaction");
 }
 
-interface CachedReadyResult {
+interface CachedSummary extends ReadySummary {
 	sessionId: string;
 	firstKeptEntryId: string;
-	result: CompactionResult;
+	/** The newest compaction the summary was written on top of. */
+	baseCompactionId: string | undefined;
 	provider?: string;
 	model?: string;
 }
 
-/** Per-session cache managing background pre-compaction keyed by `(sessionId, firstKeptEntryId)`. */
+/** Per-session cache of one background summary. */
 export class PrecompactManager {
-	private ready: CachedReadyResult | undefined;
+	private ready: CachedSummary | undefined;
 	private inFlightSessionId: string | undefined;
 	private inFlightAbort: AbortController | undefined;
 	private inFlightPromise: Promise<void> | undefined;
-	private idleTimer: TimerHandle | undefined;
-	private readonly clock: Clock;
+	/** Context size when the last summary failed. */
+	private failedAt: number | undefined;
 	private readonly compactionModel: string | undefined;
 	private readonly events: RouterEventBus | undefined;
 	private readonly minNetSavingsTokens: number;
@@ -295,7 +269,6 @@ export class PrecompactManager {
 		private readonly runCompact: CompactRunner = defaultCompactRunner,
 		options: PrecompactManagerOptions = {},
 	) {
-		this.clock = options.clock ?? realClock;
 		this.compactionModel = options.compactionModel;
 		this.events = options.events;
 		this.minNetSavingsTokens = options.minNetSavingsTokens ?? DEFAULT_COMPACTION_CONFIG.minNetSavingsTokens;
@@ -315,35 +288,40 @@ export class PrecompactManager {
 		});
 	}
 
-	/** Trigger background pre-compaction if usage crossed threshold and this session has no fresh/in-flight pass. */
+	/**
+	 * Start a summary in the background, unless this session has one ready or in flight.
+	 *
+	 * The context has to hold `thresholdTokens`, or without that 75% of Pi's own budget.
+	 */
 	maybeStart(
 		ctx: ExtensionContext,
 		settings: ResolvedCompactionSettings = DEFAULT_COMPACTION_SETTINGS,
-		options?: MaybeStartOptions,
+		thresholdTokens?: number,
 	): boolean {
 		const usage = ctx.getContextUsage();
-		const meetsThreshold =
-			options?.thresholdPercent !== undefined
-				? usage !== undefined && usage.percent !== null && usage.percent >= options.thresholdPercent
-				: shouldPrecompact(usage, settings.reserveTokens);
-		if (!meetsThreshold) return false;
+		if (!usage || usage.tokens === null) return false;
+		const due =
+			thresholdTokens === undefined ? shouldPrecompact(usage, settings.reserveTokens) : usage.tokens >= thresholdTokens;
+		if (!due) return false;
+		if (this.failedAt !== undefined && usage.tokens < this.failedAt + settings.keepRecentTokens) return false;
 		const sessionId = ctx.sessionManager.getSessionId();
 		if (this.inFlightPromise && this.inFlightSessionId === sessionId) return false;
 		const branch = ctx.sessionManager.getBranch();
-		if (
-			this.ready &&
-			this.ready.sessionId === sessionId &&
-			isAnchorWithinWindow(branch, this.ready.firstKeptEntryId, settings.keepRecentTokens)
-		) {
-			return false;
-		}
+		if (this.peek(sessionId, branch)) return false;
 		const preparation = prepareLocalCompaction(branch, settings);
 		if (!preparation) return false;
-		if (!hasSufficientNetSavings(preparation.tokensBefore, settings.keepRecentTokens, this.minNetSavingsTokens)) {
-			return false;
-		}
+		// Only what goes away counts. What is kept can be large by itself, and summarizing again won't shrink it.
+		const removed = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages].reduce(
+			(sum, message) => sum + estimateTokens(message),
+			0,
+		);
+		if (removed < this.minNetSavingsTokens) return false;
 		this.inFlightAbort?.abort();
 		const controller = new AbortController();
+		const tokens = usage.tokens;
+		const fail = () => {
+			if (this.inFlightAbort === controller) this.failedAt = tokens;
+		};
 		this.inFlightSessionId = sessionId;
 		this.inFlightAbort = controller;
 		this.inFlightPromise = (async () => {
@@ -354,20 +332,24 @@ export class PrecompactManager {
 			}
 			const result = await this.runCompact(preparation, ctx, controller.signal);
 			if (controller.signal.aborted || this.inFlightAbort !== controller) return;
-			if (result) {
-				this.discardReady();
-				this.ready = {
-					sessionId,
-					firstKeptEntryId: preparation.firstKeptEntryId,
-					result,
-					provider: targetModel?.provider,
-					model: targetModel?.id,
-				};
+			if (!result) {
+				fail();
+				return;
 			}
+			this.failedAt = undefined;
+			this.discardReady();
+			this.ready = {
+				sessionId,
+				firstKeptEntryId: preparation.firstKeptEntryId,
+				baseCompactionId: latestCompaction(branch)?.id,
+				fileOps: preparation.fileOps,
+				result,
+				provider: targetModel?.provider,
+				model: targetModel?.id,
+			};
 		})()
-			.catch(() => {
-				// Background pre-compaction is best-effort; stock compaction remains the fallback.
-			})
+			// Best-effort: Pi's own trigger still compacts.
+			.catch(fail)
 			.finally(() => {
 				if (this.inFlightAbort === controller) {
 					this.inFlightSessionId = undefined;
@@ -378,67 +360,53 @@ export class PrecompactManager {
 		return true;
 	}
 
-	/** Schedule a pre-TTL idle pre-compaction pass if idle delay is enabled and context usage meets threshold. */
-	scheduleIdle(
-		ctx: ExtensionContext,
-		settings: ResolvedCompactionSettings,
-		idlePrecompactMs: number,
-		idleThresholdPercent: number,
-	): boolean {
-		this.cancelIdle();
-		if (idlePrecompactMs <= 0) return false;
-		const usage = ctx.getContextUsage();
-		if (!usage || usage.percent === null || usage.percent < idleThresholdPercent) return false;
-		this.idleTimer = this.clock.setTimeout(() => {
-			this.idleTimer = undefined;
-			this.maybeStart(ctx, settings, { thresholdPercent: idleThresholdPercent });
-		}, idlePrecompactMs);
-		return true;
-	}
-
-	/** Cancel any armed pre-TTL idle pre-compaction timer. */
-	cancelIdle(): void {
-		this.idleTimer?.cancel();
-		this.idleTimer = undefined;
-	}
-
-	/** Wait for any active background pre-compaction to settle (for deterministic tests). */
+	/** Wait for any active background summary to settle (for deterministic tests). */
 	async waitForIdle(): Promise<void> {
 		await this.inFlightPromise;
 	}
 
+	/** Wait for the summary being written for `sessionId`, until `signal` aborts. */
+	async wait(sessionId: string, signal: AbortSignal): Promise<void> {
+		if (!this.inFlightPromise || this.inFlightSessionId !== sessionId || signal.aborted) return;
+		let stop = () => {};
+		const aborted = new Promise<void>((resolve) => {
+			stop = resolve;
+			signal.addEventListener("abort", stop);
+		});
+		await Promise.race([this.inFlightPromise, aborted]);
+		signal.removeEventListener("abort", stop);
+	}
+
 	/**
-	 * Consume and return a fresh pre-compacted result for `(sessionId, firstKeptEntryId)`,
-	 * or an anchored cached result whose `firstKeptEntryId` remains within `1.5 * keepRecentTokens`
-	 * of the branch tip. Stale cached results for the same session are evicted and reported as discarded.
+	 * The summary that can go into `branch` now. One whose entry is already there is dropped, and so is
+	 * one the branch has left behind, which is reported as discarded.
 	 */
-	takeReady(
-		sessionId: string,
-		firstKeptEntryId: string,
-		pathEntries?: readonly SessionEntry[],
-		keepRecentTokens = DEFAULT_COMPACTION_SETTINGS.keepRecentTokens,
-	): CompactionResult | undefined {
+	peek(sessionId: string, branch: readonly SessionEntry[]): ReadySummary | undefined {
 		const ready = this.ready;
 		if (!ready || ready.sessionId !== sessionId) return undefined;
-		if (ready.firstKeptEntryId === firstKeptEntryId) {
-			this.ready = undefined;
-			return ready.result;
+		const latest = latestCompaction(branch);
+		if (latest?.id === ready.baseCompactionId && branch.some((entry) => entry.id === ready.firstKeptEntryId)) {
+			return { result: { ...ready.result, firstKeptEntryId: ready.firstKeptEntryId }, fileOps: ready.fileOps };
 		}
-		if (pathEntries && isAnchorWithinWindow(pathEntries, ready.firstKeptEntryId, keepRecentTokens)) {
-			this.ready = undefined;
-			return { ...ready.result, firstKeptEntryId: ready.firstKeptEntryId };
-		}
-		this.discardReady();
+		if (latest?.firstKeptEntryId === ready.firstKeptEntryId) this.ready = undefined;
+		else this.discardReady();
 		return undefined;
 	}
 
-	/** Abort any in-flight pre-compaction, cancel idle timers, and discard cached results. */
+	/** {@link peek}, and the summary is the caller's from here on. */
+	take(sessionId: string, branch: readonly SessionEntry[]): ReadySummary | undefined {
+		const summary = this.peek(sessionId, branch);
+		if (summary) this.ready = undefined;
+		return summary;
+	}
+
+	/** Abort any summary being written and discard the finished one. */
 	reset(): void {
-		this.cancelIdle();
 		this.inFlightAbort?.abort();
 		this.inFlightAbort = undefined;
 		this.inFlightSessionId = undefined;
 		this.inFlightPromise = undefined;
+		this.failedAt = undefined;
 		this.discardReady();
 	}
 }

@@ -530,19 +530,6 @@ def session_kit(agent_dir: Path) -> int:
             require(is_session_kit_model(cfg[section]["model"]), "invalid session-kit model")
     if "compaction" in cfg:
         compaction = cfg["compaction"]
-        if "idlePrecompactMs" in compaction:
-            require(
-                is_non_negative_int(compaction["idlePrecompactMs"]),
-                "invalid session-kit idlePrecompactMs",
-            )
-        if "idleThresholdPercent" in compaction:
-            threshold = compaction["idleThresholdPercent"]
-            require(
-                isinstance(threshold, int | float)
-                and not isinstance(threshold, bool)
-                and 1 <= threshold <= 100,
-                "invalid session-kit idleThresholdPercent",
-            )
         if "minNetSavingsTokens" in compaction:
             require(
                 is_non_negative_int(compaction["minNetSavingsTokens"]),
