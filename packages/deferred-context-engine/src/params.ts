@@ -60,6 +60,7 @@ export function parseSearchToolsParams(
 	return limit.ok ? { ok: true, value: { query: params.query, limit: limit.value, kind } } : limit;
 }
 
+/** `/deferred unblock <tool>…`, with `--persist` to save it. */
 export interface UnblockCommand {
 	ok: true;
 	value: "unblock";
@@ -67,6 +68,7 @@ export interface UnblockCommand {
 	persist: boolean;
 }
 
+/** `/deferred unpin <tool>…`; no names asks for usage. */
 export interface UnpinCommand {
 	ok: true;
 	value: "unpin";

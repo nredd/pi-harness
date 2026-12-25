@@ -216,7 +216,7 @@ export function createDeferredCommand(
 		// The running tool list stays as it is; only later sessions start without the pin.
 		controller.holdPins(removed);
 		const parts = [
-			removed.length && `unpinned: ${removed.join(", ")} (from the next session)`,
+			removed.length && `unpinned: ${removed.join(", ")} (from the next conversation)`,
 			shipped.length && `kept (shipped by the preset or built in): ${shipped.join(", ")}`,
 			missing.length && `not pinned: ${missing.join(", ")}`,
 		];

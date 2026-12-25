@@ -80,12 +80,14 @@ DCE makes all visible skills active. Hidden skills are never marked active.
 
 Pins made by `promotionLifetime: "persist"` go into `deferred-tools.pins.json` next to the config, not
 into `alwaysActive`. The record holds, per tool, how many sessions have had a prompt since the tool was
-last called. Calls in subagent children that load this package count too.
+last called, up to 30. Calls in subagent children that load this package count too.
 
-- A new session drops a pin whose tool has sat unused for 30 sessions. It only defers the tool again:
-  `search_tools` or `promote_tools` brings it back, and the pin with it.
-- Resumed, continued, forked and reloaded sessions neither count nor drop, and no running session's
-  tool list changes. No clock is read.
+- At 30, new sessions no longer hold the pin, so the tool is deferred again. Any call brings the pin
+  back, so does promoting it (`search_tools`, `promote_tools`) and letting the run settle. The entry
+  stays in the file.
+- A conversation saves the pins it holds (a `dce-session-pins` entry). Resuming, continuing, forking
+  or reloading it restores them without counting a session, so its tool list stays the same. A
+  conversation saved by an earlier release takes what the record holds. No clock is read.
 - A pin whose tool is not registered (removed package, late MCP server) is counted like any other.
 - `alwaysActive` entries never expire. That includes pins written by earlier releases, which cannot be
   told apart from hand-written ones.
@@ -93,7 +95,7 @@ last called. Calls in subagent children that load this package count too.
 `/deferred pins` lists the recorded pins and the `alwaysActive` entries a preset did not ship, going by
 the `deferred-tools.preset.json` its installer writes (without one it lists all of them).
 `/deferred unpin <tool>…` drops them from the record, `alwaysActive` and `neverDefer`, from the next
-session on. Pins from `piHarness.deferredTools` in the global settings come back with the next
+conversation on; this one keeps what it holds. Pins from `piHarness.deferredTools` in the global settings come back with the next
 `configure`; remove them there.
 
 ---

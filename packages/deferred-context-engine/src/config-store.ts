@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { classifyAlwaysActive, mergeConfig, packageDefaults, SPINE_NAMES } from "./config.ts";
-import { parseUserConfig } from "./config-parse.ts";
+import { isJsonObject, parseUserConfig } from "./config-parse.ts";
 import { readConfigText, userConfigPath } from "./config-paths.ts";
-import { isObject, isString, uniqueNames } from "./decode.ts";
+import { isString, uniqueNames } from "./decode.ts";
 import type { Dict, UserConfig } from "./types.ts";
 
 // Resolve once before reading and replacing: a configured symlink is not the file
@@ -98,7 +98,7 @@ export function removeBlockedTools(
 }
 
 /** Outcome of a locked attempt to pin names. */
-export interface PersistAlwaysActiveResult {
+export interface PinResult {
 	added: string[];
 	alreadyPinned: string[];
 	skipped: string[];
@@ -108,7 +108,7 @@ export interface PersistAlwaysActiveResult {
 export function persistAlwaysActive(
 	names: unknown[],
 	{ configPath = userConfigPath() }: { configPath?: string } = {},
-): PersistAlwaysActiveResult {
+): PinResult {
 	const clean = uniqueNames(names);
 
 	if (clean.length === 0) return { added: [], alreadyPinned: [], skipped: [] };
@@ -143,7 +143,7 @@ export function addAlwaysActive(names: unknown[], configPath: string = userConfi
  * older version of the engine or of the installer ignores the file instead of rejecting a config key.
  */
 
-/** Prompted sessions without a call after which the next session drops a recorded pin. */
+/** Prompted sessions without a call after which new sessions no longer hold a recorded pin. */
 export const IDLE_SESSION_LIMIT = 30;
 
 const sibling = (configPath: string, kind: "pins" | "preset"): string => {
@@ -152,13 +152,11 @@ const sibling = (configPath: string, kind: "pins" | "preset"): string => {
 	return path.join(dir, `${name}.${kind}.json`);
 };
 
-const isMap = (value: unknown): value is Dict => value !== null && isObject(value) && !Array.isArray(value);
-
 function readPinRecord(file: string): Map<string, number> {
 	if (!fs.existsSync(file)) return new Map();
 	const raw: unknown = JSON.parse(readConfigText(file));
 
-	if (!isMap(raw) || !isMap(raw.pins)) throw new Error(`Invalid pin record at ${file}: expected a "pins" object`);
+	if (!isJsonObject(raw) || !isJsonObject(raw.pins)) throw new Error(`Invalid pin record at ${file}: expected a "pins" object`);
 
 	return new Map(
 		Object.entries(raw.pins).filter((entry): entry is [string, number] => Number.isInteger(entry[1]) && entry[1] >= 0),
@@ -182,39 +180,37 @@ function updatePins<T>(
 	});
 }
 
-/** Names in the pin record; an unreadable record pins nothing, and the next write reports it. */
-export function recordedPins(configPath: string = userConfigPath()): string[] {
-	try {
-		return [...readPinRecord(sibling(configPath, "pins")).keys()];
-	} catch {
-		return [];
-	}
+/**
+ * Recorded pins a new session starts with. A pin left unused for `IDLE_SESSION_LIMIT` sessions is not
+ * one of them, but its entry stays: a later call brings it back, and only `removePins` deletes it.
+ */
+export function heldPins(configPath: string = userConfigPath()): string[] {
+	const pins = readPinRecord(sibling(configPath, "pins"));
+
+	return [...pins].filter(([, idle]) => idle < IDLE_SESSION_LIMIT).map(([name]) => name);
 }
 
-/** Drop recorded pins that sat unused for `IDLE_SESSION_LIMIT` sessions, and return the rest. */
-export function expirePins(configPath: string = userConfigPath()): string[] {
-	if (!fs.existsSync(sibling(configPath, "pins"))) return [];
-
-	return updatePins(configPath, (pins) => {
-		for (const [name, idle] of pins) if (idle >= IDLE_SESSION_LIMIT) pins.delete(name);
-
-		return [...pins.keys()];
-	});
-}
-
-/** Count one more session against every recorded pin; a call sets its own count back to zero. */
+/** Count one more session against every recorded pin, up to the limit. */
 export function agePins(configPath: string = userConfigPath()): void {
 	if (!fs.existsSync(sibling(configPath, "pins"))) return;
 
 	updatePins(configPath, (pins) => {
-		for (const [name, idle] of pins) pins.set(name, idle + 1);
+		for (const [name, idle] of pins) pins.set(name, Math.min(idle + 1, IDLE_SESSION_LIMIT));
 	});
 }
 
 /** Record a call of a recorded pin. Writes only when the count isn't zero already. */
 export function notePinUse(name: string, configPath: string = userConfigPath()): void {
-	// Read without the lock first: most calls find zero and need no write.
-	if (!readPinRecord(sibling(configPath, "pins")).get(name)) return;
+	let idle: number | undefined;
+
+	// Read without the lock first: most calls need no write. Session start and settlement report a bad record.
+	try {
+		idle = readPinRecord(sibling(configPath, "pins")).get(name);
+	} catch {
+		return;
+	}
+
+	if (!idle) return;
 
 	updatePins(configPath, (pins) => {
 		if (pins.has(name)) pins.set(name, 0);
@@ -222,7 +218,7 @@ export function notePinUse(name: string, configPath: string = userConfigPath()):
 }
 
 /** Pin promoted names in the record, under the live policy. `alwaysActive` stays the user's. */
-export function recordPins(names: unknown[], configPath: string = userConfigPath()): PersistAlwaysActiveResult {
+export function recordPins(names: unknown[], configPath: string = userConfigPath()): PinResult {
 	const clean = uniqueNames(names);
 
 	if (clean.length === 0) return { added: [], alreadyPinned: [], skipped: [] };
@@ -235,8 +231,9 @@ export function recordPins(names: unknown[], configPath: string = userConfigPath
 		}
 
 		const { added, alreadyPinned, skipped } = classifyAlwaysActive(clean, live);
-		const fresh = added.filter((name) => !pins.has(name));
-		const recorded = added.filter((name) => pins.has(name));
+		const held = (name: string) => (pins.get(name) ?? IDLE_SESSION_LIMIT) < IDLE_SESSION_LIMIT;
+		const fresh = added.filter((name) => !held(name));
+		const recorded = added.filter(held);
 
 		for (const name of added) pins.set(name, 0);
 
@@ -273,7 +270,9 @@ export function listPins(configPath: string): { preset: boolean; pins: ListedPin
 		preset: shipped.size > 0,
 		pins: [
 			...user.filter(own).map((name) => ({ name })),
-			...[...recorded].filter(([name]) => own(name) && !user.includes(name)).map(([name, idle]) => ({ name, idle })),
+			...[...recorded]
+				.filter(([name, idle]) => idle < IDLE_SESSION_LIMIT && own(name) && !user.includes(name))
+				.map(([name, idle]) => ({ name, idle })),
 		],
 	};
 }

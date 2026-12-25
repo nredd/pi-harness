@@ -19,7 +19,7 @@ export interface CompactSchemas {
 	keepFull?: string[];
 }
 
-/** Promotion lifetime: cleared after each run, kept for the session (confirm to pin), or auto-persisted to alwaysActive. */
+/** Promotion lifetime: cleared after each run, kept for the session (confirm to pin), or pinned without a prompt until unused. */
 export type PromotionLifetime = "run" | "session" | "persist";
 
 /** Runtime configuration after merging package defaults with the user file. */
@@ -62,6 +62,7 @@ export interface ToolLike {
 
 /** The host surface the controller needs; both sync and Promise-returning `setActiveTools` are supported. */
 export interface HostTools {
+	appendEntry?(customType: string, data: unknown): void;
 	getAllTools(): ToolLike[];
 	getActiveTools(): string[];
 	setActiveTools(names: string[]): unknown;
@@ -128,5 +129,5 @@ export interface HostContext {
 	isIdle?(): boolean;
 	getSystemPromptOptions?(): unknown;
 	getSystemPrompt?(): unknown;
-	sessionManager?: { getEntries(): ReadonlyArray<{ type: string }> };
+	sessionManager?: { getEntries(): ReadonlyArray<{ type: string; customType?: string; data?: unknown }> };
 }

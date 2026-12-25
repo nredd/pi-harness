@@ -25,7 +25,7 @@ const notices = (h: FakeHost) => h.notices.map((notice) => notice.text);
 const lastNotice = (h: FakeHost) => h.notices.at(-1)?.text ?? "";
 
 /**
- * A new session on a fresh extension instance. `seed` writes files before it starts, and `file`
+ * A new session on a fresh extension instance. `pins` seeds the record before it starts, and `file`
  * reuses another host's config so both sessions share one directory.
  */
 async function session(
@@ -51,6 +51,12 @@ async function restart(h: FakeHost, entries: string[] = []) {
 }
 
 const prompt = (h: FakeHost) => h.emit("before_agent_start", { systemPrompt: "base" });
+/** Reload or resume the conversation in `h`: same entries, plus a message so it counts as started. */
+async function resume(h: FakeHost, entries: unknown[] = h.entries) {
+	const sessionManager = { getEntries: () => [...entries, { type: "message" }] };
+	await h.emit("session_start", {}, { sessionManager });
+	await h.emit("context_with_system", { messages: [] });
+}
 const call = (h: FakeHost, toolName: string) => h.emit("tool_call", { toolName });
 const promote = (h: FakeHost, name = "weather") => h.run("promote_tools", { names: [name] });
 
@@ -108,7 +114,7 @@ describe("pins made at settlement", () => {
 });
 
 describe("expiry of the engine's own pins", () => {
-	it(`drops a pin in the next session after ${IDLE_LIMIT} prompted sessions without a call`, async () => {
+	it(`leaves a pin out of the next session after ${IDLE_LIMIT} prompted sessions without a call`, async () => {
 		const h = await session({ pins: { pins: { weather: IDLE_LIMIT - 1 } } });
 		expect(h.active).toContain("weather");
 		await prompt(h);
@@ -119,8 +125,49 @@ describe("expiry of the engine's own pins", () => {
 
 		await restart(h);
 		await h.emit("context_with_system", { messages: [] });
-		expect(idle(h)).toEqual({});
 		expect(h.active).not.toContain("weather");
+		await prompt(h);
+		expect(idle(h)).toEqual({ weather: IDLE_LIMIT });
+		await h.command("pins");
+		expect(lastNotice(h)).toBe("no pins besides the preset's");
+	});
+
+	it("brings an expired pin back when the tool is promoted and used again", async () => {
+		const h = await session({ pins: { pins: { weather: IDLE_LIMIT, alpha: IDLE_LIMIT } } });
+		await h.emit("context_with_system", { messages: [] });
+		await promote(h);
+		await call(h, "weather");
+		await promote(h, "alpha");
+		await h.emit("agent_settled");
+		expect(lastNotice(h)).toBe("pinned: alpha");
+		expect(idle(h)).toEqual({ weather: 0, alpha: 0 });
+		await restart(h);
+		await h.emit("context_with_system", { messages: [] });
+		expect(h.active).toContain("weather");
+	});
+
+	it("keeps a pin that another session expired while this one still uses it", async () => {
+		const first = await session({ pins: { pins: { weather: IDLE_LIMIT - 1 } } });
+		await prompt(first);
+		const second = await session({ file: first.configFile });
+		expect(second.active).not.toContain("weather");
+		vi.stubEnv("PI_DEFERRED_TOOLS_CONFIG", first.configFile);
+		await call(first, "weather");
+		expect(idle(first)).toEqual({ weather: 0 });
+	});
+
+	it("counts a call made while the record was busy once it is free", async () => {
+		const h = await session({ pins: { pins: { weather: 5 } } });
+		const lock = `${h.configFile}.lock`;
+		await prompt(h);
+		for (const flush of [() => prompt(h), () => h.emit("agent_settled"), () => call(h, "alpha")]) {
+			fs.writeFileSync(record(h), '{"pins":{"weather":5}}');
+			fs.writeFileSync(lock, "{}");
+			await call(h, "weather");
+			fs.unlinkSync(lock);
+			await flush();
+			expect(idle(h)).toEqual({ weather: 0 });
+		}
 	});
 
 	it("starts again from zero on a call and ignores sessions that never prompt", async () => {
@@ -136,10 +183,10 @@ describe("expiry of the engine's own pins", () => {
 	});
 
 	it("counts a subagent child's call but never ages or drops in the child", async () => {
-		const pins = { pins: { weather: IDLE_LIMIT } };
+		const pins = { pins: { weather: IDLE_LIMIT - 1 } };
 		const child = await asChild(() => session({ pins }));
 		await prompt(child);
-		expect(idle(child)).toEqual({ weather: IDLE_LIMIT });
+		expect(idle(child)).toEqual({ weather: IDLE_LIMIT - 1 });
 		expect(child.active).toContain("weather");
 		await call(child, "weather");
 		expect(idle(child)).toEqual({ weather: 0 });
@@ -148,7 +195,6 @@ describe("expiry of the engine's own pins", () => {
 	it("never drops what the user or the preset put in alwaysActive", async () => {
 		const settings = { ...PERSIST, alwaysActive: ["alpha"] };
 		const h = await session({ settings, pins: { pins: { alpha: IDLE_LIMIT, weather: IDLE_LIMIT } } });
-		expect(idle(h)).toEqual({});
 		expect(config(h).alwaysActive).toEqual(["alpha"]);
 		await h.emit("context_with_system", { messages: [] });
 		expect(h.active).toContain("alpha");
@@ -157,10 +203,47 @@ describe("expiry of the engine's own pins", () => {
 
 	it("neither counts nor drops in a session that already has a conversation", async () => {
 		// A resumed, continued, forked or reloaded session.
-		const h = await session({ pins: { pins: { weather: IDLE_LIMIT } }, entries: ["model_change", "message"] });
+		const h = await session({ pins: { pins: { weather: IDLE_LIMIT - 1 } }, entries: ["model_change", "message"] });
 		await prompt(h);
-		expect(idle(h)).toEqual({ weather: IDLE_LIMIT });
+		expect(idle(h)).toEqual({ weather: IDLE_LIMIT - 1 });
 		expect(h.active).toContain("weather");
+	});
+
+	it("keeps the pins a conversation started with across a reload or resume", async () => {
+		const h = await session({ pins: { pins: { weather: 0 } } });
+		await h.command("unpin weather");
+		await resume(h);
+		expect(h.active).toContain("weather");
+
+		// Pins another session made since the conversation started don't join it.
+		fs.writeFileSync(record(h), '{"pins":{"alpha":0}}');
+		h.active = h.active.filter((name) => name !== "alpha");
+		await resume(h);
+		expect(h.active).toContain("weather");
+		expect(h.active).not.toContain("alpha");
+
+		// A conversation from before the entry existed takes what the record holds.
+		await resume(h, [{ type: "custom", customType: "dce-session-pins", data: null }]);
+		expect(h.active).toContain("alpha");
+	});
+
+	it("saves what it holds without persist too, and nothing over an unreadable record", async () => {
+		const held = await session({ settings: { promotionLifetime: "session" }, pins: { pins: { weather: 0 } } });
+		expect(held.entries.at(-1)).toMatchObject({ customType: "dce-session-pins", data: { names: ["weather"] } });
+
+		for (const promotionLifetime of ["session", "persist"]) {
+			const broken = await session({ settings: { promotionLifetime }, pins: "not a record" });
+			expect(broken.entries).toEqual([]);
+		}
+	});
+
+	it("keeps a user pin in the conversation that unpinned it", async () => {
+		const h = await session({ settings: { ...PERSIST, alwaysActive: ["alpha"] } });
+		await h.command("unpin alpha");
+		// A reload builds a new extension instance, which reads the config without the pin.
+		const reloaded = await session({ file: h.configFile });
+		await resume(reloaded, h.entries);
+		expect(reloaded.active).toContain("alpha");
 	});
 
 	it("leaves the record alone while deferral is off", async () => {
@@ -184,18 +267,16 @@ describe("expiry of the engine's own pins", () => {
 		fs.writeFileSync(lock, "{}");
 		await restart(h);
 		await prompt(h);
-		await call(h, "weather");
 		expect(notices(h)).toEqual([]);
 		expect(idle(h)).toEqual({ weather: 2 });
 		fs.unlinkSync(lock);
 		await prompt(h);
 		expect(idle(h)).toEqual({ weather: 3 });
-		await call(h, "weather");
-		expect(idle(h)).toEqual({ weather: 0 });
 	});
 
 	it.each([
 		["not JSON", "{ broken"],
+		["a list", "[]"],
 		["another shape", '{"pins": []}'],
 	])("warns about a record that is %s and does not overwrite it", async (_label, content) => {
 		const h = await session();
@@ -203,6 +284,9 @@ describe("expiry of the engine's own pins", () => {
 		await h.emit("session_start", {});
 		expect(lastNotice(h)).toContain("deferred pin record:");
 		expect(h.notices.at(-1)?.level).toBe("warning");
+		h.notices.length = 0;
+		await call(h, "weather");
+		expect(notices(h)).toEqual([]);
 		await promote(h);
 		await h.emit("agent_settled");
 		expect(lastNotice(h)).toContain("deferred keep-promotion failed");
@@ -283,7 +367,7 @@ describe("/deferred pins and unpin", () => {
 		const before = [...h.active];
 		await h.command("unpin mine weather read ghost goal_update");
 		expect(lastNotice(h)).toBe(
-			"unpinned: mine, weather (from the next session) | kept (shipped by the preset or built in): read | " +
+			"unpinned: mine, weather (from the next conversation) | kept (shipped by the preset or built in): read | " +
 				"not pinned: ghost, goal_update",
 		);
 		expect(config(h).alwaysActive).toEqual(["read", "search_tools"]);
@@ -310,7 +394,7 @@ describe("/deferred pins and unpin", () => {
 		const h = await session({ pins: { pins: { weather: 0 } } });
 		const before = fs.readFileSync(h.configFile, "utf8");
 		await h.command("unpin weather");
-		expect(lastNotice(h)).toBe("unpinned: weather (from the next session)");
+		expect(lastNotice(h)).toBe("unpinned: weather (from the next conversation)");
 		expect(fs.readFileSync(h.configFile, "utf8")).toBe(before);
 		await h.command("unpin weather");
 		expect(h.notices.at(-1)).toEqual({ text: "not pinned: weather", level: "warning" });

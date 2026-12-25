@@ -6,11 +6,10 @@ import {
 	agePins,
 	blockedToolsCautionWarnings,
 	classifyAlwaysActive,
-	expirePins,
+	heldPins,
 	loadConfig,
 	notePinUse,
 	persistAlwaysActive,
-	recordedPins,
 	recordPins,
 	withheldPinCautionWarnings,
 } from "./config.ts";
@@ -21,8 +20,8 @@ import {
 	projectPromptResources,
 	projectSystemPrompt,
 } from "./context.ts";
-import { errorMessage, isFunction, isObject } from "./decode.ts";
-import { createDeferredController } from "./engine.ts";
+import { errorMessage, isFunction, isObject, uniqueNames } from "./decode.ts";
+import { createDeferredController, SESSION_PINS_ENTRY } from "./engine.ts";
 import { prioritizeContext, prioritizePayload, toolPriorityGuidance, toolPriorityText } from "./routing.ts";
 import { registerDeferredTools } from "./tools.ts";
 import type { Config, Dict, HostContext, NotifyLevel, PromptOptions, SkillLike } from "./types.ts";
@@ -136,22 +135,44 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 		}
 	}
 
+	// Calls of recorded pins the record doesn't show yet, because it was busy.
+	const uncounted = new Set<string>();
+
+	function countCalls(ctx: HostContext | undefined): void {
+		for (const name of uncounted) if (updateRecord(ctx, () => notePinUse(name))) uncounted.delete(name);
+	}
+
+	/** The pins a conversation saved earlier, if it did. */
+	function savedPins(entries: ReturnType<NonNullable<HostContext["sessionManager"]>["getEntries"]>) {
+		const data = entries.findLast((entry) => entry.customType === SESSION_PINS_ENTRY)?.data;
+
+		const names = (data as { names?: unknown } | null | undefined)?.names;
+
+		return Array.isArray(names) ? uniqueNames(names) : undefined;
+	}
+
 	/**
-	 * Only a new conversation expires and ages pins. A resumed or forked one is not another session,
-	 * and dropping a pin there would change a tool list its prompt cache already holds.
+	 * A new conversation reads the record and counts against it. A started one (resumed, forked or
+	 * reloaded) is not another session and keeps the pins it saved, so its tool list stays the same.
 	 */
 	function startPins(ctx: HostContext | undefined): void {
-		const started = ctx?.sessionManager?.getEntries().some((entry) => entry.type === "message");
+		const entries = ctx?.sessionManager?.getEntries() ?? [];
+		const started = entries.some((entry) => entry.type === "message");
+		let names = started ? savedPins(entries) : undefined;
+		const saved = names !== undefined;
 		countSession = config.enabled && !childSession && !started;
-		let names: string[] | undefined;
 
-		if (countSession) {
+		if (!saved) {
 			updateRecord(ctx, () => {
-				names = expirePins();
+				names = heldPins();
 			});
 		}
 
-		controller.setSessionPins(names ?? recordedPins());
+		controller.setSessionPins(names ?? []);
+
+		const keep = names && (names.length > 0 || config.promotionLifetime === "persist");
+
+		if (!saved && keep && config.enabled && !childSession) controller.savePins();
 	}
 
 	on("session_shutdown", () => {
@@ -159,7 +180,7 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 
 		return controller.restoreCompaction();
 	});
-	on("session_start", async (event, ctx) => {
+	on("session_start", async (_event, ctx) => {
 		sessionRevision++;
 		promotionKeepAsked.clear();
 		startPins(ctx);
@@ -189,6 +210,7 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 		}
 
 		if (countSession) countSession = !updateRecord(ctx, () => agePins());
+		countCalls(ctx);
 
 		await Promise.resolve(controller.synchronize());
 
@@ -267,8 +289,10 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 		if (!config.enabled) return;
 
 		if (!controller.isNameBlocked(event.toolName)) {
-			// Calls from subagent children count too: their instance writes the same record.
-			if (controller.isSessionPin(event.toolName)) updateRecord(ctx, () => notePinUse(event.toolName));
+			// Calls from subagent children count too: their instance writes the same record. So does a call
+			// of an expired pin, which brings it back.
+			uncounted.add(event.toolName);
+			countCalls(ctx);
 
 			return;
 		}
@@ -373,6 +397,7 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 
 	async function onAgentSettled(_event: Dict | undefined, ctx: HostContext | undefined) {
 		if (!config.enabled) return;
+		countCalls(ctx);
 		const revision = sessionRevision;
 
 		if (await resetIfRunLifetime()) return;
@@ -381,7 +406,7 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 
 		if (config.promotionLifetime === "session" && !canConfirm(ctx)) return;
 		// Reconcile before persisting or offering pins: a promoted name that left
-		// the registry (MCP disconnect) must not be written to alwaysActive.
+		// the registry (MCP disconnect) must not be pinned.
 		await Promise.resolve(controller.synchronize());
 
 		if (!config.enabled || revision !== sessionRevision) return;

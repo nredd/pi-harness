@@ -11,7 +11,7 @@ import {
 	mergeConfig,
 	packageDefaults,
 	persistAlwaysActive,
-	recordedPins,
+	heldPins,
 	recordPins,
 	removeBlockedTools,
 	stripBlockedConflicts,
@@ -164,7 +164,7 @@ describe("config store", () => {
 		expect(recordPins([], file)).toEqual({ added: [], alreadyPinned: [], skipped: [] });
 		fs.writeFileSync(file, JSON.stringify({ promotionLifetime: "session", alwaysActive: [] }));
 		expect(recordPins(["later"])).toEqual({ added: [], alreadyPinned: [], skipped: ["later"] });
-		expect(recordedPins()).toEqual(["auto"]);
+		expect(heldPins()).toEqual(["auto"]);
 
 		fs.writeFileSync(file, JSON.stringify({ enabled: false, promotionLifetime: "persist", alwaysActive: [] }));
 		expect(addAlwaysActive(["later"], file)).toEqual([]);

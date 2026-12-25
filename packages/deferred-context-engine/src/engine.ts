@@ -86,6 +86,9 @@ export function orderByPriority(names: string[], priority: unknown): string[] {
 	return ordered;
 }
 
+/** Session entry type listing the pins a conversation holds. */
+export const SESSION_PINS_ENTRY = "dce-session-pins";
+
 /**
  * Build the deferral controller for one host. `withheld` names the tools whose own extension is
  * keeping them inactive right now; it is read on every synchronize.
@@ -101,7 +104,7 @@ export function createDeferredController(
 	const promoted = new Set<string>();
 	/** Human break-glass: names exempt from isBlocked until reload clears the set. */
 	const sessionUnblocked = new Set<string>();
-	/** Pins this session holds besides `alwaysActive`; they stay until the next session. */
+	/** Pins this conversation holds besides `alwaysActive`; they stay until the next one. */
 	let sessionPins: ReadonlySet<string> = new Set();
 	const schemaCompactor = createSchemaCompactor(() => allTools(), SPINE_NAMES);
 	const applyCompaction = () => schemaCompactor.apply(config, promoted);
@@ -322,6 +325,18 @@ export function createDeferredController(
 		sessionPins = new Set(names);
 		pinCache = null;
 		guardCache = null;
+	}
+
+	/** Keep the held pins with the conversation, so a reload or resume finds the same ones. */
+	function savePins(): void {
+		pi.appendEntry?.(SESSION_PINS_ENTRY, { names: [...sessionPins] });
+	}
+
+	function keepPinned(names: string[]): void {
+		const size = sessionPins.size;
+		setSessionPins([...sessionPins, ...names]);
+
+		if (sessionPins.size > size) savePins();
 	}
 
 	function setConfig(nextConfig: Config, { resetPromotions = true, clearSessionUnblocks = true }: SyncOptions = {}) {
@@ -615,9 +630,10 @@ export function createDeferredController(
 		isNameBlocked: nameIsBlocked,
 		isNameDeferred: deferredByPolicy,
 		isSessionPin: (name: string) => sessionPins.has(name),
-		keepPinned: (names: string[]) => setSessionPins([...sessionPins, ...names]),
+		savePins,
+		keepPinned,
 		/** Keep those of `names` this session already pins, so dropping them on disk changes nothing now. */
-		holdPins: (names: string[]) => setSessionPins([...sessionPins, ...names.filter((name) => pinNames().has(name))]),
+		holdPins: (names: string[]) => keepPinned(names.filter((name) => pinNames().has(name))),
 		promote: (names: unknown[]) => transitions.serialize(() => promote(names)),
 		promotedNames,
 		setSessionPins,

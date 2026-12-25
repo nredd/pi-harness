@@ -377,12 +377,11 @@ export function classifyAlwaysActive(
 export {
 	addAlwaysActive,
 	agePins,
-	expirePins,
+	heldPins,
 	IDLE_SESSION_LIMIT,
 	listPins,
 	notePinUse,
 	persistAlwaysActive,
-	recordedPins,
 	recordPins,
 	removeBlockedTools,
 	removePins,
