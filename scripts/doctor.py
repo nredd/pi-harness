@@ -647,48 +647,47 @@ def differing_fields(entry: dict, provider: dict, listed: dict, override: dict) 
         for field, (_, depth) in MODEL_FIELDS.items():
             if depth is not None and field in override:
                 side[field] = overridden(side.get(field), override[field], depth)
-    shared = (provider.get("headers"), override.get("headers"))
-    kept["headers"] = layered_headers(listed.get("headers"), *shared)
-    replaced["headers"] = layered_headers(*shared, entry.get("headers"))
+    cfg_headers, override_headers = provider.get("headers"), override.get("headers")
+    kept["headers"] = layered_headers(cfg_headers, listed.get("headers"), override_headers)
+    replaced["headers"] = layered_headers(cfg_headers, override_headers, entry.get("headers"))
     return {field for field in MODEL_FIELDS if (kept.get(field) or None) != (replaced[field] or None)}
 
 
-def catalog_model(store: dict, name: str, model: str, oauth: object) -> dict | None:
-    """Find the chat model Pi has for a provider it saved a catalog for.
+def provider_catalog(saved: dict, name: str, oauth: object) -> dict[str, dict]:
+    """Collect the chat models Pi has for a provider it saved a catalog for.
 
     For a built-in provider that is the bundled data, overlaid by the saved catalog only when that
-    one is newer. OpenRouter and Radius lists are personal and used as saved.
+    one is newer. An OpenRouter list is personal and replaces the bundled one unless it is empty, and
+    a Radius list is used as saved.
 
     Parameters:
-        store (dict): `models-store.json`, which extensions may also write to.
+        saved (dict): The provider's part of `models-store.json`, which extensions may also write to.
         name (str): Provider ID.
-        model (str): Model ID.
         oauth (object): The provider's `oauth` setting in `models.json`.
 
     Returns:
-        dict | None: The model Pi would use without a `models` entry.
+        dict[str, dict]: The models Pi would use without `models` entries, by ID.
     """
-    saved = store.get(name)
-    if not isinstance(saved, dict):
-        return None
     models = saved.get("models")
     models = models if isinstance(models, list) else []
     manifest = document(PI_AI_DATA / ".manifest.json")
-    if f"{name}.json" in manifest["files"] and name not in ("openrouter", "radius") and oauth != "radius":
-        generated = datetime.fromisoformat(manifest["generatedAt"]).timestamp() * 1000
-        modified = saved.get("lastModified")
-        if not (isinstance(modified, int | float) and modified > generated):
-            models = []
-        bundled = document(PI_AI_DATA / f"{name}.json", limit=STORE_LIMIT)
-        models = [*(item for group in bundled.values() for item in group.values()), *models]
-    return next(
-        (
-            item
-            for item in reversed(models)
-            if isinstance(item, dict) and item.get("id") == model and item.get("type", "chat") == "chat"
-        ),
-        None,
-    )
+    if f"{name}.json" in manifest["files"] and name != "radius" and oauth != "radius":
+        # Pi keeps only the saved models that name this provider.
+        models = [item for item in models if isinstance(item, dict) and item.get("provider") == name]
+        data = document(PI_AI_DATA / f"{name}.json", limit=STORE_LIMIT)
+        bundled = [item for group in data.values() for item in group.values()]
+        if name == "openrouter":
+            models = models or bundled
+        else:
+            generated = datetime.fromisoformat(manifest["generatedAt"]).timestamp() * 1000
+            modified = saved.get("lastModified")
+            newer = isinstance(modified, int | float) and modified > generated
+            models = bundled + (models if newer else [])
+    return {
+        item["id"]: item
+        for item in models
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and item.get("type", "chat") == "chat"
+    }
 
 
 def hidden_models(agent: Path) -> tuple[int, str]:
@@ -702,29 +701,35 @@ def hidden_models(agent: Path) -> tuple[int, str]:
             Never fails: replacing a model can be deliberate, for example behind a proxy.
     """
     cfg_path, store_path = agent / "models.json", agent / "models-store.json"
-    if not (cfg_path.exists() and store_path.exists()):
-        return 0, ""
     fields: set[str] = set()
     compared = hidden = 0
+    catalogs: dict[str, dict[str, dict]] = {}
     try:
+        if not (cfg_path.exists() and store_path.exists()):
+            return 0, ""
         text = read(cfg_path).removeprefix("\ufeff")
         text = JSON_COMMENT.sub(lambda m: m[0] if m[0][0] == '"' else "", text)
         text = JSON_TRAILING_COMMA.sub(lambda m: m[1] or (m[0] if m[0][0] == '"' else ""), text)
         providers = json.loads(text)["providers"]
-        entries = [
-            (name, provider, entry)
+        # As in Pi, the last definition of an ID wins.
+        entries = {
+            (name, entry.get("id")): (provider, entry)
             for name, provider in providers.items()
             for entry in provider.get("models", [])
-        ]
+        }
         if not entries:
             return 0, ""
         store = document(store_path, limit=STORE_LIMIT)
-        for name, provider, entry in entries:
-            model = entry.get("id")
+        for (name, model), (provider, entry) in entries.items():
             require(isinstance(model, str), "invalid model id")
             override = provider.get("modelOverrides", {}).get(model, {})
+            saved = store.get(name)
+            if not isinstance(saved, dict):
+                continue
+            if name not in catalogs:
+                catalogs[name] = provider_catalog(saved, name, provider.get("oauth"))
             compared += 1
-            if listed := catalog_model(store, name, model, provider.get("oauth")):
+            if listed := catalogs[name].get(model):
                 hidden += 1
                 fields |= differing_fields(entry, provider, listed, override)
     except (Finding, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
@@ -736,6 +741,7 @@ def hidden_models(agent: Path) -> tuple[int, str]:
         f"models.json entries replacing a model in Pi's catalog: {hidden}; fields that differ now: {names};"
         " they also hide later catalog changes; delete each entry, or change single fields with"
         " `modelOverrides`; to find them, compare the `models` ids in models.json with models-store.json"
+        " and Pi's bundled catalogs"
     )
 
 
