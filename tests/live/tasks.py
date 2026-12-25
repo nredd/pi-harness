@@ -112,7 +112,10 @@ def git(cwd: Path, *args: str) -> str:
     command = ["git", "-c", "user.name=live", "-c", "user.email=live@example.invalid", *args]
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
-    return subprocess.run(command, cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout
+    done = subprocess.run(command, cwd=cwd, env=env, check=False, capture_output=True, text=True)
+    if done.returncode:
+        raise RuntimeError(f"git '{args[0]}' exited with {done.returncode}: {done.stderr.strip()}")
+    return done.stdout
 
 
 def fetch(target: Path, repo: str, commit: str) -> Path:
@@ -164,7 +167,7 @@ def reads(tree: Path) -> Iterator[tuple[str, int, list[str]]]:
         if chunk:
             chunks.append((path.relative_to(tree).as_posix(), start, chunk))
     if not chunks:
-        raise ValueError(f"No files to read under {tree}")
+        raise ValueError(f"No files to read under '{tree}'")
     return itertools.cycle(chunks)
 
 
@@ -210,13 +213,17 @@ def build_history(tree: Path, size: int) -> list[dict]:
         (0.62, [RULES["r3"]]),
         (0.65, [task.late for task in TASKS.values()]),
     ]
+
+    def bring_up(texts: list[str]) -> None:
+        for text in texts:
+            history.say("user", text)
+            history.say("assistant", "Noted, I'll apply that.")
+
     used = chars(history.messages)
     chunks = reads(tree)
     while used < size:
         while later and used >= later[0][0] * size:
-            for text in later.pop(0)[1]:
-                history.say("user", text)
-                history.say("assistant", "Noted, I'll apply that.")
+            bring_up(later.pop(0)[1])
         path, start, lines = next(chunks)
         room = max(size - used, 400)
         kept = sum(total <= room for total in itertools.accumulate(map(len, lines)))
@@ -227,9 +234,7 @@ def build_history(tree: Path, size: int) -> list[dict]:
         history.say("assistant", f"Read `{path}`. Nothing in it changes what we agreed.")
         used += chars(history.messages[before:])
     for _, texts in later:
-        for text in texts:
-            history.say("user", text)
-            history.say("assistant", "Noted, I'll apply that.")
+        bring_up(texts)
     history.say("user", "That's enough reading for now.")
     history.say("assistant", "I have the decisions, the limits and the standing rules. Say which to build.")
     return history.messages

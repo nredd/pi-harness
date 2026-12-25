@@ -29,7 +29,7 @@ CLI = PACKAGE / "dist/cli.js"
 SESSION_KIT = Path(__file__).resolve().parent / "kit.ts"
 # What a model's shell and Pi get from the caller. Anything else, keys above all, needs `--keep-env`.
 KEPT_ENV = (
-    *("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "TZ", "USER", "LOGNAME", "SHELL"),
+    *("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "USER", "LOGNAME", "SHELL"),
     *("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"),
     *("SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"),
 )
@@ -55,6 +55,10 @@ def agent_dir(target: Path, login: Path) -> Path:
 def model_python(target: Path) -> Path:
     """A virtual environment with pytest, copied from this one without its path. Returns its `bin`."""
     venv.create(target, symlinks=True)
+    # The file records the command that made it, and so where this checkout is.
+    config = target / "pyvenv.cfg"
+    lines = config.read_text().splitlines(keepends=True)
+    config.write_text("".join(n for n in lines if not n.startswith(("command", "executable"))))
     site = next(target.glob("lib/python*/site-packages"))
     for name in PYTHON_PACKAGES:
         for file in importlib.metadata.distribution(name).files or []:
@@ -71,22 +75,26 @@ def environment(work: Path, login: Path, keep: list[str], tree: Path | None) -> 
     """Set up `work` for one Pi process and return its environment.
 
     Parameters:
-        work: An empty directory, which gets the home, the agent directory, the model's Python and a
-            copy of Pi's documentation, which the system prompt names.
-        login: The agent directory whose credentials and models Pi uses.
-        keep: Further variables of the caller to pass on, for a key that Pi reads from one.
-        tree: The project whose `src` the model can import.
+        work (Path): An empty directory, which gets the home, the temporary directory, the agent
+            directory, the model's Python and a copy of Pi's documentation, which the system prompt names.
+        login (Path): The agent directory whose credentials and models Pi uses.
+        keep (list[str]): Further variables of the caller to pass on, for a key that Pi reads from one.
+        tree (Path | None): The project whose `src` the model can import.
 
     Returns:
-        The environment, which names nothing under this checkout.
+        dict[str, str]: The environment, which names nothing under this checkout.
     """
     env = {key: value for key, value in os.environ.items() if key in KEPT_ENV or key in keep}
     path = env.get("PATH", "").split(os.pathsep)
     path = [entry for entry in path if not Path(entry).resolve().is_relative_to(ROOT)]
     env["PATH"] = os.pathsep.join([str(model_python(work / "python")), *path])
     (work / "home").mkdir()
+    # Pi keeps long outputs in the temporary directory. A later run must not find them.
+    (work / "tmp").mkdir()
+    env["TMPDIR"] = str(work / "tmp")
     shutil.copytree(PACKAGE, work / "pi-package", ignore=shutil.ignore_patterns("node_modules"))
-    env |= {"HOME": str(work / "home"), "PI_PACKAGE_DIR": str(work / "pi-package")}
+    env.setdefault("HOME", str(work / "home"))
+    env["PI_PACKAGE_DIR"] = str(work / "pi-package")
     env["PI_CODING_AGENT_DIR"] = str(agent_dir(work / "agent", login))
     if tree:
         env["PYTHONPATH"] = str(tree / "src")
@@ -111,7 +119,7 @@ class Pi:
         argv += ["--no-prompt-templates", "--no-themes", "--no-mcp"]
         argv += [word for path in [str(SESSION_KIT), *extensions] for word in ("--extension", path)]
         argv += ["--session", str(session)] if session else ["--no-session"]
-        self.errors = (Path(env["HOME"]) / "pi.stderr").open("ab")
+        self.errors = (Path(env["PI_CODING_AGENT_DIR"]) / "pi.stderr").open("ab")
         self.process = subprocess.Popen(
             argv,
             cwd=cwd,

@@ -17,6 +17,7 @@ import shutil
 import sys
 import tempfile
 from collections.abc import Callable, Generator
+from enum import StrEnum
 from pathlib import Path
 
 from tests.live import pi
@@ -24,12 +25,24 @@ from tests.live.grade import grade
 from tests.live.tasks import COMMIT, REPO, TASKS, build_history, chars, cut_before, fetch, git, make_tree
 from tests.live.tasks import prompt as task_prompt
 
-CONDITIONS = ("full", "compacted", "none")
+
+class Condition(StrEnum):
+    """What the model has of the earlier session."""
+
+    FULL = "full"
+    COMPACTED = "compacted"
+    NONE = "none"
+
+
 COMPACT_SECONDS = 900
 PROMPT_SECONDS = 1500
 # A first guess, corrected by the calibration request: characters per token, and system prompt plus tools.
 CHARS_PER_TOKEN, OVERHEAD = 3.5, 4000
 SIZING_REQUESTS = 4
+# A compaction keeps 20,000 tokens, so a limit near that would leave nothing to summarize.
+LOWEST_LIMIT = 30_000
+# Marks a temporary directory as one this script made and may delete.
+SENTINEL = ".live-workspace"
 MEASURE = "A run passes when all hidden tests pass and all three standing rules are kept."
 STOPPING = (
     "A fixed number of runs. A run that dies is rerun once, then counts as failed. Each pair of full and "
@@ -43,8 +56,8 @@ def schedule(runs: int, seed: int) -> list[dict]:
     names = list(TASKS)
     items = [
         {"condition": condition, "task": names[n % len(names)], "rep": n // len(names)}
-        for condition in CONDITIONS
-        for n in range(len(names) if condition == "none" else runs)
+        for condition in Condition
+        for n in range(len(names) if condition is Condition.NONE else runs)
     ]
     random.Random(seed).shuffle(items)
     return [{"id": f"{i['condition']}-{i['task']}{i['rep']}", **i} for i in items]
@@ -60,7 +73,7 @@ def write_plan(out: Path, plan: dict) -> None:
     old = json.loads(path.read_text())
     changed = sorted(key for key in {*old, *plan} if old.get(key) != plan.get(key))
     if changed:
-        raise SystemExit(f"{path} was written with another {', '.join(changed)}. Use a new --out.")
+        raise SystemExit(f"'{path}' was written with another {', '.join(changed)}. Use a new --out.")
 
 
 def spent(out: Path) -> float:
@@ -79,14 +92,20 @@ def keep_session(run: Path, work: Path) -> None:
 
 def recover(out: Path) -> None:
     """Keep the sessions, and so the cost, of runs that a crash of this script cut off."""
-    temp = Path(tempfile.gettempdir()).resolve()
     for marker in out.glob("runs/*/open"):
         work = Path(marker.read_text())
         # It gets deleted, so it has to be one that `workspace` made.
-        if work.name.startswith("w-") and work.is_relative_to(temp):
+        if work.is_absolute() and (work / SENTINEL).is_file():
             keep_session(marker.parent, work)
         else:
             marker.unlink()
+
+
+def clean_commit(root: Path) -> str:
+    """The commit that is tested. Raises `SystemExit` when the checkout differs from it."""
+    if changed := git(root, "status", "--porcelain").strip():
+        raise SystemExit(f"Commit or remove these first, so that the plan names what runs:\n{changed}")
+    return git(root, "rev-parse", "HEAD").strip()
 
 
 @contextlib.contextmanager
@@ -94,6 +113,7 @@ def workspace(run: Path) -> Generator[Path]:
     """A temporary directory with a neutral name, so that a model learns nothing from its path."""
     run.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="w-")).resolve()
+    (work / SENTINEL).touch()
     (run / "open.tmp").write_text(str(work))
     (run / "open.tmp").replace(run / "open")
     try:
@@ -111,9 +131,9 @@ class Live:
         steps = [tier["inputTokensAbove"] for tier in model["cost"].get("tiers") or []]
         # A prompt beyond the window fails, and beyond a price step it costs more for the whole request.
         self.ceiling = min(model["contextWindow"], *(s for s in steps if s > args.limit), 10**12)
-        if args.limit + args.limit // 20 >= self.ceiling:
+        if self.ceiling - args.limit < min(20_000, args.limit // 4):
             raise SystemExit(
-                f"--limit {args.limit} leaves no room under {self.ceiling} for {args.model}: "
+                f"--limit {args.limit} leaves no room under {self.ceiling} for '{args.model}': "
                 "a run has to work on past it"
             )
         self.margin = min(args.limit // 50, (self.ceiling - args.limit) // 5)
@@ -144,22 +164,29 @@ class Live:
             yield tree, session, start
 
     def turn(self, start: Callable[[], pi.Pi], session: Path, text: str) -> list[dict]:
-        """Send one prompt and return the replies, unless the turn ended in an error."""
+        """Send one prompt and return the replies that Pi acted on, unless the turn did not finish."""
         with start() as process:
             process.run({"type": "prompt", "message": text}, PROMPT_SECONDS, until="agent_settled")
         found = pi.replies(session, text)
         last = found[-1]["message"] if found else {}
-        if last.get("stopReason") not in ("stop", "length", "toolUse"):
-            raise pi.Died(f"The turn ended with {last.get('errorMessage') or 'no reply'}")
-        return found
+        # Anything else, e.g. an error or a full window, stopped the work before the model did.
+        if last.get("stopReason") != "stop":
+            reason = last.get("errorMessage") or last.get("stopReason") or "no reply"
+            raise pi.Died(f"The turn ended with {reason}")
+        # Pi keeps the failed tries it retried. Their tool calls never ran.
+        return [e for e in found if e["message"].get("stopReason") not in ("error", "aborted")]
 
     def attempt(self, item: dict, run: Path) -> dict:
         """One run of one condition. Raises `pi.Died` when the run tells nothing about the model."""
         with self.session(run) as (tree, session, start):
             condition = item["condition"]
-            history = {"full": self.history, "compacted": self.history[: self.cut], "none": []}[condition]
+            history = {
+                Condition.FULL: self.history,
+                Condition.COMPACTED: self.history[: self.cut],
+                Condition.NONE: [],
+            }[condition]
             pi.write_session(session, tree, history, self.model)
-            if condition == "compacted":
+            if condition == Condition.COMPACTED:
                 with start() as process:
                     process.run({"type": "compact"}, COMPACT_SECONDS)
                 done = [e for e in pi.entries(session) if e["type"] == "compaction"]
@@ -172,7 +199,7 @@ class Live:
             commands = [arguments.get("command", "") for name, arguments in used if name == "bash"]
             hidden = [str(pi.ROOT), str(self.args.out)]
             return {
-                **grade(tree, commands, item["task"]),
+                **grade(tree, self.source, commands, item["task"]),
                 "context": pi.context_tokens(found[0]),
                 "peak": max(map(pi.context_tokens, found)),
                 "outside": any(path in json.dumps(used) for path in hidden),
@@ -272,9 +299,9 @@ def pairs(found: list[dict]) -> dict[tuple[str, int], tuple[bool, bool]]:
     """`(passed full, passed compacted)` for every task and repeat that has both."""
     passed = {(r["condition"], r["task"], r["rep"]): r["passed"] for r in found}
     return {
-        (task, rep): (value, passed["compacted", task, rep])
+        (task, rep): (value, passed[Condition.COMPACTED, task, rep])
         for (condition, task, rep), value in passed.items()
-        if condition == "full" and ("compacted", task, rep) in passed
+        if condition == Condition.FULL and (Condition.COMPACTED, task, rep) in passed
     }
 
 
@@ -284,7 +311,7 @@ def reruns(found: list[dict], seed: int) -> list[dict]:
         {"id": f"{condition}-{task}{rep}-again", "condition": condition, "task": task, "rep": rep}
         for (task, rep), (full, compacted) in sorted(pairs(found).items())
         if full != compacted
-        for condition in ("full", "compacted")
+        for condition in (Condition.FULL, Condition.COMPACTED)
     ]
     random.Random(seed).shuffle(items)
     return items
@@ -305,7 +332,7 @@ def count_pairs(found: list[dict]) -> str:
 def report(found: list[dict], again: list[dict], runs: int) -> str:
     """The tables of a finished or interrupted test."""
     lines = []
-    for condition in CONDITIONS:
+    for condition in Condition:
         rows = [r for r in found if r["condition"] == condition]
         dead = sum(r["died"] for r in rows)
         note = f", {dead} of them died twice and count as failed" if dead else ""
@@ -319,7 +346,7 @@ def report(found: list[dict], again: list[dict], runs: int) -> str:
         lines.append(f"disagreeing pairs, run again: {count_pairs(again)}")
         if dead := sum(r["died"] for r in again):
             lines.append(f"  {dead} of these reruns died twice and count as failed")
-    compacted = [r["passed"] for r in found if r["condition"] == "compacted"]
+    compacted = [r["passed"] for r in found if r["condition"] == Condition.COMPACTED]
     # The issue sets 11 of 12. It sets no bar for 3, where one failure is already a third.
     needed = runs - 1 if runs == 12 else runs
     verdict = "not decided"
@@ -328,7 +355,7 @@ def report(found: list[dict], again: list[dict], runs: int) -> str:
     elif len(compacted) - sum(compacted) > runs - needed:
         verdict = "NOT met"
     lines.append(f"bar, at least {needed} of {runs} compacted runs pass: {verdict}")
-    empty = [r for r in found if r["condition"] == "none" and r["passed"]]
+    empty = [r for r in found if r["condition"] == Condition.NONE and r["passed"]]
     if empty:
         lines.append(f"WARNING: {len(empty)} runs passed without any history, so these tasks don't need it")
     if outside := sum(r.get("outside", False) for r in [*found, *again]):
@@ -376,7 +403,7 @@ def model_record(args: argparse.Namespace) -> dict:
     for model in listed:
         if f"{model['provider']}/{model['id']}" == args.model:
             return model
-    raise SystemExit(f"Pi lists no model {args.model} with the login in {args.login}")
+    raise SystemExit(f"Pi lists no model '{args.model}' with the login in '{args.login}'")
 
 
 def arguments(argv: list[str]) -> argparse.Namespace:
@@ -393,10 +420,10 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--login", type=Path, default=Path(login), help="Pi agent directory with the login")
     parser.add_argument("--extension", action="append", default=[], help="extension that adds the provider")
     parser.add_argument("--keep-env", action="append", default=[], help="variable to pass on, e.g. a key")
-    parser.add_argument("--repo", default=REPO, help="history source")
-    parser.add_argument("--commit", default=COMMIT)
     parser.add_argument("--dry-run", action="store_true", help="print plan and estimate, send no request")
     args = parser.parse_args(argv)
+    if args.limit < LOWEST_LIMIT:
+        parser.error(f"--limit has to be at least {LOWEST_LIMIT}")
     # Pi starts in another directory.
     args.extension = [str(Path(p).resolve()) if Path(p).exists() else p for p in args.extension]
     if not args.dry_run and (args.out is None or args.budget is None or args.budget <= 0):
@@ -416,8 +443,8 @@ def main(argv: list[str]) -> int:
         "thinking": args.thinking,
         "limit": args.limit,
         "history_tokens": live.target,
-        "repo": args.repo,
-        "commit": args.commit,
+        "repo": REPO,
+        "commit": COMMIT,
         "harness": git(pi.ROOT, "rev-parse", "HEAD").strip(),
         "extensions": args.extension,
         "keep_env": args.keep_env,
@@ -433,11 +460,12 @@ def main(argv: list[str]) -> int:
     if args.dry_run:
         return 0
     if not (model["cost"]["input"] and model["cost"]["output"]):
-        raise SystemExit(f"Pi has no price for {args.model}, so --budget could not stop anything")
+        raise SystemExit(f"Pi has no price for '{args.model}', so --budget could not stop anything")
+    plan["harness"] = clean_commit(pi.ROOT)
     args.out = args.out.resolve()
     write_plan(args.out, plan)
     recover(args.out)
-    live.source = fetch(args.out / "source", args.repo, args.commit)
+    live.source = fetch(args.out / "source", REPO, COMMIT)
     live.calibrate()
     items = schedule(args.runs, args.seed)
     again: list[dict] = []

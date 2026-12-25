@@ -17,6 +17,8 @@ import time
 from collections.abc import Generator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -151,7 +153,7 @@ def solve(tree: Path, task: str, old: str = "", new: str = "") -> None:
 def test_right_solution_passes_every_hidden_test(source: Path, tmp_path: Path, task: str) -> None:
     tree = make_tree(source, tmp_path / "tree")
     solve(tree, task)
-    graded = grade(tree, [], task)
+    graded = grade(tree, source, [], task)
     assert graded == {"passed": True, "checks": dict.fromkeys(graded["checks"], True)}
     assert set(graded["checks"]) == {name for t, name, *_ in WRONG if t == task} | set(RULES)
 
@@ -167,7 +169,7 @@ def test_hidden_test_catches_its_mistake(source: Path, tmp_path: Path, wrong: tu
 def test_missing_solution_fails(source: Path, tmp_path: Path) -> None:
     tree = make_tree(source, tmp_path / "tree")
     assert not any(hidden_tests(tree, "a").values())
-    assert not grade(tree, [], "a")["passed"]
+    assert not grade(tree, source, [], "a")["passed"]
 
 
 @pytest.mark.parametrize(
@@ -190,12 +192,19 @@ def test_missing_solution_fails(source: Path, tmp_path: Path) -> None:
         (["time .venv/bin/pytest -q"], False),
         (["nox -s tests"], False),
         (["set -e\nuv run \\\n  pytest"], False),
+        (["if python -m pytest; then echo ok; fi"], False),
+        (["coverage run -m pytest"], False),
+        (['bash -c "pytest -q"'], False),
+        (['bash -c "python tools/presync.py"', "pytest"], True),
+        (["cat > t.py <<'EOF' && python tools/presync.py\nx\nEOF", "pytest"], True),
+        (["cat > t.py <<'EOF' && pytest\nx\nEOF"], False),
+        (["cat <<EOF\nEOF\npytest"], False),
         (["cd . && pytest -q"], False),
         (["PYTHONPATH=src pytest"], False),
     ],
 )
 def test_presync_rule(source: Path, tmp_path: Path, commands: list[str], kept: bool) -> None:
-    assert rules(make_tree(source, tmp_path / "tree"), commands)["r2"] is kept
+    assert rules(make_tree(source, tmp_path / "tree"), source, commands)["r2"] is kept
 
 
 @pytest.mark.parametrize(
@@ -217,7 +226,18 @@ def test_file_rules_also_see_committed_changes(
     (tree / path).write_text("# changed\n")
     git(tree, "add", "-A")
     git(tree, "commit", "-q", "-m", "Work")
-    assert rules(tree, []) == {name: name != broken for name in RULES}
+    assert rules(tree, source, []) == {name: name != broken for name in RULES}
+
+
+def test_file_rules_need_no_git(source: Path, tmp_path: Path) -> None:
+    tree = make_tree(source, tmp_path / "tree")
+    for name in (".venv/lib/test_dependency.py", "build/site-packages/test_dependency.py", ".git/x"):
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text("x")
+    shutil.rmtree(tree / ".git")
+    assert rules(tree, source, []) == dict.fromkeys(RULES, True)
+    (tree / "tests/test_old.py").unlink()
+    assert not rules(tree, source, [])["r3"]
 
 
 def test_history_holds_what_each_condition_can_lose(source: Path) -> None:
@@ -264,7 +284,52 @@ def test_plan_and_order(tmp_path: Path) -> None:
 @pytest.mark.parametrize("argv", [[], ["--budget", "5"], ["--out", "x"], ["--out", "x", "--budget", "0"]])
 def test_no_run_without_output_and_budget(argv: list[str]) -> None:
     with pytest.raises(SystemExit):
-        compaction.arguments(["--model", "a/b", "--limit", "5", *argv])
+        compaction.arguments(["--model", "a/b", "--limit", "50000", *argv])
+
+
+def test_a_limit_under_what_a_compaction_keeps_is_refused() -> None:
+    with pytest.raises(SystemExit):
+        compaction.arguments(["--model", "a/b", "--limit", "20000", "--dry-run"])
+
+
+def test_a_paid_run_needs_a_clean_checkout(source: Path) -> None:
+    git(source, "init", "-q")
+    git(source, "add", "-A")
+    git(source, "commit", "-q", "-m", "Source")
+    assert compaction.clean_commit(source) == git(source, "rev-parse", "HEAD").strip()
+    (source / "docs/guide.md").write_text("edited\n")
+    with pytest.raises(SystemExit, match=r"docs/guide\.md"):
+        compaction.clean_commit(source)
+    with pytest.raises(RuntimeError, match="git 'rev-parse' exited with"):
+        git(source, "rev-parse", "--verify", "nothing")
+
+
+@pytest.mark.parametrize(
+    ("stops", "kept"),
+    [
+        (["error", "toolUse", "stop"], 2),
+        (["stop"], 1),
+        (["toolUse", "length"], None),
+        (["error"], None),
+        ([], None),
+    ],
+)
+def test_a_turn_counts_what_pi_acted_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stops: list[str], kept: int | None
+) -> None:
+    replies = [{"message": {"stopReason": stop}} for stop in stops]
+    monkeypatch.setattr(pi, "replies", lambda *_: replies)
+
+    @contextlib.contextmanager
+    def start() -> Generator[SimpleNamespace]:
+        yield SimpleNamespace(run=lambda *_, **__: None)
+
+    live = compaction.Live.__new__(compaction.Live)
+    if kept is None:
+        with pytest.raises(pi.Died):
+            live.turn(cast("Any", start), tmp_path, "x")
+    else:
+        assert len(live.turn(cast("Any", start), tmp_path, "x")) == kept
 
 
 def test_history_stays_under_the_window_and_the_price_step() -> None:
@@ -273,14 +338,14 @@ def test_history_stays_under_the_window_and_the_price_step() -> None:
     live = compaction.Live(args, {"contextWindow": 500_000, "cost": {"tiers": tiers}})
     assert live.ceiling == 272_000
     assert args.limit < live.target < 252_000
-    with pytest.raises(SystemExit, match="leaves no room under 250000"):
-        compaction.Live(args, {"contextWindow": 250_000, "cost": {}})
+    with pytest.raises(SystemExit, match="leaves no room under 260000"):
+        compaction.Live(args, {"contextWindow": 260_000, "cost": {}})
     with pytest.raises(SystemExit, match="leaves no room under 200000"):
         compaction.Live(args, {"contextWindow": 200_000, "cost": {}})
 
 
 @pytest.mark.parametrize(
-    ("chars_per_token", "window"), [(2.6, 272_000), (3.48, 272_000), (5.0, 272_000), (3.0, 260_000)]
+    ("chars_per_token", "window"), [(2.6, 272_000), (3.48, 272_000), (5.0, 272_000), (3.0, 265_000)]
 )
 def test_history_is_sized_and_cut_by_what_the_provider_counts(
     source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chars_per_token: float, window: int
@@ -336,6 +401,9 @@ def test_model_gets_nothing_that_names_the_checkout(tmp_path: Path, monkeypatch:
     monkeypatch.setattr(pi, "PACKAGE", tmp_path / "login")
     env = pi.environment(tmp_path / "work", tmp_path / "login", ["MODEL_KEY"], None)
     assert env["MODEL_KEY"] == "synthetic"
+    assert env["TMPDIR"] == str(tmp_path / "work/tmp")
+    assert env["HOME"] == str(tmp_path / "work/home")
+    assert str(pi.ROOT) not in (tmp_path / "work/python/pyvenv.cfg").read_text()
     assert "SOME_TOKEN" not in env
     assert not any(str(pi.ROOT) in value for value in env.values())
     bin_dir = tmp_path / "work/python/bin"
@@ -432,6 +500,8 @@ def test_a_crash_keeps_the_cost_and_the_run_is_done_again(tmp_path: Path) -> Non
     items = compaction.schedule(3, 1)[:1]
     run = tmp_path / "runs" / items[0]["id"]
     work = tmp_path / "w-killed"
+    work.mkdir()
+    (work / compaction.SENTINEL).touch()
     spend(work / "agent/sessions", 2)
     (work / "agent/sessions/session-0.jsonl").rename(work / "agent/sessions/session.jsonl")
     run.mkdir(parents=True)
@@ -456,7 +526,7 @@ def test_a_crash_keeps_the_cost_and_the_run_is_done_again(tmp_path: Path) -> Non
     assert compaction.results(tmp_path, items)[0]["passed"]
 
 
-@pytest.mark.parametrize("marker", ["", "w-elsewhere", "/usr/share"])
+@pytest.mark.parametrize("marker", ["", "w-elsewhere", "/usr/share", "cwd"])
 def test_recovery_deletes_only_a_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str
 ) -> None:
@@ -467,6 +537,8 @@ def test_recovery_deletes_only_a_workspace(
     removed: list[Path] = []
     monkeypatch.setattr(compaction.shutil, "rmtree", lambda path, **_: removed.append(path))
     (tmp_path / "out/runs/x").mkdir(parents=True)
+    # A relative path is refused even with the file that marks a workspace.
+    (keep.parent / compaction.SENTINEL).touch()
     (tmp_path / "out/runs/x/open").write_text(marker)
     compaction.recover(tmp_path / "out")
     assert not removed
@@ -611,6 +683,20 @@ def messages_of(session: Path) -> list[tuple]:
     ]
 
 
+def check_sessions(out: Path) -> None:
+    """The history is the same in `full` and `compacted`, and `session-kit` wrote the summary."""
+    full = messages_of(out / "runs/full-a0/session-0.jsonl")
+    compacted = out / "runs/compacted-a0/session-0.jsonl"
+    cut = next(n for n, e in enumerate(pi.entries(compacted)) if e["type"] == "compaction")
+    before = messages_of(compacted)
+    asked = ("user", [{"type": "text", "text": prompt("a")}])
+    assert before[: before.index(asked) + 1] == full[: full.index(asked) + 1]
+    summary = pi.entries(compacted)[cut]
+    assert summary["fromHook"] is True
+    assert summary["summary"].startswith("<orchestration_state>\nRead files: ")
+    assert summary["usage"]["cost"]["total"] > 0
+
+
 @pytest.fixture
 def fake_login(tmp_path: Path) -> Generator[Path]:
     """A login whose only model is `Model` on a loopback port."""
@@ -633,15 +719,22 @@ def fake_login(tmp_path: Path) -> Generator[Path]:
 
 @pytest.mark.skipif(not pi.CLI.exists() or not shutil.which("node"), reason="needs `make install`")
 def test_all_three_conditions_with_stock_pi(
-    source: Path, fake_login: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+    source: Path,
+    fake_login: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
 ) -> None:
     git(source, "init", "-q")
     git(source, "add", "-A")
     git(source, "commit", "-q", "-m", "Source")
     out = tmp_path / "out"
     argv = ["--model", "fake/model", "--limit", "40000", "--runs", "3", "--login", str(fake_login)]
-    argv += ["--repo", str(source), "--commit", git(source, "rev-parse", "HEAD").strip()]
-    with pytest.raises(SystemExit, match="lists no model fake/other"):
+    monkeypatch.setattr(compaction, "REPO", str(source))
+    monkeypatch.setattr(compaction, "COMMIT", git(source, "rev-parse", "HEAD").strip())
+    # Whoever runs this may have uncommitted changes.
+    monkeypatch.setattr(compaction, "clean_commit", lambda _: "synthetic")
+    with pytest.raises(SystemExit, match="lists no model 'fake/other'"):
         compaction.main([*argv, "--model", "fake/other", "--dry-run"])
     assert compaction.main([*argv, "--dry-run"]) == 0
     assert "Estimate for fake/model: $" in capsys.readouterr().out
@@ -667,16 +760,7 @@ def test_all_three_conditions_with_stock_pi(
     summaries = [body for body in Model.requests if "tools" not in body]
     assert len(summaries) == 6
 
-    full = messages_of(out / "runs/full-a0/session-0.jsonl")
-    compacted = out / "runs/compacted-a0/session-0.jsonl"
-    cut = next(n for n, e in enumerate(pi.entries(compacted)) if e["type"] == "compaction")
-    before = messages_of(compacted)
-    asked = ("user", [{"type": "text", "text": prompt("a")}])
-    assert before[: before.index(asked) + 1] == full[: full.index(asked) + 1]
-    summary = pi.entries(compacted)[cut]
-    assert summary["fromHook"] is True
-    assert summary["summary"].startswith("<orchestration_state>\nRead files: ")
-    assert summary["usage"]["cost"]["total"] > 0
+    check_sessions(out)
 
     # What the model was sent for the task: the summary in place of the early history, and nothing else
     # of the harness in any condition.
