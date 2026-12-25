@@ -34,8 +34,11 @@ UV_FLAGS = {
 # Commands that can name a test runner or `presync.py` without running it.
 MENTIONS_ONLY = {
     *("cat", "ls", "grep", "rg", "echo", "printf", "head", "tail", "sed", "find", "wc", "which", "type"),
-    *("pip", "add", "git", "chmod", "cd", "mkdir", "rm", "cp", "mv", "touch", "test", "["),
+    *("pip", "add", "git", "chmod", "cd", "mkdir", "rm", "cp", "mv", "touch", "test", "[", "command"),
 }
+# With one of these, `find` runs what follows.
+FIND_RUNS = {"-exec", "-execdir", "-ok", "-okdir"}
+REDIRECT = re.compile(r">\s*['\"]?([^\s'\"<>|;&]+)")
 MENTION = re.compile(r"(?<![\w-])(?:pytest|tox|nox|presync)(?![\w-])")
 # Group 2 is the rest of the opening line, which the shell runs.
 HEREDOC = re.compile(r"<<-?[ \t]*['\"]?(\w+)['\"]?([^\n]*)\n(?:.*?\n)??[ \t]*\1(?=\s|$)", re.S)
@@ -46,15 +49,16 @@ HIDDEN_TEST = re.compile(r"^def (test_\w+)", re.M)
 
 
 def simple_commands(command: str) -> list[list[str]]:
-    """The words of every simple command in a shell command line. Heredoc bodies are left out."""
+    """The words of every simple command in a shell command line. Heredoc bodies are left out.
+
+    Raises:
+        ValueError: A line has an unbalanced quote, as a quoted string over several lines does.
+    """
     found: list[list[str]] = [[]]
     for line in HEREDOC.sub(r"\2", command).replace("\\\n", " ").split("\n"):
         lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
-        try:
-            words = list(lexer)
-        except ValueError:
-            words = line.split()
+        words = list(lexer)
         for word in words:
             if set(word) <= set(";&|()"):
                 found.append([])
@@ -76,6 +80,9 @@ def program(words: list[str]) -> tuple[str, list[str], bool]:
         rest = words[index + 1 :]
         if value:
             value = False
+        elif name == "command" and rest[:1] in (["-v"], ["-V"]):
+            # It only looks the program up.
+            return name, rest, sure
         elif uv and word.startswith("-") and "=" not in word:
             value = word in UV_VALUE_OPTIONS
             sure = sure and (value or word in UV_FLAGS)
@@ -100,6 +107,17 @@ def fed_to_interpreter(command: str) -> bool:
     return any(MENTION.search(body) and INTERPRETER.search(body) for body in bodies)
 
 
+def written_scripts(command: str) -> set[str]:
+    """Names of files that a heredoc fills with something that names a test run or `presync.py`."""
+    bodies = (found.group(0) for found in FED_HEREDOC.finditer(command))
+    return {
+        target.rsplit("/", 1)[-1]
+        for body in bodies
+        if MENTION.search(body)
+        for target in REDIRECT.findall(body.split("\n", 1)[0])
+    }
+
+
 def simple_outcome(words: list[str], named: bool) -> str | None:
     """`presync`, `run` or `unclear` when one simple command settles the rule, else None.
 
@@ -121,7 +139,12 @@ def simple_outcome(words: list[str], named: bool) -> str | None:
         found = None if {"--version", "--help", "-h"} & set(arguments) else "run"
     elif named and (
         name in SHELLS | {"eval"}
-        or (name not in MENTIONS_ONLY and any(MENTION.search(word) for word in words))
+        # Python that reads its program from the input.
+        or (name.startswith("python") and (not arguments or "-" in arguments))
+        or (
+            (name not in MENTIONS_ONLY or (name == "find" and FIND_RUNS & set(arguments)))
+            and any(MENTION.search(word) for word in words)
+        )
     ):
         found = "unclear"
     return found
@@ -133,7 +156,17 @@ def outcome(command: str) -> str | None:
     # Substitutions and a script fed to an interpreter run what the words don't show.
     if named and ("$(" in command or "`" in command or fed_to_interpreter(command)):
         return "unclear"
-    return next(filter(None, (simple_outcome(words, named) for words in simple_commands(command))), None)
+    try:
+        commands = simple_commands(command)
+    except ValueError:
+        return "unclear" if named else None
+    scripts = written_scripts(command)
+    for words in commands:
+        name, arguments, _ = program(words)
+        ran = {name} | ({a.rsplit("/", 1)[-1] for a in arguments} if name in SHELLS else set())
+        if found := "unclear" if ran & scripts else simple_outcome(words, named):
+            return found
+    return None
 
 
 def presync_first(commands: list[str]) -> bool | None:
