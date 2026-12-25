@@ -90,11 +90,22 @@ pub fn random_hex_128() -> String {
     format!("{first:016x}{second:016x}")
 }
 
+/// Exclusive hold on the slot. Closing the descriptor alone may not end it: a process that another
+/// thread is starting has a copy until it execs, and any copy keeps a `flock`.
+#[derive(Debug)]
+struct SlotLock(OwnedFd);
+
+impl Drop for SlotLock {
+    fn drop(&mut self) {
+        let _ = flock(&self.0, FlockOperation::Unlock);
+    }
+}
+
 /// Private slot, exclusively locked until close. Never unlink the lock file.
 #[derive(Debug)]
 pub(super) struct Journal {
     dir: OwnedFd,
-    _lock: OwnedFd,
+    _lock: SlotLock,
     path: PathBuf,
     record: Option<Record>,
     bytes: Option<Vec<u8>>,
@@ -502,7 +513,7 @@ fn acquire_lock(
     dir_fd: &OwnedFd,
     lock_path: &Path,
     contended: &mut bool,
-) -> Result<OwnedFd, String> {
+) -> Result<SlotLock, String> {
     let uid = geteuid().as_raw();
     let (fd, created) = match openat(
         dir_fd,
@@ -565,7 +576,7 @@ fn acquire_lock(
             lock_path.display()
         )
     })?;
-    Ok(fd)
+    Ok(SlotLock(fd))
 }
 
 fn read_existing_record(
@@ -912,6 +923,17 @@ mod tests {
         ]);
         expected.sort();
         assert_eq!(left, expected);
+    }
+
+    #[test]
+    fn a_closed_journal_frees_the_slot_while_a_starting_process_has_its_lock_open() {
+        let home = tempfile::tempdir().unwrap();
+        let journal = Journal::open(home.path()).unwrap();
+        // A process that another thread is starting has this copy until it execs.
+        let copy = journal._lock.0.try_clone().unwrap();
+        drop(journal);
+        Journal::open(home.path()).unwrap();
+        drop(copy);
     }
 
     #[test]
