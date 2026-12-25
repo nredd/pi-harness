@@ -1,6 +1,6 @@
 /** What a simulated fleet's requests must satisfy, and the byte counts the budget pins. */
 import { readFileSync, realpathSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { convertToLlm, stripFrontmatter } from "@earendil-works/pi-coding-agent";
 import { modeContractContent } from "../../packages/plan-mode/src/mode-contract.ts";
 import { RECONCILIATIONS } from "../../packages/session-kit/src/watchdog/state.ts";
@@ -68,7 +68,17 @@ const from = (run: Run, actor: string): ModelRequest[] => {
 	if (requests.length === 0) throw new Error(`No requests from ${actor}`);
 	return requests;
 };
-const actorsOf = (run: Run): string[] => ["root", ...Array.from({ length: run.workers }, (_, n) => `worker-${n}`)];
+const numbered = (kind: string, count: number): string[] => Array.from({ length: count }, (_, n) => `${kind}-${n}`);
+const actorsOf = (run: Run): string[] => [
+	"root",
+	...numbered("worker", run.workers),
+	...numbered("nested", run.nested ? run.workers : 0),
+];
+/** The mark that only an agent's brief holds. A nested agent's is in its caller's history too. */
+const briefOf = (actor: string): string => {
+	const [kind, n] = actor.split("-");
+	return mark(`${kind === "worker" ? "BRIEF" : "NEST"}_${n}`);
+};
 
 /** One actor's requests in a form that is equal across equivalent runs. */
 export const normalized = (run: Run, actor: string): string[][] =>
@@ -79,6 +89,11 @@ export const transcript = (run: Run): Record<string, string[][]> =>
 	Object.fromEntries(actorsOf(run).map((actor) => [actor, normalized(run, actor)]));
 
 const COMPLETION = "<task-notification>";
+/**
+ * The sections an `append` agent has of its own on top of the ones it inherits from an `append` caller. The
+ * `subagents` README says that a caller's are inherited with the rest of its prompt.
+ */
+const INHERITED = ["<sub_agent_context>", "<agent_instructions>"];
 /** Content the harness plants to find it again. */
 const MARKER = /\[\[[A-Z]+(?:_\d+)?\]\]/g;
 
@@ -171,6 +186,38 @@ const NUDGE_TEXT = `${NUDGE} reconcile the current assignment and queue, respect
 const isKnownNudge = (text: string): boolean =>
 	text.replace(/"assignment":"[0-9a-f-]{36}","epoch":\d+/, '"assignment":"","epoch":0') === NUDGE_TEXT;
 
+/** The notice a worker gets for the agent it started itself. */
+const CHILD_NOTICE = new RegExp(
+	`^${[
+		"\\[Background agent notification\\] 1 background agent\\(s\\) you started finished\\. This is new input, not a progress report: act on it, then continue your task\\. Your run ends only when you answer with no background agent of yours still running\\.",
+		"",
+		"Agent ID: [\\w-]+",
+		"Type: general-purpose",
+		"Description: Nested \\d+",
+		"Status: completed",
+		"Output file: \\S+",
+		"",
+		"Model: \\S+ -> \\S+ via \\S+",
+		"",
+		"\\[\\[DONE_\\d+\\]\\] synthetic result",
+	].join("\n")}$`,
+);
+const isChildNotice = (m: Message): boolean => textOf(m).startsWith("[Background agent notification]");
+
+/** Every agent any request shows being started: its brief and type. */
+const calls = (run: Run): { prompt: string; type: string }[] =>
+	run.requests.flatMap(({ body }) =>
+		body.messages.flatMap(({ content }) =>
+			typeof content === "string"
+				? []
+				: content.flatMap(({ type, name, input }) =>
+						type === "tool_use" && name === "Agent"
+							? [{ prompt: String(input?.prompt), type: String(input?.subagent_type) }]
+							: [],
+					),
+		),
+	);
+
 /** What the harness added to or changed in a message it was expected to put in front of an actor. */
 function altered(run: Run): string[] {
 	const found: string[] = [];
@@ -183,21 +230,14 @@ function altered(run: Run): string[] {
 		else if (isCompletion(wake)) check(knownNotices(text), "a completion notice has another shape", text);
 		else if (isNudge(wake)) check(isKnownNudge(text), "a watchdog nudge has another text", text);
 	}
-	// A worker's brief is exactly what the call that started it says.
-	const briefs = run.requests.flatMap(({ body }) =>
-		body.messages.flatMap(({ content }) =>
-			typeof content === "string"
-				? []
-				: content.flatMap((block) =>
-						block.type === "tool_use" && block.name === "Agent" ? [String(block.input?.prompt)] : [],
-					),
-		),
-	);
-	for (const [n, worker] of actorsOf(run).slice(1).entries())
-		for (const wake of wakesOf(run, worker)) {
+	// An agent's brief is exactly what the call that started it says.
+	const briefs = calls(run).map(({ prompt }) => prompt);
+	for (const actor of actorsOf(run).slice(1))
+		for (const wake of wakesOf(run, actor)) {
 			const text = textOf(wake);
-			if (text.includes(mark(`BRIEF_${n}`)))
-				check(briefs.includes(text), `${worker}'s brief isn't what its caller wrote`, text);
+			if (text.includes(briefOf(actor)))
+				check(briefs.includes(text), `${actor}'s brief isn't what its caller wrote`, text);
+			else if (isChildNotice(wake)) check(CHILD_NOTICE.test(text), `${actor}'s notice has another shape`, text);
 		}
 	return found;
 }
@@ -218,6 +258,29 @@ function summaryViolations(run: Run): string[] {
 			? [`${count} ${kind} summaries asked for ${run.compactions.length} compactions`]
 			: [];
 	});
+}
+
+/** An agent is told one name and directory, its own, and a nested one sees nothing its caller was given. */
+function placementViolations(run: Run): string[] {
+	const started = calls(run);
+	return actorsOf(run)
+		.slice(1)
+		.flatMap((actor) => {
+			const found: string[] = [];
+			const type = started.find(({ prompt }) => prompt.includes(briefOf(actor)))?.type;
+			const directory = `<cwd>\n${join(run.root, "work")}\n</cwd>`;
+			for (const body of sentBy(run, actor)) {
+				const system = (body.system ?? []).map((block) => textOf({ content: [block] })).join("\n");
+				const names = [...system.matchAll(/<active_agent name="([^"]*)"\/>/g)].map(([, name]) => name);
+				if (names.join() !== type) found.push(`${actor} is told it is ${names.join(" and ") || "nobody"}, not ${type}`);
+				if (!system.includes(directory)) found.push(`${actor} isn't told its directory`);
+				const n = actor.split("-")[1];
+				for (const name of actor.startsWith("nested-") ? ["BRIEF", "PAYLOAD"] : [])
+					if (JSON.stringify(body).includes(mark(`${name}_${n}`)))
+						found.push(`${actor} was sent ${mark(`${name}_${n}`)}, which is its caller's`);
+			}
+			return [...new Set(found)];
+		});
 }
 
 /** What the one compaction must leave behind. See `violations`. */
@@ -306,8 +369,10 @@ const wakesOf = (run: Run, actor: string): Message[] =>
  *   holds more than it should: a prompt is what was typed, after the skill's file for `/orchestrator`, a brief
  *   what the `Agent` call says, and a notice and a nudge have their known text. Every request after an actor's
  *   first brings a new user message or tool result.
- * - `isolation`: every worker sent the same requests apart from its number, and the same as in `smaller`,
- *   the same fleet with fewer siblings.
+ * - `isolation`: every worker sent the same requests apart from its number, and so did every nested agent. Each
+ *   agent is told one name, its own, and its directory, and a nested one is sent nothing of its caller's brief
+ *   or file. `other` is the same fleet with fewer siblings, whose workers must have sent the same, or without
+ *   nested agents, which may change neither the root's requests nor a worker's first.
  * - `compaction`: the history after it is the summary Pi reported, then kept messages unchanged, unless all that
  *   was sent before is summarized. Every planted marker was either summarized or is still there, nothing
  *   summarized is sent again, and no summary is asked for without a reported compaction. With `STANDING`, the
@@ -315,7 +380,7 @@ const wakesOf = (run: Run, actor: string): Message[] =>
  * - `trigger`: with a trigger set, the root compacts once, only when its context is above it, and is left with at
  *   most 80% of it. It sends a request above the trigger only while a summary is being written.
  */
-export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string[]>> {
+export function violations(run: Run, other?: Run): Partial<Record<Rule, string[]>> {
 	const found: Partial<Record<Rule, string[]>> = {};
 	const add = (rule: Rule, message: string) => {
 		found[rule] = [...(found[rule] ?? []), message];
@@ -387,9 +452,20 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 				...sections.matchAll(/^<(?!available_skills>)[a-z][a-z0-9_-]*>$/gm),
 			])
 				counts.set(marker, (counts.get(marker) ?? 0) + 1);
-			for (const [marker, count] of counts) if (count > 1) add("once", `${actor} request ${n} has ${marker} x${count}`);
+			for (const [marker, count] of counts)
+				if (count > (actor.startsWith("nested-") && INHERITED.includes(marker) ? 2 : 1))
+					add("once", `${actor} request ${n} has ${marker} x${count}`);
 		}
 	}
+	// A report that reached its caller twice is caught above, one that never did here.
+	for (const [n, worker] of numbered("worker", run.nested ? run.workers : 0).entries())
+		if (
+			!flat(finalRequest(run, worker))
+				.join("\n")
+				.includes(mark(`DONE_${n}`))
+		)
+			add("once", `${worker} lost ${mark(`DONE_${n}`)}`);
+	for (const message of placementViolations(run)) add("isolation", message);
 	for (const message of compactionViolations(run)) add("compaction", message);
 	for (const message of triggerViolations(run)) add("trigger", message);
 	const final = flat(finalRequest(run, "root")).join("\n");
@@ -408,7 +484,12 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 		...wakes.filter((wake) => !isPrompt(wake) && !isCompletion(wake) && !isNudge(wake) && !contractOf(wake)),
 		...actorsOf(run)
 			.slice(1)
-			.flatMap((worker, n) => wakesOf(run, worker).filter((wake) => !textOf(wake).includes(mark(`BRIEF_${n}`)))),
+			.flatMap((actor) => {
+				const own = wakesOf(run, actor);
+				// Only a worker that started an agent has a second thing to hear: that agent's report, once.
+				const notice = run.nested && actor.startsWith("worker-") ? own.find(isChildNotice) : undefined;
+				return own.filter((wake) => !textOf(wake).includes(briefOf(actor)) && wake !== notice);
+			}),
 	];
 	for (const wake of unexplained) add("wakes", `unexplained: ${textOf(wake).slice(0, 200)}`);
 	for (const message of altered(run)) add("wakes", message);
@@ -417,14 +498,27 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 	for (const [n, wake] of causes.entries())
 		if (isNudge(wake) && (n === 0 || isNudge(causes[n - 1] as Message)))
 			add("wakes", `nudge ${n} follows no new prompt or completion`);
-	const work = (worker: string) =>
-		JSON.stringify(normalized(run, worker)).replace(/(\[\[(?:BRIEF|PAYLOAD|REPORT)_|payload-)\d+/g, "$1N");
-	for (const worker of actorsOf(run).slice(2))
-		if (work(worker) !== work("worker-0")) add("isolation", `${worker} sent different requests than worker-0`);
-	if (smaller)
-		for (const worker of actorsOf(smaller).slice(1))
-			if (JSON.stringify(normalized(run, worker)) !== JSON.stringify(normalized(smaller, worker)))
-				add("isolation", `${worker} sent different requests with ${run.workers} workers than with ${smaller.workers}`);
+	const work = (actor: string) =>
+		JSON.stringify(normalized(run, actor)).replace(
+			/(\[\[(?:BRIEF|PAYLOAD|REPORT|NEST|DEEP|DONE)_|payload-|nested-|Nested |Worker )\d+/g,
+			"$1N",
+		);
+	for (const actor of actorsOf(run).slice(1)) {
+		const first = actor.replace(/\d+$/, "0");
+		if (work(actor) !== work(first)) add("isolation", `${actor} sent different requests than ${first}`);
+	}
+	if (other && other.nested === run.nested)
+		for (const worker of actorsOf(other).slice(1))
+			if (JSON.stringify(normalized(run, worker)) !== JSON.stringify(normalized(other, worker)))
+				add("isolation", `${worker} sent different requests with ${run.workers} workers than with ${other.workers}`);
+	if (other && other.nested !== run.nested) {
+		// What an agent used shows in the notice its caller gets, and a nested agent is something it used.
+		const root = (fleet: Run) => JSON.stringify(normalized(fleet, "root")).replace(/<usage>.*?<\/usage>/g, "");
+		if (root(run) !== root(other)) add("isolation", "root sent different requests because of the nested agents");
+		for (const worker of numbered("worker", run.workers))
+			if (JSON.stringify(normalized(run, worker)[0]) !== JSON.stringify(normalized(other, worker)[0]))
+				add("isolation", `${worker} sent a different first request because of its nested agent`);
+	}
 	return found;
 }
 

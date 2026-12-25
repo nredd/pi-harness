@@ -133,6 +133,75 @@ describe.concurrent("a root blocked past the wake timer", () => {
 	}, 120_000);
 });
 
+describe.concurrent("nested agents", () => {
+	const fleet = (seed?: (agentDir: string) => void, nested = true) =>
+		simulate(preset, { workerType: "orchestrator", nested, seed });
+	let flat: Run;
+	beforeAll(async () => {
+		flat = await fleet(undefined, false);
+	}, 60_000);
+
+	test("a worker's own agent costs its brief and its report", async () => {
+		const run = await fleet();
+		expect(violations(run, flat)).toEqual({});
+	});
+
+	/** Run `body` as an extension that knows an agent's brief. */
+	const onAgent = (brief: string, section: string) =>
+		extension(`pi.on("before_agent_start", ({ prompt, systemPromptOptions }: any) => {
+			if (prompt.includes("${brief}")) systemPromptOptions.sections.seed = ${section};
+		});`);
+
+	test.each<[Rule, string, string, (agentDir: string) => void]>([
+		[
+			"isolation",
+			"nested-0 is told it is general-purpose and orchestrator",
+			"a nested agent is told its caller's name",
+			onAgent("[[NEST_", `'<active_agent name="orchestrator"/>'`),
+		],
+		[
+			"once",
+			"has <cwd> x2",
+			"a nested agent is told a second directory",
+			onAgent("[[NEST_", `"<cwd>\\n/somewhere/else\\n</cwd>"`),
+		],
+		[
+			"isolation",
+			"nested-0 was sent [[BRIEF_0]], which is its caller's",
+			"a nested agent is told its caller's brief",
+			onAgent("[[NEST_0]]", `"Your caller was asked: [[BRIEF_0]]"`),
+		],
+		[
+			"wakes",
+			"worker-0's notice has another shape",
+			"text is added to the report a worker gets",
+			extension(padMessages("[Background agent notification]")),
+		],
+		[
+			"once",
+			"has [[DONE_0]] x2",
+			"a worker gets its agent's report twice",
+			extension(`pi.on("context", ({ messages }: any) => {
+				const notice = messages.find((m: any) => m.role === "user" && JSON.stringify(m).includes("[Background agent"));
+				return notice ? { messages: [...messages, notice] } : undefined;
+			});`),
+		],
+		[
+			"isolation",
+			"root sent different requests because of the nested agents",
+			"the root is told about them",
+			extension(`const state: { nested?: boolean } = ((globalThis as any).seededNesting ??= {});
+			pi.on("before_agent_start", ({ prompt }: any) => { state.nested ||= prompt.includes("[[NEST_"); });
+			pi.on("context", ({ messages }: any) =>
+				state.nested && JSON.stringify(messages).includes("</task-notification>")
+					? { messages: [...messages, { role: "user", content: "Nested agents ran.", timestamp: 0 }] }
+					: undefined);`),
+		],
+	])("%s reports %s when %s", async (rule, message, _fault, seed) => {
+		expect(violations(await fleet(seed), flat)[rule]).toContainEqual(expect.stringContaining(message));
+	});
+});
+
 describe.concurrent("seeded faults", () => {
 	test.concurrent.each<[Rule, string, string, string?]>([
 		[

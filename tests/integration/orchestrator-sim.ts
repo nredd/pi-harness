@@ -39,12 +39,14 @@ export interface Run {
 	workers: number;
 	/** The provider format the fleet ran on. */
 	wire: WireName;
+	/** Whether each worker started an agent of its own, `nested-<n>`. */
+	nested: boolean;
 	/** Whether the run planted `STANDING`, which every compaction has to send again. */
 	standing: boolean;
 	/** Context tokens above which the root must compact by itself, when the scenario sets a trigger. */
 	trigger?: number;
 	/**
-	 * Every model request in arrival order, attributed to `root`, `worker-<n>` or one of `SUMMARIES`, with the
+	 * Every model request in arrival order, attributed to `root`, `worker-<n>`, `nested-<n>` or one of `SUMMARIES`, with the
 	 * context tokens it costs at four bytes a token. `answered` is the number of requests that had arrived when the
 	 * reply went out.
 	 */
@@ -70,6 +72,10 @@ interface RpcFrame {
 /** What a run may vary. The defaults are the clean two-worker fleet. */
 export interface SimulationOptions {
 	workers?: number;
+	/** The agent type the root starts its workers as, `general-purpose` unless set. */
+	workerType?: string;
+	/** Have each worker start a `general-purpose` agent of its own, in the background, and report after it. */
+	nested?: boolean;
 	/** Temp directory prefix, to show that path length doesn't reach the measurements. */
 	prefix?: string;
 	timezone?: string;
@@ -116,8 +122,11 @@ export const STANDING = { rule: "STANDING-PATH-RULE", memory: "LATER-MEMORY-FACT
 export const WINDOW = 200_000;
 interface Decision extends Answer {
 	actor: string;
-	/** Hold the reply until every worker is waiting, or until the driver releases this worker. */
-	hold?: "fleet" | "release";
+	/**
+	 * Hold the reply until every worker is waiting, until the driver releases this worker, or until the nested
+	 * agent's caller has nothing left to do but wait for it.
+	 */
+	hold?: "fleet" | "release" | "caller";
 }
 
 /** Mark planted task content. Brackets survive both JSON and the XML escaping of completion notices. */
@@ -142,7 +151,11 @@ export function textOf({ content }: Pick<Message, "content">): string {
  * Choose the next reply from the request alone, as a model would. A scripted queue of replies would
  * lose its place on the first extra wake, which is one of the faults under test.
  */
-export function decide({ messages, tools = [], system = [] }: ModelRequest, workers: number): Decision {
+export function decide(
+	{ messages, tools = [], system = [] }: ModelRequest,
+	workers: number,
+	{ workerType = "general-purpose", nested = false }: Pick<SimulationOptions, "workerType" | "nested"> = {},
+): Decision {
 	const all = messages.map(textOf).join("\n");
 	// Only Pi's compaction request has no tools. It has no actor, so only its exact shape is answered.
 	if (tools.length === 0) {
@@ -177,16 +190,9 @@ export function decide({ messages, tools = [], system = [] }: ModelRequest, work
 	if (all.includes(mark("SCOPE")) || compacted) {
 		const actor = "root";
 		if (last < 0 && !compacted) {
-			const calls = Array.from({ length: workers }, (_, n) => ({
-				name: "Agent",
-				input: {
-					description: `Worker ${n}`,
-					name: `worker-${n}`,
-					subagent_type: "general-purpose",
-					run_in_background: true,
-					prompt: `${mark(`BRIEF_${n}`)} Read payload-${n}.txt and report.`,
-				},
-			}));
+			const calls = Array.from({ length: workers }, (_, n) =>
+				start("Worker", n, workerType, `${mark(`BRIEF_${n}`)} Read payload-${n}.txt and report.`),
+			);
 			return { actor, calls };
 		}
 		const tick = /\[\[TICK_(\d+)\]\]/.exec(latest)?.[1];
@@ -201,11 +207,35 @@ export function decide({ messages, tools = [], system = [] }: ModelRequest, work
 		return { actor, text: "Acknowledged.", hold: "fleet" };
 	}
 	const worker = /\[\[BRIEF_(\d+)\]\]/.exec(all)?.[1];
-	if (!worker) throw new Error(`Request from an unknown actor: ${all.slice(0, 300)}`);
+	if (!worker) {
+		const inner = /\[\[NEST_(\d+)\]\]/.exec(all)?.[1];
+		if (!inner) throw new Error(`Request from an unknown actor: ${all.slice(0, 300)}`);
+		const actor = `nested-${inner}`;
+		if (!all.includes(mark(`DEEP_${inner}`))) return { actor, calls: [read(`nested-${inner}.txt`)] };
+		return { actor, text: `${mark(`DONE_${inner}`)} synthetic result`, hold: "caller" };
+	}
 	const actor = `worker-${worker}`;
+	// Its own call holds the nested agent's brief.
+	if (nested && !all.includes(mark(`NEST_${worker}`))) {
+		const prompt = `${mark(`NEST_${worker}`)} Read nested-${worker}.txt and report.`;
+		return { actor, calls: [start("Nested", Number(worker), "general-purpose", prompt)] };
+	}
 	if (!all.includes(mark(`PAYLOAD_${worker}`))) return { actor, calls: [read(`payload-${worker}.txt`)] };
+	if (nested && !all.includes(mark(`DONE_${worker}`))) return { actor, text: "Waiting." };
 	return { actor, text: report(Number(worker)), hold: "release" };
 }
+
+/** A call that starts an agent in the background. */
+const start = (kind: "Worker" | "Nested", n: number, type: string, prompt: string) => ({
+	name: "Agent",
+	input: {
+		description: `${kind} ${n}`,
+		name: `${kind.toLowerCase()}-${n}`,
+		subagent_type: type,
+		run_in_background: true,
+		prompt,
+	},
+});
 
 /** Render the shipped preset the way an installation does. Runs copy it, so they never share state. */
 export function renderPreset(agentDir: string, home: string): void {
@@ -225,6 +255,8 @@ export async function simulate(
 	preset: string,
 	{
 		workers = 2,
+		workerType,
+		nested = false,
 		prefix = "context-sim-",
 		timezone = "UTC",
 		quiet = false,
@@ -264,7 +296,11 @@ export async function simulate(
 		const fact = `${mark("MEMORY")} Synthetic durable fact.\n`;
 		writeFileSync(join(memory, "MEMORY.md"), fact);
 		for (let n = 0; n < workers; n++)
-			writeFileSync(join(cwd, `payload-${n}.txt`), `${mark(`PAYLOAD_${n}`)} ${"lorem ipsum ".repeat(40)}\n`);
+			for (const [file, name] of [
+				["payload", "PAYLOAD"],
+				["nested", "DEEP"],
+			])
+				writeFileSync(join(cwd, `${file}-${n}.txt`), `${mark(`${name}_${n}`)} ${"lorem ipsum ".repeat(40)}\n`);
 		const filler = (chars = 0) =>
 			Array.from({ length: Math.ceil(chars / 50) }, (_, n) =>
 				`line ${String(n).padStart(4, "0")} ${"lorem ipsum ".repeat(4)}`.slice(0, 49),
@@ -280,6 +316,7 @@ export async function simulate(
 			root,
 			workers,
 			wire: wireName,
+			nested,
 			standing,
 			trigger: auto?.trigger,
 			requests: [],
@@ -332,7 +369,7 @@ export async function simulate(
 					// The Codex format compresses its body.
 					const json = request.headers["content-encoding"] === "zstd" ? zstdDecompressSync(received) : received;
 					const body = wire.read(JSON.parse(json.toString("utf8")));
-					const decision = decide(body, workers);
+					const decision = decide(body, workers, { workerType, nested });
 					const tokens = Math.ceil(json.length / 4);
 					// Pi prints a compaction before it sends the next request. Take in what already waits on its output,
 					// so that the request is counted after it.
@@ -341,6 +378,13 @@ export async function simulate(
 					wake();
 					// The watchdog also wakes an idle root on a timer. Settling only once the workers wait keeps it out.
 					if (decision.hold === "fleet") await until("the workers to wait", () => held.size === workers);
+					if (decision.hold === "caller") {
+						const caller = decision.actor.replace("nested", "worker");
+						const payload = mark(decision.actor.replace("nested-", "PAYLOAD_"));
+						await until(`${caller} to wait`, () =>
+							run.requests.some((r) => r.actor === caller && r.body.messages.some((m) => textOf(m).includes(payload))),
+						);
+					}
 					// A worker that a fault wakes again after its report is answered at once.
 					if (decision.hold === "release" && !held.has(decision.actor))
 						await new Promise<void>((release) => {
