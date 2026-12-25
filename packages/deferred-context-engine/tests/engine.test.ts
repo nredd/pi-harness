@@ -852,3 +852,19 @@ test("a pin its own extension withholds is not forced active and the tool list s
 	held.clear();
 	assert.deepEqual(controller.synchronize().active, ["search_tools", "owned_tool", "plain_pin"]);
 });
+
+test("ignores a configured name no extension registers, such as the removed SubagentWorkflow", async () => {
+	const pi = mockPi();
+	const gone = "SubagentWorkflow";
+	const controller = createDeferredController(pi, {
+		...config,
+		alwaysActive: [...config.alwaysActive, gone],
+		neverDefer: [...config.neverDefer, gone],
+		deferredNames: [gone],
+		blockedTools: [gone],
+	});
+	const result = await Promise.resolve(controller.synchronize({ resetPromotions: true }));
+	assert.equal(result.setActiveError, undefined);
+	assert.ok(!pi.getActiveTools().includes(gone));
+	assert.ok(pi.getActiveTools().includes("read"));
+});

@@ -345,7 +345,7 @@ describe("renderFleetSummary unified deck", () => {
 			{ title: "Deploy", status: "skipped" },
 		];
 		const summary = (steps: StepItem[], tasks: ExternalTaskSnapshot[], width: number) =>
-			stripTerminalSequences(renderFleetSummary([], [], 0, false, width, theme, 0, { steps, externalTasks: tasks }));
+			stripTerminalSequences(renderFleetSummary([], 0, false, width, theme, 0, { steps, externalTasks: tasks }));
 		const command = makeTask("c1", { kind: "command" });
 		const monitor = makeTask("m1", { kind: "monitor" });
 
@@ -420,7 +420,7 @@ describe("renderFleetSummary unified deck", () => {
 			makeTask("s1", { kind: "schedule", status: "failed" }),
 		];
 		const line = stripTerminalSequences(
-			renderFleetSummary([makeAgent("a1"), makeAgent("a2")], [], 1, false, 200, theme, 0, {
+			renderFleetSummary([makeAgent("a1"), makeAgent("a2")], 1, false, 200, theme, 0, {
 				steps,
 				externalTasks: tasks,
 			}),
@@ -430,7 +430,7 @@ describe("renderFleetSummary unified deck", () => {
 		);
 		for (let width = 20; width < 80; width++) {
 			const narrow = stripTerminalSequences(
-				renderFleetSummary([makeAgent("a1")], [], 1, false, width, theme, 0, {
+				renderFleetSummary([makeAgent("a1")], 1, false, width, theme, 0, {
 					steps,
 					externalTasks: tasks,
 				}),
@@ -443,7 +443,7 @@ describe("renderFleetSummary unified deck", () => {
 
 		// Plural counts + no in_progress step falls back to `[done/total] steps`.
 		const line2 = stripTerminalSequences(
-			renderFleetSummary([makeAgent("a1")], [], 0, false, 200, theme, 0, {
+			renderFleetSummary([makeAgent("a1")], 0, false, 200, theme, 0, {
 				steps: [{ title: "All done", status: "done" }],
 				externalTasks: [
 					makeTask("c1", { kind: "command" }),
@@ -461,7 +461,7 @@ describe("renderFleetSummary unified deck", () => {
 
 		// External tasks only (no steps, no agents).
 		const line3 = stripTerminalSequences(
-			renderFleetSummary([], [], 0, false, 200, theme, 0, {
+			renderFleetSummary([], 0, false, 200, theme, 0, {
 				externalTasks: [makeTask("c1", { kind: "command" })],
 			}),
 		);
@@ -472,7 +472,7 @@ describe("renderFleetSummary unified deck", () => {
 describe("FleetList unified deck navigation, overlays, lingering, and stop-all", () => {
 	it("keeps a whole expand shortcut on an agent-only row", () => {
 		const line = (width: number) =>
-			stripTerminalSequences(renderFleetSummary([makeAgent("a")], [], 0, false, width, theme));
+			stripTerminalSequences(renderFleetSummary([makeAgent("a")], 0, false, width, theme));
 		expect(line(32)).toBe("agents: 1 running · ctrl+shift+a");
 		expect(line(24)).toBe("agents: 1 running");
 		for (let width = 1; width <= 54; width++) {
@@ -703,12 +703,12 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 
 		// Double-press ctrl+shift+k stops running external tasks too.
 		stopCmd.mockClear();
-		h.fleet.setStopAll(() => ({ agents: 1, workflows: 0 }));
+		h.fleet.setStopAll(() => 1);
 		h.sendKey("\x1b[75;6u"); // ctrl+shift+k first press (arms)
 		h.sendKey("\x1b[75;6u"); // ctrl+shift+k second press (executes)
 		expect(stopCmd).toHaveBeenCalledTimes(1);
 		expect(stopFail).toHaveBeenCalledTimes(1);
-		expect(h.notify).toHaveBeenLastCalledWith("Stopped 1 agent(s), 0 workflow(s), and 2 task(s).", "info");
+		expect(h.notify).toHaveBeenLastCalledWith("Stopped 1 agent(s) and 2 task(s).", "info");
 
 		// Test STOP_ALL_KEY constant export is wired.
 		expect(STOP_ALL_KEY).toBe("ctrl+shift+k");
@@ -946,7 +946,7 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 		h.sendKey("\x1b[75;6u");
 		h.sendKey("\x1b[75;6u");
 		expect(stopMatched).toHaveBeenCalledTimes(1);
-		expect(h.notify).toHaveBeenLastCalledWith("Stopped 0 agent(s), 0 workflow(s), and 1 task(s).", "info");
+		expect(h.notify).toHaveBeenLastCalledWith("Stopped 0 agent(s) and 1 task(s).", "info");
 		h.fleet.dispose();
 	});
 

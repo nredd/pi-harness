@@ -1,4 +1,4 @@
-/** Real private filesystem failures and schema diagnostics, without changing HOME. */
+/** Real private filesystem failures and diagnostics, without changing HOME. */
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -14,9 +14,6 @@ import { budgetUsage, enqueueBudget, pumpBudget } from "../src/process-budget.ts
 import { ScheduleStore } from "../src/schedule-store.ts";
 import { loadSettings } from "../src/settings.ts";
 import { DEFAULT_AGENT_NAMES, type ScheduledSubagent } from "../src/types.ts";
-import { compileJsonSchema } from "../src/workflow/json-schema.ts";
-import { listSavedWorkflows } from "../src/workflow/saved.ts";
-import { createWorkflowTask, resolveResumeTarget, workflowResultText } from "../src/workflow/task.ts";
 
 let root: string;
 beforeEach(({ onTestFinished }) => {
@@ -66,13 +63,6 @@ describe("private persistence boundaries", () => {
 		mkdirSync(join(root, "agent"), { recursive: true });
 		writeFileSync(join(root, "agent", "settings.json"), JSON.stringify({ packages: [null] }));
 		expect(listPiPackages(root, false, root)).toEqual([]);
-	});
-
-	it("lists no workflows when a saved-workflow root is a regular file", () => {
-		const project = join(root, "project");
-		mkdirSync(join(project, ".pi"), { recursive: true });
-		writeFileSync(join(project, ".pi", "workflows"), "not a directory");
-		expect(listSavedWorkflows(project, root)).toEqual([]);
 	});
 
 	it("drops malformed trusted model-policy maps with field-specific warnings", () => {
@@ -148,7 +138,7 @@ describe("private persistence boundaries", () => {
 	);
 });
 
-describe("diagnostic and schema boundaries", () => {
+describe("diagnostic boundaries", () => {
 	it("releases a process-budget lease when a grant consumer throws", () => {
 		const before = budgetUsage();
 		const grant = vi.fn(() => {
@@ -159,17 +149,6 @@ describe("diagnostic and schema boundaries", () => {
 		expect(grant).toHaveBeenCalledOnce();
 		expect(budgetUsage()).toEqual(before);
 		cancel();
-	});
-
-	it("formats object workflow results and rejects a prior run without a journal", () => {
-		const task = createWorkflowTask({ id: "wf_prior", script: "", startTime: 1000 });
-		task.status = "completed";
-		task.value = { answer: 42 };
-		expect(workflowResultText(task)).toBe('{\n  "answer": 42\n}');
-		expect(resolveResumeTarget(task.id, new Map([[task.id, task]]))).toEqual({
-			ok: false,
-			message: 'Workflow "wf_prior" has no journal to resume from.',
-		});
 	});
 
 	it("validates historical unavailable and exhausted tier provenance without resolving today's models", () => {
@@ -211,28 +190,5 @@ describe("diagnostic and schema boundaries", () => {
 
 	it("preserves the shipped default-agent namespace", () => {
 		expect(DEFAULT_AGENT_NAMES).toEqual(["general-purpose", "Explore", "Plan"]);
-	});
-
-	it("rejects a schema with an invalid pattern before a child is launched", () => {
-		const result = compileJsonSchema({ type: "object", patternProperties: { "[": { type: "string" } } });
-		expect(result.ok).toBe(false);
-		if (!result.ok) expect(result.message).toContain("not a schema this runtime can validate");
-	});
-
-	it("rejects a circular schema before paying for a child request", () => {
-		const schema: Record<string, unknown> = { type: "object" };
-		schema.self = schema;
-		expect(compileJsonSchema(schema)).toEqual({ ok: false, message: "agent() opts.schema must be JSON-serializable." });
-	});
-
-	it("returns a validation diagnostic rather than throwing when a payload getter fails", () => {
-		const compiled = compileJsonSchema({ type: "object", properties: { x: { type: "string" } } });
-		if (!compiled.ok) throw new Error(compiled.message);
-		const payload = {
-			get x() {
-				throw new Error("payload failed");
-			},
-		};
-		expect(compiled.compiled.check(payload)).toBe("the value could not be validated: payload failed");
 	});
 });

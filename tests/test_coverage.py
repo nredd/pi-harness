@@ -201,7 +201,6 @@ def test_ownership() -> None:
     builder = "packages/test-lib/src/runtime-builder.mjs"
     assert builder in plan["runtime-build-tooling"]
     assert builder not in gate.inventory(Path("packages/test-lib"))["primary"]
-    assert children["workflow-examples"] == children["workflow-examples-bun"] != set()
     assert "packages/subagents/scripts/build-runtime.mjs" in children["runtime-build-tooling"]
     assert "packages/subagents/tests/host/support.ts" in children["primary"]
     assert "packages/subagents/src/launch/request.ts" in children["bun"]

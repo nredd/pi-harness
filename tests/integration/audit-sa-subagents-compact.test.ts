@@ -38,14 +38,7 @@ afterEach(async () => {
 
 type Req = { messages: unknown[]; systemPrompt?: string };
 
-const TOOL_NAMES = [
-	"Agent",
-	"get_subagent_result",
-	"steer_subagent",
-	"stop_subagent",
-	"SubagentWorkflow",
-	"update_steps",
-];
+const TOOL_NAMES = ["Agent", "get_subagent_result", "steer_subagent", "stop_subagent", "update_steps"];
 
 async function openInteractive(
 	factories: ExtensionFactory[],

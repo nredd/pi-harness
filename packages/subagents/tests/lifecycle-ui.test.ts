@@ -1,6 +1,5 @@
 /** Public lifecycle outcomes for the fleet widget, tool row and alert journal. */
 
-import type { TUI } from "@earendil-works/pi-tui";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentManager } from "../src/agent-manager.ts";
@@ -12,7 +11,6 @@ import {
 	type AgentDetails,
 	AgentWidget,
 	describeActivity,
-	formatCompactTokens,
 	type Theme,
 	type UICtx,
 } from "../src/ui/agent-widget.ts";
@@ -23,13 +21,6 @@ import {
 	MAX_FLEET_ALERT_DETAILS,
 } from "../src/ui/fleet-state.ts";
 import { renderNotification } from "../src/ui/notification-view.ts";
-import {
-	handleWorkflowDialogKey,
-	initialWorkflowDialogState,
-	resolveWorkflowDialog,
-	WorkflowDialog,
-	type WorkflowDialogState,
-} from "../src/ui/workflow-dialog.ts";
 
 const theme: Theme = { fg: (_color, text) => text, bold: (text) => text };
 
@@ -103,31 +94,6 @@ describe("static fleet display contracts", () => {
 		expect(before.join("\n")).toContain("answer");
 	});
 
-	it("keeps dialog pixels stable on invalidation and returns left from agent detail", () => {
-		const source = { progress: [], task: { status: "completed" as const, startTime: 1000, endTime: 2000 } };
-		const dialog = new WorkflowDialog({ requestRender: vi.fn() } as unknown as TUI, () => source, theme, vi.fn());
-		try {
-			const before = dialog.render(120);
-			dialog.invalidate();
-			expect(dialog.render(120)).toEqual(before);
-			const state: WorkflowDialogState = { ...initialWorkflowDialogState(), level: "agent", promptExpanded: true };
-			expect(handleWorkflowDialogKey("\x1b[D", state, resolveWorkflowDialog({ ...source, state }))).toEqual({
-				state: { ...state, level: "phases", promptExpanded: false },
-			});
-		} finally {
-			dialog.dispose();
-		}
-	});
-
-	it("keeps sub-thousand workflow token counts exact", () => {
-		expect(formatCompactTokens(99)).toBe("99");
-	});
-
-	it("rounds workflow token counts before picking the k/M unit", () => {
-		expect(formatCompactTokens(999_950)).toBe("1.0M");
-		expect(formatCompactTokens(999_949)).toBe("999.9k");
-	});
-
 	it("names every unresolved model in a multi-model fallback notice", () => {
 		expect(modelFallbackNote({ input: "missing-a", also: ["missing-b"], used: "p/parent" })).toBe(
 			'Note: configured models "missing-a", "missing-b" did not resolve; running on parent model p/parent.',
@@ -198,6 +164,10 @@ describe("widget lifecycle", () => {
 		}
 	});
 
+	it("cuts a long streamed first line", () => {
+		expect(describeActivity(new Map(), `${"a".repeat(80)}\nsecond`)).toBe(`${"a".repeat(60)}…`);
+	});
+
 	it("groups simultaneous searches as patterns and other repeated tools as files", () => {
 		expect(
 			describeActivity(
@@ -260,7 +230,7 @@ describe("fleet journal overflow attempt replacement", () => {
 		for (let i = 0; i <= MAX_FLEET_ALERT_DETAILS; i++)
 			journal.report({ id: `id-${i}`, type: "Agent", description: "failed", state: "error", timestamp: 1 });
 		const id = `id-${MAX_FLEET_ALERT_DETAILS}`;
-		journal.report({ id, type: "Agent", description: "stopped", state: "killed", timestamp: 2 });
+		journal.report({ id, type: "Agent", description: "stopped", state: "aborted", timestamp: 2 });
 		expect(journal.count).toBe(MAX_FLEET_ALERT_DETAILS + 1);
 		expect(journal.overflowCount).toBe(1);
 		expect(journal.alerts).toHaveLength(MAX_FLEET_ALERT_DETAILS);
@@ -274,8 +244,8 @@ describe("fleet journal overflow attempt replacement", () => {
 		expect(restored.overflowCount).toBe(0);
 		const saved = entries.at(-1)?.data;
 		expect(saved).toMatchObject({
-			overflow: { error: 0, aborted: 0, failed: 0, killed: 0 },
-			transition: { alert: { id, state: "killed", timestamp: 2 }, acknowledged: true },
+			overflow: { error: 0, aborted: 0 },
+			transition: { alert: { id, state: "aborted", timestamp: 2 }, acknowledged: true },
 		});
 	});
 });

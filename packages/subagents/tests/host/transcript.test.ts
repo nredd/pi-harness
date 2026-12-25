@@ -664,41 +664,6 @@ it("a background agent still running after /reload keeps its live row", async ()
 	expect(row()).not.toContain("launched in background");
 });
 
-it("a persisted workflow entry folds to its header after /reload and follows ctrl+o", async () => {
-	stack = await GoalStack.create();
-	const h = await start(120, 40, [await stack.subagents()]);
-	h.sessionManager.appendCustomEntry("subagents:workflow", {
-		name: "from-file",
-		status: "completed",
-		startTime: 0,
-		endTime: 1000,
-		agentCount: 1,
-		totalTokens: 0,
-		progress: [
-			{ type: "workflow_agent", index: 0, label: "survey step", state: "done", agentType: "Explore" },
-			{ type: "workflow_log", message: "scanned the tree" },
-		],
-	});
-	await reload(host);
-	const shown = (open: boolean) => {
-		const view = host.viewport().join("\n");
-		expect(host.viewport()[rowOf(host, /SubagentWorkflow/)]).toMatch(
-			open ? /▾ SubagentWorkflow +from-file/ : /▸ SubagentWorkflow +from-file +1\/1 agent .*done/,
-		);
-		expect([view.includes("✔ survey step"), view.includes("scanned the tree")]).toEqual([open, open]);
-	};
-	shown(false);
-	host.input("\x0f");
-	await host.settle();
-	shown(true);
-	host.input("\x0f");
-	await host.settle();
-	shown(false);
-	// The entry survives another replay folded, as it was saved.
-	await reload(host);
-	shown(false);
-});
-
 it("a replayed background row discloses the route its run ended on, not the one it launched with", async () => {
 	stack = await GoalStack.create();
 	const h = await start(120, 40, [await stack.subagents()]);

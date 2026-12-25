@@ -119,17 +119,16 @@ describe("AgentManager under Plan mode", () => {
 		expect(record.pendingSteers).toEqual(["look at the parser too"]);
 	});
 
-	it("restricts workflow children and nested children of a restricted run", async () => {
+	it("restricts foreground children and nested children of a restricted run", async () => {
 		const planning = { active: true };
 		const pi = planningPi(planning);
 		vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
 		manager = new AgentManager();
 
-		const workflowChild = manager.spawn(pi, mockCtx, "general-purpose", "stage", {
+		const stageChild = manager.spawn(pi, mockCtx, "general-purpose", "stage", {
 			description: "w",
-			workflowId: "wf-1",
 		});
-		expect(manager.getRecord(workflowChild)?.planGate?.policy).toBeDefined();
+		expect(manager.getRecord(stageChild)?.planGate?.policy).toBeDefined();
 
 		const parent = manager.spawn(pi, mockCtx, "general-purpose", "orchestrate", {
 			description: "p",

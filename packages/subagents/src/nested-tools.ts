@@ -68,12 +68,12 @@ export const NESTED_BACKGROUND_ERROR =
 	"Omit run_in_background; the call blocks and returns the child's result inline.";
 
 /**
- * Workflow tools stay parent-only: a workflow reports through the top-level session's
- * card, dialog and notification, none of which a subagent has.
+ * Other extensions' workflow tools stay parent-only: their results are delivered to
+ * the top-level session, which a subagent is not.
  */
 export const NESTED_WORKFLOW_ERROR =
-	"Workflows are not available inside a subagent: a workflow reports to the top-level session's workflow card and notification, " +
-	"which a subagent does not have. Do the work directly, or call Agent (blocking, or with run_in_background).";
+	"Workflows are not available inside a subagent: a workflow reports to the top-level session, " +
+	"which a subagent is not. Do the work directly, or call Agent (blocking, or with run_in_background).";
 
 /**
  * Leads a nested result whose agent writes no transcript because the user turned
@@ -88,8 +88,8 @@ export const NO_TRANSCRIPT_LINE =
  * sends it hunting, and then shelling out to a CLI that escapes every limit.
  */
 export const NESTED_WORKFLOW_NO_AGENT_ERROR =
-	"Workflows are not available inside a subagent: a workflow reports to the top-level session's workflow card and notification, " +
-	"which a subagent does not have. Nested subagents are disabled for this session, so there is no Agent tool either. " +
+	"Workflows are not available inside a subagent: a workflow reports to the top-level session, " +
+	"which a subagent is not. Nested subagents are disabled for this session, so there is no Agent tool either. " +
 	"Do the work directly.";
 
 interface NestedSpawnOptions {

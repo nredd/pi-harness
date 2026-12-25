@@ -28,7 +28,6 @@ import { resolveCwdParam } from "../src/invocation-config.ts";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock, resolveMemoryDir } from "../src/memory.ts";
 import { invalidatePackageCache, packageAgentDirs } from "../src/package-resources.ts";
 import { loadBudgetPolicy, loadSettings } from "../src/settings.ts";
-import { listSavedWorkflows, readSavedWorkflow, resolveWorkflowScript } from "../src/workflow/saved.ts";
 
 const probes = [
 	fs.existsSync,
@@ -116,18 +115,6 @@ describe("home injection without real-home filesystem access", () => {
 		expect(loadSettings(cwd, home)).toMatchObject({ maxConcurrent: 3, maxActiveSubagents: 9 });
 		expect(loadBudgetPolicy(home).maxActive).toBe(9);
 		expect(readEnabledModels(cwd, home)).toEqual(["test/model"]);
-	});
-
-	it("resolves saved workflow lookup and error listings using the injected home", () => {
-		const file = join(home, ".pi", "agent", "workflows", "injected.js");
-		write(file, 'export const meta = { name: "injected", description: "test" };');
-		expect(readSavedWorkflow("injected", cwd, home)).toMatchObject({ ok: true, path: file });
-		expect(resolveWorkflowScript({ name: "injected" }, cwd, home)).toMatchObject({ ok: true, scriptPath: file });
-		expect(listSavedWorkflows(cwd, home)).toEqual(["injected"]);
-		expect(readSavedWorkflow("missing", cwd, home)).toMatchObject({
-			ok: false,
-			message: expect.stringContaining("injected"),
-		});
 	});
 
 	it("isolates package settings and includes the home in the discovery cache key", () => {

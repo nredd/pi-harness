@@ -196,9 +196,6 @@ export function transcriptRoot(): string {
 /**
  * The per-session scratch directory, created if missing.
  * Layout: {transcriptRoot}/{encoded-cwd}/{sessionId}/tasks
- *
- * Shared with the workflow tool, which persists each invocation's script here so
- * iterating on one is edit-file-then-rerun — the same convention, one directory.
  */
 export function sessionTaskDir(cwd: string, sessionId: string): string {
 	const dir = join(transcriptRoot(), encodeCwd(cwd), sessionId, "tasks");
@@ -206,7 +203,10 @@ export function sessionTaskDir(cwd: string, sessionId: string): string {
 	return dir;
 }
 
-/** A file pi writes into `tasks/`: a transcript, a saved workflow script or its journal. */
+/**
+ * A file pi writes into `tasks/`: a transcript. The `workflow` suffixes are scripts
+ * and journals that sessions before #1997 left there, which must still be swept.
+ */
 const PI_TASK_FILE = /\.(output|workflow\.js|workflow\.jsonl)$/;
 
 /**

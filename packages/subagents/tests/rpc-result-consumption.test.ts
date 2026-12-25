@@ -174,15 +174,5 @@ describe("subagents:rpc:consume", () => {
 		expect(await ask("consume", id)).toEqual(missing);
 		for (const channel of ["stop", "steer"])
 			expect(await ask(channel, id)).toEqual({ success: false, error: "Agent is owned by another agent or workflow" });
-
-		// A settled workflow child: stop and steer refuse it as owned, consume reads it as before #1204.
-		const worker = manager.getRecord(await spawnOverRpc(bus, "req-spawn-6"));
-		await vi.waitFor(() => expect(worker.status).toBe("completed"));
-		worker.workflowId = "wf_abc123def456";
-		expect(await ask("consume", worker.id)).toEqual({ success: true });
-		expect(await ask("stop", worker.id)).toEqual({
-			success: false,
-			error: "Agent is owned by another agent or workflow",
-		});
 	});
 });

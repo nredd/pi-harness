@@ -28,8 +28,6 @@ import { loadSettings } from "../src/settings.ts";
 import { AgentResultView } from "../src/ui/agent-row.ts";
 import type { AgentDetails } from "../src/ui/agent-widget.ts";
 import { fallbackFlag, fallbackFlagText } from "../src/ui/fallback-flag.ts";
-import { appendJournal, readJournal, type WorkflowJournalEntry } from "../src/workflow/journal.ts";
-import { runWorkflow } from "../src/workflow/runtime.ts";
 
 let dir: string;
 let registry: ModelRegistry;
@@ -568,39 +566,6 @@ describe("durable tier disclosure", () => {
 			expect(fallbackFlag({ fg: (_color, text) => text }, { modelTier })).toBe(`[@cheap ${kind}]`);
 		},
 	);
-	it("retains outcomes and notes through journal replay and replay-of-replay", async () => {
-		setModelTiers({ cheap: [ref("b")] }, {});
-		const modelTier = tierDisclosure(await resolveTier("cheap", { registry, admit: open }));
-		const modelNote = modelSelectionNote({ modelTier });
-		const entries: WorkflowJournalEntry[] = [];
-		const host = {
-			spawnAgent: vi.fn(async () => ({ ok: true, text: `${modelNote}\n\nanswer`, modelNote, modelTier })),
-			abortAgent: () => {},
-		};
-		const script =
-			'export const meta = { name: "tiers", description: "Tier replay" }; return await agent("answer", { model: "@cheap" });';
-		const first = await runWorkflow({ script, host, journal: { entries: [], append: (entry) => entries.push(entry) } });
-		expect(first.status).toBe("completed");
-		expect(entries[0]?.modelTier).toEqual(modelTier);
-		const path = join(dir, "tiers.jsonl");
-		for (const entry of entries) appendJournal(path, entry);
-		expect(readJournal(path)[0]?.modelTier).toEqual(modelTier);
-		const rewritten: WorkflowJournalEntry[] = [];
-		const second = await runWorkflow({
-			script,
-			host,
-			journal: { entries: readJournal(path), append: (entry) => rewritten.push(entry) },
-		});
-		expect(second.replayedCount).toBe(1);
-		expect(second.progress).toContainEqual(
-			expect.objectContaining({ type: "workflow_agent", cached: true, modelTier, modelNote }),
-		);
-		expect(rewritten[0]).toMatchObject({ modelTier: JSON.parse(JSON.stringify(modelTier)), modelNote });
-		const third = await runWorkflow({ script, host, journal: { entries: rewritten } });
-		expect(third.replayedCount).toBe(1);
-		expect(third.value).toContain(modelNote);
-		expect(host.spawnAgent).toHaveBeenCalledTimes(1);
-	});
 
 	it("never persists credential-bearing model headers or provider URLs", async () => {
 		setModelTiers({ cheap: [ref("b")] }, {});
@@ -609,32 +574,12 @@ describe("durable tier disclosure", () => {
 		outcome.model.headers = { Authorization: "fixture-private-header" };
 		outcome.model.baseUrl = "https://fixture-private-endpoint";
 		const transcript = join(dir, "safe.output");
-		const journal = join(dir, "safe.jsonl");
 		appendModelTierEntry(transcript, "agent", outcome);
-		appendJournal(journal, { index: 0, key: "safe", ok: true, modelTier: outcome });
-		for (const path of [transcript, journal]) {
-			const text = readFileSync(path, "utf-8");
-			expect(text).not.toContain("fixture-private");
-			expect(text).not.toContain("headers");
-			expect(text).not.toContain("baseUrl");
-			expect(text).toContain(ref("b"));
-		}
-	});
-
-	it("rejects corrupt tier provenance in journals without dropping valid earlier entries", () => {
-		const path = join(dir, "bad-tier.jsonl");
-		appendJournal(path, { index: 0, key: "valid", ok: true, modelTier: { kind: "unmapped", tier: "cheap" } });
-		writeFileSync(
-			path,
-			`${JSON.stringify({ index: 1, key: "bad", ok: true, modelTier: { kind: "invented", tier: "cheap" } })}\n`,
-			{ flag: "a" },
-		);
-		writeFileSync(
-			path,
-			`${JSON.stringify({ index: 2, key: "missing-identity", ok: true, modelTier: { kind: "static", tier: "cheap", model: { provider: "tier-test", id: "b" }, member: ref("b"), skipped: [], quotaSignal: false } })}\n`,
-			{ flag: "a" },
-		);
-		expect(readJournal(path).map((entry) => entry.key)).toEqual(["valid"]);
+		const text = readFileSync(transcript, "utf-8");
+		expect(text).not.toContain("fixture-private");
+		expect(text).not.toContain("headers");
+		expect(text).not.toContain("baseUrl");
+		expect(text).toContain(ref("b"));
 	});
 
 	it("keeps tier provenance in evicted-id text and transcript JSONL", async () => {

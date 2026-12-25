@@ -448,28 +448,6 @@ it("an inherited router model must be registered again by a selected child exten
 	expect(physical.state.callCount).toBe(1);
 });
 
-it("child workflow stand-in refuses with reason", async () => {
-	fixture = new ScenarioSession({ maxSubagentDepth: 2 });
-	fixture.physical("kid", "child", [
-		toolCalls({ name: "SubagentWorkflow", args: { script: "export const meta = { name: 'x', description: 'x' }" } }),
-		(context) =>
-			answer(
-				`REPORT ${context.messages
-					.filter((m) => m.role === "toolResult")
-					.map(text)
-					.join("\n")}`,
-			),
-	]);
-	const h = await fixture.start();
-	h.setResponses([toolCalls(spawn("nester", { run_in_background: false })), answer("PARENT DONE")]);
-	await h.session.prompt("go");
-	expect(outcomes(h, "Agent")).toHaveLength(1);
-	const report = outcomes(h, "Agent")[0]?.text;
-	expect(report).toContain("REPORT");
-	expect(report).toContain("Workflows are not available inside a subagent");
-	expect(report).not.toContain("Tool SubagentWorkflow not found");
-});
-
 it.each(["throw", "reject"] as const)("held stream terminates a %s response with its error", async (failure) => {
 	fixture = new ScenarioSession();
 	const child = fixture.physical();

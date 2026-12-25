@@ -8,7 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sessionTaskDir } from "../src/output-file.ts";
 import { resolveDeclaredPaths } from "../src/package-resources.ts";
 import { preloadSkills } from "../src/skill-loader.ts";
-import { listSavedWorkflows } from "../src/workflow/saved.ts";
 import { createWorktree } from "../src/worktree.ts";
 
 const faults = vi.hoisted(() => ({ removeAfterExists: "", removeBeforeStat: "", unresolvable: "", chmod: false }));
@@ -83,7 +82,7 @@ describe("resource filesystem races", () => {
 		const path = join(root, "removed.md");
 		fs.writeFileSync(path, "agent");
 		faults.removeAfterExists = path;
-		expect(resolveDeclaredPaths(root, ["./removed.md"], "agents")).toMatchObject({ dirs: [], files: [] });
+		expect(resolveDeclaredPaths(root, ["./removed.md"])).toMatchObject({ dirs: [], files: [] });
 		expect(fs.existsSync(path)).toBe(false);
 	});
 
@@ -138,16 +137,6 @@ describe("resource filesystem races", () => {
 
 		expect(control?.content).toContain("PACKAGED");
 		expect(skill?.content).toBe('(Skill "review" not found in Pi\'s configured skill resources)');
-	});
-
-	it("omits a saved script removed between directory listing and stat", () => {
-		const dir = join(root, ".pi", "workflows");
-		fs.mkdirSync(dir, { recursive: true });
-		const path = join(dir, "removed.js");
-		fs.writeFileSync(path, 'export const meta = {name:"removed", description:"d"};');
-		faults.removeBeforeStat = path;
-		expect(listSavedWorkflows(root, root)).toEqual([]);
-		expect(fs.existsSync(path)).toBe(false);
 	});
 
 	it.skipIf(process.platform === "win32")(

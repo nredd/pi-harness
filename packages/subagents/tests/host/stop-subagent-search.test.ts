@@ -40,5 +40,5 @@ it("finds stop_subagent for the query from #454 and promotes it next to steer_su
 	expect(searched.isError, searched.text).toBe(false);
 	expect(searched.text).toContain("stop_subagent");
 	const [stopped] = await runTools(h, [{ name: "stop_subagent", args: { agent_id: "nope" } }]);
-	expect(stopped.text).toBe('No agent or workflow "nope", so there is nothing to stop.\nNothing is running or queued.');
+	expect(stopped.text).toBe('No agent "nope", so there is nothing to stop.\nNothing is running or queued.');
 });

@@ -42,7 +42,6 @@ beforeEach(async () => {
 			rememberAgents: false,
 			disableDefaultAgents: false,
 			schedulingEnabled: false,
-			workflowsEnabled: false,
 			fleetView: true,
 			worktreeIsolation: true,
 		},

@@ -138,16 +138,10 @@ describe("tool annotations", () => {
 	it("marks get_subagent_result and stop_subagent read-only while leaving spawning, steering, and list_agents unannotated", async () => {
 		const { tools } = await boot(false);
 		const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
-		expect([...tools.keys()].sort()).toEqual([
-			"Agent",
-			"SubagentWorkflow",
-			"get_subagent_result",
-			"steer_subagent",
-			"stop_subagent",
-		]);
+		expect([...tools.keys()].sort()).toEqual(["Agent", "get_subagent_result", "steer_subagent", "stop_subagent"]);
 		expect(tools.get("get_subagent_result").annotations).toEqual(readOnly);
 		expect(tools.get("stop_subagent").annotations).toEqual(readOnly);
-		for (const name of ["Agent", "SubagentWorkflow", "steer_subagent"]) {
+		for (const name of ["Agent", "steer_subagent"]) {
 			expect(tools.get(name).annotations?.readOnlyHint, name).not.toBe(true);
 		}
 		const rosterTools = createRosterTools({

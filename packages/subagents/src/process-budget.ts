@@ -6,7 +6,7 @@
  * and `/reload` activate a fresh one and leave the previous manager alive until
  * its background agents finish. (Subagent sessions do not activate this
  * extension; nested children run in the parent's manager.) Those pools also
- * exempt nested children, workflow children, scheduled jobs and resumes. The budget is the one count all of them share, kept on `globalThis`
+ * exempt nested children, scheduled jobs and resumes. The budget is the one count all of them share, kept on `globalThis`
  * under `Symbol.for` so every manager and every module instance (a `/reload`
  * loads a fresh copy of this file) sees the same state.
  *
@@ -37,7 +37,7 @@
  * level. Leaves (depth `L`) never wait on anyone, so they finish. That needs
  * `limit` strictly increasing and `limit(1) >= 1` -- `isCoherent` -- and a run
  * deeper than `L` refused outright (`assertWithinBudgetDepth`), since nothing
- * reserves a slot for it. Top-level, workflow and scheduled runs all count as
+ * reserves a slot for it. Top-level and scheduled runs all count as
  * depth 1.
  *
  * Waiters are served first-come-first-served among the ELIGIBLE: a deeper

@@ -9,7 +9,6 @@ import {
 	FLEET_DISCLOSURE_SETTLE_MS,
 	FleetList,
 	type FleetUICtx,
-	type FleetWorkflow,
 	renderFleetSummary,
 	STOP_ALL_CONFIRM_MS,
 } from "../src/ui/fleet-list.ts";
@@ -39,17 +38,6 @@ const record = (id: number, status: AgentRecord["status"] = "running"): AgentRec
 	lifetimeUsage: { input: 100, output: 0, cacheWrite: 0, cost: 0.25 },
 	compactionCount: 0,
 });
-const workflow = (status: FleetWorkflow["status"]): FleetWorkflow => ({
-	id: "wf_abc123",
-	name: "audit",
-	status,
-	doneCount: 1,
-	totalCount: 2,
-	startedAt: NOW,
-	completedAt: NOW,
-	tokens: 100,
-});
-
 /** Real controller and component; no session is required to count pending starts. */
 function setup(agents: AgentRecord[] = []) {
 	const clock = new FakeClock();
@@ -113,7 +101,7 @@ function openable(id: number): AgentRecord {
 describe("collapsed fleet", () => {
 	it.each([0, 1, 3, 8])("renders exactly one summary line for %i agents, without overflow or spacers", (count) => {
 		const agents = Array.from({ length: count }, (_, i) => openable(i));
-		const line = renderFleetSummary(agents, [], 0, true, 200, theme);
+		const line = renderFleetSummary(agents, 0, true, 200, theme);
 		expect(line.split("\n")).toHaveLength(1);
 		expect(stripTerminalSequences(line)).toContain(`${count} running`);
 		expect(line).not.toContain("more");
@@ -144,27 +132,6 @@ describe("collapsed fleet", () => {
 			expect(stripTerminalSequences(h.render()[0]!)).toMatch(/^\[1 failed\]/);
 		h.fleet.dispose();
 	});
-
-	it.each(["running", "paused", "completed", "failed", "killed"] as const)(
-		"counts %s workflow containers without counting children twice",
-		(state) => {
-			const child = { ...record(1), workflowId: "wf_abc123" };
-			const nested = { ...record(2), parentAgentId: "a1" };
-			const h = setup([child, nested]);
-			h.fleet.setWorkflowSource(
-				() => [workflow(state)],
-				() => {},
-			);
-			h.fleet.update();
-			const label =
-				state === "running" ? "running" : state === "paused" ? "paused" : state === "completed" ? "done" : "failed";
-			const text = stripTerminalSequences(h.render()[0]!);
-			expect(text).toContain(`1 ${label}`);
-			expect(text).not.toContain("2 running");
-			expect(text).not.toContain("~$"); // child usage belongs to the workflow, not an independent agent
-			h.fleet.dispose();
-		},
-	);
 
 	it.each(["running", "queued"] as const)(
 		"keeps ticking while a sessionless %s agent is starting, and stops once it is gone",
@@ -207,14 +174,14 @@ describe("collapsed fleet", () => {
 			record(6, "aborted"),
 		];
 		agents[0]!.modelFallback = { input: "missing", used: "test/child" };
-		const text = stripTerminalSequences(renderFleetSummary(agents, [], 2, true, 250, theme));
+		const text = stripTerminalSequences(renderFleetSummary(agents, 2, true, 250, theme));
 		expect(text).toBe(
 			"[2 failed, 2 parked, 1 fallback] agents: 1 running, 1 queued, 2 failed, 1 stopped, 1 done, 2 parked · ~$1.50 · ctrl+shift+a to expand",
 		);
-		expect(renderFleetSummary(agents, [], 0, false, 250, theme)).not.toContain("~$");
-		expect(renderFleetSummary([record(1)], [], 0, true, 250, theme)).toContain("~$0.25");
+		expect(renderFleetSummary(agents, 0, false, 250, theme)).not.toContain("~$");
+		expect(renderFleetSummary([record(1)], 0, true, 250, theme)).toContain("~$0.25");
 		agents[0]!.lifetimeUsage.cost = 0;
-		expect(renderFleetSummary([agents[0]!], [], 0, true, 250, theme)).not.toContain("~$");
+		expect(renderFleetSummary([agents[0]!], 0, true, 250, theme)).not.toContain("~$");
 	});
 
 	it("counts only the switched tier and failed agent in a mixed collapsed fleet at 20, 40 and 80 columns", () => {
@@ -240,7 +207,7 @@ describe("collapsed fleet", () => {
 				expect(visibleWidth(lines[0]!)).toBeLessThanOrEqual(width);
 			}
 			// Removing the actual alerts leaves the routed tier neutral, not a fallback.
-			const neutral = stripTerminalSequences(renderFleetSummary([healthy], [], 0, false, 80, theme));
+			const neutral = stripTerminalSequences(renderFleetSummary([healthy], 0, false, 80, theme));
 			expect(neutral).toMatch(/^agents: 1 running/);
 			expect(neutral).not.toMatch(/fallback|\[fb\]|\[F/);
 		} finally {
@@ -252,12 +219,12 @@ describe("collapsed fleet", () => {
 		const agents = [record(1, "error"), record(2)];
 		agents[1]!.modelFallback = { input: "missing", used: "test/child" };
 		for (let width = 20; width <= 80; width++) {
-			const line = renderFleetSummary(agents, [workflow("paused")], 2, true, width, theme);
+			const line = renderFleetSummary(agents, 2, true, width, theme);
 			const text = stripTerminalSequences(line);
 			expect(visibleWidth(line), `${width}: ${text}`).toBeLessThanOrEqual(width);
 			expect(line.split("\n")).toHaveLength(1);
-			if (width < "[1 failed, 2 parked, 1 paused, 1 fallback]".length) expect(text).toMatch(/^\[E1 P2 B1 F1\]/);
-			else expect(text).toMatch(/^\[1 failed, 2 parked, 1 paused, 1 fallback\]/);
+			if (width < "[1 failed, 2 parked, 1 fallback]".length) expect(text).toMatch(/^\[E1 P2 F1\]/);
+			else expect(text).toMatch(/^\[1 failed, 2 parked, 1 fallback\]/);
 			expect(line).not.toContain("\ufffd");
 		}
 	});
@@ -297,32 +264,28 @@ describe("collapsed fleet", () => {
 	});
 
 	it.each([MAX_COMPACT_ALERT_COUNT, MAX_COMPACT_ALERT_COUNT + 1, 1000])(
-		"bounds all four multidigit alert counts (%i) at every width 20..80",
+		"bounds all three multidigit alert counts (%i) at every width 20..80",
 		(count) => {
 			const agents = Array.from({ length: count }, (_, i) => ({
 				...record(i, "error"),
 				modelFallback: { input: "missing", used: "test/child" },
 			}));
-			const workflows = Array.from({ length: count }, () => workflow("paused"));
-			const full = `[${count} failed, ${count} parked, ${count} paused, ${count} fallback]`;
+			const full = `[${count} failed, ${count} parked, ${count} fallback]`;
 			const compactCount = count > MAX_COMPACT_ALERT_COUNT ? `${MAX_COMPACT_ALERT_COUNT}+` : String(count);
 			for (let width = 20; width <= 80; width++) {
-				const line = renderFleetSummary(agents, workflows, count, false, width, theme);
+				const line = renderFleetSummary(agents, count, false, width, theme);
 				const text = stripTerminalSequences(line);
 				expect(visibleWidth(line)).toBeLessThanOrEqual(width);
 				expect(text).not.toMatch(/\[fb\]|^!/);
 				if (width >= full.length) expect(text).toContain(full);
-				else
-					expect(text.replaceAll(" ", "")).toContain(
-						`[E${compactCount}P${compactCount}B${compactCount}F${compactCount}]`,
-					);
+				else expect(text.replaceAll(" ", "")).toContain(`[E${compactCount}P${compactCount}F${compactCount}]`);
 			}
 			// At genuinely tiny widths, failure outranks every other alert and never reads as fallback.
-			expect(stripTerminalSequences(renderFleetSummary(agents, workflows, count, false, 6, theme)).trimEnd()).toBe(
+			expect(stripTerminalSequences(renderFleetSummary(agents, count, false, 6, theme)).trimEnd()).toBe(
 				`[E${compactCount}]`,
 			);
-			expect(stripTerminalSequences(renderFleetSummary(agents, workflows, count, false, 1, theme))).toBe("!");
-			expect(stripTerminalSequences(renderFleetSummary(agents, workflows, count, false, 0, theme))).toBe("");
+			expect(stripTerminalSequences(renderFleetSummary(agents, count, false, 1, theme))).toBe("!");
+			expect(stripTerminalSequences(renderFleetSummary(agents, count, false, 0, theme))).toBe("");
 		},
 	);
 
@@ -477,16 +440,16 @@ describe("collapsed fleet", () => {
 		h.fleet.dispose();
 	});
 
-	it("acknowledges restored workflow metadata through a toast when its live inspector is gone", () => {
+	it("acknowledges restored failure metadata through a toast when its record is gone", () => {
 		const h = setup();
 		const branch: FleetJournalEntry[] = [];
 		const persist = (data: unknown) => branch.push({ type: "custom", customType: FLEET_STATE_ENTRY, data });
 		h.fleet.restoreSession(() => branch, persist);
 		h.fleet.ingestFailure({
-			id: "wf_old",
-			type: "workflow",
+			id: "a_old",
+			type: "general-purpose",
 			description: "old audit",
-			status: "failed",
+			status: "error",
 			completedAt: NOW,
 		});
 		h.fleet.update();
@@ -494,7 +457,7 @@ describe("collapsed fleet", () => {
 		h.fleet.handleKey("\x1b[B");
 		h.fleet.handleKey("\x1b[B");
 		h.fleet.handleKey("\r");
-		expect(h.ui.notify).toHaveBeenCalledWith("workflow: old audit (failed).", "error");
+		expect(h.ui.notify).toHaveBeenCalledWith("general-purpose: old audit (error).", "error");
 		expect(h.render()).toEqual([]);
 		h.fleet.restoreSession(() => branch, persist);
 		h.fleet.update();
@@ -503,43 +466,33 @@ describe("collapsed fleet", () => {
 	});
 
 	it("keeps unread alerts visible while their original ids are reused by running attempts", () => {
-		const agents = [record(1, "error")];
+		const agents = [record(1, "error"), record(2, "aborted")];
 		const h = setup(agents);
-		const run = workflow("failed");
-		h.fleet.setWorkflowSource(
-			() => [run],
-			() => {},
-		);
 		h.fleet.update();
 		expect(stripTerminalSequences(h.render()[0]!)).toContain("[2 failed]");
 		agents[0]!.status = "running";
-		run.status = "running";
+		agents[1]!.status = "running";
 		h.fleet.update();
 		const text = stripTerminalSequences(h.render()[0]!);
 		expect(text).toContain("[2 failed]");
 		expect(text).toContain("2 running");
 		h.fleet.acknowledgeFailure(agents[0]!.id);
-		h.fleet.acknowledgeFailure(run.id);
+		h.fleet.acknowledgeFailure(agents[1]!.id);
 		expect(stripTerminalSequences(h.render()[0]!)).not.toContain("failed");
 		h.fleet.dispose();
 	});
 
-	it("does not rescan the journal on ticks for acknowledged workflows with rebuilt display projections", () => {
-		const h = setup();
+	it("does not rescan the journal on ticks for an acknowledged failure", () => {
+		const failed = record(1, "error");
+		const h = setup([failed]);
 		const branch: FleetJournalEntry[] = [];
 		const read = vi.fn(() => branch);
 		h.fleet.restoreSession(read, (data) => branch.push({ type: "custom", customType: FLEET_STATE_ENTRY, data }));
-		const owner = {};
-		h.fleet.setWorkflowSource(
-			() => [{ ...workflow("failed"), observationKey: owner }],
-			() => {},
-		);
 		h.fleet.update();
-		h.fleet.acknowledgeFailure("wf_abc123");
+		h.fleet.acknowledgeFailure(failed.id);
 		read.mockClear();
 		for (let i = 0; i < 100; i++) h.fleet.update();
 		expect(read).not.toHaveBeenCalled();
-		expect(h.render()).toEqual([]);
 		h.fleet.dispose();
 	});
 
@@ -561,7 +514,7 @@ describe("collapsed fleet", () => {
 // binds `ctrl+x` to copy, so the chord here is `ctrl+shift+k` (kitty CSI-u).
 describe("stop-all chord", () => {
 	const PRESS = "\x1b[107;6u";
-	const stopAllHarness = (stopped = { agents: 2, workflows: 1 }) => {
+	const stopAllHarness = (stopped = 2) => {
 		const h = setup([openable(1)]);
 		const stopAll = vi.fn(() => stopped);
 		h.fleet.setStopAll(stopAll);
@@ -572,7 +525,7 @@ describe("stop-all chord", () => {
 		const h = stopAllHarness();
 		expect(h.fleet.handleKey(PRESS)).toEqual({ consume: true });
 		expect(h.ui.notify).toHaveBeenLastCalledWith(
-			"Press ctrl+shift+k again within 3s to stop every running agent, workflow, and task.",
+			"Press ctrl+shift+k again within 3s to stop every running agent and task.",
 			"warning",
 		);
 		expect(h.stopAll).not.toHaveBeenCalled();
@@ -584,7 +537,7 @@ describe("stop-all chord", () => {
 		h.clock.advance(STOP_ALL_CONFIRM_MS);
 		h.fleet.handleKey(PRESS);
 		expect(h.stopAll).toHaveBeenCalledTimes(1);
-		expect(h.ui.notify).toHaveBeenLastCalledWith("Stopped 2 agent(s) and 1 workflow(s).", "info");
+		expect(h.ui.notify).toHaveBeenLastCalledWith("Stopped 2 agent(s).", "info");
 		expect(h.abort).not.toHaveBeenCalled();
 
 		// Disarmed by the stop: the next press arms again.
@@ -606,7 +559,7 @@ describe("stop-all chord", () => {
 	});
 
 	it("says when there was nothing to stop", () => {
-		const h = stopAllHarness({ agents: 0, workflows: 0 });
+		const h = stopAllHarness(0);
 		h.fleet.handleKey(PRESS);
 		h.fleet.handleKey(PRESS);
 		expect(h.ui.notify).toHaveBeenLastCalledWith("Nothing was running.", "info");

@@ -88,13 +88,13 @@ describe("AgentManager owned-record background resume", () => {
 		expect(manager.getRecord(queued)!.status).toBe("completed");
 	});
 
-	it("fails a workflow child's background resume whose onStart throws, without touching the pool", async () => {
+	it("fails an owned child's background resume whose onStart throws, without touching the pool", async () => {
 		let throwOnStart = false;
 		manager = new AgentManager(undefined, 1, () => {
 			if (throwOnStart) throw "start hook refused";
 		});
 		answering();
-		const child = await settledSpawn(manager, { workflowId: "wf_1" });
+		const child = await settledSpawn(manager, { parentAgentId: "owner" });
 		throwOnStart = true;
 		await expect(manager.resume(child.id, "again", undefined, { isBackground: true })).rejects.toBe(
 			"start hook refused",

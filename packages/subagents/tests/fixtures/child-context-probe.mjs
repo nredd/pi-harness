@@ -1,9 +1,9 @@
 export default function probe(pi) {
 	pi.on("session_start", () => {
-		const workflow = pi.getAllTools().find((tool) => tool.name === "SubagentWorkflow");
+		const agent = pi.getAllTools().find((tool) => tool.name === "Agent");
 		globalThis[Symbol.for("pi-subagents:context-probe")]?.({
 			event: "start",
-			workflow,
+			agent,
 			manager: globalThis[Symbol.for("pi-subagents:manager")],
 		});
 	});

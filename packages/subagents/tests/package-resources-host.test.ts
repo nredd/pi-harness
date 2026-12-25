@@ -59,7 +59,7 @@ describe("resolveDeclaredPaths when no ancestor can be canonicalized", () => {
 		mkdirSync(join(dir, "agents"), { recursive: true });
 		host.failRealpath = true;
 
-		const { excluded } = resolveDeclaredPaths(dir, ["!./agents/wip.md"], "agents");
+		const { excluded } = resolveDeclaredPaths(dir, ["!./agents/wip.md"]);
 
 		// Every ancestor fails, so the walk bottoms out at the filesystem root and re-joins the
 		// remaining segments verbatim: the path comes back as written.

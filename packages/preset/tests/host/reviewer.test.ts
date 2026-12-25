@@ -64,7 +64,6 @@ it.each(["review-standards", "review-spec"])(
 		const answer = await ask(h, type, [listTools]);
 		expect(answer.startsWith("TOOLS "), answer).toBe(true);
 		expect(answer.slice(6).trim().split(",").sort()).toEqual([
-			"SubagentWorkflow",
 			"fetch_content",
 			"find",
 			"get_search_content",
@@ -84,7 +83,6 @@ it("reviewer review-coherence exposes read-only file and git tools without web, 
 	const answer = await ask(h, "review-coherence", [listTools]);
 	expect(answer.startsWith("TOOLS "), answer).toBe(true);
 	expect(answer.slice(6).trim().split(",").sort()).toEqual([
-		"SubagentWorkflow",
 		"find",
 		"git_diff",
 		"git_log",
@@ -132,10 +130,6 @@ it("reviewer rejects every explicit mutation", async () => {
 		const answer = await ask(h, "review-standards", [toolCall(name, args), report]);
 		expect(answer).toMatch(unavailable(name));
 		expect(readFileSync(path, "utf8"), name).toBe(original);
-	}
-	for (const type of ["review-standards", "review-spec", "review-coherence"]) {
-		const workflowAnswer = await ask(h, type, [toolCall("SubagentWorkflow", { script: "print(1)" }), report]);
-		expect(workflowAnswer, type).toContain("Workflows are not available inside a subagent");
 	}
 });
 

@@ -5,9 +5,8 @@ import type { ModelSelection } from "../model-selection.ts";
 import type { TierDisclosure } from "../model-tiers.ts";
 import type { QuotaBlock } from "../quota-admission.ts";
 import type { AgentInvocation, IsolationMode, JoinMode, ScheduledSubagent, ThinkingLevel } from "../types.ts";
-import type { CompiledSchema } from "../workflow/json-schema.ts";
 
-export type LaunchKind = "tool" | "external" | "mention" | "reopen" | "scheduled" | "nested" | "workflow" | "wizard";
+export type LaunchKind = "tool" | "external" | "mention" | "reopen" | "scheduled" | "nested" | "wizard";
 
 /** What the caller's session offers. Deciders never see ExtensionContext. */
 export interface LaunchContext {
@@ -27,13 +26,7 @@ export type LaunchOwner =
 			configCwd: string;
 			configProjectTrusted: boolean;
 			homeDir?: string;
-	  }
-	| { kind: "workflow"; workflowId: string; execution: ExecutionBinding };
-
-export interface ExecutionBinding {
-	readonly signal: AbortSignal;
-	isRunning(): boolean;
-}
+	  };
 
 export interface LaunchIdentity {
 	type: string;
@@ -59,7 +52,6 @@ export interface LaunchHow {
 	isolated?: boolean;
 	inheritContext?: boolean;
 	isolation?: IsolationMode;
-	structuredOutput?: CompiledSchema;
 	requiredTools?: string[];
 }
 
@@ -75,7 +67,7 @@ export type DeliveryMode =
 	| { mode: "detached" };
 
 export type ActivityBinding =
-	| { kind: "tracked"; surface: "session" | "workflow"; turnCap: number | undefined; onStreamUpdate?: () => void }
+	| { kind: "tracked"; turnCap: number | undefined; onStreamUpdate?: () => void }
 	| { kind: "untracked"; reason: "nested-reports-through-parent" };
 
 export type TranscriptBinding =
@@ -89,7 +81,6 @@ export interface LaunchObservers {
 	/** Id is known before queueing, admission or worktree creation. */
 	onPrepared?: (id: string) => void;
 	onStarted?: (id: string) => void;
-	onBeforeWorktreeCleanup?: (worktreePath: string) => Promise<void>;
 }
 
 export interface ResolvedDelivery {

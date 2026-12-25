@@ -1,7 +1,7 @@
 /**
  * #1933 slice SA evidence conversion: Subagents RPC rows (S1, S5, S14) and S9 (/agents propose-tiers).
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -35,8 +35,8 @@ test("subagents S1 + S5 in stock RPC: Agent persists and enters next request; se
 		sessionManager: manager,
 		...stack.prepareModels(),
 		useModelRuntimeStream: true,
-		initialActiveToolNames: ["Agent", "SubagentWorkflow"],
-		allowedToolNames: ["Agent", "SubagentWorkflow"],
+		initialActiveToolNames: ["Agent"],
+		allowedToolNames: ["Agent"],
 		extensionFactories: [
 			await stack.subagents(),
 			stack.router([{ provider: "kid", id: "child" }]),
@@ -95,60 +95,6 @@ test("subagents S1 + S5 in stock RPC: Agent persists and enters next request; se
 			uiRequests.some((line) => line.method === "setStatus" && String(line.statusText ?? "").includes("running")),
 		).toBe(true);
 		expect(uiRequests.some((line) => line.method === "setWidget" && line.widgetKey === "agents")).toBe(false);
-	} finally {
-		harness.cleanup();
-		await stack.cleanup();
-	}
-}, 15_000);
-
-test("subagents S14 in stock RPC: SubagentWorkflow runs, persists, and delivers task-notification path in next request", async () => {
-	const stack = await GoalStack.create();
-	const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
-	child?.setResponses([fauxAssistantMessage("RPC_WF_CHILD_DONE")]);
-	const root = join(stack.home.root, "repo");
-	mkdirSync(join(root, ".pi"), { recursive: true });
-	writeFileSync(join(root, ".pi", "subagents.json"), JSON.stringify({ workflowsEnabled: true }));
-	const manager = SessionManager.create(root, join(stack.home.root, "sessions"));
-	const harness = await createHarness({
-		cwd: root,
-		sessionManager: manager,
-		...stack.prepareModels(),
-		useModelRuntimeStream: true,
-		initialActiveToolNames: ["Agent", "SubagentWorkflow"],
-		allowedToolNames: ["Agent", "SubagentWorkflow"],
-		extensionFactories: [await stack.subagents(), stack.router([{ provider: "kid", id: "child" }])],
-	});
-	const requests: string[] = [];
-	const script =
-		'export const meta = { name: "rpc-wf", description: "rpc audit" };\nreturn await agent("do it", { model: "kid/child" });\n';
-	try {
-		harness.setResponses([
-			(context) => {
-				requests.push(JSON.stringify(context));
-				return tool("SubagentWorkflow", { script });
-			},
-			async (context) => {
-				requests.push(JSON.stringify(context));
-				for (let i = 0; i < 100 && !readFileSync(manager.getSessionFile() as string, "utf8").includes("rpc-wf"); i += 1)
-					await sleep(50);
-				stack.clock.advance(10_000);
-				await sleep(300);
-				return fauxAssistantMessage("rpc-wf-waiting");
-			},
-			(context) => {
-				requests.push(JSON.stringify(context));
-				return fauxAssistantMessage("rpc-wf-acknowledged");
-			},
-		]);
-		const output = await runStockRpc(harness, [{ message: "start-wf", settled: (o) => endCount(o) >= 1 }]);
-		expect(
-			output.lines.some((line) => line.type === "tool_execution_end" && line.toolName === "SubagentWorkflow"),
-		).toBe(true);
-		const persisted = readFileSync(manager.getSessionFile() as string, "utf8");
-		expect(persisted).toContain("RPC_WF_CHILD_DONE");
-		expect(requests.at(-1)).toContain("<task-notification>");
-		expect(requests.at(-1)).toContain("tasks/wf_");
-		expect(requests.at(-1)).toContain("RPC_WF_CHILD_DONE");
 	} finally {
 		harness.cleanup();
 		await stack.cleanup();

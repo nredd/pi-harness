@@ -3,7 +3,7 @@
  *
  * Exercised through real `AgentManager`s with a scripted runner, because the
  * point of the budget is the paths the per-manager pools never saw: a second
- * manager, nested children, workflow children,
+ * manager, nested children,
  * scheduled (`bypassQueue`) and detached RPC spawns, and both kinds of resume.
  * A separate static-import fixture checks shared state across module copies.
  */
@@ -466,14 +466,14 @@ describe("process budget with nested reviewers", () => {
 });
 
 describe("process budget covers every start path", () => {
-	it("queues foreground, workflow, scheduled and detached RPC spawns behind the cap", async () => {
+	it("queues foreground, scheduled and detached RPC spawns behind the cap", async () => {
 		setBudgetPolicy({ maxActive: 1, nestedReserve: 0, maxDepth: 1 });
 		const m = newManager();
 		const first = bg(m);
 		await flush();
 
 		const foreground = m.spawnAndWait(pi, ctx, "general-purpose", "fg", { description: "fg" });
-		const workflow = m.spawnAndWait(pi, ctx, "general-purpose", "wf", { description: "wf", workflowId: "run-1" });
+		const blocking = m.spawnAndWait(pi, ctx, "general-purpose", "wf", { description: "wf" });
 		const scheduled = bg(m, { bypassQueue: true });
 		const rpc = m.spawn(pi, ctx, "general-purpose", "rpc", { description: "rpc" });
 		await flush();
@@ -497,7 +497,7 @@ describe("process budget covers every start path", () => {
 		}
 		expect(order).toEqual(["fg", "wf", "bg", "rpc"]);
 		expect((await foreground).record.status).toBe("completed");
-		expect((await workflow).record.status).toBe("completed");
+		expect((await blocking).record.status).toBe("completed");
 		expect(budgetUsage()).toMatchObject({ active: 0, pending: 0 });
 	});
 

@@ -59,7 +59,6 @@ FIXTURE_VALUES: dict[str, frozenset[str]] = {
     # Production source: the scheduled job's `PATH` lists the public Homebrew-on-Linux prefix (a fixed
     # system account named linuxbrew), not a user's home directory.
     "packages/session-kit/src/stats/schedule.ts": frozenset({"linuxbrew"}),
-    "packages/subagents/README.md": frozenset({"me"}),
     "packages/subagents/src/output-file.ts": frozenset({"user"}),
     "packages/subagents/tests/manager-registry-guard.test.ts": frozenset({"victim"}),
     "packages/subagents/tests/output-file-path.test.ts": frozenset({"user"}),

@@ -2095,7 +2095,7 @@ test("vendored mattpocock skills carry notices, no Codex metadata and no Skill-t
 		assert.ok(!text.includes("setup-matt-pocock-skills"), `${rel}: upstream setup dependency`);
 		assert.ok(!/\b[Hh][Tt][Mm][Ll] report\b/.test(text), `${rel}: HTML report`);
 	}
-	assert.ok(readText("skills/research/SKILL.md").includes('name: "deep-research"'));
+	assert.ok(readText("skills/research/SKILL.md").includes('subagent_type: "researcher"'));
 	assert.ok(
 		readText("skills/shipping-contract/SKILL.md").includes(
 			"A parent that fixes inline uses the `PARENT-ADMISSION` slot set",

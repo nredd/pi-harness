@@ -199,23 +199,22 @@ describe("Plan consumes stack annotations", () => {
 	// #443, #1476: stopping a child or reading its status/result edits nothing
 	// and starts nothing, so default Plan must keep both callable without any
 	// `defaultPlanTools` override. Spawning and steering remain gated.
-	it("Plan admits stop_subagent and get_subagent_result by readOnlyHint while blocking Agent, SubagentWorkflow, and steer_subagent", async () => {
+	it("Plan admits stop_subagent and get_subagent_result by readOnlyHint while blocking Agent and steer_subagent", async () => {
 		const h = await open([await loadExtension("subagents")]);
 		await h.session.prompt("/plan start");
-		const [stop, result, spawn, workflow, steer] = await runTools(h, [
+		const [stop, result, spawn, steer] = await runTools(h, [
 			{ name: "stop_subagent", args: { agent_id: "nope" } },
 			{ name: "get_subagent_result", args: { agent_id: "nope" } },
 			{ name: "Agent", args: { subagent_type: "Explore", prompt: "hi", description: "test" } },
-			{ name: "SubagentWorkflow", args: { name: "test", code: "return 'ok';" } },
 			{ name: "steer_subagent", args: { agent_id: "nope", message: "hi" } },
 		]);
 		expect(stop.text).not.toContain("Plan mode blocks");
 		expect(stop.text.toLowerCase()).not.toContain("plan mode");
-		expect(stop.text).toBe('No agent or workflow "nope", so there is nothing to stop.\nNothing is running or queued.');
+		expect(stop.text).toBe('No agent "nope", so there is nothing to stop.\nNothing is running or queued.');
 		expect(result.text).not.toContain("Plan mode blocks");
 		expect(result.text.toLowerCase()).not.toContain("plan mode");
 		expect(result.text).toBe('Agent not found: "nope". It may have been cleaned up.');
-		for (const blocked of [spawn, workflow, steer]) {
+		for (const blocked of [spawn, steer]) {
 			expect(blocked.isError, blocked.name).toBe(true);
 			expect(h.session.getActiveToolNames()).not.toContain(blocked.name);
 			expect(blocked.text, blocked.name).toContain(`Tool ${blocked.name} not found`);

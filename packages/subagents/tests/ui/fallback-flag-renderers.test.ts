@@ -14,19 +14,10 @@ import type { AgentRecord, NotificationDetails } from "../../src/types.ts";
 import { AgentResultView, agentRowSummary } from "../../src/ui/agent-row.ts";
 import { type AgentActivity, AgentWidget } from "../../src/ui/agent-widget.ts";
 import { ConversationViewer } from "../../src/ui/conversation-viewer.ts";
-import { boundedWrappedRows, hasFallback } from "../../src/ui/fallback-flag.ts";
+import { hasFallback } from "../../src/ui/fallback-flag.ts";
 import { FleetList, type FleetUICtx } from "../../src/ui/fleet-list.ts";
 import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION } from "../../src/ui/fleet-state.ts";
 import { groupSummary, renderNotification } from "../../src/ui/notification-view.ts";
-import { layoutWorkflowCard, plainWorkflowCardLines, type WorkflowCardTask } from "../../src/ui/workflow-card.ts";
-import {
-	initialWorkflowDialogState,
-	layoutWorkflowDialog,
-	MIN_PANE_BODY_ROWS,
-	plainWorkflowDialogLines,
-	type WorkflowDialogInput,
-} from "../../src/ui/workflow-dialog.ts";
-import type { WorkflowAgentEntry } from "../../src/workflow/progress.ts";
 import { perfHost, viewerSession } from "../fixtures/perf-fixtures.ts";
 
 const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s } as any;
@@ -49,10 +40,6 @@ interface Case {
 	name: string;
 	/** The rendered line that carries the unbounded text. */
 	render: (ugly: string, width: number) => string;
-	/** Widths where this renderer shows a row at all (the agent-level dialog has no list pane when narrow). */
-	widths?: number[];
-	/** Rows that compact the shared flag at narrow widths, and the exact marker they compact to. */
-	compactFlag?: { at: number; marker: string };
 }
 
 const record = (over: Partial<AgentRecord> = {}): AgentRecord =>
@@ -138,33 +125,6 @@ function fleetLine(rec: AgentRecord, width: number, renderTheme = theme): string
 	return lines.find((l) => /\[fallback|\[fb\]|^\s*[●○]\s+!/.test(l)) ?? lines.join("\n");
 }
 
-const agentEntry = (over: Partial<WorkflowAgentEntry>): WorkflowAgentEntry =>
-	({
-		type: "workflow_agent",
-		index: 0,
-		label: "agent-0",
-		phaseIndex: 0,
-		state: "done",
-		modelNote: NOTE,
-		...over,
-	}) as WorkflowAgentEntry;
-
-const task: WorkflowCardTask = { status: "running", workflowName: "wf", startTime: NOW };
-
-function dialogInput(
-	width: number,
-	progress: WorkflowAgentEntry[],
-	level: "phases" | "agent" = "phases",
-): WorkflowDialogInput {
-	return {
-		width,
-		now: NOW + 1000,
-		task,
-		progress,
-		state: { ...initialWorkflowDialogState(), level },
-	} as unknown as WorkflowDialogInput;
-}
-
 const notice = (over: Partial<NotificationDetails>): NotificationDetails => ({
 	id: "a",
 	description: "d",
@@ -175,26 +135,6 @@ const notice = (over: Partial<NotificationDetails>): NotificationDetails => ({
 	durationMs: 1,
 	resultPreview: "r",
 	...over,
-});
-
-describe("bounded wrapped control text", () => {
-	it("reserves physical rows for an omission marker while retaining both ends", () => {
-		expect(boundedWrappedRows("one", 80, 4, "…")).toEqual(["one"]);
-		expect(boundedWrappedRows("first\nsecond\nthird\nfourth\nlast", 80, 4, "…")).toEqual([
-			"first",
-			"… 2 more lines",
-			"fourth",
-			"last",
-		]);
-		expect(boundedWrappedRows("first\nsecond\nthird\nlast", 80, 1, "…")).toEqual(["first", "… 2 more lines", "last"]);
-		for (const maxRows of [Number.NaN, Number.POSITIVE_INFINITY]) {
-			expect(boundedWrappedRows("first\nsecond\nthird\nlast", 80, maxRows, "…"), String(maxRows)).toEqual([
-				"first",
-				"… 2 more lines",
-				"last",
-			]);
-		}
-	});
 });
 
 const TIER_FLAGS: { modelTier: TierDisclosure; flag: string }[] = [
@@ -221,27 +161,6 @@ const TIER_FLAGS: { modelTier: TierDisclosure; flag: string }[] = [
 	{ modelTier: { kind: "unavailable", tier: "cheap", tried: ["router/cheap"] }, flag: "[@cheap unavailable]" },
 ];
 
-it("workflow cards use the actual tier flag ahead of long labels, not a healthy fallback", () => {
-	for (const { modelTier, flag } of TIER_FLAGS) {
-		for (const width of [40, 80, 120]) {
-			const lines = plainWorkflowCardLines(
-				layoutWorkflowCard({
-					width,
-					now: NOW,
-					task,
-					progress: [agentEntry({ label: UGLY.ascii, modelNote: undefined, modelTier })],
-				}),
-			);
-			const row = lines.find((line) => line.includes(flag));
-			expect(row, lines.join("\n")).toBeDefined();
-			expect(row).not.toContain("[fallback]");
-			if (!row) throw new Error("Missing tier card row");
-			expect(row.indexOf(flag)).toBeLessThan(row.indexOf("Z"));
-			expect(visibleWidth(row)).toBeLessThanOrEqual(width);
-		}
-	}
-});
-
 it("keeps a routed response without an admission label healthy across every renderer", () => {
 	const routedWithoutAdmission: TierDisclosure = {
 		...(TIER_FLAGS[0]!.modelTier as Extract<TierDisclosure, { kind: "routed" }>),
@@ -250,26 +169,6 @@ it("keeps a routed response without an admission label healthy across every rend
 	const switched: TierDisclosure = { ...routedWithoutAdmission, admitted: "fixture/fast", answered: "fixture/safer" };
 	expect(hasFallback({ modelTier: routedWithoutAdmission })).toBe(false);
 	expect(hasFallback({ modelTier: switched })).toBe(true);
-
-	const neutralCard = layoutWorkflowCard({
-		width: 120,
-		now: NOW,
-		task,
-		progress: [agentEntry({ modelTier: routedWithoutAdmission })],
-	});
-	const warningCard = layoutWorkflowCard({
-		width: 120,
-		now: NOW,
-		task,
-		progress: [agentEntry({ modelTier: switched })],
-	});
-	expect(neutralCard.flat().find((segment) => segment.text.includes("[@cheap]"))).toMatchObject({ color: "dim" });
-	expect(warningCard.flat().find((segment) => segment.text.includes("[@cheap]"))).toMatchObject({ color: "warning" });
-
-	const neutralDialog = layoutWorkflowDialog(dialogInput(120, [agentEntry({ modelTier: routedWithoutAdmission })]));
-	const warningDialog = layoutWorkflowDialog(dialogInput(120, [agentEntry({ modelTier: switched })]));
-	expect(neutralDialog.flat().find((segment) => segment.text.includes("[@cheap]"))).toMatchObject({ color: "dim" });
-	expect(warningDialog.flat().find((segment) => segment.text.includes("[@cheap]"))).toMatchObject({ color: "warning" });
 
 	const neutralNotice = strip(
 		renderNotification(notice({ modelTier: routedWithoutAdmission }), false, coloredTheme, false).render(120)[0]!,
@@ -328,15 +227,6 @@ it("drops a healthy tier flag that does not fit, and keeps [fb] for a fallback t
 	expect(fleetRow(switched, 40)).toContain("[@cheap]");
 	expect(fleetRow(switched, 24)).toMatch(/\[fb\]|!/);
 
-	const dialogRow = (modelTier: TierDisclosure, width: number) =>
-		plainWorkflowDialogLines(
-			layoutWorkflowDialog(dialogInput(width, [agentEntry({ label: "ZZ", modelNote: undefined, modelTier })], "agent")),
-		).find((line) => line.includes("❯"));
-	expect(dialogRow(healthy, 100)).toContain("❯ ✔ [@cheap] ZZ ");
-	expect(dialogRow(healthy, 40)).toContain("❯ ✔ ZZ");
-	expect(dialogRow(healthy, 40)).not.toMatch(SHORTENED);
-	expect(dialogRow(switched, 40)).toContain("❯ ✔ [fb]");
-
 	const details = (modelTier: TierDisclosure) => ({ status: "completed", agentId: "a1", modelTier });
 	const rowAt = (modelTier: TierDisclosure, width: number) =>
 		strip(
@@ -389,47 +279,6 @@ it.each([
 		expect(visibleWidth(warned)).toBeLessThanOrEqual(width);
 	}
 	expect(rowAt(switched, 3)).toBe("!");
-});
-
-it("fits the tier flag whole in both workflow dialog panes", () => {
-	const healthy = TIER_FLAGS[0]!.modelTier as Extract<TierDisclosure, { kind: "routed" }>;
-	const switched: TierDisclosure = { ...healthy, admitted: "fixture/fast", answered: "fixture/safer" };
-	const rowAt = (level: "phases" | "agent", modelTier: TierDisclosure, width: number) => {
-		const entry = agentEntry({ label: "audit", modelNote: undefined, modelTier, durationMs: 4000 });
-		const lines = plainWorkflowDialogLines(layoutWorkflowDialog(dialogInput(width, [entry], level)));
-		// The overview lists agents in the right pane, the subview in the left; both rows carry the tick.
-		const row = lines.find((line) => line.includes("❯") && (level === "agent" || line.includes("4s")));
-		for (const line of lines) expect(line, `${width}: ${line}`).not.toContain("\x1b");
-		return level === "agent" ? row?.split("│")[1] : row?.split("│")[2];
-	};
-	// The phase overview: the flag yields to the label and its right-aligned duration.
-	expect(rowAt("phases", healthy, 29)).toBe(" ❯ ✔ aud… 4s ");
-	expect(rowAt("phases", healthy, 30)).toBe(" ❯ ✔ audit 4s ");
-	expect(rowAt("phases", healthy, 43)).toBe(" ❯ ✔ audit         4s ");
-	expect(rowAt("phases", healthy, 44)).toBe(" ❯ ✔ [@cheap] audit 4s ");
-	// A route that switched warns: it degrades whole and the label is cut around it with an ellipsis.
-	expect(rowAt("phases", switched, 24)).toBe(" ❯ ✔ ! 4s ");
-	expect(rowAt("phases", switched, 28)).toBe(" ❯ ✔ ! … 4s ");
-	expect(rowAt("phases", switched, 29)).toBe(" ❯ ✔ [fb] 4s ");
-	expect(rowAt("phases", switched, 34)).toBe(" ❯ ✔ [fb] a… 4s ");
-	expect(rowAt("phases", switched, 35)).toBe(" ❯ ✔ [@cheap] 4s ");
-	expect(rowAt("phases", switched, 44)).toBe(" ❯ ✔ [@cheap] audit 4s ");
-	// The agent list of the subview follows the same rule.
-	expect(rowAt("agent", healthy, 54)).toBe(" ❯ ✔ audit    ");
-	expect(rowAt("agent", healthy, 100)).toMatch(/^ ❯ ✔ audit +$/);
-	expect(rowAt("agent", switched, 48)).toBe(" ❯ ✔ [fb] a…");
-	expect(rowAt("agent", switched, 56)).toBe(" ❯ ✔ [@cheap] …");
-	for (const level of ["phases", "agent"] as const) {
-		for (let width = 12; width <= 120; width++) {
-			const quiet = rowAt(level, healthy, width) ?? "";
-			// Whole beside a whole label, or not drawn: never a fragment, never a fallback mark.
-			expect(quiet, `${level} ${width}`).not.toMatch(/\[fb\]|!|\[@(?!cheap\] audit)/);
-			const warned = rowAt(level, switched, width) ?? "";
-			expect(warned, `${level} ${width}`).not.toMatch(/\[@(?!cheap\])|\[f(?!b\])|\[$|\[…/);
-			// From the first width with a column after the row's glyph, the warning is always there.
-			if (/✔ (?!4s )\S/.test(warned)) expect(warned, `${level} ${width}`).toMatch(/✔ (\[@cheap\]|\[fb\]|!)/);
-		}
-	}
 });
 
 it("individual and grouped notices distinguish tiers, outcome and real fallback counts", () => {
@@ -528,28 +377,6 @@ const CASES: Case[] = [
 		},
 	},
 	{
-		name: "workflow card agent row",
-		render: (u, w) =>
-			plainWorkflowCardLines(
-				layoutWorkflowCard({ width: w, now: NOW + 1000, task, progress: [agentEntry({ label: u })] }),
-			).find((l) => l.includes("[fallback")) ?? "",
-	},
-	{
-		name: "workflow dialog agent list row",
-		render: (u, w) =>
-			plainWorkflowDialogLines(layoutWorkflowDialog(dialogInput(w, [agentEntry({ label: u })]))).find((l) =>
-				l.includes("[fallback"),
-			) ?? "",
-	},
-	{
-		name: "workflow dialog agent list row (agent level)",
-		compactFlag: { at: 40, marker: "[fb]" },
-		render: (u, w) =>
-			plainWorkflowDialogLines(layoutWorkflowDialog(dialogInput(w, [agentEntry({ label: u })], "agent"))).find((l) =>
-				l.includes("❯"),
-			) ?? "",
-	},
-	{
 		name: "conversation viewer invocation row",
 		render: (u, w) => {
 			const viewer = new ConversationViewer(
@@ -574,11 +401,11 @@ const CASES: Case[] = [
 describe("every renderer keeps a leading [fallback] flag that unbounded text cannot hide", () => {
 	for (const c of CASES) {
 		for (const [kind, ugly] of Object.entries(UGLY)) {
-			for (const width of c.widths ?? [40, 80, 120]) {
+			for (const width of [40, 80, 120]) {
 				it(`${c.name} / ${kind} / ${width} cols`, () => {
 					const line = c.render(ugly, width);
 					const text = strip(line);
-					const flagAt = text.indexOf(c.compactFlag && width <= c.compactFlag.at ? c.compactFlag.marker : "[fallback]");
+					const flagAt = text.indexOf("[fallback]");
 					expect(flagAt, `flag missing in: ${JSON.stringify(text)}`).toBeGreaterThanOrEqual(0);
 					const marker = strip(ugly)[0]!;
 					const markerAt = text.indexOf(marker);
@@ -589,80 +416,4 @@ describe("every renderer keeps a leading [fallback] flag that unbounded text can
 			}
 		}
 	}
-
-	it("the workflow dialog detail pane wraps a note that fits", () => {
-		const longNote = `Note: configured model "${"Q".repeat(60)}" did not resolve; running on parent model anthropic/x.`;
-		const lines = plainWorkflowDialogLines(
-			layoutWorkflowDialog(dialogInput(70, [agentEntry({ modelNote: longNote })], "agent")),
-		);
-		const joined = lines.map((l) => l.replace(/[^A-Za-z]/g, "")).join("");
-		expect(joined).toContain("Q".repeat(60));
-		for (const l of lines) expect(visibleWidth(l)).toBeLessThanOrEqual(70);
-	});
-
-	it("keeps the workflow-dialog fallback disclosure intact at narrow render widths", () => {
-		// The selected row's pane ends at the divider; the flag degrades whole and the label keeps what remains.
-		const expected: [number, string][] = [
-			[40, "❯ ✔ [fb] │"],
-			[46, "❯ ✔ [fb] Z…"],
-			[60, "❯ ✔ [fallback] │"],
-			[80, "❯ ✔ [fallback] Z…"],
-		];
-		for (const [width, row] of expected) {
-			const lines = plainWorkflowDialogLines(
-				layoutWorkflowDialog(dialogInput(width, [agentEntry({ label: UGLY.ascii })], "agent")),
-			);
-			const listRow = lines.find((l) => l.includes("❯ ✔"));
-			expect(listRow, `${width} columns:\n${lines.join("\n")}`).toContain(row);
-			for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
-		}
-	});
-
-	it("separates a compact-pane flag from its label with exactly one space", () => {
-		// Agent level always renders the compact list pane: 46 degrades the flag, 100 keeps it whole.
-		for (const [width, row] of [
-			[46, "❯ ✔ [fb] ZZ│"],
-			[100, "❯ ✔ [fallback] ZZ│"],
-		] as const) {
-			const lines = plainWorkflowDialogLines(
-				layoutWorkflowDialog(dialogInput(width, [agentEntry({ label: "ZZ" })], "agent")),
-			);
-			expect(
-				lines.find((l) => l.includes("❯")),
-				`${width} columns:\n${lines.join("\n")}`,
-			).toContain(row);
-		}
-	});
-
-	it("keeps a long note's ending inside the minimum-height detail pane", () => {
-		// Status, stats and the four-row note fill exactly MIN_PANE_BODY_ROWS.
-		const ending = "ENDING-SENTINEL";
-		const entry = agentEntry({
-			modelNote: `Note: ${"Q".repeat(2000)} ${ending}`,
-			thinking: "low",
-			tokens: 1200,
-			toolCalls: 3,
-			durationMs: 4000,
-		});
-		for (const width of [40, 80]) {
-			const lines = plainWorkflowDialogLines(
-				layoutWorkflowDialog({ ...dialogInput(width, [entry], "agent"), bodyRows: MIN_PANE_BODY_ROWS }),
-			);
-			const body = lines.filter((l) => l.includes("│"));
-			expect(body, `${width} columns:\n${lines.join("\n")}`).toHaveLength(MIN_PANE_BODY_ROWS);
-			expect(body.at(-1), `${width} columns:\n${lines.join("\n")}`).toContain(ending);
-		}
-	});
-
-	it("middle-elides a long workflow-dialog note without losing its ending", () => {
-		const ending = "ENDING-SENTINEL";
-		const longNote = `Note: ${"Q".repeat(2000)} ${ending}`;
-		for (const width of [40, 60, 80]) {
-			const lines = plainWorkflowDialogLines(
-				layoutWorkflowDialog(dialogInput(width, [agentEntry({ modelNote: longNote })], "agent")),
-			);
-			expect(lines.join("\n"), `${width} columns`).toContain(ending);
-			for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
-		}
-	});
 });

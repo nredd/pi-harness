@@ -178,8 +178,7 @@ export const PLAN_PARK_REFUSAL =
 
 /**
  * The refusal for one child tool call, or `undefined`. Tools this extension
- * injects (nested delegation, whose children inherit the gate; StructuredOutput;
- * the workflow refusal) are exempt: Plan's policy has no entry for them.
+ * injects (nested delegation, whose children inherit the gate) are exempt: Plan's policy has no entry for them.
  */
 export function planGateReason(
 	gate: PlanGate | undefined,

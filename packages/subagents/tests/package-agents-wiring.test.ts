@@ -14,7 +14,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAgentConfig, getAllTypes } from "../src/agent-types.ts";
 import subagentsExtension from "../src/index.ts";
 import { packageNameForPath, resetPackageState } from "../src/package-resources.ts";
-import { listSavedWorkflows, readSavedWorkflow } from "../src/workflow/saved.ts";
 import { type BootedPi, bootPi, ctx, type Hermetic, hermeticDir } from "./fixtures/boot-extension.ts";
 
 const AGENT = "---\nname: pkg-researcher\ndescription: From a package\ntools: read, grep\n---\nYou research.\n";
@@ -37,20 +36,15 @@ describe("package-provided agents, wired through the extension", () => {
 	function makePackage(name = "demo-subagents"): string {
 		const root = join(env.dir, "packages", name);
 		mkdirSync(join(root, "agents"), { recursive: true });
-		mkdirSync(join(root, "workflows"), { recursive: true });
 		writeFileSync(
 			join(root, "package.json"),
 			JSON.stringify({
 				name,
 				version: "1.0.0",
-				pi: { subagents: { agents: ["./agents"], workflows: ["./workflows"] } },
+				pi: { subagents: { agents: ["./agents"] } },
 			}),
 		);
 		writeFileSync(join(root, "agents", "pkg-researcher.md"), AGENT);
-		writeFileSync(
-			join(root, "workflows", "pkg-flow.js"),
-			"export const meta = { name: 'pkg-flow', description: 'shipped in a package' }\nreturn 'ok'\n",
-		);
 		return root;
 	}
 
@@ -58,25 +52,16 @@ describe("package-provided agents, wired through the extension", () => {
 	function makeExcludingPackage(name = "excluding-subagents"): string {
 		const root = join(env.dir, "packages", name);
 		mkdirSync(join(root, "agents"), { recursive: true });
-		mkdirSync(join(root, "workflows"), { recursive: true });
 		writeFileSync(
 			join(root, "package.json"),
 			JSON.stringify({
 				name,
 				version: "1.0.0",
-				pi: {
-					subagents: {
-						agents: ["./agents", "!./agents/wip.md"],
-						workflows: ["./workflows", "!./workflows/wip-flow.js"],
-					},
-				},
+				pi: { subagents: { agents: ["./agents", "!./agents/wip.md"] } },
 			}),
 		);
 		writeFileSync(join(root, "agents", "pkg-researcher.md"), AGENT);
 		writeFileSync(join(root, "agents", "wip.md"), "---\nname: pkg-wip\ndescription: unfinished\n---\nWIP.\n");
-		const meta = (n: string) => `export const meta = { name: '${n}', description: 'd' }\n`;
-		writeFileSync(join(root, "workflows", "pkg-flow.js"), meta("pkg-flow"));
-		writeFileSync(join(root, "workflows", "wip-flow.js"), meta("wip-flow"));
 		return root;
 	}
 
@@ -195,39 +180,6 @@ describe("package-provided agents, wired through the extension", () => {
 		});
 	});
 
-	// The workflow resolver reads the `packageWorkflows` gate out of the module
-	// state this extension sets at boot, rather than taking it as a parameter
-	// through four call layers. That only holds while there is exactly one module
-	// instance — which is what booting the real extension here checks.
-	describe("workflows", () => {
-		it("resolves a saved name against a package's declared directory", async () => {
-			env = hermeticDir();
-			writePiSettings("user", [makePackage()]);
-
-			await boot(false);
-			expect(listSavedWorkflows(env.dir)).toContain("pkg-flow");
-			expect(readSavedWorkflow("pkg-flow", env.dir).ok).toBe(true);
-		});
-
-		it("stops resolving it once packageWorkflows is off", async () => {
-			env = hermeticDir({ settings: { packageWorkflows: false } });
-			writePiSettings("user", [makePackage()]);
-
-			await boot(false);
-			expect(listSavedWorkflows(env.dir)).not.toContain("pkg-flow");
-			expect(readSavedWorkflow("pkg-flow", env.dir).ok).toBe(false);
-		});
-
-		it("gates workflows separately from agents", async () => {
-			env = hermeticDir({ settings: { packageAgents: true, packageWorkflows: false } });
-			writePiSettings("user", [makePackage()]);
-
-			await boot(false);
-			expect(getAllTypes()).toContain("pkg-researcher");
-			expect(listSavedWorkflows(env.dir)).not.toContain("pkg-flow");
-		});
-	});
-
 	// `!` is only useful as a per-file exclusion: excluding a whole entry is the
 	// same as not listing it. The file it names lives inside a directory that is
 	// not enumerated until load time, so the exclusion has to survive that far.
@@ -241,16 +193,6 @@ describe("package-provided agents, wired through the extension", () => {
 			expect(getAllTypes()).not.toContain("pkg-wip");
 		});
 
-		it("keeps an excluded workflow from resolving by name", async () => {
-			env = hermeticDir();
-			writePiSettings("user", [makeExcludingPackage()]);
-
-			await boot(false);
-			expect(listSavedWorkflows(env.dir)).toContain("pkg-flow");
-			expect(listSavedWorkflows(env.dir)).not.toContain("wip-flow");
-			expect(readSavedWorkflow("wip-flow", env.dir).ok).toBe(false);
-		});
-
 		it("does not let one package's exclusion reach another's files", async () => {
 			// Exclusions are absolute paths, so they can only match inside the package
 			// that wrote them — but they share one set across packages, so check it.
@@ -258,79 +200,7 @@ describe("package-provided agents, wired through the extension", () => {
 			writePiSettings("user", [makeExcludingPackage(), makePackage("other-subagents")]);
 
 			await boot(false);
-			expect(listSavedWorkflows(env.dir)).toContain("pkg-flow");
 			expect(getAllTypes()).toContain("pkg-researcher");
-		});
-	});
-
-	// A declared workflow *file* has no directory for a name lookup. Standing its
-	// parent in as a root would make every sibling `.js` resolvable, which is the
-	// opposite of the rule the feature rests on: a package contributes what it
-	// names, and nothing else.
-	describe("a workflow declared as a single file", () => {
-		/** A package declaring one workflow file, with an undeclared one beside it. */
-		function makeFileDeclaringPackage(): string {
-			const root = join(env.dir, "packages", "file-decl");
-			mkdirSync(root, { recursive: true });
-			const meta = (n: string) => `export const meta = { name: '${n}', description: 'd' }\n`;
-			writeFileSync(
-				join(root, "package.json"),
-				JSON.stringify({ name: "file-decl", version: "1.0.0", pi: { subagents: { workflows: ["./declared.js"] } } }),
-			);
-			writeFileSync(join(root, "declared.js"), meta("declared"));
-			writeFileSync(join(root, "internal.js"), meta("internal"));
-			return root;
-		}
-
-		it("resolves the declared file by name", async () => {
-			env = hermeticDir();
-			writePiSettings("user", [makeFileDeclaringPackage()]);
-
-			await boot(false);
-			expect(readSavedWorkflow("declared", env.dir).ok).toBe(true);
-		});
-
-		it("refuses a declared file with no meta declaration, rather than running it", async () => {
-			env = hermeticDir();
-			const root = makeFileDeclaringPackage();
-			writeFileSync(join(root, "declared.js"), "return 'not a workflow'\n");
-			writePiSettings("user", [root]);
-
-			await boot(false);
-			const found = readSavedWorkflow("declared", env.dir);
-			expect(found.ok).toBe(false);
-			expect(found.ok ? "" : found.message).toContain("is not a workflow script");
-		});
-
-		it("leaves the undeclared sibling unreachable", async () => {
-			env = hermeticDir();
-			writePiSettings("user", [makeFileDeclaringPackage()]);
-
-			await boot(false);
-			expect(listSavedWorkflows(env.dir)).toEqual(["declared"]);
-			expect(readSavedWorkflow("internal", env.dir).ok).toBe(false);
-		});
-
-		it("still loses the name to a local script", async () => {
-			env = hermeticDir();
-			writePiSettings("user", [makeFileDeclaringPackage()]);
-			mkdirSync(join(env.dir, ".pi", "workflows"), { recursive: true });
-			writeFileSync(
-				join(env.dir, ".pi", "workflows", "declared.js"),
-				"export const meta = { name: 'declared', description: 'mine' }\n",
-			);
-
-			await boot(false);
-			const found = readSavedWorkflow("declared", env.dir);
-			expect(found.ok && found.path).toBe(join(env.dir, ".pi", "workflows", "declared.js"));
-		});
-
-		it("is gated by packageWorkflows like any other package script", async () => {
-			env = hermeticDir({ settings: { packageWorkflows: false } });
-			writePiSettings("user", [makeFileDeclaringPackage()]);
-
-			await boot(false);
-			expect(readSavedWorkflow("declared", env.dir).ok).toBe(false);
 		});
 	});
 
