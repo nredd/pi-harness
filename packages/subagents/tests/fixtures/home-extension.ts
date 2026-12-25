@@ -5,14 +5,9 @@ import { createSubagentsExtension as createAtHome, type SubagentsExtensionOption
 
 export {
 	type Clock,
-	FOREIGN_WORKFLOW_TOOL_NAMES,
 	formatToolsSuffix,
 	type SubagentsExtensionOptions,
 	type TimerHandle,
-	WORKFLOW_ENTRY_TYPE,
-	WORKFLOW_FILE_FLAG,
-	type WorkflowEntryData,
-	workflowEntryData,
 } from "../../src/index.ts";
 
 const fallbackHome = makeTestTempDir("subagents-extension-home-", afterAll);

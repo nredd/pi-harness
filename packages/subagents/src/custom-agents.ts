@@ -106,8 +106,7 @@ export function loadCustomAgents(cwd: string, opts: LoadCustomAgentsOptions = {}
 	const pkgFiles = opts.packageFiles ?? packageAgentFiles(cwd, discovery);
 	// `!./agents/wip.md` alongside `./agents` excludes one file out of a directory
 	// that is only enumerated here, so the check has to run per file.
-	const excluded: Excluder =
-		opts.packageExcluded ?? ((path) => isPackageResourceExcluded(path, cwd, "agents", discovery));
+	const excluded: Excluder = opts.packageExcluded ?? ((path) => isPackageResourceExcluded(path, cwd, discovery));
 
 	const agents = new Map<string, AgentConfig>();
 	for (const dir of pkgDirs) loadFromDir(dir, agents, "package", excluded); // lowest priority

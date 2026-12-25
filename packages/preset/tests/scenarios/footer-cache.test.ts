@@ -25,7 +25,10 @@ const COMPACT_CAUSE: Record<string, string> = {
 	"prefix-changed": "prefix",
 };
 let fixture: FooterFixture;
-afterEach(async () => fixture?.dispose());
+afterEach(async () => {
+	vi.unstubAllEnvs();
+	await fixture?.dispose();
+});
 
 /** Contiguous footer rows around the unique rendered stats anchor, bounded in display cells. */
 function layout(width: number) {
@@ -106,6 +109,8 @@ it.each(STATES)(
 );
 
 it("idle cache expiry repaints once and disposes", async () => {
+	// Only the short tier carries this test's lifetime.
+	vi.stubEnv("PI_CACHE_RETENTION", "");
 	fixture = new FooterFixture();
 	await fixture.start({
 		turns: [

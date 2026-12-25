@@ -16,7 +16,6 @@ import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "nod
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Context, getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai";
-import { fauxToolCall } from "@earendil-works/pi-ai/compat";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -123,12 +122,8 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
 						return "CHILD DONE";
 					const messages = JSON.stringify(context.messages);
 					if (messages.includes("run-after-shutdown")) {
-						if (messages.includes("Task ID")) return "WORKFLOW STARTED";
-						return fauxToolCall(
-							"SubagentWorkflow",
-							{ script: 'export const meta = { name: "after", description: "After shutdown" }; return "ok";' },
-							{ id: "wf-after" },
-						);
+						if (context.messages.at(-1)?.role === "toolResult") return "SPAWNED AGAIN";
+						return agentCall({ description: "again", prompt: "Say hello again", run_in_background: true });
 					}
 					if (messages.includes("Agent started in background")) return "PARENT DONE";
 					return agentCall({ description: "greet", prompt: "Say hello", run_in_background: true });
@@ -137,11 +132,11 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
 			expect(Reflect.get(globalThis, Symbol.for("pi-subagents:copy-entered"))).toBe(true);
 			expect(Reflect.get(globalThis, Symbol.for("pi-subagents:copy-activated"))).toBeUndefined();
 			expect(observed).toHaveLength(2);
-			expect(observed[0]).toMatchObject({ event: "start", workflow: { sourceInfo: { source: "cli" } } });
+			expect(observed[0]).toMatchObject({ event: "start", agent: { sourceInfo: { source: "cli" } } });
 			expect(observed[1]).toMatchObject({
 				event: "start",
 				manager: run.manager,
-				workflow: { sourceInfo: { source: "sdk" } },
+				agent: undefined,
 			});
 			const result = agentToolResults(run.parentSession)[0]!;
 			expect(result).toContain("Agent started in background");
@@ -155,9 +150,10 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
 			child?.dispose();
 			expect(observed[2]).toMatchObject({ event: "shutdown", manager: run.manager });
 			expect(Reflect.get(globalThis, Symbol.for("pi-subagents:manager"))).toBe(run.manager);
-			expect(run.parentSession.getActiveToolNames()).toContain("SubagentWorkflow");
+			expect(run.parentSession.getActiveToolNames()).toContain("Agent");
 			await run.parentSession.prompt("run-after-shutdown");
-			expect(JSON.stringify(run.parentSession.messages)).toContain("Task ID");
+			expect(agentToolResults(run.parentSession)).toHaveLength(2);
+			expect(agentToolResults(run.parentSession)[1]).toContain("Agent started in background");
 		} finally {
 			Reflect.deleteProperty(globalThis, key);
 			Reflect.deleteProperty(globalThis, Symbol.for("pi-subagents:copy-activated"));

@@ -31,23 +31,6 @@ export interface PromptExtras {
 	 */
 	unplaced?: boolean;
 	/**
-	 * Set only for a workflow's own children, and only when they have no
-	 * `StructuredOutput` tool to answer through.
-	 *
-	 * A workflow child's final text is not read by a human — it is the value
-	 * `agent()` resolves to, and the script interpolates it straight into the
-	 * next stage's prompt. Without this, children answer the way every other
-	 * subagent does (a report addressed to a reader), and the padding becomes
-	 * input tokens for the stage downstream. Claude Code's `Workflow` tool
-	 * documents this contract to the script-writing model; this is the end of it
-	 * that makes the documentation true.
-	 *
-	 * Deliberately NOT applied to every subagent. In pi an ordinary agent's
-	 * output IS read by a human — through FleetView, the conversation viewer and
-	 * `get_subagent_result` — so terse raw data would be the wrong answer there.
-	 */
-	workflowChild?: boolean;
-	/**
 	 * Set when the agent lists `allowed_subagents` but got no `Agent` tool (depth
 	 * cap, isolation, `disallowed_tools`). Without the line it reads the missing tool as a fault and
 	 * emulates one, e.g. by shelling out to `claude -p`, which escapes the depth
@@ -154,15 +137,6 @@ Work only inside it — never in ${worktreeBases.join(" or ")}, even if other in
 </worktree_isolation>`
 		: "";
 
-	// The script, not a person, reads what this child returns — see
-	// `PromptExtras.workflowChild` for why only workflow children get this.
-	const workflowBlock = extras?.workflowChild
-		? `\n\n<workflow_child>
-Your final message IS the return value of this task. A workflow script captures it and passes it to the next stage; no person reads it.
-Return only the answer, in exactly the shape the prompt asks for — no preamble, no summary of what you did, no offer to continue.
-</workflow_child>`
-		: "";
-
 	const planModeBlock = extras?.planMode ? `\n\n${PLAN_MODE_CHILD_PROMPT}` : "";
 
 	const nestingBlock = extras?.nestingDisabled
@@ -218,7 +192,6 @@ You are operating as a sub-agent invoked to handle a specific task.
 			bridge +
 			(extras?.unplaced ? "" : `\n\n${activeAgentTag}${envBlock}${worktreeBlock}`) +
 			planModeBlock +
-			workflowBlock +
 			nestingBlock +
 			customSection +
 			extrasSuffix
@@ -234,7 +207,6 @@ You have been invoked to handle a specific task autonomously.`;
 		replaceHeader +
 		(extras?.unplaced ? "" : `\n\n${envBlock}${worktreeBlock}`) +
 		planModeBlock +
-		workflowBlock +
 		nestingBlock +
 		"\n\n" +
 		config.systemPrompt +

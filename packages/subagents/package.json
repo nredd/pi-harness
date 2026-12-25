@@ -1,7 +1,7 @@
 {
   "name": "@nredd/pi-subagents",
   "version": "0.22.0-nredd.12",
-  "description": "A pi extension that brings Claude Code-like sub-agents and workflow orchestration to pi — parallel execution, live widget, fleet view, custom agent types, mid-run steering, dynamic workflows, Claude Code compatibility, look and feel.",
+  "description": "A pi extension that brings Claude Code-like sub-agents to pi — parallel execution, live widget, fleet view, custom agent types, mid-run steering, Claude Code compatibility, look and feel.",
   "author": "tintinweb",
   "license": "MIT",
   "repository": {
@@ -47,9 +47,8 @@
     "test": "node ../test-lib/src/run-vitest.ts node --coverage",
     "test:e2e": "node ../test-lib/src/run-vitest.ts node --keep-home scenarios --reporter=verbose",
     "typecheck": "tsc --noEmit",
-    "check": "npm run test:runtime-build && npm test && npm run test:workflow-examples && npm run test:bun",
+    "check": "npm run test:runtime-build && npm test && npm run test:bun",
     "test:bun": "node ../test-lib/src/run-vitest.ts bun",
-    "test:workflow-examples": "node ../test-lib/src/run-vitest.ts node --config vitest.workflow-examples.config.ts --coverage && node ../test-lib/src/run-vitest.ts bun --config vitest.workflow-examples.config.ts --coverage.reportsDirectory=coverage/workflow-examples-bun",
     "bench": "node ../test-lib/src/run-vitest.ts node --keep-home bench --run",
     "test:runtime-build": "node ../test-lib/src/run-vitest.ts node --config vitest.runtime-build.config.ts --coverage"
   },
@@ -60,8 +59,6 @@
     "@nredd/pi-compact-tools": "0.1.0",
     "@nredd/pi-test-lib": "0.0.0",
     "@sinclair/typebox": "^0.34.49",
-    "@vitest/istanbul-lib-coverage": "1.0.2",
-    "@vitest/istanbul-lib-instrument": "1.0.2",
     "@xterm/headless": "5.5.0",
     "typebox": "^1.3.27"
   },

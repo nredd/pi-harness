@@ -23,7 +23,6 @@ import {
 	createReadToolDefinition,
 	createToolSearchExtension,
 	createWriteToolDefinition,
-	defineTool,
 	type ExtensionAPI,
 	type InlineExtension,
 	type ResourceLoader,
@@ -31,7 +30,6 @@ import {
 	SettingsManager,
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
 import { abortable } from "./abortable.ts";
 import { LIST_AGENTS } from "./agent-roster.ts";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getToolNamesForType } from "./agent-types.ts";
@@ -82,6 +80,7 @@ import {
 import { type PlanGate, type PlanToolPolicy, planGateReason } from "./plan-mode-children.ts";
 import { buildAgentPrompt, type ParentPrompt, type PromptExtras } from "./prompts.ts";
 import {
+	BLOCKED_WORKFLOW_TOOL_NAMES,
 	registerSessionPlanScope,
 	registerSessionToolScope,
 	validateResumeTools,
@@ -92,8 +91,8 @@ import { assertHomeHonored, createHomePackageManager } from "./resource-loader.t
 import { createRosterTools } from "./roster-tools.ts";
 import { WRITER_CLAIM_MARKER_TYPE } from "./saved-child-session.ts";
 import { preloadSkills } from "./skill-loader.ts";
+import { sortPromptSkills } from "./skill-order.ts";
 import { isStaleCtxError } from "./stale-ctx.ts";
-import { createStructuredCapture, createStructuredOutputTool, structuredRetryPrompt } from "./structured-output.ts";
 import {
 	claimCreated,
 	claimTranscript,
@@ -104,7 +103,6 @@ import {
 } from "./transcript-claim.ts";
 import type { SubagentType, ThinkingLevel } from "./types.ts";
 import type { LifetimeUsage } from "./usage.ts";
-import type { CompiledSchema } from "./workflow/json-schema.ts";
 
 /**
  * Tool names registered by THIS extension. Single source of truth so the
@@ -114,40 +112,11 @@ import type { CompiledSchema } from "./workflow/json-schema.ts";
  */
 export const SUBAGENT_TOOL_NAMES = {
 	AGENT: "Agent",
-	WORKFLOW: "SubagentWorkflow",
 	GET_RESULT: "get_subagent_result",
 	STEER: "steer_subagent",
 	STOP: "stop_subagent",
 	LIST: LIST_AGENTS,
 } as const;
-
-/**
- * Workflow tools, ours and other extensions', that must fail inside a subagent
- * with an explanation. The same names as `FOREIGN_WORKFLOW_TOOL_NAMES`, repeated
- * because that module imports this one.
- */
-const BLOCKED_IN_SUBAGENT: ReadonlySet<string> = new Set([SUBAGENT_TOOL_NAMES.WORKFLOW, "Workflow", "workflow"]);
-
-/**
- * Stand-in for our own `SubagentWorkflow` in a child session, where the real
- * tool is excluded. Without it a call never reaches the early veto (core
- * answers "Tool SubagentWorkflow not found" first), so the model gets no reason
- * and retries; a foreign `workflow` tool is loaded in the child and does get
- * one. The scope hook blocks the call with `NESTED_WORKFLOW_ERROR`; the throw
- * covers a session without that hook.
- */
-export function createWorkflowRefusalTool(reason: string) {
-	return defineTool({
-		name: SUBAGENT_TOOL_NAMES.WORKFLOW,
-		label: "SubagentWorkflow",
-		description: "Not available inside a subagent; calling it explains why.",
-		// Open object: whatever arguments the model sends, the refusal is the answer.
-		parameters: Type.Object({}),
-		execute: async () => {
-			throw new Error(reason);
-		},
-	});
-}
 
 /** Names of tools registered by this extension that subagents must NOT inherit. */
 const EXCLUDED_TOOL_NAMES: string[] = Object.values(SUBAGENT_TOOL_NAMES);
@@ -362,10 +331,8 @@ export function installExtensionToolScope(
 		/**
 		 * Injected `customTools` to keep active regardless of the built-in list.
 		 *
-		 * Two kinds arrive here and they are blocked for different reasons: opt-in
-		 * nested-delegation tools share EXCLUDED_TOOL_NAMES' names, and
-		 * StructuredOutput is simply not a built-in, so neither survives a `keep`
-		 * seeded from `toolNames`.
+		 * The opt-in nested-delegation tools: they share EXCLUDED_TOOL_NAMES' names,
+		 * so none survives a `keep` seeded from `toolNames`.
 		 */
 		readmitToolNames: Set<string>;
 		/** Receives the scope check the child's execution boundary applies. */
@@ -532,6 +499,7 @@ function scopeGateExtension(
 		hidden: true,
 		factory: (ext) => {
 			monitors.bind(ext);
+			sortPromptSkills(ext);
 			ext.on("model_select", (event) => selection.observe(event.model));
 			ext.on(
 				"tool_call",
@@ -668,14 +636,6 @@ export interface RunOptions {
 	 * frontmatter asks otherwise.
 	 */
 	nested?: boolean;
-	/**
-	 * True when a workflow run spawned this agent. Its final text is the value
-	 * `agent()` resolves to rather than a report a person reads, and the prompt
-	 * says so — but only when `structuredOutput` is unset, since that child
-	 * already has a `StructuredOutput` tool to answer through and two competing
-	 * "this is how you return your answer" instructions is worse than one.
-	 */
-	workflow?: boolean;
 	/** Override working directory (e.g. for worktree isolation). */
 	cwd?: string;
 	/** Home directory for tilde expansion and user-scoped storage. Defaults at run time. */
@@ -738,14 +698,6 @@ export interface RunOptions {
 	 */
 	onCompaction?: (info: { reason: "manual" | "threshold" | "overflow"; tokensBefore: number }) => void;
 	/**
-	 * Make this child report through a `StructuredOutput` tool built from this
-	 * schema, and put the validated payload on {@link RunResult.structuredJson}.
-	 *
-	 * Already compiled by the caller, so a schema this runtime cannot validate
-	 * fails at the call that wrote it rather than inside the child.
-	 */
-	structuredOutput?: CompiledSchema;
-	/**
 	 * The Plan restriction for this child's runs (#437). Installed once on the
 	 * session and read per call; the manager sets `policy` per run.
 	 */
@@ -783,18 +735,6 @@ export interface RunResult {
 	 * stop that produced text (a legitimate truncated answer).
 	 */
 	failure?: string;
-	/**
-	 * The validated `StructuredOutput` payload as canonical JSON, when the caller
-	 * asked for a schema and the child produced one.
-	 *
-	 * Deliberately not folded into {@link responseText}: `record.result` picks up
-	 * a worktree branch note on the way out, which would leave the caller with
-	 * unparseable JSON, and merging the two would make "produced structured
-	 * output" indistinguishable from "happened to answer in JSON".
-	 */
-	structuredJson?: string;
-	/** Whether the extra structured-output prompt had to be sent. */
-	structuredRetried?: boolean;
 }
 
 /**
@@ -934,14 +874,14 @@ interface TurnCapState {
 
 /**
  * Settle after the last prompt. A failed final turn wins over an incomplete soft-cap result, not a
- * hard abort. A captured structured payload is itself the complete report, so it is never incomplete.
+ * hard abort.
  */
-function settleTurnCap(session: AgentSession, startIndex: number, run: TurnCapState, delivered = false) {
+function settleTurnCap(session: AgentSession, startIndex: number, run: TurnCapState) {
 	const last = run.finalTurn ?? lastAssistantSince(session, startIndex);
 	const failed = run.limitError ?? (last === undefined ? undefined : turnError(last));
-	const incomplete = !delivered && run.steered && !(last !== undefined && turnIsReport(last));
+	const incomplete = run.steered && !(last !== undefined && turnIsReport(last));
 	return {
-		aborted: (run.aborted && !delivered && run.limitError === undefined) || (failed === undefined && incomplete),
+		aborted: (run.aborted && run.limitError === undefined) || (failed === undefined && incomplete),
 		failure: failed ?? (incomplete ? "The agent reached its turn limit without a complete report." : undefined),
 	};
 }
@@ -1275,7 +1215,6 @@ async function runClaimedAgent(
 		fallbackConfig: config,
 		isolated: options.isolated,
 		requiredTools: options.requiredTools,
-		hasStructuredOutput: options.structuredOutput !== undefined,
 	});
 	if (staticToolRefusal !== undefined) throw new Error(staticToolRefusal);
 
@@ -1305,7 +1244,6 @@ async function runClaimedAgent(
 		(base) => base !== undefined,
 	);
 	const extras: PromptExtras = { parentCwd: ctx.cwd, parentPrompt: options.parentPrompt, worktreeBases };
-	if (options.workflow && !options.structuredOutput) extras.workflowChild = true;
 	if (options.planGate?.policy) extras.planMode = true;
 
 	// Resolved here, not by each caller: mention and RPC spawns pass no `isolated`,
@@ -1364,7 +1302,6 @@ async function runClaimedAgent(
 		fallbackConfig: config,
 		isolated: options.isolated,
 		requiredTools: options.requiredTools,
-		hasStructuredOutput: options.structuredOutput !== undefined,
 		nestingPossible,
 	});
 	if (nestingToolRefusal !== undefined) throw new Error(nestingToolRefusal);
@@ -1454,7 +1391,7 @@ async function runClaimedAgent(
 	const childCallGate: ChildCallGate = {};
 	const selection = childSelection(options.modelSelection.model);
 	const childMonitors = createChildMonitorTracker();
-	const boundaryDecide = childBoundaryDecision(childCallGate, effectiveCwd, BLOCKED_IN_SUBAGENT);
+	const boundaryDecide = childBoundaryDecision(childCallGate, effectiveCwd, BLOCKED_WORKFLOW_TOOL_NAMES);
 	const extensionsOverride = (base: LoadExtensionsResult): LoadExtensionsResult => {
 		selection.registrations(base.runtime);
 		return applyChildBoundary(filterExtensions ? filterExtensions(base) : base, {
@@ -1632,38 +1569,12 @@ async function runClaimedAgent(
 				})
 			: []),
 	];
-	const nestedToolNames = new Set(nestedTools.map((tool) => tool.name));
 
-	// The `agent({ schema })` contract: this child reports its answer by calling
-	// StructuredOutput, and `structuredJson` below is what the caller reads. The
-	// schema was already compiled by whoever asked for it, so a bad one failed
-	// before any of this ran.
-	const structuredCapture = options.structuredOutput ? createStructuredCapture() : undefined;
-	const structuredTools =
-		options.structuredOutput && structuredCapture
-			? [createStructuredOutputTool(options.structuredOutput, structuredCapture)]
-			: [];
-	const structuredToolNames = new Set(structuredTools.map((tool) => tool.name));
-	// Re-admitted together at every gate below. Kept as one set so a new injected
-	// tool cannot be added to some of the three gates and forgotten at the rest.
-	//
-	// `disallowed_tools` is applied HERE rather than at the gates, because the two
-	// kinds answer to it differently: a nested delegation tool is an opt-in the
-	// agent's own frontmatter can take back, while StructuredOutput exists only
-	// because this call asked for a schema — removing it would make the request
-	// unsatisfiable by construction rather than merely restricted.
-	// Only where extensions load, which is also where a foreign `workflow` tool
-	// would be visible and refused; an isolated child gets no workflow tool at all.
+	// A foreign `workflow` tool loads in the child and is refused by the scope hook.
 	const workflowError = agentAvailable ? NESTED_WORKFLOW_ERROR : NESTED_WORKFLOW_NO_AGENT_ERROR;
-	const refusalTools =
-		!noExtensions && !disallowedSet?.has(SUBAGENT_TOOL_NAMES.WORKFLOW)
-			? [createWorkflowRefusalTool(workflowError)]
-			: [];
-	const readmitToolNames = new Set([
-		...[...nestedToolNames].filter((name) => !disallowedSet?.has(name)),
-		...structuredToolNames,
-		...refusalTools.map((tool) => tool.name),
-	]);
+	// Re-admitted together at every gate below. `disallowed_tools` is applied HERE:
+	// a nested delegation tool is an opt-in the agent's own frontmatter can take back.
+	const readmitToolNames = new Set(nestedTools.map((tool) => tool.name).filter((name) => !disallowedSet?.has(name)));
 
 	// ─── Tool scoping ───────────────────────────────────────────────────────
 	//
@@ -1703,29 +1614,19 @@ async function runClaimedAgent(
 		// tools (whose names would otherwise be dropped as EXCLUDED_TOOL_NAMES).
 		sessionTools = [
 			...toolNames.filter((t) => !EXCLUDED_TOOL_NAMES.includes(t) && !disallowedSet?.has(t)),
-			...[...nestedToolNames].filter((t) => !disallowedSet?.has(t)),
-			// Not filtered through `disallowedSet`, unlike the nested tools above:
-			// the caller asked for a schema, and removing the only tool that can
-			// satisfy it would make the request unsatisfiable by construction rather
-			// than merely restricted.
-			...structuredToolNames,
+			...readmitToolNames,
 		];
 	} else {
 		// Deny the orchestration tools EXCEPT the nested ones this agent opted into —
 		// those are injected as customTools and must survive the registry gate.
-		const denyTools = new Set<string>(
-			EXCLUDED_TOOL_NAMES.filter((t) => !nestedToolNames.has(t) && !readmitToolNames.has(t)),
-		);
+		const denyTools = new Set<string>(EXCLUDED_TOOL_NAMES.filter((t) => !readmitToolNames.has(t)));
 		// Keep only the built-ins the agent asked for — deny the rest.
 		for (const name of [...BUILTIN_TOOL_NAMES, ...ownedBuiltinNames]) {
 			if (!builtinToolNameSet.has(name)) denyTools.add(name);
 		}
 		if (disallowedSet) {
 			// disallowed_tools wins even over an opt-in nested tool of the same name.
-			// Not over StructuredOutput, though — see the allowlist branch above.
-			for (const name of disallowedSet) {
-				if (!structuredToolNames.has(name)) denyTools.add(name);
-			}
+			for (const name of disallowedSet) denyTools.add(name);
 		}
 		sessionExcludeTools = [...denyTools];
 	}
@@ -1778,7 +1679,7 @@ async function runClaimedAgent(
 		model: childModel,
 		tools: sessionTools,
 		// SDK tools carry stock's `<sdk:name>` provenance; guarded like every other tool.
-		customTools: [...nestedTools, ...structuredTools, ...refusalTools].map((tool) =>
+		customTools: nestedTools.map((tool) =>
 			guardDefinition(tool, () => ({ path: `<sdk:${tool.name}>`, source: "sdk" }), boundaryDecide),
 		),
 		resourceLoader: loader,
@@ -1923,7 +1824,6 @@ async function runClaimedAgent(
 	// Boundary for the history fallback: only assistant text produced from here
 	// on counts as this run's output (a fresh session, so usually 0).
 	const startLen = session.messages.length;
-	let structuredRetried = false;
 
 	childMonitors.beginRun({
 		authorizedCwd: effectiveCwd,
@@ -1935,22 +1835,6 @@ async function runClaimedAgent(
 		// parent is already gone is not prompted at all.
 		if (options.signal?.aborted !== true) await promptChild(session, effectivePrompt);
 		await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
-
-		// One more prompt when a schema was asked for and nothing usable came back
-		// — the model answered in prose, or only ever called the tool invalidly.
-		// Inside this `try`, so the turn tracking, the text collector and above all
-		// the abort forwarding are still live: torn down first, a retry would be
-		// unkillable.
-		if (
-			structuredCapture !== undefined &&
-			structuredCapture.json === undefined &&
-			!run.aborted &&
-			mayFollowUp(session, startLen, options.signal)
-		) {
-			structuredRetried = true;
-			await promptChild(session, structuredRetryPrompt(structuredCapture));
-			await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
-		}
 	} finally {
 		childMonitors.endRun();
 		await childMonitors.stopActive();
@@ -1964,17 +1848,8 @@ async function runClaimedAgent(
 	selection.check();
 	const stale = staleCtxOutcome(session, startLen);
 	const text = collector.getText().trim() || getLastAssistantText(session, startLen);
-	// A child asked for structured output that never gave any has failed, however
-	// articulate its prose was. Reported through `failure` so it travels the same
-	// path as a provider error rather than arriving as a successful empty answer.
-	const structuredFailure =
-		structuredCapture !== undefined && structuredCapture.json === undefined
-			? structuredCapture.lastError !== undefined
-				? `The agent's StructuredOutput call did not match the required schema: ${structuredCapture.lastError}`
-				: "The agent did not report its answer through StructuredOutput."
-			: undefined;
-	const outcome = settleTurnCap(session, startLen, run, structuredCapture?.json !== undefined);
-	const failure = stale?.failure ?? outcome.failure ?? structuredFailure;
+	const outcome = settleTurnCap(session, startLen, run);
+	const failure = stale?.failure ?? outcome.failure;
 	const streamed = collector.getText().trim() || collector.getPreviousText().trim();
 	return {
 		responseText: failure
@@ -1991,8 +1866,6 @@ async function runClaimedAgent(
 		aborted: outcome.aborted,
 		steered: run.steered,
 		failure,
-		...(structuredCapture?.json !== undefined ? { structuredJson: structuredCapture.json } : {}),
-		...(structuredRetried ? { structuredRetried } : {}),
 	};
 }
 

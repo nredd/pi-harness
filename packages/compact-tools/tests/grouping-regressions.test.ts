@@ -184,7 +184,7 @@ test("late prose separates earlier turns above the current turn's tools", async 
 test("late prose leaves the open run below a native tool intact", () => {
 	resetGrouping({ repaint: false });
 	row("read", "prior", { path: "prior.ts" }, readDefinition);
-	const calls = ["read", "SubagentWorkflow", "read"].map((name, index) => ({
+	const calls = ["read", "plan_mode_question", "read"].map((name, index) => ({
 		type: "toolCall",
 		id: `step-${index}`,
 		name,
@@ -236,7 +236,7 @@ for (const timing of [
 			row("read", "b", { path: "b.ts" }, readDefinition);
 			const call = { type: "toolCall" as const, id: "c", name: "read", arguments: { path: "c.ts" } };
 			const native = timing === "after a native call";
-			const content = native ? [call, { ...call, id: "native", name: "SubagentWorkflow" }] : [call];
+			const content = native ? [call, { ...call, id: "native", name: "plan_mode_question" }] : [call];
 			const message = { role: "assistant", content };
 			const persist = () => entries.push({ ...assistantMessage(content), parentId: entries.at(-1)?.id ?? null });
 			harness.emit("message_start", { message: { role: "assistant", content: [] } });
@@ -667,7 +667,7 @@ for (const scenario of ["joining", "toggle", "prose", "native", "saved", "error"
 	});
 }
 
-for (const separator of ["Agent", "edit", "SubagentWorkflow"]) {
+for (const separator of ["Agent", "edit"]) {
 	test(`streamed ${separator} preserves transcript order`, async () => {
 		resetGrouping({ repaint: false });
 		const calls = ["read", separator, "read"].map((name, index) => ({

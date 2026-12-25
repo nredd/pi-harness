@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { outcomes, settled, text, toolCall, toolCalls } from "@nredd/pi-test-lib/faux";
 import { createHarness, createTestUiContext, type Harness } from "@nredd/pi-test-lib/harness";
 import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
@@ -14,8 +13,6 @@ import type { RootAuditEvent, RosterEntry } from "../../src/agent-roster.ts";
 import { createSubagentsExtension } from "../../src/index.ts";
 import { PLAN_MODE_STATE_QUERY } from "../../src/plan-mode-children.ts";
 import type { AgentRecord } from "../../src/types.ts";
-import { createWorkflowHost } from "../../src/workflow/host.ts";
-import { workflowRunId } from "../../src/workflow/task.ts";
 import { answer, ScenarioSession, spawn } from "../fixtures/scenario-session.ts";
 
 let fixture: ScenarioSession;
@@ -217,91 +214,6 @@ it("keeps depth-2 discovery without re-enabling delegation, and filters effectiv
 		{ caller: nested.id, run: nested.runId, data: { count: 2 } },
 		{ caller: outer.id, run: outer.runId, data: { count: 4 } },
 	]);
-});
-
-it("isolates standalone agents from workflow runs and refreshes workflow sibling discovery on every read", async () => {
-	fixture = new ScenarioSession({ outputTranscript: false });
-	agent("viewer");
-	agent("worker");
-	fixture.physical("solo", "model", [toolCall("list_agents", {}), answer("viewer done")]);
-	fixture.physical("peer", "model", [answer("other run done"), answer("same run sibling done")]);
-	const workflow = fixture.physical("workflow", "model");
-	let context: ExtensionContext | undefined;
-	const h = await fixture.start({
-		factories: [
-			(pi) => {
-				pi.on("session_start", (_event, ctx) => {
-					context = ctx;
-				});
-			},
-		],
-	});
-	const inspect = await observeCommands(h);
-	const ctx = required(context);
-	const rootId = ctx.sessionManager.getSessionId();
-	const root = `root:${rootId}`;
-	// Capture the extension's real manager without replacing its spawn or roster paths.
-	const listAgents = vi.spyOn(AgentManager.prototype, "listAgents");
-	await inspect("roster");
-	const manager = listAgents.mock.contexts[0];
-	listAgents.mockRestore();
-	assert.ok(manager instanceof AgentManager);
-	const host = () =>
-		createWorkflowHost({
-			pi: required(fixture.pi),
-			ctx,
-			manager,
-			homeDir: fixture.root,
-			rootSessionId: rootId,
-			workflowId: workflowRunId(),
-			isRunning: () => true,
-			signal: new AbortController().signal,
-		});
-	const first = host();
-	const second = host();
-	const worker = async (owner: ReturnType<typeof host>, index: number, label: string, model: string) => {
-		let id: string | undefined;
-		const result = await owner.spawnAgent({
-			index,
-			agentId: label,
-			agentType: "worker",
-			label,
-			model,
-			prompt: label,
-			onResolved: ({ recordId }) => {
-				if (recordId !== undefined) id = recordId;
-			},
-		});
-		assert.ok(result.ok, result.error ?? `Workflow worker ${label} failed`);
-		return required(id);
-	};
-	let sibling: string | undefined;
-	workflow.setResponses([
-		toolCall("list_agents", {}),
-		async () => {
-			sibling = await worker(first, 1, "late sibling", "peer/model");
-			return toolCall("list_agents", {});
-		},
-		answer("workflow caller done"),
-	]);
-	const other = await worker(second, 0, "other workflow private", "peer/model");
-	h.setResponses([
-		toolCalls(spawn("solo", { subagent_type: "viewer", model: "solo/model", run_in_background: false })),
-		answer("root done"),
-	]);
-	await h.session.prompt("standalone discovery");
-	const solo = required(records(h)[0]);
-	const caller = await worker(first, 0, "workflow caller", "workflow/model");
-	expect.soft(rosterResult(solo).agents.map((row) => row.id)).toEqual([root, solo.id]);
-	const reads = required(required(manager.getRecord(caller)).session)
-		.messages.filter((m) => m.role === "toolResult" && m.toolName === "list_agents")
-		.map((m) => (JSON.parse(text(m)).agents as RosterEntry[]).map((row) => row.id));
-	expect(reads).toEqual([
-		[root, caller],
-		[root, caller, required(sibling)],
-	]);
-	const parentRows = (await inspect("roster")).agents as RosterEntry[];
-	expect(parentRows.map((row) => row.id).sort()).toEqual([root, other, solo.id, caller, required(sibling)].sort());
 });
 
 it("default-off, allowlist and explicit deny remove the tool rather than merely hiding its schema", async () => {

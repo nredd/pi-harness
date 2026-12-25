@@ -143,33 +143,6 @@ describe("fleet overlay lifecycle", () => {
 		}
 	});
 
-	it("returns navigation after the workflow inspector rejects without acknowledging it", async () => {
-		const f = fixture();
-		const open = vi.fn(() => Promise.reject(new Error("inspector failed")));
-		const workflow = {
-			id: "wf",
-			name: "failed workflow",
-			status: "failed" as const,
-			doneCount: 0,
-			totalCount: 1,
-			startedAt: 1,
-			completedAt: 2,
-			tokens: 0,
-		};
-		f.fleet.setWorkflowSource(() => [workflow], open);
-		try {
-			f.open();
-			await expect(open.mock.results[0]!.value).rejects.toThrow("inspector failed");
-			expect(f.fleet.handleKey("\x1b[A")).toEqual({ consume: true });
-			expect(f.custom).not.toHaveBeenCalled();
-			// A rejected inspection must retain the unread alert even after its runtime disappears.
-			f.fleet.setWorkflowSource(() => [], open);
-			expect(f.component.render(120).join("\n")).toContain("failed workflow");
-		} finally {
-			f.fleet.dispose();
-		}
-	});
-
 	it("routes viewer stop and steer to its manager and surfaces the background-action notice", async () => {
 		const f = fixture();
 		try {
@@ -208,19 +181,19 @@ describe("fleet overlay lifecycle", () => {
 		}
 	});
 
-	it("reports and acknowledges a workflow whose failed record has outlived its inspector", () => {
+	it("reports and acknowledges a failed record that has outlived its viewer", () => {
 		const f = fixture();
 		try {
 			f.fleet.ingestFailure({
-				id: "gone-workflow",
-				type: "workflow",
+				id: "gone-agent",
+				type: "general-purpose",
 				description: "old run",
-				status: "failed",
+				status: "error",
 				startedAt: 1,
 				completedAt: 2,
 			});
-			f.open(); // workflow is ahead of the agent in the roster
-			expect(f.ui.notify).toHaveBeenCalledWith("workflow: old run (failed).", "error");
+			f.open(); // the alert is ahead of the agent in the roster
+			expect(f.ui.notify).toHaveBeenCalledWith("general-purpose: old run (error).", "error");
 			expect(f.custom).not.toHaveBeenCalled();
 			expect(f.component.render(120).join("\n")).not.toContain("old run");
 		} finally {

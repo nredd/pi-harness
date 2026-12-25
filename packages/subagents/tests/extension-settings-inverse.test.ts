@@ -23,7 +23,6 @@ beforeEach(async () => {
 			defaultJoinMode: "group",
 			backgroundByDefault: false,
 			schedulingEnabled: false,
-			workflowsEnabled: false,
 			packageAgents: false,
 			scopeModels: true,
 			disableDefaultAgents: true,
@@ -101,10 +100,7 @@ describe("settings dialog current values", () => {
 		});
 	});
 
-	it.each([
-		["Scheduling", 8],
-		["Workflows", 9],
-	] as const)("keeps %s on when overlapping dialogs both enable it", async (label, row) => {
+	it.each([["Scheduling", 8]] as const)("keeps %s on when overlapping dialogs both enable it", async (label, row) => {
 		const ready = deferred();
 		const dialogs: Component[] = [];
 		let menus = 0;
@@ -124,8 +120,7 @@ describe("settings dialog current values", () => {
 			dialog.handleInput("\r");
 		}
 		expect(notify).toHaveBeenLastCalledWith(`${label} already enabled.`, "info");
-		const key = label === "Scheduling" ? "schedulingEnabled" : "workflowsEnabled";
-		expect(JSON.parse(readFileSync(join(env.dir, ".pi", "subagents.json"), "utf8"))[key]).toBe(true);
+		expect(JSON.parse(readFileSync(join(env.dir, ".pi", "subagents.json"), "utf8")).schedulingEnabled).toBe(true);
 		for (const dialog of dialogs) dialog.handleInput("\u001b");
 		await Promise.all([first, second]);
 	});

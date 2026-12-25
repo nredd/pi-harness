@@ -1,4 +1,4 @@
-/** Public index menu, workflow and lifecycle callbacks with real child sessions and private files. */
+/** Public index menu and lifecycle callbacks with real child sessions and private files. */
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -19,12 +19,10 @@ import { AgentManager } from "../src/agent-manager.ts";
 import { setFallbackSubagent } from "../src/agent-types.ts";
 import { detachedDir, listRunningDetached } from "../src/detached-results.ts";
 import { STEPS_CHANGED_EVENT } from "../src/events.ts";
-import { createSubagentsExtension, WORKFLOW_FILE_FLAG } from "../src/index.ts";
-import { sessionTaskDir } from "../src/output-file.ts";
+import { createSubagentsExtension } from "../src/index.ts";
 import { resetBudgetForTests } from "../src/process-budget.ts";
 import { resolveStorePath, ScheduleStore } from "../src/schedule-store.ts";
 import type { AgentRecord } from "../src/types.ts";
-import { WorkflowDialog } from "../src/ui/workflow-dialog.ts";
 import * as usage from "../src/usage.ts";
 import {
 	type BootedPi,
@@ -66,7 +64,6 @@ beforeEach(async () => {
 			rememberAgents: false,
 			defaultJoinMode: "group",
 			schedulingEnabled: false,
-			workflowsEnabled: false,
 			fleetView: true,
 			disableDefaultAgents: false,
 			scopeModels: false,
@@ -102,13 +99,11 @@ afterEach(async () => {
 async function bind(
 	ui: Record<string, unknown> = {},
 	flags: Record<string, boolean | string> = {},
-	competingWorkflow = false,
 	sessionStart?: { reason: string; previousSessionFile?: string },
 ): Promise<Bound> {
 	const boot = bootPi(flags);
 	const bus = new EventEmitter();
 	boot.pi.getAllTools = vi.fn(() => [...boot.tools.values()]);
-	if (competingWorkflow) boot.pi.registerTool({ name: "Workflow", description: "Fixture competing orchestrator" });
 	boot.pi.events = {
 		emit: vi.fn((event: string, value: unknown) => bus.emit(event, value)),
 		on: (event: string, handler: (value: unknown) => void) => {
@@ -684,128 +679,6 @@ describe("index scheduler and file errors", () => {
 	});
 });
 
-describe("index workflow entry callbacks", () => {
-	it("reports a headless workflow collision and refuses its CLI flag without launching work", async () => {
-		configure({ workflowsEnabled: undefined }); // An unpinned default must yield to the other orchestrator.
-		const path = join(env.dir, "unused-workflow.js");
-		writeFileSync(path, 'export const meta = { name: "unused", description: "Never executed" }; return "never";');
-		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-		try {
-			const bound = await bind({}, { [WORKFLOW_FILE_FLAG]: path }, true);
-			expect(warn).toHaveBeenCalledWith(expect.stringContaining('already provides a "Workflow" tool'));
-			expect(warn).toHaveBeenCalledWith(expect.stringContaining("ignored: workflows are off"));
-			expect(bound.boot.pi.getActiveTools()).not.toContain("SubagentWorkflow");
-			expect(bound.boot.pi.getActiveTools()).toContain("Workflow");
-			expect(provider.state.callCount).toBe(0);
-			expect(bound.boot.pi.appendEntry).not.toHaveBeenCalled();
-		} finally {
-			warn.mockRestore();
-		}
-	});
-
-	it("opens the live workflow child through the fleet inspector's session and record callbacks", async () => {
-		configure({ workflowsEnabled: true });
-		const hold = heldResponse("private workflow result");
-		provider.setResponses([hold.response]);
-		const listeners: ((data: string) => unknown)[] = [];
-		const viewed = deferred<string>();
-		const bound = await bind({
-			onTerminalInput: (handler: (data: string) => unknown) => {
-				listeners.push(handler);
-				return () => {};
-			},
-			custom: vi.fn(
-				async (
-					factory: (
-						tui: unknown,
-						theme: unknown,
-						keys: undefined,
-						done: () => void,
-					) => { render(w: number): string[]; handleInput(key: string): void; dispose(): void },
-					options?: { onHandle?: (handle: { setHidden(value: boolean): void }) => void },
-				) => {
-					options?.onHandle?.({ setHidden: vi.fn() });
-					const component = factory(
-						{ terminal: { rows: 30, columns: 120 }, requestRender: vi.fn() },
-						{ fg: (_color: string, text: string) => text, bold: (text: string) => text },
-						undefined,
-						() => {},
-					);
-					const content = component.render(120).join("\n");
-					if (component instanceof WorkflowDialog) {
-						expect(content).toContain("private-inspector");
-						component.handleInput("c");
-					} else viewed.resolve(content);
-					component.handleInput("q");
-					component.dispose();
-					return undefined;
-				},
-			),
-		});
-		const result = await bound.boot.tools.get("SubagentWorkflow").execute(
-			"workflow-inspector",
-			{
-				script:
-					'export const meta = { name: "private-inspector", description: "Private fixture" }; return await agent("Inspect private workflow inputs", { label: "private-child", agentType: "general-purpose" });',
-			},
-			undefined,
-			undefined,
-			bound.context,
-		);
-		expect(result.content[0].text).toContain('Workflow "private-inspector" started');
-		await hold.entered;
-		for (const key of ["\u001b[B", "\u001b[B", "\r"]) for (const listener of listeners) listener(key);
-		expect(await viewed.promise).toContain("Inspect private workflow inputs");
-		hold.release();
-		await bound.registry.waitForAll();
-	});
-
-	it("reports invalid CLI workflow metadata through the bound UI without launching children", async () => {
-		configure({ workflowsEnabled: true });
-		const path = join(env.dir, "invalid-workflow.js");
-		writeFileSync(path, 'export const meta = { name: "missing-description" }; return "never";');
-		const notify = vi.fn();
-		const bound = await bind({ notify }, { [WORKFLOW_FILE_FLAG]: path });
-		expect(notify).toHaveBeenCalledWith(expect.stringContaining("meta.description"), "warning");
-		expect(bound.boot.pi.appendEntry).not.toHaveBeenCalledWith("subagents:record", expect.anything());
-		expect(provider.state.callCount).toBe(0);
-	});
-
-	it("keeps a workflow runnable when its private script persistence directory is blocked", async () => {
-		configure({ workflowsEnabled: true });
-		const dir = sessionTaskDir(env.dir, "index-final-parent");
-		rmSync(dir, { recursive: true });
-		writeFileSync(dir, "private blocker");
-		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-		const hold = heldResponse("private unpersisted workflow result");
-		provider.setResponses([hold.response]);
-		try {
-			const bound = await bind();
-			const result = await bound.boot.tools.get("SubagentWorkflow").execute(
-				"blocked-persistence",
-				{
-					script:
-						'export const meta = { name: "unpersisted", description: "Private fixture" }; return await agent("Run without persistence", { agentType: "general-purpose" });',
-				},
-				undefined,
-				undefined,
-				bound.context,
-			);
-			expect(result.content[0].text).toContain('Workflow "unpersisted" started');
-			expect(result.content[0].text).not.toContain("Script:");
-			expect(warn).toHaveBeenCalledWith(expect.stringContaining("could not persist workflow script:"));
-			await hold.entered;
-			hold.release();
-			await bound.registry.waitForAll();
-			expect(readFileSync(dir, "utf8")).toBe("private blocker");
-		} finally {
-			warn.mockRestore();
-			rmSync(dir, { force: true });
-			mkdirSync(dir, { recursive: true });
-		}
-	});
-});
-
 describe("index retained defensive guards", () => {
 	it("reports priced usage supplied by its collaborator when steering a live continuation", async () => {
 		configure({ showCost: true });
@@ -1005,7 +878,7 @@ describe("index detached survivor lifecycle events", () => {
 			// pi's switch: a different session file; teardown registered the survivor under the old one.
 			sessionFile = join(env.dir, `${reason}.jsonl`);
 			writeFileSync(sessionFile, "");
-			const next = await bind({}, {}, false, { reason, previousSessionFile: parentFile });
+			const next = await bind({}, {}, { reason, previousSessionFile: parentFile });
 			expect(emitted(next, "subagents:started")).toEqual([]);
 			const [event, ...rest] = emitted(next, "subagents:other_session_survivor");
 			expect(rest).toEqual([]);
@@ -1038,12 +911,12 @@ describe("index detached survivor lifecycle events", () => {
 		const forkFile = join(env.dir, "fork-b.jsonl");
 		writeFileSync(forkFile, "");
 		sessionFile = forkFile;
-		const second = await bind({}, {}, false, { reason: "fork", previousSessionFile: parentFile });
+		const second = await bind({}, {}, { reason: "fork", previousSessionFile: parentFile });
 		const b = await spawn(second, "survivor b");
 		await holdB.entered;
 		await shutdown(second, "reload");
 		// Reload in B: B's own survivor is armed, A's (a fork-of-a-fork ancestor) is another session's.
-		const third = await bind({}, {}, false, { reason: "reload", previousSessionFile: forkFile });
+		const third = await bind({}, {}, { reason: "reload", previousSessionFile: forkFile });
 		expect(emitted(third, "subagents:started")).toMatchObject([{ id: b, wakesParent: true }]);
 		expect(emitted(third, "subagents:other_session_survivor")).toMatchObject([{ id: a, sessionFile: parentFile }]);
 		holdA.release();
@@ -1067,7 +940,7 @@ describe("index detached survivor lifecycle events", () => {
 				sessionFile = join(env.dir, "new.jsonl");
 				writeFileSync(sessionFile, "");
 			}
-			const next = await bind({}, {}, false, { reason, previousSessionFile: parentFile });
+			const next = await bind({}, {}, { reason, previousSessionFile: parentFile });
 			const b = await spawn(next, "newer");
 			await holdB.entered;
 			const newHandle = next.registry.getRecord(b)?.handle;

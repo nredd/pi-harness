@@ -323,17 +323,10 @@ describe("precompact and compaction extension", () => {
 		);
 		expect(fallback).toBeUndefined();
 
-		// Default options registration + context hook returning compacted messages
+		// Default options leave outgoing history alone
 		const defaultRec = createRecordingPi();
 		registerCompaction(defaultRec.pi);
-		const ctxHook = defaultRec.handlers.get("context")?.[0];
-		expect(await ctxHook?.({ messages: [] }, ctx)).toBeUndefined();
-		const bigMsgs = Array.from({ length: 12 }, (_, i) => [
-			{ role: "user", content: `u${i}`, timestamp: i },
-			{ role: "toolResult", toolName: "read", content: "x".repeat(2500), timestamp: i },
-		]).flat();
-		const ctxRes = (await ctxHook?.({ messages: bigMsgs }, ctx)) as { messages?: unknown[] } | undefined;
-		expect(ctxRes?.messages).toBeDefined();
+		expect(defaultRec.handlers.get("context")).toBeUndefined();
 
 		// Reset hooks
 		for (const name of ["session_compact", "session_tree", "session_shutdown"]) {

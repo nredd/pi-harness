@@ -6,8 +6,8 @@ import { test } from "vitest";
 import { manifest, pkgRoot, readText, resourceFiles } from "./fixtures/package.ts";
 
 const SHIPPED_DIRS = ["agents", "extensions", "lib", "licenses", "prompts", "settings", "skills", "themes"];
-const HOST_PEERS = ["@earendil-works/pi-coding-agent", "@earendil-works/pi-tui"];
-const HOST_PACKAGES = ["@earendil-works/pi-ai", "@earendil-works/pi-agent-core", ...HOST_PEERS, "typebox"];
+const HOST_PEERS = ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "@earendil-works/pi-tui"];
+const HOST_PACKAGES = ["@earendil-works/pi-agent-core", ...HOST_PEERS, "typebox"];
 /** Require a domain TLD so pinned npm specs are not mistaken for addresses. */
 const EMAIL_PATTERN = /[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b/i;
 // Kept local to the pack privacy gate; diagnostics additionally scan binary streams and auth formats.
@@ -59,8 +59,7 @@ test("host packages are peers (*) and exact-pinned devDependencies; none are bun
 	assert.ok(!pkg.dependencies && !pkg.bundledDependencies && !pkg.bundleDependencies, "no runtime dependencies");
 	for (const name of HOST_PACKAGES) assert.ok(!(name in (pkg.dependencies ?? {})), name);
 	// The host is stock Pi, exact-pinned from the registry; everything else is an exact version.
-	for (const name of ["@earendil-works/pi-coding-agent", "@earendil-works/pi-tui"])
-		assert.equal(pkg.devDependencies[name], STOCK_HOST_VERSION, name);
+	for (const name of HOST_PEERS) assert.equal(pkg.devDependencies[name], STOCK_HOST_VERSION, name);
 	for (const [name, range] of Object.entries(pkg.devDependencies))
 		if (!name.startsWith("@earendil-works/pi-")) assert.match(range, /^\d+\.\d+\.\d+(?:-nredd\.\d+)?$/, name);
 });

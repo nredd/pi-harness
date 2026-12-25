@@ -18,7 +18,6 @@ import {
 import { resumeAgent, runAgent } from "../src/agent-runner.ts";
 import { registerRunningDetached, unregisterRunningDetached } from "../src/detached-results.ts";
 import type { AgentRecord } from "../src/types.ts";
-import { createWorkflowTask, type WorkflowTask } from "../src/workflow/task.ts";
 
 vi.mock("../src/agent-runner.ts", () => ({ runAgent: vi.fn(), resumeAgent: vi.fn() }));
 
@@ -64,12 +63,8 @@ function spawn(manager: AgentManager, description: string, options: Record<strin
 	return manager.getRecord(id)!;
 }
 
-function sourcesOf(
-	manager: AgentManager,
-	survivors: readonly AgentRecord[] = [],
-	tasks: ReadonlyMap<string, WorkflowTask> = new Map(),
-): AgentSources {
-	return agentSources(manager, () => survivors, tasks);
+function sourcesOf(manager: AgentManager, survivors: readonly AgentRecord[] = []): AgentSources {
+	return agentSources(manager, () => survivors);
 }
 
 /** The parts of a ref worth comparing: state, step, ids and the record it names. */
@@ -221,7 +216,7 @@ it("walks every 3.3 transition: launch, grant, stop, settle, resume, eviction, r
 	await before.waitForAll();
 });
 
-it("resolves in the 3.2 order among what the asker sees: id, run, workflow run, name, prefix, saved", async () => {
+it("resolves in the 3.2 order among what the asker sees: id, run, name, prefix, saved", async () => {
 	const manager = newManager();
 	const release = holdAll();
 	const a = spawn(manager, "a");
@@ -230,15 +225,10 @@ it("resolves in the 3.2 order among what the asker sees: id, run, workflow run, 
 	b.alias = a.id;
 	const c = spawn(manager, "c");
 	c.alias = b.runId;
-	const task = createWorkflowTask({ id: "wf_abc123def456", script: "" });
-	const tasks = new Map([[task.id, task]]);
-	const at = (input: string) => resolveAgent(input, SESSION, sourcesOf(manager, [], tasks));
+	const at = (input: string) => resolveAgent(input, SESSION, sourcesOf(manager));
 
 	expect(shape(at(a.id))).toMatchObject({ via: "id", id: a.id });
 	expect(shape(at(b.runId!))).toMatchObject({ via: "run", id: b.id });
-	expect(at(task.id)).toMatchObject({ state: "workflow-owned", via: "workflow-run", owner: { kind: "run", task } });
-	expect(refRecord(at(task.id))).toBeUndefined();
-	expect(at("wf_abc123ffffff").state).toBe("unknown");
 
 	// A live name beats a tombstone of the same name; the as-typed name beats its `agent-` form.
 	manager.rememberTombstone({
@@ -278,11 +268,11 @@ it("resolves in the 3.2 order among what the asker sees: id, run, workflow run, 
 		expect(at(input)).toMatchObject({ state: "unknown", via: "none" });
 	expect(at("x".repeat(MAX_AGENT_HANDLE_CHARS)).state).toBe("unknown");
 
-	// Visibility: a nested child only to its parent, a workflow child as owned.
+	// Visibility: a nested child only to its parent.
 	const parent = spawn(manager, "parent");
 	const child = spawn(manager, "child", { parentAgentId: parent.id, depth: 2, isBackground: false });
-	const worker = spawn(manager, "worker", { workflowId: "wf_abc123def456" });
-	const sources = sourcesOf(manager, [], tasks);
+	const worker = spawn(manager, "worker");
+	const sources = sourcesOf(manager);
 	const asParent: Asker = { kind: "agent", parentAgentId: parent.id };
 	const asStranger: Asker = { kind: "agent", parentAgentId: worker.id };
 
@@ -304,14 +294,9 @@ it("resolves in the 3.2 order among what the asker sees: id, run, workflow run, 
 	parent.alias = undefined;
 	manager.linkSuccessor("was-child", child.id);
 	expect(resolveAgent("was-child", SESSION, sources)).toEqual(miss("was-child"));
-	expect(resolveAgent(worker.id, SESSION, sources)).toMatchObject({
-		state: "workflow-owned",
-		via: "id",
-		owner: { kind: "child", record: worker },
-	});
 	expect(refRecord(resolveAgent(worker.id, SESSION, sources))).toBe(worker);
 	// An agent reaches none of the session's agents, names or history.
-	for (const input of [parent.id, parent.runId!, worker.id, parent.handle!, "wf_abc123def456"])
+	for (const input of [parent.id, parent.runId!, worker.id, parent.handle!])
 		expect(resolveAgent(input, asParent, sources)).toEqual(miss(input));
 
 	release();
@@ -329,17 +314,12 @@ it("scopes session lookups by survivor reach and keeps liveAgentById's exact-id 
 	const manager = newManager();
 	const parent = spawn(manager, "parent");
 	const nested = spawn(manager, "nested", { parentAgentId: parent.id, depth: 2, isBackground: false });
-	const worker = spawn(manager, "worker", { workflowId: "wf_abc123def456" });
+	const worker = spawn(manager, "worker");
 	const elsewhere = spawn(orphaned, "elsewhere", { name: "far-audit" });
 	registerRunningDetached(other, { record: elsewhere, abort: () => false, steer: () => false });
 	onTestFinished(() => unregisterRunningDetached(other, elsewhere.id));
-	const task = createWorkflowTask({ id: "wf_abc123def456", script: "" });
 	const sessionCtx = { sessionManager: { getSessionFile: () => own } } as unknown as ExtensionContext;
-	const { liveAgentById, resolveSessionRef } = createAgentLookup(
-		manager,
-		() => sessionCtx,
-		() => new Map([[task.id, task]]),
-	);
+	const { liveAgentById, resolveSessionRef } = createAgentLookup(manager, () => sessionCtx);
 	const at = (input: string, reach: SurvivorReach) => shape(resolveSessionRef(input, reach));
 
 	// Reach: none sees no survivor, session only this session file's, process every one.
@@ -348,24 +328,17 @@ it("scopes session lookups by survivor reach and keeps liveAgentById's exact-id 
 	expect(at(elsewhere.id, "session")).toMatchObject({ state: "unknown" });
 	for (const input of [elsewhere.id, "FAR-AUDIT"])
 		expect(resolveSessionRef(input, "process")).toMatchObject({ state: "queued", home: "survivor", record: elsewhere });
-	expect(
-		createAgentLookup(
-			manager,
-			() => undefined,
-			() => new Map(),
-		).resolveSessionRef("auth-audit", "session").state,
-	).toBe("unknown");
-	// The session's own agents, normalized, with workflow runs and their children owned; nested children hidden.
+	expect(createAgentLookup(manager, () => undefined).resolveSessionRef("auth-audit", "session").state).toBe("unknown");
+	// The session's own agents, normalized; nested children hidden.
 	expect(at(`@${parent.handle!.toUpperCase()}`, "none")).toMatchObject({ state: "live", id: parent.id });
-	expect(resolveSessionRef(task.id, "none")).toMatchObject({ state: "workflow-owned", owner: { kind: "run", task } });
-	expect(at(worker.id, "none")).toMatchObject({ state: "workflow-owned", id: worker.id });
+	expect(refRecord(resolveSessionRef(worker.id, "none"))).toBe(worker);
 	expect(at(nested.id, "process")).toMatchObject({ state: "unknown" });
 
 	expect(liveAgentById(elsewhere.id)).toBe(elsewhere);
 	expect(liveAgentById(parent.id)).toBe(parent);
 	expect(liveAgentById(worker.id)).toBe(worker);
-	// Unchanged: the exact id only, so no handle, normalization, nested child, run or workflow run id.
-	for (const input of [parent.handle!, `@${parent.id}`, nested.id, parent.runId!, worker.workflowId!])
+	// Unchanged: the exact id only, so no handle, normalization, nested child or run id.
+	for (const input of [parent.handle!, `@${parent.id}`, nested.id, parent.runId!])
 		expect(liveAgentById(input)).toBeUndefined();
 	// It follows no successor link: callers resolve `latestId` themselves.
 	manager.linkSuccessor("gone", parent.id);

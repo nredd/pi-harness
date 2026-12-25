@@ -178,7 +178,7 @@ describe("stop_subagent", () => {
 		const unknown = await stop("nope");
 		expect(unknown.isError).toBe(true);
 		expect(textOf(unknown)).toBe(
-			`No agent or workflow "nope", so there is nothing to stop.\nRunning or queued:\n- ${running} @keeper (running): alpha task`,
+			`No agent "nope", so there is nothing to stop.\nRunning or queued:\n- ${running} @keeper (running): alpha task`,
 		);
 		const finished = await stop(done);
 		expect(finished.isError).toBe(true);
@@ -190,29 +190,27 @@ describe("stop_subagent", () => {
 	it("says nothing is running when nothing is", async () => {
 		await boot();
 		const result = await stop("nope");
-		expect(textOf(result)).toBe(
-			`No agent or workflow "nope", so there is nothing to stop.\nNothing is running or queued.`,
-		);
+		expect(textOf(result)).toBe(`No agent "nope", so there is nothing to stop.\nNothing is running or queued.`);
 	});
 
-	it.each([
-		["a nested child", { parentAgentId: "someone-else" }],
-		["a workflow child", { workflowId: "wf-1" }],
-	])("cannot reach %s: it belongs to its owner", async (_label, owner) => {
-		await boot();
-		heldRuns();
-		const id = await spawn("owned");
-		await flush();
-		const record = recordOf(id);
-		Object.assign(record, owner);
+	it.each([["a nested child", { parentAgentId: "someone-else" }]])(
+		"cannot reach %s: it belongs to its owner",
+		async (_label, owner) => {
+			await boot();
+			heldRuns();
+			const id = await spawn("owned");
+			await flush();
+			const record = recordOf(id);
+			Object.assign(record, owner);
 
-		const result = await stop(id);
+			const result = await stop(id);
 
-		expect(result.isError).toBe(true);
-		expect(textOf(result)).toContain(`No agent or workflow "${id}", so there is nothing to stop.`);
-		expect(textOf(result)).not.toContain(`- ${id}`);
-		expect(record.status).toBe("running");
-	});
+			expect(result.isError).toBe(true);
+			expect(textOf(result)).toContain(`No agent "${id}", so there is nothing to stop.`);
+			expect(textOf(result)).not.toContain(`- ${id}`);
+			expect(record.status).toBe("running");
+		},
+	);
 
 	it("stops a survivor of a session switch through its own manager", async () => {
 		await boot();
@@ -273,7 +271,7 @@ describe("FleetView stop-all chord", () => {
 		expect(recordOf(id).status).toBe("running");
 		for (const listener of listeners) listener("\x1b[107;6u");
 
-		expect(notify).toHaveBeenCalledWith("Stopped 1 agent(s) and 0 workflow(s).", "info");
+		expect(notify).toHaveBeenCalledWith("Stopped 1 agent(s).", "info");
 		expect(recordOf(id)).toMatchObject({ status: "stopped", stoppedBy: undefined });
 	});
 });
@@ -323,49 +321,12 @@ describe("/agents -> Stop all running", () => {
 		);
 
 		expect(menus[0]).toContain("Stop all running (2)");
-		expect(confirm).toHaveBeenCalledWith("Stop all running", "Stop every running or queued agent and workflow?");
-		expect(notify).toHaveBeenCalledWith("Stopped 2 agent(s) and 0 workflow(s).", "info");
+		expect(confirm).toHaveBeenCalledWith("Stop all running", "Stop every running or queued agent?");
+		expect(notify).toHaveBeenCalledWith("Stopped 2 agent(s).", "info");
 		for (const id of [running, queued]) expect(recordOf(id)).toMatchObject({ status: "stopped", stoppedBy: undefined });
 		// The menu reopens without the entry, and the job is still scheduled.
 		expect(menus[1]!.some((o) => o.startsWith("Stop all running"))).toBe(false);
 		expect(menus[1]).toContain("Scheduled jobs (1)");
-	});
-
-	it("aborts a live workflow run and counts it", async () => {
-		await boot({ workflowsEnabled: true });
-		const signals: AbortSignal[] = [];
-		vi.mocked(runAgent).mockImplementation(
-			(_ctx: any, _type: any, _prompt: any, opts: any) =>
-				new Promise((resolve) => {
-					signals.push(opts.signal);
-					opts.signal.addEventListener(
-						"abort",
-						() => resolve({ responseText: "", aborted: true, steered: false } as any),
-						{ once: true },
-					);
-				}) as any,
-		);
-		const started = await booted.tools.get("SubagentWorkflow").execute(
-			"tc-wf",
-			{
-				script:
-					'export const meta = { name: "wf699", description: "x" }; return await agent("work", { agentType: "general-purpose" });',
-			},
-			undefined,
-			undefined,
-			context(),
-		);
-		expect(textOf(started)).toContain("Task ID:");
-		await vi.waitFor(() => expect(signals).toHaveLength(1));
-
-		const { menus, notify } = await agentsMenu(
-			[(options) => options.find((o) => o.startsWith("Stop all running ("))],
-			true,
-		);
-
-		expect(menus[0]).toContain("Stop all running (1)");
-		expect(notify).toHaveBeenCalledWith("Stopped 0 agent(s) and 1 workflow(s).", "info");
-		expect(signals[0]!.aborted).toBe(true);
 	});
 
 	it("stops nothing when the confirmation is declined", async () => {

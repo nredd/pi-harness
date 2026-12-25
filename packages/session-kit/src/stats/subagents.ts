@@ -207,7 +207,7 @@ function collect(scan: Scan, path: string, entry: Record<string, unknown>): stri
 				path: typeof data.sessionFile === "string" ? resolve(dirname(path), data.sessionFile) : "",
 			});
 	}
-	// Persisted native workflow progress contains stable manager record IDs, not just wf-agent-N handles.
+	// Only sessions from before #1997 have workflow progress. It holds stable manager record IDs, not just wf-agent-N handles.
 	const data = entry.customType === "subagents:workflow" ? object(entry.data) : object(message.details);
 	if (Array.isArray(data.progress))
 		for (const item of data.progress) {

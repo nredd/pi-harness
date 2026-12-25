@@ -431,7 +431,7 @@ because any tool rewrite would violate the byte pins.
 
 The extension uses Pi and typebox as host peers. Its package contract loads the installed archive in isolation.
 
-Pi (>= 0.99) presents each profile as a `router/<profile>` virtual model.
+Pi (>= 1.5.1, the first to export `getPromptCacheTtlMs`) presents each profile as a `router/<profile>` virtual model.
 Each profile has a chain of physical models and an optional [routing policy](#routing-policy).
 By default the first eligible model in chain order answers. The other policies rank the eligible
 models on cached quota, without adding network reads or changing quota blocks.
@@ -889,7 +889,7 @@ what to rank by, and when a session stays. This table is that mapping.
 | `strict-priority` | `chain` | nothing | 0 | not used |
 | `remaining-balanced` | `remaining` of the binding window | by `stickiness`, default `continuation` | `switchMargin`, default 0 | every `user` turn |
 | `lexicographic` | `remaining` of `window` when `by` leads with it, else `chain` | by `stickiness`, default `continuation` with `remaining` and `none` without | `switchMargin`, default 0, only with `remaining` | every `user` turn |
-| `diversity-balanced` | `pace` capped at 5, spread by dispatch heat | by `stickiness`, default `continuation` | `switchMargin`, default 1 | 5 min without a response |
+| `diversity-balanced` | `pace` capped at 5, spread by dispatch heat | by `stickiness`, default `continuation` | `switchMargin`, default 1 | the cache lifetime (5 min if unknown) without a response |
 
 A positive v1 `switchMargin` also adds a floor of 0.01 to its threshold. The metrics are defined
 under [scores](#scores); keeping, the margin and the warm span under
@@ -1088,7 +1088,7 @@ inBand(m)  <=>  base_best <= (1 + margin) * base_m + floor      (beyond roundoff
 - Warm means the session has not gone a whole warm span without a response (`isWarm`): from the end
   of its last successful response, through the end of each failed or aborted response since, to the
   request, no gap reaches the span. The clocks are read from the request's messages (`lastAnswer`);
-  an unknown answer time counts as warm.
+  an unknown answer time counts as warm. The examples below assume the 5 minute fallback span.
   - A refused turn neither refreshes nor expires warmth: it carries on the warmth the session had
     and starts none. Answered 6 min ago and refused 3 min ago is warm. Answered 10 min ago and
     refused 2 min ago was cold when it was refused and stays cold. Answered 8 min ago, refused 6 min
@@ -1137,7 +1137,10 @@ leaving the model that last answered discards its prompt cache. The profile line
   blocked, denied or gone from the chain.
 - The next prompt reranks, but keeps the model that last answered unless another outranks it by the
   [switch margin](#keep-move-or-place) (`stickiness: "session"` keeps it regardless). Under `diversity-balanced` that holds while the session is
-  warm: it has not gone 5 minutes without a response since its last answer, whatever any other session did.
+  warm: it has not gone a warm span without a response since its last answer, whatever any other session did.
+  The span is the lifetime of the prompt cache the answering model writes: 1 hour on Anthropic models with
+  `PI_CACHE_RETENTION=long`, the short lifetime on a model with `compat.supportsLongCacheRetention: false`,
+  and 5 minutes when it's unknown.
   A refused or failed turn is a response here, so it does not make the session cold. Past that its prompt
   cache is taken to be gone, and the prompt is placed like a new session's.
 - A new session, and a subagent started from a continuing session, have no previous response and take the
@@ -1170,7 +1173,7 @@ code does today, not as decisions, and either may change.
 | --- | --- | --- | --- | --- |
 | `switchMargin` | 1 (substitution factor 2) | Owner decision | The margin of [keep, move or place](#keep-move-or-place). The default of `diversity-balanced` only; `remaining-balanced` and `lexicographic` default to 0 instead | `policy.switchMargin` |
 | `marginFloor` | 0.01 | Owner decision | Added to the threshold of a positive v1 margin: one point of a window | none |
-| `warmSessionMs` | 5 min | Current default | How long a session may go without a response before its prompt cache is taken to be gone, for every provider. Read by `diversity-balanced` only | none |
+| `warmSessionMs` | 5 min | Current default | How long a session may go without a response before its prompt cache is taken to be gone, when the answering model's cache lifetime (pi-ai's `getPromptCacheTtlMs`, which follows `PI_CACHE_RETENTION`) is unknown. Read by `diversity-balanced` only | none |
 | `halfLifeMs` | 5 min | Current default | Half-life of dispatch heat | `policy.halfLifeMinutes` |
 
 `legacyMargin` (0.2, no floor) is the fixed margin of legacy `balanced`. It is not a default and no

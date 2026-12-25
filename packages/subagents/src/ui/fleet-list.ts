@@ -2,7 +2,7 @@
  * fleet-list.ts — Claude Code-style "FleetView" list rendered below the editor.
  *
  * Starts as a one-line state/count summary; ctrl+shift+a toggles the full list.
- * ctrl+shift+k, pressed twice within three seconds, stops every running agent, workflow, and task.
+ * ctrl+shift+k, pressed twice within three seconds, stops every running agent and task.
  * Shows `main` + each running/queued subagent as a navigable list. Pressing ↓ (or
  * ←) at an empty prompt activates the list; ↑/↓ move the selection (filled ● marker),
  * Enter opens the selected agent's live conversation overlay, Esc returns to the prompt.
@@ -71,7 +71,7 @@ import { externalTaskStyle, StepsChecklistViewer, stepStatusStyle, TaskOutputVie
 
 /** Matches the todo/monitor disclosure shortcut family; arrows keep their navigation roles. */
 export const FLEET_COLLAPSE_KEY = "ctrl+shift+a";
-/** Stop every running agent, workflow, and task: Claude Code's `ctrl+x ctrl+k`, minus pi's `ctrl+x` (copy). */
+/** Stop every running agent and task: Claude Code's `ctrl+x ctrl+k`, minus pi's `ctrl+x` (copy). */
 export const STOP_ALL_KEY = "ctrl+shift+k";
 /** A second stop-all press within this window confirms the first. */
 export const STOP_ALL_CONFIRM_MS = 3000;
@@ -121,28 +121,6 @@ export type FleetUICtx = {
 	): Promise<T>;
 };
 
-/**
- * A workflow run, as the fleet list needs to see it.
- *
- * Narrow on purpose: the list knows nothing about `WorkflowTask`, the runtime
- * or the dialog, so it stays as testable as it was when it only held agents.
- * The extension maps its tasks into this shape and injects an opener.
- */
-export interface FleetWorkflow {
-	id: string;
-	/** The `meta.name` of the run, or its id when the script named nothing. */
-	name: string;
-	status: "running" | "completed" | "failed" | "killed" | "paused";
-	doneCount: number;
-	totalCount: number;
-	startedAt: number;
-	/** Set once the run settles, which is what freezes its clock. */
-	completedAt?: number;
-	tokens: number;
-	/** Stable, weakly observed owner when the source rebuilds its display projection each tick. */
-	observationKey?: object;
-}
-
 /** An active scheduled subagent job projected into the Fleet roster. */
 export interface FleetScheduledAgent {
 	id: string;
@@ -165,10 +143,9 @@ export interface FleetSummaryExtras {
 type MainEntry = { kind: "main" };
 type StepsEntry = { kind: "steps"; steps: readonly StepItem[] };
 type AgentEntry = { kind: "agent"; record: AgentRecord };
-type WorkflowEntry = { kind: "workflow"; workflow: FleetWorkflow };
 type ScheduledAgentEntry = { kind: "scheduled"; job: FleetScheduledAgent };
 type ExternalTaskEntry = { kind: "task"; task: ExternalTaskSnapshot };
-type RosterRow = StepsEntry | WorkflowEntry | AgentEntry | ScheduledAgentEntry | ExternalTaskEntry;
+type RosterRow = StepsEntry | AgentEntry | ScheduledAgentEntry | ExternalTaskEntry;
 type FleetEntry = MainEntry | RosterRow;
 
 /** The key of the `main` row, which every roster starts with. */
@@ -181,8 +158,6 @@ function entryKey(entry: FleetEntry): string {
 			return MAIN_KEY;
 		case "steps":
 			return "steps";
-		case "workflow":
-			return `workflow:${entry.workflow.id}`;
 		case "agent":
 			return `agent:${entry.record.id}`;
 		case "scheduled":
@@ -340,7 +315,7 @@ function formatAgentTail(
 /** Which bucket a state counts under in an overflow summary. */
 type StateBucket = "running" | "queued" | "paused" | "done" | "stopped" | "failed";
 
-/** How one agent or run state reads: a glyph AND a word, so colour is never the only cue. */
+/** How one agent state reads: a glyph AND a word, so colour is never the only cue. */
 interface FleetState {
 	glyph: string;
 	label: string;
@@ -365,21 +340,6 @@ function agentState(status: AgentRecord["status"]): FleetState {
 			return { glyph: "✗", label: "aborted", color: "error", bucket: "failed" };
 		case "error":
 			return { glyph: "✗", label: "failed", color: "error", bucket: "failed" };
-	}
-}
-
-/** The bucket a workflow run counts under in an overflow summary. */
-function workflowBucket(status: FleetWorkflow["status"]): StateBucket {
-	switch (status) {
-		case "running":
-			return "running";
-		case "paused":
-			return "paused";
-		case "completed":
-			return "done";
-		case "failed":
-		case "killed":
-			return "failed";
 	}
 }
 
@@ -476,8 +436,6 @@ const STEP_BUCKET: Record<StepStatus, StateBucket> = {
 /** The bucket a roster row counts under in an overflow summary. */
 function rowBucket(row: RosterRow): StateBucket {
 	switch (row.kind) {
-		case "workflow":
-			return workflowBucket(row.workflow.status);
 		case "agent":
 			return agentState(row.record.status).bucket;
 		case "steps":
@@ -506,7 +464,6 @@ function summarizeHidden(rows: readonly RosterRow[]): string {
 /** Unacknowledged failures and routing alerts stay ahead of counts and controls. */
 function fleetFlag(
 	agents: readonly AgentRecord[],
-	workflows: readonly FleetWorkflow[],
 	parked: number,
 	externalTasks: readonly ExternalTaskSnapshot[],
 	steps: readonly StepItem[],
@@ -517,17 +474,14 @@ function fleetFlag(
 	const failed =
 		steps.filter((step) => step.status === "failed").length +
 		agents.filter((agent) => agentState(agent.status).bucket === "failed").length +
-		workflows.filter((workflow) => workflowBucket(workflow.status) === "failed").length +
 		externalTasks.filter((task) => task.status === "failed").length +
 		overflowFailures;
-	const paused = workflows.filter((run) => run.status === "paused").length;
 	const fallback = agents.filter(hasFallback).length;
 	// Actionable counts lead. Cap ONLY compact counts, then remove spaces before
 	// dropping any alert: all four fit at 20 columns even for arbitrarily large fleets.
 	const alerts = [
 		{ count: failed, label: "failed", key: "E" },
 		{ count: parked, label: "parked", key: "P" },
-		{ count: paused, label: "paused", key: "B" },
 		{ count: fallback, label: "fallback", key: "F" },
 	].filter((alert) => alert.count > 0);
 	let flagText = alerts.length ? `[${alerts.map((a) => `${a.count} ${a.label}`).join(", ")}]` : "";
@@ -552,7 +506,6 @@ function fleetFlag(
 /** One bounded line, including zero agents; the controller still hides an empty fleet. */
 export function renderFleetSummary(
 	agents: readonly AgentRecord[],
-	workflows: readonly FleetWorkflow[],
 	parked: number,
 	showCost: boolean,
 	width: number,
@@ -563,10 +516,10 @@ export function renderFleetSummary(
 	const steps = extras?.steps ?? [];
 	const externalTasks = extras?.externalTasks ?? [];
 	const scheduled = extras?.scheduled ?? [];
-	const flag = fleetFlag(agents, workflows, parked, externalTasks, steps, overflowFailures, width, theme);
+	const flag = fleetFlag(agents, parked, externalTasks, steps, overflowFailures, width, theme);
 	const cost = showCost ? formatCost(agents.reduce((sum, agent) => sum + getLifetimeCost(agent.lifetimeUsage), 0)) : "";
 	if (steps.length > 0 || externalTasks.length > 0 || scheduled.length > 0) {
-		const agentCount = agents.length + workflows.length;
+		const agentCount = agents.length;
 		const cmdCount = externalTasks.filter((t) => t.kind === "command").length;
 		const monitorCount = externalTasks.filter((t) => t.kind === "monitor").length;
 		const scheduleCount = externalTasks.filter((t) => t.kind === "schedule").length + scheduled.length;
@@ -580,10 +533,7 @@ export function renderFleetSummary(
 		].filter(Boolean);
 		return withLeadingFlag("", flag, (available) => theme.fg("dim", deckSummary(steps, parts, available)), width);
 	}
-	const rows: (AgentEntry | WorkflowEntry)[] = [
-		...agents.map((record) => ({ kind: "agent" as const, record })),
-		...workflows.map((workflow) => ({ kind: "workflow" as const, workflow })),
-	];
+	const rows = agents.map((record): AgentEntry => ({ kind: "agent", record }));
 	const summary =
 		[summarizeHidden(rows), overflowFailures ? `${overflowFailures} more failed` : ""].filter(Boolean).join(", ") ||
 		"0 running";
@@ -616,11 +566,10 @@ export class FleetList {
 	private disclosureTimer: TimerHandle | undefined;
 	/** Weak observation prevents repeated journal lookups, without retaining manager records. */
 	private readonly observed = new WeakMap<AgentRecord, boolean>();
-	private readonly observedWorkflows = new WeakMap<object, number>();
 	/** Quota parking has no AgentRecord; the scheduler supplies its enabled-job count. */
 	private parkedSource: () => number = () => 0;
 	/** What the stop-all chord stops; the extension supplies it. */
-	private stopAll: () => { agents: number; workflows: number } = () => ({ agents: 0, workflows: 0 });
+	private stopAll: () => number = () => 0;
 	/** When the stop-all chord was first pressed, while its confirmation window is open. */
 	private stopAllArmedAt: number | undefined;
 	/** Whether arrow keys currently navigate the list (vs. flow to the editor). */
@@ -634,17 +583,8 @@ export class FleetList {
 	/** Set while a conversation overlay is open; calling it closes the overlay. */
 	private viewerClose: (() => void) | undefined;
 	private viewingAgentId: string | undefined;
-	/** Injected by the extension; absent until workflows are wired (or at all). */
-	private workflowSource: (() => readonly FleetWorkflow[]) | undefined;
-	private openWorkflow: ((id: string) => Promise<void> | void) | undefined;
-	/**
-	 * Set while the workflow inspector is up.
-	 *
-	 * It does the two jobs `viewerClose` does for an agent's overlay — keep the
-	 * list out of the dialog's keys, and remember which row to come back to —
-	 * minus the close handle, because that overlay belongs to the extension.
-	 */
-	private viewingWorkflowId: string | undefined;
+	/** The scheduled row whose overlay is up, so the cursor returns to it. */
+	private viewingScheduledKey: string | undefined;
 	/** Active steps checklist from `pi-harness:steps:v1`. */
 	private steps: readonly StepItem[] = [];
 	/** Footer text standing in for the collapsed bar, with the host call that removes it. */
@@ -717,7 +657,7 @@ export class FleetList {
 
 	/** True while any viewer or inspector overlay owns the keyboard. */
 	private hasOpenOverlay(): boolean {
-		return Boolean(this.viewerClose || this.viewingWorkflowId || this.viewingTaskId || this.viewingSteps);
+		return Boolean(this.viewerClose || this.viewingScheduledKey || this.viewingTaskId || this.viewingSteps);
 	}
 
 	/** UI-only disclosure; never claims a dialog's key or touches running work. */
@@ -783,8 +723,8 @@ export class FleetList {
 		this.openScheduled = open;
 	}
 
-	/** Inject what the stop-all chord stops, without coupling the fleet to workflows or orphans. */
-	setStopAll(stop: () => { agents: number; workflows: number }): void {
+	/** Inject what the stop-all chord stops, without coupling the fleet to orphans. */
+	setStopAll(stop: () => number): void {
 		this.stopAll = stop;
 	}
 
@@ -798,13 +738,13 @@ export class FleetList {
 		if (this.stopAllArmedAt === undefined || now - this.stopAllArmedAt > STOP_ALL_CONFIRM_MS) {
 			this.stopAllArmedAt = now;
 			this.ui?.notify(
-				`Press ${STOP_ALL_KEY} again within ${STOP_ALL_CONFIRM_MS / 1000}s to stop every running agent, workflow, and task.`,
+				`Press ${STOP_ALL_KEY} again within ${STOP_ALL_CONFIRM_MS / 1000}s to stop every running agent and task.`,
 				"warning",
 			);
 			return;
 		}
 		this.stopAllArmedAt = undefined;
-		const { agents, workflows } = this.stopAll();
+		const agents = this.stopAll();
 		let tasks = 0;
 		for (const task of this.externalTasks()) {
 			if (!isLiveExternalTaskStatus(task.status)) continue;
@@ -814,11 +754,11 @@ export class FleetList {
 			void Promise.resolve(controls.stop()).catch(() => {});
 		}
 		const message =
-			agents + workflows + tasks === 0
+			agents + tasks === 0
 				? "Nothing was running."
 				: tasks > 0
-					? `Stopped ${agents} agent(s), ${workflows} workflow(s), and ${tasks} task(s).`
-					: `Stopped ${agents} agent(s) and ${workflows} workflow(s).`;
+					? `Stopped ${agents} agent(s) and ${tasks} task(s).`
+					: `Stopped ${agents} agent(s).`;
 		this.ui?.notify(message, "info");
 		this.update();
 	}
@@ -871,9 +811,9 @@ export class FleetList {
 			this.viewerClose = undefined;
 		}
 		this.viewingAgentId = undefined;
-		// No handle to close the workflow inspector with, but the list is going
+		// No handle to close a scheduled job's overlay with, but the list is going
 		// away — leaving the id set would keep it swallowing input forever.
-		this.viewingWorkflowId = undefined;
+		this.viewingScheduledKey = undefined;
 		this.viewingTaskId = undefined;
 		this.viewingSteps = false;
 		if (this.ui && this.widgetRegistered) this.ui.setWidget(FLEET_KEY, undefined);
@@ -898,7 +838,6 @@ export class FleetList {
 		const hasTickingWork =
 			this.enabled &&
 			(this.agentRecords(true).length > 0 ||
-				this.workflows().length > 0 ||
 				this.scheduledAgents().length > 0 ||
 				this.externalTasks().length > 0 ||
 				this.parkedSource() > 0);
@@ -1006,7 +945,6 @@ export class FleetList {
 			else this.ingestFailure(a);
 		}
 		for (const alert of this.journal.alerts) {
-			if (alert.state !== "error" && alert.state !== "aborted") continue;
 			const live = records.get(alert.id);
 			if (!live || !isOutstandingFailure(live))
 				records.set(`fleet-alert:${alert.id}`, {
@@ -1047,67 +985,6 @@ export class FleetList {
 		return this.agentActivity.get(id) ?? this.detachedFor(id)?.activity;
 	}
 
-	/**
-	 * Wire workflow runs into the list.
-	 *
-	 * Injected rather than constructed here because the fleet list predates
-	 * workflows and must keep working without them — a session with the feature
-	 * switched off never calls this, and the roster is agents-only exactly as
-	 * before.
-	 */
-	setWorkflowSource(source: () => readonly FleetWorkflow[], open: (id: string) => Promise<void> | void): void {
-		this.workflowSource = source;
-		this.openWorkflow = open;
-	}
-
-	/** Live runs, plus recently settled ones — the same linger the agents get. */
-	private workflows(): FleetWorkflow[] {
-		const now = this.clock.now();
-		const runs = new Map((this.workflowSource?.() ?? []).map((run) => [run.id, run]));
-		for (const run of runs.values()) {
-			if (run.status === "failed" || run.status === "killed") {
-				const key = run.observationKey ?? run;
-				const timestamp = run.completedAt ?? run.startedAt;
-				if (this.observedWorkflows.get(key) === timestamp) continue;
-				this.observedWorkflows.set(key, timestamp);
-				this.ingestFailure({
-					id: run.id,
-					type: "workflow",
-					description: run.name,
-					status: run.status,
-					startedAt: run.startedAt,
-					completedAt: run.completedAt,
-				});
-			}
-		}
-		for (const alert of this.journal.alerts) {
-			if (alert.state !== "failed" && alert.state !== "killed") continue;
-			const live = runs.get(alert.id);
-			if (!live || (live.status !== "failed" && live.status !== "killed"))
-				runs.set(`fleet-alert:${alert.id}`, {
-					id: alert.id,
-					name: alert.description,
-					status: alert.state,
-					startedAt: alert.timestamp,
-					completedAt: alert.timestamp,
-					doneCount: 0,
-					totalCount: 0,
-					tokens: 0,
-				});
-		}
-		return [...runs.values()]
-			.filter((run) => {
-				if (run.status === "failed" || run.status === "killed")
-					return this.journal.alerts.some((alert) => alert.id === run.id);
-				return (
-					run.status === "running" ||
-					run.status === "paused" ||
-					(run.completedAt != null && now - run.completedAt < FINISHED_LINGER_MS)
-				);
-			})
-			.sort((a, b) => a.startedAt - b.startedAt);
-	}
-
 	/** Active scheduled subagents projected from the scheduler. */
 	private scheduledAgents(): readonly FleetScheduledAgent[] {
 		return this.scheduledSource();
@@ -1126,16 +1003,10 @@ export class FleetList {
 			.sort((a, b) => a.startedAt - b.startedAt);
 	}
 
-	/**
-	 * Runs sit above the agents rather than interleaved by start time: a run owns
-	 * most of the agents under it, so listing the container first is what makes
-	 * the list read as a hierarchy rather than a shuffle.
-	 */
 	private roster(): FleetEntry[] {
 		return [
 			{ kind: "main" },
 			...(this.steps.length > 0 ? [{ kind: "steps" as const, steps: this.steps }] : []),
-			...this.workflows().map((workflow) => ({ kind: "workflow" as const, workflow })),
 			...this.agentRecords().map((record) => ({ kind: "agent" as const, record })),
 			...this.scheduledAgents().map((job) => ({ kind: "scheduled" as const, job })),
 			...this.externalTasks().map((task) => ({ kind: "task" as const, task })),
@@ -1201,7 +1072,7 @@ export class FleetList {
 			// Activate: ↓ or ← at an empty prompt moves focus into the list.
 			const isActivator = matchesKey(data, "down") || matchesKey(data, "left");
 			// Gated on the roster, not the agents: a session whose only row is a
-			// workflow run still has somewhere to go, and requiring an agent would
+			// task still has somewhere to go, and requiring an agent would
 			// render the row but refuse to move into it.
 			if (isActivator && this.roster().length > 1 && this.ui.getEditorText() === "") {
 				this.active = true;
@@ -1376,7 +1247,7 @@ export class FleetList {
 		}
 		if (entry.kind === "scheduled") {
 			if (this.openScheduled) {
-				this.viewingWorkflowId = entryKey(entry);
+				this.viewingScheduledKey = entryKey(entry);
 				void Promise.resolve(this.openScheduled(entry.job.id)).then(
 					() => this.clearViewer(),
 					() => this.clearViewer(),
@@ -1388,23 +1259,6 @@ export class FleetList {
 		}
 		if (entry.kind === "task") {
 			this.launchTaskOverlay(ui, entry.task.id);
-			return;
-		}
-		if (entry.kind === "workflow") {
-			if (!this.workflowSource?.().some((run) => run.id === entry.workflow.id) || !this.openWorkflow) {
-				ui.notify(`workflow: ${entry.workflow.name} (${entry.workflow.status}).`, "error");
-				this.acknowledgeFailure(entry.workflow.id);
-				this.update();
-				return;
-			}
-			// The extension owns this overlay and closes it, so there is no
-			// `viewerClose` to hold — but the list still has to know one is up, and
-			// still has to put the cursor back on the run when it comes down.
-			this.viewingWorkflowId = entry.workflow.id;
-			void Promise.resolve(this.openWorkflow?.(entry.workflow.id)).then(
-				() => this.clearViewer(true),
-				() => this.clearViewer(),
-			);
 			return;
 		}
 		const record = entry.record;
@@ -1467,11 +1321,10 @@ export class FleetList {
 		// already has it selected; one opened another way (`openTaskOverlay`, the
 		// steps overlay) puts it there. If that row is gone, update() settles on
 		// the nearest one.
-		const viewed = this.viewingAgentId ?? this.viewingWorkflowId ?? this.viewingTaskId;
+		const viewed = this.viewingAgentId ?? this.viewingScheduledKey ?? this.viewingTaskId;
 		const row = this.roster().find((e) => {
 			if (e.kind === "steps") return this.viewingSteps;
 			if (e.kind === "agent") return e.record.id === viewed;
-			if (e.kind === "workflow") return e.workflow.id === viewed;
 			if (e.kind === "task") return e.task.id === viewed;
 			if (e.kind === "scheduled") return entryKey(e) === viewed;
 			return false;
@@ -1484,13 +1337,9 @@ export class FleetList {
 				this.acknowledgeFailure(record.id);
 			}
 		}
-		if (acknowledge && this.viewingWorkflowId) {
-			const run = this.workflows().find((run) => run.id === this.viewingWorkflowId);
-			if (run?.status === "failed" || run?.status === "killed") this.acknowledgeFailure(run.id);
-		}
 		this.viewerClose = undefined;
 		this.viewingAgentId = undefined;
-		this.viewingWorkflowId = undefined;
+		this.viewingScheduledKey = undefined;
 		this.viewingTaskId = undefined;
 		this.viewingSteps = false;
 		this.update();
@@ -1514,7 +1363,6 @@ export class FleetList {
 			return [
 				renderFleetSummary(
 					this.agentRecords(true),
-					this.workflows(),
 					this.parkedSource(),
 					this.showCost(),
 					width,
@@ -1532,7 +1380,6 @@ export class FleetList {
 		const flag = this.journal.overflowCount
 			? fleetFlag(
 					this.agentRecords(true),
-					this.workflows(),
 					this.parkedSource(),
 					this.externalTasks(),
 					this.steps,
@@ -1648,8 +1495,6 @@ export class FleetList {
 		switch (row.kind) {
 			case "steps":
 				return this.renderStepsRow(rosterIndex, sel, row.steps, width, theme);
-			case "workflow":
-				return this.renderWorkflowRow(rosterIndex, sel, row.workflow, width, theme);
 			case "agent":
 				return this.renderAgentRow(rosterIndex, sel, row.record, width, theme, cells.get(row.record)!, plan);
 			case "scheduled":
@@ -1722,29 +1567,6 @@ export class FleetList {
 			" · ",
 		);
 		return rightAlign(left, stats, width);
-	}
-
-	/**
-	 * A run's row. Shaped like an agent's — bullet, kind, name, stats flush right
-	 * — so the two read as one list, with the agent count where an agent has its
-	 * description and the same elapsed/token tail.
-	 */
-	private renderWorkflowRow(
-		rosterIndex: number,
-		sel: number,
-		workflow: FleetWorkflow,
-		width: number,
-		theme: Theme,
-	): string {
-		const selected = rosterIndex === sel;
-		const kind = theme.fg(selected ? "text" : "muted", "workflow");
-		const name = selected ? theme.fg("text", workflow.name) : workflow.name;
-		const left = `  ${this.bullet(rosterIndex, sel, theme)} ${kind}  ${name}`;
-		// Frozen once the run settles, exactly as an agent's clock is.
-		const elapsed = (workflow.completedAt ?? this.clock.now()) - workflow.startedAt;
-		const agents = `${workflow.doneCount}/${workflow.totalCount} agent${workflow.totalCount === 1 ? "" : "s"}`;
-		const stats = `${agents} · ${formatFleetElapsed(elapsed)} · ${formatFleetTokens(workflow.tokens)}`;
-		return rightAlign(left, selected ? theme.fg("text", stats) : theme.fg("dim", stats), width);
 	}
 
 	/** One agent's stats tail as {@link TAIL_SLOTS} cells; "" where a slot has no value. */

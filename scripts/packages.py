@@ -38,7 +38,6 @@ ALLOWED = REQUIRED | {
     "home-setup.ts",
     "vitest.async.config.ts",
     "vitest.runtime-build.config.ts",
-    "vitest.workflow-examples.config.ts",
     "agents",
     "examples",
     "licenses",

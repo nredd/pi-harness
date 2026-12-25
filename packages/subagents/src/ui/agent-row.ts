@@ -372,7 +372,7 @@ interface RowTickState {
 }
 
 /**
- * Ask the host to redraw a live tool row once a second. Pi caches a settled
+ * Ask the host to redraw a live `Agent` row once a second. Pi caches a settled
  * row's collapsed line until the renderer calls `context.invalidate()`, and
  * nothing repaints a quiet screen, so a row that reads live state must tick.
  * The ticker lives on the row's shared `state`, always asks the newest
@@ -380,11 +380,13 @@ interface RowTickState {
  * (`probe: true`) gets throwaway state and re-runs on every invalidate, so it
  * never starts one.
  */
-export function keepTicking(
+export function keepRowTicking(
 	context: { state?: unknown; invalidate?: () => void; probe?: boolean },
-	isLive: () => boolean,
+	details: AgentDetails,
+	live: AgentRowLive,
 	clock: Clock = realClock,
 ): void {
+	const isLive = () => isRowLive(details, live);
 	const state = context.state as RowTickState | undefined;
 	if (context.probe || !state || !context.invalidate) return;
 	state.isLive = isLive;
@@ -400,16 +402,6 @@ export function keepTicking(
 		state.invalidate?.(); // one last repaint, showing the final state
 	}, ROW_TICK_MS);
 	state.ticker.unref?.();
-}
-
-/** {@link keepTicking} for an `Agent` row: live while its record is running or queued. */
-export function keepRowTicking(
-	context: { state?: unknown; invalidate?: () => void; probe?: boolean },
-	details: AgentDetails,
-	live: AgentRowLive,
-	clock: Clock = realClock,
-): void {
-	keepTicking(context, () => isRowLive(details, live), clock);
 }
 
 /**

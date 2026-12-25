@@ -705,7 +705,6 @@ describe("reporting subagent usage back to the parent session", () => {
 			expect(typeof events[0].id).toBe("string");
 			// A top-level agent has no owner: the keys are absent, not `undefined`.
 			expect(events[0]).not.toHaveProperty("parentAgentId");
-			expect(events[0]).not.toHaveProperty("workflowId");
 		});
 
 		it("is emitted regardless of reportUsage", async () => {
@@ -729,7 +728,7 @@ describe("reporting subagent usage back to the parent session", () => {
 		});
 
 		it("carries the requested level when the agent did not get it", async () => {
-			// A workflow asking for `minimal` on a model whose lowest level is `low`
+			// A caller asking for `minimal` on a model whose lowest level is `low`
 			// runs at `low`; the ledger should be able to say so, not relabel it.
 			const { pi, tools } = boot({});
 			let spawned = false;
@@ -806,10 +805,12 @@ describe("reporting subagent usage back to the parent session", () => {
 					undefined,
 					ctx(),
 				);
-			await lifecycle.get("session_shutdown")?.({}, ctx());
+			// A second quit while the first still waits gets the same teardown.
+			await Promise.all([1, 2].map(() => lifecycle.get("session_shutdown")?.({}, ctx())));
 
 			const calls = pi.events.emit.mock.calls;
 			const names = calls.map((c: any[]) => c[0]);
+			expect(names.filter((name: string) => name === "subagents:disposed")).toHaveLength(1);
 			const usageIdx = calls.findIndex((c: any[]) => c[0] === "subagents:usage" && c[1]?.usage?.cost?.total === 0.001);
 			expect(fake.dispose).toHaveBeenCalledTimes(1);
 			expect(usageIdx).toBeGreaterThan(-1);
@@ -856,6 +857,8 @@ describe("reporting subagent usage back to the parent session", () => {
 					context,
 				);
 				await lifecycle.get("session_shutdown")?.({ type: "session_shutdown", reason }, context);
+				// A quit that reaches the same activation later must not abort what this one kept.
+				await lifecycle.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, context);
 				expect(childSignal?.aborted).toBe(false);
 				expect(dispose).not.toHaveBeenCalled();
 				expect(pi.events.emit.mock.calls.filter(([name]: [string]) => name === "subagents:disposed")).toHaveLength(0);

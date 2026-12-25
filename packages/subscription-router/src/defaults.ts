@@ -19,7 +19,7 @@ export const DEFAULTS = {
 	heatWeight: 1,
 	/** Half-life of dispatch heat (5 min). */
 	halfLifeMs: 5 * 60_000,
-	/** How long after a session's last response its prompt cache is taken to be warm, for every provider (5 min). */
+	/** How long after a session's last response its prompt cache is taken to be warm when its lifetime is unknown (5 min). */
 	warmSessionMs: 5 * 60_000,
 	/** How long past retrieval an expired reading still ranks as measured (15 min, three cache TTLs). */
 	staleGraceMs: 15 * 60_000,

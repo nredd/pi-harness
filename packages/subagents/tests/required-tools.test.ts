@@ -111,29 +111,9 @@ describe("validateStaticChildTools", () => {
 			validateStaticChildTools({
 				type: "worker",
 				agentConfig: makeConfig(),
-				requiredTools: ["SubagentWorkflow", "Workflow", "workflow"],
+				requiredTools: ["Workflow", "workflow"],
 			}),
-		).toBe('Refused to start agent "worker": missing required tools "SubagentWorkflow", "Workflow", "workflow".');
-	});
-
-	it("handles StructuredOutput with and without hasStructuredOutput, even when disallowed", () => {
-		expect(
-			validateStaticChildTools({
-				type: "worker",
-				agentConfig: makeConfig({ extensions: false, disallowedTools: ["StructuredOutput"] }),
-				requiredTools: ["StructuredOutput"],
-				hasStructuredOutput: true,
-			}),
-		).toBeUndefined();
-
-		expect(
-			validateStaticChildTools({
-				type: "worker",
-				agentConfig: makeConfig({ extensions: false }),
-				requiredTools: ["StructuredOutput"],
-				hasStructuredOutput: false,
-			}),
-		).toBe('Refused to start agent "worker": missing required tool "StructuredOutput".');
+		).toBe('Refused to start agent "worker": missing required tools "Workflow", "workflow".');
 	});
 
 	it("refuses tools listed in disallowedTools", () => {
@@ -332,7 +312,7 @@ describe("validateSessionRequiredTools and validateResumeTools", () => {
 
 	it("checks registered tools from getAllTools and refuses blocked workflow tools even if registered", () => {
 		const session = {
-			getAllTools: vi.fn(() => [{ name: "read" }, { name: "mcp_search" }, { name: "SubagentWorkflow" }] as any),
+			getAllTools: vi.fn(() => [{ name: "read" }, { name: "mcp_search" }, { name: "workflow" }] as any),
 			getActiveToolNames: vi.fn(() => ["read"]),
 		};
 		expect(
@@ -342,9 +322,18 @@ describe("validateSessionRequiredTools and validateResumeTools", () => {
 			validateSessionRequiredTools({
 				type: "worker",
 				session,
-				requiredTools: ["read", "bash", "SubagentWorkflow"],
+				requiredTools: ["read", "bash", "workflow"],
 			}),
-		).toBe('Refused to start agent "worker": missing required tools "bash", "SubagentWorkflow".');
+		).toBe('Refused to start agent "worker": missing required tools "bash", "workflow".');
+	});
+
+	it("treats the removed SubagentWorkflow like any unregistered name", () => {
+		const session = { getAllTools: vi.fn(() => [{ name: "read" }] as any), getActiveToolNames: vi.fn(() => []) };
+		for (const name of ["SubagentWorkflow", "no_such_tool"]) {
+			expect(validateSessionRequiredTools({ type: "worker", session, requiredTools: [name] })).toBe(
+				`Refused to start agent "worker": missing required tool "${name}". Extension tools must be registered by the end of session_start.`,
+			);
+		}
 	});
 
 	it("falls back to getActiveToolNames when getAllTools is absent, and handles neither", () => {

@@ -82,6 +82,39 @@ const _sonnetWeekly: UsageDecision = {
 };
 
 describe("Router.route", () => {
+	it.each([
+		["long", { short: 300, long: 3600 }, 40, TERRA],
+		["long", { short: 300, long: 3600 }, 61, SONNET_55],
+		["", { short: 300, long: 3600 }, 40, SONNET_55],
+		["", { short: 300, long: 3600 }, 4, TERRA],
+		["long", undefined, 40, SONNET_55],
+		["long", undefined, 4, TERRA],
+		// Opted out of long retention: the adapter writes the 5 minute tier.
+		["long", { short: 300, long: 3600 }, 40, SONNET_55, { supportsLongCacheRetention: false }],
+		["long", { short: 300, long: 3600 }, 4, TERRA, { supportsLongCacheRetention: false }],
+	])(
+		"keeps a session while its cache lives: retention '%s', lifetimes %o, %i min idle",
+		async (retention, promptCache, idle, chosen, compat?: object) => {
+			vi.stubEnv("PI_CACHE_RETENTION", retention);
+			try {
+				const { router, env } = harness();
+				const previous = { ...model(TERRA), ...(promptCache ? { promptCache } : {}), ...(compat ? { compat } : {}) };
+				env.resolve = (entry) => (entry.id === TERRA.id ? previous : model(entry));
+				const route = await router.route(
+					{ ...PROFILE, policy: { version: 1, kind: "diversity-balanced" } },
+					request({
+						previous: { model: previous, thinkingLevel: "high" },
+						messages: [fauxAssistantMessage([], { timestamp: Date.now() - idle * MINUTE })],
+					}),
+					env,
+				);
+				expect(route.model.id).toBe(chosen.id);
+			} finally {
+				vi.unstubAllEnvs();
+			}
+		},
+	);
+
 	it("does not repeat the denial diagnostic for an already blocked profile", async () => {
 		const { router, env, tracker } = harness();
 		tracker.deny(SONNET_55.provider);

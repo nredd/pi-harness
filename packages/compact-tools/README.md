@@ -27,12 +27,14 @@ Regrouping during a call keeps the pending rows and the count above them. To sep
 
 Custom-rendered tools whose quiet rows can join a painted activity block can answer `pi-harness:block-rows:v1:query` (`{ version: 1, register }`) by calling `register(toolName, joinable)` synchronously with a predicate that returns `true` only while the tool's row is quiet. Absent that registration (or an explicit `tools` override), native-default tools keep their native renderer on both live turns and history replay.
 
+In a run the head draws these rows, where Pi's `try` does not reach. A call leaves its run when its `renderCall`, its `renderResult`, or a component's `render` or `invalidate` throws, and Pi draws its row with its own fallback. It is missing from the frame in which it throws while drawing, and the calls before and after it stay grouped. On a row of its own, a component that throws in either gets the fallback too. `context.lastComponent` is the component the tool returned for that part before, or `undefined`. In a run its `invalidate` is called as on a row of its own.
+
 ## Defaults and `verbosity`
 
 Default configuration uses `language: "en"`, `verbosity: "medium"`, `default: { mode: "compact" }`, `grouping: { enabled: true, kinds: ["*"] }`, and `thinking: { mode: "compact", liveStatus: true }`:
 
-- `verbosity: "medium"` (default): `edit` uses `diff` (title plus up to two changed lines on a standalone row) and joins activity runs; `SubagentWorkflow` stays on its `native` renderer, and `Agent`, `plan_mode_question`, `plan_mode_complete`, `exit_plan_mode`, and `request_plan_review` stay `native` unless their owner extension registers them as quiet block-row members via `pi-harness:block-rows:v1:query`; all other stock and harness tools (including `codemode`, `get_subagent_result`, `steer_subagent`, and `stop_subagent`) resolve to `compact` and participate in inter-message activity grouping.
-- `verbosity: "low"`: `edit` also compresses to `compact` and joins inter-message activity cards; `SubagentWorkflow` stays `native`, and `Agent` and plan-mode tools stay `native` unless registered as block-row members. Errors still detach and surface standalone.
+- `verbosity: "medium"` (default): `edit` uses `diff` (title plus up to two changed lines on a standalone row) and joins activity runs; `Agent`, `plan_mode_question`, `plan_mode_complete`, `exit_plan_mode`, and `request_plan_review` stay `native` unless their owner extension registers them as quiet block-row members via `pi-harness:block-rows:v1:query`; all other stock and harness tools (including `codemode`, `get_subagent_result`, `steer_subagent`, and `stop_subagent`) resolve to `compact` and participate in inter-message activity grouping.
+- `verbosity: "low"`: `edit` also compresses to `compact` and joins inter-message activity cards; `Agent` and plan-mode tools stay `native` unless registered as block-row members. Errors still detach and surface standalone.
 - `verbosity: "high"`: all tools resolve to `native` unless explicitly overridden under `tools`, and thinking compaction and live status stay off.
 
 ## Thinking Summaries and Live Reasoning Status
@@ -65,7 +67,7 @@ Built-in one-line English summarizers cover stock tools (`read`, `write`, `edit`
 - Tool, message and entry renderers come from the drawn session. A tool's missing renderers are filled from the built-in of the same name, and the compact-tools layer is taken off, so without a grouping answer that session's compact-tools changes nothing
 - On `pi.events` the painter emits `pi-harness:transcript-rows:v1:query`; the first complete `TranscriptRows` answer groups its rows. compact-tools answers it with its grouped rows
 - The text of an expanded tool result is cut to 16,000 characters: what a renderer is handed, a body opened by clicking, and a result whose renderer draws nothing. The exceptions are listed below
-- A failure never reaches the caller. If a tool row throws while grouping is on, grouping is dropped, the rows are rebuilt as Pi's and one error line says so. Any other row that throws shows its literal text until that text changes
+- A failure never reaches the caller. If grouping throws, grouping is dropped, the rows are rebuilt as Pi's and one error line says so. A throw from a tool's own renderer or component leaves grouping on, and a row that throws while rendering shows its literal text until it renders again without throwing
 
 Known differences from the main transcript:
 

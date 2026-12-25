@@ -133,10 +133,7 @@ describe("evicted agents", () => {
 		}
 	});
 
-	it.each([
-		["nested", { parentAgentId: "someone-else" }],
-		["workflow", { workflowId: "run-1" }],
-	] as const)(
+	it.each([["nested", { parentAgentId: "someone-else" }]] as const)(
 		"keeps an evicted %s child unreachable from get_subagent_result and steer_subagent",
 		async (_kind, owner) => {
 			// Live, an owned child answers "Agent not found" to the top-level tools (and

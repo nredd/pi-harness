@@ -1,9 +1,19 @@
 /** What a simulated fleet's requests must satisfy, and the byte counts the budget pins. */
 import { realpathSync } from "node:fs";
-import { type Message, type ModelRequest, mark, NUDGE, type Run, TICKS, textOf } from "./orchestrator-sim.ts";
+import { convertToLlm } from "@earendil-works/pi-coding-agent";
+import {
+	type Message,
+	type ModelRequest,
+	mark,
+	NUDGE,
+	type Run,
+	SUMMARIES,
+	TICKS,
+	textOf,
+} from "./orchestrator-sim.ts";
 
 /** A way to waste context that needs no baseline to detect. See `violations`. */
-export type Rule = "prefix" | "once" | "growth" | "wakes" | "isolation";
+export type Rule = "prefix" | "once" | "growth" | "wakes" | "isolation" | "compaction";
 
 /** Drop cache breakpoints, which move to the newest message without changing the cached prefix. */
 const withoutBreakpoints = (value: unknown): string =>
@@ -44,8 +54,10 @@ function segments({ model, thinking, output_config, tool_choice, tools = [], sys
 	};
 }
 const flat = (body: ModelRequest): string[] => Object.values(segments(body)).flat();
+const sentBy = (run: Run, actor: string): ModelRequest[] =>
+	run.requests.filter((request) => request.actor === actor).map(({ body }) => body);
 const from = (run: Run, actor: string): ModelRequest[] => {
-	const requests = run.requests.filter((request) => request.actor === actor).map(({ body }) => body);
+	const requests = sentBy(run, actor);
 	if (requests.length === 0) throw new Error(`No requests from ${actor}`);
 	return requests;
 };
@@ -60,7 +72,33 @@ export const transcript = (run: Run): Record<string, string[][]> =>
 	Object.fromEntries(actorsOf(run).map((actor) => [actor, normalized(run, actor)]));
 
 const COMPLETION = "<task-notification>";
-const finalRequest = (run: Run, actor: string): ModelRequest => from(run, actor).at(-1) as ModelRequest;
+/** Content the harness plants to find it again. */
+const MARKER = /\[\[[A-Z]+(?:_\d+)?\]\]/g;
+
+/**
+ * Where the compaction Pi reported rewrote the root's history: `at` is the root's first request after it, `end`
+ * counts the summary and the unchanged kept messages that open it, and `history` is what it would have been.
+ */
+function rewrite(run: Run) {
+	const [compaction] = run.compactions;
+	if (!compaction) return undefined;
+	const root = from(run, "root");
+	const at = run.requests.slice(0, compaction.before).filter(({ actor }) => actor === "root").length;
+	const [last, first] = [root[at - 1], root[at]];
+	if (!last || !first) throw new Error(`Root request ${at} of ${root.length} can't be on both sides of the compaction`);
+	const [old, next] = [segments(last).messages, segments(first).messages];
+	const cut = old.findIndex((_, k) => k > 0 && old.slice(k).every((message, i) => message === next[i + 1]));
+	const end = cut < 0 ? 1 : 1 + old.length - cut;
+	const history = [...last.messages, ...(root.at(-1) as ModelRequest).messages.slice(end)];
+	return { ...compaction, at, last, first, end, history };
+}
+
+/** An actor's last request. The root's holds its whole history, including what a compaction summarized. */
+function finalRequest(run: Run, actor: string): ModelRequest {
+	const last = from(run, actor).at(-1) as ModelRequest;
+	const compacted = actor === "root" ? rewrite(run) : undefined;
+	return compacted ? { ...last, messages: compacted.history } : last;
+}
 
 /** Bytes the root's history gains in each idle turn, up to the next tick or the first completion, ignoring counters. */
 function idleTurns(run: Run): number[] {
@@ -79,6 +117,43 @@ const isCompletion = (m: Message): boolean => {
 	return notices > 0 && notices === [...textOf(m).matchAll(/\[\[REPORT_\d+\]\]/g)].length;
 };
 const isNudge = (m: Message): boolean => textOf(m).includes(NUDGE);
+const usersIn = (messages: Message[]): Message[] => messages.filter(({ role }) => role === "user");
+
+/** Every planted marker anywhere in these requests. */
+const markers = (bodies: ModelRequest[]): Set<string> =>
+	new Set(bodies.flatMap((body) => flat(body).join("\n").match(MARKER) ?? []));
+
+/** A compaction asks for at most one summary of each kind: the history's, and a cut turn's. */
+function summaryViolations(run: Run): string[] {
+	return Object.entries(SUMMARIES).flatMap(([kind, actor]) => {
+		const count = sentBy(run, actor).length;
+		return count > run.compactions.length
+			? [`${count} ${kind} summaries asked for ${run.compactions.length} compactions`]
+			: [];
+	});
+}
+
+/** What the one compaction must leave behind. See `violations`. */
+function compactionViolations(run: Run): string[] {
+	const found = summaryViolations(run);
+	const compacted = rewrite(run);
+	if (!compacted) return found;
+	const { summary, at, last, first, end } = compacted;
+	if (run.compactions.length > 1) found.push(`compacted ${run.compactions.length} times`);
+	// Pi's wrapping of the reported summary, so nothing can be added to that message.
+	const [opening] = convertToLlm([{ role: "compactionSummary", summary, tokensBefore: 0, timestamp: 0 }]);
+	if (textOf(first.messages[0] as Message) !== textOf(opening as Message))
+		found.push("the summary doesn't open the history");
+	if (end === 1) found.push("no kept message follows the summary unchanged");
+	const summarized = markers(Object.values(SUMMARIES).flatMap((actor) => sentBy(run, actor)));
+	const carried = markers([first]);
+	for (const marker of markers([last]))
+		if (!summarized.has(marker) && !carried.has(marker)) found.push(`neither summarized nor kept ${marker}`);
+	const later = markers(from(run, "root").slice(at));
+	for (const marker of summarized) if (later.has(marker)) found.push(`root sent summarized ${marker} again`);
+	return found;
+}
+
 /** Messages the harness or the user put in front of an actor, which is every user message except tool results. */
 const wakesOf = (run: Run, actor: string): Message[] =>
 	finalRequest(run, actor).messages.filter(
@@ -90,8 +165,8 @@ const wakesOf = (run: Run, actor: string): Message[] =>
  * Check the rules that need no baseline.
  *
  * - `prefix`: each request starts with the same actor's previous one and marks its tools, system prompt
- *   and newest user message for caching. This scenario has no compaction or other event that may rewrite
- *   history, so there are no exceptions.
+ *   and newest user message for caching. The one exception is a compaction Pi reports: the root's next request
+ *   may replace its messages.
  * - `once`: planted content and the skills list appear at most once per request, no other lone `<name>` line
  *   appears twice in the system prompt, and the root ends up with all of its planted content.
  * - `growth`: every idle turn adds the same number of bytes.
@@ -100,6 +175,9 @@ const wakesOf = (run: Run, actor: string): Message[] =>
  *   request after an actor's first brings a new user message or tool result.
  * - `isolation`: every worker sent the same requests apart from its number, and the same as in `smaller`,
  *   the same fleet with fewer siblings.
+ * - `compaction`: the history after it is the summary `compaction_end` reported, then kept messages unchanged.
+ *   Every planted marker was either summarized or is still there, nothing summarized is sent again, and no
+ *   summary is asked for without a reported compaction.
  */
 export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string[]>> {
 	const found: Partial<Record<Rule, string[]>> = {};
@@ -108,9 +186,12 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 	};
 	for (const actor of actorsOf(run)) {
 		const requests = from(run, actor);
-		const sent = requests.map(flat);
-		for (const [n, next] of sent.slice(1).entries()) {
-			const previous = sent[n] as string[];
+		const compacted = actor === "root" ? rewrite(run) : undefined;
+		// A compaction may replace the messages, once. Everything ahead of them stays.
+		const ahead = (body: ModelRequest) => [...flat({ ...body, messages: [] }), "messages"];
+		for (const [n, body] of requests.slice(1).entries()) {
+			const cut = compacted?.at === n + 1;
+			const [previous, next] = [requests[n] as ModelRequest, body].map(cut ? ahead : flat) as [string[], string[]];
 			const at = previous.findIndex((segment, i) => segment !== next[i]);
 			if (at >= 0)
 				add(
@@ -120,7 +201,8 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 		}
 		let seen = 0;
 		for (const [n, { tools, system, messages }] of requests.entries()) {
-			const received = messages.filter(({ role }) => role === "user");
+			const received = usersIn(messages);
+			if (compacted?.at === n) seen = usersIn(messages.slice(0, compacted.end)).length;
 			if (received.length <= seen) add("wakes", `${actor} request ${n} has nothing new in it`);
 			seen = received.length;
 			const parts = {
@@ -148,6 +230,7 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 			for (const [marker, count] of counts) if (count > 1) add("once", `${actor} request ${n} has ${marker} x${count}`);
 		}
 	}
+	for (const message of compactionViolations(run)) add("compaction", message);
 	const final = flat(finalRequest(run, "root")).join("\n");
 	const each = (count: number, ...names: string[]) =>
 		names.flatMap((name) => Array.from({ length: count }, (_, n) => mark(`${name}_${n}`)));

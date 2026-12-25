@@ -61,7 +61,7 @@ test("subagents S10 + S17: /agents menu -> Settings submenu toggles setting and 
 		expect(settingsScreen).toMatch(/Report usage to session|Show cost/);
 
 		// Navigate down to "Show cost" (a boolean toggle) and press Enter -> triggers notifyApplied + subagents.json write.
-		for (let i = 0; i < 12; i += 1) {
+		for (let i = 0; i < 30; i += 1) {
 			const cur = host.viewport().join("\n");
 			if (cur.split("\n").some((line) => line.includes("→") && line.includes("Show cost"))) break;
 			host.input("\x1b[B");

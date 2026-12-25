@@ -5,7 +5,6 @@
  */
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it } from "vitest";
-import { compileJsonSchema } from "../src/workflow/json-schema.ts";
 import { runAgent } from "./fixtures/run-selected-agent.ts";
 import { answer, ScenarioSession } from "./fixtures/scenario-session.ts";
 
@@ -55,24 +54,6 @@ function recordPrompts() {
 function expectOnlyTask(sent: string[]) {
 	expect(sent).toHaveLength(1);
 }
-
-it("a structured child with a dead runtime reports the interruption, not a masked schema failure", {
-	timeout: 30_000,
-}, async () => {
-	const { ctx, pi, model } = await deadRoute();
-	const compiled = compileJsonSchema({ type: "object", properties: { a: { type: "string" } }, required: ["a"] });
-	if (!compiled.ok) throw new Error(compiled.message);
-	const { sent, onSessionCreated } = recordPrompts();
-	const result = await runAgent(ctx, "general-purpose", "work", {
-		pi,
-		model,
-		structuredOutput: compiled.compiled,
-		onSessionCreated,
-	});
-	expectOnlyTask(sent);
-	expect(result.structuredRetried).toBeUndefined();
-	expect(result.failure).toContain("extension context became stale");
-});
 
 it("a capped child with a dead runtime does not force a final report", { timeout: 30_000 }, async () => {
 	const { ctx, pi, model } = await deadRoute();

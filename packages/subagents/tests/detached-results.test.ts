@@ -135,7 +135,7 @@ describe("running detached registry", () => {
 });
 
 describe("AgentManager.detach", () => {
-	it("keeps running background agents and aborts foreground, queued and workflow ones", () => {
+	it("keeps running background agents and aborts foreground and queued ones", () => {
 		const manager = new AgentManager(() => {});
 		const mk = (id: string, status: string, extra: object) => {
 			const abortController = { abort: vi.fn() };
@@ -145,13 +145,11 @@ describe("AgentManager.detach", () => {
 		const bg = mk("bg", "running", { isBackground: true });
 		const nested = mk("nested", "running", { isBackground: false, parentAgentId: "bg" });
 		const fg = mk("fg", "running", { isBackground: false });
-		const wf = mk("wf", "running", { isBackground: true, workflowId: "w1" });
 
 		expect(manager.detach()).toBe(2);
 		expect(bg.abort).not.toHaveBeenCalled();
 		expect(nested.abort).not.toHaveBeenCalled();
 		expect(fg.abort).toHaveBeenCalled();
-		expect(wf.abort).toHaveBeenCalled();
 		expect((manager as any).agents.get("fg").status).toBe("stopped");
 		expect((manager as any).agents.get("bg").status).toBe("running");
 	});
@@ -461,9 +459,7 @@ describe("session switch with a running background agent", () => {
 		expect((await run("steer_subagent", { agent_id: agent.id, message: "hi" })).content[0].text).toBe(
 			`Agent not found: "${agent.id}". It may have been cleaned up.`,
 		);
-		expect((await run("stop_subagent", { agent_id: agent.id })).content[0].text).toContain(
-			`No agent or workflow "${agent.id}"`,
-		);
+		expect((await run("stop_subagent", { agent_id: agent.id })).content[0].text).toContain(`No agent "${agent.id}"`);
 
 		agent.finish();
 		await flush();

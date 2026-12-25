@@ -10,7 +10,7 @@ export const MAX_ALERT_TYPE_LENGTH = 80;
 export const MAX_ALERT_DESCRIPTION_LENGTH = 240;
 const ALERT_FIELD_COUNT = 5;
 
-export type FailureKind = "error" | "aborted" | "failed" | "killed";
+export type FailureKind = "error" | "aborted";
 /** No AgentRecord, result, session, promise or usage references may cross this boundary. */
 export interface FleetAlert {
 	id: string;
@@ -32,13 +32,27 @@ export interface FleetJournalEntry {
 	customType?: string;
 	data?: unknown;
 }
-const KINDS: readonly FailureKind[] = ["error", "aborted", "failed", "killed"];
-const emptyOverflow = (): Record<FailureKind, number> => ({ error: 0, aborted: 0, failed: 0, killed: 0 });
+const KINDS: readonly FailureKind[] = ["error", "aborted"];
+const emptyOverflow = (): Record<FailureKind, number> => ({ error: 0, aborted: 0 });
+
+/**
+ * Sessions recorded before #1997 hold alerts for workflow runs, in states no row
+ * has any more. Drop just those, so the rest of the checkpoint still restores.
+ */
+function withoutWorkflowAlerts(data: FleetSnapshot): FleetSnapshot {
+	const retired = (alert: unknown) => ["failed", "killed"].includes((alert as { state?: string } | null)?.state ?? "");
+	const { transition, alerts, ...rest } = data;
+	return {
+		...rest,
+		...(Array.isArray(alerts) ? { alerts: alerts.filter((alert) => !retired(alert)) } : { alerts }),
+		...(transition === undefined || retired(transition?.alert) ? {} : { transition }),
+	};
+}
 
 /** Validate whole checkpoints; corrupt/unknown entries cannot partially replace valid state. */
 function snapshot(data: unknown): FleetSnapshot | undefined {
 	if (!data || typeof data !== "object") return undefined;
-	const value = data as FleetSnapshot;
+	const value = withoutWorkflowAlerts(data as FleetSnapshot);
 	if (value.version !== FLEET_STATE_VERSION || typeof value.collapsed !== "boolean") return undefined;
 	// Earlier disclosure-only entries are valid empty checkpoints.
 	if (value.alerts === undefined && value.overflow === undefined)
@@ -110,7 +124,7 @@ export function fleetAlert(value: unknown): FleetAlert | undefined {
 }
 
 /**
- * At most N detailed alerts plus four exact overflow counters in RAM. Each transition
+ * At most N detailed alerts plus two exact overflow counters in RAM. Each transition
  * checkpoints bounded state. For an overflow id, scan the active branch backwards for
  * its last transition (O(journal length) time, O(1) extra space). The host already owns
  * that journal; no extra id/ack set, file, or global registry is retained here.
@@ -136,7 +150,7 @@ export class FleetJournal {
 			const state = snapshot(entry.data);
 			if (!state) continue;
 			this.collapsed = state.collapsed;
-			this.overflow = { ...state.overflow };
+			this.overflow = { error: state.overflow.error, aborted: state.overflow.aborted };
 			for (const alert of state.alerts) this.details.set(alert.id, { ...alert });
 			break;
 		}

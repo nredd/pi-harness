@@ -10,7 +10,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
-import { deferred } from "@nredd/pi-test-lib/deferred";
 import { nextEvent, outcomes, text, toolCalls } from "@nredd/pi-test-lib/faux";
 import { afterEach, expect, it } from "vitest";
 import { NOTIFICATION_HOLD_MS } from "../src/completion-outbox.ts";
@@ -93,68 +92,4 @@ it("stop_subagent stops the child before its next tool call, and one notice says
 	expect(notice).not.toContain("STOPPED BY THE USER");
 	// Not a failure: a delivered stop counts as read, unlike error/aborted (#447).
 	expect(fixture.record(id).resultConsumed).toBe(true);
-});
-
-it("stop_subagent cancels a SubagentWorkflow run by its Task ID, with its agents", async () => {
-	fixture = new ScenarioSession({ agentModels: { "*": "kid/child" }, workflowsEnabled: true });
-	const child = fixture.physical("kid", "child", [answer("NEVER 454")]);
-	const stream = fixture.holdStream(child);
-	const h = await fixture.start();
-	h.setResponses([
-		toolCalls({
-			name: "SubagentWorkflow",
-			args: {
-				script:
-					'export const meta = { name: "wf454", description: "x" }; return await agent("work", { agentType: "general-purpose" });',
-			},
-		}),
-		answer("STARTED"),
-	]);
-	await h.session.prompt("workflow");
-	const runId = outcomes(h, "SubagentWorkflow")[0]?.text.match(/Task ID: (\S+)/)?.[1];
-	if (!runId) throw new Error(JSON.stringify(outcomes(h, "SubagentWorkflow")));
-	await stream.entered;
-	// A miss lists the live run by its id and name.
-	const missed = await callOnce(h, "stop_subagent", { agent_id: "nope" });
-	expect(missed.text).toBe(
-		`No agent or workflow "nope", so there is nothing to stop.\nRunning or queued:\n- ${runId} workflow "wf454" (running)`,
-	);
-
-	let notice = "";
-	const settled = nextEvent(h, (e) => {
-		if (e.type === "message_end" && e.message.role === "custom" && e.message.customType === "subagent-notification")
-			notice = text(e.message);
-		return notice !== "" && e.type === "agent_settled";
-	});
-	// The run settles in its worker thread; its notice is armed on the injected clock.
-	const armed = deferred();
-	const setTimeout = fixture.clock.setTimeout.bind(fixture.clock);
-	fixture.clock.setTimeout = (callback, ms) => {
-		if (ms === NOTIFICATION_HOLD_MS) armed.resolve();
-		return setTimeout(callback, ms);
-	};
-	const registry = Reflect.get(globalThis, Symbol.for("pi-subagents:manager")) as { hasRunning(): boolean };
-	expect(registry.hasRunning()).toBe(true);
-	const stopped = await callOnce(h, "stop_subagent", { agent_id: runId });
-	expect(stopped.text).toBe(`Workflow "wf454" (${runId}) stopped, with its agents. A completion notice follows.`);
-	// Checked while the child's stream is still held, so a settle cannot hide a survivor:
-	// every record, the workflow's child included, is already stopped.
-	expect(registry.hasRunning()).toBe(false);
-	// Aborted but not yet settled: a second stop says so instead of "not running (status: running)".
-	const again = await callOnce(h, "stop_subagent", { agent_id: runId });
-	expect(again.isError).toBe(false);
-	expect(again.text).toBe(`Workflow "wf454" (${runId}) is already stopping. A completion notice follows.`);
-	stream.release();
-	await armed.promise;
-	fixture.clock.advance(NOTIFICATION_HOLD_MS);
-	await settled;
-	expect(notice).toContain("<status>Stopped by the parent with stop_subagent</status>");
-	expect(notice).not.toContain("NEVER 454");
-
-	// Settled: a later stop finds nothing left to stop, and says what it was.
-	const late = await callOnce(h, "stop_subagent", { agent_id: runId });
-	expect(late.isError).toBe(true);
-	expect(late.text).toBe(
-		`"${runId}" is not running (status: killed), so there is nothing to stop.\nNothing is running or queued.`,
-	);
 });

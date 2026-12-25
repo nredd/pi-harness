@@ -34,6 +34,7 @@ These exercise real TERM-resistant descendant processes, leader exit with closed
 ## Standalone use
 
 Pi provides the host modules and typebox. The package declares its exact published `@nredd/pi-resource-sampler` dependency. The consumer check installs this tarball alone and loads its declared entry with stock Pi.
+The extension needs Pi >= 1.5.1, the first to export `getPromptCacheTtlMs`.
 
 Persisted goal state follows the active session branch; restored goals remain paused.
 
@@ -120,9 +121,8 @@ Compatible with stock Pi `1.10.0`. The `tasks` module registers a unified per-se
 
 ## Long-running compaction engine
 
-The `compaction` module adds three layers on top of stock Pi `1.10.0` compaction:
+The `compaction` module adds two layers on top of stock Pi `1.10.0` compaction. It never rewrites history between compactions, so between them it leaves the provider's prompt cache intact:
 
-- KV-cache-aligned stale tool-output micro-compaction (`context` hook): counts both `user` and `assistant` turns (so long autonomous single-prompt tool loops compact stale outputs) and advances a stepped checkpoint boundary only every 4 turns or 32 KiB of eligible bulky tool results (`> 2000` chars, older than the 8 most recent turns) when newly aged net savings reach `MIN_MICRO_SAVINGS_CHARS` (`4000` chars), keeping the compacted prefix byte-identical between checkpoints and resetting on `session_compact` / `session_tree`.
 - Zero-stall background and pre-TTL idle pre-compaction (`turn_end` / `agent_end` -> `session_before_compact`): starts asynchronous compaction when context usage reaches 75% of `contextWindow - reserveTokens` (or after `compaction.idlePrecompactMs`, default 25m, when `agent_end` usage is at least `compaction.idleThresholdPercent`, default 50%, cancelled on `agent_start`), guards against tiny folds via `compaction.minNetSavingsTokens` (default `4000`), resolves `compaction.model` (`provider/id` or `@<tier>`, including `pi-virtual` models via `modelRegistry.streamSimple`), preflights cached `router:rpc:admit` (fail-open 100ms), emits `router:outcome` with the reported usage for physical responses, serves exact or anchored cached results within `1.5 * keepRecentTokens`, and records `pi.appendUsage({ kind: "precompact_discarded", ... })` only when a cached pre-compaction is discarded unconsumed.
 - Deterministic Orchestration Spine: collects live state from `/goal`, `/orchestrator` watchdog, `pi-plan-mode:state-snapshot`, `pi-harness:steps:v1:query`, `pi-harness:tasks:v1:query`, and `fileOps`, prepending a bounded `<orchestration_state>` block to `CompactionResult.summary` and attaching structured metadata in `CompactionResult.details`.
 
@@ -262,7 +262,10 @@ remains visible outside an assignment, where calls return an error; it is not a 
   `Agent({schedule: ...})`, which launches fresh children. Minimum interval 30s; maximum 50 runs.
   `list` and `stop [id|all]` manage loops. Busy ticks are skipped, never queued. Plan mode and an
   active goal suspend ticks; settled errors pause loops, an abort (Escape) does not. Loops are not
-  persisted across restarts.
+  persisted across restarts. An interval above the lifetime of the session's prompt cache (pi-ai's
+  `getPromptCacheTtlMs`, 1 hour with `PI_CACHE_RETENTION=long` on Anthropic models, else 5 minutes
+  when unknown; a model with `compat.supportsLongCacheRetention: false` keeps its short lifetime) gets a
+  warning: every tick would pay a cold cache.
 
 ## Monitor
 
@@ -353,8 +356,8 @@ Attribution uses child names, `subagents:record`, Agent dispatch/result IDs and 
 across relocated/symlinked roots. The recorded type takes precedence over the child name, then
 the requested dispatch type. If a recorded path is absent, same-name copies must agree in
 session ID and JSONL content. Divergent backups or missing parent joins produce `unmatched-session`
-diagnostics and `complete: false`. Workflow grouping requires persisted native `subagents:workflow`
-progress with record IDs, so most history shows workflow `unknown`. Missing types stay `unknown`;
+diagnostics and `complete: false`. Workflow grouping needs the `subagents:workflow` progress
+that only sessions from before #1997 have, the rest shows workflow `unknown`. Missing types stay `unknown`;
 missing/deleted children add to `missingSessions`/`unmatchedSessions`, never invented usage.
 
 Review labels are INFERRED, not compliance evidence: `review-standards`, `review-spec`,

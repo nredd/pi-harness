@@ -179,7 +179,7 @@ test("the pre-fix order erased a caller's reporter in Vitest's parser", () => {
 });
 
 test("separate Bun signals retain an explicit report directory without changing the instrument", () => {
-	const directory = "--coverage.reportsDirectory=coverage/workflow-examples-bun";
+	const directory = "--coverage.reportsDirectory=coverage/second-bun";
 	main(["bun", directory], {});
 	assert.deepEqual(onlyCall().args, ["--bun", VITEST, "run", "--coverage", ...BUN_COVERAGE.slice(0, -1), directory]);
 });

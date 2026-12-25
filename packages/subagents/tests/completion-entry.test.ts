@@ -175,6 +175,15 @@ describe("completion presentation entry", () => {
 		await handlers.get("session_shutdown")?.();
 	});
 
+	it("ignores a malformed entry-renderer query", async () => {
+		const { busHandlers, handlers } = await boot(false, 1);
+		const register = vi.fn();
+		const query = busHandlers.get(ENTRY_RENDERERS_QUERY_EVENT)!;
+		for (const malformed of [null, register, { version: 2, register }, { version: 1 }]) query(malformed);
+		expect(register).not.toHaveBeenCalled();
+		await handlers.get("session_shutdown")?.();
+	});
+
 	it("keeps the visible message when grouping is unavailable", async () => {
 		const { pi, handlers } = await boot(false, 1);
 		expect(pi.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ display: true }), {
