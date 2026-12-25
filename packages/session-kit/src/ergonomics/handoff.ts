@@ -22,7 +22,7 @@ import {
 	collectOrchestrationSpine,
 	formatOrchestrationSpine,
 	type OrchestrationSpine,
-	withoutRereadLine,
+	withoutRenderedLines,
 } from "../compaction/spine.ts";
 import { notifyDiagnostic } from "../report.ts";
 import { emitRouterOutcome } from "../router-admit.ts";
@@ -60,7 +60,7 @@ export function formatProvenance(provenance: HandoffProvenance): string {
 function summarizeRecentMessages(messages: ReturnType<typeof buildSessionContext>["messages"]): string {
 	// A compaction summary becomes a user message, so its excerpt could carry the line to the new session.
 	const carried = messages.map((m) =>
-		m.role === "compactionSummary" ? { ...m, summary: withoutRereadLine(m.summary) } : m,
+		m.role === "compactionSummary" ? { ...m, summary: withoutRenderedLines(m.summary) } : m,
 	);
 	const llm = convertToLlm(carried).slice(-MAX_RECENT_MESSAGES);
 	const lines: string[] = [];

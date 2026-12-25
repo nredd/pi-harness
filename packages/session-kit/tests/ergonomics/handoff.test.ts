@@ -185,6 +185,7 @@ describe("/handoff", () => {
 				sessionId: "src-sess-42",
 				watchdog: { assignment: "a-1", status: "active", epoch: 0, skillPath: "/synthetic/SKILL.md" },
 			},
+			"/synthetic/old-session.jsonl",
 		);
 		host.ctx.sessionManager.getBranch = () => [
 			{ type: "compaction", id: "c1", parentId: null, timestamp: "2026-01-01T00:00:00.000Z", summary } as SessionEntry,
@@ -192,6 +193,8 @@ describe("/handoff", () => {
 		const { brief } = await draftHandoffBrief(host.pi, host.ctx, "");
 		expect(brief).toContain("compacted into the following summary");
 		expect(brief).not.toContain("You are the orchestrator");
+		// In the new session the variable names another file.
+		expect(brief).not.toContain("PI_SESSION_FILE");
 	});
 
 	it("drafts synthesized brief, lets user edit via Ctrl+G, confirms, and seeds fresh session with provenance", async () => {

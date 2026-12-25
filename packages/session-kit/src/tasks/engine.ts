@@ -117,6 +117,8 @@ export interface TaskEngineOptions {
 export interface CommandStartParams {
 	command: string;
 	cwd: string;
+	/** See `SpawnOptions.env`. */
+	env?: NodeJS.ProcessEnv;
 	timeoutSeconds?: number;
 	waitMsBeforeAsync?: number;
 	isDaemon?: boolean;
@@ -344,6 +346,7 @@ export class TaskEngine {
 		const argv = ["sh", "-c", params.command];
 		const proc = await this.spawnProcess(argv, {
 			cwd: params.cwd,
+			env: params.env,
 			pty: params.pty,
 			onSpawn: (started) => {
 				writePidfile(this.sessionDir, id, {

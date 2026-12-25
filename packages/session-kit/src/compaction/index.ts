@@ -17,7 +17,7 @@ import {
 	PrecompactManager,
 	type ResolvedCompactionSettings,
 } from "./precompact.ts";
-import { collectOrchestrationSpine, enrichCompactionResult, withoutRereadLine } from "./spine.ts";
+import { collectOrchestrationSpine, enrichCompactionResult, withoutRenderedLines } from "./spine.ts";
 
 /** Injectable options for the compaction extension module. */
 export interface CompactionModuleOptions {
@@ -41,7 +41,7 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 	// A summarizer is asked to preserve the previous summary, so it must not see a line that may no longer hold.
 	const runCompact: CompactRunner = ({ previousSummary, ...preparation }, ctx, signal, customInstructions) =>
 		run(
-			{ ...preparation, previousSummary: previousSummary && withoutRereadLine(previousSummary) },
+			{ ...preparation, previousSummary: previousSummary && withoutRenderedLines(previousSummary) },
 			ctx,
 			signal,
 			customInstructions,
@@ -84,14 +84,18 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 			);
 			if (ready) {
 				return {
-					compaction: enrichCompactionResult({ ...ready, tokensBefore: event.preparation.tokensBefore }, spine),
+					compaction: enrichCompactionResult(
+						{ ...ready, tokensBefore: event.preparation.tokensBefore },
+						spine,
+						ctx.sessionManager.getSessionFile(),
+					),
 				};
 			}
 		}
 		try {
 			const result = await runCompact(event.preparation, ctx, event.signal, event.customInstructions);
 			if (!result) return undefined;
-			return { compaction: enrichCompactionResult(result, spine) };
+			return { compaction: enrichCompactionResult(result, spine, ctx.sessionManager.getSessionFile()) };
 		} catch {
 			return undefined;
 		}

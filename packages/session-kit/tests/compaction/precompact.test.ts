@@ -71,6 +71,7 @@ function makeCtx(
 		}),
 		sessionManager: {
 			getSessionId: () => sessionId,
+			getSessionFile: () => undefined,
 			getBranch: () => entries,
 		},
 	} as unknown as ExtensionContext;

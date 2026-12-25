@@ -29,12 +29,16 @@ const SPINE_TAG_RE = /^<orchestration_state>[\s\S]*?<\/orchestration_state>\s*/;
 /** How the line that sends the orchestrator back to its skill opens. The kept tail may still hold the text. */
 const REREAD = "You are the orchestrator and a compaction may have summarized your instructions away";
 
+/** How the line that points at the session file opens. */
+const HISTORY = "The full history from before this summary, including complete tool output";
+const HISTORY_LINE = `${HISTORY}, is in the file named by $PI_SESSION_FILE. Search it for exact values that are missing here.`;
+
 /**
- * Drop that line, or a copy a summarizer made of it, from an earlier summary. It holds only for the
- * assignment it was rendered for, and only a new render may say it again.
+ * Drop those two lines, or a copy a summarizer made of one, from an earlier summary. They hold only for
+ * the session and assignment they were rendered for, and only a new render may say them again.
  */
-export function withoutRereadLine(summary: string): string {
-	return summary.replace(new RegExp(`.*${REREAD}.*\\n?`, "g"), "");
+export function withoutRenderedLines(summary: string): string {
+	return summary.replace(new RegExp(`.*(?:${REREAD}|${HISTORY}).*\\n?`, "g"), "");
 }
 
 /** Structured file operations summary included in the spine. */
@@ -250,13 +254,24 @@ export function formatOrchestrationSpine(
 	return `${open}${body}${close}`;
 }
 
-/** Prepend the `<orchestration_state>` block to `result.summary` and attach structured metadata in `details`. */
-export function enrichCompactionResult(result: CompactionResult, spine: OrchestrationSpine): CompactionResult {
+/**
+ * Prepend the `<orchestration_state>` block to `result.summary`, end it with the line that points at the
+ * session file, and attach structured metadata in `details`.
+ *
+ * `sessionFile` is the file of the session that gets the summary. Without one there is no such line.
+ */
+export function enrichCompactionResult(
+	result: CompactionResult,
+	spine: OrchestrationSpine,
+	sessionFile?: string,
+): CompactionResult {
 	const existingDetails =
 		typeof result.details === "object" && result.details !== null ? (result.details as Record<string, unknown>) : {};
 	const block = formatOrchestrationSpine(spine, MAX_SPINE_CHARS, true);
-	const baseSummary = result.summary.replace(SPINE_TAG_RE, "");
-	const summary = block ? `${block}\n\n${baseSummary}` : result.summary;
+	// A summarizer can copy either line out of what it read.
+	const written = withoutRenderedLines(result.summary).trimEnd();
+	const body = block ? `${block}\n\n${written.replace(SPINE_TAG_RE, "")}` : written;
+	const summary = sessionFile ? `${body}\n\n${HISTORY_LINE}` : body;
 	return {
 		...result,
 		summary,

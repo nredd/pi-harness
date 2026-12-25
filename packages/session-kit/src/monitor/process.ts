@@ -33,6 +33,8 @@ export interface MonitorProcess {
 
 export interface SpawnOptions {
 	cwd: string;
+	/** The whole environment of the process. Omitted, it inherits this one's. */
+	env?: NodeJS.ProcessEnv;
 	/** Open stdin as a writable pipe for interactive input (`manage_task` `send_input`). */
 	pty?: boolean;
 	/**
@@ -74,6 +76,7 @@ export function spawnMonitor(argv: readonly string[], opts: SpawnOptions): Promi
 	return new Promise((resolve, reject) => {
 		const child: ChildProcess = spawn(cmd, args, {
 			cwd: opts.cwd,
+			env: opts.env,
 			stdio: [opts.pty ? "pipe" : "ignore", "pipe", "pipe"],
 			detached: true,
 		});

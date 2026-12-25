@@ -45,6 +45,22 @@ function textResult(out: string, details?: unknown, isError = false) {
 	return { content: [{ type: "text" as const, text: out }], details, isError };
 }
 
+/**
+ * What Pi's `bash` tool, which this one replaces, puts into a command's environment about its session.
+ * Values this process inherited describe the session that started it, so they never pass through.
+ */
+function sessionEnv(ctx: ExtensionContext): NodeJS.ProcessEnv {
+	const { PI_SESSION_ID, PI_SESSION_FILE, PI_PROVIDER, PI_MODEL, PI_REASONING_LEVEL, ...env } = process.env;
+	const file = ctx.sessionManager.getSessionFile();
+	return {
+		...env,
+		PI_SESSION_ID: ctx.sessionManager.getSessionId(),
+		...(file ? { PI_SESSION_FILE: file } : {}),
+		...(ctx.model ? { PI_PROVIDER: ctx.model.provider, PI_MODEL: ctx.model.id } : {}),
+		...(ctx.thinkingLevel ? { PI_REASONING_LEVEL: ctx.thinkingLevel } : {}),
+	};
+}
+
 /** Register the unified task engine, extended `bash`, `manage_task`, `schedule`, and wakeup outbox. */
 export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): void {
 	registerChildIdentity(pi);
@@ -196,6 +212,7 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 					{
 						command: params.command,
 						cwd: ctx.cwd,
+						env: sessionEnv(ctx),
 						timeoutSeconds: params.timeout,
 						waitMsBeforeAsync: params.waitMsBeforeAsync,
 						isDaemon: params.isDaemon,
