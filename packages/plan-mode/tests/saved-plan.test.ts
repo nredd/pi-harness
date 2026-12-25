@@ -119,35 +119,35 @@ test("plan save exits Plan mode, restores runtime state, and keeps the plan out 
 
 	const contextHook = mock.handlers.get("context_with_system")?.[0];
 	assert.ok(contextHook);
-	const transformed = (await contextHook(
+	const history = [
 		{
-			messages: [
+			role: "assistant",
+			content: [
 				{
-					role: "assistant",
-					content: [
-						{
-							type: "toolCall",
-							id: "complete-1",
-							name: "plan_mode_complete",
-							arguments: { plan: PLAN },
-						},
-					],
+					type: "toolCall",
+					id: "complete-1",
+					name: "plan_mode_complete",
+					arguments: { plan: PLAN },
 				},
-				{
-					role: "toolResult",
-					toolCallId: "complete-1",
-					toolName: "plan_mode_complete",
-					content: [{ type: "text", text: PLAN }],
-					details: { version: 1, source: "plan_mode_complete", plan: PLAN },
-				},
-				{ role: "custom", customType: "proposed-plan", content: PLAN },
-				{ role: "user", content: "Unrelated work" },
 			],
 		},
-		context.ctx,
-	)) as { messages: unknown[] };
+		{
+			role: "toolResult",
+			toolCallId: "complete-1",
+			toolName: "plan_mode_complete",
+			content: [{ type: "text", text: PLAN }],
+			details: { version: 1, source: "plan_mode_complete", plan: PLAN },
+		},
+		{ role: "custom", customType: "proposed-plan", content: PLAN },
+		{ role: "user", content: "Unrelated work" },
+	];
+	const transformed = (await contextHook({ messages: history }, context.ctx)) as { messages: unknown[] };
 	assert.match(JSON.stringify(transformed.messages[0]), /CONTRACT v1: NORMAL/u);
-	assert.deepEqual(transformed.messages.slice(1), [{ role: "user", content: "Unrelated work" }]);
+	// Only the display copy that older versions saved is left out.
+	assert.deepEqual(
+		transformed.messages.slice(1),
+		history.filter((message) => !("customType" in message)),
+	);
 
 	const entriesBeforeRepeat = mock.entries.length;
 	await mock.commands.get("plan")?.handler("save", context.ctx);

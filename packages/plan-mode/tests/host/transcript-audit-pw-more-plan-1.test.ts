@@ -9,6 +9,10 @@ import planMode from "../../src/plan-mode.ts";
 
 const PLAN_STATE_ENTRY_TYPE = "plan-mode-state";
 
+/** The session's messages. What the extension only remembers is in other entries. */
+const messagesOf = (manager: SessionManager) =>
+	JSON.stringify(manager.getBranch().filter((entry) => entry.type === "message" || entry.type === "custom_message"));
+
 test("context_with_system reconciles missing Plan contract into request without persisting a custom_message", async ({
 	onTestFinished,
 }) => {
@@ -43,11 +47,9 @@ test("context_with_system reconciles missing Plan contract into request without 
 		expect(host.viewport().join("\n")).not.toContain("[PI PLAN MODE CONTRACT v1: PLAN]");
 		const path = manager.getSessionFile();
 		if (!path) throw new Error("session file missing");
-		const persisted = readFileSync(path, "utf8");
-		expect(persisted).not.toContain("plan-mode-transition");
-		expect(persisted).not.toContain("[PI PLAN MODE CONTRACT v1: PLAN]");
+		expect(messagesOf(manager)).not.toContain("plan-mode-transition");
 		await host.harness.session.reload();
-		expect(JSON.stringify(manager.getBranch())).not.toContain("plan-mode-transition");
+		expect(messagesOf(manager)).not.toContain("plan-mode-transition");
 	} finally {
 		await host.dispose();
 	}
@@ -85,13 +87,10 @@ test("decline-contract injects [PI PLAN MODE: PLAN DECLINED x1] into request onl
 		await host.submit("please revise step 1 before approving");
 		expect(outgoing).toContain("[PI PLAN MODE: PLAN DECLINED x1]");
 		expect(host.viewport().join("\n")).not.toContain("[PI PLAN MODE: PLAN DECLINED x1]");
-		const path = manager.getSessionFile();
-		if (!path) throw new Error("session file missing");
-		const persisted = readFileSync(path, "utf8");
-		expect(persisted).not.toContain("plan-mode-decline");
-		expect(persisted).not.toContain("[PI PLAN MODE: PLAN DECLINED x1]");
+		// Remembered beside the session, never as a message of it.
+		expect(messagesOf(manager)).not.toContain("plan-mode-decline");
 		await host.harness.session.reload();
-		expect(JSON.stringify(manager.getBranch())).not.toContain("plan-mode-decline");
+		expect(messagesOf(manager)).not.toContain("plan-mode-decline");
 	} finally {
 		await host.dispose();
 	}

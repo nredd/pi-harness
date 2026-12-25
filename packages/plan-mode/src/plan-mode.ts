@@ -38,7 +38,7 @@ import {
 	renderPlanModeCompletion,
 	renderPlanModeCompletionCall,
 } from "./completion-tool.ts";
-import { createDeclineContractMessage, DECLINE_GATE_ERROR } from "./decline-contract.ts";
+import { createDeclineContractMessage, DECLINE_GATE_ERROR, declineSaid } from "./decline-contract.ts";
 import { isStaleExtensionContextError } from "./extension-runtime.ts";
 import {
 	createFinalizationRequestCoordinator,
@@ -63,7 +63,11 @@ import {
 	latestAssistantStopReason,
 	latestAssistantText,
 	messageTextContent,
+	newSentContext,
 	parseProposedPlan,
+	replaySentContext,
+	SENT_CONTEXT_ENTRY_TYPE,
+	sentContext,
 } from "./message-transform.ts";
 import {
 	createModeContractMessage,
@@ -1134,8 +1138,12 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 
 	pi.on("context_with_system", async (event, ctx) => {
 		resolvePendingWorkflowToolPolicy(ctx);
-		const result = implementationRetention.transformContext(event.messages, state);
-		const guardedMessages = guardTrailingAutoTransition(result.messages);
+		// What earlier requests held goes back first, so nothing is added twice.
+		const sent = replaySentContext(
+			guardTrailingAutoTransition(event.messages),
+			sentContext(ctx.sessionManager.getBranch()),
+		);
+		const result = implementationRetention.transformContext(sent, state);
 		if (result.clearActiveImplementationId) clearActiveImplementation(ctx);
 		const expectedContract: PlanModeContract = state.enabled
 			? state.executionMode === "auto"
@@ -1144,12 +1152,15 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			: "normal";
 		const messages =
 			state.enabled || modeContractsRelevant
-				? reconcileModeContract(guardedMessages, expectedContract)
-				: guardedMessages;
+				? reconcileModeContract(result.messages, expectedContract)
+				: result.messages;
 		const withDecline =
-			state.enabled && state.reproposalReview === "required"
+			state.enabled && state.reproposalReview === "required" && !declineSaid(messages, state.declinedPlans)
 				? [...messages, createDeclineContractMessage(state.declinedPlans, Date.now())]
 				: messages;
+		const before = new Set<unknown>(sent);
+		for (const record of newSentContext(withDecline, (message) => !before.has(message)))
+			pi.appendEntry(SENT_CONTEXT_ENTRY_TYPE, record);
 		return { messages: withDecline as typeof event.messages };
 	});
 
@@ -2798,8 +2809,6 @@ export {
 	extractProposedPlan,
 	latestAssistantText,
 	parseProposedPlan,
-	stripProposedPlanBlocks,
-	stripProposedPlanBlocksFromMessage,
 } from "./message-transform.ts";
 export {
 	createModeContractMessage,

@@ -1,0 +1,206 @@
+/** What a request held stays in it: nothing that was sent is taken out or moved later (#2026). */
+import assert from "node:assert/strict";
+import { test } from "vitest";
+import { buildDeclineContract, DECLINE_CONTRACT_MESSAGE_TYPE, declineSaid } from "../src/decline-contract.ts";
+import { replaySentContext, SENT_CONTEXT_ENTRY_TYPE, sentContext } from "../src/message-transform.ts";
+import planMode from "../src/plan-mode.ts";
+import type { ImplementationPlanRetention } from "../src/settings.ts";
+import { createPlanContext, createPlanPi } from "./fixtures/support.ts";
+
+const PLAN = "# Retained plan\n\n1. Keep the complete handoff.";
+const CONTEXT_TYPE = "plan-mode-implementation-context";
+
+type Message = Record<string, unknown>;
+
+async function start(retention: ImplementationPlanRetention) {
+	const mock = createPlanPi({ activeTools: ["read", "edit"] });
+	planMode(mock.pi, {
+		readSettings: async () => ({
+			kind: "loaded" as const,
+			settings: { thinkingLevel: "inherit" as const, implementationPlanRetention: retention },
+		}),
+	});
+	// The session keeps what the extension appends, so a reload finds it on the branch again.
+	const branch = () => mock.entries.map((entry) => ({ type: "custom", ...entry }));
+	const context = createPlanContext({
+		sessionManager: { getBranch: branch, getEntries: branch, getSessionId: () => "session" },
+	});
+	await mock.handlers.get("session_start")?.[0]?.({}, context.ctx);
+	const plan = (args: string) => mock.commands.get("plan")?.handler(args, context.ctx);
+	const complete = async () => {
+		const tool = [...mock.tools.values()].find((candidate) => candidate.name === "plan_mode_complete");
+		assert.ok(tool);
+		await (tool.execute as (...args: unknown[]) => Promise<unknown>)(
+			"complete",
+			{ plan: PLAN },
+			undefined,
+			undefined,
+			context.ctx,
+		);
+	};
+	const request = async (messages: Message[]): Promise<Message[]> => {
+		const hook = mock.handlers.get("context_with_system")?.[0];
+		assert.ok(hook);
+		return ((await hook({ messages }, context.ctx)) as { messages: Message[] }).messages;
+	};
+	const settle = () => mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
+	const implement = async () => {
+		await plan("start");
+		await complete();
+		await plan("implement");
+		return { role: "user", content: mock.sentUserMessages.at(-1)?.content, timestamp: 10 };
+	};
+	return { mock, context, plan, complete, request, settle, implement };
+}
+
+/** A planning turn and what older hand-offs and proposals leave in a history. */
+const planning: Message[] = [
+	{ role: "user", content: "Plan it", timestamp: 1 },
+	{
+		role: "assistant",
+		content: [
+			{ type: "text", text: "<proposed_plan>\n# Older\n</proposed_plan>" },
+			{ type: "toolCall", id: "call", name: "plan_mode_complete", arguments: { plan: PLAN } },
+		],
+		timestamp: 2,
+	},
+	{
+		role: "toolResult",
+		toolCallId: "call",
+		toolName: "plan_mode_complete",
+		content: [{ type: "text", text: `**Proposed Plan**\n\n${PLAN}` }],
+		timestamp: 3,
+	},
+];
+
+/** Each request starts with the previous one. */
+const extends_ = (next: Message[], previous: Message[]) => assert.deepEqual(next.slice(0, previous.length), previous);
+const contexts = (messages: Message[]) => messages.filter((message) => message.customType === CONTEXT_TYPE);
+
+for (const retention of ["clear-on-start", "clear-after-first-run", "keep"] as const)
+	test(`${retention} keeps what was sent after the run, on /plan exit and in Plan mode again`, async () => {
+		const session = await start(retention);
+		const handoff = await session.implement();
+		let history = [...planning, handoff];
+		let previous = await session.request(history);
+		for (const message of history) assert.ok(previous.includes(message));
+		assert.equal(contexts(previous).length, 0);
+
+		const step = async (content: string, timestamp: number) => {
+			history = [...history, { role: "user", content, timestamp }];
+			const next = await session.request(history);
+			// A contract of the new mode is part of the session, so here only the order of what was sent counts.
+			extends_(
+				next.filter((message) => history.includes(message)),
+				previous.filter((message) => history.includes(message)),
+			);
+			for (const message of history) assert.ok(next.includes(message), JSON.stringify(message));
+			previous = next;
+		};
+		await session.settle();
+		await step("Follow up", 11);
+		await session.plan("exit");
+		await step("After exit", 12);
+		await session.plan("start");
+		await step("Plan again", 13);
+		assert.equal(contexts(previous).length, 0);
+	});
+
+test("the plan put back during the first run stays in its place, until the next compaction", async () => {
+	const session = await start("clear-after-first-run");
+	// The run has had the hand-off, and compacts in the middle of the work.
+	await session.request([await session.implement()]);
+	const summary = { role: "compactionSummary", summary: "lossy", timestamp: 20 };
+	const kept = { role: "assistant", content: "Working.", timestamp: 21 };
+	const first = await session.request([summary, kept]);
+	assert.equal(contexts(first).length, 1);
+	await session.settle();
+
+	const follow = { role: "user", content: "Follow up", timestamp: 22 };
+	const second = await session.request([summary, kept, follow]);
+	extends_(second, first);
+	assert.equal(second.at(-1), follow);
+	// Recorded once, however often it's sent again.
+	const recorded = () => session.mock.entries.filter((entry) => entry.customType === SENT_CONTEXT_ENTRY_TYPE);
+	const count = recorded().length;
+	await session.request([summary, kept, follow]);
+	assert.equal(recorded().length, count);
+
+	// A later compaction rewrites the history anyway, and the guarantee is over.
+	const later = await session.request([{ ...summary, timestamp: 30 }, follow]);
+	assert.equal(contexts(later).length, 0);
+});
+
+test("keep puts the plan back after each compaction until /plan exit, and takes nothing back", async () => {
+	const session = await start("keep");
+	await session.implement();
+	const summary = { role: "compactionSummary", summary: "lossy", timestamp: 20 };
+	const first = await session.request([summary]);
+	await session.settle();
+	const again = await session.request([{ ...summary, timestamp: 30 }]);
+	assert.equal(contexts(again).length, 1);
+	await session.plan("exit");
+	assert.deepEqual(contexts(await session.request([{ ...summary, timestamp: 30 }])), contexts(again));
+	assert.equal(contexts(await session.request([{ ...summary, timestamp: 40 }])).length, 0);
+	assert.equal(contexts(first).length, 1);
+});
+
+test("the contract put back after a compaction stays when Plan mode starts again", async () => {
+	const session = await start("clear-on-start");
+	await session.implement();
+	const summary = { role: "compactionSummary", summary: "lossy", timestamp: 20 };
+	const first = await session.request([summary]);
+	await session.plan("start");
+	const contract = { ...(session.mock.sentMessages.at(-1) as object), role: "custom", timestamp: 21 } as Message;
+	extends_(await session.request([summary, contract]), first);
+});
+
+test("a decline contract stays where it was first sent", async () => {
+	const session = await start("clear-after-first-run");
+	await session.plan("start");
+	await session.complete();
+	await session.settle();
+	await session.mock.handlers.get("input")?.[0]?.({ text: "why?", source: "interactive" }, session.context.ctx);
+	const declined = (messages: Message[]) =>
+		messages.filter((message) => message.customType === DECLINE_CONTRACT_MESSAGE_TYPE);
+	const history = [...planning, { role: "user", content: "why?", timestamp: 4 }];
+	const first = await session.request(history);
+	assert.equal(declined(first).length, 1);
+	const second = await session.request([...history, { role: "assistant", content: "Because.", timestamp: 5 }]);
+	extends_(second, first);
+	assert.equal(declined(second).length, 1);
+	// Also once the gate is lifted.
+	await session.plan("finalize");
+	const third = await session.request([...history, { role: "assistant", content: "Because.", timestamp: 5 }]);
+	extends_(third, first);
+});
+
+test("messages that only older versions saved are left out of every request", async () => {
+	const session = await start("keep");
+	const legacy = ["plan-mode-context", "proposed-plan"].map((customType) => ({
+		role: "custom",
+		customType,
+		content: "# Old",
+		timestamp: 1,
+	}));
+	const user = { role: "user", content: "Go on", timestamp: 2 };
+	for (const enter of [false, true]) {
+		if (enter) await session.plan("start");
+		const messages = await session.request([...legacy, user]);
+		assert.equal(JSON.stringify(messages).includes("# Old"), false);
+	}
+});
+
+test("a remembered message without its place is left out", () => {
+	const entry = { type: "custom", customType: SENT_CONTEXT_ENTRY_TYPE };
+	const record = { summary: "", after: "a message that another extension removed", message: { role: "custom" } };
+	const sent = sentContext([entry, { ...entry, data: record }, { type: "message" }]);
+	assert.deepEqual(sent, [record]);
+	const messages = [{ role: "user", content: "Go on" }];
+	assert.deepEqual(replaySentContext(messages, sent), messages);
+});
+
+test("a decline is found in a history without a mode contract", () => {
+	assert.equal(declineSaid([{ role: "custom", content: buildDeclineContract(1) }], 1), true);
+	assert.equal(declineSaid([{ role: "custom", content: buildDeclineContract(1) }], 2), false);
+});

@@ -208,6 +208,35 @@ describe.concurrent("nested agents", () => {
 	});
 });
 
+describe.concurrent("a plan made, approved, implemented and followed up in Plan mode", () => {
+	test("wastes nothing and keeps the plan", async () => {
+		expect(violations(await simulate(preset, { planned: true }))).toEqual({});
+	}, 120_000);
+
+	test.each(["keep", "clear-on-start"])(
+		"does so with the plan's retention set to %s",
+		async (retention) => {
+			const seed = (agentDir: string) => {
+				const path = join(agentDir, "pi-plan-mode.json");
+				const settings = JSON.parse(readFileSync(path, "utf8"));
+				writeFileSync(path, JSON.stringify({ ...settings, implementationPlanRetention: retention }));
+			};
+			expect(violations(await simulate(preset, { planned: true, seed }))).toEqual({});
+		},
+		120_000,
+	);
+
+	// What `clear-after-first-run` did: the hand-off left the history once the run that had it settled.
+	test("prefix fails when the hand-off goes after the first run", async () => {
+		const seed = extension(`pi.on("context", ({ messages }: any) =>
+			JSON.stringify(messages).includes("[[FOLLOW]]")
+				? { messages: messages.filter((m: any) => !JSON.stringify(m.content).includes("Implement this proposed plan")) }
+				: undefined);`);
+		const found = violations(await simulate(preset, { planned: true, seed }));
+		expect(found.prefix).toContainEqual(expect.stringContaining("changed segment"));
+	}, 120_000);
+});
+
 describe.concurrent("seeded faults", () => {
 	test.concurrent.each<[Rule, string, string, string?]>([
 		[

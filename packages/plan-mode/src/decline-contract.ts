@@ -1,7 +1,9 @@
+import { latestModeContract } from "./mode-contract.ts";
 /**
  * Model-facing contract while explicit proposal-review permission is required.
  *
- * Injected per request (never persisted) from the same review state as the tool guard.
+ * Added to a request from the same review state as the tool guard, and kept where it first went. It is no session
+ * message; see `replaySentContext`.
  * Decline history remains separate: confirmation can also be requested before the first proposal.
  */
 export const DECLINE_CONTRACT_MESSAGE_TYPE = "plan-mode-decline";
@@ -45,4 +47,11 @@ export function createDeclineContractMessage(declinedPlans: number, timestamp = 
 		details: { declinedPlans, reproposalReview: "required" },
 		timestamp,
 	};
+}
+
+/** Whether the history still shows this decline since the latest mode contract. */
+export function declineSaid(messages: readonly unknown[], declinedPlans: number) {
+	const content = buildDeclineContract(declinedPlans);
+	const since = latestModeContract(messages)?.index ?? -1;
+	return messages.slice(since + 1).some((message) => (message as { content?: unknown }).content === content);
 }

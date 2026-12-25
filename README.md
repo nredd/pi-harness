@@ -201,7 +201,7 @@ Keep scripted model replies, request assertions and retry scenarios with the pac
 | Rule | What it means |
 | --- | --- |
 | `prefix` | A request changed something the same agent already sent, switched its model, thinking, effort or tool choice, dropped a cache breakpoint on Anthropic or changed its lifetime, so the provider cache can't reuse it. Or a one hour breakpoint follows a five minute one, which Anthropic refuses. The output cap isn't compared, it changes no prefix |
-| `once` | Task content or a system prompt section was sent twice in one request, or the root lost task content |
+| `once` | Task content or a system prompt section was sent twice in one request, or the root lost task content, e.g. a plan it had approved. That plan is allowed three times: in the call that submitted it, its result and the hand-off |
 | `growth` | Idle turns don't all add the same number of bytes. Not checked where the run plants a path rule, which one turn reads first |
 | `wakes` | The root got a message that isn't a prompt, a worker's report or the one watchdog nudge each of those may cause, a worker got more than its brief and the one report of an agent it started, or a request had nothing new in it. Or one of those holds more than it should: a prompt is what was typed, after the skill's file for `/orchestrator`, a brief what the `Agent` call says, and a notice and a nudge have their known text |
 | `isolation` | A worker's requests depend on how many siblings it has, or differ from a sibling's for the same work. Or an agent isn't told exactly its own name and its directory, a nested one is sent its caller's brief or file, or nesting changes the root's requests or a worker's first |
@@ -220,7 +220,9 @@ One run gives the root a `/goal` on a model that's told it can't change tools mi
 
 It can't tell whether a summary is any good, what a provider really caches, or how the Codex WebSocket transport behaves, which takes a live run.
 
-The clean run stays idle slightly longer than the watchdog's wake timer. A second scenario covers the slower wake: the root is in Plan mode while the workers report, so the timer finds it blocked, and only the watchdog's re-check 30 seconds later may nudge it, once. What Plan mode says when it's entered and left is the one other message the root may get, once each, in its exact words.
+The clean run stays idle slightly longer than the watchdog's wake timer. A second scenario covers the slower wake: the root is in Plan mode while the workers report, so the timer finds it blocked, and only the watchdog's re-check 30 seconds later may nudge it, once. What Plan mode says when it's entered, left and declined is the one other message the root may get, once each, in its exact words.
+
+Another takes the root through Plan mode: it plans, the plan isn't approved, `/plan finalize` asks again, the second plan is implemented and followed up, and Plan mode is entered and left once more. It runs with each `implementationPlanRetention`.
 
 `context-budget.json` pins the fixed costs in bytes, on Node and Bun with the pinned Pi. It must match exactly, so a saving is recorded too. Edit it by hand and explain an increase in the PR.
 

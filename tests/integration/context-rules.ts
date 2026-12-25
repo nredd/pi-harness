@@ -2,11 +2,17 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { convertToLlm, stripFrontmatter } from "@earendil-works/pi-coding-agent";
+import { createDeclineContractMessage } from "../../packages/plan-mode/src/decline-contract.ts";
+import { FINALIZE_PLAN_PROMPT } from "../../packages/plan-mode/src/finalization-request.ts";
+import {
+	formatHistoryImplementationPrompt,
+	formatImplementationHandoff,
+} from "../../packages/plan-mode/src/fresh-implementation.ts";
 import { modeContractContent } from "../../packages/plan-mode/src/mode-contract.ts";
 import { kickoffPrompt, newGoal } from "../../packages/session-kit/src/goal/state.ts";
 import { RECONCILIATIONS } from "../../packages/session-kit/src/watchdog/state.ts";
 import { type Message, type ModelRequest, sent, WIRES } from "./context-wires.ts";
-import { mark, NUDGE, type Run, SCOPE_ARGS, STANDING, SUMMARIES, TICKS, textOf } from "./orchestrator-sim.ts";
+import { mark, NUDGE, planText, type Run, SCOPE_ARGS, STANDING, SUMMARIES, TICKS, textOf } from "./orchestrator-sim.ts";
 
 /** A way to waste context that needs no baseline to detect. See `violations`. */
 export type Rule = "prefix" | "once" | "growth" | "wakes" | "isolation" | "compaction" | "trigger";
@@ -140,7 +146,17 @@ function idleTurns(run: Run): number[] {
 	return edges.slice(1).map((end, n) => history.slice(edges[n], end).reduce((sum, m) => sum + Buffer.byteLength(m), 0));
 }
 
-const isPrompt = (m: Message): boolean => /\[\[(?:SCOPE|TICK_\d+|GOAL)\]\]/.test(textOf(m));
+/** What the root is asked in Plan mode and after it, and the prompts Plan mode sends for the user. */
+const PLANNING = ["PLAN", "REVISE", "FOLLOW", "AGAIN", "AFTER"];
+const SENT_FOR_USER = [
+	FINALIZE_PLAN_PROMPT,
+	formatImplementationHandoff(planText(2)),
+	formatHistoryImplementationPrompt(),
+];
+const isPrompt = (m: Message): boolean =>
+	/\[\[(?:SCOPE|TICK_\d+|GOAL)\]\]/.test(textOf(m)) ||
+	PLANNING.some((name) => textOf(m) === mark(name)) ||
+	SENT_FOR_USER.includes(textOf(m));
 /** A completion message carries one report for each notice in it. */
 const isCompletion = (m: Message): boolean => {
 	const notices = textOf(m).split(COMPLETION).length - 1;
@@ -153,6 +169,7 @@ const isNudge = (m: Message): boolean => textOf(m).includes(NUDGE);
  */
 function asTyped(text: string): boolean {
 	if (/^\[\[TICK_\d+\]\]$/.test(text)) return true;
+	if (PLANNING.some((name) => text === mark(name)) || SENT_FOR_USER.includes(text)) return true;
 	// `/goal` puts its own words around the objective.
 	if (text === kickoffPrompt(newGoal(mark("GOAL")), false)) return true;
 	const skill = /^<skill name="orchestrator" location="([^"]+\/orchestrator\/SKILL\.md)">\n/.exec(text)?.[1];
@@ -252,7 +269,9 @@ function altered(run: Run): string[] {
 }
 /** What Plan mode tells the model when it's entered or left, exactly. */
 const contractOf = (m: Message): string | undefined =>
-	(["plan", "plan-auto", "normal"] as const).find((mode) => textOf(m) === modeContractContent(mode));
+	textOf(m) === createDeclineContractMessage(1).content
+		? "declined"
+		: (["plan", "plan-auto", "normal"] as const).find((mode) => textOf(m) === modeContractContent(mode));
 const usersIn = (messages: Message[]): Message[] => messages.filter(({ role }) => role === "user");
 
 /** Every planted marker anywhere in these requests. */
@@ -463,9 +482,11 @@ export function violations(run: Run, other?: Run): Partial<Record<Rule, string[]
 				...sections.matchAll(/^<(?!available_skills>)[a-z][a-z0-9_-]*>$/gm),
 			])
 				counts.set(marker, (counts.get(marker) ?? 0) + 1);
+			// An approved plan is in the call that submitted it, that call's result and the hand-off.
+			const allowed = (marker: string) =>
+				marker.startsWith("[[PROPOSAL_") ? 3 : actor.startsWith("nested-") && INHERITED.includes(marker) ? 2 : 1;
 			for (const [marker, count] of counts)
-				if (count > (actor.startsWith("nested-") && INHERITED.includes(marker) ? 2 : 1))
-					add("once", `${actor} request ${n} has ${marker} x${count}`);
+				if (count > allowed(marker)) add("once", `${actor} request ${n} has ${marker} x${count}`);
 		}
 	}
 	// A report that reached its caller twice is caught above, one that never did here.
@@ -486,6 +507,8 @@ export function violations(run: Run, other?: Run): Partial<Record<Rule, string[]
 		...["SCOPE", "RULES", "MEMORY"].map(mark),
 		...each(TICKS, "TICK", "NOTE"),
 		...each(run.workers, "BRIEF", "REPORT"),
+		// What was planned stays.
+		...(run.planned ? [...PLANNING, "SURVEY", "PROPOSAL_1", "PROPOSAL_2", "BUILT"].map(mark) : []),
 	])
 		if (!final.includes(marker)) add("once", `root lost ${marker}`);
 	const turns = idleTurns(run);
@@ -503,7 +526,11 @@ export function violations(run: Run, other?: Run): Partial<Record<Rule, string[]
 			}),
 	];
 	for (const wake of unexplained) add("wakes", `unexplained: ${textOf(wake).slice(0, 200)}`);
-	const announced = run.blocked ? ["plan", "normal"] : [];
+	const announced = run.planned
+		? ["plan", "declined", "normal", "plan", "normal"]
+		: run.blocked
+			? ["plan", "normal"]
+			: [];
 	for (const [n, { messages }] of sentBy(run, "root").entries()) {
 		const said = usersIn(messages).flatMap((m) => contractOf(m) ?? []);
 		if (said.some((mode, i) => mode !== announced[i]))

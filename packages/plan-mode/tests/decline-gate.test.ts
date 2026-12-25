@@ -95,7 +95,8 @@ async function fixture(readyChoice: "tui.select.cancel" | "stay" | "\u0003" = "s
 			await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
 		},
 		input: async (text, source = "interactive") => mock.handlers.get("input")?.[0]?.({ text, source }, context.ctx),
-		state: () => mock.entries.at(-1)?.data as Record<string, unknown>,
+		state: () =>
+			mock.entries.filter((entry) => entry.customType === "plan-mode-state").at(-1)?.data as Record<string, unknown>,
 		async contract() {
 			const result = (await mock.handlers.get("context_with_system")?.[0]?.({ messages: [] }, context.ctx)) as {
 				messages: Array<{ customType?: string; content?: string }>;

@@ -69,7 +69,8 @@ for (const snapshotEnabled of [false, true]) {
 			assert.deepEqual(await leading, { action: "handled" });
 			mock.pi.appendEntry = appendEntry;
 			assert.match(context.notifications.at(-1)?.message ?? "", /one-shot state could not be consumed/u);
-			const before = mock.entries.length;
+			const states = () => mock.entries.filter((entry) => entry.customType === "plan-mode-state").length;
+			const before = states();
 			await transform({ messages: [] }, context.ctx);
 			await transform({ messages: [] }, context.ctx);
 			const admission = await call({ toolName: "find", input: {} }, context.ctx);
@@ -79,7 +80,7 @@ for (const snapshotEnabled of [false, true]) {
 			} else {
 				assert.equal(admission, undefined, "disabled rollback must leave normal tool admission intact");
 			}
-			assert.equal(mock.entries.length, before, "rejected pending policy must not persist a new freeze");
+			assert.equal(states(), before, "rejected pending policy must not persist a new freeze");
 		} finally {
 			releaseModel();
 			await Promise.allSettled([leading]);

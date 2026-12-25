@@ -1,14 +1,7 @@
 import {
-	findHistoryImplementationArtifact,
 	injectActiveImplementationContext,
-	isEmptyAssistantMessage,
 	messageContainsExactPlanModeImplementationHandoff,
-	messageContainsInactivePlanModeArtifact,
-	messageContainsLegacyPlanModeContextArtifact,
-	messageContainsPlanModeImplementationContextArtifact,
-	messageContainsPlanModeImplementationHandoff,
-	stripPlanModeCompletionCallsFromMessage,
-	stripProposedPlanBlocksFromMessage,
+	messageContainsLegacyPlanModeArtifact,
 } from "./message-transform.ts";
 import type { ImplementationPlanRetention } from "./settings.ts";
 import type { ActiveImplementationPlan, PlanModeState } from "./state.ts";
@@ -51,55 +44,17 @@ export function createImplementationRetentionCoordinator(): ImplementationRetent
 				activeImplementation && activeImplementation.retention !== "keep" ? activeImplementation.id : undefined;
 		},
 		transformContext(messages, state) {
-			const messagesWithoutLegacyContext = messages.filter(
-				(message) => !messageContainsLegacyPlanModeContextArtifact(message),
-			);
-			if (state.enabled) {
-				return {
-					messages: messagesWithoutLegacyContext.filter(
-						(message) =>
-							!messageContainsPlanModeImplementationContextArtifact(message) &&
-							!messageContainsPlanModeImplementationHandoff(message),
-					),
-				};
-			}
+			// Nothing else is left out: what a request held stays, also once a plan is cleared or superseded.
+			const history = messages.filter((message) => !messageContainsLegacyPlanModeArtifact(message));
+			const activeImplementation = state.enabled ? undefined : state.activeImplementation;
+			if (!activeImplementation) return { messages: history };
 
-			const activeImplementation = state.activeImplementation;
-			const inactiveMessages = activeImplementation
-				? messagesWithoutLegacyContext
-				: messagesWithoutLegacyContext.filter(
-						(message) =>
-							!messageContainsPlanModeImplementationContextArtifact(message) &&
-							!messageContainsPlanModeImplementationHandoff(message),
-					);
-			const historyArtifact = activeImplementation ? undefined : findHistoryImplementationArtifact(inactiveMessages);
-			const historyArtifactMessage = historyArtifact ? inactiveMessages[historyArtifact.messageIndex] : undefined;
-			const historyToolCallMessage =
-				historyArtifact?.toolCallMessageIndex !== undefined
-					? inactiveMessages[historyArtifact.toolCallMessageIndex]
-					: undefined;
-			const filteredMessages = inactiveMessages
-				.filter((message) => message === historyArtifactMessage || !messageContainsInactivePlanModeArtifact(message))
-				.map((message) =>
-					message === historyArtifactMessage && historyArtifact?.kind === "legacy"
-						? message
-						: stripProposedPlanBlocksFromMessage(message),
-				)
-				.map((message) =>
-					stripPlanModeCompletionCallsFromMessage(
-						message,
-						message === historyToolCallMessage ? historyArtifact?.toolCallId : undefined,
-					),
-				)
-				.filter((message) => !isEmptyAssistantMessage(message));
-			if (!activeImplementation) return { messages: filteredMessages };
-
-			const contextualMessages = injectActiveImplementationContext(filteredMessages, activeImplementation);
+			const contextualMessages = injectActiveImplementationContext(history, activeImplementation);
 			// A busy /plan implement queues its handoff behind an older run. Do not arm cleanup
 			// until that exact handoff reaches context; a restored session has no older run to drain.
 			const deliveredCurrentHandoff =
 				restoredImplementationAwaitingContext === activeImplementation.id ||
-				filteredMessages.some((message) =>
+				history.some((message) =>
 					messageContainsExactPlanModeImplementationHandoff(message, activeImplementation.plan),
 				);
 			if (!deliveredCurrentHandoff) return { messages: contextualMessages };
