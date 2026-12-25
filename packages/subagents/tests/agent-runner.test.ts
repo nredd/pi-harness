@@ -3994,6 +3994,40 @@ describe("child execution boundary", () => {
 		return (toolName: string) => handler?.({ toolName, input: {} }, { cwd: "/tmp" });
 	}
 
+	it.each([
+		["unset", undefined, { action: "stop" }],
+		["set by the user", "idle", undefined],
+	])("vetoes a finished child's cache refresh only with the mode %s", async (_case, mode, finished) => {
+		vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: false }));
+		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: false }));
+		settingsManagerCreate.mockReturnValueOnce({
+			...settingsManagerCreate(),
+			getGlobalSettings: () => ({ cacheWarming: mode }),
+		});
+		const decide = () => {
+			const handlers = new Map<string, () => unknown>();
+			const factories = lastLoaderOpts().extensionFactories as Array<{
+				name: string;
+				factory: (api: unknown) => void;
+			}>;
+			factories
+				.find((f) => f.name === "pi-subagents-scope")
+				?.factory({ on: (event: string, fn: () => unknown) => handlers.set(event, fn) });
+			return handlers.get("cache_warming_decision")?.();
+		};
+		const { session } = createSession("OK");
+		const prompt = session.prompt.getMockImplementation();
+		let running: unknown = "not asked";
+		session.prompt.mockImplementation(async (...args: unknown[]) => {
+			running = decide();
+			return prompt?.(...(args as []));
+		});
+		createAgentSession.mockResolvedValue({ session });
+		await runAgent(ctx, "Explore", "go", { pi });
+		expect(running).toBeUndefined();
+		expect(decide()).toEqual(finished);
+	});
+
 	it("admits owned built-ins and SDK tools by identity under the static allowlist", async () => {
 		vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: false }));
 		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: false }));
