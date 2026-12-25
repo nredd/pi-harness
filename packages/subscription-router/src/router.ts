@@ -160,10 +160,7 @@ export interface ResponseClocks {
 }
 
 /** The model that last answered a session, and its response clocks if the caller knows them. */
-export interface PreviousResponse extends ModelRef, ResponseClocks {
-	/** Lifetime of the prompt cache that response wrote (`getPromptCacheTtlMs`). */
-	cacheTtlMs?: number;
-}
+export interface PreviousResponse extends ModelRef, ResponseClocks {}
 
 /** The request a `Decision` answers. No `previous` is a fresh dispatch. */
 export interface DecisionRequest {
@@ -323,6 +320,13 @@ export function canWait(exhaustion: Exhaustion | undefined, resetAt: number | un
 function rejection(filters: readonly SafetyFilter[]): Extract<FilterResult, { outcome: "reject" }> | undefined {
 	for (const { result } of filters) if (result.outcome === "reject") return result;
 	return undefined;
+}
+
+/** pi-ai's lifetime, which ignores `compat`: a model that opts out of long retention writes the short tier. */
+function promptCacheTtlMs(model: Model<Api>): number | undefined {
+	const { compat } = model;
+	const optsOut = compat && "supportsLongCacheRetention" in compat && compat.supportsLongCacheRetention === false;
+	return getPromptCacheTtlMs(model, optsOut ? { cacheRetention: "short" } : undefined);
 }
 
 /** Stateless over requests; all quota state lives in the shared tracker and usage cache. */
@@ -520,10 +524,14 @@ export class Router {
 		const halfLifeMs = heatHalfLife(compiled);
 		const diversity =
 			context.diversity ?? (halfLifeMs === undefined ? undefined : this.diversity?.snapshot(now, halfLifeMs));
+		const previous = incumbent ? refKey(incumbent) : context.previous;
+		const held = open.find(({ entry }) => refKey(entry) === previous);
 		const { evaluation, cause, score, scores } = evaluateObservation(compiled, observation, {
 			...context,
 			...(diversity ? { diversity } : {}),
-			previous: incumbent ? refKey(incumbent) : context.previous,
+			previous,
+			// A warm span is read only for an eligible previous member, so only its lifetime is needed.
+			cacheTtlMs: held && promptCacheTtlMs(held.model),
 		});
 		// Each candidate publishes the evaluation's score, never a second computation.
 		const candidates = open.map(({ position, entry, model, ...age }): Candidate => {
@@ -595,7 +603,6 @@ export class Router {
 						previous: previous ? refKey(previous) : undefined,
 						answeredAt: previous?.answeredAt,
 						failedAt: previous?.failedAt,
-						cacheTtlMs: previous?.cacheTtlMs,
 					}
 				: { reason },
 		);
@@ -712,9 +719,9 @@ export class Router {
 		const { reason, previous } = request;
 		const { provider, id } = previous?.model ?? {};
 		let answered: PreviousResponse | undefined;
-		if (previous && provider && id) {
+		if (provider && id) {
 			const { answeredAt, failedAt } = lastAnswer(request.messages) ?? {};
-			answered = { provider, id, answeredAt, failedAt, cacheTtlMs: getPromptCacheTtlMs(previous.model, undefined) };
+			answered = { provider, id, answeredAt, failedAt };
 		}
 		const decision = this.decide(profile, env, { reason, previous: answered });
 		const { chosen, evaluation } = decision;

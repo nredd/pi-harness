@@ -1251,6 +1251,15 @@ it.each([
 		shown: "cold prefix-changed",
 	},
 	{
+		name: "a model that opts out of long retention",
+		retention: "long",
+		turns: [
+			["optout", 41, 900],
+			["optout", 40, 0],
+		],
+		shown: "cold prefix-changed",
+	},
+	{
 		name: "a response that names no model",
 		retention: "long",
 		turns: [
@@ -1265,7 +1274,8 @@ it.each([
 	const f = await mount(false, undefined, { start, timeZone: "UTC" });
 	try {
 		Object.assign(f.ctx.model, { api: "pi-virtual", provider: "router", id: "deep", ...LONG });
-		f.ctx.modelRegistry.find = (_provider, id) => (id === "long" ? LONG : {});
+		const optout = { ...LONG, compat: { supportsLongCacheRetention: false } };
+		f.ctx.modelRegistry.find = (_provider, id) => ({ long: LONG, optout })[id] ?? {};
 		f.entries.push({ type: "usage", usage: f.usage });
 		for (const [model, minutesAgo, cacheRead] of turns)
 			f.branch.push({

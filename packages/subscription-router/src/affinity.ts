@@ -32,7 +32,7 @@ export interface SettleRequest {
 	answeredAt?: number;
 	/** When each attempt since that got no answer (refused, failed or aborted) ended, oldest first. */
 	failedAt?: readonly number[];
-	/** Lifetime of the prompt cache the previous model wrote. Unknown keeps `warmMs`. */
+	/** Lifetime of the prompt cache the previous model wrote, if known. */
 	cacheTtlMs?: number;
 }
 

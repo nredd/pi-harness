@@ -44,7 +44,7 @@ export interface PolicyContext {
 	answeredAt?: number;
 	/** When each attempt since that got no answer ended, oldest first: each carries the session's warmth on. */
 	failedAt?: readonly number[];
-	/** Lifetime of the prompt cache `previous` wrote, if known: the length of a warm span. */
+	/** Lifetime of the prompt cache `previous` wrote, if known. `Router` derives it. */
 	cacheTtlMs?: number;
 	caller?: "interactive" | "subagent" | "background" | "unknown";
 	/** Read-only snapshot of decaying dispatch heat per `quotaGroup`, for a spread metric. */

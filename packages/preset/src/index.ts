@@ -211,6 +211,13 @@ const realClock: FooterClock = {
 	},
 };
 
+/** pi-ai's lifetime, which ignores `compat`: a model that opts out of long retention writes the short tier. */
+function promptCacheTtlMs(model: NonNullable<ExtensionContext["model"]>): number | undefined {
+	const { compat } = model;
+	const optsOut = compat && "supportsLongCacheRetention" in compat && compat.supportsLongCacheRetention === false;
+	return getPromptCacheTtlMs(model, optsOut ? { cacheRetention: "short" } : undefined);
+}
+
 /**
  * Mount the expanded footer; omitted options preserve the real clock and timers.
  * `timeZone` (IANA) only pins the quota reset labels; default is the process-local zone.
@@ -369,7 +376,7 @@ export function createExpandedFooter(
 									: provider && model
 										? ctx.modelRegistry.find(provider, model)
 										: undefined;
-							return cacheTtlSeconds(wrote && getPromptCacheTtlMs(wrote, undefined));
+							return cacheTtlSeconds(wrote && promptCacheTtlMs(wrote));
 						});
 						scheduleCold(cache.coldAt);
 						const latestCacheHitRate = cache.hitRate;

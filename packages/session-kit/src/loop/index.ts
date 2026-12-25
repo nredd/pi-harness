@@ -15,6 +15,13 @@ import { report, reportDiagnostic } from "../report.ts";
 import { coordination, planModeActive, watchQuota, watchStops } from "../shared.ts";
 import { CACHE_WARM_MS, decideTick, describeLoop, formatInterval, type LoopEntry, parseLoopArgs } from "./state.ts";
 
+/** pi-ai's lifetime, which ignores `compat`: a model that opts out of long retention writes the short tier. */
+function promptCacheTtlMs(model: NonNullable<ExtensionContext["model"]>): number | undefined {
+	const { compat } = model;
+	const optsOut = compat && "supportsLongCacheRetention" in compat && compat.supportsLongCacheRetention === false;
+	return getPromptCacheTtlMs(model, optsOut ? { cacheRetention: "short" } : undefined);
+}
+
 /**
  * Lifetime of the prompt cache the session's requests write, `CACHE_WARM_MS` when unknown. A virtual selection
  * writes none itself: the model of the latest successful response on the branch does.
@@ -29,7 +36,7 @@ function cacheLifetimeMs(ctx: ExtensionContext): number {
 			if (stopReason !== "error" && stopReason !== "aborted") model = ctx.modelRegistry.find(provider, id);
 		}
 	}
-	return (model && getPromptCacheTtlMs(model, undefined)) || CACHE_WARM_MS;
+	return (model && promptCacheTtlMs(model)) || CACHE_WARM_MS;
 }
 
 export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = realClock): void {

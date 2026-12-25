@@ -9,7 +9,6 @@
 
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { getPromptCacheTtlMs } from "@earendil-works/pi-ai";
 import {
 	buildSessionContext,
 	type ExtensionAPI,
@@ -268,15 +267,8 @@ function lastAnswered(ctx: ExtensionContext): PreviousResponse | undefined {
 	const answer = lastAnswer(buildSessionContext(ctx.sessionManager.getBranch()).messages);
 	if (!answer) return undefined;
 	const { message, answeredAt, failedAt } = answer;
-	const model = ctx.modelRegistry.find(message.provider, message.model);
-	return model
-		? {
-				provider: message.provider,
-				id: message.model,
-				answeredAt,
-				failedAt,
-				cacheTtlMs: getPromptCacheTtlMs(model, undefined),
-			}
+	return ctx.modelRegistry.find(message.provider, message.model)
+		? { provider: message.provider, id: message.model, answeredAt, failedAt }
 		: undefined;
 }
 

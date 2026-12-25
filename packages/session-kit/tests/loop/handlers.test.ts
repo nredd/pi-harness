@@ -102,6 +102,17 @@ describe("/loop start and tick", () => {
 		expect(warnings()).toEqual([expect.stringContaining("interval above 1h, every tick pays")]);
 		expect(warnings()[0]).toContain("(use 1h or less to keep it warm)");
 	});
+	it("warns above 5m for a model that opts out of long retention", async () => {
+		vi.stubEnv("PI_CACHE_RETENTION", "long");
+		const fake = await boot();
+		(fake.ctx as unknown as { model: object }).model = {
+			api: "anthropic-messages",
+			promptCache: { short: 300, long: 3600 },
+			compat: { supportsLongCacheRetention: false },
+		};
+		await loopCmd(fake, "6m ping");
+		expect(fake.notices.some((n) => n.message.includes("interval above 5m, every tick pays"))).toBe(true);
+	});
 	it("keeps 5m for a virtual selection nothing has answered", async () => {
 		vi.stubEnv("PI_CACHE_RETENTION", "long");
 		const fake = await boot();

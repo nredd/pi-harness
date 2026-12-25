@@ -12,6 +12,8 @@ imposed on `@nredd/pi-dev-tools`, `@nredd/pi-session-kit`, or `@nredd/pi-subscri
 Tested hosts: `devDependencies` pin stock Pi `1.10.0`; see [Development](#development) for local gate coverage.
 Peers are `*` per Pi's package rules.
 
+The extension needs Pi >= 1.5.1, the first to export `getPromptCacheTtlMs`.
+
 ## Install only the footer
 
 For published `0.7.0`, add this object to `settings.json`'s `packages` array:
@@ -140,8 +142,8 @@ The preset binds `Explore` to `@cheap` explicitly so the wildcard cannot overrid
 - Cache temperature uses the lifetime of the prompt cache the requests write (pi-ai's
   `getPromptCacheTtlMs`: the model's `promptCache.short`, or `long` with `PI_CACHE_RETENTION=long`),
   default 300 seconds. Each response is judged by the model that wrote it, so a model switch or a
-  `router/*` selection doesn't change what an earlier response cached. Needs Pi >= 1.5.1.
-  One timer repaints at expiry plus 50ms. A low hit rate below 50% after a drop of at least
+  `router/*` selection doesn't change what an earlier response cached. A model with
+  `compat.supportsLongCacheRetention: false` counts its `short` lifetime. One timer repaints at expiry plus 50ms. A low hit rate below 50% after a drop of at least
   10 points gets `idle>ttl`, `model-switch`, `compaction`, or `prefix-changed`, in that priority;
   compact markers shorten these words. Cache diagnostics never perform I/O or warm a cache.
 - Optional router quota row: provider-scoped remaining quotas, floored/clamped to 0..100, `--`
