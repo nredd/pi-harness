@@ -472,6 +472,8 @@ test("fresh destination adopts setup state before kickoff for guaranteed-plan po
 			context.ctx,
 		)) as { messages: unknown[] };
 		assert.match(JSON.stringify(firstContext.messages), /Fresh implementation plan/);
+		// The kickoff is the exact hand-off, so nothing is added that a later request would have to keep.
+		assert.doesNotMatch(JSON.stringify(firstContext.messages), /plan-mode-implementation-context/);
 		assert.equal(context.statuses.get("plan-mode"), "plan implementing");
 		await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
 		assert.equal(context.statuses.get("plan-mode"), retention === "keep" ? "plan implementing" : undefined);
