@@ -199,6 +199,9 @@ class Live:
                     raise pi.Died("session-kit did not write the summary")
                 pi.append(session, self.history[self.cut :], self.model)
             found = self.turn(start, session, task_prompt(item["task"]))
+            # pytest stopped on the harness, so neither the run nor its log says anything about the model.
+            if pi.HOOKS_MISSING in pi.tool_output(session):
+                raise pi.Died("A test run of the model could not load the session hooks")
             used = pi.calls(found)
             hidden = [str(pi.ROOT), str(self.args.out)]
             return {

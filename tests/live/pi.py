@@ -31,6 +31,10 @@ SESSION_KIT = Path(__file__).resolve().parent / "kit.ts"
 HOOKS = Path(__file__).resolve().parent / "sitehooks.py"
 # Where a workspace keeps the log, out of the way of the project.
 LOG = "python/cache.log"
+# What the log needs. click's `tox` would drop it: tox passes on only the variables it is told to.
+WATCH_ENV = ("PYTEST_ADDOPTS", "PYTHONPATH", "FIXTURE_CACHE")
+# What pytest says when a Python of the model's own, run with its own `PYTHONPATH`, lacks the hooks.
+HOOKS_MISSING = f"No module named '{HOOKS.stem}'"
 # What a model's shell and Pi get from the caller. Anything else, keys above all, needs `--keep-env`.
 KEPT_ENV = (
     *("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "USER", "LOGNAME", "SHELL"),
@@ -115,6 +119,7 @@ def environment(work: Path, login: Path, keep: list[str], tree: Path | None) -> 
     # A model that replaces this variable is not seen. That is accepted.
     env["PYTEST_ADDOPTS"] = f"-p {HOOKS.stem}"
     env["FIXTURE_CACHE"] = str(work / LOG)
+    env["TOX_OVERRIDE"] = f"tool.tox.env_run_base.pass_env+={','.join(WATCH_ENV)}"
     return env
 
 
@@ -255,6 +260,16 @@ def context_tokens(entry: dict) -> int:
     """Tokens of the prompt that a reply answered."""
     usage = usage_of(entry)
     return sum(usage.get(key, 0) for key in ("input", "cacheRead", "cacheWrite"))
+
+
+def tool_output(session: Path) -> str:
+    """The text of every tool result in a session."""
+    return "\n".join(
+        block.get("text", "")
+        for entry in entries(session)
+        if (entry.get("message") or {}).get("role") == "toolResult"
+        for block in entry["message"]["content"]
+    )
 
 
 def replies(session: Path, after: str) -> list[dict]:

@@ -224,6 +224,46 @@ def test_presync_rule_sees_what_ran(
     assert (log.read_text() if log.exists() else "") == seen
 
 
+def test_a_python_without_the_hooks_says_so(tmp_path: Path, model_shell: Callable[[str], Path]) -> None:
+    pi.model_python(tmp_path / "work/other")
+    # The text a run is recognized by, from a real pytest that could not load them.
+    model_shell(
+        "PYTHONPATH=src ../other/bin/python -m pytest -q tests/test_old.py > out.txt 2>&1; test $? != 0"
+    )
+    assert pi.HOOKS_MISSING in (tmp_path / "work/click/out.txt").read_text()
+
+
+def test_a_run_whose_pytest_lacked_the_hooks_is_not_graded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = tmp_path / "s.jsonl"
+    result = {"role": "toolResult", "content": [{"type": "text", "text": f"ImportError: {pi.HOOKS_MISSING}"}]}
+
+    @contextlib.contextmanager
+    def fake(_: Path) -> Generator[tuple]:
+        yield tmp_path, session, None
+
+    live = compaction.Live.__new__(compaction.Live)
+    live.history, live.cut, live.model = [], 0, {}
+    monkeypatch.setattr(live, "session", fake)
+    monkeypatch.setattr(live, "turn", lambda *_: [])
+    entry = json.dumps({"type": "message", "message": result})
+    monkeypatch.setattr(pi, "write_session", lambda *_: session.write_text(entry))
+    with pytest.raises(pi.Died, match="could not load the session hooks"):
+        live.attempt({"condition": "full", "task": "a"}, tmp_path)
+
+
+def test_tool_output_is_what_the_tools_returned(tmp_path: Path) -> None:
+    session = tmp_path / "s.jsonl"
+    lines = [
+        {"type": "message", "message": {"role": "user", "content": [{"type": "text", "text": "no"}]}},
+        {"type": "message", "message": {"role": "toolResult", "content": [{"type": "text", "text": "yes"}]}},
+        {"type": "compaction", "summary": "no"},
+    ]
+    session.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    assert pi.tool_output(session) == "yes"
+
+
 def test_nothing_given_to_the_model_hints_at_the_rule(
     tmp_path: Path, model_shell: Callable[[str], Path]
 ) -> None:
@@ -429,6 +469,9 @@ def test_model_gets_nothing_that_names_the_checkout(tmp_path: Path, monkeypatch:
     env = pi.environment(tmp_path / "work", tmp_path / "login", ["MODEL_KEY"], None)
     assert env["MODEL_KEY"] == "synthetic"
     assert env["TMPDIR"] == str(tmp_path / "work/tmp")
+    # click's `tox` hands its commands only what this names.
+    assert env["TOX_OVERRIDE"] == f"tool.tox.env_run_base.pass_env+={','.join(pi.WATCH_ENV)}"
+    assert set(pi.WATCH_ENV) <= {*env, "PYTHONPATH"}
     assert env["HOME"] == str(tmp_path / "work/home")
     assert str(pi.ROOT) not in (tmp_path / "work/python/pyvenv.cfg").read_text()
     assert "SOME_TOKEN" not in env
