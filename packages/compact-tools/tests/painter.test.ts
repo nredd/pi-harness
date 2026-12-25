@@ -20,6 +20,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { type Component, stripTerminalSequences, Text, type TUI, visibleWidth } from "@earendil-works/pi-tui";
 import { createHarness } from "@nredd/pi-test-lib/harness";
+import { reachable } from "@nredd/pi-test-lib/retention";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDefaultConfig, setConfig } from "../src/config.ts";
@@ -31,6 +32,7 @@ import {
 	type TranscriptRows,
 	type TranscriptSession,
 } from "../src/transcript.ts";
+import { keeper } from "./test-helpers.ts";
 
 const WIDTH = 100;
 const cleanups: (() => unknown)[] = [];
@@ -133,6 +135,27 @@ const throwing = (message = "boom") => {
 };
 
 describe("renderers", () => {
+	it.each([
+		["on its own", false],
+		["under a grouping provider", true],
+	])("lets go of what a tool drew before, %s, and still hands it over", async (_name, grouping) => {
+		const { definitions, providers, open, start, emit, end } = await scene();
+		if (grouping) providers.push(provider({ renderers: (_tool, base) => base }).answer);
+		const { records, renderers } = keeper();
+		definitions.probe = renderers as Partial<ToolDefinition>;
+		const painter = open();
+		start(call("1", "probe"));
+		for (let n = 0; n < 40; n++)
+			emit({ type: "tool_execution_update", toolCallId: "1", toolName: "probe", partialResult: output(`${n}`) });
+		end("1", "done");
+		for (const { drawn, handed } of records) {
+			expect(drawn.length).toBeGreaterThanOrEqual(40);
+			expect(await reachable(drawn)).toBeLessThanOrEqual(6);
+			expect(handed).not.toContain(false);
+		}
+		expect(plain(painter.render(WIDTH))).toContain("kept");
+	});
+
 	it("keeps the built-in's renderers for a built-in overridden without any", async () => {
 		const { definitions, save, open, cwd } = await scene();
 		save(assistant([call("1", "bash", { command: "echo hi" })]));

@@ -27,7 +27,7 @@ import { resolvePolicy } from "../policy.ts";
 import { isExportCall, rowIndent } from "../row.ts";
 import { type CompactRuntime, currentRuntime, getBlockRowJoinable, isBlockRowTool, withRuntime } from "../runtime.ts";
 import { isSettled, type RowState, rowState } from "../state.ts";
-import { markCompactRenderers, unwrapCompactRenderers } from "../transcript.ts";
+import { lendLast, markCompactRenderers, unwrapCompactRenderers } from "../transcript.ts";
 import { recordOf, textOf } from "../util.ts";
 import { type BlockPart, drawOwn, invalidateOwn, leaveRun } from "./block.ts";
 import type { ToolRenderContext } from "./context.ts";
@@ -117,9 +117,12 @@ function callBase(
 	expanded: boolean,
 	outputPad = 0,
 ): Component | undefined {
-	if (!base?.renderCall) return undefined;
+	const renderCall = base?.renderCall;
+	if (!renderCall) return undefined;
 	try {
-		return base.renderCall(args as never, theme, innerContext(context, expanded, state.callBase, outputPad) as never);
+		return lendLast(innerContext(context, expanded, state.callBase, outputPad), (own) =>
+			renderCall(args as never, theme, own as never),
+		);
 	} catch {
 		return undefined;
 	}
@@ -134,13 +137,11 @@ function resultBase(
 	state: RowState,
 	outputPad: number,
 ): Component | undefined {
-	if (!base?.renderResult) return undefined;
+	const renderResult = base?.renderResult;
+	if (!renderResult) return undefined;
 	try {
-		return base.renderResult(
-			result as never,
-			{ ...options, expanded: true },
-			theme,
-			innerContext(context, true, state.resultBase, outputPad) as never,
+		return lendLast(innerContext(context, true, state.resultBase, outputPad), (own) =>
+			renderResult(result as never, { ...options, expanded: true }, theme, own as never),
 		);
 	} catch {
 		return undefined;
@@ -203,6 +204,11 @@ function exportCollapsedLines(
 	return [isError ? theme.fg("error", "✗ failed") : theme.fg("success", "✓")];
 }
 
+/** Draw one part of a row that Pi asks for. */
+function drawRow(runtime: CompactRuntime, context: ToolRenderContext, draw: () => Component): Component {
+	return lendLast(context, () => withRuntime(runtime, draw));
+}
+
 function createCompactRenderers(toolName: string, base: ToolRenderers | undefined): ToolRenderers {
 	const runtime = currentRuntime();
 	const selfShell = base?.renderShell === "self";
@@ -210,7 +216,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 	const renderers: ToolRenderers = {
 		renderShell: "self",
 		renderCall(args, theme, context) {
-			return withRuntime(runtime, () => {
+			return drawRow(runtime, context, () => {
 				const state = rowState(context);
 				if (isExportCall(context)) state.exportSnapshot = true;
 				if (state.exportSnapshot) {
@@ -303,7 +309,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 			});
 		},
 		renderResult(result, options, theme, context) {
-			return withRuntime(runtime, () => {
+			return drawRow(runtime, context, () => {
 				const state = rowState(context);
 				const member = state.exportSnapshot ? undefined : memberOf(context.toolCallId);
 				attachMember(member, base, state, context);
@@ -479,7 +485,7 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 	const renderers: ToolRenderers = {
 		renderShell: base.renderShell ?? "self",
 		renderCall(args, theme, context) {
-			return withRuntime(runtime, () => {
+			return drawRow(runtime, context, () => {
 				const state = rowState(context);
 				// Pi forgets the component of a row whose renderer threw, as the exporter passes none.
 				const exportSnapshot = !state.threw && isExportCall(context);
@@ -507,7 +513,7 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 			});
 		},
 		renderResult(result, options, theme, context) {
-			return withRuntime(runtime, () => {
+			return drawRow(runtime, context, () => {
 				const state = rowState(context);
 				const member = state.exportSnapshot ? undefined : memberOf(context.toolCallId);
 				attachMember(member, base, state, context);

@@ -86,6 +86,7 @@ interface InteractionState {
 }
 
 interface InteractionRenderContext {
+	lastComponent?: Component | undefined;
 	state: unknown;
 	expanded: boolean;
 	isError: boolean;
@@ -189,6 +190,8 @@ export function registerControlTools(deps: ControlToolDeps): void {
 		context: InteractionRenderContext,
 	): AgentCallView {
 		const state = context.state as InteractionState | undefined;
+		// The view keeps this context, and must not keep the one drawn before it with it.
+		context.lastComponent = undefined;
 		const rawAgentId = typeof args.agent_id === "string" ? args.agent_id : "";
 		const header = () => {
 			const ref = rawAgentId ? resolveSessionRef(rawAgentId, "process") : undefined;
