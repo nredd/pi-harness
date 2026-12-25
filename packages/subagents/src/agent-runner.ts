@@ -100,6 +100,7 @@ import {
 	openClaimed,
 	ownsTranscript,
 	recordSessionWatermark,
+	suspendSessionWatermark,
 	type TranscriptClaim,
 	verifySessionWatermark,
 } from "./transcript-claim.ts";
@@ -1691,7 +1692,7 @@ async function runClaimedAgent(
 	const { session } = await runInChildSessionContext(() => createAgentSession(sessionOpts));
 	childMonitors.setSessionId(session.sessionManager?.getSessionId?.());
 	attachChildMonitors(session, childMonitors);
-	claimIdleUsage(session, childMonitors.isLive);
+	claimIdleUsage(session);
 
 	const baseSessionName = agentConfig?.name ?? type;
 	session.setSessionName(options.agentId ? `${baseSessionName}#${options.agentId.slice(0, 8)}` : baseSessionName);
@@ -1914,6 +1915,7 @@ export async function resumeAgent(
 		}
 		// Detect foreign writes since this in-memory session last settled (#1424).
 		if (claim) verifySessionWatermark(session, claim.file);
+		suspendSessionWatermark(session);
 		try {
 			return await resumeClaimedAgent(session, prompt, options);
 		} finally {

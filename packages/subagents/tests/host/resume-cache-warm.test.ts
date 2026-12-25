@@ -1,5 +1,5 @@
 /** A finished child stays resumable after Pi refreshes its prompt cache (#2011). */
-import { appendFileSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { nextEvent, toolCall } from "@nredd/pi-test-lib/faux";
@@ -169,4 +169,19 @@ it.each([
 	await vi.advanceTimersByTimeAsync(REFRESH_MS);
 	expect(h.faux.state.callCount - before).toBe(1);
 	expect(refreshes(file)).toBe(0);
+});
+
+it("records usage a child extension reports before its first run settles", async () => {
+	h = await warmingStack({});
+	const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2 };
+	const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+	const record = { kind: "from-session-start", provider: "faux", model: "faux-1", usage: { ...usage, cost } };
+	const dir = join(home.root, "agent", "extensions");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(
+		join(dir, "usage.ts"),
+		`export default (pi) => { pi.on("session_start", () => pi.appendUsage(${JSON.stringify(record)})); };\n`,
+	);
+	const { file } = await finishChild(h);
+	expect(readFileSync(file, "utf8")).toContain('"kind":"from-session-start"');
 });

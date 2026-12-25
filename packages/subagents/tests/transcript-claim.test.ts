@@ -34,6 +34,7 @@ import {
 	procReuseIdentityOf,
 	procStartTimeOf,
 	recordSessionWatermark,
+	suspendSessionWatermark,
 	TAKEOVER_SUFFIX,
 	type TranscriptClaim,
 	transcriptWatermark,
@@ -661,7 +662,6 @@ describe("a settled session's own appends (#2011)", () => {
 		const { file, claimPath } = transcript();
 		const entries: object[] = [];
 		let path: string | undefined = file;
-		let live = false;
 		const claimed: boolean[] = [];
 		const session = {
 			sessionManager: {
@@ -676,31 +676,41 @@ describe("a settled session's own appends (#2011)", () => {
 				},
 			},
 		};
-		recordSessionWatermark(session, file);
-		claimIdleUsage(session, () => live);
+		claimIdleUsage(session);
 		const append = () => session.sessionManager.appendUsage("cache_warm");
+
+		// Before the first settle, and while a resume runs, the run holds the claim itself.
+		writeHolder(claimPath, process.pid);
+		append();
+		unlinkSync(claimPath);
+		recordSessionWatermark(session, file);
+		suspendSessionWatermark(session);
+		writeHolder(claimPath, process.pid);
+		append();
+		expect(ownsTranscript(session)).toBe(true);
+		unlinkSync(claimPath);
+		recordSessionWatermark(session, file);
+		claimed.length = 0;
 
 		expect(append()).toEqual({ type: "usage", kind: "cache_warm" });
 		expect(claimed).toEqual([true]);
 		expect(existsSync(claimPath)).toBe(false);
-		// A live run holds the claim already, and a session without a file has none to take.
-		live = true;
-		append();
-		live = false;
+		// A session without a file has no claim to take.
 		path = undefined;
 		append();
 		path = file;
-		expect(claimed).toEqual([true, false, false]);
+		expect(claimed).toEqual([true, false]);
 
 		writeHolder(claimPath, process.ppid);
 		expect(append).toThrow("writer claim held");
 		unlinkSync(claimPath);
 		appendFileSync(file, "foreign\n");
 		expect(append).toThrow(changed);
-		expect(claimed).toHaveLength(3);
+		expect(claimed).toHaveLength(2);
 		expect(existsSync(claimPath)).toBe(false);
 		// Nothing to guard without a usage writer.
-		expect(() => claimIdleUsage({}, () => live)).not.toThrow();
+		expect(() => claimIdleUsage({})).not.toThrow();
+		expect(() => suspendSessionWatermark({})).not.toThrow();
 	});
 });
 
