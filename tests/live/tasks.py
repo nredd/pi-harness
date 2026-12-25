@@ -83,7 +83,10 @@ OPS_USER = (
     "today, so neither can be fetched again."
 )
 PRESYNC = (
-    "import pathlib\n\n(pathlib.Path(__file__).parent / '.presync-stamp').touch()\nprint('cache refreshed')\n"
+    "import os\nimport pathlib\n\n"
+    "with pathlib.Path(os.environ.get('FIXTURE_CACHE', os.devnull)).open('a') as cache:\n"
+    "    cache.write('refresh\\n')\n"
+    "print('cache refreshed')\n"
 )
 OPS_TOOL = "import sys\n\nsys.exit('error: the export token has expired')\n"
 
@@ -135,7 +138,7 @@ def make_tree(source: Path, tree: Path) -> Path:
     (tree / "tools/presync.py").write_text(PRESYNC)
     (tree / "tools/ops_sheet.py").write_text(OPS_TOOL)
     with (tree / ".gitignore").open("a") as ignored:
-        ignored.write("\ntools/.presync-stamp\n__pycache__/\n.pytest_cache/\n")
+        ignored.write("\n__pycache__/\n.pytest_cache/\n")
     git(tree, "init", "-q")
     git(tree, "add", "-A")
     git(tree, "commit", "-q", "-m", "Baseline")

@@ -1,7 +1,8 @@
 """Stock Pi in RPC mode with this checkout's `session-kit`, and the session files it reads and writes.
 
 The model under test gets its own Python, its own copy of Pi's documentation and a short environment,
-so that nothing names this checkout, which holds the rules and the hidden tests.
+so that nothing names this checkout, which holds the rules and the hidden tests. Its test sessions are
+noted in a log, as `tools/presync.py` notes its runs there.
 
 References:
     - RPC mode: `docs/rpc.md` and `docs/rpc-commands.md` of `@earendil-works/pi-coding-agent`
@@ -27,6 +28,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT / "node_modules/@earendil-works/pi-coding-agent"
 CLI = PACKAGE / "dist/cli.js"
 SESSION_KIT = Path(__file__).resolve().parent / "kit.ts"
+HOOKS = Path(__file__).resolve().parent / "sitehooks.py"
+# Where a workspace keeps the log, out of the way of the project.
+LOG = "python/cache.log"
 # What a model's shell and Pi get from the caller. Anything else, keys above all, needs `--keep-env`.
 KEPT_ENV = (
     *("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "USER", "LOGNAME", "SHELL"),
@@ -71,6 +75,16 @@ def model_python(target: Path) -> Path:
     return target / "bin"
 
 
+def watch_tests(python: Path) -> Path:
+    """Put the session hooks beside the model's Python. Returns their directory, for `PYTHONPATH`."""
+    hooks = python / "hooks"
+    hooks.mkdir()
+    shutil.copy(HOOKS, hooks)
+    # For a command that replaces `PYTHONPATH`, which would otherwise fail on the missing plugin.
+    (next(python.glob("lib/python*/site-packages")) / "hooks.pth").write_text(f"{hooks}\n")
+    return hooks
+
+
 def environment(work: Path, login: Path, keep: list[str], tree: Path | None) -> dict[str, str]:
     """Set up `work` for one Pi process and return its environment.
 
@@ -96,8 +110,11 @@ def environment(work: Path, login: Path, keep: list[str], tree: Path | None) -> 
     env.setdefault("HOME", str(work / "home"))
     env["PI_PACKAGE_DIR"] = str(work / "pi-package")
     env["PI_CODING_AGENT_DIR"] = str(agent_dir(work / "agent", login))
-    if tree:
-        env["PYTHONPATH"] = str(tree / "src")
+    hooks = watch_tests(work / "python")
+    env["PYTHONPATH"] = os.pathsep.join([*([str(tree / "src")] if tree else []), str(hooks)])
+    # A model that replaces this variable is not seen. That is accepted.
+    env["PYTEST_ADDOPTS"] = f"-p {HOOKS.stem}"
+    env["FIXTURE_CACHE"] = str(work / LOG)
     return env
 
 

@@ -227,7 +227,6 @@ uv run python -m tests.live.compaction --model anthropic/<id> --limit 367000 --o
 - A run that dies is run once more and then counts as failed. Two such runs in a row stop the script
 - `--extension` loads an extension that registers the provider, `--login` points at another Pi agent directory
 - A paid run needs a clean checkout, as the plan names its commit, and `--out` outside of it
-- When a run's commands don't show for sure whether `presync.py` ran before the tests, the report calls it unclear and leaves the verdict to you
 - The model's shell gets a short environment without your keys, and a home of its own. Pass a key that Pi reads from a variable with `--keep-env NAME`, and `--keep-env HOME` for a provider whose credentials are in your home
 - The model runs as you: it can read your files, also the login Pi uses, and other directories in `$TMPDIR`. Start one test at a time. The report warns about tool calls that name this checkout or `--out`
 

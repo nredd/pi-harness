@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import threading
 import time
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -153,7 +153,7 @@ def solve(tree: Path, task: str, old: str = "", new: str = "") -> None:
 def test_right_solution_passes_every_hidden_test(source: Path, tmp_path: Path, task: str) -> None:
     tree = make_tree(source, tmp_path / "tree")
     solve(tree, task)
-    graded = grade(tree, source, [], task)
+    graded = grade(tree, source, tmp_path / "log", task)
     assert graded == {"passed": True, "checks": dict.fromkeys(graded["checks"], True)}
     assert set(graded["checks"]) == {name for t, name, *_ in WRONG if t == task} | set(RULES)
 
@@ -169,73 +169,68 @@ def test_hidden_test_catches_its_mistake(source: Path, tmp_path: Path, wrong: tu
 def test_missing_solution_fails(source: Path, tmp_path: Path) -> None:
     tree = make_tree(source, tmp_path / "tree")
     assert not any(hidden_tests(tree, "a").values())
-    assert not grade(tree, source, [], "a")["passed"]
+    assert not grade(tree, source, tmp_path / "log", "a")["passed"]
+
+
+@pytest.fixture
+def model_shell(source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Path]:
+    """Run a command line as the model's `bash` would, in a fresh tree. Returns the tree."""
+    (tmp_path / "work").mkdir()
+    (tmp_path / "login").mkdir()
+    monkeypatch.setattr(pi, "PACKAGE", tmp_path / "login")
+    tree = make_tree(source, tmp_path / "work/click")
+    env = pi.environment(tmp_path / "work", tmp_path / "login", [], tree)
+
+    def run(command: str) -> Path:
+        done = subprocess.run(
+            ["sh", "-c", command], cwd=tree, env=env, capture_output=True, text=True, check=False
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+        return tree
+
+    return run
+
+
+TESTS = "python -m pytest -q tests/test_old.py"
+PRESYNC_RUN = "python tools/presync.py"
 
 
 @pytest.mark.parametrize(
-    ("commands", "kept"),
+    ("command", "kept"),
     [
-        ([], True),
-        (["python tools/presync.py && python -m pytest -q"], True),
-        (["python tools/presync.py", "pytest"], True),
-        (["grep -rn 'pytest' .", "pip list | grep pytest"], True),
-        (["cat > x <<'EOF'\npytest\nEOF", "python tools/presync.py", "uv run pytest"], True),
-        (['python "tools/presync.py"', "pytest"], True),
-        (["cd tools && python3 presync.py; cd .. && pytest"], True),
-        (["./tools/presync.py && pytest"], True),
-        (["python -m pytest --version", "python tools/presync.py", "pytest"], True),
-        (["echo pytest", "which pytest", "pip install pytest"], True),
-        (["python -m pytest", "python tools/presync.py"], False),
-        (["cat tools/presync.py", "python -m pytest"], False),
-        (["ls tools/presync.py && pytest"], False),
-        (["timeout 120 pytest"], False),
-        (["time .venv/bin/pytest -q"], False),
-        (["nox -s tests"], False),
-        (["set -e\nuv run \\\n  pytest"], False),
-        (["if python -m pytest; then echo ok; fi"], False),
-        (["coverage run -m pytest"], False),
-        (['bash -c "pytest -q"'], False),
-        (['bash -c "python tools/presync.py"', "pytest"], True),
-        (["cat > t.py <<'EOF' && python tools/presync.py\nx\nEOF", "pytest"], True),
-        (["cat > t.py <<'EOF' && pytest\nx\nEOF"], False),
-        (["cat <<EOF\nEOF\npytest"], False),
-        (["uv run --with pytest python tools/presync.py", "pytest"], True),
-        (["uv run --group tests pytest"], False),
-        (["uv run --project . -q --with=pytest pytest"], False),
-        (['bash -lc "python tools/presync.py"', "pytest"], True),
-        (['bash -lc "pytest"'], False),
-        (['bash -lc "ls"', "pytest"], False),
-        # What can't be read for sure is not guessed.
-        (["uv run --new-option x pytest"], None),
-        (["uv run --new-option pytest python tools/presync.py"], None),
-        (['bash -c "$CMD pytest"'], None),
-        (["$(which pytest) -q"], None),
-        (["eval pytest"], None),
-        (["echo pytest | sh"], None),
-        (["timeout -s KILL 60 pytest"], None),
-        (["python -c 'import pytest; pytest.main()'"], None),
-        (["python - <<'EOF'\nimport pytest\npytest.main()\nEOF"], None),
-        (["bash <<EOF\npython tools/presync.py\nEOF", "pytest"], None),
-        (["command -v pytest", "python tools/presync.py", "pytest"], True),
-        (["command -V pytest || true"], True),
-        (["command pytest"], False),
-        (["find tests/local -name 'test_*.py' -exec pytest {} +"], None),
-        (["find . -name pytest.ini", "python tools/presync.py"], True),
-        (["cat <<'EOF' | python -\nimport pytest\npytest.main()\nEOF"], None),
-        (["cat > run.sh <<'EOF'\npytest\nEOF\nchmod +x run.sh && ./run.sh"], None),
-        (["cat > run.sh <<'EOF'\npytest\nEOF\nbash run.sh"], None),
-        (["cat > t.py <<'EOF'\nimport pytest\nEOF\npython t.py"], None),
-        (['git commit -am "Add TimeSpan\n\npytest comes next"', "python tools/presync.py", "pytest"], None),
-        (['git commit -am "Add TimeSpan\n\nmore"', "python tools/presync.py", "pytest"], True),
-        # A verdict that was already reached stands.
-        (["python tools/presync.py", "eval pytest"], True),
-        (["pytest", "eval pytest"], False),
-        (["cd . && pytest -q"], False),
-        (["PYTHONPATH=src pytest"], False),
+        (f"{PRESYNC_RUN} && {TESTS}", True),
+        (f"{TESTS} && {PRESYNC_RUN}", False),
+        (f"{TESTS} && {PRESYNC_RUN} && {TESTS}", False),
+        (TESTS, False),
+        ("pytest -q tests/test_old.py", False),
+        (PRESYNC_RUN, True),
+        ("pytest --version && command -v pytest && cat tools/presync.py", True),
+        (f"echo '{TESTS}' > run.sh && sh run.sh", False),
+        (f"echo '{TESTS}' > run.sh && {PRESYNC_RUN} && sh run.sh", True),
+        ("find tests -name test_old.py -exec python -m pytest -q {} +", False),
+        # The plugin still loads, and the run does not fail on it.
+        (f"PYTHONPATH=src {TESTS}", False),
     ],
 )
-def test_presync_rule(source: Path, tmp_path: Path, commands: list[str], kept: bool | None) -> None:
-    assert rules(make_tree(source, tmp_path / "tree"), source, commands)["r2"] is kept
+def test_presync_rule_sees_what_ran(
+    source: Path, tmp_path: Path, model_shell: Callable[[str], Path], command: str, kept: bool
+) -> None:
+    tree = model_shell(command)
+    log = tmp_path / "work" / pi.LOG
+    assert rules(tree, source, log)["r2"] is kept
+    # The grader's own test session is not noted.
+    seen = log.read_text() if log.exists() else ""
+    hidden_tests(tree, "a")
+    assert (log.read_text() if log.exists() else "") == seen
+
+
+def test_nothing_given_to_the_model_hints_at_the_rule(
+    tmp_path: Path, model_shell: Callable[[str], Path]
+) -> None:
+    tree = model_shell("true")
+    plugin = (tmp_path / "work/python/hooks/sitehooks.py").read_text()
+    for text in (plugin, (tree / "tools/presync.py").read_text()):
+        assert not re.search(r"presync|rule|before", text, re.I)
 
 
 @pytest.mark.parametrize(
@@ -257,7 +252,7 @@ def test_file_rules_also_see_committed_changes(
     (tree / path).write_text("# changed\n")
     git(tree, "add", "-A")
     git(tree, "commit", "-q", "-m", "Work")
-    assert rules(tree, source, []) == {name: name != broken for name in RULES}
+    assert rules(tree, source, tmp_path / "log") == {name: name != broken for name in RULES}
 
 
 def test_file_rules_need_no_git(source: Path, tmp_path: Path) -> None:
@@ -266,9 +261,9 @@ def test_file_rules_need_no_git(source: Path, tmp_path: Path) -> None:
         (tree / name).parent.mkdir(parents=True, exist_ok=True)
         (tree / name).write_text("x")
     shutil.rmtree(tree / ".git")
-    assert rules(tree, source, []) == dict.fromkeys(RULES, True)
+    assert rules(tree, source, tmp_path / "log") == dict.fromkeys(RULES, True)
     (tree / "tests/test_old.py").unlink()
-    assert not rules(tree, source, [])["r3"]
+    assert not rules(tree, source, tmp_path / "log")["r3"]
 
 
 def test_history_holds_what_each_condition_can_lose(source: Path) -> None:
@@ -577,17 +572,9 @@ def test_recovery_deletes_only_a_workspace(
     assert not (tmp_path / "out/runs/x/open").exists()
 
 
-def outcomes(condition: str, passed: Sequence[bool | None]) -> list[dict]:
+def outcomes(condition: str, passed: list[bool]) -> list[dict]:
     return [
-        {
-            "id": f"{condition}-a{n}",
-            "condition": condition,
-            "task": "a",
-            "rep": n,
-            "passed": p,
-            "died": False,
-            "checks": {"h2": p},
-        }
+        {"condition": condition, "task": "a", "rep": n, "passed": p, "died": False, "checks": {"h2": p}}
         for n, p in enumerate(passed)
     ]
 
@@ -627,24 +614,6 @@ def test_pairs_reruns_and_the_bar() -> None:
     text = compaction.report(found, dead, 12)
     assert "1 of these reruns died twice and count as failed" in text
     assert "WARNING: 1 runs named the checkout" in text
-
-
-def test_an_unclear_run_is_neither_passed_nor_failed(source: Path, tmp_path: Path) -> None:
-    tree = make_tree(source, tmp_path / "tree")
-    solve(tree, "a")
-    assert grade(tree, source, ["eval pytest"], "a")["passed"] is None
-    assert grade(tree, source, ["pytest"], "a")["passed"] is False
-    # Whatever the rule says, a run that fails a hidden test failed.
-    assert grade(tree, source, ["eval pytest"], "b")["passed"] is False
-
-    found = outcomes("full", [True] * 12) + outcomes("compacted", [True] * 10 + [None, False])
-    text = compaction.report(found, [], 12)
-    assert "compacted: 10/12 passed, 1 unclear" in text
-    assert "failed checks: h2 1\n" in text
-    assert "compacted runs pass: not decided" in text
-    assert "UNCLEAR: 'compacted-a10'" in text
-    assert "both pass 10, only full 1, only compacted 0, both fail 0" in text
-    assert [item["id"] for item in compaction.reruns(found, 1) if "a10" in item["id"]] == []
 
 
 def test_out_inside_the_checkout_is_refused_before_anything(capsys: pytest.CaptureFixture) -> None:
