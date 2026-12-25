@@ -207,8 +207,8 @@ repository name reaches it (`gh auth login --hostname <host>` adds a login). Whi
   remote that has a host, it stays `gh`'s default host
 - `gh_api` without `host` asks the host of `cwd`'s remotes, never a default: `gh api` itself takes `gh`'s default
   host, whatever the checkout says
-- A typed tool without `repo` leaves the choice to `gh`. That includes a host in `GH_REPO`, which isn't checked: only
-  whoever starts Pi can set it, no tool call or checkout can
+- A typed tool without `repo` leaves the choice to `gh`, which takes a remote only if it has a login for that host. That
+  includes a host in `GH_REPO`, which isn't checked: only whoever starts Pi can set it, no tool call or checkout can
 
 The host of a checkout is read from its remotes (`git remote -v`, so `insteadOf` applies; no request):
 
@@ -229,7 +229,8 @@ Tokens:
   `--repo=HOST/...`, sends `GH_ENTERPRISE_TOKEN`/`GITHUB_ENTERPRISE_TOKEN` to any such host and
   `GH_TOKEN`/`GITHUB_TOKEN` to any `*.ghe.com`. So all four are unset unless that host is `github.com` or the one
   `GH_HOST` names, whoever named it; to use an environment token on another host, set
-  `GH_HOST`. Logins stored by `gh` still go to their own host only
+  `GH_HOST`. Logins stored by `gh` still go to their own host only. Where `gh` picks the host, it sends environment
+  tokens there as it does in a terminal, e.g. `GH_TOKEN` to the `*.ghe.com` tenant of the checkout
 
 The `rate_limit` question after a 403/429 goes to the host the failed call named. A typed call that named none
 asks `gh`'s default host (`repo` outside a checkout, `GH_HOST`) with the environment as that call had it, or the

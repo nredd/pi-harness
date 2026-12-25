@@ -185,7 +185,7 @@ make check
 | `make check-packages` | Package tests and an external install of each tarball, in sequence |
 | `make check-integration` | On Node and Bun, load all checkout package directories together in stock Pi and check workspace coverage configurations |
 | `make check-context` | On Node and Bun, check that a simulated `/orchestrator` fleet uses context without waste |
-| `make check-scripts` | Python unit tests for the commands in `scripts/` |
+| `make check-scripts` | Python unit tests for the commands in `scripts/`, and for the live compaction test against a fake model server |
 | `make check-coverage` | Check all local reports from packages, integration and Python scripts |
 | `make check` | All of the above, reusing the archives checked by prek |
 | `make fold-changelog PACKAGE=todo` | Apply validated fragments to that package's changelog |
@@ -231,9 +231,10 @@ uv run python -m tests.live.compaction --model anthropic/<id> --limit 367000 --o
 ```
 
 - `--dry-run` prints the plan and a rough price without sending a request. The model has to be one your login lists
-- `--runs` is the number of `full` and of `compacted` runs, 12 by default and 3 for a model that never gets near its limit. `none` always runs 3 times
+- `--runs` is the number of `full` and of `compacted` runs, 12 by default. Pass 3 for a model that never gets near its limit. `none` always runs 3 times
+- A pair of `full` and `compacted` that disagrees is run once more, which the estimate leaves out
 - `--out` keeps the plan, the session files and the report. Run the same command again to resume. Other values need a new directory
-- No run starts once Pi has reported `--budget` dollars. A run already going still finishes
+- No run starts once Pi has reported `--budget` dollars. A run already going still finishes. A model that Pi has no price for needs `--budget inf`, so only the number of runs limits it
 - Up to four requests size the session first, so that it passes the limit and leaves room below the window and the next price step
 - A run that dies is run once more and then counts as failed. Two such runs in a row stop the script
 - `--extension` loads an extension that registers the provider, `--login` points at another Pi agent directory

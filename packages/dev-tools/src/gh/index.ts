@@ -14,6 +14,7 @@ import { bound, failed, orFailure, type RunResult, timeoutMs, toolResult } from 
 import { assertHost, normalHost, resolveHost } from "./host.ts";
 import {
 	apiArgs,
+	argvHost,
 	assertApiPath,
 	assertFilter,
 	assertGetMethod,
@@ -72,8 +73,6 @@ interface GhInvocation {
 	args: string[];
 	/** Non-zero exits that are results, not failures (`gh pr checks` exits 8 while checks are pending). */
 	accepts?: (r: RunResult) => boolean;
-	/** The host `args` name. Without one, `gh` picks. */
-	host?: string;
 }
 
 /** The host `gh` picked for a call that named none, to ask it for its limit: `{}` is its default host. */
@@ -88,18 +87,18 @@ async function ghPicked(repo: string | undefined, opts: GhRunOptions): Promise<{
 }
 
 /**
- * `repo` as `--repo` takes it, with the host it goes to. Without a host in `repo` that is the host of `cwd`'s
+ * `repo` as `--repo` takes it, or why there is none. Without a host in `repo` it gets the host of `cwd`'s
  * remotes; only where no remote points anywhere is it left to `gh`'s default.
  */
-async function repoTarget(repo: string, opts: GhRunOptions): Promise<{ repo: string; host?: string } | string> {
+async function repoTarget(repo: string, opts: GhRunOptions): Promise<{ repo: string } | string> {
 	const parts = repo.split("/");
 	if (parts.length === 3) parts[0] = normalHost(parts[0] as string);
 	const named = parts.join("/");
 	const problem = assertRepo(named);
 	if (problem) return problem;
-	if (parts.length === 3) return { repo: named, host: parts[0] };
+	if (parts.length === 3) return { repo: named };
 	const resolved = await resolveHost(opts, `repos/${named}`);
-	if ("host" in resolved) return { repo: `${resolved.host}/${named}`, host: resolved.host };
+	if ("host" in resolved) return { repo: `${resolved.host}/${named}` };
 	if ("stopped" in resolved) return resolved.stopped;
 	if (resolved.remoteless) return { repo: named };
 	return `no host for \`repo\`: ${resolved.why}. Pass it as HOST/OWNER/REPO`;
@@ -128,12 +127,11 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 			ghBin: options.ghBin,
 			sshBin: options.sshBin,
 		};
-		let { args, host } = spec;
+		let { args } = spec;
 		if (params.repo !== undefined) {
 			const target = await repoTarget(params.repo, opts);
 			if (typeof target === "string") return failed(`${spec.what}: ${target}`);
 			args = [...args, `--repo=${target.repo}`];
-			host = target.host;
 		}
 		const r = await runGh(args, opts).catch((e: Error) => e);
 		if (r instanceof Error) return failed(`${spec.what}: ${r.message}`);
@@ -141,7 +139,7 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 		if (failure) {
 			const note =
 				failure.state === "rate limited" || failure.state === "forbidden"
-					? await limitNote(failure.state, host, params.repo, opts)
+					? await limitNote(failure.state, argvHost(args), params.repo, opts)
 					: undefined;
 			return failed(note ? `${failure.message}\n${note}` : failure.message);
 		}
@@ -413,12 +411,7 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 				);
 			}
 			const args = apiArgs(p.path, target.host);
-			return exec(
-				{ what: "gh api", args, host: target.host },
-				{ cwd: at.cwd, timeout_s: p.timeout_s },
-				signal,
-				ctx.cwd,
-			);
+			return exec({ what: "gh api", args }, { cwd: at.cwd, timeout_s: p.timeout_s }, signal, ctx.cwd);
 		},
 	});
 }

@@ -6,6 +6,7 @@ Two tests run it with stock Pi against a loopback model server. They need the ch
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
 import os
@@ -233,7 +234,7 @@ def test_a_python_without_the_hooks_says_so(tmp_path: Path, model_shell: Callabl
     assert pi.HOOKS_MISSING in (tmp_path / "work/click/out.txt").read_text()
 
 
-def test_a_run_whose_pytest_lacked_the_hooks_is_not_graded(
+def test_a_run_whose_pytest_lacked_the_hooks_is_graded_and_flagged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     session = tmp_path / "s.jsonl"
@@ -244,13 +245,17 @@ def test_a_run_whose_pytest_lacked_the_hooks_is_not_graded(
         yield tmp_path, session, None
 
     live = compaction.Live.__new__(compaction.Live)
-    live.history, live.cut, live.model = [], 0, {}
+    live.history, live.cut, live.model, live.source = [], 0, {}, tmp_path
+    live.args = argparse.Namespace(out=tmp_path)
+    reply = {"type": "message", "message": {"role": "assistant", "content": [], "usage": {"input": 7}}}
     monkeypatch.setattr(live, "session", fake)
-    monkeypatch.setattr(live, "turn", lambda *_: [])
+    monkeypatch.setattr(live, "turn", lambda *_: [reply])
+    monkeypatch.setattr(compaction, "grade", lambda *_: {"passed": True, "checks": {"r2": True}})
     entry = json.dumps({"type": "message", "message": result})
     monkeypatch.setattr(pi, "write_session", lambda *_: session.write_text(entry))
-    with pytest.raises(pi.Died, match="could not load the session hooks"):
-        live.attempt({"condition": "full", "task": "a"}, tmp_path)
+    # The model can go on with another Python, so what it did in the end still counts.
+    outcome = live.attempt({"condition": "full", "task": "a"}, tmp_path)
+    assert (outcome["passed"], outcome["unseen"], outcome["context"]) == (True, True, 7)
 
 
 def test_tool_output_is_what_the_tools_returned(tmp_path: Path) -> None:
@@ -347,7 +352,16 @@ def test_plan_and_order(tmp_path: Path) -> None:
     assert json.loads((tmp_path / "plan.json").read_text()) == plan
 
 
-@pytest.mark.parametrize("argv", [[], ["--budget", "5"], ["--out", "x"], ["--out", "x", "--budget", "0"]])
+@pytest.mark.parametrize(
+    "argv",
+    [
+        [],
+        ["--budget", "5"],
+        ["--out", "x"],
+        ["--out", "x", "--budget", "0"],
+        ["--out", "x", "--budget", "nan"],
+    ],
+)
 def test_no_run_without_output_and_budget(argv: list[str]) -> None:
     with pytest.raises(SystemExit):
         compaction.arguments(["--model", "a/b", "--limit", "50000", *argv])
@@ -653,10 +667,11 @@ def test_pairs_reruns_and_the_bar() -> None:
     assert "failed checks: h2 3" in text
     assert "disagreeing pairs, run again: both pass 1, only full 0" in text
     assert "WARNING: 1 runs passed without any history" in text
-    dead = [row | {"died": True, "outside": True} for row in found[:1]]
+    dead = [row | {"died": True, "outside": True, "unseen": True} for row in found[:1]]
     text = compaction.report(found, dead, 12)
     assert "1 of these reruns died twice and count as failed" in text
     assert "WARNING: 1 runs named the checkout" in text
+    assert "WARNING: 1 runs used a Python that lacks the session hooks" in text
 
 
 def test_out_inside_the_checkout_is_refused_before_anything(capsys: pytest.CaptureFixture) -> None:
@@ -667,13 +682,27 @@ def test_out_inside_the_checkout_is_refused_before_anything(capsys: pytest.Captu
     assert not out.exists()
 
 
-def test_resume_with_the_clean_checkout_check(
+def test_a_model_without_a_price_is_refused_a_budget(
     source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = {"contextWindow": 200_000, "cost": {"input": 0, "output": 0}}
+    monkeypatch.setattr(pi, "CLI", source / "docs/guide.md")
+    monkeypatch.setattr(compaction, "model_record", lambda _: model)
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit, match="has no price for 'a/b'"):
+        compaction.main(["--model", "a/b", "--limit", "50000", "--budget", "5", "--out", str(out)])
+    assert not out.exists()
+
+
+# The second model has no price, so only the number of runs can limit it.
+@pytest.mark.parametrize(("price", "budget"), [(1, "5"), (0, "inf")])
+def test_resume_with_the_clean_checkout_check(
+    source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, price: int, budget: str
 ) -> None:
     git(source, "init", "-q")
     git(source, "add", "-A")
     git(source, "commit", "-q", "-m", "Checkout")
-    model = {"contextWindow": 200_000, "cost": {"input": 1, "output": 1}}
+    model = {"contextWindow": 200_000, "cost": {"input": price, "output": price}}
     ran: list[str] = []
 
     def attempt(_: compaction.Live, item: dict, run: Path) -> dict:
@@ -687,7 +716,7 @@ def test_resume_with_the_clean_checkout_check(
     monkeypatch.setattr(compaction, "fetch", lambda target, *_: target)
     monkeypatch.setattr(compaction.Live, "calibrate", lambda _: None)
     monkeypatch.setattr(compaction.Live, "attempt", attempt)
-    argv = ["--model", "a/b", "--limit", "50000", "--budget", "5", "--runs", "3"]
+    argv = ["--model", "a/b", "--limit", "50000", "--budget", budget, "--runs", "3"]
     argv += ["--out", str(tmp_path / "out")]
     assert compaction.main(argv) == 0
     assert compaction.main(argv) == 0

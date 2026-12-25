@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import random
 import shutil
@@ -199,9 +200,6 @@ class Live:
                     raise pi.Died("session-kit did not write the summary")
                 pi.append(session, self.history[self.cut :], self.model)
             found = self.turn(start, session, task_prompt(item["task"]))
-            # pytest stopped on the harness, so neither the run nor its log says anything about the model.
-            if pi.HOOKS_MISSING in pi.tool_output(session):
-                raise pi.Died("A test run of the model could not load the session hooks")
             used = pi.calls(found)
             hidden = [str(pi.ROOT), str(self.args.out)]
             return {
@@ -209,6 +207,8 @@ class Live:
                 "context": pi.context_tokens(found[0]),
                 "peak": max(map(pi.context_tokens, found)),
                 "outside": any(path in json.dumps(used) for path in hidden),
+                # pytest stopped on the harness there, so the log can lack a test session.
+                "unseen": pi.HOOKS_MISSING in pi.tool_output(session),
             }
 
     def calibrate(self) -> None:
@@ -353,7 +353,7 @@ def report(found: list[dict], again: list[dict], runs: int) -> str:
         if dead := sum(r["died"] for r in again):
             lines.append(f"  {dead} of these reruns died twice and count as failed")
     compacted = [r["passed"] for r in found if r["condition"] == Condition.COMPACTED]
-    # The issue sets 11 of 12. It sets no bar for 3, where one failure is already a third.
+    # 11 of 12. With 3 runs one failure would already be a third, so all have to pass.
     needed = runs - 1 if runs == 12 else runs
     verdict = "not decided"
     if sum(compacted) >= needed:
@@ -366,6 +366,8 @@ def report(found: list[dict], again: list[dict], runs: int) -> str:
         lines.append(f"WARNING: {len(empty)} runs passed without any history, so these tasks don't need it")
     if outside := sum(r.get("outside", False) for r in [*found, *again]):
         lines.append(f"WARNING: {outside} runs named the checkout or --out in a tool call, check them")
+    if unseen := sum(r.get("unseen", False) for r in [*found, *again]):
+        lines.append(f"WARNING: {unseen} runs used a Python that lacks the session hooks, check r2 by hand")
     return "\n".join(lines)
 
 
@@ -419,7 +421,7 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--model", required=True, help="provider/id, as Pi lists it")
     parser.add_argument("--limit", required=True, type=int, help="compact once the prompt passes this")
     parser.add_argument("--out", type=Path, help="results, kept to resume")
-    parser.add_argument("--budget", type=float, help="dollars; no new run starts once Pi has reported them")
+    parser.add_argument("--budget", type=float, help="dollars; no new run starts once Pi has reported them, `inf` for no such cap")
     parser.add_argument("--runs", type=int, choices=(12, 3), default=12, help="full and compacted runs each")
     parser.add_argument("--seed", type=int, default=2016)
     parser.add_argument("--thinking", default="medium")
@@ -437,7 +439,7 @@ def arguments(argv: list[str]) -> argparse.Namespace:
         parser.error(f"--limit has to be at least {LOWEST_LIMIT}")
     # Pi starts in another directory.
     args.extension = [str(Path(p).resolve()) if Path(p).exists() else p for p in args.extension]
-    if not args.dry_run and (args.out is None or args.budget is None or args.budget <= 0):
+    if not args.dry_run and (args.out is None or args.budget is None or not args.budget > 0):
         parser.error("a run needs --out and a --budget in dollars; --dry-run shows what it costs")
     return args
 
@@ -470,8 +472,11 @@ def main(argv: list[str]) -> int:
     print(f"Estimate for {args.model}: ${price:.0f} at Pi's prices, before reruns. Not a cap.")
     if args.dry_run:
         return 0
-    if not (model["cost"]["input"] and model["cost"]["output"]):
-        raise SystemExit(f"Pi has no price for '{args.model}', so --budget could not stop anything")
+    if not (model["cost"]["input"] and model["cost"]["output"]) and math.isfinite(args.budget):
+        raise SystemExit(
+            f"Pi has no price for '{args.model}', so --budget could not stop anything. With `--budget inf` "
+            "only the number of runs limits it."
+        )
     plan["harness"] = clean_commit(pi.ROOT)
     args.out = args.out.resolve()
     write_plan(args.out, plan)

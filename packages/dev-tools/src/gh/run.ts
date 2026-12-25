@@ -137,7 +137,7 @@ export function assertReadOnlyArgv(args: readonly string[]): string | undefined 
 }
 
 /** The host an allowlisted argv names, if it names one: `api --hostname` or `--repo=HOST/OWNER/REPO`. */
-function argvHost(args: readonly string[]): string | undefined {
+export function argvHost(args: readonly string[]): string | undefined {
 	if (args[0] === "api") return args[1] === "--hostname" ? args[2] : undefined;
 	const parts = args
 		.find((arg) => arg.startsWith("--repo="))
