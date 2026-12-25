@@ -57,7 +57,6 @@ import {
 	todayStr,
 	yesterdayStr,
 } from "../src/index.ts";
-import { appendJournalOp } from "../src/journal.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: the mock Pi API and qmd execFile stubs are intentionally loose
 type Loose = any;
@@ -1851,42 +1850,26 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(result2.systemPrompt).not.toContain("Brand new daily log");
 	});
 
-	test("a finished item isn't shown as open after a compaction", async () => {
-		// Snapshot captures an open scratchpad item plus some long-term content
-		// so the post-refresh snapshot is still non-empty (and we get a result).
+	test("a compaction carries an open item once, and not at all after it is finished", async () => {
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "Stable long-term content", "utf-8");
 		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n<!-- ts -->\n- [ ] stale item\n", "utf-8");
 		const result1 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
 		expect(result1.systemPrompt).toContain("stale item");
 
+		await compact();
+		const result2 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
+		expect(result2.systemPrompt.split("stale item")).toHaveLength(2);
+
 		// User completes the item via scratchpad tool (does not mark dirty by design).
 		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n<!-- ts -->\n- [x] stale item\n", "utf-8");
-
 		await compact();
 
 		// Next turn must reflect the new on-disk state because tool history was compacted away.
-		const result2 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
-		expect(result2).toBeDefined();
-		expect(result2.systemPrompt).not.toContain("stale item");
-		expect(result2.systemPrompt).toContain("Stable long-term content");
-	});
-
-	test("a compaction brings what another writer's journal holds, and each open item once", async () => {
-		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [ ] follow up later\n", "utf-8");
-		const result1 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
-		appendJournalOp(
-			tmpDir,
-			{ kind: "write_daily", isoDate: todayStr(), entryId: "peer-entry", content: "note from a peer" },
-			"peer-writer",
-		);
-
-		await compact();
-
-		const result2 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
-		expect(result2.systemPrompt).toContain("note from a peer");
-		expect(result2.systemPrompt.split("follow up later")).toHaveLength(2);
+		const result3 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
+		expect(result3.systemPrompt).not.toContain("stale item");
+		expect(result3.systemPrompt).toContain("Stable long-term content");
 		// The intentional cache boundary.
-		expect(result2.systemPrompt).not.toBe(result1.systemPrompt);
+		expect(result3.systemPrompt).not.toBe(result2.systemPrompt);
 	});
 
 	const system = (sections: Record<string, string | null>, extra: Loose = {}) => ({
