@@ -43,26 +43,20 @@ export class EmptyFallback implements Component {
 }
 
 /**
- * A tool's component on a row of its own, where Pi calls `render` and `invalidate` outside any
- * `try`. A throw there is reported, and one in `render` draws nothing in that frame. A container,
- * so that mouse events, focus and with it the keyboard still reach the tool's component.
+ * A tool's component on its row, where Pi calls `invalidate` outside any `try`, and from a
+ * microtask when this package asks for a repaint: a throw there ends Pi. Caught here rather than
+ * around the repaint, since Pi invalidates a row's components before it draws the row again, so a
+ * throw would leave the row undrawn. A container, so that mouse events, focus and with it the
+ * keyboard still reach the tool's component.
  */
-export class Guarded extends Container {
-	private readonly onThrow: (error: unknown) => void;
+export class GuardedInvalidate extends Container {
+	protected readonly onThrow: (error: unknown) => void;
 
-	constructor(inner: Component, onThrow: (error: unknown) => void) {
+	/** Without `onThrow` the component stays on its row and draws whatever it then renders. */
+	constructor(inner: Component, onThrow: (error: unknown) => void = () => {}) {
 		super();
 		this.addChild(inner);
 		this.onThrow = onThrow;
-	}
-
-	override render(width: number): readonly string[] {
-		try {
-			return super.render(width);
-		} catch (error) {
-			this.onThrow(error);
-			return [];
-		}
 	}
 
 	override invalidate(): void {
@@ -70,6 +64,21 @@ export class Guarded extends Container {
 			super.invalidate();
 		} catch (error) {
 			this.onThrow(error);
+		}
+	}
+}
+
+/**
+ * {@link GuardedInvalidate} for a row Pi may draw with its own fallback instead: a throw in
+ * `render` is reported too, and draws nothing in that frame.
+ */
+export class Guarded extends GuardedInvalidate {
+	override render(width: number): readonly string[] {
+		try {
+			return super.render(width);
+		} catch (error) {
+			this.onThrow(error);
+			return [];
 		}
 	}
 }

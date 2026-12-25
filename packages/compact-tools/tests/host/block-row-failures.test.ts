@@ -1,6 +1,7 @@
 /**
- * A run draws a block-row member itself, outside the `try` Pi has around a row's renderers, so
- * these drive stock `InteractiveMode`: a throw that reaches one of its frames ends the process.
+ * A run draws a block-row member itself, outside the `try` Pi has around a row's renderers, and Pi
+ * has none around a component's `invalidate` on any row. So these drive stock `InteractiveMode`: a
+ * throw that reaches one of its frames or one of our repaints ends the process.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -13,7 +14,7 @@ import { Type } from "@sinclair/typebox";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import registerCompactTools from "../../src/index.ts";
 import { BLOCK_ROWS_QUERY_EVENT, isBlockRowsQuery, isExportCall } from "../../src/row.ts";
-import { calls, WIDTH } from "./helpers.ts";
+import { calls, click, WIDTH } from "./helpers.ts";
 
 const cleanups: (() => unknown)[] = [];
 /** Exit statuses the host asked for. A frame that throws ends Pi with 1. */
@@ -537,4 +538,149 @@ it.each(FAULTS)("replays a call whose %s throws after a reload and a resume", as
 	const resumed = await open(tool.extension, sessionManager);
 	await resumed.paint();
 	await expectRows(resumed, "middle", fault);
+});
+
+/**
+ * The tool `flaky` with no block rows. Each component says which call it draws, and caches nothing.
+ * Those of the call tagged `bad` throw in `invalidate`, the `part` one only, `times` times.
+ */
+function ordinary(shell: "default" | "self", part: "call" | "result", times: number) {
+	let left = times;
+	let thrown = 0;
+	let draws = 0;
+	/** `invalidate` calls that reached each component, by the method that made it and its tag. */
+	const invalidated: Record<string, number> = {};
+	const foreign: unknown[] = [];
+	const clicks: number[] = [];
+	class Line extends Text {
+		owner = "";
+		override invalidate(): void {
+			invalidated[this.owner] = (invalidated[this.owner] ?? 0) + 1;
+			if (this.owner === `${part} bad` && left > 0) {
+				left--;
+				thrown++;
+				throw new Error("invalidate boom");
+			}
+			super.invalidate();
+		}
+		handleMouse(event: { type: string; y: number }) {
+			if (event.type !== "click") return undefined;
+			clicks.push(event.y);
+			return { handled: true };
+		}
+	}
+	const draw = (owner: string, lastComponent: Component | undefined): Component => {
+		draws++;
+		if (lastComponent && (lastComponent as Line).owner !== owner) foreign.push(lastComponent);
+		const line = (lastComponent ?? new Line("", 0, 0)) as Line;
+		line.owner = owner;
+		line.setText(`own ${owner}`);
+		return line;
+	};
+	const extension = (pi: ExtensionAPI) => {
+		pi.registerTool({
+			name: "flaky",
+			label: "flaky",
+			description: "flaky",
+			parameters,
+			renderShell: shell,
+			execute: async (_id, { tag }) => ({ content: [{ type: "text", text: `output ${tag}` }], details: {} }),
+			renderCall: (args, _theme, context) => draw(`call ${(args as { tag: string }).tag}`, context.lastComponent),
+			renderResult: (_result, _options, _theme, context) =>
+				draw(`result ${(context.args as { tag: string }).tag}`, context.lastComponent),
+		});
+	};
+	return { extension, invalidated, foreign, clicks, draws: () => draws, thrown: () => thrown };
+}
+
+const SHELLS = ["default", "self"] as const;
+const PARTS = ["call", "result"] as const;
+
+/** The rows of a `bad` call that further calls join, expanded and then collapsed. */
+async function joined(tool: ReturnType<typeof ordinary>, part: "call" | "result", size: number) {
+	const scene = await open(tool.extension);
+	await scene.expand(true);
+	const rest = ["a.txt", "b.txt"].slice(0, size - 1).map((path) => read(path));
+	// A result is only there to invalidate once its turn has run, so those calls join from later turns.
+	await scene.run(...(part === "call" ? [calls(call("bad"), ...rest)] : [call("bad"), ...rest].map((c) => calls(c))));
+	const expanded = scene.rows();
+	await scene.expand(false);
+	const collapsed = scene.rows();
+	// Nothing left to repaint: Pi draws no frame of its own.
+	const draws = tool.draws();
+	const render = vi.spyOn(chatOf(scene.host.tui), "render");
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	expect(render).not.toHaveBeenCalled();
+	expect(tool.draws()).toBe(draws);
+	// The next case opens a host of its own.
+	await scene.host.dispose();
+	return { expanded, collapsed };
+}
+
+it.each(
+	SHELLS.flatMap((shell) =>
+		PARTS.flatMap((part) =>
+			[1, Number.POSITIVE_INFINITY].flatMap((times) => [2, 3].map((size) => [shell, part, times, size] as const)),
+		),
+	),
+)("groups an expanded %s shell row whose %s component throws %s times in a run of %s", async (...args) => {
+	const [shell, part, times, size] = args;
+	const sound = await joined(ordinary(shell, part, 0), part, size);
+	const tool = ordinary(shell, part, times);
+
+	expect(await joined(tool, part, size)).toEqual(sound);
+	expect(tool.thrown()).toBeGreaterThan(0);
+	expect(tool.foreign.length).toBe(0);
+});
+
+it.each(SHELLS.flatMap((shell) => PARTS.map((part) => [shell, part] as const)))(
+	"never invalidates a collapsed %s shell row's %s component through a run",
+	async (shell, part) => {
+		const tool = ordinary(shell, part, Number.POSITIVE_INFINITY);
+		const scene = await open(tool.extension);
+		await scene.run(calls(call("bad")), calls(read("a.txt")));
+		expect(tool.thrown()).toBe(0);
+	},
+);
+
+it.each(SHELLS.flatMap((shell) => PARTS.map((part) => [shell, part] as const)))(
+	"redraws a %s shell row and its neighbour on /compact-tools when the %s component throws",
+	async (shell, part) => {
+		const tool = ordinary(shell, part, Number.POSITIVE_INFINITY);
+		const scene = await open(tool.extension);
+		await scene.expand(true);
+		const { host } = scene;
+		const command = async (line: string) => {
+			await host.submit(line);
+			await scene.paint();
+		};
+		await command("/compact-tools group off");
+		await scene.run(calls(call("bad"), call("good")));
+		const rows = () => scene.rows().filter((line) => line.startsWith("own "));
+		const before = rows();
+		expect(before).toEqual(["own call bad", "own result bad", "own call good", "own result good"]);
+		const draws = tool.draws();
+		for (const owner of Object.keys(tool.invalidated)) delete tool.invalidated[owner];
+
+		await command("/compact-tools group off");
+
+		expect(tool.thrown()).toBeGreaterThan(0);
+		// Both rows were redrawn, and the throw kept nothing on either from being invalidated.
+		expect(tool.draws()).toBeGreaterThanOrEqual(draws + 4);
+		expect(Object.keys(tool.invalidated).sort()).toEqual(["call bad", "call good", "result bad", "result good"]);
+		expect(rows()).toEqual(before);
+		expect(tool.foreign.length).toBe(0);
+	},
+);
+
+it.each(SHELLS)("hands a click on an expanded %s shell row to the tool's component", async (shell) => {
+	const tool = ordinary(shell, "call", 0);
+	const scene = await open(tool.extension);
+	await scene.expand(true);
+	await scene.run(calls(call("bad")));
+
+	click(chatOf(scene.host.tui), /own call bad/);
+
+	// The component's own first row.
+	expect(tool.clicks).toEqual([0]);
 });

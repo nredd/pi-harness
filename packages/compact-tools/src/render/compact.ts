@@ -33,7 +33,7 @@ import { type BlockPart, drawOwn, invalidateOwn, leaveRun } from "./block.ts";
 import type { ToolRenderContext } from "./context.ts";
 import { Frame } from "./frame.ts";
 import { GroupCard } from "./group.ts";
-import { EmptyFallback, Guarded } from "./guard.ts";
+import { EmptyFallback, Guarded, GuardedInvalidate } from "./guard.ts";
 import { type ActivityTone, activityLine, CompactLines } from "./line.ts";
 import { NoInverse } from "./no-inverse.ts";
 import { resultTextLines } from "./result-text.ts";
@@ -270,16 +270,16 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					// the diff emphasis: Pi paints changed words with reverse video, which becomes a
 					// saturated red/green block in the terminal. NoInverse turns that into bold text.
 					if (selfShell && baseCall) {
-						return editEmphasis(toolName, baseCall);
+						return editEmphasis(toolName, new GuardedInvalidate(baseCall));
 					}
-					const inner =
-						baseCall ??
-						new CompactLines(
-							(width) =>
-								withRuntime(runtime, () => [renderTitleLine(theme, summarize(width), width, true, state.isError)]),
-							(text) => text,
-							0,
-						);
+					const inner = baseCall
+						? new GuardedInvalidate(baseCall)
+						: new CompactLines(
+								(width) =>
+									withRuntime(runtime, () => [renderTitleLine(theme, summarize(width), width, true, state.isError)]),
+								(text) => text,
+								0,
+							);
 					return new Frame(editEmphasis(toolName, inner), paint, false, () => false, context.outputPad);
 				}
 
@@ -344,10 +344,11 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					const text = textOf(result);
 					const previewOwnsBody = typeof recordOf(result.details)?.diff === "string" && !hasDiffBody(text);
 					state.resultBase = rendered;
+					const held = new GuardedInvalidate(rendered);
 					const inner =
 						!selfShell && base?.renderResult && text.trim() && !previewOwnsBody
-							? new EmptyFallback(rendered, () => fallbackResult(result, theme, padX, runtime))
-							: rendered;
+							? new EmptyFallback(held, () => fallbackResult(result, theme, padX, runtime))
+							: held;
 					if (selfShell && base?.renderResult) {
 						return editEmphasis(toolName, inner);
 					}
