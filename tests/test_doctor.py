@@ -1010,6 +1010,7 @@ def hidden_row(home: Path) -> doctor.Check:
         ({"contextWindow": 256000}, {}, "fields that differ: contextWindow"),
         ({"reasoning": True, "cost": {"input": 1}}, {}, "fields that differ: cost, reasoning"),
         ({}, {"samplingParams": {"temperature": 0}}, "fields that differ: samplingParams"),
+        ({"compat": {"canary": True}}, {}, "fields that differ: compat"),
     ],
 )
 def test_hidden_model_warns_with_the_fields_that_differ(

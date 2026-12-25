@@ -10,9 +10,10 @@ export const SEARCH_LIMIT_HARD_CAP = 20;
 
 export const LIST_CAPABILITY_STATES = ["active", "deferred", "registered", "blocked", "hidden", "all"] as const;
 
-const commands = new Set(["status", "audit", "apply", "reload", "config", "blocked", "unblock"]);
+const commands = new Set(["status", "audit", "apply", "reload", "config", "pins", "unpin", "blocked", "unblock"]);
 
-const usage = "usage: /deferred status | audit | apply | reload | config | blocked | unblock <tool>… [--persist]";
+const usage =
+	"usage: /deferred status | audit | apply | reload | config | pins | unpin <tool>… | blocked | unblock <tool>… [--persist]";
 
 export function parseToolNames(names: unknown): Parsed<string[]> {
 	const error = { ok: false as const, error: "names must be a non-empty array of non-empty strings" };
@@ -66,11 +67,21 @@ export interface UnblockCommand {
 	persist: boolean;
 }
 
+/** `/deferred unpin <tool>…`; no names asks for usage. */
+export interface UnpinCommand {
+	ok: true;
+	value: "unpin";
+	names: string[];
+	persist?: undefined;
+}
+
+/** A parsed `/deferred` subcommand. */
 export type DeferredCommand =
 	| UnblockCommand
+	| UnpinCommand
 	| {
 			ok: true;
-			value: "status" | "audit" | "apply" | "reload" | "config" | "blocked";
+			value: "status" | "audit" | "apply" | "reload" | "config" | "pins" | "blocked";
 			names?: undefined;
 			persist?: undefined;
 	  }
@@ -102,6 +113,14 @@ export function parseDeferredCommand(args: unknown): DeferredCommand {
 	if (!commands.has(command)) return { ok: false, error: usage };
 
 	if (command === "unblock") return parseUnblock(tokens.slice(1));
+
+	if (command === "unpin") {
+		const names = tokens.slice(1);
+
+		return names.some((name) => name.startsWith("-"))
+			? { ok: false, error: usage }
+			: { ok: true, value: "unpin", names };
+	}
 
 	return tokens.length > 1 ? { ok: false, error: usage } : { ok: true, value: command as "status" };
 }

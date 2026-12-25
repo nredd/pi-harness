@@ -19,7 +19,7 @@ export interface CompactSchemas {
 	keepFull?: string[];
 }
 
-/** Promotion lifetime: cleared after each run, kept for the session (confirm to pin), or auto-persisted to alwaysActive. */
+/** Promotion lifetime: cleared after each run, kept for the session (confirm to pin), or recorded as a pin without a prompt. */
 export type PromotionLifetime = "run" | "session" | "persist";
 
 /** Runtime configuration after merging package defaults with the user file. */

@@ -374,4 +374,14 @@ export function classifyAlwaysActive(
 	return { added, alreadyPinned, skipped };
 }
 
-export { addAlwaysActive, persistAlwaysActive, removeBlockedTools } from "./config-store.ts";
+export {
+	addAlwaysActive,
+	heldPins,
+	listPins,
+	persistAlwaysActive,
+	recordPins,
+	removeBlockedTools,
+	removePins,
+	renewPin,
+	utcDay,
+} from "./config-store.ts";

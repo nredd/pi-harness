@@ -872,21 +872,15 @@ export function buildMemoryContext(searchResults?: string): string {
 			// Drop whole items, oldest first: half of one can say the opposite. A single one that is too long
 			// keeps its beginning.
 			const shown = [...openItems];
-			let serialized = serializeScratchpad(shown);
-			while (
-				shown.length > 1 &&
-				(serialized.length > CONTEXT_SCRATCHPAD_MAX_CHARS ||
-					serialized.split("\n").length > CONTEXT_SCRATCHPAD_MAX_LINES)
-			) {
+			const limits = { maxLines: CONTEXT_SCRATCHPAD_MAX_LINES, maxChars: CONTEXT_SCRATCHPAD_MAX_CHARS };
+			while (shown.length > 1 && buildPreview(serializeScratchpad(shown), { ...limits, mode: "start" }).truncated)
 				shown.shift();
-				serialized = serializeScratchpad(shown);
-			}
 			const section = formatContextSection(
 				"## SCRATCHPAD.md (working context)",
-				serialized,
+				serializeScratchpad(shown),
 				"start",
-				CONTEXT_SCRATCHPAD_MAX_LINES,
-				CONTEXT_SCRATCHPAD_MAX_CHARS,
+				limits.maxLines,
+				limits.maxChars,
 			);
 			const older = openItems.length - shown.length;
 			sections.push(older > 0 ? `${section}\n\n[older open items left out: ${older}]` : section);
