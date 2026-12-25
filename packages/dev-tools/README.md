@@ -207,7 +207,8 @@ repository name reaches it (`gh auth login --hostname <host>` adds a login). Whi
   remote that has a host, it stays `gh`'s default host
 - `gh_api` without `host` asks the host of `cwd`'s remotes, never a default: `gh api` itself takes `gh`'s default
   host, whatever the checkout says
-- A typed tool without `repo` leaves the choice to `gh`
+- A typed tool without `repo` leaves the choice to `gh`. That includes a host in `GH_REPO`, which isn't checked: only
+  whoever starts Pi can set it, no tool call or checkout can
 
 The host of a checkout is read from its remotes (`git remote -v`, so `insteadOf` applies; no request):
 
