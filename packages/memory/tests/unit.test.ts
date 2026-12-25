@@ -535,6 +535,15 @@ describe("buildMemoryContext", () => {
 		expect(ctx).not.toContain("Done item");
 	});
 
+	test("cuts the oldest open scratchpad items, not the newest", () => {
+		ensureDirs();
+		const items = Array.from({ length: 40 }, (_, n) => `- [ ] Item ${n} ${"x".repeat(80)}`);
+		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), `# Scratchpad\n\n${items.join("\n")}\n`, "utf-8");
+		const ctx = buildMemoryContext();
+		expect(ctx).toContain("Item 39 ");
+		expect(ctx).not.toContain("Item 0 ");
+	});
+
 	test("excludes scratchpad section when all items are done", () => {
 		ensureDirs();
 		const content = "# Scratchpad\n\n- [x] Done item\n";

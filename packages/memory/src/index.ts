@@ -873,7 +873,7 @@ export function buildMemoryContext(searchResults?: string): string {
 			const section = formatContextSection(
 				"## SCRATCHPAD.md (working context)",
 				serialized,
-				"start",
+				"end",
 				CONTEXT_SCRATCHPAD_MAX_LINES,
 				CONTEXT_SCRATCHPAD_MAX_CHARS,
 			);
