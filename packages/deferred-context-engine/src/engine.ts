@@ -101,6 +101,8 @@ export function createDeferredController(
 	const promoted = new Set<string>();
 	/** Recorded pins: read at `session_start`, never re-read, plus what this session records. */
 	const sessionPins = new Set<string>();
+	/** Unpinned in this session. */
+	const unpinned = new Set<string>();
 	/** Human break-glass: names exempt from isBlocked until reload clears the set. */
 	const sessionUnblocked = new Set<string>();
 	const schemaCompactor = createSchemaCompactor(() => allTools(), SPINE_NAMES);
@@ -530,14 +532,22 @@ export function createDeferredController(
 		return [...promoted].sort();
 	}
 
-	/** Promotions of tools that no recorded pin holds yet (sorted). */
-	function unheldPromotions() {
-		return promotedNames().filter((name) => !sessionPins.has(name));
+	/** Promotions a settlement has to record (sorted): no pin holds the tool yet, and nobody unpinned it. */
+	function unrecordedPromotions() {
+		return promotedNames().filter((name) => !sessionPins.has(name) && !unpinned.has(name));
 	}
 
-	/** Hold recorded pins for the rest of the session, `reset` drops the ones held so far. */
+	/** Leave `names` out of this session's settlements. */
+	function markUnpinned(names: string[]): void {
+		for (const name of names) unpinned.add(name);
+	}
+
+	/** Hold recorded pins for the rest of the session, `reset` starts a new one. */
 	function holdPins(names: string[], { reset = false } = {}): void {
-		if (reset) sessionPins.clear();
+		if (reset) {
+			sessionPins.clear();
+			unpinned.clear();
+		}
 		for (const name of names) sessionPins.add(name);
 		pinCache = null;
 		guardCache = null;
@@ -628,7 +638,8 @@ export function createDeferredController(
 		isNameDeferred: deferredByPolicy,
 		promote: (names: unknown[]) => transitions.serialize(() => promote(names)),
 		promotedNames,
-		unheldPromotions,
+		unrecordedPromotions,
+		markUnpinned,
 		holdPins,
 		sessionUnblock: (names: unknown[], options?: { activate?: boolean }) =>
 			transitions.serialize(() => sessionUnblock(names, options)),

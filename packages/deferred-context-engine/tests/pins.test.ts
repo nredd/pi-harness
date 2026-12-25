@@ -386,9 +386,26 @@ describe("/deferred pins and unpin", () => {
 		expect(days(h)[name]).toBe(TODAY);
 	});
 
-	it("follows the config for a promoted tool that was unpinned from alwaysActive", async () => {
-		const h = await session({ settings: { ...PERSIST, alwaysActive: ["alpha"] } });
+	it("does not let a settlement record a tool that was unpinned from alwaysActive", async () => {
+		const h = await session({ settings: { ...PERSIST, alwaysActive: ["alpha"], blockedTools: ["weather"] } });
 		await promote(h, "alpha");
+		await h.command("unpin alpha");
+		// Loads the config without the pin, keeps the promotion and promotes `weather`.
+		await h.command("unblock weather --persist");
+		await settle(h);
+		expect(days(h)).toEqual({ weather: TODAY });
+	});
+
+	it("does not hold what it unpins", async () => {
+		const run = await session({ settings: { promotionLifetime: "run" }, pins: RECORD });
+		await promote(run, "alpha");
+		await run.command("unpin alpha");
+		await settle(run);
+		expect(run.active).not.toContain("alpha");
+
+		const h = await session();
+		await promote(h, "alpha");
+		fs.writeFileSync(h.configFile, JSON.stringify({ ...PERSIST, alwaysActive: ["alpha"] }));
 		await h.command("unpin alpha");
 		await h.command("reload");
 		await request(h);

@@ -199,11 +199,7 @@ export function createDeferredCommand(
 
 		// The running session keeps its list: nothing is reloaded here.
 		const { removed, missing } = removePins(names, userConfigPath());
-		const { alwaysActive } = getConfig();
-		// Held for this session, a promotion that is about to settle doesn't record the pin again.
-		controller.holdPins(
-			controller.unheldPromotions().filter((name) => removed.includes(name) && !alwaysActive.includes(name)),
-		);
+		controller.markUnpinned(removed);
 		const parts = [
 			removed.length && `unpinned: ${removed.join(", ")} (from the next session; ${PRESET_PINS_RETURN})`,
 			missing.length && `not pinned: ${missing.join(", ")}`,

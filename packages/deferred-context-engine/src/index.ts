@@ -393,7 +393,7 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 		if (await resetIfRunLifetime()) return;
 
 		if (config.promotionLifetime === "persist") {
-			const candidates = persistablePromotions(controller.unheldPromotions());
+			const candidates = persistablePromotions(controller.unrecordedPromotions());
 
 			if (candidates.length > 0) await persistPromotions(ctx, candidates, revision, null);
 
