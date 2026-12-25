@@ -181,6 +181,17 @@ describe("turn_end at the limit", () => {
 		expect(await turn(250_000, name)).toBeUndefined();
 	});
 
+	// A summary written early against a lowered trigger would keep so much that Pi compacted twice.
+	it("doesn't start earlier for a larger reserve, which puts Pi's trigger below the limit", async () => {
+		const { turn, runCompact } = setup({ reserveTokens: 100_000 });
+		// Neither at 75% of Pi's budget of 172,000 nor at the limit of 244,800.
+		await turn(191_000);
+		expect(runCompact).not.toHaveBeenCalled();
+		await turn(191_712);
+		expect(runCompact).toHaveBeenCalledTimes(1);
+		expect(runCompact.mock.calls[0]?.[0].settings.reserveTokens).toBe(16_384);
+	});
+
 	it("writes ahead of Pi's trigger where that comes before the limit", async () => {
 		const { turn, runCompact } = setup();
 		// 75% of 100,000 - 16,384, below the limit of 90,000.

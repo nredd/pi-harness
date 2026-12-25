@@ -221,6 +221,8 @@ describe("a model at its limit", () => {
 		expect(summaries).toHaveLength(1);
 		expect(compactions()).toHaveLength(1);
 		expect(h.eventsOfType("compaction_end")).toMatchObject([{ reason: "threshold" }]);
+		// Pi's own compaction appends no entry event, so `subagents` can't count one twice.
+		expect(h.eventsOfType("entry_appended").filter((event) => event.entry.type === "compaction")).toEqual([]);
 		expect(requests.at(-1)).toContain("SUMMARY");
 	});
 

@@ -34,19 +34,21 @@ export interface CompactionModuleOptions {
 	runCompact?: CompactRunner;
 }
 
-/** Pi's compaction settings as they are now, resolved for the selected model as Pi does. */
-function liveSettings(
-	pi: ExtensionAPI,
-	ctx: ExtensionContext,
-	defaults: ResolvedCompactionSettings,
-): ResolvedCompactionSettings {
+/**
+ * Pi's compaction settings as they are now, resolved for the selected model as Pi does.
+ *
+ * `settings` keeps the built-in reserve, which the start ahead of Pi's trigger and the summary's size go by.
+ * `piReserveTokens` is the one Pi's trigger leaves.
+ */
+function liveSettings(pi: ExtensionAPI, ctx: ExtensionContext, defaults: ResolvedCompactionSettings) {
 	const saved = pi.getSettings().compaction;
 	const own = ctx.model && saved?.modelOverrides?.[`${ctx.model.provider}/${ctx.model.id}`];
-	return {
+	const settings: ResolvedCompactionSettings = {
 		enabled: saved?.enabled ?? defaults.enabled,
-		reserveTokens: own?.reserveTokens ?? saved?.reserveTokens ?? defaults.reserveTokens,
+		reserveTokens: defaults.reserveTokens,
 		keepRecentTokens: own?.keepRecentTokens ?? saved?.keepRecentTokens ?? defaults.keepRecentTokens,
 	};
+	return { settings, piReserveTokens: own?.reserveTokens ?? saved?.reserveTokens ?? defaults.reserveTokens };
 }
 
 /** Register the per-model limit, the background summary and Orchestration Spine enrichment. */
@@ -95,7 +97,7 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 	pi.on("agent_settled", (_event, ctx) => settle(ctx));
 
 	pi.on("turn_end", (event, ctx) => {
-		const settings = liveSettings(pi, ctx, defaults);
+		const { settings, piReserveTokens } = liveSettings(pi, ctx, defaults);
 		// `compaction.enabled: false` switches this off as it does Pi's own trigger.
 		if (!settings.enabled) return undefined;
 		const { message } = event;
@@ -118,7 +120,7 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 		const ready = usage.tokens >= limit ? precompact.current(ctx.sessionManager.getSessionId(), branch) : undefined;
 		if (!ready || event.entries.some((entry) => entry.type === "compaction")) {
 			// Where Pi's trigger comes first, the summary has to be under way before it.
-			precompact.maybeStart(ctx, settings, limit < usage.contextWindow - settings.reserveTokens ? limit : undefined);
+			precompact.maybeStart(ctx, settings, limit < usage.contextWindow - piReserveTokens ? limit : undefined);
 			return undefined;
 		}
 		const { summary, firstKeptEntryId, details, usage: spent } = finished(ctx, ready.result, ready.fileOps);

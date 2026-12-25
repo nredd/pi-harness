@@ -48,8 +48,11 @@ export interface Run {
 	requests: { actor: string; body: ModelRequest; tokens: number; answered?: number }[];
 	/** Types of the custom entries the root session recorded, which the model may never see. */
 	entries: string[];
-	/** Each compaction of the root: Pi's size of the context then, and the number of requests that had arrived. */
-	compactions: { summary: string; tokens: number; before: number }[];
+	/**
+	 * Each compaction of the root: Pi's size of the context then, the number of requests that had arrived, and
+	 * whether an extension put it in from `turn_end` while the task went on.
+	 */
+	compactions: { summary: string; tokens: number; before: number; boundary?: boolean }[];
 }
 /** The parts of an RPC output line that the driver reads. */
 interface RpcFrame {
@@ -78,7 +81,12 @@ export interface SimulationOptions {
 	payload?: number[];
 	/** Make the root compact by itself. See `AutoCompaction`. */
 	auto?: AutoCompaction;
-	/** Plant `STANDING`: the path rule before the run, the memory fact after the first idle turn. On with `auto`. */
+	/** Make the root compact at its model's own limit. See `ModelLimit`. */
+	limit?: ModelLimit;
+	/**
+	 * Plant `STANDING`: the path rule before the run, the memory fact after the first idle turn. On with `auto`
+	 * and `limit`.
+	 */
 	standing?: boolean;
 	/** Select this provider model for the root instead of `router/default`. Workers stay routed. */
 	direct?: string;
@@ -96,6 +104,20 @@ export interface AutoCompaction {
 	/** The `provider/id` the reserve is filed under. Pi looks it up under the selected model, not the routed one. */
 	under: string;
 }
+/**
+ * The limit `session-kit` compacts at, set by the window of the model that serves the root: the limit is 90% of
+ * it. Pi's own trigger comes later.
+ */
+export interface ModelLimit {
+	/** Context tokens above which the root must compact. */
+	trigger: number;
+	/** The provider model that serves the root. */
+	model: string;
+}
+/** Room Pi's own trigger leaves below the window of a `ModelLimit` scenario, well past its limit. */
+const LIMIT_RESERVE = 500;
+/** How long Pi gets to read a summary before the reply that follows it. */
+const SUMMARY_READ_MS = 250;
 /**
  * Context that has to survive every compaction: a path rule, which is sent again when its path is next read, and a
  * memory fact written to disk during the run, which the memory snapshot picks up. Neither is a marker, because a
@@ -219,12 +241,17 @@ export async function simulate(
 		compact = false,
 		payload = [],
 		auto,
-		standing = auto !== undefined,
+		limit,
+		standing = auto !== undefined || limit !== undefined,
 		direct,
 		wire: wireName = "anthropic-messages",
 		seed,
 	}: SimulationOptions = {},
 ): Promise<Run> {
+	const trigger = auto?.trigger ?? limit?.trigger;
+	const window = auto
+		? { model: auto.model, contextWindow: WINDOW }
+		: limit && { model: limit.model, contextWindow: Math.ceil(limit.trigger / 0.9) };
 	const { dir, remove } = makeOwnedTempDir(prefix);
 	const cleanups: (() => unknown)[] = [remove];
 	try {
@@ -262,7 +289,7 @@ export async function simulate(
 			workers,
 			wire: wireName,
 			standing,
-			trigger: auto?.trigger,
+			trigger,
 			requests: [],
 			entries: [],
 			compactions: [],
@@ -320,6 +347,13 @@ export async function simulate(
 					await nextTurn();
 					const id = run.requests.push({ actor: decision.actor, body, tokens });
 					wake();
+					// The summary for a limit is written while the root goes on. Hold the first reply above the limit until
+					// that summary is out, so that the turn which this reply ends is the one that puts it in.
+					if (limit && decision.actor === "root" && tokens > limit.trigger && run.compactions.length === 0) {
+						const { history } = SUMMARIES;
+						await until("the summary", () => run.requests.some((r) => r.actor === history && r.answered));
+						await sleep(SUMMARY_READ_MS);
+					}
 					// The watchdog also wakes an idle root on a timer. Settling only once the workers wait keeps it out.
 					if (decision.hold === "fleet") await until("the workers to wait", () => held.size === workers);
 					// A worker that a fault wakes again after its report is answered at once.
@@ -331,8 +365,9 @@ export async function simulate(
 					response.writeHead(200, { "content-type": "text/event-stream" });
 					// Real usage follows the length of the run's paths and reaches the completion notice, so only a
 					// scenario with a trigger reports it. The rest report the one token they always have.
-					response.end(wire.events(body.model, id, auto ? tokens : 1, decision));
+					response.end(wire.events(body.model, id, trigger ? tokens : 1, decision));
 					Object.assign(run.requests[id - 1] as object, { answered: run.requests.length });
+					wake();
 				} catch (error) {
 					response.writeHead(400).end();
 					fail(error);
@@ -349,7 +384,7 @@ export async function simulate(
 		const provider = {
 			baseUrl,
 			...wire.credentials,
-			...(auto && { modelOverrides: { [auto.model]: { contextWindow: WINDOW } } }),
+			...(window && { modelOverrides: { [window.model]: { contextWindow: window.contextWindow } } }),
 		};
 		writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers: { [wire.provider]: provider } }));
 		/** Write the marked open item, which stays, and `items` after it. */
@@ -358,17 +393,18 @@ export async function simulate(
 				join(memory, "SCRATCHPAD.md"),
 				[`- [ ] ${mark("OPEN")} synthetic open item`, ...items, ""].join("\n"),
 			);
-		if (compact || auto || direct || wire.settings) {
+		if (compact || auto || limit || direct || wire.settings) {
 			const path = join(agentDir, "settings.json");
 			const settings = JSON.parse(readFileSync(path, "utf8"));
 			// The default keeps more recent history than this whole session has.
-			if (compact || auto) settings.compaction.keepRecentTokens = KEEP_RECENT;
+			if (compact || auto || limit) settings.compaction.keepRecentTokens = KEEP_RECENT;
+			if (limit) settings.compaction.reserveTokens = LIMIT_RESERVE;
 			if (auto) settings.compaction.modelOverrides = { [auto.under]: { reserveTokens: WINDOW - auto.trigger } };
 			if (direct) Object.assign(settings, { defaultProvider: wire.provider, defaultModel: direct });
 			Object.assign(settings, wire.settings);
 			writeFileSync(path, JSON.stringify(settings));
 		}
-		if (compact || auto) scratchpad("- [ ] synthetic second item");
+		if (compact || auto || limit) scratchpad("- [ ] synthetic second item");
 		seed?.(agentDir);
 
 		const pi = spawn(process.execPath, [CLI, "--mode", "rpc", "--offline", "--approve", "--agent-dir", agentDir], {
@@ -409,7 +445,8 @@ export async function simulate(
 			const compacted = type === "compaction_end" ? result : entry?.type === "compaction" ? entry : undefined;
 			if (compacted) {
 				const { summary = "", tokensBefore = 0 } = compacted;
-				run.compactions.push({ summary, tokens: tokensBefore, before: run.requests.length });
+				const boundary = type !== "compaction_end";
+				run.compactions.push({ summary, tokens: tokensBefore, before: run.requests.length, boundary });
 			}
 			if (type === "agent_settled") settled++;
 			if (type === "response" && !success) throw new Error(`Pi refused a command: ${line}`);
@@ -450,7 +487,7 @@ export async function simulate(
 		};
 		await prompt(`/orchestrator ${mark("SCOPE")} synthetic fleet`, mark("SCOPE"));
 		// As another session would, so that the block after the compaction differs from the one before.
-		if (compact || auto) scratchpad("- [x] synthetic second item", "- [ ] synthetic later item");
+		if (compact || auto || limit) scratchpad("- [x] synthetic second item", "- [ ] synthetic later item");
 		for (let n = 0; n < TICKS; n++) {
 			await prompt(mark(`TICK_${n}`), mark(`TICK_${n}`));
 			// Written behind the memory tools, so only a compaction refreshes the snapshot.
