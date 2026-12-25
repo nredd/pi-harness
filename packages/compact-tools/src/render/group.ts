@@ -17,7 +17,7 @@ import { clipRow, rowBullet, type SnapshotContext } from "../row.ts";
 import { type CompactRuntime, currentRuntime, isBlockRowTool, withRuntime } from "../runtime.ts";
 import { isSettled } from "../state.ts";
 import { formatDuration, recordOf, textOf } from "../util.ts";
-import { drawOwn, leaveRun, renderOwn } from "./block.ts";
+import { drawOwn, invalidateOwn, leaveRun, renderOwn } from "./block.ts";
 import type { ToolRenderContext } from "./context.ts";
 import { activityInk, activityLine } from "./line.ts";
 import { diffBodyLines } from "./result-text.ts";
@@ -642,9 +642,9 @@ function renderBlockMemberLines(
 		if (callComp) lines.push(...renderOwn(state, "call", callComp, width));
 		if (resultComp) lines.push(...renderOwn(state, "result", resultComp, width));
 		return lines;
-	} catch {
+	} catch (error) {
 		// The member's own row has no rows until it is repainted, so it shows from the next frame.
-		leaveRun(member, state);
+		leaveRun(member, state, error);
 		return [];
 	}
 }
@@ -746,13 +746,10 @@ export class GroupCard implements Component {
 
 	invalidate(): void {
 		this.rowTargets.clear();
-		// Pi passes a theme change down to the components of a row. The ones drawn here are in no row.
+		// This is the head's row. The other members' rows do the same for theirs.
+		const { head } = this;
 		withRuntime(this.runtime, () => {
-			for (const { toolName, state } of this.group.members) {
-				if (!isBlockRowTool(toolName)) continue;
-				state.callBase?.invalidate?.();
-				state.resultBase?.invalidate?.();
-			}
+			if (head && isBlockRowTool(head.toolName)) invalidateOwn(head);
 		});
 	}
 }

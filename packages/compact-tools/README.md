@@ -27,7 +27,7 @@ Regrouping during a call keeps the pending rows and the count above them. To sep
 
 Custom-rendered tools whose quiet rows can join a painted activity block can answer `pi-harness:block-rows:v1:query` (`{ version: 1, register }`) by calling `register(toolName, joinable)` synchronously with a predicate that returns `true` only while the tool's row is quiet. Absent that registration (or an explicit `tools` override), native-default tools keep their native renderer on both live turns and history replay.
 
-In a run the head draws these rows, where Pi's `try` does not reach. A call whose `renderCall`, `renderResult` or component `render` throws leaves its run, and Pi draws its row with its own fallback. It is missing from the frame in which the throw happens, and the calls before and after it stay grouped. `context.lastComponent` is the component the tool returned for that part before, or `undefined`. A run passes `invalidate` on to it, so a theme change reaches it there too.
+In a run the head draws these rows, where Pi's `try` does not reach. A call whose `renderCall`, `renderResult` or component throws leaves its run, and Pi draws its row with its own fallback. It is missing from the frame in which it throws while drawing, and the calls before and after it stay grouped. On a row of its own, a component that throws in `render` gets the fallback too. `context.lastComponent` is the component the tool returned for that part before, or `undefined`. In a run its `invalidate` is called as on a row of its own.
 
 ## Defaults and `verbosity`
 

@@ -35,9 +35,11 @@ afterEach(async () => {
 	vi.restoreAllMocks();
 });
 
-/** Where a tool can throw: its two renderers, and the `render` of what each returns. */
+/** Where a tool can throw while Pi draws: its two renderers, and the `render` of what each returns. */
 const FAULTS = ["renderCall", "renderResult", "callRender", "resultRender"] as const;
-type Fault = (typeof FAULTS)[number];
+/** And when Pi invalidates what each returned. */
+const INVALIDATE_FAULTS = ["callInvalidate", "resultInvalidate"] as const;
+type Fault = (typeof FAULTS)[number] | (typeof INVALIDATE_FAULTS)[number];
 type Method = "renderCall" | "renderResult";
 
 const parameters = Type.Object({ tag: Type.String() });
@@ -71,10 +73,14 @@ function flaky({ renderers = ["renderCall", "renderResult"] as readonly Method[]
 	};
 	class Line extends Text {
 		owner = "";
-		at: Fault = "callRender";
+		part: "call" | "result" = "call";
 		override render(width: number): readonly string[] {
-			if (this.owner.endsWith(" bad")) boom(this.at);
+			if (this.owner.endsWith(" bad")) boom(`${this.part}Render`);
 			return super.render(width);
+		}
+		override invalidate(): void {
+			if (this.owner.endsWith(" bad")) boom(`${this.part}Invalidate`);
+			super.invalidate();
 		}
 	}
 	const draw = (method: Method, tag: string, lastComponent: Component | undefined): Component => {
@@ -86,7 +92,7 @@ function flaky({ renderers = ["renderCall", "renderResult"] as readonly Method[]
 		if (lastComponent && (lastComponent as Line).owner !== owner) foreign.push(lastComponent);
 		const line = (lastComponent ?? new Line("", 0, 0)) as Line;
 		line.owner = owner;
-		line.at = method === "renderCall" ? "callRender" : "resultRender";
+		line.part = method === "renderCall" ? "call" : "result";
 		line.setText(`own ${owner}`);
 		return line;
 	};
@@ -214,8 +220,8 @@ type Position = keyof typeof POSITIONS;
 
 /** The collapsed rows of the `bad` call: Pi's fallback for what threw, else the tool's own. */
 function badRows(fault: Fault | undefined, expanded = false): string[] {
-	const callFailed = fault === "renderCall" || fault === "callRender";
-	const resultFailed = fault === "renderResult" || fault === "resultRender";
+	const callFailed = fault === "renderCall" || fault?.startsWith("call");
+	const resultFailed = fault === "renderResult" || fault?.startsWith("result");
 	const fallback = expanded ? ["flaky", "tag: bad"] : ['flaky tag="bad"'];
 	return [...(callFailed ? fallback : ["own renderCall bad"]), resultFailed ? "output bad" : "own renderResult bad"];
 }
@@ -401,38 +407,92 @@ it("draws each of two calls that throw in one run where it was made", async () =
 	expect(rows.slice(6).join("\n")).toContain("d.txt");
 });
 
-it.each(Object.keys(POSITIONS) as Position[])(
-	"redraws the cached component of a %s call on a theme change",
+it.each(
+	(Object.keys(POSITIONS) as Position[]).flatMap((position) =>
+		(["the theme changes", "its tool asks"] as const).map((when) => [position, when] as const),
+	),
+)("redraws the cached component of a %s call when %s", async (position, when) => {
+	let shade = "old";
+	let ask = () => {};
+	const scene = await open((pi) => {
+		registerFlaky(pi, {
+			execute: async () => ({ content: [{ type: "text", text: "output" }], details: {} }),
+			// Keeps what it drew until it is invalidated, as a component that caches colors does.
+			renderCall: (_args, _theme, context) => {
+				ask = context.invalidate;
+				if (context.lastComponent) return context.lastComponent;
+				let cached: string | undefined;
+				return {
+					invalidate() {
+						cached = undefined;
+					},
+					render: () => {
+						cached ??= `own ${shade}`;
+						return [cached];
+					},
+				};
+			},
+		});
+	});
+	await scene.run(calls(...POSITIONS[position].calls));
+	expect(scene.rows()).toContain("own old");
+
+	shade = "new";
+	const change = { "the theme changes": () => scene.host.tui.invalidate(), "its tool asks": () => ask() };
+	change[when]();
+	await scene.paint();
+
+	expect(scene.rows()).toContain("own new");
+});
+
+it.each(
+	(["head", "middle", "last"] as const).flatMap((position) =>
+		INVALIDATE_FAULTS.map((fault) => [position, fault] as const),
+	),
+)("draws a %s call whose %s throws on a theme change", async (position, fault) => {
+	const tool = flaky();
+	const scene = await open(tool.extension);
+	await scene.run(calls(...POSITIONS[position].calls));
+	tool.arm(fault, Number.POSITIVE_INFINITY);
+	scene.host.tui.invalidate();
+	await scene.paint();
+
+	await expectRows(scene, position, fault);
+});
+
+it.each(["head", "middle", "last"] as const)(
+	"settles when a %s component asks for a repaint each time it is invalidated",
 	async (position) => {
-		let shade = "old";
+		let asked = 0;
+		let ask = () => {};
+		let asking = false;
+		const component: Component = {
+			invalidate() {
+				// Asking comes straight back here, as on a row of its own. Capped, since an endless loop would block the test.
+				if (asking || asked === 50) return;
+				asked++;
+				asking = true;
+				ask();
+				asking = false;
+			},
+			render: () => ["own"],
+		};
 		const scene = await open((pi) => {
 			registerFlaky(pi, {
 				execute: async () => ({ content: [{ type: "text", text: "output" }], details: {} }),
-				// Keeps what it drew until it is invalidated, as a component that caches colors does.
 				renderCall: (_args, _theme, context) => {
-					if (context.lastComponent) return context.lastComponent;
-					let cached: string | undefined;
-					return {
-						invalidate() {
-							cached = undefined;
-						},
-						render: () => {
-							cached ??= `own ${shade}`;
-							return [cached];
-						},
-					};
+					ask = context.invalidate;
+					return component;
 				},
 			});
 		});
 		await scene.run(calls(...POSITIONS[position].calls));
-		expect(scene.rows()).toContain("own old");
-
-		// What Pi does when the theme changes.
-		shade = "new";
+		asked = 0;
 		scene.host.tui.invalidate();
 		await scene.paint();
 
-		expect(scene.rows()).toContain("own new");
+		expect(asked).toBeGreaterThan(0);
+		expect(asked).toBeLessThan(5);
 	},
 );
 

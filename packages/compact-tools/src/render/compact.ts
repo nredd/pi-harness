@@ -29,7 +29,7 @@ import { type CompactRuntime, currentRuntime, getBlockRowJoinable, isBlockRowToo
 import { isSettled, type RowState, rowState } from "../state.ts";
 import { markCompactRenderers, unwrapCompactRenderers } from "../transcript.ts";
 import { recordOf, textOf } from "../util.ts";
-import { type BlockPart, BlockRowError, drawOwn, leaveRun } from "./block.ts";
+import { type BlockPart, drawOwn, invalidateOwn, leaveRun } from "./block.ts";
 import type { ToolRenderContext } from "./context.ts";
 import { Frame } from "./frame.ts";
 import { GroupCard } from "./group.ts";
@@ -441,7 +441,6 @@ function checkBlockRowJoinable(toolName: string, args: unknown, state: RowState,
  */
 function ownRowPart(
 	runtime: CompactRuntime,
-	toolName: string,
 	part: BlockPart,
 	member: GroupMember | undefined,
 	context: ToolRenderContext,
@@ -451,25 +450,25 @@ function ownRowPart(
 	// The exporter guards what it draws, and keeps its own components.
 	if (state.exportSnapshot) return render ? render(context) : ZERO;
 	const broken = state[`${part}Broken`];
-	if (broken) throw new BlockRowError(`${toolName}: the ${part} component threw in render`, broken);
+	if (broken) throw broken.cause;
 	if (!render) {
-		if (state.threw) throw new BlockRowError(`${toolName}: no ${part} renderer, and the other part threw`);
+		if (state.threw) throw state.threw.cause;
 		return ZERO;
 	}
 	// Leaving a run repaints its rows, but not a row in none, and the other part may be drawn already.
-	const leave = () => {
-		withRuntime(runtime, () => leaveRun(member, state));
+	const leave = (error: unknown) => {
+		withRuntime(runtime, () => leaveRun(member, state, error));
 		queueMicrotask(() => context.invalidate?.());
 	};
 	try {
 		const component = drawOwn(state, part, context, render);
 		return new Guarded(component, (error) => {
 			state[`${part}Broken`] = { cause: error };
-			leave();
+			leave(error);
 		});
 	} catch (error) {
 		// Only the first time: repainting a row whose renderer always throws would not end.
-		if (!state.threw) leave();
+		if (!state.threw) leave(error);
 		throw error;
 	}
 }
@@ -489,17 +488,16 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 					setMemberSuspended(member, !checkBlockRowJoinable(toolName, args, state, context));
 				}
 				const group = activeGroup(member);
-				if (group) {
+				if (member && group) {
 					if (isGroupHead(member)) {
 						return new GroupCard(group, theme, context.expanded, context.outputPad, () => context.invalidate(), member);
 					}
 					requestHeadRender(group);
-					return ZERO;
+					return new Zero(() => withRuntime(runtime, () => invalidateOwn(member)));
 				}
 				const { renderCall } = base;
 				return ownRowPart(
 					runtime,
-					toolName,
 					"call",
 					member,
 					context,
@@ -556,7 +554,7 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 								(own) => renderResult(result, options, theme, own) as Component,
 							);
 						} catch (error) {
-							leaveRun(member, state);
+							leaveRun(member, state, error);
 							throw error;
 						}
 					}
@@ -566,7 +564,6 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 				const { renderResult } = base;
 				return ownRowPart(
 					runtime,
-					toolName,
 					"result",
 					member,
 					context,

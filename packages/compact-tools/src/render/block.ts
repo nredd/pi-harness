@@ -10,12 +10,9 @@ import type { RowState } from "../state.ts";
 /** The two things a tool draws on its row. */
 export type BlockPart = "call" | "result";
 
-/** Thrown on a row Pi draws, so that it draws its own fallback for a part of the tool's. */
-export class BlockRowError extends Error {}
-
 /** Take a call whose tool threw out of its run, which schedules the repaint of every row in it. */
-export function leaveRun(member: GroupMember | undefined, state: RowState): void {
-	state.threw = true;
+export function leaveRun(member: GroupMember | undefined, state: RowState, error: unknown): void {
+	state.threw ??= { cause: error };
 	if (member) detachFrom(member);
 }
 
@@ -45,5 +42,22 @@ export function renderOwn(state: RowState, part: BlockPart, component: Component
 	} catch (error) {
 		state[`${part}Broken`] = { cause: error };
 		throw error;
+	}
+}
+
+/**
+ * Pass `invalidate` on to the components a run draws for a member, which are no children of its
+ * row. The member's own row calls this whenever Pi invalidates it, as it would its children. The
+ * head must not call it for the others: a component that asks for a repaint here would never settle.
+ */
+export function invalidateOwn(member: GroupMember): void {
+	const { state } = member;
+	for (const part of ["call", "result"] as const) {
+		try {
+			state[`${part}Base`]?.invalidate?.();
+		} catch (error) {
+			state[`${part}Broken`] = { cause: error };
+			leaveRun(member, state, error);
+		}
 	}
 }

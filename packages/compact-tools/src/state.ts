@@ -22,9 +22,9 @@ export interface RowState {
 	/** The tool's own components, handed back to it as `lastComponent`. */
 	callBase?: Component;
 	resultBase?: Component;
-	/** A block-row tool's renderer or component threw, so it left its run. */
-	threw?: true;
-	/** The `render` of this block-row component threw. Pi cannot catch that, so its renderer throws from then on. */
+	/** The first error of a block-row tool's renderer or component, for which it left its run. Never cleared. */
+	threw?: { cause: unknown };
+	/** This block-row component threw. Pi cannot catch that, so its renderer throws from then on. Never cleared. */
 	callBroken?: { cause: unknown };
 	resultBroken?: { cause: unknown };
 }
