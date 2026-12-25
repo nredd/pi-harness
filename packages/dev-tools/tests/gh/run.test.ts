@@ -47,6 +47,7 @@ describe("assertReadOnlyArgv", () => {
 		["workflow", "run", "x"],
 		["repo", "delete", "o/r"],
 		["auth", "token"],
+		["auth", "token", "--hostname", "ghe.example"],
 		["secret", "list"],
 		["extension", "exec", "x"],
 		["alias", "set", "a", "b"],
@@ -78,7 +79,7 @@ describe("assertReadOnlyArgv", () => {
 	it("accepts the fixed read argv", () => {
 		expect(assertReadOnlyArgv(["pr", "view", "1", "--json=number", "--repo=o/r"])).toBeUndefined();
 		expect(assertReadOnlyArgv(["issue", "list", "--limit=5", "--label=x"])).toBeUndefined();
-		expect(assertReadOnlyArgv(apiArgs("repos/o/r/pulls/1/comments?per_page=5"))).toBeUndefined();
+		expect(assertReadOnlyArgv(apiArgs("repos/o/r/pulls/1/comments?per_page=5", "ghe.example"))).toBeUndefined();
 	});
 
 	it("refuses before spawning", async () => {
@@ -124,7 +125,9 @@ describe("validation", () => {
 
 	it("checks repo and filters", () => {
 		expect(assertRepo("nredd/pi-harness")).toBeUndefined();
-		for (const bad of ["x", "-o/r", "o/r/x", "o/r --web", "h.com/o/r"]) expect(assertRepo(bad)).toBeTruthy();
+		expect(assertRepo("ghe.example/o/r")).toBeUndefined();
+		for (const bad of ["x", "-o/r", "a/b/c/d", "o/r --web", "-ghe.example/o/r", "x.github.com/o/r"])
+			expect(assertRepo(bad)).toBeTruthy();
 		expect(assertFilter("is:open", "search")).toBeUndefined();
 		expect(assertFilter("", "search")).toBeTruthy();
 		expect(assertFilter("a\nb", "search")).toBeTruthy();
@@ -195,6 +198,8 @@ describe("diagnostics", () => {
 			const r = await gh(apiArgs("rate_limit"), { cwd: bin });
 			expect(r.exitCode).toBe(0);
 			expect(r.stdout).toContain('"core"');
+			// A named host asks the same binary for its login first.
+			expect((await gh(apiArgs("user", "ghe.example"), { cwd: bin })).exitCode).toBe(0);
 		} finally {
 			process.env.PATH = real;
 			dispose?.();
@@ -230,6 +235,9 @@ describe("diagnostics", () => {
 			"rate limit: core 0/5000 resets 2026-01-01T00:10:00.000Z (in 10m); wait for the reset, do not retry",
 		);
 		expect(formatRateLimit("not json", now)).toBeUndefined();
+		// A host picks these numbers: one no date can hold must not throw.
+		const huge = '{"resources":{"core":{"limit":1,"remaining":0,"reset":1e300}}}';
+		expect(formatRateLimit(huge, now)).toBeUndefined();
 		expect(formatRateLimit("{}", now)).toBeUndefined();
 		expect(formatRateLimit('{"resources":{"core":{}}}', now)).toBeUndefined();
 	});

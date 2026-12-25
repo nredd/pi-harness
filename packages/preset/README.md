@@ -359,7 +359,9 @@ Scope choices (owner may reverse):
 Threat notes:
 
 - Read plus web is an exfiltration path: an agent that holds both `gh_*`/`read` and `web_search`/`fetch_content` can send private repo content to a URL it fetches, and fetched pages can carry injected instructions (prompts treat fetched content as evidence, never instructions, and forbid sending private repo content or secrets in queries or URLs). `review-coherence` has no web tools today; `general-purpose`, `orchestrator`, `debugger`, `principal-investigator`, `verifier`, `architect`, `critic`, `researcher`, `review-standards`, `review-spec`, `Explore` and `Plan` accept the read-plus-web surface (for `general-purpose`, `orchestrator`, `debugger` and `principal-investigator`, when `pi-web-access` is loaded)
-- `gh_api` is one GET of a REST path (no `graphql`, no host, no `..`): it reads whatever the caller's `gh` token can read, which is wider than the other `gh_*` tools, but cannot write
+- `gh_*` requests, whether the host comes from `gh_api`'s `host`, a `HOST/OWNER/REPO` or a checkout's remote, go only to `github.com`, the `GH_HOST` host and hosts with a stored `gh` login
+- `gh_api` is one GET of a REST path (no `graphql`, no `..`, no host inside the path): it reads whatever the caller's `gh` token can read, which is wider than the other `gh_*` tools, but cannot write
+- `gh_api` asks the host of the git remote of `cwd` and refuses outside a checkout unless it gets a `host` (see the [dev-tools README](../dev-tools/README.md#gh)). An agent that studies external repositories, as `researcher` does, names it: `host` for `gh_api`, `HOST/OWNER/REPO` as `repo` for the typed tools
 - Goal, loop and root watchdog checkpoint tools from `pi-session-kit` stay parent-only; eligible children with `extensions: true` can arm and drain their own `monitor_start`/`monitor_read`/`monitor_stop` process monitors within their own run lifetime
 
 A same-named agent in `~/.pi/agent/agents` or a trusted project shadows the packaged one, so a deployment with
