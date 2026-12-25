@@ -76,6 +76,7 @@ export interface UnpinCommand {
 	persist?: undefined;
 }
 
+/** A parsed `/deferred` subcommand, or the usage error to show. */
 export type DeferredCommand =
 	| UnblockCommand
 	| UnpinCommand

@@ -85,8 +85,9 @@ last called, up to 30. Calls in subagent children that load this package count t
 - At 30, new sessions no longer hold the pin, so the tool is deferred again. Any call brings the pin
   back, so does promoting it (`search_tools`, `promote_tools`) and letting the run settle. The entry
   stays in the file.
-- A conversation saves the pins it holds (a `dce-session-pins` entry). Resuming, continuing, forking
-  or reloading it restores them without counting a session, so its tool list stays the same. A
+- A conversation saves every pin in force, `alwaysActive` included (a `dce-session-pins` entry).
+  Resuming, continuing, forking or reloading it restores them without counting a session, so an unpin
+  or expiry elsewhere does not change its tool list. A
   conversation saved by an earlier release takes what the record holds. No clock is read.
 - A pin whose tool is not registered (removed package, late MCP server) is counted like any other.
 - `alwaysActive` entries never expire. That includes pins written by earlier releases, which cannot be

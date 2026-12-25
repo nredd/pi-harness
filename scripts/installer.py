@@ -787,7 +787,7 @@ def deferred_lock(agent: Path) -> Generator[None]:
     try:
         lock.open("x").close()
     except FileExistsError as error:
-        raise Finding(f"settings are being written, retry or remove a stale '{lock}'") from error
+        raise Finding(f"settings are being written, retry or remove a stale '{lock}': {error}") from error
     try:
         yield
     finally:

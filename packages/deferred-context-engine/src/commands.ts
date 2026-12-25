@@ -197,7 +197,8 @@ export function createDeferredCommand(
 			[
 				`# ${preset ? "pins the preset did not ship" : "all pins, no preset list found"} (drop with /deferred unpin <name>…)`,
 				...rows,
-				`# example: /deferred unpin ${listed.map(({ name }) => name).join(" ")}`,
+				// Without the preset's list, such a command would take the preset's pins out too.
+				...(preset ? [`# example: /deferred unpin ${listed.map(({ name }) => name).join(" ")}`] : []),
 			].join("\n"),
 		);
 	}
@@ -213,8 +214,8 @@ export function createDeferredCommand(
 
 		const { removed, shipped, missing } = removePins(names, userConfigPath());
 
-		// The running tool list stays as it is; only later sessions start without the pin.
-		controller.holdPins(removed);
+		// The running tool list stays as it is; only later conversations start without the pin.
+		controller.keepPinned(removed.filter((name) => controller.heldNames().includes(name)));
 		const parts = [
 			removed.length && `unpinned: ${removed.join(", ")} (from the next conversation)`,
 			shipped.length && `kept (shipped by the preset or built in): ${shipped.join(", ")}`,

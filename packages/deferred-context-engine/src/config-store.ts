@@ -25,7 +25,7 @@ function readUserConfig(file: string): { raw: Dict; user: UserConfig } {
 
 // Atomic replacement protects readers, not concurrent read-modify-write snapshots.
 // Cooperating writers hold the canonical-path lock through both read and rename.
-function updateUserConfig<T>(file: string, update: (file: string, loaded: { raw: Dict; user: UserConfig }) => T): T {
+function withConfigLock<T>(file: string, update: (file: string) => T): T {
 	file = configFile(file);
 
 	if (/\.lock$/i.test(file)) {
@@ -56,10 +56,18 @@ function updateUserConfig<T>(file: string, update: (file: string, loaded: { raw:
 			fs.closeSync(fd);
 		}
 
-		return update(file, readUserConfig(file));
+		return update(file);
 	} finally {
 		fs.unlinkSync(lock);
 	}
+}
+
+/** Run `update` under the config lock, with the config read strictly inside it. */
+function updateUserConfig<T>(
+	configPath: string,
+	update: (file: string, loaded: { raw: Dict; user: UserConfig }) => T,
+): T {
+	return withConfigLock(configPath, (file) => update(file, readUserConfig(file)));
 }
 
 function writeUserConfig(file: string, raw: Dict): void {
@@ -154,7 +162,13 @@ const sibling = (configPath: string, kind: "pins" | "preset"): string => {
 
 function readPinRecord(file: string): Map<string, number> {
 	if (!fs.existsSync(file)) return new Map();
-	const raw: unknown = JSON.parse(readConfigText(file));
+	let raw: unknown;
+
+	try {
+		raw = JSON.parse(readConfigText(file));
+	} catch (cause) {
+		throw new Error(`Invalid pin record at ${file}: ${(cause as Error).message}`, { cause });
+	}
 
 	if (!isJsonObject(raw) || !isJsonObject(raw.pins))
 		throw new Error(`Invalid pin record at ${file}: expected a "pins" object`);
@@ -164,16 +178,17 @@ function readPinRecord(file: string): Map<string, number> {
 	);
 }
 
-// The record shares the config's lock: every writer of either goes through `updateUserConfig`.
-function updatePins<T>(
-	configPath: string,
-	change: (pins: Map<string, number>, file: string, loaded: { raw: Dict; user: UserConfig }) => T,
-): T {
-	return updateUserConfig(configPath, (file, loaded) => {
+/** Whether a recorded pin is still held by new sessions. */
+const isLive = (idle: number): boolean => idle < IDLE_SESSION_LIMIT;
+
+// The record shares the config's lock: every writer of either goes through `withConfigLock`. Counting
+// doesn't read the config, so a key this version doesn't know can't stop it.
+function updatePins<T>(configPath: string, change: (pins: Map<string, number>, file: string) => T): T {
+	return withConfigLock(configPath, (file) => {
 		const record = configFile(sibling(configPath, "pins"));
 		const pins = readPinRecord(record);
 		const before = JSON.stringify([...pins]);
-		const result = change(pins, file, loaded);
+		const result = change(pins, file);
 
 		if (JSON.stringify([...pins]) !== before) writeUserConfig(record, { pins: Object.fromEntries(pins) });
 
@@ -188,7 +203,7 @@ function updatePins<T>(
 export function heldPins(configPath: string = userConfigPath()): string[] {
 	const pins = readPinRecord(sibling(configPath, "pins"));
 
-	return [...pins].filter(([, idle]) => idle < IDLE_SESSION_LIMIT).map(([name]) => name);
+	return [...pins].filter(([, idle]) => isLive(idle)).map(([name]) => name);
 }
 
 /** Count one more session against every recorded pin, up to the limit. */
@@ -224,7 +239,8 @@ export function recordPins(names: unknown[], configPath: string = userConfigPath
 
 	if (clean.length === 0) return { added: [], alreadyPinned: [], skipped: [] };
 
-	return updatePins(configPath, (pins, _file, { user }) => {
+	return updatePins(configPath, (pins, file) => {
+		const { user } = readUserConfig(file);
 		const live = mergeConfig(packageDefaults(), user);
 
 		if (!live.enabled || live.promotionLifetime !== "persist") {
@@ -232,7 +248,7 @@ export function recordPins(names: unknown[], configPath: string = userConfigPath
 		}
 
 		const { added, alreadyPinned, skipped } = classifyAlwaysActive(clean, live);
-		const held = (name: string) => (pins.get(name) ?? IDLE_SESSION_LIMIT) < IDLE_SESSION_LIMIT;
+		const held = (name: string) => isLive(pins.get(name) ?? IDLE_SESSION_LIMIT);
 		const fresh = added.filter((name) => !held(name));
 		const recorded = added.filter(held);
 
@@ -245,7 +261,9 @@ export function recordPins(names: unknown[], configPath: string = userConfigPath
 /** A list a preset shipped, as its installer recorded it. Missing or unreadable: empty. */
 function shippedNames(configPath: string, key: "alwaysActive" | "neverDefer"): Set<string> {
 	try {
-		return new Set(uniqueNames(JSON.parse(readConfigText(sibling(configPath, "preset")))[key] ?? []));
+		const raw: unknown = JSON.parse(readConfigText(sibling(configPath, "preset")));
+
+		return new Set(uniqueNames(isJsonObject(raw) ? (raw[key] ?? []) : []));
 	} catch {
 		return new Set();
 	}
@@ -272,7 +290,7 @@ export function listPins(configPath: string): { preset: boolean; pins: ListedPin
 		pins: [
 			...user.filter(own).map((name) => ({ name })),
 			...[...recorded]
-				.filter(([name, idle]) => idle < IDLE_SESSION_LIMIT && own(name) && !user.includes(name))
+				.filter(([name, idle]) => isLive(idle) && own(name) && !user.includes(name))
 				.map(([name, idle]) => ({ name, idle })),
 		],
 	};
@@ -284,13 +302,14 @@ export function removePins(
 	configPath: string,
 ): { removed: string[]; shipped: string[]; missing: string[] } {
 	const clean = uniqueNames(names);
-	const preset = new Set([...shippedNames(configPath, "alwaysActive"), ...SPINE_NAMES]);
+	const kept = new Set([...shippedNames(configPath, "alwaysActive"), ...SPINE_NAMES]);
 	const guards = shippedNames(configPath, "neverDefer");
 
-	return updatePins(configPath, (pins, file, { raw }) => {
+	return updatePins(configPath, (pins, file) => {
+		const { raw } = readUserConfig(file);
 		const always: unknown[] = Array.isArray(raw.alwaysActive) ? raw.alwaysActive : [];
-		const shipped = clean.filter((name) => preset.has(name));
-		const removed = clean.filter((name) => !preset.has(name) && (pins.has(name) || always.includes(name)));
+		const shipped = clean.filter((name) => kept.has(name));
+		const removed = clean.filter((name) => !kept.has(name) && (pins.has(name) || always.includes(name)));
 		const missing = clean.filter((name) => !shipped.includes(name) && !removed.includes(name));
 		const gone = new Set<unknown>(removed);
 

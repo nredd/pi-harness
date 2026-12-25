@@ -120,18 +120,17 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 	// Set for a session without a conversation until its first prompt is counted against the pin record.
 	let countSession = false;
 
-	/** Run a pin record write. A busy lock is left for the next event; anything else is reported. */
+	/** Run a pin record write. False when the lock was busy, to try again; other failures are reported. */
 	function updateRecord(ctx: HostContext | undefined, write: () => void): boolean {
 		try {
 			write();
 
 			return true;
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "busy") {
-				notify(ctx, `deferred pin record: ${errorMessage(error)}`, "warning");
-			}
+			if ((error as NodeJS.ErrnoException).code === "busy") return false;
+			notify(ctx, `deferred pin record: ${errorMessage(error)}`, "warning");
 
-			return false;
+			return true;
 		}
 	}
 
@@ -168,13 +167,18 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 			});
 		}
 
-		controller.setSessionPins(names ?? []);
+		controller.startPins(names ?? []);
 
-		const keep = names && (names.length > 0 || config.promotionLifetime === "persist");
+		const keep = names && (controller.heldNames().length > 0 || config.promotionLifetime === "persist");
 
-		if (!saved && keep && config.enabled && !childSession) controller.savePins();
+		// A child saves too: its own transcript is what a resumed child restores from.
+		if (!saved && keep && config.enabled) controller.savePins();
 	}
 
+	// `/tree` moved to a branch that may lack the latest list, and a clone copies the branch alone.
+	on("session_tree", () => {
+		if (config.enabled && controller.heldNames().length > 0) controller.savePins({ again: true });
+	});
 	on("session_shutdown", () => {
 		sessionRevision++;
 
@@ -368,6 +372,8 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 
 			// A skipped name means the file on disk no longer says what this session loaded.
 			if (confirmCtx || persisted.skipped.length > 0) {
+				// Another session may have unpinned something since; this conversation keeps it.
+				controller.keepPinned(controller.heldNames());
 				config = loadConfig(undefined, { strict: true });
 				await Promise.resolve(
 					controller.setConfig(config, {
@@ -375,6 +381,7 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 						clearSessionUnblocks: false,
 					}),
 				);
+				controller.keepPinned([]);
 			}
 
 			if (revision !== sessionRevision) return;

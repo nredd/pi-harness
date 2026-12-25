@@ -106,6 +106,8 @@ export function createDeferredController(
 	const sessionUnblocked = new Set<string>();
 	/** Pins this conversation holds besides `alwaysActive`; they stay until the next one. */
 	let sessionPins: ReadonlySet<string> = new Set();
+	/** The list last saved with the conversation. */
+	let savedKey = "";
 	const schemaCompactor = createSchemaCompactor(() => allTools(), SPINE_NAMES);
 	const applyCompaction = () => schemaCompactor.apply(config, promoted);
 	const compactionStats = () => schemaCompactor.stats();
@@ -327,16 +329,22 @@ export function createDeferredController(
 		guardCache = null;
 	}
 
-	/** Keep the held pins with the conversation, so a reload or resume finds the same ones. */
-	function savePins(): void {
-		pi.appendEntry?.(SESSION_PINS_ENTRY, { names: [...sessionPins] });
+	/** Every pin in force besides the built-in ones. */
+	const heldNames = () => [...pinNames()].filter((name) => !SPINE_NAMES.has(name)).sort();
+
+	/** Keep the pins in force with the conversation, so a reload or resume finds the same ones. */
+	function savePins({ again = false }: { again?: boolean } = {}): void {
+		const names = heldNames();
+		const key = JSON.stringify(names);
+
+		if (!again && key === savedKey) return;
+		savedKey = key;
+		pi.appendEntry?.(SESSION_PINS_ENTRY, { names });
 	}
 
 	function keepPinned(names: string[]): void {
-		const size = sessionPins.size;
 		setSessionPins([...sessionPins, ...names]);
-
-		if (sessionPins.size > size) savePins();
+		savePins();
 	}
 
 	function setConfig(nextConfig: Config, { resetPromotions = true, clearSessionUnblocks = true }: SyncOptions = {}) {
@@ -631,12 +639,15 @@ export function createDeferredController(
 		isNameDeferred: deferredByPolicy,
 		isSessionPin: (name: string) => sessionPins.has(name),
 		savePins,
+		heldNames,
 		keepPinned,
-		/** Keep those of `names` this session already pins, so dropping them on disk changes nothing now. */
-		holdPins: (names: string[]) => keepPinned(names.filter((name) => pinNames().has(name))),
 		promote: (names: unknown[]) => transitions.serialize(() => promote(names)),
 		promotedNames,
-		setSessionPins,
+		/** Start a conversation on `names`; nothing is saved for it yet. */
+		startPins: (names: string[]) => {
+			savedKey = "";
+			setSessionPins(names);
+		},
 		sessionUnblock: (names: unknown[], options?: { activate?: boolean }) =>
 			transitions.serialize(() => sessionUnblock(names, options)),
 		setConfig: (next: Config, options?: SyncOptions) => transitions.serialize(() => setConfig(next, options)),

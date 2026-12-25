@@ -246,6 +246,68 @@ describe("expiry of the engine's own pins", () => {
 		expect(reloaded.active).toContain("alpha");
 	});
 
+	it("keeps a user pin in every conversation that already held it, whoever unpinned it", async () => {
+		const settings = { ...PERSIST, alwaysActive: ["alpha"] };
+		const first = await session({ settings });
+		const second = await session({ file: first.configFile });
+		await second.command("unpin alpha");
+		const reloaded = await session({ file: first.configFile });
+		await resume(reloaded, first.entries);
+		expect(reloaded.active).toContain("alpha");
+	});
+
+	it("keeps another session's unpinned tool when its own settlement reloads the config", async () => {
+		const settings = { promotionLifetime: "session", alwaysActive: ["alpha"] };
+		const first = await session({ settings });
+		const second = await session({ file: first.configFile });
+		await second.command("unpin alpha");
+		vi.stubEnv("PI_DEFERRED_TOOLS_CONFIG", first.configFile);
+		await first.emit("context_with_system", { messages: [] });
+		first.ui.confirm = async () => true;
+		await promote(first);
+		await first.emit("agent_settled", {}, { ui: first.ui, hasUI: true });
+		await first.emit("context_with_system", { messages: [] });
+		expect(first.active).toContain("alpha");
+		expect(first.entries.at(-1)).toMatchObject({ data: { names: ["alpha", "weather"] } });
+	});
+
+	it("saves a subagent child's pins too, so resuming the child restores them", async () => {
+		const child = await asChild(() => session({ pins: { pins: { weather: 0 } } }));
+		fs.writeFileSync(record(child), JSON.stringify({ pins: { weather: IDLE_LIMIT } }));
+		await resume(child);
+		expect(child.active).toContain("weather");
+	});
+
+	it("saves the pins again on the branch that /tree moved to", async () => {
+		const h = await session({ pins: { pins: { weather: 0 } } });
+		h.entries.length = 0;
+		await h.emit("session_tree");
+		expect(h.entries).toMatchObject([{ customType: "dce-session-pins", data: { names: ["weather"] } }]);
+		const off = await session({ settings: { ...PERSIST, enabled: false } });
+		await off.emit("session_tree");
+		expect(off.entries).toEqual([]);
+	});
+
+	it("counts under a config this version cannot fully read, and warns once about a bad record", async () => {
+		const h = await session({ settings: { ...PERSIST, future: 1 }, pins: { pins: { weather: 5, alpha: 5 } } });
+		await prompt(h);
+		expect(idle(h)).toEqual({ weather: 6, alpha: 6 });
+		await call(h, "weather");
+		expect(idle(h)).toEqual({ weather: 0, alpha: 6 });
+		expect(notices(h)).toEqual([]);
+
+		const broken = await session();
+		fs.writeFileSync(record(broken), "{ broken");
+		fs.writeFileSync(`${broken.configFile}.lock`, "{}");
+		await prompt(broken);
+		fs.unlinkSync(`${broken.configFile}.lock`);
+		await prompt(broken);
+		await prompt(broken);
+		await call(broken, "weather");
+		expect(notices(broken)).toHaveLength(1);
+		expect(notices(broken)[0]).toContain("config.pins.json");
+	});
+
 	it("leaves the record alone while deferral is off", async () => {
 		const h = await session({ settings: { ...PERSIST, enabled: false }, pins: { pins: { weather: 1 } } });
 		await prompt(h);
@@ -356,7 +418,9 @@ describe("/deferred pins and unpin", () => {
 		await h.command("pins");
 		expect(lastNotice(h)).toContain("# all pins, no preset list found");
 		expect(lastNotice(h)).toContain("read (alwaysActive)");
-		fs.writeFileSync(shipped(h), "{ broken");
+		// Without the preset's list, no ready-made command that would take its pins out too.
+		expect(lastNotice(h)).not.toContain("# example:");
+		fs.writeFileSync(shipped(h), "[]");
 		await h.command("pins");
 		expect(lastNotice(h)).toContain("read (alwaysActive)");
 	});
