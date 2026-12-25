@@ -68,7 +68,7 @@ interface Seen {
 	tools: Map<string, string[]>;
 }
 
-describe("children spawned during Plan mode (#437)", () => {
+describe("children spawned during Plan mode (#437)", { timeout: 20_000 }, () => {
 	let run: PrintModeRun | undefined;
 	afterEach(async () => {
 		await run?.dispose();

@@ -60,4 +60,4 @@ gh run download "$RUN" --pattern "reports-*-$RUN-$ATTEMPT-$SHA" --dir artifacts
 REPORT_ID="$RUN-$ATTEMPT-$SHA" uv run --no-sync python -m scripts.coverage linux-x64
 ```
 
-For a full run append `linux-arm64 macos-arm64` to the command. Use an empty `artifacts/` directory for each replay. Missing or unexpected producers, missing engines, mismatched source sets, duplicate source identities, inconsistent totals and partial counters fail the check. Rerun the whole workflow to produce a fresh, complete set for a new attempt. `artifacts/coverage.md` records the result even on failure.
+One macOS job checks every package and uploads their reports together. For a full run add them with `gh run download "$RUN" --name "macos-arm64-$RUN-$ATTEMPT-$SHA" --dir artifacts` and append `linux-arm64 macos-arm64` to the command. Use an empty `artifacts/` directory for each replay. Missing or unexpected producers, missing engines, mismatched source sets, duplicate source identities, inconsistent totals and partial counters fail the check. Rerun the whole workflow to produce a fresh, complete set for a new attempt. `artifacts/coverage.md` records the result even on failure.

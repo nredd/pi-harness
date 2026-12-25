@@ -286,7 +286,7 @@ installation, updates the four SDK overrides there and checks the actual install
 check records the resolved version in its job summary. A new upstream release can fail the compatibility check
 before we change the repository pin. Dotfiles always installs the committed lockfile.
 
-[CI](.github/workflows/ci.yml) expands package jobs to Linux arm64 and macOS arm64 on main, manual runs and publication. Package checks and [coverage](docs/coverage.md) use the pinned SDK. GitHub enforces the required checks. Merge in GitHub after review.
+[CI](.github/workflows/ci.yml) adds package jobs on Linux arm64 and one macOS arm64 job for all packages on main, manual runs and publication. GitHub cancels a job it finds no Mac for. `Packages (macos-arm64)` then has no steps, and the whole workflow needs a rerun. Package checks and [coverage](docs/coverage.md) use the pinned SDK. GitHub enforces the required checks. Merge in GitHub after review.
 
 ## Distribution
 
