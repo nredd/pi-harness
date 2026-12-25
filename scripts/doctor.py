@@ -69,6 +69,8 @@ MODEL_DEFAULTS = {
     "thinkingLevelMap": None,
     "inputLimits": None,
     "promptCache": None,
+    "samplingParams": None,
+    "samplingParamsByThinkingLevel": None,
 }
 
 
@@ -587,7 +589,8 @@ def hidden_models(agent: Path) -> tuple[int, str]:
     verdict = f"fields that differ: {names}" if names else "no compared field differs"
     return compared, (
         f"models.json entries replacing a model Pi already has: {hidden}; {verdict};"
-        " delete each such entry, or change single fields with `modelOverrides`"
+        " delete each such entry, and its provider if nothing else is left there,"
+        " or change single fields with `modelOverrides`"
     )
 
 

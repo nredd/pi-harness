@@ -23,7 +23,10 @@ AGENT = Path("node_modules/@earendil-works/pi-coding-agent")
 MEMORY = ["memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"]
 LISTED = {"id": "canary-model", "contextWindow": 128000, "maxTokens": 16384, "canaryKey": "canary"}
 ENTRY = {"id": "canary-model"}
-ADVICE = "delete each such entry, or change single fields with `modelOverrides`"
+ADVICE = (
+    "delete each such entry, and its provider if nothing else is left there,"
+    " or change single fields with `modelOverrides`"
+)
 KEYBINDINGS_SCHEMA = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
@@ -1010,6 +1013,7 @@ def hidden_row(home: Path) -> doctor.Check:
         ({}, {"baseUrl": "https://canary.invalid"}, "no compared field differs"),
         ({"contextWindow": 256000}, {}, "fields that differ: contextWindow"),
         ({"reasoning": True, "cost": {"input": 1}}, {}, "fields that differ: cost, reasoning"),
+        ({}, {"samplingParams": {"temperature": 0}}, "fields that differ: samplingParams"),
     ],
 )
 def test_hidden_model_warns_with_the_fields_that_differ(
