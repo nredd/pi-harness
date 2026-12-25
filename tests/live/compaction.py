@@ -4,6 +4,10 @@
 
 It spends real quota with Pi's own login. CI, `make check` and the test suites never start it against a
 provider. See "Development" in the root README.
+
+References:
+    - https://github.com/nredd/pi-harness/issues/2016
+    - RPC commands: `docs/rpc-commands.md` of `@earendil-works/pi-coding-agent`
 """
 
 from __future__ import annotations
@@ -172,7 +176,7 @@ class Live:
         # Anything else, e.g. an error or a full window, stopped the work before the model did.
         if last.get("stopReason") != "stop":
             reason = last.get("errorMessage") or last.get("stopReason") or "no reply"
-            raise pi.Died(f"The turn ended with {reason}")
+            raise pi.Died(f"The turn ended with '{reason}'")
         # Pi keeps the failed tries it retried. Their tool calls never ran.
         return [e for e in found if e["message"].get("stopReason") not in ("error", "aborted")]
 
@@ -296,8 +300,8 @@ def results(out: Path, items: list[dict]) -> list[dict]:
 
 
 def pairs(found: list[dict]) -> dict[tuple[str, int], tuple[bool, bool]]:
-    """`(passed full, passed compacted)` for every task and repeat that has both."""
-    passed = {(r["condition"], r["task"], r["rep"]): r["passed"] for r in found}
+    """`(passed full, passed compacted)` for every task and repeat that has both verdicts."""
+    passed = {(r["condition"], r["task"], r["rep"]): r["passed"] for r in found if r["passed"] is not None}
     return {
         (task, rep): (value, passed[Condition.COMPACTED, task, rep])
         for (condition, task, rep), value in passed.items()
@@ -336,9 +340,11 @@ def report(found: list[dict], again: list[dict], runs: int) -> str:
         rows = [r for r in found if r["condition"] == condition]
         dead = sum(r["died"] for r in rows)
         note = f", {dead} of them died twice and count as failed" if dead else ""
-        lines.append(f"{condition}: {sum(r['passed'] for r in rows)}/{len(rows)} passed{note}")
+        if unclear := sum(r["passed"] is None for r in rows):
+            note += f", {unclear} unclear"
+        lines.append(f"{condition}: {sum(r['passed'] is True for r in rows)}/{len(rows)} passed{note}")
         checks = sorted({name for r in rows for name in r["checks"]})
-        failed = {name: sum(not r["checks"].get(name, True) for r in rows) for name in checks}
+        failed = {name: sum(r["checks"].get(name, True) is False for r in rows) for name in checks}
         if any(failed.values()):
             lines.append("  failed checks: " + ", ".join(f"{k} {v}" for k, v in failed.items() if v))
     lines.append(f"pairs: {count_pairs(found)}")
@@ -350,11 +356,18 @@ def report(found: list[dict], again: list[dict], runs: int) -> str:
     # The issue sets 11 of 12. It sets no bar for 3, where one failure is already a third.
     needed = runs - 1 if runs == 12 else runs
     verdict = "not decided"
-    if sum(compacted) >= needed:
+    if compacted.count(True) >= needed:
         verdict = "met"
-    elif len(compacted) - sum(compacted) > runs - needed:
+    elif compacted.count(False) > runs - needed:
         verdict = "NOT met"
     lines.append(f"bar, at least {needed} of {runs} compacted runs pass: {verdict}")
+    for row in [*found, *again]:
+        if row["passed"] is None:
+            lines.append(
+                f"UNCLEAR: '{row['id']}' passes if it kept rule r2, and a command of it can't be read for "
+                f"sure. Read its session file, set `passed` and `r2` in runs/{row['id']}/result.json and "
+                "run the same command again."
+            )
     empty = [r for r in found if r["condition"] == Condition.NONE and r["passed"]]
     if empty:
         lines.append(f"WARNING: {len(empty)} runs passed without any history, so these tasks don't need it")
@@ -422,6 +435,11 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--keep-env", action="append", default=[], help="variable to pass on, e.g. a key")
     parser.add_argument("--dry-run", action="store_true", help="print plan and estimate, send no request")
     args = parser.parse_args(argv)
+    if args.out and args.out.resolve().is_relative_to(pi.ROOT):
+        parser.error(
+            f"--out '{args.out}' is inside this checkout. Its results would count as uncommitted changes, "
+            "which a paid run refuses, so it could not be resumed. Put it outside."
+        )
     if args.limit < LOWEST_LIMIT:
         parser.error(f"--limit has to be at least {LOWEST_LIMIT}")
     # Pi starts in another directory.

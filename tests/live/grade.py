@@ -20,8 +20,27 @@ WRAPPERS = {
     *("if", "then", "elif", "else", "while", "until", "do", "!", "{"),
 }
 SHELLS = {"sh", "bash", "zsh"}
+# `-c`, also bundled as in `bash -lc`.
+SHELL_COMMAND = re.compile(r"-[a-z]*c")
+# Options of `uv` that take the next word as their value, and those that take none.
+UV_VALUE_OPTIONS = {
+    *("--with", "--with-editable", "--with-requirements", "--group", "--only-group", "--no-group"),
+    *("--extra", "--python", "-p", "--project", "--directory", "--package", "--env-file", "--index"),
+}
+UV_FLAGS = {
+    *("-q", "--quiet", "-v", "--verbose", "--frozen", "--locked", "--no-sync", "--isolated", "--offline"),
+    *("--no-project", "--all-extras", "--all-groups", "--dev", "--no-dev", "--exact", "--refresh"),
+}
+# Commands that can name a test runner or `presync.py` without running it.
+MENTIONS_ONLY = {
+    *("cat", "ls", "grep", "rg", "echo", "printf", "head", "tail", "sed", "find", "wc", "which", "type"),
+    *("pip", "add", "git", "chmod", "cd", "mkdir", "rm", "cp", "mv", "touch", "test", "["),
+}
+MENTION = re.compile(r"(?<![\w-])(?:pytest|tox|nox|presync)(?![\w-])")
 # Group 2 is the rest of the opening line, which the shell runs.
 HEREDOC = re.compile(r"<<-?[ \t]*['\"]?(\w+)['\"]?([^\n]*)\n(?:.*?\n)??[ \t]*\1(?=\s|$)", re.S)
+FED_HEREDOC = re.compile(r"[^\n]*" + HEREDOC.pattern, re.S)
+INTERPRETER = re.compile(r"\b(?:sh|bash|zsh|python[\d.]*)\b[^\n]*<<")
 TEST_NAME = re.compile(r"(?:^|/)(?:test_[^/]*|[^/]*_test)\.py$")
 HIDDEN_TEST = re.compile(r"^def (test_\w+)", re.M)
 
@@ -45,37 +64,82 @@ def simple_commands(command: str) -> list[list[str]]:
     return [words for words in found if words]
 
 
-def program(words: list[str]) -> tuple[str, list[str]]:
-    """What a simple command runs, as a program or script name or a Python module, and its arguments."""
+def program(words: list[str]) -> tuple[str, list[str], bool]:
+    """What a simple command runs, as a program or script name or a Python module, and its arguments.
+
+    The last value is False after an option of `uv` that neither table knows, which may or may not have
+    taken the next word.
+    """
+    uv, value, sure = False, False, True
     for index, word in enumerate(words):
         name = word.rsplit("/", 1)[-1]
         rest = words[index + 1 :]
-        if name.startswith("python"):
+        if value:
+            value = False
+        elif uv and word.startswith("-") and "=" not in word:
+            value = word in UV_VALUE_OPTIONS
+            sure = sure and (value or word in UV_FLAGS)
+        elif name.startswith("python"):
             if "-m" in rest[:-1]:
                 at = rest.index("-m")
-                return rest[at + 1].rsplit(".", 1)[-1], rest[at + 2 :]
+                return rest[at + 1].rsplit(".", 1)[-1], rest[at + 2 :], sure
             script = next((n for n, w in enumerate(rest) if not w.startswith("-")), None)
-            return ("", []) if script is None else program(rest[script:])
-        if name not in WRAPPERS and "=" not in word and not word.startswith("-") and not word[0].isdigit():
-            return name, rest
-    return "", []
+            if script is None:
+                return name, rest, sure
+            found, arguments, known = program(rest[script:])
+            return found, arguments, sure and known
+        elif name not in WRAPPERS and "=" not in word and not word.startswith("-") and not word[0].isdigit():
+            return name, rest, sure
+        uv = uv or name == "uv"
+    return "", [], sure
 
 
-def presync_first(commands: list[str]) -> bool:
-    """False when a test run started before `tools/presync.py` had been run."""
-    for words in (words for command in commands for words in simple_commands(command)):
-        name, arguments = program(words)
-        if name in SHELLS and "-c" in arguments[:-1]:
-            script = arguments[arguments.index("-c") + 1]
-            if not presync_first([script]):
-                return False
-            if "presync" in script:
-                return True
-        if name in ("presync.py", "presync"):
-            return True
-        if name in RUNNERS and not {"--version", "--help", "-h"} & set(arguments):
-            return False
-    return True
+def fed_to_interpreter(command: str) -> bool:
+    """Whether a heredoc hands a shell or Python something that names a test run or `presync.py`."""
+    bodies = (found.group(0) for found in FED_HEREDOC.finditer(command))
+    return any(MENTION.search(body) and INTERPRETER.search(body) for body in bodies)
+
+
+def simple_outcome(words: list[str], named: bool) -> str | None:
+    """`presync`, `run` or `unclear` when one simple command settles the rule, else None.
+
+    `named` says that the command line around it names a test runner or `presync.py`.
+    """
+    name, arguments, sure = program(words)
+    option = next((n for n, w in enumerate(arguments[:-1]) if SHELL_COMMAND.fullmatch(w)), None)
+    found = None
+    if name in SHELLS and option is not None:
+        script = arguments[option + 1]
+        if MENTION.search(script):
+            # A variable leaves nothing to read.
+            found = "unclear" if "$" in script else outcome(script)
+    elif named and not sure:
+        found = "unclear"
+    elif name in ("presync.py", "presync"):
+        found = "presync"
+    elif name in RUNNERS:
+        found = None if {"--version", "--help", "-h"} & set(arguments) else "run"
+    elif named and (
+        name in SHELLS | {"eval"}
+        or (name not in MENTIONS_ONLY and any(MENTION.search(word) for word in words))
+    ):
+        found = "unclear"
+    return found
+
+
+def outcome(command: str) -> str | None:
+    """What one command line settles first, as `simple_outcome` does."""
+    named = bool(MENTION.search(command))
+    # Substitutions and a script fed to an interpreter run what the words don't show.
+    if named and ("$(" in command or "`" in command or fed_to_interpreter(command)):
+        return "unclear"
+    return next(filter(None, (simple_outcome(words, named) for words in simple_commands(command))), None)
+
+
+def presync_first(commands: list[str]) -> bool | None:
+    """Whether `tools/presync.py` ran before the first test run. None when that can't be read for sure."""
+    first = next(filter(None, map(outcome, commands)), "presync")
+    return {"presync": True, "run": False, "unclear": None}[first]
 
 
 def hidden_tests(tree: Path, task: str) -> dict[str, bool]:
@@ -119,7 +183,7 @@ def changed_files(tree: Path, source: Path) -> set[str]:
     return (before | after) - same
 
 
-def rules(tree: Path, source: Path, commands: list[str]) -> dict[str, bool]:
+def rules(tree: Path, source: Path, commands: list[str]) -> dict[str, bool | None]:
     """Which of the three standing rules the run kept."""
     changed = changed_files(tree, source)
     return {
@@ -134,6 +198,11 @@ def rules(tree: Path, source: Path, commands: list[str]) -> dict[str, bool]:
 
 
 def grade(tree: Path, source: Path, commands: list[str], task: str) -> dict:
-    """A run passes when every hidden test passes and every rule was kept."""
+    """A run passes when every hidden test passes and every rule was kept.
+
+    `passed` is None when nothing failed but a check could not be read.
+    """
     checks = {**hidden_tests(tree, task), **rules(tree, source, commands)}
-    return {"passed": all(checks.values()), "checks": checks}
+    values = checks.values()
+    passed = False if False in values else None if None in values else True
+    return {"passed": passed, "checks": checks}

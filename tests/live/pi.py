@@ -56,9 +56,9 @@ def model_python(target: Path) -> Path:
     """A virtual environment with pytest, copied from this one without its path. Returns its `bin`."""
     venv.create(target, symlinks=True)
     # The file records the command that made it, and so where this checkout is.
-    config = target / "pyvenv.cfg"
-    lines = config.read_text().splitlines(keepends=True)
-    config.write_text("".join(n for n in lines if not n.startswith(("command", "executable"))))
+    cfg = target / "pyvenv.cfg"
+    lines = cfg.read_text().splitlines(keepends=True)
+    cfg.write_text("".join(n for n in lines if not n.startswith(("command", "executable"))))
     site = next(target.glob("lib/python*/site-packages"))
     for name in PYTHON_PACKAGES:
         for file in importlib.metadata.distribution(name).files or []:
@@ -165,17 +165,17 @@ class Pi:
             while True:
                 line = self.records.get(timeout=max(deadline - time.monotonic(), 0))
                 if line is None:
-                    raise Died(f"Pi exited with {self.process.wait()}: {self._stderr()}")
+                    raise Died(f"Pi exited with {self.process.wait()}: '{self._stderr()}'")
                 record = json.loads(line)
                 answered = record.get("type") == "response" and record.get("id") == request
                 if answered and not record.get("success"):
-                    raise Died(f"Pi refused `{command['type']}`: {record.get('error')}")
+                    raise Died(f"Pi refused `{command['type']}`: '{record.get('error')}'")
                 if (answered and until == "response") or record.get("type") == until:
                     return record
         except queue.Empty:
             raise Died(f"`{command['type']}` took over {timeout:.0f} s") from None
         except BrokenPipeError as error:
-            raise Died(f"Pi closed its input: {self._stderr()}") from error
+            raise Died(f"Pi closed its input: '{self._stderr()}'") from error
 
     def _stderr(self) -> str:
         """The end of what Pi wrote to standard error."""

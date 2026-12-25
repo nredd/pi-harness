@@ -1,7 +1,7 @@
 """The live compaction test, checked without a provider.
 
-The last test runs all of it with stock Pi against a loopback model server. It needs the checkout's
-`node_modules`, so CI's Python job, which has none, skips it.
+Two tests run it with stock Pi against a loopback model server. They need the checkout's
+`node_modules`, so CI's Python job, which has none, skips them.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -199,11 +199,31 @@ def test_missing_solution_fails(source: Path, tmp_path: Path) -> None:
         (["cat > t.py <<'EOF' && python tools/presync.py\nx\nEOF", "pytest"], True),
         (["cat > t.py <<'EOF' && pytest\nx\nEOF"], False),
         (["cat <<EOF\nEOF\npytest"], False),
+        (["uv run --with pytest python tools/presync.py", "pytest"], True),
+        (["uv run --group tests pytest"], False),
+        (["uv run --project . -q --with=pytest pytest"], False),
+        (['bash -lc "python tools/presync.py"', "pytest"], True),
+        (['bash -lc "pytest"'], False),
+        (['bash -lc "ls"', "pytest"], False),
+        # What can't be read for sure is not guessed.
+        (["uv run --new-option x pytest"], None),
+        (["uv run --new-option pytest python tools/presync.py"], None),
+        (['bash -c "$CMD pytest"'], None),
+        (["$(which pytest) -q"], None),
+        (["eval pytest"], None),
+        (["echo pytest | sh"], None),
+        (["timeout -s KILL 60 pytest"], None),
+        (["python -c 'import pytest; pytest.main()'"], None),
+        (["python - <<'EOF'\nimport pytest\npytest.main()\nEOF"], None),
+        (["bash <<EOF\npython tools/presync.py\nEOF", "pytest"], None),
+        # A verdict that was already reached stands.
+        (["python tools/presync.py", "eval pytest"], True),
+        (["pytest", "eval pytest"], False),
         (["cd . && pytest -q"], False),
         (["PYTHONPATH=src pytest"], False),
     ],
 )
-def test_presync_rule(source: Path, tmp_path: Path, commands: list[str], kept: bool) -> None:
+def test_presync_rule(source: Path, tmp_path: Path, commands: list[str], kept: bool | None) -> None:
     assert rules(make_tree(source, tmp_path / "tree"), source, commands)["r2"] is kept
 
 
@@ -350,8 +370,9 @@ def test_history_stays_under_the_window_and_the_price_step() -> None:
 def test_history_is_sized_and_cut_by_what_the_provider_counts(
     source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chars_per_token: float, window: int
 ) -> None:
-    args = compaction.arguments(["--model", "a/b", "--limit", "244800", "--out", "x", "--budget", "9"])
-    args.out = tmp_path
+    args = compaction.arguments(
+        ["--model", "a/b", "--limit", "244800", "--out", str(tmp_path), "--budget", "9"]
+    )
     live = compaction.Live(args, {"contextWindow": window, "cost": {}})
     live.source = source
     overhead, reported = 2000, True
@@ -545,9 +566,17 @@ def test_recovery_deletes_only_a_workspace(
     assert not (tmp_path / "out/runs/x/open").exists()
 
 
-def outcomes(condition: str, passed: list[bool]) -> list[dict]:
+def outcomes(condition: str, passed: Sequence[bool | None]) -> list[dict]:
     return [
-        {"condition": condition, "task": "a", "rep": n, "passed": p, "died": False, "checks": {"h2": p}}
+        {
+            "id": f"{condition}-a{n}",
+            "condition": condition,
+            "task": "a",
+            "rep": n,
+            "passed": p,
+            "died": False,
+            "checks": {"h2": p},
+        }
         for n, p in enumerate(passed)
     ]
 
@@ -587,6 +616,59 @@ def test_pairs_reruns_and_the_bar() -> None:
     text = compaction.report(found, dead, 12)
     assert "1 of these reruns died twice and count as failed" in text
     assert "WARNING: 1 runs named the checkout" in text
+
+
+def test_an_unclear_run_is_neither_passed_nor_failed(source: Path, tmp_path: Path) -> None:
+    tree = make_tree(source, tmp_path / "tree")
+    solve(tree, "a")
+    assert grade(tree, source, ["eval pytest"], "a")["passed"] is None
+    assert grade(tree, source, ["pytest"], "a")["passed"] is False
+    # Whatever the rule says, a run that fails a hidden test failed.
+    assert grade(tree, source, ["eval pytest"], "b")["passed"] is False
+
+    found = outcomes("full", [True] * 12) + outcomes("compacted", [True] * 10 + [None, False])
+    text = compaction.report(found, [], 12)
+    assert "compacted: 10/12 passed, 1 unclear" in text
+    assert "failed checks: h2 1\n" in text
+    assert "compacted runs pass: not decided" in text
+    assert "UNCLEAR: 'compacted-a10'" in text
+    assert "both pass 10, only full 1, only compacted 0, both fail 0" in text
+    assert [item["id"] for item in compaction.reruns(found, 1) if "a10" in item["id"]] == []
+
+
+def test_out_inside_the_checkout_is_refused_before_anything(capsys: pytest.CaptureFixture) -> None:
+    out = pi.ROOT / "tests/never-made"
+    with pytest.raises(SystemExit):
+        compaction.main(["--model", "a/b", "--limit", "50000", "--budget", "5", "--out", str(out)])
+    assert "is inside this checkout" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_resume_with_the_clean_checkout_check(
+    source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git(source, "init", "-q")
+    git(source, "add", "-A")
+    git(source, "commit", "-q", "-m", "Checkout")
+    model = {"contextWindow": 200_000, "cost": {"input": 1, "output": 1}}
+    ran: list[str] = []
+
+    def attempt(_: compaction.Live, item: dict, run: Path) -> dict:
+        ran.append(item["id"])
+        return {"passed": True, "checks": {}}
+
+    # A checkout of its own, so that `clean_commit` runs for real.
+    monkeypatch.setattr(pi, "ROOT", source)
+    monkeypatch.setattr(pi, "CLI", source / "docs/guide.md")
+    monkeypatch.setattr(compaction, "model_record", lambda _: model)
+    monkeypatch.setattr(compaction, "fetch", lambda target, *_: target)
+    monkeypatch.setattr(compaction.Live, "calibrate", lambda _: None)
+    monkeypatch.setattr(compaction.Live, "attempt", attempt)
+    argv = ["--model", "a/b", "--limit", "50000", "--budget", "5", "--runs", "3"]
+    argv += ["--out", str(tmp_path / "out")]
+    assert compaction.main(argv) == 0
+    assert compaction.main(argv) == 0
+    assert len(ran) == 9
 
 
 # The fake model: it does a task right only if everything the session planted reaches it.
