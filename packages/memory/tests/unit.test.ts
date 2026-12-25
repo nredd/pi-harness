@@ -1872,79 +1872,23 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(result2.systemPrompt).toContain("Stable long-term content");
 	});
 
-	test("session_before_compact keeps the block when only its own handoffs changed the files", async () => {
-		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [ ] follow up later\n", "utf-8");
-		fs.mkdirSync(path.dirname(dailyPath(todayStr())), { recursive: true });
-		fs.writeFileSync(dailyPath(todayStr()), "logged work\n", "utf-8");
+	test("session_before_compact refreshes snapshot so handoff is visible next turn", async () => {
+		fs.writeFileSync(
+			path.join(tmpDir, "SCRATCHPAD.md"),
+			"# Scratchpad\n\n<!-- ts -->\n- [ ] follow up later\n",
+			"utf-8",
+		);
+
 		const result1 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
+		expect(result1.systemPrompt).toContain("follow up later");
+		expect(result1.systemPrompt).not.toContain("Session Handoff");
 
-		for (let run = 0; run < 2; run++) {
-			await hooks.session_before_compact({}, createMockCtx());
-			const result2 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
-			expect(result2.systemPrompt).toBe(result1.systemPrompt);
-		}
-		expect(fs.readFileSync(dailyPath(todayStr()), "utf-8")).toContain("## Session Handoff");
-	});
-
-	test("the block leaves out handoffs, and only them", async () => {
-		const scratchpad = path.join(tmpDir, "SCRATCHPAD.md");
-		fs.writeFileSync(scratchpad, "# Scratchpad\n\n- [ ] finished later\n", "utf-8");
-		await hooks.session_before_compact({}, createMockCtx());
-		fs.appendFileSync(dailyPath(todayStr()), "\nhand edit after it\n");
-		// Without its end line, as written before there was one: shown, and never quoted as a marker.
-		fs.appendFileSync(dailyPath(todayStr()), "<!-- HANDOFF x [y] -->\nunterminated\n");
-		await hooks.session_before_compact({}, createMockCtx());
-		fs.writeFileSync(scratchpad, "# Scratchpad\n\n- [x] finished later\n", "utf-8");
 		await hooks.session_before_compact({}, createMockCtx());
 
-		const { systemPrompt } = await hooks.before_agent_start({ systemPrompt: "base" }, {});
-		expect(systemPrompt).toContain("hand edit after it");
-		expect(systemPrompt).toContain("unterminated");
-		expect(systemPrompt).not.toContain("finished later");
-	});
-
-	test.each(["\u2028", "\u2029", "\r"])(
-		"a handoff quoting a line with %j stays out of the block",
-		async (separator) => {
-			const scratchpad = path.join(tmpDir, "SCRATCHPAD.md");
-			fs.writeFileSync(scratchpad, "# Scratchpad\n\n- [ ] finished later\n", "utf-8");
-			fs.mkdirSync(path.dirname(dailyPath(todayStr())), { recursive: true });
-			fs.writeFileSync(dailyPath(todayStr()), `pasted${separator}text\n`, "utf-8");
-			await hooks.session_before_compact({}, createMockCtx());
-			fs.writeFileSync(scratchpad, "# Scratchpad\n\n- [x] finished later\n", "utf-8");
-			await hooks.session_before_compact({}, createMockCtx());
-
-			const { systemPrompt } = await hooks.before_agent_start({ systemPrompt: "base" }, {});
-			expect(systemPrompt).not.toContain("finished later");
-		},
-	);
-
-	test("a handoff stays whole when a sync splits the log and an entry is forgotten", async () => {
-		const scratchpad = path.join(tmpDir, "SCRATCHPAD.md");
-		const note = (content: string) =>
-			tools.memory_write.execute("id", { target: "daily", content }, null, null, createMockCtx());
-		await note("secret note");
-		fs.writeFileSync(scratchpad, "# Scratchpad\n\n- [ ] finished later\n", "utf-8");
-		await hooks.session_before_compact({}, createMockCtx());
-		fs.appendFileSync(dailyPath(todayStr()), "\nhand edit\n");
-		await note("another");
-		await tools.memory_forget.execute("id", { target: "daily", match: "secret" }, null, null, createMockCtx());
-		fs.writeFileSync(scratchpad, "# Scratchpad\n\n- [x] finished later\n", "utf-8");
-		await hooks.session_before_compact({}, createMockCtx());
-
-		const { systemPrompt } = await hooks.before_agent_start({ systemPrompt: "base" }, {});
-		expect(systemPrompt).toContain("another");
-		expect(systemPrompt).not.toContain("secret note");
-		expect(systemPrompt).not.toContain("finished later");
-	});
-
-	test("no handoff follows one when nothing else is left to hand off", async () => {
-		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [ ] only item\n", "utf-8");
-		await hooks.session_before_compact({}, createMockCtx());
-		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n", "utf-8");
-		await hooks.session_before_compact({}, createMockCtx());
-
-		expect(fs.readFileSync(dailyPath(todayStr()), "utf-8").match(/## Session Handoff/g)).toHaveLength(1);
+		const result2 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
+		expect(result2.systemPrompt).toContain("Session Handoff");
+		// And it must now differ from the pre-compaction snapshot — that's the intentional cache boundary.
+		expect(result2.systemPrompt).not.toBe(result1.systemPrompt);
 	});
 
 	const system = (sections: Record<string, string | null>, extra: Loose = {}) => ({

@@ -166,7 +166,8 @@ const wakesOf = (run: Run, actor: string): Message[] =>
  *
  * - `prefix`: each request starts with the same actor's previous one and marks its tools, system prompt
  *   and newest user message for caching, or a system message that comes last. The one exception is a
- *   compaction Pi reports: the root's next request may replace its messages.
+ *   compaction Pi reports: the root's next request may replace its messages and the system prompt's
+ *   `<memory>` section.
  * - `once`: planted content and the skills list appear at most once per request, no other lone `<name>` line
  *   appears twice in the system prompt, and the root ends up with all of its planted content.
  * - `growth`: every idle turn adds the same number of bytes.
@@ -187,8 +188,15 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 	for (const actor of actorsOf(run)) {
 		const requests = from(run, actor);
 		const compacted = actor === "root" ? rewrite(run) : undefined;
-		// A compaction may replace the messages, once. Everything ahead of them stays.
-		const ahead = (body: ModelRequest) => [...flat({ ...body, messages: [] }), "messages"];
+		// A compaction may replace the messages and the saved memory, once. Everything else ahead of them stays.
+		const ahead = ({ system, ...body }: ModelRequest) => [
+			...flat({
+				...body,
+				system: system?.map((part) => ({ ...part, text: part.text?.replace(/<memory>[\s\S]*<\/memory>/, "") })),
+				messages: [],
+			}),
+			"messages",
+		];
 		for (const [n, body] of requests.slice(1).entries()) {
 			const cut = compacted?.at === n + 1;
 			const [previous, next] = [requests[n] as ModelRequest, body].map(cut ? ahead : flat) as [string[], string[]];

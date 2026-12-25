@@ -1,6 +1,6 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createHarness, fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
 import memory, { _setBaseDir } from "../../src/index.ts";
@@ -44,4 +44,31 @@ test("after a compaction Pi sends one current memory block", async ({ onTestFini
 	expect(blocks[0]).toBe(request?.messages[0]);
 	expect(blocks[0]?.sections?.memory).toContain("OPEN_ITEM");
 	expect(JSON.stringify(request)).not.toContain("DONE_ITEM");
+
+	// Until the next compaction the leading system message keeps its bytes, whatever
+	// another session in the process does and whatever is written.
+	const head = JSON.stringify(request?.messages[0]);
+	// Changed before the child starts, so its own snapshot differs from this session's.
+	writeFileSync(join(dir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [ ] OPEN_ITEM\n- [ ] NEW_ITEM\n");
+	const child = await createHarness({ extensionFactories: [memory] });
+	const write = (name: string, args: Record<string, string>) =>
+		fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+	child.setResponses([
+		write("scratchpad", { action: "add", text: "CHILD_ITEM" }),
+		write("memory_write", { target: "daily", content: "CHILD_LOG" }),
+		write("memory_write", { target: "long_term", content: "CHILD_FACT" }),
+		fauxAssistantMessage("done"),
+	]);
+	await child.session.bindExtensions({});
+	await child.session.prompt("write");
+	await child.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+	child.cleanup();
+	expect(readFileSync(join(dir, "MEMORY.md"), "utf-8")).toContain("CHILD_FACT");
+	expect(readFileSync(join(dir, "SCRATCHPAD.md"), "utf-8")).toContain("CHILD_ITEM");
+	const from = sent.length;
+	await harness.session.prompt("fourth");
+	await harness.session.prompt("fifth");
+
+	expect(sent.length).toBeGreaterThan(from);
+	for (const later of sent.slice(from)) expect(JSON.stringify(later.messages[0])).toBe(head);
 });

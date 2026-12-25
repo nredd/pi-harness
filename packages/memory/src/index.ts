@@ -860,15 +860,6 @@ function readRecoveryRecord(recoveryId: string): { record: RecoveryRecord; fileP
 // Context builder
 // ---------------------------------------------------------------------------
 
-// A handoff only repeats the open items and the log tail, which the block shows as they
-// are now. The end line keeps a later entry, or a hand edit, out of the match. Lines end
-// at "\n" only, unlike ".", which also stops at characters pasted text can hold.
-const HANDOFF_END = "<!-- /HANDOFF -->";
-const HANDOFF_REGEX = /^<!-- HANDOFF [^\r\n]*-->\r?\n(?:(?!<!-- HANDOFF )[^\n]*\n)*?<!-- \/HANDOFF -->(?:\r?\n|$)/gm;
-const withoutHandoffs = (log: string): string => log.replace(HANDOFF_REGEX, "");
-// Left over from an entry without its end line. Quoted in a new handoff, one would break its match.
-const HANDOFF_MARKER_REGEX = /^<!-- \/?HANDOFF\b[^\n]*(?:\n|$)/gm;
-
 export function buildMemoryContext(searchResults?: string): string {
 	ensureDirs();
 	// Priority order: scratchpad > today's daily > search results > MEMORY.md > yesterday's daily
@@ -893,8 +884,8 @@ export function buildMemoryContext(searchResults?: string): string {
 	const today = todayStr();
 	const yesterday = yesterdayStr();
 
-	const todayContent = withoutHandoffs(readFileSafe(dailyPath(today)) ?? "");
-	if (todayContent.trim()) {
+	const todayContent = readFileSafe(dailyPath(today));
+	if (todayContent?.trim()) {
 		const section = formatContextSection(
 			`## Daily log: ${today} (today)`,
 			todayContent,
@@ -928,8 +919,8 @@ export function buildMemoryContext(searchResults?: string): string {
 		sections.push(section);
 	}
 
-	const yesterdayContent = withoutHandoffs(readFileSafe(dailyPath(yesterday)) ?? "");
-	if (yesterdayContent.trim()) {
+	const yesterdayContent = readFileSafe(dailyPath(yesterday));
+	if (yesterdayContent?.trim()) {
 		const section = formatContextSection(
 			`## Daily log: ${yesterday} (yesterday)`,
 			yesterdayContent,
@@ -2160,13 +2151,8 @@ export default function (pi: ExtensionAPI) {
 		// Capture last few lines from today's daily log
 		const today = todayStr();
 		const todayContent = readFileSafe(dailyPath(today));
-		// Without earlier handoffs, so the cut can't keep part of one. Without entry stamps
-		// and blank lines, where a later sync would split this handoff from its end line.
-		const lines = withoutHandoffs(todayContent ?? "")
-			.replace(HANDOFF_MARKER_REGEX, "")
-			.split("\n")
-			.filter((line) => line.trim() && !MEMORY_ENTRY_META_COMMENT_REGEX.test(line));
-		if (lines.length) {
+		if (todayContent?.trim()) {
+			const lines = todayContent.trim().split("\n");
 			const tail = lines.slice(-15).join("\n");
 			parts.push(`**Recent daily log context:**\n${tail}`);
 		}
@@ -2175,12 +2161,11 @@ export default function (pi: ExtensionAPI) {
 		// snapshot must catch up to disk on every compaction — even when no
 		// handoff is written. Otherwise stale pre-compaction state (e.g. a
 		// completed scratchpad item that no longer appears in the snapshot
-		// source files) would keep being injected. The block leaves handoffs
-		// out, so one alone changes no byte of it in stable mode.
+		// source files) would keep being injected.
 		try {
 			if (parts.length === 0) return;
 
-			const handoff = [`<!-- HANDOFF ${ts} [${sid}] -->`, "## Session Handoff", ...parts, HANDOFF_END].join("\n");
+			const handoff = [`<!-- HANDOFF ${ts} [${sid}] -->`, "## Session Handoff", ...parts].join("\n");
 
 			appendJournalOp(MEMORY_DIR, {
 				kind: "write_daily",

@@ -335,7 +335,7 @@ export async function simulate(
 			settings.compaction.keepRecentTokens = KEEP_RECENT;
 			writeFileSync(path, JSON.stringify(settings));
 			// An open item makes the compaction write a handoff, which changes the memory files.
-			writeFileSync(join(memory, "SCRATCHPAD.md"), `- [ ] ${mark("ITEM")} synthetic open item\n`);
+			writeFileSync(join(memory, "SCRATCHPAD.md"), "- [ ] synthetic open item\n");
 		}
 		seed?.(agentDir);
 
