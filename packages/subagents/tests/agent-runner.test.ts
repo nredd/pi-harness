@@ -1055,6 +1055,9 @@ describe("agent-runner usage callback wiring", () => {
 					reason: "manual",
 					result: { tokensBefore: 99999 },
 				});
+			// A compaction put in at a turn boundary is only an appended entry.
+			for (const l of listeners) l({ type: "entry_appended", entry: { type: "compaction", tokensBefore: 678 } });
+			for (const l of listeners) l({ type: "entry_appended", entry: { type: "custom" } });
 			session.messages.push({ role: "assistant", content: [{ type: "text", text: "OK" }] });
 		});
 
@@ -1063,7 +1066,10 @@ describe("agent-runner usage callback wiring", () => {
 			onCompaction: (info) => seen.push(info),
 		});
 
-		expect(seen).toEqual([{ reason: "threshold", tokensBefore: 12345 }]);
+		expect(seen).toEqual([
+			{ reason: "threshold", tokensBefore: 12345 },
+			{ reason: "threshold", tokensBefore: 678 },
+		]);
 	});
 });
 

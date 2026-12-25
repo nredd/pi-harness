@@ -1,7 +1,7 @@
 /**
  * Fail-open router admission preflight and physical-model outcome reporting over `pi.events`.
  *
- * Background model calls (e.g. auto-titles, background/idle pre-compaction) consult cached router
+ * Background model calls (e.g. auto-titles, background pre-compaction) consult cached router
  * quota admission before invoking `streamSimple`, while all nested model calls report physical
  * provider outcomes via `router:outcome` so the router can track health and cooldowns.
  */

@@ -185,7 +185,7 @@ make check
 | `make check-packages` | Package tests and an external install of each tarball, in sequence |
 | `make check-integration` | On Node and Bun, load all checkout package directories together in stock Pi and check workspace coverage configurations |
 | `make check-context` | On Node and Bun, check that a simulated `/orchestrator` fleet uses context without waste |
-| `make check-scripts` | Python unit tests for the commands in `scripts/` |
+| `make check-scripts` | Python unit tests for the commands in `scripts/`, and for the live compaction test against a fake model server |
 | `make check-coverage` | Check all local reports from packages, integration and Python scripts |
 | `make check` | All of the above, reusing the archives checked by prek |
 | `make fold-changelog PACKAGE=todo` | Apply validated fragments to that package's changelog |
@@ -200,18 +200,47 @@ Keep scripted model replies, request assertions and retry scenarios with the pac
 
 | Rule | What it means |
 | --- | --- |
-| `prefix` | A request changed something the same agent already sent, switched its model, thinking, effort or tool choice, or dropped a cache breakpoint, so the provider cache can't reuse it |
+| `prefix` | A request changed something the same agent already sent, switched its model, thinking, effort or tool choice, or dropped a cache breakpoint on Anthropic, so the provider cache can't reuse it. The output cap isn't compared, it changes no prefix |
 | `once` | Task content or a system prompt section was sent twice in one request, or the root lost task content |
-| `growth` | Idle turns don't all add the same number of bytes |
+| `growth` | Idle turns don't all add the same number of bytes. Not checked where the run plants a path rule, which one turn reads first |
 | `wakes` | The root got a message that isn't a prompt, a worker's report or the one watchdog nudge each of those may cause, a worker got more than its brief, or a request had nothing new in it |
 | `isolation` | A worker's requests depend on how many siblings it has, or differ from a sibling's for the same work |
-| `compaction` | A summary was asked for without a reported compaction, or the root was compacted twice. Or after it, the summary that `compaction_end` reported and then unchanged kept messages don't open the root's history, planted content was neither summarized nor kept, or something summarized was sent again |
+| `compaction` | A summary was asked for without a reported compaction, or the root was compacted twice. Or after it, the summary Pi reported and then unchanged kept messages don't open the root's history (kept messages may be missing if everything sent before was summarized), planted content was neither summarized nor kept, or something summarized was sent again. After an automatic one, also that a path rule or the memory block wasn't sent again |
+| `trigger` | With a trigger for automatic compaction, the root didn't compact exactly once, compacted with its context still within the trigger, was left above 80% of it, or sent a request above it with no summary being written. One request may pass on each side of that: one sent before the summary is asked for, and one after it's written |
 
-One scenario compacts the root through Pi's `compact` command while the workers run. `prefix` then lets exactly one request replace the messages, on the strength of Pi's `compaction_end` event. It may also replace the system prompt's `<memory>` section, which `memory` refreshes then. The tools and the rest of the system prompt must still not change. It lowers `compaction.keepRecentTokens`, because the whole simulated history is shorter than the default.
+One scenario compacts the root through Pi's `compact` command while the workers run. `prefix` then lets exactly one request replace the messages, on the strength of Pi's `compaction_end` event, or of the `compaction` entry Pi appends when an extension returns one from `turn_end`. It may also replace the system prompt's `<memory>` section, which `memory` refreshes then. The tools and the rest of the system prompt must still not change. It lowers `compaction.keepRecentTokens`, because the whole simulated history is shorter than the default.
+
+`context-compaction.test.ts` covers compaction that starts by itself, on each format the preset routes to: `anthropic-messages`, `openai-responses`, `openai-codex-responses` and `google-interactions`. There the server reports the size of each request as usage, at four bytes a token. A per-model reserve sets Pi's trigger, and in a second pair of scenarios the model's window sets `session-kit`'s own limit below it, where the summary has to go in from `turn_end` while the root carries on. Each runs once for `router/default` and once for a directly picked model, and each file and trigger follows from the size of a fleet that never compacts. A hook that shortens old tool results has to fail `prefix` on every format. The faults of the compaction itself run on `anthropic-messages` only, because the rules read every format the same way.
+
+It can't tell whether a summary is any good, what a provider really caches, or how the Codex WebSocket transport behaves, which takes a live run.
 
 The clean run stays idle slightly longer than the watchdog's wake timer. Slower wakes aren't covered, such as its 30 second re-check of a blocked root.
 
 `context-budget.json` pins the fixed costs in bytes, on Node and Bun with the pinned Pi. It must match exactly, so a saving is recorded too. Edit it by hand and explain an increase in the PR.
+
+### Does compacting earlier make the work worse?
+
+`tests/live/compaction.py` answers this for one model and one limit. **It spends real quota with your Pi login.** CI and `make check` never run it against a provider.
+
+It gives the model a scripted session over [`pallets/click`](https://github.com/pallets/click) (BSD-3-Clause, fetched at a pinned commit) and then one of three small features to build. `full` keeps the whole session, `compacted` compacts it with stock Pi and this checkout's `session-kit` where it passes the limit, and `none` drops it, to show that the features need it. Hidden tests and three rules grade each run without knowing the condition.
+
+```sh
+make install
+uv run python -m tests.live.compaction --model anthropic/<id> --limit 367000 --dry-run
+uv run python -m tests.live.compaction --model anthropic/<id> --limit 367000 --out <directory> --budget <dollars>
+```
+
+- `--dry-run` prints the plan and a rough price without sending a request. The model has to be one your login lists
+- `--runs` is the number of `full` and of `compacted` runs, 12 by default. Pass 3 for a model that never gets near its limit. `none` always runs 3 times
+- A pair of `full` and `compacted` that disagrees is run once more, which the estimate leaves out
+- `--out` keeps the plan, the session files and the report. Run the same command again to resume. Other values need a new directory
+- No run starts once Pi has reported `--budget` dollars. A run already going still finishes. A model that Pi has no price for needs `--budget inf`, so only the number of runs limits it
+- Up to four requests size the session first, so that it passes the limit and leaves room below the window and the next price step
+- A run that dies is run once more and then counts as failed. Two such runs in a row stop the script
+- `--extension` loads an extension that registers the provider, `--login` points at another Pi agent directory
+- A paid run needs a clean checkout, as the plan names its commit, and `--out` outside of it
+- The model's shell gets a short environment without your keys, and a home of its own. Pass a key that Pi reads from a variable with `--keep-env NAME`, and `--keep-env HOME` for a provider whose credentials are in your home
+- The model runs as you: it can read your files, also the login Pi uses, and other directories in `$TMPDIR`. Start one test at a time. The report warns about tool calls that name this checkout or `--out`
 
 ## Required checks
 

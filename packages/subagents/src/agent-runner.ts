@@ -1130,6 +1130,10 @@ function observeRun(session: AgentSession, options: RunObserverOptions) {
 		if (event.type === "compaction_end" && !event.aborted && event.result) {
 			options.onCompaction?.({ reason: event.reason, tokensBefore: event.result.tokensBefore });
 		}
+		// A compaction an extension returns from `turn_end` only shows up as its appended entry.
+		if (event.type === "entry_appended" && event.entry.type === "compaction") {
+			options.onCompaction?.({ reason: "threshold", tokensBefore: event.entry.tokensBefore });
+		}
 	});
 	// Keep the live state object captured by the listener, adding only the real cleanup.
 	return Object.assign(run, { unsubscribe });

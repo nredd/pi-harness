@@ -1928,9 +1928,18 @@ export default function (pi: ExtensionAPI) {
 	// each run and request, not on `session_compact`: Pi doesn't send that for a
 	// compaction that an extension returns at the end of a turn, and an entry
 	// right behind a compaction hides from Pi that there's nothing new to compact.
-	const replaceAfterCompaction = (branch: SessionEntry[]) => {
+	const replaceAfterCompaction = (ctx: ExtensionContext) => {
+		const branch = ctx.sessionManager.getBranch();
 		const last = branch.filter((entry) => entry.type === "compaction" || isBlockEntry(entry)).at(-1);
-		if (last?.type === "compaction") replaceBlock("compaction");
+		if (last?.type !== "compaction") return;
+		// Bring in what peer journals and hand edits hold. A sync that fails must cost no block.
+		try {
+			syncCurrentMemory();
+		} catch (error) {
+			notifyCommand(ctx, `memory: sync after the compaction failed: ${String(error)}`, "warning");
+		}
+		void ensureQmdAvailableForUpdate().then(() => scheduleQmdUpdate());
+		replaceBlock("compaction");
 	};
 	// Deleted text must leave the other sessions' blocks too.
 	const replaceAfterRemoval = (reason: string) => {
@@ -2081,7 +2090,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("before_agent_start", async (event, ctx) => {
 		const mode = getSnapshotMode();
 		clearPerTurnState();
-		replaceAfterCompaction(ctx.sessionManager.getBranch());
+		replaceAfterCompaction(ctx);
 
 		let body: string;
 
@@ -2174,18 +2183,9 @@ export default function (pi: ExtensionAPI) {
 	// Pi keeps the old block at the head of the prompt, also through a compaction, and appends the new one
 	// to the history. The session file still has both.
 	pi.on("context_with_system", (event, ctx) => {
-		replaceAfterCompaction(ctx.sessionManager.getBranch());
+		replaceAfterCompaction(ctx);
 		const messages = withReplacedBlock(event.messages, ctx.sessionManager.getBranch());
 		return messages && { messages };
-	});
-
-	// --- Pre-compaction: bring in what peer journals and hand edits hold, for the next block ---
-	// Here and not where the block is taken: Pi reports an error from here and goes on, and the block is
-	// still refreshed from the files.
-	pi.on("session_before_compact", async () => {
-		syncCurrentMemory();
-		await ensureQmdAvailableForUpdate();
-		scheduleQmdUpdate();
 	});
 
 	// --- memory_write tool ---

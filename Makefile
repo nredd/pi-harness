@@ -108,18 +108,18 @@ check-packages:
 		$(MAKE) -C packages/$$name check contract TARBALL="$$(echo "$(PACKS)"/nredd-pi-$$name-*.tgz)"; \
 	done
 
-CONTEXT_TEST := tests/integration/context-efficiency.test.ts
+CONTEXT_TESTS := tests/integration/context-efficiency.test.ts tests/integration/context-compaction.test.ts
 check-integration:
 	node packages/test-lib/src/run-vitest.ts node --config tests/vitest.config.ts --coverage --reporter=verbose \
-		--exclude $(CONTEXT_TEST)
+		$(addprefix --exclude ,$(CONTEXT_TESTS))
 	node packages/test-lib/src/run-vitest.ts bun --config tests/vitest.config.ts --reporter=verbose \
-		--coverage.reportsDirectory=artifacts/reports-integration-local/bun --exclude $(CONTEXT_TEST)
+		--coverage.reportsDirectory=artifacts/reports-integration-local/bun $(addprefix --exclude ,$(CONTEXT_TESTS))
 
 # The fleet runs in child processes, so there is no coverage to collect.
 check-context:
 	@set -e; for engine in node bun; do \
 		node packages/test-lib/src/run-vitest.ts $$engine --config tests/vitest.config.ts --reporter=verbose \
-			--coverage.enabled=false $(CONTEXT_TEST); \
+			--coverage.enabled=false $(CONTEXT_TESTS); \
 	done
 
 check-scripts:

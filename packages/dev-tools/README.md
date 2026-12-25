@@ -191,16 +191,60 @@ agents; see the [preset README](../preset/README.md#github-reads-for-read-only-a
 - `gh_pr_diff {number, files_only?}`: the unified diff, or only the changed file names
 - `gh_pr_checks {number}`: the check JSON, read once. Pending checks (exit 8) and failing checks (exit 1 with the check JSON on stdout and no recognised error on stderr) are results. Any other exit 1 (404, 403/429, auth, network, "no checks reported") is a failure with its named state. Never poll
 - `gh_run_view {run_id, job?, log_failed?}`: run JSON with jobs, or the failed-step log. Never poll
-- `gh_api {path, method?}`: one GET of a REST path such as `repos/OWNER/REPO/pulls/1/comments?per_page=50`; an unexpected `repo` field is ignored
+- `gh_api {path, method?, host?}`: one GET of a REST path such as `repos/OWNER/REPO/pulls/1/comments?per_page=50`, from `host` or the host of the checkout in `cwd` (below); an unexpected `repo` field is ignored
 
-Every tool takes `cwd`, `timeout_s` (default 60, max 300) and, except `gh_api`, `repo` (`OWNER/REPO`,
-default: the repo of `cwd`).
+Every tool takes `cwd`, `timeout_s` (default 60, max 300) and, except `gh_api`, `repo` (`OWNER/REPO` or
+`HOST/OWNER/REPO`, default: the repo of `cwd`).
+
+Where a request goes: a host named in the call (by you or by a checkout's remote) must be `github.com`, the host
+in `GH_HOST`, or one `gh` has a stored login for. Any other is refused before a request, so neither a path nor a
+repository name reaches it (`gh auth login --hostname <host>` adds a login). Which host that is:
+
+- A host the caller names, `gh_api {host}` or `repo: "HOST/OWNER/REPO"`, is used as it is, checkout or not
+- `repo: "OWNER/REPO"` goes to the host of `cwd`'s remotes, passed to `gh` as `--repo=HOST/OWNER/REPO`, also
+  for a repository that has nothing to do with the checkout (name `github.com` for a public one). With several
+  hosts, `repo` itself has to single one out, else the tool refuses. Outside a checkout, or in one without a
+  remote that has a host, it stays `gh`'s default host
+- `gh_api` without `host` asks the host of `cwd`'s remotes, never a default: `gh api` itself takes `gh`'s default
+  host, whatever the checkout says
+- A typed tool without `repo` leaves the choice to `gh`, which takes a remote only if it has a login for that host. That
+  includes a host in `GH_REPO`, which isn't checked: only whoever starts Pi can set it, no tool call or checkout can
+
+The host of a checkout is read from its remotes (`git remote -v`, so `insteadOf` applies; no request):
+
+- Remotes with a host are `https://`, `http://`, `ssh://` (also `git+ssh://`, `ssh+git://`), `git://` URLs and
+  `[user@]host:path`; `file://`, local paths and drive letters have none. Ports and user names are dropped, and a leading `www.`. A remote
+  counts with its fetch URL, else with every push URL. SSH aliases go through `ssh -G <alias>` (without `ssh` the name
+  stays) and `ssh.github.com` means `github.com`
+- With one host over all remotes, that one. With several, the host of the remote that has the `OWNER/REPO` asked
+  for: that of `repo`, or of a `repos/OWNER/REPO...` path. A remote whose host cannot be used (an IPv6 address, a trailing dot, a broken URL,
+  another scheme or a transport helper, a URL with a newline, a failing `ssh -G`, a subdomain of `github.com` or of a `ghe.com` tenant,
+  which `gh` would give that host's login) still counts as a host of its own
+- Otherwise there is no host. `gh_api` then refuses without running `gh`: pass `host`, or `cwd` as a checkout
+  with a remote on the host you mean. That also goes for `rate_limit`, `user` and public repositories
+
+Tokens:
+
+- A checkout names its own remotes (think of a submodule), and `gh`, given a host as `--hostname` or
+  `--repo=HOST/...`, sends `GH_ENTERPRISE_TOKEN`/`GITHUB_ENTERPRISE_TOKEN` to any such host and
+  `GH_TOKEN`/`GITHUB_TOKEN` to any `*.ghe.com`. So all four are unset unless that host is `github.com` or the one
+  `GH_HOST` names, whoever named it; to use an environment token on another host, set
+  `GH_HOST`. Logins stored by `gh` still go to their own host only. Where `gh` picks the host, it sends environment
+  tokens there as it does in a terminal, e.g. `GH_TOKEN` to the `*.ghe.com` tenant of the checkout
+
+The `rate_limit` question after a 403/429 goes to the host the failed call named. A typed call that named none
+asks `gh`'s default host (`repo` outside a checkout, `GH_HOST`) with the environment as that call had it, or the
+one host of `cwd`'s remotes. Where `gh`'s choice cannot be told (`GH_REPO`, several hosts) the reset is reported
+as unknown.
 
 No mutation path, by construction:
 
 - No tool accepts a subcommand or raw argv. Each builds argv from a fixed read subcommand, and the single
   `gh()` runner re-checks the final argv against an allowlist (`issue|pr view|list`, `pr diff|checks`,
-  `run view`, and `api --method GET -- <path>`) and a flag allowlist before spawning. `pr merge`,
+  `run view`, `api --hostname <host> --method GET -- <path>` with a plain host name, and `api --method GET -- rate_limit`
+  for the default host) and a flag allowlist, with at most one `--repo=[HOST/]OWNER/REPO`, before spawning. The one
+  other call is `auth token --hostname <host>`, the offline login check: the environment tokens are unset for it,
+  and since it prints the token none of its output is kept, only the exit code. `pr merge`,
   `issue close`, `run rerun`, `--web`, `-f`/`--input` and every other command or flag are refused without running `gh`
 - `gh_api` accepts `method` only to refuse it: anything but `GET` (POST, PATCH, PUT, DELETE) is an error.
   The path is validated: no host or scheme, no `..` or `//`, no leading `-`, no placeholders, no `graphql`
@@ -208,7 +252,7 @@ No mutation path, by construction:
   value that looks like a flag stays inert
 - `gh` is spawned with `GH_PROMPT_DISABLED`, `NO_COLOR`, `GH_PAGER=cat` and `GH_DEBUG`/`DEBUG` unset (debug logging
   would echo request headers). The token stays with `gh`; GitHub token shapes (`ghp_`, `github_pat_`, ...), `Bearer`
-  values and the literal `GH_TOKEN`/`GITHUB_TOKEN` are blanked from output, the spill file and errors
+  values and the literal `GH_TOKEN`/`GITHUB_TOKEN`/`GH_ENTERPRISE_TOKEN`/`GITHUB_ENTERPRISE_TOKEN` are blanked from output, the spill file and errors
 
 Output is capped like every other tool (50 KiB / 2000 lines; the rest spills to a temp file). `structuredContent`
 is `{ output, truncated, fullOutputPath? }`, the same bounded text, not the unbounded stream.
@@ -221,7 +265,7 @@ plus an excerpt of stderr that is capped at 200 characters, control-escaped and 
 time and `remaining/limit`; wait for it. On `forbidden` (a 403 can be permissions, SAML or scope) it asks the same
 once but appends the note only when a resource shows `remaining` 0. The hint costs one extra `gh` call, only on
 those two states. SDK callers can inject the binary with
-`createDevTools({ gh: { ghBin } })`.
+`createDevTools({ gh: { ghBin, sshBin } })`.
 
 ## ssh
 

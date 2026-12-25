@@ -2,15 +2,19 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer, type ServerResponse } from "node:http";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as sleep } from "node:timers/promises";
+import { zstdDecompressSync } from "node:zlib";
 import { git } from "@nredd/pi-test-lib/git";
 import { isolatedHomeEnv } from "@nredd/pi-test-lib/isolated-home";
 import { decodeStockRpcLine } from "@nredd/pi-test-lib/stock-rpc";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { LIMIT_SHARE } from "../../packages/session-kit/src/compaction/limit.ts";
 import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
+import { type Answer, type Message, type ModelRequest, WIRES, type WireName } from "./context-wires.ts";
 
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
 const WAIT_MS = 45_000;
@@ -28,45 +32,42 @@ export const SUMMARIES = { history: "history-summarizer", "split turn": "turn-su
 /** How a session-kit watchdog message starts. */
 export const NUDGE = "Orchestrator watchdog:";
 
-interface Block {
-	type: string;
-	text?: string;
-	name?: string;
-	input?: Record<string, unknown>;
-	content?: string | Block[];
-}
-/** One entry of the request history. Anthropic sends tool results as `user` messages. */
-export interface Message {
-	role: string;
-	content: string | Block[];
-}
-/** The parts of an Anthropic Messages request that the policy and the rules read. */
-export interface ModelRequest {
-	model: string;
-	thinking?: unknown;
-	output_config?: unknown;
-	tool_choice?: unknown;
-	tools?: { name: string; defer_loading?: boolean }[];
-	system?: Block[];
-	messages: Message[];
-}
 /** One finished simulation. */
 export interface Run {
 	root: string;
 	workers: number;
-	/** Every model request in arrival order, attributed to `root`, `worker-<n>` or one of `SUMMARIES`. */
-	requests: { actor: string; body: ModelRequest }[];
+	/** The provider format the fleet ran on. */
+	wire: WireName;
+	/** Whether the run planted `STANDING`, which every compaction has to send again. */
+	standing: boolean;
+	/** Context tokens above which the root must compact by itself, when the scenario sets a trigger. */
+	trigger?: number;
+	/**
+	 * Every model request in arrival order, attributed to `root`, `worker-<n>` or one of `SUMMARIES`, with the
+	 * context tokens it costs at four bytes a token. `answered` is the number of requests that had arrived when the
+	 * reply went out.
+	 */
+	requests: { actor: string; body: ModelRequest; tokens: number; answered?: number }[];
 	/** Types of the custom entries the root session recorded, which the model may never see. */
 	entries: string[];
-	/** Each compaction Pi reported for the root, with the number of requests that had arrived by then. */
-	compactions: { summary: string; before: number }[];
+	/**
+	 * Each compaction of the root: Pi's size of the context then, the number of requests that had arrived, and
+	 * whether an extension put it in from `turn_end` while the task went on.
+	 */
+	compactions: { summary: string; tokens: number; before: number; boundary?: boolean }[];
 }
 /** The parts of an RPC output line that the driver reads. */
 interface RpcFrame {
 	type?: string;
 	success?: boolean;
-	entry?: { customType?: string; data?: { status: string; description: string } };
-	result?: { summary?: string };
+	entry?: {
+		type?: string;
+		summary?: string;
+		tokensBefore?: number;
+		customType?: string;
+		data?: { status: string; description: string };
+	};
+	result?: { summary?: string; tokensBefore?: number };
 }
 /** What a run may vary. The defaults are the clean two-worker fleet. */
 export interface SimulationOptions {
@@ -78,13 +79,57 @@ export interface SimulationOptions {
 	quiet?: boolean;
 	/** Compact the root, as `/compact` does, after its idle turns and while the workers still wait. */
 	compact?: boolean;
+	/** Characters added to the file that each idle turn reads, by turn. A turn without an entry reads a few. */
+	payload?: number[];
+	/** Make the root compact by itself. See `AutoCompaction`. */
+	auto?: AutoCompaction;
+	/** Make the root compact at its model's own limit. See `ModelLimit`. */
+	limit?: ModelLimit;
+	/**
+	 * Plant `STANDING`: the path rule before the run, the memory fact after the first idle turn. On with `auto`
+	 * and `limit`.
+	 */
+	standing?: boolean;
+	/** Select this provider model for the root instead of `router/default`. Workers stay routed. */
+	direct?: string;
+	/** The provider format the fleet runs on, Anthropic's unless set. Only its provider gets credentials. */
+	wire?: WireName;
 	/** Change the rendered agent directory before Pi starts. */
 	seed?: (agentDir: string) => void;
 }
-interface Decision {
+/** A trigger for automatic compaction, set the way an installation would: as a per-model reserve. */
+export interface AutoCompaction {
+	/** Context tokens above which Pi must compact. */
+	trigger: number;
+	/** The provider model that serves the root, whose window the reserve is subtracted from. */
+	model: string;
+	/** The `provider/id` the reserve is filed under. Pi looks it up under the selected model, not the routed one. */
+	under: string;
+}
+/**
+ * The limit `session-kit` compacts at, set by the window of the model that serves the root: the limit is 90% of
+ * it. Pi's own trigger comes later.
+ */
+export interface ModelLimit {
+	/** Context tokens above which the root must compact. */
+	trigger: number;
+	/** The provider model that serves the root. */
+	model: string;
+}
+/** Room Pi's own trigger leaves below the window of a `ModelLimit` scenario, well past its limit. */
+const LIMIT_RESERVE = 500;
+/** How long Pi gets to read a summary before the reply that follows it. */
+const SUMMARY_READ_MS = 250;
+/**
+ * Context that has to survive every compaction: a path rule, which is sent again when its path is next read, and a
+ * memory fact written to disk during the run, which the memory snapshot picks up. Neither is a marker, because a
+ * marker may only be sent once.
+ */
+export const STANDING = { rule: "STANDING-PATH-RULE", memory: "LATER-MEMORY-FACT" };
+/** The window every scenario with a trigger gives its model, so the catalog can't move the trigger. */
+export const WINDOW = 200_000;
+interface Decision extends Answer {
 	actor: string;
-	calls?: { name: string; input: Record<string, unknown> }[];
-	text?: string;
 	/** Hold the reply until every worker is waiting, or until the driver releases this worker. */
 	hold?: "fleet" | "release";
 }
@@ -174,45 +219,6 @@ export function decide({ messages, tools = [], system = [] }: ModelRequest, work
 	return { actor, text: report(Number(worker)), hold: "release" };
 }
 
-/** Stream one decision as Anthropic server-sent events. */
-function reply(response: ServerResponse, model: string, id: number, { calls, text }: Decision): void {
-	const events: { type: string; [key: string]: unknown }[] = [
-		{
-			type: "message_start",
-			message: {
-				id: `msg_${id}`,
-				type: "message",
-				role: "assistant",
-				model,
-				content: [],
-				usage: { input_tokens: 1, output_tokens: 1 },
-			},
-		},
-	];
-	const blocks = calls
-		? calls.map(({ name, input }, n) => ({
-				start: { type: "tool_use", id: `toolu_${id}_${n}`, name, input: {} },
-				delta: { type: "input_json_delta", partial_json: JSON.stringify(input) },
-			}))
-		: [{ start: { type: "text", text: "" }, delta: { type: "text_delta", text } }];
-	for (const [index, { start, delta }] of blocks.entries())
-		events.push(
-			{ type: "content_block_start", index, content_block: start },
-			{ type: "content_block_delta", index, delta },
-			{ type: "content_block_stop", index },
-		);
-	events.push(
-		{
-			type: "message_delta",
-			delta: { stop_reason: calls ? "tool_use" : "end_turn" },
-			usage: { input_tokens: 1, output_tokens: 3 },
-		},
-		{ type: "message_stop" },
-	);
-	response.writeHead(200, { "content-type": "text/event-stream" });
-	response.end(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
-}
-
 /** Render the shipped preset the way an installation does. Runs copy it, so they never share state. */
 export function renderPreset(agentDir: string, home: string): void {
 	execFileSync("make", ["harness-config", `AGENT_DIR=${agentDir}`], {
@@ -235,9 +241,19 @@ export async function simulate(
 		timezone = "UTC",
 		quiet = false,
 		compact = false,
+		payload = [],
+		auto,
+		limit,
+		standing = auto !== undefined || limit !== undefined,
+		direct,
+		wire: wireName = "anthropic-messages",
 		seed,
 	}: SimulationOptions = {},
 ): Promise<Run> {
+	const trigger = auto?.trigger ?? limit?.trigger;
+	const window = auto
+		? { model: auto.model, contextWindow: WINDOW }
+		: limit && { model: limit.model, contextWindow: Math.ceil(limit.trigger / LIMIT_SHARE) };
 	const { dir, remove } = makeOwnedTempDir(prefix);
 	const cleanups: (() => unknown)[] = [remove];
 	try {
@@ -250,18 +266,41 @@ export async function simulate(
 			string,
 		];
 		for (const path of [cwd, home, memory, bin]) mkdirSync(path);
+		// Pi compiles its extensions into `$TMPDIR/jiti`. Each run has a `$TMPDIR` of its own, so without a shared
+		// cache it would compile the whole harness again. That took most of the time on Node.
+		const compiled = join(tmpdir(), "context-sim-jiti");
+		mkdirSync(compiled, { recursive: true });
+		symlinkSync(compiled, join(root, "jiti"));
 		cpSync(preset, agentDir, { recursive: true });
 		// Only git, so optional host tools can't change the active tool set.
 		symlinkSync(execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), join(bin, "git"));
 		git(cwd, "init", "-q");
 		writeFileSync(join(cwd, "AGENTS.md"), `${mark("RULES")} Synthetic project rule.\n`);
-		writeFileSync(join(memory, "MEMORY.md"), `${mark("MEMORY")} Synthetic durable fact.\n`);
+		const fact = `${mark("MEMORY")} Synthetic durable fact.\n`;
+		writeFileSync(join(memory, "MEMORY.md"), fact);
 		for (let n = 0; n < workers; n++)
 			writeFileSync(join(cwd, `payload-${n}.txt`), `${mark(`PAYLOAD_${n}`)} ${"lorem ipsum ".repeat(40)}\n`);
+		const filler = (chars = 0) =>
+			Array.from({ length: Math.ceil(chars / 50) }, (_, n) =>
+				`line ${String(n).padStart(4, "0")} ${"lorem ipsum ".repeat(4)}`.slice(0, 49),
+			).join("\n");
 		for (let n = 0; n < TICKS; n++)
-			writeFileSync(join(cwd, `tick-${n}.txt`), `${mark(`NOTE_${n}`)} synthetic progress\n`);
+			writeFileSync(join(cwd, `tick-${n}.txt`), `${mark(`NOTE_${n}`)} synthetic progress\n${filler(payload[n])}`);
 
-		const run: Run = { root, workers, requests: [], entries: [], compactions: [] };
+		if (standing) {
+			mkdirSync(join(cwd, ".pi", "rules"), { recursive: true });
+			writeFileSync(join(cwd, ".pi", "rules", "ticks.md"), `---\npaths: ["tick-*.txt"]\n---\n${STANDING.rule}\n`);
+		}
+		const run: Run = {
+			root,
+			workers,
+			wire: wireName,
+			standing,
+			trigger,
+			requests: [],
+			entries: [],
+			compactions: [],
+		};
 		const held = new Map<string, () => void>();
 		const reported = new Set<string>();
 		const waiters = new Set<() => void>();
@@ -292,16 +331,38 @@ export async function simulate(
 				check();
 			});
 
+		const wire = WIRES[wireName];
 		const server = createServer((request, response) => {
+			// Pi's summary request tries Codex's WebSocket whatever the transport setting, then posts.
+			if (request.headers.upgrade === "websocket" && request.url?.startsWith(wire.path)) {
+				response.writeHead(426).end();
+				return;
+			}
 			const chunks: Buffer[] = [];
 			request.on("data", (chunk: Buffer) => chunks.push(chunk));
 			request.on("end", async () => {
 				try {
-					if (!request.url?.startsWith("/v1/messages")) throw new Error(`Unexpected request: ${request.url}`);
-					const body: ModelRequest = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+					if (!request.url?.startsWith(wire.path)) throw new Error(`Unexpected request: ${request.url}`);
+					const received = Buffer.concat(chunks);
+					// The Codex format compresses its body.
+					const json = request.headers["content-encoding"] === "zstd" ? zstdDecompressSync(received) : received;
+					const body = wire.read(JSON.parse(json.toString("utf8")));
 					const decision = decide(body, workers);
-					const id = run.requests.push({ actor: decision.actor, body });
+					const tokens = Math.ceil(json.length / 4);
+					// Pi prints a compaction before it sends the next request. Take in what already waits on its output,
+					// so that the request is counted after it.
+					await nextTurn();
+					const id = run.requests.push({ actor: decision.actor, body, tokens });
 					wake();
+					// The summary for a limit is written while the root goes on. Hold the first reply above the limit until
+					// that summary is out, so that the turn which this reply ends is the one that puts it in. The cut falls
+					// inside a turn here, so Pi asks for two summaries, one after the other.
+					if (limit && decision.actor === "root" && tokens > limit.trigger && run.compactions.length === 0) {
+						await until("the summaries", () =>
+							Object.values(SUMMARIES).every((actor) => run.requests.some((r) => r.actor === actor && r.answered)),
+						);
+						await sleep(SUMMARY_READ_MS);
+					}
 					// The watchdog also wakes an idle root on a timer. Settling only once the workers wait keeps it out.
 					if (decision.hold === "fleet") await until("the workers to wait", () => held.size === workers);
 					// A worker that a fault wakes again after its report is answered at once.
@@ -310,7 +371,12 @@ export async function simulate(
 							held.set(decision.actor, release);
 							wake();
 						});
-					reply(response, body.model, id, decision);
+					response.writeHead(200, { "content-type": "text/event-stream" });
+					// Real usage follows the length of the run's paths and reaches the completion notice, so only a
+					// scenario with a trigger reports it. The rest report the one token they always have.
+					response.end(wire.events(body.model, id, trigger ? tokens : 1, decision));
+					Object.assign(run.requests[id - 1] as object, { answered: run.requests.length });
+					wake();
 				} catch (error) {
 					response.writeHead(400).end();
 					fail(error);
@@ -324,24 +390,30 @@ export async function simulate(
 		server.listen(0, "127.0.0.1");
 		await once(server, "listening");
 		const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-		writeFileSync(
-			join(agentDir, "models.json"),
-			JSON.stringify({ providers: { anthropic: { baseUrl, apiKey: "synthetic" } } }),
-		);
+		const provider = {
+			baseUrl,
+			...wire.credentials,
+			...(window && { modelOverrides: { [window.model]: { contextWindow: window.contextWindow } } }),
+		};
+		writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers: { [wire.provider]: provider } }));
 		/** Write the marked open item, which stays, and `items` after it. */
 		const scratchpad = (...items: string[]) =>
 			writeFileSync(
 				join(memory, "SCRATCHPAD.md"),
 				[`- [ ] ${mark("OPEN")} synthetic open item`, ...items, ""].join("\n"),
 			);
-		if (compact) {
-			// The default keeps more recent history than this whole session has.
+		if (compact || auto || limit || direct || wire.settings) {
 			const path = join(agentDir, "settings.json");
 			const settings = JSON.parse(readFileSync(path, "utf8"));
-			settings.compaction.keepRecentTokens = KEEP_RECENT;
+			// The default keeps more recent history than this whole session has.
+			if (compact || auto || limit) settings.compaction.keepRecentTokens = KEEP_RECENT;
+			if (limit) settings.compaction.reserveTokens = LIMIT_RESERVE;
+			if (auto) settings.compaction.modelOverrides = { [auto.under]: { reserveTokens: WINDOW - auto.trigger } };
+			if (direct) Object.assign(settings, { defaultProvider: wire.provider, defaultModel: direct });
+			Object.assign(settings, wire.settings);
 			writeFileSync(path, JSON.stringify(settings));
-			scratchpad("- [ ] synthetic second item");
 		}
+		if (compact || auto || limit) scratchpad("- [ ] synthetic second item");
 		seed?.(agentDir);
 
 		const pi = spawn(process.execPath, [CLI, "--mode", "rpc", "--offline", "--approve", "--agent-dir", agentDir], {
@@ -376,9 +448,14 @@ export async function simulate(
 		});
 		const record = (line: string) => {
 			const { type, success, entry, result }: RpcFrame = decodeStockRpcLine(line);
-			if (type === "compaction_end") {
-				if (!result?.summary) throw new Error(`Compaction failed: ${line}`);
-				run.compactions.push({ summary: result.summary, before: run.requests.length });
+			if (type === "compaction_end" && !result?.summary) throw new Error(`Compaction failed: ${line}`);
+			// Pi reports its own compaction with `compaction_end`, and one an extension returns from `turn_end` only
+			// as its entry.
+			const compacted = type === "compaction_end" ? result : entry?.type === "compaction" ? entry : undefined;
+			if (compacted) {
+				const { summary = "", tokensBefore = 0 } = compacted;
+				const boundary = type !== "compaction_end";
+				run.compactions.push({ summary, tokens: tokensBefore, before: run.requests.length, boundary });
 			}
 			if (type === "agent_settled") settled++;
 			if (type === "response" && !success) throw new Error(`Pi refused a command: ${line}`);
@@ -419,8 +496,12 @@ export async function simulate(
 		};
 		await prompt(`/orchestrator ${mark("SCOPE")} synthetic fleet`, mark("SCOPE"));
 		// As another session would, so that the block after the compaction differs from the one before.
-		if (compact) scratchpad("- [x] synthetic second item", "- [ ] synthetic later item");
-		for (let n = 0; n < TICKS; n++) await prompt(mark(`TICK_${n}`), mark(`TICK_${n}`));
+		if (compact || auto || limit) scratchpad("- [x] synthetic second item", "- [ ] synthetic later item");
+		for (let n = 0; n < TICKS; n++) {
+			await prompt(mark(`TICK_${n}`), mark(`TICK_${n}`));
+			// Written behind the memory tools, so only a compaction refreshes the snapshot.
+			if (standing && n === 0) writeFileSync(join(memory, "MEMORY.md"), `${fact}${STANDING.memory}\n`);
+		}
 		if (compact) {
 			pi.stdin.write(`${JSON.stringify({ type: "compact" })}\n`);
 			await until("the compaction", () => run.compactions.length > 0);

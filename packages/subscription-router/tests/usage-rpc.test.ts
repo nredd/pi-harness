@@ -1857,8 +1857,26 @@ describe("@<tier> shorthand, /router UX, cooldown visibility and lifecycle hygie
 		expect(appendEntry).toHaveBeenCalledTimes(2);
 
 		// `session_compact` clears persisted deduplication state as well.
+		sessionManager.appendCompaction("summary", null, 1);
 		await h.handlers.get("session_compact")?.({}, ctx);
 		await route.route(req, reqCtx);
 		expect(appendEntry).toHaveBeenCalledTimes(3);
+
+		// So does the turn after a compaction that fired no `session_compact`, once.
+		await h.handlers.get("turn_start")?.({}, ctx);
+		await route.route(req, reqCtx);
+		expect(appendEntry).toHaveBeenCalledTimes(3);
+		sessionManager.appendCompaction("summary", null, 1);
+		await h.handlers.get("turn_start")?.({}, ctx);
+		await route.route(req, reqCtx);
+		await h.handlers.get("turn_start")?.({}, ctx);
+		await route.route(req, reqCtx);
+		expect(appendEntry).toHaveBeenCalledTimes(4);
+
+		// A branch from before it has no compaction to notice.
+		sessionManager.resetLeaf();
+		await h.handlers.get("turn_start")?.({}, ctx);
+		await route.route(req, reqCtx);
+		expect(appendEntry).toHaveBeenCalledTimes(4);
 	});
 });

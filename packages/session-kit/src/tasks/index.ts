@@ -25,6 +25,7 @@ import { boundTail } from "../monitor/output.ts";
 import { ensureRoot, rootDir } from "../monitor/pidfiles.ts";
 import type { MonitorProcess, SpawnOptions } from "../monitor/process.ts";
 import { report, reportDiagnostic } from "../report.ts";
+import { sessionEnv } from "../session-env.ts";
 import { coordination } from "../shared.ts";
 import { readPersistedSchedules, SCHEDULE_STATE_ENTRY_TYPE, TaskEngine } from "./engine.ts";
 import { checkPlanModeBash, checkPlanModeManageTask } from "./plan-guard.ts";
@@ -196,6 +197,7 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 					{
 						command: params.command,
 						cwd: ctx.cwd,
+						env: sessionEnv(ctx),
 						timeoutSeconds: params.timeout,
 						waitMsBeforeAsync: params.waitMsBeforeAsync,
 						isDaemon: params.isDaemon,

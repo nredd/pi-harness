@@ -91,6 +91,7 @@ function makeHost(monitorRoot?: string) {
 		hasUI: true,
 		sessionManager: {
 			getSessionId: () => "sess-1",
+			getSessionFile: () => undefined,
 			getBranch: () => [],
 		},
 		ui: {
@@ -717,7 +718,7 @@ describe("tasks extension module", () => {
 		const ctx = {
 			cwd: "/tmp",
 			hasUI: true,
-			sessionManager: { getSessionId: () => "sess-early", getBranch: () => [] },
+			sessionManager: { getSessionId: () => "sess-early", getSessionFile: () => undefined, getBranch: () => [] },
 			ui: {
 				notify: vi.fn(),
 				onTerminalInput: (fn: (data: string) => { consume?: boolean } | undefined) => {
@@ -819,6 +820,7 @@ describe("tasks extension module", () => {
 			hasUI: false,
 			sessionManager: {
 				getSessionId: () => "sess-restore",
+				getSessionFile: () => undefined,
 				getBranch: () => branch,
 			},
 			ui: { notify: vi.fn(), onTerminalInput: () => () => {} },
