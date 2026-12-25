@@ -123,14 +123,15 @@ export function injectActiveImplementationContext(messages: unknown[], activeImp
 		display: false,
 		timestamp: activeImplementation.startedAt,
 	};
-	const summary = latestSummary(messages);
-	// Kept messages are older than the summary. A reply that is newer was requested with everything before it.
-	const compactedAt = summary ? (unwrapSessionMessage(summary).timestamp ?? 0) : 0;
-	const sentSince = messages.some((message) => {
-		const { role, timestamp } = unwrapSessionMessage(message);
-		return role === "assistant" && (timestamp ?? 0) > compactedAt;
-	});
-	const at = summary && !sentSince ? leadingSummaryBoundary(messages) : messages.length;
+	const behind = leadingSummaryBoundary(messages);
+	const time = (message: unknown) => unwrapSessionMessage(message).timestamp ?? 0;
+	// Kept messages are older than the compaction, an older branch summary right behind its own among them. A reply
+	// that is newer was requested with everything before it.
+	const compactedAt = Math.max(...messages.slice(0, behind).filter(isSummaryMessage).map(time));
+	const sentSince = messages.some(
+		(message) => unwrapSessionMessage(message).role === "assistant" && time(message) > compactedAt,
+	);
+	const at = latestSummary(messages) && !sentSince ? behind : messages.length;
 	return [...messages.slice(0, at), contextMessage, ...messages.slice(at)];
 }
 

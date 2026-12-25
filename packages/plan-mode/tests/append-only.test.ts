@@ -356,6 +356,11 @@ test("a plan put back goes right behind the summary, and to the end without one"
 	const compacted = await session.request([summary, kept, stop]);
 	assert.equal(compacted.at(-1), stop);
 	assert.equal(contexts(compacted.slice(0, compacted.indexOf(kept))).length, 1);
+	// A compaction can keep an older branch summary and what was answered since that one.
+	const branch = { role: "branchSummary", summary: "other branch", timestamp: 10 };
+	const both = await session.request([{ ...summary, timestamp: 30 }, branch, kept, stop]);
+	assert.equal(both.at(-1), stop);
+	assert.equal(contexts(both.slice(0, both.indexOf(kept))).length, 1);
 	const plain = await session.request([kept, stop]);
 	assert.equal(plain.at(-1)?.customType, CONTEXT_TYPE);
 });
