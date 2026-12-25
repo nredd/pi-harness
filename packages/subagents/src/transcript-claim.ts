@@ -100,7 +100,11 @@ export interface TranscriptWatermark {
 
 /** The part of an in-memory session a watermark reads: the entries its manager holds, in file order. */
 interface WatermarkedSession {
-	readonly sessionManager?: { getEntries?(): readonly unknown[]; getSessionFile?(): string | undefined };
+	readonly sessionManager?: {
+		getEntries?(): readonly unknown[];
+		getSessionFile?(): string | undefined;
+		appendUsage?(...args: never[]): unknown;
+	};
 }
 
 interface ClaimHolder {
@@ -678,9 +682,9 @@ export function transcriptWatermark(file: string): TranscriptWatermark {
 }
 
 /** Record the settled transcript watermark for an in-memory session while its writer claim is held. */
-export function recordSessionWatermark(session: object, canonicalFile: string): TranscriptWatermark {
+export function recordSessionWatermark(session: WatermarkedSession, canonicalFile: string): TranscriptWatermark {
 	const watermark = transcriptWatermark(canonicalFile);
-	const entries = (session as WatermarkedSession).sessionManager?.getEntries?.().length ?? 0;
+	const entries = session.sessionManager?.getEntries?.().length ?? 0;
 	sessionWatermarks.set(session, { ...watermark, entries });
 	return watermark;
 }
@@ -708,11 +712,11 @@ function endsWith(file: string, size: number, start: number, bytes: Buffer): boo
  * follows the watermark must be, byte for byte, the entries its manager gained
  * since, as Pi writes them. Anything else refuses, whatever it looks like.
  */
-export function verifySessionWatermark(session: object, canonicalFile: string): void {
+export function verifySessionWatermark(session: WatermarkedSession, canonicalFile: string): void {
 	const expected = sessionWatermarks.get(session);
 	if (expected === undefined) return;
 	const current = transcriptWatermark(canonicalFile);
-	const own = (session as WatermarkedSession).sessionManager?.getEntries?.().slice(expected.entries) ?? [];
+	const own = session.sessionManager?.getEntries?.().slice(expected.entries) ?? [];
 	const appended = Buffer.from(own.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
 	// Before the first flush there is no file, and the identity alone decides.
 	if (
@@ -813,8 +817,8 @@ export function claimCreated<T extends { getSessionFile?(): string | undefined }
  * Whether an idle session may still append to its own transcript: no other writer
  * holds its claim and none has changed it since it last settled (#2011).
  */
-export function ownsTranscript(session: object): boolean {
-	const file = (session as WatermarkedSession).sessionManager?.getSessionFile?.();
+export function ownsTranscript(session: WatermarkedSession): boolean {
+	const file = session.sessionManager?.getSessionFile?.();
 	if (!file) return true;
 	try {
 		const claim = claimTranscript(file);
@@ -827,4 +831,27 @@ export function ownsTranscript(session: object): boolean {
 	} catch {
 		return false;
 	}
+}
+
+/**
+ * Make each usage entry an idle session appends (a cache refresh) take the writer
+ * claim for the write (#2011). A refresh is decided a whole request before it is
+ * appended. Throwing drops the entry: Pi treats a refresh as best-effort.
+ */
+export function claimIdleUsage(session: WatermarkedSession, isLive: () => boolean): void {
+	const manager = session.sessionManager;
+	const append = manager?.appendUsage?.bind(manager);
+	if (!manager || !append) return;
+	manager.appendUsage = (...args) => {
+		const file = isLive() ? undefined : manager.getSessionFile?.();
+		// A live run already holds the claim.
+		if (!file) return append(...args);
+		const claim = claimTranscript(file);
+		try {
+			verifySessionWatermark(session, claim.file);
+			return append(...args);
+		} finally {
+			claim.release();
+		}
+	};
 }

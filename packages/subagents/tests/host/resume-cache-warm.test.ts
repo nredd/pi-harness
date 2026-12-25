@@ -126,11 +126,13 @@ it("sends no refresh for a finished child when cache warming is not configured",
 	expect(await steer(h, id)).toContain("SECOND ANSWER");
 });
 
+const holder = () => JSON.stringify({ pid: process.ppid, host: hostname() });
+
 it("sends no refresh while another process holds the finished child's transcript", async () => {
 	h = await warmingStack({ cacheWarming: "idle" });
 	const { id, file } = await finishChild(h);
 	const claim = `${file}${WRITER_CLAIM_SUFFIX}`;
-	writeFileSync(claim, JSON.stringify({ pid: process.ppid, host: hostname() }));
+	writeFileSync(claim, holder());
 	expect(await refresh(h, 2)).toBe(0);
 	unlinkSync(claim);
 	expect(await steer(h, id)).toContain("SECOND ANSWER");
@@ -149,4 +151,22 @@ it("still refreshes a child whose run is under way", async () => {
 		fauxAssistantMessage("warm"),
 	]);
 	expect(during).toBe(1);
+});
+
+it.each([
+	["another process takes the claim", (file: string) => writeFileSync(`${file}${WRITER_CLAIM_SUFFIX}`, holder())],
+	["another process writes", (file: string) => appendFileSync(file, "foreign\n")],
+])("appends no refresh when %s while the request is out", async (_case, interfere) => {
+	h = await warmingStack({ cacheWarming: "idle" });
+	const { file } = await finishChild(h);
+	const before = h.faux.state.callCount;
+	h.setResponses([
+		() => {
+			interfere(file);
+			return fauxAssistantMessage("warm");
+		},
+	]);
+	await vi.advanceTimersByTimeAsync(REFRESH_MS);
+	expect(h.faux.state.callCount - before).toBe(1);
+	expect(refreshes(file)).toBe(0);
 });

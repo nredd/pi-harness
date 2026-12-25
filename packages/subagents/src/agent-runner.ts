@@ -95,6 +95,7 @@ import { sortPromptSkills } from "./skill-order.ts";
 import { isStaleCtxError } from "./stale-ctx.ts";
 import {
 	claimCreated,
+	claimIdleUsage,
 	claimTranscript,
 	openClaimed,
 	ownsTranscript,
@@ -1690,6 +1691,7 @@ async function runClaimedAgent(
 	const { session } = await runInChildSessionContext(() => createAgentSession(sessionOpts));
 	childMonitors.setSessionId(session.sessionManager?.getSessionId?.());
 	attachChildMonitors(session, childMonitors);
+	claimIdleUsage(session, childMonitors.isLive);
 
 	const baseSessionName = agentConfig?.name ?? type;
 	session.setSessionName(options.agentId ? `${baseSessionName}#${options.agentId.slice(0, 8)}` : baseSessionName);

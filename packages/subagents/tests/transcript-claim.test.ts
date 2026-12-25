@@ -22,6 +22,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
 	claimHost,
+	claimIdleUsage,
 	claimTranscript,
 	heldClaimRefusal,
 	isCanonicalUnsignedDecimal,
@@ -654,6 +655,52 @@ describe("a settled session's own appends (#2011)", () => {
 		expect(existsSync(claimPath)).toBe(false);
 		// Nothing on disk to own.
 		expect(ownsTranscript({})).toBe(true);
+	});
+
+	it("appends an idle usage entry under the claim or not at all", () => {
+		const { file, claimPath } = transcript();
+		const entries: object[] = [];
+		let path: string | undefined = file;
+		let live = false;
+		const claimed: boolean[] = [];
+		const session = {
+			sessionManager: {
+				getEntries: () => [...entries],
+				getSessionFile: () => path,
+				appendUsage: (kind: string) => {
+					claimed.push(existsSync(claimPath));
+					const entry = { type: "usage", kind };
+					entries.push(entry);
+					appendFileSync(file, `${JSON.stringify(entry)}\n`);
+					return entry;
+				},
+			},
+		};
+		recordSessionWatermark(session, file);
+		claimIdleUsage(session, () => live);
+		const append = () => session.sessionManager.appendUsage("cache_warm");
+
+		expect(append()).toEqual({ type: "usage", kind: "cache_warm" });
+		expect(claimed).toEqual([true]);
+		expect(existsSync(claimPath)).toBe(false);
+		// A live run holds the claim already, and a session without a file has none to take.
+		live = true;
+		append();
+		live = false;
+		path = undefined;
+		append();
+		path = file;
+		expect(claimed).toEqual([true, false, false]);
+
+		writeHolder(claimPath, process.ppid);
+		expect(append).toThrow("writer claim held");
+		unlinkSync(claimPath);
+		appendFileSync(file, "foreign\n");
+		expect(append).toThrow(changed);
+		expect(claimed).toHaveLength(3);
+		expect(existsSync(claimPath)).toBe(false);
+		// Nothing to guard without a usage writer.
+		expect(() => claimIdleUsage({}, () => live)).not.toThrow();
 	});
 });
 
