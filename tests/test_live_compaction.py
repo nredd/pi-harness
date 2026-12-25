@@ -255,7 +255,7 @@ def test_a_run_whose_pytest_lacked_the_hooks_is_graded_and_flagged(
     monkeypatch.setattr(pi, "write_session", lambda *_: session.write_text(entry))
     # The model can go on with another Python, so what it did in the end still counts.
     outcome = live.attempt({"condition": "full", "task": "a"}, tmp_path)
-    assert (outcome["passed"], outcome["unseen"], outcome["context"]) == (True, True, 7)
+    assert (outcome["passed"], outcome["hooks_missing"], outcome["context"]) == (True, True, 7)
 
 
 def test_tool_output_is_what_the_tools_returned(tmp_path: Path) -> None:
@@ -660,6 +660,10 @@ def test_pairs_reruns_and_the_bar() -> None:
     ):
         text = compaction.report(outcomes("compacted", passed), [], 12)
         assert f"at least 11 of 12 compacted runs pass: {verdict}\n" in text + "\n"
+    # A pass that nobody could see r2 of is no pass yet, and no failure either.
+    blind = [row | {"hooks_missing": True} for row in outcomes("compacted", [True] * 2)]
+    text = compaction.report(outcomes("compacted", [True] * 10) + blind, [], 12)
+    assert "compacted runs pass: not decided" in text
     assert "at least 3 of 3 compacted runs pass: NOT met" in compaction.report(
         outcomes("compacted", [True, True, False]), [], 3
     )
@@ -667,7 +671,7 @@ def test_pairs_reruns_and_the_bar() -> None:
     assert "failed checks: h2 3" in text
     assert "disagreeing pairs, run again: both pass 1, only full 0" in text
     assert "WARNING: 1 runs passed without any history" in text
-    dead = [row | {"died": True, "outside": True, "unseen": True} for row in found[:1]]
+    dead = [row | {"died": True, "outside": True, "hooks_missing": True} for row in found[:1]]
     text = compaction.report(found, dead, 12)
     assert "1 of these reruns died twice and count as failed" in text
     assert "WARNING: 1 runs named the checkout" in text

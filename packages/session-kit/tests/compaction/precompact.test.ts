@@ -567,7 +567,7 @@ describe("precompact and compaction extension", () => {
 		expect(await start(80_749)).toBe(false);
 		expect(await start(80_750)).toBe(true);
 		expect(await start(81_749)).toBe(false);
-		expect(reports).toEqual(["no model or credentials for it"]);
+		expect(reports).toEqual(["it returned no summary"]);
 		// A compaction shrinks the context, which voids the position but not the count.
 		mgr.reset();
 		expect(await start(80_000)).toBe(true);
@@ -579,7 +579,7 @@ describe("precompact and compaction extension", () => {
 		runCompact.mockRejectedValueOnce(new Error("boom"));
 		expect(await start(80_000)).toBe(true);
 		expect(await start(80_250)).toBe(true);
-		expect(reports).toEqual(["no model or credentials for it", "Error: boom"]);
+		expect(reports).toEqual(["it returned no summary", "Error: boom"]);
 		// Another session starts over too.
 		mgr.forgetFailures();
 		expect(await start(90_000)).toBe(true);
@@ -646,6 +646,35 @@ describe("precompact and compaction extension", () => {
 			tokensBefore: 88_888,
 		});
 		expect(runCompact).toHaveBeenCalledTimes(1);
+	});
+
+	it("counts failures from none again once Pi's trigger got its summary", async () => {
+		const entries = makeEntries(6);
+		const settings = { enabled: true, reserveTokens: 10_000, keepRecentTokens: 250 };
+		const runCompact = vi
+			.fn(async () => ({ summary: "s", firstKeptEntryId: "u-4", tokensBefore: 1 }))
+			.mockRejectedValueOnce(new Error("boom"));
+		const rec = createRecordingPi();
+		registerCompaction(rec.pi, {
+			settings,
+			compaction: { ...DEFAULT_COMPACTION_CONFIG, minNetSavingsTokens: 0 },
+			runCompact,
+		});
+		const ctx = { ...makeCtx(entries, 80_000), ui: { notify: vi.fn() } };
+		const turnEnd = async () => {
+			for (const h of rec.handlers.get("turn_end") ?? []) await h({ message: {}, entries: [] }, ctx as never);
+			// Past the router's admission check, which takes 100 ms to fail open.
+			await new Promise((resolve) => setTimeout(resolve, 150));
+		};
+		await turnEnd();
+		await turnEnd();
+		expect(runCompact).toHaveBeenCalledTimes(1);
+		const event = { preparation: prepareLocalCompaction(entries, settings), signal: new AbortController().signal };
+		expect(await rec.handlers.get("session_before_compact")?.[0]?.(event as never, ctx as never)).toHaveProperty(
+			"compaction.summary",
+		);
+		await turnEnd();
+		expect(runCompact).toHaveBeenCalledTimes(3);
 	});
 
 	it("extracts file operations from messages", () => {

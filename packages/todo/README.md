@@ -51,7 +51,7 @@ update_steps({
 
 ## Compaction & Settle Reminders
 
-- **Post-compaction**: on the first non-Plan request after `session_compact`, if any `pending` or `in_progress` steps exist, appends one ephemeral hidden context reminder listing the current checklist. Skips injection when the latest `compaction` entry on the branch already embeds `<orchestration_state>` with a `Steps:` section.
+- **Post-compaction**: on the first non-Plan request after a compaction, also one that `session-kit` puts in at a turn boundary without a `session_compact`, if any `pending` or `in_progress` steps exist, appends one ephemeral hidden context reminder listing the current checklist. Skips injection when the latest `compaction` entry on the branch already embeds `<orchestration_state>` with a `Steps:` section.
 - **Settle**: when a run settles outside Plan Mode with `in_progress` steps, zero running subagents (`subagents:started`/`completed`/`failed`), and zero running external tasks, emits at most one continuation reminder per user prompt.
 
 ## Development

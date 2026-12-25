@@ -208,7 +208,7 @@ class Live:
                 "peak": max(map(pi.context_tokens, found)),
                 "outside": any(path in json.dumps(used) for path in hidden),
                 # pytest stopped on the harness there, so the log can lack a test session.
-                "unseen": pi.HOOKS_MISSING in pi.tool_output(session),
+                "hooks_missing": pi.HOOKS_MISSING in pi.tool_output(session),
             }
 
     def calibrate(self) -> None:
@@ -352,13 +352,15 @@ def report(found: list[dict], again: list[dict], runs: int) -> str:
         lines.append(f"disagreeing pairs, run again: {count_pairs(again)}")
         if dead := sum(r["died"] for r in again):
             lines.append(f"  {dead} of these reruns died twice and count as failed")
-    compacted = [r["passed"] for r in found if r["condition"] == Condition.COMPACTED]
+    compacted = [r for r in found if r["condition"] == Condition.COMPACTED]
+    # Whether such a run kept r2 can't be seen, so it doesn't count as passed until someone looked.
+    sure = sum(r["passed"] and not r.get("hooks_missing", False) for r in compacted)
     # 11 of 12. With 3 runs one failure would already be a third, so all have to pass.
     needed = runs - 1 if runs == 12 else runs
     verdict = "not decided"
-    if sum(compacted) >= needed:
+    if sure >= needed:
         verdict = "met"
-    elif len(compacted) - sum(compacted) > runs - needed:
+    elif sum(not r["passed"] for r in compacted) > runs - needed:
         verdict = "NOT met"
     lines.append(f"bar, at least {needed} of {runs} compacted runs pass: {verdict}")
     empty = [r for r in found if r["condition"] == Condition.NONE and r["passed"]]
@@ -366,8 +368,8 @@ def report(found: list[dict], again: list[dict], runs: int) -> str:
         lines.append(f"WARNING: {len(empty)} runs passed without any history, so these tasks don't need it")
     if outside := sum(r.get("outside", False) for r in [*found, *again]):
         lines.append(f"WARNING: {outside} runs named the checkout or --out in a tool call, check them")
-    if unseen := sum(r.get("unseen", False) for r in [*found, *again]):
-        lines.append(f"WARNING: {unseen} runs used a Python that lacks the session hooks, check r2 by hand")
+    if missing := sum(r.get("hooks_missing", False) for r in [*found, *again]):
+        lines.append(f"WARNING: {missing} runs used a Python that lacks the session hooks, check r2 by hand")
     return "\n".join(lines)
 
 
@@ -421,7 +423,11 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--model", required=True, help="provider/id, as Pi lists it")
     parser.add_argument("--limit", required=True, type=int, help="compact once the prompt passes this")
     parser.add_argument("--out", type=Path, help="results, kept to resume")
-    parser.add_argument("--budget", type=float, help="dollars; no new run starts once Pi has reported them, `inf` for no such cap")
+    parser.add_argument(
+        "--budget",
+        type=float,
+        help="dollars; no new run starts once Pi has reported them, `inf` for no such cap",
+    )
     parser.add_argument("--runs", type=int, choices=(12, 3), default=12, help="full and compacted runs each")
     parser.add_argument("--seed", type=int, default=2016)
     parser.add_argument("--thinking", default="medium")

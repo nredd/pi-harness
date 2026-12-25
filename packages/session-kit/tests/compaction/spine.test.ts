@@ -8,7 +8,7 @@ import {
 	formatOrchestrationSpine,
 	hasOrchestrationState,
 	MAX_SPINE_CHARS,
-	withoutRenderedLines,
+	withoutRenderedState,
 } from "../../src/compaction/spine.ts";
 import { defaultConfig } from "../../src/config.ts";
 import { PLAN_MODE_STATE_SNAPSHOT_EVENT, STEPS_QUERY_EVENT, TASKS_QUERY_EVENT } from "../../src/contracts.ts";
@@ -149,7 +149,10 @@ describe("Orchestration Spine", () => {
 		}).summary;
 		expect(fresh).not.toContain("stale");
 		expect(fresh.endsWith(left)).toBe(true);
-		expect(withoutRenderedLines(summary)).toBe(left);
+		expect(withoutRenderedState(summary)).toBe(left);
+		// What follows a tag that nothing closes stays.
+		const open = "<orchestration_state>\nQuoted, never closed";
+		expect(withoutRenderedState(`${open}\n\n${old}\n\nTurn`)).toBe(`${open}\n\nTurn`);
 	});
 
 	it("handles minimal sections, empty fileOps, and malformed query replies", async () => {

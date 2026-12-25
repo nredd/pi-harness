@@ -25,7 +25,7 @@ import {
 	PrecompactManager,
 	type ResolvedCompactionSettings,
 } from "./precompact.ts";
-import { collectOrchestrationSpine, enrichCompactionResult, withoutRenderedLines } from "./spine.ts";
+import { collectOrchestrationSpine, enrichCompactionResult, withoutRenderedState } from "./spine.ts";
 
 /** Injectable options for the compaction extension module. */
 export interface CompactionModuleOptions {
@@ -67,7 +67,7 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 	// A summarizer is asked to preserve the previous summary, so it must not see a line that may no longer hold.
 	const runCompact: CompactRunner = ({ previousSummary, ...preparation }, ctx, signal, customInstructions) =>
 		run(
-			{ ...preparation, previousSummary: previousSummary && withoutRenderedLines(previousSummary) },
+			{ ...preparation, previousSummary: previousSummary && withoutRenderedState(previousSummary) },
 			ctx,
 			signal,
 			customInstructions,
@@ -167,6 +167,7 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 		try {
 			const result = await runCompact(event.preparation, ctx, event.signal, event.customInstructions);
 			if (!result) return undefined;
+			precompact.forgetFailures();
 			return { compaction: finished(ctx, result, event.preparation.fileOps) };
 		} catch {
 			return undefined;

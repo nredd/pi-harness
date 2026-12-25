@@ -343,7 +343,7 @@ export class PrecompactManager {
 			this.failedAt = tokens;
 			this.failures++;
 			if (this.failures > 1) return;
-			const reason = error === undefined ? "no model or credentials for it" : String(error);
+			const reason = error === undefined ? "it returned no summary" : String(error);
 			this.onFirstFailure?.(ctx, reason);
 		};
 		this.inFlightSessionId = sessionId;
@@ -441,7 +441,7 @@ export class PrecompactManager {
 		this.inFlightAbort = undefined;
 		this.inFlightSessionId = undefined;
 		this.inFlightPromise = undefined;
-		// The context is about to shrink or change, but the summarizer that failed is the same one.
+		// The context is about to shrink or change. Only a summary that worked, or a new session, clears the count.
 		this.failedAt = undefined;
 		this.discardReady();
 	}

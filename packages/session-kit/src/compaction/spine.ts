@@ -33,8 +33,9 @@ const MAX_GOAL_TEXT_CHARS = 1_000;
 const clipGoalText = (text: string) =>
 	text.length > MAX_GOAL_TEXT_CHARS ? `${text.slice(0, MAX_GOAL_TEXT_CHARS)} ...[truncated]` : text;
 
-/** A rendered state block: both tags on lines of their own, so prose that names a tag is left alone. */
-const STATE_BLOCK_RE = /^<orchestration_state>\n[\s\S]*?\n<\/orchestration_state>$\n*/gm;
+/** A rendered state block: both tags on lines of their own, and no other one opens in between. */
+const STATE_BLOCK_RE =
+	/^<orchestration_state>\n(?:(?!^<orchestration_state>\n)[\s\S])*?\n<\/orchestration_state>$\n*/gm;
 
 /** How the line that sends the orchestrator back to its skill opens. The kept tail may still hold the text. */
 const REREAD = "You are the orchestrator and a compaction may have summarized your instructions away";
@@ -48,7 +49,7 @@ const HISTORY_LINE = `${HISTORY}, is in the file named by $PI_SESSION_FILE. Sear
  * from a summary. They hold only for the moment, session and assignment they were rendered for, and only a
  * new render may say them again.
  */
-export function withoutRenderedLines(summary: string): string {
+export function withoutRenderedState(summary: string): string {
 	return summary.replace(STATE_BLOCK_RE, "").replace(new RegExp(`.*(?:${REREAD}|${HISTORY}).*\\n?`, "g"), "");
 }
 
@@ -280,7 +281,7 @@ export function enrichCompactionResult(
 		typeof result.details === "object" && result.details !== null ? (result.details as Record<string, unknown>) : {};
 	const block = formatOrchestrationSpine(spine, MAX_SPINE_CHARS, true);
 	// A summarizer can copy any of this out of what it read, and Pi copies a previous summary word for word.
-	const written = withoutRenderedLines(result.summary).trimEnd();
+	const written = withoutRenderedState(result.summary).trimEnd();
 	const body = block ? `${block}\n\n${written}` : written;
 	const summary = sessionFile ? `${body}\n\n${HISTORY_LINE}` : body;
 	return {
