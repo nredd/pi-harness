@@ -1,7 +1,6 @@
-import v8 from "node:v8";
-import vm from "node:vm";
-import type { AgentToolResult, Theme } from "@earendil-works/pi-coding-agent";
-import type { TuiMouseEvent } from "@earendil-works/pi-tui";
+import type { AgentToolResult, Theme, ToolRenderers } from "@earendil-works/pi-coding-agent";
+import { type Component, Text, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { recordDraws } from "@nredd/pi-test-lib/retention";
 
 export { stockTheme } from "@nredd/pi-test-lib/terminal";
 
@@ -22,18 +21,11 @@ export function textResult(text: string, details: unknown = {}): AgentToolResult
 	return { content: [{ type: "text", text }], details };
 }
 
-/** How many of `refs` are still reachable after a full collection, on Node and on Bun. */
-export async function reachable(refs: readonly WeakRef<object>[]): Promise<number> {
-	const bun = (globalThis as { Bun?: { gc(sync: boolean): void } }).Bun;
-	let gc = () => bun?.gc(true);
-	if (!bun) {
-		v8.setFlagsFromString("--expose-gc");
-		gc = vm.runInNewContext("gc") as () => void;
-	}
-	// A `WeakRef` keeps its target for the job that made or read it.
-	for (let pass = 0; pass < 3; pass++) {
-		await new Promise((resolve) => setImmediate(resolve));
-		gc();
-	}
-	return refs.filter((ref) => ref.deref() !== undefined).length;
+/** A tool that draws both parts with components that keep the context they were drawn with, and what it drew. */
+export function keeper() {
+	const keep = (context: object): Component => Object.assign(new Text("kept", 0, 0), { context });
+	const call = recordDraws((_args: unknown, _theme: unknown, context: object) => keep(context));
+	const result = recordDraws((_result: unknown, _options: unknown, _theme: unknown, context: object) => keep(context));
+	const renderers = { renderShell: "self", renderCall: call.renderer, renderResult: result.renderer };
+	return { records: [call.record, result.record], renderers: renderers as unknown as ToolRenderers };
 }

@@ -2,14 +2,15 @@
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { ToolExecutionComponent, type ToolRenderers } from "@earendil-works/pi-coding-agent";
-import { type Component, Text, type TUI } from "@earendil-works/pi-tui";
+import type { TUI } from "@earendil-works/pi-tui";
+import { reachable } from "@nredd/pi-test-lib/retention";
 import { beforeEach, test } from "vitest";
 import { createDefaultConfig, setConfig } from "../src/config.ts";
 import { memberOf, resetGrouping } from "../src/grouping.ts";
 import { compactToolsResolver } from "../src/render/compact.ts";
 import { GroupCard } from "../src/render/group.ts";
 import { setBlockRows } from "../src/runtime.ts";
-import { reachable, stockTheme, textResult } from "./test-helpers.ts";
+import { keeper, stockTheme, textResult } from "./test-helpers.ts";
 
 const theme = stockTheme();
 const ui = { requestRender() {} } as unknown as TUI;
@@ -22,27 +23,6 @@ beforeEach(() => {
 	setBlockRows(new Map());
 	resetGrouping({ repaint: false });
 });
-
-/** A tool whose components hold the context they were drawn with, as a closure over it does. */
-function keeper() {
-	const drawn = { call: [] as WeakRef<Component>[], result: [] as WeakRef<Component>[] };
-	/** Whether each draw was handed the component that the draw before it returned. */
-	const handed: boolean[] = [];
-	const part = (refs: WeakRef<Component>[], context: { lastComponent?: Component | undefined }) => {
-		handed.push(context.lastComponent === refs.at(-1)?.deref());
-		const component = new Text("kept", 0, 0);
-		Object.assign(component, { context });
-		refs.push(new WeakRef(component));
-		return component;
-	};
-	const renderers = {
-		renderShell: "self",
-		renderCall: (_args: unknown, _theme: unknown, context: object) => part(drawn.call, context),
-		renderResult: (_result: unknown, _options: unknown, _theme: unknown, context: object) =>
-			part(drawn.result, context),
-	} as unknown as ToolRenderers;
-	return { drawn, handed, renderers };
-}
 
 function row(name: string, id: string, base: ToolRenderers): ToolExecutionComponent {
 	const component = new ToolExecutionComponent(
@@ -60,16 +40,13 @@ function row(name: string, id: string, base: ToolRenderers): ToolExecutionCompon
 	return component;
 }
 
-async function assertFlat({ drawn, handed }: ReturnType<typeof keeper>) {
-	for (const refs of [drawn.call, drawn.result]) {
-		assert.ok(refs.length >= REDRAWS, `drawn ${refs.length} times`);
-		const held = await reachable(refs);
-		assert.ok(held <= HELD, `${held} of ${refs.length} components are still held`);
+async function assertFlat({ records }: ReturnType<typeof keeper>) {
+	for (const { drawn, handed } of records) {
+		assert.ok(drawn.length >= REDRAWS, `drawn ${drawn.length} times`);
+		const held = await reachable(drawn);
+		assert.ok(held <= HELD, `${held} of ${drawn.length} components are still held`);
+		assert.ok(!handed.includes(false), "a draw did not get the component before it");
 	}
-	assert.deepEqual(
-		handed.filter((same) => !same),
-		[],
-	);
 }
 
 test("a collapsed row lets go of the results it showed before", async () => {

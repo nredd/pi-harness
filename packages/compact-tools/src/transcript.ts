@@ -291,6 +291,22 @@ function fromTool<T>(tool: string, operation: "renderCall" | "renderResult" | "r
 }
 
 /**
+ * Draw with `context`, whose `lastComponent` the renderer may read until `draw` returns, then take it
+ * back. A component usually keeps the context it was drawn with, and one that kept its predecessor too
+ * would hold everything its row has ever drawn.
+ */
+export function lendLast<C extends { lastComponent?: Component | undefined }, T>(
+	context: C,
+	draw: (context: C) => T,
+): T {
+	try {
+		return draw(context);
+	} finally {
+		context.lastComponent = undefined;
+	}
+}
+
+/**
  * The `renderers` of `tool`, with what `renderCall`, `renderResult` and their components' `render`
  * throw marked as the tool's, so that grouping can draw with them without answering for them.
  * Mouse and invalidate errors are not marked.
@@ -308,18 +324,10 @@ function markToolFailures(tool: string, renderers: ToolRenderers): ToolRenderers
 		originals.set(standIn, component);
 		return standIn;
 	};
-	// Taken back once the tool has drawn, or a component that keeps its context would keep all before it.
-	const drawWith = <C extends { lastComponent: Component | undefined }>(
-		context: C,
-		draw: (own: C) => Component,
-	): Component => {
-		const own = { ...context, lastComponent: context.lastComponent && originals.get(context.lastComponent) };
-		try {
-			return standInFor(draw(own));
-		} finally {
-			own.lastComponent = undefined;
-		}
-	};
+	const drawWith = <C extends { lastComponent: Component | undefined }>(context: C, draw: (own: C) => Component) =>
+		standInFor(
+			lendLast({ ...context, lastComponent: context.lastComponent && originals.get(context.lastComponent) }, draw),
+		);
 	return {
 		renderShell: renderers.renderShell,
 		renderCall:
@@ -1087,10 +1095,10 @@ class Painter implements Transcript {
 
 	/** Cap what an expanded row draws, and remember partial results so their timers can stop. */
 	private capped(base: ToolRenderers): ToolRenderers {
-		const { renderResult } = base;
+		const { renderCall, renderResult } = base;
 		return {
 			renderShell: base.renderShell,
-			renderCall: base.renderCall,
+			renderCall: renderCall && ((args, theme, context) => lendLast(context, (own) => renderCall(args, theme, own))),
 			renderResult: (result, options, theme, context) => {
 				const shown = options.expanded ? capResult(result) : result;
 				if (!renderResult) return fallbackResult(shown, options.expanded, theme);
@@ -1098,10 +1106,10 @@ class Painter implements Transcript {
 				if (options.isPartial) {
 					this.partials.set(context.toolCallId, () => {
 						const final = { ...context, isPartial: false, lastComponent: component };
-						renderResult(shown, { ...options, isPartial: false }, theme, final);
+						lendLast(final, (own) => renderResult(shown, { ...options, isPartial: false }, theme, own));
 					});
 				} else this.partials.delete(context.toolCallId);
-				component = renderResult(shown, options, theme, context);
+				component = lendLast(context, (own) => renderResult(shown, options, theme, own));
 				return component;
 			},
 		} as ToolRenderers;

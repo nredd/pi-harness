@@ -22,19 +22,3 @@ export interface ToolRenderContext {
 	lastComponent?: Component;
 	invalidate?: () => void;
 }
-
-/**
- * Draw with `context`, whose `lastComponent` the renderer may read until `draw` returns, then take it
- * back. A component usually keeps the context it was drawn with, and one that kept its predecessor too
- * would hold everything its row has ever drawn.
- */
-export function lendLast<C extends { lastComponent?: Component | undefined }, T>(
-	context: C,
-	draw: (context: C) => T,
-): T {
-	try {
-		return draw(context);
-	} finally {
-		context.lastComponent = undefined;
-	}
-}

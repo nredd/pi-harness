@@ -3025,6 +3025,8 @@ Terse command-style prompts produce shallow, generic work.
 			const state = context.state as AgentRowState | undefined;
 			const exportSnapshot = isExportCall(context) || Boolean(state?.exportSnapshot);
 			if (state && exportSnapshot) state.exportSnapshot = true;
+			// The components below keep this context, and must not keep the one drawn before them with it.
+			context.lastComponent = undefined;
 			const subagentType = typeof args.subagent_type === "string" ? args.subagent_type : undefined;
 			const muted = (text: string) => theme.fg("muted", text);
 			const desc = typeof args.description === "string" ? args.description : "";
@@ -3086,6 +3088,7 @@ Terse command-style prompts produce shallow, generic work.
 		},
 
 		renderResult(result, { expanded, isPartial }, theme, renderContext) {
+			renderContext.lastComponent = undefined; // as in `renderCall`
 			const given = result.details as Partial<AgentDetails> | undefined;
 			// Only a run with a status the row can draw is summarized. Pi reports pre-execution
 			// failures (extension block, abort, argument validation) as `{ content: [reason],

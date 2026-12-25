@@ -6,7 +6,7 @@
 import type { Component } from "@earendil-works/pi-tui";
 import { detachFrom, type GroupMember } from "../grouping.ts";
 import type { RowState } from "../state.ts";
-import { lendLast } from "./context.ts";
+import { lendLast } from "../transcript.ts";
 import { onePass } from "./guard.ts";
 
 /** The two things a tool draws on its row. */

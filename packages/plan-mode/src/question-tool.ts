@@ -422,6 +422,8 @@ export function renderPlanModeQuestionCall(args: unknown, theme?: Theme, context
 		state.hasCall = true;
 		if (exportSnapshot) state.exportSnapshot = true;
 	}
+	// The header keeps this context, and must not keep the one drawn before it with it.
+	if (context) context.lastComponent = undefined;
 	const expanded = Boolean(context?.expanded);
 	const quiet = isQuietPlanRow(expanded, Boolean(state?.exportSnapshot), context);
 	const header = singleLineComponent(() => {
