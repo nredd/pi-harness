@@ -13,7 +13,7 @@ import { isolatedHomeEnv } from "@nredd/pi-test-lib/isolated-home";
 import { decodeStockRpcLine } from "@nredd/pi-test-lib/stock-rpc";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { LIMIT_SHARE } from "../../packages/session-kit/src/compaction/limit.ts";
-import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
+import { BLOCKED_RECHECK_MS, WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 import { type Answer, type Message, type ModelRequest, WIRES, type WireName } from "./context-wires.ts";
 
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
@@ -38,12 +38,16 @@ export interface Run {
 	workers: number;
 	/** The provider format the fleet ran on. */
 	wire: WireName;
+	/** Whether each worker started an agent of its own, `nested-<n>`. */
+	nested: boolean;
+	/** Whether the root was in Plan mode while its workers reported. */
+	blocked: boolean;
 	/** Whether the run planted `STANDING`, which every compaction has to send again. */
 	standing: boolean;
 	/** Context tokens above which the root must compact by itself, when the scenario sets a trigger. */
 	trigger?: number;
 	/**
-	 * Every model request in arrival order, attributed to `root`, `worker-<n>` or one of `SUMMARIES`, with the
+	 * Every model request in arrival order, attributed to `root`, `worker-<n>`, `nested-<n>` or one of `SUMMARIES`, with the
 	 * context tokens it costs at four bytes a token. `answered` is the number of requests that had arrived when the
 	 * reply went out.
 	 */
@@ -72,11 +76,22 @@ interface RpcFrame {
 /** What a run may vary. The defaults are the clean two-worker fleet. */
 export interface SimulationOptions {
 	workers?: number;
+	/** The agent type the root starts its workers as, `general-purpose` unless set. */
+	workerType?: string;
+	/** Have each worker start a `general-purpose` agent of its own, in the background, and report after it. */
+	nested?: boolean;
 	/** Temp directory prefix, to show that path length doesn't reach the measurements. */
 	prefix?: string;
 	timezone?: string;
 	/** Leave the root idle while the workers run and again after the last report, to catch timer wakes. */
 	quiet?: boolean;
+	/**
+	 * Block the root: put it in Plan mode while the workers report, leave that only after the watchdog's wake timer
+	 * has found it there, and wait for the slower re-check to nudge it.
+	 */
+	blocked?: boolean;
+	/** Give the root a `/goal` before its idle turns, which it completes at once. */
+	goal?: boolean;
 	/** Compact the root, as `/compact` does, after its idle turns and while the workers still wait. */
 	compact?: boolean;
 	/** Characters added to the file that each idle turn reads, by turn. A turn without an entry reads a few. */
@@ -94,6 +109,8 @@ export interface SimulationOptions {
 	direct?: string;
 	/** The provider format the fleet runs on, Anthropic's unless set. Only its provider gets credentials. */
 	wire?: WireName;
+	/** More environment variables for Pi. Its children run in its process and see them too. */
+	env?: Record<string, string>;
 	/** Change the rendered agent directory before Pi starts. */
 	seed?: (agentDir: string) => void;
 }
@@ -130,13 +147,18 @@ export const STANDING = { rule: "STANDING-PATH-RULE", memory: "LATER-MEMORY-FACT
 export const WINDOW = 200_000;
 interface Decision extends Answer {
 	actor: string;
-	/** Hold the reply until every worker is waiting, or until the driver releases this worker. */
-	hold?: "fleet" | "release";
+	/**
+	 * Hold the reply until every worker is waiting, until the driver releases this worker, or until the nested
+	 * agent's caller has nothing left to do but wait for it.
+	 */
+	hold?: "fleet" | "release" | "caller";
 }
 
 /** Mark planted task content. Brackets survive both JSON and the XML escaping of completion notices. */
 export const mark = (name: string): string => `[[${name}]]`;
 const report = (worker: number): string => `${mark(`REPORT_${worker}`)} synthetic result`;
+/** What the user types after `/orchestrator`. */
+export const SCOPE_ARGS = `${mark("SCOPE")} synthetic fleet`;
 
 /** All text a message shows the model, including tool arguments and results. */
 export function textOf({ content }: Pick<Message, "content">): string {
@@ -154,7 +176,11 @@ export function textOf({ content }: Pick<Message, "content">): string {
  * Choose the next reply from the request alone, as a model would. A scripted queue of replies would
  * lose its place on the first extra wake, which is one of the faults under test.
  */
-export function decide({ messages, tools = [], system = [] }: ModelRequest, workers: number): Decision {
+export function decide(
+	{ messages, tools = [], system = [] }: ModelRequest,
+	workers: number,
+	{ workerType = "general-purpose", nested = false }: Pick<SimulationOptions, "workerType" | "nested"> = {},
+): Decision {
 	const all = messages.map(textOf).join("\n");
 	// Only Pi's compaction request has no tools. It has no actor, so only its exact shape is answered.
 	if (tools.length === 0) {
@@ -189,18 +215,13 @@ export function decide({ messages, tools = [], system = [] }: ModelRequest, work
 	if (all.includes(mark("SCOPE")) || compacted) {
 		const actor = "root";
 		if (last < 0 && !compacted) {
-			const calls = Array.from({ length: workers }, (_, n) => ({
-				name: "Agent",
-				input: {
-					description: `Worker ${n}`,
-					name: `worker-${n}`,
-					subagent_type: "general-purpose",
-					run_in_background: true,
-					prompt: `${mark(`BRIEF_${n}`)} Read payload-${n}.txt and report.`,
-				},
-			}));
+			const calls = Array.from({ length: workers }, (_, n) =>
+				start("Worker", n, workerType, `${mark(`BRIEF_${n}`)} Read payload-${n}.txt and report.`),
+			);
 			return { actor, calls };
 		}
+		if (latest.includes(mark("GOAL")) && !latest.includes("Goal marked"))
+			return { actor, calls: [{ name: "goal_update", input: { status: "complete", evidence: "synthetic" } }] };
 		const tick = /\[\[TICK_(\d+)\]\]/.exec(latest)?.[1];
 		if (tick) return { actor, calls: [read(`tick-${tick}.txt`)] };
 		const nudge = latest.indexOf(NUDGE);
@@ -213,11 +234,35 @@ export function decide({ messages, tools = [], system = [] }: ModelRequest, work
 		return { actor, text: "Acknowledged.", hold: "fleet" };
 	}
 	const worker = /\[\[BRIEF_(\d+)\]\]/.exec(all)?.[1];
-	if (!worker) throw new Error(`Request from an unknown actor: ${all.slice(0, 300)}`);
+	if (!worker) {
+		const inner = /\[\[NEST_(\d+)\]\]/.exec(all)?.[1];
+		if (!inner) throw new Error(`Request from an unknown actor: ${all.slice(0, 300)}`);
+		const actor = `nested-${inner}`;
+		if (!all.includes(mark(`DEEP_${inner}`))) return { actor, calls: [read(`nested-${inner}.txt`)] };
+		return { actor, text: `${mark(`DONE_${inner}`)} synthetic result`, hold: "caller" };
+	}
 	const actor = `worker-${worker}`;
+	// Its own call holds the nested agent's brief.
+	if (nested && !all.includes(mark(`NEST_${worker}`))) {
+		const prompt = `${mark(`NEST_${worker}`)} Read nested-${worker}.txt and report.`;
+		return { actor, calls: [start("Nested", Number(worker), "general-purpose", prompt)] };
+	}
 	if (!all.includes(mark(`PAYLOAD_${worker}`))) return { actor, calls: [read(`payload-${worker}.txt`)] };
+	if (nested && !all.includes(mark(`DONE_${worker}`))) return { actor, text: "Waiting." };
 	return { actor, text: report(Number(worker)), hold: "release" };
 }
+
+/** A call that starts an agent in the background. */
+const start = (kind: "Worker" | "Nested", n: number, type: string, prompt: string) => ({
+	name: "Agent",
+	input: {
+		description: `${kind} ${n}`,
+		name: `${kind.toLowerCase()}-${n}`,
+		subagent_type: type,
+		run_in_background: true,
+		prompt,
+	},
+});
 
 /** Render the shipped preset the way an installation does. Runs copy it, so they never share state. */
 export function renderPreset(agentDir: string, home: string): void {
@@ -237,9 +282,13 @@ export async function simulate(
 	preset: string,
 	{
 		workers = 2,
+		workerType,
+		nested = false,
 		prefix = "context-sim-",
 		timezone = "UTC",
 		quiet = false,
+		blocked = false,
+		goal = false,
 		compact = false,
 		payload = [],
 		auto,
@@ -247,6 +296,7 @@ export async function simulate(
 		standing = auto !== undefined || limit !== undefined,
 		direct,
 		wire: wireName = "anthropic-messages",
+		env,
 		seed,
 	}: SimulationOptions = {},
 ): Promise<Run> {
@@ -255,6 +305,8 @@ export async function simulate(
 		? { model: auto.model, contextWindow: WINDOW }
 		: limit && { model: limit.model, contextWindow: Math.ceil(limit.trigger / LIMIT_SHARE) };
 	const { dir, remove } = makeOwnedTempDir(prefix);
+	/** Whether the run is set up to compact the root. */
+	const compacts = compact || auto !== undefined || limit !== undefined;
 	const cleanups: (() => unknown)[] = [remove];
 	try {
 		const root = realpathSync(dir);
@@ -279,7 +331,11 @@ export async function simulate(
 		const fact = `${mark("MEMORY")} Synthetic durable fact.\n`;
 		writeFileSync(join(memory, "MEMORY.md"), fact);
 		for (let n = 0; n < workers; n++)
-			writeFileSync(join(cwd, `payload-${n}.txt`), `${mark(`PAYLOAD_${n}`)} ${"lorem ipsum ".repeat(40)}\n`);
+			for (const [file, name] of [
+				["payload", "PAYLOAD"],
+				["nested", "DEEP"],
+			])
+				writeFileSync(join(cwd, `${file}-${n}.txt`), `${mark(`${name}_${n}`)} ${"lorem ipsum ".repeat(40)}\n`);
 		const filler = (chars = 0) =>
 			Array.from({ length: Math.ceil(chars / 50) }, (_, n) =>
 				`line ${String(n).padStart(4, "0")} ${"lorem ipsum ".repeat(4)}`.slice(0, 49),
@@ -295,6 +351,8 @@ export async function simulate(
 			root,
 			workers,
 			wire: wireName,
+			nested,
+			blocked,
 			standing,
 			trigger,
 			requests: [],
@@ -302,6 +360,8 @@ export async function simulate(
 			compactions: [],
 		};
 		const held = new Map<string, () => void>();
+		/** When each of `run.requests` arrived. */
+		const arrivals: number[] = [];
 		const reported = new Set<string>();
 		const waiters = new Set<() => void>();
 		let settled = 0;
@@ -347,12 +407,13 @@ export async function simulate(
 					// The Codex format compresses its body.
 					const json = request.headers["content-encoding"] === "zstd" ? zstdDecompressSync(received) : received;
 					const body = wire.read(JSON.parse(json.toString("utf8")));
-					const decision = decide(body, workers);
+					const decision = decide(body, workers, { workerType, nested });
 					const tokens = Math.ceil(json.length / 4);
 					// Pi prints a compaction before it sends the next request. Take in what already waits on its output,
 					// so that the request is counted after it.
 					await nextTurn();
 					const id = run.requests.push({ actor: decision.actor, body, tokens });
+					arrivals.push(performance.now());
 					wake();
 					// The summary for a limit is written while the root goes on. Hold the first reply above the limit until
 					// that summary is out, so that the turn which this reply ends is the one that puts it in. The cut falls
@@ -365,6 +426,15 @@ export async function simulate(
 					}
 					// The watchdog also wakes an idle root on a timer. Settling only once the workers wait keeps it out.
 					if (decision.hold === "fleet") await until("the workers to wait", () => held.size === workers);
+					if (decision.hold === "caller") {
+						const caller = decision.actor.replace("nested", "worker");
+						const payloadMark = mark(decision.actor.replace("nested-", "PAYLOAD_"));
+						await until(`${caller} to wait`, () =>
+							run.requests.some(
+								(r) => r.actor === caller && r.body.messages.some((m) => textOf(m).includes(payloadMark)),
+							),
+						);
+					}
 					// A worker that a fault wakes again after its report is answered at once.
 					if (decision.hold === "release" && !held.has(decision.actor))
 						await new Promise<void>((release) => {
@@ -402,18 +472,18 @@ export async function simulate(
 				join(memory, "SCRATCHPAD.md"),
 				[`- [ ] ${mark("OPEN")} synthetic open item`, ...items, ""].join("\n"),
 			);
-		if (compact || auto || limit || direct || wire.settings) {
+		if (compacts || direct || wire.settings) {
 			const path = join(agentDir, "settings.json");
 			const settings = JSON.parse(readFileSync(path, "utf8"));
 			// The default keeps more recent history than this whole session has.
-			if (compact || auto || limit) settings.compaction.keepRecentTokens = KEEP_RECENT;
+			if (compacts) settings.compaction.keepRecentTokens = KEEP_RECENT;
 			if (limit) settings.compaction.reserveTokens = LIMIT_RESERVE;
 			if (auto) settings.compaction.modelOverrides = { [auto.under]: { reserveTokens: WINDOW - auto.trigger } };
 			if (direct) Object.assign(settings, { defaultProvider: wire.provider, defaultModel: direct });
 			Object.assign(settings, wire.settings);
 			writeFileSync(path, JSON.stringify(settings));
 		}
-		if (compact || auto || limit) scratchpad("- [ ] synthetic second item");
+		if (compacts) scratchpad("- [ ] synthetic second item");
 		seed?.(agentDir);
 
 		const pi = spawn(process.execPath, [CLI, "--mode", "rpc", "--offline", "--approve", "--agent-dir", agentDir], {
@@ -430,6 +500,7 @@ export async function simulate(
 				PI_MEMORY_EXIT_SUMMARY: "0",
 				PI_OFFLINE: "1",
 				PI_NO_LOCAL_LLM: "1",
+				...env,
 			},
 		});
 		const exited = once(pi, "exit");
@@ -490,13 +561,21 @@ export async function simulate(
 			pi.stdin.write(`${JSON.stringify({ type: "prompt", message, streamingBehavior: "followUp" })}\n`);
 			await absorbed(marker);
 		};
+		/** Run a `/plan` command, which starts no turn, and wait for Plan mode to record the change. */
+		const plan = async (command: "start" | "exit") => {
+			const changes = () => run.entries.filter((entry) => entry === "plan-mode-state").length;
+			const before = changes();
+			pi.stdin.write(`${JSON.stringify({ type: "prompt", message: `/plan ${command}` })}\n`);
+			await until(`/plan ${command}`, () => changes() > before);
+		};
 		const idle = async () => {
 			if (quiet) await sleep(QUIET_MS);
 			if (failure) throw failure;
 		};
-		await prompt(`/orchestrator ${mark("SCOPE")} synthetic fleet`, mark("SCOPE"));
+		await prompt(`/orchestrator ${SCOPE_ARGS}`, mark("SCOPE"));
 		// As another session would, so that the block after the compaction differs from the one before.
-		if (compact || auto || limit) scratchpad("- [x] synthetic second item", "- [ ] synthetic later item");
+		if (compacts) scratchpad("- [x] synthetic second item", "- [ ] synthetic later item");
+		if (goal) await prompt(`/goal ${mark("GOAL")}`, mark("GOAL"));
 		for (let n = 0; n < TICKS; n++) {
 			await prompt(mark(`TICK_${n}`), mark(`TICK_${n}`));
 			// Written behind the memory tools, so only a compaction refreshes the snapshot.
@@ -516,12 +595,25 @@ export async function simulate(
 				);
 		}
 		await idle();
+		if (blocked) await plan("start");
 		// One at a time, so the notices keep their order. The harness batches them into one wake.
 		for (let n = 0; n < workers; n++) {
 			held.get(`worker-${n}`)?.();
 			await until(`worker ${n} to finish`, () => reported.has(`Worker ${n}`));
 		}
+		// The wake timer starts no earlier than this, however long the root takes to read the reports.
+		const finished = performance.now();
 		await absorbed(mark(`REPORT_${workers - 1}`));
+		if (blocked) {
+			await sleep(QUIET_MS);
+			const [sent, before] = [run.requests.length, settled];
+			await plan("exit");
+			await until("the watchdog's re-check", () => settled > before && run.requests.length > sent);
+			// A nudge this soon would mean that the wake timer never found the root blocked.
+			if ((arrivals[sent] as number) - finished < BLOCKED_RECHECK_MS)
+				throw new Error("The nudge didn't come from the watchdog's slow re-check");
+			await sleep(QUIET_MS);
+		}
 		await idle();
 		// A copy, because stopping Pi races with any request it still sends.
 		return { ...run, requests: [...run.requests], entries: [...run.entries], compactions: [...run.compactions] };

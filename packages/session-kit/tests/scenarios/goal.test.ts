@@ -98,7 +98,7 @@ describe("goals through a real session", () => {
 		expect(turnTokens({ role: "toolResult", usage: { input: 30_000, output: 100 } })).toBe(0);
 	});
 
-	it("goal lifetime changes only goal_update exposure", async () => {
+	it("a goal lifetime leaves the tool list as it is", async () => {
 		const harness = await start();
 		const offered: string[][] = [];
 		const listTools: FauxResponseFactory = (context) => {
@@ -116,9 +116,8 @@ describe("goals through a real session", () => {
 		await harness.session.prompt("after");
 		expect(offered).toHaveLength(4);
 		const [before, during, afterComplete, after] = offered;
-		expect(before).not.toContain("goal_update");
-		expect(during).toContain("goal_update");
-		expect(during?.filter((name) => name !== "goal_update")).toEqual(before);
+		expect(before).toContain("goal_update");
+		expect(during).toEqual(before);
 		expect(afterComplete).toEqual(before);
 		expect(after).toEqual(before);
 	});
@@ -172,7 +171,7 @@ describe("goals through a real session", () => {
 		expect(harness.eventsOfType("agent_settled")).toHaveLength(1);
 	});
 
-	it("activates goal_update before the kickoff turn in default sessions without warning", async () => {
+	it("offers goal_update before any goal and in its kickoff turn, without warning", async () => {
 		const notices: Array<{ text: string; level?: string }> = [];
 		const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
@@ -185,7 +184,7 @@ describe("goals through a real session", () => {
 				mode: "tui",
 				uiContext: createTestUiContext({ notify: (text, level) => notices.push({ text, level }) }),
 			});
-			expect(harness.session.getActiveToolNames()).not.toContain("goal_update");
+			expect(harness.session.getActiveToolNames()).toContain("goal_update");
 			let kickoffToolNames: string[] = [];
 			const settled = nextEvent(harness, "agent_settled");
 			harness.setResponses([

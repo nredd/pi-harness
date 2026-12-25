@@ -677,6 +677,44 @@ describe("precompact and compaction extension", () => {
 		expect(runCompact).toHaveBeenCalledTimes(3);
 	});
 
+	it.each([
+		["a virtual model", { provider: "router", id: "default", api: "pi-virtual" }],
+		["a physical model", { provider: "p", id: "m", api: "anthropic-messages" }],
+	])("asks %s for a summary again as Pi's `retry` settings say", async (_name, model) => {
+		const entries = makeEntries(6);
+		const summarize = async (retry: object) => {
+			const answers = [
+				{ stopReason: "error", errorMessage: "overloaded_error" },
+				{ stopReason: "stop", content: [{ type: "text", text: "SUMMARY" }] },
+			].map((answer) => ({ role: "assistant", content: [], usage: { input: 1, output: 1 }, ...answer }));
+			const streamSimple = vi.fn(() => {
+				const answer = answers.shift();
+				return { result: async () => answer };
+			});
+			const rec = createRecordingPi({ settings: { retry } as never });
+			registerCompaction(rec.pi);
+			const event = {
+				// One request, not a second one for the start of a split turn.
+				preparation: {
+					...prepareLocalCompaction(entries, { enabled: true, reserveTokens: 10_000, keepRecentTokens: 250 }),
+					turnPrefixMessages: [],
+					isSplitTurn: false,
+				},
+				// Skips the background summary, which only waits here.
+				customInstructions: "short",
+				signal: new AbortController().signal,
+			};
+			const modelRegistry = { streamSimple, find: () => undefined, getApiKeyAndHeaders: async () => ({ ok: true }) };
+			const given = (await rec.handlers.get("session_before_compact")?.[0]?.(
+				event as never,
+				{ ...makeCtx(entries), model, modelRegistry } as never,
+			)) as { compaction?: CompactionResult } | undefined;
+			return { summary: given?.compaction?.summary, requests: streamSimple.mock.calls.length };
+		};
+		expect(await summarize({ baseDelayMs: 1 })).toEqual({ summary: expect.stringContaining("SUMMARY"), requests: 2 });
+		expect(await summarize({ enabled: false })).toEqual({ summary: undefined, requests: 1 });
+	});
+
 	it("extracts file operations from messages", () => {
 		const ops = { read: new Set<string>(), written: new Set<string>(), edited: new Set<string>() };
 		extractFileOpsFromMessages(

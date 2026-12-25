@@ -13,7 +13,6 @@ import { Type } from "typebox";
 import { isChildSession, registerChildIdentity, registerParentTool } from "../child.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import type { KitConfig } from "../config.ts";
-import { WITHHELD_TOOLS_CHANNEL, type WithheldToolsQuery } from "../contracts.ts";
 import { report, reportDiagnostic } from "../report.ts";
 import { coordination, planModeActive, planModeEnteredSince, watchQuota, watchStops } from "../shared.ts";
 import { SubagentTracker } from "../subagent-tracker.ts";
@@ -89,31 +88,18 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		if (skippedForAgents) armWake();
 	});
 
-	// This extension alone decides when the goal tool is offered, and says so when asked. It
-	// listens from registration: an engine loaded first asks before this session's `session_start`.
-	let withheld = true;
-	let stopAnswering: (() => void) | undefined;
-	const answerWithheld = (): void => {
-		stopAnswering ??= pi.events.on(WITHHELD_TOOLS_CHANNEL, (query) => {
-			const asked = query as Partial<WithheldToolsQuery> | undefined;
-			if (!withheld || asked?.version !== 1 || !(asked.names instanceof Set)) return;
-			// A child session hides the tool; it has nothing to withhold.
-			if (!isChildSession(pi)) asked.names.add(GOAL_TOOL);
-		});
-	};
-	const stopWithheld = (): void => {
-		stopAnswering?.();
-		stopAnswering = undefined;
-	};
-	answerWithheld();
-
-	const ensureTool = (ctx: ExtensionContext): void => {
-		const want = goal?.status === "active" && !isChildSession(pi) && !planModeActive(ctx);
-		withheld = !want;
+	/** Set while Plan mode keeps `offerTool` waiting. */
+	let toolOwed = false;
+	/**
+	 * A transcript that lists the tool as removed makes Pi keep it inactive, registered again or not. So a session
+	 * start or `/tree` offers it once, goal or not: it never comes and goes with one. Plan mode narrows the tools
+	 * itself and restores them without it, so there this waits until Plan mode is off.
+	 */
+	const offerTool = (ctx: ExtensionContext): void => {
+		toolOwed = planModeActive(ctx);
+		if (toolOwed) return;
 		const active = pi.getActiveTools();
-		const has = active.includes(GOAL_TOOL);
-		if (want && !has) pi.setActiveTools([...active, GOAL_TOOL]);
-		else if (!want && has) pi.setActiveTools(active.filter((name) => name !== GOAL_TOOL));
+		if (!active.includes(GOAL_TOOL)) pi.setActiveTools([...active, GOAL_TOOL]);
 	};
 
 	/** Respect the session's tool allowlist, but warn if `goal_update` cannot be activated. */
@@ -131,7 +117,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 	const syncUi = (ctx: ExtensionContext): void => {
 		shared.goalActive = goal?.status === "active";
 		ctx.ui.setStatus(STATUS_KEY, goal ? chipText(goal, tracker.runningCount()) : undefined);
-		ensureTool(ctx);
+		if (toolOwed) offerTool(ctx);
 	};
 
 	const commit = (ctx: ExtensionContext, next: Goal | undefined): void => {
@@ -170,12 +156,9 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		shared.goalActive = false;
 		shared.reconcilePlanMode = guardPlanMode;
 		shared.getGoal = getGoal;
-		if (isChildSession(pi)) {
-			stopWithheld();
-			return;
-		}
+		if (isChildSession(pi)) return;
 		tracker.attach(pi);
-		answerWithheld();
+		offerTool(ctx);
 		goal = restoreGoal(ctx.sessionManager.getBranch());
 		syncUi(ctx);
 		if (goal?.reason === "session restored") {
@@ -196,7 +179,6 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 	pi.on("session_shutdown", () => {
 		clearWake();
 		tracker.dispose();
-		stopWithheld();
 		shared.goalActive = false;
 		shared.reconcilePlanMode = undefined;
 		shared.getGoal = undefined;
@@ -282,19 +264,20 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		if (skippedForAgents) armWake();
 	});
 
+	// Pi activates it on registration, goal or not, and it stays like `edit`: a changed tool list can send the
+	// whole history uncached again. Without a goal it answers that there is none, and Plan mode blocks the call.
+	// `registerParentTool` hides it from children.
 	registerParentTool(pi, {
 		name: GOAL_TOOL,
 		label: "Goal Update",
 		description:
-			'End the active /goal. status "complete" needs evidence: the check that proves the objective is met (command + result). status "blocked" needs the reason you cannot proceed.',
-		promptSnippet: "Finish or block the active /goal (complete needs evidence)",
+			'Only for a goal set with /goal: end it. status "complete" needs evidence: the check that proves the objective is met (command + result). status "blocked" needs the reason you cannot proceed.',
 		parameters: Type.Object({
 			status: Type.Union([Type.Literal("complete"), Type.Literal("blocked")], {
 				description: "complete: objective met. blocked: cannot proceed.",
 			}),
 			evidence: Type.String({ description: "complete: what proves it. blocked: why you are stuck." }),
 		}),
-		defaultActive: false,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			const result = applyUpdate(goal, params.status, params.evidence);
 			if (!result.ok) throw new Error(result.error);

@@ -127,9 +127,10 @@
 			"memory_search",
 			"memory_status",
 			"scratchpad",
-			"read_text"
+			"read_text",
+			"goal_update"
 		],
-		"neverDefer": ["goal_update"],
+		"neverDefer": [],
 		"activeSkills": [
 			"coding-like-redd",
 			"diagnosing-bugs",

@@ -27,11 +27,12 @@ test("goal syncUi, commit, settle nudge (display:false), reload restore and tool
 		cwd: root,
 		sessionManager: manager,
 		extensionFactories: [kit(root, ["goal"], { clock })],
+		allowedToolNames: ["goal_update"],
 	});
 	const errSpy = spyStderr();
 	try {
-		// Before goal starts, goal_update is NOT active
-		expect(host.harness.session.getActiveToolNames()).not.toContain("goal_update");
+		// Active before any goal starts
+		expect(host.harness.session.getActiveToolNames()).toContain("goal_update");
 
 		const contexts: string[] = [];
 		host.harness.setResponses([
@@ -65,8 +66,8 @@ test("goal syncUi, commit, settle nudge (display:false), reload restore and tool
 		// Budget stop warning painted in viewport, notify text NOT persisted (reason is only in session-kit:goal custom entry)
 		expect(host.viewport().join("\n")).toContain("goal stopped: turns budget exhausted");
 		expect(jsonl).not.toContain("goal stopped:");
-		// After budget stop, goal_update is deactivated
-		expect(host.harness.session.getActiveToolNames()).not.toContain("goal_update");
+		// And still after the budget stop
+		expect(host.harness.session.getActiveToolNames()).toContain("goal_update");
 
 		// Custom state entry and budget warning are NOT sent to next provider request
 		let afterBudget = "";
@@ -305,7 +306,7 @@ test("goal_update tool handles complete, blocked and empty-evidence error", asyn
 
 		expect(afterErr).toContain("evidence");
 		expect(host.viewport().join("\n")).toContain("goal complete: synthetic-complete-obj");
-		expect(host.harness.session.getActiveToolNames()).not.toContain("goal_update");
+		expect(host.harness.session.getActiveToolNames()).toContain("goal_update");
 		// Resume after completed is refused
 		await host.submit("/goal resume");
 		expect(host.viewport().join("\n")).toContain("goal is complete");

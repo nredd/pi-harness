@@ -29,8 +29,6 @@ export interface StatusResult {
 	hidden?: number;
 	sessionUnblocked?: string[];
 	missingPins?: string[];
-	/** Configured pins whose own extension is keeping them inactive right now. */
-	withheldPins?: string[];
 	setActiveError?: string;
 }
 
@@ -86,15 +84,8 @@ export function orderByPriority(names: string[], priority: unknown): string[] {
 	return ordered;
 }
 
-/**
- * Build the deferral controller for one host. `withheld` names the tools whose own extension is
- * keeping them inactive right now; it is read on every synchronize.
- */
-export function createDeferredController(
-	pi: HostTools,
-	initialConfig: Config,
-	withheld: () => ReadonlySet<string> = () => new Set(),
-) {
+/** Build the deferral controller for one host. */
+export function createDeferredController(pi: HostTools, initialConfig: Config) {
 	let config = initialConfig;
 	const deferred = new Set<string>();
 	const manuallyDeferred = new Set<string>();
@@ -307,12 +298,7 @@ export function createDeferredController(
 		// Keep currently active non-deferred, non-blocked tools; force pins into the set.
 		const next = current.filter((name) => !deferred.has(name) && !blocked.has(name) && !hidden.has(name));
 
-		// A tool its own extension keeps inactive stays that way: forcing the pin back would
-		// flip the tool list on every request, since the owner removes it again before each run.
-		const held = withheld();
-
 		for (const name of pins) {
-			if (held.has(name)) continue;
 			if (known.has(name) && !blocked.has(name) && !hidden.has(name)) next.push(name);
 		}
 		// neverDefer alone does not force inactive tools active -- that is alwaysActive's job.
@@ -486,20 +472,8 @@ export function createDeferredController(
 		return count;
 	}
 
-	/** Configured pins whose own extension is withholding them right now (sorted). */
-	function withheldPins(): string[] {
-		if (!config.enabled) return [];
-		const held = withheld();
-
-		const listed = new Set(config.alwaysActive);
-
-		// The caution asks to remove the entry, so a recorded pin, which the user didn't write, stays out.
-		return [...pinNames()].filter((name) => held.has(name) && (listed.has(name) || !sessionPins.has(name))).sort();
-	}
-
 	function status() {
 		const missingPins = missingPinNames();
-		const withheldNow = withheldPins();
 		const blocked = [...blockedNameSet()].sort();
 		const hidden = allTools().filter((tool) => tool.exposure === "hidden");
 
@@ -519,8 +493,6 @@ export function createDeferredController(
 		if (sessionUnblocked.size > 0) out.sessionUnblocked = [...sessionUnblocked].sort();
 
 		if (missingPins.length > 0) out.missingPins = missingPins;
-
-		if (withheldNow.length > 0) out.withheldPins = withheldNow;
 
 		if (transitions.error) out.setActiveError = transitions.error;
 
@@ -646,6 +618,5 @@ export function createDeferredController(
 		setConfig: (next: Config, options?: SyncOptions) => transitions.serialize(() => setConfig(next, options)),
 		status,
 		synchronize: (options?: SyncOptions) => transitions.serialize(() => synchronize(options)),
-		withheldPins,
 	};
 }

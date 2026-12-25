@@ -1,9 +1,10 @@
-/** A deferred-tools pin on `goal_update` leaves the goal extension as the tool's one owner. */
+/** `goal_update` under the deferred-context engine: one declared list, with and without a pin, a goal or Plan mode. */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
-import { DefaultResourceLoader, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { DefaultResourceLoader, type ExtensionFactory, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
+import { outcomes } from "@nredd/pi-test-lib/faux";
 import {
 	createHarness,
 	createTestUiContext,
@@ -36,7 +37,7 @@ const PINNED = { alwaysActive: ["goal_update"], neverDefer: ["goal_update"] };
 let lists: string[][] = [];
 
 /** A real session with the goal extension and the deferred-context engine under `policy`. */
-async function start(policy: Record<string, unknown>, order: Order) {
+async function start(policy: Record<string, unknown>, order: Order, extra: ExtensionFactory[] = []) {
 	home = isolateStackHome();
 	const agentDir = join(home.root, "agent");
 	mkdirSync(agentDir, { recursive: true });
@@ -54,7 +55,8 @@ async function start(policy: Record<string, unknown>, order: Order) {
 		noSkills: true,
 		noThemes: true,
 		noContextFiles: true,
-		extensionFactories: order === "preset" ? [engine, kit] : [kit, engine],
+		// The preset loads `plan-mode` before the engine, which so repairs what Plan mode narrows at a request.
+		extensionFactories: [...extra, ...(order === "preset" ? [engine, kit] : [kit, engine])],
 	});
 	await loader.reload();
 	h = await createHarness({ cwd: home.root, resourceLoader: loader });
@@ -65,17 +67,15 @@ async function start(policy: Record<string, unknown>, order: Order) {
 		write(names);
 		lists.push(session.getActiveToolNames());
 	});
-	const notices: string[] = [];
 	const uiContext = createTestUiContext();
-	uiContext.notify = (message) => void notices.push(message);
 	await session.bindExtensions({ mode: "rpc", uiContext });
 	lists.push(session.getActiveToolNames());
-	return { harness: h, notices };
+	return h;
 }
 
 /** The tool list of each provider request across two idle turns, a goal and two more idle turns. */
 async function goalLifetime(policy: Record<string, unknown>, order: Order): Promise<string[][]> {
-	const { harness } = await start(policy, order);
+	const harness = await start(policy, order);
 	const offered: string[][] = [];
 	const listTools: FauxResponseFactory = (context) => {
 		offered.push(getCurrentTools(context.messages).map((tool) => tool.name));
@@ -97,32 +97,65 @@ async function goalLifetime(policy: Record<string, unknown>, order: Order): Prom
 	return offered;
 }
 
-it.each(ORDERS)("offers a pinned goal tool only while a goal runs, idle lists alike (%s)", async (order) => {
+it.each(ORDERS)("keeps one tool list before, during and after a goal (%s)", async (order) => {
 	const offered = await goalLifetime(PINNED, order);
 	expect(offered).toHaveLength(6);
-	const [one, two, during, afterComplete, three, four] = offered;
-	expect(one).toContain("search_tools");
-	expect(one).not.toContain("goal_update");
-	expect(two).toEqual(one);
-	expect(during).toContain("goal_update");
-	expect(during?.filter((name) => name !== "goal_update")).toEqual(one);
-	expect(afterComplete).toEqual(one);
-	expect(three).toEqual(one);
-	expect(four).toEqual(one);
+	expect(offered[0]).toEqual(expect.arrayContaining(["search_tools", "goal_update"]));
+	for (const list of offered) expect(list).toEqual(offered[0]);
 });
 
-it.each(ORDERS)("never activates a pinned goal tool from session start on (%s)", async (order) => {
-	const { harness, notices } = await start(PINNED, order);
+it.each(ORDERS)("activates a pinned goal tool at session start (%s)", async (order) => {
+	const harness = await start(PINNED, order);
 	harness.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
 	for (const prompt of ["one", "two"]) {
 		await harness.session.prompt(prompt);
 		await harness.session.waitForIdle();
 	}
-	expect(lists.length).toBeGreaterThan(0);
-	expect(lists.filter((list) => list.includes("goal_update"))).toEqual([]);
-	expect(notices.filter((notice) => notice.includes("alwaysActive pins withheld"))).toEqual([
-		"CAUTION: alwaysActive pins withheld tools=[goal_update] -- each is activated only by its own extension, " +
-			"so the pin does nothing while it is withheld. Remove the pin; neverDefer alone keeps a tool from being deferred",
+	expect(lists.at(-1)).toContain("goal_update");
+});
+
+/** Plan mode's own tools, which the preset pins too. */
+const PLAN_TOOLS = ["exit_plan_mode", "plan_mode_complete", "plan_mode_question", "request_plan_review"];
+
+it.each(ORDERS)("declares a pinned goal tool in Plan mode too, where Plan mode blocks it (%s)", async (order) => {
+	const harness = await start(
+		{ alwaysActive: ["goal_update", ...PLAN_TOOLS], neverDefer: ["goal_update", ...PLAN_TOOLS] },
+		order,
+		[await loadExtension("plan-mode")],
+	);
+	const offered: string[][] = [];
+	const then =
+		(message: ReturnType<typeof fauxAssistantMessage>): FauxResponseFactory =>
+		(context) => {
+			offered.push(getCurrentTools(context.messages).map((tool) => tool.name));
+			return message;
+		};
+	const call = () => [then(complete()), then(fauxAssistantMessage("answered"))];
+	harness.setResponses([
+		then(fauxAssistantMessage("before")),
+		...call(),
+		...call(),
+		// The command starts the goal's run, which is paused so that it ends.
+		async (context) => {
+			await harness.session.prompt("/goal pause");
+			return then(fauxAssistantMessage("paused"))(context, undefined as never, undefined as never, undefined as never);
+		},
+		...call(),
+		then(fauxAssistantMessage("after")),
+	]);
+	const prompts = ["one", "/plan start", "two", "/plan exit", "three", "/goal ship it", "/plan start", "four"];
+	for (const prompt of [...prompts, "/plan exit", "five"]) {
+		await harness.session.prompt(prompt);
+		await harness.session.waitForIdle();
+	}
+	expect(offered).toHaveLength(9);
+	expect(offered[0]).toContain("goal_update");
+	for (const list of offered) expect(list).toEqual(offered[0]);
+	const blocked = expect.stringContaining("Plan mode blocks tool 'goal_update'");
+	expect(outcomes(harness, "goal_update")).toEqual([
+		expect.objectContaining({ isError: true, text: blocked }),
+		expect.objectContaining({ isError: true, text: expect.stringContaining("no active goal") }),
+		expect.objectContaining({ isError: true, text: blocked }),
 	]);
 });
 

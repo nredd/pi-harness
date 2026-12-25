@@ -149,6 +149,8 @@ export interface DefaultCompactRunnerOptions {
 	compactionModel?: string;
 	/** Optional event bus for emitting `router:outcome` on physical compaction calls. */
 	events?: RouterEventBus;
+	/** How often to ask again after a dropped stream or an overloaded provider. Omitted, never. */
+	retry?: Parameters<typeof compact>[9];
 }
 
 /** Options for constructing {@link PrecompactManager}. */
@@ -228,7 +230,7 @@ export async function defaultCompactRunner(
 			ctx.thinkingLevel,
 			makeStreamFn(),
 			undefined,
-			undefined,
+			options?.retry,
 			undefined,
 			ctx.sessionManager.getSessionId(),
 		);
@@ -251,7 +253,7 @@ export async function defaultCompactRunner(
 		ctx.thinkingLevel,
 		streamFn,
 		undefined,
-		undefined,
+		options?.retry,
 		undefined,
 		ctx.sessionManager.getSessionId(),
 	);

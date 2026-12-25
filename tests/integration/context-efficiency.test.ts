@@ -3,7 +3,9 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { modeContractContent } from "../../packages/plan-mode/src/mode-contract.ts";
 import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
+import { BACKGROUND_WAKE_HEADER } from "../../packages/subagents/src/background-wake.ts";
 import { type Rule, surface, transcript, violations } from "./context-rules.ts";
 import { decide, mark, NUDGE, type Run, renderPreset, SUMMARIES, simulate, TICKS, textOf } from "./orchestrator-sim.ts";
 
@@ -11,13 +13,32 @@ const budget = JSON.parse(readFileSync(new URL("./context-budget.json", import.m
 const { dir, remove } = makeOwnedTempDir("context-preset-");
 const preset = join(dir, "agent");
 let clean: Run;
+/**
+ * A wake that finds the root blocked looks again only 30 seconds later. The runs that wait that out start with the
+ * file, so their waiting holds none of the places of the concurrent tests. The last tests read them.
+ */
+let blocked: Promise<Run>[] = [];
 
 beforeAll(async () => {
 	mkdirSync(join(dir, "home"));
 	renderPreset(preset, join(dir, "home"));
+	// The second run repeats the only nudge that reaches a root which has been idle this long.
+	const twice = extension(`let settled = Date.now(), sent = false;
+		pi.on("agent_settled", () => { settled = Date.now(); });
+		pi.on("message_start", ({ message }: any) => {
+			if (sent || message.customType !== "session-kit:orchestrator-watchdog" || Date.now() - settled < 15_000) return;
+			sent = true;
+			pi.sendMessage({ customType: "seed", content: message.content, display: false }, { deliverAs: "followUp" });
+		});`);
+	blocked = [simulate(preset, { blocked: true }), simulate(preset, { blocked: true, seed: twice })];
+	// A failure is reported by the test that awaits the run.
+	for (const run of blocked) run.catch(() => {});
 	clean = await simulate(preset, { quiet: true });
 }, 60_000);
-afterAll(remove);
+afterAll(async () => {
+	await Promise.allSettled(blocked);
+	remove();
+}, 120_000);
 
 /** Install an extension beside the shipped ones. Children load it too. */
 const extension = (body: string) => (agentDir: string) => {
@@ -27,6 +48,18 @@ const extension = (body: string) => (agentDir: string) => {
 		`import { readFileSync } from "node:fs";\nexport default (pi: any) => {\n${body}\n};\n`,
 	);
 };
+/** Add text inside each message that holds `marker` and isn't the model's or a tool's. */
+const padMessages = (marker: string) =>
+	`pi.on("context", ({ messages }: any) => ({
+		messages: messages.map((m: any) => {
+			if (!["user", "custom"].includes(m.role) || !JSON.stringify(m.content).includes("${marker}")) return m;
+			const added = " Padded.";
+			return {
+				...m,
+				content: typeof m.content === "string" ? m.content + added : [...m.content, { type: "text", text: added }],
+			};
+		}),
+	}));`;
 const eachTurn = (content: string, when = "true") =>
 	`pi.on("before_agent_start", ({ prompt }: any) =>
 		${when} ? { message: { customType: "seed", content: ${content}, display: false } } : undefined);`;
@@ -71,6 +104,73 @@ test.skipIf(process.env.PI_CHANNEL === "latest")("fixed costs match the reviewed
 	expect(surface(clean), "Explain the change in the PR, then edit context-budget.json by hand").toEqual(budget);
 });
 
+// How an installation asks for one hour breakpoints.
+test.concurrent("a fleet with long cache retention wastes nothing", async () => {
+	const run = await simulate(preset, { quiet: true, env: { PI_CACHE_RETENTION: "long" } });
+	expect(violations(run)).toEqual({});
+	const breakpoints = JSON.stringify(run.requests).match(/"cache_control":\{[^}]*\}/g) ?? [];
+	expect([...new Set(breakpoints)]).toEqual(['"cache_control":{"type":"ephemeral","ttl":"1h"}']);
+});
+
+/**
+ * The plain fleet with a `/goal`, on a model that's told it can't change tools mid-chat, where a changed tool list
+ * goes to the head of the request. The model is whatever the route picked for the plain fleet, selected directly.
+ */
+function goalFleet(seed?: (agentDir: string) => void): Promise<Run> {
+	const model = clean.requests.find(({ actor }) => actor === "root")?.body.model as string;
+	return simulate(preset, {
+		direct: model,
+		goal: true,
+		seed: (agentDir) => {
+			const path = join(agentDir, "models.json");
+			const config = JSON.parse(readFileSync(path, "utf8"));
+			config.providers.anthropic.modelOverrides = { [model]: { compat: { supportsMidConvoToolChanges: false } } };
+			writeFileSync(path, JSON.stringify(config));
+			seed?.(agentDir);
+		},
+	});
+}
+
+test.concurrent("a goal resends nothing on a model without native tool changes", async () => {
+	const run = await goalFleet();
+	expect(violations(run)).toEqual({});
+	expect(run.requests.filter(({ body }) => JSON.stringify(body.messages).includes("Goal marked"))).not.toEqual([]);
+	// The override took hold: no request carries a native tool change. The tool is there before the goal is set.
+	const first = run.requests.find(({ actor }) => actor === "root")?.body.tools?.map(({ name }) => name);
+	expect(first).toContain("goal_update");
+	expect(JSON.stringify(run.requests)).not.toMatch(/"tool_(addition|removal)"/);
+});
+
+// To add the tool mid-session, a seed takes it out in the first turn and puts it back later. The shipped
+// deferred-tools policy brings back a pinned tool a seed takes out and defers any it registers, so the run also
+// drops the pin on `goal_update`.
+test.concurrent.each([
+	["added", mark("SCOPE"), mark("TICK_1")],
+	["removed", mark("TICK_1"), "[[NEVER]]"],
+])(
+	"prefix fails when a tool is %s in the middle of a session without native tool changes",
+	async (change, out, back) => {
+		const seed = extension(`pi.on("before_agent_start", ({ prompt: turn }: any) => {
+			const others = pi.getActiveTools().filter((name: string) => name !== "goal_update");
+			if (turn.includes("${out}")) pi.setActiveTools(others);
+			if (turn.includes("${back}")) pi.setActiveTools([...others, "goal_update"]);
+		});`);
+		const run = await goalFleet((agentDir) => {
+			const path = join(agentDir, "deferred-tools.json");
+			const config = JSON.parse(readFileSync(path, "utf8"));
+			config.alwaysActive = config.alwaysActive.filter((name: string) => name !== "goal_update");
+			writeFileSync(path, JSON.stringify(config));
+			seed(agentDir);
+		});
+		expect(violations(run).prefix).toContainEqual(expect.stringContaining("changed segment"));
+		// The first request already lacks a tool that's added later, so only the adding can have changed its list.
+		const offered = run.requests
+			.filter(({ actor }) => actor === "root")
+			.map(({ body }) => body.tools?.some(({ name }) => name === "goal_update"));
+		expect([offered[0], offered.includes(true), offered.includes(false)]).toEqual([change === "removed", true, true]);
+	},
+);
+
 test.concurrent("equivalent runs send identical requests", async () => {
 	const repeat = await simulate(preset, { prefix: "a-considerably-longer-context-sim-", timezone: "Asia/Tokyo" });
 	expect(transcript(repeat)).toEqual(transcript(clean));
@@ -81,7 +181,76 @@ test.concurrent("another sibling leaves the other workers' requests unchanged", 
 	expect(violations(larger, clean)).toEqual({});
 });
 
-describe("seeded faults", () => {
+describe.concurrent("nested agents", () => {
+	const fleet = (seed?: (agentDir: string) => void, nested = true) =>
+		simulate(preset, { workerType: "orchestrator", nested, seed });
+	let flat: Run;
+	beforeAll(async () => {
+		flat = await fleet(undefined, false);
+	}, 60_000);
+
+	test("a worker's own agent costs its brief and its report", async () => {
+		const run = await fleet();
+		expect(violations(run, flat)).toEqual({});
+	});
+
+	/** Run `body` as an extension that knows an agent's brief. */
+	const onAgent = (brief: string, section: string) =>
+		extension(`pi.on("before_agent_start", ({ prompt, systemPromptOptions }: any) => {
+			if (prompt.includes("${brief}")) systemPromptOptions.sections.seed = ${section};
+		});`);
+
+	test.each<[Rule, string, string, (agentDir: string) => void]>([
+		[
+			"isolation",
+			"nested-0 is told it is general-purpose and orchestrator",
+			"a nested agent is told its caller's name",
+			onAgent("[[NEST_", `'<active_agent name="orchestrator"/>'`),
+		],
+		[
+			"once",
+			"has <cwd> x2",
+			"a nested agent is told a second directory",
+			onAgent("[[NEST_", `"<cwd>\\n/somewhere/else\\n</cwd>"`),
+		],
+		[
+			"isolation",
+			"nested-0 was sent [[BRIEF_0]], which is its caller's",
+			"a nested agent is told its caller's brief",
+			onAgent("[[NEST_0]]", `"Your caller was asked: [[BRIEF_0]]"`),
+		],
+		[
+			"wakes",
+			"worker-0's notice has another shape",
+			"text is added to the report a worker gets",
+			extension(padMessages(BACKGROUND_WAKE_HEADER)),
+		],
+		[
+			"once",
+			"has [[DONE_0]] x2",
+			"a worker gets its agent's report twice",
+			extension(`pi.on("context", ({ messages }: any) => {
+				const notice = messages.find((m: any) => m.role === "user" && JSON.stringify(m).includes("${BACKGROUND_WAKE_HEADER}"));
+				return notice ? { messages: [...messages, notice] } : undefined;
+			});`),
+		],
+		[
+			"isolation",
+			"root sent different requests because of the nested agents",
+			"the root is told about them",
+			extension(`const state: { nested?: boolean } = ((globalThis as any).seededNesting ??= {});
+			pi.on("before_agent_start", ({ prompt }: any) => { state.nested ||= prompt.includes("[[NEST_"); });
+			pi.on("context", ({ messages }: any) =>
+				state.nested && JSON.stringify(messages).includes("</task-notification>")
+					? { messages: [...messages, { role: "user", content: "Nested agents ran.", timestamp: 0 }] }
+					: undefined);`),
+		],
+	])("%s reports %s when %s", async (rule, message, _fault, seed) => {
+		expect(violations(await fleet(seed), flat)[rule]).toContainEqual(expect.stringContaining(message));
+	});
+});
+
+describe.concurrent("seeded faults", () => {
 	test.concurrent.each<[Rule, string, string, string?]>([
 		[
 			"prefix",
@@ -130,12 +299,34 @@ describe("seeded faults", () => {
 			eachTurn(`readFileSync(process.env.PI_MEMORY_DIR + "/MEMORY.md", "utf8")`),
 		],
 		[
+			"prefix",
+			"cache breakpoints change their lifetime",
+			`let n = 0;
+			pi.on("before_provider_request", ({ payload }: any) =>
+				n++ % 2
+					? JSON.parse(JSON.stringify(payload, (key, value) =>
+							key === "cache_control" ? { ...value, ttl: "1h" } : value))
+					: undefined);`,
+			"changed the cache lifetime of its tools from ",
+		],
+		[
+			"prefix",
+			"a one hour breakpoint comes after a five minute one",
+			`pi.on("before_provider_request", ({ payload }: any) => ({
+				...payload,
+				messages: JSON.parse(JSON.stringify(payload.messages, (key, value) =>
+					key === "cache_control" ? { ...value, ttl: "1h" } : value)),
+			}));`,
+			"has a one hour cache breakpoint after a five minute one",
+		],
+		[
 			"once",
 			"the skills list is repeated",
 			`pi.on("before_agent_start", ({ systemPrompt, systemPromptOptions }: any) => {
 				systemPromptOptions.sections.seed = /<available_skills>[\\s\\S]*?<\\/available_skills>/.exec(systemPrompt)?.[0];
 			});`,
-			"<available_skills>",
+			// Workers inherit the seeded section and add their own, so the fault has to show in the root.
+			"root request 0 has <available_skills> x2",
 		],
 		[
 			"once",
@@ -143,7 +334,7 @@ describe("seeded faults", () => {
 			`pi.on("before_agent_start", ({ systemPrompt, systemPromptOptions }: any) => {
 				systemPromptOptions.sections.seed = /<cwd>\\n[\\s\\S]*?\\n<\\/cwd>/.exec(systemPrompt)?.[0];
 			});`,
-			"<cwd>",
+			"root request 0 has <cwd> x2",
 		],
 		[
 			"once",
@@ -151,13 +342,32 @@ describe("seeded faults", () => {
 			`pi.on("before_agent_start", ({ systemPromptOptions }: any) => {
 				systemPromptOptions.sections["seed-2"] = "x\\n</seed-2>\\n\\n<seed-2>\\nx";
 			});`,
-			"<seed-2>",
+			"root request 0 has <seed-2> x2",
 		],
 		["growth", "a reminder accumulates", `let n = 0;\n${eachTurn(`"Remember this. ".repeat(++n)`)}`],
 		["growth", "only the last idle turn is padded", padResults(mark(`NOTE_${TICKS - 1}`))],
 		["wakes", "workers get a hidden message", eachTurn(`"Remember this."`, `prompt.includes("[[BRIEF_")`)],
 		["wakes", "one prompt gets two nudges", eachTurn(`"${NUDGE} again"`, `prompt.includes("${mark("TICK_1")}")`)],
+		["wakes", "text is added to a worker's brief", padMessages("[[BRIEF_"), "brief isn't what its caller wrote"],
+		["wakes", "text is added to a prompt", padMessages(mark("TICK_1")), "a prompt isn't what was typed"],
+		["wakes", "text is added inside the skill's prompt", padMessages("<skill name="), "a prompt isn't what was typed"],
+		[
+			"wakes",
+			"text is added to a completion notice",
+			padMessages("</task-notification>"),
+			"a completion notice has another shape",
+		],
+		["wakes", "text is added to a nudge", padMessages(NUDGE), "a watchdog nudge has another text"],
 		["isolation", "one worker's tool result is padded", padResults(mark("PAYLOAD_1"))],
+		[
+			"isolation",
+			"each worker is told its sibling's number",
+			`pi.on("before_agent_start", ({ prompt, systemPromptOptions }: any) => {
+				const own = /\\[\\[BRIEF_(\\d)\\]\\]/.exec(prompt)?.[1];
+				if (own) systemPromptOptions.sections.seed = "Your sibling is Worker " + (1 - Number(own));
+			});`,
+			"worker-1 sent different requests than worker-0",
+		],
 		["wakes", "the root is woken again after it settles", wakeOnce("Anything else?")],
 		["wakes", "a completion notice has no report", wakeOnce("<task-notification>Done</task-notification>")],
 		[
@@ -167,10 +377,9 @@ describe("seeded faults", () => {
 			pi.on("context", ({ messages }: any) =>
 				({ messages: messages.filter((message: any) => !JSON.stringify(message).includes("Removed.")) }));`,
 		],
-	])("%s fails when %s", async (rule, _fault, body, tag) => {
+	])("%s fails when %s", async (rule, _fault, body, message) => {
 		const found = violations(await simulate(preset, { seed: extension(body) }));
-		// Workers inherit a seeded section and add their own, so a tag fault has to show in the root.
-		expect(found[rule]).toContainEqual(tag ? `root request 0 has ${tag} x2` : expect.any(String));
+		expect(found[rule]).toContainEqual(message ? expect.stringContaining(message) : expect.any(String));
 	});
 
 	test.concurrent.each([`TICK_${TICKS - 1}`, "REPORT_1"])(
@@ -403,4 +612,35 @@ describe("after a compaction", () => {
 		// Quiet, so the second compaction finishes before Pi stops.
 		expect(violations(await compacted(seed, true)).compaction).toContain("compacted 2 times");
 	});
+});
+
+/** The nudges the root got after the last worker reported. */
+const lateNudges = (run: Run): string[] => {
+	const root = run.requests.filter(({ actor }) => actor === "root").at(-1) as Run["requests"][number];
+	const texts = root.body.messages.filter(({ role }) => role === "user").map(textOf);
+	const reported = texts.map((text) => text.includes("<task-notification>")).lastIndexOf(true);
+	return texts.slice(reported + 1).filter((text) => text.startsWith(NUDGE));
+};
+
+describe("a root blocked past the wake timer", () => {
+	test("gets one nudge from the slow re-check, and nothing is repeated", async () => {
+		const run = await (blocked[0] as Promise<Run>);
+		expect(violations(run)).toEqual({});
+		expect(lateNudges(run)).toHaveLength(1);
+
+		// The same run with Plan mode saying it's on twice, which Pi's events can't be altered to do.
+		const requests = run.requests.map((request) => {
+			const messages = request.body.messages.flatMap((m) => (textOf(m) === modeContractContent("plan") ? [m, m] : [m]));
+			return { ...request, body: { ...request.body, messages } };
+		});
+		expect(violations({ ...run, requests }).wakes).toContainEqual(expect.stringContaining("Plan mode say plan, plan"));
+		// And Plan mode speaking up where nobody entered it.
+		expect(violations({ ...run, blocked: false }).wakes).toContainEqual(expect.stringContaining("Plan mode say plan"));
+	}, 120_000);
+
+	test("wakes fails when the nudge of the slow re-check comes twice", async () => {
+		const run = await (blocked[1] as Promise<Run>);
+		expect(lateNudges(run)).toHaveLength(2);
+		expect(violations(run).wakes).toContainEqual(expect.stringContaining("follows no new prompt or completion"));
+	}, 120_000);
 });
