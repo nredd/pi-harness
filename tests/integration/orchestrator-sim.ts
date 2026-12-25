@@ -115,6 +115,8 @@ interface Decision extends Answer {
 /** Mark planted task content. Brackets survive both JSON and the XML escaping of completion notices. */
 export const mark = (name: string): string => `[[${name}]]`;
 const report = (worker: number): string => `${mark(`REPORT_${worker}`)} synthetic result`;
+/** What the user types after `/orchestrator`. */
+export const SCOPE_ARGS = `${mark("SCOPE")} synthetic fleet`;
 
 /** All text a message shows the model, including tool arguments and results. */
 export function textOf({ content }: Pick<Message, "content">): string {
@@ -452,7 +454,7 @@ export async function simulate(
 			if (quiet) await sleep(QUIET_MS);
 			if (failure) throw failure;
 		};
-		await prompt(`/orchestrator ${mark("SCOPE")} synthetic fleet`, mark("SCOPE"));
+		await prompt(`/orchestrator ${SCOPE_ARGS}`, mark("SCOPE"));
 		// As another session would, so that the block after the compaction differs from the one before.
 		if (compact || auto) scratchpad("- [x] synthetic second item", "- [ ] synthetic later item");
 		for (let n = 0; n < TICKS; n++) {

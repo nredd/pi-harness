@@ -27,6 +27,18 @@ const extension = (body: string) => (agentDir: string) => {
 		`import { readFileSync } from "node:fs";\nexport default (pi: any) => {\n${body}\n};\n`,
 	);
 };
+/** Add text inside each message that holds `marker` and isn't the model's or a tool's. */
+const padMessages = (marker: string) =>
+	`pi.on("context", ({ messages }: any) => ({
+		messages: messages.map((m: any) => {
+			if (!["user", "custom"].includes(m.role) || !JSON.stringify(m.content).includes("${marker}")) return m;
+			const added = " Padded.";
+			return {
+				...m,
+				content: typeof m.content === "string" ? m.content + added : [...m.content, { type: "text", text: added }],
+			};
+		}),
+	}));`;
 const eachTurn = (content: string, when = "true") =>
 	`pi.on("before_agent_start", ({ prompt }: any) =>
 		${when} ? { message: { customType: "seed", content: ${content}, display: false } } : undefined);`;
@@ -187,6 +199,16 @@ describe("seeded faults", () => {
 		["growth", "only the last idle turn is padded", padResults(mark(`NOTE_${TICKS - 1}`))],
 		["wakes", "workers get a hidden message", eachTurn(`"Remember this."`, `prompt.includes("[[BRIEF_")`)],
 		["wakes", "one prompt gets two nudges", eachTurn(`"${NUDGE} again"`, `prompt.includes("${mark("TICK_1")}")`)],
+		["wakes", "text is added to a worker's brief", padMessages("[[BRIEF_"), "brief isn't what its caller wrote"],
+		["wakes", "text is added to a prompt", padMessages(mark("TICK_1")), "a prompt isn't what was typed"],
+		["wakes", "text is added inside the skill's prompt", padMessages("<skill name="), "a prompt isn't what was typed"],
+		[
+			"wakes",
+			"text is added to a completion notice",
+			padMessages("</task-notification>"),
+			"a completion notice has another shape",
+		],
+		["wakes", "text is added to a nudge", padMessages(NUDGE), "a watchdog nudge has another text"],
 		["isolation", "one worker's tool result is padded", padResults(mark("PAYLOAD_1"))],
 		["wakes", "the root is woken again after it settles", wakeOnce("Anything else?")],
 		["wakes", "a completion notice has no report", wakeOnce("<task-notification>Done</task-notification>")],
