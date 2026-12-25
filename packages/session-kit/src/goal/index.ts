@@ -90,13 +90,11 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 
 	// A root session declares the tool like `edit`, goal or not: a changed tool list can send the whole history
 	// uncached again, and without a goal the tool only answers that there is none. Plan mode narrows the tools
-	// and blocks the call itself, so there this leaves them alone. A child never has the tool.
+	// and blocks the call itself, so there this leaves them alone. A child never has the tool: it's registered
+	// hidden there (`registerParentTool`), and only root sessions get this far.
 	const ensureTool = (ctx: ExtensionContext): void => {
 		const active = pi.getActiveTools();
-		const has = active.includes(GOAL_TOOL);
-		if (isChildSession(pi)) {
-			if (has) pi.setActiveTools(active.filter((name) => name !== GOAL_TOOL));
-		} else if (!has && !planModeActive(ctx)) pi.setActiveTools([...active, GOAL_TOOL]);
+		if (!active.includes(GOAL_TOOL) && !planModeActive(ctx)) pi.setActiveTools([...active, GOAL_TOOL]);
 	};
 
 	/** Respect the session's tool allowlist, but warn if `goal_update` cannot be activated. */
