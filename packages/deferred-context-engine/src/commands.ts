@@ -200,7 +200,7 @@ export function createDeferredCommand(
 		// The running session keeps its list: nothing is reloaded here.
 		const { removed, missing } = removePins(names, userConfigPath());
 		// A promotion still waiting for its run to settle must not record the pin again.
-		controller.markRecorded(names);
+		controller.settlePromotions(names);
 		const parts = [
 			removed.length && `unpinned: ${removed.join(", ")} (from the next session; ${PRESET_PINS_RETURN})`,
 			missing.length && `not pinned: ${missing.join(", ")}`,

@@ -1,9 +1,8 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WITHHELD_TOOLS_CHANNEL } from "../src/index.ts";
-import { createHost, type FakeHost } from "./fixtures/fake-host.ts";
+import { asChild, createHost, type FakeHost } from "./fixtures/fake-host.ts";
 
 const hosts: FakeHost[] = [];
 const host = async (...args: Parameters<typeof createHost>): Promise<FakeHost> => {
@@ -295,21 +294,13 @@ describe("auto-persist promotions", () => {
 	});
 
 	it("does not mutate global pins during delegated subagent child activations", async () => {
-		const key = Symbol.for("pi-subagents:child-session-context");
-		const globals = globalThis as typeof globalThis & { [key]?: AsyncLocalStorage<boolean> };
-		const previous = globals[key];
-		const storage = new AsyncLocalStorage<boolean>();
-		globals[key] = storage;
-		try {
-			const child = await storage.run(true, () => promoted(PERSIST));
+		await asChild(async () => {
+			const child = await promoted(PERSIST);
 			await child.emit("agent_settled", {}, { hasUI: false });
 			expect(child.notices).toHaveLength(0);
 			expect(recorded(child)).toEqual([]);
 			expect(child.active).toContain("weather");
-		} finally {
-			if (previous === undefined) delete globals[key];
-			else globals[key] = previous;
-		}
+		});
 	});
 
 	it("reports save failures, preserves the active deny-list, and retries after recovery", async () => {

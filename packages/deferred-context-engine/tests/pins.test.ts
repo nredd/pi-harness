@@ -1,10 +1,9 @@
 /** Recorded pins: made by `persist` without a prompt, held while used, listed and dropped by `/deferred`. */
-import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WITHHELD_TOOLS_CHANNEL } from "../src/index.ts";
-import { createHost, type FakeHost } from "./fixtures/fake-host.ts";
+import { asChild, createHost, type FakeHost } from "./fixtures/fake-host.ts";
 
 const hosts: FakeHost[] = [];
 
@@ -62,21 +61,6 @@ const request = (h: FakeHost) => h.emit("context_with_system", { messages: [] })
 const call = (h: FakeHost, toolName: string) => h.emit("tool_call", { toolName });
 const promote = (h: FakeHost, name = "weather") => h.run("promote_tools", { names: [name] });
 const settle = (h: FakeHost) => h.emit("agent_settled");
-
-/** Run `fn` as a delegated subagent child, whose engine instance is loaded inside the marker. */
-async function asChild<T>(fn: () => Promise<T>): Promise<T> {
-	const key = Symbol.for("pi-subagents:child-session-context");
-	const globals = globalThis as typeof globalThis & { [key]?: AsyncLocalStorage<boolean> };
-	const previous = globals[key];
-	const storage = new AsyncLocalStorage<boolean>();
-	globals[key] = storage;
-	try {
-		return await storage.run(true, fn);
-	} finally {
-		if (previous === undefined) delete globals[key];
-		else globals[key] = previous;
-	}
-}
 
 describe("recorded pins", () => {
 	it("records a promotion without a prompt or a config write, and the next session holds it", async () => {
@@ -191,11 +175,15 @@ describe("recorded pins", () => {
 		expect(h.active).toContain("weather");
 	});
 
-	it("does not hold a name that settlement found in alwaysActive on disk", async () => {
+	it("follows the config for a name that settlement found in alwaysActive on disk", async () => {
 		const h = await session();
 		await promote(h);
 		fs.writeFileSync(h.configFile, JSON.stringify({ ...PERSIST, alwaysActive: ["weather"] }));
 		await settle(h);
+		await h.command("apply");
+		await request(h);
+		expect(h.active).toContain("weather");
+
 		fs.writeFileSync(h.configFile, JSON.stringify({ ...PERSIST, alwaysActive: [] }));
 		await h.command("reload");
 		await request(h);

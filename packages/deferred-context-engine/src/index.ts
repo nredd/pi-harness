@@ -127,7 +127,7 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 		notify(ctx, `deferred pin record: ${errorMessage(error)}`, "warning");
 	}
 
-	function sessionPins(ctx: HostContext | undefined): string[] {
+	function readHeldPins(ctx: HostContext | undefined): string[] {
 		try {
 			return heldPins().map(([name]) => name);
 		} catch (error) {
@@ -163,7 +163,7 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 		promotionKeepAsked.clear();
 		renewed.clear();
 		pinsWarned = false;
-		controller.holdPins(sessionPins(ctx));
+		controller.holdPins(readHeldPins(ctx));
 
 		await Promise.resolve(controller.clearSessionUnblocks());
 
@@ -335,17 +335,19 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 			}
 
 			let persisted: ReturnType<typeof persistAlwaysActive>;
+			let configChanged = true;
 
 			if (confirmCtx) persisted = persistAlwaysActive(candidates);
 			else {
-				const written = recordPins(candidates);
+				const { recorded, ...written } = recordPins(candidates);
 				// Holding them keeps `/deferred reload` and `apply` from deferring what was just recorded.
-				controller.markRecorded(candidates, written.recorded);
+				controller.settlePromotions(candidates, recorded);
+				// A name left out means that the file on disk no longer says what this session loaded.
+				configChanged = recorded.length < candidates.length;
 				persisted = written;
 			}
 
-			// A skipped name means the file on disk no longer says what this session loaded.
-			if (confirmCtx || persisted.skipped.length > 0) {
+			if (configChanged) {
 				config = loadConfig(undefined, { strict: true });
 				await Promise.resolve(
 					controller.setConfig(config, {

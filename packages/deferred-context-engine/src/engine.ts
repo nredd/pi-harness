@@ -545,8 +545,8 @@ export function createDeferredController(
 		return [...unrecorded].filter((name) => promoted.has(name)).sort();
 	}
 
-	/** Settle promotions of `names` without recording them again; `held` joins this session's pins. */
-	function markRecorded(names: string[], held: string[] = []): void {
+	/** Leave promotions of `names` out of later settlements; `held` joins this session's pins. */
+	function settlePromotions(names: string[], held: string[] = []): void {
 		for (const name of names) unrecorded.delete(name);
 		holdPins([...sessionPins, ...held]);
 	}
@@ -637,7 +637,7 @@ export function createDeferredController(
 		promote: (names: unknown[]) => transitions.serialize(() => promote(names)),
 		promotedNames,
 		unrecordedPromotions,
-		markRecorded,
+		settlePromotions,
 		holdPins,
 		sessionUnblock: (names: unknown[], options?: { activate?: boolean }) =>
 			transitions.serialize(() => sessionUnblock(names, options)),
