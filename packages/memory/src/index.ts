@@ -1480,7 +1480,7 @@ export function getMemoryInventory(): {
 // The system prompt must be byte-stable across turns so local prefix caches
 // (llama.cpp, vLLM, MLX) don't invalidate the entire conversation tail on each
 // turn. We snapshot the memory context at deliberate checkpoints
-// (session_start, session_before_compact, long_term writes, day rollover) and
+// (session_start, session_compact, long_term writes, day rollover) and
 // emit the same bytes for every turn in between.
 // ---------------------------------------------------------------------------
 
@@ -2157,27 +2157,28 @@ export default function (pi: ExtensionAPI) {
 			parts.push(`**Recent daily log context:**\n${tail}`);
 		}
 
-		// Intentional cache boundary: compaction drops tool history, so the
-		// snapshot must catch up to disk on every compaction — even when no
-		// handoff is written. Otherwise stale pre-compaction state (e.g. a
-		// completed scratchpad item that no longer appears in the snapshot
-		// source files) would keep being injected.
-		try {
-			if (parts.length === 0) return;
+		if (parts.length === 0) return;
 
-			const handoff = [`<!-- HANDOFF ${ts} [${sid}] -->`, "## Session Handoff", ...parts].join("\n");
+		const handoff = [`<!-- HANDOFF ${ts} [${sid}] -->`, "## Session Handoff", ...parts].join("\n");
 
-			appendJournalOp(MEMORY_DIR, {
-				kind: "write_daily",
-				isoDate: today,
-				entryId: randomUUID(),
-				content: handoff,
-			});
-			const mat = materializeJournals(MEMORY_DIR);
-			await maybeScheduleQmdForChanges(mat.changedFiles);
-		} finally {
-			refreshMemorySnapshot("session_before_compact");
-		}
+		appendJournalOp(MEMORY_DIR, {
+			kind: "write_daily",
+			isoDate: today,
+			entryId: randomUUID(),
+			content: handoff,
+		});
+		const mat = materializeJournals(MEMORY_DIR);
+		await maybeScheduleQmdForChanges(mat.changedFiles);
+	});
+
+	// Intentional cache boundary: compaction drops tool history, so the
+	// snapshot must catch up to disk on every compaction, even when no
+	// handoff is written. Otherwise stale pre-compaction state (e.g. a
+	// completed scratchpad item that no longer appears in the snapshot
+	// source files) would keep being injected. Only once it is done: one that
+	// is cancelled or fails keeps the history, and its cache with it.
+	pi.on("session_compact", () => {
+		refreshMemorySnapshot("session_compact");
 	});
 
 	// --- memory_write tool ---

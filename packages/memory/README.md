@@ -179,7 +179,7 @@ Local prefix-caching runtimes (llama.cpp, vLLM, MLX) invalidate from the first d
 To keep the prefix byte-stable, the extension snapshots the memory context at deliberate checkpoints and emits the same bytes for every turn in between. Snapshots refresh on:
 
 - **`session_start`** — fresh snapshot per session
-- **`session_before_compact`** — handoff is written then snapshot refreshes (one intentional cache boundary at compaction)
+- **`session_compact`** — the snapshot refreshes once a compaction is done, with the handoff written before it (one intentional cache boundary). A compaction that is cancelled or fails changes nothing
 - Long-term writes and day rollovers do **not** re-render the block in `stable` mode: a refresh rewrites the system prompt and voids the prefix cache for the whole conversation, which is the cost the snapshot exists to avoid, paid on the most common in-session event. The written fact is already in tool-call history, and `memory_read` / `memory_search` reach the files directly.
 - **Deletions and restores** intentionally refresh the snapshot. These are rare, authority-changing operations: forgotten content must disappear from the prompt immediately, and pi does not copy deleted content into a persisted correction message merely to preserve the cache.
 - In `stable` and `refresh` modes a request carries at most one copy of the block. Pi records a changed block as an update after the one the session started with, so the extension puts the current block in the leading system message and drops the other copies from the request. The session file keeps them. Each session holds its own block; a deletion, restore or consolidation by another session sharing the loaded extension reaches it on its next run.

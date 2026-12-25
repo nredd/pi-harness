@@ -1,20 +1,22 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { expect, test, vi } from "vitest";
+import { expect, type TestContext, test, vi } from "vitest";
 import memory, { _setBaseDir } from "../../src/index.ts";
 
 /** One request's messages, as the model would get them. */
 type Sent = { messages: { role: string; sections?: Record<string, string | null> }[] };
 
-test("after a compaction Pi sends one current memory block", async ({ onTestFinished }) => {
+/** A session with an open item and one about to be done, and the requests it sends. */
+async function open({ onTestFinished }: TestContext, ...extensions: ExtensionFactory[]) {
 	const { dir, remove } = makeOwnedTempDir("memory-one-block-");
 	_setBaseDir(dir);
 	vi.stubEnv("PI_MEMORY_NO_SEARCH", "1");
 	writeFileSync(join(dir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [ ] DONE_ITEM\n- [ ] OPEN_ITEM\n");
 	const harness = await createHarness({
-		extensionFactories: [memory],
+		extensionFactories: [memory, ...extensions],
 		settings: { compaction: { enabled: true, keepRecentTokens: 1 } },
 	});
 	onTestFinished(() => {
@@ -29,7 +31,26 @@ test("after a compaction Pi sends one current memory block", async ({ onTestFini
 	};
 	harness.setResponses(Array.from({ length: 8 }, () => answer));
 	await harness.session.bindExtensions({});
+	return { dir, harness, sent };
+}
 
+test("a compaction that is cancelled leaves the prompt as it was", async (context) => {
+	const { dir, harness, sent } = await open(context, (pi) => {
+		pi.on("session_before_compact", () => ({ cancel: true }));
+	});
+	await harness.session.prompt("first");
+	await harness.session.prompt("second");
+	const [head] = sent.at(-1)?.messages ?? [];
+	writeFileSync(join(dir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [x] DONE_ITEM\n- [ ] OPEN_ITEM\n");
+	await expect(harness.session.compact()).rejects.toThrow("Compaction cancelled");
+	await harness.session.prompt("third");
+
+	expect(sent).toHaveLength(3);
+	expect(sent.at(-1)?.messages[0]).toEqual(head);
+});
+
+test("after a compaction Pi sends one current memory block", async (context) => {
+	const { dir, harness, sent } = await open(context);
 	await harness.session.prompt("first");
 	await harness.session.prompt("second");
 	writeFileSync(join(dir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [x] DONE_ITEM\n- [ ] OPEN_ITEM\n");

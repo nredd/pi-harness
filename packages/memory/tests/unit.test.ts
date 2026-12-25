@@ -1797,6 +1797,12 @@ describe("lifecycle hooks", () => {
 
 describe("KV cache stability: memory snapshot", () => {
 	let hooks: Record<string, Loose>;
+
+	/** A compaction that Pi finishes. */
+	const compact = async () => {
+		await hooks.session_before_compact({}, createMockCtx());
+		await hooks.session_compact({}, createMockCtx());
+	};
 	let tools: Record<string, Loose>;
 	const prevSnapshotEnv = process.env.PI_MEMORY_SNAPSHOT;
 	const prevNoSearchEnv = process.env.PI_MEMORY_NO_SEARCH;
@@ -1851,7 +1857,7 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(result2.systemPrompt).not.toContain("Brand new daily log");
 	});
 
-	test("session_before_compact refreshes snapshot even when no handoff is written", async () => {
+	test("session_compact refreshes snapshot even when no handoff is written", async () => {
 		// Snapshot captures an open scratchpad item plus some long-term content
 		// so the post-refresh snapshot is still non-empty (and we get a result).
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "Stable long-term content", "utf-8");
@@ -1863,7 +1869,7 @@ describe("KV cache stability: memory snapshot", () => {
 		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n<!-- ts -->\n- [x] stale item\n", "utf-8");
 
 		// Compaction fires with no open scratchpad items and no daily log → empty handoff.
-		await hooks.session_before_compact({}, createMockCtx());
+		await compact();
 
 		// Next turn must reflect the new on-disk state because tool history was compacted away.
 		const result2 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
@@ -1872,7 +1878,7 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(result2.systemPrompt).toContain("Stable long-term content");
 	});
 
-	test("session_before_compact refreshes snapshot so handoff is visible next turn", async () => {
+	test("session_compact refreshes snapshot so handoff is visible next turn", async () => {
 		fs.writeFileSync(
 			path.join(tmpDir, "SCRATCHPAD.md"),
 			"# Scratchpad\n\n<!-- ts -->\n- [ ] follow up later\n",
@@ -1883,7 +1889,7 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(result1.systemPrompt).toContain("follow up later");
 		expect(result1.systemPrompt).not.toContain("Session Handoff");
 
-		await hooks.session_before_compact({}, createMockCtx());
+		await compact();
 
 		const result2 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
 		expect(result2.systemPrompt).toContain("Session Handoff");
@@ -1923,7 +1929,7 @@ describe("KV cache stability: memory snapshot", () => {
 			await tools.memory_forget.execute("id", { match: "DROPPED fact" }, null, null, createMockCtx());
 		} else {
 			fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [x] DROPPED item\n", "utf-8");
-			await hooks.session_before_compact({}, createMockCtx());
+			await compact();
 		}
 		const gone = change === "memory_forget" ? "DROPPED fact" : "DROPPED item";
 
@@ -1995,7 +2001,7 @@ describe("KV cache stability: memory snapshot", () => {
 		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [ ] only item\n", "utf-8");
 		const head = system({ base: "base", memory: await loadedBlock() });
 		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n", "utf-8");
-		await hooks.session_before_compact({}, createMockCtx());
+		await compact();
 		await hooks.before_agent_start({ systemPrompt: "base" }, {});
 
 		expect(await send([head, user, system({ memory: null })])).toEqual([system({ base: "base" }), user]);
