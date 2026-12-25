@@ -2,6 +2,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname } from "node:path";
 import { convertToLlm, stripFrontmatter } from "@earendil-works/pi-coding-agent";
+import { modeContractContent } from "../../packages/plan-mode/src/mode-contract.ts";
 import { RECONCILIATIONS } from "../../packages/session-kit/src/watchdog/state.ts";
 import { type Message, type ModelRequest, sent, WIRES } from "./context-wires.ts";
 import { mark, NUDGE, type Run, SCOPE_ARGS, STANDING, SUMMARIES, TICKS, textOf } from "./orchestrator-sim.ts";
@@ -106,13 +107,14 @@ function finalRequest(run: Run, actor: string): ModelRequest {
 	return compacted ? { ...last, messages: compacted.history } : last;
 }
 
-/** Bytes the root's history gains in each idle turn, up to the next tick or the first completion, ignoring counters. */
+/** Bytes the root's history gains in each idle turn, up to what comes next, ignoring counters. */
 function idleTurns(run: Run): number[] {
 	const { messages } = segments(finalRequest(run, "root"));
 	const history = messages.map((m) => normalize(m, run.root).replace(/(epoch\\*":\s*)\d+/g, "$10"));
-	const edges = [...Array.from({ length: TICKS }, (_, n) => mark(`TICK_${n}`)), COMPLETION].map((edge) =>
-		history.findIndex((m) => m.includes(edge)),
-	);
+	const ticks = Array.from({ length: TICKS }, (_, n) => history.findIndex((m) => m.includes(mark(`TICK_${n}`))));
+	// The last turn ends at the first completion, or where Plan mode says something first.
+	const after = finalRequest(run, "root").messages.findIndex((m) => textOf(m).includes(COMPLETION) || contractOf(m));
+	const edges = [...ticks, after];
 	return edges.slice(1).map((end, n) => history.slice(edges[n], end).reduce((sum, m) => sum + Buffer.byteLength(m), 0));
 }
 
@@ -199,6 +201,9 @@ function altered(run: Run): string[] {
 		}
 	return found;
 }
+/** What Plan mode tells the model when it's entered or left, exactly. */
+const contractOf = (m: Message): string | undefined =>
+	(["plan", "plan-auto", "normal"] as const).find((mode) => textOf(m) === modeContractContent(mode));
 const usersIn = (messages: Message[]): Message[] => messages.filter(({ role }) => role === "user");
 
 /** Every planted marker anywhere in these requests. */
@@ -297,7 +302,7 @@ const wakesOf = (run: Run, actor: string): Message[] =>
  * - `growth`: every idle turn adds the same number of bytes. Not checked with `STANDING`, which one turn reads
  *   first.
  * - `wakes`: a prompt, a completion or a watchdog nudge explains each message put in front of the root,
- *   with at most one nudge after each of the others. A worker gets its brief and nothing else. None of them
+ *   apart from what Plan mode says of itself, with at most one nudge after each prompt and completion. A worker gets its brief and nothing else. None of them
  *   holds more than it should: a prompt is what was typed, after the skill's file for `/orchestrator`, a brief
  *   what the `Agent` call says, and a notice and a nudge have their known text. Every request after an actor's
  *   first brings a new user message or tool result.
@@ -344,8 +349,8 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 			if (compacted?.at === n) seen = usersIn(messages.slice(0, compacted.end)).length;
 			if (received.length <= seen) add("wakes", `${actor} request ${n} has nothing new in it`);
 			seen = received.length;
-			// Pi's adapter marks the last message, which can be a system message.
-			const last = messages.at(-1);
+			// Pi's adapter marks the last message with content, which can be a system message.
+			const last = messages.filter(({ content }) => content.length > 0).at(-1);
 			const markedLast = last?.role === "system" && JSON.stringify(last).includes('"cache_control"');
 			const parts = {
 				// Deferred tools follow the breakpoint, because they aren't part of the cached prompt.
@@ -400,15 +405,17 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 	if (!run.standing && new Set(turns).size > 1) add("growth", `idle turns added ${turns.join(", ")} bytes`);
 	const wakes = wakesOf(run, "root");
 	const unexplained = [
-		...wakes.filter((wake) => !isPrompt(wake) && !isCompletion(wake) && !isNudge(wake)),
+		...wakes.filter((wake) => !isPrompt(wake) && !isCompletion(wake) && !isNudge(wake) && !contractOf(wake)),
 		...actorsOf(run)
 			.slice(1)
 			.flatMap((worker, n) => wakesOf(run, worker).filter((wake) => !textOf(wake).includes(mark(`BRIEF_${n}`)))),
 	];
 	for (const wake of unexplained) add("wakes", `unexplained: ${textOf(wake).slice(0, 200)}`);
 	for (const message of altered(run)) add("wakes", message);
-	for (const [n, wake] of wakes.entries())
-		if (isNudge(wake) && (n === 0 || isNudge(wakes[n - 1] as Message)))
+	// Plan mode's word on itself wakes nobody.
+	const causes = wakes.filter((wake) => !contractOf(wake));
+	for (const [n, wake] of causes.entries())
+		if (isNudge(wake) && (n === 0 || isNudge(causes[n - 1] as Message)))
 			add("wakes", `nudge ${n} follows no new prompt or completion`);
 	const work = (worker: string) =>
 		JSON.stringify(normalized(run, worker)).replace(/(\[\[(?:BRIEF|PAYLOAD|REPORT)_|payload-)\d+/g, "$1N");

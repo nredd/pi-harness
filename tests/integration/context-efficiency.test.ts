@@ -101,7 +101,39 @@ test.concurrent("another sibling leaves the other workers' requests unchanged", 
 	expect(violations(larger, clean)).toEqual({});
 });
 
-describe("seeded faults", () => {
+/** The nudges the root got after the last worker reported. */
+const lateNudges = (run: Run): string[] => {
+	const root = run.requests.filter(({ actor }) => actor === "root").at(-1) as Run["requests"][number];
+	const texts = root.body.messages.filter(({ role }) => role === "user").map(textOf);
+	const reported = texts.map((text) => text.includes("<task-notification>")).lastIndexOf(true);
+	return texts.slice(reported + 1).filter((text) => text.startsWith(NUDGE));
+};
+
+// A wake that finds the root blocked looks again after 30 seconds, long after a quiet run has ended. Both runs wait
+// that out, beside the others.
+describe.concurrent("a root blocked past the wake timer", () => {
+	test("gets one nudge from the slow re-check, and nothing is repeated", async () => {
+		const run = await simulate(preset, { blocked: true });
+		expect(violations(run)).toEqual({});
+		expect(lateNudges(run)).toHaveLength(1);
+	}, 120_000);
+
+	test("wakes fails when the nudge of the slow re-check comes twice", async () => {
+		// The only nudge that reaches a root which has been idle this long.
+		const seed = extension(`let settled = Date.now(), sent = false;
+		pi.on("agent_settled", () => { settled = Date.now(); });
+		pi.on("message_start", ({ message }: any) => {
+			if (sent || message.customType !== "session-kit:orchestrator-watchdog" || Date.now() - settled < 15_000) return;
+			sent = true;
+			pi.sendMessage({ customType: "seed", content: message.content, display: false }, { deliverAs: "followUp" });
+		});`);
+		const run = await simulate(preset, { blocked: true, seed });
+		expect(lateNudges(run)).toHaveLength(2);
+		expect(violations(run).wakes).toContainEqual(expect.stringContaining("follows no new prompt or completion"));
+	}, 120_000);
+});
+
+describe.concurrent("seeded faults", () => {
 	test.concurrent.each<[Rule, string, string, string?]>([
 		[
 			"prefix",

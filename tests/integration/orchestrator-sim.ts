@@ -21,6 +21,8 @@ const KILL_MS = 5_000;
 const KEEP_RECENT = 600;
 /** Outlasts the watchdog's wake timer, but not its slower re-check of a blocked root. */
 const QUIET_MS = WAKE_MS + 2_000;
+/** The watchdog's slower re-check of a blocked root, `BLOCKED_RECHECK_MS`, which it doesn't export. */
+const RECHECK_MS = 30_000;
 /** Idle turns while the workers run, compared with each other for growth. */
 export const TICKS = 3;
 /** How stock Pi's summarization system prompt starts. Pi doesn't export it. */
@@ -72,6 +74,11 @@ export interface SimulationOptions {
 	timezone?: string;
 	/** Leave the root idle while the workers run and again after the last report, to catch timer wakes. */
 	quiet?: boolean;
+	/**
+	 * Block the root: put it in Plan mode while the workers report, leave that only after the watchdog's wake timer
+	 * has found it there, and wait for the slower re-check to nudge it.
+	 */
+	blocked?: boolean;
 	/** Compact the root, as `/compact` does, after its idle turns and while the workers still wait. */
 	compact?: boolean;
 	/** Characters added to the file that each idle turn reads, by turn. A turn without an entry reads a few. */
@@ -220,6 +227,7 @@ export async function simulate(
 		prefix = "context-sim-",
 		timezone = "UTC",
 		quiet = false,
+		blocked = false,
 		compact = false,
 		payload = [],
 		auto,
@@ -450,6 +458,13 @@ export async function simulate(
 			pi.stdin.write(`${JSON.stringify({ type: "prompt", message, streamingBehavior: "followUp" })}\n`);
 			await absorbed(marker);
 		};
+		/** Run a `/plan` command, which starts no turn, and wait for Plan mode to record the change. */
+		const plan = async (command: "start" | "exit") => {
+			const changes = () => run.entries.filter((entry) => entry === "plan-mode-state").length;
+			const before = changes();
+			pi.stdin.write(`${JSON.stringify({ type: "prompt", message: `/plan ${command}` })}\n`);
+			await until(`/plan ${command}`, () => changes() > before);
+		};
 		const idle = async () => {
 			if (quiet) await sleep(QUIET_MS);
 			if (failure) throw failure;
@@ -476,12 +491,23 @@ export async function simulate(
 				);
 		}
 		await idle();
+		if (blocked) await plan("start");
 		// One at a time, so the notices keep their order. The harness batches them into one wake.
 		for (let n = 0; n < workers; n++) {
 			held.get(`worker-${n}`)?.();
 			await until(`worker ${n} to finish`, () => reported.has(`Worker ${n}`));
 		}
 		await absorbed(mark(`REPORT_${workers - 1}`));
+		if (blocked) {
+			await sleep(QUIET_MS);
+			const [sent, before, left] = [run.requests.length, settled, performance.now()];
+			await plan("exit");
+			await until("the watchdog's re-check", () => settled > before && run.requests.length > sent);
+			// A nudge this soon would mean that the wake timer never found the root blocked.
+			if (performance.now() - left < RECHECK_MS - 2 * QUIET_MS)
+				throw new Error("The nudge didn't come from the watchdog's slow re-check");
+			await sleep(QUIET_MS);
+		}
 		await idle();
 		// A copy, because stopping Pi races with any request it still sends.
 		return { ...run, requests: [...run.requests], entries: [...run.entries], compactions: [...run.compactions] };
