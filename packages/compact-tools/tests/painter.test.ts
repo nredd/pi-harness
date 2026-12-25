@@ -31,6 +31,7 @@ import {
 	type TranscriptRows,
 	type TranscriptSession,
 } from "../src/transcript.ts";
+import { reachable } from "./test-helpers.ts";
 
 const WIDTH = 100;
 const cleanups: (() => unknown)[] = [];
@@ -133,6 +134,32 @@ const throwing = (message = "boom") => {
 };
 
 describe("renderers", () => {
+	it("lets go of what a tool drew before, and still hands the tool its last component", async () => {
+		const { definitions, providers, open, start, emit } = await scene();
+		providers.push(provider({ renderers: (_name, base) => base }).answer);
+		const drawn: WeakRef<Component>[] = [];
+		const handed: boolean[] = [];
+		const draw = (context: { lastComponent?: Component | undefined }) => {
+			handed.push(context.lastComponent === drawn.at(-1)?.deref());
+			const component = new Text("kept", 0, 0);
+			Object.assign(component, { context });
+			drawn.push(new WeakRef(component));
+			return component;
+		};
+		definitions.probe = {
+			renderCall: () => new Text("call", 0, 0),
+			renderResult: (_r, _o, _t, context) => draw(context),
+		};
+		const painter = open();
+		start(call("1", "probe"));
+		for (let n = 0; n < 40; n++)
+			emit({ type: "tool_execution_update", toolCallId: "1", toolName: "probe", partialResult: output(`${n}`) });
+		expect(drawn.length).toBeGreaterThanOrEqual(40);
+		expect(await reachable(drawn)).toBeLessThanOrEqual(6);
+		expect(handed).not.toContain(false);
+		expect(plain(painter.render(WIDTH))).toContain("kept");
+	});
+
 	it("keeps the built-in's renderers for a built-in overridden without any", async () => {
 		const { definitions, save, open, cwd } = await scene();
 		save(assistant([call("1", "bash", { command: "echo hi" })]));

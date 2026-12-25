@@ -308,20 +308,28 @@ function markToolFailures(tool: string, renderers: ToolRenderers): ToolRenderers
 		originals.set(standIn, component);
 		return standIn;
 	};
-	const withOriginal = <C extends { lastComponent: Component | undefined }>(context: C): C => ({
-		...context,
-		lastComponent: context.lastComponent && originals.get(context.lastComponent),
-	});
+	// Taken back once the tool has drawn, or a component that keeps its context would keep all before it.
+	const drawWith = <C extends { lastComponent: Component | undefined }>(
+		context: C,
+		draw: (own: C) => Component,
+	): Component => {
+		const own = { ...context, lastComponent: context.lastComponent && originals.get(context.lastComponent) };
+		try {
+			return standInFor(draw(own));
+		} finally {
+			own.lastComponent = undefined;
+		}
+	};
 	return {
 		renderShell: renderers.renderShell,
 		renderCall:
 			renderCall &&
 			((args, theme, context) =>
-				fromTool(tool, "renderCall", () => standInFor(renderCall(args, theme, withOriginal(context))))),
+				fromTool(tool, "renderCall", () => drawWith(context, (own) => renderCall(args, theme, own)))),
 		renderResult:
 			renderResult &&
 			((result, options, theme, context) =>
-				fromTool(tool, "renderResult", () => standInFor(renderResult(result, options, theme, withOriginal(context))))),
+				fromTool(tool, "renderResult", () => drawWith(context, (own) => renderResult(result, options, theme, own)))),
 	} as ToolRenderers;
 }
 
