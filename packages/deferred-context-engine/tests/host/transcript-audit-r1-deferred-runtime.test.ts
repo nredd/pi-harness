@@ -185,14 +185,14 @@ test("deferred-context-engine persist lifetime auto-pins promoted tools and disa
 		await vi.waitFor(
 			async () => {
 				await host.settle();
-				expect(readFileSync(configPath, "utf8")).toContain("synth_deferred");
+				expect(readFileSync(join(root, "deferred-tools.pins.json"), "utf8")).toContain("synth_deferred");
 			},
 			{ timeout: 5_000, interval: 20 },
 		);
-		expect(host.viewport().join("\n")).toContain("pinned alwaysActive: synth_deferred");
+		expect(host.viewport().join("\n")).toContain("pinned: synth_deferred");
 		const file = manager.getSessionFile();
 		if (!file) throw new Error("Missing session file");
-		expect(readFileSync(file, "utf8")).not.toContain("pinned alwaysActive:");
+		expect(readFileSync(file, "utf8")).not.toContain("pinned: synth_deferred");
 	} finally {
 		await host.dispose();
 	}

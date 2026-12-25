@@ -4,6 +4,7 @@
  * It mirrors the host behaviour the engine depends on: `registerTool` activates the tool,
  * `setActiveTools` replaces the active set, and handlers are kept by event name.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -104,4 +105,19 @@ export async function createHost(
 		host.notices.length = 0;
 	}
 	return host;
+}
+
+/** Run `fn` as a delegated subagent child, whose engine instance is loaded inside the marker. */
+export async function asChild<T>(fn: () => Promise<T>): Promise<T> {
+	const key = Symbol.for("pi-subagents:child-session-context");
+	const globals = globalThis as typeof globalThis & { [key]?: AsyncLocalStorage<boolean> };
+	const previous = globals[key];
+	const storage = new AsyncLocalStorage<boolean>();
+	globals[key] = storage;
+	try {
+		return await storage.run(true, fn);
+	} finally {
+		if (previous === undefined) delete globals[key];
+		else globals[key] = previous;
+	}
 }

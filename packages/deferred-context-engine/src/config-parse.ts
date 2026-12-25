@@ -54,7 +54,9 @@ const isBoolean = (value: unknown): value is boolean => value === true || value 
 
 const isPositive = (value: unknown): value is number => Number.isInteger(value) && (value as number) > 0;
 
-const isJsonObject = (value: unknown): value is Dict => value !== null && isObject(value) && !Array.isArray(value);
+/** A JSON object, not `null` or an array. */
+export const isJsonObject = (value: unknown): value is Dict =>
+	value !== null && isObject(value) && !Array.isArray(value);
 
 const has = (object: object, key: string): boolean => Object.hasOwn(object, key);
 

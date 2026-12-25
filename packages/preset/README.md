@@ -258,7 +258,8 @@ under Node and Bun. Run `make -C packages/preset check` from the root for the pa
   All baseline `alwaysActive` tools also enter `neverDefer` alongside the extra entries listed there
   (including `update_steps`, `manage_task`, `schedule`, `exit_plan_mode`, and `request_plan_review`).
   `deferredTools.promotionLifetime` defaults to `"persist"` so requested tool promotions are
-  automatically pinned into `alwaysActive` without a confirmation prompt (`"session"` keeps the
+  kept for later sessions without a confirmation prompt, while the tool stays in use
+  ([recorded pins](../deferred-context-engine/README.md#recorded-pins); `"session"` keeps the
   confirmation prompt under the preset; `"run"` clears promotions after each run in standalone
   installs and is rejected by the preset's `memory` doctor check).
   `compactTools` supplies the default `pi-compact-tools.json` settings (`language: "en"`,

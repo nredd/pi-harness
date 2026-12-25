@@ -99,6 +99,10 @@ export function createDeferredController(
 	const deferred = new Set<string>();
 	const manuallyDeferred = new Set<string>();
 	const promoted = new Set<string>();
+	/** Recorded pins: read at `session_start`, never re-read, plus what this session records. */
+	const sessionPins = new Set<string>();
+	/** Unpinned in this session: left out of settlements until the next `session_start`, a reload of the config keeps it. */
+	const unpinned = new Set<string>();
 	/** Human break-glass: names exempt from isBlocked until reload clears the set. */
 	const sessionUnblocked = new Set<string>();
 	const schemaCompactor = createSchemaCompactor(() => allTools(), SPINE_NAMES);
@@ -124,13 +128,13 @@ export function createDeferredController(
 
 	/** Tools forced into the active set on synchronize (pin). */
 	function pinNames() {
-		if (!pinCache) pinCache = new Set([...SPINE_NAMES, ...(config.alwaysActive || [])]);
+		if (!pinCache) pinCache = new Set([...SPINE_NAMES, ...(config.alwaysActive || []), ...sessionPins]);
 		return pinCache;
 	}
 
 	/** Tools that cannot be demoted and are never auto-deferred (demote-guard). */
 	function demoteGuardNames() {
-		if (!guardCache) guardCache = new Set([...SPINE_NAMES, ...(config.neverDefer || [])]);
+		if (!guardCache) guardCache = new Set([...SPINE_NAMES, ...(config.neverDefer || []), ...sessionPins]);
 		return guardCache;
 	}
 
@@ -279,7 +283,9 @@ export function createDeferredController(
 	}
 
 	function synchronize({ resetPromotions = false }: SyncOptions = {}) {
-		if (resetPromotions) promoted.clear();
+		if (resetPromotions) {
+			promoted.clear();
+		}
 		deferred.clear();
 
 		const tools = allTools();
@@ -485,7 +491,10 @@ export function createDeferredController(
 		if (!config.enabled) return [];
 		const held = withheld();
 
-		return [...pinNames()].filter((name) => held.has(name)).sort();
+		const listed = new Set(config.alwaysActive);
+
+		// The caution asks to remove the entry, so a recorded pin, which the user didn't write, stays out.
+		return [...pinNames()].filter((name) => held.has(name) && (listed.has(name) || !sessionPins.has(name))).sort();
 	}
 
 	function status() {
@@ -521,6 +530,27 @@ export function createDeferredController(
 	/** Names currently promoted (sorted); the keep-pinned prompt consumes this. */
 	function promotedNames() {
 		return [...promoted].sort();
+	}
+
+	/** Promotions a settlement has to record (sorted): no pin holds the tool yet, and nobody unpinned it. */
+	function unrecordedPromotions() {
+		return promotedNames().filter((name) => !sessionPins.has(name) && !unpinned.has(name));
+	}
+
+	/** Leave `names` out of this session's settlements. */
+	function markUnpinned(names: string[]): void {
+		for (const name of names) unpinned.add(name);
+	}
+
+	/** Hold recorded pins for the rest of the session, `reset` starts a new one. */
+	function holdPins(names: string[], { reset = false } = {}): void {
+		if (reset) {
+			sessionPins.clear();
+			unpinned.clear();
+		}
+		for (const name of names) sessionPins.add(name);
+		pinCache = null;
+		guardCache = null;
 	}
 
 	/** Config+prefix blocked names among registered tools (ignores session unblock). */
@@ -608,6 +638,9 @@ export function createDeferredController(
 		isNameDeferred: deferredByPolicy,
 		promote: (names: unknown[]) => transitions.serialize(() => promote(names)),
 		promotedNames,
+		unrecordedPromotions,
+		markUnpinned,
+		holdPins,
 		sessionUnblock: (names: unknown[], options?: { activate?: boolean }) =>
 			transitions.serialize(() => sessionUnblock(names, options)),
 		setConfig: (next: Config, options?: SyncOptions) => transitions.serialize(() => setConfig(next, options)),

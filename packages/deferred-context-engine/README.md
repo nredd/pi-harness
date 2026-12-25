@@ -38,10 +38,10 @@ Status, blocked, audit and config reports use the transient inspector when avail
 - After `agent_settled`, run-scoped promotions clear (default). With
   `promotionLifetime: "session"`, promotions survive across settles and
   interactive sessions offer once per tool to pin into `alwaysActive`. With
-  `promotionLifetime: "persist"`, promoted tools are automatically persisted
-  into `alwaysActive` (mirroring `neverDefer` when maintained) without a
-  confirmation prompt; `neverDefer`-only guards, blocked tools, and delegated
-  subagent child sessions are not persisted into `alwaysActive`. OMP has no
+  `promotionLifetime: "persist"`, promoted tools are recorded for later sessions
+  without a confirmation prompt, see [Recorded pins](#recorded-pins);
+  `neverDefer`-only guards, blocked tools, and delegated subagent child sessions
+  record no promotion. OMP has no
   `agent_settled`; a final `agent_end` (`willContinue` present and not `true`)
   is the same boundary. A continuing OMP run (`willContinue: true`) keeps
   promotions.
@@ -73,8 +73,31 @@ DCE makes all visible skills active. Hidden skills are never marked active.
 ## Commands
 
 ```text
-/deferred status | audit | apply | reload | config | blocked | unblock <tool>… [--persist]
+/deferred status | audit | apply | reload | config | pins | unpin <tool>… | blocked | unblock <tool>… [--persist]
 ```
+
+## Recorded pins
+
+`promotionLifetime: "persist"` records promotions in `deferred-tools.pins.json` next to the config, not
+in `alwaysActive`: per tool, the day (UTC) it was last called, or recorded.
+
+- A session holds the recorded pins used in the last 30 days. They are read at `session_start` (new,
+  resumed, forked or reloaded) and stay as read until the next one, so a running session's tool list
+  does not follow the record.
+- A call sets the day to today, also one in a subagent child that loads this package.
+- A held pin also guards its tool from `demote_tools`.
+- An older entry stays in the file and is not held. `search_tools` or `promote_tools` brings the tool
+  back, and settling the run renews the entry under `persist`.
+- `promotionLifetime` only decides what gets recorded. Recorded pins are held under `run` and
+  `session` too, and calls renew them.
+- `alwaysActive` never lapses and follows the config. Entries that earlier versions of `persist` wrote
+  there stay until you drop them.
+
+`/deferred pins` lists the `alwaysActive` entries and the recorded pins still held. `/deferred unpin
+<tool>…` drops names from the record and from `alwaysActive` (with their `neverDefer` entry), from
+the next session on. The running session doesn't record them again. `/deferred reload` applies the
+change to `alwaysActive` right away. A pin that a preset ships comes back with its next `configure`,
+as does one from `piHarness.deferredTools` in the global settings.
 
 ---
 
@@ -158,7 +181,8 @@ current policy intact rather than clearing its blocks.
 Pin/unblock saves hold an exclusive `<canonical-config>.lock` across reading and
 atomic replacement. Concurrent DCE saves fail promptly with `busy` rather than
 acknowledging changes another session can overwrite; retry after the writer finishes.
-Locks contain PID/time metadata and are never stolen automatically. After a crash,
+Locks contain PID/time metadata and are never stolen automatically. One that is older than a minute
+fails with `stale`, and a session that can't renew its pins because of it says so once. After a crash,
 confirm no writer is using a leftover lock before removing it manually. Config targets
 ending in `.lock` (case-insensitive), including symlink aliases, are reserved and cannot
 be edited. Locks coordinate this version's DCE saves, not external editors or older
@@ -189,7 +213,7 @@ are covered in `tests/config.test.ts`.
 | `activeSkills` | `[]` | Always keep named visible skills in the prompt index |
 | `activeSkillDirs` | `[]` | Keep visible skills whose `realpath` resides inside these directories (`~` expanded) in the prompt index; symlinked package skills pointing outside stay governed by `activeSkills` |
 | `deduplicateContext` | `true` | Identical context blocks once |
-| `promotionLifetime` | `run` | `session` keeps across settles and prompts to pin; `persist` auto-pins to `alwaysActive` without prompting |
+| `promotionLifetime` | `run` | `session` keeps across settles and prompts to pin in `alwaysActive`; `persist` [records a pin](#recorded-pins) without prompting |
 | `maxSearchResults` | `3` | Cap per search |
 | `deferredPrefixes` | `["mcp_"]` | Prefix defer |
 | `blockedTools` / `blockedPrefixes` | `[]` | Hard deny (opt-in) |
