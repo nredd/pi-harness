@@ -105,6 +105,7 @@ describe("recorded pins", () => {
 		["dated in the future", "2027-01-01", true],
 		["with no readable day", "yesterday", false],
 		["with a number for a day", 3, false],
+		["with a list for a day", [TODAY], false],
 	])("holds a pin %s: %s -> %s", async (_label, day, held) => {
 		const h = await session({ pins: { pins: { weather: day } } });
 		expect(h.active.includes("weather")).toBe(held);
@@ -188,6 +189,17 @@ describe("recorded pins", () => {
 		await h.command(command);
 		await request(h);
 		expect(h.active).toContain("weather");
+	});
+
+	it("does not hold a name that settlement found in alwaysActive on disk", async () => {
+		const h = await session();
+		await promote(h);
+		fs.writeFileSync(h.configFile, JSON.stringify({ ...PERSIST, alwaysActive: ["weather"] }));
+		await settle(h);
+		fs.writeFileSync(h.configFile, JSON.stringify({ ...PERSIST, alwaysActive: [] }));
+		await h.command("reload");
+		await request(h);
+		expect(h.active).not.toContain("weather");
 	});
 
 	it.each(["session", "run"])("records nothing under %s", async (promotionLifetime) => {

@@ -172,7 +172,9 @@ function readPins(file: string): Map<string, string> {
 	}
 
 	return new Map(
-		Object.entries(raw.pins).filter((entry): entry is [string, string] => /^\d{4}-\d{2}-\d{2}$/.test(String(entry[1]))),
+		Object.entries(raw.pins).filter(
+			(entry): entry is [string, string] => typeof entry[1] === "string" && /^\d{4}-\d{2}-\d{2}$/.test(entry[1]),
+		),
 	);
 }
 
@@ -213,15 +215,20 @@ export function renewPin(name: string, configPath: string = userConfigPath()): v
 }
 
 /** Record promoted names as used today, under the live policy. `alwaysActive` stays untouched. */
-export function recordPins(names: unknown[], configPath: string = userConfigPath()): PersistAlwaysActiveResult {
+export function recordPins(
+	names: unknown[],
+	configPath: string = userConfigPath(),
+): PersistAlwaysActiveResult & { recorded: string[] } {
 	const clean = uniqueNames(names);
 
-	if (clean.length === 0) return { added: [], alreadyPinned: [], skipped: [] };
+	if (clean.length === 0) return { added: [], alreadyPinned: [], skipped: [], recorded: [] };
 
 	return updatePins(configPath, (pins, config) => {
 		const live = mergeConfig(packageDefaults(), readUserConfig(config).user);
 
-		if (!live.enabled || live.promotionLifetime !== "persist") return { added: [], alreadyPinned: [], skipped: clean };
+		if (!live.enabled || live.promotionLifetime !== "persist") {
+			return { added: [], alreadyPinned: [], skipped: clean, recorded: [] };
+		}
 
 		const { added, alreadyPinned, skipped } = classifyAlwaysActive(clean, live);
 		const oldest = oldestHeldDay();
@@ -230,6 +237,8 @@ export function recordPins(names: unknown[], configPath: string = userConfigPath
 			added: added.filter((name) => !held(name)),
 			alreadyPinned: [...alreadyPinned, ...added.filter(held)],
 			skipped,
+			// What the record now holds; a name found in `alwaysActive` follows the config instead.
+			recorded: added,
 		};
 
 		for (const name of added) pins.set(name, utcDay());

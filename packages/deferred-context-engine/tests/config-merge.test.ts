@@ -160,10 +160,11 @@ describe("config store", () => {
 			added: ["auto"],
 			alreadyPinned: ["keep"],
 			skipped: ["weather"],
+			recorded: ["auto"],
 		});
-		expect(recordPins([], file)).toEqual({ added: [], alreadyPinned: [], skipped: [] });
+		expect(recordPins([], file)).toEqual({ added: [], alreadyPinned: [], skipped: [], recorded: [] });
 		fs.writeFileSync(file, JSON.stringify({ promotionLifetime: "session", alwaysActive: [] }));
-		expect(recordPins(["later"])).toEqual({ added: [], alreadyPinned: [], skipped: ["later"] });
+		expect(recordPins(["later"])).toEqual({ added: [], alreadyPinned: [], skipped: ["later"], recorded: [] });
 		expect(heldPins().map(([name]) => name)).toEqual(["auto"]);
 
 		fs.writeFileSync(file, JSON.stringify({ enabled: false, promotionLifetime: "persist", alwaysActive: [] }));
