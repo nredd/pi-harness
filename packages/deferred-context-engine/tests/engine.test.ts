@@ -805,54 +805,6 @@ test("hasDeferred tracks live registration, exposure, activation and block chang
 	assert.equal(controller.hasDeferred(), false);
 });
 
-test("a pin its own extension withholds is not forced active and the tool list stays put", () => {
-	const pi = mockPi([
-		{ name: "owned_tool", description: "Activated by its own extension" },
-		{ name: "plain_pin", description: "An ordinary pin" },
-	]);
-	const policy = {
-		enabled: true,
-		deferByDefault: true,
-		alwaysActive: ["owned_tool", "plain_pin"],
-		neverDefer: [],
-		deferredNames: [],
-		deferredPrefixes: [],
-	};
-	const held = new Set(["owned_tool"]);
-	const without = (name) => pi.setActiveTools(pi.getActiveTools().filter((active) => active !== name));
-	// The owner starts with its tool inactive, as a `defaultActive: false` registration does.
-	without("owned_tool");
-	without("plain_pin");
-	const controller = createDeferredController(pi, policy, () => held);
-
-	const first = controller.synchronize({ resetPromotions: true });
-	assert.deepEqual(first.active, ["search_tools", "plain_pin"], "an ordinary inactive pin is still forced");
-	assert.deepEqual(controller.withheldPins(), ["owned_tool"]);
-	for (const name of ["search_tools", "not_pinned"]) held.add(name);
-	assert.deepEqual(controller.withheldPins(), ["owned_tool", "search_tools"], "sorted, pins only");
-	for (const name of ["search_tools", "not_pinned"]) held.delete(name);
-	assert.ok(!first.deferred.includes("owned_tool"), "a withheld pin is not deferred either");
-	const writes = pi.calls.length;
-	for (let turn = 0; turn < 3; turn++) assert.deepEqual(controller.synchronize().active, first.active);
-	assert.equal(pi.calls.length, writes, "consecutive turns write nothing");
-
-	// The owner offers its tool and stops withholding: the engine keeps it.
-	held.clear();
-	pi.setActiveTools([...pi.getActiveTools(), "owned_tool"]);
-	assert.deepEqual(controller.synchronize().active, ["search_tools", "plain_pin", "owned_tool"]);
-
-	// The owner withholds again but has not removed the tool yet: the engine does not remove it.
-	held.add("owned_tool");
-	assert.deepEqual(controller.synchronize().active, ["search_tools", "plain_pin", "owned_tool"]);
-	without("owned_tool");
-	assert.deepEqual(controller.synchronize().active, ["search_tools", "plain_pin"]);
-
-	// A pin nobody withholds is forced back after it is dropped, and so is this one once released.
-	without("plain_pin");
-	held.clear();
-	assert.deepEqual(controller.synchronize().active, ["search_tools", "owned_tool", "plain_pin"]);
-});
-
 test("ignores a configured name no extension registers, such as the removed SubagentWorkflow", async () => {
 	const pi = mockPi();
 	const gone = "SubagentWorkflow";

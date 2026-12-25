@@ -5,6 +5,7 @@ import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { modeContractContent } from "../../packages/plan-mode/src/mode-contract.ts";
 import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
+import { BACKGROUND_WAKE_HEADER } from "../../packages/subagents/src/background-wake.ts";
 import { type Rule, surface, transcript, violations } from "./context-rules.ts";
 import { decide, mark, NUDGE, type Run, renderPreset, SUMMARIES, simulate, TICKS, textOf } from "./orchestrator-sim.ts";
 
@@ -140,28 +141,32 @@ test.concurrent("a goal resends nothing on a model without native tool changes",
 	expect(JSON.stringify(run.requests)).not.toMatch(/"tool_(addition|removal)"/);
 });
 
-// Taken out in the first turn, the tool is added by the next one, when the goal extension puts it back. The shipped
-// deferred-tools policy brings back a pinned tool a seed takes out and defers any it registers, so the seed also
+// To add the tool mid-session, a seed takes it out in the first turn and puts it back later. The shipped
+// deferred-tools policy brings back a pinned tool a seed takes out and defers any it registers, so the run also
 // drops the pin on `goal_update`.
 test.concurrent.each([
-	["added", mark("SCOPE")],
-	["removed", mark("TICK_1")],
-])("prefix fails when a tool is %s in the middle of a session without native tool changes", async (_change, turn) => {
-	// From `agent_start`, because the goal extension's own `before_agent_start` handler runs after a seeded one.
-	const takeOut = extension(`let now = false;
-		pi.on("before_agent_start", ({ prompt }: any) => { now = prompt.includes("${turn}"); });
+	["added", mark("SCOPE"), mark("TICK_1")],
+	["removed", mark("TICK_1"), "[[NEVER]]"],
+])(
+	"prefix fails when a tool is %s in the middle of a session without native tool changes",
+	async (_change, out, back) => {
+		const change = extension(`let turn = "";
+		pi.on("before_agent_start", ({ prompt }: any) => { turn = prompt; });
 		pi.on("agent_start", () => {
-			if (now) pi.setActiveTools(pi.getActiveTools().filter((name: string) => name !== "goal_update"));
+			const others = pi.getActiveTools().filter((name: string) => name !== "goal_update");
+			if (turn.includes("${out}")) pi.setActiveTools(others);
+			if (turn.includes("${back}")) pi.setActiveTools([...others, "goal_update"]);
 		});`);
-	const run = await goalFleet((agentDir) => {
-		const path = join(agentDir, "deferred-tools.json");
-		const config = JSON.parse(readFileSync(path, "utf8"));
-		config.alwaysActive = config.alwaysActive.filter((name: string) => name !== "goal_update");
-		writeFileSync(path, JSON.stringify(config));
-		takeOut(agentDir);
-	});
-	expect(violations(run).prefix).toContainEqual(expect.stringContaining("changed segment"));
-});
+		const run = await goalFleet((agentDir) => {
+			const path = join(agentDir, "deferred-tools.json");
+			const config = JSON.parse(readFileSync(path, "utf8"));
+			config.alwaysActive = config.alwaysActive.filter((name: string) => name !== "goal_update");
+			writeFileSync(path, JSON.stringify(config));
+			change(agentDir);
+		});
+		expect(violations(run).prefix).toContainEqual(expect.stringContaining("changed segment"));
+	},
+);
 
 test.concurrent("equivalent runs send identical requests", async () => {
 	const repeat = await simulate(preset, { prefix: "a-considerably-longer-context-sim-", timezone: "Asia/Tokyo" });
@@ -215,14 +220,14 @@ describe.concurrent("nested agents", () => {
 			"wakes",
 			"worker-0's notice has another shape",
 			"text is added to the report a worker gets",
-			extension(padMessages("[Background agent notification]")),
+			extension(padMessages(BACKGROUND_WAKE_HEADER)),
 		],
 		[
 			"once",
 			"has [[DONE_0]] x2",
 			"a worker gets its agent's report twice",
 			extension(`pi.on("context", ({ messages }: any) => {
-				const notice = messages.find((m: any) => m.role === "user" && JSON.stringify(m).includes("[Background agent"));
+				const notice = messages.find((m: any) => m.role === "user" && JSON.stringify(m).includes("${BACKGROUND_WAKE_HEADER}"));
 				return notice ? { messages: [...messages, notice] } : undefined;
 			});`),
 		],
@@ -351,6 +356,15 @@ describe.concurrent("seeded faults", () => {
 		],
 		["wakes", "text is added to a nudge", padMessages(NUDGE), "a watchdog nudge has another text"],
 		["isolation", "one worker's tool result is padded", padResults(mark("PAYLOAD_1"))],
+		[
+			"isolation",
+			"each worker is told its sibling's number",
+			`pi.on("before_agent_start", ({ prompt, systemPromptOptions }: any) => {
+				const own = /\\[\\[BRIEF_(\\d)\\]\\]/.exec(prompt)?.[1];
+				if (own) systemPromptOptions.sections.seed = "Your sibling is Worker " + (1 - Number(own));
+			});`,
+			"worker-1 sent different requests than worker-0",
+		],
 		["wakes", "the root is woken again after it settles", wakeOnce("Anything else?")],
 		["wakes", "a completion notice has no report", wakeOnce("<task-notification>Done</task-notification>")],
 		[

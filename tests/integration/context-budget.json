@@ -2,7 +2,7 @@
 	"root": {
 		"toolCount": 42,
 		"tools": 42757,
-		"system": 11723,
+		"system": 11648,
 		"firstMessage": 11744,
 		"history": 21642,
 		"requests": 17
@@ -10,7 +10,7 @@
 	"worker": {
 		"toolCount": 34,
 		"tools": 28151,
-		"system": 13777,
+		"system": 13702,
 		"firstMessage": 95,
 		"history": 939,
 		"requests": 2

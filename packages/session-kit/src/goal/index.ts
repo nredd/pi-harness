@@ -88,15 +88,6 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		if (skippedForAgents) armWake();
 	});
 
-	// A root session declares the tool like `edit`, goal or not: a changed tool list can send the whole history
-	// uncached again, and without a goal the tool only answers that there is none. Plan mode narrows the tools
-	// and blocks the call itself, so there this leaves them alone. A child never has the tool: it's registered
-	// hidden there (`registerParentTool`), and only root sessions get this far.
-	const ensureTool = (ctx: ExtensionContext): void => {
-		const active = pi.getActiveTools();
-		if (!active.includes(GOAL_TOOL) && !planModeActive(ctx)) pi.setActiveTools([...active, GOAL_TOOL]);
-	};
-
 	/** Respect the session's tool allowlist, but warn if `goal_update` cannot be activated. */
 	const warnMissingTool = (ctx: ExtensionContext): void => {
 		if (pi.getActiveTools().includes(GOAL_TOOL)) return;
@@ -112,7 +103,6 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 	const syncUi = (ctx: ExtensionContext): void => {
 		shared.goalActive = goal?.status === "active";
 		ctx.ui.setStatus(STATUS_KEY, goal ? chipText(goal, tracker.runningCount()) : undefined);
-		ensureTool(ctx);
 	};
 
 	const commit = (ctx: ExtensionContext, next: Goal | undefined): void => {
@@ -258,19 +248,20 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		if (skippedForAgents) armWake();
 	});
 
+	// Pi activates it on registration, goal or not, and it stays like `edit`: a changed tool list can send the
+	// whole history uncached again. Without a goal it answers that there is none, and Plan mode blocks the call.
+	// `registerParentTool` hides it from children.
 	registerParentTool(pi, {
 		name: GOAL_TOOL,
 		label: "Goal Update",
 		description:
 			'Only for a goal set with /goal: end it. status "complete" needs evidence: the check that proves the objective is met (command + result). status "blocked" needs the reason you cannot proceed.',
-		promptSnippet: "Finish or block the active /goal (complete needs evidence)",
 		parameters: Type.Object({
 			status: Type.Union([Type.Literal("complete"), Type.Literal("blocked")], {
 				description: "complete: objective met. blocked: cannot proceed.",
 			}),
 			evidence: Type.String({ description: "complete: what proves it. blocked: why you are stuck." }),
 		}),
-		defaultActive: false,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			const result = applyUpdate(goal, params.status, params.evidence);
 			if (!result.ok) throw new Error(result.error);
