@@ -155,6 +155,12 @@ A child using a virtual route must load the extension that registers it.
 The doctor never invokes providers or credential resolvers. `--schema` and `--overlay`
 override the installed settings schema and optional private manifest.
 
+`hidden-models` warns, and never fails, when a `models` entry in `models.json` replaces a model in
+a catalog Pi saved in `models-store.json`. The entry loses what it leaves out, e.g. it gets a 128,000
+token window and no price. Delete it, or change single fields with `modelOverrides`. If nothing else is left in its
+provider, delete that too, Pi warns about an empty one at every start. Providers without a saved
+catalog, and a `models.json` with comments, aren't compared.
+
 ## Development
 
 Use the same commands on macOS arm64, Linux x64 and Linux arm64, including arm64 WSL2. Use the Node and Bun versions from `engines` and npm from `packageManager` in [package.json](package.json). Use the uv version from `[tool.uv]` in [pyproject.toml](pyproject.toml). uv selects Python and installs the pinned test, lint and type tools. The local uv lock is generated and ignored.

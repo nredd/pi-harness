@@ -1,4 +1,5 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { readFileSync } from "node:fs";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import {
 	createHarness,
@@ -10,6 +11,7 @@ import {
 } from "@nredd/pi-test-lib/harness";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, describe, expect, it } from "vitest";
+import { collectOrchestrationSpine } from "../../src/compaction/spine.ts";
 import { createSessionKit } from "../../src/index.ts";
 import { PLAN_STATE_ENTRY } from "../../src/shared.ts";
 import { configFor, spoken } from "../fixtures/session.ts";
@@ -28,6 +30,8 @@ describe("watchdog runtime", () => {
 	let h: Harness | undefined;
 	let events: ExtensionAPI["events"];
 	let extensionApi: ExtensionAPI;
+	/** The runtime the kit registered on, which holds its live state. */
+	let kitApi: ExtensionAPI;
 	let notify: Notify;
 	let clock: FakeClock;
 
@@ -47,16 +51,17 @@ describe("watchdog runtime", () => {
 		const root = makeTestTempDir("watchdog-runtime-", (fn) => {
 			cleanup = fn;
 		});
+		const kit = (agentDir: string) =>
+			createSessionKit({ config: configFor("watchdog"), agentDir, ...(useRealClock ? {} : { clock }) });
 		const loader = await loadOrchestrator(root, {
 			template,
 			skill,
 			factories: (agentDir) => [
 				...(extra ? [extra] : []),
-				createSessionKit({
-					config: configFor("watchdog"),
-					agentDir,
-					...(useRealClock ? {} : { clock }),
-				}),
+				(pi) => {
+					kitApi = pi;
+					return kit(agentDir)(pi);
+				},
 				(pi) => {
 					extensionApi = pi;
 					events = pi.events;
@@ -109,6 +114,11 @@ describe("watchdog runtime", () => {
 		await directSkill.session.prompt("/skill:orchestrator direct queue");
 		await directSkill.session.prompt("/orchestrator-watchdog");
 		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog: active, epoch 0", "info");
+		// A compaction after it names the file Pi loaded the skill from.
+		const { watchdog } = collectOrchestrationSpine(kitApi, {
+			sessionManager: directSkill.session.sessionManager,
+		} as unknown as ExtensionContext);
+		expect(readFileSync(watchdog?.skillPath ?? "", "utf8")).toContain("Skill fleet loop.");
 	});
 
 	it("does not arm when /skill:orchestrator fails to expand", async () => {

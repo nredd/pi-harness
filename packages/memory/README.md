@@ -151,7 +151,7 @@ If the first search doesn't find what you need, try rephrasing or switching mode
 
 ### Append-only op journal and deterministic materializer
 
-Every mutation (`memory_write`, `memory_forget`, `memory_restore`, `scratchpad`, `memory_consolidate`, session handoffs, and exit summaries) appends an immutable JSONL operation to `journal/<writerId>.jsonl`. On `session_start` and before reads/writes, the materializer:
+Every mutation (`memory_write`, `memory_forget`, `memory_restore`, `scratchpad`, `memory_consolidate`, and exit summaries) appends an immutable JSONL operation to `journal/<writerId>.jsonl`. On `session_start` and before reads/writes, the materializer:
 
 1. **First-run baseline import**: if existing `MEMORY.md`, `SCRATCHPAD.md`, or `daily/*.md` files exist with no `journal/*.jsonl` yet, imports all existing entries losslessly into the local journal.
 2. **Manual `$EDITOR` drift capture**: compares on-disk markdown SHA-256 digests against `.materialized.json`; if edited outside pi, diffs against the last materialized blocks and appends synthetic local ops.
@@ -165,7 +165,7 @@ Any external sync mechanism can drop peer `<writerId>.jsonl` files into `journal
 
 Before every agent turn, the following are injected into the system prompt (in priority order):
 
-1. **Open scratchpad items** (up to 2K chars)
+1. **Open scratchpad items** (up to 2K chars or 120 lines, the oldest are left out first)
 2. **Today's daily log** (up to 3K chars, tail)
 3. **MEMORY.md** (up to 4K chars, middle-truncated)
 4. **Yesterday's daily log** (up to 3K chars, tail — lowest priority, trimmed first)
@@ -179,7 +179,7 @@ Local prefix-caching runtimes (llama.cpp, vLLM, MLX) invalidate from the first d
 To keep the prefix byte-stable, the extension snapshots the memory context at deliberate checkpoints and emits the same bytes for every turn in between. Snapshots refresh on:
 
 - **`session_start`** — fresh snapshot per session. When a session is resumed, reloaded or forked, a block that changed since goes after the history
-- **Compaction** — the snapshot refreshes once a compaction is done, with the handoff written before it (one intentional cache boundary). One that is cancelled or fails leaves the prompt as it was
+- **Compaction** — the snapshot refreshes once a compaction is done (one intentional cache boundary), with a journal sync before it, which also schedules a background `qmd update`. This block is what carries open scratchpad items and the end of today's log through it, within the caps under [Context injection](#context-injection). One that is cancelled or fails leaves the prompt as it was
 - Long-term writes and day rollovers do **not** re-render the block in `stable` mode. That would send a second copy of it for a fact that is already in tool-call history, and `memory_read` / `memory_search` reach the files directly.
 - **Deletions and restores** intentionally refresh the snapshot. These are rare, authority-changing operations: forgotten content must disappear from the prompt immediately, and pi does not copy deleted content into a persisted correction message merely to preserve the cache.
 - A compaction, deletion, restore or consolidation puts the new block in the place of the old one, at the head of the prompt. The provider then can't reuse its cache for the history, which a compaction rewrites anyway. Every other change goes after the history, as Pi sends it, so the cache stays valid and the model gets both copies until the next compaction. Two rare cases replace the old block too: the block is back to the last one Pi recorded, for which Pi sends no update, and a session whose last compaction has no block recorded, e.g. from an older version of this package. This needs Pi 0.87 (`context_with_system`), 0.86 always sends both.
@@ -217,22 +217,6 @@ Use `#tags` and `[[wiki-links]]` in memory content to improve searchability:
 ```
 
 These are content conventions, not enforced metadata. qmd's full-text indexing makes them searchable for free.
-
-### Session handoff
-
-When the context window compacts, the extension automatically captures a handoff entry in today's daily log:
-
-```markdown
-<!-- HANDOFF 2026-02-15 14:30:00 [a1b2c3d4] -->
-## Session Handoff
-**Open scratchpad items:**
-- [ ] Fix auth bug
-- [ ] Review PR #42
-**Recent daily log context:**
-...last 15 lines of today's log...
-```
-
-This ensures in-progress context survives compaction and is visible in the next turn (via today's daily log injection).
 
 ### Other behavior
 

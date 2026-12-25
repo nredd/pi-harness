@@ -1,6 +1,7 @@
 import type { ExtensionCommandContext, SessionEntry, Theme } from "@earendil-works/pi-coding-agent";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { describe, expect, it, vi } from "vitest";
+import { enrichCompactionResult } from "../../src/compaction/spine.ts";
 import { STEPS_QUERY_EVENT } from "../../src/contracts.ts";
 import { draftHandoffBrief, ensureProvenance, HANDOFF_MESSAGE_TYPE } from "../../src/ergonomics/handoff.ts";
 import { register as registerErgonomics } from "../../src/ergonomics/index.ts";
@@ -175,6 +176,24 @@ function makeHandoffHost(
 }
 
 describe("/handoff", () => {
+	it("keeps a compaction's orchestrator line out of the brief, whose session has no assignment", async () => {
+		const host = makeHandoffHost({ hasModel: false });
+		const { summary } = enrichCompactionResult(
+			{ summary: "Summary body", firstKeptEntryId: "u1", tokensBefore: 1000 },
+			{
+				version: 1,
+				sessionId: "src-sess-42",
+				watchdog: { assignment: "a-1", status: "active", epoch: 0, skillPath: "/synthetic/SKILL.md" },
+			},
+		);
+		host.ctx.sessionManager.getBranch = () => [
+			{ type: "compaction", id: "c1", parentId: null, timestamp: "2026-01-01T00:00:00.000Z", summary } as SessionEntry,
+		];
+		const { brief } = await draftHandoffBrief(host.pi, host.ctx, "");
+		expect(brief).toContain("compacted into the following summary");
+		expect(brief).not.toContain("You are the orchestrator");
+	});
+
 	it("drafts synthesized brief, lets user edit via Ctrl+G, confirms, and seeds fresh session with provenance", async () => {
 		const host = makeHandoffHost({
 			overlayKeys: ["\x07", "\r"], // Ctrl+G -> edit -> Enter -> confirm
@@ -371,7 +390,7 @@ describe("/handoff", () => {
 		expect(fallbackHost.rec.usages).toEqual([{ kind: "handoff", provider: "test", model: "m1", usage }]);
 
 		const drafted = await draftHandoffBrief(
-			{ events: fallbackHost.pi.events, getSessionName: () => "S" },
+			{ events: fallbackHost.pi.events, getCommands: () => [], getSessionName: () => "S" },
 			fallbackHost.ctx,
 			"",
 		);

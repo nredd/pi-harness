@@ -535,6 +535,34 @@ describe("buildMemoryContext", () => {
 		expect(ctx).not.toContain("Done item");
 	});
 
+	test("leaves out whole open items, the oldest first, when they don't fit", () => {
+		ensureDirs();
+		const block = (items: string[]) => {
+			fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), `# Scratchpad\n\n${items.join("\n")}\n`, "utf-8");
+			return buildMemoryContext();
+		};
+		const long = Array.from({ length: 40 }, (_, n) => `<!-- note ${n} -->\n- [ ] Item ${n} ${"x".repeat(80)}`);
+		const cut = block(long);
+		const shown = cut.match(/^- \[ \] Item \d+ x{80}$/gm) as string[];
+		expect(shown.length).toBeGreaterThan(10);
+		expect(cut).toContain(`# Scratchpad\n\n<!-- note ${40 - shown.length} -->\n${shown[0]}\n`);
+		expect(shown.at(-1)).toContain("Item 39 ");
+		expect(cut).toContain(`\n\n[older open items left out: ${40 - shown.length}]`);
+		// Short items reach the line limit first.
+		const many = block(Array.from({ length: 200 }, (_, n) => `- [ ] ${n}`));
+		expect(many).toContain("\n- [ ] 199\n");
+		expect(many).not.toContain("- [ ] 0\n");
+		// One item alone keeps its beginning, and all that fit keep quiet.
+		const single = block(["- [ ] Old", `- [ ] Never ${"y".repeat(3_000)}`]);
+		expect(single).toMatch(/\n- \[ \] Never y+\n\n\[truncated: .*\]\n\n\[older open items left out: 1\]/);
+		// A list that fits exactly keeps all of its items.
+		const head = "# Scratchpad\n\n- [ ] Old\n- [ ] ";
+		const exact = (length: number) => block(["- [ ] Old", `- [ ] ${"z".repeat(length - head.length)}`]);
+		expect(exact(2_000)).toContain("- [ ] Old\n");
+		expect(exact(2_000)).not.toContain("left out");
+		expect(exact(2_001)).toContain("[older open items left out: 1]");
+	});
+
 	test("excludes scratchpad section when all items are done", () => {
 		ensureDirs();
 		const content = "# Scratchpad\n\n- [x] Done item\n";
@@ -1780,23 +1808,6 @@ describe("lifecycle hooks", () => {
 			expect(getExitSummaryReasoningEffort()).toBe("low");
 		});
 	});
-
-	// -- session_before_compact --
-
-	test("session_before_compact appends handoff when scratchpad has open items", async () => {
-		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [ ] Follow up", "utf-8");
-		const ctx = createMockCtx();
-		await hooks.session_before_compact({}, ctx);
-		const content = fs.readFileSync(dailyPath(todayStr()), "utf-8");
-		expect(content).toContain("Session Handoff");
-		expect(content).toContain("Follow up");
-	});
-
-	test("session_before_compact does not notify when no memory", async () => {
-		const ctx = createMockCtx();
-		await hooks.session_before_compact({}, ctx);
-		expect(ctx.ui.notify).not.toHaveBeenCalled();
-	});
 });
 
 // ==========================================================================
@@ -1867,44 +1878,26 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(result2.systemPrompt).not.toContain("Brand new daily log");
 	});
 
-	test("a compaction refreshes the snapshot even when no handoff is written", async () => {
-		// Snapshot captures an open scratchpad item plus some long-term content
-		// so the post-refresh snapshot is still non-empty (and we get a result).
+	test("a compaction carries an open item once, and not at all after it is finished", async () => {
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "Stable long-term content", "utf-8");
 		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n<!-- ts -->\n- [ ] stale item\n", "utf-8");
 		const result1 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
 		expect(result1.systemPrompt).toContain("stale item");
 
+		await compact();
+		const result2 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
+		expect(result2.systemPrompt.split("stale item")).toHaveLength(2);
+
 		// User completes the item via scratchpad tool (does not mark dirty by design).
 		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n<!-- ts -->\n- [x] stale item\n", "utf-8");
-
-		// Compaction fires with no open scratchpad items and no daily log → empty handoff.
 		await compact();
 
 		// Next turn must reflect the new on-disk state because tool history was compacted away.
-		const result2 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
-		expect(result2).toBeDefined();
-		expect(result2.systemPrompt).not.toContain("stale item");
-		expect(result2.systemPrompt).toContain("Stable long-term content");
-	});
-
-	test("a compaction refreshes the snapshot so handoff is visible next turn", async () => {
-		fs.writeFileSync(
-			path.join(tmpDir, "SCRATCHPAD.md"),
-			"# Scratchpad\n\n<!-- ts -->\n- [ ] follow up later\n",
-			"utf-8",
-		);
-
-		const result1 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
-		expect(result1.systemPrompt).toContain("follow up later");
-		expect(result1.systemPrompt).not.toContain("Session Handoff");
-
-		await compact();
-
-		const result2 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
-		expect(result2.systemPrompt).toContain("Session Handoff");
-		// And it must now differ from the pre-compaction snapshot — that's the intentional cache boundary.
-		expect(result2.systemPrompt).not.toBe(result1.systemPrompt);
+		const result3 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
+		expect(result3.systemPrompt).not.toContain("stale item");
+		expect(result3.systemPrompt).toContain("Stable long-term content");
+		// The intentional cache boundary.
+		expect(result3.systemPrompt).not.toBe(result2.systemPrompt);
 	});
 
 	const system = (sections: Record<string, string | null>, extra: Loose = {}) => ({

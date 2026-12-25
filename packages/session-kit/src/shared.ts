@@ -10,6 +10,11 @@ import type { Goal } from "./goal/state.ts";
 import type { MonitorManager } from "./monitor/manager.ts";
 import type { WatchdogState } from "./watchdog/state.ts";
 
+/** The loaded `orchestrator` skill's command, whose `sourceInfo.path` is its file. */
+export function orchestratorSkill(pi: Pick<ExtensionAPI, "getCommands">) {
+	return pi.getCommands().find((command) => command.name === "skill:orchestrator" && command.source === "skill");
+}
+
 /** `customType` of the session entry pi-plan-mode persists on every state change. */
 export const PLAN_STATE_ENTRY = "plan-mode-state";
 

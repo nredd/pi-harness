@@ -17,7 +17,7 @@ import {
 	PrecompactManager,
 	type ResolvedCompactionSettings,
 } from "./precompact.ts";
-import { collectOrchestrationSpine, enrichCompactionResult } from "./spine.ts";
+import { collectOrchestrationSpine, enrichCompactionResult, withoutRereadLine } from "./spine.ts";
 
 /** Injectable options for the compaction extension module. */
 export interface CompactionModuleOptions {
@@ -31,13 +31,21 @@ export interface CompactionModuleOptions {
 export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}): void {
 	const settings = options.settings ?? DEFAULT_COMPACTION_SETTINGS;
 	const compactionConfig = options.compaction ?? DEFAULT_COMPACTION_CONFIG;
-	const runCompact: CompactRunner =
+	const run: CompactRunner =
 		options.runCompact ??
 		((preparation, ctx, signal, customInstructions) =>
 			defaultCompactRunner(preparation, ctx, signal, customInstructions, undefined, {
 				compactionModel: compactionConfig.model,
 				events: pi.events,
 			}));
+	// A summarizer is asked to preserve the previous summary, so it must not see a line that may no longer hold.
+	const runCompact: CompactRunner = ({ previousSummary, ...preparation }, ctx, signal, customInstructions) =>
+		run(
+			{ ...preparation, previousSummary: previousSummary && withoutRereadLine(previousSummary) },
+			ctx,
+			signal,
+			customInstructions,
+		);
 	const precompact = new PrecompactManager(runCompact, {
 		compactionModel: compactionConfig.model,
 		events: pi.events,
