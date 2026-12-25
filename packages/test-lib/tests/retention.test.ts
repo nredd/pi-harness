@@ -1,7 +1,5 @@
-import { afterEach, expect, it, vi } from "vitest";
-import { reachable, recordDraws } from "../src/retention.ts";
-
-afterEach(() => vi.unstubAllGlobals());
+import { expect, it, vi } from "vitest";
+import { collector, reachable, recordDraws } from "../src/retention.ts";
 
 it("counts each object that is still held once", async () => {
 	const held = { name: "held" };
@@ -14,12 +12,12 @@ it("counts each object that is still held once", async () => {
 	expect(held.name).toBe("held");
 });
 
-// On Bun the test above goes this way, and the global can't be replaced.
-it.skipIf("Bun" in globalThis)("collects with Bun's own call where there is one", async () => {
+it("collects with Bun's own call where there is one, else with Node's", () => {
 	const gc = vi.fn();
-	vi.stubGlobal("Bun", { gc });
-	await reachable([]);
+	collector({ Bun: { gc } })();
 	expect(gc).toHaveBeenCalledWith(true);
+	// Bun has no other one.
+	expect(typeof collector({})).toBe("Bun" in globalThis ? "undefined" : "function");
 });
 
 it("records what a renderer draws and whether it got its last component", () => {

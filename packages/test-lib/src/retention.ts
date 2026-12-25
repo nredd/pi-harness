@@ -2,14 +2,20 @@
 import v8 from "node:v8";
 import vm from "node:vm";
 
+/** Where `Bun` is, if it's there. */
+export interface GcHost {
+	Bun?: { gc(sync: boolean): void };
+}
+
+/** Force a full collection with Bun's call, or with Node's own `gc`, which a new context has after this flag. */
+export function collector({ Bun: bun }: GcHost): () => void {
+	v8.setFlagsFromString("--expose-gc");
+	return bun ? () => bun.gc(true) : (vm.runInNewContext("globalThis.gc") as () => void);
+}
+
 /** How many distinct targets of `refs` are still reachable after a full collection, on Node and on Bun. */
 export async function reachable(refs: readonly WeakRef<object>[]): Promise<number> {
-	const bun = (globalThis as { Bun?: { gc(sync: boolean): void } }).Bun;
-	let gc = () => bun?.gc(true);
-	if (!bun) {
-		v8.setFlagsFromString("--expose-gc");
-		gc = vm.runInNewContext("gc") as () => void;
-	}
+	const gc = collector(globalThis as GcHost);
 	// A `WeakRef` keeps its target for the job that made or read it.
 	for (let pass = 0; pass < 3; pass++) {
 		await new Promise((resolve) => setImmediate(resolve));
