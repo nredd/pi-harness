@@ -103,7 +103,6 @@ interface WatermarkedSession {
 	readonly sessionManager?: {
 		getEntries?(): readonly unknown[];
 		getSessionFile?(): string | undefined;
-		appendUsage?(...args: never[]): unknown;
 	};
 }
 
@@ -668,10 +667,7 @@ function linkCount(file: string): number {
 	}
 }
 
-const sessionWatermarks = new WeakMap<
-	object,
-	TranscriptWatermark & { readonly entries: number; readonly running?: boolean }
->();
+const sessionWatermarks = new WeakMap<object, TranscriptWatermark & { readonly entries: number }>();
 
 /** Snapshot `file`'s canonical identity (`dev:ino`) and byte size, or `"missing"` / `-1` before first flush. */
 export function transcriptWatermark(file: string): TranscriptWatermark {
@@ -690,16 +686,6 @@ export function recordSessionWatermark(session: WatermarkedSession, canonicalFil
 	const entries = session.sessionManager?.getEntries?.().length ?? 0;
 	sessionWatermarks.set(session, { ...watermark, entries });
 	return watermark;
-}
-
-/**
- * Mark a settled session as running again: its run holds the writer claim until the
- * next `recordSessionWatermark`, so its own appends need no other check. The
- * watermark stays for a later resume to verify against.
- */
-export function suspendSessionWatermark(session: WatermarkedSession): void {
-	const watermark = sessionWatermarks.get(session);
-	if (watermark) sessionWatermarks.set(session, { ...watermark, running: true });
 }
 
 /** Whether `file` holds exactly `bytes` from offset `start` to its end (`size`). */
@@ -827,43 +813,21 @@ export function claimCreated<T extends { getSessionFile?(): string | undefined }
 }
 
 /**
- * Run `act` under the writer claim, after verifying that no one else changed the
- * transcript since `session` last settled. A session that has not settled, or runs
- * again, holds the claim itself, and one without a file has none to take.
- */
-function whileOwned<T>(session: WatermarkedSession, act: () => T): T {
-	const watermark = sessionWatermarks.get(session);
-	const file = watermark && !watermark.running ? session.sessionManager?.getSessionFile?.() : undefined;
-	if (!file) return act();
-	const claim = claimTranscript(file);
-	try {
-		verifySessionWatermark(session, claim.file);
-		return act();
-	} finally {
-		claim.release();
-	}
-}
-
-/**
  * Whether an idle session may still append to its own transcript: no other writer
  * holds its claim and none has changed it since it last settled (#2011).
  */
 export function ownsTranscript(session: WatermarkedSession): boolean {
+	const file = session.sessionManager?.getSessionFile?.();
+	if (!file) return true;
 	try {
-		return whileOwned(session, () => true);
+		const claim = claimTranscript(file);
+		try {
+			verifySessionWatermark(session, claim.file);
+		} finally {
+			claim.release();
+		}
+		return true;
 	} catch {
 		return false;
 	}
-}
-
-/**
- * Make each usage entry an idle session appends (a cache refresh) take the writer
- * claim for the write (#2011). A refresh is decided a whole request before it is
- * appended. Throwing drops the entry: Pi treats a refresh as best-effort.
- */
-export function claimIdleUsage(session: WatermarkedSession): void {
-	const manager = session.sessionManager;
-	const append = manager?.appendUsage?.bind(manager);
-	if (!manager || !append) return;
-	manager.appendUsage = (...args) => whileOwned(session, () => append(...args));
 }

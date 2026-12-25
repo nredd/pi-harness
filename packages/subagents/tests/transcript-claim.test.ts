@@ -22,7 +22,6 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
 	claimHost,
-	claimIdleUsage,
 	claimTranscript,
 	heldClaimRefusal,
 	isCanonicalUnsignedDecimal,
@@ -34,7 +33,6 @@ import {
 	procReuseIdentityOf,
 	procStartTimeOf,
 	recordSessionWatermark,
-	suspendSessionWatermark,
 	TAKEOVER_SUFFIX,
 	type TranscriptClaim,
 	transcriptWatermark,
@@ -656,61 +654,6 @@ describe("a settled session's own appends (#2011)", () => {
 		expect(existsSync(claimPath)).toBe(false);
 		// Nothing on disk to own.
 		expect(ownsTranscript({})).toBe(true);
-	});
-
-	it("appends an idle usage entry under the claim or not at all", () => {
-		const { file, claimPath } = transcript();
-		const entries: object[] = [];
-		let path: string | undefined = file;
-		const claimed: boolean[] = [];
-		const session = {
-			sessionManager: {
-				getEntries: () => [...entries],
-				getSessionFile: () => path,
-				appendUsage: (kind: string) => {
-					claimed.push(existsSync(claimPath));
-					const entry = { type: "usage", kind };
-					entries.push(entry);
-					appendFileSync(file, `${JSON.stringify(entry)}\n`);
-					return entry;
-				},
-			},
-		};
-		claimIdleUsage(session);
-		const append = () => session.sessionManager.appendUsage("cache_warm");
-
-		// Before the first settle, and while a resume runs, the run holds the claim itself.
-		writeHolder(claimPath, process.pid);
-		append();
-		unlinkSync(claimPath);
-		recordSessionWatermark(session, file);
-		suspendSessionWatermark(session);
-		writeHolder(claimPath, process.pid);
-		append();
-		expect(ownsTranscript(session)).toBe(true);
-		unlinkSync(claimPath);
-		recordSessionWatermark(session, file);
-		claimed.length = 0;
-
-		expect(append()).toEqual({ type: "usage", kind: "cache_warm" });
-		expect(claimed).toEqual([true]);
-		expect(existsSync(claimPath)).toBe(false);
-		// A session without a file has no claim to take.
-		path = undefined;
-		append();
-		path = file;
-		expect(claimed).toEqual([true, false]);
-
-		writeHolder(claimPath, process.ppid);
-		expect(append).toThrow("writer claim held");
-		unlinkSync(claimPath);
-		appendFileSync(file, "foreign\n");
-		expect(append).toThrow(changed);
-		expect(claimed).toHaveLength(2);
-		expect(existsSync(claimPath)).toBe(false);
-		// Nothing to guard without a usage writer.
-		expect(() => claimIdleUsage({})).not.toThrow();
-		expect(() => suspendSessionWatermark({})).not.toThrow();
 	});
 });
 

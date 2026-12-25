@@ -1,10 +1,10 @@
 /** A finished child stays resumable after Pi refreshes its prompt cache (#2011). */
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { nextEvent, toolCall } from "@nredd/pi-test-lib/faux";
 import { fauxAssistantMessage, getMessageText, type Harness } from "@nredd/pi-test-lib/harness";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { agentStack, ask, closeAgentStack, jsonFile } from "../../../preset/tests/host/agents-support.ts";
 import { WRITER_CLAIM_SUFFIX } from "../../src/transcript-claim.ts";
 import { isolateStackHome } from "./support.ts";
@@ -58,9 +58,9 @@ const refreshes = (file: string) => readFileSync(file, "utf8").split('"kind":"ca
 async function finishChild(stack: Harness): Promise<{ id: string; file: string }> {
 	await ask(stack, "general-purpose", [fauxAssistantMessage("CHILD ANSWER")]);
 	const end = stack.eventsOfType("tool_execution_end").at(-1);
-	const id = /Agent ID: (\S+)/.exec(getMessageText(end?.result))?.[1];
-	const result = end?.result as { details?: { agentId?: string } } | undefined;
-	return { id: (id ?? result?.details?.agentId) as string, file: childTranscript() };
+	const id: unknown = end?.result.details.agentId;
+	assert(typeof id === "string", "the Agent result names no agent ID");
+	return { id, file: childTranscript() };
 }
 
 /** Let Pi's own refresh timer come due `count` times. */
@@ -126,13 +126,11 @@ it("sends no refresh for a finished child when cache warming is not configured",
 	expect(await steer(h, id)).toContain("SECOND ANSWER");
 });
 
-const holder = () => JSON.stringify({ pid: process.ppid, host: hostname() });
-
 it("sends no refresh while another process holds the finished child's transcript", async () => {
 	h = await warmingStack({ cacheWarming: "idle" });
 	const { id, file } = await finishChild(h);
 	const claim = `${file}${WRITER_CLAIM_SUFFIX}`;
-	writeFileSync(claim, holder());
+	writeFileSync(claim, JSON.stringify({ pid: process.ppid, host: hostname() }));
 	expect(await refresh(h, 2)).toBe(0);
 	unlinkSync(claim);
 	expect(await steer(h, id)).toContain("SECOND ANSWER");
@@ -151,37 +149,4 @@ it("still refreshes a child whose run is under way", async () => {
 		fauxAssistantMessage("warm"),
 	]);
 	expect(during).toBe(1);
-});
-
-it.each([
-	["another process takes the claim", (file: string) => writeFileSync(`${file}${WRITER_CLAIM_SUFFIX}`, holder())],
-	["another process writes", (file: string) => appendFileSync(file, "foreign\n")],
-])("appends no refresh when %s while the request is out", async (_case, interfere) => {
-	h = await warmingStack({ cacheWarming: "idle" });
-	const { file } = await finishChild(h);
-	const before = h.faux.state.callCount;
-	h.setResponses([
-		() => {
-			interfere(file);
-			return fauxAssistantMessage("warm");
-		},
-	]);
-	await vi.advanceTimersByTimeAsync(REFRESH_MS);
-	expect(h.faux.state.callCount - before).toBe(1);
-	expect(refreshes(file)).toBe(0);
-});
-
-it("records usage a child extension reports before its first run settles", async () => {
-	h = await warmingStack({});
-	const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2 };
-	const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
-	const record = { kind: "from-session-start", provider: "faux", model: "faux-1", usage: { ...usage, cost } };
-	const dir = join(home.root, "agent", "extensions");
-	mkdirSync(dir, { recursive: true });
-	writeFileSync(
-		join(dir, "usage.ts"),
-		`export default (pi) => { pi.on("session_start", () => pi.appendUsage(${JSON.stringify(record)})); };\n`,
-	);
-	const { file } = await finishChild(h);
-	expect(readFileSync(file, "utf8")).toContain('"kind":"from-session-start"');
 });
