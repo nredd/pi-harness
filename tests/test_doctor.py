@@ -21,6 +21,12 @@ REAL_KEYBINDINGS_SCHEMA = (
 )
 AGENT = Path("node_modules/@earendil-works/pi-coding-agent")
 MEMORY = ["memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"]
+LISTED = {"id": "canary-model", "contextWindow": 128000, "maxTokens": 16384, "canaryKey": "canary"}
+ENTRY = {"id": "canary-model"}
+ADVICE = (
+    "delete each such entry, and its provider if nothing else is left there,"
+    " or change single fields with `modelOverrides`"
+)
 KEYBINDINGS_SCHEMA = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
@@ -140,6 +146,7 @@ def test_installed_checkout_is_read_only(
         "wsl-computer-use": "skip",
         "compact-tools": "skip",
         "session-kit": "skip",
+        "hidden-models": "skip",
     }
     assert snapshot() == before
     monkeypatch.setenv("PI_CODING_AGENT_DIR", home.as_uri())
@@ -983,3 +990,72 @@ def test_session_kit_doctor_rejects_invalid_configs(home: Path, payload: dict, r
 def test_session_kit_doctor_rejects_malformed_or_non_object_json(home: Path, raw: str) -> None:
     (home / "pi-session-kit.json").write_text(raw)
     assert checks(home)["session-kit"] == "fail"
+
+
+def hidden(home: Path, entries: object, *listed: object) -> doctor.Check:
+    """Return the `hidden-models` row for a synthetic catalog, checking that no run echoes it."""
+    write(home / "models-store.json", {"canary-provider": {"models": list(listed) or [LISTED]}})
+    write(home / "models.json", {"providers": {"canary-provider": {"models": entries}}})
+    return hidden_row(home)
+
+
+def hidden_row(home: Path) -> doctor.Check:
+    """Run the doctor on what `home` holds."""
+    rows = doctor.run_doctor(home, strict=True)
+    assert "canary" not in repr(rows)
+    return next(row for row in rows if row.name == "hidden-models")
+
+
+@pytest.mark.parametrize(
+    ("listed", "entry", "verdict"),
+    [
+        ({}, {}, "no compared field differs"),
+        ({}, {"baseUrl": "https://canary.invalid"}, "no compared field differs"),
+        ({"contextWindow": 256000}, {}, "fields that differ: contextWindow"),
+        ({"reasoning": True, "cost": {"input": 1}}, {}, "fields that differ: cost, reasoning"),
+        ({}, {"samplingParams": {"temperature": 0}}, "fields that differ: samplingParams"),
+    ],
+)
+def test_hidden_model_warns_with_the_fields_that_differ(
+    home: Path, listed: dict, entry: dict, verdict: str
+) -> None:
+    row = hidden(home, [ENTRY | entry], LISTED | listed)
+    assert (row.status, row.verified) == ("warn", 1)
+    assert row.reason == f"models.json entries replacing a model Pi already has: 1; {verdict}; {ADVICE}"
+
+
+def test_hidden_models_counts_entries_and_joins_their_fields(home: Path) -> None:
+    second = LISTED | {"id": "canary-second", "maxTokens": 9}
+    entries = [ENTRY | {"contextWindow": 5}, {"id": "canary-second"}, {"id": "canary-own"}]
+    row = hidden(home, entries, LISTED, second)
+    assert "has: 2; fields that differ: contextWindow, maxTokens;" in row.reason
+
+
+def test_hidden_models_allows_what_it_cannot_match(home: Path) -> None:
+    assert hidden_row(home).status == "skip"
+    assert hidden(home, [{"id": "canary-own"}]).status == "pass"
+    assert hidden(home, [ENTRY], LISTED | {"type": "image"}).status == "pass"
+    write(home / "models.json", {"providers": {"canary-other": {"models": [ENTRY]}}})
+    assert hidden_row(home).status == "skip"
+    write(home / "models.json", {"providers": {"canary-provider": {"modelOverrides": {"canary-model": {}}}}})
+    assert hidden_row(home).status == "skip"
+    (home / "models-store.json").unlink()
+    assert hidden_row(home).status == "skip"
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("models.json", '{"canary":'),
+        ("models.json", '{"providers": ["canary"]}'),
+        ("models.json", '{"providers": {"canary-provider": {"models": ["canary"]}}}'),
+        ("models-store.json", '{"canary-provider": "canary"}'),
+        ("models-store.json", " " * (1024 * 1024 + 1)),
+    ],
+)
+def test_hidden_models_says_when_nothing_was_compared(home: Path, name: str, content: str) -> None:
+    hidden(home, [ENTRY])
+    (home / name).write_text(content)
+    row = hidden_row(home)
+    assert (row.status, row.verified) == ("warn", 0)
+    assert row.reason == "nothing compared: models.json or models-store.json is unreadable or malformed"

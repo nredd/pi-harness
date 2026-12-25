@@ -59,6 +59,19 @@ RETIRED = ("npm:@nredd/pi-", "npm:@vanillagreen/pi-tool-renderer", "git:github.c
 MODEL = re.compile(r"[^/\s]+/\S+")
 ID = re.compile(r"[a-z0-9][a-z0-9._-]*")
 LIMIT = 1024 * 1024
+# What a `models.json` entry gets for a field it leaves out.
+MODEL_DEFAULTS = {
+    "contextWindow": 128000,
+    "maxTokens": 16384,
+    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+    "reasoning": False,
+    "input": ["text"],
+    "thinkingLevelMap": None,
+    "inputLimits": None,
+    "promptCache": None,
+    "samplingParams": None,
+    "samplingParamsByThinkingLevel": None,
+}
 
 
 @dataclass(frozen=True)
@@ -538,6 +551,49 @@ def session_kit(agent_dir: Path) -> int:
     return 1
 
 
+def hidden_models(agent: Path) -> tuple[int, str]:
+    """Look for `models.json` entries that replace a model in a catalog Pi saved.
+
+    Parameters:
+        agent (Path): Global Pi agent directory.
+
+    Returns:
+        tuple[int, str]: Count of compared entries and a warning. Never fails, since replacing a
+            model can be deliberate.
+    """
+    paths = (agent / "models.json", agent / "models-store.json")
+    compared = hidden = 0
+    fields: set[str] = set()
+    try:
+        if not all(path.exists() for path in paths):
+            return 0, ""
+        cfg, store = map(document, paths)
+        for name, provider in cfg["providers"].items():
+            if name not in store:
+                continue
+            saved = {m.get("id"): m for m in store[name]["models"] if m.get("type", "chat") == "chat"}
+            for entry in provider.get("models", []):
+                compared += 1
+                if listed := saved.get(entry["id"]):
+                    hidden += 1
+                    fields |= {
+                        field
+                        for field, default in MODEL_DEFAULTS.items()
+                        if entry.get(field, default) != listed.get(field, default)
+                    }
+    except (Finding, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return 0, "nothing compared: models.json or models-store.json is unreadable or malformed"
+    if not hidden:
+        return compared, ""
+    names = ", ".join(field for field in MODEL_DEFAULTS if field in fields)
+    verdict = f"fields that differ: {names}" if names else "no compared field differs"
+    return compared, (
+        f"models.json entries replacing a model Pi already has: {hidden}; {verdict};"
+        " delete each such entry, and its provider if nothing else is left there,"
+        " or change single fields with `modelOverrides`"
+    )
+
+
 def run_doctor(
     agent: Path,
     *,
@@ -606,6 +662,7 @@ def run_doctor(
     check("wsl-computer-use", lambda: wsl_computer_use(agent, enabled))
     check("compact-tools", lambda: compact_tools(agent, enabled))
     check("session-kit", lambda: session_kit(agent))
+    check("hidden-models", lambda: hidden_models(agent))
     return rows
 
 
