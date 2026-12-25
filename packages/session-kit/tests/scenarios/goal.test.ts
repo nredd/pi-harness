@@ -14,33 +14,6 @@ describe("goals through a real session", () => {
 	}
 	afterEach(() => fixture?.cleanup());
 
-	it("keeps one tool list and answers that there is no goal on a model without native tool changes", async () => {
-		fixture = new ScenarioFixture();
-		const harness = await fixture.start(configFor("goal"), { plainTools: true });
-		const offered: string[][] = [];
-		const answer =
-			(message: ReturnType<typeof fauxAssistantMessage>): FauxResponseFactory =>
-			(context) => {
-				offered.push(getCurrentTools(context.messages).map((tool) => tool.name));
-				return message;
-			};
-		harness.setResponses([
-			complete(),
-			answer(fauxAssistantMessage("no goal then")),
-			answer(complete()),
-			answer(fauxAssistantMessage("done")),
-		]);
-		await harness.session.prompt("go");
-		await harness.session.prompt("/goal ship it");
-		await harness.session.prompt("go on");
-		expect(outcomes(harness, "goal_update").map(({ isError }) => isError)).toEqual([true, false]);
-		expect(outcomes(harness, "goal_update")[0]?.text).toContain("no active goal");
-		expect(offered).toHaveLength(3);
-		expect(offered[0]).toContain("goal_update");
-		expect(offered[1]).toEqual(offered[0]);
-		expect(offered[2]).toEqual(offered[0]);
-	});
-
 	it("goal nudges until evidenced completion", async () => {
 		const harness = await start();
 		harness.setResponses([
@@ -125,7 +98,7 @@ describe("goals through a real session", () => {
 		expect(turnTokens({ role: "toolResult", usage: { input: 30_000, output: 100 } })).toBe(0);
 	});
 
-	it("goal lifetime changes only goal_update exposure", async () => {
+	it("a goal lifetime leaves the tool list as it is", async () => {
 		const harness = await start();
 		const offered: string[][] = [];
 		const listTools: FauxResponseFactory = (context) => {
@@ -143,9 +116,8 @@ describe("goals through a real session", () => {
 		await harness.session.prompt("after");
 		expect(offered).toHaveLength(4);
 		const [before, during, afterComplete, after] = offered;
-		expect(before).not.toContain("goal_update");
-		expect(during).toContain("goal_update");
-		expect(during?.filter((name) => name !== "goal_update")).toEqual(before);
+		expect(before).toContain("goal_update");
+		expect(during).toEqual(before);
 		expect(afterComplete).toEqual(before);
 		expect(after).toEqual(before);
 	});
@@ -199,7 +171,7 @@ describe("goals through a real session", () => {
 		expect(harness.eventsOfType("agent_settled")).toHaveLength(1);
 	});
 
-	it("activates goal_update before the kickoff turn in default sessions without warning", async () => {
+	it("offers goal_update before any goal and in its kickoff turn, without warning", async () => {
 		const notices: Array<{ text: string; level?: string }> = [];
 		const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
@@ -212,7 +184,7 @@ describe("goals through a real session", () => {
 				mode: "tui",
 				uiContext: createTestUiContext({ notify: (text, level) => notices.push({ text, level }) }),
 			});
-			expect(harness.session.getActiveToolNames()).not.toContain("goal_update");
+			expect(harness.session.getActiveToolNames()).toContain("goal_update");
 			let kickoffToolNames: string[] = [];
 			const settled = nextEvent(harness, "agent_settled");
 			harness.setResponses([

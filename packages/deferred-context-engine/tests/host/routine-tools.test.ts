@@ -14,7 +14,7 @@ import { runTools } from "../../../dev-tools/tests/fixtures/session.ts";
 import { jsonFile } from "../../../preset/tests/host/agents-support.ts";
 import { defaultConfig } from "../../../session-kit/src/config.ts";
 import { createSessionKit } from "../../../session-kit/src/index.ts";
-import { configFor, nativeToolChanges } from "../../../session-kit/tests/fixtures/session.ts";
+import { configFor } from "../../../session-kit/tests/fixtures/session.ts";
 import { complete, GoalStack, goalStates, outcomes, tool } from "../../../session-kit/tests/host/goal-support.ts";
 import { isolateStackHome, loadExtension, startStack } from "../../../subagents/tests/host/support.ts";
 import { createSubscriptionRouter } from "../../../subscription-router/src/index.ts";
@@ -245,7 +245,7 @@ it("does not override an explicit SessionKit monitor disable", async () => {
 	}
 });
 
-it("keeps goal_update state-dependent under real SDK and deferred-tool pinning", async () => {
+it("offers goal_update throughout a goal's life under real SDK and deferred-tool pinning", async () => {
 	const stack = await GoalStack.create();
 	try {
 		jsonFile(join(stack.home.root, "agent/deferred-tools.json"), {
@@ -262,8 +262,6 @@ it("keeps goal_update state-dependent under real SDK and deferred-tool pinning",
 			createSubscriptionRouter(),
 			await loadExtension("deferred-context-engine"),
 		]);
-		// The tool only comes and goes where a model takes that without resending the history.
-		for (const model of goalHarness.models) nativeToolChanges(model);
 		const offered: string[][] = [];
 		const observe = (ctx: ProviderContext) => {
 			offered.push(toolNames(ctx));
@@ -279,10 +277,10 @@ it("keeps goal_update state-dependent under real SDK and deferred-tool pinning",
 			expect(goalStates(goalHarness)).toHaveLength(snapshots);
 		};
 
-		// No goal: hidden from the provider schema, and a forced call is denied with no state written.
+		// No goal: offered, and a forced call is denied with no state written.
 		goalHarness.setResponses([observe]);
 		await goalHarness.session.prompt("inactive");
-		expect(offered[0]).not.toContain("goal_update");
+		expect(offered[0]).toContain("goal_update");
 		await denied(1, 0);
 
 		// Active goal: exposed despite no `alwaysActive` entry, and routine tools stay available.
@@ -304,8 +302,7 @@ it("keeps goal_update state-dependent under real SDK and deferred-tool pinning",
 		expect(paused.at(-1)).toMatchObject({ status: "paused", reason: "paused by user" });
 		goalHarness.setResponses([observe]);
 		await goalHarness.session.prompt("paused");
-		expect(offered[2]).not.toContain("goal_update");
-		expect(offered[2]).toEqual(expect.arrayContaining([...ROUTINE_TOOLS]));
+		expect(offered[2]).toEqual(expect.arrayContaining(["goal_update", ...ROUTINE_TOOLS]));
 		await denied(2, paused.length);
 		expect(goalStates(goalHarness).at(-1)?.status).toBe("paused");
 
@@ -324,7 +321,7 @@ it("keeps goal_update state-dependent under real SDK and deferred-tool pinning",
 		expect(goalStates(goalHarness).at(-1)?.status).toBe("complete");
 		goalHarness.setResponses([observe]);
 		await goalHarness.session.prompt("after");
-		expect(offered[3]).not.toContain("goal_update");
+		expect(offered[3]).toContain("goal_update");
 	} finally {
 		await stack.cleanup();
 	}

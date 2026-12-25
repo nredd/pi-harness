@@ -55,23 +55,6 @@ export function turnTokens(message: unknown): number {
 	return (m.usage.input ?? 0) + (m.usage.output ?? 0) + (m.usage.cacheWrite ?? 0);
 }
 
-/**
- * Whether a tool change stays in the history on this model. Otherwise the tool list at the head of the request
- * changes and the whole history is sent uncached again. Pi needs system messages mid-chat for it, and Anthropic's
- * flag, or OpenAI's, which its catalog sets instead on OpenAI's own models.
- */
-function changesToolsInPlace(model: NonNullable<ExtensionContext["model"]>): boolean {
-	const compat = model.compat as
-		| {
-				supportsMidConvoSystemMessages?: boolean;
-				supportsMidConvoToolChanges?: boolean;
-				supportsAdditionalTools?: boolean;
-		  }
-		| undefined;
-	if (compat?.supportsMidConvoSystemMessages !== true) return false;
-	return compat.supportsMidConvoToolChanges === true || compat.supportsAdditionalTools === true;
-}
-
 export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = realClock): void {
 	registerChildIdentity(pi);
 	const shared = coordination(pi);
@@ -106,34 +89,28 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		if (skippedForAgents) armWake();
 	});
 
-	// This extension alone decides when the goal tool is offered, and says so when asked. It
-	// listens from registration: an engine loaded first asks before this session's `session_start`.
-	let withheld = true;
+	// This extension alone decides when the goal tool is offered, and says so when asked. The engine asks
+	// before every request, and Plan mode can start in the middle of a run, so the answer is worked out then.
 	let stopAnswering: (() => void) | undefined;
-	const answerWithheld = (): void => {
-		stopAnswering ??= pi.events.on(WITHHELD_TOOLS_CHANNEL, (query) => {
-			const asked = query as Partial<WithheldToolsQuery> | undefined;
-			if (!withheld || asked?.version !== 1 || !(asked.names instanceof Set)) return;
-			// A child session hides the tool; it has nothing to withhold.
-			if (!isChildSession(pi)) asked.names.add(GOAL_TOOL);
-		});
-	};
 	const stopWithheld = (): void => {
 		stopAnswering?.();
 		stopAnswering = undefined;
 	};
-	answerWithheld();
+	const answerWithheld = (ctx: ExtensionContext): void => {
+		stopWithheld();
+		stopAnswering = pi.events.on(WITHHELD_TOOLS_CHANNEL, (query) => {
+			const asked = query as Partial<WithheldToolsQuery> | undefined;
+			if (asked?.version !== 1 || !(asked.names instanceof Set) || !planModeActive(ctx)) return;
+			asked.names.add(GOAL_TOOL);
+		});
+	};
 
+	// A root session has the tool outside Plan mode, goal or not: a changed tool list can send the whole
+	// history uncached again, and without a goal the tool only answers that there is none.
 	const ensureTool = (ctx: ExtensionContext): void => {
 		const active = pi.getActiveTools();
 		const has = active.includes(GOAL_TOOL);
-		const { model } = ctx;
-		// Where a change resends the history, the tool stays without a goal and answers that there is none. A virtual
-		// model may route to such a model at any request, but which one isn't known ahead, so it only keeps what it has.
-		const stays = model !== undefined && !changesToolsInPlace(model) && (has || model.api !== "pi-virtual");
-		// Plan mode is a safety boundary, so there it goes whatever that costs.
-		const want = !isChildSession(pi) && !planModeActive(ctx) && (goal?.status === "active" || stays);
-		withheld = !want;
+		const want = !isChildSession(pi) && !planModeActive(ctx);
 		if (want && !has) pi.setActiveTools([...active, GOAL_TOOL]);
 		else if (!want && has) pi.setActiveTools(active.filter((name) => name !== GOAL_TOOL));
 	};
@@ -197,7 +174,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 			return;
 		}
 		tracker.attach(pi);
-		answerWithheld();
+		answerWithheld(ctx);
 		goal = restoreGoal(ctx.sessionManager.getBranch());
 		syncUi(ctx);
 		if (goal?.reason === "session restored") {
@@ -308,7 +285,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		name: GOAL_TOOL,
 		label: "Goal Update",
 		description:
-			'End the active /goal. status "complete" needs evidence: the check that proves the objective is met (command + result). status "blocked" needs the reason you cannot proceed.',
+			'Only for a goal set with /goal: end it. status "complete" needs evidence: the check that proves the objective is met (command + result). status "blocked" needs the reason you cannot proceed.',
 		promptSnippet: "Finish or block the active /goal (complete needs evidence)",
 		parameters: Type.Object({
 			status: Type.Union([Type.Literal("complete"), Type.Literal("blocked")], {

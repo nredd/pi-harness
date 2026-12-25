@@ -32,7 +32,20 @@ const STATUS_KEY = "session-kit-orchestrator";
 /** How long an idle root with unreconciled events waits before it is woken. */
 export const WAKE_MS = 4_000;
 /** A wake that finds the root blocked (Plan mode has no exit signal) re-checks at this cadence. */
-const BLOCKED_RECHECK_MS = 30_000;
+export const BLOCKED_RECHECK_MS = 30_000;
+/** The ready-to-send `reconcile` arguments for the current assignment and epoch, without `result`. */
+const reconcileArguments = ({ assignment, epoch }: Pick<WatchdogState, "assignment" | "epoch">) => ({
+	action: "reconcile" as const,
+	assignment,
+	epoch,
+});
+/**
+ * The wake text. The tool schema can be deferred, so it carries the exact `reconcile` arguments. It names
+ * the assignment and epoch it was raised for, so no `status` call is needed first; an epoch that has
+ * moved since is answered as stale.
+ */
+export const nudgeText = (current: Pick<WatchdogState, "assignment" | "epoch">): string =>
+	`Orchestrator watchdog: reconcile the current assignment and queue, respecting authority, capacity and dependencies. Call ${TOOL} with ${JSON.stringify(reconcileArguments(current))} plus "result": ${RECONCILIATIONS.map((r) => `"${r}"`).join("|")}. Keep "epoch" an integer and send no other fields; every nudge requires a fresh reconcile, even at the same epoch. Use "actionable" only if you can act now, "owner_wait" or "external_wait" if blocked, or "complete" if done. Do not infer readiness.`;
 
 export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 	registerChildIdentity(pi);
@@ -75,17 +88,6 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 		if (coordination(pi).quotaParked.size > 0) return "quota is parked. It wakes without a resume when the park lifts";
 		return undefined;
 	};
-	/** The ready-to-send `reconcile` arguments for the current assignment and epoch, without `result`. */
-	const reconcileArguments = ({ assignment, epoch }: WatchdogState) => ({
-		action: "reconcile" as const,
-		assignment,
-		epoch,
-	});
-	// The tool schema can be deferred, so the wake text carries the exact `reconcile` arguments. It names
-	// the assignment and epoch it was raised for, so no `status` call is needed first; an epoch that has
-	// moved since is answered as stale.
-	const prompt = (current: WatchdogState): string =>
-		`Orchestrator watchdog: reconcile the current assignment and queue, respecting authority, capacity and dependencies. Call ${TOOL} with ${JSON.stringify(reconcileArguments(current))} plus "result": ${RECONCILIATIONS.map((r) => `"${r}"`).join("|")}. Keep "epoch" an integer and send no other fields; every nudge requires a fresh reconcile, even at the same epoch. Use "actionable" only if you can act now, "owner_wait" or "external_wait" if blocked, or "complete" if done. Do not infer readiness.`;
 	const stall = (ctx: ExtensionContext, current: WatchdogState): void => {
 		state = recordDecision(current, "stall");
 		const reason =
@@ -100,7 +102,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 		if (decision === "stall") stall(ctx, current);
 		if (decision !== "nudge") return undefined;
 		state = recordDecision(current, decision);
-		return { customType: "session-kit:orchestrator-watchdog", content: prompt(current), display: false };
+		return { customType: "session-kit:orchestrator-watchdog", content: nudgeText(current), display: false };
 	};
 	/** The status text last handed to Pi: `setStatus` always repaints, so only a change is sent. */
 	let published: string | undefined;

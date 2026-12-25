@@ -1,8 +1,8 @@
 {
 	"root": {
-		"toolCount": 41,
-		"tools": 42155,
-		"system": 11648,
+		"toolCount": 42,
+		"tools": 42757,
+		"system": 11723,
 		"firstMessage": 11744,
 		"history": 21642,
 		"requests": 17
@@ -10,7 +10,7 @@
 	"worker": {
 		"toolCount": 34,
 		"tools": 28151,
-		"system": 13702,
+		"system": 13777,
 		"firstMessage": 95,
 		"history": 939,
 		"requests": 2

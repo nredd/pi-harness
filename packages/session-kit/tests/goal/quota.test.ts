@@ -36,7 +36,7 @@ describe("quota admission coordination", () => {
 			await command(fake, "loop", "30s ping");
 			parked(fake);
 			expect(goal(fake)).toMatchObject({ status: "paused", reason: "quota parked" });
-			expect(fake.activeTools).not.toContain(GOAL_TOOL);
+			expect(fake.activeTools).toContain(GOAL_TOOL);
 			expect(coordination(fake.pi).goalActive).toBe(false);
 			expect(await fake.settle()).toBeUndefined();
 			await vi.advanceTimersByTimeAsync(90_000);

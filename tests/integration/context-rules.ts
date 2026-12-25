@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { convertToLlm, stripFrontmatter } from "@earendil-works/pi-coding-agent";
 import { modeContractContent } from "../../packages/plan-mode/src/mode-contract.ts";
 import { kickoffPrompt, newGoal } from "../../packages/session-kit/src/goal/state.ts";
-import { RECONCILIATIONS } from "../../packages/session-kit/src/watchdog/state.ts";
+import { nudgeText } from "../../packages/session-kit/src/watchdog/index.ts";
 import { type Message, type ModelRequest, sent, WIRES } from "./context-wires.ts";
 import { mark, NUDGE, type Run, SCOPE_ARGS, STANDING, SUMMARIES, TICKS, textOf } from "./orchestrator-sim.ts";
 
@@ -190,10 +190,10 @@ function knownNotices(text: string): boolean {
 	return notices.every((notice) => NOTICE.test(notice));
 }
 
-const NUDGE_TEXT = `${NUDGE} reconcile the current assignment and queue, respecting authority, capacity and dependencies. Call orchestrator_checkpoint with {"action":"reconcile","assignment":"","epoch":0} plus "result": ${RECONCILIATIONS.map((r) => `"${r}"`).join("|")}. Keep "epoch" an integer and send no other fields; every nudge requires a fresh reconcile, even at the same epoch. Use "actionable" only if you can act now, "owner_wait" or "external_wait" if blocked, or "complete" if done. Do not infer readiness.`;
 /** The watchdog's text, apart from the assignment and epoch it names. */
 const isKnownNudge = (text: string): boolean =>
-	text.replace(/"assignment":"[0-9a-f-]{36}","epoch":\d+/, '"assignment":"","epoch":0') === NUDGE_TEXT;
+	text.replace(/"assignment":"[0-9a-f-]{36}","epoch":\d+/, '"assignment":"","epoch":0') ===
+	nudgeText({ assignment: "", epoch: 0 });
 
 /** The notice a worker gets for the agent it started itself. */
 const CHILD_NOTICE = new RegExp(
@@ -370,7 +370,9 @@ const wakesOf = (run: Run, actor: string): Message[] =>
  *   `<memory>` section. Each of those breakpoints keeps its lifetime, and no one hour breakpoint follows
  *   a five minute one, which Anthropic refuses.
  * - `once`: planted content and the skills list appear at most once per request, no other lone `<name>` line
- *   appears twice in the system prompt, and the root ends up with all of its planted content.
+ *   appears twice in the system prompt, and the root ends up with all of its planted content. Only a nested
+ *   agent may have the two sections it inherits from an `append` caller twice. A worker that loses the report
+ *   of its own agent fails it too.
  * - `growth`: every idle turn adds the same number of bytes. Not checked with `STANDING`, which one turn reads
  *   first.
  * - `wakes`: a prompt, a completion or a watchdog nudge explains each message put in front of the root,
