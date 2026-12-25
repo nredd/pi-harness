@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { ToolExecutionComponent, type ToolRenderers } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
-import { reachable } from "@nredd/pi-test-lib/retention";
+import { DRAWS, reachable, STRAYS } from "@nredd/pi-test-lib/retention";
 import { beforeEach, test } from "vitest";
 import { createDefaultConfig, setConfig } from "../src/config.ts";
 import { memberOf, resetGrouping } from "../src/grouping.ts";
@@ -14,9 +14,6 @@ import { keeper, stockTheme, textResult } from "./test-helpers.ts";
 
 const theme = stockTheme();
 const ui = { requestRender() {} } as unknown as TUI;
-const REDRAWS = 40;
-/** What a row may hold: its two current parts, and what an engine's stack still points at. */
-const HELD = 6;
 
 beforeEach(() => {
 	setConfig(createDefaultConfig());
@@ -42,9 +39,9 @@ function row(name: string, id: string, base: ToolRenderers): ToolExecutionCompon
 
 async function assertFlat({ records }: ReturnType<typeof keeper>) {
 	for (const { drawn, handed } of records) {
-		assert.ok(drawn.length >= REDRAWS, `drawn ${drawn.length} times`);
+		assert.ok(drawn.length >= DRAWS, `drawn ${drawn.length} times`);
 		const held = await reachable(drawn);
-		assert.ok(held <= HELD, `${held} of ${drawn.length} components are still held`);
+		assert.ok(held <= STRAYS, `${held} of ${drawn.length} components are still held`);
 		assert.ok(!handed.includes(false), "a draw did not get the component before it");
 	}
 }
@@ -52,14 +49,14 @@ async function assertFlat({ records }: ReturnType<typeof keeper>) {
 test("a collapsed row lets go of the results it showed before", async () => {
 	const component = row("probe", "alone", keeper().renderers);
 	const results: WeakRef<object>[] = [];
-	for (let n = 0; n < REDRAWS; n++) {
+	for (let n = 0; n < DRAWS; n++) {
 		const result = textResult(`line ${n}`);
 		results.push(new WeakRef(result.content));
 		component.updateResult({ ...result, isError: false }, true);
 		component.render(80);
 	}
 	const held = await reachable(results);
-	assert.ok(held <= HELD, `${held} of ${REDRAWS} results are still held`);
+	assert.ok(held <= STRAYS, `${held} of ${DRAWS} results are still held`);
 	assert.ok(component.render(80).length > 0);
 });
 
@@ -67,7 +64,7 @@ test("an expanded row lets go of what its tool drew before, and still hands it o
 	const tool = keeper();
 	const component = row("probe", "expanded", tool.renderers);
 	component.setExpanded(true);
-	for (let n = 0; n < REDRAWS; n++) component.invalidate();
+	for (let n = 0; n < DRAWS; n++) component.invalidate();
 	await assertFlat(tool);
 	assert.ok(component.render(80).length > 0);
 });
@@ -76,7 +73,7 @@ test("a block row of its own lets go of what its tool drew before, and still han
 	setBlockRows(new Map([["Agent", () => true]]));
 	const tool = keeper();
 	const component = row("Agent", "own", tool.renderers);
-	for (let n = 0; n < REDRAWS; n++) component.invalidate();
+	for (let n = 0; n < DRAWS; n++) component.invalidate();
 	await assertFlat(tool);
 	assert.ok(component.render(80).length > 0);
 });
@@ -88,7 +85,7 @@ test("a run lets go of what it drew for a member before, and still hands it over
 	const head = memberOf("a");
 	assert.ok(head?.group);
 	const card = new GroupCard(head.group, theme, false, 0, undefined, head);
-	for (let n = 0; n < REDRAWS; n++) card.render(80);
+	for (let n = 0; n < DRAWS; n++) card.render(80);
 	await assertFlat(tool);
 	assert.equal(rows.length, 2);
 });
