@@ -1871,5 +1871,11 @@ describe("@<tier> shorthand, /router UX, cooldown visibility and lifecycle hygie
 		await h.handlers.get("turn_start")?.({}, ctx);
 		await route.route(req, reqCtx);
 		expect(appendEntry).toHaveBeenCalledTimes(4);
+
+		// A branch from before it has no compaction to notice.
+		sessionManager.resetLeaf();
+		await h.handlers.get("turn_start")?.({}, ctx);
+		await route.route(req, reqCtx);
+		expect(appendEntry).toHaveBeenCalledTimes(4);
 	});
 });

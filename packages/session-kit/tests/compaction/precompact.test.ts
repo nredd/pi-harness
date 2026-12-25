@@ -526,6 +526,24 @@ describe("precompact and compaction extension", () => {
 		expect(await start(80_000)).toBe(true);
 	});
 
+	it("doesn't back off for a summary that was given up before it failed", async () => {
+		const entries = makeEntries(6);
+		const settings = { enabled: true, reserveTokens: 10_000, keepRecentTokens: 250 };
+		let fail!: (error: Error) => void;
+		const mgr = new PrecompactManager(
+			() =>
+				new Promise<CompactionResult>((_resolve, reject) => {
+					fail = reject;
+				}),
+			{ minNetSavingsTokens: 0 },
+		);
+		expect(mgr.maybeStart(makeCtx(entries, 80_000), settings)).toBe(true);
+		mgr.reset();
+		fail(new Error("aborted"));
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(mgr.maybeStart(makeCtx(entries, 80_000), settings)).toBe(true);
+	});
+
 	it("waits for the summary being written when Pi's trigger fires, and stops when that is aborted", async () => {
 		const entries = makeEntries(6);
 		const settings = { enabled: true, reserveTokens: 10_000, keepRecentTokens: 250 };

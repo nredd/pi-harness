@@ -368,7 +368,7 @@ export class PrecompactManager {
 	/** Wait for the summary being written for `sessionId`, until `signal` aborts. */
 	async wait(sessionId: string, signal: AbortSignal): Promise<void> {
 		if (!this.inFlightPromise || this.inFlightSessionId !== sessionId || signal.aborted) return;
-		let stop = () => {};
+		let stop!: () => void;
 		const aborted = new Promise<void>((resolve) => {
 			stop = resolve;
 			signal.addEventListener("abort", stop);
