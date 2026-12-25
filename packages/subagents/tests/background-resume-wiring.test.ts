@@ -102,12 +102,12 @@ describe("Agent tool — background resume wiring", () => {
 	});
 
 	/** Spawn a background agent and let it settle, so it holds a resumable session. */
-	async function spawnSettled(tools: Map<string, any>, ctx: any, type = "general-purpose") {
+	async function spawnSettled(tools: Map<string, any>, ctx: any, type = "general-purpose", params = {}) {
 		const res = await tools
 			.get("Agent")
 			.execute(
 				"spawn-call",
-				{ prompt: "first task", description: "First task", subagent_type: type, run_in_background: true },
+				{ prompt: "first task", description: "First task", subagent_type: type, run_in_background: true, ...params },
 				undefined,
 				undefined,
 				ctx,
@@ -574,12 +574,13 @@ describe("Agent tool — background resume wiring", () => {
 	);
 
 	it.each([false, true])(
-		"tracks resumed text/model activity and final physical spend (background=%s)",
+		"tracks resumed text/model activity, thinking level and final physical spend (background=%s)",
 		async (runInBackground) => {
 			const { pi, tools, lifecycle, emitted } = bootPi();
 			subagentsExtension(pi);
 			const ctx = makeCtx(cwd);
-			const id = await spawnSettled(tools, ctx);
+			Object.assign(session, { model: { provider: "physical", id: "model-a" }, thinkingLevel: "high" });
+			const id = await spawnSettled(tools, ctx, "general-purpose", { thinking: "high" });
 			emitted.length = 0;
 			vi.mocked(resumeAgent).mockImplementation(async (_session, _prompt, opts) => {
 				expect(opts.onTextDelta).toBeTypeOf("function");
@@ -591,7 +592,7 @@ describe("Agent tool — background resume wiring", () => {
 				opts.onToolActivity?.({ type: "end", toolName: "read" });
 				opts.onAssistantUsage?.(
 					{ input: 7, output: 3, cacheWrite: 0, cost: 0.001 },
-					{ provider: "physical", model: "model-b" },
+					{ provider: "physical", model: "model-b", thinkingLevel: "low" },
 				);
 				opts.onModelCall?.({ type: "end" });
 				return { text: "new answer", aborted: false, steered: true };
@@ -616,6 +617,8 @@ describe("Agent tool — background resume wiring", () => {
 					expect.objectContaining({
 						id,
 						model: "physical/model-b",
+						thinking: "low",
+						requestedThinking: "high",
 						usage: expect.objectContaining({ totalTokens: 10 }),
 					}),
 				]);
