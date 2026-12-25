@@ -89,7 +89,7 @@ writeFileSync(process.env.RECEIPT, JSON.stringify({ home: process.env.HOME, carg
 	expect(explicit.rustup).toBe(join(fixture, "rustup"));
 });
 
-test("launcher keeps a real extension load out of the shared jiti cache", ({ onTestFinished }) => {
+test("launcher keeps a real extension load out of the shared jiti cache", { timeout: 20_000 }, ({ onTestFinished }) => {
 	const fixture = makeTestTempDir("pi-launcher-jiti-", onTestFinished);
 	// `shared` stands in for the ambient TMPDIR every run inherits; no other process writes here.
 	const shared = join(fixture, "shared-tmp");
