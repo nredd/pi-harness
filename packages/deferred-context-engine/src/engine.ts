@@ -101,7 +101,7 @@ export function createDeferredController(
 	const promoted = new Set<string>();
 	/** Recorded pins: read at `session_start`, never re-read, plus what this session records. */
 	const sessionPins = new Set<string>();
-	/** Unpinned in this session. */
+	/** Unpinned in this session: left out of settlements until the next `session_start`, a reload of the config keeps it. */
 	const unpinned = new Set<string>();
 	/** Human break-glass: names exempt from isBlocked until reload clears the set. */
 	const sessionUnblocked = new Set<string>();

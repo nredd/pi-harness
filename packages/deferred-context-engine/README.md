@@ -95,9 +95,9 @@ in `alwaysActive`: per tool, the day (UTC) it was last called, or recorded.
 
 `/deferred pins` lists the `alwaysActive` entries and the recorded pins still held. `/deferred unpin
 <tool>…` drops names from the record and from `alwaysActive` (with their `neverDefer` entry), from
-the next session on. `/deferred reload` applies the change to `alwaysActive` right away. A pin that a
-preset ships comes back with its next `configure`, as does one from `piHarness.deferredTools` in the
-global settings.
+the next session on. The running session doesn't record them again. `/deferred reload` applies the
+change to `alwaysActive` right away. A pin that a preset ships comes back with its next `configure`,
+as does one from `piHarness.deferredTools` in the global settings.
 
 ---
 
