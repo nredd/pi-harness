@@ -41,7 +41,7 @@ beforeAll(async () => {
 	jsonFile(join(home.root, "agent/deferred-tools.json"), {
 		promotionLifetime: "session",
 		alwaysActive: ["search_tools", ...ROUTINE_TOOLS],
-		// The goal extension activates `goal_update` itself: see the goal lifetime test below.
+		// `goal_update` is active from registration on: see the goal lifetime test below.
 		neverDefer: ["search_tools", "goal_update", ...ROUTINE_TOOLS],
 	});
 	h = await startStack({

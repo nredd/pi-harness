@@ -13,6 +13,10 @@ import { isolatedHomeEnv } from "@nredd/pi-test-lib/isolated-home";
 import { decodeStockRpcLine } from "@nredd/pi-test-lib/stock-rpc";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { FINALIZE_PLAN_PROMPT } from "../../packages/plan-mode/src/finalization-request.ts";
+import {
+	formatHistoryImplementationPrompt,
+	formatImplementationHandoff,
+} from "../../packages/plan-mode/src/fresh-implementation.ts";
 import { LIMIT_SHARE } from "../../packages/session-kit/src/compaction/limit.ts";
 import { BLOCKED_RECHECK_MS, WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 import { type Answer, type Message, type ModelRequest, WIRES, type WireName } from "./context-wires.ts";
@@ -277,7 +281,8 @@ function planReply(latest: string, read: (path: string) => { name: string; input
 	// The prompt that carries an approved plan out holds the plan, so it's told from the one that asks for it.
 	if (latest.includes(mark("BUILT"))) return { text: "Implemented.", hold: "fleet" as const };
 	// Both hand-offs: the one that carries the plan, and the one that points at it in the history.
-	if (/Implement (this proposed plan now|the plan\.)/.test(latest)) return { calls: [read("build.txt")] };
+	const handoffs = [formatImplementationHandoff(""), formatHistoryImplementationPrompt()];
+	if (handoffs.some((handoff) => latest.includes(handoff))) return { calls: [read("build.txt")] };
 	// `/plan finalize`, which lifts the decline gate, asks for the second plan.
 	if (latest.includes(FINALIZE_PLAN_PROMPT)) return complete(2);
 	if (latest.includes(mark("SURVEY"))) return complete(1);

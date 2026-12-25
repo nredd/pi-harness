@@ -18,40 +18,23 @@ const goalCmd = (fake: Fake, args: string) => fake.commands.get("goal")?.(args, 
 const lastGoal = (fake: Fake) => (fake.entries.filter((e) => e.customType === GOAL_ENTRY).at(-1)?.data as any)?.goal;
 
 describe("registration", () => {
-	it("registers the command and a never-default-active, non-readonly tool", async () => {
+	it("registers the command and a non-readonly tool that Pi activates itself", async () => {
 		const fake = await boot();
 		expect(fake.commands.has("goal")).toBe(true);
 		const tool = fake.tool(GOAL_TOOL);
-		expect(tool.defaultActive).toBe(false);
+		expect(tool.defaultActive).toBeUndefined();
 		expect(tool.annotations?.readOnlyHint).toBeUndefined();
 		// The model sees it in every root session, so it has to say what it is for.
 		expect(tool.description).toContain("Only for a goal set with /goal");
 	});
-	it("offers the tool with and without a goal", async () => {
+	// A changed tool list can send the whole history uncached again, and Plan mode and the engine decide as for `edit`.
+	it("never changes the tool list, whatever the goal and Plan mode do", async () => {
 		const fake = await boot();
-		const list = ["read", "bash", GOAL_TOOL];
-		expect(fake.activeTools).toEqual(list);
-		for (const command of ["ship it", "pause", "resume", "clear"]) {
-			await goalCmd(fake, command);
-			expect(fake.activeTools).toEqual(list);
-		}
-	});
-	it("adds nothing and removes nothing in Plan mode, which decides about tools itself", async () => {
-		const narrowed = createGoalHost();
-		setPlanMode(narrowed, true);
-		register(narrowed.pi, CONFIG);
-		await narrowed.emit("session_start", { reason: "startup" });
-		expect(narrowed.activeTools).toEqual(["read", "bash"]);
-		const kept = await boot();
-		setPlanMode(kept, true);
-		await kept.emit("before_agent_start", {});
-		expect(kept.activeTools).toEqual(["read", "bash", GOAL_TOOL]);
-	});
-	it("touches no other tool in the allowlist", async () => {
-		const fake = await boot({ activeTools: ["a", "b", "c"] });
-		await goalCmd(fake, "x");
-		await goalCmd(fake, "clear");
-		expect(fake.activeTools).toEqual(["a", "b", "c", GOAL_TOOL]);
+		const write = vi.spyOn(fake.pi, "setActiveTools");
+		for (const command of ["ship it", "pause", "resume", "clear"]) await goalCmd(fake, command);
+		setPlanMode(fake, true);
+		await fake.emit("before_agent_start", {});
+		expect(write).not.toHaveBeenCalled();
 	});
 });
 
@@ -192,7 +175,6 @@ describe("settle nudge", () => {
 		setPlanMode(fake, true);
 		expect(await fake.settle()).toBeUndefined();
 		expect(lastGoal(fake)).toMatchObject({ status: "paused", reason: "plan mode" });
-		expect(fake.activeTools).toContain(GOAL_TOOL);
 	});
 	it("pauses at before_agent_start when Plan mode was entered between runs", async () => {
 		const fake = await boot();
@@ -241,7 +223,6 @@ describe("budgets", () => {
 		expect(lastGoal(fake)).toMatchObject({ status: "budget", turns: 2 });
 		expect(await fake.settle()).toBeUndefined();
 		expect(fake.notices.at(-1)).toMatchObject({ type: "warning" });
-		expect(fake.activeTools).toContain(GOAL_TOOL);
 	});
 	it("counts tokens from turn_end usage", async () => {
 		const fake = await boot();
@@ -276,12 +257,11 @@ describe("goal_update", () => {
 		await expect(run(fake, { status: "complete", evidence: "  " })).rejects.toThrow(/evidence required/);
 		expect(lastGoal(fake).status).toBe("active");
 	});
-	it("completes with evidence, persists it and keeps the tool", async () => {
+	it("completes with evidence and persists it", async () => {
 		const fake = await boot();
 		await goalCmd(fake, "ship it");
 		await run(fake, { status: "complete", evidence: "make test: ok" });
 		expect(lastGoal(fake)).toMatchObject({ status: "complete", evidence: "make test: ok" });
-		expect(fake.activeTools).toContain(GOAL_TOOL);
 		expect(await fake.settle()).toBeUndefined();
 		expect(coordination(fake.pi).goalActive).toBe(false);
 	});
@@ -348,14 +328,12 @@ describe("stops", () => {
 });
 
 describe("persistence and branches", () => {
-	it("restores an active goal paused on session_start, with the tool offered", async () => {
+	it("restores an active goal paused on session_start", async () => {
 		const fake = await boot();
 		await goalCmd(fake, "ship it");
 		await fake.turnEnd();
-		fake.setActive(["read"]);
 		await fake.emit("session_start", { reason: "resume" });
 		expect(fake.status.get("session-kit-goal")).toBe("goal 1/30 120 tok paused");
-		expect(fake.activeTools).toEqual(["read", GOAL_TOOL]);
 		expect(coordination(fake.pi).goalActive).toBe(false);
 		expect(await fake.settle()).toBeUndefined();
 		await goalCmd(fake, "resume");

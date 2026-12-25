@@ -1,4 +1,4 @@
-/** A deferred-tools pin on `goal_update` leaves the goal extension as the tool's one owner. */
+/** `goal_update` under the deferred-context engine: one declared list, with and without a pin, a goal or Plan mode. */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
@@ -67,17 +67,15 @@ async function start(policy: Record<string, unknown>, order: Order, extra: Exten
 		write(names);
 		lists.push(session.getActiveToolNames());
 	});
-	const notices: string[] = [];
 	const uiContext = createTestUiContext();
-	uiContext.notify = (message) => void notices.push(message);
 	await session.bindExtensions({ mode: "rpc", uiContext });
 	lists.push(session.getActiveToolNames());
-	return { harness: h, notices };
+	return h;
 }
 
 /** The tool list of each provider request across two idle turns, a goal and two more idle turns. */
 async function goalLifetime(policy: Record<string, unknown>, order: Order): Promise<string[][]> {
-	const { harness } = await start(policy, order);
+	const harness = await start(policy, order);
 	const offered: string[][] = [];
 	const listTools: FauxResponseFactory = (context) => {
 		offered.push(getCurrentTools(context.messages).map((tool) => tool.name));
@@ -106,22 +104,21 @@ it.each(ORDERS)("keeps one tool list before, during and after a goal (%s)", asyn
 	for (const list of offered) expect(list).toEqual(offered[0]);
 });
 
-it.each(ORDERS)("activates a pinned goal tool at session start, and warns of nothing (%s)", async (order) => {
-	const { harness, notices } = await start(PINNED, order);
+it.each(ORDERS)("activates a pinned goal tool at session start (%s)", async (order) => {
+	const harness = await start(PINNED, order);
 	harness.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
 	for (const prompt of ["one", "two"]) {
 		await harness.session.prompt(prompt);
 		await harness.session.waitForIdle();
 	}
 	expect(lists.at(-1)).toContain("goal_update");
-	expect(notices.filter((notice) => notice.includes("alwaysActive pins withheld"))).toEqual([]);
 });
 
 /** Plan mode's own tools, which the preset pins too. */
 const PLAN_TOOLS = ["exit_plan_mode", "plan_mode_complete", "plan_mode_question", "request_plan_review"];
 
 it.each(ORDERS)("declares a pinned goal tool in Plan mode too, where Plan mode blocks it (%s)", async (order) => {
-	const { harness } = await start(
+	const harness = await start(
 		{ alwaysActive: ["goal_update", ...PLAN_TOOLS], neverDefer: ["goal_update", ...PLAN_TOOLS] },
 		order,
 		[await loadExtension("plan-mode")],

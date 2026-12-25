@@ -11,7 +11,6 @@ import {
 	recordPins,
 	renewPin,
 	utcDay,
-	withheldPinCautionWarnings,
 } from "./config.ts";
 import {
 	isNativePromptOptions,
@@ -71,26 +70,11 @@ function isChildActivation(): boolean {
 	return globals[CHILD_CONTEXT]?.getStore() === true;
 }
 
-/**
- * Event-bus channel that asks which tools their own extension is keeping inactive. The payload is
- * `{ version: 1, names }`: an extension that activates its tool itself (for example only in one of
- * its modes) listens and adds the name to the `names` set, synchronously, while it withholds the
- * tool. An `alwaysActive` pin does not force such a tool active.
- */
-export const WITHHELD_TOOLS_CHANNEL = "pi-harness:deferred-tools:v1:withheld";
-
 export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 	const childSession = isChildActivation();
 	let config: Config = loadConfig();
 	let skills: SkillLike[] = [];
-	const controller = createDeferredController(pi, config, () => {
-		const names = new Set<string>();
-
-		// Hosts without an event bus have no way to withhold; nothing is skipped there.
-		pi.events?.emit(WITHHELD_TOOLS_CHANNEL, { version: 1, names });
-
-		return names;
-	});
+	const controller = createDeferredController(pi, config);
 
 	// Pi and OMP deliver differently shaped events (e.g. `willContinue`, array prompts) that the handlers
 	// validate structurally, so subscribe through one loosely typed seam instead of per-event host types.
@@ -169,14 +153,9 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 
 		await Promise.resolve(controller.synchronize({ resetPromotions: true }));
 
-		// Surface CAUTIONs once per session so operators notice deny-lists and pins that do nothing.
+		// Surface CAUTIONs once per session so operators notice deny-lists that do nothing.
 		if (isFunction(ctx?.ui?.notify)) {
-			const cautions = [
-				...blockedToolsCautionWarnings(config),
-				...withheldPinCautionWarnings(controller.withheldPins()),
-			];
-
-			for (const warning of cautions) ctx.ui.notify(warning, "warning");
+			for (const warning of blockedToolsCautionWarnings(config)) ctx.ui.notify(warning, "warning");
 		}
 	});
 	on("before_agent_start", async (event, ctx) => {

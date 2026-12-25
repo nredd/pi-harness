@@ -1,7 +1,7 @@
 /** Quota admission is router-owned waiting, not a reason for another kit turn. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { register as registerGoal, WAKE_MS } from "../../src/goal/index.ts";
-import { GOAL_ENTRY, GOAL_TOOL } from "../../src/goal/state.ts";
+import { GOAL_ENTRY } from "../../src/goal/state.ts";
 import { register as registerLoop } from "../../src/loop/index.ts";
 import { coordination } from "../../src/shared.ts";
 import { CONFIG, createGoalHost, type Fake } from "../fixtures/goal-host.ts";
@@ -36,7 +36,6 @@ describe("quota admission coordination", () => {
 			await command(fake, "loop", "30s ping");
 			parked(fake);
 			expect(goal(fake)).toMatchObject({ status: "paused", reason: "quota parked" });
-			expect(fake.activeTools).toContain(GOAL_TOOL);
 			expect(coordination(fake.pi).goalActive).toBe(false);
 			expect(await fake.settle()).toBeUndefined();
 			await vi.advanceTimersByTimeAsync(90_000);

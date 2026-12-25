@@ -62,8 +62,8 @@ test("deferred-context-engine session_start cautions and all /deferred subcomman
 	]);
 	try {
 		await host.settle();
-		// session_start caution warnings for blockedTools / withheld pins
-		expect(host.viewport().join("\n")).toMatch(/CAUTION|blocked|withheld/i);
+		// session_start caution warnings for blockedTools
+		expect(host.viewport().join("\n")).toMatch(/CAUTION|blocked/i);
 
 		// /deferred status & /deferred config & /deferred audit
 		await host.submit("/deferred status");
