@@ -3,8 +3,11 @@ import {
 	blockedToolsCautionWarnings,
 	emptyPinReplaceWarnings,
 	hasBlockedConfig,
+	IDLE_SESSION_LIMIT,
+	listPins,
 	loadConfig,
 	removeBlockedTools,
+	removePins,
 	userConfigPath,
 	withheldPinCautionWarnings,
 } from "./config.ts";
@@ -19,7 +22,7 @@ import {
 import { errorMessage, isFunction } from "./decode.ts";
 import type { createDeferredController, StateResult } from "./engine.ts";
 import { openInspector } from "./inspector-client.ts";
-import { type DeferredCommand, parseDeferredCommand, type UnblockCommand } from "./params.ts";
+import { type DeferredCommand, parseDeferredCommand, type UnblockCommand, type UnpinCommand } from "./params.ts";
 import type { Config, HostContext, HostTools, NotifyLevel, PromptOptions } from "./types.ts";
 
 type Controller = ReturnType<typeof createDeferredController>;
@@ -173,6 +176,54 @@ export function createDeferredCommand(
 		);
 	}
 
+	function pins(_parsed: DeferredCommand, ctx: CommandContext) {
+		const { preset, pins: listed } = listPins(userConfigPath());
+
+		if (listed.length === 0) {
+			report(ctx, "Deferred pins", "no pins besides the preset's");
+
+			return;
+		}
+
+		const rows = listed.map(({ name, idle }) =>
+			idle === undefined
+				? `${name} (alwaysActive)`
+				: `${name} (kept after promotion, unused for ${idle} of ${IDLE_SESSION_LIMIT} sessions)`,
+		);
+
+		report(
+			ctx,
+			"Deferred pins",
+			[
+				`# ${preset ? "pins the preset did not ship" : "all pins, no preset list found"} (drop with /deferred unpin <name>…)`,
+				...rows,
+				`# example: /deferred unpin ${listed.map(({ name }) => name).join(" ")}`,
+			].join("\n"),
+		);
+	}
+
+	function unpin(parsed: DeferredCommand, ctx: CommandContext) {
+		const { names } = parsed as UnpinCommand;
+
+		if (names.length === 0) {
+			ctx.ui.notify("usage: /deferred unpin <tool>… (/deferred pins lists them)", "warning");
+
+			return;
+		}
+
+		const { removed, shipped, missing } = removePins(names, userConfigPath());
+
+		// The running tool list stays as it is; only later sessions start without the pin.
+		controller.holdPins(removed);
+		const parts = [
+			removed.length && `unpinned: ${removed.join(", ")} (from the next session)`,
+			shipped.length && `kept (shipped by the preset or built in): ${shipped.join(", ")}`,
+			missing.length && `not pinned: ${missing.join(", ")}`,
+		];
+
+		ctx.ui.notify(parts.filter(Boolean).join(" | "), removed.length ? "info" : "warning");
+	}
+
 	function audit(_parsed: DeferredCommand, ctx: CommandContext) {
 		const options = (isFunction(ctx.getSystemPromptOptions) ? ctx.getSystemPromptOptions() || {} : {}) as PromptOptions;
 		const prompt = isFunction(ctx.getSystemPrompt) ? ctx.getSystemPrompt() : "";
@@ -260,6 +311,8 @@ export function createDeferredCommand(
 	const handlers: Record<string, (parsed: DeferredCommand, ctx: CommandContext) => unknown> = {
 		reload,
 		apply,
+		pins,
+		unpin,
 		blocked,
 		unblock,
 		audit,

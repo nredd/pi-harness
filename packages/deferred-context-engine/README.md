@@ -38,10 +38,10 @@ Status, blocked, audit and config reports use the transient inspector when avail
 - After `agent_settled`, run-scoped promotions clear (default). With
   `promotionLifetime: "session"`, promotions survive across settles and
   interactive sessions offer once per tool to pin into `alwaysActive`. With
-  `promotionLifetime: "persist"`, promoted tools are automatically persisted
-  into `alwaysActive` (mirroring `neverDefer` when maintained) without a
-  confirmation prompt; `neverDefer`-only guards, blocked tools, and delegated
-  subagent child sessions are not persisted into `alwaysActive`. OMP has no
+  `promotionLifetime: "persist"`, promoted tools are pinned for later sessions
+  without a confirmation prompt, see [Pins that expire](#pins-that-expire);
+  `neverDefer`-only guards, blocked tools, and delegated subagent child sessions
+  make no pins. OMP has no
   `agent_settled`; a final `agent_end` (`willContinue` present and not `true`)
   is the same boundary. A continuing OMP run (`willContinue: true`) keeps
   promotions.
@@ -73,8 +73,28 @@ DCE makes all visible skills active. Hidden skills are never marked active.
 ## Commands
 
 ```text
-/deferred status | audit | apply | reload | config | blocked | unblock <tool>… [--persist]
+/deferred status | audit | apply | reload | config | pins | unpin <tool>… | blocked | unblock <tool>… [--persist]
 ```
+
+## Pins that expire
+
+Pins made by `promotionLifetime: "persist"` go into `deferred-tools.pins.json` next to the config, not
+into `alwaysActive`. The record holds, per tool, how many sessions have had a prompt since the tool was
+last called. Calls in subagent children that load this package count too.
+
+- A new session drops a pin whose tool has sat unused for 30 sessions. It only defers the tool again:
+  `search_tools` or `promote_tools` brings it back, and the pin with it.
+- Resumed, continued, forked and reloaded sessions neither count nor drop, and no running session's
+  tool list changes. No clock is read.
+- A pin whose tool is not registered (removed package, late MCP server) is counted like any other.
+- `alwaysActive` entries never expire. That includes pins written by earlier releases, which cannot be
+  told apart from hand-written ones.
+
+`/deferred pins` lists the recorded pins and the `alwaysActive` entries a preset did not ship, going by
+the `deferred-tools.preset.json` its installer writes (without one it lists all of them).
+`/deferred unpin <tool>…` drops them from the record, `alwaysActive` and `neverDefer`, from the next
+session on. Pins from `piHarness.deferredTools` in the global settings come back with the next
+`configure`; remove them there.
 
 ---
 
@@ -189,7 +209,7 @@ are covered in `tests/config.test.ts`.
 | `activeSkills` | `[]` | Always keep named visible skills in the prompt index |
 | `activeSkillDirs` | `[]` | Keep visible skills whose `realpath` resides inside these directories (`~` expanded) in the prompt index; symlinked package skills pointing outside stay governed by `activeSkills` |
 | `deduplicateContext` | `true` | Identical context blocks once |
-| `promotionLifetime` | `run` | `session` keeps across settles and prompts to pin; `persist` auto-pins to `alwaysActive` without prompting |
+| `promotionLifetime` | `run` | `session` keeps across settles and prompts to pin in `alwaysActive`; `persist` pins without prompting, and the pin [expires](#pins-that-expire) |
 | `maxSearchResults` | `3` | Cap per search |
 | `deferredPrefixes` | `["mcp_"]` | Prefix defer |
 | `blockedTools` / `blockedPrefixes` | `[]` | Hard deny (opt-in) |

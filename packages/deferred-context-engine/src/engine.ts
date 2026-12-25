@@ -101,6 +101,8 @@ export function createDeferredController(
 	const promoted = new Set<string>();
 	/** Human break-glass: names exempt from isBlocked until reload clears the set. */
 	const sessionUnblocked = new Set<string>();
+	/** Pins this session holds besides `alwaysActive`; they stay until the next session. */
+	let sessionPins: ReadonlySet<string> = new Set();
 	const schemaCompactor = createSchemaCompactor(() => allTools(), SPINE_NAMES);
 	const applyCompaction = () => schemaCompactor.apply(config, promoted);
 	const compactionStats = () => schemaCompactor.stats();
@@ -124,13 +126,13 @@ export function createDeferredController(
 
 	/** Tools forced into the active set on synchronize (pin). */
 	function pinNames() {
-		if (!pinCache) pinCache = new Set([...SPINE_NAMES, ...(config.alwaysActive || [])]);
+		if (!pinCache) pinCache = new Set([...SPINE_NAMES, ...(config.alwaysActive || []), ...sessionPins]);
 		return pinCache;
 	}
 
 	/** Tools that cannot be demoted and are never auto-deferred (demote-guard). */
 	function demoteGuardNames() {
-		if (!guardCache) guardCache = new Set([...SPINE_NAMES, ...(config.neverDefer || [])]);
+		if (!guardCache) guardCache = new Set([...SPINE_NAMES, ...(config.neverDefer || []), ...sessionPins]);
 		return guardCache;
 	}
 
@@ -314,6 +316,12 @@ export function createDeferredController(
 		const active = transitions.write(next);
 
 		return settleTransition(active, (resolved) => finishSynchronize(resolved, names, blocked));
+	}
+
+	function setSessionPins(names: Iterable<string>): void {
+		sessionPins = new Set(names);
+		pinCache = null;
+		guardCache = null;
 	}
 
 	function setConfig(nextConfig: Config, { resetPromotions = true, clearSessionUnblocks = true }: SyncOptions = {}) {
@@ -606,8 +614,13 @@ export function createDeferredController(
 		hasDeferred,
 		isNameBlocked: nameIsBlocked,
 		isNameDeferred: deferredByPolicy,
+		isSessionPin: (name: string) => sessionPins.has(name),
+		keepPinned: (names: string[]) => setSessionPins([...sessionPins, ...names]),
+		/** Keep those of `names` this session already pins, so dropping them on disk changes nothing now. */
+		holdPins: (names: string[]) => setSessionPins([...sessionPins, ...names.filter((name) => pinNames().has(name))]),
 		promote: (names: unknown[]) => transitions.serialize(() => promote(names)),
 		promotedNames,
+		setSessionPins,
 		sessionUnblock: (names: unknown[], options?: { activate?: boolean }) =>
 			transitions.serialize(() => sessionUnblock(names, options)),
 		setConfig: (next: Config, options?: SyncOptions) => transitions.serialize(() => setConfig(next, options)),

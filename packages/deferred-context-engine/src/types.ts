@@ -128,4 +128,5 @@ export interface HostContext {
 	isIdle?(): boolean;
 	getSystemPromptOptions?(): unknown;
 	getSystemPrompt?(): unknown;
+	sessionManager?: { getEntries(): ReadonlyArray<{ type: string }> };
 }

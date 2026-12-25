@@ -12,6 +12,7 @@ References:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import logging
@@ -20,7 +21,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
 from pathlib import Path
 
 from scripts import doctor
@@ -730,6 +731,12 @@ def render(
         defaults["deferredTools"],
         options.get("deferredTools", {}),
     )
+    # `/deferred pins` and `unpin` need to tell the preset's pins and guards from the user's.
+    shipped = defaults["deferredTools"]
+    files["deferred-tools.preset.json"] = {
+        "alwaysActive": shipped["alwaysActive"],
+        "neverDefer": shipped["neverDefer"] + shipped["alwaysActive"],
+    }
     files["web-search.json"] = web_search(
         native(
             "webSearch", read_web(agent / "web-search.json", defaults["webSearch"]), previous, state, options
@@ -764,6 +771,27 @@ def refresh_usage_exporter(root: Path) -> None:
         subprocess.run(["node", str(artifact), "schedule", "refresh"], check=True, capture_output=True)
     except (OSError, subprocess.CalledProcessError) as error:
         LOGGER.warning(f"Usage exporter update failed: {error}")
+
+
+@contextlib.contextmanager
+def deferred_lock(agent: Path) -> Generator[None]:
+    """Hold the lock the deferred context engine writes `deferred-tools.json` under.
+
+    Parameters:
+        agent (Path): Global Pi agent directory.
+
+    Raises:
+        Finding: Another writer holds the lock.
+    """
+    lock = agent / "deferred-tools.json.lock"
+    try:
+        lock.open("x").close()
+    except FileExistsError as error:
+        raise Finding(f"settings are being written, retry or remove a stale {lock}") from error
+    try:
+        yield
+    finally:
+        lock.unlink()
 
 
 def configure(agent: Path, access: dict, link: str, *, wsl_host: dict | None = None) -> None:
@@ -831,11 +859,12 @@ def configure(agent: Path, access: dict, link: str, *, wsl_host: dict | None = N
             watched.add("subscription-router.json")
             if agent / "pi-plan-mode.json" not in before:
                 watched.add("plan-mode.json")
-        for name in watched:
-            path = agent / name
-            now = path.lstat().st_mtime_ns if path.exists(follow_symlinks=False) else None
-            require(before.get(path) == now, "settings changed during validation, retry")
-        replace_files(agent, stage, files)
+        with deferred_lock(agent):
+            for name in watched:
+                path = agent / name
+                now = path.lstat().st_mtime_ns if path.exists(follow_symlinks=False) else None
+                require(before.get(path) == now, "settings changed during validation, retry")
+            replace_files(agent, stage, files)
     refresh_usage_exporter(Path.cwd())
 
 

@@ -3,10 +3,15 @@ import type { AsyncLocalStorage } from "node:async_hooks";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createDeferredCommand } from "./commands.ts";
 import {
+	agePins,
 	blockedToolsCautionWarnings,
 	classifyAlwaysActive,
+	expirePins,
 	loadConfig,
+	notePinUse,
 	persistAlwaysActive,
+	recordedPins,
+	recordPins,
 	withheldPinCautionWarnings,
 } from "./config.ts";
 import {
@@ -100,7 +105,7 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 	);
 
 	pi.registerCommand("deferred", {
-		description: "Deferred context: status | audit | apply | reload | config | blocked | unblock",
+		description: "Deferred context: status | audit | apply | reload | config | pins | unpin | blocked | unblock",
 		handler: createDeferredCommand(
 			pi,
 			controller,
@@ -113,15 +118,51 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 
 	const promotionKeepAsked = new Set();
 	let sessionRevision = 0;
+	// Set for a session without a conversation until its first prompt is counted against the pin record.
+	let countSession = false;
+
+	/** Run a pin record write. A busy lock is left for the next event; anything else is reported. */
+	function updateRecord(ctx: HostContext | undefined, write: () => void): boolean {
+		try {
+			write();
+
+			return true;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "busy") {
+				notify(ctx, `deferred pin record: ${errorMessage(error)}`, "warning");
+			}
+
+			return false;
+		}
+	}
+
+	/**
+	 * Only a new conversation expires and ages pins. A resumed or forked one is not another session,
+	 * and dropping a pin there would change a tool list its prompt cache already holds.
+	 */
+	function startPins(ctx: HostContext | undefined): void {
+		const started = ctx?.sessionManager?.getEntries().some((entry) => entry.type === "message");
+		countSession = config.enabled && !childSession && !started;
+		let names: string[] | undefined;
+
+		if (countSession) {
+			updateRecord(ctx, () => {
+				names = expirePins();
+			});
+		}
+
+		controller.setSessionPins(names ?? recordedPins());
+	}
 
 	on("session_shutdown", () => {
 		sessionRevision++;
 
 		return controller.restoreCompaction();
 	});
-	on("session_start", async (_event, ctx) => {
+	on("session_start", async (event, ctx) => {
 		sessionRevision++;
 		promotionKeepAsked.clear();
+		startPins(ctx);
 
 		await Promise.resolve(controller.clearSessionUnblocks());
 
@@ -146,6 +187,8 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 
 			return {};
 		}
+
+		if (countSession) countSession = !updateRecord(ctx, () => agePins());
 
 		await Promise.resolve(controller.synchronize());
 
@@ -220,8 +263,15 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 
 		if (payload !== event.payload) return payload;
 	});
-	on("tool_call", (event) => {
-		if (!config.enabled || !controller.isNameBlocked(event.toolName)) return;
+	on("tool_call", (event, ctx) => {
+		if (!config.enabled) return;
+
+		if (!controller.isNameBlocked(event.toolName)) {
+			// Calls from subagent children count too: their instance writes the same record.
+			if (controller.isSessionPin(event.toolName)) updateRecord(ctx, () => notePinUse(event.toolName));
+
+			return;
+		}
 
 		return {
 			block: true,
@@ -230,7 +280,8 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 	});
 	// Session-lifetime promotions survive across runs; at the end of a task
 	// "session" offers ONCE per tool to pin it (alwaysActive) for future
-	// sessions, while "persist" pins automatically without a confirmation prompt.
+	// sessions, while "persist" records a pin without a confirmation prompt,
+	// which expires when the tool isn't used.
 	// OMP has agent_end (not agent_settled); listen to both.
 
 	function notify(ctx: HostContext | undefined, message: string, level: NotifyLevel): void {
@@ -238,7 +289,8 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 	}
 
 	function persistablePromotions(excludeAsked: boolean): string[] {
-		const { added } = classifyAlwaysActive(controller.promotedNames(), config);
+		const unpinned = controller.promotedNames().filter((name) => !controller.isSessionPin(name));
+		const { added } = classifyAlwaysActive(unpinned, config);
 
 		return excludeAsked ? added.filter((name) => !promotionKeepAsked.has(name)) : added;
 	}
@@ -286,19 +338,26 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 				}
 			}
 
-			const persisted = persistAlwaysActive(candidates, confirmCtx ? {} : { requireLifetime: "persist" });
-			config = loadConfig(undefined, { strict: true });
-			await Promise.resolve(
-				controller.setConfig(config, {
-					resetPromotions: config.promotionLifetime === "run",
-					clearSessionUnblocks: false,
-				}),
-			);
+			const persisted = confirmCtx ? persistAlwaysActive(candidates) : recordPins(candidates);
+
+			if (!confirmCtx) controller.keepPinned([...persisted.added, ...persisted.alreadyPinned]);
+
+			// A skipped name means the file on disk no longer says what this session loaded.
+			if (confirmCtx || persisted.skipped.length > 0) {
+				config = loadConfig(undefined, { strict: true });
+				await Promise.resolve(
+					controller.setConfig(config, {
+						resetPromotions: config.promotionLifetime === "run",
+						clearSessionUnblocks: false,
+					}),
+				);
+			}
 
 			if (revision !== sessionRevision) return;
 
 			if (persisted.added.length > 0) {
-				notify(ctx, `pinned alwaysActive: ${persisted.added.join(", ")}`, "info");
+				const verb = confirmCtx ? "pinned alwaysActive" : "pinned";
+				notify(ctx, `${verb}: ${persisted.added.join(", ")}`, "info");
 			} else if (persisted.alreadyPinned.length > 0) {
 				notify(ctx, `already pinned: ${persisted.alreadyPinned.join(", ")}`, "info");
 			}

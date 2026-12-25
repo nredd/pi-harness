@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WITHHELD_TOOLS_CHANNEL } from "../src/index.ts";
 import { createHost, type FakeHost } from "./fixtures/fake-host.ts";
@@ -26,6 +27,11 @@ async function promoted(config: Record<string, unknown> = SESSION) {
 	await h.run("promote_tools", { names: ["weather"] });
 	return h;
 }
+
+const recorded = (h: FakeHost) => {
+	const file = path.join(h.directory, "config.pins.json");
+	return fs.existsSync(file) ? Object.keys(JSON.parse(fs.readFileSync(file, "utf8")).pins) : [];
+};
 
 describe("prompt options resolution", () => {
 	it("falls back to the host helper for prompt options, tolerating bad helpers", async () => {
@@ -230,16 +236,16 @@ describe("keep-promotion prompt", () => {
 });
 
 describe("auto-persist promotions", () => {
-	it("pins promoted tools automatically without calling confirm and mirrors neverDefer", async () => {
+	it("pins promoted tools automatically without calling confirm or touching the lists", async () => {
 		const h = await promoted({ ...PERSIST, alwaysActive: [], neverDefer: [] });
 		const confirm = vi.fn(async () => false);
 		h.ui.confirm = confirm;
 		await h.emit("agent_settled");
 		expect(confirm).not.toHaveBeenCalled();
-		expect(lastNotice(h)?.text).toBe("pinned alwaysActive: weather");
+		expect(lastNotice(h)?.text).toBe("pinned: weather");
 		const saved = JSON.parse(fs.readFileSync(h.configFile, "utf8"));
-		expect(saved.alwaysActive).toEqual(["weather"]);
-		expect(saved.neverDefer).toEqual(["weather"]);
+		expect(saved.alwaysActive).toEqual([]);
+		expect(recorded(h)).toEqual(["weather"]);
 		await h.emit("agent_settled");
 		expect(h.notices).toHaveLength(1);
 	});
@@ -247,11 +253,11 @@ describe("auto-persist promotions", () => {
 	it("persists without a UI or confirm hook and reports already-pinned tools", async () => {
 		const headless = await promoted(PERSIST);
 		await headless.emit("agent_settled", {}, { hasUI: false });
-		expect(JSON.parse(fs.readFileSync(headless.configFile, "utf8")).alwaysActive).toEqual(["weather"]);
+		expect(recorded(headless)).toEqual(["weather"]);
 
 		const noUi = await promoted(PERSIST);
 		await noUi.emit("agent_settled", {}, { ui: undefined });
-		expect(JSON.parse(fs.readFileSync(noUi.configFile, "utf8")).alwaysActive).toEqual(["weather"]);
+		expect(recorded(noUi)).toEqual(["weather"]);
 
 		const already = await promoted(PERSIST);
 		fs.writeFileSync(already.configFile, JSON.stringify({ ...PERSIST, alwaysActive: ["weather"] }));
@@ -268,14 +274,14 @@ describe("auto-persist promotions", () => {
 		await blocked.run("promote_tools", { names: ["search_tools", "goal_update", "weather"] });
 		await blocked.emit("agent_settled");
 		const saved = JSON.parse(fs.readFileSync(blocked.configFile, "utf8"));
-		expect(saved.alwaysActive).toEqual(["weather"]);
-		expect(saved.neverDefer).toEqual(["goal_update", "weather"]);
+		expect(recorded(blocked)).toEqual(["weather"]);
+		expect(saved.neverDefer).toEqual(["goal_update"]);
 
 		const demoted = await promoted(PERSIST);
 		await demoted.run("demote_tools", { names: ["weather"] });
 		await demoted.emit("agent_settled");
 		expect(demoted.notices).toHaveLength(0);
-		expect(JSON.parse(fs.readFileSync(demoted.configFile, "utf8")).alwaysActive).toBeUndefined();
+		expect(recorded(demoted)).toEqual([]);
 
 		const departed = await promoted(PERSIST);
 		departed.tools.splice(
@@ -285,7 +291,7 @@ describe("auto-persist promotions", () => {
 		departed.active = departed.active.filter((name) => name !== "weather");
 		await departed.emit("agent_settled");
 		expect(departed.notices).toHaveLength(0);
-		expect(JSON.parse(fs.readFileSync(departed.configFile, "utf8")).alwaysActive).toBeUndefined();
+		expect(recorded(departed)).toEqual([]);
 	});
 
 	it("does not mutate global pins during delegated subagent child activations", async () => {
@@ -298,7 +304,7 @@ describe("auto-persist promotions", () => {
 			const child = await storage.run(true, () => promoted(PERSIST));
 			await child.emit("agent_settled", {}, { hasUI: false });
 			expect(child.notices).toHaveLength(0);
-			expect(JSON.parse(fs.readFileSync(child.configFile, "utf8")).alwaysActive).toBeUndefined();
+			expect(recorded(child)).toEqual([]);
 			expect(child.active).toContain("weather");
 		} finally {
 			if (previous === undefined) delete globals[key];
@@ -318,8 +324,8 @@ describe("auto-persist promotions", () => {
 
 		fs.unlinkSync(lockFile);
 		await locked.emit("agent_settled");
-		expect(lastNotice(locked)).toMatchObject({ level: "info", text: "pinned alwaysActive: weather" });
-		expect(JSON.parse(fs.readFileSync(locked.configFile, "utf8")).alwaysActive).toEqual(["weather"]);
+		expect(lastNotice(locked)).toMatchObject({ level: "info", text: "pinned: weather" });
+		expect(recorded(locked)).toEqual(["weather"]);
 
 		const silentFail = await promoted(PERSIST);
 		fs.writeFileSync(silentFail.configFile, "{ broken");
@@ -343,6 +349,7 @@ describe("auto-persist promotions", () => {
 			await h.emit("agent_settled");
 			expect(h.notices).toHaveLength(0);
 			expect(fs.readFileSync(h.configFile, "utf8")).toBe(before);
+			expect(recorded(h)).toEqual([]);
 			if (onDisk.promotionLifetime === "run") expect(h.active).not.toContain("weather");
 		}
 
@@ -353,8 +360,8 @@ describe("auto-persist promotions", () => {
 			JSON.stringify({ ...PERSIST, blockedTools: ["dangerous"], alwaysActive: [], neverDefer: [] }),
 		);
 		await partial.emit("agent_settled");
-		expect(lastNotice(partial)).toMatchObject({ level: "info", text: "pinned alwaysActive: weather" });
-		expect(JSON.parse(fs.readFileSync(partial.configFile, "utf8")).alwaysActive).toEqual(["weather"]);
+		expect(lastNotice(partial)).toMatchObject({ level: "info", text: "pinned: weather" });
+		expect(recorded(partial)).toEqual(["weather"]);
 		expect(await partial.emit("tool_call", { toolName: "dangerous" })).toMatchObject({ block: true });
 
 		const confirmedBlocked = await promoted({ ...SESSION, alwaysActive: [], neverDefer: [] });
