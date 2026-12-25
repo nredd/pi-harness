@@ -59,6 +59,14 @@ test.concurrent("big tool results are never rewritten", async () => {
 	expect(violations(run)).toEqual({});
 });
 
+// How an installation asks for one hour breakpoints.
+test.concurrent("a fleet with long cache retention wastes nothing", async () => {
+	const run = await simulate(preset, { quiet: true, env: { PI_CACHE_RETENTION: "long" } });
+	expect(violations(run)).toEqual({});
+	const short = run.requests.filter(({ body }) => !JSON.stringify(body).includes('"ttl":"1h"'));
+	expect(short).toEqual([]);
+});
+
 test("no tool schema sends TypeBox's optional marker", () => {
 	const marked = clean.requests
 		.flatMap(({ body }) => body.tools ?? [])
@@ -130,12 +138,34 @@ describe("seeded faults", () => {
 			eachTurn(`readFileSync(process.env.PI_MEMORY_DIR + "/MEMORY.md", "utf8")`),
 		],
 		[
+			"prefix",
+			"cache breakpoints change their lifetime",
+			`let n = 0;
+			pi.on("before_provider_request", ({ payload }: any) =>
+				n++ % 2
+					? JSON.parse(JSON.stringify(payload, (key, value) =>
+							key === "cache_control" ? { ...value, ttl: "1h" } : value))
+					: undefined);`,
+			"changed the cache lifetime of its tools from ",
+		],
+		[
+			"prefix",
+			"a one hour breakpoint comes after a five minute one",
+			`pi.on("before_provider_request", ({ payload }: any) => ({
+				...payload,
+				messages: JSON.parse(JSON.stringify(payload.messages, (key, value) =>
+					key === "cache_control" ? { ...value, ttl: "1h" } : value)),
+			}));`,
+			"has a one hour cache breakpoint after a five minute one",
+		],
+		[
 			"once",
 			"the skills list is repeated",
 			`pi.on("before_agent_start", ({ systemPrompt, systemPromptOptions }: any) => {
 				systemPromptOptions.sections.seed = /<available_skills>[\\s\\S]*?<\\/available_skills>/.exec(systemPrompt)?.[0];
 			});`,
-			"<available_skills>",
+			// Workers inherit the seeded section and add their own, so the fault has to show in the root.
+			"root request 0 has <available_skills> x2",
 		],
 		[
 			"once",
@@ -143,7 +173,7 @@ describe("seeded faults", () => {
 			`pi.on("before_agent_start", ({ systemPrompt, systemPromptOptions }: any) => {
 				systemPromptOptions.sections.seed = /<cwd>\\n[\\s\\S]*?\\n<\\/cwd>/.exec(systemPrompt)?.[0];
 			});`,
-			"<cwd>",
+			"root request 0 has <cwd> x2",
 		],
 		[
 			"once",
@@ -151,7 +181,7 @@ describe("seeded faults", () => {
 			`pi.on("before_agent_start", ({ systemPromptOptions }: any) => {
 				systemPromptOptions.sections["seed-2"] = "x\\n</seed-2>\\n\\n<seed-2>\\nx";
 			});`,
-			"<seed-2>",
+			"root request 0 has <seed-2> x2",
 		],
 		["growth", "a reminder accumulates", `let n = 0;\n${eachTurn(`"Remember this. ".repeat(++n)`)}`],
 		["growth", "only the last idle turn is padded", padResults(mark(`NOTE_${TICKS - 1}`))],
@@ -167,10 +197,9 @@ describe("seeded faults", () => {
 			pi.on("context", ({ messages }: any) =>
 				({ messages: messages.filter((message: any) => !JSON.stringify(message).includes("Removed.")) }));`,
 		],
-	])("%s fails when %s", async (rule, _fault, body, tag) => {
+	])("%s fails when %s", async (rule, _fault, body, message) => {
 		const found = violations(await simulate(preset, { seed: extension(body) }));
-		// Workers inherit a seeded section and add their own, so a tag fault has to show in the root.
-		expect(found[rule]).toContainEqual(tag ? `root request 0 has ${tag} x2` : expect.any(String));
+		expect(found[rule]).toContainEqual(message ? expect.stringContaining(message) : expect.any(String));
 	});
 
 	test.concurrent.each([`TICK_${TICKS - 1}`, "REPORT_1"])(

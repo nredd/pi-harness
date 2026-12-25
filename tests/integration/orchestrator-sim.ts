@@ -84,6 +84,8 @@ export interface SimulationOptions {
 	direct?: string;
 	/** The provider format the fleet runs on, Anthropic's unless set. Only its provider gets credentials. */
 	wire?: WireName;
+	/** More environment variables for Pi. Its children run in its process and see them too. */
+	env?: Record<string, string>;
 	/** Change the rendered agent directory before Pi starts. */
 	seed?: (agentDir: string) => void;
 }
@@ -222,6 +224,7 @@ export async function simulate(
 		standing = auto !== undefined,
 		direct,
 		wire: wireName = "anthropic-messages",
+		env,
 		seed,
 	}: SimulationOptions = {},
 ): Promise<Run> {
@@ -385,6 +388,7 @@ export async function simulate(
 				PI_MEMORY_EXIT_SUMMARY: "0",
 				PI_OFFLINE: "1",
 				PI_NO_LOCAL_LLM: "1",
+				...env,
 			},
 		});
 		const exited = once(pi, "exit");

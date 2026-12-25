@@ -48,6 +48,15 @@ function segments(body: ModelRequest) {
 		),
 	};
 }
+/** The lifetime of each cache breakpoint in `value`, in request order. Anthropic's default is five minutes. */
+const lifetimes = (value: unknown): string[] => {
+	const found: string[] = [];
+	JSON.stringify(value, (key, inner) => {
+		if (key === "cache_control") found.push(inner.ttl ?? "5m");
+		return inner;
+	});
+	return found;
+};
 const flat = (body: ModelRequest): string[] => Object.values(segments(body)).flat();
 const sentBy = (run: Run, actor: string): ModelRequest[] =>
 	run.requests.filter((request) => request.actor === actor).map(({ body }) => body);
@@ -203,7 +212,8 @@ const wakesOf = (run: Run, actor: string): Message[] =>
  * - `prefix`: each request starts with the same actor's previous one and marks its tools, system prompt
  *   and newest user message for caching, or a system message that comes last. The one exception is a
  *   compaction Pi reports: the root's next request may replace its messages and the system prompt's
- *   `<memory>` section.
+ *   `<memory>` section. Each of those breakpoints keeps its lifetime, and no one hour breakpoint follows
+ *   a five minute one, which Anthropic refuses.
  * - `once`: planted content and the skills list appear at most once per request, no other lone `<name>` line
  *   appears twice in the system prompt, and the root ends up with all of its planted content.
  * - `growth`: every idle turn adds the same number of bytes. Not checked with `STANDING`, which one turn reads
@@ -248,6 +258,7 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 				);
 		}
 		let seen = 0;
+		const kept: Record<string, string> = {};
 		for (const [n, { tools, system, messages }] of requests.entries()) {
 			const received = usersIn(messages);
 			if (compacted?.at === n) seen = usersIn(messages.slice(0, compacted.end)).length;
@@ -262,9 +273,22 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 				"system prompt": system?.at(-1),
 				"newest user message": markedLast ? last : received.at(-1),
 			};
-			for (const [name, part] of WIRES[run.wire].breakpoints ? Object.entries(parts) : [])
-				if (!JSON.stringify(part ?? null).includes('"cache_control"'))
-					add("prefix", `${actor} request ${n} has no cache breakpoint on its ${name}`);
+			for (const [name, part] of WIRES[run.wire].breakpoints ? Object.entries(parts) : []) {
+				const [lifetime] = lifetimes(part);
+				if (!lifetime) add("prefix", `${actor} request ${n} has no cache breakpoint on its ${name}`);
+				else {
+					const before = kept[name] ?? lifetime;
+					if (before !== lifetime)
+						add(
+							"prefix",
+							`${actor} request ${n} changed the cache lifetime of its ${name} from ${before} to ${lifetime}`,
+						);
+					kept[name] = lifetime;
+				}
+			}
+			const order = lifetimes([tools, system, messages]);
+			if (order.includes("5m") && order.lastIndexOf("1h") > order.indexOf("5m"))
+				add("prefix", `${actor} request ${n} has a one hour cache breakpoint after a five minute one`);
 		}
 		for (const [n, body] of requests.entries()) {
 			const counts = new Map<string, number>();
