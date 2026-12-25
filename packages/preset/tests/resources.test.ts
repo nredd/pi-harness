@@ -1644,6 +1644,7 @@ test("checkout defaults leave providers, models, credentials and machine policy 
 test("footer code imports only node built-ins, declared peers, and its own siblings", () => {
 	const allowed = (spec: string): boolean =>
 		spec.startsWith("node:") ||
+		spec === "@earendil-works/pi-ai" ||
 		spec === "@earendil-works/pi-coding-agent" ||
 		spec === "@earendil-works/pi-tui" ||
 		/^\.\.?\/(lib\/)?footer-(cache|quota)\.ts$/.test(spec) ||

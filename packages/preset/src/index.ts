@@ -25,6 +25,7 @@
 
 import { homedir } from "node:os";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
+import { getPromptCacheTtlMs } from "@earendil-works/pi-ai";
 import {
 	CustomEditor,
 	type ExtensionAPI,
@@ -211,6 +212,16 @@ const realClock: FooterClock = {
 };
 
 /**
+ * pi-ai's lifetime, which ignores `compat`: a model that opts out of long retention writes the short tier.
+ * The preset, session-kit and the subscription router each have this, they share no runtime code.
+ */
+function promptCacheTtlMs(model: NonNullable<ExtensionContext["model"]>): number | undefined {
+	const { compat } = model;
+	const optsOut = compat && "supportsLongCacheRetention" in compat && compat.supportsLongCacheRetention === false;
+	return getPromptCacheTtlMs(model, optsOut ? { cacheRetention: "short" } : undefined);
+}
+
+/**
  * Mount the expanded footer; omitted options preserve the real clock and timers.
  * `timeZone` (IANA) only pins the quota reset labels; default is the process-local zone.
  * `homeDir` pins cwd presentation for SDK hosts without mutating process environment.
@@ -360,11 +371,16 @@ export function createExpandedFooter(
 							}
 						}
 
-						const cache = analyzeCache(
-							ctx.sessionManager.getBranch(),
-							clock.now(),
-							cacheTtlSeconds(ctx.model?.promptCache),
-						);
+						const cache = analyzeCache(ctx.sessionManager.getBranch(), clock.now(), (provider, model) => {
+							// The selection as it is, with any override it carries; another model from the registry.
+							const wrote =
+								ctx.model?.provider === provider && ctx.model?.id === model
+									? ctx.model
+									: provider && model
+										? ctx.modelRegistry.find(provider, model)
+										: undefined;
+							return cacheTtlSeconds(wrote && promptCacheTtlMs(wrote));
+						});
 						scheduleCold(cache.coldAt);
 						const latestCacheHitRate = cache.hitRate;
 

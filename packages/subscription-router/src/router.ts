@@ -10,6 +10,7 @@
  */
 
 import type { Api, AssistantMessage, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { getPromptCacheTtlMs } from "@earendil-works/pi-ai";
 import type { ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { type ChainEntry, type Exhaustion, type Profile, ROUTER_PROVIDER } from "./config.ts";
 import type { DiversityQueue } from "./diversity.ts";
@@ -321,6 +322,16 @@ function rejection(filters: readonly SafetyFilter[]): Extract<FilterResult, { ou
 	return undefined;
 }
 
+/**
+ * pi-ai's lifetime, which ignores `compat`: a model that opts out of long retention writes the short tier.
+ * The preset, session-kit and the subscription router each have this, they share no runtime code.
+ */
+function promptCacheTtlMs(model: Model<Api>): number | undefined {
+	const { compat } = model;
+	const optsOut = compat && "supportsLongCacheRetention" in compat && compat.supportsLongCacheRetention === false;
+	return getPromptCacheTtlMs(model, optsOut ? { cacheRetention: "short" } : undefined);
+}
+
 /** Stateless over requests; all quota state lives in the shared tracker and usage cache. */
 export class Router {
 	constructor(
@@ -516,10 +527,14 @@ export class Router {
 		const halfLifeMs = heatHalfLife(compiled);
 		const diversity =
 			context.diversity ?? (halfLifeMs === undefined ? undefined : this.diversity?.snapshot(now, halfLifeMs));
+		const previous = incumbent ? refKey(incumbent) : context.previous;
+		const held = open.find(({ entry }) => refKey(entry) === previous);
 		const { evaluation, cause, score, scores } = evaluateObservation(compiled, observation, {
 			...context,
 			...(diversity ? { diversity } : {}),
-			previous: incumbent ? refKey(incumbent) : context.previous,
+			previous,
+			// A warm span is read only for an eligible previous member, so only its lifetime is needed.
+			cacheTtlMs: held && promptCacheTtlMs(held.model),
 		});
 		// Each candidate publishes the evaluation's score, never a second computation.
 		const candidates = open.map(({ position, entry, model, ...age }): Candidate => {

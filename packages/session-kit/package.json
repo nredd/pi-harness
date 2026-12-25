@@ -42,6 +42,7 @@
     "check": "npm test && npm run test:bun"
   },
   "devDependencies": {
+    "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@earendil-works/pi-tui": "1.10.0",
     "@nredd/pi-test-lib": "0.0.0",

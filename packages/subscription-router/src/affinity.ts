@@ -19,6 +19,7 @@ export interface AffinitySpec {
 	/**
 	 * How long a session may go without a response before a `user` request is cold (`isWarm`). Absent, every one is
 	 * warm: without spread a placement is the best member, so only the margin can tell the two apart.
+	 * A request's known `cacheTtlMs` replaces the span's length.
 	 */
 	warmMs?: number;
 }
@@ -31,6 +32,8 @@ export interface SettleRequest {
 	answeredAt?: number;
 	/** When each attempt since that got no answer (refused, failed or aborted) ended, oldest first. */
 	failedAt?: readonly number[];
+	/** Lifetime of the prompt cache the previous model wrote, if known. */
+	cacheTtlMs?: number;
 }
 
 /**
@@ -80,7 +83,12 @@ export function settle<T extends { scored: Score }>(
 	const inBand = (member: T): boolean => keepsIncumbent(member.scored, best.scored, margin, floor);
 	if (previous) {
 		if (keep.includes(request.reason)) return { chosen: previous, best, by: "kept-by-rule" };
-		if (request.reason === "user" && isWarm(request, warmMs) && margin > 0 && inBand(previous))
+		if (
+			request.reason === "user" &&
+			isWarm(request, warmMs && (request.cacheTtlMs || warmMs)) &&
+			margin > 0 &&
+			inBand(previous)
+		)
 			return { chosen: previous, best, by: "kept-in-band" };
 	}
 	if (chain) return { chosen: best, best, by: "placed" };

@@ -21,14 +21,15 @@ const turn = (seconds: number, hit: number, extra: Record<string, unknown> = {})
 });
 const user = (seconds: number) => ({ type: "message", message: { role: "user", timestamp: at(seconds) } });
 const compaction = (seconds: number) => ({ type: "compaction", timestamp: new Date(at(seconds)).toISOString() });
-const analyze = (entries: Parameters<typeof c.analyzeCache>[0], nowS: number) => c.analyzeCache(entries, at(nowS), TTL);
+const analyze = (entries: Parameters<typeof c.analyzeCache>[0], nowS: number) =>
+	c.analyzeCache(entries, at(nowS), () => TTL);
 
-test("ttl: promptCache.short in seconds, else 300", () => {
-	assert.equal(c.cacheTtlSeconds({ short: 120 }), 120);
-	assert.equal(c.cacheTtlSeconds({}), 300);
+test("ttl: the cache lifetime in seconds, else 300", () => {
+	assert.equal(c.cacheTtlSeconds(120_000), 120);
+	assert.equal(c.cacheTtlSeconds(Number.POSITIVE_INFINITY), 300);
 	assert.equal(c.cacheTtlSeconds(undefined), 300);
-	assert.equal(c.cacheTtlSeconds({ short: 0 }), 300);
-	assert.equal(c.cacheTtlSeconds({ short: Number.NaN }), 300);
+	assert.equal(c.cacheTtlSeconds(0), 300);
+	assert.equal(c.cacheTtlSeconds(Number.NaN), 300);
 });
 
 test("no usage yet: empty status, empty marker", () => {
@@ -46,9 +47,9 @@ test("warm inside the ttl, cold at and after it", () => {
 	assert.equal(analyze(entries, 3600).temperature, "cold");
 });
 
-test("custom ttl comes from the argument", () => {
-	assert.equal(c.analyzeCache([turn(0, 90)], at(100), 60).temperature, "cold");
-	assert.equal(c.analyzeCache([turn(0, 90)], at(100), 3600).temperature, "warm");
+test("custom ttl comes from the lookup", () => {
+	assert.equal(c.analyzeCache([turn(0, 90)], at(100), () => 60).temperature, "cold");
+	assert.equal(c.analyzeCache([turn(0, 90)], at(100), () => 3600).temperature, "warm");
 });
 
 test("healthy turns carry no cause", () => {

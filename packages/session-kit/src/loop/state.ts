@@ -4,7 +4,7 @@
  */
 
 export const MIN_INTERVAL_MS = 30_000;
-/** Longer than this and every tick finds a cold prompt cache (5 minute TTL). */
+/** The prompt cache lifetime assumed when the model's is unknown: a longer interval finds it cold. */
 export const CACHE_WARM_MS = 5 * 60_000;
 export const MAX_INTERVAL_MS = 24 * 60 * 60_000;
 /** Hard ceiling on `--max`: larger requests are clamped, never honoured. */
