@@ -88,6 +88,20 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		if (skippedForAgents) armWake();
 	});
 
+	/** Set while Plan mode keeps `offerTool` waiting. */
+	let toolOwed = false;
+	/**
+	 * A transcript that lists the tool as removed makes Pi keep it inactive, registered again or not. So a session
+	 * start or `/tree` offers it once, goal or not: it never comes and goes with one. Plan mode narrows the tools
+	 * itself and restores them without it, so there this waits until Plan mode is off.
+	 */
+	const offerTool = (ctx: ExtensionContext): void => {
+		toolOwed = planModeActive(ctx);
+		if (toolOwed) return;
+		const active = pi.getActiveTools();
+		if (!active.includes(GOAL_TOOL)) pi.setActiveTools([...active, GOAL_TOOL]);
+	};
+
 	/** Respect the session's tool allowlist, but warn if `goal_update` cannot be activated. */
 	const warnMissingTool = (ctx: ExtensionContext): void => {
 		if (pi.getActiveTools().includes(GOAL_TOOL)) return;
@@ -103,6 +117,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 	const syncUi = (ctx: ExtensionContext): void => {
 		shared.goalActive = goal?.status === "active";
 		ctx.ui.setStatus(STATUS_KEY, goal ? chipText(goal, tracker.runningCount()) : undefined);
+		if (toolOwed) offerTool(ctx);
 	};
 
 	const commit = (ctx: ExtensionContext, next: Goal | undefined): void => {
@@ -143,6 +158,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		shared.getGoal = getGoal;
 		if (isChildSession(pi)) return;
 		tracker.attach(pi);
+		offerTool(ctx);
 		goal = restoreGoal(ctx.sessionManager.getBranch());
 		syncUi(ctx);
 		if (goal?.reason === "session restored") {

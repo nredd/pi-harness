@@ -151,10 +151,8 @@ test.concurrent.each([
 	["removed", mark("TICK_1"), "[[NEVER]]"],
 ])(
 	"prefix fails when a tool is %s in the middle of a session without native tool changes",
-	async (_change, out, back) => {
-		const change = extension(`let turn = "";
-		pi.on("before_agent_start", ({ prompt }: any) => { turn = prompt; });
-		pi.on("agent_start", () => {
+	async (change, out, back) => {
+		const seed = extension(`pi.on("before_agent_start", ({ prompt: turn }: any) => {
 			const others = pi.getActiveTools().filter((name: string) => name !== "goal_update");
 			if (turn.includes("${out}")) pi.setActiveTools(others);
 			if (turn.includes("${back}")) pi.setActiveTools([...others, "goal_update"]);
@@ -164,9 +162,14 @@ test.concurrent.each([
 			const config = JSON.parse(readFileSync(path, "utf8"));
 			config.alwaysActive = config.alwaysActive.filter((name: string) => name !== "goal_update");
 			writeFileSync(path, JSON.stringify(config));
-			change(agentDir);
+			seed(agentDir);
 		});
 		expect(violations(run).prefix).toContainEqual(expect.stringContaining("changed segment"));
+		// The first request already lacks a tool that's added later, so only the adding can have changed its list.
+		const offered = run.requests
+			.filter(({ actor }) => actor === "root")
+			.map(({ body }) => body.tools?.some(({ name }) => name === "goal_update"));
+		expect([offered[0], offered.includes(true), offered.includes(false)]).toEqual([change === "removed", true, true]);
 	},
 );
 

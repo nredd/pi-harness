@@ -141,8 +141,6 @@ export function createGoalHost(options: FakeOptions = {}) {
 		clearSent: () => {
 			recording.sentUserMessages.length = 0;
 		},
-		/** Set the active tool names directly, as the host does outside `setActiveTools`. */
-		setActive: (names: string[]) => recording.setActive(names),
 		get activeTools() {
 			return recording.activeTools;
 		},

@@ -31,6 +31,8 @@ describe("registration", () => {
 	it("never changes the tool list, whatever the goal and Plan mode do", async () => {
 		const fake = await boot();
 		const write = vi.spyOn(fake.pi, "setActiveTools");
+		// The session's start offered the tool once, before this.
+		write.mockClear();
 		for (const command of ["ship it", "pause", "resume", "clear"]) await goalCmd(fake, command);
 		setPlanMode(fake, true);
 		await fake.emit("before_agent_start", {});
