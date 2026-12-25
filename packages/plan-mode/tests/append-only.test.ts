@@ -2,14 +2,9 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import { buildDeclineContract, DECLINE_CONTRACT_MESSAGE_TYPE, declineSaid } from "../src/decline-contract.ts";
-import {
-	PLAN_CLEARED_MESSAGE,
-	PLAN_RESTORED_MESSAGE,
-	replaySentContext,
-	SENT_CONTEXT_ENTRY_TYPE,
-	sentContext,
-} from "../src/message-transform.ts";
+import { PLAN_CLEARED_MESSAGE } from "../src/message-transform.ts";
 import planMode from "../src/plan-mode.ts";
+import { replaySentContext, SENT_CONTEXT_ENTRY_TYPE, sentContext } from "../src/sent-context.ts";
 import type { ImplementationPlanRetention } from "../src/settings.ts";
 import { createPlanContext, createPlanPi } from "./fixtures/support.ts";
 
@@ -33,30 +28,31 @@ async function start(retention: ImplementationPlanRetention) {
 	});
 	await mock.handlers.get("session_start")?.[0]?.({}, context.ctx);
 	const plan = (args: string) => mock.commands.get("plan")?.handler(args, context.ctx);
-	const complete = async () => {
-		const tool = [...mock.tools.values()].find((candidate) => candidate.name === "plan_mode_complete");
-		assert.ok(tool);
-		await (tool.execute as (...args: unknown[]) => Promise<unknown>)(
-			"complete",
-			{ plan: PLAN },
-			undefined,
-			undefined,
-			context.ctx,
-		);
-	};
+	const complete = () => run("plan_mode_complete", { plan: PLAN });
 	const request = async (messages: Message[]): Promise<Message[]> => {
 		const hook = mock.handlers.get("context_with_system")?.[0];
 		assert.ok(hook);
 		return ((await hook({ messages }, context.ctx)) as { messages: Message[] }).messages;
 	};
-	const settle = () => mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
+	const settle = (event: { aborted?: boolean } = {}) => mock.handlers.get("agent_settled")?.[0]?.(event, context.ctx);
+	const run = async (name: string, params: object) => {
+		const tool = [...mock.tools.values()].find((candidate) => candidate.name === name);
+		assert.ok(tool);
+		await (tool.execute as (...args: unknown[]) => Promise<unknown>)(name, params, undefined, undefined, context.ctx);
+	};
+	/** The `/plan auto` hand-off, as the session holds it. */
+	const handoffMessage = (): Message => ({
+		...(mock.sentMessages.at(-1)?.message as object),
+		role: "custom",
+		timestamp: 1,
+	});
 	const implement = async () => {
 		await plan("start");
 		await complete();
 		await plan("implement");
 		return { role: "user", content: mock.sentUserMessages.at(-1)?.content, timestamp: 10 };
 	};
-	return { mock, context, plan, complete, request, settle, implement };
+	return { mock, context, plan, complete, request, settle, implement, run, handoffMessage };
 }
 
 /** A planning turn and what older hand-offs and proposals leave in a history. */
@@ -241,31 +237,20 @@ test("an added message keeps its place when Pi gives a custom message before it 
 for (const retention of ["clear-on-start", "clear-after-first-run"] as const)
 	test(`the /plan auto hand-off shows its plan under ${retention}, and a retry keeps its text`, async () => {
 		const session = await start(retention);
-		const run = (name: string, params: object) => {
-			const tool = [...session.mock.tools.values()].find((candidate) => candidate.name === name);
-			assert.ok(tool);
-			return (tool.execute as (...args: unknown[]) => Promise<unknown>)(
-				name,
-				params,
-				undefined,
-				undefined,
-				session.context.ctx,
-			);
-		};
 		await session.plan("auto");
-		await run("exit_plan_mode", { plan: PLAN });
-		const handoff = {
-			...(session.mock.sentMessages.at(-1)?.message as object),
-			role: "custom",
-			timestamp: 1,
-		} as Message;
+		await session.run("exit_plan_mode", { plan: PLAN });
+		const handoff = session.handoffMessage();
 		const first = await session.request([handoff]);
 		assert.equal(contexts(first).length, 0);
 		// Pi retries a failed request with the same history, which the hand-off still ends.
 		assert.deepEqual(await session.request([handoff]), first);
+		// A run settles while background workers go on, so the plan is still guaranteed while it executes.
 		await session.settle();
 		const summary = { role: "compactionSummary", summary: "lossy", timestamp: 20 };
-		assert.equal(contexts(await session.request([summary])).length, 0);
+		assert.equal(contexts(await session.request([summary])).length, retention === "clear-on-start" ? 0 : 1);
+		// Once all steps are done it isn't.
+		session.mock.bus.emit("pi-harness:steps:v1:changed", { steps: [{ status: "done" }] });
+		assert.equal(contexts(await session.request([{ ...summary, timestamp: 30 }])).length, 0);
 	});
 
 test("/plan exit tells the model that a guaranteed plan is cleared, after what it was sent", async () => {
@@ -311,48 +296,61 @@ for (const way of ["start", "a prompt"])
 		);
 	});
 
-for (const retention of ["keep", "clear-on-start"] as const)
-	test(`/plan exit during an /plan auto review, under ${retention}, says whether a guaranteed plan is gone`, async () => {
+for (const [retention, way] of [
+	["keep", "exit"],
+	["keep", "save"],
+	["clear-after-first-run", "exit"],
+	["clear-on-start", "exit"],
+] as const)
+	test(`the plan under an /plan auto review is guaranteed under ${retention} until /plan ${way}`, async () => {
 		const session = await start(retention);
-		const run = async (name: string, params: object) => {
-			const tool = [...session.mock.tools.values()].find((candidate) => candidate.name === name);
-			assert.ok(tool);
-			await (tool.execute as (...args: unknown[]) => Promise<unknown>)(
-				name,
-				params,
-				undefined,
-				undefined,
-				session.context.ctx,
-			);
-		};
+		const guaranteed = retention !== "clear-on-start";
 		const notices = () =>
 			session.mock.sentMessages.filter(({ message }) => message.customType === PLAN_CLEARED_MESSAGE.customType).length;
 		await session.plan("auto");
-		await run("exit_plan_mode", { plan: PLAN });
-		// The request with the hand-off, which ends the guarantee under `clear-on-start`.
-		await session.request([{ ...(session.mock.sentMessages.at(-1)?.message as object), role: "custom" }]);
-		await run("request_plan_review", { reason: "synthetic", summary: "synthetic" });
-		// The plan under review still applies.
+		await session.run("exit_plan_mode", { plan: PLAN });
+		// The request with the hand-off, and the settled run that would end a first-run guarantee elsewhere.
+		await session.request([session.handoffMessage()]);
+		await session.run("request_plan_review", { reason: "synthetic", summary: "synthetic" });
+		await session.settle();
 		assert.equal(notices(), 0);
-		// Also after a reload in the middle of the review.
+		// Also after a reload in the middle of the review, and a compaction there.
 		await session.mock.handlers.get("session_start")?.[0]?.({ reason: "reload" }, session.context.ctx);
-		await session.plan("exit");
-		assert.equal(notices(), retention === "keep" ? 1 : 0);
+		const summary = { role: "compactionSummary", summary: "lossy", timestamp: 20 };
+		assert.equal(contexts(await session.request([summary])).length, guaranteed ? 1 : 0);
+		if (way === "save") await session.run("plan_mode_complete", { plan: "# Revised" });
+		await session.plan(way);
+		assert.equal(notices(), guaranteed ? 1 : 0);
 		// A later workflow has nothing to take back.
-		await session.plan("start");
+		await session.plan(way === "save" ? "exit" : "start");
 		await session.plan("exit");
-		assert.equal(notices(), retention === "keep" ? 1 : 0);
+		assert.equal(notices(), guaranteed ? 1 : 0);
 	});
 
-test("a superseding prompt that isn't sent leaves the model told that the plan applies again", async () => {
+for (const how of ["aborted", "failed"] as const)
+	test(`a first run that ${how} leaves the plan guaranteed until a run finishes`, async () => {
+		const session = await start("clear-after-first-run");
+		await session.request([await session.implement()]);
+		if (how === "failed") {
+			const reply = { role: "assistant", content: [], stopReason: "error" };
+			session.mock.entries.push({ type: "message", message: reply } as never);
+		}
+		await session.settle({ aborted: how === "aborted" });
+		const summary = { role: "compactionSummary", summary: "lossy", timestamp: 20 };
+		assert.equal(contexts(await session.request([summary])).length, 1);
+		await session.plan("exit");
+		assert.equal(session.mock.sentMessages.at(-1)?.message.customType, PLAN_CLEARED_MESSAGE.customType);
+	});
+
+test("a plan put back goes right behind the summary, and to the end without one", async () => {
 	const session = await start("keep");
 	await session.implement();
-	session.mock.pi.sendUserMessage = () => {
-		throw new Error("synthetic delivery failure");
-	};
-	await session.plan("design a replacement");
-	const told = session.mock.sentMessages
-		.map(({ message }) => message.customType)
-		.filter((customType) => customType.startsWith("plan-mode-plan-"));
-	assert.deepEqual(told, [PLAN_CLEARED_MESSAGE.customType, PLAN_RESTORED_MESSAGE.customType]);
+	const stop = { role: "user", content: "Stop, only explain.", timestamp: 22 };
+	const kept = { role: "assistant", content: "Working.", timestamp: 21 };
+	const summary = { role: "compactionSummary", summary: "lossy", timestamp: 20 };
+	const compacted = await session.request([summary, kept, stop]);
+	assert.equal(compacted.at(-1), stop);
+	assert.equal(contexts(compacted.slice(0, compacted.indexOf(kept))).length, 1);
+	const plain = await session.request([kept, stop]);
+	assert.equal(plain.at(-1)?.customType, CONTEXT_TYPE);
 });

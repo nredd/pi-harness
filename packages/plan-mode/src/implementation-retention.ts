@@ -24,7 +24,6 @@ export function implementationRetentionPreview(retention: ImplementationPlanRete
 
 export interface ImplementationContextResult {
 	messages: unknown[];
-	clearActiveImplementationId?: string;
 }
 
 export interface ImplementationRetentionCoordinator {
@@ -41,12 +40,13 @@ export function createImplementationRetentionCoordinator(): ImplementationRetent
 	return {
 		restore(activeImplementation) {
 			restoredImplementationAwaitingContext =
-				activeImplementation && activeImplementation.retention !== "keep" ? activeImplementation.id : undefined;
+				activeImplementation?.retention === "clear-after-first-run" ? activeImplementation.id : undefined;
 		},
 		transformContext(messages, state) {
 			// Nothing else is left out: what a request held stays, also once a plan is cleared or superseded.
 			const history = messages.filter((message) => !messageContainsLegacyPlanModeArtifact(message));
-			const activeImplementation = state.enabled ? undefined : state.activeImplementation;
+			// Plan mode only holds one during an `/plan auto` review, where it is still guaranteed.
+			const { activeImplementation } = state;
 			if (!activeImplementation) return { messages: history };
 
 			const contextualMessages = injectActiveImplementationContext(history, activeImplementation);
@@ -63,11 +63,7 @@ export function createImplementationRetentionCoordinator(): ImplementationRetent
 			if (activeImplementation.retention === "clear-after-first-run") {
 				implementationWithDeliveredContext = activeImplementation.id;
 			}
-			return {
-				messages: contextualMessages,
-				clearActiveImplementationId:
-					activeImplementation.retention === "clear-on-start" ? activeImplementation.id : undefined,
-			};
+			return { messages: contextualMessages };
 		},
 		implementationSettled(activeImplementation) {
 			if (

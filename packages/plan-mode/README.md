@@ -289,7 +289,7 @@ If guaranteed-plan persistence fails, the complete request is placed in the dest
 If a guaranteed-plan kickoff fails, the destination retains the active plan; send a message to continue, use `/plan exit` to clear it, or resume the parent planning session.
 
 A saved plan appears as `plan saved` and remains available after reload, resume, branch-local fork, and compaction in that session.
-It does not expire automatically, cross into a new session, or participate in ordinary model context.
+It does not expire automatically or cross into a new session, and Plan mode never puts it back into a request. The call that submitted it and its result stay in the history.
 Open `/plan` to Show, Edit, Implement here, Start fresh and implement, Export, open Settings, or Clear it; `/plan show`, `/plan implement`, `/plan export [path]`, and `/plan exit`/`off` retain their direct routes in TUI and RPC.
 Fresh implementation checks idle state, the selected model, and authentication before session replacement; Implement here keeps its established preflight behavior.
 Starting another workflow with `/plan start`, `/plan <prompt>`, or `/plan tools` is blocked until the saved plan is implemented or cleared, so the single saved slot is never silently overwritten.
@@ -310,7 +310,7 @@ Implement here sends `Implement the plan.` and leaves the accepted plan in ordin
 After `Edit plan…`, history holds the earlier proposal, so Implement here sends the complete edited plan in its prompt, like a saved plan.
 Start fresh and implement, or implementing a saved plan here, puts the complete plan in one ordinary initial user prompt because no reliable planning conversation is present.
 Later model calls then rely on Pi's normal conversation history and compaction behavior.
-**Through first implementation run** guarantees the exact plan throughout that run, including retries, compaction retries, and queued continuation, then clears active-plan state at `agent_settled`.
+**Through first implementation run** guarantees the exact plan throughout that run, including retries, compaction retries, and queued continuation, then clears active-plan state at `agent_settled`. A run that is aborted or ends in a provider error doesn't count, so the guarantee lasts until one finishes. Under `/plan auto` it lasts while the plan executes, since a run also settles while background workers go on, and ends once all steps are done.
 **Until manually cleared** guarantees the exact plan across later turns, resume, and manual or automatic compaction until `/plan exit` or supersession.
 The guaranteed policies avoid a duplicate context block while the original implementation handoff remains available and append one hidden canonical copy after that handoff is compacted away. The `/plan auto` hand-off counts as one too.
 Clearing only ends the guarantee: what a request already held stays, and after the next compaction the plan isn't put back.
@@ -334,7 +334,7 @@ With `@narumitw/pi-statusline`, this appears in the extension status area:
 
 - `plan active`: Plan mode is enabled and still gathering context or drafting a plan.
 - `plan ready`: A completed plan is stored until you implement it, export it, save it, continue planning, or exit Plan mode.
-- `plan saved`: One completed plan is stored outside model context in the current session until you implement or clear it.
+- `plan saved`: One completed plan is stored in the current session until you implement or clear it, apart from the history that already holds it.
 - `plan implementing`: The exact accepted plan is guaranteed under **Through first implementation run** or **Until manually cleared**.
 - `plan auto`: Automatic planning is active or the executor is idle between runs.
 - `plan review`: The planner is reviewing an execution request.
@@ -342,7 +342,7 @@ With `@narumitw/pi-statusline`, this appears in the extension status area:
 
 You can also exit directly.
 Before implementation, direct exit discards the latest proposed plan; while a plan is saved, it clears that saved plan.
-During a guaranteed-plan implementation, it ends the guarantee. The hand-off and a copy of the plan already sent stay in the history until a compaction, so a hidden message appended after them tells the model that the plan no longer applies. Starting a new planning workflow does the same, as does `/plan exit` during an `/plan auto` review of a guaranteed plan; if the prompt that would start the workflow can't be sent, a second message says that the plan applies again:
+During a guaranteed-plan implementation, it ends the guarantee. The hand-off and a copy of the plan already sent stay in the history until a compaction, so a hidden message appended after them tells the model that the plan no longer applies. Starting a new planning workflow does the same. An `/plan auto` review isn't a new workflow: the plan stays guaranteed there, and `/plan exit` or `/plan save` from it sends the same message:
 
 ```text
 /plan exit

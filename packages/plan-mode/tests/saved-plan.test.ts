@@ -87,7 +87,7 @@ test("saved Plan state restores from the active branch and rejects malformed val
 	assert.equal(mixed.savedPlan, undefined);
 });
 
-test("plan save exits Plan mode, restores runtime state, and keeps the plan out of context", async () => {
+test("plan save exits Plan mode, restores runtime state, and takes nothing out of the history", async () => {
 	const mock = createPlanPi({ activeTools: ["read", "edit"], thinkingLevel: "low" });
 	planMode(mock.pi, {
 		readSettings: async () => ({

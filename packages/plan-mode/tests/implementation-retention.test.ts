@@ -307,12 +307,14 @@ test("restored cleanup policies re-arm safely in the replacement session", async
 			{ messages: [{ role: "user", content: "Continue after resume" }] },
 			context.ctx,
 		)) as { messages: unknown[] };
-		assert.match(JSON.stringify(transformed.messages), /Retained plan/);
-		if (retention === "clear-after-first-run") {
+		// `clear-on-start` guarantees nothing, so the one an older version saved is dropped.
+		if (retention === "clear-on-start") assert.doesNotMatch(JSON.stringify(transformed.messages), /Retained plan/);
+		else {
+			assert.match(JSON.stringify(transformed.messages), /Retained plan/);
 			assert.equal(context.statuses.get("plan-mode"), "plan implementing");
 			await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
 		}
-		assert.equal(latestState(mock).activeImplementation, undefined);
+		assert.equal(latestState(mock)?.activeImplementation, undefined);
 		assert.equal(context.statuses.get("plan-mode"), undefined);
 	}
 });

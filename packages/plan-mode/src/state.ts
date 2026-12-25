@@ -96,8 +96,6 @@ interface PlanModeStateBase {
 	phase?: PlanPhase;
 	/** Re-plan trigger bullets extracted from the latest approved plan's `Re-plan if:` section. */
 	replanTriggers?: string[];
-	/** An `/plan auto` review of a plan that was still guaranteed, so leaving Plan mode there drops it. */
-	reviewsGuaranteedPlan?: boolean;
 }
 
 /** Plan is off: there is no workflow tool policy to enforce. */
@@ -154,13 +152,17 @@ export function restorePlanModeState(entries: unknown[], stateEntryType: string)
 	const persistedPlan = enabled ? normalizePersistedPlan(entry.data.latestPlan) : undefined;
 	const recoveredPlan = enabled && !persistedPlan ? latestCompletionPlan(branch.slice(stateEntryIndex + 1)) : undefined;
 	const latestPlan = persistedPlan ?? recoveredPlan;
-	const activeImplementation = enabled ? undefined : normalizeActiveImplementation(entry.data.activeImplementation);
+	const executionMode = normalizeExecutionMode(entry.data.executionMode);
+	const phase = normalizePhase(entry.data.phase, enabled, executionMode);
+	// Plan mode replaces an implementation, except for an `/plan auto` review of it. `clear-on-start` guarantees
+	// nothing, and older versions saved one for it.
+	const persisted =
+		enabled && phase !== "review" ? undefined : normalizeActiveImplementation(entry.data.activeImplementation);
+	const activeImplementation = persisted?.retention === "clear-on-start" ? undefined : persisted;
 	const savedPlan = enabled || activeImplementation ? undefined : normalizeSavedPlan(entry.data.savedPlan);
 	const pendingImplementationRuntime = enabled
 		? undefined
 		: normalizePendingImplementationRuntime(entry.data.pendingImplementationRuntime);
-	const executionMode = normalizeExecutionMode(entry.data.executionMode);
-	const phase = normalizePhase(entry.data.phase, enabled, executionMode);
 	const replanTriggers =
 		enabled || activeImplementation || executionMode === "auto" ? stringArray(entry.data.replanTriggers) : undefined;
 	const base: PlanModeStateBase = {
@@ -192,7 +194,6 @@ export function restorePlanModeState(entries: unknown[], stateEntryType: string)
 		...(executionMode ? { executionMode } : {}),
 		...(phase ? { phase } : {}),
 		...(replanTriggers && replanTriggers.length > 0 ? { replanTriggers } : {}),
-		...(enabled && entry.data.reviewsGuaranteedPlan === true ? { reviewsGuaranteedPlan: true } : {}),
 	};
 	return enabled
 		? { ...base, enabled, workflowToolPolicy: normalizeWorkflowToolPolicy(entry.data.workflowToolPolicy) }

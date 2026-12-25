@@ -63,13 +63,8 @@ import {
 	latestAssistantStopReason,
 	latestAssistantText,
 	messageTextContent,
-	newSentContext,
 	PLAN_CLEARED_MESSAGE,
-	PLAN_RESTORED_MESSAGE,
 	parseProposedPlan,
-	replaySentContext,
-	SENT_CONTEXT_ENTRY_TYPE,
-	sentContext,
 } from "./message-transform.ts";
 import {
 	createModeContractMessage,
@@ -111,6 +106,7 @@ import {
 } from "./question-tool.ts";
 import { assertPlanModeHelperToolsAvailable, planModeHelperToolsAvailable } from "./required-tools.ts";
 import { preflightSavedPlanImplementation, savedPlanBlocksNewWorkflow } from "./saved-plan-preflight.ts";
+import { newSentContext, replaySentContext, SENT_CONTEXT_ENTRY_TYPE, sentContext } from "./sent-context.ts";
 import {
 	awaitPlanModeSettingsWrites,
 	configuredImplementationPlanRetention,
@@ -1146,7 +1142,6 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			sentContext(ctx.sessionManager.getBranch()),
 		);
 		const result = implementationRetention.transformContext(sent, state);
-		if (result.clearActiveImplementationId) clearActiveImplementation(ctx);
 		const expectedContract: PlanModeContract = state.enabled
 			? state.executionMode === "auto"
 				? "plan-auto"
@@ -1294,8 +1289,14 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 				}
 			}
 		}
-		const settledImplementationId = implementationRetention.implementationSettled(state.activeImplementation);
-		if (settledImplementationId) clearActiveImplementation(ctx);
+		// Only a run that finished ends a guarantee for the first one, not Esc or a provider error. `/plan auto` goes
+		// on after a run settles, e.g. when a background worker reports, until its steps are all done.
+		const stopReason = latestAssistantStopReason(ctx.sessionManager.getBranch());
+		const finished = !event.aborted && stopReason !== "aborted" && stopReason !== "error";
+		if (finished && state.executionMode !== "auto") {
+			const settledImplementationId = implementationRetention.implementationSettled(state.activeImplementation);
+			if (settledImplementationId) clearActiveImplementation(ctx);
+		}
 
 		if (finalizationRequest.hasPendingRequest() && state.enabled && workflowMutex.isOwner(workflowOwner)) {
 			if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
@@ -1362,14 +1363,14 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 				awaitingAction: false,
 				...DECLINE_RESET,
 				savedPlan: undefined,
-				activeImplementation: undefined,
+				// The plan under review still applies, and is put back like during its execution.
+				activeImplementation: phase === "review" ? previousState.activeImplementation : undefined,
 				pendingImplementationRuntime: undefined,
 				selectedToolNames: candidate.selectedToolNames,
 				selectedToolKeys: candidate.selectedToolKeys,
 				workflowToolPolicy: selectedWorkflowToolPolicy(false, candidate),
 				executionMode,
 				phase,
-				reviewsGuaranteedPlan: phase === "review" && previousState.activeImplementation !== undefined,
 			};
 			beginWorkflowToolPolicy(state.workflowToolPolicy);
 			narrowActiveToolsForPlan(state);
@@ -1405,8 +1406,6 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		if (sendPlanModeUserMessage(prompt, ctx)) return;
 		if (wasEnabled) return;
 		rollbackNewActivation(previousState, ctx, previousOwner);
-		// Entering said that the guaranteed plan no longer applies.
-		if (previousState.activeImplementation) pi.sendMessage({ ...PLAN_RESTORED_MESSAGE }, { triggerTurn: false });
 	}
 
 	function beginAutoExecution(plan: string, ctx: ExtensionContext) {
@@ -1430,13 +1429,10 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			executionMode: "auto",
 			phase: "executing",
 			replanTriggers: replanTriggers.length > 0 ? replanTriggers : undefined,
-			activeImplementation: {
-				id: randomUUID(),
-				plan,
-				source: EXIT_PLAN_MODE_TOOL_NAME,
-				startedAt: Date.now(),
-				retention,
-			},
+			activeImplementation:
+				retention === "clear-on-start"
+					? undefined
+					: { id: randomUUID(), plan, source: EXIT_PLAN_MODE_TOOL_NAME, startedAt: Date.now(), retention },
 			workflowToolPolicy: undefined,
 			manualThinkingLevel: undefined,
 		};
@@ -1497,7 +1493,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		if ((wasEnabled || modeContractsRelevant) && !publishModeContract("normal", ctx)) {
 			return false;
 		}
-		if (state.activeImplementation || (wasEnabled && state.reviewsGuaranteedPlan)) publishPlanCleared();
+		if (state.activeImplementation) publishPlanCleared();
 		advanceWorkflowGeneration();
 		readyPresentationIntent = undefined;
 		workflowAllowedToolNames = undefined;
@@ -1838,6 +1834,8 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		if (!allowModeTransition(ctx, "save the plan and leave Plan mode")) return;
 
 		if (!publishModeContract("normal", ctx)) return;
+		// Saving drops a plan under review, as leaving does.
+		if (state.activeImplementation) publishPlanCleared();
 		advanceWorkflowGeneration();
 		readyPresentationIntent = undefined;
 		workflowAllowedToolNames = undefined;
@@ -1981,8 +1979,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 
 	/** Callers derive the id from `state.activeImplementation` synchronously, so it is still current. */
 	function clearActiveImplementation(ctx: ExtensionContext) {
-		// An `/plan auto` execution goes on, and its hand-off stays current only while the generation does.
-		if (state.executionMode !== "auto") advanceWorkflowGeneration();
+		advanceWorkflowGeneration();
 		state = { ...state, activeImplementation: undefined };
 		persistState();
 		updateUi(ctx);
