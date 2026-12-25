@@ -18,13 +18,24 @@ import {
 	type TasksChangedPayload,
 } from "../contracts.ts";
 import { type Goal, restoreGoal } from "../goal/state.ts";
-import { coordination } from "../shared.ts";
+import { coordination, orchestratorSkill } from "../shared.ts";
 import type { WatchdogState } from "../watchdog/state.ts";
 
 /** Maximum character length of the rendered `<orchestration_state>` block. */
 export const MAX_SPINE_CHARS = 4_000;
 
 const SPINE_TAG_RE = /^<orchestration_state>[\s\S]*?<\/orchestration_state>\s*/;
+
+/** How the line that sends the orchestrator back to its skill opens. The kept tail may still hold the text. */
+const REREAD = "You are the orchestrator and a compaction may have summarized your instructions away";
+
+/**
+ * Drop that line, or a copy a summarizer made of it, from an earlier summary. It holds only for the
+ * assignment it was rendered for, and only a new render may say it again.
+ */
+export function withoutRereadLine(summary: string): string {
+	return summary.replace(new RegExp(`.*${REREAD}.*\\n?`, "g"), "");
+}
 
 /** Structured file operations summary included in the spine. */
 export interface SpineFileOps {
@@ -49,6 +60,8 @@ export interface OrchestrationSpine {
 		epoch: number;
 		receipt?: string;
 		stall?: string;
+		/** The `orchestrator` skill file, while the assignment isn't stopped. */
+		skillPath?: string;
 	};
 	plan?: PlanModeStateOverview;
 	steps?: readonly { title: string; status: string }[];
@@ -103,7 +116,7 @@ function normalizeFileOps(fileOps: FileOperations | undefined): SpineFileOps | u
 
 /** Collect live deterministic orchestration state for the current session. */
 export function collectOrchestrationSpine(
-	pi: Pick<ExtensionAPI, "events">,
+	pi: Pick<ExtensionAPI, "events" | "getCommands">,
 	ctx: ExtensionContext,
 	fileOps?: FileOperations,
 ): OrchestrationSpine {
@@ -127,12 +140,14 @@ export function collectOrchestrationSpine(
 		};
 	}
 	if (watchdog) {
+		const skillPath = watchdog.status === "stopped" ? undefined : orchestratorSkill(pi)?.sourceInfo.path;
 		spine.watchdog = {
 			assignment: watchdog.assignment,
 			status: watchdog.status,
 			epoch: watchdog.epoch,
 			...(watchdog.receipt ? { receipt: watchdog.receipt.result } : {}),
 			...(watchdog.stall ? { stall: watchdog.stall } : {}),
+			...(skillPath ? { skillPath } : {}),
 		};
 	}
 	if (plan && (plan.active || plan.planTitle || plan.plan)) {
@@ -161,10 +176,23 @@ export function hasOrchestrationState(spine: OrchestrationSpine): boolean {
 	return Boolean(spine.goal || spine.watchdog || spine.plan || spine.steps || spine.tasks || spine.fileOps);
 }
 
-/** Render the spine into a bounded `<orchestration_state>...</orchestration_state>` block, or `""` when empty. */
-export function formatOrchestrationSpine(spine: OrchestrationSpine, maxChars = MAX_SPINE_CHARS): string {
+/**
+ * Render the spine into a bounded `<orchestration_state>...</orchestration_state>` block, or `""` when empty.
+ *
+ * `compacted` adds the line that sends the root back to its instructions. Only a compaction wants it: a
+ * `/handoff` session starts without an assignment.
+ */
+export function formatOrchestrationSpine(
+	spine: OrchestrationSpine,
+	maxChars = MAX_SPINE_CHARS,
+	compacted = false,
+): string {
 	if (!hasOrchestrationState(spine)) return "";
 	const lines: string[] = [];
+	// First, because the block is cut from the end and a goal's objective has no length limit.
+	if (compacted && spine.watchdog?.skillPath) {
+		lines.push(`${REREAD}, so read \`${spine.watchdog.skillPath}\` before you go on.`);
+	}
 	if (spine.goal) {
 		const reason = spine.goal.reason ? ` (${spine.goal.reason})` : "";
 		lines.push(
@@ -226,7 +254,7 @@ export function formatOrchestrationSpine(spine: OrchestrationSpine, maxChars = M
 export function enrichCompactionResult(result: CompactionResult, spine: OrchestrationSpine): CompactionResult {
 	const existingDetails =
 		typeof result.details === "object" && result.details !== null ? (result.details as Record<string, unknown>) : {};
-	const block = formatOrchestrationSpine(spine);
+	const block = formatOrchestrationSpine(spine, MAX_SPINE_CHARS, true);
 	const baseSummary = result.summary.replace(SPINE_TAG_RE, "");
 	const summary = block ? `${block}\n\n${baseSummary}` : result.summary;
 	return {

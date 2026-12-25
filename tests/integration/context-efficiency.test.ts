@@ -5,7 +5,7 @@ import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 import { type Rule, surface, transcript, violations } from "./context-rules.ts";
-import { decide, mark, NUDGE, type Run, renderPreset, SUMMARIES, simulate, TICKS } from "./orchestrator-sim.ts";
+import { decide, mark, NUDGE, type Run, renderPreset, SUMMARIES, simulate, TICKS, textOf } from "./orchestrator-sim.ts";
 
 const budget = JSON.parse(readFileSync(new URL("./context-budget.json", import.meta.url), "utf8"));
 const { dir, remove } = makeOwnedTempDir("context-preset-");
@@ -246,6 +246,16 @@ describe("after a compaction", () => {
 		const run = await compacted(undefined, true);
 		expect(run.compactions).toHaveLength(1);
 		expect(violations(run)).toEqual({});
+
+		// The compaction summarizes `/orchestrator`'s instructions away, so each later request says where they are.
+		const later = run.requests.slice(run.compactions[0]?.before).filter(({ actor }) => actor === "root");
+		expect(later).not.toEqual([]);
+		for (const { body } of later) {
+			const history = body.messages.map(textOf).join("\n");
+			const paths = [...history.matchAll(/^You are the orchestrator .* read `([^`]+)`/gm)].map(([, path]) => path);
+			expect(paths).toHaveLength(1);
+			expect(readFileSync(paths[0] as string, "utf8")).toContain("\n# Orchestrator\n");
+		}
 
 		// The same run, altered the ways Pi's own events can't be.
 		const summary = run.requests.filter(({ actor }) => actor === SUMMARIES.history);

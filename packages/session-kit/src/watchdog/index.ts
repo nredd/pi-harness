@@ -5,7 +5,7 @@ import { Type } from "typebox";
 import { isChildSession, registerChildIdentity, registerParentTool } from "../child.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { report } from "../report.ts";
-import { coordination, planModeActive, watchQuota, watchStops } from "../shared.ts";
+import { coordination, orchestratorSkill, planModeActive, watchQuota, watchStops } from "../shared.ts";
 import { SubagentTracker } from "../subagent-tracker.ts";
 import {
 	decide,
@@ -233,13 +233,8 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 		context = undefined;
 	});
 	const hasOrchestratorEntry = (): boolean =>
-		pi
-			.getCommands()
-			.some(
-				(command) =>
-					(command.name === "orchestrator" && command.source === "prompt") ||
-					(command.name === "skill:orchestrator" && command.source === "skill"),
-			);
+		orchestratorSkill(pi) !== undefined ||
+		pi.getCommands().some((command) => command.name === "orchestrator" && command.source === "prompt");
 	pi.on(
 		"input",
 		scheduled((input, ctx) => {
@@ -252,10 +247,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 				(ctx.mode === "tui" || ctx.mode === "rpc") && (isPromptCmd || isSkillCmd) && hasOrchestratorEntry()
 					? input.text
 					: undefined;
-			if (
-				isPromptCmd &&
-				pi.getCommands().some((command) => command.name === "skill:orchestrator" && command.source === "skill")
-			) {
+			if (isPromptCmd && orchestratorSkill(pi)) {
 				const args = input.text.slice("/orchestrator".length).trimStart();
 				return {
 					action: "transform" as const,
