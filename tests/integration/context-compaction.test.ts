@@ -106,6 +106,12 @@ describe.each(FORMATS)("%s", (wire) => {
 		expect(violations(run)).toEqual({});
 		// Put in from `turn_end`: Pi compacted nothing itself.
 		expect(run.compactions.map(({ boundary }) => boundary)).toEqual([true]);
+		// While the task goes on: the root sent a request above its limit before the summary was in.
+		const [compaction] = run.compactions;
+		const above = run.requests
+			.slice(0, compaction?.before)
+			.filter(({ actor, tokens }) => actor === "root" && tokens > options.limit.trigger);
+		expect(above.length).toBeGreaterThan(0);
 		expect(run.requests.filter(({ actor }) => actor === SUMMARIES.history)).toHaveLength(1);
 	});
 
@@ -215,6 +221,9 @@ describe("seeded compaction faults", () => {
 			pi.appendEntry("session-kit:rule-injected", { rule: "project:ticks.md" });
 		});`);
 		const run = await simulate(preset, { ...atItsLimit(wire), seed });
+		// In before the last idle turn, whose read is what gets the rule again.
+		const before = run.requests.slice(0, run.compactions[0]?.before);
+		expect(before.some(({ body }) => JSON.stringify(body.messages).includes("[[TICK_2]]"))).toBe(false);
 		expect(violations(run)).toEqual({ compaction: ["the path rule wasn't sent again after the compaction"] });
 	});
 

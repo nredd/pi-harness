@@ -37,8 +37,9 @@ export interface CompactionModuleOptions {
 /**
  * Pi's compaction settings as they are now, resolved for the selected model as Pi does.
  *
- * `settings` keeps the built-in reserve, which the start ahead of Pi's trigger and the summary's size go by.
- * `piReserveTokens` is the one Pi's trigger leaves.
+ * `settings` keeps the built-in reserve, which the start ahead of Pi's trigger goes by. With the configured one,
+ * a summary written early against a much lower trigger removes so little that Pi compacts twice.
+ * `piReserveTokens` is the configured one, which says where Pi's trigger is.
  */
 function liveSettings(pi: ExtensionAPI, ctx: ExtensionContext, defaults: ResolvedCompactionSettings) {
 	const saved = pi.getSettings().compaction;
@@ -119,7 +120,7 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 		const branch = ctx.sessionManager.getBranch();
 		const ready = usage.tokens >= limit ? precompact.current(ctx.sessionManager.getSessionId(), branch) : undefined;
 		if (!ready || event.entries.some((entry) => entry.type === "compaction")) {
-			// Where Pi's trigger comes first, the summary has to be under way before it.
+			// Where Pi's trigger comes before the limit, the summary starts ahead of that trigger instead.
 			precompact.maybeStart(ctx, settings, limit < usage.contextWindow - piReserveTokens ? limit : undefined);
 			return undefined;
 		}

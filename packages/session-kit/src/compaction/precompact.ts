@@ -307,10 +307,10 @@ export class PrecompactManager {
 		const preparation = prepareLocalCompaction(branch, settings);
 		if (!preparation) return false;
 		// Only what goes away counts. What is kept can be large by itself, and summarizing again won't shrink it.
-		const removed = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages].reduce(
-			(sum, message) => sum + estimateTokens(message),
-			0,
-		);
+		// Neither does the system prompt go: the compaction carries it over.
+		const removed = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]
+			.filter((message) => (message as { role: string }).role !== "system")
+			.reduce((sum, message) => sum + estimateTokens(message), 0);
 		if (removed < this.minNetSavingsTokens) return false;
 		this.inFlightAbort?.abort();
 		const controller = new AbortController();

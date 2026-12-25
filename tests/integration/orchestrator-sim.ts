@@ -12,6 +12,7 @@ import { git } from "@nredd/pi-test-lib/git";
 import { isolatedHomeEnv } from "@nredd/pi-test-lib/isolated-home";
 import { decodeStockRpcLine } from "@nredd/pi-test-lib/stock-rpc";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { LIMIT_SHARE } from "../../packages/session-kit/src/compaction/limit.ts";
 import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 import { type Answer, type Message, type ModelRequest, WIRES, type WireName } from "./context-wires.ts";
 
@@ -252,7 +253,7 @@ export async function simulate(
 	const trigger = auto?.trigger ?? limit?.trigger;
 	const window = auto
 		? { model: auto.model, contextWindow: WINDOW }
-		: limit && { model: limit.model, contextWindow: Math.ceil(limit.trigger / 0.9) };
+		: limit && { model: limit.model, contextWindow: Math.ceil(limit.trigger / LIMIT_SHARE) };
 	const { dir, remove } = makeOwnedTempDir(prefix);
 	const cleanups: (() => unknown)[] = [remove];
 	try {
@@ -354,10 +355,12 @@ export async function simulate(
 					const id = run.requests.push({ actor: decision.actor, body, tokens });
 					wake();
 					// The summary for a limit is written while the root goes on. Hold the first reply above the limit until
-					// that summary is out, so that the turn which this reply ends is the one that puts it in.
+					// that summary is out, so that the turn which this reply ends is the one that puts it in. The cut falls
+					// inside a turn here, so Pi asks for two summaries, one after the other.
 					if (limit && decision.actor === "root" && tokens > limit.trigger && run.compactions.length === 0) {
-						const { history } = SUMMARIES;
-						await until("the summary", () => run.requests.some((r) => r.actor === history && r.answered));
+						await until("the summaries", () =>
+							Object.values(SUMMARIES).every((actor) => run.requests.some((r) => r.actor === actor && r.answered)),
+						);
 						await sleep(SUMMARY_READ_MS);
 					}
 					// The watchdog also wakes an idle root on a timer. Settling only once the workers wait keeps it out.

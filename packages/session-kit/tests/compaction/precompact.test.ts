@@ -500,6 +500,12 @@ describe("precompact and compaction extension", () => {
 		const runCompact = vi.fn(async () => undefined);
 		const mgr = new PrecompactManager(runCompact);
 		const settings = { enabled: true, reserveTokens: 10_000, keepRecentTokens: 100 };
+		// The system prompt is carried over, so it doesn't count as removed.
+		const system = {
+			...message(0, 0),
+			message: { role: "system", content: "s".repeat(40_000), timestamp: 0 },
+		} as unknown as SessionEntry;
+		expect(mgr.maybeStart(makeCtx([system, message(1, 100), message(2, 200_000)], 90_000), settings)).toBe(false);
 		// 1,000 tokens go, 50,000 stay.
 		const kept = [message(0, 4_000), message(1, 200_000)];
 		expect(mgr.maybeStart(makeCtx(kept, 90_000), settings)).toBe(false);
