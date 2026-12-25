@@ -29,6 +29,10 @@ Custom-rendered tools whose quiet rows can join a painted activity block can ans
 
 In a run the head draws these rows, where Pi's `try` does not reach. A call leaves its run when its `renderCall`, its `renderResult`, or a component's `render` or `invalidate` throws, and Pi draws its row with its own fallback. It is missing from the frame in which it throws while drawing, and the calls before and after it stay grouped. On a row of its own, a component that throws in either gets the fallback too. `context.lastComponent` is the component the tool returned for that part before, or `undefined`. In a run its `invalidate` is called as on a row of its own.
 
+A tool with no block rows keeps its own component on an expanded row. A throw from that component's `invalidate` is dropped: the row is drawn again as usual, with whatever the component then renders.
+
+On any of these rows, a component may ask for a repaint of its row from `invalidate`. Until that call returns, no component of the row is invalidated again.
+
 ## Defaults and `verbosity`
 
 Default configuration uses `language: "en"`, `verbosity: "medium"`, `default: { mode: "compact" }`, `grouping: { enabled: true, kinds: ["*"] }`, and `thinking: { mode: "compact", liveStatus: true }`:

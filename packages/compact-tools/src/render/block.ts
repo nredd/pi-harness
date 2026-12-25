@@ -6,6 +6,7 @@
 import type { Component } from "@earendil-works/pi-tui";
 import { detachFrom, type GroupMember } from "../grouping.ts";
 import type { RowState } from "../state.ts";
+import { onePass } from "./guard.ts";
 
 /** The two things a tool draws on its row. */
 export type BlockPart = "call" | "result";
@@ -52,12 +53,14 @@ export function renderOwn(state: RowState, part: BlockPart, component: Component
  */
 export function invalidateOwn(member: GroupMember): void {
 	const { state } = member;
-	for (const part of ["call", "result"] as const) {
-		try {
-			state[`${part}Base`]?.invalidate?.();
-		} catch (error) {
-			state[`${part}Broken`] = { cause: error };
-			leaveRun(member, state, error);
+	onePass(state, () => {
+		for (const part of ["call", "result"] as const) {
+			try {
+				state[`${part}Base`]?.invalidate?.();
+			} catch (error) {
+				state[`${part}Broken`] = { cause: error };
+				leaveRun(member, state, error);
+			}
 		}
-	}
+	});
 }

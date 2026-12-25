@@ -77,7 +77,7 @@ test("passes mouse focus and invalidation through a guarded component", () => {
 		},
 		handleMouse: () => ({ handled: true, focus: true }),
 	};
-	const guarded = new Guarded(inner, () => assert.fail("nothing threw"));
+	const guarded = new Guarded(inner, {}, () => assert.fail("nothing threw"));
 	// Pi holds a row's component in containers, which route the mouse and focus to it.
 	const row = new Container();
 	row.addChild(guarded);

@@ -42,18 +42,69 @@ export class EmptyFallback implements Component {
 	}
 }
 
-/**
- * A tool's component on a row of its own, where Pi calls `render` and `invalidate` outside any
- * `try`. A throw there is reported, and one in `render` draws nothing in that frame. A container,
- * so that mouse events, focus and with it the keyboard still reach the tool's component.
- */
-export class Guarded extends Container {
-	private readonly onThrow: (error: unknown) => void;
+/** The rows, by their renderer state, with an `invalidate` being passed on. */
+const invalidating = new WeakSet<object>();
 
-	constructor(inner: Component, onThrow: (error: unknown) => void) {
+/**
+ * Run `pass`, which hands `invalidate` to a row's tool components, unless one is already under way
+ * for that row. A component that repaints its own row from there would otherwise recurse until the
+ * stack overflows, and catching the overflow lets the row's other component start over, for longer
+ * than Pi can be waited for. Per row and not per component: a redraw of the row makes new ones.
+ */
+export function onePass(row: object, pass: () => void): void {
+	if (invalidating.has(row)) return;
+	invalidating.add(row);
+	try {
+		pass();
+	} finally {
+		invalidating.delete(row);
+	}
+}
+
+/**
+ * A tool's component on its row, where Pi calls `invalidate` outside any `try`, and from a
+ * microtask when this package asks for a repaint: a throw there ends Pi. Caught here rather than
+ * around the repaint, since Pi invalidates a row's components before it draws the row again, so a
+ * throw would leave the row undrawn. A container, so that mouse events, focus and with it the
+ * keyboard still reach the tool's component.
+ */
+export class GuardedInvalidate extends Container {
+	private readonly row: object;
+
+	constructor(inner: Component, row: object) {
 		super();
 		this.addChild(inner);
-		this.onThrow = onThrow;
+		this.row = row;
+	}
+
+	/** Dropped: the component stays on its row, which is drawn again with whatever it then renders. */
+	protected onThrow(_error: unknown): void {}
+
+	override invalidate(): void {
+		onePass(this.row, () => {
+			try {
+				super.invalidate();
+			} catch (error) {
+				this.onThrow(error);
+			}
+		});
+	}
+}
+
+/**
+ * {@link GuardedInvalidate} for a row Pi may draw with its own fallback instead: a throw in
+ * `render` is reported too, and draws nothing in that frame.
+ */
+export class Guarded extends GuardedInvalidate {
+	private readonly report: (error: unknown) => void;
+
+	constructor(inner: Component, row: object, report: (error: unknown) => void) {
+		super(inner, row);
+		this.report = report;
+	}
+
+	protected override onThrow(error: unknown): void {
+		this.report(error);
 	}
 
 	override render(width: number): readonly string[] {
@@ -62,14 +113,6 @@ export class Guarded extends Container {
 		} catch (error) {
 			this.onThrow(error);
 			return [];
-		}
-	}
-
-	override invalidate(): void {
-		try {
-			super.invalidate();
-		} catch (error) {
-			this.onThrow(error);
 		}
 	}
 }
