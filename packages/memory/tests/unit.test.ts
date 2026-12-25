@@ -555,7 +555,12 @@ describe("buildMemoryContext", () => {
 		// One item alone keeps its beginning, and all that fit keep quiet.
 		const single = block(["- [ ] Old", `- [ ] Never ${"y".repeat(3_000)}`]);
 		expect(single).toMatch(/\n- \[ \] Never y+\n\n\[truncated: .*\]\n\n\[older open items left out: 1\]/);
-		expect(block(["- [ ] One", "- [ ] Two"])).not.toContain("left out");
+		// A list that fits exactly keeps all of its items.
+		const head = "# Scratchpad\n\n- [ ] Old\n- [ ] ";
+		const exact = (length: number) => block(["- [ ] Old", `- [ ] ${"z".repeat(length - head.length)}`]);
+		expect(exact(2_000)).toContain("- [ ] Old\n");
+		expect(exact(2_000)).not.toContain("left out");
+		expect(exact(2_001)).toContain("[older open items left out: 1]");
 	});
 
 	test("excludes scratchpad section when all items are done", () => {
