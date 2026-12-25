@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { leadingSummaryBoundary } from "./mode-contract.ts";
 import { AUTO_HANDOFF_MESSAGE_TYPE, PLAN_MESSAGE_TYPE } from "./presentation.ts";
 import type { ActiveImplementationPlan } from "./state.ts";
@@ -90,7 +91,7 @@ export function messageContainsLegacyPlanModeArtifact(message: unknown) {
 	return customType === PLAN_CONTEXT_MESSAGE_TYPE || customType === PLAN_MESSAGE_TYPE;
 }
 
-export function messageContainsPlanModeImplementationContextArtifact(message: unknown) {
+function messageContainsPlanModeImplementationContextArtifact(message: unknown) {
 	return unwrapSessionMessage(message).customType === PLAN_IMPLEMENTATION_CONTEXT_MESSAGE_TYPE;
 }
 
@@ -135,6 +136,17 @@ function isSummaryMessage(message: unknown) {
 	return role === "compactionSummary" || role === "branchSummary";
 }
 
+/** What the model is told when a guaranteed plan is cleared or superseded. */
+export const PLAN_CLEARED_MESSAGE = {
+	customType: "plan-mode-plan-cleared",
+	content:
+		"The approved implementation plan no longer applies. Don't carry it out, also where it appears above, unless the user asks for it again.",
+	display: false,
+} as const;
+
+/** How many preceding messages a record holds. */
+const ANCHORS = 4;
+
 /** The session entry that remembers where this extension put a message into a request. */
 export const SENT_CONTEXT_ENTRY_TYPE = "plan-mode-sent-context";
 
@@ -142,15 +154,20 @@ export const SENT_CONTEXT_ENTRY_TYPE = "plan-mode-sent-context";
 export interface SentContext {
 	/** The latest summary at that time. The next one rewrites the history, and the message is gone with it. */
 	summary: string;
-	/** The message it followed, empty at the start of the history. */
-	after: string;
+	/**
+	 * The messages it followed, nearest first, none at the start of the history. Another extension may add one for a
+	 * single request or change its text later, so the nearest one that is still there places it.
+	 */
+	after: string[];
 	message: unknown;
 }
 
 function messageKey(message: unknown) {
 	const { role, customType, timestamp, toolCallId, content } = unwrapSessionMessage(message);
 	// A custom message that started a run has another time live than in the session, so only its text counts.
-	return JSON.stringify(customType ? [role, customType, content] : [role, timestamp, toolCallId]);
+	const key = JSON.stringify(customType ? [role, customType, content] : [role, timestamp, toolCallId]);
+	// Records hold keys, and a custom message can be as long as a plan.
+	return createHash("sha256").update(key).digest("base64");
 }
 
 /** Tell equal messages apart by how many of them came before. */
@@ -178,7 +195,13 @@ export function sentContext(branch: readonly unknown[]): SentContext[] {
 
 function isSentContext(data: unknown): data is SentContext {
 	const { summary, after, message } = (data ?? {}) as Partial<Record<keyof SentContext, unknown>>;
-	return typeof summary === "string" && typeof after === "string" && typeof message === "object" && message !== null;
+	return (
+		typeof summary === "string" &&
+		Array.isArray(after) &&
+		after.every((key) => typeof key === "string") &&
+		typeof message === "object" &&
+		message !== null
+	);
 }
 
 /** Put every remembered message back where it was first sent. */
@@ -188,8 +211,10 @@ export function replaySentContext(messages: unknown[], sent: SentContext[]) {
 	const keys = result.map(messageKey);
 	for (const record of sent) {
 		if (record.summary !== summary) continue;
-		const at = record.after ? identities(keys).indexOf(record.after) : -1;
-		if (record.after && at < 0) continue;
+		const ids = identities(keys);
+		const anchor = record.after.find((id) => ids.includes(id));
+		const at = anchor ? ids.indexOf(anchor) : -1;
+		if (record.after.length > 0 && at < 0) continue;
 		result.splice(at + 1, 0, record.message);
 		keys.splice(at + 1, 0, messageKey(record.message));
 	}
@@ -201,7 +226,7 @@ export function newSentContext(messages: unknown[], added: (message: unknown) =>
 	const summary = latestSummary(messages);
 	const ids = identities(messages.map(messageKey));
 	return messages.flatMap((message, index) =>
-		added(message) ? [{ summary, after: ids[index - 1] ?? "", message }] : [],
+		added(message) ? [{ summary, after: ids.slice(Math.max(0, index - ANCHORS), index).reverse(), message }] : [],
 	);
 }
 

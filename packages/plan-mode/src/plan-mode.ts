@@ -64,6 +64,7 @@ import {
 	latestAssistantText,
 	messageTextContent,
 	newSentContext,
+	PLAN_CLEARED_MESSAGE,
 	parseProposedPlan,
 	replaySentContext,
 	SENT_CONTEXT_ENTRY_TYPE,
@@ -1374,6 +1375,8 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			persistState();
 			planModelSwitch.start(ctx, false, executionMode === "auto" ? "@deep" : undefined);
 			updateUi(ctx);
+			// A review during `/plan auto` execution is of the plan that still applies.
+			if (previousState.activeImplementation && phase !== "review") publishPlanCleared();
 			return true;
 		} catch (error: unknown) {
 			rollbackNewActivation(previousState, ctx);
@@ -1475,16 +1478,12 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		);
 	}
 
-	/** A cleared plan's hand-off stays in the history, so the model has to be told not to follow it. */
+	/**
+	 * A plan that is cleared or superseded stays in the history where it was sent, so the model has to be told not to
+	 * follow it.
+	 */
 	function publishPlanCleared() {
-		pi.sendMessage(
-			{
-				customType: "plan-mode-plan-cleared",
-				content: "The user cleared the approved implementation plan. Stop following it, also where it appears above.",
-				display: false,
-			},
-			{ triggerTurn: false },
-		);
+		pi.sendMessage({ ...PLAN_CLEARED_MESSAGE }, { triggerTurn: false });
 	}
 
 	function exitPlanMode(ctx: ExtensionContext) {
@@ -1978,7 +1977,8 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 
 	/** Callers derive the id from `state.activeImplementation` synchronously, so it is still current. */
 	function clearActiveImplementation(ctx: ExtensionContext) {
-		advanceWorkflowGeneration();
+		// An `/plan auto` execution goes on, and its hand-off stays current only while the generation does.
+		if (state.executionMode !== "auto") advanceWorkflowGeneration();
 		state = { ...state, activeImplementation: undefined };
 		persistState();
 		updateUi(ctx);

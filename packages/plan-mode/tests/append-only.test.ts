@@ -194,9 +194,10 @@ test("messages that only older versions saved are left out of every request", as
 
 test("a remembered message without its place is left out", () => {
 	const entry = { type: "custom", customType: SENT_CONTEXT_ENTRY_TYPE };
-	const record = { summary: "", after: "a message that another extension removed", message: { role: "custom" } };
+	const record = { summary: "", after: ["a message that another extension removed"], message: { role: "custom" } };
 	// Data that isn't a record, such as an older or damaged entry holds, is not put into a request.
-	const damaged = [{ summary: "", after: "" }, { after: "", message: {} }, { summary: "", message: {} }, "text"];
+	const damaged = [{ summary: "", after: [] }, { after: [], message: {} }, { summary: "", message: {} }, "text"];
+	damaged.push({ summary: "", after: [1] as never, message: {} });
 	const sent = sentContext([
 		entry,
 		...damaged.map((data) => ({ ...entry, data })),
@@ -231,27 +232,35 @@ test("an added message keeps its place when Pi gives a custom message before it 
 	);
 });
 
-test("the /plan auto hand-off shows its plan, and its first run ends the guarantee", async () => {
-	const session = await start("clear-after-first-run");
-	const run = (name: string, params: object) => {
-		const tool = [...session.mock.tools.values()].find((candidate) => candidate.name === name);
-		assert.ok(tool);
-		return (tool.execute as (...args: unknown[]) => Promise<unknown>)(
-			name,
-			params,
-			undefined,
-			undefined,
-			session.context.ctx,
-		);
-	};
-	await session.plan("auto");
-	await run("exit_plan_mode", { plan: PLAN });
-	const handoff = { ...(session.mock.sentMessages.at(-1)?.message as object), role: "custom", timestamp: 1 } as Message;
-	assert.equal(contexts(await session.request([handoff])).length, 0);
-	await session.settle();
-	const summary = { role: "compactionSummary", summary: "lossy", timestamp: 20 };
-	assert.equal(contexts(await session.request([summary])).length, 0);
-});
+for (const retention of ["clear-on-start", "clear-after-first-run"] as const)
+	test(`the /plan auto hand-off shows its plan under ${retention}, and a retry keeps its text`, async () => {
+		const session = await start(retention);
+		const run = (name: string, params: object) => {
+			const tool = [...session.mock.tools.values()].find((candidate) => candidate.name === name);
+			assert.ok(tool);
+			return (tool.execute as (...args: unknown[]) => Promise<unknown>)(
+				name,
+				params,
+				undefined,
+				undefined,
+				session.context.ctx,
+			);
+		};
+		await session.plan("auto");
+		await run("exit_plan_mode", { plan: PLAN });
+		const handoff = {
+			...(session.mock.sentMessages.at(-1)?.message as object),
+			role: "custom",
+			timestamp: 1,
+		} as Message;
+		const first = await session.request([handoff]);
+		assert.equal(contexts(first).length, 0);
+		// Pi retries a failed request with the same history, which the hand-off still ends.
+		assert.deepEqual(await session.request([handoff]), first);
+		await session.settle();
+		const summary = { role: "compactionSummary", summary: "lossy", timestamp: 20 };
+		assert.equal(contexts(await session.request([summary])).length, 0);
+	});
 
 test("/plan exit tells the model that a guaranteed plan is cleared, after what it was sent", async () => {
 	const session = await start("keep");
@@ -259,7 +268,7 @@ test("/plan exit tells the model that a guaranteed plan is cleared, after what i
 	await session.plan("exit");
 	const notice = session.mock.sentMessages.at(-1)?.message;
 	assert.equal(notice?.customType, "plan-mode-plan-cleared");
-	assert.match(String(notice?.content), /cleared.*Stop following it/u);
+	assert.match(String(notice?.content), /no longer applies\. Don't carry it out/u);
 	// Without a guaranteed plan there is nothing to take back.
 	const history = await start("clear-on-start");
 	await history.implement();
@@ -267,3 +276,31 @@ test("/plan exit tells the model that a guaranteed plan is cleared, after what i
 	await history.plan("exit");
 	assert.equal(history.mock.sentMessages.length, sent);
 });
+
+test("a plan put back after a message that one request alone held keeps a place before what followed", async () => {
+	const session = await start("clear-after-first-run");
+	await session.request([await session.implement()]);
+	const summary = { role: "compactionSummary", summary: "lossy", timestamp: 20 };
+	const kept = { role: "assistant", content: "Working.", timestamp: 21 };
+	// As `todo` adds after a compaction, to this request only.
+	const reminder = { role: "custom", customType: "todo-reminder", content: "Open steps.", timestamp: 22 };
+	const first = await session.request([summary, kept, reminder]);
+	await session.settle();
+	const follow = { role: "user", content: "Follow up", timestamp: 23 };
+	const second = await session.request([summary, kept, follow]);
+	assert.deepEqual(second, [...first.filter((message) => message !== reminder), follow]);
+});
+
+for (const way of ["start", "a prompt"])
+	test(`Plan mode again by /plan ${way} tells the model that the guaranteed plan no longer applies`, async () => {
+		const session = await start("keep");
+		await session.implement();
+		await session.plan(way === "start" ? "start" : "design a replacement");
+		const notices = session.mock.sentMessages.filter(({ message }) => message.customType === "plan-mode-plan-cleared");
+		assert.equal(notices.length, 1);
+		await session.plan("exit");
+		assert.equal(
+			session.mock.sentMessages.filter(({ message }) => message.customType === "plan-mode-plan-cleared").length,
+			1,
+		);
+	});
