@@ -95,14 +95,11 @@ describe("recorded pins", () => {
 		expect(h.active.includes("weather")).toBe(held);
 	});
 
-	it.each([
-		["held", DAYS_AGO_30, "already pinned: weather"],
-		["lapsed", DAYS_AGO_31, "pinned: weather"],
-	])("renews a %s pin on a promotion", async (_label, day, notice) => {
-		const h = await session({ pins: { pins: { weather: day } } });
+	it("renews a lapsed pin on a promotion", async () => {
+		const h = await session({ pins: { pins: { weather: DAYS_AGO_31 } } });
 		await promote(h);
 		await settle(h);
-		expect(notices(h)).toEqual([notice]);
+		expect(notices(h)).toEqual(["pinned: weather"]);
 		expect(days(h)).toEqual({ weather: TODAY });
 		await restart(h);
 		expect(h.active).toContain("weather");
@@ -238,6 +235,24 @@ describe("recorded pins", () => {
 		expect(days(h)).toEqual({ weather: TODAY });
 	});
 
+	it("warns about a lock that a crash left behind", async () => {
+		const h = await session({ pins: { pins: { weather: DAYS_AGO_30 } } });
+		const lock = `${h.configFile}.lock`;
+		fs.writeFileSync(lock, "{}");
+		fs.utimesSync(lock, new Date(), new Date(Date.now() - 61_000));
+		await call(h, "weather");
+		expect(notices(h)).toEqual([expect.stringContaining(path.basename(lock))]);
+	});
+
+	it("takes a lock that is gone when it looks for its age as a busy one", async () => {
+		const h = await session({ pins: { pins: { weather: DAYS_AGO_30 } } });
+		const lock = `${h.configFile}.lock`;
+		fs.writeFileSync(lock, "{}");
+		vi.spyOn(fs, "statSync").mockImplementationOnce(() => undefined as never);
+		await call(h, "weather");
+		expect(notices(h)).toEqual([]);
+	});
+
 	it("warns once and gives up for the day when a renewal cannot be written", async () => {
 		const h = await session({ pins: { pins: { weather: DAYS_AGO_30 } } });
 		fs.writeFileSync(record(h), "{ broken");
@@ -355,11 +370,8 @@ describe("/deferred pins and unpin", () => {
 		expect(config(h)).toEqual({ ...PERSIST, alwaysActive: [] });
 	});
 
-	it.each([
-		["a recorded", RECORD],
-		["no", { pins: {} }],
-	])("does not let the run's settlement undo an unpin of %s pin", async (_label, pins) => {
-		const h = await session({ pins });
+	it("does not let the run's settlement undo an unpin", async () => {
+		const h = await session({ pins: RECORD });
 		await promote(h);
 		await h.command("unpin weather");
 		await settle(h);

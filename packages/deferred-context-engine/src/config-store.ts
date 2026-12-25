@@ -40,9 +40,11 @@ function withConfigLock<T>(file: string, update: (file: string) => T): T {
 		fd = fs.openSync(lock, "wx", 0o600);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+			const since = fs.statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now();
 			throw Object.assign(
 				new Error(`Config busy; retry after the writer finishes. Inspect any stale lock before removing it: ${lock}`),
-				{ code: "busy" },
+				// A writer is done in milliseconds, a crash leaves the lock for good.
+				{ code: Date.now() - since > 60_000 ? "stale" : "busy" },
 			);
 		}
 
@@ -102,7 +104,7 @@ export function removeBlockedTools(
 }
 
 /** Outcome of a locked attempt to pin names. */
-export interface PersistAlwaysActiveResult {
+export interface PinResult {
 	added: string[];
 	alreadyPinned: string[];
 	skipped: string[];
@@ -112,7 +114,7 @@ export interface PersistAlwaysActiveResult {
 export function persistAlwaysActive(
 	names: unknown[],
 	{ configPath = userConfigPath() }: { configPath?: string } = {},
-): PersistAlwaysActiveResult {
+): PinResult {
 	const clean = uniqueNames(names);
 
 	if (clean.length === 0) return { added: [], alreadyPinned: [], skipped: [] };
@@ -218,7 +220,7 @@ export function renewPin(name: string, configPath: string = userConfigPath()): v
 export function recordPins(
 	names: unknown[],
 	configPath: string = userConfigPath(),
-): PersistAlwaysActiveResult & { recorded: string[] } {
+): PinResult & { recorded: string[] } {
 	const clean = uniqueNames(names);
 
 	if (clean.length === 0) return { added: [], alreadyPinned: [], skipped: [], recorded: [] };

@@ -163,7 +163,7 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 		promotionKeepAsked.clear();
 		renewed.clear();
 		pinsWarned = false;
-		controller.holdPins(readHeldPins(ctx));
+		controller.holdPins(readHeldPins(ctx), { reset: true });
 
 		await Promise.resolve(controller.clearSessionUnblocks());
 
@@ -341,7 +341,7 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 			else {
 				const { recorded, ...written } = recordPins(candidates);
 				// Holding them keeps `/deferred reload` and `apply` from deferring what was just recorded.
-				controller.settlePromotions(candidates, recorded);
+				controller.holdPins(recorded);
 				// A name left out means that the file on disk no longer says what this session loaded.
 				configChanged = recorded.length < candidates.length;
 				persisted = written;
@@ -393,7 +393,7 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 		if (await resetIfRunLifetime()) return;
 
 		if (config.promotionLifetime === "persist") {
-			const candidates = persistablePromotions(controller.unrecordedPromotions());
+			const candidates = persistablePromotions(controller.unheldPromotions());
 
 			if (candidates.length > 0) await persistPromotions(ctx, candidates, revision, null);
 

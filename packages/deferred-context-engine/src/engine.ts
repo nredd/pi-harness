@@ -99,10 +99,8 @@ export function createDeferredController(
 	const deferred = new Set<string>();
 	const manuallyDeferred = new Set<string>();
 	const promoted = new Set<string>();
-	/** Promotions no settlement has recorded as a pin yet. */
-	const unrecorded = new Set<string>();
 	/** Recorded pins: read at `session_start`, never re-read, plus what this session records. */
-	let sessionPins: ReadonlySet<string> = new Set();
+	const sessionPins = new Set<string>();
 	/** Human break-glass: names exempt from isBlocked until reload clears the set. */
 	const sessionUnblocked = new Set<string>();
 	const schemaCompactor = createSchemaCompactor(() => allTools(), SPINE_NAMES);
@@ -285,7 +283,6 @@ export function createDeferredController(
 	function synchronize({ resetPromotions = false }: SyncOptions = {}) {
 		if (resetPromotions) {
 			promoted.clear();
-			unrecorded.clear();
 		}
 		deferred.clear();
 
@@ -378,7 +375,6 @@ export function createDeferredController(
 
 			for (const name of [...landed, ...confirmed]) {
 				promoted.add(name);
-				unrecorded.add(name);
 				manuallyDeferred.delete(name);
 				deferred.delete(name);
 			}
@@ -534,21 +530,17 @@ export function createDeferredController(
 		return [...promoted].sort();
 	}
 
-	function holdPins(names: Iterable<string>): void {
-		sessionPins = new Set(names);
+	/** Promotions of tools that no recorded pin holds yet (sorted). */
+	function unheldPromotions() {
+		return promotedNames().filter((name) => !sessionPins.has(name));
+	}
+
+	/** Hold recorded pins for the rest of the session, `reset` drops the ones held so far. */
+	function holdPins(names: string[], { reset = false } = {}): void {
+		if (reset) sessionPins.clear();
+		for (const name of names) sessionPins.add(name);
 		pinCache = null;
 		guardCache = null;
-	}
-
-	/** Promotions still in force that no settlement has recorded (sorted). */
-	function unrecordedPromotions() {
-		return [...unrecorded].filter((name) => promoted.has(name)).sort();
-	}
-
-	/** Leave promotions of `names` out of later settlements; `held` joins this session's pins. */
-	function settlePromotions(names: string[], held: string[] = []): void {
-		for (const name of names) unrecorded.delete(name);
-		holdPins([...sessionPins, ...held]);
 	}
 
 	/** Config+prefix blocked names among registered tools (ignores session unblock). */
@@ -636,8 +628,7 @@ export function createDeferredController(
 		isNameDeferred: deferredByPolicy,
 		promote: (names: unknown[]) => transitions.serialize(() => promote(names)),
 		promotedNames,
-		unrecordedPromotions,
-		settlePromotions,
+		unheldPromotions,
 		holdPins,
 		sessionUnblock: (names: unknown[], options?: { activate?: boolean }) =>
 			transitions.serialize(() => sessionUnblock(names, options)),
