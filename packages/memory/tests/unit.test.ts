@@ -96,6 +96,10 @@ function createMockPi() {
 		},
 		on(event: string, handler: Loose) {
 			hooks[event] = handler;
+			if (event !== "before_agent_start" && event !== "context_with_system") return;
+			// These two read the session's branch, which Pi's own context always has.
+			hooks[event] = (e: Loose, ctx: Loose) =>
+				handler(e, { ...ctx, sessionManager: { getBranch: () => entries, ...ctx?.sessionManager } });
 		},
 		appendEntry(customType: string, data: Loose) {
 			entries.push({ type: "custom", customType, data, timestamp: new Date().toISOString() });
@@ -1805,8 +1809,7 @@ describe("KV cache stability: memory snapshot", () => {
 	/** A compaction that Pi finishes. */
 	const compact = async () => {
 		await hooks.session_before_compact({}, createMockCtx());
-		entries.push({ type: "compaction", timestamp: new Date().toISOString() });
-		await hooks.session_compact({}, createMockCtx());
+		entries.push({ type: "compaction" });
 	};
 	let tools: Record<string, Loose>;
 	let entries: Loose[];
@@ -1864,7 +1867,7 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(result2.systemPrompt).not.toContain("Brand new daily log");
 	});
 
-	test("session_compact refreshes snapshot even when no handoff is written", async () => {
+	test("a compaction refreshes the snapshot even when no handoff is written", async () => {
 		// Snapshot captures an open scratchpad item plus some long-term content
 		// so the post-refresh snapshot is still non-empty (and we get a result).
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "Stable long-term content", "utf-8");
@@ -1885,7 +1888,7 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(result2.systemPrompt).toContain("Stable long-term content");
 	});
 
-	test("session_compact refreshes snapshot so handoff is visible next turn", async () => {
+	test("a compaction refreshes the snapshot so handoff is visible next turn", async () => {
 		fs.writeFileSync(
 			path.join(tmpDir, "SCRATCHPAD.md"),
 			"# Scratchpad\n\n<!-- ts -->\n- [ ] follow up later\n",
@@ -1912,10 +1915,13 @@ describe("KV cache stability: memory snapshot", () => {
 		...extra,
 	});
 	const user = { role: "user", content: "hi", timestamp: 0 };
-	const request = async (messages: Loose[]) =>
-		hooks.context_with_system({ messages }, { sessionManager: { getBranch: () => entries } });
+	const request = async (messages: Loose[]) => hooks.context_with_system({ messages }, {});
 	const send = async (messages: Loose[]) => (await request(messages))?.messages ?? messages;
-	const later = { timestamp: Date.now() + 60_000 };
+	/** A system message that Pi has recorded by the time it goes out. */
+	const recorded = (message: Loose) => {
+		entries.push({ type: "message", message });
+		return message;
+	};
 	// As Pi records it: the body the extension sets, inside the section's tags.
 	const loadedBlock = async () => {
 		const sections: Record<string, string> = {};
@@ -1944,8 +1950,9 @@ describe("KV cache stability: memory snapshot", () => {
 		const gone = change === "memory_forget" ? "DROPPED fact" : "DROPPED item";
 
 		// Mid-run, before Pi has recorded the change, and with the update Pi sends on the next run.
-		for (const update of [[], [system({ memory: await loadedBlock() }, later)]]) {
-			const sent = await send([head, user, ...update]);
+		const block = await loadedBlock();
+		for (const update of [() => [], () => [recorded(system({ memory: block }))]]) {
+			const sent = await send([head, user, ...update()]);
 			expect(sent).toHaveLength(2);
 			expect(Object.keys(sent[0].sections)).toEqual(["base", "memory", "rules"]);
 			expect(sent[0].sections.memory).toBe(await loadedBlock());
@@ -2015,25 +2022,49 @@ describe("KV cache stability: memory snapshot", () => {
 		await compact();
 		await hooks.before_agent_start({ systemPrompt: "base" }, {});
 
-		expect(await send([head, user, system({ memory: null }, later)])).toEqual([system({ base: "base" }), user]);
+		expect(await send([head, user, recorded(system({ memory: null }))])).toEqual([system({ base: "base" }), user]);
+	});
+
+	test("a block that a compaction brought leaves the prompt once nothing is saved any more", async () => {
+		const head = system({ base: "base" });
+		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "only fact", "utf-8");
+		entries.push({ type: "compaction" });
+		expect(await send([head, user])).toEqual([system({ base: "base", memory: await loadedBlock() }), user]);
+
+		// Pi never recorded a block, so it has none to take back.
+		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "", "utf-8");
+		_resetMemorySnapshot();
+		await hooks.session_start({ reason: "reload" }, { ...createMockCtx(), hasUI: false });
+		await hooks.before_agent_start({ systemPrompt: "base" }, {});
+		expect(await send([head, user])).toEqual([head, user]);
 	});
 
 	test("a change after a replaced block stays behind the history", async () => {
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "fact", "utf-8");
 		await compact();
 		const memory = await loadedBlock();
-		const update = system({ memory }, later);
-		const resumed = system({ memory: "changed" }, later);
+		const old = system({ memory: "old" });
+		const [update, changed, back] = [memory, "changed", memory].map((section) => recorded(system({ memory: section })));
 
-		// The last one says that the block is the replaced one again.
-		expect(await send([system({ memory: "old" }), user, update, user, resumed, user, update])).toEqual([
+		expect(await send([old, user, update, user, changed, user, back])).toEqual([
 			system({ memory }),
 			user,
 			user,
-			resumed,
+			changed,
 			user,
-			update,
+			back,
 		]);
+	});
+
+	test("the block survives that Pi folds the system messages into one", async () => {
+		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "fact", "utf-8");
+		await compact();
+		const memory = await loadedBlock();
+		expect(await send([system({ memory: "old" }), user])).toEqual([system({ memory }), user]);
+
+		recorded(system({ memory: "changed" }));
+		const folded = [system({ memory: "changed" }), user];
+		expect(await send(folded)).toEqual(folded);
 	});
 
 	test("a request is left alone as long as no block was replaced", async () => {

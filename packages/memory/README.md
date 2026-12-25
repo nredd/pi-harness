@@ -179,14 +179,14 @@ Local prefix-caching runtimes (llama.cpp, vLLM, MLX) invalidate from the first d
 To keep the prefix byte-stable, the extension snapshots the memory context at deliberate checkpoints and emits the same bytes for every turn in between. Snapshots refresh on:
 
 - **`session_start`** — fresh snapshot per session. When a session is resumed, reloaded or forked, a block that changed since goes after the history
-- **`session_compact`** — the snapshot refreshes once a compaction is done, with the handoff written before it (one intentional cache boundary). A compaction that is cancelled or fails leaves the prompt as it was
+- **Compaction** — the snapshot refreshes once a compaction is done, with the handoff written before it (one intentional cache boundary). One that is cancelled or fails leaves the prompt as it was
 - Long-term writes and day rollovers do **not** re-render the block in `stable` mode. That would send a second copy of it for a fact that is already in tool-call history, and `memory_read` / `memory_search` reach the files directly.
 - **Deletions and restores** intentionally refresh the snapshot. These are rare, authority-changing operations: forgotten content must disappear from the prompt immediately, and pi does not copy deleted content into a persisted correction message merely to preserve the cache.
-- A compaction, deletion, restore or consolidation puts the new block in the place of the old one, at the head of the prompt. The provider then can't reuse its cache for the history, which a compaction rewrites anyway. Every other change goes after the history, as Pi sends it, so the cache stays valid and the model gets both copies until the next compaction. This needs Pi 0.87 (`context_with_system`). An older one always sends both.
+- A compaction, deletion, restore or consolidation puts the new block in the place of the old one, at the head of the prompt. The provider then can't reuse its cache for the history, which a compaction rewrites anyway. Every other change goes after the history, as Pi sends it, so the cache stays valid and the model gets both copies until the next compaction. This needs Pi 0.87 (`context_with_system`), 0.86 always sends both.
 - The session file keeps every version of the block. Each session holds its own; a deletion, restore or consolidation by another session sharing the loaded extension reaches it on its next run. A session resumed after a deletion elsewhere still sends its old block until its next compaction or deletion.
 - Set `PI_MEMORY_SNAPSHOT=refresh` for the old behaviour (refresh on long-term write and day rollover, with a `Snapshot <reason> at <hh:mm:ss>` caveat line). Each re-render adds a copy of the block to the prompt, until the next compaction.
 
-`memory_write` with `target: daily` and `scratchpad` writes do **not** mark dirty — they're high-frequency and the write content is already echoed via tool-call args. The model can always call `memory_read` / `memory_search` for the authoritative latest state.
+`memory_write` with `target: daily` and `scratchpad` writes never refresh the snapshot, not in `refresh` mode either. They're high-frequency and the write content is already echoed via tool-call args. The model can always call `memory_read` / `memory_search` for the authoritative latest state.
 
 In `stable` and `refresh` modes the loaded memory block is saved in the session file. `memory_forget` does not rewrite earlier session files, so a forgotten note stays in them.
 

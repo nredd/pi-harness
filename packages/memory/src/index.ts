@@ -1479,9 +1479,10 @@ export function getMemoryInventory(): {
 //
 // The system prompt must be byte-stable across turns so local prefix caches
 // (llama.cpp, vLLM, MLX) don't invalidate the entire conversation tail on each
-// turn. We snapshot the memory context at deliberate checkpoints
-// (session_start, session_compact, long_term writes, day rollover) and
-// emit the same bytes for every turn in between.
+// turn. We snapshot the memory context at deliberate checkpoints (session
+// start, compaction, deletion, restore, consolidation, and in `refresh` mode
+// long-term writes and day rollover) and emit the same bytes for every turn in
+// between.
 // ---------------------------------------------------------------------------
 
 // Each session holds its own block, so another session's start never rewrites it. These
@@ -1549,28 +1550,51 @@ function snapshotBody({ context, reason, takenAt }: MemorySnapshot): string {
 	].join("\n");
 }
 
-/** Session entry with the memory section that replaces the one Pi recorded, from there on in its branch. */
+/** Session entry with the memory section that replaces every one before it in its branch. */
 const BLOCK_ENTRY = "pi-memory:block";
+const isBlockEntry = (entry: SessionEntry) => entry.type === "custom" && entry.customType === BLOCK_ENTRY;
 
-/** The last entry of a branch that replaced the block, or that has to. */
-const lastBlockChange = (branch: SessionEntry[], ...types: SessionEntry["type"][]) =>
-	branch.filter((e) => types.includes(e.type) || (e.type === "custom" && e.customType === BLOCK_ENTRY)).at(-1);
+/** The memory sections a branch holds, oldest first: the ones Pi recorded, and ours that `replaces` them. */
+function sectionsIn(branch: SessionEntry[]): { section: string; replaces: boolean }[] {
+	return branch.flatMap<{ section: string; replaces: boolean }>((entry) => {
+		if (entry.type === "custom" && isBlockEntry(entry)) return [{ section: String(entry.data), replaces: true }];
+		const message =
+			entry.type === "compaction" ? entry.systemMessage : entry.type === "message" ? entry.message : undefined;
+		if (message?.role !== "system" || message.sections?.memory === undefined) return [];
+		return [{ section: message.sections.memory ?? "", replaces: false }];
+	});
+}
 
 /**
- * Send the last block a {@link BLOCK_ENTRY} recorded in the leading system message, without the ones it replaced:
- * those from before it, and the update Pi appends for it. A later change stays where Pi put it, after the
- * history, so that the provider can still use what it has cached.
+ * Whether Pi keeps quiet about a block that is `section` again: it adds one only if it differs from the last
+ * it recorded, and doesn't know about one that replaced that.
+ */
+function isUnannounced(section: string, branch: SessionEntry[]): boolean {
+	const sections = sectionsIn(branch);
+	const current = sections.at(-1);
+	if (!current?.replaces || current.section === section) return false;
+	return (sections.filter(({ replaces }) => !replaces).at(-1)?.section ?? "") === section;
+}
+
+/**
+ * Send the last block a {@link BLOCK_ENTRY} recorded in the leading system message, without the ones it replaced
+ * and the update that Pi adds for it. A later change stays where Pi put it, after the history, so that the
+ * provider can still use what it has cached.
  */
 function withReplacedBlock(messages: ContextWithSystemEvent["messages"], branch: SessionEntry[]) {
-	const entry = lastBlockChange(branch);
-	const section = entry?.type === "custom" ? entry.data : undefined;
-	if (!entry || typeof section !== "string" || messages[0]?.role !== "system") return undefined;
-	const at = Date.parse(entry.timestamp);
-	let changed = false;
+	const sections = sectionsIn(branch);
+	const at = sections.map(({ replaces }) => replaces).lastIndexOf(true);
+	const section = sections[at]?.section;
+	if (section === undefined || messages[0]?.role !== "system") return undefined;
+	const since = sections.slice(at + 1);
+	const change = since.findIndex((one) => one.section !== section);
+	const later = change < 0 ? 0 : since.length - change;
+	const updates = messages.filter((m, index) => index > 0 && m.role === "system" && m.sections?.memory !== undefined);
+	// Once a `context` handler changed the messages, Pi folds all system messages into the first, with the latest block.
+	if (updates.length < later) return undefined;
+	const replaced = new Set(updates.slice(0, updates.length - later));
 	return messages.flatMap((message, index) => {
-		if (message.role !== "system" || (index > 0 && message.sections?.memory === undefined)) return [message];
-		changed ||= message.timestamp > at && (message.sections?.memory ?? "") !== section;
-		if (changed) return [message];
+		if (message.role !== "system" || (index > 0 && !replaced.has(message))) return [message];
 		const sections: Record<string, string | null> = { ...message.sections };
 		if (index === 0 && section) sections.memory = section;
 		else delete sections.memory;
@@ -1880,15 +1904,27 @@ export default function (pi: ExtensionAPI) {
 		snapshot = takeMemorySnapshot(reason);
 		return snapshot;
 	};
+	// Tagged as Pi renders a section. A per-turn block is no part of the system prompt.
+	const asSection = (body: string) => (body && getSnapshotMode() !== "per-turn" ? `<memory>\n${body}\n</memory>` : "");
 	// Put a new block in the place of the old one. The history after it is sent uncached then, so only
-	// where that happens anyway (a compaction) or the old text has to go (a deletion).
+	// where that happens anyway (a compaction), or where what counts as saved was changed on purpose (a
+	// deletion, restore or consolidation).
 	const replaceBlock = (reason: string) => {
 		const held = refreshMemorySnapshot(reason);
-		// A per-turn block is no part of the system prompt, so nothing takes the old one's place there.
-		const body = getSnapshotMode() === "per-turn" ? "" : snapshotBody(held);
-		// Tagged as Pi renders a section.
-		pi.appendEntry(BLOCK_ENTRY, body && `<memory>\n${body}\n</memory>`);
+		pi.appendEntry(BLOCK_ENTRY, asSection(snapshotBody(held)));
 		return held;
+	};
+	// Intentional cache boundary: compaction drops tool history, so the
+	// snapshot must catch up to disk on every compaction, even when no
+	// handoff is written. Otherwise stale pre-compaction state (e.g. a
+	// completed scratchpad item that no longer appears in the snapshot
+	// source files) would keep being injected. Checked before each run and
+	// request, not on `session_compact`: Pi doesn't send that for a compaction
+	// that an extension returns at the end of a turn, and an entry right behind
+	// a compaction hides from Pi that there's nothing new to compact.
+	const replaceAfterCompaction = (branch: SessionEntry[]) => {
+		const last = branch.filter((entry) => entry.type === "compaction" || isBlockEntry(entry)).at(-1);
+		if (last?.type === "compaction") replaceBlock("compaction");
 	};
 	// Deleted text must leave the other sessions' blocks too.
 	const replaceAfterRemoval = (reason: string) => {
@@ -2036,9 +2072,10 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// --- Inject memory context before every agent turn ---
-	pi.on("before_agent_start", async (event, _ctx) => {
+	pi.on("before_agent_start", async (event, ctx) => {
 		const mode = getSnapshotMode();
 		clearPerTurnState();
+		replaceAfterCompaction(ctx.sessionManager.getBranch());
 
 		let body: string;
 
@@ -2069,6 +2106,8 @@ export default function (pi: ExtensionAPI) {
 			body = snapshotBody(held);
 		}
 
+		const section = asSection(body);
+		if (isUnannounced(section, ctx.sessionManager.getBranch())) pi.appendEntry(BLOCK_ENTRY, section);
 		if (!body) return;
 
 		if (mode === "per-turn") {
@@ -2129,10 +2168,7 @@ export default function (pi: ExtensionAPI) {
 	// Pi keeps the old block at the head of the prompt, also through a compaction, and appends the new one
 	// to the history. The session file still has both.
 	pi.on("context_with_system", (event, ctx) => {
-		// Not on `session_compact`: Pi doesn't send it for a compaction that an extension returns at the end of
-		// a turn, and an entry right behind a compaction hides from Pi that there's nothing new to compact.
-		const last = lastBlockChange(ctx.sessionManager.getBranch(), "compaction");
-		if (last?.type === "compaction") replaceBlock("session_compact");
+		replaceAfterCompaction(ctx.sessionManager.getBranch());
 		const messages = withReplacedBlock(event.messages, ctx.sessionManager.getBranch());
 		return messages && { messages };
 	});
@@ -2177,17 +2213,6 @@ export default function (pi: ExtensionAPI) {
 		});
 		const mat = materializeJournals(MEMORY_DIR);
 		await maybeScheduleQmdForChanges(mat.changedFiles);
-	});
-
-	// Intentional cache boundary: compaction drops tool history, so the
-	// snapshot must catch up to disk on every compaction, even when no
-	// handoff is written. Otherwise stale pre-compaction state (e.g. a
-	// completed scratchpad item that no longer appears in the snapshot
-	// source files) would keep being injected. Only once it is done: one that
-	// is cancelled or fails keeps the history, and its cache with it. The next
-	// request loads the new block and puts it in the old one's place.
-	pi.on("session_compact", () => {
-		snapshot = null;
 	});
 
 	// --- memory_write tool ---

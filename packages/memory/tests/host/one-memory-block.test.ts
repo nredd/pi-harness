@@ -46,6 +46,23 @@ async function open({ onTestFinished }: TestContext, ...extensions: ExtensionFac
 	return { dir, harness, sent, answers, prompt };
 }
 
+/** Compacts at the end of the next turn once armed, as an extension can. Pi reports no such compaction. */
+function silentCompaction() {
+	let armed = false;
+	const extension: ExtensionFactory = (pi) => {
+		pi.on("turn_end", (_event, ctx) => {
+			if (!armed) return undefined;
+			armed = false;
+			const firstKeptEntryId = ctx.sessionManager.getBranch().at(-1)?.id ?? "";
+			return { entries: [{ type: "compaction", summary: "summary", firstKeptEntryId }] };
+		});
+	};
+	const arm = () => {
+		armed = true;
+	};
+	return { extension, arm, done: () => !armed };
+}
+
 test("a compaction that is cancelled changes nothing in the prompt", async (context) => {
 	const { dir, harness, prompt } = await open(context, (pi) => {
 		pi.on("session_before_compact", () => ({ cancel: true }));
@@ -95,37 +112,69 @@ test.for(["a reload", "a reload after a compaction", "a long-term write in refre
 test.for(["a deletion", "a changed block"])(
 	"a compaction without an event right after %s leaves the current block",
 	async (change, context) => {
-		let compactNow = false;
-		const { dir, harness, answers, prompt } = await open(context, (pi) => {
-			pi.on("turn_end", (_event, ctx) => {
-				if (!compactNow) return undefined;
-				compactNow = false;
-				const firstKeptEntryId = ctx.sessionManager.getBranch().at(-1)?.id ?? "";
-				return { entries: [{ type: "compaction", summary: "summary", firstKeptEntryId }] };
-			});
-		});
+		const compaction = silentCompaction();
+		const { dir, harness, answers, prompt } = await open(context, compaction.extension);
 		writeFileSync(join(dir, "MEMORY.md"), "FORGOTTEN\n");
 		await harness.session.reload();
 		await prompt("first");
 		await harness.session.compact();
 		if (change === "a deletion") {
 			harness.setResponses([write("memory_forget", { match: "FORGOTTEN" }), ...answers]);
-			compactNow = true;
+			compaction.arm();
 		} else {
 			writeFileSync(join(dir, "MEMORY.md"), "NEW_FACT\n");
 			await harness.session.reload();
-			compactNow = true;
+			compaction.arm();
 			await prompt("second");
 		}
 		const request = await prompt("last");
 
-		expect(compactNow).toBe(false);
+		expect(compaction.done()).toBe(true);
 		const blocks = blocksIn(request);
 		expect(blocks).toHaveLength(1);
 		expect(blocks[0]).not.toContain("FORGOTTEN");
 		expect(blocks[0]?.includes("NEW_FACT")).toBe(change === "a changed block");
 	},
 );
+
+test("a block that is back to the one from before a compaction reaches the model", async (context) => {
+	const compaction = silentCompaction();
+	const { dir, harness, answers, prompt } = await open(context, compaction.extension);
+	const first = blocksIn(await prompt("first"));
+	harness.setResponses([write("memory_read", { target: "long_term" }), ...answers]);
+	compaction.arm();
+	scratchpad(dir, "[ ] NEW_ITEM");
+	expect(blocksIn(await prompt("second"))).toEqual([expect.stringContaining("NEW_ITEM")]);
+
+	// Pi compares it with the last block it recorded, which is this one.
+	scratchpad(dir, "[ ] DONE_ITEM", "[ ] OPEN_ITEM");
+	await harness.session.reload();
+	expect(blocksIn(await prompt("third"))).toEqual(first);
+});
+
+test("a deletion leaves one block, also on the next run and when a `context` handler changed the messages", async (context) => {
+	let edits = false;
+	const { dir, harness, answers, prompt } = await open(context, (pi) => {
+		// Pi folds all system messages into the first one then.
+		pi.on("context", ({ messages }) => (edits ? { messages: messages.map((message) => ({ ...message })) } : undefined));
+	});
+	writeFileSync(join(dir, "MEMORY.md"), "FORGOTTEN\n");
+	await harness.session.reload();
+	await prompt("first");
+	harness.setResponses([write("memory_forget", { match: "FORGOTTEN" }), ...answers]);
+	const [kept, ...others] = blocksIn(await prompt("forget"));
+	expect(others).toEqual([]);
+	expect(kept).not.toContain("FORGOTTEN");
+	expect(blocksIn(await prompt("next"))).toEqual([kept]);
+	edits = true;
+	expect(blocksIn(await prompt("edited"))).toEqual([kept]);
+
+	scratchpad(dir, "[ ] OPEN_ITEM", "[ ] NEW_ITEM");
+	await harness.session.reload();
+	expect(blocksIn(await prompt("changed"))).toEqual([expect.stringContaining("NEW_ITEM")]);
+	edits = false;
+	expect(blocksIn(await prompt("last"))).toEqual([kept, expect.stringContaining("NEW_ITEM")]);
+});
 
 test("after a compaction Pi sends one current memory block", async (context) => {
 	const { dir, harness, sent, prompt } = await open(context);
