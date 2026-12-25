@@ -194,14 +194,19 @@ Keep scripted model replies, request assertions and retry scenarios with the pac
 
 | Rule | What it means |
 | --- | --- |
-| `prefix` | A request changed something the same agent already sent, switched its model, thinking, effort or tool choice, or dropped a cache breakpoint, so the provider cache can't reuse it |
+| `prefix` | A request changed something the same agent already sent, switched its model, thinking, effort or tool choice, or dropped a cache breakpoint on Anthropic, so the provider cache can't reuse it |
 | `once` | Task content or a system prompt section was sent twice in one request, or the root lost task content |
-| `growth` | Idle turns don't all add the same number of bytes |
+| `growth` | Idle turns don't all add the same number of bytes. Not checked where the run plants a path rule, which one turn reads first |
 | `wakes` | The root got a message that isn't a prompt, a worker's report or the one watchdog nudge each of those may cause, a worker got more than its brief, or a request had nothing new in it |
 | `isolation` | A worker's requests depend on how many siblings it has, or differ from a sibling's for the same work |
-| `compaction` | A summary was asked for without a reported compaction, or the root was compacted twice. Or after it, the summary that `compaction_end` reported and then unchanged kept messages don't open the root's history, planted content was neither summarized nor kept, or something summarized was sent again |
+| `compaction` | A summary was asked for without a reported compaction, or the root was compacted twice. Or after it, the summary that `compaction_end` reported and then unchanged kept messages don't open the root's history, planted content was neither summarized nor kept, or something summarized was sent again. After an automatic one, also that a path rule or the memory block wasn't sent again |
+| `trigger` | With a trigger for automatic compaction, the root didn't compact exactly once, compacted with its context still within the trigger, was left above 80% of it, or sent a request above it with no summary being written |
 
-One scenario compacts the root through Pi's `compact` command while the workers run. `prefix` then lets exactly one request replace the messages, on the strength of Pi's `compaction_end` event. It may also replace the system prompt's `<memory>` section, which `memory` refreshes then. The tools and the rest of the system prompt must still not change. It lowers `compaction.keepRecentTokens`, because the whole simulated history is shorter than the default.
+One scenario compacts the root through Pi's `compact` command while the workers run. `prefix` then lets exactly one request replace the messages, on the strength of Pi's `compaction_end` event, or of the `compaction` entry Pi appends when an extension returns one from `turn_end`. It may also replace the system prompt's `<memory>` section, which `memory` refreshes then. The tools and the rest of the system prompt must still not change. It lowers `compaction.keepRecentTokens`, because the whole simulated history is shorter than the default.
+
+`context-compaction.test.ts` covers compaction that starts by itself, on each format the preset routes to: `anthropic-messages`, `openai-responses`, `openai-codex-responses` and `google-interactions`. There the server reports the size of each request as usage, at four bytes a token. A per-model reserve sets the trigger, once for `router/default` and once for a directly picked model, and each file and trigger follows from the size of a fleet that never compacts. A hook that shortens old tool results has to fail `prefix` on every format. The faults of the compaction itself run on `anthropic-messages` only, because the rules read every format the same way.
+
+It can't tell whether a summary is any good, what a provider really caches, or how the Codex WebSocket transport behaves, which takes a live run.
 
 The clean run stays idle slightly longer than the watchdog's wake timer. Slower wakes aren't covered, such as its 30 second re-check of a blocked root.
 

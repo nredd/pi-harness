@@ -1,0 +1,170 @@
+/**
+ * Fails when automatic compaction doesn't run at the trigger the settings name, loses standing context, or leaves no
+ * room, and when a provider format the preset routes to rewrites what its cache already holds.
+ */
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { violations } from "./context-rules.ts";
+import {
+	type Run,
+	renderPreset,
+	type SimulationOptions,
+	SUMMARIES,
+	simulate,
+	WINDOW,
+	type WireName,
+} from "./orchestrator-sim.ts";
+
+/** The provider and the model the router's default route picks when only that provider has credentials. */
+const FLEETS: [WireName, string, string][] = [
+	["anthropic-messages", "anthropic", "claude-sonnet-5-5"],
+	["openai-responses", "openai", "gpt-6.1-terra"],
+	["openai-codex-responses", "openai-codex", "gpt-6.1-terra"],
+	["google-interactions", "google-ai-ultra", "gemini-4-neon"],
+];
+
+const { dir, remove } = makeOwnedTempDir("context-compaction-");
+const preset = join(dir, "agent");
+/** One fleet per format that never compacts. */
+const plain = new Map<WireName, Run>();
+beforeAll(async () => {
+	mkdirSync(join(dir, "home"));
+	renderPreset(preset, join(dir, "home"));
+	await Promise.all(FLEETS.map(async ([wire]) => plain.set(wire, await simulate(preset, { wire }))));
+}, 60_000);
+afterAll(remove);
+
+/**
+ * Sizes in tokens from the root's first request in the plain fleet. Every trigger and file follows from them, so a
+ * larger or smaller prompt can't move a run across its trigger.
+ *
+ * - `first`: the whole request.
+ * - `file`: half the system prompt and tools, which no compaction removes, but no more than one `read` returns.
+ * - `trigger`: room for the first file but not for two. A compaction on the second turn keeps that turn's file, and
+ *   is left with the system prompt, tools and that file, which is under 80% of it up to about 36,000 tokens of
+ *   system prompt and tools.
+ */
+function sizes(wire: WireName) {
+	const request = plain.get(wire)?.requests.find(({ actor }) => actor === "root");
+	if (!request) throw new Error(`The plain ${wire} fleet sent nothing from the root`);
+	const { system, tools } = request.body;
+	// `read` cuts a result off at 50 KB.
+	const file = Math.min(12_000, Math.round(JSON.stringify({ system, tools }).length / 8));
+	return { first: request.tokens, file, trigger: Math.round(request.tokens + 1.75 * file) };
+}
+
+/** Three idle turns of which the first two read a large file, four characters a token. */
+function compacting(wire: WireName, model: string, under: string, trigger = sizes(wire).trigger) {
+	const chars = sizes(wire).file * 4;
+	return { wire, payload: [chars, chars], auto: { trigger, model, under } } satisfies SimulationOptions;
+}
+
+/** Install an extension beside the shipped ones. */
+const extension = (body: string) => (agentDir: string) => {
+	mkdirSync(join(agentDir, "extensions"), { recursive: true });
+	writeFileSync(join(agentDir, "extensions", "seed.ts"), `export default (pi: any) => {\n${body}\n};\n`);
+};
+
+describe.each(FLEETS)("%s", (wire, provider, model) => {
+	test("a plain fleet satisfies every rule", () => {
+		expect(violations(plain.get(wire) as Run)).toEqual({});
+	});
+
+	// `once` also holds the memory section, which changes during the compaction, to one copy.
+	test.concurrent.each([
+		["a routed root", "router/default", undefined],
+		["a directly selected root", `${provider}/${model}`, model],
+	])("%s compacts once, at the trigger filed under %s", async (_root, under, direct) => {
+		const run = await simulate(preset, { ...compacting(wire, model, under), direct });
+		expect(violations(run)).toEqual({});
+	});
+
+	// What a trimmer does: shorten long tool results but the newest, in the request only.
+	test.concurrent("prefix fails when a hook shortens old tool results", async () => {
+		const seed = extension(`pi.on("context", ({ messages }: any) => {
+			const long = messages.filter((m: any) => m.role === "toolResult" && JSON.stringify(m.content).length > 2000);
+			const old = new Set(long.slice(0, -1));
+			const content = [{ type: "text", text: "[trimmed]" }];
+			return { messages: messages.map((m: any) => (old.has(m) ? { ...m, content } : m)) };
+		});`);
+		const run = await simulate(preset, { wire, payload: [3_000, 3_000], seed });
+		expect(violations(run).prefix?.[0]).toMatch(/^root request \d+ changed segment \d+ of \d+: .*\[trimmed\]/);
+	});
+});
+
+// The rules below read every format the same way, so one format shows that they fail.
+describe("seeded compaction faults", () => {
+	const [wire, provider, model] = FLEETS[0] as (typeof FLEETS)[number];
+	const routed = (trigger?: number) => compacting(wire, model, "router/default", trigger);
+
+	test.concurrent("trigger fails when the reserve of a routed root is filed under the provider model", async () => {
+		const options = compacting(wire, model, `${provider}/${model}`);
+		const { trigger } = options.auto;
+		const run = await simulate(preset, options);
+		const found = violations(run);
+		expect(Object.keys(found)).toEqual(["trigger"]);
+		const above = new RegExp(`^root sent \\d+ tokens, above the trigger of ${trigger}, with no summary under way$`);
+		expect(found.trigger?.[0]).toMatch(above);
+		expect(found.trigger?.at(-1)).toBe("compacted 0 times, not 1");
+
+		// The same run with a summary under way, as one written in the background would be.
+		const over = run.requests.flatMap(({ actor, tokens }, n) => (actor === "root" && tokens > trigger ? [n] : []));
+		const summary = { ...(run.requests[0] as Run["requests"][number]), actor: SUMMARIES.history, tokens: 0 };
+		const asked = (at: number) => ({
+			...run,
+			requests: [...run.requests.slice(0, at), summary, ...run.requests.slice(at)],
+		});
+		const flagged = (altered: Run) => violations(altered).trigger?.filter((message) => above.test(message)) ?? [];
+		expect(over.length).toBeGreaterThan(1);
+		expect(flagged(asked(over[0] as number))).toEqual([]);
+		expect(flagged(asked(over[1] as number))).toHaveLength(1);
+		// Once a compaction has put that summary in place, the next request above the trigger needs its own.
+		const before = (over[1] as number) + 1;
+		const placed = { ...asked(over[0] as number), compactions: [{ summary: "", tokens: trigger + 1, before }] };
+		expect(flagged(placed)).toHaveLength(over.length - 1);
+	});
+
+	test.concurrent("trigger fails when the reserve sets it 5,000 tokens or more too low", async () => {
+		const options = routed();
+		// A file's size, so the first one already crosses what is left.
+		const more = Math.max(5_000, sizes(wire).file);
+		const seed = (agentDir: string) => {
+			const path = join(agentDir, "settings.json");
+			const settings = JSON.parse(readFileSync(path, "utf8"));
+			settings.compaction.modelOverrides["router/default"].reserveTokens = WINDOW - options.auto.trigger + more;
+			writeFileSync(path, JSON.stringify(settings));
+		};
+		const found = violations(await simulate(preset, { ...options, seed }));
+		const early = new RegExp(`^compacted at \\d+ tokens, within the trigger of ${options.auto.trigger}$`);
+		expect(found.trigger).toContainEqual(expect.stringMatching(early));
+	});
+
+	test.concurrent("trigger fails when the trigger is close to the system prompt and tools", async () => {
+		const options = routed(Math.round(sizes(wire).first * 1.1));
+		const found = violations(await simulate(preset, options));
+		const full = new RegExp(`^a compaction left \\d+ tokens, above 80% of the trigger of ${options.auto.trigger}$`);
+		expect(found.trigger).toContainEqual(expect.stringMatching(full));
+	});
+
+	test.concurrent("compaction fails when nobody announces a compaction", async () => {
+		// Once the second idle turn has read its file, summarize everything before its reply from `turn_end`, so Pi
+		// fires neither `session_before_compact` nor `session_compact`. The summary keeps every planted marker.
+		const seed = extension(`let done = false;
+		pi.on("turn_end", ({ message, entries }: any, ctx: any) => {
+			const branch = ctx.sessionManager.getBranch();
+			const read = branch.some((e: any) => e.message?.role === "toolResult" && JSON.stringify(e).includes("[[NOTE_1]]"));
+			if (done || !read || message.content.some((block: any) => block.type === "toolCall")) return undefined;
+			done = true;
+			const kept = branch.filter((e: any) => e.message?.role === "assistant").at(-1);
+			const old = branch.slice(0, branch.indexOf(kept)).filter((e: any) => e.message && e.message.role !== "system");
+			const markers = new Set(JSON.stringify(old).match(/\\[\\[[A-Z]+(?:_\\d+)?\\]\\]/g));
+			const summary = [...markers, "Synthetic summary."].join(" ");
+			return { entries: [...entries, { type: "compaction", summary, firstKeptEntryId: kept.id }] };
+		});`);
+		const run = await simulate(preset, { standing: true, seed });
+		expect(run.compactions).toHaveLength(1);
+		expect(violations(run)).toEqual({ compaction: ["the path rule wasn't sent again after the compaction"] });
+	});
+});

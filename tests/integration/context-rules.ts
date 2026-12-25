@@ -1,19 +1,20 @@
 /** What a simulated fleet's requests must satisfy, and the byte counts the budget pins. */
 import { realpathSync } from "node:fs";
 import { convertToLlm } from "@earendil-works/pi-coding-agent";
+import { sent } from "./context-wires.ts";
 import {
 	type Message,
 	type ModelRequest,
 	mark,
 	NUDGE,
 	type Run,
+	STANDING,
 	SUMMARIES,
-	TICKS,
 	textOf,
 } from "./orchestrator-sim.ts";
 
 /** A way to waste context that needs no baseline to detect. See `violations`. */
-export type Rule = "prefix" | "once" | "growth" | "wakes" | "isolation" | "compaction";
+export type Rule = "prefix" | "once" | "growth" | "wakes" | "isolation" | "compaction" | "trigger";
 
 /** Drop cache breakpoints, which move to the newest message without changing the cached prefix. */
 const withoutBreakpoints = (value: unknown): string =>
@@ -30,7 +31,7 @@ function normalize(text: string, root: string): string {
 	return result
 		.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, "<UUID>")
 		.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{3}(?![0-9a-f])/g, "<AGENT>")
-		.replace(/toolu_\d+_\d+/g, "<CALL>")
+		.replace(/(?:toolu|call|fc)_\d+_\d+|msg_\d+/g, "<CALL>")
 		.replace(/<duration_ms>\d+/g, "<duration_ms>0")
 		.replace(/Platform: \w+/g, "Platform: <PLATFORM>")
 		.replace(/\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?Z?)?/g, "<DATE>");
@@ -40,16 +41,19 @@ function normalize(text: string, root: string): string {
  * Split a request where the provider's prefix cache does: each tool, system block and message in order.
  * The cache also depends on the model, the thinking and effort settings and the tool choice, so those come first.
  */
-function segments({ model, thinking, output_config, tool_choice, tools = [], system = [], messages }: ModelRequest) {
+function segments(body: ModelRequest) {
+	const { model, thinking, output_config, tool_choice, settings, tools = [], system = [], messages } = body;
 	return {
-		settings: [JSON.stringify({ model, thinking, output_config, tool_choice })],
+		settings: [JSON.stringify({ model, thinking, output_config, tool_choice, settings })],
 		tools: tools.map(withoutBreakpoints),
 		system: system.map(withoutBreakpoints),
-		messages: messages.map(({ content, ...rest }) =>
-			withoutBreakpoints({
-				...rest,
-				content: typeof content === "string" ? [{ type: "text", text: content }] : content,
-			}),
+		messages: messages.map(
+			(message) =>
+				sent(message) ??
+				withoutBreakpoints({
+					...message,
+					content: typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content,
+				}),
 		),
 	};
 }
@@ -104,7 +108,7 @@ function finalRequest(run: Run, actor: string): ModelRequest {
 function idleTurns(run: Run): number[] {
 	const { messages } = segments(finalRequest(run, "root"));
 	const history = messages.map((m) => normalize(m, run.root).replace(/(epoch\\*":\s*)\d+/g, "$10"));
-	const edges = [...Array.from({ length: TICKS }, (_, n) => mark(`TICK_${n}`)), COMPLETION].map((edge) =>
+	const edges = [...Array.from({ length: run.ticks }, (_, n) => mark(`TICK_${n}`)), COMPLETION].map((edge) =>
 		history.findIndex((m) => m.includes(edge)),
 	);
 	return edges.slice(1).map((end, n) => history.slice(edges[n], end).reduce((sum, m) => sum + Buffer.byteLength(m), 0));
@@ -144,13 +148,45 @@ function compactionViolations(run: Run): string[] {
 	const [opening] = convertToLlm([{ role: "compactionSummary", summary, tokensBefore: 0, timestamp: 0 }]);
 	if (textOf(first.messages[0] as Message) !== textOf(opening as Message))
 		found.push("the summary doesn't open the history");
-	if (end === 1) found.push("no kept message follows the summary unchanged");
+	// A compaction in the middle of a turn can keep nothing that was sent before.
+	if (end === 1 && !run.standing) found.push("no kept message follows the summary unchanged");
 	const summarized = markers(Object.values(SUMMARIES).flatMap((actor) => sentBy(run, actor)));
 	const carried = markers([first]);
 	for (const marker of markers([last]))
 		if (!summarized.has(marker) && !carried.has(marker)) found.push(`neither summarized nor kept ${marker}`);
+	if (run.standing) {
+		const after = from(run, "root").slice(at);
+		const sees = (text: string) => after.some((body) => JSON.stringify(body).includes(text));
+		if (!sees(STANDING.rule)) found.push("the path rule wasn't sent again after the compaction");
+		if (!sees(STANDING.memory)) found.push("the memory snapshot wasn't refreshed for the compaction");
+	}
 	const later = markers(from(run, "root").slice(at));
 	for (const marker of summarized) if (later.has(marker)) found.push(`root sent summarized ${marker} again`);
+	return found;
+}
+
+/** The share of the trigger a compaction may leave, so that the next turn doesn't compact again. */
+const ROOM = 0.8;
+
+/** What a trigger for automatic compaction must do. See `violations`. */
+function triggerViolations({ trigger, requests, compactions }: Run): string[] {
+	if (trigger === undefined) return [];
+	const found: string[] = [];
+	const summarizers = new Set(Object.values(SUMMARIES));
+	for (const [n, { actor, tokens }] of requests.entries()) {
+		if (actor !== "root" || tokens <= trigger) continue;
+		// A summary is under way from its request until the compaction that puts it in place.
+		const since = compactions.filter(({ before }) => before <= n).at(-1)?.before ?? 0;
+		if (!requests.slice(since, n).some((earlier) => summarizers.has(earlier.actor)))
+			found.push(`root sent ${tokens} tokens, above the trigger of ${trigger}, with no summary under way`);
+	}
+	if (compactions.length !== 1) found.push(`compacted ${compactions.length} times, not 1`);
+	for (const { tokens, before } of compactions) {
+		if (tokens <= trigger) found.push(`compacted at ${tokens} tokens, within the trigger of ${trigger}`);
+		const next = requests.slice(before).find(({ actor }) => actor === "root");
+		if (next && next.tokens > trigger * ROOM)
+			found.push(`a compaction left ${next.tokens} tokens, above ${ROOM * 100}% of the trigger of ${trigger}`);
+	}
 	return found;
 }
 
@@ -170,15 +206,18 @@ const wakesOf = (run: Run, actor: string): Message[] =>
  *   `<memory>` section.
  * - `once`: planted content and the skills list appear at most once per request, no other lone `<name>` line
  *   appears twice in the system prompt, and the root ends up with all of its planted content.
- * - `growth`: every idle turn adds the same number of bytes.
+ * - `growth`: every idle turn adds the same number of bytes. Not checked with `STANDING`, which one turn reads
+ *   first.
  * - `wakes`: a prompt, a completion or a watchdog nudge explains each message put in front of the root,
  *   with at most one nudge after each of the others. A worker gets its brief and nothing else. Every
  *   request after an actor's first brings a new user message or tool result.
  * - `isolation`: every worker sent the same requests apart from its number, and the same as in `smaller`,
  *   the same fleet with fewer siblings.
- * - `compaction`: the history after it is the summary `compaction_end` reported, then kept messages unchanged.
- *   Every planted marker was either summarized or is still there, nothing summarized is sent again, and no
- *   summary is asked for without a reported compaction.
+ * - `compaction`: the history after it is the summary Pi reported, then kept messages unchanged. Every planted
+ *   marker was either summarized or is still there, nothing summarized is sent again, and no summary is asked
+ *   for without a reported compaction. With `STANDING`, the path rule and the memory fact are sent again.
+ * - `trigger`: with a trigger set, the root compacts once, only when its context is above it, and is left with at
+ *   most 80% of it. It sends a request above the trigger only while a summary is being written.
  */
 export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string[]>> {
 	const found: Partial<Record<Rule, string[]>> = {};
@@ -222,7 +261,8 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 				"system prompt": system?.at(-1),
 				"newest user message": markedLast ? last : received.at(-1),
 			};
-			for (const [name, part] of Object.entries(parts))
+			// Only Anthropic's format marks what to cache. The others cache whatever prefix repeats.
+			for (const [name, part] of run.wire === "anthropic-messages" ? Object.entries(parts) : [])
 				if (!JSON.stringify(part ?? null).includes('"cache_control"'))
 					add("prefix", `${actor} request ${n} has no cache breakpoint on its ${name}`);
 		}
@@ -242,17 +282,18 @@ export function violations(run: Run, smaller?: Run): Partial<Record<Rule, string
 		}
 	}
 	for (const message of compactionViolations(run)) add("compaction", message);
+	for (const message of triggerViolations(run)) add("trigger", message);
 	const final = flat(finalRequest(run, "root")).join("\n");
 	const each = (count: number, ...names: string[]) =>
 		names.flatMap((name) => Array.from({ length: count }, (_, n) => mark(`${name}_${n}`)));
 	for (const marker of [
 		...["SCOPE", "RULES", "MEMORY"].map(mark),
-		...each(TICKS, "TICK", "NOTE"),
+		...each(run.ticks, "TICK", "NOTE"),
 		...each(run.workers, "BRIEF", "REPORT"),
 	])
 		if (!final.includes(marker)) add("once", `root lost ${marker}`);
 	const turns = idleTurns(run);
-	if (new Set(turns).size > 1) add("growth", `idle turns added ${turns.join(", ")} bytes`);
+	if (!run.standing && new Set(turns).size > 1) add("growth", `idle turns added ${turns.join(", ")} bytes`);
 	const wakes = wakesOf(run, "root");
 	const unexplained = [
 		...wakes.filter((wake) => !isPrompt(wake) && !isCompletion(wake) && !isNudge(wake)),
