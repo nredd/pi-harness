@@ -13,10 +13,8 @@ import { isolatedHomeEnv } from "@nredd/pi-test-lib/isolated-home";
 import { decodeStockRpcLine } from "@nredd/pi-test-lib/stock-rpc";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { FINALIZE_PLAN_PROMPT } from "../../packages/plan-mode/src/finalization-request.ts";
-import {
-	formatHistoryImplementationPrompt,
-	formatImplementationHandoff,
-} from "../../packages/plan-mode/src/fresh-implementation.ts";
+import { formatHistoryImplementationPrompt } from "../../packages/plan-mode/src/fresh-implementation.ts";
+import { formatImplementationHandoff } from "../../packages/plan-mode/src/message-transform.ts";
 import { LIMIT_SHARE } from "../../packages/session-kit/src/compaction/limit.ts";
 import { BLOCKED_RECHECK_MS, WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 import { type Answer, type Message, type ModelRequest, WIRES, type WireName } from "./context-wires.ts";

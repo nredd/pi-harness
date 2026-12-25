@@ -114,7 +114,7 @@ test("the plan put back during the first run stays in its place, until the next 
 	// The run has had the hand-off, and compacts in the middle of the work.
 	await session.request([await session.implement()]);
 	const summary = { role: "compactionSummary", summary: "lossy", timestamp: 20 };
-	const kept = { role: "assistant", content: "Working.", timestamp: 21 };
+	const kept = { role: "assistant", content: "Working.", timestamp: 19 };
 	const first = await session.request([summary, kept]);
 	assert.equal(contexts(first).length, 1);
 	await session.settle();
@@ -272,7 +272,7 @@ test("a plan put back after a message that one request alone held keeps a place 
 	const session = await start("clear-after-first-run");
 	await session.request([await session.implement()]);
 	const summary = { role: "compactionSummary", summary: "lossy", timestamp: 20 };
-	const kept = { role: "assistant", content: "Working.", timestamp: 21 };
+	const kept = { role: "assistant", content: "Working.", timestamp: 19 };
 	// As `todo` adds after a compaction, to this request only.
 	const reminder = { role: "custom", customType: "todo-reminder", content: "Open steps.", timestamp: 22 };
 	const first = await session.request([summary, kept, reminder]);
@@ -320,6 +320,11 @@ for (const [retention, way] of [
 		assert.equal(contexts(await session.request([summary])).length, guaranteed ? 1 : 0);
 		if (way === "save") await session.run("plan_mode_complete", { plan: "# Revised" });
 		await session.plan(way);
+		if (way === "exit" && guaranteed)
+			assert.equal(
+				session.context.notifications.at(-1)?.message,
+				"Plan mode disabled. Active implementation plan cleared.",
+			);
 		assert.equal(notices(), guaranteed ? 1 : 0);
 		// A later workflow has nothing to take back.
 		await session.plan(way === "save" ? "exit" : "start");
@@ -346,11 +351,33 @@ test("a plan put back goes right behind the summary, and to the end without one"
 	const session = await start("keep");
 	await session.implement();
 	const stop = { role: "user", content: "Stop, only explain.", timestamp: 22 };
-	const kept = { role: "assistant", content: "Working.", timestamp: 21 };
+	const kept = { role: "assistant", content: "Working.", timestamp: 19 };
 	const summary = { role: "compactionSummary", summary: "lossy", timestamp: 20 };
 	const compacted = await session.request([summary, kept, stop]);
 	assert.equal(compacted.at(-1), stop);
 	assert.equal(contexts(compacted.slice(0, compacted.indexOf(kept))).length, 1);
 	const plain = await session.request([kept, stop]);
 	assert.equal(plain.at(-1)?.customType, CONTEXT_TYPE);
+});
+
+test("a plan missing from a history the model has answered since its compaction goes to the end", async () => {
+	const session = await start("keep");
+	await session.plan("auto");
+	const summary = { role: "compactionSummary", summary: "older work", timestamp: 20 };
+	const history = [
+		summary,
+		{ role: "user", content: "Plan it", timestamp: 21 },
+		{ role: "assistant", content: "Looked around.", timestamp: 22 },
+		{ role: "user", content: "One more thing", timestamp: 23 },
+	];
+	const first = await session.request(history);
+	await session.run("exit_plan_mode", { plan: PLAN });
+	// A steer queued before the call is delivered first, one at a time, so the hand-off isn't in yet.
+	const steer = { role: "user", content: "And this", timestamp: 24 };
+	const second = await session.request([...history, steer]);
+	assert.equal(second.at(-1)?.customType, CONTEXT_TYPE);
+	assertStartsWith(
+		second.filter((message) => history.includes(message as never)),
+		first.filter((message) => history.includes(message as never)),
+	);
 });

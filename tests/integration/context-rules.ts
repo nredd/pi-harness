@@ -4,11 +4,8 @@ import { dirname, join } from "node:path";
 import { convertToLlm, stripFrontmatter } from "@earendil-works/pi-coding-agent";
 import { createDeclineContractMessage } from "../../packages/plan-mode/src/decline-contract.ts";
 import { FINALIZE_PLAN_PROMPT } from "../../packages/plan-mode/src/finalization-request.ts";
-import {
-	formatHistoryImplementationPrompt,
-	formatImplementationHandoff,
-} from "../../packages/plan-mode/src/fresh-implementation.ts";
-import { PLAN_CLEARED_MESSAGE } from "../../packages/plan-mode/src/message-transform.ts";
+import { formatHistoryImplementationPrompt } from "../../packages/plan-mode/src/fresh-implementation.ts";
+import { formatImplementationHandoff, PLAN_CLEARED_MESSAGE } from "../../packages/plan-mode/src/message-transform.ts";
 import { modeContractContent } from "../../packages/plan-mode/src/mode-contract.ts";
 import { kickoffPrompt, newGoal } from "../../packages/session-kit/src/goal/state.ts";
 import { nudgeText } from "../../packages/session-kit/src/watchdog/index.ts";

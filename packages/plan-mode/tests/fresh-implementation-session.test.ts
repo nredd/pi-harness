@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { test } from "vitest";
 import {
-	formatImplementationHandoff,
 	formatTransferredPlanPrompt,
 	startFreshImplementationFromState,
 	startFreshImplementationSession,
 } from "../src/fresh-implementation.ts";
+import { formatImplementationHandoff } from "../src/message-transform.ts";
 import { PLAN_APPROVAL_ENTRY_TYPE } from "../src/plan-approval.ts";
 import planMode from "../src/plan-mode.ts";
 import { createCustomSelectorHarness, createPlanContext, createPlanPi, showReadyPlanMenu } from "./fixtures/support.ts";

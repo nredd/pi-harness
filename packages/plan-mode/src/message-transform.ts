@@ -95,10 +95,16 @@ function messageContainsPlanModeImplementationContextArtifact(message: unknown) 
 	return unwrapSessionMessage(message).customType === PLAN_IMPLEMENTATION_CONTEXT_MESSAGE_TYPE;
 }
 
+/** The newest of the summaries that open the history, if it was compacted or branched. */
+export function latestSummary(messages: unknown[]) {
+	const message = messages[leadingSummaryBoundary(messages) - 1];
+	return isSummaryMessage(message) ? message : undefined;
+}
+
 /**
- * Puts the exact plan back when neither the hand-off nor an earlier copy still shows it. It goes right behind the
- * summaries, where a compaction has just rewritten the history anyway, so the user's newest message stays last. A
- * history without a summary gets it at the end, so nothing that was sent moves.
+ * Puts the exact plan back when neither the hand-off nor an earlier copy still shows it. Right after a compaction it
+ * goes behind the summaries, where the history is rewritten anyway, so the user's newest message stays last. Once the
+ * model has answered since then, or without a summary, it goes to the end, so nothing that was sent moves.
  */
 export function injectActiveImplementationContext(messages: unknown[], activeImplementation: ActiveImplementationPlan) {
 	const expectedContext = activeImplementationContextContent(activeImplementation);
@@ -117,8 +123,14 @@ export function injectActiveImplementationContext(messages: unknown[], activeImp
 		display: false,
 		timestamp: activeImplementation.startedAt,
 	};
-	const behind = leadingSummaryBoundary(messages);
-	const at = isSummaryMessage(messages[behind - 1]) ? behind : messages.length;
+	const summary = latestSummary(messages);
+	// Kept messages are older than the summary. A reply that is newer was requested with everything before it.
+	const compactedAt = summary ? (unwrapSessionMessage(summary).timestamp ?? 0) : 0;
+	const sentSince = messages.some((message) => {
+		const { role, timestamp } = unwrapSessionMessage(message);
+		return role === "assistant" && (timestamp ?? 0) > compactedAt;
+	});
+	const at = summary && !sentSince ? leadingSummaryBoundary(messages) : messages.length;
 	return [...messages.slice(0, at), contextMessage, ...messages.slice(at)];
 }
 
@@ -134,7 +146,7 @@ export function messageContainsExactPlanModeImplementationHandoff(message: unkno
 	return contentText(candidate.content).trim() === formatImplementationHandoff(plan).trim();
 }
 
-export function isSummaryMessage(message: unknown) {
+function isSummaryMessage(message: unknown) {
 	const role = unwrapSessionMessage(message)?.role;
 	return role === "compactionSummary" || role === "branchSummary";
 }

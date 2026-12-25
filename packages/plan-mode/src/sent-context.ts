@@ -4,8 +4,7 @@
  * sent is taken out or moved later.
  */
 import { createHash } from "node:crypto";
-import { isSummaryMessage, unwrapSessionMessage } from "./message-transform.ts";
-import { leadingSummaryBoundary } from "./mode-contract.ts";
+import { latestSummary, unwrapSessionMessage } from "./message-transform.ts";
 
 /** How many preceding messages a record holds. */
 const ANCHORS = 4;
@@ -43,9 +42,9 @@ function identities(keys: string[]) {
 	});
 }
 
-function latestSummary(messages: unknown[]) {
-	const message = messages[leadingSummaryBoundary(messages) - 1];
-	return isSummaryMessage(message) ? messageKey(message) : "";
+function summaryKey(messages: unknown[]) {
+	const summary = latestSummary(messages);
+	return summary ? messageKey(summary) : "";
 }
 
 /** What the branch remembers, oldest first. */
@@ -69,7 +68,7 @@ function isSentContext(data: unknown): data is SentContext {
 
 /** Put every remembered message back where it was first sent. */
 export function replaySentContext(messages: unknown[], sent: SentContext[]) {
-	const summary = latestSummary(messages);
+	const summary = summaryKey(messages);
 	const result = [...messages];
 	const keys = result.map(messageKey);
 	for (const record of sent) {
@@ -86,7 +85,7 @@ export function replaySentContext(messages: unknown[], sent: SentContext[]) {
 
 /** What to remember of the messages that `added` holds, at their places in `messages`. */
 export function newSentContext(messages: unknown[], added: (message: unknown) => boolean): SentContext[] {
-	const summary = latestSummary(messages);
+	const summary = summaryKey(messages);
 	const ids = identities(messages.map(messageKey));
 	return messages.flatMap((message, index) =>
 		added(message) ? [{ summary, after: ids.slice(Math.max(0, index - ANCHORS), index).reverse(), message }] : [],

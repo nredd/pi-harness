@@ -22,14 +22,18 @@ export function implementationRetentionPreview(retention: ImplementationPlanRete
 	}[retention];
 }
 
-export interface ImplementationContextResult {
-	messages: unknown[];
-}
-
 export interface ImplementationRetentionCoordinator {
 	restore(activeImplementation: ActiveImplementationPlan | undefined): void;
-	transformContext(messages: unknown[], state: PlanModeState): ImplementationContextResult;
-	implementationSettled(activeImplementation: ActiveImplementationPlan | undefined): string | undefined;
+	/** The history to send, with a guaranteed plan put back if nothing shows it. */
+	transformContext(messages: unknown[], state: PlanModeState): unknown[];
+	/**
+	 * Whether a settled run ended the guarantee for the first one. Esc and provider errors don't finish a run, and
+	 * `/plan auto` goes on after one settles, e.g. when a background worker reports, until its steps are all done.
+	 */
+	implementationSettled(
+		activeImplementation: ActiveImplementationPlan | undefined,
+		run: { finished: boolean; auto: boolean },
+	): boolean;
 	reset(): void;
 }
 
@@ -47,7 +51,7 @@ export function createImplementationRetentionCoordinator(): ImplementationRetent
 			const history = messages.filter((message) => !messageContainsLegacyPlanModeArtifact(message));
 			// Plan mode only holds one during an `/plan auto` review, where it is still guaranteed.
 			const { activeImplementation } = state;
-			if (!activeImplementation) return { messages: history };
+			if (!activeImplementation) return history;
 
 			const contextualMessages = injectActiveImplementationContext(history, activeImplementation);
 			// A busy /plan implement queues its handoff behind an older run. Do not arm cleanup
@@ -57,23 +61,25 @@ export function createImplementationRetentionCoordinator(): ImplementationRetent
 				history.some((message) =>
 					messageContainsExactPlanModeImplementationHandoff(message, activeImplementation.plan),
 				);
-			if (!deliveredCurrentHandoff) return { messages: contextualMessages };
+			if (!deliveredCurrentHandoff) return contextualMessages;
 			restoredImplementationAwaitingContext = undefined;
 
 			if (activeImplementation.retention === "clear-after-first-run") {
 				implementationWithDeliveredContext = activeImplementation.id;
 			}
-			return { messages: contextualMessages };
+			return contextualMessages;
 		},
-		implementationSettled(activeImplementation) {
+		implementationSettled(activeImplementation, { finished, auto }) {
 			if (
+				!finished ||
+				auto ||
 				activeImplementation?.retention !== "clear-after-first-run" ||
 				implementationWithDeliveredContext !== activeImplementation.id
 			) {
-				return undefined;
+				return false;
 			}
 			implementationWithDeliveredContext = undefined;
-			return activeImplementation.id;
+			return true;
 		},
 		reset() {
 			implementationWithDeliveredContext = undefined;

@@ -49,7 +49,6 @@ import {
 import {
 	formatAutoImplementationHandoff,
 	formatHistoryImplementationPrompt,
-	formatImplementationHandoff,
 	formatTransferredPlanPrompt,
 	startFreshImplementationFromState,
 } from "./fresh-implementation.ts";
@@ -59,6 +58,7 @@ import {
 	implementationRetentionPreview,
 } from "./implementation-retention.ts";
 import {
+	formatImplementationHandoff,
 	invalidPlanMessage,
 	latestAssistantStopReason,
 	latestAssistantText,
@@ -1141,16 +1141,14 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			guardTrailingAutoTransition(event.messages),
 			sentContext(ctx.sessionManager.getBranch()),
 		);
-		const result = implementationRetention.transformContext(sent, state);
+		const history = implementationRetention.transformContext(sent, state);
 		const expectedContract: PlanModeContract = state.enabled
 			? state.executionMode === "auto"
 				? "plan-auto"
 				: "plan"
 			: "normal";
 		const messages =
-			state.enabled || modeContractsRelevant
-				? reconcileModeContract(result.messages, expectedContract)
-				: result.messages;
+			state.enabled || modeContractsRelevant ? reconcileModeContract(history, expectedContract) : history;
 		const withDecline =
 			state.enabled && state.reproposalReview === "required" && !declineSaid(messages, state.declinedPlans)
 				? [...messages, createDeclineContractMessage(state.declinedPlans, Date.now())]
@@ -1289,14 +1287,10 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 				}
 			}
 		}
-		// Only a run that finished ends a guarantee for the first one, not Esc or a provider error. `/plan auto` goes
-		// on after a run settles, e.g. when a background worker reports, until its steps are all done.
 		const stopReason = latestAssistantStopReason(ctx.sessionManager.getBranch());
 		const finished = !event.aborted && stopReason !== "aborted" && stopReason !== "error";
-		if (finished && state.executionMode !== "auto") {
-			const settledImplementationId = implementationRetention.implementationSettled(state.activeImplementation);
-			if (settledImplementationId) clearActiveImplementation(ctx);
-		}
+		const run = { finished, auto: state.executionMode === "auto" };
+		if (implementationRetention.implementationSettled(state.activeImplementation, run)) clearActiveImplementation(ctx);
 
 		if (finalizationRequest.hasPendingRequest() && state.enabled && workflowMutex.isOwner(workflowOwner)) {
 			if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
@@ -1405,7 +1399,8 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		}
 		if (sendPlanModeUserMessage(prompt, ctx)) return;
 		if (wasEnabled) return;
-		rollbackNewActivation(previousState, ctx, previousOwner);
+		// The model was already told that a guaranteed plan no longer applies, so it isn't brought back.
+		rollbackNewActivation({ ...previousState, activeImplementation: undefined }, ctx, previousOwner);
 	}
 
 	function beginAutoExecution(plan: string, ctx: ExtensionContext) {
@@ -1779,13 +1774,16 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 	}
 
 	function planModeDisableNotification() {
+		// Plan mode only holds an active plan during an `/plan auto` review.
+		if (state.enabled) {
+			const left = state.latestPlan ? "Plan mode disabled. Proposed plan discarded." : "Plan mode disabled.";
+			return state.activeImplementation ? `${left} Active implementation plan cleared.` : left;
+		}
 		return state.activeImplementation
 			? "Active implementation plan cleared."
 			: state.savedPlan
 				? "Saved plan cleared."
-				: state.latestPlan
-					? "Plan mode disabled. Proposed plan discarded."
-					: "Plan mode disabled.";
+				: "Plan mode disabled.";
 	}
 
 	function requestFinalPlan(ctx: ExtensionContext) {
@@ -1977,7 +1975,6 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		if (wasEnabled) releaseWorkflowOwner();
 	}
 
-	/** Callers derive the id from `state.activeImplementation` synchronously, so it is still current. */
 	function clearActiveImplementation(ctx: ExtensionContext) {
 		advanceWorkflowGeneration();
 		state = { ...state, activeImplementation: undefined };

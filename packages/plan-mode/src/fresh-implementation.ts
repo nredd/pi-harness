@@ -42,8 +42,6 @@ export type FreshImplementationResult =
 	| { kind: "rejected" }
 	| { kind: "stale" };
 
-export { formatImplementationHandoff };
-
 /**
  * Format the implementation handoff prompt for `/plan auto` execution, including
  * `request_plan_review` escalation instructions and any extracted `Re-plan if:` triggers.

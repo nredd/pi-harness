@@ -322,7 +322,7 @@ test("failed implementation delivery restores ready state without retained imple
 	assert.equal(retainedAttempt.busy, true);
 });
 
-test("a failed superseding prompt restores the exact active implementation", async () => {
+test("a failed superseding prompt leaves the plan it superseded cleared, as the model was told", async () => {
 	const mock = createPlanPi({ activeTools: ["read", "edit"] });
 	planMode(mock.pi);
 	const context = createPlanContext();
@@ -342,11 +342,11 @@ test("a failed superseding prompt restores the exact active implementation", asy
 
 	await mock.commands.get("plan")?.handler("design a replacement", context.ctx);
 
-	assert.equal(context.statuses.get("plan-mode"), "plan implementing");
+	assert.equal(context.statuses.get("plan-mode"), undefined);
 	assert.deepEqual(mock.pi.getActiveTools(), ["read", "edit", "plan_mode_question", "plan_mode_complete"]);
 	const restored = latestState(mock.entries);
 	assert.equal(restored?.enabled, false);
-	assert.deepEqual(restored?.activeImplementation, activeBeforeFailure);
+	assert.equal(restored?.activeImplementation, undefined);
 	assert.match(context.notifications.at(-1)?.message ?? "", /replacement delivery failed/);
 });
 
