@@ -1587,12 +1587,12 @@ function withReplacedBlock(messages: ContextWithSystemEvent["messages"], branch:
 	const section = sections[at]?.section;
 	if (section === undefined || messages[0]?.role !== "system") return undefined;
 	const since = sections.slice(at + 1);
-	const change = since.findIndex((one) => one.section !== section);
-	const later = change < 0 ? 0 : since.length - change;
+	const firstChange = since.findIndex((one) => one.section !== section);
+	const kept = firstChange < 0 ? 0 : since.length - firstChange;
 	const updates = messages.filter((m, index) => index > 0 && m.role === "system" && m.sections?.memory !== undefined);
 	// Once a `context` handler changed the messages, Pi folds all system messages into the first, with the latest block.
-	if (updates.length < later) return undefined;
-	const replaced = new Set(updates.slice(0, updates.length - later));
+	if (updates.length < kept) return undefined;
+	const replaced = new Set(updates.slice(0, updates.length - kept));
 	return messages.flatMap((message, index) => {
 		if (message.role !== "system" || (index > 0 && !replaced.has(message))) return [message];
 		const sections: Record<string, string | null> = { ...message.sections };
@@ -1904,11 +1904,12 @@ export default function (pi: ExtensionAPI) {
 		snapshot = takeMemorySnapshot(reason);
 		return snapshot;
 	};
-	// Tagged as Pi renders a section. A per-turn block is no part of the system prompt.
+	// Tagged as Pi renders a section. A per-turn block is no part of the system prompt, so an older one leaves it.
 	const asSection = (body: string) => (body && getSnapshotMode() !== "per-turn" ? `<memory>\n${body}\n</memory>` : "");
 	// Put a new block in the place of the old one. The history after it is sent uncached then, so only
 	// where that happens anyway (a compaction), or where what counts as saved was changed on purpose (a
-	// deletion, restore or consolidation).
+	// deletion, restore or consolidation). `isUnannounced` is the one exception, the model wouldn't get
+	// that block otherwise.
 	const replaceBlock = (reason: string) => {
 		const held = refreshMemorySnapshot(reason);
 		pi.appendEntry(BLOCK_ENTRY, asSection(snapshotBody(held)));
