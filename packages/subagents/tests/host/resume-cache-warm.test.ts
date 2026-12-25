@@ -1,12 +1,10 @@
 /** A finished child stays resumable after Pi refreshes its prompt cache (#2011). */
-import { appendFileSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { hostname } from "node:os";
+import { appendFileSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { nextEvent, toolCall } from "@nredd/pi-test-lib/faux";
 import { fauxAssistantMessage, getMessageText, type Harness } from "@nredd/pi-test-lib/harness";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { agentStack, ask, closeAgentStack, jsonFile } from "../../../preset/tests/host/agents-support.ts";
-import { WRITER_CLAIM_SUFFIX } from "../../src/transcript-claim.ts";
 import { isolateStackHome } from "./support.ts";
 
 /** A short cache lifetime: Pi refreshes at 90% of it, for up to 30 minutes after the last request. */
@@ -106,13 +104,12 @@ it("resumes a child after any number of refreshes", async () => {
 	expect(await steer(h, id)).toContain("SECOND ANSWER");
 });
 
-it("still refuses a foreign write between two refreshes, and stops refreshing", async () => {
+it("still refuses a foreign write between two refreshes", async () => {
 	h = await warmingStack({ cacheWarming: "idle" });
 	const { id, file } = await finishChild(h);
-	await refresh(h, 1);
+	expect(await refresh(h, 1)).toBe(1);
 	appendFileSync(file, '{"type":"custom","id":"foreign","parentId":null,"customType":"other"}\n');
-	expect(await refresh(h, 2)).toBe(0);
-	expect(refreshes(file)).toBe(1);
+	expect(await refresh(h, 1)).toBe(1);
 	const notice = await steer(h, id);
 	expect(notice).toContain("modified by another process since it last settled");
 	expect(notice).not.toContain("SECOND ANSWER");
@@ -123,16 +120,6 @@ it("sends no refresh for a finished child when cache warming is not configured",
 	const { id, file } = await finishChild(h);
 	expect(await refresh(h, 2)).toBe(0);
 	expect(refreshes(file)).toBe(0);
-	expect(await steer(h, id)).toContain("SECOND ANSWER");
-});
-
-it("sends no refresh while another process holds the finished child's transcript", async () => {
-	h = await warmingStack({ cacheWarming: "idle" });
-	const { id, file } = await finishChild(h);
-	const claim = `${file}${WRITER_CLAIM_SUFFIX}`;
-	writeFileSync(claim, JSON.stringify({ pid: process.ppid, host: hostname() }));
-	expect(await refresh(h, 2)).toBe(0);
-	unlinkSync(claim);
 	expect(await steer(h, id)).toContain("SECOND ANSWER");
 });
 

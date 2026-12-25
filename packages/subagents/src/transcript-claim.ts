@@ -12,7 +12,9 @@
  * whole run and removes it when the run settles, recording a size/identity
  * watermark on the in-memory session so a later in-process resume detects
  * foreign writes. The file may have grown since only by exactly what that
- * session appended itself (a prompt cache refresh, say). A claim or takeover lock left by a crash is taken over or
+ * session appended itself (a prompt cache refresh, say).
+ *
+ * A claim or takeover lock left by a crash is taken over or
  * retired only on a local Linux or macOS filesystem when its holder is
  * verifiably gone: same host, same verified PID domain, and either
  * `kill(pid, 0)` reports `ESRCH` or, on Linux only, the start time proves PID
@@ -102,7 +104,6 @@ export interface TranscriptWatermark {
 interface WatermarkedSession {
 	readonly sessionManager?: {
 		getEntries?(): readonly unknown[];
-		getSessionFile?(): string | undefined;
 	};
 }
 
@@ -810,24 +811,4 @@ export function claimCreated<T extends { getSessionFile?(): string | undefined }
 	return claimCreated(recreate(dirname(claim.file)), claims, () => {
 		throw new Error(`child session directory changed while the session was created: ${claim.file}`);
 	});
-}
-
-/**
- * Whether an idle session may still append to its own transcript: no other writer
- * holds its claim and none has changed it since it last settled (#2011).
- */
-export function ownsTranscript(session: WatermarkedSession): boolean {
-	const file = session.sessionManager?.getSessionFile?.();
-	if (!file) return true;
-	try {
-		const claim = claimTranscript(file);
-		try {
-			verifySessionWatermark(session, claim.file);
-		} finally {
-			claim.release();
-		}
-		return true;
-	} catch {
-		return false;
-	}
 }

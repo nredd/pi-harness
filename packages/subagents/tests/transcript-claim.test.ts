@@ -27,7 +27,6 @@ import {
 	isCanonicalUnsignedDecimal,
 	isNetworkFilesystemOf,
 	openClaimed,
-	ownsTranscript,
 	parseProcStatStartTime,
 	pidDomainOf,
 	procReuseIdentityOf,
@@ -639,21 +638,6 @@ describe("a settled session's own appends (#2011)", () => {
 		expect(() => verifySessionWatermark(session, file)).toThrow(changed);
 		unlinkSync(file);
 		expect(() => verifySessionWatermark(session, file)).toThrow(changed);
-	});
-
-	it("lets an idle session append only to a transcript it still owns", () => {
-		const { file, claimPath, session, append } = settled();
-		append(own);
-		expect(ownsTranscript(session)).toBe(true);
-		expect(existsSync(claimPath)).toBe(false);
-		writeHolder(claimPath, process.ppid);
-		expect(ownsTranscript(session)).toBe(false);
-		unlinkSync(claimPath);
-		appendFileSync(file, "foreign\n");
-		expect(ownsTranscript(session)).toBe(false);
-		expect(existsSync(claimPath)).toBe(false);
-		// Nothing on disk to own.
-		expect(ownsTranscript({})).toBe(true);
 	});
 });
 

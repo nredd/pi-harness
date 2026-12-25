@@ -97,7 +97,6 @@ import {
 	claimCreated,
 	claimTranscript,
 	openClaimed,
-	ownsTranscript,
 	recordSessionWatermark,
 	type TranscriptClaim,
 	verifySessionWatermark,
@@ -1392,10 +1391,9 @@ async function runClaimedAgent(
 	const childMonitors = createChildMonitorTracker();
 	const boundaryDecide = childBoundaryDecision(childCallGate, effectiveCwd, BLOCKED_WORKFLOW_TOOL_NAMES);
 	// Most finished children are never resumed (#2011): without a `cacheWarming` choice of the user's, Pi's idle
-	// refreshes end with the run. `session` is declared below, and no decision precedes it.
+	// refreshes end with the run.
 	const stopsWarming = (): boolean =>
-		!childMonitors.isLive() &&
-		(sessionSettingsManager.getGlobalSettings().cacheWarming === undefined || !ownsTranscript(session));
+		!childMonitors.isLive() && sessionSettingsManager.getGlobalSettings().cacheWarming === undefined;
 	const extensionsOverride = (base: LoadExtensionsResult): LoadExtensionsResult => {
 		selection.registrations(base.runtime);
 		return applyChildBoundary(filterExtensions ? filterExtensions(base) : base, {
