@@ -865,6 +865,8 @@ function readRecoveryRecord(recoveryId: string): { record: RecoveryRecord; fileP
 const HANDOFF_END = "<!-- /HANDOFF -->";
 const HANDOFF_REGEX = /^<!-- HANDOFF [^\r\n]*-->\r?\n(?:(?!<!-- HANDOFF ).*\r?\n)*?<!-- \/HANDOFF -->(?:\r?\n|$)/gm;
 const withoutHandoffs = (log: string): string => log.replace(HANDOFF_REGEX, "");
+// Left over from an entry without its end line. Quoted in a new handoff, one would break its match.
+const HANDOFF_MARKER_REGEX = /^<!-- \/?HANDOFF\b.*(?:\r?\n|$)/gm;
 
 export function buildMemoryContext(searchResults?: string): string {
 	ensureDirs();
@@ -2157,10 +2159,12 @@ export default function (pi: ExtensionAPI) {
 		// Capture last few lines from today's daily log
 		const today = todayStr();
 		const todayContent = readFileSafe(dailyPath(today));
-		if (todayContent?.trim()) {
-			// Without earlier handoffs, so the cut can't keep part of one.
-			const lines = withoutHandoffs(todayContent).trim().split("\n");
-			const tail = lines.slice(-15).join("\n");
+		// Without earlier handoffs, so the cut can't keep part of one.
+		const log = withoutHandoffs(todayContent ?? "")
+			.replace(HANDOFF_MARKER_REGEX, "")
+			.trim();
+		if (log) {
+			const tail = log.split("\n").slice(-15).join("\n");
 			parts.push(`**Recent daily log context:**\n${tail}`);
 		}
 

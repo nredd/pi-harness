@@ -1891,8 +1891,9 @@ describe("KV cache stability: memory snapshot", () => {
 		fs.writeFileSync(scratchpad, "# Scratchpad\n\n- [ ] finished later\n", "utf-8");
 		await hooks.session_before_compact({}, createMockCtx());
 		fs.appendFileSync(dailyPath(todayStr()), "\nhand edit after it\n");
-		// Cut off from its end line, as by hand: shown rather than swallowing what follows.
+		// Without its end line, as written before there was one: shown, and never quoted as a marker.
 		fs.appendFileSync(dailyPath(todayStr()), "<!-- HANDOFF x [y] -->\nunterminated\n");
+		await hooks.session_before_compact({}, createMockCtx());
 		fs.writeFileSync(scratchpad, "# Scratchpad\n\n- [x] finished later\n", "utf-8");
 		await hooks.session_before_compact({}, createMockCtx());
 
@@ -1900,6 +1901,15 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(systemPrompt).toContain("hand edit after it");
 		expect(systemPrompt).toContain("unterminated");
 		expect(systemPrompt).not.toContain("finished later");
+	});
+
+	test("no handoff follows one when nothing else is left to hand off", async () => {
+		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [ ] only item\n", "utf-8");
+		await hooks.session_before_compact({}, createMockCtx());
+		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n", "utf-8");
+		await hooks.session_before_compact({}, createMockCtx());
+
+		expect(fs.readFileSync(dailyPath(todayStr()), "utf-8").match(/## Session Handoff/g)).toHaveLength(1);
 	});
 
 	const system = (sections: Record<string, string | null>, extra: Loose = {}) => ({
