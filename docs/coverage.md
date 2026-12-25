@@ -1,6 +1,6 @@
 # Coverage
 
-[The accountant](../scripts/coverage.py) is the single place that decides whether coverage passes. Producers collect evidence on their own hosts. The GitHub `Coverage` job runs once on Linux x64. Every OS, engine and report is checked independently. A failing test or consumer remains a separate failed package check.
+[The accountant](../scripts/coverage.py) is the single place that decides whether coverage passes. Producers collect evidence on their own hosts. The GitHub `Coverage` job runs once on Linux x64. Every OS, engine and report is checked independently. A failing test or consumer remains a separate failed package check. On macOS one check covers every package, and its error line names the failed ones.
 
 ## Reading a result
 

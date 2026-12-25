@@ -175,27 +175,26 @@ jobs:
       - *tools
       - *npm
       - *install
-      - name: Build the workspace
-        run: npm run build
       # The package job's steps for one package after the other. A broken one must not hide the others' results.
-      - name: Pack, inspect and test each package, also after a failure
-        if: ${{ !cancelled() }}
+      # Only the Linux jobs still test each package on a machine of its own.
+      - name: Build, pack, inspect and test every package, also after a failure
         # A step that runs out of time fails, but the finished reports are still uploaded.
         timeout-minutes: 100
         run: |
           mkdir reports
           failed=()
+          npm run build || failed+=(build)
           for folder in packages/*; do
             package=${folder#packages/}
-            archive=archives/$package
+            archives=archives/$package
             echo "::group::$package"
             if ! {
-              mkdir -p "$archive" &&
-                npm pack --silent -w "$folder" --pack-destination "$archive" &&
-                PYTHONPATH="$RUNNER_TEMP" uv run --no-sync python -m scripts.packages archive "$archive" --package "$package" &&
-                shasum -a 512 "$archive"/*.tgz > "$archive/SHA512SUMS" &&
-                make -C "$folder" check contract TARBALL="$(echo "$PWD/$archive"/*.tgz)" &&
-                shasum -a 512 -c "$archive/SHA512SUMS"
+              mkdir -p "$archives" &&
+                npm pack --silent -w "$folder" --pack-destination "$archives" &&
+                PYTHONPATH="$RUNNER_TEMP" uv run --no-sync python -m scripts.packages archive "$archives" --package "$package" &&
+                shasum -a 512 "$archives"/*.tgz > "$archives/SHA512SUMS" &&
+                make -C "$folder" check contract TARBALL="$(echo "$PWD/$archives"/*.tgz)" &&
+                shasum -a 512 -c "$archives/SHA512SUMS"
             }; then
               failed+=("$package")
             fi
