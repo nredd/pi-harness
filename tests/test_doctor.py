@@ -8,6 +8,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ REAL_KEYBINDINGS_SCHEMA = (
     / "node_modules/@earendil-works/pi-coding-agent/schemas/keybindings.schema.json"
 )
 AGENT = Path("node_modules/@earendil-works/pi-coding-agent")
+AI_DATA = Path("node_modules/@earendil-works/pi-ai/dist/providers/data")
 MEMORY = ["memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"]
 KEYBINDINGS_SCHEMA = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -98,6 +100,13 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     write(agent / "settings.json", settings)
     write(AGENT / "schemas/settings.schema.json", {"properties": {key: {} for key in settings}})
     write(AGENT / "schemas/keybindings.schema.json", KEYBINDINGS_SCHEMA)
+    write(
+        AI_DATA / ".manifest.json",
+        {
+            "generatedAt": "2026-01-01T00:00:00.000Z",
+            "files": {"canary-builtin.json": "", "openrouter.json": ""},
+        },
+    )
     write(agent / "subscription-router.json", {"profiles": {"work": {"chain": [{"model": "test/model"}]}}})
     write(
         agent / "subagents.json",
@@ -1012,6 +1021,7 @@ def hidden(home: Path, provider: object, *, catalog: object = None) -> doctor.Ch
 
 
 def hidden_row(home: Path) -> doctor.Check:
+    """Run the doctor on what `home` holds and return the `hidden-models` row."""
     rows = doctor.run_doctor(home, strict=True)
     assert CANARY not in repr(rows)
     return next(row for row in rows if row.name == "hidden-models")
@@ -1076,6 +1086,24 @@ def test_hidden_models_counts_every_entry_and_joins_their_fields(home: Path) -> 
             {},
             "baseUrl",
         ),
+        # Header names ignore case, and provider headers reach both models.
+        (
+            {"headers": {"X-Canary": "1"}, "models": [{"headers": {"x-canary": "1"}}]},
+            {},
+            "none",
+        ),
+        ({"headers": {"x-canary": "2"}, "models": [{}]}, {"headers": {"X-Canary": "1"}}, "none"),
+        # Pi merges one level of `compat`, except for a few routing and template keys.
+        (
+            {"models": [{}], "modelOverrides": {"canary-model": {"compat": {"canary": {"a": 1}}}}},
+            {"compat": {"canary": {"b": 2}}},
+            "none",
+        ),
+        (
+            {"models": [{}], "modelOverrides": {"canary-model": {"compat": {"chatTemplateArgs": {"a": 1}}}}},
+            {"compat": {"chatTemplateArgs": {"b": 2}}},
+            "compat",
+        ),
         # `modelOverrides` also applies on top of an entry.
         (
             {"models": [{}], "modelOverrides": {"canary-model": {"contextWindow": 5}}},
@@ -1138,6 +1166,14 @@ def test_hidden_models_ignores_a_broken_catalog_without_entries(home: Path) -> N
     write(home / "models.json", {"providers": {"canary-provider": {"baseUrl": "https://canary.invalid"}}})
     (home / "models-store.json").write_text('{"canary":')
     assert hidden_row(home).status == "skip"
+
+
+def test_hidden_models_scans_an_unterminated_string_once(home: Path) -> None:
+    write(home / "models-store.json", {})
+    (home / "models.json").write_text('{"' + '\\"' * 500_000)
+    start = time.monotonic()
+    assert hidden_row(home).reason.startswith("could not compare")
+    assert time.monotonic() - start < 10
 
 
 def test_hidden_models_needs_both_files(home: Path) -> None:
@@ -1207,3 +1243,124 @@ def test_hidden_models_reads_a_catalog_larger_than_one_mebibyte(home: Path) -> N
     row = hidden(home, {"models": [{"id": "canary-4999"}]}, catalog=large)
     assert (home / "models-store.json").stat().st_size > 1024 * 1024
     assert (row.status, row.verified) == ("warn", 1)
+
+
+BUILTIN = CATALOG_MODEL | {"provider": "canary-builtin", "contextWindow": 9}
+
+
+@pytest.mark.parametrize(
+    ("saved", "modified", "fields"),
+    [
+        # Newer than the bundled data (2026-01-01): the saved model wins.
+        ([CATALOG_MODEL], 1_800_000_000_000, "none"),
+        ([], 1_800_000_000_000, "contextWindow"),
+        # Older, or never stamped: Pi ignores the saved catalog.
+        ([CATALOG_MODEL], 1_700_000_000_000, "contextWindow"),
+        ([CATALOG_MODEL], 0, "contextWindow"),
+        ([CATALOG_MODEL], None, "contextWindow"),
+        ([CATALOG_MODEL], "canary", "contextWindow"),
+    ],
+)
+def test_hidden_models_follows_pi_for_a_saved_builtin_catalog(
+    home: Path, saved: list, modified: object, fields: str
+) -> None:
+    write(AI_DATA / "canary-builtin.json", {"canary-api": {"chat:canary-model": BUILTIN}})
+    write(home / "models-store.json", {"canary-builtin": {"models": saved, "lastModified": modified}})
+    write(home / "models.json", {"providers": {"canary-builtin": {"models": [{"id": "canary-model"}]}}})
+    assert f"fields that differ now: {fields};" in hidden_row(home).reason
+
+
+def test_hidden_models_ignores_a_model_only_an_outdated_catalog_has(home: Path) -> None:
+    write(AI_DATA / "canary-builtin.json", {})
+    write(home / "models-store.json", {"canary-builtin": {"models": [CATALOG_MODEL], "lastModified": 0}})
+    write(home / "models.json", {"providers": {"canary-builtin": {"models": [{"id": "canary-model"}]}}})
+    assert hidden_row(home).status == "pass"
+
+
+@pytest.mark.parametrize(
+    ("name", "extra"),
+    [("openrouter", {}), ("canary-builtin", {"oauth": "radius", "baseUrl": "https://canary.invalid/v1"})],
+)
+def test_hidden_models_trusts_a_personal_catalog_of_any_age(home: Path, name: str, extra: dict) -> None:
+    write(AI_DATA / f"{name}.json", {})
+    write(home / "models-store.json", {name: {"models": [CATALOG_MODEL]}})
+    write(home / "models.json", {"providers": {name: extra | {"models": [{"id": "canary-model"}]}}})
+    assert "catalog: 1;" in hidden_row(home).reason
+
+
+def test_hidden_models_warns_without_the_bundled_data_manifest(home: Path) -> None:
+    (AI_DATA / ".manifest.json").unlink()
+    assert hidden(home, {"models": [{"id": "canary-model"}]}).reason.startswith("could not compare")
+
+
+def test_hidden_models_reads_the_installed_bundled_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    root = Path(__file__).resolve().parents[1]
+    if not (root / AI_DATA).is_dir():
+        pytest.skip("requires installed node_modules")
+    monkeypatch.chdir(root)
+    bundled = json.loads((AI_DATA / "openai.json").read_text())
+    model = next(m for group in bundled.values() for key, m in group.items() if key.startswith("chat:"))
+    found = doctor.catalog_model({"openai": {"models": []}}, "openai", model["id"], None)
+    assert found == model
+
+
+def test_hidden_model_fields_match_the_installed_pi() -> None:
+    """Compose a synthetic provider with and without an entry in Pi itself, so drift fails here."""
+    root = Path(__file__).resolve().parents[1]
+    composer = root / AGENT / "dist/core/provider-composer.js"
+    node = shutil.which("node")
+    if node is None or not composer.is_file():
+        pytest.skip("requires node and installed node_modules")
+    listed = CATALOG_MODEL | {
+        "name": "canary display",
+        "reasoning": True,
+        "thinkingLevelMap": {"off": None, "low": "low"},
+        "input": ["text", "image"],
+        "inputLimits": {"maxRequestBytes": 1, "images": {"maxPerRequest": 1, "resize": {"maxWidth": 1}}},
+        "cost": {"input": 1, "output": 2, "cacheRead": 3, "cacheWrite": 4},
+        "promptCache": {"short": 1},
+        "contextWindow": 9,
+        "maxTokens": 9,
+        "samplingParams": {"a": 1},
+        "samplingParamsByThinkingLevel": {"low": {"a": 1}},
+        "compat": {"chatTemplateKwargs": {"a": 1}, "nested": {"a": 1}},
+    }
+    override = {
+        "thinkingLevelMap": {"low": "high"},
+        "inputLimits": {"images": {"resize": {"maxHeight": 2}}},
+        "cost": {"input": 7},
+        "promptCache": {"long": 2},
+        "samplingParams": {"b": 2},
+        "samplingParamsByThinkingLevel": {"low": {"b": 2}},
+        "compat": {"chatTemplateKwargs": {"b": 2}, "nested": {"b": 2}},
+    }
+    provider = {"compat": {"canary": True}, "modelOverrides": {"canary-model": override}}
+    entry = {"id": "canary-model"}
+    script = """
+    const [composer, listed, configs] = process.argv.slice(1);
+    const { composeModelProvider } = await import(composer);
+    const base = { id: "p", auth: { apiKey: {} }, getModels: () => [JSON.parse(listed)] };
+    const models = JSON.parse(configs).map(
+      (config) => composeModelProvider("p", base, { getProvider: () => config }).getModels()[0],
+    );
+    console.log(JSON.stringify(models));
+    """
+    configs = [provider, provider | {"models": [entry]}]
+    process = subprocess.run(
+        [
+            node,
+            "--input-type=module",
+            "-e",
+            script,
+            composer.as_uri(),
+            json.dumps(listed),
+            json.dumps(configs),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    kept, replaced = json.loads(process.stdout)
+    changed = {f for f in doctor.MODEL_FIELDS if kept.get(f) != replaced.get(f)}
+    assert doctor.differing_fields(entry, provider, listed, override) == changed
+    assert changed >= {"name", "inputLimits", "cost", "compat"}

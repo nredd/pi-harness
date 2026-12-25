@@ -156,13 +156,13 @@ The doctor never invokes providers or credential resolvers. `--schema` and `--ov
 override the installed settings schema and optional private manifest.
 
 `hidden-models` warns, and never fails, when a `models` entry in `models.json` replaces a model
-in the catalog Pi fetched into `models-store.json`. A replaced model loses every field the entry
+of a provider whose catalog Pi saved in `models-store.json`. It compares with what Pi would use:
+for a built-in provider the catalog bundled with Pi, and the saved one if that is newer. A replaced model loses every field the entry
 leaves out (an entry with only an `id` gets a 128,000 window, 16,384 output tokens and no price)
 and later catalog changes. The warning counts the entries and names the fields that differ, but no
 model or provider: compare the IDs in the two files. Delete each entry, or change single fields with
 `modelOverrides`. Keep an entry that is meant to replace the model, for example behind a proxy.
-Without a fetched catalog there is nothing to compare, and built-in models that aren't in it go
-unnoticed.
+Providers without a saved catalog aren't compared.
 
 ## Development
 
