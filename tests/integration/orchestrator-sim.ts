@@ -328,14 +328,19 @@ export async function simulate(
 			join(agentDir, "models.json"),
 			JSON.stringify({ providers: { anthropic: { baseUrl, apiKey: "synthetic" } } }),
 		);
+		/** Write the marked open item, which stays, and `items` after it. */
+		const scratchpad = (...items: string[]) =>
+			writeFileSync(
+				join(memory, "SCRATCHPAD.md"),
+				[`- [ ] ${mark("OPEN")} synthetic open item`, ...items, ""].join("\n"),
+			);
 		if (compact) {
 			// The default keeps more recent history than this whole session has.
 			const path = join(agentDir, "settings.json");
 			const settings = JSON.parse(readFileSync(path, "utf8"));
 			settings.compaction.keepRecentTokens = KEEP_RECENT;
 			writeFileSync(path, JSON.stringify(settings));
-			// An open item makes the compaction write a handoff, which changes the memory files.
-			writeFileSync(join(memory, "SCRATCHPAD.md"), "- [ ] synthetic open item\n");
+			scratchpad("- [ ] synthetic second item");
 		}
 		seed?.(agentDir);
 
@@ -413,6 +418,8 @@ export async function simulate(
 			if (failure) throw failure;
 		};
 		await prompt(`/orchestrator ${mark("SCOPE")} synthetic fleet`, mark("SCOPE"));
+		// As another session would, so that the block after the compaction differs from the one before.
+		if (compact) scratchpad("- [x] synthetic second item", "- [ ] synthetic later item");
 		for (let n = 0; n < TICKS; n++) await prompt(mark(`TICK_${n}`), mark(`TICK_${n}`));
 		if (compact) {
 			pi.stdin.write(`${JSON.stringify({ type: "compact" })}\n`);
