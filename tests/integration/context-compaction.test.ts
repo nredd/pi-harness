@@ -10,13 +10,7 @@ import { violations } from "./context-rules.ts";
 import { WIRES, type WireName } from "./context-wires.ts";
 import { type Run, renderPreset, type SimulationOptions, SUMMARIES, simulate, WINDOW } from "./orchestrator-sim.ts";
 
-/** The model the router's default route picks when only the format's provider has credentials. */
-const FLEETS: [WireName, string][] = [
-	["anthropic-messages", "claude-sonnet-5-5"],
-	["openai-responses", "gpt-6.1-terra"],
-	["openai-codex-responses", "gpt-6.1-terra"],
-	["google-interactions", "gemini-4-neon"],
-];
+const FORMATS = Object.keys(WIRES) as WireName[];
 
 const { dir, remove } = makeOwnedTempDir("context-compaction-");
 const preset = join(dir, "agent");
@@ -25,14 +19,16 @@ const plain = new Map<WireName, Run>();
 beforeAll(async () => {
 	mkdirSync(join(dir, "home"));
 	renderPreset(preset, join(dir, "home"));
-	await Promise.all(FLEETS.map(async ([wire]) => plain.set(wire, await simulate(preset, { wire }))));
+	await Promise.all(FORMATS.map(async (wire) => plain.set(wire, await simulate(preset, { wire }))));
 }, 60_000);
 afterAll(remove);
 
 /**
- * Sizes in tokens from the root's first request in the plain fleet. Every trigger and file follows from them, so a
- * larger or smaller prompt can't move a run across its trigger.
+ * The model and the sizes in tokens of the root's first request in the plain fleet. A scenario gives that model its
+ * window and derives every trigger and file from the sizes, so neither a new model that the router prefers nor a
+ * larger or smaller prompt can move a run across its trigger.
  *
+ * - `model`: what the router's default route picked, as only the format's provider has credentials.
  * - `first`: the whole request.
  * - `file`: half the system prompt and tools, which no compaction removes, but no more than one `read` returns.
  * - `trigger`: room for the first file but not for two. A compaction on the second turn keeps that turn's file, and
@@ -42,17 +38,21 @@ afterAll(remove);
 function sizes(wire: WireName) {
 	const request = plain.get(wire)?.requests.find(({ actor }) => actor === "root");
 	if (!request) throw new Error(`The plain ${wire} fleet sent nothing from the root`);
-	const { system, tools } = request.body;
+	const { model, system, tools } = request.body;
 	// `read` cuts a result off at 50 KB.
 	const file = Math.min(12_000, Math.round(JSON.stringify({ system, tools }).length / 8));
-	return { first: request.tokens, file, trigger: Math.round(request.tokens + 1.75 * file) };
+	return { model, first: request.tokens, file, trigger: Math.round(request.tokens + 1.75 * file) };
 }
 
 /** Three idle turns of which the first two read a large file, four characters a token. */
-function compacting(wire: WireName, model: string, under: string, trigger = sizes(wire).trigger) {
-	const chars = sizes(wire).file * 4;
+function compacting(wire: WireName, under: string, trigger = sizes(wire).trigger) {
+	const { model, file } = sizes(wire);
+	const chars = file * 4;
 	return { wire, payload: [chars, chars], auto: { trigger, model, under } } satisfies SimulationOptions;
 }
+
+/** The `provider/id` of the model that serves the root. */
+const served = (wire: WireName): string => `${WIRES[wire].provider}/${sizes(wire).model}`;
 
 /** Install an extension beside the shipped ones. */
 const extension = (body: string) => (agentDir: string) => {
@@ -60,18 +60,18 @@ const extension = (body: string) => (agentDir: string) => {
 	writeFileSync(join(agentDir, "extensions", "seed.ts"), `export default (pi: any) => {\n${body}\n};\n`);
 };
 
-describe.each(FLEETS)("%s", (wire, model) => {
-	const { provider } = WIRES[wire];
+describe.each(FORMATS)("%s", (wire) => {
 	test("a plain fleet satisfies every rule", () => {
 		expect(violations(plain.get(wire) as Run)).toEqual({});
 	});
 
 	// `once` also holds the memory section, which changes during the compaction, to one copy.
 	test.concurrent.each([
-		["a routed root", "router/default", undefined],
-		["a directly selected root", `${provider}/${model}`, model],
-	])("%s compacts once, at the trigger filed under %s", async (_root, under, direct) => {
-		const run = await simulate(preset, { ...compacting(wire, model, under), direct });
+		["a routed root", false],
+		["a directly selected root", true],
+	])("%s compacts once, at the trigger filed under the name it selected", async (_root, direct) => {
+		const options = compacting(wire, direct ? served(wire) : "router/default");
+		const run = await simulate(preset, { ...options, direct: direct ? options.auto.model : undefined });
 		expect(violations(run)).toEqual({});
 	});
 
@@ -90,12 +90,11 @@ describe.each(FLEETS)("%s", (wire, model) => {
 
 // The rules below read every format the same way, so one format shows that they fail.
 describe("seeded compaction faults", () => {
-	const [wire, model] = FLEETS[0] as (typeof FLEETS)[number];
-	const { provider } = WIRES[wire];
-	const routed = (trigger?: number) => compacting(wire, model, "router/default", trigger);
+	const wire = "anthropic-messages";
+	const routed = (trigger?: number) => compacting(wire, "router/default", trigger);
 
 	test.concurrent("trigger fails when the reserve of a routed root is filed under the provider model", async () => {
-		const options = compacting(wire, model, `${provider}/${model}`);
+		const options = compacting(wire, served(wire));
 		const { trigger } = options.auto;
 		const run = await simulate(preset, options);
 		const found = violations(run);
