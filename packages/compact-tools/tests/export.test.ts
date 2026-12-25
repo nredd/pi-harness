@@ -14,7 +14,7 @@ import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { beforeEach, test } from "vitest";
 import { resetGrouping } from "../src/grouping.ts";
 import registerCompactTools from "../src/index.ts";
-import { isExportCall, type SnapshotContext } from "../src/row.ts";
+import { BLOCK_ROWS_QUERY_EVENT, isBlockRowsQuery, isExportCall, type SnapshotContext } from "../src/row.ts";
 import { recordOf } from "../src/util.ts";
 
 initTheme("dark", false);
@@ -148,4 +148,29 @@ test("a live row never looks like an export snapshot, from its first paint to it
 	assert.equal(isExportCall({ ...base, isPartial: false }), false);
 	assert.equal(isExportCall({ ...base, lastComponent: new Text("", 0, 0) }), false);
 	assert.equal(isExportCall(undefined), false);
+});
+
+/** Registers `probe_search` as a block-row tool, whose rows a run draws itself. */
+const declareBlockRow = (pi: ExtensionAPI) => {
+	pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+		if (isBlockRowsQuery(query)) query.register("probe_search", () => true);
+	});
+};
+
+test("/export draws a block-row tool with its own renderers, and without one that throws", async () => {
+	const own = await exportTurn([registerCompactTools, declareBlockRow], recordingRenderers([]));
+	assert.equal(own.call, "probe call");
+	assert.equal(own.expanded, "probe result");
+
+	const boom = () => {
+		throw new Error("boom");
+	};
+	// The exporter leaves out what throws, and its page draws that part from the session data.
+	const callThrows = await exportTurn([registerCompactTools, declareBlockRow], { renderCall: boom });
+	assert.equal(callThrows.call, "");
+	const resultThrows = await exportTurn([registerCompactTools, declareBlockRow], {
+		renderCall: () => new Text("probe call", 0, 0),
+		renderResult: () => ({ render: boom, invalidate() {} }),
+	});
+	assert.deepEqual(resultThrows, { call: "probe call", collapsed: "", expanded: "", tinted: false });
 });

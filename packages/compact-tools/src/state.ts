@@ -19,8 +19,14 @@ export interface RowState {
 	exportSnapshot?: boolean;
 	startedAt?: number;
 	result?: AgentToolResult<unknown>;
+	/** The tool's own components, handed back to it as `lastComponent`. */
 	callBase?: Component;
 	resultBase?: Component;
+	/** The first error of a block-row tool's renderer or component, for which it left its run. Never cleared. */
+	threw?: { cause: unknown };
+	/** This block-row component threw. Pi cannot catch that, so its renderer throws from then on. Never cleared. */
+	callBroken?: { cause: unknown };
+	resultBroken?: { cause: unknown };
 }
 
 /** The call reported its final result. */

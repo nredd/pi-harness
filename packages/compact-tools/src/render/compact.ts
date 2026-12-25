@@ -12,6 +12,7 @@ import {
 	activeGroup,
 	attachMember,
 	beginTool,
+	type GroupMember,
 	isGroupHead,
 	isHistoricalCall,
 	memberOf,
@@ -28,10 +29,11 @@ import { type CompactRuntime, currentRuntime, getBlockRowJoinable, isBlockRowToo
 import { isSettled, type RowState, rowState } from "../state.ts";
 import { markCompactRenderers, unwrapCompactRenderers } from "../transcript.ts";
 import { recordOf, textOf } from "../util.ts";
+import { type BlockPart, drawOwn, invalidateOwn, leaveRun } from "./block.ts";
 import type { ToolRenderContext } from "./context.ts";
 import { Frame } from "./frame.ts";
 import { GroupCard } from "./group.ts";
-import { EmptyFallback } from "./guard.ts";
+import { EmptyFallback, Guarded } from "./guard.ts";
 import { type ActivityTone, activityLine, CompactLines } from "./line.ts";
 import { NoInverse } from "./no-inverse.ts";
 import { resultTextLines } from "./result-text.ts";
@@ -418,7 +420,8 @@ function bindRowMember(
 
 function checkBlockRowJoinable(toolName: string, args: unknown, state: RowState, context: ToolRenderContext): boolean {
 	const joinable = getBlockRowJoinable(toolName);
-	if (!joinable) return false;
+	// A regroup rebuilds the runs, and a call whose tool threw must not be drawn by one again.
+	if (!joinable || state.threw) return false;
 	return joinable({
 		toolName,
 		toolCallId: context.toolCallId,
@@ -431,6 +434,45 @@ function checkBlockRowJoinable(toolName: string, args: unknown, state: RowState,
 	});
 }
 
+/**
+ * One part of a block-row tool on the row Pi draws for it. What this throws, Pi catches and draws
+ * its own fallback for. A part the tool does not draw stays empty until the other one throws,
+ * since Pi's fallback for the row has both.
+ */
+function ownRowPart(
+	runtime: CompactRuntime,
+	part: BlockPart,
+	member: GroupMember | undefined,
+	context: ToolRenderContext,
+	render: ((context: ToolRenderContext) => Component) | undefined,
+): Component {
+	const state = rowState(context);
+	// The exporter guards what it draws, and keeps its own components.
+	if (state.exportSnapshot) return render ? render(context) : ZERO;
+	const broken = state[`${part}Broken`];
+	if (broken) throw broken.cause;
+	if (!render) {
+		if (state.threw) throw state.threw.cause;
+		return ZERO;
+	}
+	// Leaving a run repaints its rows, but not a row in none, and the other part may be drawn already.
+	const leave = (error: unknown) => {
+		withRuntime(runtime, () => leaveRun(member, state, error));
+		queueMicrotask(() => context.invalidate?.());
+	};
+	try {
+		const component = drawOwn(state, part, context, render);
+		return new Guarded(component, (error) => {
+			state[`${part}Broken`] = { cause: error };
+			leave(error);
+		});
+	} catch (error) {
+		// Only the first time: repainting a row whose renderer always throws would not end.
+		if (!state.threw) leave(error);
+		throw error;
+	}
+}
+
 function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRenderers {
 	const runtime = currentRuntime();
 	const renderers: ToolRenderers = {
@@ -438,21 +480,29 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 		renderCall(args, theme, context) {
 			return withRuntime(runtime, () => {
 				const state = rowState(context);
-				const exportSnapshot = isExportCall(context);
+				// Pi forgets the component of a row whose renderer threw, as the exporter passes none.
+				const exportSnapshot = !state.threw && isExportCall(context);
 				if (exportSnapshot) state.exportSnapshot = true;
 				const member = exportSnapshot ? undefined : bindRowMember(toolName, args, state, context, base);
 				if (member) {
 					setMemberSuspended(member, !checkBlockRowJoinable(toolName, args, state, context));
 				}
 				const group = activeGroup(member);
-				if (group) {
+				if (member && group) {
 					if (isGroupHead(member)) {
 						return new GroupCard(group, theme, context.expanded, context.outputPad, () => context.invalidate(), member);
 					}
 					requestHeadRender(group);
-					return ZERO;
+					return new Zero(() => withRuntime(runtime, () => invalidateOwn(member)));
 				}
-				return base.renderCall ? base.renderCall(args, theme, context) : ZERO;
+				const { renderCall } = base;
+				return ownRowPart(
+					runtime,
+					"call",
+					member,
+					context,
+					renderCall && ((own) => renderCall(args, theme, own as never) as Component),
+				);
 			});
 		},
 		renderResult(result, options, theme, context) {
@@ -493,11 +543,32 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 						});
 						context.invalidate();
 					};
-					base.renderResult?.(result, options, theme, { ...context, invalidate: memberInvalidate });
+					// The card draws the result. The tool still sees it on its row, as without a run.
+					const { renderResult } = base;
+					if (renderResult) {
+						try {
+							drawOwn(
+								state,
+								"result",
+								{ ...context, invalidate: memberInvalidate },
+								(own) => renderResult(result, options, theme, own) as Component,
+							);
+						} catch (error) {
+							leaveRun(member, state, error);
+							throw error;
+						}
+					}
 					return ZERO;
 				}
 
-				return base.renderResult ? base.renderResult(result, options, theme, context) : ZERO;
+				const { renderResult } = base;
+				return ownRowPart(
+					runtime,
+					"result",
+					member,
+					context,
+					renderResult && ((own) => renderResult(result, options, theme, own as never) as Component),
+				);
 			});
 		},
 	};

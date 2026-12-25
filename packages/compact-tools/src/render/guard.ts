@@ -1,5 +1,10 @@
-import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import {
+	type Component,
+	Container,
+	stripTerminalSequences,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
+} from "@earendil-works/pi-tui";
 
 /**
  * Host renderers only understand the result shape they were written for. Pi's
@@ -34,6 +39,38 @@ export class EmptyFallback implements Component {
 		// Rows belong to the fallback now; the hidden component must not map clicks
 		// to its own lines.
 		return this.showingFallback ? undefined : this.inner.handleMouse?.(event);
+	}
+}
+
+/**
+ * A tool's component on a row of its own, where Pi calls `render` and `invalidate` outside any
+ * `try`. A throw there is reported, and one in `render` draws nothing in that frame. A container,
+ * so that mouse events, focus and with it the keyboard still reach the tool's component.
+ */
+export class Guarded extends Container {
+	private readonly onThrow: (error: unknown) => void;
+
+	constructor(inner: Component, onThrow: (error: unknown) => void) {
+		super();
+		this.addChild(inner);
+		this.onThrow = onThrow;
+	}
+
+	override render(width: number): readonly string[] {
+		try {
+			return super.render(width);
+		} catch (error) {
+			this.onThrow(error);
+			return [];
+		}
+	}
+
+	override invalidate(): void {
+		try {
+			super.invalidate();
+		} catch (error) {
+			this.onThrow(error);
+		}
 	}
 }
 
