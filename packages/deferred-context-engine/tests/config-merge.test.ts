@@ -7,10 +7,12 @@ import {
 	blockedToolsCautionWarnings,
 	emptyPinReplaceWarnings,
 	hasBlockedConfig,
+	heldPins,
 	loadConfig,
 	mergeConfig,
 	packageDefaults,
 	persistAlwaysActive,
+	recordPins,
 	removeBlockedTools,
 	stripBlockedConflicts,
 	stripDeferredProtectedConflicts,
@@ -140,13 +142,11 @@ describe("config store", () => {
 		expect(addAlwaysActive(["weather", "secret_key", "goal_update", "search_tools"], file)).toEqual([]);
 		expect(JSON.parse(fs.readFileSync(file, "utf8")).alwaysActive).toEqual(["keep"]);
 
-		expect(persistAlwaysActive(["weather", "keep", "fresh"], { configPath: file, requireLifetime: "persist" })).toEqual(
-			{
-				added: ["fresh"],
-				alreadyPinned: ["keep"],
-				skipped: ["weather"],
-			},
-		);
+		expect(persistAlwaysActive(["weather", "keep", "fresh"], { configPath: file })).toEqual({
+			added: ["fresh"],
+			alreadyPinned: ["keep"],
+			skipped: ["weather"],
+		});
 		expect(JSON.parse(fs.readFileSync(file, "utf8")).alwaysActive).toEqual(["keep", "fresh"]);
 
 		expect(persistAlwaysActive(["fresh"])).toEqual({
@@ -155,16 +155,21 @@ describe("config store", () => {
 			skipped: [],
 		});
 
-		fs.writeFileSync(file, JSON.stringify({ promotionLifetime: "session", alwaysActive: [] }));
-		expect(persistAlwaysActive(["later"], { configPath: file, requireLifetime: "persist" })).toEqual({
-			added: [],
-			alreadyPinned: [],
-			skipped: ["later"],
+		// Recorded pins follow the same live policy, and only under `persist`.
+		expect(recordPins(["weather", "keep", "auto"], file)).toEqual({
+			added: ["auto"],
+			alreadyPinned: ["keep"],
+			skipped: ["weather"],
+			recorded: ["auto"],
 		});
-		expect(JSON.parse(fs.readFileSync(file, "utf8")).alwaysActive).toEqual([]);
+		expect(recordPins([], file)).toEqual({ added: [], alreadyPinned: [], skipped: [], recorded: [] });
+		fs.writeFileSync(file, JSON.stringify({ promotionLifetime: "session", alwaysActive: [] }));
+		expect(recordPins(["later"])).toEqual({ added: [], alreadyPinned: [], skipped: ["later"], recorded: [] });
+		expect(heldPins().map(([name]) => name)).toEqual(["auto"]);
 
 		fs.writeFileSync(file, JSON.stringify({ enabled: false, promotionLifetime: "persist", alwaysActive: [] }));
 		expect(addAlwaysActive(["later"], file)).toEqual([]);
+		expect(recordPins(["later"], file).skipped).toEqual(["later"]);
 		expect(JSON.parse(fs.readFileSync(file, "utf8")).alwaysActive).toEqual([]);
 	});
 

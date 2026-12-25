@@ -5,8 +5,12 @@ import { createDeferredCommand } from "./commands.ts";
 import {
 	blockedToolsCautionWarnings,
 	classifyAlwaysActive,
+	heldPins,
 	loadConfig,
 	persistAlwaysActive,
+	recordPins,
+	renewPin,
+	utcDay,
 	withheldPinCautionWarnings,
 } from "./config.ts";
 import {
@@ -100,7 +104,7 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 	);
 
 	pi.registerCommand("deferred", {
-		description: "Deferred context: status | audit | apply | reload | config | blocked | unblock",
+		description: "Deferred context: status | audit | apply | reload | config | pins | unpin | blocked | unblock",
 		handler: createDeferredCommand(
 			pi,
 			controller,
@@ -113,6 +117,41 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 
 	const promotionKeepAsked = new Set();
 	let sessionRevision = 0;
+	/** The day each called tool was last looked up in the pin record, to read it once a day. */
+	const renewed = new Map<string, string>();
+	let pinsWarned = false;
+
+	function warnPins(ctx: HostContext | undefined, error: unknown): void {
+		if (pinsWarned) return;
+		pinsWarned = true;
+		notify(ctx, `deferred pin record: ${errorMessage(error)}`, "warning");
+	}
+
+	function readHeldPins(ctx: HostContext | undefined): string[] {
+		try {
+			return heldPins().map(([name]) => name);
+		} catch (error) {
+			warnPins(ctx, error);
+
+			return [];
+		}
+	}
+
+	function renewOnCall(name: string, ctx: HostContext | undefined): void {
+		const today = utcDay();
+
+		if (renewed.get(name) === today) return;
+
+		try {
+			renewPin(name);
+		} catch (error) {
+			// A busy lock is left to the next call.
+			if ((error as NodeJS.ErrnoException).code === "busy") return;
+			warnPins(ctx, error);
+		}
+
+		renewed.set(name, today);
+	}
 
 	on("session_shutdown", () => {
 		sessionRevision++;
@@ -122,6 +161,9 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 	on("session_start", async (_event, ctx) => {
 		sessionRevision++;
 		promotionKeepAsked.clear();
+		renewed.clear();
+		pinsWarned = false;
+		controller.holdPins(readHeldPins(ctx), { reset: true });
 
 		await Promise.resolve(controller.clearSessionUnblocks());
 
@@ -220,8 +262,15 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 
 		if (payload !== event.payload) return payload;
 	});
-	on("tool_call", (event) => {
-		if (!config.enabled || !controller.isNameBlocked(event.toolName)) return;
+	on("tool_call", (event, ctx) => {
+		if (!config.enabled) return;
+
+		if (!controller.isNameBlocked(event.toolName)) {
+			// Subagent children renew too: their instance writes the same record.
+			renewOnCall(event.toolName, ctx);
+
+			return;
+		}
 
 		return {
 			block: true,
@@ -230,17 +279,16 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 	});
 	// Session-lifetime promotions survive across runs; at the end of a task
 	// "session" offers ONCE per tool to pin it (alwaysActive) for future
-	// sessions, while "persist" pins automatically without a confirmation prompt.
+	// sessions, while "persist" records a pin without a confirmation prompt,
+	// which new sessions drop when the tool goes unused.
 	// OMP has agent_end (not agent_settled); listen to both.
 
 	function notify(ctx: HostContext | undefined, message: string, level: NotifyLevel): void {
 		if (isFunction(ctx?.ui?.notify)) ctx.ui.notify(message, level);
 	}
 
-	function persistablePromotions(excludeAsked: boolean): string[] {
-		const { added } = classifyAlwaysActive(controller.promotedNames(), config);
-
-		return excludeAsked ? added.filter((name) => !promotionKeepAsked.has(name)) : added;
+	function persistablePromotions(names: string[]): string[] {
+		return classifyAlwaysActive(names, config).added;
 	}
 
 	async function resetIfRunLifetime(): Promise<boolean> {
@@ -286,19 +334,34 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 				}
 			}
 
-			const persisted = persistAlwaysActive(candidates, confirmCtx ? {} : { requireLifetime: "persist" });
-			config = loadConfig(undefined, { strict: true });
-			await Promise.resolve(
-				controller.setConfig(config, {
-					resetPromotions: config.promotionLifetime === "run",
-					clearSessionUnblocks: false,
-				}),
-			);
+			let persisted: ReturnType<typeof persistAlwaysActive>;
+			let configChanged = true;
+
+			if (confirmCtx) persisted = persistAlwaysActive(candidates);
+			else {
+				const { recorded, ...written } = recordPins(candidates);
+				// Holding them keeps `/deferred reload` and `apply` from deferring what was just recorded.
+				controller.holdPins(recorded);
+				// A name left out means that the file on disk no longer says what this session loaded.
+				configChanged = recorded.length < candidates.length;
+				persisted = written;
+			}
+
+			if (configChanged) {
+				config = loadConfig(undefined, { strict: true });
+				await Promise.resolve(
+					controller.setConfig(config, {
+						resetPromotions: config.promotionLifetime === "run",
+						clearSessionUnblocks: false,
+					}),
+				);
+			}
 
 			if (revision !== sessionRevision) return;
 
 			if (persisted.added.length > 0) {
-				notify(ctx, `pinned alwaysActive: ${persisted.added.join(", ")}`, "info");
+				const verb = confirmCtx ? "pinned alwaysActive" : "pinned";
+				notify(ctx, `${verb}: ${persisted.added.join(", ")}`, "info");
 			} else if (persisted.alreadyPinned.length > 0) {
 				notify(ctx, `already pinned: ${persisted.alreadyPinned.join(", ")}`, "info");
 			}
@@ -330,7 +393,7 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 		if (await resetIfRunLifetime()) return;
 
 		if (config.promotionLifetime === "persist") {
-			const candidates = persistablePromotions(false);
+			const candidates = persistablePromotions(controller.unrecordedPromotions());
 
 			if (candidates.length > 0) await persistPromotions(ctx, candidates, revision, null);
 
@@ -338,7 +401,9 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 		}
 
 		if (!canConfirm(ctx)) return;
-		const candidates = persistablePromotions(true);
+		const candidates = persistablePromotions(controller.promotedNames()).filter(
+			(name) => !promotionKeepAsked.has(name),
+		);
 
 		if (candidates.length === 0) return;
 
