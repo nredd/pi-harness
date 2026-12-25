@@ -15,6 +15,7 @@ import {
 	estimateTokens,
 	type FileOperations,
 	findCutPoint,
+	getLatestCompactionEntry,
 	type SessionEntry,
 	type UsageRecord,
 } from "@earendil-works/pi-coding-agent";
@@ -238,11 +239,6 @@ export async function defaultCompactRunner(
 	);
 }
 
-/** The newest compaction on the branch. */
-function latestCompaction(branch: readonly SessionEntry[]) {
-	return [...branch].reverse().find((entry) => entry.type === "compaction");
-}
-
 interface CachedSummary extends ReadySummary {
 	sessionId: string;
 	firstKeptEntryId: string;
@@ -307,7 +303,7 @@ export class PrecompactManager {
 		const sessionId = ctx.sessionManager.getSessionId();
 		if (this.inFlightPromise && this.inFlightSessionId === sessionId) return false;
 		const branch = ctx.sessionManager.getBranch();
-		if (this.peek(sessionId, branch)) return false;
+		if (this.current(sessionId, branch)) return false;
 		const preparation = prepareLocalCompaction(branch, settings);
 		if (!preparation) return false;
 		// Only what goes away counts. What is kept can be large by itself, and summarizing again won't shrink it.
@@ -341,7 +337,7 @@ export class PrecompactManager {
 			this.ready = {
 				sessionId,
 				firstKeptEntryId: preparation.firstKeptEntryId,
-				baseCompactionId: latestCompaction(branch)?.id,
+				baseCompactionId: getLatestCompactionEntry([...branch])?.id,
 				fileOps: preparation.fileOps,
 				result,
 				provider: targetModel?.provider,
@@ -381,10 +377,10 @@ export class PrecompactManager {
 	 * The summary that can go into `branch` now. One whose entry is already there is dropped, and so is
 	 * one the branch has left behind, which is reported as discarded.
 	 */
-	peek(sessionId: string, branch: readonly SessionEntry[]): ReadySummary | undefined {
+	current(sessionId: string, branch: readonly SessionEntry[]): ReadySummary | undefined {
 		const ready = this.ready;
 		if (!ready || ready.sessionId !== sessionId) return undefined;
-		const latest = latestCompaction(branch);
+		const latest = getLatestCompactionEntry([...branch]);
 		if (latest?.id === ready.baseCompactionId && branch.some((entry) => entry.id === ready.firstKeptEntryId)) {
 			return { result: { ...ready.result, firstKeptEntryId: ready.firstKeptEntryId }, fileOps: ready.fileOps };
 		}
@@ -393,9 +389,9 @@ export class PrecompactManager {
 		return undefined;
 	}
 
-	/** {@link peek}, and the summary is the caller's from here on. */
+	/** {@link current}, and the summary is the caller's from here on. */
 	take(sessionId: string, branch: readonly SessionEntry[]): ReadySummary | undefined {
-		const summary = this.peek(sessionId, branch);
+		const summary = this.current(sessionId, branch);
 		if (summary) this.ready = undefined;
 		return summary;
 	}

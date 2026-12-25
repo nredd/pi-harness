@@ -530,6 +530,8 @@ def session_kit(agent_dir: Path) -> int:
             require(is_session_kit_model(cfg[section]["model"]), "invalid session-kit model")
     if "compaction" in cfg:
         compaction = cfg["compaction"]
+        if "modelLimits" in compaction:
+            require(isinstance(compaction["modelLimits"], bool), "invalid session-kit modelLimits")
         if "minNetSavingsTokens" in compaction:
             require(
                 is_non_negative_int(compaction["minNetSavingsTokens"]),

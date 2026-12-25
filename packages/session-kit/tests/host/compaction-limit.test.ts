@@ -179,6 +179,10 @@ describe("a model at its limit", () => {
 		await h.session.compact("keep the numbers");
 		expect(summaries).toHaveLength(2);
 		expect(compactions()).toHaveLength(2);
+		script(work(), work(SMALL));
+		await h.session.prompt("go on");
+		await h.session.compact();
+		expect(compactions()).toHaveLength(3);
 	});
 
 	it("goes without a summary that failed, and doesn't pay again on the next turn", async ({ onTestFinished }) => {

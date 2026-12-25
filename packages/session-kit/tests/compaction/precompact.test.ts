@@ -447,18 +447,18 @@ describe("precompact and compaction extension", () => {
 
 		// Its own entry went in: nothing was wasted.
 		const swapped = await makeReady();
-		expect(swapped.peek("sess-1", [...entries, compaction(prep.firstKeptEntryId)])).toBeUndefined();
+		expect(swapped.current("sess-1", [...entries, compaction(prep.firstKeptEntryId)])).toBeUndefined();
 		expect(discarded).toHaveLength(0);
 		// Another compaction came first.
-		expect((await makeReady()).peek("sess-1", [...entries, compaction("u-5")])).toBeUndefined();
+		expect((await makeReady()).current("sess-1", [...entries, compaction("u-5")])).toBeUndefined();
 		expect(discarded).toHaveLength(1);
 		// The anchor is on another branch.
-		expect((await makeReady()).peek("sess-1", [])).toBeUndefined();
+		expect((await makeReady()).current("sess-1", [])).toBeUndefined();
 		expect(discarded).toHaveLength(2);
 		// Still usable, and looking doesn't consume it.
 		const kept = await makeReady();
-		expect(kept.peek("sess-1", entries)).toBeDefined();
-		expect(kept.peek("sess-1", entries)).toBeDefined();
+		expect(kept.current("sess-1", entries)).toBeDefined();
+		expect(kept.current("sess-1", entries)).toBeDefined();
 		kept.reset();
 		expect(discarded).toHaveLength(3);
 	});
@@ -788,7 +788,7 @@ describe("precompact and compaction extension", () => {
 		await mgr.waitForIdle();
 		expect(runAdmitted).not.toHaveBeenCalled();
 
-		// Allowed -> runs and caches; exact takeReady consumes WITHOUT calling onDiscardedUsage
+		// Allowed -> runs and caches; take consumes WITHOUT calling onDiscardedUsage
 		expect(mgr.maybeStart(modelCtx, settings)).toBe(true);
 		await mgr.waitForIdle();
 		expect(runAdmitted).toHaveBeenCalledTimes(1);

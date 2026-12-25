@@ -1942,8 +1942,7 @@ export default function (pi: ExtensionAPI) {
 		try {
 			syncCurrentMemory();
 		} catch (error) {
-			const reason = error instanceof Error ? error.message : String(error);
-			notifyCommand(ctx, `memory: sync after the compaction failed: ${reason}`, "warning");
+			notifyCommand(ctx, `memory: sync after the compaction failed: ${(error as Error).message}`, "warning");
 		}
 		void ensureQmdAvailableForUpdate().then(() => scheduleQmdUpdate());
 		replaceBlock("compaction");

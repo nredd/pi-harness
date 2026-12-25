@@ -262,10 +262,11 @@ describe("Orchestration Spine", () => {
 			expect(formatOrchestrationSpine(collectOrchestrationSpine(pi, fakeCtx()))).not.toContain(path);
 		});
 
-		it("survives the cut behind a long goal", () => {
+		it("survives the cut behind a long block", () => {
 			const { pi } = assigned("active");
 			coordination(pi).getGoal = () => ({
-				objective: "Ship it. ".repeat(MAX_SPINE_CHARS),
+				objective: "Ship it.",
+				reason: "Waiting. ".repeat(MAX_SPINE_CHARS),
 				status: "active",
 				turns: 1,
 				maxTurns: 5,
@@ -274,6 +275,24 @@ describe("Orchestration Spine", () => {
 			const summary = compact(pi);
 			expect(summary).toContain("...[truncated]");
 			expect(count(summary)).toBe(1);
+		});
+
+		it("keeps the steps behind a long goal", () => {
+			const { pi } = assigned("active");
+			coordination(pi).getGoal = () => ({
+				objective: "Ship it. ".repeat(MAX_SPINE_CHARS),
+				status: "active",
+				turns: 1,
+				maxTurns: 5,
+				tokens: 0,
+			});
+			pi.events.on(STEPS_QUERY_EVENT, (query) => {
+				(query as { reply: (snapshot: unknown) => void }).reply({
+					version: 1,
+					steps: [{ title: "Land it", status: "in_progress" }],
+				});
+			});
+			expect(compact(pi)).toContain("\nSteps:\n- [in_progress] Land it");
 		});
 
 		it("stays single over a second compaction, and goes once the assignment is stopped", () => {

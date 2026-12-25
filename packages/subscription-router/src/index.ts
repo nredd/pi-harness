@@ -15,6 +15,7 @@ import {
 	type ExtensionContext,
 	type ExtensionFactory,
 	getAgentDir,
+	getLatestCompactionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { collectedProviders, collectorFor } from "./collectors.ts";
@@ -551,7 +552,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		// A compaction an extension returns from `turn_end` fires no `session_compact`.
 		let compacted: string | undefined;
 		pi.on("turn_start", (event, ctx) => {
-			const latest = [...ctx.sessionManager.getBranch()].reverse().find((entry) => entry.type === "compaction")?.id;
+			const latest = getLatestCompactionEntry(ctx.sessionManager.getBranch())?.id;
 			if (latest === compacted) return;
 			compacted = latest;
 			if (latest) resetSessionState(event, ctx);

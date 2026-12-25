@@ -85,7 +85,7 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 	// Drops a summary that is on the branch by now. Another extension can drop the entry `turn_end`
 	// returned, so only the branch says whether it went in.
 	const settle = (ctx: ExtensionContext) =>
-		void precompact.peek(ctx.sessionManager.getSessionId(), ctx.sessionManager.getBranch());
+		void precompact.current(ctx.sessionManager.getSessionId(), ctx.sessionManager.getBranch());
 
 	pi.on("session_start", () => precompact.reset());
 	pi.on("session_compact", () => precompact.reset());
@@ -115,7 +115,7 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 			return undefined;
 		}
 		const branch = ctx.sessionManager.getBranch();
-		const ready = usage.tokens >= limit ? precompact.peek(ctx.sessionManager.getSessionId(), branch) : undefined;
+		const ready = usage.tokens >= limit ? precompact.current(ctx.sessionManager.getSessionId(), branch) : undefined;
 		if (!ready || event.entries.some((entry) => entry.type === "compaction")) {
 			// Where Pi's trigger comes first, the summary has to be under way before it.
 			precompact.maybeStart(ctx, settings, limit < usage.contextWindow - settings.reserveTokens ? limit : undefined);
