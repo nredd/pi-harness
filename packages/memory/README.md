@@ -178,13 +178,15 @@ Local prefix-caching runtimes (llama.cpp, vLLM, MLX) invalidate from the first d
 
 To keep the prefix byte-stable, the extension snapshots the memory context at deliberate checkpoints and emits the same bytes for every turn in between. Snapshots refresh on:
 
-- **`session_start`** — fresh snapshot per session
-- **`session_before_compact`** — handoff is written then snapshot refreshes (one intentional cache boundary at compaction)
-- **`session_start`** is the only checkpoint in `stable` mode. Long-term writes and day rollovers do **not** re-render the block: a refresh rewrites the tail of the system prompt and voids the prefix cache for the whole conversation, which is the cost the snapshot exists to avoid, paid on the most common in-session event. The written fact is already in tool-call history, and `memory_read` / `memory_search` reach the files directly.
+- **`session_start`** — fresh snapshot per session. When a session is resumed, reloaded or forked, a block that changed since goes after the history
+- **Compaction** — the snapshot refreshes once a compaction is done, with the handoff written before it (one intentional cache boundary). One that is cancelled or fails leaves the prompt as it was
+- Long-term writes and day rollovers do **not** re-render the block in `stable` mode. That would send a second copy of it for a fact that is already in tool-call history, and `memory_read` / `memory_search` reach the files directly.
 - **Deletions and restores** intentionally refresh the snapshot. These are rare, authority-changing operations: forgotten content must disappear from the prompt immediately, and pi does not copy deleted content into a persisted correction message merely to preserve the cache.
-- Set `PI_MEMORY_SNAPSHOT=refresh` for the old behaviour (refresh on long-term write and day rollover, with a `Snapshot <reason> at <hh:mm:ss>` caveat line).
+- A compaction, deletion, restore or consolidation puts the new block in the place of the old one, at the head of the prompt. The provider then can't reuse its cache for the history, which a compaction rewrites anyway. Every other change goes after the history, as Pi sends it, so the cache stays valid and the model gets both copies until the next compaction. Two rare cases replace the old block too: the block is back to the last one Pi recorded, for which Pi sends no update, and a session whose last compaction has no block recorded, e.g. from an older version of this package. This needs Pi 0.87 (`context_with_system`), 0.86 always sends both.
+- The session file keeps every version of the block. Each session holds its own; a deletion, restore or consolidation by another session sharing the loaded extension reaches it on its next run. A session resumed after a deletion elsewhere still sends its old block until its next compaction or deletion.
+- Set `PI_MEMORY_SNAPSHOT=refresh` for the old behaviour (refresh on long-term write and day rollover, with a `Snapshot <reason> at <hh:mm:ss>` caveat line). Each re-render adds a copy of the block to the prompt, until the next compaction.
 
-`memory_write` with `target: daily` and `scratchpad` writes do **not** mark dirty — they're high-frequency and the write content is already echoed via tool-call args. The model can always call `memory_read` / `memory_search` for the authoritative latest state.
+`memory_write` with `target: daily` and `scratchpad` writes never refresh the snapshot, not in `refresh` mode either. They're high-frequency and the write content is already echoed via tool-call args. The model can always call `memory_read` / `memory_search` for the authoritative latest state.
 
 In `stable` and `refresh` modes the loaded memory block is saved in the session file. `memory_forget` does not rewrite earlier session files, so a forgotten note stays in them.
 
@@ -248,7 +250,7 @@ This ensures in-progress context survives compaction and is visible in the next 
 | Variable | Values | Default | Description |
 |----------|--------|---------|-------------|
 | `PI_MEMORY_DIR` | path | `~/.pi/agent/memory` | Override the memory storage directory |
-| `PI_MEMORY_SNAPSHOT` | `stable`, `refresh`, `per-turn` | `stable` | `stable` snapshots once at session start and never re-renders it (deletions append a correction); `refresh` also re-renders on long-term writes and day rollover; `per-turn` rebuilds every turn (legacy behavior) |
+| `PI_MEMORY_SNAPSHOT` | `stable`, `refresh`, `per-turn` | `stable` | `stable` snapshots at session start and re-renders only on compactions, deletions, restores and consolidations; `refresh` also re-renders on long-term writes and day rollover; `per-turn` rebuilds every turn (legacy behavior) |
 | `PI_MEMORY_QMD_UPDATE` | `background`, `manual`, `off` | `background` | Controls automatic `qmd update` + `qmd embed` after writes |
 | `PI_MEMORY_QMD_SEARCH_TIMEOUT_MS` | positive integer (milliseconds) | `60000` | Sets the timeout for explicit `memory_search` qmd queries |
 | `PI_MEMORY_EMBED_PROBE_TIMEOUT_MS` | positive integer (milliseconds) | `15000` | Sets the timeout for the `memory_status` embeddings readiness probe. Raise it on slower machines if the probe reports `unknown` |
@@ -270,7 +272,7 @@ Run the `memory_status` tool first — it reports most of these at a glance.
 | “need embeddings” on semantic/deep search | Vectors not built yet | Embedding starts automatically in the background — retry shortly. If `PI_MEMORY_QMD_UPDATE` is `manual`/`off`, run `qmd embed` yourself |
 | Collection `pi-memory` missing | Auto-setup didn't run (qmd installed mid-session) | Run any `memory_search` (auto-creates it) or `qmd collection add ~/.pi/agent/memory --name pi-memory` |
 | qmd works in the shell but not from pi on Windows | Broken `.cmd`/`.ps1` shims | The extension bypasses them by invoking qmd's JS entry with `node`; make sure the npm global `node_modules` dir is on `PATH` |
-| Memory isn't being injected after a write | The snapshot is taken once per session and deliberately not re-rendered | The write is visible in tool-call history; use `memory_read` / `memory_search` for the current state, or set `PI_MEMORY_SNAPSHOT=refresh` (costs a full prompt reprocess per write) |
+| Memory isn't being injected after a write | In `stable` mode a write deliberately does not re-render the snapshot | The write is visible in tool-call history; use `memory_read` / `memory_search` for the current state, or set `PI_MEMORY_SNAPSHOT=refresh` (adds a copy of the block per long-term write, other writes never refresh it) |
 
 ## Development
 

@@ -85,6 +85,7 @@ function createMockPi() {
 	const tools: Record<string, Loose> = {};
 	const hooks: Record<string, Loose> = {};
 	const commands: Record<string, Loose> = {};
+	const entries: Loose[] = [];
 
 	const pi = {
 		registerTool(toolDef: Loose) {
@@ -95,10 +96,17 @@ function createMockPi() {
 		},
 		on(event: string, handler: Loose) {
 			hooks[event] = handler;
+			if (event !== "before_agent_start" && event !== "context_with_system") return;
+			// These two read the session's branch, which Pi's own context always has.
+			hooks[event] = (e: Loose, ctx: Loose) =>
+				handler(e, { ...ctx, sessionManager: { getBranch: () => entries, ...ctx?.sessionManager } });
+		},
+		appendEntry(customType: string, data: Loose) {
+			entries.push({ type: "custom", customType, data, timestamp: new Date().toISOString() });
 		},
 	};
 
-	return { pi, tools, hooks, commands };
+	return { pi, tools, hooks, commands, entries };
 }
 
 /** Create a mock tool execution context. */
@@ -1797,7 +1805,14 @@ describe("lifecycle hooks", () => {
 
 describe("KV cache stability: memory snapshot", () => {
 	let hooks: Record<string, Loose>;
+
+	/** A compaction that Pi finishes. */
+	const compact = async () => {
+		await hooks.session_before_compact({}, createMockCtx());
+		entries.push({ type: "compaction" });
+	};
 	let tools: Record<string, Loose>;
+	let entries: Loose[];
 	const prevSnapshotEnv = process.env.PI_MEMORY_SNAPSHOT;
 	const prevNoSearchEnv = process.env.PI_MEMORY_NO_SEARCH;
 
@@ -1813,6 +1828,7 @@ describe("KV cache stability: memory snapshot", () => {
 		const mockPi = createMockPi();
 		hooks = mockPi.hooks;
 		tools = mockPi.tools;
+		entries = mockPi.entries;
 		registerExtension(mockPi.pi as Loose);
 	});
 
@@ -1851,7 +1867,7 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(result2.systemPrompt).not.toContain("Brand new daily log");
 	});
 
-	test("session_before_compact refreshes snapshot even when no handoff is written", async () => {
+	test("a compaction refreshes the snapshot even when no handoff is written", async () => {
 		// Snapshot captures an open scratchpad item plus some long-term content
 		// so the post-refresh snapshot is still non-empty (and we get a result).
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "Stable long-term content", "utf-8");
@@ -1863,7 +1879,7 @@ describe("KV cache stability: memory snapshot", () => {
 		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n<!-- ts -->\n- [x] stale item\n", "utf-8");
 
 		// Compaction fires with no open scratchpad items and no daily log → empty handoff.
-		await hooks.session_before_compact({}, createMockCtx());
+		await compact();
 
 		// Next turn must reflect the new on-disk state because tool history was compacted away.
 		const result2 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
@@ -1872,7 +1888,7 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(result2.systemPrompt).toContain("Stable long-term content");
 	});
 
-	test("session_before_compact refreshes snapshot so handoff is visible next turn", async () => {
+	test("a compaction refreshes the snapshot so handoff is visible next turn", async () => {
 		fs.writeFileSync(
 			path.join(tmpDir, "SCRATCHPAD.md"),
 			"# Scratchpad\n\n<!-- ts -->\n- [ ] follow up later\n",
@@ -1883,13 +1899,198 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(result1.systemPrompt).toContain("follow up later");
 		expect(result1.systemPrompt).not.toContain("Session Handoff");
 
-		await hooks.session_before_compact({}, createMockCtx());
+		await compact();
 
 		const result2 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
 		expect(result2.systemPrompt).toContain("Session Handoff");
 		// And it must now differ from the pre-compaction snapshot — that's the intentional cache boundary.
 		expect(result2.systemPrompt).not.toBe(result1.systemPrompt);
 	});
+
+	const system = (sections: Record<string, string | null>, extra: Loose = {}) => ({
+		role: "system",
+		content: "",
+		sections,
+		timestamp: 0,
+		...extra,
+	});
+	const user = { role: "user", content: "hi", timestamp: 0 };
+	const request = async (messages: Loose[]) => hooks.context_with_system({ messages }, {});
+	const send = async (messages: Loose[]) => (await request(messages))?.messages ?? messages;
+	/** A system message that Pi has recorded by the time it goes out. */
+	const recorded = (message: Loose) => {
+		entries.push({ type: "message", message });
+		return message;
+	};
+	// As Pi records it: the body the extension sets, inside the section's tags.
+	const loadedBlock = async () => {
+		const sections: Record<string, string> = {};
+		await hooks.before_agent_start({ systemPrompt: "base", systemPromptOptions: { sections } }, {});
+		return `<memory>\n${sections.memory}\n</memory>`;
+	};
+
+	test.each(["memory_forget", "a compaction"])("after %s, a request holds only the current block", async (change) => {
+		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "KEPT fact\n", "utf-8");
+		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [ ] DROPPED item\n", "utf-8");
+		await tools.memory_write.execute(
+			"id",
+			{ target: "long_term", content: "DROPPED fact" },
+			null,
+			null,
+			createMockCtx(),
+		);
+		const old = await loadedBlock();
+		const head = system({ base: "base", memory: old, rules: "rules" });
+		if (change === "memory_forget") {
+			await tools.memory_forget.execute("id", { match: "DROPPED fact" }, null, null, createMockCtx());
+		} else {
+			fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [x] DROPPED item\n", "utf-8");
+			await compact();
+		}
+		const gone = change === "memory_forget" ? "DROPPED fact" : "DROPPED item";
+
+		// Mid-run, before Pi has recorded the change, and with the update Pi sends on the next run.
+		const block = await loadedBlock();
+		for (const update of [() => [], () => [recorded(system({ memory: block }))]]) {
+			const sent = await send([head, user, ...update()]);
+			expect(sent).toHaveLength(2);
+			expect(Object.keys(sent[0].sections)).toEqual(["base", "memory", "rules"]);
+			expect(sent[0].sections.memory).toBe(await loadedBlock());
+			expect(sent[0].sections.memory).not.toContain(gone);
+			expect(sent[1]).toBe(user);
+		}
+	});
+
+	const otherSession = async () => {
+		const other = createMockPi();
+		registerExtension(other.pi as Loose);
+		await other.hooks.session_start({ reason: "startup" }, { ...createMockCtx("child"), hasUI: false });
+		return other;
+	};
+
+	test("another session's start leaves a session's block alone", async () => {
+		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "first fact", "utf-8");
+		const block = await loadedBlock();
+		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "second fact", "utf-8");
+		await otherSession();
+
+		expect(await loadedBlock()).toBe(block);
+		expect(await request([system({ memory: block }), user])).toBeUndefined();
+	});
+
+	test("a deletion in another session reaches a session's next run", async () => {
+		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [ ] DONE item\n", "utf-8");
+		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "KEPT\n", "utf-8");
+		await tools.memory_write.execute("id", { target: "long_term", content: "DROPPED" }, null, null, createMockCtx());
+		const head = system({ memory: await loadedBlock() });
+		const other = await otherSession();
+		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [x] DONE item\n", "utf-8");
+		await other.tools.memory_forget.execute("id", { match: "DROPPED" }, null, null, createMockCtx("child"));
+
+		await loadedBlock();
+		const [{ sections }] = await send([head]);
+		expect(sections.memory).toContain("KEPT");
+		expect(sections.memory).not.toContain("DROPPED");
+		expect(sections.memory).not.toContain("DONE item");
+	});
+
+	test("a later system message keeps everything but its copy of the block", async () => {
+		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "fact", "utf-8");
+		await compact();
+		const memory = await loadedBlock();
+		const head = system({ memory: "old" });
+		const toolChange = system({ memory }, { toolsRemoved: [{ name: "read" }] });
+		const rules = system({ memory, rules: "new rules" });
+		const text = system({ memory }, { content: "note" });
+		const plain = system({ rules: "newer rules" });
+
+		const sent = await send([head, toolChange, rules, text, plain]);
+
+		expect(sent).toEqual([
+			system({ memory }),
+			system({}, { toolsRemoved: [{ name: "read" }] }),
+			system({ rules: "new rules" }),
+			system({}, { content: "note" }),
+			plain,
+		]);
+	});
+
+	test("an emptied memory leaves no block in the request", async () => {
+		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [ ] only item\n", "utf-8");
+		const head = system({ base: "base", memory: await loadedBlock() });
+		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n", "utf-8");
+		await compact();
+		await hooks.before_agent_start({ systemPrompt: "base" }, {});
+
+		expect(await send([head, user, recorded(system({ memory: null }))])).toEqual([system({ base: "base" }), user]);
+	});
+
+	test("a block that a compaction brought leaves the prompt once nothing is saved any more", async () => {
+		const head = system({ base: "base" });
+		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "only fact", "utf-8");
+		entries.push({ type: "compaction" });
+		expect(await send([head, user])).toEqual([system({ base: "base", memory: await loadedBlock() }), user]);
+
+		// Pi never recorded a block, so it has none to take back.
+		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "", "utf-8");
+		_resetMemorySnapshot();
+		await hooks.session_start({ reason: "reload" }, { ...createMockCtx(), hasUI: false });
+		await hooks.before_agent_start({ systemPrompt: "base" }, {});
+		expect(await send([head, user])).toEqual([head, user]);
+	});
+
+	test("a change after a replaced block stays behind the history", async () => {
+		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "fact", "utf-8");
+		await compact();
+		const memory = await loadedBlock();
+		const old = system({ memory: "old" });
+		const [update, changed, back] = [memory, "changed", memory].map((section) => recorded(system({ memory: section })));
+
+		expect(await send([old, user, update, user, changed, user, back])).toEqual([
+			system({ memory }),
+			user,
+			user,
+			changed,
+			user,
+			back,
+		]);
+	});
+
+	test("the block survives that Pi folds the system messages into one", async () => {
+		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "fact", "utf-8");
+		await compact();
+		const memory = await loadedBlock();
+		expect(await send([system({ memory: "old" }), user])).toEqual([system({ memory }), user]);
+
+		recorded(system({ memory: "changed" }));
+		const folded = [system({ memory: "changed" }), user];
+		expect(await send(folded)).toEqual(folded);
+	});
+
+	test("a request is left alone as long as no block was replaced", async () => {
+		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "fact", "utf-8");
+		const carried = [system({ memory: await loadedBlock() }), user];
+		expect(await request(carried)).toBeUndefined();
+		await compact();
+		expect(await request([user])).toBeUndefined();
+	});
+
+	test.each(["memory_forget", "a compaction"])(
+		"in per-turn mode %s takes an older block out of the prompt",
+		async (change) => {
+			fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "fact\n", "utf-8");
+			await tools.memory_write.execute("id", { target: "long_term", content: "DROPPED" }, null, null, createMockCtx());
+			await compact();
+			const memory = await loadedBlock();
+			expect(await send([system({ base: "base" }), user])).toEqual([system({ base: "base", memory }), user]);
+
+			// The same session, resumed in the other mode.
+			process.env.PI_MEMORY_SNAPSHOT = "per-turn";
+			if (change === "a compaction") await compact();
+			else await tools.memory_forget.execute("id", { match: "DROPPED" }, null, null, createMockCtx());
+			expect(await send([system({ base: "base", memory }), user])).toEqual([system({ base: "base" }), user]);
+		},
+	);
 
 	test("memory_write target=long_term does NOT refresh the snapshot (cache stays warm)", async () => {
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "OLD_FACT line", "utf-8");
