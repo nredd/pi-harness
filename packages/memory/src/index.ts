@@ -1918,16 +1918,13 @@ export default function (pi: ExtensionAPI) {
 	// Intentional cache boundary: compaction drops tool history, so the
 	// snapshot must catch up to disk on every compaction. Otherwise stale
 	// pre-compaction state (e.g. a completed scratchpad item) would keep being
-	// injected. The block is what carries the open items through, and the sync
-	// first brings in what peer journals hold. Checked before each run and
-	// request, not on `session_compact`: Pi doesn't send that for a compaction
-	// that an extension returns at the end of a turn, and an entry right behind
-	// a compaction hides from Pi that there's nothing new to compact.
+	// injected. The block is what carries the open items through. Checked before
+	// each run and request, not on `session_compact`: Pi doesn't send that for a
+	// compaction that an extension returns at the end of a turn, and an entry
+	// right behind a compaction hides from Pi that there's nothing new to compact.
 	const replaceAfterCompaction = (branch: SessionEntry[]) => {
 		const last = branch.filter((entry) => entry.type === "compaction" || isBlockEntry(entry)).at(-1);
-		if (last?.type !== "compaction") return;
-		void maybeScheduleQmdForChanges(syncCurrentMemory().changedFiles);
-		replaceBlock("compaction");
+		if (last?.type === "compaction") replaceBlock("compaction");
 	};
 	// Deleted text must leave the other sessions' blocks too.
 	const replaceAfterRemoval = (reason: string) => {
@@ -2174,6 +2171,15 @@ export default function (pi: ExtensionAPI) {
 		replaceAfterCompaction(ctx.sessionManager.getBranch());
 		const messages = withReplacedBlock(event.messages, ctx.sessionManager.getBranch());
 		return messages && { messages };
+	});
+
+	// --- Pre-compaction: bring in what peer journals and hand edits hold, for the next block ---
+	// Here and not where the block is taken: Pi reports an error from here and goes on, and the block is
+	// still refreshed from the files.
+	pi.on("session_before_compact", async () => {
+		syncCurrentMemory();
+		await ensureQmdAvailableForUpdate();
+		scheduleQmdUpdate();
 	});
 
 	// --- memory_write tool ---

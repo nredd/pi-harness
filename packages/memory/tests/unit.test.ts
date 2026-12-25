@@ -1322,6 +1322,7 @@ describe("lifecycle hooks", () => {
 		expect(hooks.session_start).toBeDefined();
 		expect(hooks.session_shutdown).toBeDefined();
 		expect(hooks.before_agent_start).toBeDefined();
+		expect(hooks.session_before_compact).toBeDefined();
 	});
 
 	// -- before_agent_start --
@@ -1791,6 +1792,7 @@ describe("KV cache stability: memory snapshot", () => {
 
 	/** A compaction that Pi finishes. */
 	const compact = async () => {
+		await hooks.session_before_compact({}, createMockCtx());
 		entries.push({ type: "compaction" });
 	};
 	let tools: Record<string, Loose>;
@@ -2455,12 +2457,13 @@ describe("extension registration", () => {
 		expect(mockPi.commands.memory).toBeDefined();
 	});
 
-	test("registers all 3 lifecycle hooks", () => {
+	test("registers all 4 lifecycle hooks", () => {
 		const mockPi = createMockPi();
 		registerExtension(mockPi.pi as Loose);
 		expect(mockPi.hooks.session_start).toBeDefined();
 		expect(mockPi.hooks.session_shutdown).toBeDefined();
 		expect(mockPi.hooks.before_agent_start).toBeDefined();
+		expect(mockPi.hooks.session_before_compact).toBeDefined();
 	});
 
 	test("tools have labels and descriptions", () => {

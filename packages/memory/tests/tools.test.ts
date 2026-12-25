@@ -164,12 +164,12 @@ describe("before_agent_start", () => {
 	});
 });
 
-describe("after a compaction", () => {
+describe("a compaction", () => {
 	const userEvent = () => ({ systemPrompt: "base", messageType: "user", prompt: "hello" });
 	const compacted = () =>
 		createCtx({ sessionManager: { getSessionId: () => "s", getBranch: () => [{ type: "compaction" }] } });
 
-	test("indexes what another writer's journal brings, and writes no handoff", async () => {
+	test("brings what another writer's journal holds into the block and the index, and writes no handoff", async () => {
 		_setQmdAvailable(true);
 		const { calls } = stubQmd();
 		vi.useFakeTimers();
@@ -180,19 +180,26 @@ describe("after a compaction", () => {
 			{ kind: "write_daily", isoDate: todayStr(), entryId: "peer-entry", content: "peer note" },
 			"peer-writer",
 		);
-		await hooks.before_agent_start(userEvent(), compacted());
+		await hooks.session_before_compact({}, createCtx());
+		const next = await hooks.before_agent_start(userEvent(), compacted());
 		await vi.advanceTimersByTimeAsync(500);
+		expect(next.systemPrompt).toContain("peer note");
 		expect(calls).toContainEqual(["update"]);
 		expect(fs.readFileSync(dailyPath(todayStr()), "utf-8")).toBe("peer note");
 	});
 
-	test("schedules no index update when the journals brought nothing", async () => {
+	test("indexes a hand edit, which changes no file when it is synced", async () => {
 		_setQmdAvailable(true);
-		stubQmd();
-		write("MEMORY.md", "fact");
-		await hooks.before_agent_start(userEvent(), createCtx());
-		await hooks.context_with_system({ messages: [] }, compacted());
-		expect(_getUpdateTimer()).toBeNull();
+		const { calls } = stubQmd();
+		vi.useFakeTimers();
+		write("SCRATCHPAD.md", "# Scratchpad\n\n- [ ] open one\n");
+		await hooks.session_before_compact({}, createCtx());
+		await vi.advanceTimersByTimeAsync(500);
+		calls.length = 0;
+		write("SCRATCHPAD.md", "# Scratchpad\n\n- [ ] edited by hand\n");
+		await hooks.session_before_compact({}, createCtx());
+		await vi.advanceTimersByTimeAsync(500);
+		expect(calls).toContainEqual(["update"]);
 	});
 });
 
