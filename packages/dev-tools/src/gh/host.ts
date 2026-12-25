@@ -76,17 +76,28 @@ function slug(path: string): string {
 		.toLowerCase();
 }
 
-/** The fetch URL of each remote that has a host, else its push URL, as `gh` picks them. */
+/**
+ * The fetch URL of each remote that has a host, else all its push URLs. A URL with a newline breaks the
+ * listing: a line this cannot read is a remote with an unreadable host, not one to skip.
+ */
 function remoteUrls(listing: string): RemoteUrl[] {
-	const fetch = new Map<string, RemoteUrl>();
-	const push = new Map<string, RemoteUrl>();
+	const fetched = new Map<string, RemoteUrl>();
+	const pushed: [string, RemoteUrl][] = [];
+	const broken: RemoteUrl[] = [];
 	for (const line of listing.split("\n")) {
 		// A partial clone adds `[<filter>]` after `(fetch)`.
 		const [, remote, url, kind] = /^([^\t]+)\t([^\n]*) \((fetch|push)\)(?: \[[^\]]*\])?$/.exec(line) ?? [];
-		const parsed = url === undefined ? undefined : parseRemoteUrl(url);
-		if (remote !== undefined && parsed) (kind === "fetch" ? fetch : push).set(remote, parsed);
+		if (remote === undefined || url === undefined) {
+			// A remote without a URL is listed as its bare name and a tab.
+			if (!/^[^\t ]*\t?$/.test(line)) broken.push(UNREADABLE);
+			continue;
+		}
+		const parsed = parseRemoteUrl(url);
+		if (parsed && kind === "fetch") fetched.set(remote, parsed);
+		else if (parsed) pushed.push([remote, parsed]);
 	}
-	return [...new Map([...push, ...fetch]).values()];
+	const pushOnly = pushed.filter(([remote]) => !fetched.has(remote)).map(([, url]) => url);
+	return [...fetched.values(), ...pushOnly, ...broken];
 }
 
 /** The host name `ssh` connects to for an alias; the alias itself without `ssh`, empty when `ssh` fails. */

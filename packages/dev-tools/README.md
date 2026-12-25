@@ -200,12 +200,12 @@ default: the repo of `cwd`).
 of `cwd` (`git remote -v`, so `insteadOf` applies; no request) and passes it as `--hostname`:
 
 - Remotes with a host are `https://`, `http://`, `ssh://` (also `git+ssh://`, `ssh+git://`), `git://` URLs and
-  `[user@]host:path`; `file://`, local paths and drive letters have none. Ports and user names are dropped, and a leading `www.`. As in `gh`, a remote
-  counts with its fetch URL (else its push URL), SSH aliases go through `ssh -G <alias>` (without `ssh` the name
+  `[user@]host:path`; `file://`, local paths and drive letters have none. Ports and user names are dropped, and a leading `www.`. A remote
+  counts with its fetch URL, else with every push URL. SSH aliases go through `ssh -G <alias>` (without `ssh` the name
   stays) and `ssh.github.com` means `github.com`
 - With one host over all remotes, that one. With several, the host of the remote that has the `OWNER/REPO` of a
   `repos/OWNER/REPO...` path. A remote whose host cannot be used (an IPv6 address, a trailing dot, a broken URL,
-  another scheme or a transport helper, a failing `ssh -G`, a subdomain of `github.com` or of a `ghe.com` tenant,
+  another scheme or a transport helper, a URL with a newline, a failing `ssh -G`, a subdomain of `github.com` or of a `ghe.com` tenant,
   which `gh` would give that host's login) still counts as a host of its own
 - Otherwise (no checkout, no remote with a host, several hosts and no single match, or an unusable host) it
   refuses without running `gh`: pass `cwd`, a checkout with a remote on the host you mean. That also goes for `rate_limit`, `user` and

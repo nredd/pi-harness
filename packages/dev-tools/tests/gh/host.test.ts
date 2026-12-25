@@ -258,6 +258,29 @@ describe("several remotes", () => {
 		await expectRefusal(dir, /several hosts/);
 	});
 
+	it("counts every push URL when the fetch URL has no host", async () => {
+		const dir = checkout({ origin: "/srv/git/r" });
+		for (const url of ["https://ghe.example/o/r", "https://github.com/o/r"]) {
+			git(dir, "config", "--add", "remote.origin.pushurl", url);
+		}
+		await expectRefusal(dir, /several hosts/, "repos/o/r");
+		await expectRefusal(dir, /several hosts/, "user");
+	});
+
+	it.each(["https://ghe.example/o/r\nx", "\nhttps://ghe.example/o/r", "https://github.com/o/r (fetch)\nx"])(
+		"counts the remote whose URL %j breaks the listing",
+		async (url) => {
+			const dir = checkout({ origin: url, mirror: "https://github.com/x/y" });
+			await expectRefusal(dir, /several hosts/, "user");
+		},
+	);
+
+	it("does not count a remote without a URL", async () => {
+		const dir = checkout({ origin: "https://ghe.example/o/r" });
+		git(dir, "config", "remote.bare.prune", "true");
+		await expectHost(dir, "ghe.example", "user");
+	});
+
 	it("goes by the fetch URL, and by the push URL when the fetch URL has no host", async () => {
 		const fetchWins = checkout({ origin: "https://ghe.example/o/r" });
 		git(fetchWins, "config", "remote.origin.pushurl", "https://ghe2.invalid/o/r");
