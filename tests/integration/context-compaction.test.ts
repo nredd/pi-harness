@@ -1,6 +1,7 @@
 /**
- * Fails when automatic compaction doesn't run at the trigger the settings name, loses standing context, or leaves no
- * room, and when a provider format the preset routes to rewrites what its cache already holds.
+ * Fails when automatic compaction doesn't run at the trigger the settings name or at the model's own limit, loses
+ * standing context, or leaves no room, and when a provider format the preset routes to rewrites what its cache
+ * already holds.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -51,8 +52,29 @@ function compacting(wire: WireName, under: string, trigger = sizes(wire).trigger
 	return { wire, payload: [chars, chars], auto: { trigger, model, under } } satisfies SimulationOptions;
 }
 
+/**
+ * The same idle turns, with a window for the serving model that puts its own limit at room for two files. The
+ * second file takes the context over it, and by less than what is left up to Pi's trigger.
+ */
+function atItsLimit(wire: WireName) {
+	const { model, first, file } = sizes(wire);
+	const chars = file * 4;
+	return { wire, payload: [chars, chars], limit: { trigger: first + 2 * file, model } } satisfies SimulationOptions;
+}
+
 /** The `provider/id` of the model that serves the root. */
 const served = (wire: WireName): string => `${WIRES[wire].provider}/${sizes(wire).model}`;
+
+/** Install a package after the shipped ones, so that its handlers get what theirs returned. */
+const after = (body: string) => (agentDir: string) => {
+	const dir = join(agentDir, "seed-package");
+	mkdirSync(dir);
+	writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "seed", pi: { extensions: ["./seed.ts"] } }));
+	writeFileSync(join(dir, "seed.ts"), `export default (pi: any) => {\n${body}\n};\n`);
+	const path = join(agentDir, "settings.json");
+	const settings = JSON.parse(readFileSync(path, "utf8"));
+	writeFileSync(path, JSON.stringify({ ...settings, packages: [...settings.packages, dir] }));
+};
 
 /** Install an extension beside the shipped ones. */
 const extension = (body: string) => (agentDir: string) => {
@@ -73,6 +95,24 @@ describe.each(FORMATS)("%s", (wire) => {
 		const options = compacting(wire, direct ? served(wire) : "router/default");
 		const run = await simulate(preset, { ...options, direct: direct ? options.auto.model : undefined });
 		expect(violations(run)).toEqual({});
+	});
+
+	test.concurrent.each([
+		["a routed root", false],
+		["a directly selected root", true],
+	])("%s compacts at its model's limit while the task goes on, for one summary", async (_root, direct) => {
+		const options = atItsLimit(wire);
+		const run = await simulate(preset, { ...options, direct: direct ? options.limit.model : undefined });
+		expect(violations(run)).toEqual({});
+		// Put in from `turn_end`: Pi compacted nothing itself.
+		expect(run.compactions.map(({ boundary }) => boundary)).toEqual([true]);
+		// While the task goes on: the root sent a request above its limit before the summary was in.
+		const [compaction] = run.compactions;
+		const above = run.requests
+			.slice(0, compaction?.before)
+			.filter(({ actor, tokens }) => actor === "root" && tokens > options.limit.trigger);
+		expect(above.length).toBeGreaterThan(0);
+		expect(run.requests.filter(({ actor }) => actor === SUMMARIES.history)).toHaveLength(1);
 	});
 
 	// What a trimmer does: shorten long tool results but the newest, in the request only.
@@ -166,10 +206,40 @@ describe("seeded compaction faults", () => {
 		});
 		${more}`);
 
-	test.concurrent("compaction fails when nobody announces a compaction", async () => {
+	test.concurrent("a compaction that nobody announces still gets the path rule and the memory block again", async () => {
 		const run = await simulate(preset, { standing: true, seed: unannounced("assistant") });
 		expect(run.compactions).toHaveLength(1);
+		expect(violations(run)).toEqual({});
+	});
+
+	// As if `rules` hadn't noticed the swap: the branch says the rule was sent after it.
+	test.concurrent("compaction fails when a path rule isn't sent again after a swap at the limit", async () => {
+		const seed = extension(`let done = false;
+		pi.on("turn_start", (_event: any, ctx: any) => {
+			if (done || !ctx.sessionManager.getBranch().some((e: any) => e.type === "compaction")) return;
+			done = true;
+			pi.appendEntry("session-kit:rule-injected", { rule: "project:ticks.md" });
+		});`);
+		const run = await simulate(preset, { ...atItsLimit(wire), seed });
+		// In before the last idle turn, whose read is what gets the rule again.
+		const before = run.requests.slice(0, run.compactions[0]?.before);
+		expect(before.some(({ body }) => JSON.stringify(body.messages).includes("[[TICK_2]]"))).toBe(false);
 		expect(violations(run)).toEqual({ compaction: ["the path rule wasn't sent again after the compaction"] });
+	});
+
+	test.concurrent("trigger fails when the summary for a limit is thrown away", async () => {
+		const seed = after(`pi.on("turn_end", ({ entries }: any) => ({
+			entries: entries.filter((entry: any) => entry.type !== "compaction"),
+		}));`);
+		const options = atItsLimit(wire);
+		const run = await simulate(preset, { ...options, seed });
+		const found = violations(run);
+		// Only Pi's trigger gets the summary in, and by then the root has gone on above its limit.
+		expect(run.compactions.map(({ boundary }) => boundary)).toEqual([false]);
+		const above = new RegExp(
+			`^root sent \\d+ tokens, above the trigger of ${options.limit.trigger}, with no summary under way$`,
+		);
+		expect(found.trigger).toContainEqual(expect.stringMatching(above));
 	});
 
 	test.concurrent("compaction fails when a kept message that was sent before is changed", async () => {

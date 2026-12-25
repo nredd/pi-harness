@@ -6,6 +6,7 @@
 import type { Component } from "@earendil-works/pi-tui";
 import { detachFrom, type GroupMember } from "../grouping.ts";
 import type { RowState } from "../state.ts";
+import { lendLast } from "../transcript.ts";
 import { onePass } from "./guard.ts";
 
 /** The two things a tool draws on its row. */
@@ -31,7 +32,7 @@ export function drawOwn<C extends { lastComponent?: Component | undefined }>(
 	const last = state[`${part}Base`];
 	// Kept only when the renderer returns, so that one that throws starts over, as in Pi.
 	state[`${part}Base`] = undefined;
-	const component = render({ ...context, blockMember: true, lastComponent: last });
+	const component = lendLast({ ...context, blockMember: true, lastComponent: last }, render);
 	state[`${part}Base`] = component;
 	return component;
 }

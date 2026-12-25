@@ -24,17 +24,33 @@ import type { WatchdogState } from "../watchdog/state.ts";
 /** Maximum character length of the rendered `<orchestration_state>` block. */
 export const MAX_SPINE_CHARS = 4_000;
 
-const SPINE_TAG_RE = /^<orchestration_state>[\s\S]*?<\/orchestration_state>\s*/;
+/**
+ * A goal's objective and reason have no limit of their own, and the block is cut from the end, where
+ * the steps are.
+ */
+const MAX_GOAL_TEXT_CHARS = 1_000;
+
+const clipGoalText = (text: string) =>
+	text.length > MAX_GOAL_TEXT_CHARS ? `${text.slice(0, MAX_GOAL_TEXT_CHARS)} ...[truncated]` : text;
+
+/** A rendered state block: both tags on lines of their own, and no other one opens in between. */
+const STATE_BLOCK_RE =
+	/^<orchestration_state>\n(?:(?!^<orchestration_state>\n)[\s\S])*?\n<\/orchestration_state>$\n*/gm;
 
 /** How the line that sends the orchestrator back to its skill opens. The kept tail may still hold the text. */
 const REREAD = "You are the orchestrator and a compaction may have summarized your instructions away";
 
+/** How the line that points at the session file opens. */
+const HISTORY = "The full history from before this summary, including complete tool output";
+const HISTORY_LINE = `${HISTORY}, is in the file named by $PI_SESSION_FILE. Search it for exact values that are missing here.`;
+
 /**
- * Drop that line, or a copy a summarizer made of it, from an earlier summary. It holds only for the
- * assignment it was rendered for, and only a new render may say it again.
+ * The inverse of {@link enrichCompactionResult}: drop the state block and those two lines, or copies of them,
+ * from a summary. They hold only for the moment, session and assignment they were rendered for, and only a
+ * new render may say them again.
  */
-export function withoutRereadLine(summary: string): string {
-	return summary.replace(new RegExp(`.*${REREAD}.*\\n?`, "g"), "");
+export function withoutRenderedState(summary: string): string {
+	return summary.replace(STATE_BLOCK_RE, "").replace(new RegExp(`.*(?:${REREAD}|${HISTORY}).*\\n?`, "g"), "");
 }
 
 /** Structured file operations summary included in the spine. */
@@ -189,14 +205,14 @@ export function formatOrchestrationSpine(
 ): string {
 	if (!hasOrchestrationState(spine)) return "";
 	const lines: string[] = [];
-	// First, because the block is cut from the end and a goal's objective has no length limit.
+	// First, because the block is cut from the end.
 	if (compacted && spine.watchdog?.skillPath) {
 		lines.push(`${REREAD}, so read \`${spine.watchdog.skillPath}\` before you go on.`);
 	}
 	if (spine.goal) {
-		const reason = spine.goal.reason ? ` (${spine.goal.reason})` : "";
+		const reason = spine.goal.reason ? ` (${clipGoalText(spine.goal.reason)})` : "";
 		lines.push(
-			`Goal: [${spine.goal.status}] ${spine.goal.objective} (${spine.goal.turns}/${spine.goal.maxTurns} turns)${reason}`,
+			`Goal: [${spine.goal.status}] ${clipGoalText(spine.goal.objective)} (${spine.goal.turns}/${spine.goal.maxTurns} turns)${reason}`,
 		);
 	}
 	if (spine.watchdog) {
@@ -250,13 +266,24 @@ export function formatOrchestrationSpine(
 	return `${open}${body}${close}`;
 }
 
-/** Prepend the `<orchestration_state>` block to `result.summary` and attach structured metadata in `details`. */
-export function enrichCompactionResult(result: CompactionResult, spine: OrchestrationSpine): CompactionResult {
+/**
+ * Prepend the `<orchestration_state>` block to `result.summary`, end it with the line that points at the
+ * session file, and attach structured metadata in `details`.
+ *
+ * `sessionFile` is the file of the session that gets the summary. Without one there is no such line.
+ */
+export function enrichCompactionResult(
+	result: CompactionResult,
+	spine: OrchestrationSpine,
+	sessionFile?: string,
+): CompactionResult {
 	const existingDetails =
 		typeof result.details === "object" && result.details !== null ? (result.details as Record<string, unknown>) : {};
 	const block = formatOrchestrationSpine(spine, MAX_SPINE_CHARS, true);
-	const baseSummary = result.summary.replace(SPINE_TAG_RE, "");
-	const summary = block ? `${block}\n\n${baseSummary}` : result.summary;
+	// A summarizer can copy any of this out of what it read, and Pi copies a previous summary word for word.
+	const written = withoutRenderedState(result.summary).trimEnd();
+	const body = block ? `${block}\n\n${written}` : written;
+	const summary = sessionFile ? `${body}\n\n${HISTORY_LINE}` : body;
 	return {
 		...result,
 		summary,

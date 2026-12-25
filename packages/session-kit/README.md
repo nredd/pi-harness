@@ -73,9 +73,8 @@ Optional `~/.pi/agent/pi-session-kit.json` (respects `PI_CODING_AGENT_DIR`):
   "compaction": {
     "enabled": true,
     "model": "@fast",
-    "idlePrecompactMs": 1500000,
-    "idleThresholdPercent": 50,
-    "minNetSavingsTokens": 4000
+    "minNetSavingsTokens": 4000,
+    "modelLimits": true
   },
   "ergonomics": { "enabled": true },
   "inspector": { "enabled": true },
@@ -110,7 +109,7 @@ Queued wakeups belong to the session that received them: closing or replacing th
 
 Compatible with stock Pi `1.10.0`. The `tasks` module registers a unified per-session `TaskEngine` reusing `src/monitor/`'s process group isolation, pidfiles, ring buffer, and bounded regex matcher worker:
 
-- `bash`: extends stock `bash` with optional `waitMsBeforeAsync` (`500..60000` ms), `isDaemon`, `notificationTimeoutSeconds`, `wakePattern`, `pty` (stdin pipe), `toolSummary`, live foreground `onUpdate` progress streaming (last 5 lines), `ctrl+b` foreground-to-background promotion, and Plan Mode enforcement via `pi-plan-mode:state-query` (refusing `isDaemon: true` and `pty: true` when active).
+- `bash`: extends stock `bash` with optional `waitMsBeforeAsync` (`500..60000` ms), `isDaemon`, `notificationTimeoutSeconds`, `wakePattern`, `pty` (stdin pipe), `toolSummary`, the `PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`, `PI_MODEL` and `PI_REASONING_LEVEL` variables of its own session, live foreground `onUpdate` progress streaming (last 5 lines), `ctrl+b` foreground-to-background promotion, and Plan Mode enforcement via `pi-plan-mode:state-query` (refusing `isDaemon: true` and `pty: true` when active).
 - `manage_task`: `list`, `status`, `send_input`, and `kill` across commands, bridged monitors, and schedules (read-only `list`/`status` admitted in Plan Mode).
 - `/tasks [id | stop <id>]`: offers `pi-harness:ui:v1:open` when the host has UI. If unclaimed, the task list, even when empty, or an existing task's detail uses the inspector when available, then Pi's editor for multiline reports in the TUI, stderr in print and JSON modes without a bound UI, or `ctx.ui.notify` elsewhere. Usage errors, unknown IDs, stop results and an unavailable task engine use notifications directly. `/tasks stop <id>` stops a task.
 - `schedule`: pure TypeScript one-shot timers (`durationSeconds`, optional `timerCondition` early cancellation on `"any"` or `<senderId>`) and recurring 5-field cron jobs (`cronExpression`, optional `maxIterations`). Active schedules persist to `session-kit:schedules:v1` entries and recover across `session_start` and `session_tree` (overdue one-shot timers fire once immediately; overdue cron schedules emit at most one catch-up wakeup and re-arm for the next strictly future slot).
@@ -121,10 +120,20 @@ Compatible with stock Pi `1.10.0`. The `tasks` module registers a unified per-se
 
 ## Long-running compaction engine
 
-The `compaction` module adds two layers on top of stock Pi `1.10.0` compaction. It never rewrites history between compactions, so between them it leaves the provider's prompt cache intact:
+The `compaction` module compacts every model at its own limit, on top of stock Pi `1.10.0` compaction. It never rewrites history between compactions, so between them it leaves the provider's prompt cache intact.
 
-- Zero-stall background and pre-TTL idle pre-compaction (`turn_end` / `agent_end` -> `session_before_compact`): starts asynchronous compaction when context usage reaches 75% of `contextWindow - reserveTokens` (or after `compaction.idlePrecompactMs`, default 25m, when `agent_end` usage is at least `compaction.idleThresholdPercent`, default 50%, cancelled on `agent_start`), guards against tiny folds via `compaction.minNetSavingsTokens` (default `4000`), resolves `compaction.model` (`provider/id` or `@<tier>`, including `pi-virtual` models via `modelRegistry.streamSimple`), preflights cached `router:rpc:admit` (fail-open 100ms), emits `router:outcome` with the reported usage for physical responses, serves exact or anchored cached results within `1.5 * keepRecentTokens`, and records `pi.appendUsage({ kind: "precompact_discarded", ... })` only when a cached pre-compaction is discarded unconsumed.
+`limit = min(367,000, 90% of the window, 90% of the prompt size where the price goes up)`
+
+Window and price steps (`contextWindow`, `cost.tiers`) come from the model registry, for the model that answered, so `router/*` and a directly picked model work the same. Price steps below 200,000 don't count, since a session can be above one right after a compaction. A model without a known window has no limit and keeps Pi's trigger, as do agents that don't load `session-kit`.
+
+- Once a reply leaves the context at the limit, a summary is written in the background. The task goes on, and a later turn puts the summary in once the context holds the lower of two limits: the one the summary was written for, and that of the model that answered then. Never on a failed, aborted or truncated reply, so Pi's overflow and truncation recovery can retry. If another extension drops the entry, the summary stays for a later turn.
+- Pi fires neither `session_before_compact` nor `session_compact` for such a compaction. An extension notices it on its next `turn_start`, by the newest `compaction` entry of the branch, or by the `entry_appended` session event.
+- Pi's own trigger near the window stays as the safety net, where `compaction.reserveTokens` puts it. `compaction.keepRecentTokens`, also per model in `compaction.modelOverrides`, holds here as it does there, and `compaction.enabled: false` switches all of this off.
+- `"modelLimits": false` in the `compaction` section of `pi-session-kit.json` goes back to Pi's trigger, with the summary written ahead of it.
+
+- The background summary (`turn_end`, taken at the latest by `session_before_compact`): one at a time. Without a limit, and where Pi's trigger comes before it (e.g. a window under 160,000 with the default reserve), it starts at 75% of the window less Pi's built-in reserve of 16,384 instead, whatever `compaction.reserveTokens` says: a summary written early against a much lower trigger would remove so little that Pi compacted twice. A reserve large enough to put Pi's trigger before that start means no summary ahead of it, and the task waits while Pi's trigger writes one. A finished summary is used however far the session has moved on, as long as the entry it keeps from is on the branch and no newer compaction came: everything from that entry on stays word for word. When Pi's trigger fires while the summary is still being written, it waits for that one. It skips a summary that would remove fewer than `compaction.minNetSavingsTokens` tokens (default `4000`), waits for the context to grow by `keepRecentTokens` after a failed summary, twice as far after each further failure, and reports the first of them (Pi's trigger tries again, and writes its own summary if that fails too, e.g. when the model a router picks for it can't take the input), resolves `compaction.model` (`provider/id` or `@<tier>`, including `pi-virtual` models via `modelRegistry.streamSimple`), preflights cached `router:rpc:admit` (fail-open 100ms), emits `router:outcome` with the reported usage for physical responses, and records `pi.appendUsage({ kind: "precompact_discarded", ... })` only when a finished summary is discarded unused.
 - Deterministic Orchestration Spine: collects live state from `/goal`, `/orchestrator` watchdog, `pi-plan-mode:state-snapshot`, `pi-harness:steps:v1:query`, `pi-harness:tasks:v1:query`, and `fileOps`, prepending a bounded `<orchestration_state>` block to `CompactionResult.summary` and attaching structured metadata in `CompactionResult.details`. While an orchestrator assignment isn't stopped and the `orchestrator` skill is loaded, a compaction's block opens with a line that tells the root to read the skill file again (not `/handoff`'s).
+- Every summary `session-kit` writes ends with one line that says the file named by `$PI_SESSION_FILE` has the full history with complete tool output, since a summarizer only reads the first 2,000 characters of each tool result. A session without a file gets no such line. When `session-kit`'s summarizer fails, Pi writes its own summary, without this line and without the `<orchestration_state>` block.
 
 ## Inspector
 
@@ -273,7 +282,8 @@ remains visible outside an assignment, where calls return an error; it is not a 
 
 ## Monitor
 
-- `monitor_start({argv, name, match?, wake?, todo?, timeout_s?})`: run an argv command with stdin closed,
+- `monitor_start({argv, name, match?, wake?, todo?, timeout_s?})`: run an argv command, with the same
+  `PI_*` session variables as `bash`, with stdin closed,
   no implicit shell. Five active monitors maximum, one-hour default timeout, 7 day (`604800` s) maximum. Explicitly passing a
   shell remains arbitrary command execution; this is not a sandbox.
 - `monitor_read({id, since?})`: numbered output since a cursor. Ring buffers retain 2000 lines.

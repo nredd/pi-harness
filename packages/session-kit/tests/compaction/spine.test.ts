@@ -8,6 +8,7 @@ import {
 	formatOrchestrationSpine,
 	hasOrchestrationState,
 	MAX_SPINE_CHARS,
+	withoutRenderedState,
 } from "../../src/compaction/spine.ts";
 import { defaultConfig } from "../../src/config.ts";
 import { PLAN_MODE_STATE_SNAPSHOT_EVENT, STEPS_QUERY_EVENT, TASKS_QUERY_EVENT } from "../../src/contracts.ts";
@@ -132,6 +133,26 @@ describe("Orchestration Spine", () => {
 		const second = enrichCompactionResult(first, spine);
 		expect(second.summary).toBe(first.summary);
 		expect((second.details as { extra: number }).extra).toBe(1);
+	});
+
+	// Pi copies the previous summary word for word when only the start of a turn is summarized.
+	it("keeps no earlier state block, wherever it is and with or without a new one", () => {
+		const old = "<orchestration_state>\nGoal: stale\n</orchestration_state>";
+		const summary = `${old}\n\nHistory, which names the <orchestration_state> tag.\n\n${old}\n\nTurn`;
+		const base = { summary, firstKeptEntryId: "e1", tokensBefore: 1 };
+		const left = "History, which names the <orchestration_state> tag.\n\nTurn";
+		expect(enrichCompactionResult(base, { version: 1, sessionId: "s" }).summary).toBe(left);
+		const fresh = enrichCompactionResult(base, {
+			version: 1,
+			sessionId: "s",
+			steps: [{ title: "Now", status: "pending" }],
+		}).summary;
+		expect(fresh).not.toContain("stale");
+		expect(fresh.endsWith(left)).toBe(true);
+		expect(withoutRenderedState(summary)).toBe(left);
+		// What follows a tag that nothing closes stays.
+		const open = "<orchestration_state>\nQuoted, never closed";
+		expect(withoutRenderedState(`${open}\n\n${old}\n\nTurn`)).toBe(`${open}\n\nTurn`);
 	});
 
 	it("handles minimal sections, empty fileOps, and malformed query replies", async () => {
@@ -262,18 +283,40 @@ describe("Orchestration Spine", () => {
 			expect(formatOrchestrationSpine(collectOrchestrationSpine(pi, fakeCtx()))).not.toContain(path);
 		});
 
-		it("survives the cut behind a long goal", () => {
+		it("survives the cut behind a long block", () => {
+			const { pi } = assigned("active");
+			pi.events.on(STEPS_QUERY_EVENT, (query) => {
+				(query as { reply: (snapshot: unknown) => void }).reply({
+					version: 1,
+					steps: Array.from({ length: 20 }, () => ({ title: "Land it. ".repeat(40), status: "pending" })),
+				});
+			});
+			const summary = compact(pi);
+			expect(summary).toContain("\n...[truncated]");
+			expect(count(summary)).toBe(1);
+		});
+
+		it("keeps the steps behind a long goal and reason, and says that those are cut", () => {
 			const { pi } = assigned("active");
 			coordination(pi).getGoal = () => ({
-				objective: "Ship it. ".repeat(MAX_SPINE_CHARS),
-				status: "active",
+				objective: `${"o".repeat(1_000)}OVER`,
+				reason: "r".repeat(MAX_SPINE_CHARS),
+				status: "blocked",
 				turns: 1,
 				maxTurns: 5,
 				tokens: 0,
 			});
+			pi.events.on(STEPS_QUERY_EVENT, (query) => {
+				(query as { reply: (snapshot: unknown) => void }).reply({
+					version: 1,
+					steps: [{ title: "Land it", status: "in_progress" }],
+				});
+			});
 			const summary = compact(pi);
-			expect(summary).toContain("...[truncated]");
-			expect(count(summary)).toBe(1);
+			expect(summary).toContain("\nSteps:\n- [in_progress] Land it");
+			expect(summary).toContain(
+				`${"o".repeat(1_000)} ...[truncated] (1/5 turns) (${"r".repeat(1_000)} ...[truncated])`,
+			);
 		});
 
 		it("stays single over a second compaction, and goes once the assignment is stopped", () => {
@@ -297,12 +340,14 @@ describe("Orchestration Spine", () => {
 				fakeCtx(),
 			);
 			expect(runCompact).toHaveBeenCalledWith(
-				{ previousSummary: expect.stringContaining("Orchestrator: [active]") },
+				{ previousSummary: expect.stringContaining("Summary body") },
 				expect.anything(),
 				undefined,
 				"focus",
 			);
+			// The whole state block goes with the line: the next render says what holds then.
 			expect(JSON.stringify(runCompact.mock.calls)).not.toContain("You are the orchestrator");
+			expect(JSON.stringify(runCompact.mock.calls)).not.toContain("<orchestration_state>");
 			expect(JSON.stringify(runCompact.mock.calls)).toContain("Kept text");
 		});
 	});

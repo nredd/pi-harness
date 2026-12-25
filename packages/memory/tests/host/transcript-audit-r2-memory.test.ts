@@ -386,30 +386,58 @@ test("a compaction carries each open item once in the memory block and writes no
 	expect(probe.stderr.join("")).toBe("");
 });
 
-test("a journal that can't be written during a compaction costs no memory block", async ({ onTestFinished }) => {
-	NO_QMD();
-	const fs = await import("node:fs");
-	fs.writeFileSync(join(memory.dir, "MEMORY.md"), "compact-kept-fact-r2\n");
-	const probe = await openProbe(onTestFinished, [registerMemory]);
-	await probe.host.settle();
-	const filler = "synthetic-filler-word ".repeat(9000);
-	probe.answer("a1", "a2", "a3");
-	for (const turn of ["one", "two", "three"]) await probe.host.harness.session.prompt(`${turn} ${filler}`);
-	// A hand edit, so that the sync has something to append.
-	fs.writeFileSync(join(memory.dir, "MEMORY.md"), "compact-edited-fact-r2\n");
-	const journal = join(memory.dir, "journal");
-	const files = fs.readdirSync(journal).map((file) => join(journal, file));
-	try {
-		for (const file of files) fs.chmodSync(file, 0o444);
-		probe.host.harness.setResponses([fauxAssistantMessage("synthetic compaction summary")]);
-		await probe.host.harness.session.compact();
-		probe.answer("after");
-		await probe.host.submit("again");
-	} finally {
-		for (const file of files) fs.chmodSync(file, 0o644);
-	}
-	expect(probe.requests.at(-1)).toContain("compact-edited-fact-r2");
-});
+test.for(["Pi's own", "from turn_end"])(
+	"a journal that can't be written during a compaction, %s, costs no memory block",
+	async (kind, { onTestFinished }) => {
+		NO_QMD();
+		const fs = await import("node:fs");
+		fs.writeFileSync(join(memory.dir, "MEMORY.md"), "compact-kept-fact-r2\n");
+		let swap = false;
+		const probe = await openProbe(onTestFinished, [
+			registerMemory,
+			// As `session-kit` does at a model's limit, which fires no `session_before_compact`.
+			(pi) => {
+				pi.on("turn_end", (event) => {
+					if (!swap) return undefined;
+					swap = false;
+					const summary = "synthetic compaction summary";
+					return {
+						entries: [
+							...event.entries,
+							{ type: "compaction" as const, summary, firstKeptEntryId: event.messageEntryId },
+						],
+					};
+				});
+			},
+		]);
+		await probe.host.settle();
+		const filler = "synthetic-filler-word ".repeat(9000);
+		probe.answer("a1", "a2", "a3");
+		for (const turn of ["one", "two", "three"]) await probe.host.harness.session.prompt(`${turn} ${filler}`);
+		// A hand edit, so that the sync has something to append.
+		fs.writeFileSync(join(memory.dir, "MEMORY.md"), "compact-edited-fact-r2\n");
+		const journal = join(memory.dir, "journal");
+		const files = fs.readdirSync(journal).map((file) => join(journal, file));
+		try {
+			for (const file of files) fs.chmodSync(file, 0o444);
+			if (kind === "from turn_end") {
+				swap = true;
+				probe.answer("swapped");
+				await probe.host.submit("put it in");
+			} else {
+				probe.host.harness.setResponses([fauxAssistantMessage("synthetic compaction summary")]);
+				await probe.host.harness.session.compact();
+			}
+			probe.answer("after");
+			await probe.host.submit("again");
+		} finally {
+			for (const file of files) fs.chmodSync(file, 0o644);
+		}
+		expect(probe.requests.at(-1)).toContain("synthetic compaction summary");
+		expect(probe.requests.at(-1)).toContain("compact-edited-fact-r2");
+		expect(probe.flat()).toContain("sync after the compaction failed");
+	},
+);
 
 test("session_shutdown exit summary: written to the daily file only, never stderr/stdout/session/request", async ({
 	onTestFinished,

@@ -39,7 +39,13 @@ function normalize(text: string, root: string): string {
 function segments(body: ModelRequest) {
 	const { model, thinking, output_config, tool_choice, settings, tools = [], system = [], messages } = body;
 	return {
-		settings: [JSON.stringify({ model, thinking, output_config, tool_choice, settings })],
+		// The output cap is left out, as Anthropic's `max_tokens` is: it changes what is generated, not the prefix,
+		// and Pi lowers it as the context nears a model's window.
+		settings: [
+			JSON.stringify({ model, thinking, output_config, tool_choice, settings }, (key, inner) =>
+				key === "max_output_tokens" ? undefined : inner,
+			),
+		],
 		tools: tools.map(withoutBreakpoints),
 		system: system.map(withoutBreakpoints),
 		messages: messages.map(

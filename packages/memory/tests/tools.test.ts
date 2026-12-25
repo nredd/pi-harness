@@ -180,7 +180,6 @@ describe("a compaction", () => {
 			{ kind: "write_daily", isoDate: todayStr(), entryId: "peer-entry", content: "peer note" },
 			"peer-writer",
 		);
-		await hooks.session_before_compact({}, createCtx());
 		const next = await hooks.before_agent_start(userEvent(), compacted());
 		await vi.advanceTimersByTimeAsync(500);
 		expect(next.systemPrompt).toContain("peer note");
@@ -193,11 +192,11 @@ describe("a compaction", () => {
 		const { calls } = stubQmd();
 		vi.useFakeTimers();
 		write("SCRATCHPAD.md", "# Scratchpad\n\n- [ ] open one\n");
-		await hooks.session_before_compact({}, createCtx());
+		await hooks.before_agent_start(userEvent(), compacted());
 		await vi.advanceTimersByTimeAsync(500);
 		calls.length = 0;
 		write("SCRATCHPAD.md", "# Scratchpad\n\n- [ ] edited by hand\n");
-		await hooks.session_before_compact({}, createCtx());
+		await hooks.before_agent_start(userEvent(), compacted());
 		await vi.advanceTimersByTimeAsync(500);
 		expect(calls).toContainEqual(["update"]);
 	});
