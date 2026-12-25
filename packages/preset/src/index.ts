@@ -211,7 +211,10 @@ const realClock: FooterClock = {
 	},
 };
 
-/** pi-ai's lifetime, which ignores `compat`: a model that opts out of long retention writes the short tier. */
+/**
+ * pi-ai's lifetime, which ignores `compat`: a model that opts out of long retention writes the short tier.
+ * The preset, session-kit and the subscription router each have this, they share no runtime code.
+ */
 function promptCacheTtlMs(model: NonNullable<ExtensionContext["model"]>): number | undefined {
 	const { compat } = model;
 	const optsOut = compat && "supportsLongCacheRetention" in compat && compat.supportsLongCacheRetention === false;

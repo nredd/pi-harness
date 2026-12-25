@@ -1138,9 +1138,9 @@ leaving the model that last answered discards its prompt cache. The profile line
 - The next prompt reranks, but keeps the model that last answered unless another outranks it by the
   [switch margin](#keep-move-or-place) (`stickiness: "session"` keeps it regardless). Under `diversity-balanced` that holds while the session is
   warm: it has not gone a warm span without a response since its last answer, whatever any other session did.
-  The span is the lifetime of the prompt cache the answering model writes (1 hour on Anthropic models with
-  `PI_CACHE_RETENTION=long`, but not on a model with `compat.supportsLongCacheRetention: false`), else
-  5 minutes.
+  The span is the lifetime of the prompt cache the answering model writes: 1 hour on Anthropic models with
+  `PI_CACHE_RETENTION=long`, the short lifetime on a model with `compat.supportsLongCacheRetention: false`,
+  and 5 minutes when it's unknown.
   A refused or failed turn is a response here, so it does not make the session cold. Past that its prompt
   cache is taken to be gone, and the prompt is placed like a new session's.
 - A new session, and a subagent started from a continuing session, have no previous response and take the
