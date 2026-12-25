@@ -1,5 +1,5 @@
 /** Persist settings by keyboard-driving the real registered settings component. */
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
@@ -193,6 +193,25 @@ describe("settings callbacks", () => {
 		expect(notify).toHaveBeenLastCalledWith(expect.any(String), "info");
 		if (key === "packageAgents")
 			expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("Replaced the allowlist (only-package)"), "info");
+	});
+	it("says that an empty package allowlist loads nothing, and turns package agents on", async () => {
+		await boot.lifecycle.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, context);
+		writeFileSync(settingsPath(), JSON.stringify({ ...saved(), packageAgents: [] }));
+		boot = bootPi();
+		createSubagentsExtension({ clock: new FakeClock() })(boot.pi);
+		await startSession(boot.lifecycle, true, context);
+		scripts.push([
+			...Array<string>(rows.indexOf("packageAgents")).fill("\u001b[B"),
+			{ selectedDescription: "an empty list, so nothing loads." },
+			"\r",
+			"\u001b",
+		]);
+		await command();
+		expect(saved().packageAgents).toBe(true);
+		expect(notify).toHaveBeenLastCalledWith(
+			"Package agents enabled. Tool spec change takes effect on next pi session.",
+			"info",
+		);
 	});
 	it.each([
 		["maxConcurrent", "7", 7],
