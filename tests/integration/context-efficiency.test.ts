@@ -42,14 +42,21 @@ const wakeOnce = (content: string) =>
 		${wake(content)}
 	});`;
 /** Pad every tool result that shows the model `marker`. */
-const padResults = (marker: string) =>
+const padResults = (marker: string, times = 50) =>
 	`pi.on("tool_result", ({ content }: any) =>
 		JSON.stringify(content).includes("${marker}")
-			? { content: [...content, { type: "text", text: "Padding. ".repeat(50) }] }
+			? { content: [...content, { type: "text", text: "Padding. ".repeat(${times}) }] }
 			: undefined);`;
 
 test("a fleet uses context without waste", () => {
 	expect(violations(clean)).toEqual({});
+});
+
+// Tick notes big enough for a hook that shortens old tool results to rewrite them. The run has to be
+// long enough too: the first note is more than eight turns old before it ends.
+test.concurrent("big tool results are never rewritten", async () => {
+	const run = await simulate(preset, { seed: extension(padResults("[[NOTE_", 700)) });
+	expect(violations(run)).toEqual({});
 });
 
 test("no tool schema sends TypeBox's optional marker", () => {
