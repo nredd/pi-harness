@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WITHHELD_TOOLS_CHANNEL } from "../src/index.ts";
 import { createHost, type FakeHost } from "./fixtures/fake-host.ts";
 
 const hosts: FakeHost[] = [];
@@ -180,6 +181,15 @@ describe("recorded pins", () => {
 		expect(h.active).not.toContain("alpha");
 	});
 
+	it.each(["reload", "apply"])("keeps a tool it just recorded through /deferred %s", async (command) => {
+		const h = await session();
+		await promote(h);
+		await settle(h);
+		await h.command(command);
+		await request(h);
+		expect(h.active).toContain("weather");
+	});
+
 	it.each(["session", "run"])("records nothing under %s", async (promotionLifetime) => {
 		const h = await session({ settings: { promotionLifetime } });
 		await promote(h);
@@ -194,6 +204,19 @@ describe("recorded pins", () => {
 		const h = await session({ settings: { ...PERSIST, enabled: false }, pins: { pins: { weather: DAYS_AGO_30 } } });
 		await call(h, "weather");
 		expect(days(h)).toEqual({ weather: DAYS_AGO_30 });
+	});
+
+	it("gives no alwaysActive caution for a recorded pin its owner withholds", async () => {
+		const events = {
+			emit: (channel: string, data: unknown) => {
+				if (channel === WITHHELD_TOOLS_CHANNEL) (data as { names: Set<string> }).names.add("weather");
+			},
+		};
+		const h = await createHost(PERSIST, TOOLS, { start: false, events });
+		hosts.push(h);
+		fs.writeFileSync(record(h), JSON.stringify({ pins: { weather: TODAY } }));
+		await restart(h);
+		expect(notices(h).filter((text) => text.includes("withheld"))).toEqual([]);
 	});
 
 	it("holds a tool that is registered after the session started", async () => {
@@ -330,6 +353,22 @@ describe("/deferred pins and unpin", () => {
 		fs.writeFileSync(h.configFile, JSON.stringify({ ...PERSIST, alwaysActive: ["alpha"] }));
 		await h.command("unpin alpha");
 		expect(config(h)).toEqual({ ...PERSIST, alwaysActive: [] });
+	});
+
+	it.each([
+		["a recorded", RECORD],
+		["no", { pins: {} }],
+	])("does not let the run's settlement undo an unpin of %s pin", async (_label, pins) => {
+		const h = await session({ pins });
+		await promote(h);
+		await h.command("unpin weather");
+		await settle(h);
+		expect(days(h).weather).toBeUndefined();
+		await restart(h);
+		expect(h.active).not.toContain("weather");
+		await promote(h);
+		await settle(h);
+		expect(days(h).weather).toBe(TODAY);
 	});
 
 	it("does not record a promotion again after its pin was dropped", async () => {

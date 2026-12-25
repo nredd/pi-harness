@@ -101,7 +101,7 @@ export function createDeferredController(
 	const promoted = new Set<string>();
 	/** Promotions no settlement has recorded as a pin yet. */
 	const unrecorded = new Set<string>();
-	/** Recorded pins read at `session_start`; a session never re-reads them. */
+	/** Recorded pins: read at `session_start`, never re-read, plus what this session records. */
 	let sessionPins: ReadonlySet<string> = new Set();
 	/** Human break-glass: names exempt from isBlocked until reload clears the set. */
 	const sessionUnblocked = new Set<string>();
@@ -493,7 +493,10 @@ export function createDeferredController(
 		if (!config.enabled) return [];
 		const held = withheld();
 
-		return [...pinNames()].filter((name) => held.has(name)).sort();
+		const listed = new Set(config.alwaysActive);
+
+		// The caution asks to remove the entry, so a recorded pin, which the user didn't write, stays out.
+		return [...pinNames()].filter((name) => held.has(name) && (listed.has(name) || !sessionPins.has(name))).sort();
 	}
 
 	function status() {
@@ -542,8 +545,10 @@ export function createDeferredController(
 		return [...unrecorded].filter((name) => promoted.has(name)).sort();
 	}
 
-	function markRecorded(names: string[]): void {
+	/** Settle promotions of `names` without recording them again; `held` joins this session's pins. */
+	function markRecorded(names: string[], held: string[] = []): void {
 		for (const name of names) unrecorded.delete(name);
+		holdPins([...sessionPins, ...held]);
 	}
 
 	/** Config+prefix blocked names among registered tools (ignores session unblock). */

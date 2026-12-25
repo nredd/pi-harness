@@ -191,9 +191,11 @@ function updatePins<T>(configPath: string, change: (pins: Map<string, string>, c
 	});
 }
 
+const oldestHeldDay = (): string => utcDay(PIN_IDLE_DAYS);
+
 /** Recorded pins used recently enough to hold, with their day. A day in the future is recent. */
 export function heldPins(configPath: string = userConfigPath()): [name: string, day: string][] {
-	const oldest = utcDay(PIN_IDLE_DAYS);
+	const oldest = oldestHeldDay();
 
 	return [...readPins(pinRecordPath(configPath))].filter(([, day]) => day >= oldest);
 }
@@ -222,7 +224,7 @@ export function recordPins(names: unknown[], configPath: string = userConfigPath
 		if (!live.enabled || live.promotionLifetime !== "persist") return { added: [], alreadyPinned: [], skipped: clean };
 
 		const { added, alreadyPinned, skipped } = classifyAlwaysActive(clean, live);
-		const oldest = utcDay(PIN_IDLE_DAYS);
+		const oldest = oldestHeldDay();
 		const held = (name: string) => (pins.get(name) ?? "") >= oldest;
 		const result = {
 			added: added.filter((name) => !held(name)),

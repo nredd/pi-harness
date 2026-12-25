@@ -336,7 +336,8 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 
 			const persisted = confirmCtx ? persistAlwaysActive(candidates) : recordPins(candidates);
 
-			if (!confirmCtx) controller.markRecorded(candidates);
+			// Holding them keeps `/deferred reload` and `apply` from deferring what was just recorded.
+			if (!confirmCtx) controller.markRecorded(candidates, [...persisted.added, ...persisted.alreadyPinned]);
 
 			// A skipped name means the file on disk no longer says what this session loaded.
 			if (confirmCtx || persisted.skipped.length > 0) {

@@ -29,6 +29,8 @@ type Controller = ReturnType<typeof createDeferredController>;
 /** A command context whose `ui` is known to exist (commands only run with a UI surface). */
 type CommandContext = HostContext & { ui: NonNullable<HostContext["ui"]> };
 
+const PRESET_PINS_RETURN = "a pin the preset ships comes back with the next configure";
+
 function notifyTransition(
 	ctx: CommandContext,
 	text: string,
@@ -181,7 +183,7 @@ export function createDeferredCommand(
 			...always.map((name) => `${name} (alwaysActive)`),
 			...recorded.map(([name, day]) => `${name} (recorded, last used ${day})`),
 		];
-		const hint = "# drop with /deferred unpin <name>…; a pin the preset ships comes back with the next configure";
+		const hint = `# drop with /deferred unpin <name>…; ${PRESET_PINS_RETURN}`;
 
 		report(ctx, "Deferred pins", rows.length ? [hint, ...rows].join("\n") : "no pins");
 	}
@@ -197,9 +199,10 @@ export function createDeferredCommand(
 
 		// The running session keeps its list: nothing is reloaded here.
 		const { removed, missing } = removePins(names, userConfigPath());
+		// A promotion still waiting for its run to settle must not record the pin again.
+		controller.markRecorded(names);
 		const parts = [
-			removed.length &&
-				`unpinned: ${removed.join(", ")} (from the next session; a pin the preset ships comes back with the next configure)`,
+			removed.length && `unpinned: ${removed.join(", ")} (from the next session; ${PRESET_PINS_RETURN})`,
 			missing.length && `not pinned: ${missing.join(", ")}`,
 		];
 

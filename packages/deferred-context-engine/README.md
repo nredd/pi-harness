@@ -84,7 +84,9 @@ in `alwaysActive`: per tool, the day (UTC) it was last called or promoted.
 - A session holds the recorded pins used in the last 30 days. They are read at `session_start` (new,
   resumed, forked or reloaded) and stay as read until the next one, so a running session's tool list
   does not follow the record.
-- A call or a promotion sets the day to today, also from a subagent child that loads this package.
+- A call or a promotion sets the day to today. Calls in subagent children that load this package
+  count too.
+- A held pin also guards its tool from `demote_tools`.
 - An older entry stays in the file and is not held. `search_tools` or `promote_tools` brings the tool
   back, and settling the run renews the entry.
 - `alwaysActive` never lapses and follows the config. Entries that earlier releases wrote there stay
