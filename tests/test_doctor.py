@@ -21,6 +21,9 @@ REAL_KEYBINDINGS_SCHEMA = (
 )
 AGENT = Path("node_modules/@earendil-works/pi-coding-agent")
 MEMORY = ["memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"]
+LISTED = {"id": "canary-model", "contextWindow": 128000, "maxTokens": 16384, "canaryKey": "canary"}
+ENTRY = {"id": "canary-model"}
+ADVICE = "delete each such entry, or change single fields with `modelOverrides`"
 KEYBINDINGS_SCHEMA = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
@@ -984,11 +987,6 @@ def test_session_kit_doctor_rejects_invalid_configs(home: Path, payload: dict, r
 def test_session_kit_doctor_rejects_malformed_or_non_object_json(home: Path, raw: str) -> None:
     (home / "pi-session-kit.json").write_text(raw)
     assert checks(home)["session-kit"] == "fail"
-
-
-LISTED = {"id": "canary-model", "contextWindow": 128000, "maxTokens": 16384, "canaryKey": "canary"}
-ENTRY = {"id": "canary-model"}
-ADVICE = "delete each such entry, or change single fields with `modelOverrides`"
 
 
 def hidden(home: Path, entries: object, *listed: object) -> doctor.Check:
