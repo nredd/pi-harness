@@ -465,20 +465,17 @@ it.each(
 	await expectRows(scene, position, fault);
 });
 
-it.each(["head", "middle", "last"] as const)(
+it.each(["head", "middle", "last", "alone"] as const)(
 	"settles when a %s component asks for a repaint each time it is invalidated",
 	async (position) => {
 		let asked = 0;
 		let ask = () => {};
-		let asking = false;
 		const component: Component = {
 			invalidate() {
 				// Asking comes straight back here, as on a row of its own. Capped, since an endless loop would block the test.
-				if (asking || asked === 50) return;
+				if (asked === 50) return;
 				asked++;
-				asking = true;
 				ask();
-				asking = false;
 			},
 			render: () => ["own"],
 		};

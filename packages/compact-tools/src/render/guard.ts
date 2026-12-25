@@ -46,16 +46,27 @@ export class EmptyFallback implements Component {
 const invalidating = new WeakSet<object>();
 
 /**
+ * Run `pass`, which hands `invalidate` to a row's tool components, unless one is already under way
+ * for that row. A component that repaints its own row from there would otherwise recurse until the
+ * stack overflows, and catching the overflow lets the row's other component start over, for longer
+ * than Pi can be waited for. Per row and not per component: a redraw of the row makes new ones.
+ */
+export function onePass(row: object, pass: () => void): void {
+	if (invalidating.has(row)) return;
+	invalidating.add(row);
+	try {
+		pass();
+	} finally {
+		invalidating.delete(row);
+	}
+}
+
+/**
  * A tool's component on its row, where Pi calls `invalidate` outside any `try`, and from a
  * microtask when this package asks for a repaint: a throw there ends Pi. Caught here rather than
  * around the repaint, since Pi invalidates a row's components before it draws the row again, so a
  * throw would leave the row undrawn. A container, so that mouse events, focus and with it the
  * keyboard still reach the tool's component.
- *
- * While one is being passed on to a component of a row, none of that row's passes another. A
- * component that repaints its own row from there would otherwise recurse until the stack overflows,
- * and catching the overflow lets the row's other component start over, for longer than Pi can be
- * waited for. Per row and not per wrapper: every redraw of the row makes new wrappers.
  */
 export class GuardedInvalidate extends Container {
 	private readonly row: object;
@@ -70,15 +81,13 @@ export class GuardedInvalidate extends Container {
 	}
 
 	override invalidate(): void {
-		if (invalidating.has(this.row)) return;
-		invalidating.add(this.row);
-		try {
-			super.invalidate();
-		} catch (error) {
-			this.onThrow(error);
-		} finally {
-			invalidating.delete(this.row);
-		}
+		onePass(this.row, () => {
+			try {
+				super.invalidate();
+			} catch (error) {
+				this.onThrow(error);
+			}
+		});
 	}
 }
 
