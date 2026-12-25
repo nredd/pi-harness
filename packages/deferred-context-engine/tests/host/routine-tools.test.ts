@@ -14,7 +14,7 @@ import { runTools } from "../../../dev-tools/tests/fixtures/session.ts";
 import { jsonFile } from "../../../preset/tests/host/agents-support.ts";
 import { defaultConfig } from "../../../session-kit/src/config.ts";
 import { createSessionKit } from "../../../session-kit/src/index.ts";
-import { configFor } from "../../../session-kit/tests/fixtures/session.ts";
+import { configFor, nativeToolChanges } from "../../../session-kit/tests/fixtures/session.ts";
 import { complete, GoalStack, goalStates, outcomes, tool } from "../../../session-kit/tests/host/goal-support.ts";
 import { isolateStackHome, loadExtension, startStack } from "../../../subagents/tests/host/support.ts";
 import { createSubscriptionRouter } from "../../../subscription-router/src/index.ts";
@@ -262,6 +262,8 @@ it("keeps goal_update state-dependent under real SDK and deferred-tool pinning",
 			createSubscriptionRouter(),
 			await loadExtension("deferred-context-engine"),
 		]);
+		// The tool only comes and goes where a model takes that without resending the history.
+		for (const model of goalHarness.models) nativeToolChanges(model);
 		const offered: string[][] = [];
 		const observe = (ctx: ProviderContext) => {
 			offered.push(toolNames(ctx));

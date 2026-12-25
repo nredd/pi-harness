@@ -14,7 +14,7 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { isolateStackHome, loadExtension } from "../../../subagents/tests/host/support.ts";
 import { createSessionKit } from "../../src/index.ts";
-import { complete, configFor } from "../fixtures/session.ts";
+import { complete, configFor, nativeToolChanges } from "../fixtures/session.ts";
 
 let home: ReturnType<typeof isolateStackHome> | undefined;
 let h: Harness | undefined;
@@ -59,6 +59,7 @@ async function start(policy: Record<string, unknown>, order: Order) {
 	await loader.reload();
 	h = await createHarness({ cwd: home.root, resourceLoader: loader });
 	const session = h.session;
+	for (const model of h.models) nativeToolChanges(model);
 	const write = session.setActiveToolsByName.bind(session);
 	lists = [];
 	vi.spyOn(session, "setActiveToolsByName").mockImplementation((names) => {

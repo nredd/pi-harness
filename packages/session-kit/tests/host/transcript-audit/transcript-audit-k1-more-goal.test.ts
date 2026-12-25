@@ -6,6 +6,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
+import { nativeToolChanges } from "../../fixtures/session.ts";
 import {
 	kit,
 	QUESTION,
@@ -282,6 +283,7 @@ test("goal_update tool handles complete, blocked and empty-evidence error", asyn
 		extensionFactories: [kit(root, ["goal"], { clock })],
 		allowedToolNames: ["goal_update"],
 	});
+	for (const model of host.harness.models) nativeToolChanges(model);
 	const errSpy = spyStderr();
 	try {
 		// 1. Empty evidence error, then complete

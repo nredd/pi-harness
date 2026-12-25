@@ -14,6 +14,33 @@ describe("goals through a real session", () => {
 	}
 	afterEach(() => fixture?.cleanup());
 
+	it("keeps one tool list and answers that there is no goal on a model without native tool changes", async () => {
+		fixture = new ScenarioFixture();
+		const harness = await fixture.start(configFor("goal"), { plainTools: true });
+		const offered: string[][] = [];
+		const answer =
+			(message: ReturnType<typeof fauxAssistantMessage>): FauxResponseFactory =>
+			(context) => {
+				offered.push(getCurrentTools(context.messages).map((tool) => tool.name));
+				return message;
+			};
+		harness.setResponses([
+			complete(),
+			answer(fauxAssistantMessage("no goal then")),
+			answer(complete()),
+			answer(fauxAssistantMessage("done")),
+		]);
+		await harness.session.prompt("go");
+		await harness.session.prompt("/goal ship it");
+		await harness.session.prompt("go on");
+		expect(outcomes(harness, "goal_update").map(({ isError }) => isError)).toEqual([true, false]);
+		expect(outcomes(harness, "goal_update")[0]?.text).toContain("no active goal");
+		expect(offered).toHaveLength(3);
+		expect(offered[0]).toContain("goal_update");
+		expect(offered[1]).toEqual(offered[0]);
+		expect(offered[2]).toEqual(offered[0]);
+	});
+
 	it("goal nudges until evidenced completion", async () => {
 		const harness = await start();
 		harness.setResponses([

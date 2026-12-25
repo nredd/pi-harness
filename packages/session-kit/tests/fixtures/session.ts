@@ -22,6 +22,11 @@ import type { ExitInfo, MonitorProcess, SpawnOptions } from "../../src/monitor/p
 
 export const EVIDENCE = "uv run pytest tests: 12 passed";
 
+/** Give a faux model native mid-chat tool changes, which `goal` asks the model about. */
+export const nativeToolChanges = (model: { compat?: object }): void => {
+	model.compat = { supportsMidConvoToolChanges: true };
+};
+
 /** Enable only the features under test, without reading the user's agent directory. */
 export function configFor(...features: Feature[]): KitConfig {
 	const config = defaultConfig();
@@ -47,9 +52,11 @@ export class ScenarioFixture {
 			kit?: SessionKitOptions;
 			ui?: Partial<ExtensionUIContext>;
 			extra?: ExtensionFactory[];
+			/** Leave the model without native mid-chat tool changes, which most scenarios' models have. */
+			plainTools?: boolean;
 		} = {},
 	): Promise<Harness> {
-		const { kit, ui, extra = [], ...host } = options;
+		const { kit, ui, extra = [], plainTools = false, ...host } = options;
 		const harness = await createHarness({
 			cwd: this.root,
 			sessionManager: SessionManager.create(this.root, this.sessions),
@@ -61,6 +68,7 @@ export class ScenarioFixture {
 			...host,
 		});
 		this.harnesses.push(harness);
+		if (!plainTools) for (const model of harness.models) nativeToolChanges(model);
 		await harness.session.bindExtensions({ mode: "print", uiContext: createTestUiContext(ui) });
 		return harness;
 	}
