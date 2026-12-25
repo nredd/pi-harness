@@ -7,22 +7,15 @@ import { join } from "node:path";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { violations } from "./context-rules.ts";
-import {
-	type Run,
-	renderPreset,
-	type SimulationOptions,
-	SUMMARIES,
-	simulate,
-	WINDOW,
-	type WireName,
-} from "./orchestrator-sim.ts";
+import { WIRES, type WireName } from "./context-wires.ts";
+import { type Run, renderPreset, type SimulationOptions, SUMMARIES, simulate, WINDOW } from "./orchestrator-sim.ts";
 
-/** The provider and the model the router's default route picks when only that provider has credentials. */
-const FLEETS: [WireName, string, string][] = [
-	["anthropic-messages", "anthropic", "claude-sonnet-5-5"],
-	["openai-responses", "openai", "gpt-6.1-terra"],
-	["openai-codex-responses", "openai-codex", "gpt-6.1-terra"],
-	["google-interactions", "google-ai-ultra", "gemini-4-neon"],
+/** The model the router's default route picks when only the format's provider has credentials. */
+const FLEETS: [WireName, string][] = [
+	["anthropic-messages", "claude-sonnet-5-5"],
+	["openai-responses", "gpt-6.1-terra"],
+	["openai-codex-responses", "gpt-6.1-terra"],
+	["google-interactions", "gemini-4-neon"],
 ];
 
 const { dir, remove } = makeOwnedTempDir("context-compaction-");
@@ -43,8 +36,8 @@ afterAll(remove);
  * - `first`: the whole request.
  * - `file`: half the system prompt and tools, which no compaction removes, but no more than one `read` returns.
  * - `trigger`: room for the first file but not for two. A compaction on the second turn keeps that turn's file, and
- *   is left with the system prompt, tools and that file, which is under 80% of it up to about 30,000 tokens of
- *   system prompt and tools.
+ *   is left with the system prompt, tools and that file, which is under 80% of it. That holds up to about 30,000
+ *   tokens of system prompt and tools, twice today's, and past it the run fails.
  */
 function sizes(wire: WireName) {
 	const request = plain.get(wire)?.requests.find(({ actor }) => actor === "root");
@@ -67,7 +60,8 @@ const extension = (body: string) => (agentDir: string) => {
 	writeFileSync(join(agentDir, "extensions", "seed.ts"), `export default (pi: any) => {\n${body}\n};\n`);
 };
 
-describe.each(FLEETS)("%s", (wire, provider, model) => {
+describe.each(FLEETS)("%s", (wire, model) => {
+	const { provider } = WIRES[wire];
 	test("a plain fleet satisfies every rule", () => {
 		expect(violations(plain.get(wire) as Run)).toEqual({});
 	});
@@ -96,7 +90,8 @@ describe.each(FLEETS)("%s", (wire, provider, model) => {
 
 // The rules below read every format the same way, so one format shows that they fail.
 describe("seeded compaction faults", () => {
-	const [wire, provider, model] = FLEETS[0] as (typeof FLEETS)[number];
+	const [wire, model] = FLEETS[0] as (typeof FLEETS)[number];
+	const { provider } = WIRES[wire];
 	const routed = (trigger?: number) => compacting(wire, model, "router/default", trigger);
 
 	test.concurrent("trigger fails when the reserve of a routed root is filed under the provider model", async () => {
@@ -119,7 +114,9 @@ describe("seeded compaction faults", () => {
 		const flagged = (altered: Run) => violations(altered).trigger?.filter((message) => above.test(message)) ?? [];
 		expect(over.length).toBeGreaterThan(1);
 		expect(flagged(asked(over[0] as number))).toEqual([]);
-		expect(flagged(asked(over[1] as number))).toHaveLength(1);
+		// The first request may race the summary's own, the one after it may not.
+		expect(flagged(asked(over[1] as number))).toEqual([]);
+		expect(flagged(asked(over[2] as number))).toHaveLength(1);
 		// Written at once and left unused: only the request that may already be on its way passes.
 		const written = { ...summary, answered: (over[0] as number) + 1 };
 		expect(flagged(asked(over[0] as number, written))).toHaveLength(over.length - 1);

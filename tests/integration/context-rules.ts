@@ -1,18 +1,8 @@
 /** What a simulated fleet's requests must satisfy, and the byte counts the budget pins. */
 import { realpathSync } from "node:fs";
 import { convertToLlm } from "@earendil-works/pi-coding-agent";
-import { sent, WIRES } from "./context-wires.ts";
-import {
-	type Message,
-	type ModelRequest,
-	mark,
-	NUDGE,
-	type Run,
-	STANDING,
-	SUMMARIES,
-	TICKS,
-	textOf,
-} from "./orchestrator-sim.ts";
+import { type Message, type ModelRequest, sent, WIRES } from "./context-wires.ts";
+import { mark, NUDGE, type Run, STANDING, SUMMARIES, TICKS, textOf } from "./orchestrator-sim.ts";
 
 /** A way to waste context that needs no baseline to detect. See `violations`. */
 export type Rule = "prefix" | "once" | "growth" | "wakes" | "isolation" | "compaction" | "trigger";
@@ -180,12 +170,14 @@ function triggerViolations({ trigger, requests, compactions }: Run): string[] {
 	const summarizers = new Set(Object.values(SUMMARIES));
 	for (const [n, { actor, tokens }] of requests.entries()) {
 		if (actor !== "root" || tokens <= trigger) continue;
-		// A summary is under way from its request until it's written. The root's next request after that may
-		// already be on its way, so it passes too.
+		// A summary is under way from its request until it's written. It's asked for while the root carries on, so
+		// one root request may pass at either end: the one that races its request, and the one that races its reply.
+		const next = requests.findIndex((later, i) => i > n && later.actor === "root");
+		const until = next < 0 ? requests.length : next;
 		const since = compactions.filter(({ before }) => before <= n).at(-1)?.before ?? 0;
 		const underway = ({ actor, answered = n }: Run["requests"][number]) =>
 			summarizers.has(actor) && !requests.slice(answered, n).some((later) => later.actor === "root");
-		if (!requests.slice(since, n).some(underway))
+		if (!requests.slice(since, until).some(underway))
 			found.push(`root sent ${tokens} tokens, above the trigger of ${trigger}, with no summary under way`);
 	}
 	if (compactions.length !== 1) found.push(`compacted ${compactions.length} times, not 1`);
@@ -222,8 +214,9 @@ const wakesOf = (run: Run, actor: string): Message[] =>
  * - `isolation`: every worker sent the same requests apart from its number, and the same as in `smaller`,
  *   the same fleet with fewer siblings.
  * - `compaction`: the history after it is the summary Pi reported, then kept messages unchanged, unless all that
- *   was sent before is summarized. Every planted marker was either summarized or is still there, nothing summarized is sent again, and no summary is asked
- *   for without a reported compaction. With `STANDING`, the path rule and the memory fact are sent again.
+ *   was sent before is summarized. Every planted marker was either summarized or is still there, nothing
+ *   summarized is sent again, and no summary is asked for without a reported compaction. With `STANDING`, the
+ *   path rule and the memory fact are sent again.
  * - `trigger`: with a trigger set, the root compacts once, only when its context is above it, and is left with at
  *   most 80% of it. It sends a request above the trigger only while a summary is being written.
  */

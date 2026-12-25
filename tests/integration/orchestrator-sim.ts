@@ -14,8 +14,6 @@ import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 import { type Answer, type Message, type ModelRequest, WIRES, type WireName } from "./context-wires.ts";
 
-export type { Message, ModelRequest, WireName };
-
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
 const WAIT_MS = 45_000;
 const KILL_MS = 5_000;
@@ -78,8 +76,8 @@ export interface SimulationOptions {
 	compact?: boolean;
 	/** Characters added to the file that each idle turn reads, by turn. A turn without an entry reads a few. */
 	payload?: number[];
-	/** Make the root compact by itself. See `Auto`. */
-	auto?: Auto;
+	/** Make the root compact by itself. See `AutoCompaction`. */
+	auto?: AutoCompaction;
 	/** Plant `STANDING`: the path rule before the run, the memory fact after the first idle turn. On with `auto`. */
 	standing?: boolean;
 	/** Select this provider model for the root instead of `router/default`. Workers stay routed. */
@@ -90,7 +88,7 @@ export interface SimulationOptions {
 	seed?: (agentDir: string) => void;
 }
 /** A trigger for automatic compaction, set the way an installation would: as a per-model reserve. */
-export interface Auto {
+export interface AutoCompaction {
 	/** Context tokens above which Pi must compact. */
 	trigger: number;
 	/** The provider model that serves the root, whose window the reserve is subtracted from. */
@@ -302,7 +300,7 @@ export async function simulate(
 		const wire = WIRES[wireName];
 		const server = createServer((request, response) => {
 			// Pi's summary request tries Codex's WebSocket whatever the transport setting, then posts.
-			if (request.method !== "POST") {
+			if (request.headers.upgrade === "websocket" && request.url?.startsWith(wire.path)) {
 				response.writeHead(426).end();
 				return;
 			}
