@@ -11,13 +11,32 @@ const budget = JSON.parse(readFileSync(new URL("./context-budget.json", import.m
 const { dir, remove } = makeOwnedTempDir("context-preset-");
 const preset = join(dir, "agent");
 let clean: Run;
+/**
+ * A wake that finds the root blocked looks again only 30 seconds later. The runs that wait that out start with the
+ * file, so their waiting holds none of the places of the concurrent tests. The last tests read them.
+ */
+let blocked: Promise<Run>[] = [];
 
 beforeAll(async () => {
 	mkdirSync(join(dir, "home"));
 	renderPreset(preset, join(dir, "home"));
+	// The second run repeats the only nudge that reaches a root which has been idle this long.
+	const twice = extension(`let settled = Date.now(), sent = false;
+		pi.on("agent_settled", () => { settled = Date.now(); });
+		pi.on("message_start", ({ message }: any) => {
+			if (sent || message.customType !== "session-kit:orchestrator-watchdog" || Date.now() - settled < 15_000) return;
+			sent = true;
+			pi.sendMessage({ customType: "seed", content: message.content, display: false }, { deliverAs: "followUp" });
+		});`);
+	blocked = [simulate(preset, { blocked: true }), simulate(preset, { blocked: true, seed: twice })];
+	// A failure is reported by the test that awaits the run.
+	for (const run of blocked) run.catch(() => {});
 	clean = await simulate(preset, { quiet: true });
 }, 60_000);
-afterAll(remove);
+afterAll(async () => {
+	await Promise.allSettled(blocked);
+	remove();
+}, 120_000);
 
 /** Install an extension beside the shipped ones. Children load it too. */
 const extension = (body: string) => (agentDir: string) => {
@@ -71,6 +90,18 @@ test.concurrent("big tool results are never rewritten", async () => {
 	expect(violations(run)).toEqual({});
 });
 
+test("no tool schema sends TypeBox's optional marker", () => {
+	const marked = clean.requests
+		.flatMap(({ body }) => body.tools ?? [])
+		.filter((t) => JSON.stringify(t).includes("~optional"));
+	expect([...new Set(marked.map(({ name }) => name))]).toEqual([]);
+});
+
+// Stock Pi's own prompt is part of the count, so only the pinned release has a budget.
+test.skipIf(process.env.PI_CHANNEL === "latest")("fixed costs match the reviewed budget", () => {
+	expect(surface(clean), "Explain the change in the PR, then edit context-budget.json by hand").toEqual(budget);
+});
+
 // How an installation asks for one hour breakpoints.
 test.concurrent("a fleet with long cache retention wastes nothing", async () => {
 	const run = await simulate(preset, { quiet: true, env: { PI_CACHE_RETENTION: "long" } });
@@ -94,18 +125,6 @@ test.concurrent("a goal resends nothing on a model without native tool changes",
 	expect(run.requests.filter(({ body }) => JSON.stringify(body.messages).includes("Goal marked"))).not.toEqual([]);
 });
 
-test("no tool schema sends TypeBox's optional marker", () => {
-	const marked = clean.requests
-		.flatMap(({ body }) => body.tools ?? [])
-		.filter((t) => JSON.stringify(t).includes("~optional"));
-	expect([...new Set(marked.map(({ name }) => name))]).toEqual([]);
-});
-
-// Stock Pi's own prompt is part of the count, so only the pinned release has a budget.
-test.skipIf(process.env.PI_CHANNEL === "latest")("fixed costs match the reviewed budget", () => {
-	expect(surface(clean), "Explain the change in the PR, then edit context-budget.json by hand").toEqual(budget);
-});
-
 test.concurrent("equivalent runs send identical requests", async () => {
 	const repeat = await simulate(preset, { prefix: "a-considerably-longer-context-sim-", timezone: "Asia/Tokyo" });
 	expect(transcript(repeat)).toEqual(transcript(clean));
@@ -114,38 +133,6 @@ test.concurrent("equivalent runs send identical requests", async () => {
 test.concurrent("another sibling leaves the other workers' requests unchanged", async () => {
 	const larger = await simulate(preset, { workers: 3 });
 	expect(violations(larger, clean)).toEqual({});
-});
-
-/** The nudges the root got after the last worker reported. */
-const lateNudges = (run: Run): string[] => {
-	const root = run.requests.filter(({ actor }) => actor === "root").at(-1) as Run["requests"][number];
-	const texts = root.body.messages.filter(({ role }) => role === "user").map(textOf);
-	const reported = texts.map((text) => text.includes("<task-notification>")).lastIndexOf(true);
-	return texts.slice(reported + 1).filter((text) => text.startsWith(NUDGE));
-};
-
-// A wake that finds the root blocked looks again after 30 seconds, long after a quiet run has ended. Both runs wait
-// that out, beside the others.
-describe.concurrent("a root blocked past the wake timer", () => {
-	test("gets one nudge from the slow re-check, and nothing is repeated", async () => {
-		const run = await simulate(preset, { blocked: true });
-		expect(violations(run)).toEqual({});
-		expect(lateNudges(run)).toHaveLength(1);
-	}, 120_000);
-
-	test("wakes fails when the nudge of the slow re-check comes twice", async () => {
-		// The only nudge that reaches a root which has been idle this long.
-		const seed = extension(`let settled = Date.now(), sent = false;
-		pi.on("agent_settled", () => { settled = Date.now(); });
-		pi.on("message_start", ({ message }: any) => {
-			if (sent || message.customType !== "session-kit:orchestrator-watchdog" || Date.now() - settled < 15_000) return;
-			sent = true;
-			pi.sendMessage({ customType: "seed", content: message.content, display: false }, { deliverAs: "followUp" });
-		});`);
-		const run = await simulate(preset, { blocked: true, seed });
-		expect(lateNudges(run)).toHaveLength(2);
-		expect(violations(run).wakes).toContainEqual(expect.stringContaining("follows no new prompt or completion"));
-	}, 120_000);
 });
 
 describe.concurrent("nested agents", () => {
@@ -570,4 +557,26 @@ describe("after a compaction", () => {
 		// Quiet, so the second compaction finishes before Pi stops.
 		expect(violations(await compacted(seed, true)).compaction).toContain("compacted 2 times");
 	});
+});
+
+/** The nudges the root got after the last worker reported. */
+const lateNudges = (run: Run): string[] => {
+	const root = run.requests.filter(({ actor }) => actor === "root").at(-1) as Run["requests"][number];
+	const texts = root.body.messages.filter(({ role }) => role === "user").map(textOf);
+	const reported = texts.map((text) => text.includes("<task-notification>")).lastIndexOf(true);
+	return texts.slice(reported + 1).filter((text) => text.startsWith(NUDGE));
+};
+
+describe("a root blocked past the wake timer", () => {
+	test("gets one nudge from the slow re-check, and nothing is repeated", async () => {
+		const run = await (blocked[0] as Promise<Run>);
+		expect(violations(run)).toEqual({});
+		expect(lateNudges(run)).toHaveLength(1);
+	}, 120_000);
+
+	test("wakes fails when the nudge of the slow re-check comes twice", async () => {
+		const run = await (blocked[1] as Promise<Run>);
+		expect(lateNudges(run)).toHaveLength(2);
+		expect(violations(run).wakes).toContainEqual(expect.stringContaining("follows no new prompt or completion"));
+	}, 120_000);
 });
