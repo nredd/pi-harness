@@ -24,7 +24,7 @@ export const EVIDENCE = "uv run pytest tests: 12 passed";
 
 /** Give a faux model native mid-chat tool changes, which `goal` asks the model about. */
 export const nativeToolChanges = (model: { compat?: object }): void => {
-	model.compat = { supportsMidConvoToolChanges: true };
+	model.compat = { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true };
 };
 
 /** Enable only the features under test, without reading the user's agent directory. */

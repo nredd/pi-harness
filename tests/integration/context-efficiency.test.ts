@@ -106,8 +106,8 @@ test.skipIf(process.env.PI_CHANNEL === "latest")("fixed costs match the reviewed
 test.concurrent("a fleet with long cache retention wastes nothing", async () => {
 	const run = await simulate(preset, { quiet: true, env: { PI_CACHE_RETENTION: "long" } });
 	expect(violations(run)).toEqual({});
-	const short = run.requests.filter(({ body }) => !JSON.stringify(body).includes('"ttl":"1h"'));
-	expect(short).toEqual([]);
+	const breakpoints = JSON.stringify(run.requests).match(/"cache_control":\{[^}]*\}/g) ?? [];
+	expect([...new Set(breakpoints)]).toEqual(['"cache_control":{"type":"ephemeral","ttl":"1h"}']);
 });
 
 // Without native tool changes a changed tool list goes to the head of the request, and the history is sent again.
@@ -123,6 +123,10 @@ test.concurrent("a goal resends nothing on a model without native tool changes",
 	const run = await simulate(preset, { direct: model, goal: true, seed });
 	expect(violations(run)).toEqual({});
 	expect(run.requests.filter(({ body }) => JSON.stringify(body.messages).includes("Goal marked"))).not.toEqual([]);
+	// The override took hold: the tool is there before any goal, and no request carries a native tool change.
+	const first = run.requests.find(({ actor }) => actor === "root")?.body.tools?.map(({ name }) => name);
+	expect(first).toContain("goal_update");
+	expect(JSON.stringify(run.requests)).not.toMatch(/"tool_(addition|removal)"/);
 });
 
 test.concurrent("equivalent runs send identical requests", async () => {
@@ -572,6 +576,17 @@ describe("a root blocked past the wake timer", () => {
 		const run = await (blocked[0] as Promise<Run>);
 		expect(violations(run)).toEqual({});
 		expect(lateNudges(run)).toHaveLength(1);
+
+		// The same run with Plan mode saying it's on twice, which Pi's events can't be altered to do.
+		const requests = run.requests.map((request) => {
+			const messages = request.body.messages.flatMap((m) =>
+				textOf(m).startsWith("[PI PLAN MODE CONTRACT v1: PLAN]") ? [m, m] : [m],
+			);
+			return { ...request, body: { ...request.body, messages } };
+		});
+		expect(violations({ ...run, requests }).wakes).toContainEqual(expect.stringContaining("Plan mode say plan, plan"));
+		// And Plan mode speaking up where nobody entered it.
+		expect(violations({ ...run, blocked: false }).wakes).toContainEqual(expect.stringContaining("Plan mode say plan"));
 	}, 120_000);
 
 	test("wakes fails when the nudge of the slow re-check comes twice", async () => {

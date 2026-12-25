@@ -41,6 +41,8 @@ export interface Run {
 	wire: WireName;
 	/** Whether each worker started an agent of its own, `nested-<n>`. */
 	nested: boolean;
+	/** Whether the root was in Plan mode while its workers reported. */
+	blocked: boolean;
 	/** Whether the run planted `STANDING`, which every compaction has to send again. */
 	standing: boolean;
 	/** Context tokens above which the root must compact by itself, when the scenario sets a trigger. */
@@ -322,6 +324,7 @@ export async function simulate(
 			workers,
 			wire: wireName,
 			nested,
+			blocked,
 			standing,
 			trigger: auto?.trigger,
 			requests: [],

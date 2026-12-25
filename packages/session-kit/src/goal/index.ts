@@ -57,14 +57,19 @@ export function turnTokens(message: unknown): number {
 
 /**
  * Whether a tool change stays in the history on this model. Otherwise the tool list at the head of the request
- * changes and the whole history is sent uncached again. Anthropic's flag, then OpenAI's, which Pi's catalog sets
- * instead on its own models.
+ * changes and the whole history is sent uncached again. Pi needs system messages mid-chat for it, and Anthropic's
+ * flag, or OpenAI's, which its catalog sets instead on OpenAI's own models.
  */
 function changesToolsInPlace(model: NonNullable<ExtensionContext["model"]>): boolean {
 	const compat = model.compat as
-		| { supportsMidConvoToolChanges?: boolean; supportsAdditionalTools?: boolean }
+		| {
+				supportsMidConvoSystemMessages?: boolean;
+				supportsMidConvoToolChanges?: boolean;
+				supportsAdditionalTools?: boolean;
+		  }
 		| undefined;
-	return compat?.supportsMidConvoToolChanges === true || compat?.supportsAdditionalTools === true;
+	if (compat?.supportsMidConvoSystemMessages !== true) return false;
+	return compat.supportsMidConvoToolChanges === true || compat.supportsAdditionalTools === true;
 }
 
 export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = realClock): void {

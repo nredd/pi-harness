@@ -46,7 +46,7 @@ describe("tool list stability", () => {
 	const PLAIN = { api: "anthropic-messages" };
 	const boot = async (model: object): Promise<Fake> => {
 		const fake = createGoalHost();
-		(fake.ctx as any).model = model;
+		(fake.ctx as unknown as { model: object }).model = model;
 		register(fake.pi, CONFIG);
 		await fake.emit("session_start", { reason: "startup" });
 		return fake;
@@ -72,13 +72,17 @@ describe("tool list stability", () => {
 	it.each([
 		["Anthropic's", { supportsMidConvoToolChanges: true }],
 		["OpenAI's", { supportsAdditionalTools: true }],
-	])("takes the tool out again on a model with %s native tool changes", async (_name, compat) => {
-		const fake = await boot({ ...PLAIN, compat });
+	])("takes the tool out again on a model with %s native tool changes", async (_name, flag) => {
+		const fake = await boot({ ...PLAIN, compat: { supportsMidConvoSystemMessages: true, ...flag } });
 		expect(fake.activeTools).not.toContain(GOAL_TOOL);
 		await goalCmd(fake, "ship it");
 		await goalCmd(fake, "clear");
 		expect(fake.activeTools).not.toContain(GOAL_TOOL);
 		expect(withheld(fake)).toEqual([GOAL_TOOL]);
+	});
+	it("counts a tool change flag only where the model takes system messages mid-chat", async () => {
+		const fake = await boot({ ...PLAIN, compat: { supportsMidConvoToolChanges: true } });
+		expect(fake.activeTools).toContain(GOAL_TOOL);
 	});
 	it("adds it for a virtual model's first goal only, and keeps it then", async () => {
 		const fake = await boot({ api: "pi-virtual" });

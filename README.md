@@ -220,7 +220,7 @@ One run gives the root a `/goal` on a model that's told it can't change tools mi
 
 It can't tell whether a summary is any good, what a provider really caches, or how the Codex WebSocket transport behaves, which takes a live run.
 
-The clean run stays idle slightly longer than the watchdog's wake timer. A second scenario covers the slower wake: the root is in Plan mode while the workers report, so the timer finds it blocked, and only the watchdog's re-check 30 seconds later may nudge it, once. What Plan mode says when it's entered and left is the one other message the root may get, in its exact words.
+The clean run stays idle slightly longer than the watchdog's wake timer. A second scenario covers the slower wake: the root is in Plan mode while the workers report, so the timer finds it blocked, and only the watchdog's re-check 30 seconds later may nudge it, once. What Plan mode says when it's entered and left is the one other message the root may get, once each, in its exact words.
 
 `context-budget.json` pins the fixed costs in bytes, on Node and Bun with the pinned Pi. It must match exactly, so a saving is recorded too. Edit it by hand and explain an increase in the PR.
 

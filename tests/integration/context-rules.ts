@@ -368,8 +368,10 @@ const wakesOf = (run: Run, actor: string): Message[] =>
  * - `growth`: every idle turn adds the same number of bytes. Not checked with `STANDING`, which one turn reads
  *   first.
  * - `wakes`: a prompt, a completion or a watchdog nudge explains each message put in front of the root,
- *   apart from what Plan mode says of itself, with at most one nudge after each prompt and completion. A worker gets its brief and nothing else. None of them
- *   holds more than it should: a prompt is what was typed, after the skill's file for `/orchestrator`, a brief
+ *   apart from what Plan mode says of itself, with at most one nudge after each prompt and completion. Plan mode says
+ *   each thing once: that it's entered, then that it's left, and nothing in a run that never enters it. A worker
+ *   gets its brief, and nothing else but the one report of an agent it started. None of these messages holds more
+ *   than it should: a prompt is what was typed, after the skill's file for `/orchestrator`, a brief
  *   what the `Agent` call says, and a notice and a nudge have their known text. Every request after an actor's
  *   first brings a new user message or tool result.
  * - `isolation`: every worker sent the same requests apart from its number, and so did every nested agent. Each
@@ -495,6 +497,12 @@ export function violations(run: Run, other?: Run): Partial<Record<Rule, string[]
 			}),
 	];
 	for (const wake of unexplained) add("wakes", `unexplained: ${textOf(wake).slice(0, 200)}`);
+	const announced = run.blocked ? ["plan", "normal"] : [];
+	for (const [n, { messages }] of sentBy(run, "root").entries()) {
+		const said = usersIn(messages).flatMap((m) => contractOf(m) ?? []);
+		if (said.some((mode, i) => mode !== announced[i]))
+			add("wakes", `root request ${n} has Plan mode say ${said.join(", ")}`);
+	}
 	for (const message of altered(run)) add("wakes", message);
 	// Plan mode's word on itself wakes nobody.
 	const causes = wakes.filter((wake) => !contractOf(wake));
