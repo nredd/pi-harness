@@ -126,6 +126,7 @@ export function assertReadOnlyArgv(args: readonly string[]): string | undefined 
 	return undefined;
 }
 
+/** One `gh` spawn: where it runs, its limits and the test seams. */
 export interface GhRunOptions extends HostOptions {
 	/** Test seam: the gh binary. */
 	ghBin?: string;

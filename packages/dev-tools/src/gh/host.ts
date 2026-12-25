@@ -6,7 +6,7 @@
  */
 
 import { abnormalExit, run } from "../core/index.ts";
-import { git } from "../git/run.ts";
+import { git, gitState } from "../git/run.ts";
 
 /** Where and how to look for the host. */
 export interface HostOptions {
@@ -21,12 +21,19 @@ export interface HostOptions {
 export type Host = { host: string } | { problem: string };
 
 /** A plain lower-case host name: no port, user, path or leading `-`, nothing a shell reads. */
-const HOST = /^[a-z0-9]+(?:[._-]+[a-z0-9]+)*$/;
+const PLAIN = /^[a-z0-9]+(?:[._-]+[a-z0-9]+)*$/;
 const MAX_HOST = 253;
+/** `gh` sends the stored login of `github.com` or of a `ghe.com` tenant to these, though none serves its API. */
+const BORROWS_LOGIN = /\.github\.(?:com|localhost)$|\..+\.ghe\.com$/;
+
+function isPlain(name: string): boolean {
+	return name.length <= MAX_HOST && PLAIN.test(name);
+}
 
 /** Why `host` may not reach `gh --hostname`, if it may not. */
 export function assertHost(host: string): string | undefined {
-	return host.length <= MAX_HOST && HOST.test(host) ? undefined : "host must be a plain lower-case host name";
+	if (!isPlain(host)) return "host must be a plain lower-case host name";
+	return BORROWS_LOGIN.test(host) ? "host is a subdomain that would get another host's login" : undefined;
 }
 
 interface RemoteUrl {
@@ -35,22 +42,30 @@ interface RemoteUrl {
 	path: string;
 }
 
+/** A remote that names a host this cannot read. */
+const UNREADABLE: RemoteUrl = { name: "", ssh: false, path: "" };
+const SSH_SCHEMES = ["ssh", "git+ssh", "ssh+git"];
+
 /**
- * `https`, `http`, `ssh`, `git` URLs and `[user@]host:path`. `file://`, local paths and drive letters have no
- * host: undefined. A broken URL of these forms does name one, so it stays, with an empty `name`.
+ * `https`, `http`, `ssh`, `git` URLs and `[user@]host:path`. Only `file://`, local paths and drive paths have
+ * no host: undefined. Anything else (a broken URL, another scheme, a transport helper) still names a remote,
+ * so it stays, as unreadable.
  */
 function parseRemoteUrl(url: string): RemoteUrl | undefined {
 	const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(url)?.[1]?.toLowerCase();
 	if (scheme !== undefined) {
-		if (!["https", "http", "ssh", "git"].includes(scheme)) return undefined;
-		const parsed = URL.canParse(url) ? new URL(url) : undefined;
-		return { name: parsed?.hostname ?? "", ssh: scheme === "ssh", path: parsed?.pathname ?? "" };
+		if (scheme === "file") return undefined;
+		const ssh = SSH_SCHEMES.includes(scheme);
+		if (!(ssh || ["https", "http", "git"].includes(scheme)) || !URL.canParse(url)) return UNREADABLE;
+		const parsed = new URL(url);
+		return { name: parsed.hostname, ssh, path: parsed.pathname };
 	}
-	// A slash before the colon is a local path, one letter is a drive, `::` is a transport helper.
-	const [, name, path] = /^(?:[^/:@]*@)?([^/:@]{2,}):(?!:)(.*)$/.exec(url) ?? [];
-	if (name === undefined || path === undefined) return undefined;
+	// Without a colon before the first slash it is a local path; `C:\` and `C:/` are drive paths.
+	if (!/^[^/]*:/.test(url) || /^[a-z]:[\\/]/i.test(url)) return undefined;
+	const [, name, path] = /^(?:[^/:@]*@)?([^/:@]+):(?!:)(.*)$/.exec(url) ?? [];
 	// `secret:x@host:path` would read the secret as the host.
-	return /^[^/]*@/.test(path) ? { name: "", ssh: false, path: "" } : { name, ssh: true, path };
+	if (name === undefined || path === undefined || /^[^/]*@/.test(path)) return UNREADABLE;
+	return { name, ssh: true, path };
 }
 
 /** `owner/repo` as a remote path or an API path spells it, for comparison. */
@@ -67,7 +82,7 @@ function remoteUrls(listing: string): RemoteUrl[] {
 	const push = new Map<string, RemoteUrl>();
 	for (const line of listing.split("\n")) {
 		// A partial clone adds `[<filter>]` after `(fetch)`.
-		const [, remote, url, kind] = /^([^\t]+)\t(.*) \((fetch|push)\)(?: \[[^\]]*\])?$/.exec(line) ?? [];
+		const [, remote, url, kind] = /^([^\t]+)\t([^\n]*) \((fetch|push)\)(?: \[[^\]]*\])?$/.exec(line) ?? [];
 		const parsed = url === undefined ? undefined : parseRemoteUrl(url);
 		if (remote !== undefined && parsed) (kind === "fetch" ? fetch : push).set(remote, parsed);
 	}
@@ -75,9 +90,9 @@ function remoteUrls(listing: string): RemoteUrl[] {
 }
 
 /** The host name `ssh` connects to for an alias; the alias itself without `ssh`, empty when `ssh` fails. */
-async function sshHostName(alias: string, opts: HostOptions): Promise<string> {
+async function sshHostName(alias: string, opts: HostOptions): Promise<string | { problem: string }> {
 	// `ssh -G` runs the user's `Match exec` lines with the name in them: only a plain host name gets there.
-	if (assertHost(alias.toLowerCase())) return alias;
+	if (!isPlain(alias.toLowerCase())) return alias;
 	const r = await run({
 		cmd: opts.sshBin ?? "ssh",
 		args: ["-G", alias],
@@ -86,11 +101,13 @@ async function sshHostName(alias: string, opts: HostOptions): Promise<string> {
 		signal: opts.signal,
 	});
 	if (r.spawnError) return alias;
+	if (r.aborted || r.timedOut) return { problem: abnormalExit(r, "`ssh -G`") as string };
 	return (r.exitCode === 0 ? /^hostname (\S+)/m.exec(r.stdout)?.[1] : undefined) ?? "";
 }
 
-async function hostOf(remote: RemoteUrl, opts: HostOptions): Promise<string> {
+async function hostOf(remote: RemoteUrl, opts: HostOptions): Promise<string | { problem: string }> {
 	const name = remote.ssh ? await sshHostName(remote.name, opts) : remote.name;
+	if (typeof name !== "string") return name;
 	const host = name.toLowerCase().replace(/^www\./, "");
 	return host === "ssh.github.com" ? "github.com" : host;
 }
@@ -109,12 +126,14 @@ export async function resolveHost(opts: HostOptions, path?: string): Promise<Hos
 	// Not the checkout's fault, so no advice about `cwd`.
 	if (r.aborted || r.timedOut) return { problem: abnormalExit(r, "`git remote -v`") as string };
 	if (r.exitCode !== 0) {
-		const outside = /not a git repository/i.test(r.stderr);
+		const outside = gitState(r) === "not a git repository";
 		return noHost(outside ? "`cwd` is not in a git checkout" : "`git remote -v` failed in `cwd`");
 	}
 	const remotes: { host: string; slug: string }[] = [];
 	for (const remote of remoteUrls(r.stdout)) {
-		remotes.push({ host: await hostOf(remote, opts), slug: slug(remote.path) });
+		const host = await hostOf(remote, opts);
+		if (typeof host !== "string") return host;
+		remotes.push({ host, slug: slug(remote.path) });
 	}
 	const [first, ...others] = new Set(remotes.map((remote) => remote.host));
 	if (first === undefined) return noHost("the checkout has no remote with a host");
@@ -126,7 +145,11 @@ export async function resolveHost(opts: HostOptions, path?: string): Promise<Hos
 		host = more.length === 0 ? match : undefined;
 	}
 	if (host === undefined) return noHost("its remotes are on several hosts and the path does not single one out");
-	if (assertHost(host)) return noHost("that remote's host is not a plain host name, or `ssh -G` failed for it");
+	if (assertHost(host)) {
+		return noHost(
+			"that remote's host cannot be used (not a plain host name, a subdomain of a GitHub host, or `ssh -G` failed)",
+		);
+	}
 	return { host };
 }
 

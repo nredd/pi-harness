@@ -6,6 +6,7 @@ import { git } from "@nredd/pi-test-lib/git";
 import { createRecordingContext } from "@nredd/pi-test-lib/pi";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { resolveHost } from "../../src/gh/host.ts";
 import { registerGhTools } from "../../src/gh/index.ts";
 import { apiArgs, assertReadOnlyArgv } from "../../src/gh/run.ts";
 import { createToolHost } from "../fixtures/tool-host.ts";
@@ -99,6 +100,8 @@ describe("remote forms", () => {
 		"git@ghe.example:o/r.git",
 		"ghe.example:o/r.git",
 		"git@ghe.example:/srv/o/r.git",
+		"git+ssh://git@ghe.example/o/r",
+		"ssh+git://git@ghe.example/o/r",
 	])("reads the host of %s", async (url) => {
 		await expectHost(checkout({ origin: url }), "ghe.example");
 	});
@@ -111,8 +114,6 @@ describe("remote forms", () => {
 		"./with:colon",
 		"C:\\repos\\r",
 		"C:/repos/r",
-		"ftp://ghe.example/o/r",
-		"hg::https://ghe.example/o/r",
 	])("finds no host in %s", async (url) => {
 		await expectRefusal(checkout({ origin: url }), /the checkout has no remote with a host/);
 	});
@@ -124,10 +125,18 @@ describe("remote forms", () => {
 		"https://ghe.example:99999999/o/r",
 		"secret:x@ghe.example:o/r",
 		"git@-oProxyCommand=x:o/r",
+		"git@[::1]:o/r",
+		"me@corp@ghe.example:o/r",
+		"ftp://ghe.example/o/r",
+		"hg::https://ghe.example/o/r",
+		"ext::sh -c x",
+		"https://x.github.com/o/r",
+		"https://x.tenant.ghe.com/o/r",
+		"https://x.github.localhost/o/r",
 	];
 
 	it.each(unusable)("refuses the host of %s", async (url) => {
-		await expectRefusal(checkout({ origin: url }), /host is not a plain host name, or `ssh -G` failed/);
+		await expectRefusal(checkout({ origin: url }), /host cannot be used/);
 	});
 
 	it.each(unusable)("does not drop %s and take the other host", async (url) => {
@@ -158,24 +167,43 @@ describe("ssh aliases", () => {
 		["ssh://git@github-443/o/r.git", "github.com", "-G github-443"],
 		["git@ghe-work:o/r.git", "ghe.example", "-G ghe-work"],
 		["git@ssh.github.com:o/r.git", "github.com", "-G ssh.github.com"],
+		["git@work.github.com:o/r.git", "github.com", "-G work.github.com"],
 	])("translates %s", async (url, host, call) => {
 		await expectHost(checkout({ origin: url }), host);
 		expect(lines(sshLog)).toEqual([call]);
 	});
 
 	it("refuses an alias ssh cannot translate, alone or beside another host", async () => {
-		await expectRefusal(checkout({ origin: "git@broken:o/r.git" }), /or `ssh -G` failed/);
+		await expectRefusal(checkout({ origin: "git@broken:o/r.git" }), /host cannot be used/);
 		const mixed = checkout({ origin: "git@broken:o/r", mirror: "https://github.com/x/y" });
 		await expectRefusal(mixed, /several hosts/, "user");
-		await expectRefusal(mixed, /or `ssh -G` failed/, "repos/o/r");
+		await expectRefusal(mixed, /host cannot be used/, "repos/o/r");
 		expect(lines(sshLog)).toEqual(["-G broken", "-G broken", "-G broken"]);
+	});
+
+	it("counts a one-letter alias and a remote URL with a carriage return", async () => {
+		const mirror = "https://github.com/x/y";
+		await expectRefusal(checkout({ origin: "g:o/r", mirror }), /several hosts/, "user");
+		await expectRefusal(checkout({ origin: "https://ghe.example/o/r\r", mirror }), /several hosts/, "user");
+	});
+
+	it("reports an abort during ssh as one", async () => {
+		const stop = new AbortController();
+		const watch = setInterval(() => lines(sshLog).length > 0 && stop.abort(), 20);
+		try {
+			const dir = checkout({ origin: "git@slow:o/r" });
+			const target = await resolveHost({ cwd: dir, signal: stop.signal, sshBin: join(FIXTURES, "fake-ssh.mjs") });
+			expect(target).toEqual({ problem: expect.stringMatching(/^`ssh -G`: aborted after [\d.]+s$/) });
+		} finally {
+			clearInterval(watch);
+		}
 	});
 
 	it("never asks ssh about an https remote or an unsafe name", async () => {
 		await expectHost(checkout({ origin: "https://github-work/o/r" }), "github-work");
 		rmSync(ghLog);
-		await expectRefusal(checkout({ origin: "git@a$(id):o/r" }), /not a plain host name/);
-		await expectRefusal(checkout({ origin: "git@-oProxyCommand=x:o/r" }), /not a plain host name/);
+		await expectRefusal(checkout({ origin: "git@a$(id):o/r" }), /host cannot be used/);
+		await expectRefusal(checkout({ origin: "git@-oProxyCommand=x:o/r" }), /host cannot be used/);
 		expect(lines(sshLog)).toEqual([]);
 	});
 
@@ -317,7 +345,6 @@ describe("environment tokens", () => {
 		["ghe.example", undefined, ALL_UNSET],
 		["tenant.ghe.com", undefined, ALL_UNSET],
 		["github.localhost", undefined, ALL_UNSET],
-		["sub.github.com", undefined, ALL_UNSET],
 		["github.com.invalid", undefined, ALL_UNSET],
 		["ghe.example", "other.invalid", ALL_UNSET],
 		["github.com", undefined, ALL_SET],
