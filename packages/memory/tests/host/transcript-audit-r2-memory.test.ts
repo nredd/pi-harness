@@ -357,28 +357,58 @@ test("per-turn block: present once in every request of a tool loop and after com
 	expect(probe.session()).not.toContain("per-turn-loop-r2");
 });
 
-test("session_before_compact appends a handoff only to the daily file, not the session, then compaction runs", async ({
+test("a compaction carries each open item once in the memory block and writes no handoff", async ({
 	onTestFinished,
 }) => {
 	NO_QMD();
 	const fs = await import("node:fs");
-	fs.writeFileSync(join(memory.dir, "SCRATCHPAD.md"), "- [ ] compact-open-item-r2\n");
+	const scratchpad = join(memory.dir, "SCRATCHPAD.md");
+	fs.writeFileSync(scratchpad, "- [ ] compact-open-item-r2\n");
 	const probe = await openProbe(onTestFinished, [registerMemory]);
 	await probe.host.settle();
-	probe.answer("a1", "a2", "a3");
 	const filler = "synthetic-filler-word ".repeat(9000);
-	await probe.host.harness.session.prompt(`one ${filler}`);
-	await probe.host.harness.session.prompt(`two ${filler}`);
-	await probe.host.harness.session.prompt(`three ${filler}`);
-	probe.host.harness.setResponses([fauxAssistantMessage("synthetic compaction summary")]);
-	await probe.host.harness.session.compact();
-	await probe.host.settle();
-	const daily = fs.readFileSync(dailyPath(todayStr()), "utf8");
-	expect(daily).toContain("Session Handoff");
-	expect(daily).toContain("compact-open-item-r2");
-	// handoff is a file write, not a transcript or session fact
-	expect(probe.session()).not.toContain("HANDOFF");
+	/** Fill the history, compact it and return the request that follows. */
+	const compacted = async () => {
+		probe.answer("a1", "a2", "a3");
+		for (const turn of ["one", "two", "three"]) await probe.host.harness.session.prompt(`${turn} ${filler}`);
+		probe.host.harness.setResponses([fauxAssistantMessage("synthetic compaction summary")]);
+		await probe.host.harness.session.compact();
+		await probe.host.settle();
+		probe.answer("after");
+		await probe.host.submit("again");
+		return probe.requests.at(-1) ?? "";
+	};
+	expect((await compacted()).split("compact-open-item-r2")).toHaveLength(2);
+	// Finished by another session, then compacted again: nothing may still list it as open.
+	fs.writeFileSync(scratchpad, "- [x] compact-open-item-r2\n");
+	expect(await compacted()).not.toContain("compact-open-item-r2");
+	expect(fs.existsSync(dailyPath(todayStr()))).toBe(false);
 	expect(probe.stderr.join("")).toBe("");
+});
+
+test("a journal that can't be written during a compaction costs no memory block", async ({ onTestFinished }) => {
+	NO_QMD();
+	const fs = await import("node:fs");
+	fs.writeFileSync(join(memory.dir, "MEMORY.md"), "compact-kept-fact-r2\n");
+	const probe = await openProbe(onTestFinished, [registerMemory]);
+	await probe.host.settle();
+	const filler = "synthetic-filler-word ".repeat(9000);
+	probe.answer("a1", "a2", "a3");
+	for (const turn of ["one", "two", "three"]) await probe.host.harness.session.prompt(`${turn} ${filler}`);
+	// A hand edit, so that the sync has something to append.
+	fs.writeFileSync(join(memory.dir, "MEMORY.md"), "compact-edited-fact-r2\n");
+	const journal = join(memory.dir, "journal");
+	const files = fs.readdirSync(journal).map((file) => join(journal, file));
+	try {
+		for (const file of files) fs.chmodSync(file, 0o444);
+		probe.host.harness.setResponses([fauxAssistantMessage("synthetic compaction summary")]);
+		await probe.host.harness.session.compact();
+		probe.answer("after");
+		await probe.host.submit("again");
+	} finally {
+		for (const file of files) fs.chmodSync(file, 0o644);
+	}
+	expect(probe.requests.at(-1)).toContain("compact-edited-fact-r2");
 });
 
 test("session_shutdown exit summary: written to the daily file only, never stderr/stdout/session/request", async ({
