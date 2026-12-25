@@ -258,10 +258,11 @@ describe("after a compaction", () => {
 		expect(violations({ ...run, requests }).wakes).toContainEqual(expect.stringContaining("has nothing new in it"));
 	});
 
-	test.each<[string, boolean]>([
-		["accepts", true],
-		["rejects", false],
-	])("prefix %s a system message that comes last, %s for its breakpoint", (_verdict, marked) => {
+	test.each([
+		["accepts", "with"],
+		["rejects", "without"],
+	])("prefix %s a system message that comes last %s a breakpoint", (_verdict, breakpoint) => {
+		const marked = breakpoint === "with";
 		const requests = clean.requests.map((request) => {
 			const messages = JSON.parse(
 				JSON.stringify(request.body.messages, (key, value) => (key === "cache_control" ? undefined : value)),

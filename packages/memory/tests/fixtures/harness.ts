@@ -68,10 +68,12 @@ export function createMockPi(): {
 	tools: Record<string, Loose>;
 	hooks: Record<string, Loose>;
 	commands: Record<string, Loose>;
+	entries: Loose[];
 } {
 	const tools: Record<string, Loose> = {};
 	const hooks: Record<string, Loose> = {};
 	const commands: Record<string, Loose> = {};
+	const entries: Loose[] = [];
 	const pi = {
 		registerTool(definition: Loose) {
 			tools[definition.name] = definition;
@@ -82,8 +84,11 @@ export function createMockPi(): {
 		on(event: string, handler: Loose) {
 			hooks[event] = handler;
 		},
+		appendEntry(customType: string, data: Loose) {
+			entries.push({ type: "custom", customType, data, timestamp: new Date().toISOString() });
+		},
 	};
-	return { pi, tools, hooks, commands };
+	return { pi, tools, hooks, commands, entries };
 }
 
 /** A session context with the given overrides. */

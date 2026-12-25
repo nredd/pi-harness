@@ -201,7 +201,7 @@ Keep scripted model replies, request assertions and retry scenarios with the pac
 | `isolation` | A worker's requests depend on how many siblings it has, or differ from a sibling's for the same work |
 | `compaction` | A summary was asked for without a reported compaction, or the root was compacted twice. Or after it, the summary that `compaction_end` reported and then unchanged kept messages don't open the root's history, planted content was neither summarized nor kept, or something summarized was sent again |
 
-One scenario compacts the root through Pi's `compact` command while the workers run. `prefix` then lets exactly one request replace the messages, on the strength of Pi's `compaction_end` event. Tools and the system prompt must still not change. It lowers `compaction.keepRecentTokens`, because the whole simulated history is shorter than the default.
+One scenario compacts the root through Pi's `compact` command while the workers run. `prefix` then lets exactly one request replace the messages, on the strength of Pi's `compaction_end` event. It may also replace the system prompt's `<memory>` section, which `memory` refreshes then. The tools and the rest of the system prompt must still not change. It lowers `compaction.keepRecentTokens`, because the whole simulated history is shorter than the default.
 
 The clean run stays idle slightly longer than the watchdog's wake timer. Slower wakes aren't covered, such as its 30 second re-check of a blocked root.
 

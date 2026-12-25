@@ -1486,7 +1486,6 @@ export function getMemoryInventory(): {
 
 // Each session holds its own block, so another session's start never rewrites it. These
 // counters carry what other sessions in the process do need to hear about.
-let resetRevision = 0;
 let writeRevision = 0;
 let removalRevision = 0;
 
@@ -1495,7 +1494,6 @@ interface MemorySnapshot {
 	takenAt: string;
 	takenOnDate: string;
 	reason: string;
-	resets: number;
 	writes: number;
 	removals: number;
 }
@@ -1506,7 +1504,6 @@ function takeMemorySnapshot(reason: string): MemorySnapshot {
 		takenAt: nowTimestamp(),
 		takenOnDate: todayStr(),
 		reason,
-		resets: resetRevision,
 		writes: writeRevision,
 		removals: removalRevision,
 	};
@@ -1521,22 +1518,18 @@ export function getSnapshotMode(): "stable" | "refresh" | "per-turn" {
 
 /** Make every session take its snapshot again (for testing). */
 export function _resetMemorySnapshot() {
-	resetRevision++;
+	removalRevision++;
 }
 
-/** The memory section's body: a loaded context, with the notes the current mode puts in front of it. */
-function memorySectionBody(
-	mode: ReturnType<typeof getSnapshotMode>,
-	memoryContext: string,
-	snapshot: MemorySnapshot | null,
-): string {
-	if (mode === "per-turn") return memoryContext;
+/** The memory section's body: the loaded context with a note in front of it. Empty when nothing is saved. */
+function snapshotBody({ context, reason, takenAt }: MemorySnapshot): string {
+	if (!context) return "";
 	// The stable note carries no timestamp and no reason word: both change between
 	// turns without the memory itself changing, which is enough on its own to
 	// invalidate the cache the snapshot is trying to preserve.
 	const caveat =
-		mode === "refresh"
-			? `Snapshot ${snapshot?.reason} at ${snapshot?.takenAt}. ` +
+		getSnapshotMode() === "refresh"
+			? `Snapshot ${reason} at ${takenAt}. ` +
 				"Use memory_read / memory_search for the authoritative latest state; " +
 				"recent writes may also be visible in tool-call history."
 			: "Loaded once at session start and not re-read since. Use memory_read / memory_search " +
@@ -1552,19 +1545,32 @@ function memorySectionBody(
 		"- Use #tags (e.g. #decision, #preference) and [[links]] (e.g. [[auth-strategy]]) in memory content to improve future search recall.",
 		'- If someone says "remember this," write it immediately.',
 		"",
-		memoryContext,
+		context,
 	].join("\n");
 }
 
+/** Session entry with the memory section that replaces the one Pi recorded, from there on in its branch. */
+const BLOCK_ENTRY = "pi-memory:block";
+
+/** The last entry of a branch that replaced the block, or that has to. */
+const lastBlockChange = (branch: SessionEntry[], ...types: SessionEntry["type"][]) =>
+	branch.filter((e) => types.includes(e.type) || (e.type === "custom" && e.customType === BLOCK_ENTRY)).at(-1);
+
 /**
- * Leave one memory section in a transcript, `section` in its leading system message.
- *
- * Pi sends a changed section after the prompt it already holds, so the model would read both.
- * An empty `section` removes it.
+ * Send the last block a {@link BLOCK_ENTRY} recorded in the leading system message, without the ones it replaced:
+ * those from before it, and the update Pi appends for it. A later change stays where Pi put it, after the
+ * history, so that the provider can still use what it has cached.
  */
-function withOneMemorySection(messages: ContextWithSystemEvent["messages"], section: string) {
+function withReplacedBlock(messages: ContextWithSystemEvent["messages"], branch: SessionEntry[]) {
+	const entry = lastBlockChange(branch);
+	const section = entry?.type === "custom" ? entry.data : undefined;
+	if (!entry || typeof section !== "string" || messages[0]?.role !== "system") return undefined;
+	const at = Date.parse(entry.timestamp);
+	let changed = false;
 	return messages.flatMap((message, index) => {
-		if (message.role !== "system" || !(index === 0 || message.sections?.memory !== undefined)) return [message];
+		if (message.role !== "system" || (index > 0 && message.sections?.memory === undefined)) return [message];
+		changed ||= message.timestamp > at && (message.sections?.memory ?? "") !== section;
+		if (changed) return [message];
 		const sections: Record<string, string | null> = { ...message.sections };
 		if (index === 0 && section) sections.memory = section;
 		else delete sections.memory;
@@ -1868,17 +1874,26 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	// The block this session's requests carry in the snapshot modes.
+	// The block this session loaded last, in the snapshot modes.
 	let snapshot: MemorySnapshot | null = null;
-	const currentSnapshot = () => (snapshot?.resets === resetRevision ? snapshot : null);
 	const refreshMemorySnapshot = (reason: string) => {
 		snapshot = takeMemorySnapshot(reason);
 		return snapshot;
 	};
+	// Put a new block in the place of the old one. The history after it is sent uncached then, so only
+	// where that happens anyway (a compaction) or the old text has to go (a deletion).
+	const replaceBlock = (reason: string) => {
+		const held = refreshMemorySnapshot(reason);
+		// A per-turn block is no part of the system prompt, so nothing takes the old one's place there.
+		const body = getSnapshotMode() === "per-turn" ? "" : snapshotBody(held);
+		// Tagged as Pi renders a section.
+		pi.appendEntry(BLOCK_ENTRY, body && `<memory>\n${body}\n</memory>`);
+		return held;
+	};
 	// Deleted text must leave the other sessions' blocks too.
-	const refreshAfterRemoval = (reason: string) => {
+	const replaceAfterRemoval = (reason: string) => {
 		removalRevision++;
-		refreshMemorySnapshot(reason);
+		replaceBlock(reason);
 	};
 	// Per-turn block, held for the `context` hook below. Never written to the
 	// persisted system message: stock Pi keeps that entry and a later turn adds a
@@ -2025,7 +2040,7 @@ export default function (pi: ExtensionAPI) {
 		const mode = getSnapshotMode();
 		clearPerTurnState();
 
-		let memoryContext: string;
+		let body: string;
 
 		if (mode === "per-turn") {
 			const skipSearch = process.env.PI_MEMORY_NO_SEARCH === "1";
@@ -2038,30 +2053,24 @@ export default function (pi: ExtensionAPI) {
 							.map((block) => block.text)
 							.join("\n");
 			const searchResults = skipSearch ? "" : await searchRelevantMemories(prompt);
-			memoryContext = buildMemoryContext(searchResults);
+			body = buildMemoryContext(searchResults);
 		} else {
 			// "stable" means stable: once taken, the block is emitted byte-for-byte
-			// for the rest of the session. Refreshing on a long-term write or a
-			// midnight rollover rewrites the tail of the system prompt and voids the
-			// whole conversation's prefix cache — the exact cost the snapshot exists
-			// to avoid, paid on the single most common in-session event. The fresh
-			// state is not lost: the write is in tool-call history a few messages
-			// back, deletions refresh the snapshot, and
-			// memory_read / memory_search reach the files directly. "refresh" restores the old
+			// until a compaction or a deletion replaces it. Refreshing on a long-term
+			// write or a midnight rollover would send a second copy after the history,
+			// for the single most common in-session event. The fresh state is not lost:
+			// the write is in tool-call history a few messages back, and memory_read /
+			// memory_search reach the files directly. "refresh" restores the old
 			// checkpoint behaviour.
-			let held = currentSnapshot();
-			const written = mode === "refresh" && held !== null && held.writes !== writeRevision;
-			const rolled = mode === "refresh" && held !== null && held.takenOnDate !== todayStr();
-			if (held === null) held = refreshMemorySnapshot("before_agent_start");
-			else if (written) held = refreshMemorySnapshot("long_term_write");
-			else if (rolled) held = refreshMemorySnapshot("day_rollover");
-			else if (held.removals !== removalRevision) held = refreshMemorySnapshot("memory_removed");
-			memoryContext = held.context;
+			let held = snapshot ?? refreshMemorySnapshot("before_agent_start");
+			if (held.removals !== removalRevision) held = replaceBlock("memory_removed");
+			else if (mode === "refresh" && held.writes !== writeRevision) held = refreshMemorySnapshot("long_term_write");
+			else if (mode === "refresh" && held.takenOnDate !== todayStr()) held = refreshMemorySnapshot("day_rollover");
+			body = snapshotBody(held);
 		}
 
-		if (!memoryContext) return;
+		if (!body) return;
 
-		const body = memorySectionBody(mode, memoryContext, snapshot);
 		if (mode === "per-turn") {
 			const marker = randomUUID();
 			perTurnBlock = [
@@ -2116,17 +2125,16 @@ export default function (pi: ExtensionAPI) {
 		return { messages };
 	});
 
-	// --- Snapshot modes: one copy of the block, the current one, in every request ---
-	// The session keeps the block it started with and Pi appends each change to it,
-	// e.g. after a compaction or a deletion. Mid-run, Pi has not recorded it yet.
-	pi.on("context_with_system", (event) => {
-		const mode = getSnapshotMode();
-		const held = currentSnapshot();
-		const loaded = event.messages.some((m) => m.role === "system" && typeof m.sections?.memory === "string");
-		if (mode === "per-turn" || held === null || !loaded || event.messages[0]?.role !== "system") return undefined;
-		// Tagged as Pi renders a section.
-		const section = held.context && `<memory>\n${memorySectionBody(mode, held.context, held)}\n</memory>`;
-		return { messages: withOneMemorySection(event.messages, section) };
+	// --- A replaced block goes out in the place of the old one ---
+	// Pi keeps the old block at the head of the prompt, also through a compaction, and appends the new one
+	// to the history. The session file still has both.
+	pi.on("context_with_system", (event, ctx) => {
+		// Not on `session_compact`: Pi doesn't send it for a compaction that an extension returns at the end of
+		// a turn, and an entry right behind a compaction hides from Pi that there's nothing new to compact.
+		const last = lastBlockChange(ctx.sessionManager.getBranch(), "compaction");
+		if (last?.type === "compaction") replaceBlock("session_compact");
+		const messages = withReplacedBlock(event.messages, ctx.sessionManager.getBranch());
+		return messages && { messages };
 	});
 
 	// --- Pre-compaction: auto-capture session handoff ---
@@ -2176,9 +2184,10 @@ export default function (pi: ExtensionAPI) {
 	// handoff is written. Otherwise stale pre-compaction state (e.g. a
 	// completed scratchpad item that no longer appears in the snapshot
 	// source files) would keep being injected. Only once it is done: one that
-	// is cancelled or fails keeps the history, and its cache with it.
+	// is cancelled or fails keeps the history, and its cache with it. The next
+	// request loads the new block and puts it in the old one's place.
 	pi.on("session_compact", () => {
-		refreshMemorySnapshot("session_compact");
+		snapshot = null;
 	});
 
 	// --- memory_write tool ---
@@ -2294,9 +2303,9 @@ export default function (pi: ExtensionAPI) {
 
 			// long_term
 			// Long-term writes change the ambient "background context" the model
-			// should always see. Mark snapshot dirty so the next turn refreshes.
+			// should always see, so `refresh` mode loads it again on the next turn.
 			// Daily writes are high-frequency and already echoed via tool-call
-			// args — they are intentionally NOT marked dirty.
+			// args, so they intentionally don't count.
 			writeRevision++;
 
 			if (mode === "overwrite") {
@@ -2782,7 +2791,7 @@ export default function (pi: ExtensionAPI) {
 			// so deleted content disappears from authoritative context without being
 			// copied into persisted correction messages. This intentionally spends one
 			// cache invalidation on an explicit deletion.
-			refreshAfterRemoval("memory_forget");
+			replaceAfterRemoval("memory_forget");
 			await maybeScheduleQmdForChanges(mat.changedFiles);
 
 			const removedPreview = buildPreview(removedContent.join("\n\n"), {
@@ -2881,7 +2890,7 @@ export default function (pi: ExtensionAPI) {
 				const mat = materializeJournals(MEMORY_DIR);
 				// Restore changes which durable facts are authoritative, so refresh the
 				// snapshot instead of persisting restored content in a correction message.
-				refreshAfterRemoval("memory_restore");
+				replaceAfterRemoval("memory_restore");
 				await maybeScheduleQmdForChanges(mat.changedFiles);
 			}
 
@@ -3098,7 +3107,7 @@ export default function (pi: ExtensionAPI) {
 				state.consolidateRuns += 1;
 				state.lastConsolidateAt = new Date().toISOString();
 			});
-			refreshAfterRemoval("memory_consolidate");
+			replaceAfterRemoval("memory_consolidate");
 			await maybeScheduleQmdForChanges(mat.changedFiles);
 
 			return {
