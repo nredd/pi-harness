@@ -590,15 +590,15 @@ describe("session watermarks", () => {
 describe("a settled session's own appends (#2011)", () => {
 	/** A settled session over a real transcript, and Pi's way of appending to it. */
 	function settled() {
-		const { dir, file, claimPath } = transcript();
+		const { file } = transcript();
 		const entries: object[] = [{ type: "message", id: "a" }];
-		const session = { sessionManager: { getEntries: () => [...entries], getSessionFile: () => file } };
+		const session = { sessionManager: { getEntries: () => [...entries] } };
 		recordSessionWatermark(session, file);
 		const append = (entry: object) => {
 			entries.push(entry);
 			appendFileSync(file, `${JSON.stringify(entry)}\n`);
 		};
-		return { dir, file, claimPath, session, append };
+		return { file, session, append };
 	}
 	const own = { type: "usage", id: "b", kind: "cache_warm" };
 	const changed = "modified by another process";

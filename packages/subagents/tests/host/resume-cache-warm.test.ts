@@ -15,12 +15,15 @@ let home: ReturnType<typeof isolateStackHome>;
 let h: Harness | undefined;
 beforeEach(() => {
 	home = isolateStackHome();
+	// The models below only have the short lifetime.
+	vi.stubEnv("PI_CACHE_RETENTION", "");
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldAdvanceTime: true });
 });
 afterEach(async () => {
 	if (h) await closeAgentStack(h);
 	h = undefined;
 	vi.useRealTimers();
+	vi.unstubAllEnvs();
 	home.cleanup();
 });
 
