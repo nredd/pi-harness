@@ -2,7 +2,13 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import { buildDeclineContract, DECLINE_CONTRACT_MESSAGE_TYPE, declineSaid } from "../src/decline-contract.ts";
-import { replaySentContext, SENT_CONTEXT_ENTRY_TYPE, sentContext } from "../src/message-transform.ts";
+import {
+	PLAN_CLEARED_MESSAGE,
+	PLAN_RESTORED_MESSAGE,
+	replaySentContext,
+	SENT_CONTEXT_ENTRY_TYPE,
+	sentContext,
+} from "../src/message-transform.ts";
 import planMode from "../src/plan-mode.ts";
 import type { ImplementationPlanRetention } from "../src/settings.ts";
 import { createPlanContext, createPlanPi } from "./fixtures/support.ts";
@@ -304,3 +310,49 @@ for (const way of ["start", "a prompt"])
 			1,
 		);
 	});
+
+for (const retention of ["keep", "clear-on-start"] as const)
+	test(`/plan exit during an /plan auto review, under ${retention}, says whether a guaranteed plan is gone`, async () => {
+		const session = await start(retention);
+		const run = async (name: string, params: object) => {
+			const tool = [...session.mock.tools.values()].find((candidate) => candidate.name === name);
+			assert.ok(tool);
+			await (tool.execute as (...args: unknown[]) => Promise<unknown>)(
+				name,
+				params,
+				undefined,
+				undefined,
+				session.context.ctx,
+			);
+		};
+		const notices = () =>
+			session.mock.sentMessages.filter(({ message }) => message.customType === PLAN_CLEARED_MESSAGE.customType).length;
+		await session.plan("auto");
+		await run("exit_plan_mode", { plan: PLAN });
+		// The request with the hand-off, which ends the guarantee under `clear-on-start`.
+		await session.request([{ ...(session.mock.sentMessages.at(-1)?.message as object), role: "custom" }]);
+		await run("request_plan_review", { reason: "synthetic", summary: "synthetic" });
+		// The plan under review still applies.
+		assert.equal(notices(), 0);
+		// Also after a reload in the middle of the review.
+		await session.mock.handlers.get("session_start")?.[0]?.({ reason: "reload" }, session.context.ctx);
+		await session.plan("exit");
+		assert.equal(notices(), retention === "keep" ? 1 : 0);
+		// A later workflow has nothing to take back.
+		await session.plan("start");
+		await session.plan("exit");
+		assert.equal(notices(), retention === "keep" ? 1 : 0);
+	});
+
+test("a superseding prompt that isn't sent leaves the model told that the plan applies again", async () => {
+	const session = await start("keep");
+	await session.implement();
+	session.mock.pi.sendUserMessage = () => {
+		throw new Error("synthetic delivery failure");
+	};
+	await session.plan("design a replacement");
+	const told = session.mock.sentMessages
+		.map(({ message }) => message.customType)
+		.filter((customType) => customType.startsWith("plan-mode-plan-"));
+	assert.deepEqual(told, [PLAN_CLEARED_MESSAGE.customType, PLAN_RESTORED_MESSAGE.customType]);
+});

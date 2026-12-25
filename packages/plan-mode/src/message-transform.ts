@@ -144,6 +144,13 @@ export const PLAN_CLEARED_MESSAGE = {
 	display: false,
 } as const;
 
+/** Follows {@link PLAN_CLEARED_MESSAGE} when the prompt that would have superseded the plan wasn't sent. */
+export const PLAN_RESTORED_MESSAGE = {
+	customType: "plan-mode-plan-restored",
+	content: "The approved implementation plan applies again: the new planning workflow didn't start.",
+	display: false,
+} as const;
+
 /** How many preceding messages a record holds. */
 const ANCHORS = 4;
 

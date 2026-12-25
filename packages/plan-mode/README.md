@@ -342,7 +342,7 @@ With `@narumitw/pi-statusline`, this appears in the extension status area:
 
 You can also exit directly.
 Before implementation, direct exit discards the latest proposed plan; while a plan is saved, it clears that saved plan.
-During a guaranteed-plan implementation, it ends the guarantee. The hand-off and a copy of the plan already sent stay in the history until a compaction, so a hidden message appended after them tells the model that the plan no longer applies. Starting a new planning workflow does the same:
+During a guaranteed-plan implementation, it ends the guarantee. The hand-off and a copy of the plan already sent stay in the history until a compaction, so a hidden message appended after them tells the model that the plan no longer applies. Starting a new planning workflow does the same, as does `/plan exit` during an `/plan auto` review of a guaranteed plan; if the prompt that would start the workflow can't be sent, a second message says that the plan applies again:
 
 ```text
 /plan exit
@@ -363,7 +363,7 @@ If the host swallows a handler error, any of that work done before the error may
 `tool_call` enforcement does not depend on the hook, so tools outside the provisional allowlist stay blocked.
 After compaction, the leading system message and summaries precede the mode fallback, and a restored implementation plan goes to the end of the history.
 Nothing a request held is taken out or moved later, so clearing or superseding a plan, leaving Plan mode and entering it again cost no cache. What the hook adds by itself, the plan and the mode contract after a compaction and the decline contract, it remembers as `plan-mode-sent-context` session entries and puts back in the same place until the next compaction.
-A session saved by an older version gets back what its requests left out, e.g. the hand-off of a plan that `/plan exit` cleared, with no message saying so.
+A session saved by an older version gets back what its requests left out, e.g. the hand-off of a plan that `/plan exit` cleared, with no message saying so. It gets them once, and that one request sends its history uncached.
 Two exceptions: `plan-mode-context` and `proposed-plan` messages that older versions saved are left out of every request, and a superseded auto-mode hand-off or review message that is still the last message has its text replaced for that request, so a stale instruction doesn't run. Once another message follows it, its own text is sent again, which changes that one place a second time.
 If compaction removes the effective transition, the hook inserts one canonical fallback at a deterministic retained-history boundary.
 Repeated transforms leave that fallback in place instead of moving it to the newest turn.

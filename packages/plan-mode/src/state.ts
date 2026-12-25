@@ -96,6 +96,8 @@ interface PlanModeStateBase {
 	phase?: PlanPhase;
 	/** Re-plan trigger bullets extracted from the latest approved plan's `Re-plan if:` section. */
 	replanTriggers?: string[];
+	/** An `/plan auto` review of a plan that was still guaranteed, so leaving Plan mode there drops it. */
+	reviewsGuaranteedPlan?: boolean;
 }
 
 /** Plan is off: there is no workflow tool policy to enforce. */
@@ -190,6 +192,7 @@ export function restorePlanModeState(entries: unknown[], stateEntryType: string)
 		...(executionMode ? { executionMode } : {}),
 		...(phase ? { phase } : {}),
 		...(replanTriggers && replanTriggers.length > 0 ? { replanTriggers } : {}),
+		...(enabled && entry.data.reviewsGuaranteedPlan === true ? { reviewsGuaranteedPlan: true } : {}),
 	};
 	return enabled
 		? { ...base, enabled, workflowToolPolicy: normalizeWorkflowToolPolicy(entry.data.workflowToolPolicy) }

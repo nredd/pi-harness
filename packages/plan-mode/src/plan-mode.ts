@@ -65,6 +65,7 @@ import {
 	messageTextContent,
 	newSentContext,
 	PLAN_CLEARED_MESSAGE,
+	PLAN_RESTORED_MESSAGE,
 	parseProposedPlan,
 	replaySentContext,
 	SENT_CONTEXT_ENTRY_TYPE,
@@ -1368,6 +1369,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 				workflowToolPolicy: selectedWorkflowToolPolicy(false, candidate),
 				executionMode,
 				phase,
+				reviewsGuaranteedPlan: phase === "review" && previousState.activeImplementation !== undefined,
 			};
 			beginWorkflowToolPolicy(state.workflowToolPolicy);
 			narrowActiveToolsForPlan(state);
@@ -1403,6 +1405,8 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		if (sendPlanModeUserMessage(prompt, ctx)) return;
 		if (wasEnabled) return;
 		rollbackNewActivation(previousState, ctx, previousOwner);
+		// Entering said that the guaranteed plan no longer applies.
+		if (previousState.activeImplementation) pi.sendMessage({ ...PLAN_RESTORED_MESSAGE }, { triggerTurn: false });
 	}
 
 	function beginAutoExecution(plan: string, ctx: ExtensionContext) {
@@ -1493,7 +1497,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		if ((wasEnabled || modeContractsRelevant) && !publishModeContract("normal", ctx)) {
 			return false;
 		}
-		if (state.activeImplementation) publishPlanCleared();
+		if (state.activeImplementation || (wasEnabled && state.reviewsGuaranteedPlan)) publishPlanCleared();
 		advanceWorkflowGeneration();
 		readyPresentationIntent = undefined;
 		workflowAllowedToolNames = undefined;
