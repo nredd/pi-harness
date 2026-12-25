@@ -11,6 +11,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { bound, failed, orFailure, type RunResult, timeoutMs, toolResult } from "../core/index.ts";
+import { resolveHost, typedCallHost } from "./host.ts";
 import {
 	apiArgs,
 	assertApiPath,
@@ -54,9 +55,10 @@ const Output = orFailure(
 	Type.Object({ output: Type.String(), truncated: Type.Boolean(), fullOutputPath: Type.Optional(Type.String()) }),
 );
 
-/** Test seam: the gh binary. */
+/** Test seams: the gh and ssh binaries. */
 export interface GhToolOptions {
 	ghBin?: string;
+	sshBin?: string;
 }
 
 type Common = { cwd?: string; repo?: string; timeout_s?: number };
@@ -66,6 +68,21 @@ interface GhInvocation {
 	args: string[];
 	/** Non-zero exits that are results, not failures (`gh pr checks` exits 8 while checks are pending). */
 	accepts?: (r: RunResult) => boolean;
+	/** The host in `args`, for `gh api`. */
+	host?: string;
+}
+
+/** The reset hint for a 403/429, from the host the failed call went to. */
+async function limitNote(
+	state: "rate limited" | "forbidden",
+	spec: GhInvocation,
+	repo: string | undefined,
+	opts: GhRunOptions,
+): Promise<string | undefined> {
+	const target = spec.host === undefined ? await typedCallHost(opts, repo) : { host: spec.host };
+	// A 403 may be permissions or SAML, not the limit: add the reset only when a resource is exhausted.
+	if (state === "forbidden") return target && exhaustedRateLimitNote(opts, target.host);
+	return target ? rateLimitNote(opts, target.host) : "rate limit: reset unknown; do not retry";
 }
 
 export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): void {
@@ -81,17 +98,15 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 			signal,
 			timeoutMs: timeoutMs(params, DEFAULT_TIMEOUT_S),
 			ghBin: options.ghBin,
+			sshBin: options.sshBin,
 		};
 		const r = await runGh(args, opts);
 		const failure = ghFailure(r, spec.what, { accepts: spec.accepts, bin: options.ghBin, cwd: opts.cwd });
 		if (failure) {
-			// A 403 may be permissions or SAML, not the limit: add the reset only when a resource is exhausted.
 			const note =
-				failure.state === "rate limited"
-					? await rateLimitNote(opts)
-					: failure.state === "forbidden"
-						? await exhaustedRateLimitNote(opts)
-						: undefined;
+				failure.state === "rate limited" || failure.state === "forbidden"
+					? await limitNote(failure.state, spec, params.repo, opts)
+					: undefined;
 			return failed(note ? `${failure.message}\n${note}` : failure.message);
 		}
 		const text = redactTokens(r.stdout).trimEnd() || "(no output)";
@@ -334,20 +349,38 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 		name: "gh_api",
 		label: "gh api",
 		description:
-			"GET one GitHub REST endpoint, e.g. `repos/OWNER/REPO/pulls/1/comments?per_page=50` or `rate_limit`. GET only: any other method, absolute URLs, `..` and graphql are refused. One page, no pagination. Prefer the typed gh_* tools; they spare the shared REST limit.",
+			"GET one GitHub REST endpoint, e.g. `repos/OWNER/REPO/pulls/1/comments?per_page=50` or `rate_limit`, from the host of the git remote of `cwd` (refused outside a checkout). GET only: any other method, absolute URLs, `..` and graphql are refused. One page, no pagination. Prefer the typed gh_* tools; they spare the shared REST limit.",
 		promptSnippet: "GET a GitHub REST path (read-only `gh api`; refuses non-GET)",
 		annotations: READ_ONLY,
 		parameters: Type.Object({
 			path: Type.String({ description: "REST path with optional query string, no host." }),
 			method: Type.Optional(Type.String({ description: "Only GET is accepted; anything else is refused." })),
-			cwd: Cwd,
+			cwd: Type.Optional(
+				Type.String({
+					description:
+						"A git checkout with a remote on the GitHub host you mean: the request goes there. Default: the session cwd. Pass it when that is not such a checkout.",
+				}),
+			),
 			timeout_s: Timeout,
 		}),
 		outputSchema: Output,
 		async execute(_id, p, signal, _u, ctx) {
 			const refusal = assertGetMethod(p.method) ?? assertApiPath(p.path);
 			if (refusal) return failed(`gh api: ${refusal}`);
-			return exec({ what: "gh api", args: apiArgs(p.path) }, { cwd: p.cwd, timeout_s: p.timeout_s }, signal, ctx.cwd);
+			const at = { cwd: p.cwd ?? ctx.cwd, signal, timeoutMs: timeoutMs(p, DEFAULT_TIMEOUT_S), sshBin: options.sshBin };
+			const target = await resolveHost(at, p.path);
+			if ("problem" in target) {
+				return failed(
+					`gh api: no host to send this to: ${target.problem}. Pass \`cwd\`, a checkout with a remote on the host you mean`,
+				);
+			}
+			const args = apiArgs(p.path, target.host);
+			return exec(
+				{ what: "gh api", args, host: target.host },
+				{ cwd: at.cwd, timeout_s: p.timeout_s },
+				signal,
+				ctx.cwd,
+			);
 		},
 	});
 }

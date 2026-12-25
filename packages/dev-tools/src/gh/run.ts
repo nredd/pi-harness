@@ -3,12 +3,13 @@
  *
  * There is no mutation path by construction: tools never pass a caller-built subcommand. Each tool
  * builds argv from a fixed read subcommand, and `gh()` re-checks the final argv against an
- * allowlist (read subcommands, an allowlisted flag set, or a validated GET `api` path) before it
- * spawns. Anything else is refused without running `gh`.
+ * allowlist (read subcommands, an allowlisted flag set, or a validated GET `api` path and host) before it
+ * spawns. Anything else is refused without running `gh`. It also keeps environment tokens from other hosts.
  */
 
 import { existsSync } from "node:fs";
 import { abnormalExit, type RunResult, run } from "../core/index.ts";
+import { assertHost } from "./host.ts";
 
 /** Fixed `<group> <subcommand>` pairs a tool may run. Everything else is refused. */
 const READ_COMMANDS: ReadonlySet<string> = new Set([
@@ -50,6 +51,8 @@ export const GH_ENV: Readonly<Record<string, string | undefined>> = {
 	GH_DEBUG: undefined,
 	DEBUG: undefined,
 };
+
+const TOKEN_ENV = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] as const;
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 /** REST path characters. No scheme, host (`:`), whitespace, braces, `#` or `\`. */
@@ -93,20 +96,26 @@ export function assertGetMethod(method: string | undefined): string | undefined 
 	return `method ${JSON.stringify(method.slice(0, 16))} refused: gh_api is GET-only`;
 }
 
-/** Argv for a validated GET `gh api` call. */
-export function apiArgs(path: string): string[] {
-	return ["api", "--method", "GET", "--", path];
+/** Argv for a validated GET `gh api` call. Without a `host`, `gh`'s default one: for `rate_limit` only. */
+export function apiArgs(path: string, host?: string): string[] {
+	const target = host === undefined ? [] : ["--hostname", host];
+	return ["api", ...target, "--method", "GET", "--", path];
+}
+
+/** `api --hostname <host> --method GET -- <path>`, or the same without the host for `rate_limit`. */
+function assertApiArgv(args: readonly string[]): string | undefined {
+	const hosted = args[0] === "--hostname";
+	const [flag, method, sep, path, ...rest] = hosted ? args.slice(2) : args;
+	if (flag !== "--method" || method !== "GET" || sep !== "--" || path === undefined || rest.length > 0) {
+		return "gh api is only run as `api --hostname <host> --method GET -- <path>`";
+	}
+	if (hosted) return assertHost(args[1] as string) ?? assertApiPath(path);
+	return path === "rate_limit" ? undefined : "gh api needs `--hostname`; only `rate_limit` goes to the default host";
 }
 
 /** Check a final argv against the read-only allowlist. Returns the reason it is refused, if any. */
 export function assertReadOnlyArgv(args: readonly string[]): string | undefined {
-	if (args[0] === "api") {
-		const [, flag, method, sep, path, ...rest] = args;
-		if (flag !== "--method" || method !== "GET" || sep !== "--" || path === undefined || rest.length > 0) {
-			return "gh api is only run as `api --method GET -- <path>`";
-		}
-		return assertApiPath(path);
-	}
+	if (args[0] === "api") return assertApiArgv(args.slice(1));
 	const command = `${args[0] ?? ""} ${args[1] ?? ""}`;
 	if (!READ_COMMANDS.has(command)) return `gh ${command.trim()} is not a read-only command on the allowlist`;
 	for (const arg of args.slice(2)) {
@@ -123,11 +132,24 @@ export interface GhRunOptions {
 	signal?: AbortSignal;
 	/** Test seam: the gh binary. */
 	ghBin?: string;
+	/** Test seam: the ssh binary that resolves remote host aliases. */
+	sshBin?: string;
 	/** In-memory cap per stream. Default 2 MiB. */
 	maxBytes?: number;
 }
 
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
+
+/**
+ * `gh api --hostname` sends `GH_ENTERPRISE_TOKEN` to any host and `GH_TOKEN` to any `*.ghe.com`, and a
+ * checkout picks the host. So environment tokens reach only `github.com` and the host `GH_HOST` names;
+ * `gh`'s own stored logins stay with their hosts.
+ */
+function ghEnv(args: readonly string[]): Readonly<Record<string, string | undefined>> {
+	const host = args[1] === "--hostname" ? args[2] : undefined;
+	if (host === undefined || host === "github.com" || host === process.env.GH_HOST?.toLowerCase()) return GH_ENV;
+	return { ...GH_ENV, ...Object.fromEntries(TOKEN_ENV.map((key) => [key, undefined])) };
+}
 
 /** Run `gh` with an allowlisted argv, or refuse without spawning. */
 export async function gh(args: readonly string[], opts: GhRunOptions): Promise<RunResult> {
@@ -137,7 +159,7 @@ export async function gh(args: readonly string[], opts: GhRunOptions): Promise<R
 		cmd: opts.ghBin ?? "gh",
 		args,
 		cwd: opts.cwd,
-		env: GH_ENV,
+		env: ghEnv(args),
 		timeoutMs: opts.timeoutMs,
 		signal: opts.signal,
 		maxBytes: opts.maxBytes ?? DEFAULT_MAX_BYTES,
@@ -152,7 +174,7 @@ const TOKEN_SHAPES: readonly (readonly [RegExp, string])[] = [
 /** Blank GitHub token shapes and the literal env tokens before text reaches the transcript or a spill file. */
 export function redactTokens(text: string, env: NodeJS.ProcessEnv = process.env): string {
 	let out = text;
-	for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]) {
+	for (const key of TOKEN_ENV) {
 		const secret = env[key];
 		if (secret && secret.length >= 8) out = out.split(secret).join("<redacted>");
 	}
@@ -303,20 +325,20 @@ export function formatRateLimit(body: string, now: number = Date.now()): string 
 	return `rate limit: ${parts.join("; ")}; wait for the reset, do not retry`;
 }
 
-function readRateLimit(opts: GhRunOptions): Promise<RunResult> {
-	return gh(apiArgs("rate_limit"), { ...opts, timeoutMs: 15_000, maxBytes: 64 * 1024 });
+function readRateLimit(opts: GhRunOptions, host: string | undefined): Promise<RunResult> {
+	return gh(apiArgs("rate_limit", host), { ...opts, timeoutMs: 15_000, maxBytes: 64 * 1024 });
 }
 
-/** Ask `gh api rate_limit` (not counted against the limit) once for the reset; never retries the call. */
-export async function rateLimitNote(opts: GhRunOptions): Promise<string> {
-	const r = await readRateLimit(opts);
+/** Ask `host`'s `rate_limit` (not counted against the limit) once for the reset; never retries the call. */
+export async function rateLimitNote(opts: GhRunOptions, host?: string): Promise<string> {
+	const r = await readRateLimit(opts, host);
 	if (r.exitCode !== 0) return "rate limit: reset unknown (gh api rate_limit failed); do not retry";
 	return formatRateLimit(r.stdout) ?? "rate limit: reset unknown; do not retry";
 }
 
 /** Like `rateLimitNote`, for a 403 that may be a permission error: a note only when a resource is at 0. */
-export async function exhaustedRateLimitNote(opts: GhRunOptions): Promise<string | undefined> {
-	const r = await readRateLimit(opts);
+export async function exhaustedRateLimitNote(opts: GhRunOptions, host?: string): Promise<string | undefined> {
+	const r = await readRateLimit(opts, host);
 	if (r.exitCode !== 0 || !rateLines(r.stdout)?.some((line) => line.remaining === 0)) return undefined;
 	return formatRateLimit(r.stdout);
 }

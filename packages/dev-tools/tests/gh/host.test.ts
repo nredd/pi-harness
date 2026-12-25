@@ -1,0 +1,387 @@
+/** The host of a `gh api` call: real git repositories and remotes, fake `gh` and `ssh`. Every host is synthetic. */
+
+import { mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { git } from "@nredd/pi-test-lib/git";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { registerGhTools } from "../../src/gh/index.ts";
+import { apiArgs, assertReadOnlyArgv } from "../../src/gh/run.ts";
+import { createToolHost } from "../fixtures/tool-host.ts";
+
+const FIXTURES = join(import.meta.dirname, "..", "fixtures", "gh");
+const TOKENS = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
+const ENV = [...TOKENS, "GH_HOST", "GH_REPO", "FAKE_GH_MODE", "FAKE_GH_LOG", "FAKE_SSH_LOG", "FAKE_GH_RL"];
+const ALL_SET = TOKENS.map((key) => `${key}=set`).join(" ");
+const ALL_UNSET = TOKENS.map((key) => `${key}=unset`).join(" ");
+
+const saved = Object.fromEntries(ENV.map((key) => [key, process.env[key]]));
+const mock = createToolHost();
+let root: string;
+let ghLog: string;
+let sshLog: string;
+let dispose: (() => void) | undefined;
+let serial = 0;
+
+beforeAll(() => {
+	root = makeTestTempDir("pi-dev-tools-gh-host-", (cleanup) => {
+		dispose = cleanup;
+	});
+	ghLog = join(root, "gh.log");
+	sshLog = join(root, "ssh.log");
+	registerGhTools(mock.pi, { ghBin: join(FIXTURES, "fake-gh.mjs"), sshBin: join(FIXTURES, "fake-ssh.mjs") });
+});
+beforeEach(() => {
+	for (const key of ENV) delete process.env[key];
+	process.env.FAKE_GH_LOG = ghLog;
+	process.env.FAKE_SSH_LOG = sshLog;
+});
+afterEach(() => {
+	for (const file of [ghLog, `${ghLog}.env`, sshLog]) rmSync(file, { force: true });
+});
+afterAll(() => {
+	for (const [key, value] of Object.entries(saved)) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+	dispose?.();
+});
+
+/** A real repository with these remotes, `name -> url`. */
+function checkout(remotes: Record<string, string>): string {
+	const dir = join(root, `repo-${++serial}`);
+	mkdirSync(dir);
+	git(dir, "init", "-q");
+	for (const [name, url] of Object.entries(remotes)) git(dir, "config", `remote.${name}.url`, url);
+	return dir;
+}
+
+const lines = (file: string): string[] => {
+	try {
+		return readFileSync(file, "utf8").trim().split("\n");
+	} catch {
+		return [];
+	}
+};
+
+const api = async (cwd: string, path = "repos/o/r") => {
+	const result = await mock.call("gh_api", { path, cwd }, root);
+	return { result, text: mock.text(result) };
+};
+
+const sentTo = (host: string, path = "repos/o/r") => `api --hostname ${host} --method GET -- ${path}`;
+
+async function expectHost(cwd: string, host: string, path = "repos/o/r") {
+	const { result, text } = await api(cwd, path);
+	expect(result.isError, text).toBe(false);
+	expect(lines(ghLog)).toEqual([sentTo(host, path)]);
+}
+
+async function expectRefusal(cwd: string, why: RegExp, path = "repos/o/r") {
+	const { result, text } = await api(cwd, path);
+	expect(result.isError).toBe(true);
+	expect(text).toMatch(why);
+	expect(text).toMatch(/Pass `cwd`, a checkout with a remote on the host you mean$/);
+	expect(lines(ghLog)).toEqual([]);
+}
+
+describe("remote forms", () => {
+	it.each([
+		"https://ghe.example/o/r.git",
+		"http://ghe.example/o/r",
+		"https://ghe.example:8443/o/r.git",
+		"HTTPS://GHE.Example/o/r",
+		"https://www.ghe.example/o/r",
+		"ssh://git@ghe.example/o/r.git",
+		"ssh://ghe.example:2222/o/r.git",
+		"git://ghe.example/o/r.git",
+		"git@ghe.example:o/r.git",
+		"ghe.example:o/r.git",
+		"git@ghe.example:/srv/o/r.git",
+	])("reads the host of %s", async (url) => {
+		await expectHost(checkout({ origin: url }), "ghe.example");
+	});
+
+	it.each([
+		"file://ghe.example/o/r.git",
+		"/srv/git/o/r.git",
+		"./o/r",
+		"../sibling",
+		"./with:colon",
+		"C:\\repos\\r",
+		"C:/repos/r",
+		"ftp://ghe.example/o/r",
+		"hg::https://ghe.example/o/r",
+		"ssh://git@[::1]/o/r",
+		"https://",
+		"secret:x@ghe.example:o/r",
+		"git@-oProxyCommand=x:o/r",
+	])("finds no host in %s", async (url) => {
+		await expectRefusal(checkout({ origin: url }), /the checkout has no remote with a host/);
+	});
+
+	it("applies insteadOf", async () => {
+		const dir = checkout({ origin: "short:o/r" });
+		git(dir, "config", "url.https://ghe.example/.insteadOf", "short:");
+		await expectHost(dir, "ghe.example");
+	});
+
+	it("reads the filtered fetch line of a partial clone", async () => {
+		const dir = checkout({ origin: "https://ghe.example/o/r" });
+		git(dir, "config", "remote.origin.promisor", "true");
+		git(dir, "config", "remote.origin.partialclonefilter", "blob:none");
+		git(dir, "config", "remote.origin.pushurl", "https://ghe2.invalid/o/r");
+		await expectHost(dir, "ghe.example");
+	});
+});
+
+describe("ssh aliases", () => {
+	it.each([
+		["git@github-work:o/r.git", "github.com", "-G github-work"],
+		["ssh://git@github-443/o/r.git", "github.com", "-G github-443"],
+		["git@ghe-work:o/r.git", "ghe.example", "-G ghe-work"],
+		["git@ssh.github.com:o/r.git", "github.com", "-G ssh.github.com"],
+		["git@broken:o/r.git", "broken", "-G broken"],
+	])("translates %s", async (url, host, call) => {
+		await expectHost(checkout({ origin: url }), host);
+		expect(lines(sshLog)).toEqual([call]);
+	});
+
+	it("never asks ssh about an https remote or an unsafe name", async () => {
+		await expectHost(checkout({ origin: "https://github-work/o/r" }), "github-work");
+		rmSync(ghLog);
+		await expectRefusal(checkout({ origin: "git@a$(id):o/r" }), /no remote with a host/);
+		await expectRefusal(checkout({ origin: "git@-oProxyCommand=x:o/r" }), /no remote with a host/);
+		expect(lines(sshLog)).toEqual([]);
+	});
+
+	it("runs the ssh on PATH by default", async () => {
+		const bin = join(root, "bin");
+		mkdirSync(bin);
+		symlinkSync(join(FIXTURES, "fake-ssh.mjs"), join(bin, "ssh"));
+		const host = createToolHost();
+		registerGhTools(host.pi, { ghBin: join(FIXTURES, "fake-gh.mjs") });
+		const path = process.env.PATH;
+		process.env.PATH = `${bin}:${path}`;
+		try {
+			await host.call("gh_api", { path: "repos/o/r" }, checkout({ origin: "git@ghe-work:o/r" }));
+		} finally {
+			process.env.PATH = path;
+		}
+		expect(lines(ghLog)).toEqual([sentTo("ghe.example")]);
+	});
+
+	it("uses the name as it is without ssh", async () => {
+		const host = createToolHost();
+		registerGhTools(host.pi, { ghBin: join(FIXTURES, "fake-gh.mjs"), sshBin: join(root, "no-such-ssh") });
+		const dir = checkout({ origin: "git@ghe.example:o/r.git" });
+		const result = await host.call("gh_api", { path: "repos/o/r" }, dir);
+		expect(result.isError).toBe(false);
+		expect(lines(ghLog)).toEqual([sentTo("ghe.example")]);
+	});
+});
+
+describe("several remotes", () => {
+	it("takes the one host they share", async () => {
+		const dir = checkout({ origin: "https://ghe.example/me/r", upstream: "git@ghe.example:o/r" });
+		await expectHost(dir, "ghe.example", "user");
+	});
+
+	const twoHosts = { origin: "https://ghe.example/o/r.git", other: "git@ghe2.invalid:Team/Tool.git" };
+
+	it.each([
+		["repos/o/r", "ghe.example"],
+		["/repos/team/TOOL/pulls?per_page=1", "ghe2.invalid"],
+		["repos/team/tool?x=1", "ghe2.invalid"],
+	])("picks by the repository %s names", async (path, host) => {
+		await expectHost(checkout(twoHosts), host, path);
+	});
+
+	it.each(["repos/o/other", "user", "rate_limit", "orgs/o/r"])("refuses %s on two hosts", async (path) => {
+		await expectRefusal(checkout(twoHosts), /several hosts and the path does not single one out/, path);
+	});
+
+	it("refuses a repository that is on both hosts", async () => {
+		const dir = checkout({ origin: "https://ghe.example/o/r", mirror: "https://ghe2.invalid/o/r" });
+		await expectRefusal(dir, /several hosts/);
+	});
+
+	it("goes by the fetch URL, and by the push URL when the fetch URL has no host", async () => {
+		const fetchWins = checkout({ origin: "https://ghe.example/o/r" });
+		git(fetchWins, "config", "remote.origin.pushurl", "https://ghe2.invalid/o/r");
+		await expectHost(fetchWins, "ghe.example", "user");
+		rmSync(ghLog);
+		const pushOnly = checkout({ origin: "/srv/git/r" });
+		git(pushOnly, "config", "remote.origin.pushurl", "https://ghe2.invalid/o/r");
+		await expectHost(pushOnly, "ghe2.invalid", "user");
+	});
+});
+
+describe("checkouts", () => {
+	it("refuses a directory that is not one, and one without a remote", async () => {
+		const plain = join(root, "plain");
+		mkdirSync(plain);
+		await expectRefusal(plain, /^gh api: no host to send this to: `cwd` is not in a git checkout\./);
+		await expectRefusal(checkout({}), /the checkout has no remote with a host/);
+		await expectRefusal(join(root, "no-such-dir"), /`git remote -v` failed in `cwd`/);
+	});
+
+	it("resolves from a subdirectory and a linked worktree", async () => {
+		const dir = checkout({ origin: "https://ghe.example/o/r" });
+		const sub = join(dir, "a", "b");
+		mkdirSync(sub, { recursive: true });
+		await expectHost(sub, "ghe.example");
+		rmSync(ghLog);
+		git(dir, "commit", "-q", "--allow-empty", "-m", "Initial");
+		const linked = join(root, "linked");
+		git(dir, "worktree", "add", "-q", linked, "-b", "side");
+		await expectHost(linked, "ghe.example");
+	});
+
+	it("uses the session directory when cwd is omitted", async () => {
+		const result = await mock.call("gh_api", { path: "user" }, checkout({ origin: "https://ghe.example/o/r" }));
+		expect(result.isError).toBe(false);
+		expect(lines(ghLog)).toEqual([sentTo("ghe.example", "user")]);
+	});
+
+	it("keeps a remote's credentials out of everything", async () => {
+		const secret = "synthetic-credential-0123456789";
+		for (const url of [
+			`https://user:${secret}@ghe.example/o/r`,
+			`${secret}:x@ghe.example:o/r`,
+			`https://${secret}@[bad/o/r`,
+		]) {
+			const dir = checkout({ origin: url, other: "https://ghe2.invalid/o/x" });
+			for (const path of ["repos/o/r", "user"]) {
+				for (const mode of ["ok", "notfound"]) {
+					process.env.FAKE_GH_MODE = mode;
+					const { result } = await api(dir, path);
+					expect(JSON.stringify(result)).not.toContain(secret);
+				}
+			}
+		}
+		expect([...lines(ghLog), ...lines(sshLog)].join("\n")).not.toContain(secret);
+	});
+
+	it("tells the model about cwd up front", () => {
+		const tool = mock.tools.get("gh_api");
+		const schema = tool?.parameters as unknown as { properties: { cwd: { description: string } } };
+		expect(schema.properties.cwd.description).toMatch(/git checkout with a remote on the GitHub host you mean/);
+		expect(tool?.description).toMatch(/refused outside a checkout/);
+	});
+});
+
+describe("environment tokens", () => {
+	beforeEach(() => {
+		for (const key of TOKENS) process.env[key] = "synthetic-env-token";
+	});
+
+	it.each([
+		["ghe.example", undefined, ALL_UNSET],
+		["tenant.ghe.com", undefined, ALL_UNSET],
+		["github.localhost", undefined, ALL_UNSET],
+		["sub.github.com", undefined, ALL_UNSET],
+		["github.com.invalid", undefined, ALL_UNSET],
+		["ghe.example", "other.invalid", ALL_UNSET],
+		["github.com", undefined, ALL_SET],
+		["github.com", "ghe.example", ALL_SET],
+		["ghe.example", "GHE.example", ALL_SET],
+		["tenant.ghe.com", "tenant.ghe.com", ALL_SET],
+	])("sends them to %s with GH_HOST=%s as %s", async (host, ghHost, state) => {
+		if (ghHost) process.env.GH_HOST = ghHost;
+		await expectHost(checkout({ origin: `https://${host}/o/r` }), host);
+		expect(lines(`${ghLog}.env`)).toEqual([state]);
+	});
+
+	it("withholds them from the rate-limit question too", async () => {
+		process.env.FAKE_GH_MODE = "rate";
+		const { text } = await api(checkout({ origin: "https://ghe.example/o/r" }));
+		expect(text).toMatch(/rate limit: core 0\/5000/);
+		expect(lines(ghLog)).toEqual([sentTo("ghe.example"), sentTo("ghe.example", "rate_limit")]);
+		expect(lines(`${ghLog}.env`)).toEqual([ALL_UNSET, ALL_UNSET]);
+	});
+});
+
+describe("where the reset is asked", () => {
+	const limited = async (cwd: string, params: object = {}, mode = "rate") => {
+		process.env.FAKE_GH_MODE = mode;
+		const result = await mock.call("gh_issue_view", { number: 1, cwd, ...params }, root);
+		expect(result.isError).toBe(true);
+		return mock.text(result);
+	};
+	const asked = () => lines(ghLog).filter((line) => line.startsWith("api"));
+	const onDefault = "api --method GET -- rate_limit";
+
+	it("asks the host the path picked after gh_api", async () => {
+		process.env.FAKE_GH_MODE = "rate";
+		await api(checkout({ a: "https://ghe.example/o/x", b: "https://ghe2.invalid/o/r" }));
+		expect(asked()).toEqual([sentTo("ghe2.invalid"), sentTo("ghe2.invalid", "rate_limit")]);
+	});
+
+	it("asks the host of cwd after a typed tool without repo", async () => {
+		expect(await limited(checkout({ origin: "https://ghe.example/o/r" }))).toMatch(/core 0\/5000/);
+		expect(asked()).toEqual([sentTo("ghe.example", "rate_limit")]);
+	});
+
+	it.each([
+		["repo", { repo: "o/r" }, {}, onDefault],
+		["GH_HOST", {}, { GH_HOST: "ghe2.invalid" }, onDefault],
+		["GH_REPO without a host", {}, { GH_REPO: "o/r" }, onDefault],
+		["GH_REPO with a host", {}, { GH_REPO: "GHE2.invalid/o/r" }, sentTo("ghe2.invalid", "rate_limit")],
+	])("follows gh with %s", async (_name, params, env, call) => {
+		Object.assign(process.env, env);
+		expect(await limited(checkout({ origin: "https://ghe.example/o/r" }), params)).toMatch(/core 0\/5000/);
+		expect(asked()).toEqual([call]);
+	});
+
+	it.each([
+		["no checkout", () => root, {}],
+		["two hosts", () => checkout({ a: "https://ghe.example/o/r", b: "https://ghe2.invalid/o/r" }), {}],
+		["an unreadable GH_REPO", () => checkout({ a: "https://ghe.example/o/r" }), { GH_REPO: "a b/o/r" }],
+	])("keeps the failure and asks no one with %s", async (_name, dir, env) => {
+		Object.assign(process.env, env);
+		const cwd = dir();
+		expect(await limited(cwd)).toMatch(
+			/^gh issue view: rate limited\nstderr: .*\nrate limit: reset unknown; do not retry$/,
+		);
+		expect(await limited(cwd, {}, "forbidden")).toMatch(/^gh issue view: forbidden\nstderr: "[^\n]*"$/);
+		expect(asked()).toEqual([]);
+	});
+});
+
+describe("the argv gate", () => {
+	it("accepts a validated host, and the default host only for rate_limit", () => {
+		expect(assertReadOnlyArgv(apiArgs("repos/o/r", "ghe.example"))).toBeUndefined();
+		expect(assertReadOnlyArgv(apiArgs("rate_limit"))).toBeUndefined();
+		expect(assertReadOnlyArgv(apiArgs("repos/o/r"))).toMatch(/needs `--hostname`/);
+	});
+
+	it.each([
+		"",
+		"-X",
+		"--",
+		"GHE.example",
+		"ghe.example:443",
+		"ghe.example/x",
+		"user@ghe.example",
+		"ghe.example ",
+		"ghe.example.",
+		".ghe.example",
+		"ghe example",
+		"a\nb",
+		`${"a".repeat(250)}.example`,
+	])("refuses the host %j", (host) => {
+		expect(assertReadOnlyArgv(["api", "--hostname", host, "--method", "GET", "--", "user"])).toMatch(/plain/);
+	});
+
+	it.each([
+		["api", "--hostname"],
+		["api", "--hostname", "ghe.example", "--method", "POST", "--", "user"],
+		["api", "--hostname", "ghe.example", "--method", "GET", "--", "user", "-f", "a=b"],
+		["api", "--hostname=ghe.example", "--method", "GET", "--", "user"],
+		["api", "--method", "GET", "--hostname", "ghe.example", "--", "user"],
+		["api", "--hostname", "ghe.example", "--method", "GET", "--", "graphql"],
+	])("refuses %j", (...argv) => {
+		expect(assertReadOnlyArgv(argv)).toBeTruthy();
+	});
+});

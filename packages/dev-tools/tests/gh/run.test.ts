@@ -78,7 +78,7 @@ describe("assertReadOnlyArgv", () => {
 	it("accepts the fixed read argv", () => {
 		expect(assertReadOnlyArgv(["pr", "view", "1", "--json=number", "--repo=o/r"])).toBeUndefined();
 		expect(assertReadOnlyArgv(["issue", "list", "--limit=5", "--label=x"])).toBeUndefined();
-		expect(assertReadOnlyArgv(apiArgs("repos/o/r/pulls/1/comments?per_page=5"))).toBeUndefined();
+		expect(assertReadOnlyArgv(apiArgs("repos/o/r/pulls/1/comments?per_page=5", "ghe.example"))).toBeUndefined();
 	});
 
 	it("refuses before spawning", async () => {

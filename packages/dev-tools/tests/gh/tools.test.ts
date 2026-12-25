@@ -1,5 +1,6 @@
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { git } from "@nredd/pi-test-lib/git";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { registerGhTools } from "../../src/gh/index.ts";
@@ -26,6 +27,8 @@ beforeAll(() => {
 		dispose = cleanup;
 	});
 	log = join(work, "argv.log");
+	git(work, "init", "-q");
+	git(work, "remote", "add", "origin", "https://github.com/o/r.git");
 	registerGhTools(mock.pi, { ghBin: FAKE });
 });
 afterAll(() => dispose?.());
@@ -85,7 +88,7 @@ describe("argv", () => {
 		expect(lines[4]).toBe("pr diff 6 --color=never --name-only");
 		expect(lines[5]).toMatch(/^pr checks 6 --json=name,state,bucket,workflow,link,startedAt,completedAt$/);
 		expect(lines[6]).toBe("run view 9 --job=3 --log-failed");
-		expect(lines[7]).toBe("api --method GET -- repos/o/r/pulls/1/comments?per_page=5");
+		expect(lines[7]).toBe("api --hostname github.com --method GET -- repos/o/r/pulls/1/comments?per_page=5");
 	});
 
 	it("never prompts or debug-logs, even when the caller env asks", async () => {
@@ -118,7 +121,7 @@ describe("mutation refusal", () => {
 		use("ok");
 		const r = await mock.call("gh_api", { path: "rate_limit", repo: "o/r" }, work);
 		expect(r.isError).toBe(false);
-		expect(argv()).toEqual(["api --method GET -- rate_limit"]);
+		expect(argv()).toEqual(["api --hostname github.com --method GET -- rate_limit"]);
 	});
 	it.each(["POST", "PATCH", "DELETE", "PUT", "post"])("gh_api refuses method %s without running gh", async (method) => {
 		use("ok");

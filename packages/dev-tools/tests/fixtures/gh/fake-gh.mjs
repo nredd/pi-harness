@@ -3,7 +3,13 @@ import { appendFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
 const { FAKE_GH_MODE: mode = "ok", FAKE_GH_LOG: log, FAKE_GH_RL: rate, GH_DEBUG: debug, GH_TOKEN: token } = process.env;
-if (log) appendFileSync(log, `${args.join(" ")}\n`);
+if (log) {
+	appendFileSync(log, `${args.join(" ")}\n`);
+	// Set or unset only, never the value.
+	const tokens = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
+	const state = tokens.map((key) => `${key}=${process.env[key] === undefined ? "unset" : "set"}`);
+	appendFileSync(`${log}.env`, `${state.join(" ")}\n`);
+}
 
 const auth = "To get started with GitHub CLI, please run: gh auth login";
 const missing = "gh: Not Found (HTTP 404)";
@@ -20,7 +26,7 @@ const errors = {
 	"checks-auth": auth,
 };
 
-if (args[0] === "api" && args[4] === "rate_limit") {
+if (args[0] === "api" && args.at(-1) === "rate_limit") {
 	const now = Math.floor(Date.now() / 1000);
 	const core = { limit: 5000, remaining: rate === "plenty" ? 4000 : 0, reset: now + 600 };
 	const graphql = { limit: 5000, remaining: 4000, reset: now + 3000 };

@@ -30,6 +30,7 @@ async function devToolsProbe(onTestFinished: Parameters<typeof openProbe>[0], in
 	if (inGitRepo) {
 		const git = (...args: string[]) => execFileSync("git", args, { cwd: work, stdio: "ignore" });
 		git("init", "-q", "-b", "main");
+		git("remote", "add", "origin", "https://ghe.example/synthetic/synthetic.git");
 		git("config", "user.email", "synthetic@example.invalid");
 		git("config", "user.name", "Synthetic");
 		git("config", "commit.gpgsign", "false");

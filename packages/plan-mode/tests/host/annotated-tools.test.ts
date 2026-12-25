@@ -79,6 +79,7 @@ describe("Plan consumes stack annotations", () => {
 		mkdirSync(cwd, { recursive: true });
 		writeFileSync(join(cwd, "README.md"), "MUST NOT CHANGE\n");
 		git(cwd, "init", "-q");
+		git(cwd, "remote", "add", "origin", "https://ghe.example/o/r.git");
 		git(cwd, "add", "README.md");
 		git(cwd, "commit", "-q", "-m", "Initial");
 		const cfg = join(home.root, "agent");
