@@ -144,7 +144,7 @@ export function addAlwaysActive(names: unknown[], configPath: string = userConfi
 
 /*
  * Pins made without a prompt (`promotionLifetime: "persist"`) live in a record next to the config, not
- * in `alwaysActive`, so only they can lapse. It holds the day each tool was last called or promoted.
+ * in `alwaysActive`, so only they can lapse. It holds the day each tool was last called, or recorded.
  */
 
 /** Days without a use after which new sessions no longer hold a recorded pin. */

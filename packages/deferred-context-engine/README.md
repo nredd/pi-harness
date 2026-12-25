@@ -79,7 +79,7 @@ DCE makes all visible skills active. Hidden skills are never marked active.
 ## Recorded pins
 
 `promotionLifetime: "persist"` records promotions in `deferred-tools.pins.json` next to the config, not
-in `alwaysActive`: per tool, the day (UTC) it was last called or promoted.
+in `alwaysActive`: per tool, the day (UTC) it was last called, or recorded.
 
 - A session holds the recorded pins used in the last 30 days. They are read at `session_start` (new,
   resumed, forked or reloaded) and stay as read until the next one, so a running session's tool list
@@ -87,9 +87,9 @@ in `alwaysActive`: per tool, the day (UTC) it was last called or promoted.
 - A call sets the day to today, also one in a subagent child that loads this package.
 - A held pin also guards its tool from `demote_tools`.
 - An older entry stays in the file and is not held. `search_tools` or `promote_tools` brings the tool
-  back, and settling the run renews the entry.
-- `promotionLifetime` only decides what gets recorded. Recorded pins are held and renewed under `run`
-  and `session` too.
+  back, and settling the run renews the entry under `persist`.
+- `promotionLifetime` only decides what gets recorded. Recorded pins are held under `run` and
+  `session` too, and calls renew them.
 - `alwaysActive` never lapses and follows the config. Entries that earlier versions of `persist` wrote
   there stay until you drop them.
 
@@ -181,7 +181,8 @@ current policy intact rather than clearing its blocks.
 Pin/unblock saves hold an exclusive `<canonical-config>.lock` across reading and
 atomic replacement. Concurrent DCE saves fail promptly with `busy` rather than
 acknowledging changes another session can overwrite; retry after the writer finishes.
-Locks contain PID/time metadata and are never stolen automatically. After a crash,
+Locks contain PID/time metadata and are never stolen automatically. One that is older than a minute
+fails with `stale`, and a session that can't renew its pins because of it says so once. After a crash,
 confirm no writer is using a leftover lock before removing it manually. Config targets
 ending in `.lock` (case-insensitive), including symlink aliases, are reserved and cannot
 be edited. Locks coordinate this version's DCE saves, not external editors or older

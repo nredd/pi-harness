@@ -370,17 +370,29 @@ describe("/deferred pins and unpin", () => {
 		expect(config(h)).toEqual({ ...PERSIST, alwaysActive: [] });
 	});
 
-	it("does not let the run's settlement undo an unpin", async () => {
+	it.each([
+		["held", "weather"],
+		["lapsed", "alpha"],
+	])("does not let the run's settlement undo an unpin of a %s pin", async (_label, name) => {
 		const h = await session({ pins: RECORD });
-		await promote(h);
-		await h.command("unpin weather");
+		await promote(h, name);
+		await h.command(`unpin ${name}`);
 		await settle(h);
-		expect(days(h).weather).toBeUndefined();
+		expect(days(h)[name]).toBeUndefined();
 		await restart(h);
-		expect(h.active).not.toContain("weather");
-		await promote(h);
+		expect(h.active).not.toContain(name);
+		await promote(h, name);
 		await settle(h);
-		expect(days(h).weather).toBe(TODAY);
+		expect(days(h)[name]).toBe(TODAY);
+	});
+
+	it("follows the config for a promoted tool that was unpinned from alwaysActive", async () => {
+		const h = await session({ settings: { ...PERSIST, alwaysActive: ["alpha"] } });
+		await promote(h, "alpha");
+		await h.command("unpin alpha");
+		await h.command("reload");
+		await request(h);
+		expect(h.active).not.toContain("alpha");
 	});
 
 	it("does not record a promotion again after its pin was dropped", async () => {
