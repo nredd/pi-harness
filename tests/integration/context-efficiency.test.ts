@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { modeContractContent } from "../../packages/plan-mode/src/mode-contract.ts";
 import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 import { type Rule, surface, transcript, violations } from "./context-rules.ts";
 import { decide, mark, NUDGE, type Run, renderPreset, SUMMARIES, simulate, TICKS, textOf } from "./orchestrator-sim.ts";
@@ -110,23 +111,56 @@ test.concurrent("a fleet with long cache retention wastes nothing", async () => 
 	expect([...new Set(breakpoints)]).toEqual(['"cache_control":{"type":"ephemeral","ttl":"1h"}']);
 });
 
-// Without native tool changes a changed tool list goes to the head of the request, and the history is sent again.
-test.concurrent("a goal resends nothing on a model without native tool changes", async () => {
-	// Whatever the route picked for the plain fleet, selected directly and told that it can't change tools.
+/**
+ * The plain fleet with a `/goal`, on a model that's told it can't change tools mid-chat, where a changed tool list
+ * goes to the head of the request. The model is whatever the route picked for the plain fleet, selected directly.
+ */
+function goalFleet(seed?: (agentDir: string) => void): Promise<Run> {
 	const model = clean.requests.find(({ actor }) => actor === "root")?.body.model as string;
-	const seed = (agentDir: string) => {
-		const path = join(agentDir, "models.json");
-		const config = JSON.parse(readFileSync(path, "utf8"));
-		config.providers.anthropic.modelOverrides = { [model]: { compat: { supportsMidConvoToolChanges: false } } };
-		writeFileSync(path, JSON.stringify(config));
-	};
-	const run = await simulate(preset, { direct: model, goal: true, seed });
+	return simulate(preset, {
+		direct: model,
+		goal: true,
+		seed: (agentDir) => {
+			const path = join(agentDir, "models.json");
+			const config = JSON.parse(readFileSync(path, "utf8"));
+			config.providers.anthropic.modelOverrides = { [model]: { compat: { supportsMidConvoToolChanges: false } } };
+			writeFileSync(path, JSON.stringify(config));
+			seed?.(agentDir);
+		},
+	});
+}
+
+test.concurrent("a goal resends nothing on a model without native tool changes", async () => {
+	const run = await goalFleet();
 	expect(violations(run)).toEqual({});
 	expect(run.requests.filter(({ body }) => JSON.stringify(body.messages).includes("Goal marked"))).not.toEqual([]);
-	// The override took hold: the tool is there before any goal, and no request carries a native tool change.
+	// The override took hold: no request carries a native tool change. The tool is there before the goal is set.
 	const first = run.requests.find(({ actor }) => actor === "root")?.body.tools?.map(({ name }) => name);
 	expect(first).toContain("goal_update");
 	expect(JSON.stringify(run.requests)).not.toMatch(/"tool_(addition|removal)"/);
+});
+
+// Taken out in the first turn, the tool is added by the next one, when the goal extension puts it back. The shipped
+// deferred-tools policy brings back a pinned tool a seed takes out and defers any it registers, so the seed also
+// drops the pin on `goal_update`.
+test.concurrent.each([
+	["added", mark("SCOPE")],
+	["removed", mark("TICK_1")],
+])("prefix fails when a tool is %s in the middle of a session without native tool changes", async (_change, turn) => {
+	// From `agent_start`, because the goal extension's own `before_agent_start` handler runs after a seeded one.
+	const takeOut = extension(`let now = false;
+		pi.on("before_agent_start", ({ prompt }: any) => { now = prompt.includes("${turn}"); });
+		pi.on("agent_start", () => {
+			if (now) pi.setActiveTools(pi.getActiveTools().filter((name: string) => name !== "goal_update"));
+		});`);
+	const run = await goalFleet((agentDir) => {
+		const path = join(agentDir, "deferred-tools.json");
+		const config = JSON.parse(readFileSync(path, "utf8"));
+		config.alwaysActive = config.alwaysActive.filter((name: string) => name !== "goal_update");
+		writeFileSync(path, JSON.stringify(config));
+		takeOut(agentDir);
+	});
+	expect(violations(run).prefix).toContainEqual(expect.stringContaining("changed segment"));
 });
 
 test.concurrent("equivalent runs send identical requests", async () => {
@@ -608,9 +642,7 @@ describe("a root blocked past the wake timer", () => {
 
 		// The same run with Plan mode saying it's on twice, which Pi's events can't be altered to do.
 		const requests = run.requests.map((request) => {
-			const messages = request.body.messages.flatMap((m) =>
-				textOf(m).startsWith("[PI PLAN MODE CONTRACT v1: PLAN]") ? [m, m] : [m],
-			);
+			const messages = request.body.messages.flatMap((m) => (textOf(m) === modeContractContent("plan") ? [m, m] : [m]));
 			return { ...request, body: { ...request.body, messages } };
 		});
 		expect(violations({ ...run, requests }).wakes).toContainEqual(expect.stringContaining("Plan mode say plan, plan"));

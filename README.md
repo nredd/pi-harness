@@ -198,15 +198,17 @@ Keep scripted model replies, request assertions and retry scenarios with the pac
 
 `make check-context` runs the shipped preset in stock Pi against a loopback model server. The server answers from what each request shows it, so the test measures what the harness sends for fixed model decisions. It says nothing about how well a prompt works. A failure names the rule:
 
-| Rule | What it means |
+| Rule | What it's there for |
 | --- | --- |
-| `prefix` | A request changed something the same agent already sent, switched its model, thinking, effort or tool choice, dropped a cache breakpoint on Anthropic or changed its lifetime, so the provider cache can't reuse it. Or a one hour breakpoint follows a five minute one, which Anthropic refuses. The output cap isn't compared, it changes no prefix |
-| `once` | Task content or a system prompt section was sent twice in one request, or the root lost task content, e.g. a plan it had approved. That plan is allowed three times: in the call that submitted it, its result and the hand-off |
-| `growth` | Idle turns don't all add the same number of bytes. Not checked where the run plants a path rule, which one turn reads first |
-| `wakes` | The root got a message that isn't a prompt, a worker's report or the one watchdog nudge each of those may cause, a worker got more than its brief and the one report of an agent it started, or a request had nothing new in it. Or one of those holds more than it should: a prompt is what was typed, after the skill's file for `/orchestrator`, a brief what the `Agent` call says, and a notice and a nudge have their known text |
-| `isolation` | A worker's requests depend on how many siblings it has, or differ from a sibling's for the same work. Or an agent isn't told exactly its own name and its directory, a nested one is sent its caller's brief or file, or nesting changes the root's requests or a worker's first |
-| `compaction` | A summary was asked for without a reported compaction, or the root was compacted twice. Or after it, the summary Pi reported and then unchanged kept messages don't open the root's history (kept messages may be missing if everything sent before was summarized), planted content was neither summarized nor kept, or something summarized was sent again. After an automatic one, also that a path rule or the memory block wasn't sent again |
-| `trigger` | With a trigger for automatic compaction, the root didn't compact exactly once, compacted with its context still within the trigger, was left above 80% of it, or sent a request above it with no summary being written. One request may pass on each side of that: one sent before the summary is asked for, and one after it's written |
+| `prefix` | Catches a request that the provider cache can't reuse, or that Anthropic refuses for its cache breakpoints |
+| `once` | Catches content that was sent twice in one request, or lost |
+| `growth` | Catches idle turns that don't all add the same number of bytes |
+| `wakes` | Catches a request or a message that nothing explains, and text the harness added to one that's expected |
+| `isolation` | Catches an agent that's told something that belongs to another, or that sibling or nested agents change |
+| `compaction` | Catches a compaction that loses content, sends it twice or asks for a summary that Pi doesn't report |
+| `trigger` | Catches automatic compaction that runs at the wrong size or frees too little |
+
+The doc comment on `violations` in `tests/integration/context-rules.ts` has the exact conditions of each rule.
 
 One scenario compacts the root through Pi's `compact` command while the workers run. `prefix` then lets exactly one request replace the messages, on the strength of Pi's `compaction_end` event, or of the `compaction` entry Pi appends when an extension returns one from `turn_end`. It may also replace the system prompt's `<memory>` section, which `memory` refreshes then. The tools and the rest of the system prompt must still not change. It lowers `compaction.keepRecentTokens`, because the whole simulated history is shorter than the default.
 
@@ -214,7 +216,7 @@ The clean fleet also runs with `PI_CACHE_RETENTION=long`, so with one hour break
 
 One scenario has each worker start an agent of its own, in the background, as an `orchestrator` starting a `general-purpose` one. Both are `append` agents, so the nested one inherits its caller's sub-agent bridge and instructions, which `once` therefore allows twice there.
 
-One run gives the root a `/goal` on a model that's told it can't change tools mid-chat. There a changed tool list goes to the head of the request, so `prefix` fails if `goal_update` comes and goes.
+One run gives the root a `/goal` on a model that's told it can't change tools mid-chat. There a changed tool list goes to the head of the request, so `prefix` fails if a tool is added or removed mid-session, as `goal_update` would be if it came and went with the goal.
 
 `context-compaction.test.ts` covers compaction that starts by itself, on each format the preset routes to: `anthropic-messages`, `openai-responses`, `openai-codex-responses` and `google-interactions`. There the server reports the size of each request as usage, at four bytes a token. A per-model reserve sets Pi's trigger, and in a second pair of scenarios the model's window sets `session-kit`'s own limit below it, where the summary has to go in from `turn_end` while the root carries on. Each runs once for `router/default` and once for a directly picked model, and each file and trigger follows from the size of a fleet that never compacts. A hook that shortens old tool results has to fail `prefix` on every format. The faults of the compaction itself run on `anthropic-messages` only, because the rules read every format the same way.
 

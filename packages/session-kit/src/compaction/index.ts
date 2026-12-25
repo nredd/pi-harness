@@ -63,6 +63,8 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 			defaultCompactRunner(preparation, ctx, signal, customInstructions, undefined, {
 				compactionModel: compactionConfig.model,
 				events: pi.events,
+				// Pi's defaults, which it doesn't export, under what its settings files say.
+				retry: { enabled: true, maxRetries: 3, baseDelayMs: 2_000, ...pi.getSettings().retry },
 			}));
 	// A summarizer is asked to preserve the previous summary, so it must not see a line that may no longer hold.
 	const runCompact: CompactRunner = ({ previousSummary, ...preparation }, ctx, signal, customInstructions) =>

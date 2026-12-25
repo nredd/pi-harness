@@ -14,7 +14,7 @@ import { decodeStockRpcLine } from "@nredd/pi-test-lib/stock-rpc";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { FINALIZE_PLAN_PROMPT } from "../../packages/plan-mode/src/finalization-request.ts";
 import { LIMIT_SHARE } from "../../packages/session-kit/src/compaction/limit.ts";
-import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
+import { BLOCKED_RECHECK_MS, WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 import { type Answer, type Message, type ModelRequest, WIRES, type WireName } from "./context-wires.ts";
 
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
@@ -24,8 +24,6 @@ const KILL_MS = 5_000;
 const KEEP_RECENT = 600;
 /** Outlasts the watchdog's wake timer, but not its slower re-check of a blocked root. */
 const QUIET_MS = WAKE_MS + 2_000;
-/** The watchdog's slower re-check of a blocked root, `BLOCKED_RECHECK_MS`, which it doesn't export. */
-const RECHECK_MS = 30_000;
 /** Idle turns while the workers run, compared with each other for growth. */
 export const TICKS = 3;
 /** How stock Pi's summarization system prompt starts. Pi doesn't export it. */
@@ -400,6 +398,8 @@ export async function simulate(
 			compactions: [],
 		};
 		const held = new Map<string, () => void>();
+		/** When each of `run.requests` arrived. */
+		const arrivals: number[] = [];
 		const reported = new Set<string>();
 		const waiters = new Set<() => void>();
 		let settled = 0;
@@ -451,6 +451,7 @@ export async function simulate(
 					// so that the request is counted after it.
 					await nextTurn();
 					const id = run.requests.push({ actor: decision.actor, body, tokens });
+					arrivals.push(performance.now());
 					wake();
 					// The summary for a limit is written while the root goes on. Hold the first reply above the limit until
 					// that summary is out, so that the turn which this reply ends is the one that puts it in. The cut falls
@@ -465,9 +466,11 @@ export async function simulate(
 					if (decision.hold === "fleet") await until("the workers to wait", () => held.size === workers);
 					if (decision.hold === "caller") {
 						const caller = decision.actor.replace("nested", "worker");
-						const payload = mark(decision.actor.replace("nested-", "PAYLOAD_"));
+						const payloadMark = mark(decision.actor.replace("nested-", "PAYLOAD_"));
 						await until(`${caller} to wait`, () =>
-							run.requests.some((r) => r.actor === caller && r.body.messages.some((m) => textOf(m).includes(payload))),
+							run.requests.some(
+								(r) => r.actor === caller && r.body.messages.some((m) => textOf(m).includes(payloadMark)),
+							),
 						);
 					}
 					// A worker that a fault wakes again after its report is answered at once.
@@ -660,14 +663,16 @@ export async function simulate(
 			held.get(`worker-${n}`)?.();
 			await until(`worker ${n} to finish`, () => reported.has(`Worker ${n}`));
 		}
+		// The wake timer starts no earlier than this, however long the root takes to read the reports.
+		const finished = performance.now();
 		await absorbed(mark(`REPORT_${workers - 1}`));
 		if (blocked) {
 			await sleep(QUIET_MS);
-			const [sent, before, left] = [run.requests.length, settled, performance.now()];
+			const [sent, before] = [run.requests.length, settled];
 			await plan("exit");
 			await until("the watchdog's re-check", () => settled > before && run.requests.length > sent);
 			// A nudge this soon would mean that the wake timer never found the root blocked.
-			if (performance.now() - left < RECHECK_MS - 2 * QUIET_MS)
+			if ((arrivals[sent] as number) - finished < BLOCKED_RECHECK_MS)
 				throw new Error("The nudge didn't come from the watchdog's slow re-check");
 			await sleep(QUIET_MS);
 		}

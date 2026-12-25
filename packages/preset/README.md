@@ -255,8 +255,9 @@ under Node and Bun. Run `make -C packages/preset check` from the root for the pa
   dispatch `general-purpose` workers that run nested `review-*` and `critic` subagents.
   Search tries configured SearXNG, Exa, DuckDuckGo and Keenable in order. Explicit provider
   selection wins. The preset keeps raw results and disables the browser and curator.
-  All baseline `alwaysActive` tools also enter `neverDefer` alongside the extra entries listed there
-  (including `update_steps`, `manage_task`, `schedule`, `exit_plan_mode`, and `request_plan_review`).
+  The installer puts every `alwaysActive` tool into `neverDefer` too (including `update_steps`,
+  `manage_task`, `schedule`, `exit_plan_mode`, `request_plan_review` and `goal_update`), so `demote_tools`
+  can't take one out.
   `deferredTools.promotionLifetime` defaults to `"persist"` so requested tool promotions are
   kept for later sessions without a confirmation prompt, while the tool stays in use
   ([recorded pins](../deferred-context-engine/README.md#recorded-pins); `"session"` keeps the

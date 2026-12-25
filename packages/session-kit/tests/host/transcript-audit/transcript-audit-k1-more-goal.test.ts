@@ -6,7 +6,6 @@ import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { nativeToolChanges } from "../../fixtures/session.ts";
 import {
 	kit,
 	QUESTION,
@@ -283,7 +282,6 @@ test("goal_update tool handles complete, blocked and empty-evidence error", asyn
 		extensionFactories: [kit(root, ["goal"], { clock })],
 		allowedToolNames: ["goal_update"],
 	});
-	for (const model of host.harness.models) nativeToolChanges(model);
 	const errSpy = spyStderr();
 	try {
 		// 1. Empty evidence error, then complete
@@ -307,7 +305,7 @@ test("goal_update tool handles complete, blocked and empty-evidence error", asyn
 
 		expect(afterErr).toContain("evidence");
 		expect(host.viewport().join("\n")).toContain("goal complete: synthetic-complete-obj");
-		expect(host.harness.session.getActiveToolNames()).not.toContain("goal_update");
+		expect(host.harness.session.getActiveToolNames()).toContain("goal_update");
 		// Resume after completed is refused
 		await host.submit("/goal resume");
 		expect(host.viewport().join("\n")).toContain("goal is complete");
