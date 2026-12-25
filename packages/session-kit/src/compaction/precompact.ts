@@ -109,9 +109,15 @@ export function prepareLocalCompaction(
 	const boundaryEnd = projectedEntries.length;
 	const cutPoint = findCutPoint(sourceEntries, boundaryStart, boundaryEnd, settings.keepRecentTokens);
 	const historyEnd = cutPoint.isSplitTurn ? cutPoint.turnStartIndex : cutPoint.firstKeptEntryIndex;
-	const messagesToSummarize = projectedEntries.slice(boundaryStart, historyEnd).flatMap((entry) => entry.messages);
+	// The system prompt is not conversation: the compaction carries it over, and Pi's preparation leaves it out too.
+	const conversation = (from: number, to: number) =>
+		projectedEntries
+			.slice(from, to)
+			.flatMap((entry) => entry.messages)
+			.filter((message) => (message as { role: string }).role !== "system");
+	const messagesToSummarize = conversation(boundaryStart, historyEnd);
 	const turnPrefixMessages = cutPoint.isSplitTurn
-		? projectedEntries.slice(cutPoint.turnStartIndex, cutPoint.firstKeptEntryIndex).flatMap((entry) => entry.messages)
+		? conversation(cutPoint.turnStartIndex, cutPoint.firstKeptEntryIndex)
 		: [];
 	if (messagesToSummarize.length === 0 && turnPrefixMessages.length === 0) return undefined;
 	const firstKeptEntry = projectedEntries[cutPoint.firstKeptEntryIndex] as (typeof projectedEntries)[number];
@@ -307,10 +313,10 @@ export class PrecompactManager {
 		const preparation = prepareLocalCompaction(branch, settings);
 		if (!preparation) return false;
 		// Only what goes away counts. What is kept can be large by itself, and summarizing again won't shrink it.
-		// Neither does the system prompt go: the compaction carries it over.
-		const removed = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]
-			.filter((message) => (message as { role: string }).role !== "system")
-			.reduce((sum, message) => sum + estimateTokens(message), 0);
+		const removed = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages].reduce(
+			(sum, message) => sum + estimateTokens(message),
+			0,
+		);
 		if (removed < this.minNetSavingsTokens) return false;
 		this.inFlightAbort?.abort();
 		const controller = new AbortController();

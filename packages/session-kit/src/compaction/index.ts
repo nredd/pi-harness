@@ -120,7 +120,8 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 		const branch = ctx.sessionManager.getBranch();
 		const ready = usage.tokens >= limit ? precompact.current(ctx.sessionManager.getSessionId(), branch) : undefined;
 		if (!ready || event.entries.some((entry) => entry.type === "compaction")) {
-			// Where Pi's trigger comes before the limit, the summary starts ahead of that trigger instead.
+			// Where Pi's trigger comes before the limit, it starts at 75% of the built-in budget instead. A large
+			// configured reserve puts Pi's trigger before that too, and Pi's trigger then writes the summary.
 			precompact.maybeStart(ctx, settings, limit < usage.contextWindow - piReserveTokens ? limit : undefined);
 			return undefined;
 		}

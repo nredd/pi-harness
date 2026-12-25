@@ -488,6 +488,40 @@ describe("precompact and compaction extension", () => {
 		expect(runCompact).toHaveBeenCalledTimes(1);
 	});
 
+	// `compact()` would ask for a summary of an empty conversation otherwise, and put the answer in for good.
+	it.each([
+		["a first turn", [], undefined],
+		[
+			"the turn after a compaction",
+			[{ type: "compaction", summary: "earlier", firstKeptEntryId: "c", tokensBefore: 1 }],
+			"earlier",
+		],
+	])("leaves the system prompt out of what gets summarized when %s is split", (_name, before, previous) => {
+		const messages = [
+			{ role: "system", content: "s".repeat(4_000) },
+			{ role: "user", content: "do it" },
+			{ role: "assistant", content: [{ type: "toolCall", id: "t", name: "read", arguments: { path: "a.ts" } }] },
+			{ role: "toolResult", toolCallId: "t", toolName: "read", content: [{ type: "text", text: "r".repeat(4_000) }] },
+			{ role: "assistant", content: [{ type: "text", text: "done ".repeat(200) }] },
+		];
+		const all = [...before, ...messages.map((message) => ({ type: "message", message }))] as object[];
+		const branch = all.map((entry, i) => ({
+			...entry,
+			id: i === 0 ? "c" : `e-${i}`,
+			parentId: i === 0 ? null : i === 1 ? "c" : `e-${i - 1}`,
+			timestamp: new Date(i).toISOString(),
+		})) as unknown as SessionEntry[];
+		const prep = prepareLocalCompaction(branch, { enabled: true, reserveTokens: 1_000, keepRecentTokens: 100 });
+		expect(prep?.isSplitTurn).toBe(true);
+		expect(prep?.previousSummary).toBe(previous);
+		expect(prep?.messagesToSummarize).toEqual([]);
+		expect(prep?.turnPrefixMessages.map((message) => (message as { role: string }).role)).toEqual([
+			"user",
+			"assistant",
+			"toolResult",
+		]);
+	});
+
 	it("counts what a compaction removes, not what it keeps", () => {
 		const message = (i: number, chars: number) =>
 			({
