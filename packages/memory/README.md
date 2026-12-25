@@ -165,7 +165,7 @@ Any external sync mechanism can drop peer `<writerId>.jsonl` files into `journal
 
 Before every agent turn, the following are injected into the system prompt (in priority order):
 
-1. **Open scratchpad items** (up to 2K chars, the oldest are left out first)
+1. **Open scratchpad items** (up to 2K chars or 120 lines, the oldest are left out first)
 2. **Today's daily log** (up to 3K chars, tail)
 3. **MEMORY.md** (up to 4K chars, middle-truncated)
 4. **Yesterday's daily log** (up to 3K chars, tail — lowest priority, trimmed first)
