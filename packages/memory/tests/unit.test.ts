@@ -535,13 +535,27 @@ describe("buildMemoryContext", () => {
 		expect(ctx).not.toContain("Done item");
 	});
 
-	test("cuts the oldest open scratchpad items, not the newest", () => {
+	test("leaves out whole open items, the oldest first, when they don't fit", () => {
 		ensureDirs();
-		const items = Array.from({ length: 40 }, (_, n) => `- [ ] Item ${n} ${"x".repeat(80)}`);
-		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), `# Scratchpad\n\n${items.join("\n")}\n`, "utf-8");
-		const ctx = buildMemoryContext();
-		expect(ctx).toContain("Item 39 ");
-		expect(ctx).not.toContain("Item 0 ");
+		const block = (items: string[]) => {
+			fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), `# Scratchpad\n\n${items.join("\n")}\n`, "utf-8");
+			return buildMemoryContext();
+		};
+		const long = Array.from({ length: 40 }, (_, n) => `<!-- note ${n} -->\n- [ ] Item ${n} ${"x".repeat(80)}`);
+		const cut = block(long);
+		const shown = cut.match(/^- \[ \] Item \d+ x{80}$/gm) as string[];
+		expect(shown.length).toBeGreaterThan(10);
+		expect(cut).toContain(`# Scratchpad\n\n<!-- note ${40 - shown.length} -->\n${shown[0]}\n`);
+		expect(shown.at(-1)).toContain("Item 39 ");
+		expect(cut).toContain(`\n\n[older open items left out: ${40 - shown.length}]`);
+		// Short items reach the line limit first.
+		const many = block(Array.from({ length: 200 }, (_, n) => `- [ ] ${n}`));
+		expect(many).toContain("\n- [ ] 199\n");
+		expect(many).not.toContain("- [ ] 0\n");
+		// One item alone keeps its beginning, and all that fit keep quiet.
+		const single = block(["- [ ] Old", `- [ ] Never ${"y".repeat(3_000)}`]);
+		expect(single).toMatch(/\n- \[ \] Never y+\n\n\[truncated: .*\]\n\n\[older open items left out: 1\]/);
+		expect(block(["- [ ] One", "- [ ] Two"])).not.toContain("left out");
 	});
 
 	test("excludes scratchpad section when all items are done", () => {
