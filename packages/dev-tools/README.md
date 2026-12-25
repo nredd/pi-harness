@@ -191,42 +191,55 @@ agents; see the [preset README](../preset/README.md#github-reads-for-read-only-a
 - `gh_pr_diff {number, files_only?}`: the unified diff, or only the changed file names
 - `gh_pr_checks {number}`: the check JSON, read once. Pending checks (exit 8) and failing checks (exit 1 with the check JSON on stdout and no recognised error on stderr) are results. Any other exit 1 (404, 403/429, auth, network, "no checks reported") is a failure with its named state. Never poll
 - `gh_run_view {run_id, job?, log_failed?}`: run JSON with jobs, or the failed-step log. Never poll
-- `gh_api {path, method?}`: one GET of a REST path such as `repos/OWNER/REPO/pulls/1/comments?per_page=50`, from the host of the checkout in `cwd` (below); an unexpected `repo` field is ignored
+- `gh_api {path, method?, host?}`: one GET of a REST path such as `repos/OWNER/REPO/pulls/1/comments?per_page=50`, from `host` or the host of the checkout in `cwd` (below); an unexpected `repo` field is ignored
 
-Every tool takes `cwd`, `timeout_s` (default 60, max 300) and, except `gh_api`, `repo` (`OWNER/REPO`,
-default: the repo of `cwd`).
+Every tool takes `cwd`, `timeout_s` (default 60, max 300) and, except `gh_api`, `repo` (`OWNER/REPO` or
+`HOST/OWNER/REPO`, default: the repo of `cwd`).
 
-`gh api` itself asks `gh`'s default host, whatever the checkout says, so `gh_api` reads the host from the remotes
-of `cwd` (`git remote -v`, so `insteadOf` applies; no request) and passes it as `--hostname`:
+Where a request goes:
+
+- A host the caller names, `gh_api {host}` or `repo: "HOST/OWNER/REPO"`, is used as it is, checkout or not
+- `repo: "OWNER/REPO"` goes to the host of `cwd`'s remotes, passed to `gh` as `--repo=HOST/OWNER/REPO`, also
+  for a repository that has nothing to do with the checkout (name `github.com` for a public one). With several
+  hosts, `repo` itself has to single one out, else the tool refuses. Outside a checkout, or in one without a
+  remote that has a host, it stays `gh`'s default host
+- `gh_api` without `host` asks the host of `cwd`'s remotes, never a default: `gh api` itself takes `gh`'s default
+  host, whatever the checkout says
+- A typed tool without `repo` leaves the choice to `gh`
+
+The host of a checkout is read from its remotes (`git remote -v`, so `insteadOf` applies; no request):
 
 - Remotes with a host are `https://`, `http://`, `ssh://` (also `git+ssh://`, `ssh+git://`), `git://` URLs and
   `[user@]host:path`; `file://`, local paths and drive letters have none. Ports and user names are dropped, and a leading `www.`. A remote
   counts with its fetch URL, else with every push URL. SSH aliases go through `ssh -G <alias>` (without `ssh` the name
   stays) and `ssh.github.com` means `github.com`
-- With one host over all remotes, that one. With several, the host of the remote that has the `OWNER/REPO` of a
-  `repos/OWNER/REPO...` path. A remote whose host cannot be used (an IPv6 address, a trailing dot, a broken URL,
+- With one host over all remotes, that one. With several, the host of the remote that has the `OWNER/REPO` asked
+  for: that of `repo`, or of a `repos/OWNER/REPO...` path. A remote whose host cannot be used (an IPv6 address, a trailing dot, a broken URL,
   another scheme or a transport helper, a URL with a newline, a failing `ssh -G`, a subdomain of `github.com` or of a `ghe.com` tenant,
   which `gh` would give that host's login) still counts as a host of its own
-- Otherwise (no checkout, no remote with a host, several hosts and no single match, or an unusable host) it
-  refuses without running `gh`: pass `cwd`, a checkout with a remote on the host you mean. That also goes for `rate_limit`, `user` and
-  public repositories: there is no fallback to a default host
-- A checkout names its own remotes (think of a submodule), and `gh api --hostname` sends `GH_ENTERPRISE_TOKEN`/
-  `GITHUB_ENTERPRISE_TOKEN` to any host and `GH_TOKEN`/`GITHUB_TOKEN` to any `*.ghe.com`. So all four are unset
-  unless the host is `github.com` or the one `GH_HOST` names; to use an environment token on another host, set
+- Otherwise there is no host. `gh_api` then refuses without running `gh`: pass `host`, or `cwd` as a checkout
+  with a remote on the host you mean. That also goes for `rate_limit`, `user` and public repositories
+
+Tokens:
+
+- A checkout names its own remotes (think of a submodule), and `gh`, given a host as `--hostname` or
+  `--repo=HOST/...`, sends `GH_ENTERPRISE_TOKEN`/`GITHUB_ENTERPRISE_TOKEN` to any such host and
+  `GH_TOKEN`/`GITHUB_TOKEN` to any `*.ghe.com`. So all four are unset unless that host is `github.com` or the one
+  `GH_HOST` names, whoever named it; to use an environment token on another host, set
   `GH_HOST`. Logins stored by `gh` still go to their own host only. A host without a login or token is asked
   without one, so it sees the path
 
-The `rate_limit` question after a 403/429 goes to the host the failed call went to. When that is unknown (a typed
-tool without `repo` whose `cwd` gives no single usable host, or a `GH_REPO` that is not `[HOST/]OWNER/REPO` with a
-usable host) the reset is reported as unknown. After a typed call that went to `gh`'s default host (`repo`, `GH_HOST`), the question goes there too and
-keeps the environment as that call had it.
+The `rate_limit` question after a 403/429 goes to the host the failed call named. A typed call that named none
+asks `gh`'s default host (`repo` outside a checkout, `GH_HOST`) with the environment as that call had it, or the
+one host of `cwd`'s remotes. Where `gh`'s choice cannot be told (`GH_REPO`, several hosts) the reset is reported
+as unknown.
 
 No mutation path, by construction:
 
 - No tool accepts a subcommand or raw argv. Each builds argv from a fixed read subcommand, and the single
   `gh()` runner re-checks the final argv against an allowlist (`issue|pr view|list`, `pr diff|checks`,
   `run view`, `api --hostname <host> --method GET -- <path>` with a plain host name, and `api --method GET -- rate_limit`
-  for the default host) and a flag allowlist before spawning. `pr merge`,
+  for the default host) and a flag allowlist, with at most one `--repo=[HOST/]OWNER/REPO`, before spawning. `pr merge`,
   `issue close`, `run rerun`, `--web`, `-f`/`--input` and every other command or flag are refused without running `gh`
 - `gh_api` accepts `method` only to refuse it: anything but `GET` (POST, PATCH, PUT, DELETE) is an error.
   The path is validated: no host or scheme, no `..` or `//`, no leading `-`, no placeholders, no `graphql`

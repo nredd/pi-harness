@@ -79,7 +79,7 @@ describe("argv", () => {
 		await mock.call("gh_run_view", { run_id: 9, log_failed: true, job: 3 }, work);
 		await mock.call("gh_api", { path: "repos/o/r/pulls/1/comments?per_page=5" }, work);
 		const lines = argv();
-		expect(lines[0]).toMatch(/^issue view 5 --json=number,.*,url,comments --repo=o\/r$/);
+		expect(lines[0]).toMatch(/^issue view 5 --json=number,.*,url,comments --repo=github\.com\/o\/r$/);
 		expect(lines[1]).toBe(
 			"issue list --json=number,title,state,labels,author,updatedAt,url --state=all --limit=7 --label=bug",
 		);

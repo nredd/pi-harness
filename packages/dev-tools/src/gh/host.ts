@@ -17,8 +17,11 @@ export interface HostOptions {
 	sshBin?: string;
 }
 
-/** The host, or why there is none: a whole message for the model. */
-export type Host = { host: string } | { problem: string };
+/**
+ * The host, or why there is none: `why` for the caller to build a refusal on, `remoteless` when no remote
+ * points anywhere (no checkout included), `stopped` for an abort or timeout, which no other input would fix.
+ */
+export type Host = { host: string } | { why: string; remoteless?: boolean } | { stopped: string };
 
 /** A plain lower-case host name: no port, user, path or leading `-`, nothing a shell reads. */
 const PLAIN = /^[a-z0-9]+(?:[._-]+[a-z0-9]+)*$/;
@@ -101,7 +104,7 @@ function remoteUrls(listing: string): RemoteUrl[] {
 }
 
 /** The host name `ssh` connects to for an alias; the alias itself without `ssh`, empty when `ssh` fails. */
-async function sshHostName(alias: string, opts: HostOptions): Promise<string | { problem: string }> {
+async function sshHostName(alias: string, opts: HostOptions): Promise<string | { stopped: string }> {
 	// `ssh -G` runs the user's `Match exec` lines with the name in them: only a plain host name gets there.
 	if (!isPlain(alias.toLowerCase())) return alias;
 	const r = await run({
@@ -112,19 +115,19 @@ async function sshHostName(alias: string, opts: HostOptions): Promise<string | {
 		signal: opts.signal,
 	});
 	if (r.spawnError) return alias;
-	if (r.aborted || r.timedOut) return { problem: abnormalExit(r, "`ssh -G`") as string };
+	if (r.aborted || r.timedOut) return { stopped: abnormalExit(r, "`ssh -G`") as string };
 	return (r.exitCode === 0 ? /^hostname (\S+)/m.exec(r.stdout)?.[1] : undefined) ?? "";
 }
 
-async function hostOf(remote: RemoteUrl, opts: HostOptions): Promise<string | { problem: string }> {
-	const name = remote.ssh ? await sshHostName(remote.name, opts) : remote.name;
-	if (typeof name !== "string") return name;
+/** A host name as `gh` reads it: lower case, without `www.`, and `ssh.github.com` as `github.com`. */
+export function normalHost(name: string): string {
 	const host = name.toLowerCase().replace(/^www\./, "");
 	return host === "ssh.github.com" ? "github.com" : host;
 }
 
-function noHost(why: string): Host {
-	return { problem: `no host to send this to: ${why}. Pass \`cwd\`, a checkout with a remote on the host you mean` };
+async function hostOf(remote: RemoteUrl, opts: HostOptions): Promise<string | { stopped: string }> {
+	const name = remote.ssh ? await sshHostName(remote.name, opts) : remote.name;
+	return typeof name === "string" ? normalHost(name) : name;
 }
 
 /**
@@ -134,11 +137,12 @@ function noHost(why: string): Host {
  */
 export async function resolveHost(opts: HostOptions, path?: string): Promise<Host> {
 	const r = await git(["remote", "-v"], { cwd: opts.cwd, timeoutMs: opts.timeoutMs, signal: opts.signal });
-	// Not the checkout's fault, so no advice about `cwd`.
-	if (r.aborted || r.timedOut) return { problem: abnormalExit(r, "`git remote -v`") as string };
+	if (r.aborted || r.timedOut) return { stopped: abnormalExit(r, "`git remote -v`") as string };
 	if (r.exitCode !== 0) {
 		const outside = gitState(r) === "not a git repository";
-		return noHost(outside ? "`cwd` is not in a git checkout" : "`git remote -v` failed in `cwd`");
+		return outside
+			? { why: "`cwd` is not in a git checkout", remoteless: true }
+			: { why: "`git remote -v` failed in `cwd`" };
 	}
 	const remotes: { host: string; slug: string }[] = [];
 	for (const remote of remoteUrls(r.stdout)) {
@@ -147,7 +151,7 @@ export async function resolveHost(opts: HostOptions, path?: string): Promise<Hos
 		remotes.push({ host, slug: slug(remote.path) });
 	}
 	const [first, ...others] = new Set(remotes.map((remote) => remote.host));
-	if (first === undefined) return noHost("the checkout has no remote with a host");
+	if (first === undefined) return { why: "the checkout has no remote with a host", remoteless: true };
 	let host: string | undefined = first;
 	if (others.length > 0) {
 		const named = /^\/?repos\/([^/?]+\/[^/?]+)/i.exec(path ?? "")?.[1];
@@ -155,33 +159,12 @@ export async function resolveHost(opts: HostOptions, path?: string): Promise<Hos
 		const [match, ...more] = new Set(matches.map((remote) => remote.host));
 		host = more.length === 0 ? match : undefined;
 	}
-	if (host === undefined) return noHost("its remotes are on several hosts and the path does not single one out");
+	if (host === undefined)
+		return { why: "its remotes are on several hosts and none alone has the repository asked for" };
 	if (assertHost(host)) {
-		return noHost(
-			"that remote's host cannot be used (not a plain host name, a subdomain of a GitHub host, or `ssh -G` failed)",
-		);
+		return {
+			why: "that remote's host cannot be used (not a plain host name, a subdomain of a GitHub host, or `ssh -G` failed)",
+		};
 	}
 	return { host };
-}
-
-/**
- * Where a typed `gh` call went, to ask that host for its limit: `{}` is `gh`'s default host, `undefined` is
- * unknown. `--repo`, `GH_REPO` without a host and `GH_HOST` all send `gh` to the default host.
- */
-export async function typedCallHost(
-	opts: HostOptions,
-	repo: string | undefined,
-): Promise<{ host?: string } | undefined> {
-	const override = repo ?? process.env.GH_REPO;
-	if (override) {
-		const parts = override.split("/");
-		// `gh` also takes URL forms in `GH_REPO`; their host is not worth parsing for a hint.
-		if (/[:@]/.test(override) || parts.length > 3) return undefined;
-		if (parts.length < 3) return {};
-		const host = (parts[0] as string).toLowerCase();
-		return assertHost(host) ? undefined : { host };
-	}
-	if (process.env.GH_HOST) return {};
-	const resolved = await resolveHost(opts);
-	return "host" in resolved ? resolved : undefined;
 }

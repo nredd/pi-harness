@@ -124,7 +124,9 @@ describe("validation", () => {
 
 	it("checks repo and filters", () => {
 		expect(assertRepo("nredd/pi-harness")).toBeUndefined();
-		for (const bad of ["x", "-o/r", "o/r/x", "o/r --web", "h.com/o/r"]) expect(assertRepo(bad)).toBeTruthy();
+		expect(assertRepo("h.com/o/r")).toBeUndefined();
+		for (const bad of ["x", "-o/r", "a/b/c/d", "o/r --web", "-h.com/o/r", "x.github.com/o/r"])
+			expect(assertRepo(bad)).toBeTruthy();
 		expect(assertFilter("is:open", "search")).toBeUndefined();
 		expect(assertFilter("", "search")).toBeTruthy();
 		expect(assertFilter("a\nb", "search")).toBeTruthy();

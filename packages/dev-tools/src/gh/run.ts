@@ -59,9 +59,12 @@ const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const API_PATH = /^[A-Za-z0-9._~/%@=&?,+-]+$/;
 const MAX_API_PATH = 2048;
 
-/** `OWNER/REPO` only: a leading `-` or extra segments could never survive. */
+/** `OWNER/REPO` or `HOST/OWNER/REPO`, as `gh --repo` takes it: no URL, no leading `-`, a usable host. */
 export function assertRepo(repo: string): string | undefined {
-	return REPO.test(repo) && !repo.startsWith("-") ? undefined : "repo must be OWNER/REPO";
+	const parts = repo.split("/");
+	const name = parts.slice(-2).join("/");
+	if (parts.length > 3 || !REPO.test(name) || name.startsWith("-")) return "repo must be OWNER/REPO or HOST/OWNER/REPO";
+	return parts.length === 3 ? assertHost(parts[0] as string) : undefined;
 }
 
 /** A free-text filter value (label, search, author). Goes after `--flag=` so it can never be a flag. */
@@ -118,12 +121,28 @@ export function assertReadOnlyArgv(args: readonly string[]): string | undefined 
 	if (args[0] === "api") return assertApiArgv(args.slice(1));
 	const command = `${args[0] ?? ""} ${args[1] ?? ""}`;
 	if (!READ_COMMANDS.has(command)) return `gh ${command.trim()} is not a read-only command on the allowlist`;
+	let repos = 0;
 	for (const arg of args.slice(2)) {
 		if (!arg.startsWith("-")) continue;
 		const name = arg.replace(/=.*$/s, "");
 		if (!ALLOWED_FLAGS.has(name)) return `gh flag ${JSON.stringify(name.slice(0, 32))} is not on the allowlist`;
+		if (name !== "--repo") continue;
+		// One `--repo=` value: its host is the one `ghEnv` reads.
+		if (++repos > 1) return "gh takes one `--repo`";
+		const problem = assertRepo(arg.slice("--repo=".length));
+		if (problem) return problem;
 	}
 	return undefined;
+}
+
+/** The host an allowlisted argv names, if it names one: `api --hostname` or `--repo=HOST/OWNER/REPO`. */
+function argvHost(args: readonly string[]): string | undefined {
+	if (args[0] === "api") return args[1] === "--hostname" ? args[2] : undefined;
+	const parts = args
+		.find((arg) => arg.startsWith("--repo="))
+		?.slice("--repo=".length)
+		.split("/");
+	return parts?.length === 3 ? parts[0] : undefined;
 }
 
 /** One `gh` spawn: where it runs, its limits and the test seams. */
@@ -137,12 +156,12 @@ export interface GhRunOptions extends HostOptions {
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
 
 /**
- * `gh api --hostname` sends `GH_ENTERPRISE_TOKEN` to any host and `GH_TOKEN` to any `*.ghe.com`, and a
- * checkout picks the host. So environment tokens reach only `github.com` and the host `GH_HOST` names;
- * `gh`'s own stored logins stay with their hosts.
+ * A host named in the argv (`--hostname`, `--repo=HOST/...`) gets `GH_ENTERPRISE_TOKEN`, and on `*.ghe.com`
+ * `GH_TOKEN`, from `gh`, whoever it is, and a checkout can pick it. So environment tokens reach only
+ * `github.com` and the host `GH_HOST` names; `gh`'s own stored logins stay with their hosts.
  */
 function ghEnv(args: readonly string[]): Readonly<Record<string, string | undefined>> {
-	const host = args[1] === "--hostname" ? args[2] : undefined;
+	const host = argvHost(args);
 	if (host === undefined || host === "github.com" || host === process.env.GH_HOST?.toLowerCase()) return GH_ENV;
 	return { ...GH_ENV, ...Object.fromEntries(TOKEN_ENV.map((key) => [key, undefined])) };
 }
