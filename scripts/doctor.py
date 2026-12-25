@@ -15,15 +15,12 @@ import stat
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 PI = Path("node_modules/@earendil-works/pi-coding-agent")
-# Pi's bundled model catalogs, one JSON file per built-in provider.
-PI_AI_DATA = Path("node_modules/@earendil-works/pi-ai/dist/providers/data")
 ROUTER_SCHEMA = (
     Path(__file__).resolve().parents[1]
     / "packages/subscription-router/schemas/subscription-router.schema.json"
@@ -62,33 +59,16 @@ RETIRED = ("npm:@nredd/pi-", "npm:@vanillagreen/pi-tool-renderer", "git:github.c
 MODEL = re.compile(r"[^/\s]+/\S+")
 ID = re.compile(r"[a-z0-9][a-z0-9._-]*")
 LIMIT = 1024 * 1024
-# Pi's saved catalogs hold hundreds of models per provider.
-STORE_LIMIT = 16 * LIMIT
-# `models.json` takes `//` comments and trailing commas. An unterminated string is consumed whole,
-# so a broken file can't make the scan quadratic.
-JSON_STRING = r'"(?:\\[\s\S]|[^"\\])*(?:"|\\?\Z)'
-JSON_COMMENT = re.compile(rf"{JSON_STRING}|//[^\n]*")
-JSON_TRAILING_COMMA = re.compile(rf"{JSON_STRING}|,(\s*[}}\]])")
-# The `compat` objects that Pi merges key by key. Other keys are replaced.
-COMPAT_NESTED = ("openRouterRouting", "vercelGatewayRouting", "chatTemplateKwargs", "chatTemplateArgs")
-# What a `models` entry gets for a field it leaves out, and how many object levels Pi merges when
-# `modelOverrides` sets that field (None: it can't, or it merges by its own rule below).
-MODEL_FIELDS: dict[str, tuple[object, int | None]] = {
-    "name": (None, 0),
-    "api": (None, None),
-    "baseUrl": (None, None),
-    "reasoning": (False, 0),
-    "thinkingLevelMap": (None, 1),
-    "input": (["text"], 0),
-    "inputLimits": (None, 3),
-    "cost": ({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}, 1),
-    "promptCache": (None, 1),
-    "contextWindow": (128000, 0),
-    "maxTokens": (16384, 0),
-    "samplingParams": (None, 1),
-    "samplingParamsByThinkingLevel": (None, 2),
-    "headers": (None, None),
-    "compat": (None, None),
+# What a `models.json` entry gets for a field it leaves out.
+MODEL_DEFAULTS = {
+    "contextWindow": 128000,
+    "maxTokens": 16384,
+    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+    "reasoning": False,
+    "input": ["text"],
+    "thinkingLevelMap": None,
+    "inputLimits": None,
+    "promptCache": None,
 }
 
 
@@ -111,7 +91,7 @@ def require(condition: object, reason: str) -> None:
         raise Finding(reason)
 
 
-def read(path: Path, *, private: bool = False, limit: int = LIMIT) -> str:
+def read(path: Path, *, private: bool = False) -> str:
     """Check the opened file, including for pipes or a replaced enterprise manifest."""
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | (os.O_NOFOLLOW if private else 0))
     try:
@@ -120,10 +100,10 @@ def read(path: Path, *, private: bool = False, limit: int = LIMIT) -> str:
         if private:
             require(not info.st_mode & 0o077, "enterprise manifest grants group or other access")
         with os.fdopen(fd, "rb", closefd=False) as stream:
-            data = stream.read(limit + 1)
+            data = stream.read(LIMIT + 1)
     finally:
         os.close(fd)
-    require(len(data) <= limit, f"file exceeds {limit // LIMIT} MiB")
+    require(len(data) <= LIMIT, "file exceeds 1 MiB")
     return data.decode("utf-8")
 
 
@@ -131,8 +111,8 @@ def invalid_number(_: str) -> None:
     raise Finding("invalid JSON number")
 
 
-def document(path: Path, *, private: bool = False, limit: int = LIMIT) -> dict[str, Any]:
-    value = json.loads(read(path, private=private, limit=limit), parse_constant=invalid_number)
+def document(path: Path, *, private: bool = False) -> dict[str, Any]:
+    value = json.loads(read(path, private=private), parse_constant=invalid_number)
     require(isinstance(value, dict), "expected a JSON object")
     return value
 
@@ -569,179 +549,45 @@ def session_kit(agent_dir: Path) -> int:
     return 1
 
 
-def overridden(value: object, override: object, depth: int) -> object:
-    """Apply a `modelOverrides` value to a field.
-
-    Parameters:
-        value (object): The field without the override.
-        override (object): The override's value.
-        depth (int): Object levels that Pi merges.
-
-    Returns:
-        object: The field with the override.
-    """
-    if not depth or not isinstance(override, dict):
-        return override
-    base = value if isinstance(value, dict) else {}
-    return base | {key: overridden(base.get(key), item, depth - 1) for key, item in override.items()}
-
-
-def merged_compat(base: dict | None, override: dict | None) -> dict | None:
-    """Merge one `compat` object over another as Pi does.
-
-    Parameters:
-        base (dict | None): The lower layer.
-        override (dict | None): The layer on top, which may be absent.
-
-    Returns:
-        dict | None: The merged `compat`.
-    """
-    if not override:
-        return base
-    under, over = dict(base or {}), dict(override)
-    merged = under | over
-    for key in COMPAT_NESTED:
-        if isinstance(under.get(key), dict) or isinstance(over.get(key), dict):
-            merged[key] = dict(under.get(key) or {}) | dict(over.get(key) or {})
-    return merged
-
-
-def layered_headers(*layers: dict | None) -> dict:
-    """Merge request headers, later layers winning, with case-insensitive names.
-
-    Parameters:
-        layers (dict | None): Header objects or absent values, lowest first.
-
-    Returns:
-        dict: Lowercase header names and their values.
-    """
-    return {name.lower(): value for layer in layers for name, value in dict(layer or {}).items()}
-
-
-def differing_fields(entry: dict, provider: dict, listed: dict, override: dict) -> set[str]:
-    """Name the fields in which a `models` entry makes Pi's model differ from its catalog model.
-
-    Parameters:
-        entry (dict): The `models` entry.
-        provider (dict): Its provider in `models.json`.
-        listed (dict): The catalog model with the same ID.
-        override (dict): The `modelOverrides` entry for that ID, which applies to both.
-
-    Returns:
-        set[str]: Names from `MODEL_FIELDS`.
-    """
-    base_url = provider.get("baseUrl")
-    kept = listed | {
-        "baseUrl": listed.get("baseUrl")
-        if provider.get("oauth") == "radius"
-        else base_url or listed.get("baseUrl"),
-        "compat": merged_compat(listed.get("compat"), provider.get("compat")),
-    }
-    replaced: dict = {field: default for field, (default, _) in MODEL_FIELDS.items()}
-    replaced |= {"name": entry["id"]} | entry
-    replaced["api"] = entry.get("api") or provider.get("api") or listed.get("api")
-    replaced["baseUrl"] = entry.get("baseUrl") or base_url or listed.get("baseUrl")
-    replaced["compat"] = merged_compat(provider.get("compat"), entry.get("compat"))
-    for side in (kept, replaced):
-        side["compat"] = merged_compat(side["compat"], override.get("compat"))
-        for field, (_, depth) in MODEL_FIELDS.items():
-            if depth is not None and field in override:
-                side[field] = overridden(side.get(field), override[field], depth)
-    cfg_headers, override_headers = provider.get("headers"), override.get("headers")
-    kept["headers"] = layered_headers(cfg_headers, listed.get("headers"), override_headers)
-    replaced["headers"] = layered_headers(cfg_headers, override_headers, entry.get("headers"))
-    return {field for field in MODEL_FIELDS if (kept.get(field) or None) != (replaced[field] or None)}
-
-
-def provider_catalog(saved: dict, name: str, oauth: object) -> dict[str, dict]:
-    """Collect the chat models Pi has for a provider it saved a catalog for.
-
-    For a built-in provider that is the bundled data, overlaid by the saved catalog only when that
-    one is newer. An OpenRouter list is personal and replaces the bundled one unless it is empty, and
-    a Radius list is used as saved.
-
-    Parameters:
-        saved (dict): The provider's part of `models-store.json`, which extensions may also write to.
-        name (str): Provider ID.
-        oauth (object): The provider's `oauth` setting in `models.json`.
-
-    Returns:
-        dict[str, dict]: The models Pi would use without `models` entries, by ID.
-    """
-    models = saved.get("models")
-    models = models if isinstance(models, list) else []
-    manifest = document(PI_AI_DATA / ".manifest.json")
-    if f"{name}.json" in manifest["files"] and name != "radius" and oauth != "radius":
-        # Pi keeps only the saved models that name this provider.
-        models = [item for item in models if isinstance(item, dict) and item.get("provider") == name]
-        data = document(PI_AI_DATA / f"{name}.json", limit=STORE_LIMIT)
-        bundled = [item for group in data.values() for item in group.values()]
-        if name == "openrouter":
-            models = models or bundled
-        else:
-            generated = datetime.fromisoformat(manifest["generatedAt"]).timestamp() * 1000
-            modified = saved.get("lastModified")
-            newer = isinstance(modified, int | float) and modified > generated
-            models = bundled + (models if newer else [])
-    return {
-        item["id"]: item
-        for item in models
-        if isinstance(item, dict) and isinstance(item.get("id"), str) and item.get("type", "chat") == "chat"
-    }
-
-
 def hidden_models(agent: Path) -> tuple[int, str]:
-    """Look for `models.json` entries that replace a model of a provider with a saved catalog.
+    """Look for `models.json` entries that replace a model in a catalog Pi saved.
 
     Parameters:
         agent (Path): Global Pi agent directory.
 
     Returns:
-        tuple[int, str]: Count of compared entries and a warning, empty when nothing is hidden.
-            Never fails: replacing a model can be deliberate, for example behind a proxy.
+        tuple[int, str]: Count of compared entries and a warning. Never fails, since replacing a
+            model can be deliberate.
     """
-    cfg_path, store_path = agent / "models.json", agent / "models-store.json"
-    fields: set[str] = set()
+    paths = (agent / "models.json", agent / "models-store.json")
     compared = hidden = 0
-    catalogs: dict[str, dict[str, dict]] = {}
+    fields: set[str] = set()
     try:
-        if not (cfg_path.exists() and store_path.exists()):
+        if not all(path.exists() for path in paths):
             return 0, ""
-        text = read(cfg_path).removeprefix("\ufeff")
-        text = JSON_COMMENT.sub(lambda m: m[0] if m[0][0] == '"' else "", text)
-        text = JSON_TRAILING_COMMA.sub(lambda m: m[1] or (m[0] if m[0][0] == '"' else ""), text)
-        providers = json.loads(text)["providers"]
-        # As in Pi, the last definition of an ID wins.
-        entries = {
-            (name, entry.get("id")): (provider, entry)
-            for name, provider in providers.items()
-            for entry in provider.get("models", [])
-        }
-        if not entries:
-            return 0, ""
-        store = document(store_path, limit=STORE_LIMIT)
-        for (name, model), (provider, entry) in entries.items():
-            require(isinstance(model, str), "invalid model id")
-            override = provider.get("modelOverrides", {}).get(model, {})
-            saved = store.get(name)
-            if not isinstance(saved, dict):
+        cfg, store = map(document, paths)
+        for name, provider in cfg["providers"].items():
+            if name not in store:
                 continue
-            if name not in catalogs:
-                catalogs[name] = provider_catalog(saved, name, provider.get("oauth"))
-            compared += 1
-            if listed := catalogs[name].get(model):
-                hidden += 1
-                fields |= differing_fields(entry, provider, listed, override)
+            saved = {m.get("id"): m for m in store[name]["models"] if m.get("type", "chat") == "chat"}
+            for entry in provider.get("models", []):
+                compared += 1
+                if listed := saved.get(entry["id"]):
+                    hidden += 1
+                    fields |= {
+                        field
+                        for field, default in MODEL_DEFAULTS.items()
+                        if entry.get(field, default) != listed.get(field, default)
+                    }
     except (Finding, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
-        return 0, "could not compare models.json with Pi's catalog: unreadable or malformed input"
+        return 0, "nothing compared: models.json or models-store.json is unreadable or malformed"
     if not hidden:
         return compared, ""
-    names = ", ".join(field for field in MODEL_FIELDS if field in fields) or "none"
+    names = ", ".join(field for field in MODEL_DEFAULTS if field in fields)
+    verdict = f"fields that differ: {names}" if names else "no compared field differs"
     return compared, (
-        f"models.json entries replacing a model in Pi's catalog: {hidden}; fields that differ now: {names};"
-        " they also hide later catalog changes; delete each entry, or change single fields with"
-        " `modelOverrides`; to find them, compare the `models` ids in models.json with models-store.json"
-        " and Pi's bundled catalogs"
+        f"models.json entries replacing a model Pi already has: {hidden}; {verdict};"
+        " delete each such entry, or change single fields with `modelOverrides`"
     )
 
 

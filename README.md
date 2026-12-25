@@ -155,16 +155,10 @@ A child using a virtual route must load the extension that registers it.
 The doctor never invokes providers or credential resolvers. `--schema` and `--overlay`
 override the installed settings schema and optional private manifest.
 
-`hidden-models` warns, and never fails, when a `models` entry in `models.json` replaces a model of a
-provider whose catalog Pi saved in `models-store.json`. It compares with what Pi would use: for a
-built-in provider the catalog bundled with Pi, plus the saved one if that is newer (an OpenRouter or
-Radius list is used as saved, an empty OpenRouter one not at all). A replaced model loses every
-field the entry leaves out (an entry with only an `id` gets a 128,000 window, 16,384 output tokens
-and no price) and later catalog changes. The warning counts the entries and names the fields that
-differ, but no model or provider: compare the IDs in `models.json` with `models-store.json` and Pi's
-bundled catalogs. Delete each entry, or change single fields with `modelOverrides`. Keep an entry
-that is meant to replace the model, for example behind a proxy. Providers without a saved catalog
-aren't compared.
+`hidden-models` warns, and never fails, when a `models` entry in `models.json` replaces a model in
+a catalog Pi saved in `models-store.json`: what the entry leaves out gets Pi's generic defaults.
+Delete the entry, or change single fields with `modelOverrides`. Providers without a saved catalog,
+and a `models.json` with comments, aren't compared.
 
 ## Development
 
