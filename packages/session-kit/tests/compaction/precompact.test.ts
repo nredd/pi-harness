@@ -546,11 +546,15 @@ describe("precompact and compaction extension", () => {
 		expect(mgr.maybeStart(makeCtx([...kept, message(2, 4_000)], 90_000), settings)).toBe(true);
 	});
 
-	it("waits for a failed summary's context to grow by keepRecentTokens before the next one", async () => {
+	it("doubles the wait after each failed summary and reports the first", async () => {
 		const entries = makeEntries(6);
 		const settings = { enabled: true, reserveTokens: 10_000, keepRecentTokens: 250 };
 		const runCompact = vi.fn(async (): Promise<CompactionResult | undefined> => undefined);
-		const mgr = new PrecompactManager(runCompact, { minNetSavingsTokens: 0 });
+		const reports: string[] = [];
+		const mgr = new PrecompactManager(runCompact, {
+			minNetSavingsTokens: 0,
+			onFirstFailure: (_ctx, reason) => reports.push(reason),
+		});
 		const start = async (tokens: number) => {
 			const started = mgr.maybeStart(makeCtx(entries, tokens), settings);
 			await mgr.waitForIdle();
@@ -560,10 +564,26 @@ describe("precompact and compaction extension", () => {
 		expect(await start(80_249)).toBe(false);
 		runCompact.mockRejectedValueOnce(new Error("boom"));
 		expect(await start(80_250)).toBe(true);
-		expect(await start(80_499)).toBe(false);
-		expect(await start(80_500)).toBe(true);
+		expect(await start(80_749)).toBe(false);
+		expect(await start(80_750)).toBe(true);
+		expect(await start(81_749)).toBe(false);
+		expect(reports).toEqual(["no model or credentials for it"]);
+		// A compaction shrinks the context, which voids the position but not the count.
 		mgr.reset();
 		expect(await start(80_000)).toBe(true);
+		expect(await start(81_999)).toBe(false);
+		// Success starts over.
+		runCompact.mockResolvedValueOnce({ summary: "s", firstKeptEntryId: "u-4", tokensBefore: 1 });
+		expect(await start(82_000)).toBe(true);
+		mgr.reset();
+		runCompact.mockRejectedValueOnce(new Error("boom"));
+		expect(await start(80_000)).toBe(true);
+		expect(await start(80_250)).toBe(true);
+		expect(reports).toEqual(["no model or credentials for it", "boom"]);
+		// Another session starts over too.
+		mgr.forgetFailures();
+		expect(await start(90_000)).toBe(true);
+		expect(reports).toHaveLength(3);
 	});
 
 	it("doesn't back off for a summary that was given up before it failed", async () => {

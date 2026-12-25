@@ -17,6 +17,7 @@ import {
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { type CompactionConfig, DEFAULT_COMPACTION_CONFIG } from "../config.ts";
+import { reportDiagnostic } from "../report.ts";
 import { compactionLimit } from "./limit.ts";
 import {
 	type CompactRunner,
@@ -76,6 +77,14 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 		events: pi.events,
 		minNetSavingsTokens: compactionConfig.minNetSavingsTokens,
 		onDiscardedUsage: (record) => pi.appendUsage(record),
+		onFirstFailure: (ctx, reason) =>
+			void reportDiagnostic(
+				pi,
+				ctx,
+				"Compaction",
+				`background summary failed: ${reason}. Retries wait longer each time, and Pi's trigger stays.`,
+				"warning",
+			),
 	});
 
 	// Stores what Pi writes: the spine above the summary and the line for the session file below it.
@@ -90,7 +99,10 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 	const settle = (ctx: ExtensionContext) =>
 		void precompact.current(ctx.sessionManager.getSessionId(), ctx.sessionManager.getBranch());
 
-	pi.on("session_start", () => precompact.reset());
+	pi.on("session_start", () => {
+		precompact.reset();
+		precompact.forgetFailures();
+	});
 	pi.on("session_compact", () => precompact.reset());
 	pi.on("session_tree", () => precompact.reset());
 	pi.on("session_shutdown", () => precompact.reset());
@@ -118,11 +130,14 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 			return undefined;
 		}
 		const branch = ctx.sessionManager.getBranch();
-		const ready = usage.tokens >= limit ? precompact.current(ctx.sessionManager.getSessionId(), branch) : undefined;
-		if (!ready || event.entries.some((entry) => entry.type === "compaction")) {
+		const ready = precompact.current(ctx.sessionManager.getSessionId(), branch);
+		// One written for a lower limit goes in there: held for a higher one it would keep too much for the lower.
+		const due = ready && usage.tokens >= Math.min(limit, ready.limit ?? limit);
+		if (!ready || !due || event.entries.some((entry) => entry.type === "compaction")) {
 			// Where Pi's trigger comes before the limit, it starts at 75% of the built-in budget instead. A large
 			// configured reserve puts Pi's trigger before that too, and Pi's trigger then writes the summary.
-			precompact.maybeStart(ctx, settings, limit < usage.contextWindow - piReserveTokens ? limit : undefined);
+			const thresholdTokens = limit < usage.contextWindow - piReserveTokens ? limit : undefined;
+			precompact.maybeStart(ctx, settings, { thresholdTokens, limit });
 			return undefined;
 		}
 		const { summary, firstKeptEntryId, details, usage: spent } = finished(ctx, ready.result, ready.fileOps);

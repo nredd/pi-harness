@@ -8,6 +8,7 @@ import {
 	formatOrchestrationSpine,
 	hasOrchestrationState,
 	MAX_SPINE_CHARS,
+	withoutRenderedLines,
 } from "../../src/compaction/spine.ts";
 import { defaultConfig } from "../../src/config.ts";
 import { PLAN_MODE_STATE_SNAPSHOT_EVENT, STEPS_QUERY_EVENT, TASKS_QUERY_EVENT } from "../../src/contracts.ts";
@@ -132,6 +133,23 @@ describe("Orchestration Spine", () => {
 		const second = enrichCompactionResult(first, spine);
 		expect(second.summary).toBe(first.summary);
 		expect((second.details as { extra: number }).extra).toBe(1);
+	});
+
+	// Pi copies the previous summary word for word when only the start of a turn is summarized.
+	it("keeps no earlier state block, wherever it is and with or without a new one", () => {
+		const old = "<orchestration_state>\nGoal: stale\n</orchestration_state>";
+		const summary = `${old}\n\nHistory, which names the <orchestration_state> tag.\n\n${old}\n\nTurn`;
+		const base = { summary, firstKeptEntryId: "e1", tokensBefore: 1 };
+		const left = "History, which names the <orchestration_state> tag.\n\nTurn";
+		expect(enrichCompactionResult(base, { version: 1, sessionId: "s" }).summary).toBe(left);
+		const fresh = enrichCompactionResult(base, {
+			version: 1,
+			sessionId: "s",
+			steps: [{ title: "Now", status: "pending" }],
+		}).summary;
+		expect(fresh).not.toContain("stale");
+		expect(fresh.endsWith(left)).toBe(true);
+		expect(withoutRenderedLines(summary)).toBe(left);
 	});
 
 	it("handles minimal sections, empty fileOps, and malformed query replies", async () => {
@@ -319,12 +337,14 @@ describe("Orchestration Spine", () => {
 				fakeCtx(),
 			);
 			expect(runCompact).toHaveBeenCalledWith(
-				{ previousSummary: expect.stringContaining("Orchestrator: [active]") },
+				{ previousSummary: expect.stringContaining("Summary body") },
 				expect.anything(),
 				undefined,
 				"focus",
 			);
+			// The whole state block goes with the line: the next render says what holds then.
 			expect(JSON.stringify(runCompact.mock.calls)).not.toContain("You are the orchestrator");
+			expect(JSON.stringify(runCompact.mock.calls)).not.toContain("<orchestration_state>");
 			expect(JSON.stringify(runCompact.mock.calls)).toContain("Kept text");
 		});
 	});

@@ -162,7 +162,8 @@ export class MonitorManager {
 		return { ...m.ring.read(since), info: toInfo(m), lastLine };
 	}
 
-	async start(input: StartParams, cwd: string): Promise<MonitorInfo> {
+	/** `env` is the whole environment of the process; omitted, it inherits this one's. */
+	async start(input: StartParams, cwd: string, env?: NodeJS.ProcessEnv): Promise<MonitorInfo> {
 		if (this.disposed) throw new MonitorError(SHUTTING_DOWN);
 		const params = snapshotParams(input);
 		// From here to the reservation only plain data is read: admission cannot be reentered.
@@ -182,7 +183,7 @@ export class MonitorManager {
 		};
 		this.starting.set(id, pending);
 		try {
-			const m = await this.spawn(id, pending, checked.value, params.match, cwd);
+			const m = await this.spawn(id, pending, checked.value, params.match, cwd, env);
 			// Disposal may begin while this continuation is queued. It owns the registered monitor now;
 			// never publish a start that shutdown already announced as gone.
 			if (this.disposed) throw new MonitorError(SHUTTING_DOWN);
@@ -206,6 +207,7 @@ export class MonitorManager {
 		valid: ValidStart,
 		matchSource: string | undefined,
 		cwd: string,
+		env: NodeJS.ProcessEnv | undefined,
 	): Promise<Monitor> {
 		const { argv, name, regex, wake, timeoutMs, todos } = valid;
 		// Fail before anything runs when the recovery directory cannot exist; leaves only write I/O errors.
@@ -258,6 +260,7 @@ export class MonitorManager {
 		try {
 			proc = await (this.opts.spawnMonitor ?? spawnMonitor)(argv, {
 				cwd,
+				env,
 				onSpawn: record,
 				onStdout: (chunk) => consume(out, chunk),
 				onStderr: (chunk) => consume(err, chunk),

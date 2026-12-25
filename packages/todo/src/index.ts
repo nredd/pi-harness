@@ -1,9 +1,11 @@
-import type {
-	AgentBeforeSettleEvent,
-	AgentBeforeSettleEventResult,
-	ExtensionAPI,
-	ExtensionCommandContext,
-	SessionBoundaryDraft,
+import {
+	type AgentBeforeSettleEvent,
+	type AgentBeforeSettleEventResult,
+	type ExtensionAPI,
+	type ExtensionCommandContext,
+	type ExtensionContext,
+	getLatestCompactionEntry,
+	type SessionBoundaryDraft,
 } from "@earendil-works/pi-coding-agent";
 import {
 	formatCompactionReminder,
@@ -121,6 +123,8 @@ function hasRunningExternalTasks(pi: ExtensionAPI, sessionId: string): boolean {
 export default function registerSteps(pi: ExtensionAPI): void {
 	const liveSessions = new Set<string>();
 	const compactedSessions = new Set<string>();
+	/** The newest compaction of each session that was looked at. */
+	const seenCompactions = new Map<string, string | undefined>();
 	const pendingPlanApprovals = new Map<string, PlanApprovedPayload>();
 	const runningSubagents = new Map<string, Set<string>>();
 	let activeSessionId = "";
@@ -284,11 +288,18 @@ export default function registerSteps(pi: ExtensionAPI): void {
 		return sessionId;
 	};
 
+	const newestCompaction = (ctx: ExtensionContext) => getLatestCompactionEntry(ctx.sessionManager.getBranch())?.id;
+	const remindIfStepsAreGone = (sessionId: string, ctx: ExtensionContext) => {
+		if (!hasCompactionStepsSpine(ctx.sessionManager.getBranch())) compactedSessions.add(sessionId);
+	};
+
 	pi.on("session_start", (_event, ctx) => {
 		const sessionId = replaySession(ctx);
 		if (sessionId === undefined) return;
 		liveSessions.add(sessionId);
 		compactedSessions.delete(sessionId);
+		// A resumed session's compaction is no news.
+		seenCompactions.set(sessionId, newestCompaction(ctx));
 		runningSubagents.delete(sessionId);
 		if (ctx.hasUI || activeSessionId === "") {
 			activeSessionId = sessionId;
@@ -303,13 +314,29 @@ export default function registerSteps(pi: ExtensionAPI): void {
 	pi.on("session_compact", (_event, ctx) => {
 		const sessionId = replaySession(ctx);
 		if (sessionId === undefined) return;
-		if (!hasCompactionStepsSpine(ctx.sessionManager.getBranch())) {
-			compactedSessions.add(sessionId);
+		seenCompactions.set(sessionId, newestCompaction(ctx));
+		remindIfStepsAreGone(sessionId, ctx);
+	});
+
+	// A compaction an extension returns from `turn_end` fires no `session_compact`.
+	pi.on("turn_start", (_event, ctx) => {
+		let sessionId: string;
+		let latest: string | undefined;
+		try {
+			sessionId = sid(ctx);
+			latest = newestCompaction(ctx);
+		} catch (error) {
+			if (!isStaleCtxError(error)) throw error;
+			return;
 		}
+		if (latest === seenCompactions.get(sessionId)) return;
+		seenCompactions.set(sessionId, latest);
+		if (latest) remindIfStepsAreGone(sessionId, ctx);
 	});
 
 	pi.on("session_tree", (_event, ctx) => {
-		replaySession(ctx);
+		const sessionId = replaySession(ctx);
+		if (sessionId !== undefined) seenCompactions.set(sessionId, newestCompaction(ctx));
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
@@ -322,6 +349,7 @@ export default function registerSteps(pi: ExtensionAPI): void {
 		}
 		liveSessions.delete(sessionId);
 		compactedSessions.delete(sessionId);
+		seenCompactions.delete(sessionId);
 		runningSubagents.delete(sessionId);
 		pendingPlanApprovals.delete(sessionId);
 		evictStepsSession(sessionId);

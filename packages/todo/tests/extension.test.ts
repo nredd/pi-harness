@@ -534,6 +534,62 @@ describe("registerSteps extension", () => {
 		expect(mock.fireHook("context", { messages: [{ role: "user", content: "after spine" }] }, ctx)).toBeUndefined();
 	});
 
+	it("reminds after a compaction that fired no session_compact, once, and only when the summary lost its steps", async () => {
+		const mock = createMockPi();
+		registerSteps(mock.pi);
+		const cut = {
+			type: "compaction",
+			id: "cut",
+			summary: "<orchestration_state>\nPlan: ...\n...[truncated]\n</orchestration_state>",
+		};
+		const branch: unknown[] = [];
+		const ctx = makeCtx("s-swap", { branch });
+		mock.fireHook("session_start", { reason: "startup" }, ctx);
+		await mock.tools
+			.get(TOOL_NAME)!
+			.execute("c1", { steps: [{ title: "Open step", status: "pending" }] }, undefined, undefined, ctx);
+		// As the real branch holds them, which `session_compact` and a navigation replay.
+		branch.push({ type: "custom", customType: STEPS_STATE_ENTRY_TYPE, data: mock.appendedEntries.at(-1)?.data });
+		const reminded = () => mock.fireHook("context", { messages: [{ role: "user", content: "go" }] }, ctx) !== undefined;
+		const turn = () => mock.fireHook("turn_start", {}, ctx);
+
+		turn();
+		expect(reminded()).toBe(false);
+		branch.push(cut);
+		turn();
+		expect(reminded()).toBe(true);
+		turn();
+		expect(reminded()).toBe(false);
+		// One that kept the steps says nothing.
+		branch.push({
+			type: "compaction",
+			id: "kept",
+			summary: "<orchestration_state>\nSteps:\n- x\n</orchestration_state>",
+		});
+		turn();
+		expect(reminded()).toBe(false);
+		// `session_compact` and the turn after it remind once between them.
+		branch.push({ ...cut, id: "cut-by-pi" });
+		mock.fireHook("session_compact", {}, ctx);
+		expect(reminded()).toBe(true);
+		turn();
+		expect(reminded()).toBe(false);
+		// A resumed or navigated branch brings no news.
+		for (const event of ["session_start", "session_tree"]) {
+			mock.fireHook(event, {}, ctx);
+			turn();
+			expect(reminded()).toBe(false);
+		}
+		const staleCtx = {
+			sessionManager: {
+				getSessionId: () => {
+					throw new Error("Context is stale after session replacement");
+				},
+			},
+		};
+		expect(() => mock.fireHook("turn_start", {}, staleCtx)).not.toThrow();
+	});
+
 	it("emits lightweight settle reminder once per prompt when idle with in_progress steps", async () => {
 		const mock = createMockPi();
 		registerSteps(mock.pi);

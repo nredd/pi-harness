@@ -140,11 +140,19 @@ describe("turn_end at the limit", () => {
 		expect(runCompact).toHaveBeenCalledTimes(1);
 	});
 
-	it("keeps it back while a model with a higher limit answers", async () => {
+	// Held for the higher limit, it would keep everything since its anchor: too much for the lower one.
+	it("puts it in at the limit it was written for while a model with a higher limit answers", async () => {
 		const { turn } = setup();
 		await turn(250_000);
-		expect(await turn(250_000, "big")).toBeUndefined();
+		expect(await turn(244_799, "big")).toBeUndefined();
 		expect(await turn(null)).toBeUndefined();
+		expect(await turn(250_000, "big")).toHaveLength(1);
+	});
+
+	it("puts it in at the current limit where that is the lower one", async () => {
+		const { turn, runCompact } = setup();
+		await turn(367_000, "big");
+		expect(runCompact).toHaveBeenCalledTimes(1);
 		expect(await turn(250_000)).toHaveLength(1);
 	});
 

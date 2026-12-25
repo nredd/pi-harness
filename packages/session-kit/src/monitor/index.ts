@@ -27,6 +27,7 @@ import {
 	type WakeupNotice,
 } from "../contracts.ts";
 import { report } from "../report.ts";
+import { sessionEnv } from "../session-env.ts";
 import { coordination } from "../shared.ts";
 import { type ManagerOptions, MonitorError, MonitorManager, snapshotParams } from "./manager.ts";
 import { formatDuration, formatPendingMonitors } from "./messages.ts";
@@ -323,7 +324,7 @@ export function register(
 				startParams = { ...startParams, argv: decision.resolvedArgv, wake: false, match: undefined };
 			}
 			try {
-				const info = await manager.start(startParams, ctx.cwd);
+				const info = await manager.start(startParams, ctx.cwd, sessionEnv(ctx));
 				const how = info.match
 					? `wakes on /${info.match}/`
 					: info.wake
