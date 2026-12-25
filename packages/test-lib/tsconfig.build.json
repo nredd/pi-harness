@@ -23,6 +23,7 @@
     "src/probe.ts",
     "src/pty-probe.ts",
     "src/resources.ts",
+    "src/retention.ts",
     "src/run-tree.ts",
     "src/sandbox.ts",
     "src/stock-rpc.ts",
