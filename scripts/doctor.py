@@ -71,6 +71,7 @@ MODEL_DEFAULTS = {
     "promptCache": None,
     "samplingParams": None,
     "samplingParamsByThinkingLevel": None,
+    "compat": None,
 }
 
 
