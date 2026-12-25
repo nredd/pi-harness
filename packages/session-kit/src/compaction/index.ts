@@ -1,6 +1,8 @@
 /**
  * Long-Running Compaction Engine:
- * - Zero-stall background pre-compaction (`turn_end` -> `session_before_compact`)
+ * - A limit for every model (`limit.ts`): once the context holds that much, a summary is written while the
+ *   task goes on and put in at a later turn boundary (`turn_end`)
+ * - Pi's own trigger stays as the safety net and takes that summary (`session_before_compact`)
  * - Deterministic Orchestration Spine prepended to `CompactionResult.summary` and stored in `details`
  *
  * No `context` hook: this feature only rewrites history by compaction. While the provider still has
@@ -15,6 +17,7 @@ import {
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { type CompactionConfig, DEFAULT_COMPACTION_CONFIG } from "../config.ts";
+import { compactionLimit } from "./limit.ts";
 import {
 	type CompactRunner,
 	defaultCompactRunner,
@@ -46,7 +49,7 @@ function liveSettings(
 	};
 }
 
-/** Register background pre-compaction and Orchestration Spine enrichment. */
+/** Register the per-model limit, the background summary and Orchestration Spine enrichment. */
 export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}): void {
 	const defaults = options.settings ?? DEFAULT_COMPACTION_SETTINGS;
 	const compactionConfig = options.compaction ?? DEFAULT_COMPACTION_CONFIG;
@@ -79,17 +82,54 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 		fileOps: Parameters<typeof collectOrchestrationSpine>[2],
 	) => enrichCompactionResult(result, collectOrchestrationSpine(pi, ctx, fileOps), ctx.sessionManager.getSessionFile());
 
+	// Drops a summary that is on the branch by now. Another extension can drop the entry `turn_end`
+	// returned, so only the branch says whether it went in.
+	const settle = (ctx: ExtensionContext) =>
+		void precompact.peek(ctx.sessionManager.getSessionId(), ctx.sessionManager.getBranch());
+
 	pi.on("session_start", () => precompact.reset());
 	pi.on("session_compact", () => precompact.reset());
 	pi.on("session_tree", () => precompact.reset());
 	pi.on("session_shutdown", () => precompact.reset());
+	pi.on("turn_start", (_event, ctx) => settle(ctx));
+	pi.on("agent_settled", (_event, ctx) => settle(ctx));
 
-	pi.on("turn_end", (_event, ctx) => {
-		precompact.maybeStart(ctx, liveSettings(pi, ctx, defaults));
+	pi.on("turn_end", (event, ctx) => {
+		const settings = liveSettings(pi, ctx, defaults);
+		// `compaction.enabled: false` switches this off as it does Pi's own trigger.
+		if (!settings.enabled) return undefined;
+		const { message } = event;
+		const usage = ctx.getContextUsage();
+		// The model that answered: under a virtual selection, the one the request was routed to.
+		const limit =
+			compactionConfig.modelLimits && message.role === "assistant"
+				? compactionLimit(ctx.modelRegistry.find(message.provider, message.model))
+				: undefined;
+		if (limit === undefined || !usage || usage.tokens === null) {
+			precompact.maybeStart(ctx, settings);
+			return undefined;
+		}
+		// Pi's overflow and truncation recovery runs right after this, and it ignores a reply that is older
+		// than the newest compaction. A swap here would cost the user the automatic retry.
+		if (event.outcome !== "completed" || (message.role === "assistant" && message.stopReason === "length")) {
+			return undefined;
+		}
+		const branch = ctx.sessionManager.getBranch();
+		const ready = usage.tokens >= limit ? precompact.peek(ctx.sessionManager.getSessionId(), branch) : undefined;
+		if (!ready || event.entries.some((entry) => entry.type === "compaction")) {
+			// Where Pi's trigger comes first, the summary has to be under way before it.
+			precompact.maybeStart(ctx, settings, limit < usage.contextWindow - settings.reserveTokens ? limit : undefined);
+			return undefined;
+		}
+		const { summary, firstKeptEntryId, details, usage: spent } = finished(ctx, ready.result, ready.fileOps);
+		return {
+			entries: [...event.entries, { type: "compaction" as const, summary, firstKeptEntryId, details, usage: spent }],
+		};
 	});
 
 	pi.on("session_before_compact", async (event, ctx) => {
 		const sessionId = ctx.sessionManager.getSessionId();
+		settle(ctx);
 		if (!event.customInstructions) {
 			// A summary being written now is the one to use, not a second one.
 			await precompact.wait(sessionId, event.signal);

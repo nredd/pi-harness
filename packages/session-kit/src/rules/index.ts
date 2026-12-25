@@ -58,8 +58,10 @@ export function register(pi: ExtensionAPI, _config: KitConfig, dirs: AgentDirOpt
 	pi.on("session_compact", () => {
 		injected = new Set();
 	});
-	pi.on("turn_start", () => {
+	// The branch again, because a compaction put in at a turn boundary fires no `session_compact`.
+	pi.on("turn_start", (_event, ctx) => {
 		turnCount = 0;
+		rebuild(ctx);
 	});
 
 	pi.on("tool_result", (event, ctx) => {

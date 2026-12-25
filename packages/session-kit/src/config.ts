@@ -30,12 +30,15 @@ export type Feature = (typeof FEATURES)[number];
 export interface CompactionConfig {
 	/** Optional explicit compaction model (`provider/id` or `@<tier>`). */
 	model?: string;
+	/** Compact at the answering model's own limit. Off, Pi's trigger alone decides. */
+	modelLimits: boolean;
 	/** How many tokens a compaction has to remove before a background summary is paid for. */
 	minNetSavingsTokens: number;
 }
 
 /** Default compaction engine settings. */
 export const DEFAULT_COMPACTION_CONFIG: Readonly<CompactionConfig> = {
+	modelLimits: true,
 	minNetSavingsTokens: 4_000,
 };
 
@@ -83,6 +86,7 @@ export function parseConfig(raw: unknown): KitConfig {
 			const trimmed = c.model.trim();
 			if (trimmed.length > 0) config.compaction.model = trimmed;
 		}
+		if (typeof c.modelLimits === "boolean") config.compaction.modelLimits = c.modelLimits;
 		if (
 			typeof c.minNetSavingsTokens === "number" &&
 			Number.isInteger(c.minNetSavingsTokens) &&

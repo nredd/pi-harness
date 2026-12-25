@@ -23,7 +23,10 @@ function rule(dir: string, name: string, paths: string, body = `${name} body`): 
 
 function setup(branch: unknown[] = []) {
 	const handlers = new Map<string, Handler>();
-	const appendEntry = vi.fn();
+	// As Pi does, an appended entry is on the branch afterwards.
+	const appendEntry = vi.fn((customType: string, data: unknown) => {
+		branch.push({ type: "custom", customType, data });
+	});
 	register({ on: (e: string, h: Handler) => handlers.set(e, h), appendEntry } as never, defaultConfig());
 	const ctx = { cwd, sessionManager: { getBranch: () => branch } };
 	const fire = (event: string, payload: unknown = {}) => handlers.get(event)?.(payload, ctx);
@@ -36,7 +39,7 @@ function setup(branch: unknown[] = []) {
 			isError: false,
 			...extra,
 		}) as Result | undefined;
-	return { appendEntry, fire, result };
+	return { appendEntry, branch, fire, result };
 }
 
 beforeEach(({ onTestFinished }) => {
@@ -117,6 +120,17 @@ describe("rules tool_result", () => {
 		expect(t.result("read", { path: "src/a.ts" })).toBeUndefined();
 		t.fire("session_compact");
 		expect(t.result("read", { path: "src/a.ts" })?.content[1]?.text).toContain("v2");
+	});
+
+	it("injects again on the turn after a compaction that fired no session_compact", () => {
+		rule(path.join(cwd, ".pi", "rules"), "ts.md", "src/**", "v1");
+		const t = setup();
+		expect(t.result("read", { path: "src/a.ts" })).toBeDefined();
+		t.fire("turn_start");
+		expect(t.result("read", { path: "src/a.ts" })).toBeUndefined();
+		t.branch.push({ type: "compaction" });
+		t.fire("turn_start");
+		expect(t.result("read", { path: "src/a.ts" })).toBeDefined();
 	});
 
 	it("caps rules per turn at 8 and carries the rest to the next turn", () => {

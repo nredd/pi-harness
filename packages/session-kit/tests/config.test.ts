@@ -46,13 +46,13 @@ describe("parseConfig", () => {
 	});
 	it("parses valid compaction settings and ignores invalid or out-of-range values", () => {
 		const valid = parseConfig({
-			compaction: { model: "  @fast  ", minNetSavingsTokens: 1_500 },
+			compaction: { model: "  @fast  ", minNetSavingsTokens: 1_500, modelLimits: false },
 		});
-		expect(valid.compaction).toEqual({ model: "@fast", minNetSavingsTokens: 1_500 });
+		expect(valid.compaction).toEqual({ model: "@fast", minNetSavingsTokens: 1_500, modelLimits: false });
 
 		const invalid = parseConfig({ compaction: { model: "   ", minNetSavingsTokens: 1.5 } });
 		expect(invalid.compaction).toEqual(defaultConfig().compaction);
-		expect(parseConfig({ compaction: { model: 42, minNetSavingsTokens: -1 } }).compaction).toEqual(
+		expect(parseConfig({ compaction: { model: 42, minNetSavingsTokens: -1, modelLimits: "no" } }).compaction).toEqual(
 			defaultConfig().compaction,
 		);
 		expect(parseConfig({ compaction: null }).compaction).toEqual(defaultConfig().compaction);

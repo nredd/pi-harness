@@ -73,7 +73,8 @@ Optional `~/.pi/agent/pi-session-kit.json` (respects `PI_CODING_AGENT_DIR`):
   "compaction": {
     "enabled": true,
     "model": "@fast",
-    "minNetSavingsTokens": 4000
+    "minNetSavingsTokens": 4000,
+    "modelLimits": true
   },
   "ergonomics": { "enabled": true },
   "inspector": { "enabled": true },
@@ -119,9 +120,18 @@ Compatible with stock Pi `1.10.0`. The `tasks` module registers a unified per-se
 
 ## Long-running compaction engine
 
-The `compaction` module adds two layers on top of stock Pi `1.10.0` compaction. It never rewrites history between compactions, so between them it leaves the provider's prompt cache intact:
+The `compaction` module compacts every model at its own limit, on top of stock Pi `1.10.0` compaction. It never rewrites history between compactions, so between them it leaves the provider's prompt cache intact.
 
-- Zero-stall background pre-compaction (`turn_end` -> `session_before_compact`): starts asynchronous compaction when context usage reaches 75% of `contextWindow - reserveTokens`, one summary at a time. A finished summary is used however far the session has moved on, as long as the entry it keeps from is on the branch and no newer compaction came: everything from that entry on stays word for word. When Pi's trigger fires while the summary is still being written, it waits for that one. It skips a compaction that would remove fewer than `compaction.minNetSavingsTokens` tokens (default `4000`), waits for the context to grow by `keepRecentTokens` after a failed summary, resolves `compaction.model` (`provider/id` or `@<tier>`, including `pi-virtual` models via `modelRegistry.streamSimple`), preflights cached `router:rpc:admit` (fail-open 100ms), emits `router:outcome` with the reported usage for physical responses, and records `pi.appendUsage({ kind: "precompact_discarded", ... })` only when a finished summary is discarded unused.
+`limit = min(367,000, 90% of the window, 90% of the prompt size where the price goes up)`
+
+Window and price steps (`contextWindow`, `cost.tiers`) come from the model registry, for the model that answered, so `router/*` and a directly picked model work the same. Price steps below 200,000 don't count, since a session can be above one right after a compaction. A model without a known window has no limit and keeps Pi's trigger, as do agents that don't load `session-kit`.
+
+- Once a reply leaves the context at the limit, a summary is written in the background. The task goes on, and a later turn puts the summary in when the context is still at the limit of the model that answered then. Never on a failed, aborted or truncated reply, so Pi's overflow and truncation recovery can retry. If another extension drops the entry, the summary stays for a later turn.
+- Pi fires neither `session_before_compact` nor `session_compact` for such a compaction. An extension notices it on its next `turn_start`, by the newest `compaction` entry of the branch, or by the `entry_appended` session event.
+- Pi's own trigger near the window stays as the safety net. `compaction.enabled`, `compaction.reserveTokens`, `compaction.keepRecentTokens` and `compaction.modelOverrides` in Pi's settings hold here as they do there, and `enabled: false` switches all of this off.
+- `"modelLimits": false` in the `compaction` section of `pi-session-kit.json` goes back to Pi's trigger, with the summary written ahead of it.
+
+- The background summary (`turn_end`, taken at the latest by `session_before_compact`): one at a time. Without a limit, and where Pi's trigger comes before it (e.g. a window under 160,000 with the default reserve), it starts at 75% of `contextWindow - reserveTokens` instead. A finished summary is used however far the session has moved on, as long as the entry it keeps from is on the branch and no newer compaction came: everything from that entry on stays word for word. When Pi's trigger fires while the summary is still being written, it waits for that one. It skips a summary that would remove fewer than `compaction.minNetSavingsTokens` tokens (default `4000`), waits for the context to grow by `keepRecentTokens` after a failed summary (Pi's trigger tries again, and writes its own summary if that fails too, e.g. when the model a router picks for it can't take the input), resolves `compaction.model` (`provider/id` or `@<tier>`, including `pi-virtual` models via `modelRegistry.streamSimple`), preflights cached `router:rpc:admit` (fail-open 100ms), emits `router:outcome` with the reported usage for physical responses, and records `pi.appendUsage({ kind: "precompact_discarded", ... })` only when a finished summary is discarded unused.
 - Deterministic Orchestration Spine: collects live state from `/goal`, `/orchestrator` watchdog, `pi-plan-mode:state-snapshot`, `pi-harness:steps:v1:query`, `pi-harness:tasks:v1:query`, and `fileOps`, prepending a bounded `<orchestration_state>` block to `CompactionResult.summary` and attaching structured metadata in `CompactionResult.details`. While an orchestrator assignment isn't stopped and the `orchestrator` skill is loaded, a compaction's block opens with a line that tells the root to read the skill file again (not `/handoff`'s).
 - Every summary `session-kit` writes ends with one line that says the file named by `$PI_SESSION_FILE` has the full history with complete tool output, since a summarizer only reads the first 2,000 characters of each tool result. A session without a file gets no such line. When `session-kit`'s summarizer fails, Pi writes its own summary, without this line and without the `<orchestration_state>` block.
 
