@@ -228,7 +228,7 @@ When the context window compacts, the extension automatically captures a handoff
 - [ ] Fix auth bug
 - [ ] Review PR #42
 **Recent daily log context:**
-...last 15 lines of today's log...
+...last 15 lines of today's log, without blank lines or entry stamps...
 <!-- /HANDOFF -->
 ```
 

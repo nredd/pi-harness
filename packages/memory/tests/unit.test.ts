@@ -1903,6 +1903,41 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(systemPrompt).not.toContain("finished later");
 	});
 
+	test.each(["\u2028", "\u2029", "\r"])(
+		"a handoff quoting a line with %j stays out of the block",
+		async (separator) => {
+			const scratchpad = path.join(tmpDir, "SCRATCHPAD.md");
+			fs.writeFileSync(scratchpad, "# Scratchpad\n\n- [ ] finished later\n", "utf-8");
+			fs.mkdirSync(path.dirname(dailyPath(todayStr())), { recursive: true });
+			fs.writeFileSync(dailyPath(todayStr()), `pasted${separator}text\n`, "utf-8");
+			await hooks.session_before_compact({}, createMockCtx());
+			fs.writeFileSync(scratchpad, "# Scratchpad\n\n- [x] finished later\n", "utf-8");
+			await hooks.session_before_compact({}, createMockCtx());
+
+			const { systemPrompt } = await hooks.before_agent_start({ systemPrompt: "base" }, {});
+			expect(systemPrompt).not.toContain("finished later");
+		},
+	);
+
+	test("a handoff stays whole when a sync splits the log and an entry is forgotten", async () => {
+		const scratchpad = path.join(tmpDir, "SCRATCHPAD.md");
+		const note = (content: string) =>
+			tools.memory_write.execute("id", { target: "daily", content }, null, null, createMockCtx());
+		await note("secret note");
+		fs.writeFileSync(scratchpad, "# Scratchpad\n\n- [ ] finished later\n", "utf-8");
+		await hooks.session_before_compact({}, createMockCtx());
+		fs.appendFileSync(dailyPath(todayStr()), "\nhand edit\n");
+		await note("another");
+		await tools.memory_forget.execute("id", { target: "daily", match: "secret" }, null, null, createMockCtx());
+		fs.writeFileSync(scratchpad, "# Scratchpad\n\n- [x] finished later\n", "utf-8");
+		await hooks.session_before_compact({}, createMockCtx());
+
+		const { systemPrompt } = await hooks.before_agent_start({ systemPrompt: "base" }, {});
+		expect(systemPrompt).toContain("another");
+		expect(systemPrompt).not.toContain("secret note");
+		expect(systemPrompt).not.toContain("finished later");
+	});
+
 	test("no handoff follows one when nothing else is left to hand off", async () => {
 		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [ ] only item\n", "utf-8");
 		await hooks.session_before_compact({}, createMockCtx());

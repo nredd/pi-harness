@@ -861,12 +861,13 @@ function readRecoveryRecord(recoveryId: string): { record: RecoveryRecord; fileP
 // ---------------------------------------------------------------------------
 
 // A handoff only repeats the open items and the log tail, which the block shows as they
-// are now. The end line keeps a later entry, or a hand edit, out of the match.
+// are now. The end line keeps a later entry, or a hand edit, out of the match. Lines end
+// at "\n" only, unlike ".", which also stops at characters pasted text can hold.
 const HANDOFF_END = "<!-- /HANDOFF -->";
-const HANDOFF_REGEX = /^<!-- HANDOFF [^\r\n]*-->\r?\n(?:(?!<!-- HANDOFF ).*\r?\n)*?<!-- \/HANDOFF -->(?:\r?\n|$)/gm;
+const HANDOFF_REGEX = /^<!-- HANDOFF [^\r\n]*-->\r?\n(?:(?!<!-- HANDOFF )[^\n]*\n)*?<!-- \/HANDOFF -->(?:\r?\n|$)/gm;
 const withoutHandoffs = (log: string): string => log.replace(HANDOFF_REGEX, "");
 // Left over from an entry without its end line. Quoted in a new handoff, one would break its match.
-const HANDOFF_MARKER_REGEX = /^<!-- \/?HANDOFF\b.*(?:\r?\n|$)/gm;
+const HANDOFF_MARKER_REGEX = /^<!-- \/?HANDOFF\b[^\n]*(?:\n|$)/gm;
 
 export function buildMemoryContext(searchResults?: string): string {
 	ensureDirs();
@@ -2159,12 +2160,14 @@ export default function (pi: ExtensionAPI) {
 		// Capture last few lines from today's daily log
 		const today = todayStr();
 		const todayContent = readFileSafe(dailyPath(today));
-		// Without earlier handoffs, so the cut can't keep part of one.
-		const log = withoutHandoffs(todayContent ?? "")
+		// Without earlier handoffs, so the cut can't keep part of one. Without entry stamps
+		// and blank lines, where a later sync would split this handoff from its end line.
+		const lines = withoutHandoffs(todayContent ?? "")
 			.replace(HANDOFF_MARKER_REGEX, "")
-			.trim();
-		if (log) {
-			const tail = log.split("\n").slice(-15).join("\n");
+			.split("\n")
+			.filter((line) => line.trim() && !MEMORY_ENTRY_META_COMMENT_REGEX.test(line));
+		if (lines.length) {
+			const tail = lines.slice(-15).join("\n");
 			parts.push(`**Recent daily log context:**\n${tail}`);
 		}
 
