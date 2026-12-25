@@ -1,7 +1,6 @@
 // biome-ignore-all lint/suspicious/noExplicitAny: test doubles stand in for pi's large runtime types
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHILD_ENTRY } from "../../src/child.ts";
-import { WITHHELD_TOOLS_CHANNEL } from "../../src/contracts.ts";
 import { register, turnTokens, WAKE_MS } from "../../src/goal/index.ts";
 import { GOAL_ENTRY, GOAL_NUDGE_TYPE, GOAL_TOOL } from "../../src/goal/state.ts";
 import { coordination, isPlanModeActive } from "../../src/shared.ts";
@@ -37,72 +36,22 @@ describe("registration", () => {
 			expect(fake.activeTools).toEqual(list);
 		}
 	});
+	it("adds nothing and removes nothing in Plan mode, which decides about tools itself", async () => {
+		const narrowed = createGoalHost();
+		setPlanMode(narrowed, true);
+		register(narrowed.pi, CONFIG);
+		await narrowed.emit("session_start", { reason: "startup" });
+		expect(narrowed.activeTools).toEqual(["read", "bash"]);
+		const kept = await boot();
+		setPlanMode(kept, true);
+		await kept.emit("before_agent_start", {});
+		expect(kept.activeTools).toEqual(["read", "bash", GOAL_TOOL]);
+	});
 	it("touches no other tool in the allowlist", async () => {
 		const fake = await boot({ activeTools: ["a", "b", "c"] });
 		await goalCmd(fake, "x");
 		await goalCmd(fake, "clear");
 		expect(fake.activeTools).toEqual(["a", "b", "c", GOAL_TOOL]);
-	});
-});
-
-describe("deferred-tools pin", () => {
-	/** What the deferred-context engine learns when it asks which tools are withheld. */
-	const withheld = (fake: Fake): string[] => {
-		const names = new Set<string>();
-		fake.events.emit(WITHHELD_TOOLS_CHANNEL, { version: 1, names });
-		return [...names];
-	};
-
-	it("withholds the goal tool only in Plan mode, from the moment the mode starts", async () => {
-		const fake = await boot();
-		expect(withheld(fake)).toEqual([]);
-		await goalCmd(fake, "ship it");
-		await goalCmd(fake, "clear");
-		expect(withheld(fake)).toEqual([]);
-		// Plan mode can start in the middle of a run, with no event in between.
-		setPlanMode(fake, true);
-		expect(withheld(fake)).toEqual([GOAL_TOOL]);
-		setPlanMode(fake, false);
-		expect(withheld(fake)).toEqual([]);
-	});
-	it("answers from session start to shutdown, with one listener however often a session starts", async () => {
-		const fake = createGoalHost();
-		register(fake.pi, CONFIG);
-		setPlanMode(fake, true);
-		// Before a session starts there is no Plan mode state to read, and nothing is withheld.
-		expect(withheld(fake)).toEqual([]);
-		await fake.emit("session_start", { reason: "startup" });
-		expect(withheld(fake)).toEqual([GOAL_TOOL]);
-		const listeners = fake.events.listenerCount();
-		await fake.emit("session_start", { reason: "reload" });
-		expect(fake.events.listenerCount()).toBe(listeners);
-
-		await fake.emit("session_shutdown", { reason: "quit" });
-		expect(withheld(fake)).toEqual([]);
-		expect(fake.events.listenerCount()).toBe(0);
-		await fake.emit("session_start", { reason: "startup" });
-		expect(withheld(fake)).toEqual([GOAL_TOOL]);
-	});
-	it("answers nothing in a child session, where the tool is hidden, before or after it starts", async () => {
-		const child = createGoalHost({ sessionName: "general-purpose#1a2b3c4d" });
-		register(child.pi, CONFIG);
-		expect(withheld(child)).toEqual([]);
-		await child.emit("session_start", { reason: "startup" });
-		expect(withheld(child)).toEqual([]);
-		expect(child.events.listenerCount()).toBe(0);
-	});
-	it("ignores a question it cannot answer", async () => {
-		const fake = await boot();
-		setPlanMode(fake, true);
-		for (const payload of [undefined, {}, { version: 1 }, { version: 1, names: [] }]) {
-			fake.events.emit(WITHHELD_TOOLS_CHANNEL, payload);
-		}
-		expect(fake.recording.bus.errors).toEqual([]);
-		for (const version of [undefined, 0, 2, "1"]) {
-			const names = new Set<string>();
-			fake.events.emit(WITHHELD_TOOLS_CHANNEL, { version, names });
-			expect([...names]).toEqual([]);
-		}
 	});
 });
 
@@ -243,7 +192,7 @@ describe("settle nudge", () => {
 		setPlanMode(fake, true);
 		expect(await fake.settle()).toBeUndefined();
 		expect(lastGoal(fake)).toMatchObject({ status: "paused", reason: "plan mode" });
-		expect(fake.activeTools).not.toContain(GOAL_TOOL);
+		expect(fake.activeTools).toContain(GOAL_TOOL);
 	});
 	it("pauses at before_agent_start when Plan mode was entered between runs", async () => {
 		const fake = await boot();

@@ -97,9 +97,10 @@ ring, coalescer, regex worker and host follow-up queue still run. The regex work
 per-line and drain deadlines use the same `clock`. Controlled stdout callbacks resolve
 after matching/ingestion; native pipe events need not await them. A custom `spawnMonitor` must honor the
 `SpawnOptions.onSpawn` contract in `src/monitor/process.ts`. Omitted options keep the CLI defaults. The extension installs no daemon or
-persistent cron; only `schedule install` does. Deferred-tool configurations need `goal_update` in `neverDefer`
-(without forcing it active). The goal extension alone activates `goal_update`, and in Plan mode it tells
-the engine that it withholds the tool, so an `alwaysActive` pin on it can't bring it back there. The engine README documents [that protocol and the warning the pin draws](https://github.com/nredd/pi-harness/blob/main/packages/deferred-context-engine/README.md#config). `monitor_*` need no pin and can stay deferred behind `search_tools` (#291);
+persistent cron; only `schedule install` does. A root session declares `goal_update` like `edit`, so
+deferred-tool configurations pin it, as the preset does: `alwaysActive` keeps it declared while Plan mode
+narrows the active tools, and `neverDefer` keeps `demote_tools` from taking it out. A hand-written
+`deferred-tools.json` needs it in both lists. `monitor_*` need no pin and can stay deferred behind `search_tools` (#291);
 Plan mode freezes its tool selection at `/plan`, so it reaches `monitor_read` only when that tool was active before `/plan`.
 
 ## Tasks and wakeup outbox
@@ -260,8 +261,9 @@ remains visible outside an assignment, where calls return an error; it is not a 
   `clear` manage it; the footer chip shows turn and token consumption.
 - `goal_update({status: "complete" | "blocked", evidence})`: complete requires nonempty evidence.
   This is a self-report, not an independent verifier; it does not replace tests or todo evidence.
-  Every root session has the tool outside Plan mode, with or without a goal, on every model: a changed tool
-  list can send the whole history uncached again. Without an active goal it answers that there is none.
+  Every root session has the tool, with or without a goal: a changed tool list can send the whole history
+  uncached again. Without an active goal it answers that there is none, and in Plan mode the Plan policy
+  blocks the call. A child session never has it.
 - The settle nudge respects existing continuations, background-agent delivery and Plan permissions.
   Abort, settled provider error, budgets and a Plan-mode excursion pause/stop it. Resume restores a
   goal paused. A background agent stopped while still queued has no completion notice, so it no longer

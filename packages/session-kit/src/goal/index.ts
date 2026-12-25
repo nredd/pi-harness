@@ -13,7 +13,6 @@ import { Type } from "typebox";
 import { isChildSession, registerChildIdentity, registerParentTool } from "../child.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import type { KitConfig } from "../config.ts";
-import { WITHHELD_TOOLS_CHANNEL, type WithheldToolsQuery } from "../contracts.ts";
 import { report, reportDiagnostic } from "../report.ts";
 import { coordination, planModeActive, planModeEnteredSince, watchQuota, watchStops } from "../shared.ts";
 import { SubagentTracker } from "../subagent-tracker.ts";
@@ -89,30 +88,15 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		if (skippedForAgents) armWake();
 	});
 
-	// This extension alone decides when the goal tool is offered, and says so when asked. The engine asks
-	// before every request, and Plan mode can start in the middle of a run, so the answer is worked out then.
-	let stopAnswering: (() => void) | undefined;
-	const stopWithheld = (): void => {
-		stopAnswering?.();
-		stopAnswering = undefined;
-	};
-	const answerWithheld = (ctx: ExtensionContext): void => {
-		stopWithheld();
-		stopAnswering = pi.events.on(WITHHELD_TOOLS_CHANNEL, (query) => {
-			const asked = query as Partial<WithheldToolsQuery> | undefined;
-			if (asked?.version !== 1 || !(asked.names instanceof Set) || !planModeActive(ctx)) return;
-			asked.names.add(GOAL_TOOL);
-		});
-	};
-
-	// A root session has the tool outside Plan mode, goal or not: a changed tool list can send the whole
-	// history uncached again, and without a goal the tool only answers that there is none.
+	// A root session declares the tool like `edit`, goal or not: a changed tool list can send the whole history
+	// uncached again, and without a goal the tool only answers that there is none. Plan mode narrows the tools
+	// and blocks the call itself, so there this leaves them alone. A child never has the tool.
 	const ensureTool = (ctx: ExtensionContext): void => {
 		const active = pi.getActiveTools();
 		const has = active.includes(GOAL_TOOL);
-		const want = !isChildSession(pi) && !planModeActive(ctx);
-		if (want && !has) pi.setActiveTools([...active, GOAL_TOOL]);
-		else if (!want && has) pi.setActiveTools(active.filter((name) => name !== GOAL_TOOL));
+		if (isChildSession(pi)) {
+			if (has) pi.setActiveTools(active.filter((name) => name !== GOAL_TOOL));
+		} else if (!has && !planModeActive(ctx)) pi.setActiveTools([...active, GOAL_TOOL]);
 	};
 
 	/** Respect the session's tool allowlist, but warn if `goal_update` cannot be activated. */
@@ -169,12 +153,8 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		shared.goalActive = false;
 		shared.reconcilePlanMode = guardPlanMode;
 		shared.getGoal = getGoal;
-		if (isChildSession(pi)) {
-			stopWithheld();
-			return;
-		}
+		if (isChildSession(pi)) return;
 		tracker.attach(pi);
-		answerWithheld(ctx);
 		goal = restoreGoal(ctx.sessionManager.getBranch());
 		syncUi(ctx);
 		if (goal?.reason === "session restored") {
@@ -195,7 +175,6 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 	pi.on("session_shutdown", () => {
 		clearWake();
 		tracker.dispose();
-		stopWithheld();
 		shared.goalActive = false;
 		shared.reconcilePlanMode = undefined;
 		shared.getGoal = undefined;
