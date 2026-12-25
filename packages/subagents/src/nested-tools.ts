@@ -36,6 +36,7 @@ import {
 	writeInitialEntry,
 } from "./output-file.ts";
 import type { PlanToolPolicy } from "./plan-mode-children.ts";
+import type { ParentPrompt } from "./prompts.ts";
 import { normalizeRequiredTools, validateResumeTools, validateStaticChildTools } from "./required-tools.ts";
 import type { AgentConfig, AgentInvocation, AgentRecord, IsolationMode, ThinkingLevel } from "./types.ts";
 import { addUsage } from "./usage.ts";
@@ -116,6 +117,7 @@ interface NestedSpawnOptions {
 	/** Trust decision for `configCwd`; always set together with it. */
 	configProjectTrusted?: boolean;
 	rootSessionId?: string;
+	parentPrompt?: ParentPrompt;
 }
 
 export interface NestedAgentManager extends RefManager {
@@ -162,6 +164,8 @@ export interface NestedToolContext {
 	 * child's cwd, which is untrusted for a cross-directory spawn.
 	 */
 	projectTrusted: boolean;
+	/** The parent's own prompt, so that its children are not told where it runs. */
+	parentPrompt?: ParentPrompt;
 }
 
 function textResult(text: string, isError = false) {
@@ -444,6 +448,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 				inheritContext: invocation.inheritContext,
 				thinkingLevel: invocation.thinking,
 				isolation: invocation.isolation,
+				parentPrompt: context.parentPrompt,
 				invocation: {
 					thinking: invocation.thinking,
 					maxTurns: invocation.maxTurns,

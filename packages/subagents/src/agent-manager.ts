@@ -64,6 +64,7 @@ import {
 	releaseBudget,
 	tryAcquireBudget,
 } from "./process-budget.ts";
+import type { ParentPrompt } from "./prompts.ts";
 import { describeBlock } from "./quota-admission.ts";
 import { assertValidRequiredTools } from "./required-tools-input.ts";
 import { rowlessMarker } from "./saved-agent-record.ts";
@@ -598,6 +599,8 @@ interface SpawnOptions {
 	configProjectTrusted?: boolean;
 	/** Root session id, inherited by nested launches so transcripts stay grouped. */
 	rootSessionId?: string;
+	/** Internal, set by a nested `Agent` call: the spawning agent's own prompt. */
+	parentPrompt?: ParentPrompt;
 	/** Tool names the child must have available; refuses before starting work if any is missing. */
 	requiredTools?: string[];
 }
@@ -1404,6 +1407,7 @@ export class AgentManager {
 			inheritContext: options.inheritContext,
 			thinkingLevel: options.thinkingLevel,
 			planGate: record.planGate,
+			parentPrompt: options.parentPrompt,
 			backgroundWake: this.backgroundWakeFor(id),
 			resumeSessionFile: options.resumeSessionFile,
 			verifyResumeFile: options.verifyResumeFile,

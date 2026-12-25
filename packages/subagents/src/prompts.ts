@@ -12,11 +12,10 @@ export interface PromptExtras {
 	/** Preloaded skill contents to inject. */
 	skillBlocks?: { name: string; content: string }[];
 	/**
-	 * Parent directory the worktree copy was created from. Set only for
-	 * `isolation: "worktree"` spawns — triggers the block that tells the agent
-	 * to stay in the copy.
+	 * For an agent that runs in a worktree: the directory it is a copy of, then what that one is itself a copy of,
+	 * and so on (#1987). Triggers the block that tells the agent to stay in the copy and out of all of these.
 	 */
-	worktreeBase?: string;
+	worktreeBases?: string[];
 	/**
 	 * The parent session's directory, from its context. It tells which `<cwd>` in the inherited prompt is Pi's,
 	 * so that one is left out along with `<model>`. Without it they and the deferred tools note stay.
@@ -24,6 +23,13 @@ export interface PromptExtras {
 	parentCwd?: string;
 	/** Set when the parent was planning at spawn: the child is told it plans too (#437). */
 	planMode?: boolean;
+	/** For a nested agent: what its parent was sent, and what of it to inherit (#1987). */
+	parentPrompt?: ParentPrompt;
+	/**
+	 * Leave out what places this agent: its name, directory, worktree and memory. Set only to build what its own
+	 * nested agents inherit.
+	 */
+	unplaced?: boolean;
 	/**
 	 * Set when the agent lists `allowed_subagents` but got no `Agent` tool (depth
 	 * cap, isolation, `disallowed_tools`). Without the line it reads the missing tool as a fault and
@@ -31,6 +37,21 @@ export interface PromptExtras {
 	 * cap, quota admission and usage reporting.
 	 */
 	nestingDisabled?: boolean;
+}
+
+/**
+ * A prompt as its agent was sent it, and the same prompt built without the lines that place that agent. Both come
+ * from {@link buildAgentPrompt}, so nothing has to be recognised: {@link sent} is swapped for {@link inherit} only
+ * where it appears whole. Anywhere else the parent's prompt is inherited as it is.
+ */
+export interface ParentPrompt {
+	sent: string;
+	inherit: string;
+	/**
+	 * The parent's {@link PromptExtras.worktreeBases}. A child without a worktree of its own runs in the parent's,
+	 * and a child with one still has to stay out of these.
+	 */
+	worktreeBases?: string[];
 }
 
 /**
@@ -62,7 +83,7 @@ const MODEL_AND_CWD_SECTIONS =
 const DEFERRED_TOOLS_SECTION = /\n\n<deferred_tools>\nSome registered tools are deferred [^\n]*\n<\/deferred_tools>/g;
 
 /** Leave out of a parent's prompt the model, directory, skills and deferred tools that the child's says itself. */
-function inheritedPrompt(parentSystemPrompt: string, parentCwd: string | undefined): string {
+export function inheritedPrompt(parentSystemPrompt: string, parentCwd: string | undefined): string {
 	// The skills list is found by the `<model>` or `<cwd>` after it, so it goes first.
 	const prompt = parentSystemPrompt.replace(SKILLS_SECTION, "");
 	const cwd = parentCwd?.replaceAll("\\", "/");
@@ -108,10 +129,11 @@ Platform: ${env.platform}`;
 	// and by whatever names the main checkout — the inherited parent prompt in
 	// append mode, or the task prompt in either mode. It follows the latter and
 	// works in the shared tree (#187), so resolve the contradiction explicitly.
-	const worktreeBlock = extras?.worktreeBase
+	const worktreeBases = extras?.worktreeBases ?? [];
+	const worktreeBlock = worktreeBases.length
 		? `\n\n<worktree_isolation>
-Your working directory is an isolated git worktree copy of ${extras.worktreeBase}.
-Work only inside it — never in ${extras.worktreeBase}, even if other instructions name that path as your working directory.
+Your working directory is an isolated git worktree copy of ${worktreeBases[0]}.
+Work only inside it — never in ${worktreeBases.join(" or ")}, even if other instructions name that path as your working directory.
 </worktree_isolation>`
 		: "";
 
@@ -126,7 +148,7 @@ Do not emulate subagents by running another agent CLI (e.g. \`claude -p\`) from 
 
 	// Build optional extras suffix
 	const extraSections: string[] = [];
-	if (extras?.memoryBlock) {
+	if (extras?.memoryBlock && !extras.unplaced) {
 		extraSections.push(extras.memoryBlock);
 	}
 	if (extras?.skillBlocks?.length) {
@@ -137,7 +159,11 @@ Do not emulate subagents by running another agent CLI (e.g. \`claude -p\`) from 
 	const extrasSuffix = extraSections.length > 0 ? `\n\n${extraSections.join("\n")}` : "";
 
 	if (config.promptMode === "append") {
-		const identity = inheritedPrompt(parentSystemPrompt ?? "", extras?.parentCwd) || genericBase;
+		const parent = extras?.parentPrompt;
+		const raw = parentSystemPrompt ?? "";
+		// A function, so `$` in the prompt is not read as a replacement pattern.
+		const unplacedParent = parent ? raw.replace(parent.sent, () => parent.inherit) : raw;
+		const identity = inheritedPrompt(unplacedParent, extras?.parentCwd) || genericBase;
 
 		const bridge = `<sub_agent_context>
 You are operating as a sub-agent invoked to handle a specific task.
@@ -164,10 +190,7 @@ You are operating as a sub-agent invoked to handle a specific task.
 			identity +
 			"\n\n" +
 			bridge +
-			"\n\n" +
-			activeAgentTag +
-			envBlock +
-			worktreeBlock +
+			(extras?.unplaced ? "" : `\n\n${activeAgentTag}${envBlock}${worktreeBlock}`) +
 			planModeBlock +
 			nestingBlock +
 			customSection +
@@ -177,14 +200,12 @@ You are operating as a sub-agent invoked to handle a specific task.
 
 	// "replace" mode — env header + the config's full system prompt
 	const replaceHeader = `You are a pi coding agent sub-agent.
-You have been invoked to handle a specific task autonomously.
-
-${envBlock}`;
+You have been invoked to handle a specific task autonomously.`;
 
 	return (
-		activeAgentTag +
+		(extras?.unplaced ? "" : activeAgentTag) +
 		replaceHeader +
-		worktreeBlock +
+		(extras?.unplaced ? "" : `\n\n${envBlock}${worktreeBlock}`) +
 		planModeBlock +
 		nestingBlock +
 		"\n\n" +

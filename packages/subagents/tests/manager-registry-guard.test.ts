@@ -172,6 +172,13 @@ describe("the registry spawn strips internal capabilities", () => {
 		await root.lifecycle.get("session_shutdown")?.();
 	});
 
+	it("refuses a forged parent prompt, which would rewrite what the agent inherits", async () => {
+		const { root, runOpts } = forge({ parentPrompt: { sent: "rules", inherit: "" } });
+
+		expect(runOpts().parentPrompt).toBeUndefined();
+		await root.lifecycle.get("session_shutdown")?.();
+	});
+
 	it("refuses a forged reclaim and allocates a handle the ordinary way", async () => {
 		// reclaim bypasses assignHandle, so a forged value could duplicate a live
 		// agent's name and make `@handle` resolve to either of two records.

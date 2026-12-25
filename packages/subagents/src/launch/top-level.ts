@@ -161,6 +161,8 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		delete safeOptions.reclaim;
 		// Would make the new agent claim an evicted agent's id on lifecycle events.
 		delete safeOptions.previousId;
+		// Only a nested `Agent` call knows its own prompt; it says what text to replace.
+		delete safeOptions.parentPrompt;
 		// Every spawn through here is DETACHED — the caller gets an id back and
 		// awaits nothing. A forged `blocking` would charge it to the foreground
 		// pool and could defer it behind a queue whose gate nobody is holding.
