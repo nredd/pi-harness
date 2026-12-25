@@ -13,6 +13,7 @@ import registerExtension, {
 	searchRelevantMemories,
 	todayStr,
 } from "../src/index.ts";
+import { appendJournalOp } from "../src/journal.ts";
 import { createCtx, createMockPi, type Loose, runTool, stubQmd, useMemoryDir, withDenied } from "./fixtures/harness.ts";
 
 let memory: ReturnType<typeof useMemoryDir>;
@@ -163,24 +164,35 @@ describe("before_agent_start", () => {
 	});
 });
 
-describe("session_before_compact", () => {
-	test("hands off open scratchpad items and the tail of today's log", async () => {
+describe("after a compaction", () => {
+	const userEvent = () => ({ systemPrompt: "base", messageType: "user", prompt: "hello" });
+	const compacted = () =>
+		createCtx({ sessionManager: { getSessionId: () => "s", getBranch: () => [{ type: "compaction" }] } });
+
+	test("indexes what another writer's journal brings, and writes no handoff", async () => {
 		_setQmdAvailable(true);
-		stubQmd();
-		write("SCRATCHPAD.md", "# Scratchpad\n\n- [ ] open one\n- [x] done one\n");
-		write(`daily/${todayStr()}.md`, Array.from({ length: 20 }, (_, i) => `entry ${i}`).join("\n"));
-		await hooks.session_before_compact({}, createCtx());
-		const written = fs.readFileSync(dailyPath(todayStr()), "utf-8");
-		expect(written).toContain("## Session Handoff");
-		expect(written).toContain("- [ ] open one");
-		expect(written).not.toContain("done one");
-		expect(written).toContain("entry 19");
-		expect(written).not.toContain("**Recent daily log context:**\nentry 4\n");
+		const { calls } = stubQmd();
+		vi.useFakeTimers();
+		write("SCRATCHPAD.md", "# Scratchpad\n\n- [ ] open one\n");
+		await hooks.before_agent_start(userEvent(), createCtx());
+		appendJournalOp(
+			memory.dir,
+			{ kind: "write_daily", isoDate: todayStr(), entryId: "peer-entry", content: "peer note" },
+			"peer-writer",
+		);
+		await hooks.before_agent_start(userEvent(), compacted());
+		await vi.advanceTimersByTimeAsync(500);
+		expect(calls).toContainEqual(["update"]);
+		expect(fs.readFileSync(dailyPath(todayStr()), "utf-8")).toBe("peer note");
 	});
 
-	test("writes nothing when there is nothing to hand off", async () => {
-		await hooks.session_before_compact({}, createCtx());
-		expect(fs.existsSync(dailyPath(todayStr()))).toBe(false);
+	test("schedules no index update when the journals brought nothing", async () => {
+		_setQmdAvailable(true);
+		stubQmd();
+		write("MEMORY.md", "fact");
+		await hooks.before_agent_start(userEvent(), createCtx());
+		await hooks.context_with_system({ messages: [] }, compacted());
+		expect(_getUpdateTimer()).toBeNull();
 	});
 });
 
@@ -422,6 +434,16 @@ describe("memory_forget and memory_restore", () => {
 		expect(restored.text).toContain("Restored 2 entries");
 		const again = await runTool(tools, "memory_restore", { recoveryId: idOf(forgot.text) });
 		expect(again.text).toContain("was already restored at");
+	});
+
+	test("forgets a handoff an earlier version wrote, and nothing around it", async () => {
+		const before = "<!-- 2026-07-01 10:00:00 [abc] -->\nkept before";
+		const handoff =
+			"<!-- HANDOFF 2026-07-01 11:00:00 [abc] -->\n## Session Handoff\n**Open scratchpad items:**\n- [ ] old item";
+		write(`daily/${todayStr()}.md`, `${before}\n\n${handoff}\n`);
+		const forgot = await runTool(tools, "memory_forget", { target: "daily", match: "old item" });
+		expect(forgot.text).toContain("Removed 1 entry");
+		expect(fs.readFileSync(dailyPath(todayStr()), "utf-8")).toBe(before);
 	});
 
 	test("forgets a whole entry when a later paragraph matches in another case", async () => {

@@ -57,6 +57,7 @@ import {
 	todayStr,
 	yesterdayStr,
 } from "../src/index.ts";
+import { appendJournalOp } from "../src/journal.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: the mock Pi API and qmd execFile stubs are intentionally loose
 type Loose = any;
@@ -1321,7 +1322,6 @@ describe("lifecycle hooks", () => {
 		expect(hooks.session_start).toBeDefined();
 		expect(hooks.session_shutdown).toBeDefined();
 		expect(hooks.before_agent_start).toBeDefined();
-		expect(hooks.session_before_compact).toBeDefined();
 	});
 
 	// -- before_agent_start --
@@ -1780,23 +1780,6 @@ describe("lifecycle hooks", () => {
 			expect(getExitSummaryReasoningEffort()).toBe("low");
 		});
 	});
-
-	// -- session_before_compact --
-
-	test("session_before_compact appends handoff when scratchpad has open items", async () => {
-		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [ ] Follow up", "utf-8");
-		const ctx = createMockCtx();
-		await hooks.session_before_compact({}, ctx);
-		const content = fs.readFileSync(dailyPath(todayStr()), "utf-8");
-		expect(content).toContain("Session Handoff");
-		expect(content).toContain("Follow up");
-	});
-
-	test("session_before_compact does not notify when no memory", async () => {
-		const ctx = createMockCtx();
-		await hooks.session_before_compact({}, ctx);
-		expect(ctx.ui.notify).not.toHaveBeenCalled();
-	});
 });
 
 // ==========================================================================
@@ -1808,7 +1791,6 @@ describe("KV cache stability: memory snapshot", () => {
 
 	/** A compaction that Pi finishes. */
 	const compact = async () => {
-		await hooks.session_before_compact({}, createMockCtx());
 		entries.push({ type: "compaction" });
 	};
 	let tools: Record<string, Loose>;
@@ -1867,7 +1849,7 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(result2.systemPrompt).not.toContain("Brand new daily log");
 	});
 
-	test("a compaction refreshes the snapshot even when no handoff is written", async () => {
+	test("a finished item isn't shown as open after a compaction", async () => {
 		// Snapshot captures an open scratchpad item plus some long-term content
 		// so the post-refresh snapshot is still non-empty (and we get a result).
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "Stable long-term content", "utf-8");
@@ -1878,7 +1860,6 @@ describe("KV cache stability: memory snapshot", () => {
 		// User completes the item via scratchpad tool (does not mark dirty by design).
 		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n<!-- ts -->\n- [x] stale item\n", "utf-8");
 
-		// Compaction fires with no open scratchpad items and no daily log → empty handoff.
 		await compact();
 
 		// Next turn must reflect the new on-disk state because tool history was compacted away.
@@ -1888,22 +1869,21 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(result2.systemPrompt).toContain("Stable long-term content");
 	});
 
-	test("a compaction refreshes the snapshot so handoff is visible next turn", async () => {
-		fs.writeFileSync(
-			path.join(tmpDir, "SCRATCHPAD.md"),
-			"# Scratchpad\n\n<!-- ts -->\n- [ ] follow up later\n",
-			"utf-8",
-		);
-
+	test("a compaction brings what another writer's journal holds, and each open item once", async () => {
+		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n- [ ] follow up later\n", "utf-8");
 		const result1 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
-		expect(result1.systemPrompt).toContain("follow up later");
-		expect(result1.systemPrompt).not.toContain("Session Handoff");
+		appendJournalOp(
+			tmpDir,
+			{ kind: "write_daily", isoDate: todayStr(), entryId: "peer-entry", content: "note from a peer" },
+			"peer-writer",
+		);
 
 		await compact();
 
 		const result2 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
-		expect(result2.systemPrompt).toContain("Session Handoff");
-		// And it must now differ from the pre-compaction snapshot — that's the intentional cache boundary.
+		expect(result2.systemPrompt).toContain("note from a peer");
+		expect(result2.systemPrompt.split("follow up later")).toHaveLength(2);
+		// The intentional cache boundary.
 		expect(result2.systemPrompt).not.toBe(result1.systemPrompt);
 	});
 
@@ -2475,13 +2455,12 @@ describe("extension registration", () => {
 		expect(mockPi.commands.memory).toBeDefined();
 	});
 
-	test("registers all 4 lifecycle hooks", () => {
+	test("registers all 3 lifecycle hooks", () => {
 		const mockPi = createMockPi();
 		registerExtension(mockPi.pi as Loose);
 		expect(mockPi.hooks.session_start).toBeDefined();
 		expect(mockPi.hooks.session_shutdown).toBeDefined();
 		expect(mockPi.hooks.before_agent_start).toBeDefined();
-		expect(mockPi.hooks.session_before_compact).toBeDefined();
 	});
 
 	test("tools have labels and descriptions", () => {

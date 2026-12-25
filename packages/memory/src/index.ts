@@ -1916,16 +1916,18 @@ export default function (pi: ExtensionAPI) {
 		return held;
 	};
 	// Intentional cache boundary: compaction drops tool history, so the
-	// snapshot must catch up to disk on every compaction, even when no
-	// handoff is written. Otherwise stale pre-compaction state (e.g. a
-	// completed scratchpad item that no longer appears in the snapshot
-	// source files) would keep being injected. Checked before each run and
+	// snapshot must catch up to disk on every compaction. Otherwise stale
+	// pre-compaction state (e.g. a completed scratchpad item) would keep being
+	// injected. The block is what carries the open items through, and the sync
+	// first brings in what peer journals hold. Checked before each run and
 	// request, not on `session_compact`: Pi doesn't send that for a compaction
 	// that an extension returns at the end of a turn, and an entry right behind
 	// a compaction hides from Pi that there's nothing new to compact.
 	const replaceAfterCompaction = (branch: SessionEntry[]) => {
 		const last = branch.filter((entry) => entry.type === "compaction" || isBlockEntry(entry)).at(-1);
-		if (last?.type === "compaction") replaceBlock("compaction");
+		if (last?.type !== "compaction") return;
+		void maybeScheduleQmdForChanges(syncCurrentMemory().changedFiles);
+		replaceBlock("compaction");
 	};
 	// Deleted text must leave the other sessions' blocks too.
 	const replaceAfterRemoval = (reason: string) => {
@@ -2172,48 +2174,6 @@ export default function (pi: ExtensionAPI) {
 		replaceAfterCompaction(ctx.sessionManager.getBranch());
 		const messages = withReplacedBlock(event.messages, ctx.sessionManager.getBranch());
 		return messages && { messages };
-	});
-
-	// --- Pre-compaction: auto-capture session handoff ---
-	pi.on("session_before_compact", async (_event, ctx) => {
-		syncCurrentMemory();
-		const sid = shortSessionId(ctx.sessionManager.getSessionId());
-		const ts = nowTimestamp();
-		const parts: string[] = [];
-
-		// Capture open scratchpad items
-		const scratchpad = readFileSafe(SCRATCHPAD_FILE);
-		if (scratchpad?.trim()) {
-			const openItems = parseScratchpad(scratchpad).filter((i) => !i.done);
-			if (openItems.length > 0) {
-				parts.push("**Open scratchpad items:**");
-				for (const item of openItems) {
-					parts.push(`- [ ] ${item.text}`);
-				}
-			}
-		}
-
-		// Capture last few lines from today's daily log
-		const today = todayStr();
-		const todayContent = readFileSafe(dailyPath(today));
-		if (todayContent?.trim()) {
-			const lines = todayContent.trim().split("\n");
-			const tail = lines.slice(-15).join("\n");
-			parts.push(`**Recent daily log context:**\n${tail}`);
-		}
-
-		if (parts.length === 0) return;
-
-		const handoff = [`<!-- HANDOFF ${ts} [${sid}] -->`, "## Session Handoff", ...parts].join("\n");
-
-		appendJournalOp(MEMORY_DIR, {
-			kind: "write_daily",
-			isoDate: today,
-			entryId: randomUUID(),
-			content: handoff,
-		});
-		const mat = materializeJournals(MEMORY_DIR);
-		await maybeScheduleQmdForChanges(mat.changedFiles);
 	});
 
 	// --- memory_write tool ---
