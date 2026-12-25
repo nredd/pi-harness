@@ -24,8 +24,14 @@ import type { WatchdogState } from "../watchdog/state.ts";
 /** Maximum character length of the rendered `<orchestration_state>` block. */
 export const MAX_SPINE_CHARS = 4_000;
 
-/** A goal's objective has no limit of its own, and the block is cut from the end, where the steps are. */
-const MAX_OBJECTIVE_CHARS = 600;
+/**
+ * A goal's objective and reason have no limit of their own, and the block is cut from the end, where
+ * the steps are.
+ */
+const MAX_GOAL_TEXT_CHARS = 1_000;
+
+const clipGoalText = (text: string) =>
+	text.length > MAX_GOAL_TEXT_CHARS ? `${text.slice(0, MAX_GOAL_TEXT_CHARS)} ...[truncated]` : text;
 
 const SPINE_TAG_RE = /^<orchestration_state>[\s\S]*?<\/orchestration_state>\s*/;
 
@@ -201,9 +207,9 @@ export function formatOrchestrationSpine(
 		lines.push(`${REREAD}, so read \`${spine.watchdog.skillPath}\` before you go on.`);
 	}
 	if (spine.goal) {
-		const reason = spine.goal.reason ? ` (${spine.goal.reason})` : "";
+		const reason = spine.goal.reason ? ` (${clipGoalText(spine.goal.reason)})` : "";
 		lines.push(
-			`Goal: [${spine.goal.status}] ${spine.goal.objective.slice(0, MAX_OBJECTIVE_CHARS)} (${spine.goal.turns}/${spine.goal.maxTurns} turns)${reason}`,
+			`Goal: [${spine.goal.status}] ${clipGoalText(spine.goal.objective)} (${spine.goal.turns}/${spine.goal.maxTurns} turns)${reason}`,
 		);
 	}
 	if (spine.watchdog) {

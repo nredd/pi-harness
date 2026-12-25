@@ -171,7 +171,18 @@ describe("a model at its limit", () => {
 		expect(summaries[1]?.previousSummary).not.toContain("$PI_SESSION_FILE");
 	});
 
-	it("takes /compact afterwards, with and without instructions", async ({ onTestFinished }) => {
+	it("takes a plain /compact right after a swap", async ({ onTestFinished }) => {
+		const { h, script, compactions } = await world(onTestFinished);
+		// The reply after the swap is large enough for there to be something to summarize again.
+		script(...toTheLimit(), work(SMALL), fauxAssistantMessage("w".repeat(BIG)));
+		await h.session.prompt("TASK-START");
+		expect(h.eventsOfType("compaction_start")).toEqual([]);
+		expect(compactions()).toHaveLength(1);
+		await h.session.compact();
+		expect(compactions()).toHaveLength(2);
+	});
+
+	it("takes /compact with instructions, and a plain one later", async ({ onTestFinished }) => {
 		const { h, summaries, script, compactions } = await world(onTestFinished);
 		script(...toTheLimit(), work(SMALL), work(), work(SMALL));
 		await h.session.prompt("TASK-START");
