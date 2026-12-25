@@ -366,7 +366,9 @@ export function createExpandedFooter(
 							const wrote =
 								ctx.model?.provider === provider && ctx.model?.id === model
 									? ctx.model
-									: ctx.modelRegistry.find(provider as string, model as string);
+									: provider && model
+										? ctx.modelRegistry.find(provider, model)
+										: undefined;
 							return cacheTtlSeconds(wrote && getPromptCacheTtlMs(wrote, undefined));
 						});
 						scheduleCold(cache.coldAt);

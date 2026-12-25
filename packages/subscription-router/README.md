@@ -1088,7 +1088,7 @@ inBand(m)  <=>  base_best <= (1 + margin) * base_m + floor      (beyond roundoff
 - Warm means the session has not gone a whole warm span without a response (`isWarm`): from the end
   of its last successful response, through the end of each failed or aborted response since, to the
   request, no gap reaches the span. The clocks are read from the request's messages (`lastAnswer`);
-  an unknown answer time counts as warm.
+  an unknown answer time counts as warm. The examples below assume the 5 minute fallback span.
   - A refused turn neither refreshes nor expires warmth: it carries on the warmth the session had
     and starts none. Answered 6 min ago and refused 3 min ago is warm. Answered 10 min ago and
     refused 2 min ago was cold when it was refused and stays cold. Answered 8 min ago, refused 6 min
