@@ -588,6 +588,19 @@ describe("registerSteps extension", () => {
 			},
 		};
 		expect(() => mock.fireHook("turn_start", {}, staleCtx)).not.toThrow();
+		expect(() => mock.fireHook("session_tree", {}, staleCtx)).not.toThrow();
+		const brokenCtx = {
+			sessionManager: {
+				getSessionId: () => {
+					throw new Error("Unexpected boom");
+				},
+			},
+		};
+		expect(() => mock.fireHook("turn_start", {}, brokenCtx)).toThrow("Unexpected boom");
+		// A branch from before any compaction has none to look at.
+		branch.length = 0;
+		turn();
+		expect(reminded()).toBe(false);
 	});
 
 	it("emits lightweight settle reminder once per prompt when idle with in_progress steps", async () => {

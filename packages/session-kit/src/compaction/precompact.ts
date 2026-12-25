@@ -343,7 +343,7 @@ export class PrecompactManager {
 			this.failedAt = tokens;
 			this.failures++;
 			if (this.failures > 1) return;
-			const reason = error === undefined ? "no model or credentials for it" : String((error as Error).message ?? error);
+			const reason = error === undefined ? "no model or credentials for it" : String(error);
 			this.onFirstFailure?.(ctx, reason);
 		};
 		this.inFlightSessionId = sessionId;

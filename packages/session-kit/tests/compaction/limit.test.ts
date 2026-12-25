@@ -149,6 +149,13 @@ describe("turn_end at the limit", () => {
 		expect(await turn(250_000, "big")).toHaveLength(1);
 	});
 
+	it("puts in at the current limit one written while no limit was known", async () => {
+		const { turn, runCompact } = setup();
+		await turn(200_000, "unknown");
+		expect(runCompact).toHaveBeenCalledTimes(1);
+		expect(await turn(250_000)).toHaveLength(1);
+	});
+
 	it("puts it in at the current limit where that is the lower one", async () => {
 		const { turn, runCompact } = setup();
 		await turn(367_000, "big");

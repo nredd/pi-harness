@@ -579,7 +579,7 @@ describe("precompact and compaction extension", () => {
 		runCompact.mockRejectedValueOnce(new Error("boom"));
 		expect(await start(80_000)).toBe(true);
 		expect(await start(80_250)).toBe(true);
-		expect(reports).toEqual(["no model or credentials for it", "boom"]);
+		expect(reports).toEqual(["no model or credentials for it", "Error: boom"]);
 		// Another session starts over too.
 		mgr.forgetFailures();
 		expect(await start(90_000)).toBe(true);
