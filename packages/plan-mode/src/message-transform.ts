@@ -1,5 +1,5 @@
 import { leadingSummaryBoundary } from "./mode-contract.ts";
-import { PLAN_MESSAGE_TYPE } from "./presentation.ts";
+import { AUTO_HANDOFF_MESSAGE_TYPE, PLAN_MESSAGE_TYPE } from "./presentation.ts";
 import type { ActiveImplementationPlan } from "./state.ts";
 
 const PLAN_CONTEXT_MESSAGE_TYPE = "plan-mode-context";
@@ -94,7 +94,10 @@ export function messageContainsPlanModeImplementationContextArtifact(message: un
 	return unwrapSessionMessage(message).customType === PLAN_IMPLEMENTATION_CONTEXT_MESSAGE_TYPE;
 }
 
-/** Puts the exact plan back, behind the summaries, when neither the hand-off nor an earlier copy still shows it. */
+/**
+ * Puts the exact plan back when neither the hand-off nor an earlier copy still shows it. It goes to the end, so
+ * nothing that was sent moves behind it.
+ */
 export function injectActiveImplementationContext(messages: unknown[], activeImplementation: ActiveImplementationPlan) {
 	const expectedContext = activeImplementationContextContent(activeImplementation);
 	const shown = messages.some(
@@ -105,7 +108,6 @@ export function injectActiveImplementationContext(messages: unknown[], activeImp
 	);
 	if (shown) return messages;
 
-	const insertionIndex = leadingSummaryBoundary(messages);
 	const contextMessage = {
 		role: "custom" as const,
 		customType: PLAN_IMPLEMENTATION_CONTEXT_MESSAGE_TYPE,
@@ -113,15 +115,17 @@ export function injectActiveImplementationContext(messages: unknown[], activeImp
 		display: false,
 		timestamp: activeImplementation.startedAt,
 	};
-	return [...messages.slice(0, insertionIndex), contextMessage, ...messages.slice(insertionIndex)];
+	return [...messages, contextMessage];
 }
 
 function activeImplementationContextContent(activeImplementation: ActiveImplementationPlan) {
 	return `[ACTIVE IMPLEMENTATION PLAN]\n\nThe user approved the exact implementation plan below. Continue following it until the user explicitly clears or supersedes it. The exact plan is the remainder of this message:\n\n${activeImplementation.plan}`;
 }
 
+/** Whether this is the hand-off of `plan`: the prompt of `/plan implement`, or the message of `/plan auto`. */
 export function messageContainsExactPlanModeImplementationHandoff(message: unknown, plan: string) {
 	const candidate = unwrapSessionMessage(message);
+	if (candidate.customType === AUTO_HANDOFF_MESSAGE_TYPE) return candidate.details?.plan === plan;
 	if (candidate.role !== "user") return false;
 	return contentText(candidate.content).trim() === `${PLAN_IMPLEMENTATION_HANDOFF_PREFIX}\n\n${plan}`.trim();
 }
@@ -143,36 +147,51 @@ export interface SentContext {
 	message: unknown;
 }
 
-function messageIdentity(message: unknown) {
+function messageKey(message: unknown) {
 	const { role, customType, timestamp, toolCallId, content } = unwrapSessionMessage(message);
-	// Added messages may share a timestamp, so only their text tells them apart.
-	return JSON.stringify([role, customType, timestamp, toolCallId, customType ? content : undefined]);
+	// A custom message that started a run has another time live than in the session, so only its text counts.
+	return JSON.stringify(customType ? [role, customType, content] : [role, timestamp, toolCallId]);
+}
+
+/** Tell equal messages apart by how many of them came before. */
+function identities(keys: string[]) {
+	const seen = new Map<string, number>();
+	return keys.map((key) => {
+		const count = seen.get(key) ?? 0;
+		seen.set(key, count + 1);
+		return `${count} ${key}`;
+	});
 }
 
 function latestSummary(messages: unknown[]) {
 	const message = messages[leadingSummaryBoundary(messages) - 1];
-	return isSummaryMessage(message) ? messageIdentity(message) : "";
+	return isSummaryMessage(message) ? messageKey(message) : "";
 }
 
 /** What the branch remembers, oldest first. */
 export function sentContext(branch: readonly unknown[]): SentContext[] {
 	return branch.flatMap((entry) => {
-		const { type, customType, data } = entry as { type?: string; customType?: string; data?: SentContext };
-		return type === "custom" && customType === SENT_CONTEXT_ENTRY_TYPE && data ? [data] : [];
+		const { type, customType, data } = entry as { type?: string; customType?: string; data?: unknown };
+		return type === "custom" && customType === SENT_CONTEXT_ENTRY_TYPE && isSentContext(data) ? [data] : [];
 	});
+}
+
+function isSentContext(data: unknown): data is SentContext {
+	const { summary, after, message } = (data ?? {}) as Partial<Record<keyof SentContext, unknown>>;
+	return typeof summary === "string" && typeof after === "string" && typeof message === "object" && message !== null;
 }
 
 /** Put every remembered message back where it was first sent. */
 export function replaySentContext(messages: unknown[], sent: SentContext[]) {
 	const summary = latestSummary(messages);
 	const result = [...messages];
-	const identities = result.map(messageIdentity);
+	const keys = result.map(messageKey);
 	for (const record of sent) {
 		if (record.summary !== summary) continue;
-		const at = record.after ? identities.lastIndexOf(record.after) : -1;
+		const at = record.after ? identities(keys).indexOf(record.after) : -1;
 		if (record.after && at < 0) continue;
 		result.splice(at + 1, 0, record.message);
-		identities.splice(at + 1, 0, messageIdentity(record.message));
+		keys.splice(at + 1, 0, messageKey(record.message));
 	}
 	return result;
 }
@@ -180,8 +199,9 @@ export function replaySentContext(messages: unknown[], sent: SentContext[]) {
 /** What to remember of the messages that `added` holds, at their places in `messages`. */
 export function newSentContext(messages: unknown[], added: (message: unknown) => boolean): SentContext[] {
 	const summary = latestSummary(messages);
+	const ids = identities(messages.map(messageKey));
 	return messages.flatMap((message, index) =>
-		added(message) ? [{ summary, after: index ? messageIdentity(messages[index - 1]) : "", message }] : [],
+		added(message) ? [{ summary, after: ids[index - 1] ?? "", message }] : [],
 	);
 }
 
@@ -193,6 +213,7 @@ function unwrapSessionMessage(message: unknown) {
 		toolCallId?: string;
 		timestamp?: number;
 		content?: unknown;
+		details?: { plan?: unknown };
 	};
 }
 

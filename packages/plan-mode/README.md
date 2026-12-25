@@ -312,7 +312,7 @@ Start fresh and implement, or implementing a saved plan here, puts the complete 
 Later model calls then rely on Pi's normal conversation history and compaction behavior.
 **Through first implementation run** guarantees the exact plan throughout that run, including retries, compaction retries, and queued continuation, then clears active-plan state at `agent_settled`.
 **Until manually cleared** guarantees the exact plan across later turns, resume, and manual or automatic compaction until `/plan exit` or supersession.
-The guaranteed policies avoid a duplicate context block while the original implementation handoff remains available and inject one hidden canonical copy after that handoff is compacted away.
+The guaranteed policies avoid a duplicate context block while the original implementation handoff remains available and append one hidden canonical copy after that handoff is compacted away. The `/plan auto` hand-off counts as one too.
 Clearing only ends the guarantee: what a request already held stays, and after the next compaction the plan isn't put back.
 Reinjection can consume up to the existing 50,000-character plan limit in model context.
 Cleanup is bound to the matching implementation, so an older run settling cannot clear a newer handoff.
@@ -342,7 +342,7 @@ With `@narumitw/pi-statusline`, this appears in the extension status area:
 
 You can also exit directly.
 Before implementation, direct exit discards the latest proposed plan; while a plan is saved, it clears that saved plan.
-During a guaranteed-plan implementation, it ends the guarantee. The hand-off and a copy of the plan already sent stay in the history until a compaction, so tell the model if it should drop the plan:
+During a guaranteed-plan implementation, it ends the guarantee. The hand-off and a copy of the plan already sent stay in the history until a compaction, so a hidden message appended after them tells the model that the plan is cleared:
 
 ```text
 /plan exit
@@ -361,9 +361,9 @@ Plan uses Pi’s `context_with_system` hook so filtering history keeps prompt an
 If the hook is never emitted, Plan still sends its transition contract messages and keeps `tool_call` enforcement, but the request-time work below does not happen: inserting the effective contract (or a fallback when compaction removed the transition), the decline contract, plan retention, and late tool-selection resolution or revalidation.
 If the host swallows a handler error, any of that work done before the error may already have happened, and the rest is skipped for that request.
 `tool_call` enforcement does not depend on the hook, so tools outside the provisional allowlist stay blocked.
-After compaction, the leading system message and summaries precede both the mode fallback and any restored implementation plan.
+After compaction, the leading system message and summaries precede the mode fallback, and a restored implementation plan goes to the end of the history.
 Nothing a request held is taken out or moved later, so clearing or superseding a plan, leaving Plan mode and entering it again cost no cache. What the hook adds by itself, the plan and the mode contract after a compaction and the decline contract, it remembers as `plan-mode-sent-context` session entries and puts back in the same place until the next compaction.
-Two exceptions: `plan-mode-context` and `proposed-plan` messages that older versions saved are left out of every request, and a superseded auto-mode hand-off that is still the last message has its text replaced for that request, so a stale instruction doesn't run.
+Two exceptions: `plan-mode-context` and `proposed-plan` messages that older versions saved are left out of every request, and a superseded auto-mode hand-off that is still the last message has its text replaced for that request, so a stale instruction doesn't run. Once another message follows it, its own text is sent again, which changes that one place a second time.
 If compaction removes the effective transition, the hook inserts one canonical fallback at a deterministic retained-history boundary.
 Repeated transforms leave that fallback in place instead of moving it to the newest turn.
 An inactive legacy state entry does not inject a Normal contract, so sessions that never entered Plan mode keep their ordinary context after resume or reload.

@@ -74,7 +74,8 @@ const planning: Message[] = [
 ];
 
 /** Each request starts with the previous one. */
-const extends_ = (next: Message[], previous: Message[]) => assert.deepEqual(next.slice(0, previous.length), previous);
+const assertStartsWith = (next: Message[], previous: Message[]) =>
+	assert.deepEqual(next.slice(0, previous.length), previous);
 const contexts = (messages: Message[]) => messages.filter((message) => message.customType === CONTEXT_TYPE);
 
 for (const retention of ["clear-on-start", "clear-after-first-run", "keep"] as const)
@@ -90,7 +91,7 @@ for (const retention of ["clear-on-start", "clear-after-first-run", "keep"] as c
 			history = [...history, { role: "user", content, timestamp }];
 			const next = await session.request(history);
 			// A contract of the new mode is part of the session, so here only the order of what was sent counts.
-			extends_(
+			assertStartsWith(
 				next.filter((message) => history.includes(message)),
 				previous.filter((message) => history.includes(message)),
 			);
@@ -118,7 +119,7 @@ test("the plan put back during the first run stays in its place, until the next 
 
 	const follow = { role: "user", content: "Follow up", timestamp: 22 };
 	const second = await session.request([summary, kept, follow]);
-	extends_(second, first);
+	assertStartsWith(second, first);
 	assert.equal(second.at(-1), follow);
 	// Recorded once, however often it's sent again.
 	const recorded = () => session.mock.entries.filter((entry) => entry.customType === SENT_CONTEXT_ENTRY_TYPE);
@@ -152,7 +153,7 @@ test("the contract put back after a compaction stays when Plan mode starts again
 	const first = await session.request([summary]);
 	await session.plan("start");
 	const contract = { ...(session.mock.sentMessages.at(-1) as object), role: "custom", timestamp: 21 } as Message;
-	extends_(await session.request([summary, contract]), first);
+	assertStartsWith(await session.request([summary, contract]), first);
 });
 
 test("a decline contract stays where it was first sent", async () => {
@@ -167,12 +168,12 @@ test("a decline contract stays where it was first sent", async () => {
 	const first = await session.request(history);
 	assert.equal(declined(first).length, 1);
 	const second = await session.request([...history, { role: "assistant", content: "Because.", timestamp: 5 }]);
-	extends_(second, first);
+	assertStartsWith(second, first);
 	assert.equal(declined(second).length, 1);
 	// Also once the gate is lifted.
 	await session.plan("finalize");
 	const third = await session.request([...history, { role: "assistant", content: "Because.", timestamp: 5 }]);
-	extends_(third, first);
+	assertStartsWith(third, first);
 });
 
 test("messages that only older versions saved are left out of every request", async () => {
@@ -194,7 +195,14 @@ test("messages that only older versions saved are left out of every request", as
 test("a remembered message without its place is left out", () => {
 	const entry = { type: "custom", customType: SENT_CONTEXT_ENTRY_TYPE };
 	const record = { summary: "", after: "a message that another extension removed", message: { role: "custom" } };
-	const sent = sentContext([entry, { ...entry, data: record }, { type: "message" }]);
+	// Data that isn't a record, such as an older or damaged entry holds, is not put into a request.
+	const damaged = [{ summary: "", after: "" }, { after: "", message: {} }, { summary: "", message: {} }, "text"];
+	const sent = sentContext([
+		entry,
+		...damaged.map((data) => ({ ...entry, data })),
+		{ ...entry, data: record },
+		{ type: "message" },
+	]);
 	assert.deepEqual(sent, [record]);
 	const messages = [{ role: "user", content: "Go on" }];
 	assert.deepEqual(replaySentContext(messages, sent), messages);
@@ -203,4 +211,59 @@ test("a remembered message without its place is left out", () => {
 test("a decline is found in a history without a mode contract", () => {
 	assert.equal(declineSaid([{ role: "custom", content: buildDeclineContract(1) }], 1), true);
 	assert.equal(declineSaid([{ role: "custom", content: buildDeclineContract(1) }], 2), false);
+});
+
+test("an added message keeps its place when Pi gives a custom message before it another timestamp", async () => {
+	const session = await start("clear-after-first-run");
+	await session.plan("start");
+	await session.complete();
+	await session.settle();
+	await session.mock.handlers.get("input")?.[0]?.({ text: "why?", source: "interactive" }, session.context.ctx);
+	// The live message of a run that a custom message started has another time than the one the session stores.
+	const wake = { role: "custom", customType: "subagent-notification", content: "Done.", timestamp: 1 };
+	const first = await session.request([...planning, wake, wake]);
+	const stored = { ...wake, timestamp: 2 };
+	const reply = { role: "assistant", content: "Noted.", timestamp: 3 };
+	const second = await session.request([...planning, stored, stored, reply]);
+	assert.deepEqual(
+		second.map((message) => message.customType),
+		[...first.map((message) => message.customType), undefined],
+	);
+});
+
+test("the /plan auto hand-off shows its plan, and its first run ends the guarantee", async () => {
+	const session = await start("clear-after-first-run");
+	const run = (name: string, params: object) => {
+		const tool = [...session.mock.tools.values()].find((candidate) => candidate.name === name);
+		assert.ok(tool);
+		return (tool.execute as (...args: unknown[]) => Promise<unknown>)(
+			name,
+			params,
+			undefined,
+			undefined,
+			session.context.ctx,
+		);
+	};
+	await session.plan("auto");
+	await run("exit_plan_mode", { plan: PLAN });
+	const handoff = { ...(session.mock.sentMessages.at(-1)?.message as object), role: "custom", timestamp: 1 } as Message;
+	assert.equal(contexts(await session.request([handoff])).length, 0);
+	await session.settle();
+	const summary = { role: "compactionSummary", summary: "lossy", timestamp: 20 };
+	assert.equal(contexts(await session.request([summary])).length, 0);
+});
+
+test("/plan exit tells the model that a guaranteed plan is cleared, after what it was sent", async () => {
+	const session = await start("keep");
+	await session.implement();
+	await session.plan("exit");
+	const notice = session.mock.sentMessages.at(-1)?.message;
+	assert.equal(notice?.customType, "plan-mode-plan-cleared");
+	assert.match(String(notice?.content), /cleared.*Stop following it/u);
+	// Without a guaranteed plan there is nothing to take back.
+	const history = await start("clear-on-start");
+	await history.implement();
+	const sent = history.mock.sentMessages.length;
+	await history.plan("exit");
+	assert.equal(history.mock.sentMessages.length, sent);
 });

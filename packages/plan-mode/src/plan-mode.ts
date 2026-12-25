@@ -1475,6 +1475,18 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		);
 	}
 
+	/** A cleared plan's hand-off stays in the history, so the model has to be told not to follow it. */
+	function publishPlanCleared() {
+		pi.sendMessage(
+			{
+				customType: "plan-mode-plan-cleared",
+				content: "The user cleared the approved implementation plan. Stop following it, also where it appears above.",
+				display: false,
+			},
+			{ triggerTurn: false },
+		);
+	}
+
 	function exitPlanMode(ctx: ExtensionContext) {
 		if (!allowModeTransition(ctx, "leave or clear Plan mode")) return false;
 		// Annotated so TS does not alias-narrow `state` below, where it is reassigned as disabled.
@@ -1482,6 +1494,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		if ((wasEnabled || modeContractsRelevant) && !publishModeContract("normal", ctx)) {
 			return false;
 		}
+		if (state.activeImplementation) publishPlanCleared();
 		advanceWorkflowGeneration();
 		readyPresentationIntent = undefined;
 		workflowAllowedToolNames = undefined;

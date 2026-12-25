@@ -217,16 +217,22 @@ test("issue 471: an active implementation plan is restored after compaction remo
 	assert.equal(transformed.messages.length, 4);
 	assert.deepEqual(transformed.messages[0], compactedMessages[0]);
 	assert.match(String(transformed.messages[1]?.content), /CONTRACT v1: NORMAL/u);
-	assert.equal(transformed.messages[2]?.role, "custom");
-	assert.equal(transformed.messages[2]?.customType, "plan-mode-implementation-context");
-	assert.match(String(transformed.messages[2]?.content), /ACTIVE IMPLEMENTATION PLAN/);
-	assert.ok(String(transformed.messages[2]?.content).endsWith(PLAN));
-	assert.deepEqual(transformed.messages[3], compactedMessages[1]);
+	assert.deepEqual(transformed.messages[2], compactedMessages[1]);
+	assert.equal(transformed.messages[3]?.role, "custom");
+	assert.equal(transformed.messages[3]?.customType, "plan-mode-implementation-context");
+	assert.match(String(transformed.messages[3]?.content), /ACTIVE IMPLEMENTATION PLAN/);
+	assert.ok(String(transformed.messages[3]?.content).endsWith(PLAN));
 
 	const replay = (await contextHook({ messages: [system, ...compactedMessages, update] }, context.ctx)) as {
 		messages: unknown[];
 	};
-	assert.deepEqual(replay.messages, [system, ...transformed.messages, update]);
+	// The plan goes to the end, whatever the history ends with.
+	assert.deepEqual(replay.messages, [
+		system,
+		...transformed.messages.slice(0, -1),
+		update,
+		transformed.messages.at(-1),
+	]);
 
 	const persisted = latestState(mock.entries) as {
 		enabled?: boolean;
@@ -417,9 +423,9 @@ test("active context avoids exact handoff duplication and adds the exact plan wh
 	for (const transformed of [once.messages, twice.messages]) {
 		assert.deepEqual(transformed[0], compacted[0]);
 		assert.match(String(transformed[1]?.content), /CONTRACT v1: NORMAL/u);
-		assert.equal(transformed[2]?.customType, "plan-mode-implementation-context");
-		assert.match(String(transformed[2]?.content), /PLAN-PERSIST-TEST-42/);
-		assert.deepEqual(transformed.slice(3), [compacted[1], toolCall, toolResult]);
+		assert.deepEqual(transformed.slice(2, 5), [compacted[1], toolCall, toolResult]);
+		assert.equal(transformed[5]?.customType, "plan-mode-implementation-context");
+		assert.match(String(transformed[5]?.content), /PLAN-PERSIST-TEST-42/);
 		const current = transformed.filter((message) => String(message.content).includes(PLAN));
 		assert.equal(current.length, 1);
 	}
