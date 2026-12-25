@@ -55,6 +55,18 @@ export function turnTokens(message: unknown): number {
 	return (m.usage.input ?? 0) + (m.usage.output ?? 0) + (m.usage.cacheWrite ?? 0);
 }
 
+/**
+ * Whether a tool change stays in the history on this model. Otherwise the tool list at the head of the request
+ * changes and the whole history is sent uncached again. Anthropic's flag, then OpenAI's, which Pi's catalog sets
+ * instead on its own models.
+ */
+function changesToolsInPlace(model: NonNullable<ExtensionContext["model"]>): boolean {
+	const compat = model.compat as
+		| { supportsMidConvoToolChanges?: boolean; supportsAdditionalTools?: boolean }
+		| undefined;
+	return compat?.supportsMidConvoToolChanges === true || compat?.supportsAdditionalTools === true;
+}
+
 export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = realClock): void {
 	registerChildIdentity(pi);
 	const shared = coordination(pi);
@@ -108,10 +120,15 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 	answerWithheld();
 
 	const ensureTool = (ctx: ExtensionContext): void => {
-		const want = goal?.status === "active" && !isChildSession(pi) && !planModeActive(ctx);
-		withheld = !want;
 		const active = pi.getActiveTools();
 		const has = active.includes(GOAL_TOOL);
+		const { model } = ctx;
+		// Where a change resends the history, the tool stays without a goal and answers that there is none. A virtual
+		// model may route to such a model at any request, but which one isn't known ahead, so it only keeps what it has.
+		const stays = model !== undefined && !changesToolsInPlace(model) && (has || model.api !== "pi-virtual");
+		// Plan mode is a safety boundary, so there it goes whatever that costs.
+		const want = !isChildSession(pi) && !planModeActive(ctx) && (goal?.status === "active" || stays);
+		withheld = !want;
 		if (want && !has) pi.setActiveTools([...active, GOAL_TOOL]);
 		else if (!want && has) pi.setActiveTools(active.filter((name) => name !== GOAL_TOOL));
 	};

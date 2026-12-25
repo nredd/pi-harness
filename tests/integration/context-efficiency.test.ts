@@ -79,6 +79,21 @@ test.concurrent("a fleet with long cache retention wastes nothing", async () => 
 	expect(short).toEqual([]);
 });
 
+// Without native tool changes a changed tool list goes to the head of the request, and the history is sent again.
+test.concurrent("a goal resends nothing on a model without native tool changes", async () => {
+	// Whatever the route picked for the plain fleet, selected directly and told that it can't change tools.
+	const model = clean.requests.find(({ actor }) => actor === "root")?.body.model as string;
+	const seed = (agentDir: string) => {
+		const path = join(agentDir, "models.json");
+		const config = JSON.parse(readFileSync(path, "utf8"));
+		config.providers.anthropic.modelOverrides = { [model]: { compat: { supportsMidConvoToolChanges: false } } };
+		writeFileSync(path, JSON.stringify(config));
+	};
+	const run = await simulate(preset, { direct: model, goal: true, seed });
+	expect(violations(run)).toEqual({});
+	expect(run.requests.filter(({ body }) => JSON.stringify(body.messages).includes("Goal marked"))).not.toEqual([]);
+});
+
 test("no tool schema sends TypeBox's optional marker", () => {
 	const marked = clean.requests
 		.flatMap(({ body }) => body.tools ?? [])

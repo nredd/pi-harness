@@ -42,6 +42,61 @@ describe("registration", () => {
 	});
 });
 
+describe("tool list stability", () => {
+	const PLAIN = { api: "anthropic-messages" };
+	const boot = async (model: object): Promise<Fake> => {
+		const fake = createGoalHost();
+		(fake.ctx as any).model = model;
+		register(fake.pi, CONFIG);
+		await fake.emit("session_start", { reason: "startup" });
+		return fake;
+	};
+	const withheld = (fake: Fake): string[] => {
+		const names = new Set<string>();
+		fake.events.emit(WITHHELD_TOOLS_CHANNEL, { version: 1, names });
+		return [...names];
+	};
+
+	it("declares the tool from the start and keeps it where a change would resend the history", async () => {
+		const fake = await boot(PLAIN);
+		const list = ["read", "bash", GOAL_TOOL];
+		expect(fake.activeTools).toEqual(list);
+		expect(withheld(fake)).toEqual([]);
+		await expect(
+			fake.tool(GOAL_TOOL).execute("id", { status: "complete", evidence: "x" }, undefined, undefined, fake.ctx),
+		).rejects.toThrow("no active goal");
+		await goalCmd(fake, "ship it");
+		await goalCmd(fake, "clear");
+		expect(fake.activeTools).toEqual(list);
+	});
+	it.each([
+		["Anthropic's", { supportsMidConvoToolChanges: true }],
+		["OpenAI's", { supportsAdditionalTools: true }],
+	])("takes the tool out again on a model with %s native tool changes", async (_name, compat) => {
+		const fake = await boot({ ...PLAIN, compat });
+		expect(fake.activeTools).not.toContain(GOAL_TOOL);
+		await goalCmd(fake, "ship it");
+		await goalCmd(fake, "clear");
+		expect(fake.activeTools).not.toContain(GOAL_TOOL);
+		expect(withheld(fake)).toEqual([GOAL_TOOL]);
+	});
+	it("adds it for a virtual model's first goal only, and keeps it then", async () => {
+		const fake = await boot({ api: "pi-virtual" });
+		expect(fake.activeTools).not.toContain(GOAL_TOOL);
+		await goalCmd(fake, "ship it");
+		await goalCmd(fake, "clear");
+		expect(fake.activeTools).toContain(GOAL_TOOL);
+		expect(withheld(fake)).toEqual([]);
+	});
+	it("takes it out for Plan mode whatever that costs", async () => {
+		const fake = await boot(PLAIN);
+		setPlanMode(fake, true);
+		await fake.emit("before_agent_start", {});
+		expect(fake.activeTools).not.toContain(GOAL_TOOL);
+		expect(withheld(fake)).toEqual([GOAL_TOOL]);
+	});
+});
+
 describe("deferred-tools pin", () => {
 	/** What the deferred-context engine learns when it asks which tools are withheld. */
 	const withheld = (fake: Fake): string[] => {

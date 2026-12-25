@@ -3,6 +3,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { convertToLlm, stripFrontmatter } from "@earendil-works/pi-coding-agent";
 import { modeContractContent } from "../../packages/plan-mode/src/mode-contract.ts";
+import { kickoffPrompt, newGoal } from "../../packages/session-kit/src/goal/state.ts";
 import { RECONCILIATIONS } from "../../packages/session-kit/src/watchdog/state.ts";
 import { type Message, type ModelRequest, sent, WIRES } from "./context-wires.ts";
 import { mark, NUDGE, type Run, SCOPE_ARGS, STANDING, SUMMARIES, TICKS, textOf } from "./orchestrator-sim.ts";
@@ -133,7 +134,7 @@ function idleTurns(run: Run): number[] {
 	return edges.slice(1).map((end, n) => history.slice(edges[n], end).reduce((sum, m) => sum + Buffer.byteLength(m), 0));
 }
 
-const isPrompt = (m: Message): boolean => /\[\[(?:SCOPE|TICK_\d+)\]\]/.test(textOf(m));
+const isPrompt = (m: Message): boolean => /\[\[(?:SCOPE|TICK_\d+|GOAL)\]\]/.test(textOf(m));
 /** A completion message carries one report for each notice in it. */
 const isCompletion = (m: Message): boolean => {
 	const notices = textOf(m).split(COMPLETION).length - 1;
@@ -146,6 +147,8 @@ const isNudge = (m: Message): boolean => textOf(m).includes(NUDGE);
  */
 function asTyped(text: string): boolean {
 	if (/^\[\[TICK_\d+\]\]$/.test(text)) return true;
+	// `/goal` puts its own words around the objective.
+	if (text === kickoffPrompt(newGoal(mark("GOAL")), false)) return true;
 	const skill = /^<skill name="orchestrator" location="([^"]+\/orchestrator\/SKILL\.md)">\n/.exec(text)?.[1];
 	if (!skill) return false;
 	const body = stripFrontmatter(readFileSync(skill, "utf8")).trim();

@@ -214,6 +214,8 @@ The clean fleet also runs with `PI_CACHE_RETENTION=long`, so with one hour break
 
 One scenario has each worker start an agent of its own, in the background, as an `orchestrator` starting a `general-purpose` one. Both are `append` agents, so the nested one inherits its caller's sub-agent bridge and instructions, which `once` therefore allows twice there.
 
+One run gives the root a `/goal` on a model that's told it can't change tools mid-chat. There a changed tool list goes to the head of the request, so `prefix` fails if `goal_update` comes and goes.
+
 `context-compaction.test.ts` covers compaction that starts by itself, on each format the preset routes to: `anthropic-messages`, `openai-responses`, `openai-codex-responses` and `google-interactions`. There the server reports the size of each request as usage, at four bytes a token. A per-model reserve sets the trigger, once for `router/default` and once for a directly picked model, and each file and trigger follows from the size of a fleet that never compacts. A hook that shortens old tool results has to fail `prefix` on every format. The faults of the compaction itself run on `anthropic-messages` only, because the rules read every format the same way.
 
 It can't tell whether a summary is any good, what a provider really caches, or how the Codex WebSocket transport behaves, which takes a live run.

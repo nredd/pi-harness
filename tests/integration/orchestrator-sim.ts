@@ -86,6 +86,8 @@ export interface SimulationOptions {
 	 * has found it there, and wait for the slower re-check to nudge it.
 	 */
 	blocked?: boolean;
+	/** Give the root a `/goal` before its idle turns, which it completes at once. */
+	goal?: boolean;
 	/** Compact the root, as `/compact` does, after its idle turns and while the workers still wait. */
 	compact?: boolean;
 	/** Characters added to the file that each idle turn reads, by turn. A turn without an entry reads a few. */
@@ -195,6 +197,8 @@ export function decide(
 			);
 			return { actor, calls };
 		}
+		if (latest.includes(mark("GOAL")) && !latest.includes("Goal marked"))
+			return { actor, calls: [{ name: "goal_update", input: { status: "complete", evidence: "synthetic" } }] };
 		const tick = /\[\[TICK_(\d+)\]\]/.exec(latest)?.[1];
 		if (tick) return { actor, calls: [read(`tick-${tick}.txt`)] };
 		const nudge = latest.indexOf(NUDGE);
@@ -261,6 +265,7 @@ export async function simulate(
 		timezone = "UTC",
 		quiet = false,
 		blocked = false,
+		goal = false,
 		compact = false,
 		payload = [],
 		auto,
@@ -522,6 +527,7 @@ export async function simulate(
 		await prompt(`/orchestrator ${SCOPE_ARGS}`, mark("SCOPE"));
 		// As another session would, so that the block after the compaction differs from the one before.
 		if (compact || auto) scratchpad("- [x] synthetic second item", "- [ ] synthetic later item");
+		if (goal) await prompt(`/goal ${mark("GOAL")}`, mark("GOAL"));
 		for (let n = 0; n < TICKS; n++) {
 			await prompt(mark(`TICK_${n}`), mark(`TICK_${n}`));
 			// Written behind the memory tools, so only a compaction refreshes the snapshot.
