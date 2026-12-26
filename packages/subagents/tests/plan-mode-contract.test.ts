@@ -3,7 +3,7 @@
  * pi-plan-mode does with every kind of answer, including none. Mock-free, so it
  * also runs under `bun test` with the session scenarios.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	answerPlanGateQueries,
 	PLAN_MODE_GATE_QUERY,
@@ -52,6 +52,16 @@ describe("queryPlanPolicy", () => {
 		expect(queryPlanPolicy(undefined)).toBeUndefined();
 		expect(queryPlanPolicy(planBus(() => undefined))).toBeUndefined();
 		expect(queryPlanPolicy(planBus(() => ({ version: 1, active: false })))).toBeUndefined();
+	});
+
+	it("refuses on a silent Plan mode that shook hands with another module instance, as after a reload", async () => {
+		const events = planBus(() => undefined);
+		vi.resetModules();
+		const reloaded = await import("../src/plan-mode-children.ts");
+		expect(reloaded.answerPlanGateQueries).not.toBe(answerPlanGateQueries);
+		reloaded.answerPlanGateQueries(events);
+		askGate(events);
+		expect(() => queryPlanPolicy(events)).toThrow(PLAN_MODE_SILENT_ERROR);
 	});
 
 	it("fails closed on a malformed answer, which never counts as Plan being off", () => {

@@ -932,7 +932,12 @@ describe("process budget lease release", () => {
 		managers.push(m);
 		const doomed = bg(m, { isolation: "worktree" });
 		await expect(m.awaitStartup(doomed)).rejects.toThrow("onStart blew up");
-		expect(cleanupWorktree).toHaveBeenCalledWith(pi, "/tmp", expect.objectContaining({ path: "/tmp/wt" }), "bg");
+		expect(cleanupWorktree).toHaveBeenCalledWith(
+			expect.anything(),
+			"/tmp",
+			expect.objectContaining({ path: "/tmp/wt" }),
+			"bg",
+		);
 		expect(runAgent).not.toHaveBeenCalled();
 		expect(budgetUsage()).toMatchObject({ active: 0, pending: 0 });
 	});

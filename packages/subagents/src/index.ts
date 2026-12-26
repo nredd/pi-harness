@@ -111,6 +111,7 @@ import {
 	drainDetached,
 	listAllRunningDetached,
 	listRunningDetached,
+	publishLivePi,
 	registerRunningDetached,
 	spoolDetached,
 	unregisterRunningDetached,
@@ -1396,6 +1397,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 
 	let unwatchDetached: (() => void) | undefined;
 	let unwatchAnnounce: (() => void) | undefined;
+	let withdrawPi: (() => void) | undefined;
 
 	// At load, before pi-plan-mode's session_start ask: Plan admits `Agent` only with this gate (#437).
 	answerPlanGateQueries(pi.events);
@@ -1890,6 +1892,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				...retainReferencedTranscripts(referenced, ctx.sessionManager?.getHeader?.()?.parentSession),
 			],
 		});
+		withdrawPi = publishLivePi(pi);
 		announceSurvivors();
 		unwatchAnnounce ??= pi.events.on(SUBAGENT_ANNOUNCE_SURVIVORS_EVENT, announceSurvivors);
 		// Orphans from the previous instance are already registered; show them now.
@@ -2163,6 +2166,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		completionRouter.clear();
 		unwatchAnnounce?.();
 		unwatchAnnounce = undefined;
+		withdrawPi?.();
 		rpcHandle?.unsubSpawn();
 		rpcHandle?.unsubStop();
 		rpcHandle?.unsubPing();

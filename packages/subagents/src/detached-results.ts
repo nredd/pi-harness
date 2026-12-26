@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { EvictedNote } from "./agent-manager.ts";
 import type { SUBAGENT_COMPLETED_EVENT, SUBAGENT_FAILED_EVENT } from "./events.ts";
 import type { NoticeParts } from "./notification-result.ts";
@@ -126,6 +127,22 @@ export interface RunningDetached {
 	/** `by` as for `AgentManager.abort`: `"parent"` for `stop_subagent`, omitted for a human. */
 	abort(by?: AgentRecord["stoppedBy"]): boolean;
 	steer(message: string): boolean;
+}
+
+const LIVE_PI_KEY = Symbol.for("pi-subagents:live-pi");
+
+/** The `pi` of the activation bound last in this process, for orphans whose own is stale. */
+export function livePi(): ExtensionAPI | undefined {
+	return (globalThis as Record<symbol, unknown>)[LIVE_PI_KEY] as ExtensionAPI | undefined;
+}
+
+/** Offer `pi` to orphaned managers until the returned function withdraws it. */
+export function publishLivePi(pi: ExtensionAPI): () => void {
+	const g = globalThis as Record<symbol, unknown>;
+	g[LIVE_PI_KEY] = pi;
+	return () => {
+		if (g[LIVE_PI_KEY] === pi) delete g[LIVE_PI_KEY];
+	};
 }
 
 const RUNNING_KEY = Symbol.for("pi-subagents:detached-running");
