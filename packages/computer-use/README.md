@@ -807,8 +807,7 @@ and `scripts/*.mjs`, including `src/platform/macos/helper-build.mjs` and
 account as `linux-<arch>` rather than a separate WSL2 or Windows receipt; opt-in `test:wslg-smoke`
 and `test:wsl-windows-smoke` stay outside deterministic coverage accounting.
 Vitest reports native and live suites off their platform or opt-in as skipped. Never run
-`test/macos-helper-live.test.mjs` on an occupied desktop: it manipulates fixture windows, apps, and the clipboard. It
-starts the helper executable as a directly owned child on a private `cu-owned-*` socket, restarts that child, and stops it and removes its socket in teardown; it never stops the shared daemon. Direct launch attributes permissions to the caller, so the launching terminal needs Accessibility and Screen Recording grants.
+`test/macos-helper-live.test.mjs` on an occupied desktop; see [Live suite](#live-suite) for how to run it.
 `test/macos-helper-live.test.mjs` and the TCC-granted smoke are owner-only and NOT RUN in CI.
 
 `npm run coverage:rust` needs Rust `1.97.1` with `llvm-tools-preview` and `cargo-llvm-cov` `0.9.1`, with
@@ -1114,8 +1113,52 @@ Non-pointer actions on the same tool:
 `test/act-outcomes.test.mjs`, `test/desktop-tools.test.mjs`, `test/unpaired-act.test.mjs` (stubbed backend: unpaired successor, delta refs, lock
 scope). `PI_COMPUTER_USE_LIVE=1 npm test -- test/macos-helper-live.test.mjs --coverage.enabled=false` drives the real helper against an `NSAlert` fixture
 (`windowElement`, `look`, `act`, `axWaitFor`, `desktopInput` parsing, `activateApp`, clipboard round trip with
-restore, ref epoch across a restart, look-scoped ref eviction). It restarts only its directly owned child on a
-private `cu-owned-*` socket, not the shared daemon.
+restore, ref epoch across a restart, look-scoped ref eviction). See [Live suite](#live-suite).
+
+#### Live suite
+
+Owner-only, on an otherwise idle desktop: it manipulates fixture windows, apps and the clipboard. It starts
+a helper on a private `cu-owned-*` socket, restarts it, and stops it in teardown; the shared daemon is never
+restarted or stopped. Before any fixture runs it fails when the helper reports no Accessibility or Screen
+Recording grant.
+
+The clipboard round trip holds every item and flavor in a separate fixture process and restores them, leaving
+anything copied after the probe alone. It is skipped, without writing, when a flavor can't be read back. macOS
+may ask to let the terminal paste.
+
+By default the helper is a direct child (the installed one unless `PI_COMPUTER_USE_HELPER_APP_PATH` is set), so
+TCC attributes its requests to the launching terminal, which then needs both grants.
+
+`PI_COMPUTER_USE_LIVE_LAUNCH=launchservices` opens the helper through LaunchServices instead, so its own grants
+apply. It only opens a bundle outside `/Applications` and `~/Applications` whose build matches this checkout.
+Sign it with the identity of the granted helper (setup picks the same one by default), or the grants don't
+carry over. From `packages/computer-use`:
+
+```sh
+dir="$(mktemp -d)"
+npm run build:native
+PI_COMPUTER_USE_HELPER_APP_PATH="$dir/pi-computer-use.app" node scripts/setup-helper.mjs --runtime
+PI_COMPUTER_USE_LIVE=1 PI_COMPUTER_USE_LIVE_LAUNCH=launchservices \
+  PI_COMPUTER_USE_HELPER_APP_PATH="$dir/pi-computer-use.app" \
+  npm test -- test/macos-helper-live.test.mjs --coverage.enabled=false
+pgrep -fl "$dir" || echo 'no helper left'
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+  -u "$dir/pi-computer-use.app"
+rm -rf "$dir"
+```
+
+A run killed before teardown can leave the helper running: `pgrep -fl 'bridge serve --socket .*cu-owned-'`.
+
+To check TCC, read the log right after the run (`--info --debug` entries don't last):
+
+```sh
+log show --info --debug --last 10m --predicate 'subsystem == "com.apple.TCC"' |
+  grep -E 'AUTHREQ_(ATTRIBUTION|SUBJECT|RESULT|PROMPTING)'
+```
+
+`tccd` logs allowed requests too, so the bar is zero denials and prompts for the helper, not zero entries.
+Join lines by `msgID`. For requests naming `com.injaneity.pi-computer-use`, `authValue=0` is a denial and
+`AUTHREQ_PROMPTING` a prompt.
 
 ### Real GUI validation
 
