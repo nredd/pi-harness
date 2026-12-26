@@ -182,6 +182,12 @@ pub fn deliver_focus(
     Ok(())
 }
 
+/// Whether either signal says read-only. `value` is `None` without a ValuePattern;
+/// `text` is `None` without a TextPattern, `Some(None)` when it reports no flag.
+pub fn read_only(value: Option<bool>, text: Option<Option<bool>>) -> bool {
+    value == Some(true) || text == Some(Some(true))
+}
+
 /// Whether a `Document` control takes typed text: it can hold focus, is enabled and
 /// signals no read-only state. `value_read_only` is `None` without a ValuePattern;
 /// `text` is `None` without a TextPattern, `Some(None)` when it reports no flag.
@@ -191,8 +197,43 @@ pub fn document_editable(
     value_read_only: Option<bool>,
     text: Option<Option<bool>>,
 ) -> bool {
-    let read_only = value_read_only == Some(true) || text == Some(Some(true));
-    focusable && enabled && !read_only && (value_read_only.is_some() || text.is_some())
+    let writable_signal = value_read_only.is_some() || text.is_some();
+    focusable && enabled && writable_signal && !read_only(value_read_only, text)
+}
+
+/// The process of the window that has keyboard focus, while the foreground window and
+/// that focused window both belong to the top-level `hwnd`; `None` otherwise, or when
+/// either is unidentified. `gui` is the foreground thread's `(hwndFocus, hwndActive)`:
+/// the active window stands in when no focus window is reported.
+pub fn focused_window_pid(
+    hwnd: isize,
+    foreground: isize,
+    gui: Option<(isize, isize)>,
+    root_of: impl Fn(isize) -> isize,
+    pid_of: impl Fn(isize) -> Option<u32>,
+) -> Option<u32> {
+    let inside = |window: isize| window != 0 && root_of(window) == hwnd;
+    let (focus, active) = gui?;
+    let focused = if focus != 0 { focus } else { active };
+    (inside(foreground) && inside(focused))
+        .then(|| pid_of(focused))
+        .flatten()
+}
+
+/// Admit one more input unit: focus must still be in a window of the process
+/// `verified` before the first unit. Returns that process's executable for the blocklist.
+pub fn unit_owner(
+    verified: u32,
+    current: Option<u32>,
+    executable: impl FnOnce(u32) -> Option<String>,
+) -> Result<Vec<Option<String>>, ProtocolError> {
+    if current != Some(verified) {
+        return Err(ProtocolError::new(
+            "Keyboard focus left the verified process in the observed window",
+            ErrorCode::FocusNotAcquired,
+        ));
+    }
+    Ok(vec![executable(verified)])
 }
 
 /// The keyboard actions the helper delivers.

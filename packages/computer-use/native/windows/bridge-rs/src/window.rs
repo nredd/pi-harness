@@ -644,32 +644,41 @@ pub fn process_executable(pid: u32) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// The executable owning the native window that has keyboard focus, while the
-/// foreground window and that focused window both belong to `hwnd`; `None` once
-/// focus left it. Win32 reads only, cheap enough to repeat before every input unit.
+/// Owning process of the window with keyboard focus inside the foreground `hwnd`
+/// (`guard::focused_window_pid`). Thread 0 asks for the foreground thread, which also
+/// answers for a console window whose reported thread is its client's. Win32 reads
+/// only, cheap enough to repeat before every input unit.
 #[cfg(windows)]
-pub fn focused_window_owner(hwnd: isize) -> Option<Option<String>> {
-    let in_window = |window: HWND| {
-        // SAFETY: plain Win32 read of a borrowed HWND.
-        !window.0.is_null() && unsafe { GetAncestor(window, GA_ROOT) }.0 as isize == hwnd
-    };
-    // SAFETY: borrowed handle, used only for the reads below.
-    let foreground = unsafe { GetForegroundWindow() };
-    if !in_window(foreground) {
-        return None;
-    }
+pub fn focused_window_pid(hwnd: isize) -> Option<u32> {
+    let window = |handle: isize| HWND(handle as *mut _);
     let mut info = GUITHREADINFO {
         cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
         ..Default::default()
     };
-    // SAFETY: Windows validates the borrowed HWND and writes only the sized local struct.
-    unsafe { GetGUIThreadInfo(GetWindowThreadProcessId(foreground, None), &mut info) }.ok()?;
-    in_window(info.hwndFocus).then(|| owner_executable(info.hwndFocus.0 as isize))
+    // SAFETY: Windows writes only the sized local struct.
+    let gui = unsafe { GetGUIThreadInfo(0, &mut info) }
+        .ok()
+        .map(|()| (info.hwndFocus.0 as isize, info.hwndActive.0 as isize));
+    crate::guard::focused_window_pid(
+        hwnd,
+        // SAFETY: borrowed handle, used only for the reads below.
+        unsafe { GetForegroundWindow() }.0 as isize,
+        gui,
+        // SAFETY: plain Win32 read of a borrowed HWND.
+        |handle| unsafe { GetAncestor(window(handle), GA_ROOT) }.0 as isize,
+        |handle| owner_pid(handle).and_then(|pid| u32::try_from(pid).ok()),
+    )
 }
 
 /// Off Windows there is no focus to read.
 #[cfg(not(windows))]
-pub fn focused_window_owner(_hwnd: isize) -> Option<Option<String>> {
+pub fn focused_window_pid(_hwnd: isize) -> Option<u32> {
+    None
+}
+
+/// Off Windows there is no process to query.
+#[cfg(not(windows))]
+pub fn process_executable(_pid: u32) -> Option<String> {
     None
 }
 

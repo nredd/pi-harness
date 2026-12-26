@@ -202,6 +202,10 @@ fn a_document_takes_text_only_when_focusable_enabled_and_not_read_only() {
         (Some(false), Some(Some(true))),
         (None, Some(Some(true))),
     ] {
+        assert_eq!(
+            windows_bridge::guard::read_only(value, text),
+            value.is_some() || text.is_some()
+        );
         assert!(
             !document_editable(true, true, value, text),
             "{value:?} {text:?}"
@@ -607,4 +611,57 @@ fn bounds_validate_path_and_hit_ancestry_edge_cases() {
         !windows_bridge::guard::hit_ancestry(&[999], 0, |n| Ok(vec![*n]), |n| Ok(Some(n + 1)),)
             .unwrap()
     );
+}
+
+#[test]
+fn the_focused_window_must_be_identified_inside_the_foreground_target() {
+    use windows_bridge::guard::focused_window_pid;
+    // Windows 1 (target) and 11 (its child) belong to process 40, child 12 to process
+    // 41; 2 is another top-level window; 13 has no readable owner.
+    let read = |foreground, gui| {
+        focused_window_pid(
+            1,
+            foreground,
+            gui,
+            |window| if window == 2 { 2 } else { 1 },
+            |window| match window {
+                1 | 11 => Some(40),
+                12 => Some(41),
+                _ => None,
+            },
+        )
+    };
+    assert_eq!(read(1, Some((11, 1))), Some(40));
+    assert_eq!(read(1, Some((12, 1))), Some(41));
+    // A classic console reports no focus window: its own window is the active one, and
+    // Win32 names the attached client as its owner.
+    assert_eq!(read(1, Some((0, 1))), Some(40));
+    for (foreground, gui) in [
+        (1, None),
+        (1, Some((0, 0))),
+        (1, Some((2, 1))),
+        (1, Some((0, 2))),
+        (1, Some((13, 1))),
+        (2, Some((11, 1))),
+        (0, Some((11, 1))),
+    ] {
+        assert_eq!(read(foreground, gui), None, "{foreground} {gui:?}");
+    }
+}
+
+#[test]
+fn a_later_unit_needs_the_same_focused_process() {
+    use windows_bridge::guard::unit_owner;
+    let name = |pid| (pid == 40).then(|| "safe.exe".to_owned());
+    assert_eq!(
+        unit_owner(40, Some(40), name).unwrap(),
+        [Some("safe.exe".to_owned())]
+    );
+    // An unreadable executable stays unidentified, which the blocklist refuses.
+    assert_eq!(unit_owner(41, Some(41), name).unwrap(), [None]);
+    for current in [None, Some(41)] {
+        let error = unit_owner(40, current, |_| panic!("read a refused owner")).unwrap_err();
+        assert_eq!(error.code, ErrorCode::FocusNotAcquired);
+        assert!(!error.outcome_uncertain());
+    }
 }

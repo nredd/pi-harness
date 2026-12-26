@@ -34,8 +34,10 @@ pub enum ErrorCode {
     ForegroundRequired,
     #[serde(rename = "occluded_target")]
     OccludedTarget,
+    /// Keyboard focus is not where the input needs it; nothing was posted by a plain refusal.
     #[serde(rename = "focus_not_acquired")]
     FocusNotAcquired,
+    /// The target or focused control takes no typed text.
     #[serde(rename = "target_not_editable")]
     TargetNotEditable,
     #[serde(rename = "secure_text_unreadable")]

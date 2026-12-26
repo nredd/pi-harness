@@ -1294,8 +1294,8 @@ mod native {
         Ok(SetTextResult::NoPattern)
     }
 
-    /// Bring focus onto the control or one of its descendants and verify it there,
-    /// preserving mutating-call/read-back uncertainty.
+    /// Bring focus onto the control or one of its descendants and verify it there.
+    /// No input has been posted, so every failure is a plain refusal.
     pub fn focus_for_input(
         hwnd: isize,
         instance: WindowInstance,
@@ -1368,7 +1368,10 @@ mod native {
     /// the focused element's process and of its nearest native window: a hosted app
     /// runs in another process than the frame around it.
     pub struct Focus {
+        /// Where focus sits relative to the target.
         pub receiver: Receiver,
+        /// Executables of the focused element's process and of its nearest native window,
+        /// `None` where unidentified; empty when focus is outside the target.
         pub owners: Vec<Option<String>>,
     }
 
@@ -1440,8 +1443,11 @@ mod native {
             // SAFETY: owned live element on this thread.
             let control_type = unsafe { focused.CurrentControlType() }
                 .map_err(|e| before_delivery(format!("CurrentControlType: {e}")))?;
-            let editable = control_type == UIA_EditControlTypeId
-                || (control_type == UIA_DocumentControlTypeId && editable_document(&focused)?);
+            let editable = if control_type == UIA_EditControlTypeId {
+                !known_read_only(&focused)
+            } else {
+                control_type == UIA_DocumentControlTypeId && editable_document(&focused)?
+            };
             Ok(Focus {
                 receiver: if editable {
                     Receiver::Editable
@@ -1454,19 +1460,16 @@ mod native {
         crate::window::ensure_instance(hwnd, instance, receiver)
     }
 
-    /// Read the signals `guard::document_editable` decides on.
-    fn editable_document(element: &IUIAutomationElement) -> Result<bool, ProtocolError> {
-        // SAFETY: owned live element on this thread.
-        let (focusable, enabled) = unsafe {
-            (
-                element
-                    .CurrentIsKeyboardFocusable()
-                    .map_err(|e| before_delivery(format!("CurrentIsKeyboardFocusable: {e}")))?,
-                element
-                    .CurrentIsEnabled()
-                    .map_err(|e| before_delivery(format!("CurrentIsEnabled: {e}")))?,
-            )
-        };
+    /// Whether an `Edit` control reports itself read-only. Unreadable signals are not one.
+    fn known_read_only(element: &IUIAutomationElement) -> bool {
+        read_only_signals(element).is_ok_and(|(value, text)| crate::guard::read_only(value, text))
+    }
+
+    /// `ValuePattern.IsReadOnly` and the TextPattern read-only attribute, as
+    /// `guard::read_only` takes them.
+    fn read_only_signals(
+        element: &IUIAutomationElement,
+    ) -> Result<(Option<bool>, Option<Option<bool>>), ProtocolError> {
         let value = match probe_pattern::<IUIAutomationValuePattern>(
             element,
             UIA_ValuePatternId,
@@ -1498,6 +1501,23 @@ mod native {
             }
             None => None,
         };
+        Ok((value, text))
+    }
+
+    /// Read the signals `guard::document_editable` decides on.
+    fn editable_document(element: &IUIAutomationElement) -> Result<bool, ProtocolError> {
+        // SAFETY: owned live element on this thread.
+        let (focusable, enabled) = unsafe {
+            (
+                element
+                    .CurrentIsKeyboardFocusable()
+                    .map_err(|e| before_delivery(format!("CurrentIsKeyboardFocusable: {e}")))?,
+                element
+                    .CurrentIsEnabled()
+                    .map_err(|e| before_delivery(format!("CurrentIsEnabled: {e}")))?,
+            )
+        };
+        let (value, text) = read_only_signals(element)?;
         Ok(crate::guard::document_editable(
             focusable.as_bool(),
             enabled.as_bool(),
@@ -1851,7 +1871,10 @@ pub fn focus_for_input(
 /// Off Windows there is no focus to read.
 #[cfg(not(windows))]
 pub struct Focus {
+    /// Where focus sits relative to the target.
     pub receiver: crate::guard::Receiver,
+    /// Executables of the focused element's process and of its nearest native window,
+    /// `None` where unidentified; empty when focus is outside the target.
     pub owners: Vec<Option<String>>,
 }
 
