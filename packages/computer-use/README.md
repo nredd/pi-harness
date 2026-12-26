@@ -288,6 +288,31 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   have run, and a forced stop can leave key/button state uncertain. The owner must verify the stopped
   process and input/app state before clearing the retained WSL lease.
 
+Windows pointer delivery (`act_ui` with `x`/`y` targets, a ref with no UIA pattern, or a ref `clickCount` over 1):
+
+- A move is injected with `SendInput`, not `SetCursorPos`, so targets that draw from input events see it. A pointer
+  that does not reach the point fails the act as uncertain.
+- `clickCount` (1 to 3, default 1) posts that many down/up pairs at one point. A later press is not posted once it
+  would miss the system double-click time (`GetDoubleClickTime`) or rectangle (`SM_CXDOUBLECLK`/`SM_CYDOUBLECLK`).
+  The reply reports `evidence.postedClicks`; one that may not have joined adds `evidence.deliveredUnits` (input
+  events posted) and the error `input_deadline_expired` (time) or `coordinate_blocked` (the pointer left the
+  rectangle). Each later press waits 100 ms, so a window the previous one opens can appear (a slower one can still
+  take the press), and then the target must still own the foreground and the root window under the
+  pointer; otherwise it is not posted and the error is `occluded_target`. A UIA pattern cannot double-click, so a ref with `clickCount` over 1 is clicked with the
+  pointer: it needs foreground delivery and strict headless refuses it.
+- A drag posts every vertex in order, pausing 50 ms before each so the target's queue does not merge the moves.
+  One drag pauses about 1 s at most, so paths over 21 vertices pause less and the target may merge some. A helper
+  shutting down posts no further press or vertex and releases the button. Each vertex after the start is posted
+  only while the target owns the foreground and the root window at that point; otherwise the drag releases where
+  it is, with `occluded_target` and `evidence.deliveredUnits`. The reply reports `evidence.postedVertices`.
+- `scrollX`/`scrollY` are pixels, positive right and down, as on macOS and in browsers, clamped to 10000.
+  Windows has no pixel wheel unit: 100 pixels is one wheel notch (`evidence.postedWheel` reports the wheel data) and
+  the target decides the distance.
+- A ref with a UIA `ScrollPattern` is stepped without moving the pointer: three line steps per 100 pixels, at least
+  one. `evidence.postedScrollSteps` reports the steps posted. The ref scrolls of one request step for 5 s in all:
+  one cut short on a slow provider adds `evidence.deliveredUnits` and the error `input_deadline_expired`, which stops
+  the transaction.
+
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
 `read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.
 Before sending `look`, `screenshot`, `focusWindow`, `act`, `actBatch`, or `openBrowserLocation`, a client
@@ -798,7 +823,7 @@ elements captured across a replacement. Focusing a saved root and opening a brow
 recheck after the lease wait and across every raise and retry. Point and ref raw-input paths
 (ref click, press, wheel and drag, type, keypress and raw set text, and point click, scroll and
 drag) resample the admitted instance after the final `ElementFromPoint` / `RuntimeId` occlusion hit
-test or point ownership check and directly before every `SetCursorPos` or `SendInput` post,
+test or point ownership check and directly before every `SendInput` post,
 refusing replacement while running button and modifier cleanup and preserving uncertainty when
 input or focus has already been posted. Every ref action (semantic pattern, focus for typing,
 occlusion hit test and coordinate fallback) resolves its UIA element through that check: the

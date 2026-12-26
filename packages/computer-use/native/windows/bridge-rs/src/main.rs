@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::collections::{hash_map::RandomState, HashMap, VecDeque};
 use std::hash::BuildHasher;
 use std::io::{self, BufRead, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
@@ -98,7 +98,7 @@ struct HelperState {
 const MAX_LOOK_RECORDS: usize = 8;
 const REQUEST_WORKERS: usize = 8;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
-static INPUT_CLOSED: AtomicBool = AtomicBool::new(false);
+use windows_bridge::input::INPUT_CLOSED;
 
 impl Default for HelperState {
     fn default() -> Self {
@@ -383,20 +383,23 @@ fn handle_request(request: &Request) -> Response {
         return Response::err(&request.id, ProtocolError::new(format!("Unsupported Windows helper protocol {}; expected {}. Restart Pi to use the installed helper.", request.protocol_version, PROTOCOL_VERSION), ErrorCode::InvalidRequest));
     }
 
-    let result = input::with_blocklist(&request.args, || match request.cmd.as_str() {
-        "diagnostics" => diagnostics(),
-        "listRoots" | "listWindows" => handle_list_roots(&request.args),
-        "look" | "screenshot" => handle_look(&request.args),
-        "focusWindow" => handle_focus_window(&request.args),
-        "act" => handle_act(&request.args),
-        "actBatch" => handle_act_batch(&request.args),
-        "uiaReadText" | "axReadText" => handle_read_text(&request.args),
-        "uiaWaitFor" | "axWaitFor" => handle_wait_for(&request.args),
-        "openBrowserLocation" => handle_open_browser_location(&request.args),
-        other => Err(ProtocolError::new(
-            format!("Unknown command '{other}'"),
-            ErrorCode::UnsupportedCommand,
-        )),
+    let result = input::with_blocklist(&request.args, || {
+        SCROLL_SPENT.set(Duration::ZERO);
+        match request.cmd.as_str() {
+            "diagnostics" => diagnostics(),
+            "listRoots" | "listWindows" => handle_list_roots(&request.args),
+            "look" | "screenshot" => handle_look(&request.args),
+            "focusWindow" => handle_focus_window(&request.args),
+            "act" => handle_act(&request.args),
+            "actBatch" => handle_act_batch(&request.args),
+            "uiaReadText" | "axReadText" => handle_read_text(&request.args),
+            "uiaWaitFor" | "axWaitFor" => handle_wait_for(&request.args),
+            "openBrowserLocation" => handle_open_browser_location(&request.args),
+            other => Err(ProtocolError::new(
+                format!("Unknown command '{other}'"),
+                ErrorCode::UnsupportedCommand,
+            )),
+        }
     });
 
     match result {
@@ -1265,9 +1268,9 @@ fn handle_act_batch(args: &Value) -> Result<Value, ProtocolError> {
                     break;
                 }
             };
-            let didnt = step.get("outcome").and_then(Value::as_str) == Some("didnt");
+            let stop = stops_batch(&step);
             steps.push(step);
-            if didnt {
+            if stop {
                 stopped_at = Some(index);
                 break;
             }
@@ -1339,31 +1342,18 @@ fn act_on_ref(
     #[cfg(windows)]
     input::admit_target(element.hwnd, record.instance)?;
     match parsed.action.as_str() {
-        "press" | "click" => match windows_bridge::uia::press(
-            element.hwnd,
-            record.instance,
-            &element.runtime_id,
-            &element.automation_id,
-        )? {
-            windows_bridge::uia::PressResult::Invoked => Ok(
-                json!({ "outcome": "worked", "performed": { "grounding": "description", "delivery": "ax" } }),
-            ),
-            windows_bridge::uia::PressResult::Toggled(state) => Ok(
-                json!({ "outcome": "worked", "performed": { "grounding": "description", "delivery": "ax" }, "evidence": { "toggleState": state } }),
-            ),
-            windows_bridge::uia::PressResult::Selected(selected) => Ok(
-                json!({ "outcome": if selected { "worked" } else { "didnt" }, "performed": { "grounding": "description", "delivery": "ax" }, "evidence": { "selected": selected } }),
-            ),
-            windows_bridge::uia::PressResult::Expanded => Ok(
-                json!({ "outcome": "worked", "performed": { "grounding": "description", "delivery": "ax" } }),
-            ),
-            windows_bridge::uia::PressResult::LegacyDefaultAction => Ok(
-                json!({ "outcome": "worked", "performed": { "grounding": "description", "delivery": "ax" } }),
-            ),
-            windows_bridge::uia::PressResult::NoPattern => {
-                coordinate_fallback(args, parsed, &element, record.instance)
-            }
-        },
+        "press" | "click" => click_ref(
+            parsed,
+            || {
+                windows_bridge::uia::press(
+                    element.hwnd,
+                    record.instance,
+                    &element.runtime_id,
+                    &element.automation_id,
+                )
+            },
+            || coordinate_fallback(args, parsed, &element, record.instance),
+        ),
         "setText" => {
             let text = parsed
                 .params
@@ -1396,23 +1386,154 @@ fn act_on_ref(
                 .get("scrollY")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0);
-            match windows_bridge::uia::scroll(
-                element.hwnd,
-                record.instance,
-                &element.runtime_id,
-                &element.automation_id,
+            let (spent, started) = (SCROLL_SPENT.get(), Instant::now());
+            let stepped = step_scroll_pattern(
                 sx,
                 sy,
-            )? {
-                windows_bridge::uia::ScrollResult::Scrolled => Ok(
-                    json!({ "outcome": "unknown", "performed": { "grounding": "description", "delivery": "ax" } }),
-                ),
-                windows_bridge::uia::ScrollResult::NoPattern => {
-                    coordinate_fallback(args, parsed, &element, record.instance)
-                }
+                || spent + started.elapsed(),
+                |x, y| {
+                    if INPUT_CLOSED.load(Ordering::Acquire) {
+                        return Err(cancelled());
+                    }
+                    windows_bridge::uia::scroll(
+                        element.hwnd,
+                        record.instance,
+                        &element.runtime_id,
+                        &element.automation_id,
+                        x,
+                        y,
+                    )
+                },
+            );
+            SCROLL_SPENT.set(spent + started.elapsed());
+            match stepped? {
+                Some(posted) => Ok(scroll_response(
+                    posted,
+                    (scroll_steps(sx), scroll_steps(sy)),
+                )),
+                None => coordinate_fallback(args, parsed, &element, record.instance),
             }
         }
         _ => coordinate_fallback(args, parsed, &element, record.instance),
+    }
+}
+
+/// Click a ref: one press pattern invocation where that stands for the click,
+/// otherwise the pointer `fallback`.
+fn click_ref(
+    parsed: &input::ParsedActRequest,
+    press: impl FnOnce() -> Result<windows_bridge::uia::PressResult, ProtocolError>,
+    fallback: impl FnOnce() -> Result<Value, ProtocolError>,
+) -> Result<Value, ProtocolError> {
+    use windows_bridge::uia::PressResult;
+    if !single_click(&parsed.params) {
+        return fallback();
+    }
+    let ax = json!({ "grounding": "description", "delivery": "ax" });
+    Ok(match press()? {
+        PressResult::Invoked | PressResult::Expanded | PressResult::LegacyDefaultAction => {
+            json!({ "outcome": "worked", "performed": ax })
+        }
+        PressResult::Toggled(state) => {
+            json!({ "outcome": "worked", "performed": ax, "evidence": { "toggleState": state } })
+        }
+        PressResult::Selected(selected) => {
+            json!({ "outcome": if selected { "worked" } else { "didnt" }, "performed": ax, "evidence": { "selected": selected } })
+        }
+        PressResult::NoPattern => return fallback(),
+    })
+}
+
+/// Run a ref's pointer fallback only where the policy allows raw input.
+fn raw_fallback(
+    parsed: &input::ParsedActRequest,
+    deliver: impl FnOnce() -> Result<Value, ProtocolError>,
+) -> Result<Value, ProtocolError> {
+    input::policy_allows_raw_input(parsed)?;
+    deliver()
+}
+
+/// Longest one request's ref scrolls keep stepping, together: well inside the
+/// transport deadline, which a batch shares between its actions.
+const SCROLL_STEP_BUDGET: Duration = Duration::from_secs(5);
+
+thread_local! {
+    /// Stepping time the current request has used; reset as each request starts.
+    static SCROLL_SPENT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// Whether one UIA press pattern invocation can stand for the click.
+/// No UIA pattern can double-click, so more presses are posted as raw input.
+fn single_click(params: &Value) -> bool {
+    params
+        .get("clickCount")
+        .and_then(Value::as_u64)
+        .is_none_or(|count| count == 1)
+}
+
+/// The reply of a stepped ref scroll. A shortfall carries an error and the steps
+/// delivered, which stops the transaction and the batch.
+fn scroll_response(posted: (u32, u32), wanted: (u32, u32)) -> Value {
+    let mut response = json!({ "outcome": "unknown", "performed": { "grounding": "description", "delivery": "ax" }, "evidence": { "postedScrollSteps": { "x": posted.0, "y": posted.1 } } });
+    if posted != wanted {
+        let delivered = posted.0 + posted.1;
+        response = input::stopped_early(
+            response,
+            u64::from(delivered),
+            "input_deadline_expired",
+            &format!(
+                "Ref scroll posted {delivered} of {} line steps before its time limit",
+                wanted.0 + wanted.1
+            ),
+        );
+    }
+    response
+}
+
+/// Whether a batch must not run its next action after this step.
+fn stops_batch(step: &Value) -> bool {
+    step.get("outcome").and_then(Value::as_str) == Some("didnt") || step.get("error").is_some()
+}
+
+/// `ScrollPattern` line steps for a delta in pixels. The pattern has no pixel unit:
+/// a wheel notch is what Windows scrolls as three lines by default.
+fn scroll_steps(pixels: f64) -> u32 {
+    if pixels == 0.0 {
+        return 0;
+    }
+    ((input::scroll_notches(pixels).abs() * 3.0).round() as u32).max(1)
+}
+
+/// Step the `ScrollPattern` once per line of the delta until done or out of budget,
+/// returning the steps posted per axis, or `None` when there is no pattern.
+fn step_scroll_pattern(
+    x: f64,
+    y: f64,
+    mut elapsed: impl FnMut() -> std::time::Duration,
+    mut step: impl FnMut(f64, f64) -> Result<windows_bridge::uia::ScrollResult, ProtocolError>,
+) -> Result<Option<(u32, u32)>, ProtocolError> {
+    let wanted = (scroll_steps(x), scroll_steps(y));
+    let mut posted = (0, 0);
+    loop {
+        let more = (posted.0 < wanted.0, posted.1 < wanted.1);
+        let delivered = posted != (0, 0);
+        match step(if more.0 { x } else { 0.0 }, if more.1 { y } else { 0.0 })
+            .map_err(|error| windows_bridge::guard::uncertain_if(delivered, error))?
+        {
+            windows_bridge::uia::ScrollResult::Scrolled => {}
+            windows_bridge::uia::ScrollResult::NoPattern if !delivered => return Ok(None),
+            windows_bridge::uia::ScrollResult::NoPattern => {
+                return Err(ProtocolError::uncertain(
+                    "The element stopped offering its scroll pattern",
+                    ErrorCode::StaleRef,
+                ))
+            }
+        }
+        posted.0 += u32::from(more.0);
+        posted.1 += u32::from(more.1);
+        if posted == wanted || elapsed() >= SCROLL_STEP_BUDGET {
+            return Ok(Some(posted));
+        }
     }
 }
 
@@ -1422,46 +1543,48 @@ fn coordinate_fallback(
     element: &ElementRecord,
     instance: WindowInstance,
 ) -> Result<Value, ProtocolError> {
-    input::policy_allows_raw_input(parsed)?;
-    with_physical_input(|| {
-        coordinate_fallback_with(
-            parsed,
-            || live_ref_target(element, instance),
-            |x, y| {
-                window::ensure_point_owned(element.hwnd, instance, &json!({"x":x,"y":y}))?;
-                windows_bridge::uia::occlusion_ok(
-                    element.hwnd,
-                    instance,
-                    &element.runtime_id,
-                    &element.automation_id,
-                    x,
-                    y,
-                )
-            },
-            || {
-                #[cfg(windows)]
-                input::admit_target(element.hwnd, instance)?;
-                Ok(())
-            },
-            |keyboard| {
-                focus_unless_menu(keyboard, window::focused_window(element.hwnd), || {
-                    windows_bridge::uia::focus_for_input(
+    raw_fallback(parsed, || {
+        with_physical_input(|| {
+            coordinate_fallback_with(
+                parsed,
+                || live_ref_target(element, instance),
+                |x, y| {
+                    window::ensure_point_owned(element.hwnd, instance, &json!({"x":x,"y":y}))?;
+                    windows_bridge::uia::occlusion_ok(
                         element.hwnd,
                         instance,
                         &element.runtime_id,
                         &element.automation_id,
-                        keyboard,
+                        x,
+                        y,
                     )
-                })
-            },
-            |keyboard| {
-                admit_keyboard_receiver(element.hwnd, instance, Some(&element.runtime_id), keyboard)
-            },
-            |verified, executable| {
-                let verified = verified.zip(Keyboard::parse(&parsed.action));
-                deliver_input(element.hwnd, instance, verified, executable)
-            },
-        )
+                },
+                || {
+                    #[cfg(windows)]
+                    input::admit_target(element.hwnd, instance)?;
+                    Ok(())
+                },
+                |keyboard| {
+                    focus_unless_menu(keyboard, window::focused_window(element.hwnd), || {
+                        windows_bridge::uia::focus_for_input(
+                            element.hwnd,
+                            instance,
+                            &element.runtime_id,
+                            &element.automation_id,
+                            keyboard,
+                        )
+                    })
+                },
+                |keyboard| {
+                    let target = Some(element.runtime_id.as_slice());
+                    admit_keyboard_receiver(element.hwnd, instance, target, keyboard)
+                },
+                |verified, executable| {
+                    let verified = verified.zip(Keyboard::parse(&parsed.action));
+                    deliver_input(element.hwnd, instance, verified, executable)
+                },
+            )
+        })
     })
 }
 
@@ -2463,6 +2586,176 @@ mod tests {
 
     // Tests changing terminal admission must not race tests entering delivery.
     static ADMISSION_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_multi_click_bypasses_the_single_invocation_patterns() {
+        for (params, single) in [
+            (json!({}), true),
+            (json!({"clickCount":1}), true),
+            (json!({"clickCount":2}), false),
+            (json!({"clickCount":3}), false),
+        ] {
+            assert_eq!(single_click(&params), single, "{params}");
+        }
+    }
+
+    #[test]
+    fn a_short_ref_scroll_reports_its_steps_and_stops_the_batch() {
+        let complete = scroll_response((0, 9), (0, 9));
+        assert!(complete.get("error").is_none());
+        assert!(!stops_batch(&complete));
+        let short = scroll_response((1, 4), (3, 9));
+        assert_eq!(short["evidence"]["deliveredUnits"], 5);
+        assert_eq!(short["error"]["code"], "input_deadline_expired");
+        assert!(short["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("5 of 12"));
+        assert!(stops_batch(&short));
+        assert!(stops_batch(&json!({"outcome":"didnt"})));
+    }
+
+    #[test]
+    fn a_multi_click_ref_never_uses_uia_and_posts_only_in_the_foreground() {
+        for (policy, count, refusal) in [
+            ("background", 2, Some(ErrorCode::ForegroundRequired)),
+            ("ax_only", 2, Some(ErrorCode::CoordinateBlocked)),
+            ("foreground", 2, None),
+            ("background", 1, None),
+        ] {
+            let parsed = input::parse_act_request(&json!({
+                "lookId": "l", "pid": 1, "action": "click", "policy": policy,
+                "target": { "ref": "@e1" }, "params": { "clickCount": count }
+            }))
+            .unwrap();
+            let (presses, posts) = (Cell::new(0), Cell::new(0));
+            let result = click_ref(
+                &parsed,
+                || {
+                    presses.set(presses.get() + 1);
+                    Ok(windows_bridge::uia::PressResult::Invoked)
+                },
+                || {
+                    raw_fallback(&parsed, || {
+                        posts.set(posts.get() + 1);
+                        Ok(json!({ "outcome": "unknown" }))
+                    })
+                },
+            );
+            assert_eq!(result.as_ref().err().map(|error| error.code), refusal);
+            assert_eq!(presses.get(), u32::from(count == 1));
+            assert_eq!(posts.get(), u32::from(count == 2 && refusal.is_none()));
+        }
+    }
+
+    #[test]
+    fn a_single_click_ref_reports_its_pattern_or_falls_back() {
+        use windows_bridge::uia::PressResult;
+        let parsed = input::parse_act_request(&json!({
+            "lookId": "l", "pid": 1, "action": "press", "policy": "foreground",
+            "target": { "ref": "@e1" }
+        }))
+        .unwrap();
+        for (pressed, outcome, evidence) in [
+            (PressResult::Invoked, "worked", Value::Null),
+            (PressResult::Expanded, "worked", Value::Null),
+            (PressResult::LegacyDefaultAction, "worked", Value::Null),
+            (
+                PressResult::Toggled(true),
+                "worked",
+                json!({ "toggleState": true }),
+            ),
+            (
+                PressResult::Selected(true),
+                "worked",
+                json!({ "selected": true }),
+            ),
+            (
+                PressResult::Selected(false),
+                "didnt",
+                json!({ "selected": false }),
+            ),
+            (PressResult::NoPattern, "fallback", Value::Null),
+        ] {
+            let reply = click_ref(
+                &parsed,
+                || Ok(pressed),
+                || Ok(json!({ "outcome": "fallback" })),
+            )
+            .unwrap();
+            assert_eq!(reply["outcome"], outcome);
+            assert_eq!(reply["evidence"], evidence);
+        }
+    }
+
+    #[test]
+    fn scroll_pattern_steps_match_the_pixel_unit() {
+        for (pixels, steps) in [(0.0, 0), (1.0, 1), (-100.0, 3), (300.0, 9), (50_000.0, 300)] {
+            assert_eq!(scroll_steps(pixels), steps, "{pixels}");
+        }
+    }
+
+    #[test]
+    fn scroll_pattern_stepping_posts_each_axis_and_reports_the_count() {
+        use windows_bridge::uia::ScrollResult;
+        let run = |x, y, clock: u64| {
+            let mut calls = Vec::new();
+            let posted = step_scroll_pattern(
+                x,
+                y,
+                || std::time::Duration::from_secs(clock),
+                |x, y| {
+                    calls.push((x, y));
+                    Ok(ScrollResult::Scrolled)
+                },
+            );
+            (posted.unwrap(), calls)
+        };
+        assert_eq!(
+            run(-33.0, 100.0, 0),
+            (
+                Some((1, 3)),
+                vec![(-33.0, 100.0), (0.0, 100.0), (0.0, 100.0)]
+            )
+        );
+        assert_eq!(run(100.0, 0.0, 0), (Some((3, 0)), vec![(100.0, 0.0); 3]));
+        // Out of budget: only what was posted is reported.
+        assert_eq!(run(0.0, 300.0, 5), (Some((0, 1)), vec![(0.0, 300.0)]));
+        // A zero delta still probes the pattern once, moving nothing.
+        assert_eq!(run(0.0, 0.0, 0), (Some((0, 0)), vec![(0.0, 0.0)]));
+    }
+
+    #[test]
+    fn scroll_pattern_stepping_marks_a_later_refusal_uncertain() {
+        use windows_bridge::uia::ScrollResult;
+        let none = step_scroll_pattern(
+            0.0,
+            100.0,
+            || std::time::Duration::ZERO,
+            |_, _| Ok(ScrollResult::NoPattern),
+        );
+        assert_eq!(none.unwrap(), None);
+        for (first_fails, lost_pattern) in [(true, false), (false, false), (false, true)] {
+            let mut calls = 0;
+            let error = step_scroll_pattern(
+                0.0,
+                100.0,
+                || std::time::Duration::ZERO,
+                |_, _| {
+                    calls += 1;
+                    if calls == 1 && !first_fails {
+                        Ok(ScrollResult::Scrolled)
+                    } else if lost_pattern {
+                        Ok(ScrollResult::NoPattern)
+                    } else {
+                        Err(ProtocolError::new("refused", ErrorCode::RootStale))
+                    }
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.outcome_uncertain(), !first_fails);
+        }
+    }
 
     #[test]
     fn semantic_delivery_holds_the_same_lease_as_checked_keyboard_input() {
