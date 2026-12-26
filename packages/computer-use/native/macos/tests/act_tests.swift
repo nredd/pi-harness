@@ -35,6 +35,7 @@ private final class ActFixture {
     var sampledAdmission = false
     var targets: [KeyboardTarget?] = []
     var onRequireFocus: () -> Void = {}
+    var onRefusePoints: () -> Void = {}
     var axHitTests: [Bool] = []
     var hasImage = true
     var web = false
@@ -143,6 +144,10 @@ private final class ActFixture {
             requireTargetFocus: { pid in
                 self.trace.append("require:\(pid)")
                 self.onRequireFocus()
+                // Like the live wait, a sampled run fails when the target does not hold focus.
+                if self.sampledAdmission && !targetHoldsFocus(frontmostPid: self.front, focusedPid: self.keyFocus, targetPid: pid) {
+                    throw BridgeFailure(message: "focus fixture", code: "focus_not_acquired")
+                }
                 if self.focusFails { throw BridgeFailure(message: "focus fixture", code: "focus_not_acquired") }
             },
             keyboardAdmission: { blocked, target, deadline in
@@ -163,6 +168,7 @@ private final class ActFixture {
                 self.trace.append("pointer")
                 self.pointers = points
                 self.axHitTests.append(axHitTest)
+                self.onRefusePoints()
                 try self.checkBlocked()
             },
             beginRootDelta: { pid in
@@ -605,7 +611,7 @@ private func runKeyboardActionAssertions() throws {
     keys.blocked = false
     let typed = try keys.act("typeText", params: ["text": "🙂", "preserveFocus": true])
     expect(typed["outcome"] as? String == "worked", "typing checks the value changed")
-    expect(keys.trace == ["begin:1234", "set:AXFocused", "lock", "keyboard", "keyboard", "type:🙂:1234:hid", "sleep:30000", "finish", "unlock"], "preserveFocus skips activating a front target, not the blocked-keyboard check")
+    expect(keys.trace == ["begin:1234", "set:AXFocused", "lock", "require:1234", "keyboard", "keyboard", "type:🙂:1234:hid", "sleep:30000", "finish", "unlock"], "preserveFocus skips activating a front target, not the blocked-keyboard check")
     keys.trace = []
     _ = try keys.act("keypress", policy: "background", params: ["keys": ["cmd", "a"]])
     expect(keys.trace == ["begin:1234", "set:AXFocused", "set:AXSelectedTextRange", "key:cmd+a:1234:pid", "finish"], "PID cmd+a primes AX selection before the chord")
@@ -645,7 +651,7 @@ private func runKeyboardActionAssertions() throws {
     }
     keys.trace = []
     _ = try keys.act("paste", coords: true, params: ["text": "temporary", "preserveFocus": true])
-    expect(Array(keys.trace.prefix(9)) == ["begin:1234", "lock", "keyboard", "snapshot", "keyboard", "clipboard:temporary", "layout", "keyboard", "keyCode:9:1234:hid"], "paste checks focus before reading, before writing and after layout lookup")
+    expect(Array(keys.trace.prefix(10)) == ["begin:1234", "lock", "require:1234", "keyboard", "snapshot", "keyboard", "clipboard:temporary", "layout", "keyboard", "keyCode:9:1234:hid"], "paste checks focus before reading, before writing and after layout lookup")
     expect(keys.trace.suffix(3) == ["restore", "finish", "unlock"], "paste restores before finish and unlock")
     keys.trace = []
     keys.statuses = [.cannotComplete]
@@ -658,31 +664,31 @@ private func runPasteFailureAssertions() throws {
     let first = ActFixture()
     first.blocked = true
     try actionFailure("app_blocked") { try first.act("paste", coords: true, params: params) }
-    expect(first.trace == ["begin:1234", "lock", "keyboard", "unlock"], "first refusal never touches the clipboard or posts")
+    expect(first.trace == ["begin:1234", "lock", "require:1234", "keyboard", "unlock"], "first refusal never touches the clipboard or posts")
 
     let second = ActFixture()
     second.blockDuringSnapshot = true
     try actionFailure("app_blocked") { try second.act("paste", coords: true, params: params) }
-    expect(second.trace == ["begin:1234", "lock", "keyboard", "snapshot", "keyboard", "unlock"], "focus change during snapshot refuses without publishing, restoring or posting Cmd+V")
+    expect(second.trace == ["begin:1234", "lock", "require:1234", "keyboard", "snapshot", "keyboard", "unlock"], "focus change during snapshot refuses without publishing, restoring or posting Cmd+V")
 
     let third = ActFixture()
     third.blockDuringLayout = true
     try actionFailure("app_blocked") { try third.act("paste", coords: true, params: params) }
-    expect(third.trace == ["begin:1234", "lock", "keyboard", "snapshot", "keyboard", "clipboard:temporary", "layout", "keyboard", "restore", "unlock"], "post-layout refusal restores the clipboard without posting Cmd+V")
+    expect(third.trace == ["begin:1234", "lock", "require:1234", "keyboard", "snapshot", "keyboard", "clipboard:temporary", "layout", "keyboard", "restore", "unlock"], "post-layout refusal restores the clipboard without posting Cmd+V")
 
     let layout = ActFixture()
     layout.pasteCode = nil
     try actionFailure("layout_unsupported", message: "The active keyboard layout is unreadable, so cmd+v cannot be sent") {
         try layout.act("paste", coords: true, params: params)
     }
-    expect(layout.trace == ["begin:1234", "lock", "keyboard", "snapshot", "keyboard", "clipboard:temporary", "layout", "restore", "unlock"], "unreadable layout restores without rechecking or posting")
+    expect(layout.trace == ["begin:1234", "lock", "require:1234", "keyboard", "snapshot", "keyboard", "clipboard:temporary", "layout", "restore", "unlock"], "unreadable layout restores without rechecking or posting")
 
     let focus = ActFixture()
     focus.focusFails = true
     try actionFailure("focus_not_acquired", message: "focus fixture") {
         try focus.act("paste", coords: true, params: ["text": "temporary"])
     }
-    expect(focus.trace == ["begin:1234", "lock", "activate", "raise", "sleep:20000", "require:1234", "unlock"], "failed focus stops before privacy checks, clipboard and input")
+    expect(focus.trace == ["begin:1234", "lock", "activate", "raise", "sleep:20000", "require:1234", "keyboard", "unlock"], "failed focus stops before clipboard and input, after naming a blocked app")
 }
 
 private func runScrollAssertions() throws {
@@ -1631,6 +1637,35 @@ private func runForegroundLossAssertions() throws {
     _ = try fixture.act("click", coords: true)
     expect(log == ["activate", "move", "mouseDown", "mouseUp"] && fixture.trace.prefix { $0 != "pointer" }.contains("require:1234"),
            "a click waits for its target to take the front before it is admitted: \(log) \(fixture.trace)")
+
+    // preserveFocus never activates over a blocked app already in front, and waits for AX key focus to follow.
+    let preservedKey: [String: Any] = ["keys": ["a"], "preserveFocus": true]
+    reset(front: vaultPid)
+    try actionFailure("app_blocked", postedUnits: 0) { try fixture.act("keypress", coords: true, params: preservedKey) }
+    expect(log.isEmpty, "a blocked app in front of a preserveFocus action is not covered: \(log)")
+    reset()
+    fixture.keyFocus = 55
+    fixture.onRequireFocus = { [unowned fixture] in fixture.keyFocus = 1234 }
+    _ = try fixture.act("keypress", coords: true, params: preservedKey)
+    expect(log == ["down", "up"], "lagging AX key focus is awaited, not refused: \(log)")
+
+    // A front lost after activation and before the first pointer event refuses it.
+    for (intruder, code) in [(vaultPid, "app_blocked"), (55, "focus_not_acquired")] {
+        reset()
+        onActivate = {}
+        fixture.onRefusePoints = { take(intruder) }
+        try actionFailure(code) { try fixture.act("click", coords: true) }
+        expect(log == ["activate"], "no pointer event follows a front lost before the first one: \(log)")
+    }
+
+    // A wheel path stopped after its move ends a partial scroll as a stop with the posted count.
+    reset()
+    after(1, .mouseMoved) { fixture.blocked = true }
+    fixture.bar = (0.4, 15, 0, true)
+    let partial = try fixture.act("scroll", params: ["scrollX": 15, "scrollY": -25, "delivery": "hid"])
+    let partialEvidence = partial["evidence"] as? [String: Any]
+    expect(partialEvidence?["deliveredUnits"] as? Int == 1 && partialEvidence?["deliveryUnknown"] as? Bool == true
+           && (partial["error"] as? [String: String])?["code"] == "app_blocked", "a partial scroll keeps its posted count: \(partial)")
 
     // A batch step that stopped after posting is unknown, never didnt.
     reset()

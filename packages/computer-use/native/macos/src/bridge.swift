@@ -3943,9 +3943,13 @@ final class Bridge {
 		}
 
 		/// Waits for a requested activation to take the front, without asking again. A target that never does, e.g.
-		/// a non-activating panel, is left to the admission that follows.
-		func awaitActivation() {
-			if world.frontmostPid() != pid { try? world.requireTargetFocus(pid) }
+		/// a non-activating panel, is left to the admission that follows. True when the target took the front.
+		func awaitActivation() -> Bool {
+			world.frontmostPid() == pid || awaitKeyFocus()
+		}
+
+		func awaitKeyFocus() -> Bool {
+			(try? world.requireTargetFocus(pid)) != nil
 		}
 
 		func focusTargetForPhysicalInput() {
@@ -3978,7 +3982,7 @@ final class Bridge {
 			try world.refuseBlockedPoints(points, blockedBundleIdList(request), axHitTest)
 		}
 
-		// A target that was frontmost at one pointer event must still be at the next.
+		// A target that took the front, after activation or at a pointer event, must still have it at the next event.
 		var targetWasFrontmost = false
 		let pointer = PointerPostCounter { point, axHitTest in
 			guard delivery == "hid" else { return }
@@ -3986,6 +3990,8 @@ final class Bridge {
 			if world.frontmostPid() == pid {
 				targetWasFrontmost = true
 			} else if targetWasFrontmost {
+				// A blocked app that took the front without covering the point is still `app_blocked`.
+				try world.keyboardAdmission(blockedBundleIdList(request), nil, deadline)()
 				throw BridgeFailure(message: "The target app lost focus, so pointer input stopped", code: "focus_not_acquired")
 			}
 		}
@@ -3998,18 +4004,35 @@ final class Bridge {
 			try admitKeyboard(false)
 		}
 
+		/// The blocked-app and key-focus refusal alone, with nothing about where the target is.
+		func refuseBlockedFocus() throws {
+			try KeyboardPostCounter(world.keyboardAdmission(blockedBundleIdList(request), nil, deadline)).beforeKeyDown(false)
+		}
+
 		/// HID keys reach the focused app: settle focus on the target first, then refuse a blocked focused app.
 		func refuseBlockedKeyboardAfterFocus(preserveFocus: Bool) throws {
 			guard delivery == "hid" else { return }
 			if !preserveFocus {
 				focusTargetForPhysicalInput()
-				try world.requireTargetFocus(pid)
-			} else if world.frontmostPid() != pid, let activated = world.activateIfInactive(pid) {
+				do {
+					try world.requireTargetFocus(pid)
+				} catch {
+					// A blocked app that kept the target from the front is `app_blocked`, not `focus_not_acquired`.
+					try refuseBlockedFocus()
+					throw error
+				}
+			} else {
 				// An earlier step may have set focus without activating the app, e.g. a background AXPress: activate it
-				// once, with no window raise or focus write.
-				performed["activated"] = activated
-				world.sleep(20_000)
-				awaitActivation()
+				// once, with no window raise or focus write, never over a blocked app.
+				if world.frontmostPid() != pid {
+					try refuseBlockedFocus()
+					if let activated = world.activateIfInactive(pid) {
+						performed["activated"] = activated
+						world.sleep(20_000)
+					}
+				}
+				// AX key focus can trail the front app: wait for both. A panel that never takes the front is admitted below.
+				_ = awaitKeyFocus()
 			}
 			try recheckBlockedKeyboard()
 		}
@@ -4030,7 +4053,7 @@ final class Bridge {
 			acquirePhysicalInputIfNeeded()
 			focusTargetForPhysicalInput()
 			if delivery == "hid" {
-				awaitActivation()
+				if awaitActivation() { targetWasFrontmost = true }
 				try preflight(point)
 			}
 			switch action {
@@ -4348,7 +4371,15 @@ final class Bridge {
 					performed["grounding"] = "description"
 					performed["delivery"] = "ax"
 					barEvidence["error"] = ["code": failure.code, "message": failure.message]
-					return finish(["outcome": "unknown", "performed": performed, "evidence": barEvidence])
+					var stopped: [String: Any] = ["outcome": "unknown", "performed": performed]
+					// Posted wheel-path events stop the transaction, like any partial pointer delivery.
+					if let delivered = failure.evidence?["deliveredUnits"] {
+						barEvidence["deliveredUnits"] = delivered
+						barEvidence["deliveryUnknown"] = true
+						stopped["error"] = barEvidence["error"]
+					}
+					stopped["evidence"] = barEvidence
+					return finish(stopped)
 				}
 			} else {
 				performed["axScroll"] = result["reason"] ?? "no_scroll_action"
