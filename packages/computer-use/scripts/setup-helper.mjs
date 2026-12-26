@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { macosHelperSourcePaths, writeMacosBuildStamp } from "../src/platform/macos/helper-build.mjs";
 import {
-	HelperLockBusyError,
+	HelperLockRefusedError,
 	resolveMacosHelperLockPath,
 	withMacosHelperLock,
 } from "../src/platform/macos/helper-lock.mjs";
@@ -973,7 +973,7 @@ function createSetup(argv, deps) {
 	 * @template T
 	 * @param {() => Promise<T>} install The step.
 	 * @returns {Promise<T>} What `install` returns.
-	 * @throws {HelperLifecycleRefusal} When the lock stays held.
+	 * @throws {HelperLifecycleRefusal} When the lock stays held or is refused.
 	 */
 	async function withLifecycleLock(install) {
 		try {
@@ -981,10 +981,8 @@ function createSetup(argv, deps) {
 				waitMs: deps.lockWaitMs,
 			});
 		} catch (error) {
-			if (!(error instanceof HelperLockBusyError)) throw error;
-			throw new HelperLifecycleRefusal(`${error.message} The helper was not replaced; retry when it has finished.`, {
-				cause: error,
-			});
+			if (!(error instanceof HelperLockRefusedError)) throw error;
+			throw new HelperLifecycleRefusal(`${error.message} The helper was not replaced.`, { cause: error });
 		}
 	}
 
@@ -1022,10 +1020,12 @@ function createSetup(argv, deps) {
 			);
 		}
 		let reason;
+		let failure;
 		try {
 			if ((await identity(held)) !== inspected) reason = "another entry took its place";
 			else if (guardsDestination()) reason = await foreignDestinationReason(held);
 		} catch (error) {
+			failure = { cause: error };
 			reason = `it cannot be inspected: ${errorText(error)}`;
 		}
 		if (reason === undefined) {
@@ -1044,6 +1044,7 @@ function createSetup(argv, deps) {
 		}
 		throw new HelperLifecycleRefusal(
 			`The entry at ${target} changed while it was being replaced (${reason}); nothing was deleted and it is at ${kept}. ${LIFECYCLE_REPAIR}`,
+			failure,
 		);
 	}
 

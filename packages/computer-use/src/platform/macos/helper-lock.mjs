@@ -17,14 +17,27 @@ import path from "node:path";
 
 /** Darwin's `O_EXLOCK`, which Node has no constant for. Linux ignores the bit; the helper is macOS only. */
 const O_EXLOCK = 0x20;
-const LOCK_FLAGS =
-	fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK | O_EXLOCK;
+/** Read-only and never creating: an existing file is locked, not changed. */
+const LOCK_FLAGS = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK | O_EXLOCK;
 const RETRY_MS = 50;
-/** Longest an install or a launch waits for another one to release the lock. */
-export const MACOS_HELPER_LOCK_WAIT_MS = 30_000;
+/**
+ * Longest an install or a launch waits for another one to release the lock. It must exceed everything a holder does
+ * under it: stopping the running helper (bounded by setup's stop loop), replacing and signing the bundle, and the
+ * wait for the socket to answer.
+ */
+const LOCK_WAIT_MS = 30_000;
+
+/** The lifecycle lock could not be taken; nothing ran. */
+export class HelperLockRefusedError extends Error {
+	/** @param {string} message Why, with the repair. */
+	constructor(message) {
+		super(message);
+		this.name = "HelperLockRefusedError";
+	}
+}
 
 /** The lock stayed held past the caller's wait. */
-export class HelperLockBusyError extends Error {
+export class HelperLockBusyError extends HelperLockRefusedError {
 	/** @param {string} message Which lock, and for how long. */
 	constructor(message) {
 		super(message);
@@ -48,28 +61,46 @@ export function resolveMacosHelperLockPath(options = {}) {
 }
 
 /**
- * Open and lock `lockPath`, or `undefined` when another holder has it.
+ * Open and lock `lockPath`, or `undefined` when another holder has it. The file is only ever created, never changed.
  * @param {string} lockPath Lock file.
+ * @param {number} owner Uid of the home directory.
  * @param {typeof fs.open} open File seam.
  * @returns {Promise<import("node:fs/promises").FileHandle | undefined>} The held file.
+ * @throws {HelperLockRefusedError} When the path is not a regular, singly linked file of `owner` or root.
  * @throws {Error} When the lock file cannot be opened, e.g. it is a symbolic link.
  */
-async function tryLock(lockPath, open) {
+async function tryLock(lockPath, owner, open) {
 	let handle;
 	try {
-		handle = await open(lockPath, LOCK_FLAGS, 0o600);
+		try {
+			await (await open(lockPath, "wx", 0o644)).close();
+		} catch (error) {
+			if (error?.code !== "EEXIST") throw error;
+		}
+		handle = await open(lockPath, LOCK_FLAGS).catch((error) => {
+			// Removed since the create above: try again.
+			if (error?.code === "ENOENT") return undefined;
+			throw error;
+		});
 	} catch (error) {
 		if (error?.code === "EAGAIN") return undefined;
 		throw error;
 	}
-	// A lock on a file that was unlinked or replaced under us excludes nobody.
+	if (!handle) return undefined;
 	const [held, named] = await Promise.all([
 		handle.stat({ bigint: true }),
 		fs.lstat(lockPath, { bigint: true }).catch(() => undefined),
 	]);
-	if (named?.dev === held.dev && named.ino === held.ino) return handle;
+	// A lock on a file that was unlinked or replaced under us excludes nobody.
+	if (named?.dev !== held.dev || named.ino !== held.ino) {
+		await handle.close();
+		return undefined;
+	}
+	if (held.isFile() && held.nlink === 1n && (held.uid === 0n || held.uid === BigInt(owner))) return handle;
 	await handle.close();
-	return undefined;
+	throw new HelperLockRefusedError(
+		`'${lockPath}' is not a plain lock file of this user (a regular file with one link). Delete it and retry.`,
+	);
 }
 
 /**
@@ -80,42 +111,40 @@ async function tryLock(lockPath, open) {
  * @param {string} lockPath From `resolveMacosHelperLockPath`.
  * @param {() => Promise<T>} callback The critical section.
  * @param {{waitMs?: number, signal?: AbortSignal, open?: typeof fs.open}} options Longest wait for the lock
- * (`MACOS_HELPER_LOCK_WAIT_MS`), an abort for the wait only (never for the callback), and the file seam.
+ * (`LOCK_WAIT_MS`), an abort for the wait only (never for the callback), and the file seam.
  *
  * Returns:
  * @returns {Promise<T>} What `callback` returns.
  *
  * Raises:
  * @throws {HelperLockBusyError} When the lock stays held for `waitMs`; `callback` did not run.
+ * @throws {HelperLockRefusedError} As root for another user's home, or on an unsafe lock file.
  * @throws {Error} On abort while waiting, an unusable lock file, or whatever `callback` throws.
  */
-export async function withMacosHelperLock(
-	lockPath,
-	callback,
-	{ waitMs = MACOS_HELPER_LOCK_WAIT_MS, signal, open = fs.open },
-) {
-	const directory = path.dirname(lockPath);
-	const created = await fs.mkdir(directory, { recursive: true });
+export async function withMacosHelperLock(lockPath, callback, { waitMs = LOCK_WAIT_MS, signal, open = fs.open }) {
+	// `sudo` keeps `HOME`, so root would create files the home's owner cannot use, under paths that user controls.
+	// Handing them over cannot be done without races here (no `openat`), so nothing is created at all.
+	const owner = (await fs.stat(os.homedir())).uid;
+	if (process.getuid?.() === 0 && owner !== 0) {
+		throw new HelperLockRefusedError(
+			`The pi-computer-use helper is not installed or launched as root for another user's home ('${os.homedir()}'). Run the command as that user, without sudo.`,
+		);
+	}
+	await fs.mkdir(path.dirname(lockPath), { recursive: true });
 	const deadline = performance.now() + waitMs;
 	let handle;
 	for (;;) {
 		if (signal?.aborted) throw new Error("Operation aborted.");
-		handle = await tryLock(lockPath, open);
+		handle = await tryLock(lockPath, owner, open);
 		if (handle) break;
 		if (performance.now() >= deadline) {
 			throw new HelperLockBusyError(
-				`Another process is installing or launching the pi-computer-use helper: '${lockPath}' stayed locked for ${waitMs} ms.`,
+				`Another process is installing or launching the pi-computer-use helper: '${lockPath}' stayed locked for ${waitMs} ms. Retry when it has finished.`,
 			);
 		}
 		await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
 	}
 	try {
-		// `sudo` keeps `HOME`: what root creates there must stay usable by the home's owner.
-		if (process.getuid?.() === 0) {
-			const owner = await fs.stat(created === undefined ? directory : path.dirname(directory));
-			if (created !== undefined) await fs.lchown(directory, owner.uid, owner.gid);
-			await handle.chown(owner.uid, owner.gid);
-		}
 		return await callback();
 	} finally {
 		await handle.close();

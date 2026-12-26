@@ -3,8 +3,9 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
-import fsPromises, { cp, open, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import fsPromises, { cp, link, mkdir, open, rm, stat, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -62,7 +63,8 @@ describe("lifecycle lock", () => {
 		const lockPath = path.join(temporaryDirectory(), "nested", "l.lock");
 		let attempts = 0;
 		const busyTwice: typeof open = async (...args) => {
-			if (++attempts <= 2) throw Object.assign(new Error("busy"), { code: "EAGAIN" });
+			// Count the locking opens, not the exclusive create before each one.
+			if (args[1] !== "wx" && ++attempts <= 2) throw Object.assign(new Error("busy"), { code: "EAGAIN" });
 			return await open(...args);
 		};
 		assert.equal(await withMacosHelperLock(lockPath, async () => "ran", { waitMs: 5_000, open: busyTwice }), "ran");
@@ -99,11 +101,23 @@ describe("lifecycle lock", () => {
 		assert.equal(await withMacosHelperLock(lockPath, late, { waitMs: 1_000, signal: controller.signal }), "finished");
 	});
 
+	test("a lock file removed between its creation and the lock is created again", async () => {
+		const lockPath = path.join(temporaryDirectory(), "l.lock");
+		let locks = 0;
+		const removing: typeof open = async (...args) => {
+			if (args[1] !== "wx" && ++locks === 1) await rm(lockPath);
+			return await open(...args);
+		};
+		assert.equal(await withMacosHelperLock(lockPath, async () => "ran", { waitMs: 5_000, open: removing }), "ran");
+		assert.equal(locks, 2);
+	});
+
 	test.each(["unlinked", "replaced"])("a lock file %s under the holder is taken again", async (change) => {
 		const lockPath = path.join(temporaryDirectory(), "l.lock");
 		const inodes: bigint[] = [];
 		const changing: typeof open = async (...args) => {
 			const handle = await open(...args);
+			if (args[1] === "wx") return handle;
 			inodes.push((await handle.stat({ bigint: true })).ino);
 			if (inodes.length === 1) {
 				await rm(lockPath);
@@ -129,28 +143,98 @@ describe("lifecycle lock", () => {
 		);
 	});
 
-	test("run as root, hands what it created to the owner of the directory above", async () => {
+	/** Report `uid` as the owner of the real home directory. */
+	const homeOwnedBy = (uid: number) => {
+		const real = fsPromises.stat.bind(fsPromises);
+		vi.spyOn(fsPromises, "stat").mockImplementation((async (target: string) =>
+			target === os.homedir() ? { uid } : real(target)) as unknown as typeof fsPromises.stat);
+	};
+
+	test("as root for another user's home, creates nothing and runs nothing", async () => {
 		const home = temporaryDirectory();
-		const directory = path.join(home, "pi-computer-use");
-		const lockPath = path.join(directory, "l.lock");
-		const owner = await stat(home);
+		const lockPath = path.join(home, "Library", "Caches", "pi-computer-use", "l.lock");
+		homeOwnedBy(501);
 		vi.spyOn(process, "getuid").mockReturnValue(0);
-		const lchown = vi.spyOn(fsPromises, "lchown").mockResolvedValue();
-		const chowned: number[][] = [];
-		const spying: typeof open = async (...args) => {
+		const callback = vi.fn(async () => undefined);
+		await assert.rejects(withMacosHelperLock(lockPath, callback, {}), {
+			name: "HelperLockRefusedError",
+			message: /as root for another user's home.*without sudo/,
+		});
+		assert.equal(callback.mock.calls.length, 0);
+		assert.equal(existsSync(path.join(home, "Library")), false);
+	});
+
+	test("refuses a planted hard link as the lock file and leaves what it names untouched", async () => {
+		const directory = temporaryDirectory();
+		const victim = path.join(directory, "victim");
+		const lockPath = path.join(directory, "l.lock");
+		await writeFile(victim, "keep", { mode: 0o600 });
+		await link(victim, lockPath);
+		const before = await stat(victim);
+		const callback = vi.fn(async () => undefined);
+		await assert.rejects(withMacosHelperLock(lockPath, callback, {}), {
+			name: "HelperLockRefusedError",
+			message: /not a plain lock file of this user.*Delete it/,
+		});
+		assert.equal(callback.mock.calls.length, 0);
+		const after = await stat(victim);
+		assert.deepEqual(
+			[after.uid, after.gid, after.mode, after.size],
+			[before.uid, before.gid, before.mode, before.size],
+		);
+	});
+
+	test("refuses a directory in place of the lock file", async () => {
+		const lockPath = path.join(temporaryDirectory(), "l.lock");
+		await mkdir(lockPath);
+		const callback = vi.fn(async () => undefined);
+		await assert.rejects(withMacosHelperLock(lockPath, callback, {}), /EISDIR|not a plain lock file/);
+		assert.equal(callback.mock.calls.length, 0);
+	});
+
+	test("creates a lock file that another user can open, not only its creator", async () => {
+		const lockPath = path.join(temporaryDirectory(), "l.lock");
+		await withMacosHelperLock(lockPath, async () => undefined, {});
+		assert.equal((await stat(lockPath)).mode & 0o777, 0o644 & ~process.umask());
+	});
+
+	test("refuses a lock path that opens as something other than a regular file", async () => {
+		const lockPath = path.join(temporaryDirectory(), "l.lock");
+		const special: typeof open = async (...args) => {
 			const handle = await open(...args);
-			handle.chown = async (uid, gid) => {
-				chowned.push([uid, gid]);
-			};
+			const real = handle.stat.bind(handle);
+			handle.stat = (async (options) =>
+				Object.assign(await real(options), { isFile: () => false })) as typeof handle.stat;
 			return handle;
 		};
-		await withMacosHelperLock(lockPath, async () => undefined, { open: spying });
-		assert.deepEqual(lchown.mock.calls, [[directory, owner.uid, owner.gid]]);
-		assert.deepEqual(chowned, [[owner.uid, owner.gid]]);
-		// An existing directory keeps its owner; only the lock follows it.
-		await withMacosHelperLock(lockPath, async () => undefined, { open: spying });
-		assert.equal(lchown.mock.calls.length, 1);
-		assert.equal(chowned.length, 2);
+		await assert.rejects(
+			withMacosHelperLock(lockPath, async () => undefined, { open: special }),
+			{
+				name: "HelperLockRefusedError",
+			},
+		);
+	});
+
+	test("refuses a lock file that another user owns", async () => {
+		const lockPath = path.join(temporaryDirectory(), "l.lock");
+		await writeFile(lockPath, "");
+		homeOwnedBy((await stat(lockPath)).uid + 1);
+		await assert.rejects(
+			withMacosHelperLock(lockPath, async () => undefined, {}),
+			{ name: "HelperLockRefusedError" },
+		);
+	});
+
+	test("never changes the metadata of an existing lock file or its directory", async () => {
+		const directory = temporaryDirectory();
+		const lockPath = path.join(directory, "l.lock");
+		await writeFile(lockPath, "", { mode: 0o600 });
+		const before = [await stat(directory), await stat(lockPath)];
+		await withMacosHelperLock(lockPath, async () => undefined, {});
+		const after = [await stat(directory), await stat(lockPath)];
+		for (const [index, entry] of after.entries()) {
+			assert.deepEqual([entry.uid, entry.gid, entry.mode], [before[index].uid, before[index].gid, before[index].mode]);
+		}
 	});
 
 	describe.skipIf(!darwin)("against lockf(1)", () => {

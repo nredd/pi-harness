@@ -2589,7 +2589,7 @@ describe("setup refused by the lifecycle lock (#1904)", () => {
 		host.deps.lockWaitMs = 100;
 		const rec = await runMain(host, []);
 		assert.deepEqual(rec.exit, [1]);
-		assert.match(rec.error[0], /stayed locked for 100 ms\. The helper was not replaced; retry when it has finished\.$/);
+		assert.match(rec.error[0], /stayed locked for 100 ms\. Retry when it has finished\. The helper was not replaced\.$/);
 		assert.deepEqual(rec.spawn, []);
 		assert.equal(await installedBody(host.dirs.app), "old");
 	});
@@ -2604,6 +2604,24 @@ describe("setup refused by the lifecycle lock (#1904)", () => {
 		assert.deepEqual(rec.exit, [1]);
 		assert.match(rec.error[0], /ELOOP/);
 		assert.equal(await installedBody(host.dirs.app), "old");
+	});
+
+	test.each([
+		[["--postinstall"], 0, "warn"],
+		[["--runtime"], 1, "error"],
+	])("as root for another user's home, %j installs nothing and exits %i", async (argv, code, stream) => {
+		const host = await makeHost();
+		await makeApp(universalApp(host), "new", infoPlist());
+		const real = realFs.stat.bind(realFs);
+		vi.spyOn(realFs, "stat").mockImplementation(async (target, ...rest) =>
+			target === realOs.homedir() ? { uid: 501 } : real(target, ...rest),
+		);
+		vi.spyOn(process, "getuid").mockReturnValue(0);
+		const rec = await runMain(host, argv);
+		assert.deepEqual(rec.exit, [code]);
+		assert.match(rec[stream][0], /without sudo\. The helper was not replaced\./);
+		assert.deepEqual(rec.spawn, []);
+		await assert.rejects(installedBody(host.dirs.app), { code: "ENOENT" });
 	});
 
 	test("the documented repair for an overwritten install: setup alone calls it current, deleting it reinstalls", async () => {
