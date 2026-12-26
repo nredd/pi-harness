@@ -274,6 +274,38 @@ def validate_entries(data: dict, names: set[str], path: Path) -> None:
             raise ValueError(f"{path}: {key} entry {entry} missing")
 
 
+def listed_files(package: Path, selected: list[str]) -> set[str]:
+    """Return the files a `files` list obliges the archive to hold.
+
+    A literal file obliges itself and a wildcard every source file it selects, so neither list is restated.
+
+    Parameters:
+        package (Path): Package source directory.
+        selected (list[str]): Entries of the manifest's `files`.
+
+    Returns:
+        set[str]: Package-relative paths.
+
+    Raises:
+        ValueError: A wildcard selects no source file.
+    """
+    required: set[str] = set()
+    for item in selected:
+        if re.search(r"[*?[]", item):
+            # Dot files are editor and AppleDouble leftovers, which the source lists skip too.
+            matched = {
+                f.relative_to(package).as_posix()
+                for f in package.glob(item)
+                if f.is_file() and not f.name.startswith(".")
+            }
+            if not matched:
+                raise ValueError(f"{package}: files entry {item} selects nothing")
+            required |= matched
+        elif Path(item).suffix:
+            required.add(item)
+    return required
+
+
 def archive(package: Path, path: Path) -> None:
     """Inspect a real npm pack without extracting or running its contents."""
     data = json.loads((package / "package.json").read_text())
@@ -302,9 +334,9 @@ def archive(package: Path, path: Path) -> None:
                 raise ValueError(f"{path}: development file {name}")
             names.add(name)
         required = {"package.json", "README.md", "LICENSE"}
-        # npm's files list selects subtrees or patterns. Only literal files are obligations.
+        # npm's files list selects subtrees or patterns.
         selected = [item.rstrip("/") for item in data["files"]]
-        required.update(item for item in selected if Path(item).suffix and not re.search(r"[*?[]", item))
+        required |= listed_files(package, selected)
         for name in names - required:
             if not any(name.startswith(item + "/") or Path(name).full_match(item) for item in selected):
                 raise ValueError(f"{path}: unlisted material {name}")
