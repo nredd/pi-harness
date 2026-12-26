@@ -367,7 +367,7 @@ mod native {
                 instance,
                 &identity,
                 automation_id,
-                "typeText"
+                windows_bridge::guard::Keyboard::Text
             )
             .is_err(),
             "a noneditable label cannot receive text fallback"

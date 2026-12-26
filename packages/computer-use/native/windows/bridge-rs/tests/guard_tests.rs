@@ -185,17 +185,33 @@ fn focus_read_back_elsewhere_is_a_plain_refusal() {
 
 #[test]
 fn keyboard_receiver_must_be_inside_the_target_and_editable_for_text() {
-    use windows_bridge::guard::admit_receiver;
-    for text in [true, false] {
-        let outside = admit_receiver(None, text).unwrap_err();
+    use windows_bridge::guard::{admit_receiver, Keyboard, Receiver};
+    for input in [Keyboard::Keys, Keyboard::Text, Keyboard::Replace] {
+        let outside = admit_receiver(Receiver::Outside, input).unwrap_err();
         assert_eq!(outside.code, ErrorCode::FocusNotAcquired);
         assert!(!outside.outcome_uncertain());
-        assert!(admit_receiver(Some(true), text).is_ok());
+        assert!(admit_receiver(Receiver::Editable, input).is_ok());
     }
-    assert!(admit_receiver(Some(false), false).is_ok());
-    let error = admit_receiver(Some(false), true).unwrap_err();
-    assert_eq!(error.code, ErrorCode::TargetNotEditable);
-    assert!(!error.outcome_uncertain());
+    assert!(admit_receiver(Receiver::Other, Keyboard::Keys).is_ok());
+    for input in [Keyboard::Text, Keyboard::Replace] {
+        let error = admit_receiver(Receiver::Other, input).unwrap_err();
+        assert_eq!(error.code, ErrorCode::TargetNotEditable);
+        assert!(!error.outcome_uncertain());
+    }
+}
+
+#[test]
+fn only_keyboard_actions_parse_and_only_set_text_stays_on_its_target() {
+    use windows_bridge::guard::Keyboard;
+    for (action, input, follows) in [
+        ("keypress", Keyboard::Keys, true),
+        ("typeText", Keyboard::Text, true),
+        ("setText", Keyboard::Replace, false),
+    ] {
+        assert_eq!(Keyboard::parse(action), Some(input));
+        assert_eq!(input.follows_focus(), follows, "{action}");
+    }
+    assert_eq!(Keyboard::parse("click"), None);
 }
 
 /// Walk a scripted tree where node `n` has parent `n - 1` down to the root `0`.

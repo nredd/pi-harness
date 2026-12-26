@@ -172,19 +172,57 @@ pub fn deliver_focus(
     Ok(())
 }
 
-/// Admit the control that will receive keyboard input. `receiver` is `None` when
-/// focus is outside the target, else whether the focused control is an edit control.
-pub fn admit_receiver(receiver: Option<bool>, text: bool) -> Result<(), ProtocolError> {
+/// The keyboard actions the helper delivers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keyboard {
+    /// `keypress`: key chords for whatever control has focus.
+    Keys,
+    /// `typeText`: text inserted into the focused edit control.
+    Text,
+    /// `setText`: replaces the value of the named edit control.
+    Replace,
+}
+
+impl Keyboard {
+    /// Parse a protocol action name; `None` for actions that are not keyboard input.
+    pub fn parse(action: &str) -> Option<Self> {
+        match action {
+            "keypress" => Some(Self::Keys),
+            "typeText" => Some(Self::Text),
+            "setText" => Some(Self::Replace),
+            _ => None,
+        }
+    }
+
+    /// Whether it may go to current focus or name the window by its root ref.
+    pub fn follows_focus(self) -> bool {
+        self != Self::Replace
+    }
+}
+
+/// Where system keyboard focus sits relative to a target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Receiver {
+    /// Not on the target, or not in its admitted window.
+    Outside,
+    /// On the target, in an edit control.
+    Editable,
+    /// On the target, in any other control.
+    Other,
+}
+
+/// Admit the control that will receive `input`.
+pub fn admit_receiver(receiver: Receiver, input: Keyboard) -> Result<(), ProtocolError> {
     match receiver {
-        None => Err(ProtocolError::new(
+        Receiver::Outside => Err(ProtocolError::new(
             "Keyboard focus is not on the target inside the observed window; no input was posted. Click a control in that window or target its ref",
             ErrorCode::FocusNotAcquired,
         )),
-        Some(false) if text => Err(ProtocolError::new(
+        Receiver::Other if input != Keyboard::Keys => Err(ProtocolError::new(
             "The focused control is not an editable text control; no input was posted",
             ErrorCode::TargetNotEditable,
         )),
-        Some(_) => Ok(()),
+        Receiver::Editable | Receiver::Other => Ok(()),
     }
 }
 

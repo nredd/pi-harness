@@ -330,12 +330,12 @@ pub fn executable_request(request: &ParsedActRequest) -> Value {
 /// for current focus (`typeText`/`keypress` with `preserveFocus`), where the point
 /// is ignored and the focused control is verified inside the observed window.
 pub fn refuse_keyboard_at_point(request: &ParsedActRequest) -> Result<(), ProtocolError> {
-    let current_focus = matches!(request.action.as_str(), "typeText" | "keypress")
-        && request.params.get("preserveFocus") == Some(&Value::Bool(true));
-    if matches!(request.target, ActTarget::Point { .. })
-        && matches!(request.action.as_str(), "typeText" | "keypress" | "setText")
-        && !current_focus
-    {
+    let Some(keyboard) = crate::guard::Keyboard::parse(&request.action) else {
+        return Ok(());
+    };
+    let current_focus =
+        keyboard.follows_focus() && request.params.get("preserveFocus") == Some(&Value::Bool(true));
+    if matches!(request.target, ActTarget::Point { .. }) && !current_focus {
         return Err(ProtocolError::new(
             "Keyboard input cannot target a coordinate; target a ref so its control is focused and verified",
             ErrorCode::CoordinateBlocked,

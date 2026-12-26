@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
+use windows_bridge::guard::Keyboard;
 
 use serde_json::{json, Value};
 use windows_bridge::{
@@ -60,7 +61,9 @@ impl LookRecord {
         reference: &str,
         window_runtime_id: impl FnOnce(isize, WindowInstance) -> Result<Vec<i32>, String>,
     ) -> Result<ElementRecord, ProtocolError> {
-        if !matches!(action, "typeText" | "keypress") || reference != self.root_ref {
+        if !Keyboard::parse(action).is_some_and(Keyboard::follows_focus)
+            || reference != self.root_ref
+        {
             return self.element(reference);
         }
         Ok(ElementRecord {
@@ -1134,8 +1137,8 @@ fn handle_act(args: &Value) -> Result<Value, ProtocolError> {
             input::ActTarget::Point { x, y } => {
                 input::refuse_keyboard_at_point(&parsed)?;
                 // A keyboard action past that refusal asks for current focus; the point is unused.
-                if matches!(parsed.action.as_str(), "typeText" | "keypress") {
-                    return act_on_focus(&parsed, &record);
+                if let Some(keyboard) = Keyboard::parse(&parsed.action) {
+                    return act_on_focus(&parsed, &record, keyboard);
                 }
                 if !record.has_image {
                     return Err(ProtocolError::new(
@@ -1439,16 +1442,18 @@ fn coordinate_fallback(
                 input::admit_target(element.hwnd, instance)?;
                 Ok(())
             },
-            || {
+            |keyboard| {
                 windows_bridge::uia::focus_for_input(
                     element.hwnd,
                     instance,
                     &element.runtime_id,
                     &element.automation_id,
-                    &parsed.action,
+                    keyboard,
                 )
             },
-            || admit_keyboard_receiver(element.hwnd, instance, Some(&element.runtime_id), parsed),
+            |keyboard| {
+                admit_keyboard_receiver(element.hwnd, instance, Some(&element.runtime_id), keyboard)
+            },
             |executable| input::with_target(element.hwnd, instance, || input::act(executable)),
         )
     })
@@ -1459,11 +1464,11 @@ fn admit_keyboard_receiver(
     hwnd: isize,
     instance: WindowInstance,
     target: Option<&[i32]>,
-    parsed: &input::ParsedActRequest,
+    keyboard: Keyboard,
 ) -> Result<(), ProtocolError> {
     windows_bridge::guard::admit_receiver(
         windows_bridge::uia::focused_receiver(hwnd, instance, target)?,
-        parsed.action != "keypress",
+        keyboard,
     )
 }
 
@@ -1472,6 +1477,7 @@ fn admit_keyboard_receiver(
 fn act_on_focus(
     parsed: &input::ParsedActRequest,
     record: &LookRecord,
+    keyboard: Keyboard,
 ) -> Result<Value, ProtocolError> {
     input::policy_allows_raw_input(parsed)?;
     with_physical_input(|| {
@@ -1483,7 +1489,7 @@ fn act_on_focus(
                 input::admit_target(record.hwnd, record.instance)?;
                 Ok(())
             },
-            || admit_keyboard_receiver(record.hwnd, record.instance, None, parsed),
+            || admit_keyboard_receiver(record.hwnd, record.instance, None, keyboard),
             |executable| {
                 input::with_target(record.hwnd, record.instance, || input::act(executable))
             },
@@ -1517,8 +1523,8 @@ fn coordinate_fallback_with(
     >,
     hit_test: impl Fn(f64, f64) -> Result<bool, ProtocolError>,
     admit: impl FnOnce() -> Result<(), ProtocolError>,
-    focus: impl FnOnce() -> Result<(), ProtocolError>,
-    receiver: impl FnOnce() -> Result<(), ProtocolError>,
+    focus: impl FnOnce(Keyboard) -> Result<(), ProtocolError>,
+    receiver: impl FnOnce(Keyboard) -> Result<(), ProtocolError>,
     deliver: impl FnOnce(&Value) -> Result<Value, ProtocolError>,
 ) -> Result<Value, ProtocolError> {
     let (window, target) = resolve_target()?;
@@ -1535,11 +1541,11 @@ fn coordinate_fallback_with(
     windows_bridge::guard::deliver_path(window, Some(target.bounds), &points, &hit_test, || {
         validate()?; // Re-resolve immediately before any mutation.
         admit()?;
-        if matches!(parsed.action.as_str(), "setText" | "typeText" | "keypress") {
-            focus()?;
+        if let Some(keyboard) = Keyboard::parse(&parsed.action) {
+            focus(keyboard)?;
             executable["resolvedPoint"] = Value::Null;
             validate()?; // Focus may have changed layout or ownership.
-            receiver()?; // Last read before posting.
+            receiver(keyboard)?; // Last read before posting.
             return deliver(&executable).map_err(input::uncertain_if_posted);
         }
         deliver(&executable)
@@ -2455,8 +2461,8 @@ mod tests {
             live,
             |_, _| Ok(true),
             || Ok(()),
-            || Ok(()),
-            || Err(moved()),
+            |_| Ok(()),
+            |_| Err(moved()),
             |_| panic!("delivered without a verified receiver"),
         )
         .unwrap_err();
@@ -2468,8 +2474,8 @@ mod tests {
                 live,
                 |_, _| Ok(true),
                 || Ok(()),
-                || Ok(()),
-                || Ok(()),
+                |_| Ok(()),
+                |_| Ok(()),
                 |_| Err(windows_bridge::guard::uncertain_if(uncertain, moved())),
             )
             .unwrap_err();
@@ -3835,8 +3841,8 @@ mod tests {
                     }
                 },
                 || Ok(()),
-                || Ok(()),
-                || Ok(()),
+                |_| Ok(()),
+                |_| Ok(()),
                 |_| {
                     delivered.set(true);
                     Ok(json!({"outcome": "unknown"}))
@@ -3877,11 +3883,11 @@ mod tests {
                     }
                 },
                 || Ok(()),
-                || {
+                |_| {
                     focused.set(true);
                     Ok(())
                 },
-                || panic!("receiver read after a failed revalidation"),
+                |_| panic!("receiver read after a failed revalidation"),
                 |_| {
                     delivered.set(true);
                     Ok(json!({"outcome": "unknown"}))
@@ -3908,8 +3914,8 @@ mod tests {
             live,
             |_, _| Ok(true),
             || Ok(()),
-            || Ok(()),
-            || Ok(()),
+            |_| Ok(()),
+            |_| Ok(()),
             |exec| {
                 assert!(exec["resolvedPoint"].is_null());
                 Ok(json!({"outcome": "unknown"}))

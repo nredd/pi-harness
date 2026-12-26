@@ -3233,6 +3233,14 @@ const STOP_REFUSAL_CODES = new Set([
 	"input_unsafe",
 	"cancelled",
 	"root_stale",
+	// Refusals of a step that posted nothing, after earlier steps may have.
+	"focus_not_acquired",
+	"target_not_editable",
+	"occluded_target",
+	"coordinate_blocked",
+	"stale_ref",
+	"invalid_request",
+	"internal_error",
 ]);
 
 function isStopRefusal(error: unknown): error is Error & { code: string; evidence?: Record<string, unknown> } {

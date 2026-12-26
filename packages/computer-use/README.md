@@ -192,7 +192,9 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   `typeText` needs the receiving control to be an edit control (`target_not_editable`), and `setText` fallback needs
   the target itself to be one. Focus that is elsewhere refuses with `focus_not_acquired`. Nothing is posted by a
   refusal, so it is a normal error reply that keeps the helper and releases the lease, even after `SetFocus` moved
-  focus. It does not click again after that verification or type into the previously focused field.
+  focus. A transaction keeps the steps delivered before such a refusal and stops there. A ref, the root ref
+  included, also needs its centre point uncovered (`occluded_target`); current focus does not. The helper does not
+  click again after that verification or type into the previously focused field.
 - Every input executable is rebuilt from public request fields. Caller `resolved*` fields are
   discarded, including nested params. Text writes require an explicit string (empty is supported
   only when explicit); invalid button names, mixed/non-string key arrays and nonnumeric scroll

@@ -46,6 +46,15 @@ test.for([
 	{ code: "app_blocked", evidence: undefined, posted: "" },
 	{ code: "app_blocked", evidence: { postedUnits: 1 }, posted: " 1 key pair posted." },
 	{ code: "input_deadline_expired", evidence: { postedUnits: 2 }, posted: " 2 key pairs posted." },
+	...[
+		"focus_not_acquired",
+		"target_not_editable",
+		"occluded_target",
+		"coordinate_blocked",
+		"stale_ref",
+		"invalid_request",
+		"internal_error",
+	].map((code) => ({ code, evidence: undefined, posted: "" })),
 ])(
 	"keyboard stop ($code, $posted) keeps the completed prefix and does not retry",
 	async ({ code, evidence, posted }, { onTestFinished }) => {
@@ -66,7 +75,12 @@ test.for([
 		);
 		assert.deepEqual(execution.steps[1].evidence, evidence);
 		assert.equal(execution.error.code, code);
-		assert.ok(fake.text(result).startsWith(`Stopped at action 2 (${code}).${posted} Do not replay the transaction:`));
+		// Only the delivery-stop codes report a posted count; every other refusal reports the earlier steps.
+		const detail =
+			code === "app_blocked" || code === "input_deadline_expired"
+				? `.${posted}`
+				: "; whether the transaction was delivered is unknown. Action 1 ran before it and may have delivered input.";
+		assert.ok(fake.text(result).startsWith(`Stopped at action 2 (${code})${detail} Do not replay the transaction:`));
 	},
 );
 
