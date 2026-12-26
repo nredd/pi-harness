@@ -52,6 +52,21 @@ describe("context layout without color", () => {
 		expect(text).toContain("! 10.9% isn't explained");
 	});
 
+	it("names the largest row of a nearly empty context, and lists what is added up last", () => {
+		const rows: ContextReport["rows"] = [
+			{ category: "results", count: 1, tokens: 1_900 },
+			{ category: "calls", count: 1, tokens: 1_200 },
+			{ category: "text", count: 1, tokens: 1_100 },
+		];
+		const paint = (tokens: number) =>
+			renderContext(
+				{ ...report, used: 4_200, rows, unexplained: 0, compaction: { by: "session-kit", tokens } },
+				{ width: 100, height: 40, offset: 0, page: "Overview" },
+			).lines.join("\n");
+		expect(paint(1_000_000)).toMatch(/R Tool results +~2k.*O Other +~2k.*○ Free/s);
+		expect(paint(230_000)).toMatch(/R Tool results +~2k.*C Tool calls +~1k.*O Other +~1k.*○ Free/s);
+	});
+
 	it("scales by Pi's trigger, then falls back to the window, without inventing a limit", () => {
 		const { lines } = renderContext(
 			{ ...report, compaction: { by: "pi", tokens: 100_000 } },

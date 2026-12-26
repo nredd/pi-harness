@@ -37,7 +37,6 @@ function overviewRows(report: ContextReport, limit: number | undefined, compact:
 		else rows.push({ ...CATEGORIES[category], tokens });
 	}
 	if (small) rows.push({ label: "Other", letter: "O", tokens: small });
-	rows.sort((a, b) => b.tokens - a.tokens);
 	if (report.unexplained) rows.push({ label: "Not explained", letter: "?", tokens: report.unexplained });
 	if (limit !== undefined) {
 		const label = report.compaction ? (compact ? "Free to limit" : "Free until compaction") : "Free";
