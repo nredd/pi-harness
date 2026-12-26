@@ -389,7 +389,9 @@ It is a literal clone — the session's own entries and the same system prompt (
 
 Either way the started agent honours its own frontmatter — `model:`, `thinking:`, `max_turns:` all apply, since neither path passes them and the agent's config wins. Mentioning something as the very first thing in a session works: there is simply no history to carry, and the clone still runs on your model and system prompt. If it cannot deliver at all — a model can always answer in prose instead of calling the tool — the agent is started directly with your text and the toast says so, rather than leaving you with nothing running.
 
-`model` is also the only mode that works outside the TUI: `echo '@plan the migration' | pi -p` clones and spawns (a leading `@` argument is read as a file). Print mode exits at the parent's reply, so a background result is not delivered ([#1951](https://github.com/nredd/pi-harness/issues/1951)). Messaging and resuming stay TUI-only for that reason, in both modes.
+In `pi -p` and `pi --mode json`, both `model` and `direct` turn a new-agent mention into a prompt asking the main model to call `Agent` and relay its answer. For a leading mention, use stdin (`printf '%s\n' '@plan sketch the migration' | pi -p`); Pi reads positional arguments beginning with `@` as files. If passing a positional prompt, put other text first and ask for the delegation in prose: only a leading `@name` is routed as a mention. Addressing an existing agent by mention stays TUI-only; use `steer_subagent` or `Agent` with `resume` for a retained agent.
+
+In these single-shot modes, `Agent` calls (including nested calls and retained resumes) return results inline even when background execution is requested. Several calls in the same message can still run in parallel, subject to the foreground concurrency limit. To run a task now, omit `schedule`; to reopen a saved agent with no live record, use a TUI or RPC session.
 
 Two things to weigh against `direct`: the clone re-sends the whole conversation, and the agent does not start until that turn finishes.
 

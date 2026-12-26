@@ -70,6 +70,34 @@ describe("nested background wake e2e (real pi-mono, faux model)", () => {
 		resetBudgetForTests();
 	});
 
+	it("returns a nested background request inline when the root is in print mode", async () => {
+		const cwd = makeTestTempDir("nested-bg-print-", onTestFinished);
+		writeAgents(cwd);
+		run = await runPrintMode({
+			cwd,
+			live: false,
+			stockMode: "text",
+			prompt: "Delegate the review loop.",
+			respond: (ctx) => {
+				const first = firstUserText(ctx);
+				if (first.includes(REVIEW_PROMPT)) return REVIEW_MARKER;
+				const result = toolResults(ctx, "Agent")[0];
+				if (result) return result;
+				return first.includes(WORKER_PROMPT)
+					? agentCall({
+							subagent_type: "code-reviewer",
+							description: "review",
+							prompt: REVIEW_PROMPT,
+							run_in_background: true,
+						})
+					: agentCall({ description: "ship it", prompt: WORKER_PROMPT, run_in_background: true });
+			},
+		});
+		expect(run.exitCode).toBe(0);
+		expect(run.stdout).toContain(REVIEW_MARKER);
+		expect(run.stdout).not.toContain("started in background");
+	});
+
 	it("a general-purpose worker spawns a background code-reviewer, is woken with its transcript path, and reads it", async () => {
 		const cwd = makeTestTempDir("nested-bg-wake-", onTestFinished);
 		writeAgents(cwd);

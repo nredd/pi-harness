@@ -6,9 +6,7 @@
  * possibly days later, in a session nobody is watching. So a field that fails to
  * reach the store — or reaches it with the wrong value — surfaces as an agent
  * that misbehaves long after the call that configured it, with no error anywhere.
- * That makes this the one part of the schedule branch worth pinning; the six
- * refusal messages next to it are straight-line guards that fail loudly at the
- * call site and are deliberately not tested.
+ * The same store also verifies that a refused call never registers a job.
  *
  * The job is read back through the real ScheduleStore rather than by spying on
  * `addJob`, so the assertion covers persistence too.
@@ -119,12 +117,13 @@ describe("Agent tool → schedule restrictions", () => {
 	async function scheduleCall(
 		params: Record<string, unknown>,
 		settings?: Record<string, unknown>,
+		mode: "tui" | "print" | "json" = "tui",
 	): Promise<{ reply: string; jobCount: number; restore: () => void }> {
 		const hermetic = hermeticDir(settings ? { settings } : {});
 		const { pi, tools, lifecycle } = bootPi();
 		subagentsExtension(pi);
 
-		const c = bootedCtx();
+		const c = { ...bootedCtx(), mode };
 		await lifecycle.get("session_start")?.({}, c);
 
 		const reply = textOf(
@@ -152,6 +151,16 @@ describe("Agent tool → schedule restrictions", () => {
 		await lifecycle.get("session_shutdown")?.();
 		return { reply, jobCount, restore: hermetic.restore };
 	}
+
+	it.each(["print", "json"] as const)("refuses a schedule in %s mode without registering it", async (mode) => {
+		const { reply, jobCount, restore } = await scheduleCall({}, undefined, mode);
+		try {
+			expect(reply).toContain("omit `schedule` to run now");
+			expect(jobCount).toBe(0);
+		} finally {
+			restore();
+		}
+	});
 
 	it("refuses `schedule` with `resume` — schedules create fresh agents", async () => {
 		const { reply, jobCount, restore } = await scheduleCall({ resume: "agent-123" });

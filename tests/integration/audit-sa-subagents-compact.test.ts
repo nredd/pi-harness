@@ -13,7 +13,6 @@
  */
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
@@ -281,7 +280,6 @@ for (const mode of ["text", "json"] as const) {
 		const root = join(stack.home.root, "repo");
 		mkdirSync(root, { recursive: true });
 		const manager = SessionManager.create(root, join(stack.home.root, "sessions"));
-		const done = deferred<void>();
 		const harness = await createHarness({
 			cwd: root,
 			sessionManager: manager,
@@ -293,9 +291,6 @@ for (const mode of ["text", "json"] as const) {
 				compactToolsExtension,
 				await stack.subagents(),
 				stack.router([{ provider: "kid", id: "child" }]),
-				(pi) => {
-					pi.events.on("subagents:completed", () => done.resolve());
-				},
 			],
 		});
 		harness.setResponses([
@@ -306,26 +301,17 @@ for (const mode of ["text", "json"] as const) {
 				model: "kid/child",
 				run_in_background: true,
 			}),
-			async () => {
-				await done.promise;
-				return fauxAssistantMessage("HEADLESS-WAIT");
-			},
 			fauxAssistantMessage("HEADLESS-FINAL"),
 		]);
 
 		const { exitCode: code, stdout } = await runStockPrint(harness, { mode, initialMessage: "go" });
-		await sleep(50);
-		stack.clock.advance(500);
-		await sleep(200);
-
 		expect(code).toBe(0);
-		expect(stdout).toContain(mode === "text" ? "HEADLESS-FINAL" : "HEADLESS-WAIT");
+		expect(stdout).toContain("HEADLESS-FINAL");
+		if (mode === "json") expect(stdout).toContain("HEADLESS-CHILD-RESULT");
 		const file = manager.getSessionFile() as string;
 		const persisted = existsSync(file) ? readEntries(file) : [];
-		// In headless mode (hasUI: false), compact-tools does not emit ENTRY_RENDERERS_QUERY_EVENT,
-		// so subagents keeps display:true and emits no presentation entries.
-		const notice = persisted.find((r) => r.type === "custom_message" && r.customType === "subagent-notification");
-		if (notice) expect(notice.display).toBe(true);
+		// Single-shot launches are inline, with no background notices or grouped rows.
+		expect(persisted.some((r) => r.type === "custom_message" && r.customType === "subagent-notification")).toBe(false);
 		expect(persisted.filter((r) => r.type === "custom" && r.customType === COMPLETION_ENTRY_TYPE)).toHaveLength(0);
 		harness.cleanup();
 	});

@@ -103,6 +103,7 @@ export async function agentStack(
 			cwd: root,
 			fauxProvider: faux,
 			modelsJson,
+			mode: "rpc", // This persistent test host receives follow-up turns.
 			withConfiguredAuth: false,
 			factories: [...(options.first ?? []), await loadExtension("subagents"), ...(options.factories ?? [])],
 		});

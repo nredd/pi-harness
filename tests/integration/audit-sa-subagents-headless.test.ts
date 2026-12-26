@@ -1,7 +1,6 @@
 /** #1933 slice SA: real subagents + subscription-router extensions in stock print/JSON modes. */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
@@ -18,7 +17,6 @@ async function run(
 	responses: (h: Awaited<ReturnType<typeof createHarness>>) => unknown[],
 	prompt: string,
 	childResponses: unknown[] = [],
-	grace = 0,
 ) {
 	stack = await IntegrationStack.create();
 	const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
@@ -38,25 +36,9 @@ async function run(
 		harness.setResponses(responses(harness) as never);
 
 		const { exitCode: code, stdout, stderr } = await runStockPrint(harness, { mode, initialMessage: prompt });
-		const stdoutAtReturn = stdout;
 		const file = manager.getSessionFile() as string;
-		// The outbox timer rides the stack's fake clock: wait for the background child to finish
-		// and enqueue its completion before advancing the fake clock, then wait for the notice flush.
-		if (grace > 0) {
-			const completedDeadline = Date.now() + 10_000;
-			while (Date.now() < completedDeadline) {
-				if (existsSync(file) && readFileSync(file, "utf8").includes('"status":"completed"')) break;
-				await sleep(20);
-			}
-			stack.clock.advance(grace);
-			const noticeDeadline = Date.now() + 5_000;
-			while (Date.now() < noticeDeadline) {
-				if (existsSync(file) && readFileSync(file, "utf8").includes("subagent-notification")) break;
-				await sleep(20);
-			}
-		}
 		const persisted = existsSync(file) ? readFileSync(file, "utf8") : "<no session file>";
-		return { code, stdout: stdoutAtReturn, stdoutAfterGrace: stdout, stderr, persisted };
+		return { code, stdout, stderr, persisted };
 	} finally {
 		harness.cleanup();
 	}
@@ -90,9 +72,7 @@ for (const mode of ["text", "json"] as const) {
 	});
 }
 
-test("real subagents json mode: a notice landing after the parent settled is persisted but never streamed", {
-	timeout: 20_000,
-}, async () => {
+test("real subagents JSON mode: a background request returns an inline tool result instead of a notice", async () => {
 	const out = await run(
 		"json",
 		() => [
@@ -103,19 +83,15 @@ test("real subagents json mode: a notice landing after the parent settled is per
 				model: "kid/child",
 				run_in_background: true,
 			}),
-			fauxAssistantMessage("PARENT-LAUNCHED"),
-			fauxAssistantMessage("PARENT-AFTER-NOTICE"),
+			fauxAssistantMessage("PARENT-FINAL"),
 		],
 		"go",
 		[fauxAssistantMessage("BG-CHILD-RESULT")],
-		5000,
 	);
 	expect(out.code).toBe(0);
-	// The outbox debounce rides the stack's fake clock, so this fixture lands the notice after runPrintMode has
-	// returned and unsubscribed: persisted to the session, never streamed on stdout. Whether the real-clock
-	// background hold keeps the run open long enough is NOT established here (see the #1933 audit report, slice SA).
-	expect(out.stdout).not.toContain("subagent-notification");
-	expect(out.stdoutAfterGrace).not.toContain("subagent-notification");
-	expect(out.stdoutAfterGrace).not.toContain("PARENT-AFTER-NOTICE");
-	expect(out.persisted).toContain("subagent-notification");
+	expect(out.stdout).toContain("BG-CHILD-RESULT");
+	expect(out.stdout).toContain("PARENT-FINAL");
+	expect(out.stdout).not.toContain("started in background");
+	expect(out.stderr).not.toContain("Run ended with");
+	expect(out.persisted).not.toContain("subagent-notification");
 });

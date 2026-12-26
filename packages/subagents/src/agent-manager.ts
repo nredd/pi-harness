@@ -769,6 +769,8 @@ export class AgentManager {
 	private runningBackground = 0;
 	/** Number of currently running foreground (blocking) agents. */
 	private runningForeground = 0;
+	/** The root host is single-shot, even though child SDK sessions also call themselves print. */
+	inlineOnly = false;
 
 	private readonly clock: Clock;
 	private readonly homeDir?: string;

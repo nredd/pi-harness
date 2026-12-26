@@ -1765,6 +1765,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		currentCtx = ctx;
 		recoverCompletionPresentation(ctx);
 		isTuiMode = ctx.mode === "tui";
+		manager.inlineOnly = ctx.mode === "print" || ctx.mode === "json";
 		attachDiagnosticContext(diagnosticOwner, ctx);
 		warnedScopeMessages.clear();
 		restoreFleetDisclosure(ctx);
@@ -1952,28 +1953,17 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	 * start it if it never ran. Everything that isn't an agent mention falls
 	 * through untouched, which is what keeps `@src/foo.ts summarize this`, a bare
 	 * `@handle`, and ordinary prose working. A delivered mention costs no
-	 * main-model turn; the answer arrives through the ordinary completion
-	 * notification either way.
+	 * main-model turn in the TUI; in a single-shot host the main model relays
+	 * the inline answer instead.
 	 */
 	pi.on("input", async (event, ctx) => {
 		// Never hijack text the extension layer itself submitted (pi.sendMessage,
 		// scheduled prompts) — only something a person typed can be a mention.
 		if (event.source === "extension" || !isAgentMentionsEnabled()) return { action: "continue" };
-		// Claiming the turn is TUI only, matching the `@` completion that teaches
-		// the syntax. Pi defaults `session.prompt()` to source "interactive", so a
-		// headless `pi -p "@explore …"` reaches here too — and claiming it would
-		// answer with silence, which the background hold cannot fix: `handled`
-		// returns from prompt() before any turn starts, so the loop that patch wraps
-		// never runs (it holds subagents spawned by the Agent tool MID-turn, a
-		// different path). The agent would detach, `ctx.ui.notify` is a no-op
-		// outside the TUI, and print mode would exit having printed nothing.
-		//
-		// `model` mode has none of that problem: it queues a reminder and lets the
-		// turn run, so the answer is the model's own, printed as usual. It is the
-		// only branch allowed to act headlessly; everything else falls through to
-		// the main model exactly as it did before mentions existed.
 		const canDispatchDirectly = ctx.mode === "tui";
-		if (!canDispatchDirectly && getAgentMentionMode() !== "model") return { action: "continue" };
+		if (!canDispatchDirectly && !manager.inlineOnly && getAgentMentionMode() !== "model") {
+			return { action: "continue" };
+		}
 
 		const mention = parseMention(event.text);
 		if (!mention) return { action: "continue" };
@@ -2059,6 +2049,15 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			resolveHandleToType(typeHandle, getAvailableTypes()) ??
 			(alias ? resolveHandleToType(alias, getAvailableTypes()) : undefined);
 		if (!type) return { action: "continue" };
+
+		// A handled input would end the prompt without an assistant reply to print.
+		if (manager.inlineOnly) {
+			return {
+				action: "transform",
+				text: `Use the \`Agent\` tool with subagent_type ${JSON.stringify(type)} for this task and reply with its answer.\n\n${mention.message}`,
+				...(event.images && { images: event.images }),
+			};
+		}
 
 		// Claude Code never starts the agent itself: `@agent-<type>` becomes an
 		// attachment asking the main model to do it, and the model writes the
@@ -3220,7 +3219,7 @@ Terse command-style prompts produce shallow, generic work.
 
 			const thinking = resolvedConfig.thinking;
 			const inheritContext = resolvedConfig.inheritContext;
-			const runInBackground = resolvedConfig.runInBackground;
+			const runInBackground = !manager.inlineOnly && resolvedConfig.runInBackground;
 			const isolated = resolvedConfig.isolated;
 			const isolation = resolvedConfig.isolation;
 			// Undefined = the session cwd. The manager validates it (absolute,
@@ -3340,6 +3339,9 @@ Terse command-style prompts produce shallow, generic work.
 
 			// ---- Schedule: register a job, don't spawn now ----
 			if (params.schedule) {
+				if (manager.inlineOnly) {
+					return rejectedResult("Scheduling is unavailable in print and JSON mode; omit `schedule` to run now.");
+				}
 				if (!isSchedulingEnabled()) {
 					return rejectedResult("Scheduling is disabled in this project. Enable via /agents → Settings → Scheduling.");
 				}
@@ -3455,6 +3457,11 @@ Terse command-style prompts produce shallow, generic work.
 						return errorResult(`${continued}${why}`);
 					}
 					// The reopen is a fresh detached spawn: nothing can block on it here.
+					if (manager.inlineOnly) {
+						return errorResult(
+							`${continued}Saved agent "${latest}" cannot reopen in print or JSON mode; resume it in an interactive or RPC session.`,
+						);
+					}
 					if (!runInBackground) {
 						return errorResult(
 							`${continued}Agent "${latest}" was evicted; its conversation reopens only in the background, under a new Agent ID. ` +

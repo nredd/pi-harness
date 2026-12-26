@@ -314,11 +314,7 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 						api.events.on("subagents:usage", (raw) => usages.push(raw));
 					},
 				],
-				{ useModelRuntimeStream: true },
-			);
-			h.session.extensionRunner.setUIContext(
-				createTestUiContext({ notify: (text) => stack.notifications.push(text) }),
-				"tui",
+				{ useModelRuntimeStream: true, mode: path === "mention" ? "tui" : "rpc" },
 			);
 			for (const source of ["wildcard", "definition"] as const) {
 				setAgentModels(source === "wildcard" ? { "*": "@cheap", delegator: ref(1) } : { delegator: ref(1) });
@@ -635,7 +631,7 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 					pi.events.on("router:rpc:admit", (raw) => admissions.push((raw as { model: string }).model));
 				},
 			],
-			{ useModelRuntimeStream: true },
+			{ useModelRuntimeStream: true, mode: "rpc" },
 		);
 		physical[1]?.setResponses([fauxAssistantMessage("ANSWER AFTER RESET")]);
 		h.setResponses([
@@ -724,7 +720,7 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 					pi.events.on("router:rpc:admit", (raw) => admissions.push((raw as { model: string }).model));
 				},
 			],
-			{ useModelRuntimeStream: true },
+			{ useModelRuntimeStream: true, mode: "rpc" },
 		);
 		h.setResponses([
 			tool("Agent", {

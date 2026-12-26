@@ -30,7 +30,7 @@ describe("goal and real subagent sessions", () => {
 	});
 
 	/** Load the kit through the child's actual resource loader as well as the parent factory. */
-	async function start(extra: ExtensionFactory[] = [], maxConcurrent?: number) {
+	async function start(extra: ExtensionFactory[] = [], maxConcurrent?: number, mode: "print" | "rpc" = "rpc") {
 		stack = await GoalStack.create();
 		const agentDir = join(stack.home.root, "agent");
 		mkdirSync(agentDir, { recursive: true });
@@ -57,7 +57,7 @@ describe("goal and real subagent sessions", () => {
 		if (!child) throw new Error("Missing physical child provider");
 		const h = await stack.start(
 			[await stack.subagents(), stack.router([{ provider: "kid", id: "child" }]), stack.kit(), ...extra],
-			{ useModelRuntimeStream: true },
+			{ useModelRuntimeStream: true, mode },
 		);
 		return { h, child };
 	}
@@ -99,7 +99,7 @@ describe("goal and real subagent sessions", () => {
 			fauxAssistantMessage("waiting"),
 		]);
 		await h.session.prompt("/goal watch the children");
-		await h.session.prompt("go");
+		await h.session.waitForIdle();
 		await entered.promise;
 		expect(created).toHaveLength(2);
 		expect(started).toEqual([created[0]]);
@@ -112,7 +112,7 @@ describe("goal and real subagent sessions", () => {
 	});
 
 	it("foreground child is isolated from parent goal accounting", async () => {
-		const { h, child } = await start();
+		const { h, child } = await start([], undefined, "print");
 		child.setResponses([
 			tool("bash", { command: "/bin/echo one" }),
 			tool("bash", { command: "/bin/echo two" }),
@@ -214,7 +214,6 @@ describe("goal and real subagent sessions", () => {
 				fauxAssistantMessage("end"),
 			]);
 			await h.session.prompt("/goal watch the child --turns 10");
-			const run = h.session.prompt("go");
 			await held.promise;
 			expect(nudges(h)).toEqual([]);
 			if (scheduled) {
@@ -225,7 +224,7 @@ describe("goal and real subagent sessions", () => {
 				expect(fired).toHaveLength(1);
 			}
 			release.resolve();
-			await run;
+			await h.session.waitForIdle();
 			const messages = h.sessionManager.getBranch().filter((e) => e.type === "custom_message");
 			const kinds = messages.map((e) => e.customType);
 			expect(kinds.filter((k) => k === "subagent-notification")).toHaveLength(1);
@@ -267,7 +266,7 @@ describe("goal and real subagent sessions", () => {
 		]);
 		await h.session.prompt("/loop 30s ping");
 		await h.session.prompt("/goal watch the child");
-		await h.session.prompt("go");
+		await h.session.waitForIdle();
 		await entered.promise;
 		expect(spoken(h)).toEqual(["GOAL WAITING"]);
 		expect(nudges(h)).toEqual([]);

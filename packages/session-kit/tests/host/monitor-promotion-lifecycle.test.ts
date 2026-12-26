@@ -59,7 +59,7 @@ it("keeps a promoted monitor callable across parent and subagent notification tu
 				},
 				await loadExtension("deferred-context-engine"),
 			],
-			{ useModelRuntimeStream: true },
+			{ useModelRuntimeStream: true, mode: "rpc" },
 		);
 
 		h.setResponses([
