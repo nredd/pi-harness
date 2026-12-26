@@ -21,6 +21,8 @@ import { runAgent } from "../src/agent-runner.ts";
 import {
 	drainDetached,
 	listRunningDetached,
+	livePi,
+	publishLivePi,
 	registerRunningDetached,
 	spoolDetached,
 	unregisterRunningDetached,
@@ -847,4 +849,14 @@ describe("session switch with a running background agent", () => {
 		await lifecycle.get("session_shutdown")!({ type: "session_shutdown", reason: "new" }, ctx(undefined));
 		expect(agent.signal()?.aborted).toBe(true);
 	});
+});
+
+it("a closing activation withdraws its own `pi`, never the one bound after it", () => {
+	const [first, second] = [bootPi().pi, bootPi().pi];
+	const withdrawFirst = publishLivePi(first);
+	const withdrawSecond = publishLivePi(second);
+	withdrawFirst();
+	expect(livePi()).toBe(second);
+	withdrawSecond();
+	expect(livePi()).toBeUndefined();
 });
