@@ -977,8 +977,8 @@ function storeWindowRefForAppWindow(app: HelperApp, window: HelperWindow): Windo
 	});
 }
 
-/** Highest-scoring root; callers pass a non-empty list. */
-function choosePreferredWindow(windows: HelperWindow[]): HelperWindow {
+/** Highest-scoring root, or `undefined` for an empty list. */
+function choosePreferredWindow(windows: HelperWindow[]): HelperWindow | undefined {
 	return [...windows].sort((a, b) => scoreWindow(b) - scoreWindow(a))[0];
 }
 
