@@ -23,7 +23,7 @@ import {
 	wslHostHelperConfig,
 } from "../src/platform/linux/wsl-helper.ts";
 import { createWindowsBackend } from "../src/platform/windows/backend.ts";
-import { installFakeDesktop, wireNode } from "../tests/support/fake-desktop.mjs";
+import { desktopRoot, installFakeDesktop, wireNode } from "../tests/support/fake-desktop.mjs";
 
 const fsFault = vi.hoisted(() => ({ realpath: undefined, mkdir: undefined, lstat: undefined, rmdir: undefined }));
 vi.mock("node:fs/promises", async (original) => {
@@ -560,6 +560,12 @@ test("interop execution refusal never selects a shell or another executable", as
 });
 
 const REFUSAL = "WSL host helper command failed";
+const GUIDANCE = {
+	app_blocked:
+		"The target is blocked by pi-computer-use policy, or its identity could not be verified; adjust blocked_apps in ~/.pi/agent/extensions/pi-computer-use.json (system authentication agents are always blocked).",
+	foreground_required: "Explicit focus and fresh observation required.",
+	root_stale: "Target window is no longer the admitted instance; rediscover it with find_roots.",
+};
 /** A scripted `act`: `click` succeeds, anything else is refused with the code carried in its text or keys. */
 const refusingActFixture = fixture.replace(
 	"if (r.cmd === 'wrongId') reply.id = 'foreign';",
@@ -571,15 +577,9 @@ const refusingActFixture = fixture.replace(
 );
 
 for (const [code, expected] of [
-	[
-		"app_blocked",
-		`${REFUSAL} (app_blocked). The target is blocked by pi-computer-use policy, or its identity could not be verified; adjust blocked_apps in ~/.pi/agent/extensions/pi-computer-use.json (system authentication agents are always blocked).`,
-	],
-	["foreground_required", `${REFUSAL} (foreground_required). Explicit focus and fresh observation required.`],
-	[
-		"root_stale",
-		`${REFUSAL} (root_stale). Target window is no longer the admitted instance; rediscover it with find_roots.`,
-	],
+	["app_blocked", `${REFUSAL} (app_blocked). ${GUIDANCE.app_blocked}`],
+	["foreground_required", `${REFUSAL} (foreground_required). ${GUIDANCE.foreground_required}`],
+	["root_stale", `${REFUSAL} (root_stale). ${GUIDANCE.root_stale}`],
 	["coordinate_blocked", `${REFUSAL} (coordinate_blocked).`],
 	["future_code_7", `${REFUSAL} (future_code_7).`],
 	["constructor", `${REFUSAL} (constructor).`],
@@ -608,7 +608,12 @@ const BATCH = [
 ];
 
 async function refusingDesktop(config, onFinished) {
-	const fake = await installFakeDesktop(onFinished);
+	// The backend of a WSL2 host session is the Windows one, which also requires an executable identity.
+	const root = desktopRoot({ appId: "fixture-app.exe" });
+	const fake = await installFakeDesktop(onFinished, { platform: "windows", roots: [root] });
+	const identity = { appName: root.appName, appId: root.appId, pid: root.pid };
+	fake.apps = [{ ...identity, isFrontmost: true }];
+	fake.frontmost = { ...identity, windowId: root.windowId, rootRef: root.rootRef };
 	fake.tree = [wireNode("field", "AXTextField", "Draft", { canSetValue: true, actions: ["AXPress"] })];
 	const backend = createWslWindowsBackend(config);
 	onFinished(() => backend.shutdown());
@@ -621,6 +626,7 @@ for (const [code, rendered] of [
 	["coordinate_blocked", "coordinate_blocked"],
 	["never heard of it", "unknown"],
 	["app_blocked", "app_blocked"],
+	["root_stale", "root_stale"],
 ]) {
 	test(`WSL refusal (${rendered}) after a step ran keeps the prefix and names the stop`, async () => {
 		await withClient(async (_client, config) => {
@@ -628,13 +634,11 @@ for (const [code, rendered] of [
 			const { stateId } = await fake.observe();
 			const actions = [BATCH[0], { ...BATCH[1], text: code }, BATCH[2]];
 			const result = await fake.call(fake.bridge.executeAct, { stateId, actions });
-			assert.match(
-				fake.text(result),
-				new RegExp(
-					// A keyboard stop (`app_blocked`) has its own opening; every stop names the actions that ran.
-					`^Stopped at action 2 \\(${rendered}\\)${rendered === "app_blocked" ? "\\." : "; whether the transaction was delivered is unknown\\."} Action 1 ran before it and may have delivered input\\. Do not replay the transaction`,
-				),
-			);
+			// A keyboard stop (`app_blocked`) has its own opening; every stop names what ran and adds any fixed guidance.
+			const unknown = rendered === "app_blocked" ? "." : "; whether the transaction was delivered is unknown.";
+			const guidance = Object.hasOwn(GUIDANCE, rendered) ? ` ${GUIDANCE[rendered]}` : "";
+			const opening = `Stopped at action 2 (${rendered})${unknown} Action 1 ran before it and may have delivered input.${guidance} Do not replay the transaction`;
+			assert.equal(fake.text(result).slice(0, opening.length), opening);
 			assert.doesNotMatch(JSON.stringify(result), /private app title/);
 			assert.equal(result.details.execution.stoppedAt, 1);
 			assert.equal(result.details.execution.steps.length, 2);

@@ -115,7 +115,7 @@ import {
 	UI_TEXT_PAGE_CHARS,
 } from "./output.ts";
 import type { PermissionStatus } from "./permissions.ts";
-import { renderedErrorCode, toFiniteNumber, toOptionalBoolean } from "./platform/coerce.ts";
+import { refusalGuidance, renderedErrorCode, toFiniteNumber, toOptionalBoolean } from "./platform/coerce.ts";
 import { currentPlatformBackend } from "./platform/index.ts";
 import { LINUX_X11_CHECKED } from "./platform/linux/backend.ts";
 import type {
@@ -3615,6 +3615,9 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 	const postedCount = typeof units === "number" ? units : typeof delivered === "number" ? delivered : undefined;
 	// A batch step's code is the helper's own, unvalidated.
 	const refusal = code === undefined ? "" : ` (${renderedErrorCode(code)})`;
+	// The wording describes the Windows helper's refusals, native or over WSL2.
+	const guidance = currentPlatformBackend.name === "windows" ? refusalGuidance(code) : undefined;
+	const hint = guidance === undefined ? "" : ` ${guidance}`;
 	const nothingPosted =
 		index === 0 &&
 		execution.outcome === "didnt" &&
@@ -3623,7 +3626,7 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 		(postedCount === 0 || (postedCount === undefined && code !== undefined));
 	if (nothingPosted)
 		return {
-			opening: `Stopped at action 1${refusal}: nothing was posted, so a retry is safe.`,
+			opening: `Stopped at action 1${refusal}: nothing was posted, so a retry is safe.${hint}`,
 			retrySafe: true,
 			check: "it",
 		};
@@ -3639,10 +3642,14 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 					? ` ${delivered} input ${delivered === 1 ? "event" : "events"} posted.`
 					: "";
 		const more = uncertain ? " More input may have been delivered." : "";
-		return { opening: `Stopped${atAction}${refusal}.${posted}${more}${stuck}${prefix}`, retrySafe: false, check: "it" };
+		return {
+			opening: `Stopped${atAction}${refusal}.${posted}${more}${stuck}${prefix}${hint}`,
+			retrySafe: false,
+			check: "it",
+		};
 	}
 	return {
-		opening: `Stopped${atAction}${refusal}; whether the transaction was delivered is unknown.${prefix}`,
+		opening: `Stopped${atAction}${refusal}; whether the transaction was delivered is unknown.${prefix}${hint}`,
 		retrySafe: false,
 		check: "it",
 	};
