@@ -155,6 +155,19 @@ model context:
   stays out of model context. Stderr can also carry Pi diagnostics.
 - RPC mode: an `extension_ui_request` with `method: "notify"`.
 
+## Interactive context view
+
+`/context` opens a live breakdown below the prompt. Its grid ends at the active compaction threshold, not
+necessarily the model's window. The legend shows each category's share of that threshold. Small categories
+roll up into **Other**; **Not explained** keeps the difference between measured usage and attribution separate.
+The title says **estimate** when provider usage is not yet available for this context.
+
+Use the arrows or `j`/`k`, Page Up/Down, and Home/End to scroll. Tab switches between Overview and Sources,
+including tool results and calls, the largest single results, definitions by package, subagent reports and
+re-sent prompt sections. Esc or `q` restores prompt focus without interrupting the agent or changing any draft.
+The view also closes when Pi reloads, quits or changes sessions. If it cannot mount, the plain report opens in
+[the inspector](#inspector). Neither view enters the transcript or reaches the model.
+
 ## Session ergonomics
 
 - `/btw <question>`: runs one tool-free model call (including `pi-virtual` models) against the current session context, reports `router:outcome` and `pi.appendUsage({ kind: "btw", ... })`, and displays the answer in a dismissible TUI overlay ([print and JSON modes](#headless-report-delivery): stderr) without appending anything to the session transcript. Works while streaming and in Plan Mode.
