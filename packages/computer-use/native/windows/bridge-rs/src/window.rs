@@ -398,16 +398,26 @@ unsafe fn get_window_bounds_json(hwnd: HWND) -> Result<Value, ()> {
     }))
 }
 
-/// Why a visible window puts nothing on screen: `"cloaked"` when DWM does not compose
-/// it (`cloaked` is its nonzero `DWMWA_CLOAKED` value), `"zero_area"` when its measured
-/// bounds are empty. Minimized windows never qualify, and unread bounds prove no area.
+/// Why a visible window puts nothing on screen.
 #[cfg(any(windows, test))]
-fn not_drawn(cloaked: u32, minimized: bool, bounds: Option<&Value>) -> Option<&'static str> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum NotDrawn {
+    /// DWM does not compose the window.
+    Cloaked,
+    /// The window's measured bounds are empty.
+    ZeroArea,
+}
+
+/// Classify a window from its `DWMWA_CLOAKED` value and measured bounds. Minimized
+/// windows never qualify, and unread bounds prove no area.
+#[cfg(any(windows, test))]
+fn not_drawn(cloaked: u32, minimized: bool, bounds: Option<&Value>) -> Option<NotDrawn> {
     if minimized {
         return None;
     }
     if cloaked != 0 {
-        return Some("cloaked");
+        return Some(NotDrawn::Cloaked);
     }
     let empty = |side: &str| {
         bounds
@@ -415,7 +425,7 @@ fn not_drawn(cloaked: u32, minimized: bool, bounds: Option<&Value>) -> Option<&'
             .and_then(Value::as_i64)
             .is_some_and(|length| length <= 0)
     };
-    (empty("width") || empty("height")).then_some("zero_area")
+    (empty("width") || empty("height")).then_some(NotDrawn::ZeroArea)
 }
 
 /// Read the DWM cloak reason of `hwnd`; zero when it is not cloaked or the query fails,
@@ -1544,12 +1554,24 @@ mod unit_tests {
         let area = sized(1, 1);
         assert_eq!(not_drawn(0, false, Some(&area)), None);
         for cloak in [1, 2, 4] {
-            assert_eq!(not_drawn(cloak, false, Some(&area)), Some("cloaked"));
+            assert_eq!(
+                not_drawn(cloak, false, Some(&area)),
+                Some(NotDrawn::Cloaked)
+            );
         }
         for empty in [sized(0, 0), sized(0, 1), sized(1, 0), sized(-1, 1)] {
-            assert_eq!(not_drawn(0, false, Some(&empty)), Some("zero_area"));
+            assert_eq!(not_drawn(0, false, Some(&empty)), Some(NotDrawn::ZeroArea));
         }
-        assert_eq!(not_drawn(1, false, Some(&sized(0, 0))), Some("cloaked"));
+        assert_eq!(
+            not_drawn(1, false, Some(&sized(0, 0))),
+            Some(NotDrawn::Cloaked)
+        );
+        // One failed read leaves the other read's evidence standing.
+        assert_eq!(not_drawn(1, false, None), Some(NotDrawn::Cloaked));
+        assert_eq!(
+            json!([NotDrawn::Cloaked, NotDrawn::ZeroArea]),
+            json!(["cloaked", "zero_area"])
+        );
         // A minimized window is still a window the user can restore.
         assert_eq!(not_drawn(2, true, Some(&sized(0, 0))), None);
         // Unread bounds prove nothing about the window's area.

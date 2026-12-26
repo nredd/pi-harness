@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { onTestFinished, test, vi } from "vitest";
 import type { PlatformRoot } from "../src/platform/types.ts";
 import { createWindowsBackend, type WindowsHelperTransport } from "../src/platform/windows/backend.ts";
+import { shouldPreferForegroundModalWindow } from "../src/root-selection.ts";
 import { desktopRoot, installFakeDesktop } from "./support/fake-desktop.mjs";
 
 /** One helper reply row for `listRoots`. */
@@ -47,6 +48,46 @@ test("the Windows listing keeps windows that draw nothing and carries why", asyn
 			[5, undefined],
 		],
 	);
+});
+
+test("a window that draws nothing is never onscreen, so it takes over no target as a modal", async () => {
+	const dialog = { kind: "dialog", isModal: true, isFocused: true, zOrder: 0, isOnscreen: true };
+	const [current, drawn, undrawn] = await windowsBackend([
+		wire(1, { zOrder: 1 }),
+		wire(2, dialog),
+		wire(3, { ...dialog, notDrawn: "cloaked" }),
+	]).listRoots({});
+	assert.equal(undrawn.isOnscreen, false);
+	assert.equal(shouldPreferForegroundModalWindow(current, drawn), true);
+	assert.equal(shouldPreferForegroundModalWindow(current, undrawn), false);
+});
+
+test("the frontmost fallback skips windows that draw nothing, but keeps a focused one", async () => {
+	const rows = [wire(1, { notDrawn: "cloaked" }), wire(2)];
+	assert.equal((await windowsBackend(rows).getFrontmost()).pid, 2);
+	const focused = [wire(2), wire(1, { notDrawn: "zero_area", isFocused: true })];
+	assert.equal((await windowsBackend(focused).getFrontmost()).pid, 1);
+	await assert.rejects(windowsBackend([rows[0]]).getFrontmost(), /No frontmost window was available/);
+});
+
+test("blocked and unadmitted roots stay listed as blocked when drawn, and are counted when not", async () => {
+	const terminal = { appName: "cmd", appId: "cmd.exe" };
+	const roots = [
+		desktopRoot({ pid: 1, ...terminal }),
+		desktopRoot({ pid: 2, instanceUnavailable: true }),
+		hidden(3, "zero_area", terminal),
+		hidden(4, "cloaked", { instanceUnavailable: true }),
+	];
+	const fake = await installFakeDesktop(onTestFinished, { platform: "windows", roots });
+	const found = await fake.call(fake.bridge.executeFind, {});
+	assert.deepEqual(
+		found.details.windows.map((window) => [window.pid, window.blocked, window.instanceUnavailable]),
+		[
+			[1, true, undefined],
+			[2, true, true],
+		],
+	);
+	assert.deepEqual(found.details.omitted, { cloaked: 1, zeroArea: 1 });
 });
 
 const hidden = (pid: number, notDrawn: PlatformRoot["notDrawn"], fields: Partial<PlatformRoot> = {}) =>

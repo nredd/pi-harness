@@ -266,8 +266,10 @@ Native `openBrowserLocation` requires an explicit nonempty `appName` matching a 
 
 The helper marks a window that draws nothing as `notDrawn`: `cloaked` when DWM does not compose it
 (nonzero `DWMWA_CLOAKED`, e.g. a suspended app, an idle shell surface or a window on another virtual
-desktop), or `zero_area` when its bounds are empty. Minimized windows are never marked, nor is a window
-whose cloak state or bounds could not be read. `find_roots` leaves marked windows out of the page and
+desktop), or `zero_area` when its bounds are empty. Minimized windows are never marked. A failed read is
+never evidence: unread bounds don't make a window `zero_area`, nor an unread cloak state `cloaked`, though
+the other read can still mark it. A marked window reads as not onscreen, and `observe_ui` without a root
+never falls back to one. `find_roots` leaves marked windows out of the page and
 `totalMatches`, also for an exact `pid` or title query, and reports the matching ones it left out
 (`details.omitted` and a final `Omitted N matching windows ...` line). They stay in the helper's listing,
 so `complete` still covers every visible window and a saved root that becomes cloaked is not reported
