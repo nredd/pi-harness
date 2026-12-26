@@ -10,7 +10,6 @@ disable-model-invocation: true
 
 **Who holds the controls:**
 - Invoked by the user in the root session, you own worker dispatch, admission reviews, CI waits and protected merge admission within the authorized remit. As a delegated `@orchestrator`, dispatch workers and obtain worker reviews, then hand CI waits and merge admission to the root session. Do not spawn another nested `@orchestrator` driver.
-- Pi: in the root session, first read `prompts/orchestrator.md`, beside the `skills/` folder this file really lives in (follow the link), for the watchdog and model routes.
 
 **Tracker updates:** You are the single issue writer for your assigned scope (root `/orchestrator` or delegated `@orchestrator` when the caller hands you the queue; never delegate tracker writes downward to `general-purpose` workers). Follow the `Tracker owner` rule in the `shipping-contract` skill.
 

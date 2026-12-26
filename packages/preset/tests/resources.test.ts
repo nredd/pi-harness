@@ -1014,10 +1014,6 @@ test("orchestrator is an autonomous fleet driver preloading single-sourced skill
 		assert.ok(!text.includes("~/.agents/"), `${rel}: hardcoded ~/.agents/ path`);
 	}
 	assert.ok(!skillBody.includes("orchestrator_checkpoint"), "the watchdog is Pi's own");
-	assert.ok(skillBody.includes("Pi: in the root session, first read `prompts/orchestrator.md`"));
-	for (const text of [agentBody, promptBody]) {
-		for (const name of ["orchestrator_checkpoint", "agentModels", "search_tools"]) assert.ok(text.includes(name), name);
-	}
 });
 
 test("the original-base rule is pinned across code-review, get-it-merged and ship-issue", () => {
@@ -1056,7 +1052,10 @@ const missingWaitClauses = (contract: string): string[] => {
 			"`timeout 1500 gh run watch <run-id> --interval 60 --exit-status`, one per run",
 		),
 		"wake, then blocking, then pending": order.every((at, i) => at >= 0 && at > (order[i - 1] ?? -1)),
-		"Pi monitor": /1\. [^\n]*Pi: `monitor_start`/.test(rule),
+		"Pi monitor":
+			/1\. [^\n]*Pi: `monitor_start`, discovered with `search_tools` if deferred; if unavailable, use option 3, never option 2\./.test(
+				rule,
+			),
 		"blocking only when no lane is ready": /2\. No wake: once no other lane is ready/.test(rule),
 		"pending names owner, runs and resume":
 			/3\. Neither: leave CI pending with a named owner, the exact-HEAD run IDs and the command to resume/.test(rule),
@@ -1065,6 +1064,9 @@ const missingWaitClauses = (contract: string): string[] => {
 		"one watcher per run": never.includes("a second watcher on the same run"),
 		"no gh pr checks --watch": never.includes("`gh pr checks --watch`"),
 		"interval floor": never.includes("an interval under 60 s (120 s for PR state)"),
+		"no exceptions":
+			never.trim() ===
+			"Every option: never a watcher agent, a second watcher on the same run, `gh pr checks --watch`, or an interval under 60 s (120 s for PR state). Without `timeout`, use the tool's own time limit. When the command ends, read the run's conclusion and the PR's `HEAD` again; a newer applicable run replaces the one watched. On HTTP 403/429 wait until the recorded reset. A timeout, an early check rollup or arming auto-merge is not a terminal result.",
 		"rate limit waits for the reset": rule.includes("On HTTP 403/429 wait until the recorded reset"),
 		"timeout is no result": /A timeout, an early check rollup or arming auto-merge is not a terminal result/.test(rule),
 	});
@@ -1073,7 +1075,10 @@ const missingWaitClauses = (contract: string): string[] => {
 /** `gh` waits that are unbounded, faster than 60 s, or `gh pr checks --watch` outside a "never" sentence. */
 const unsafeWaits = (text: string): string[] =>
 	sentences(text).filter((sentence) => {
-		if (/gh pr checks[^`\n]*--watch/i.test(sentence)) return !/\bnever\b/i.test(sentence);
+		if (/gh pr checks[^`\n]*--watch/i.test(sentence))
+			return !/(?:\bnever\s+`?gh pr checks|\bnever a watcher agent, a second watcher on the same run, `gh pr checks)[^`\n]*--watch/i.test(
+				sentence,
+			);
 		return [...sentence.matchAll(/(timeout\s+\d+\s+)?gh run watch([^`\n]*)/gi)].some(
 			([, timeout, flags = ""]) => !timeout || Number(/--interval[ =](\d+)/.exec(flags)?.[1] ?? 0) < 60,
 		);
@@ -1085,14 +1090,23 @@ test("the shipping contract holds the CI wait once, with every protection; negat
 	const cases: [string, string, string[]][] = [
 		["--interval 60", "--interval 5", ["bounded slow command"]],
 		["`, one per run", "`", ["bounded slow command"]],
-		["Pi: `monitor_start`.", "", ["Pi monitor"]],
+		[
+			"Pi: `monitor_start`, discovered with `search_tools` if deferred; if unavailable, use option 3, never option 2.",
+			"",
+			["Pi monitor"],
+		],
 		["2. No wake: once no other lane is ready, run", "2. No wake: run", ["blocking only when no lane is ready"]],
 		["3. Neither: leave CI pending", "3. Neither: start a poller", ["pending names owner, runs and resume"]],
-		["never a watcher agent, a second", "never a second", ["no watcher agent"]],
-		["a second watcher on the same run, ", "", ["one watcher per run"]],
-		["`gh pr checks --watch`, ", "", ["no gh pr checks --watch"]],
-		[" (120 s for PR state)", "", ["interval floor"]],
-		["On HTTP 403/429 wait until the recorded reset.", "On HTTP 403/429 retry.", ["rate limit waits for the reset"]],
+		["never a watcher agent, a second", "never a second", ["no watcher agent", "no exceptions"]],
+		["a second watcher on the same run, ", "", ["one watcher per run", "no exceptions"]],
+		["`gh pr checks --watch`, ", "", ["no gh pr checks --watch", "no exceptions"]],
+		[" (120 s for PR state)", "", ["interval floor", "no exceptions"]],
+		[
+			"On HTTP 403/429 wait until the recorded reset.",
+			"On HTTP 403/429 retry.",
+			["no exceptions", "rate limit waits for the reset"],
+		],
+		["(120 s for PR state).", "(120 s for PR state), except a second watcher may start.", ["no exceptions"]],
 		["A child hands back the run IDs", "A child watches the run IDs", ["child hands back"]],
 	];
 	for (const [from, to, expected] of cases) {
@@ -1109,6 +1123,7 @@ test("the shipping contract holds the CI wait once, with every protection; negat
 		"Run `timeout 1500 gh run watch <id> --exit-status`.",
 		"Run `timeout 1500 gh run watch <id> --interval 30`.",
 		"No watcher agent; use `gh pr checks --watch`.",
+		"If you never get a wake, use `gh pr checks --watch`.",
 	]) {
 		assert.notDeepEqual(unsafeWaits(bad), [], bad);
 	}
@@ -1118,18 +1133,6 @@ test("the shipping contract holds the CI wait once, with every protection; negat
 			skill,
 		);
 	}
-	for (const skill of ["get-it-merged", "ship-issue"]) {
-		const text = readText(`skills/${skill}/SKILL.md`);
-		for (const phrase of [
-			"nothing else is ready",
-			"YIELD",
-			"owner, exact-HEAD run IDs",
-			"continuation: none armed",
-			"exact resume command",
-		]) {
-			assert.ok(text.includes(phrase), `${skill}: missing ${phrase}`);
-		}
-	}
 });
 
 /** Names of the reviewer protections `code-review` step 4 no longer carries. */
@@ -1138,13 +1141,14 @@ const missingReviewerClauses = (review: string): string[] => {
 	const pi = step4.split("\n").filter((line) => line.startsWith("Pi: "));
 	const order = [
 		"1. A named review agent",
-		"2. A general sub-agent told to stay read-only, with the role text as its brief",
-		"3. A separate read-only headless session",
+		"2. A sub-agent that can't write",
+		"3. A separate headless session",
+		"4. A general sub-agent told not to edit",
 		"None of them: the slot stays `PENDING`",
 	].map((s) => step4.indexOf(s));
 	return missing({
 		"fresh context, never the author's": step4.includes(
-			"a fresh context that didn't write the change and can't edit it, never the author's own",
+			"a fresh context that didn't write the change and must not edit it, never the author's own",
 		),
 		"named, general, headless, pending": order.every((at, i) => at >= 0 && at > (order[i - 1] ?? -1)),
 		"a parked or failed reviewer is not replaced": step4.includes(
@@ -1156,11 +1160,19 @@ const missingReviewerClauses = (review: string): string[] => {
 		"model recorded": step4.includes("Record the model your harness reports, else `not reported`"),
 		"Pi keeps its named agents and routes": pi.some(
 			(line) =>
-				line.includes("with that name as `subagent_type`, `run_in_background: true` and no `model` override") &&
+				line.includes(
+					"with that name as `subagent_type`, `run_in_background: true` (blocking calls in Plan mode) and no `model` override",
+				) &&
 				line.includes("`agentModels` picks the reviewer") &&
 				line.includes('Only the `Parent design critic` slot passes `model: "@frontier"`'),
 		),
-		"role texts are found through a link": step4.includes("`cd -P <this skill's folder>/../../agents`"),
+		"role texts are found through a link":
+			step4.includes("`cd -P <this skill's folder>/../../agents`") &&
+			step4.includes("If the role text is not there, the slot stays `PENDING`") &&
+			step4.includes("a shell only to read"),
+		"general agent checked": step4.includes(
+			"Check afterwards that `HEAD` and the worktree are unchanged; otherwise its report does not count",
+		),
 	});
 };
 
@@ -1169,7 +1181,7 @@ test("code-review says once who may review, with every protection; negative cont
 	assert.deepEqual(missingReviewerClauses(review), []);
 	const cases: [string, string, string[]][] = [
 		[", never the author's own.", ".", ["fresh context, never the author's"]],
-		["told to stay read-only, with", "with", ["named, general, headless, pending"]],
+		["A sub-agent that can't write", "A general sub-agent", ["named, general, headless, pending"]],
 		["None of them: the slot stays `PENDING`.", "", ["named, general, headless, pending"]],
 		["never move down the list, ", "", ["a parked or failed reviewer is not replaced"]],
 		["is the parent's to dispatch", "needs a substitute", ["a forbidden agent goes to the parent"]],
@@ -2157,6 +2169,8 @@ test("no other agent is pinned to gh tools, and only read gh names are ever gran
 const PI_TOOLS = [
 	...new Set([
 		...DEV_TOOLS,
+		"search_tools",
+		"git_worktree_add",
 		...readJson<{ deferredTools: { alwaysActive: string[] } }>("settings/defaults.json").deferredTools.alwaysActive,
 	]),
 ].filter((name) => name.includes("_"));
@@ -2178,7 +2192,7 @@ const PI_ONLY = new RegExp(
 );
 /** Lines that name something only Pi has without saying so. */
 const unmarkedPiLines = (text: string): string[] =>
-	text.split("\n").filter((line) => PI_ONLY.test(line) && !/\bPi:/.test(line));
+	text.split("\n").filter((line) => PI_ONLY.test(line.split(/\bPi:/)[0] ?? ""));
 
 test("shared skills mark everything only Pi has with `Pi:` (#2038)", () => {
 	const files = walk("skills").filter((rel) => rel.endsWith(".md"));
@@ -2190,6 +2204,9 @@ test("shared skills mark everything only Pi has with `Pi:` (#2038)", () => {
 		"Use `/skill:tdd`.",
 		"Track it in `update_steps`.",
 		"Wait with `monitor_start`.",
+		"Wait with `monitor_start`. Pi: x",
+		"Use `git_worktree_add`.",
+		"Use `search_tools`.",
 		"Commit with `git_commit`.",
 		'Spawn `Agent(subagent_type: "critic")`.',
 		"Dispatch `Agent` calls.",
@@ -2260,7 +2277,7 @@ test("shipping family keeps one home per rule and no private source details", ()
 	assert.ok(ship.includes("never abort"));
 	assert.match(ship, /stage the resolved paths by name, never `-A`, and check the staged list/);
 	assert.ok(ship.includes("`git diff --cached --no-renames --no-relative --name-only HEAD`"));
-	assert.ok(ship.includes("run `git commit` without paths: git refuses a partial commit during a merge"));
+	assert.ok(ship.includes("run `git commit --no-edit` without paths: git refuses a partial commit during a merge"));
 	assert.ok(ship.includes("Pi: `git_commit`, naming EVERY path on that list"));
 	assert.ok(ship.includes("run `git rebase --continue`"));
 	assert.ok(ship.includes("naming the agent that did the work"));

@@ -1,9 +1,11 @@
 /**
- * Keeps every test off the network's DNS, on Node and Bun.
+ * Guards the DNS paths used by these tests on Node and Bun.
+ * It does not see `dns.resolve*`, `dns.promises.lookup` outside the mock, redirects followed by Bun,
+ * or child processes.
  *
  * The SSRF check asks `node:dns/promises`, which `setup.ts` mocks with {@link lookup}: a fixed public address
- * for every name. Any other way to a public name (`net`, `http`, an unstubbed `fetch`) is refused, and fails the
- * test that tried it. A test that needs a failing lookup uses a name under `.invalid`, which never resolves.
+ * for every name. The guarded paths (`net`, `http`, and the initial URL of an unstubbed `fetch`) refuse public
+ * names and fail the test that tried them. A test that needs a failing lookup uses a name under `.invalid`.
  */
 import dns from "node:dns";
 import { syncBuiltinESMExports } from "node:module";

@@ -49,17 +49,18 @@ On top of whatever the repo documents, the `review-standards` role text carries 
 
 ### 4. Dispatch the reviewers
 
-**Who may review.** Every slot needs a fresh context that didn't write the change and can't edit it, never the author's own. Use the first option your harness has:
+**Who may review.** Every slot needs a fresh context that didn't write the change and must not edit it, never the author's own. Use the first option your harness has:
 
 1. A named review agent: `review-standards`, `review-spec`, `critic` or `review-coherence`.
-2. A general sub-agent told to stay read-only, with the role text as its brief. Check afterwards that the worktree is unchanged.
-3. A separate read-only headless session of your own harness, briefed the same way.
+2. A sub-agent that can't write (a read-only agent type or mode), with the role text as its brief.
+3. A separate headless session of your own harness in its read-only mode, briefed the same way.
+4. A general sub-agent told not to edit, with the role text as its brief. Check afterwards that `HEAD` and the worktree are unchanged; otherwise its report does not count.
 
 None of them: the slot stays `PENDING`. A quota-parked or failed reviewer keeps it `PENDING` too: wait or retry, never move down the list, silently substitute a model or tier, or invent a receipt. An agent that your allowed-subagent list leaves out is the parent's to dispatch. Record the model your harness reports, else `not reported`.
 
-Pi: call `Agent` with that name as `subagent_type`, `run_in_background: true` and no `model` override, so `agentModels` picks the reviewer. Only the `Parent design critic` slot passes `model: "@frontier"`.
+Pi: call `Agent` with that name as `subagent_type`, `run_in_background: true` (blocking calls in Plan mode) and no `model` override, so `agentModels` picks the reviewer. Only the `Parent design critic` slot passes `model: "@frontier"`.
 
-The role texts are `agents/<name>.md`, beside the `skills/` folder this file really lives in. This skill's folder may be a link, so follow it: `cd -P <this skill's folder>/../../agents`.
+The role texts are `agents/<name>.md`, beside the `skills/` folder this file really lives in. This skill's folder may be a link, so follow it: `cd -P <this skill's folder>/../../agents`. If the role text is not there, the slot stays `PENDING`. Tell the reviewer that tool names in the role text are Pi's: use its own read tools and a shell only to read (e.g. `git diff`, `gh issue view`), never to write.
 
 Start both axes in one message, in the background if their completion wakes you, also in a delegated session. Otherwise, and in Plan mode, use blocking calls. Wait for both reports without polling before you return: end the turn to wait only if you will be woken. Reviewers still running when your run ends are cancelled.
 
