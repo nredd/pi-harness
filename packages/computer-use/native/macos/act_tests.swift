@@ -4,6 +4,9 @@ import Foundation
 
 private let vaultPid: Int32 = 99
 
+/// A pointer counter that admits everything, for tests of the sink's own sequencing.
+private func unchecked() -> PointerPostCounter { PointerPostCounter { _, _ in } }
+
 private final class ActFixture {
     // Opaque handles only. No AX query is made on either handle.
     let element = AXUIElementCreateApplication(1234)
@@ -25,12 +28,13 @@ private final class ActFixture {
     }
     let point = CGPoint(x: 110, y: 220)
     var windowFrame = CGRect(x: 100, y: 200, width: 300, height: 200)
-    var postDrag: (([CGPoint], Int32, String, PointerAdmission) throws -> Void)?
+    var postDrag: (([CGPoint], Int32, String, PointerPostCounter) throws -> Void)?
     /// The scripted frontmost app and AX key focus; `sampledAdmission` runs the real `KeyboardAdmission` over them.
     var front: Int32? = 1234
     var keyFocus: Int32? = 1234
     var sampledAdmission = false
     var targets: [KeyboardTarget?] = []
+    var onRequireFocus: () -> Void = {}
     var axHitTests: [Bool] = []
     var hasImage = true
     var web = false
@@ -138,6 +142,7 @@ private final class ActFixture {
             animateCursor: { _, window in self.trace.append("cursor:\(window)") },
             requireTargetFocus: { pid in
                 self.trace.append("require:\(pid)")
+                self.onRequireFocus()
                 if self.focusFails { throw BridgeFailure(message: "focus fixture", code: "focus_not_acquired") }
             },
             keyboardAdmission: { blocked, target, deadline in
@@ -177,22 +182,22 @@ private final class ActFixture {
                 self.trace.append("bar:\(request.scrollX):\(request.scrollY)")
                 return self.bar
             },
-            postMouseClick: { point, pid, button, count, delivery, admit in
-                if let keyboard { return try keyboard.postMouseClick(point, pid, button, count, delivery, admit) }
+            postMouseClick: { point, pid, button, count, delivery, pointer in
+                if let keyboard { return try keyboard.postMouseClick(point, pid, button, count, delivery, pointer) }
                 expect(point == self.point, "click uses the grounded point")
                 self.trace.append("click:\(pid):\(button.rawValue):\(count):\(delivery)")
             },
-            postMouseMove: { point, pid, delivery, admit in
-                if let keyboard { return try keyboard.postMouseMove(point, pid, delivery, admit) }
+            postMouseMove: { point, pid, delivery, pointer in
+                if let keyboard { return try keyboard.postMouseMove(point, pid, delivery, pointer) }
                 self.trace.append("move:\(pid):\(delivery)")
             },
-            postScrollWheel: { point, x, y, pid, delivery, admit in
-                if let keyboard { return try keyboard.postScrollWheel(point, x, y, pid, delivery, admit) }
+            postScrollWheel: { point, x, y, pid, delivery, pointer in
+                if let keyboard { return try keyboard.postScrollWheel(point, x, y, pid, delivery, pointer) }
                 self.trace.append("wheel:\(pid):\(x):\(y):\(delivery)")
             },
-            postMouseDrag: { points, pid, delivery, admit in
-                if let post = self.postDrag { return try post(points, pid, delivery, admit) }
-                if let keyboard { return try keyboard.postMouseDrag(points, pid, delivery, admit) }
+            postMouseDrag: { points, pid, delivery, pointer in
+                if let post = self.postDrag { return try post(points, pid, delivery, pointer) }
+                if let keyboard { return try keyboard.postMouseDrag(points, pid, delivery, pointer) }
                 expect(points == [self.point, CGPoint(x: 130, y: 240), CGPoint(x: 150, y: 260)], "ground every drag vertex")
                 self.trace.append("drag:\(pid):\(delivery)")
             },
@@ -600,7 +605,7 @@ private func runKeyboardActionAssertions() throws {
     keys.blocked = false
     let typed = try keys.act("typeText", params: ["text": "🙂", "preserveFocus": true])
     expect(typed["outcome"] as? String == "worked", "typing checks the value changed")
-    expect(keys.trace == ["begin:1234", "set:AXFocused", "lock", "keyboard", "keyboard", "type:🙂:1234:hid", "sleep:30000", "finish", "unlock"], "preserveFocus skips activation, not the blocked-keyboard check")
+    expect(keys.trace == ["begin:1234", "set:AXFocused", "lock", "keyboard", "keyboard", "type:🙂:1234:hid", "sleep:30000", "finish", "unlock"], "preserveFocus skips activating a front target, not the blocked-keyboard check")
     keys.trace = []
     _ = try keys.act("keypress", policy: "background", params: ["keys": ["cmd", "a"]])
     expect(keys.trace == ["begin:1234", "set:AXFocused", "set:AXSelectedTextRange", "key:cmd+a:1234:pid", "finish"], "PID cmd+a primes AX selection before the chord")
@@ -1081,11 +1086,11 @@ private func runEventAssertions() throws {
     func mouse(_ type: CGEventType, _ point: CGPoint, _ data: Int64 = 0, delivery: String = "pid") -> Event {
         Event(type: type, pid: 1234, delivery: delivery, point: point, data: data)
     }
-    try world.postMouseClick(start, 1234, .right, 2, "pid", { _, _ in })
+    try world.postMouseClick(start, 1234, .right, 2, "pid", unchecked())
     expect(events == [mouse(.mouseMoved, start), mouse(.rightMouseDown, start, 1), mouse(.rightMouseUp, start, 1), mouse(.rightMouseDown, start, 2), mouse(.rightMouseUp, start, 2)] && delays == [12_000, 70_000, 12_000], "PID double click emits ordered pairs with click-state increments and delays")
     expect(stampedAtPost(events), "every PID double-click event carries the stamp issued for its own post: \(events.map { ($0.stamp, $0.issued) })")
     events = []; delays = []
-    try world.postMouseDrag([start, end], 1234, "pid", { _, _ in })
+    try world.postMouseDrag([start, end], 1234, "pid", unchecked())
     expect(events == [mouse(.mouseMoved, start), mouse(.leftMouseDown, start, 1), mouse(.leftMouseDragged, midpoint, 1), mouse(.leftMouseDragged, end, 1), mouse(.leftMouseUp, end, 1)] && delays == [30_000, 8_000, 8_000], "drag interpolates and releases at destination")
     expect(stampedAtPost(events), "every drag event, including the preallocated release, carries the stamp issued for its own post: \(events.map { ($0.stamp, $0.issued) })")
     events = []; delays = []
@@ -1095,7 +1100,7 @@ private func runEventAssertions() throws {
     mouseAllocations = []
     for x: Double in [1e100, 1e39, 1.7e308, -1_000_000.0001, .nan, .infinity, -.infinity] {
         try actionFailure("invalid_args", message: invalidDrag) {
-            try world.postMouseDrag([.zero, CGPoint(x: x, y: 0)], 1234, "hid", { _, _ in })
+            try world.postMouseDrag([.zero, CGPoint(x: x, y: 0)], 1234, "hid", unchecked())
             return [:]
         }
         expect(inputLock.acquisitions == 0, "invalid native drag must not acquire HID lock")
@@ -1131,13 +1136,13 @@ private func runEventAssertions() throws {
 
     let signedZero = CGPoint(x: -0.0, y: 0)
     let subnormal = CGPoint(x: Double.leastNonzeroMagnitude, y: -Double.leastNonzeroMagnitude)
-    try world.postMouseDrag([signedZero, subnormal], 1234, "pid", { _, _ in })
+    try world.postMouseDrag([signedZero, subnormal], 1234, "pid", unchecked())
     expect(events.first?.point == signedZero && events.last?.point == subnormal && events.last?.type == .leftMouseUp, "signed zero and subnormal vertices are in range")
     events = []; delays = []; mouseAllocations = []
 
     let secondary = CGPoint(x: -240, y: -120)
     let boundary = CGPoint(x: -1_000_000, y: 1_000_000)
-    try world.postMouseDrag([secondary, boundary], 1234, "hid", { _, _ in })
+    try world.postMouseDrag([secondary, boundary], 1234, "hid", unchecked())
     expect(inputLock.acquisitions > 0 && mouseAllocations.first == .leftMouseUp, "valid drag acquires HID lock and reserves release first")
     expect(events.first?.point == secondary && events.last?.point == boundary, "signed secondary-display coordinates and inclusive boundary are accepted")
     expect(events.allSatisfy { abs($0.point.x) <= 1_000_000 && abs($0.point.y) <= 1_000_000 }, "all derived drag steps stay in range")
@@ -1153,7 +1158,7 @@ private func runEventAssertions() throws {
     events = []; delays = []
     rejectDragAt = end
     try actionFailure("input_failed", message: "Failed to create mouse drag event") {
-        try world.postMouseDrag([start, end], 1234, "pid", { _, _ in })
+        try world.postMouseDrag([start, end], 1234, "pid", unchecked())
         return [:]
     }
     expect(events == [mouse(.mouseMoved, start), mouse(.leftMouseDown, start, 1), mouse(.leftMouseDragged, midpoint, 1), mouse(.leftMouseUp, midpoint, 1)], "drag creation failure releases at last posted position")
@@ -1161,7 +1166,7 @@ private func runEventAssertions() throws {
     rejectDragAt = nil
     cancelAfterFirstDrag = true
     do {
-        try world.postMouseDrag([start, end], 1234, "pid", { _, _ in })
+        try world.postMouseDrag([start, end], 1234, "pid", unchecked())
         expect(false, "cancelled drag must throw")
     } catch is CancellationError {
         expect(events == [mouse(.mouseMoved, start), mouse(.leftMouseDown, start, 1), mouse(.leftMouseDragged, midpoint, 1), mouse(.leftMouseUp, midpoint, 1)], "cancelled drag releases once at the last posted position")
@@ -1170,26 +1175,26 @@ private func runEventAssertions() throws {
     events = []; delays = []
     rejectNextMouseType = .leftMouseUp
     try actionFailure("input_failed", message: "Failed to create mouse up event") {
-        try world.postMouseDrag([start, end], 1234, "pid", { _, _ in })
+        try world.postMouseDrag([start, end], 1234, "pid", unchecked())
         return [:]
     }
     expect(rejectNextMouseType == nil && events.isEmpty && delays.isEmpty, "failed mouse-up reservation posts no mouse-down or other input")
     events = []; delays = []
     rejectNextMouseType = .mouseMoved
     try actionFailure("input_failed", message: "Failed to create mouse move event") {
-        try world.postMouseDrag([start, end], 1234, "pid", { _, _ in })
+        try world.postMouseDrag([start, end], 1234, "pid", unchecked())
         return [:]
     }
     expect(rejectNextMouseType == nil && events.isEmpty && delays.isEmpty, "failed initial move posts no release or other input: \(events)")
     events = []; delays = []
     rejectNextMouseType = .leftMouseDown
     try actionFailure("input_failed", message: "Failed to create mouse down event") {
-        try world.postMouseDrag([start, end], 1234, "pid", { _, _ in })
+        try world.postMouseDrag([start, end], 1234, "pid", unchecked())
         return [:]
     }
     expect(rejectNextMouseType == nil && events == [mouse(.mouseMoved, start)] && delays.isEmpty, "failed mouse-down posts only the initial move, no unmatched release: \(events)")
     events = []; delays = []
-    try world.postScrollWheel(start, 15, -25, 1234, "hid", { _, _ in })
+    try world.postScrollWheel(start, 15, -25, 1234, "hid", unchecked())
     expect(events == [mouse(.mouseMoved, start, delivery: "hid"), Event(type: .scrollWheel, pid: 1234, delivery: "hid", point: start, data: 25, horizontal: -15)] && delays.isEmpty, "HID wheel emits signed vertical and horizontal deltas at the point")
     expect(stampedAtPost(events), "HID move and wheel events carry the stamp issued for their own post: \(events.map { ($0.stamp, $0.issued) })")
     events = []; delays = []
@@ -1206,7 +1211,7 @@ private func runEventAssertions() throws {
     events = []; delays = []
     rejectNextMouseType = .rightMouseUp
     try actionFailure("input_failed", message: "Failed to create mouse click event") {
-        try world.postMouseClick(start, 1234, .right, 2, "pid", { _, _ in })
+        try world.postMouseClick(start, 1234, .right, 2, "pid", unchecked())
         return [:]
     }
     expect(rejectNextMouseType == nil, "click fixture rejects the first right-button-up allocation")
@@ -1215,7 +1220,7 @@ private func runEventAssertions() throws {
     events = []; delays = []
     rejectWheel = true
     try actionFailure("input_failed", message: "Failed to create scroll event") {
-        try world.postScrollWheel(start, 15, -25, 1234, "hid", { _, _ in })
+        try world.postScrollWheel(start, 15, -25, 1234, "hid", unchecked())
         return [:]
     }
     expect(events == [mouse(.mouseMoved, start, delivery: "hid")] && delays.isEmpty, "failed wheel posts only the preceding mouse move")
@@ -1599,13 +1604,42 @@ private func runForegroundLossAssertions() throws {
 
         let preserved = params.merging(["preserveFocus": true]) { $1 }
         reset(front: 55)
-        fixture.keyFocus = 1234
         _ = try fixture.act(action, coords: true, params: preserved)
-        expect(log == pair + pair + pair, "\(action): preserveFocus keeps typing into a non-activating panel of the target: \(log)")
+        expect(log == ["activate"] + pair + pair + pair, "\(action): preserveFocus activates a background target once: \(log)")
+
         reset(front: 55)
+        fixture.keyFocus = 1234
+        onActivate = {}
+        _ = try fixture.act(action, coords: true, params: preserved)
+        expect(log == ["activate"] + pair + pair + pair, "\(action): preserveFocus keeps typing into a non-activating panel of the target: \(log)")
+
+        reset(front: 55)
+        onActivate = {}
         try actionFailure("focus_not_acquired", postedUnits: 0) { try fixture.act(action, coords: true, params: preserved) }
-        expect(log.isEmpty, "\(action): preserveFocus never takes a lost focus back: \(log)")
+        expect(log == ["activate"], "\(action): preserveFocus posts nothing when key focus stays elsewhere: \(log)")
+
+        reset()
+        after(1, .keyDown) { take(55) }
+        try actionFailure("focus_not_acquired", postedUnits: 1) { try fixture.act(action, coords: true, params: preserved) }
+        expect(log == pair, "\(action): preserveFocus never takes a lost focus back: \(log)")
     }
+
+    // A slow activation is awaited, not asked for again, before the first pointer event.
+    reset(front: 55)
+    onActivate = {}
+    fixture.onRequireFocus = { [unowned fixture] in fixture.front = 1234 }
+    _ = try fixture.act("click", coords: true)
+    expect(log == ["activate", "move", "mouseDown", "mouseUp"] && fixture.trace.prefix { $0 != "pointer" }.contains("require:1234"),
+           "a click waits for its target to take the front before it is admitted: \(log) \(fixture.trace)")
+
+    // A batch step that stopped after posting is unknown, never didnt.
+    reset()
+    after(1, .keyDown) { take(vaultPid) }
+    let batch = try fixture.bridge.actBatch(["actions": [fixture.request("keypress", coords: true, params: ["keys": ["a", "b"]])]],
+                                            world: fixture.world, supportsAgentCursor: false)
+    let step = (batch["steps"] as? [[String: Any]])?.first
+    expect(batch["outcome"] as? String == "unknown" && step?["outcome"] as? String == "unknown" && batch["stoppedAt"] as? Int == 0,
+           "a partly posted batch step is unknown: \(batch)")
 
     let pointers: [(String, [String: Any])] = [("click", ["clickCount": 2]), ("moveMouse", [:]), ("scroll", ["scrollY": 5]),
         ("drag", ["path": [["x": 10, "y": 20], ["x": 30, "y": 40]]])]
@@ -1626,16 +1660,23 @@ private func runForegroundLossAssertions() throws {
     for (intruder, code) in [(vaultPid, "app_blocked"), (55, "focus_not_acquired")] {
         reset()
         after(1, .leftMouseDown) { intruder == vaultPid ? (fixture.blocked = true) : take(intruder) }
-        try actionFailure(code, deliveredUnits: 2) { try fixture.act("click", coords: true, params: click) }
+        try actionFailure(code, deliveredUnits: 3) { try fixture.act("click", coords: true, params: click) }
         expect(log == ["activate", "move", "mouseDown", "mouseUp"], "the second click is refused with no reactivation: \(log)")
 
         reset()
         let path: [String: Any] = ["path": [["x": 10, "y": 20], ["x": 30, "y": 40]]]
         after(1, .leftMouseDragged) { intruder == vaultPid ? (fixture.blocked = true) : take(intruder) }
-        try actionFailure(code, deliveredUnits: 3) { try fixture.act("drag", coords: true, params: path) }
+        try actionFailure(code, deliveredUnits: 4) { try fixture.act("drag", coords: true, params: path) }
         expect(log == ["activate", "move", "mouseDown", "drag", "mouseUp"], "a stopped drag only sends its owed release: \(log)")
         expect(fixture.axHitTests == [true, true, true, false, false], "drag steps are checked against the window list only: \(fixture.axHitTests)")
     }
+
+    // An allocation failure after a posted prefix reports it too.
+    reset()
+    var failingWheel = sink
+    failingWheel.wheelEvent = { _, _ in nil }
+    let rejecting = ActFixture(inputSink: failingWheel)
+    try actionFailure("input_failed", deliveredUnits: 1) { try rejecting.act("scroll", coords: true, params: ["scrollY": 5]) }
 
     reset()
     after(1, .mouseMoved) { fixture.blocked = true }

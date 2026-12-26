@@ -1642,29 +1642,24 @@ final class KeyboardPostCounter {
 /// Admission before each pointer event that is not an owed release: the point, and whether it gets the AX hit test.
 typealias PointerAdmission = (CGPoint, Bool) throws -> Void
 
-/// Admits each pointer event of one `act` action: the point must not land on a blocked app, and a target that was
-/// frontmost must stay frontmost. A refusal after a posted prefix reports it as `evidence.deliveredUnits`.
+/// Admits each pointer event of one action and counts those posted, owed releases included, so every failure after
+/// a posted prefix reports it as `evidence.deliveredUnits`, like `KeyboardPostCounter` does for keys.
 final class PointerPostCounter {
 	private(set) var deliveredUnits = 0
-	private var targetWasFrontmost = false
-	private let targetPid: Int32
-	private let frontmostPid: () -> Int32?
-	private let refuseBlocked: PointerAdmission
+	let admit: PointerAdmission
 
-	init(targetPid: Int32, frontmostPid: @escaping () -> Int32?, refuseBlocked: @escaping PointerAdmission) {
-		self.targetPid = targetPid
-		self.frontmostPid = frontmostPid
-		self.refuseBlocked = refuseBlocked
+	init(_ admit: @escaping PointerAdmission) {
+		self.admit = admit
 	}
 
-	func admit(_ point: CGPoint, axHitTest: Bool) throws {
+	func posted() {
+		deliveredUnits += 1
+	}
+
+	/// Runs pointer delivery. The count is read after `body` unwound, so it includes a drag's deferred release.
+	func deliver(_ body: () throws -> Void) throws {
 		do {
-			try refuseBlocked(point, axHitTest)
-			if frontmostPid() == targetPid {
-				targetWasFrontmost = true
-			} else if targetWasFrontmost {
-				throw BridgeFailure(message: "The target app lost focus, so pointer input stopped", code: "focus_not_acquired")
-			}
+			try body()
 		} catch var failure as BridgeFailure {
 			if deliveredUnits > 0 {
 				var evidence = failure.evidence ?? [:]
@@ -1673,8 +1668,6 @@ final class PointerPostCounter {
 			}
 			throw failure
 		}
-		// The event is already allocated, so posting it cannot fail.
-		deliveredUnits += 1
 	}
 }
 
@@ -1776,10 +1769,10 @@ struct ActWorld {
 	let scrollSignature: (AXUIElement) -> String
 	let scrollAction: (AXUIElement, ActScrollRequest) -> [String: Any]
 	let scrollBar: (AXUIElement, ActScrollRequest) -> ScrollBarWrite?
-	let postMouseClick: (CGPoint, Int32, CGMouseButton, Int, String, PointerAdmission) throws -> Void
-	let postMouseMove: (CGPoint, Int32, String, PointerAdmission) throws -> Void
-	let postScrollWheel: (CGPoint, Int, Int, Int32, String, PointerAdmission) throws -> Void
-	let postMouseDrag: ([CGPoint], Int32, String, PointerAdmission) throws -> Void
+	let postMouseClick: (CGPoint, Int32, CGMouseButton, Int, String, PointerPostCounter) throws -> Void
+	let postMouseMove: (CGPoint, Int32, String, PointerPostCounter) throws -> Void
+	let postScrollWheel: (CGPoint, Int, Int, Int32, String, PointerPostCounter) throws -> Void
+	let postMouseDrag: ([CGPoint], Int32, String, PointerPostCounter) throws -> Void
 	let postKeyPress: ([String], Int32, String, BeforeKeyDown) throws -> Void
 	let postKeyCode: (CGKeyCode, CGEventFlags, Int32, String, BeforeKeyDown) throws -> Void
 	let postUnicodeText: (String, Int32, String, BeforeKeyDown) throws -> Void
@@ -1803,10 +1796,10 @@ struct AXScrollWorld {
 /// Event creation and delivery boundaries; the sequencer still owns ordering and delays.
 struct NativeInputSink {
 	let mouseEvent: (CGEventType, CGPoint, CGMouseButton) -> CGEvent?
-	let wheelEvent: (Int32, Int32) -> CGEvent?
+	var wheelEvent: (Int32, Int32) -> CGEvent?
 	let keyEvent: (CGKeyCode, Bool) -> CGEvent?
 	let postToPid: (CGEvent, Int32) -> Void
-	/// The only activation: `act` asks for it once, before an action's first admission, never between its events.
+	/// The only activation: `act` asks for it before an action's first admission, never between its events.
 	let activate: (Int32) -> Bool?
 	let postHID: (CGEvent, Int32) -> Void
 	let sleep: (useconds_t) -> Void
@@ -3835,8 +3828,8 @@ final class Bridge {
 			scrollSignature: scrollPositionSignature,
 			scrollAction: { self.performScrollActionOrAncestor(startingAt: $0, request: $1, world: scroll) },
 			scrollBar: { self.setScrollBarValueOrAncestor(startingAt: $0, request: $1, world: scroll) },
-			postMouseClick: postMouseClick(at:pid:button:clickCount:delivery:admit:), postMouseMove: postMouseMove(to:pid:delivery:admit:),
-			postScrollWheel: postScrollWheel(at:deltaX:deltaY:pid:delivery:admit:), postMouseDrag: postMouseDrag(points:pid:delivery:admit:),
+			postMouseClick: postMouseClick(at:pid:button:clickCount:delivery:pointer:), postMouseMove: postMouseMove(to:pid:delivery:pointer:),
+			postScrollWheel: postScrollWheel(at:deltaX:deltaY:pid:delivery:pointer:), postMouseDrag: postMouseDrag(points:pid:delivery:pointer:),
 			postKeyPress: postKeyPress(keys:pid:delivery:beforeKeyDown:),
 			postKeyCode: { try self.postKeyCode($0, flags: $1, pid: $2, delivery: $3, beforeKeyDown: $4) },
 			postUnicodeText: postUnicodeText(_:pid:delivery:beforeKeyDown:),
@@ -3949,6 +3942,12 @@ final class Bridge {
 			world.animateCursor(point, record.windowId)
 		}
 
+		/// Waits for a requested activation to take the front, without asking again. A target that never does, e.g.
+		/// a non-activating panel, is left to the admission that follows.
+		func awaitActivation() {
+			if world.frontmostPid() != pid { try? world.requireTargetFocus(pid) }
+		}
+
 		func focusTargetForPhysicalInput() {
 			guard delivery == "hid" else { return }
 			if let activated = world.activateIfInactive(pid) { performed["activated"] = activated }
@@ -3979,12 +3978,16 @@ final class Bridge {
 			try world.refuseBlockedPoints(points, blockedBundleIdList(request), axHitTest)
 		}
 
-		let pointer = PointerPostCounter(targetPid: pid, frontmostPid: world.frontmostPid) {
-			try refuseBlockedBeforePost([$0], axHitTest: $1)
-		}
-		func admitPointer(_ point: CGPoint, axHitTest: Bool) throws {
+		// A target that was frontmost at one pointer event must still be at the next.
+		var targetWasFrontmost = false
+		let pointer = PointerPostCounter { point, axHitTest in
 			guard delivery == "hid" else { return }
-			try pointer.admit(point, axHitTest: axHitTest)
+			try refuseBlockedBeforePost([point], axHitTest: axHitTest)
+			if world.frontmostPid() == pid {
+				targetWasFrontmost = true
+			} else if targetWasFrontmost {
+				throw BridgeFailure(message: "The target app lost focus, so pointer input stopped", code: "focus_not_acquired")
+			}
 		}
 
 		let preserveFocus = params["preserveFocus"] as? Bool ?? false
@@ -4001,6 +4004,12 @@ final class Bridge {
 			if !preserveFocus {
 				focusTargetForPhysicalInput()
 				try world.requireTargetFocus(pid)
+			} else if world.frontmostPid() != pid, let activated = world.activateIfInactive(pid) {
+				// An earlier step may have set focus without activating the app, e.g. a background AXPress: activate it
+				// once, with no window raise or focus write.
+				performed["activated"] = activated
+				world.sleep(20_000)
+				awaitActivation()
 			}
 			try recheckBlockedKeyboard()
 		}
@@ -4020,24 +4029,27 @@ final class Bridge {
 			}
 			acquirePhysicalInputIfNeeded()
 			focusTargetForPhysicalInput()
-			if delivery == "hid" { try preflight(point) }
+			if delivery == "hid" {
+				awaitActivation()
+				try preflight(point)
+			}
 			switch action {
 			case "press", "click":
 				animateCursor(at: point)
 				try refuseBlockedBeforePost([point])
-				try world.postMouseClick(point, pid, mouseButton(params["button"] as? String ?? "left"), max(1, min(3, (params["clickCount"] as? NSNumber)?.intValue ?? 1)), delivery, admitPointer)
+				try pointer.deliver { try world.postMouseClick(point, pid, mouseButton(params["button"] as? String ?? "left"), max(1, min(3, (params["clickCount"] as? NSNumber)?.intValue ?? 1)), delivery, pointer) }
 			case "moveMouse":
 				animateCursor(at: point)
 				try refuseBlockedBeforePost([point])
-				try world.postMouseMove(point, pid, delivery, admitPointer)
+				try pointer.deliver { try world.postMouseMove(point, pid, delivery, pointer) }
 			case "scroll":
 				animateCursor(at: point)
 				try refuseBlockedBeforePost([point])
-				try world.postScrollWheel(point, wheelDeltaOverride?.x ?? (params["scrollX"] as? NSNumber)?.intValue ?? 0, wheelDeltaOverride?.y ?? (params["scrollY"] as? NSNumber)?.intValue ?? 0, pid, delivery, admitPointer)
+				try pointer.deliver { try world.postScrollWheel(point, wheelDeltaOverride?.x ?? (params["scrollX"] as? NSNumber)?.intValue ?? 0, wheelDeltaOverride?.y ?? (params["scrollY"] as? NSNumber)?.intValue ?? 0, pid, delivery, pointer) }
 			case "drag":
 				animateCursor(at: point)
 				try refuseBlockedBeforePost(dragPoints)
-				try world.postMouseDrag(dragPoints, pid, delivery, admitPointer)
+				try pointer.deliver { try world.postMouseDrag(dragPoints, pid, delivery, pointer) }
 			default:
 				throw BridgeFailure(message: "Action \(action) cannot use coordinate grounding", code: "invalid_args")
 			}
@@ -4451,7 +4463,8 @@ final class Bridge {
 				steps.append(step)
 				if (step["outcome"] as? String) == "didnt" || stepDeliveryUnknown(step) { stoppedAt = index; break }
 			} catch let failure as BridgeFailure {
-				var step: [String: Any] = ["outcome": "didnt", "error": ["code": failure.code, "message": failure.message]]
+				let posted = ["postedUnits", "deliveredUnits"].contains { ((failure.evidence?[$0] as? Int) ?? 0) > 0 }
+				var step: [String: Any] = ["outcome": posted ? "unknown" : "didnt", "error": ["code": failure.code, "message": failure.message]]
 				if let evidence = failure.evidence { step["evidence"] = evidence }
 				steps.append(step)
 				stoppedAt = index
@@ -5248,16 +5261,18 @@ final class Bridge {
 			break
 		}
 		let button = mouseButton(optionalStringArg(request, "button") ?? "left")
+		// Pointer points were refused above, once for the whole action.
+		let pointer = PointerPostCounter { _, _ in }
 		switch action {
 		case "moveMouse":
-			try postMouseMove(to: try point(), pid: 0)
+			try postMouseMove(to: try point(), pid: 0, pointer: pointer)
 		case "click":
 			let count = max(1, min(3, optionalIntArg(request, "clickCount") ?? 1))
-			try postMouseClick(at: try point(), pid: 0, button: button, clickCount: count)
+			try postMouseClick(at: try point(), pid: 0, button: button, clickCount: count, pointer: pointer)
 		case "scroll":
-			try postScrollWheel(at: try point(), deltaX: optionalIntArg(request, "scrollX") ?? 0, deltaY: optionalIntArg(request, "scrollY") ?? 0, pid: 0)
+			try postScrollWheel(at: try point(), deltaX: optionalIntArg(request, "scrollX") ?? 0, deltaY: optionalIntArg(request, "scrollY") ?? 0, pid: 0, pointer: pointer)
 		case "drag":
-			try postMouseDrag(points: vertices, pid: 0)
+			try postMouseDrag(points: vertices, pid: 0, pointer: pointer)
 		case "type":
 			let text = try stringArg(request, "text")
 			try keyboard.deliver { try postUnicodeText(text, pid: 0, beforeKeyDown: refuseBlockedKeyboard) }
@@ -5865,9 +5880,10 @@ final class Bridge {
 
 	/// One admitted pointer event: admission, then the post, with no activation. An owed release skips admission and
 	/// goes straight to `stampAndPost`.
-	private func postPointerEvent(_ event: CGEvent, pid: Int32, delivery: String, admit: PointerAdmission, axHitTest: Bool = true) throws {
-		try admit(event.location, axHitTest)
+	private func postPointerEvent(_ event: CGEvent, pid: Int32, delivery: String, pointer: PointerPostCounter, axHitTest: Bool = true) throws {
+		try pointer.admit(event.location, axHitTest)
 		stampAndPost(event, pid: pid, delivery: delivery)
+		pointer.posted()
 	}
 
 	/// Stamps at post time from a monotonic clock: a drag's release is allocated before its mouse-down, so its
@@ -5885,13 +5901,13 @@ final class Bridge {
 		}
 	}
 
-	private func postMouseMove(to point: CGPoint, pid: Int32, delivery: String = "hid", admit: PointerAdmission = { _, _ in }) throws {
+	private func postMouseMove(to point: CGPoint, pid: Int32, delivery: String = "hid", pointer: PointerPostCounter) throws {
 		if delivery == "hid" { physicalInputLock.lock() }
 		defer { if delivery == "hid" { physicalInputLock.unlock() } }
 		guard let move = inputSink.mouseEvent(.mouseMoved, point, .left) else {
 			throw BridgeFailure(message: "Failed to create mouse move event", code: "input_failed")
 		}
-		try postPointerEvent(move, pid: pid, delivery: delivery, admit: admit)
+		try postPointerEvent(move, pid: pid, delivery: delivery, pointer: pointer)
 	}
 
 	private func mouseButton(_ name: String) -> CGMouseButton {
@@ -5938,10 +5954,10 @@ final class Bridge {
 		}
 	}
 
-	private func postMouseClick(at point: CGPoint, pid: Int32, button: CGMouseButton = .left, clickCount: Int = 1, delivery: String = "hid", admit: PointerAdmission = { _, _ in }) throws {
+	private func postMouseClick(at point: CGPoint, pid: Int32, button: CGMouseButton = .left, clickCount: Int = 1, delivery: String = "hid", pointer: PointerPostCounter) throws {
 		if delivery == "hid" { physicalInputLock.lock() }
 		defer { if delivery == "hid" { physicalInputLock.unlock() } }
-		try postMouseMove(to: point, pid: pid, delivery: delivery, admit: admit)
+		try postMouseMove(to: point, pid: pid, delivery: delivery, pointer: pointer)
 		for index in 1...max(1, clickCount) {
 			guard let down = inputSink.mouseEvent(mouseDownType(for: button), point, button),
 				let up = inputSink.mouseEvent(mouseUpType(for: button), point, button)
@@ -5950,16 +5966,17 @@ final class Bridge {
 			}
 			down.setIntegerValueField(.mouseEventClickState, value: Int64(index))
 			up.setIntegerValueField(.mouseEventClickState, value: Int64(index))
-			try postPointerEvent(down, pid: pid, delivery: delivery, admit: admit)
+			try postPointerEvent(down, pid: pid, delivery: delivery, pointer: pointer)
 			inputSink.sleep(12_000)
 			stampAndPost(up, pid: pid, delivery: delivery)
+			pointer.posted()
 			if index < clickCount {
 				inputSink.sleep(70_000)
 			}
 		}
 	}
 
-	private func postMouseDrag(points: [CGPoint], pid: Int32, delivery: String = "hid", admit: PointerAdmission = { _, _ in }) throws {
+	private func postMouseDrag(points: [CGPoint], pid: Int32, delivery: String = "hid", pointer: PointerPostCounter) throws {
 		let maxStep = try admittedDragStep(points)
 		guard let first = points.first, let last = points.last else {
 			throw BridgeFailure(message: "Drag requires at least two points", code: "invalid_args")
@@ -5971,17 +5988,18 @@ final class Bridge {
 		guard let up = inputSink.mouseEvent(.leftMouseUp, first, .left) else {
 			throw BridgeFailure(message: "Failed to create mouse up event", code: "input_failed")
 		}
-		try postMouseMove(to: first, pid: pid, delivery: delivery, admit: admit)
+		try postMouseMove(to: first, pid: pid, delivery: delivery, pointer: pointer)
 		guard let down = inputSink.mouseEvent(.leftMouseDown, first, .left) else {
 			throw BridgeFailure(message: "Failed to create mouse down event", code: "input_failed")
 		}
 		down.setIntegerValueField(.mouseEventClickState, value: 1)
-		try postPointerEvent(down, pid: pid, delivery: delivery, admit: admit)
+		try postPointerEvent(down, pid: pid, delivery: delivery, pointer: pointer)
 		var releasePosition = first
 		defer {
 			up.location = releasePosition
 			up.setIntegerValueField(.mouseEventClickState, value: 1)
 			stampAndPost(up, pid: pid, delivery: delivery)
+			pointer.posted()
 		}
 		inputSink.sleep(30_000)
 
@@ -5993,7 +6011,7 @@ final class Bridge {
 					throw BridgeFailure(message: "Failed to create mouse drag event", code: "input_failed")
 				}
 				drag.setIntegerValueField(.mouseEventClickState, value: 1)
-				try postPointerEvent(drag, pid: pid, delivery: delivery, admit: admit, axHitTest: false)
+				try postPointerEvent(drag, pid: pid, delivery: delivery, pointer: pointer, axHitTest: false)
 				releasePosition = step
 				inputSink.sleep(8_000)
 			}
@@ -6002,16 +6020,16 @@ final class Bridge {
 		releasePosition = last
 	}
 
-	private func postScrollWheel(at point: CGPoint, deltaX: Int, deltaY: Int, pid: Int32, delivery: String = "hid", admit: PointerAdmission = { _, _ in }) throws {
+	private func postScrollWheel(at point: CGPoint, deltaX: Int, deltaY: Int, pid: Int32, delivery: String = "hid", pointer: PointerPostCounter) throws {
 		if delivery == "hid" { physicalInputLock.lock() }
 		defer { if delivery == "hid" { physicalInputLock.unlock() } }
-		try postMouseMove(to: point, pid: pid, delivery: delivery, admit: admit)
+		try postMouseMove(to: point, pid: pid, delivery: delivery, pointer: pointer)
 		let counts = scrollWheelCounts(deltaX: deltaX, deltaY: deltaY)
 		guard let event = inputSink.wheelEvent(counts.wheel1, counts.wheel2) else {
 			throw BridgeFailure(message: "Failed to create scroll event", code: "input_failed")
 		}
 		event.location = point
-		try postPointerEvent(event, pid: pid, delivery: delivery, admit: admit)
+		try postPointerEvent(event, pid: pid, delivery: delivery, pointer: pointer)
 	}
 
 	private func modifierFlag(_ key: String) -> CGEventFlags? {
@@ -6148,7 +6166,7 @@ final class Bridge {
 	private func postKeyPair(_ down: CGEvent, _ up: CGEvent, pid: Int32, delivery: String, hold: Bool = false, beforeKeyDown: BeforeKeyDown) throws {
 		try beforeKeyDown(true)
 		postEvent(down, pid: pid, delivery: delivery)
-		// Release directly, without another activation or refusal.
+		// Release directly, with no admission.
 		if hold { inputSink.sleep(8_000) }
 		postEvent(up, pid: pid, delivery: delivery)
 		if !hold { inputSink.sleep(8_000) }

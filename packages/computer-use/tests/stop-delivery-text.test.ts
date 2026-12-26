@@ -343,6 +343,7 @@ test.for([
 	{ code: "focus_not_acquired", evidence: { postedUnits: 2 }, posted: " 2 key pairs posted." },
 	{ code: "app_blocked", evidence: { postedUnits: 1 }, posted: " 1 key pair posted." },
 	{ code: "focus_not_acquired", evidence: { deliveredUnits: 2 }, posted: " 2 input events posted." },
+	{ code: "input_failed", evidence: { postedUnits: 1 }, posted: " 1 key pair posted." },
 ])(
 	"a $code thrown after input was posted is unknown, never didnt ($posted)",
 	async ({ code, evidence, posted }, { onTestFinished }) => {
