@@ -285,12 +285,15 @@ def matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             ]
         },
     )
-    write(Path("packages/computer-use/native/macos/bridge.swift"), {})
+    write(Path("packages/computer-use/native/macos/src/bridge.swift"), {})
     write(
         artifacts / "reports-computer-use-macos-arm64-12-2-sha/swift/summary.json",
         {
             "files": [
-                {"source": "native/macos/bridge.swift", "lines": {"total": 4, "covered": 3, "uncovered": 1}}
+                {
+                    "source": "native/macos/src/bridge.swift",
+                    "lines": {"total": 4, "covered": 3, "uncovered": 1},
+                }
             ]
         },
     )

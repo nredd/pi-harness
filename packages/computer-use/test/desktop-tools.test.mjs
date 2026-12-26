@@ -5,7 +5,7 @@ import { test } from "vitest";
 
 test("desktop tool validation, locking and off-macOS refusal", async () => {
 	// Static native wiring checks supplement mocked calls below. They do not prove live GUI behavior.
-	const swift = readFileSync(new URL("../native/macos/bridge.swift", import.meta.url), "utf8");
+	const swift = readFileSync(new URL("../native/macos/src/bridge.swift", import.meta.url), "utf8");
 	assert.match(
 		swift,
 		/case "captureDisplay":\s+return try captureDisplay\(request\)/,

@@ -235,11 +235,13 @@ def native(path: Path, target: str) -> str:
                 )
     elif target == "macos-arm64":
         language = "Swift"
-        src = Path("packages/computer-use/native/macos")
-        expected = {p.name for p in src.glob("*.swift") if not p.name.endswith("_tests.swift")}
+        src = Path("packages/computer-use/native/macos/src")
+        expected = {p.name for p in src.glob("*.swift")}
         for row in json.loads((path / "swift/summary.json").read_text())["files"]:
             counts = row["lines"]
-            sources.append((row["source"].removeprefix("native/macos/"), counts["total"], counts["covered"]))
+            sources.append(
+                (row["source"].removeprefix("native/macos/src/"), counts["total"], counts["covered"])
+            )
     else:
         return ""
     actual = {name for name, _, _ in sources}

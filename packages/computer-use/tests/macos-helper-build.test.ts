@@ -752,17 +752,30 @@ test.each([
 	if (typeof reported === "string") assert.ok(!status.includes(reported.split("\n")[0]));
 });
 
+test("a package without production Swift sources names the directory it searched", () => {
+	const root = makeTestTempDir("cu-build-nosources-", onTestFinished);
+	const directory = path.join(root, "native", "macos", "src");
+	const missing = (error: Error) => error.message === `Native helper source not found at ${directory}`;
+	assert.throws(() => macosHelperSourcePaths(root), missing);
+	mkdirSync(directory, { recursive: true });
+	writeFileSync(path.join(directory, "._bridge.swift"), "// AppleDouble\n");
+	assert.throws(() => macosHelperSourcePaths(root), missing);
+});
+
 test("uncompiled Swift file: the stamp hashes the compiled production sources only", async () => {
 	const root = makeTestTempDir("cu-build-stamp-", onTestFinished);
-	const dir = path.join(root, "native", "macos");
+	const dir = path.join(root, "native", "macos", "src");
+	const testsDir = path.join(root, "native", "macos", "tests");
 	mkdirSync(dir, { recursive: true });
+	mkdirSync(testsDir);
 	const versionFile = path.join(root, "package.json");
 	writeFileSync(versionFile, '{"version":"1.2.3"}');
 	const fixture = ["activity_glow", "agent_cursor", "agent_cursor_motion", "bridge", "helper_entry"];
 	for (const file of [...fixture].reverse()) writeFileSync(path.join(dir, `${file}.swift`), "// v1\n");
-	writeFileSync(path.join(dir, "headless_tests.swift"), "// ignored\n");
-	// Uncompiled Swift file: scratch in the build checkout is neither compiled nor packed.
-	writeFileSync(path.join(dir, "scratch.swift"), "// not compiled\n");
+	writeFileSync(path.join(testsDir, "headless_tests.swift"), "// ignored\n");
+	// Uncompiled Swift files: scratch beside `src/` and dot files in it are neither compiled nor packed.
+	writeFileSync(path.join(dir, "..", "scratch.swift"), "// not compiled\n");
+	writeFileSync(path.join(dir, "._bridge.swift"), "// AppleDouble\n");
 	const digest = createHash("sha256")
 		.update(fixture.map((file) => `${file}.swift:6:// v1\n`).join(""))
 		.digest("hex");
@@ -777,7 +790,7 @@ test("uncompiled Swift file: the stamp hashes the compiled production sources on
 			assert.equal(command, "xcrun");
 			assert.deepEqual(
 				args.filter((arg) => arg.startsWith(dir)),
-				macosHelperSourcePaths.map((file: string) => path.join(root, file)),
+				macosHelperSourcePaths(root).map((file: string) => path.join(root, file)),
 				"the stamp hashes exactly the compiler input list",
 			);
 			const stamp = args.find((arg) => arg.endsWith("/HelperBuildStamp.swift"));

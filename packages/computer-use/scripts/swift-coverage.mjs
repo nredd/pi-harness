@@ -5,30 +5,24 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeMacosBuildStamp } from "../src/platform/macos/helper-build.mjs";
+import { macosHelperSourcePaths, writeMacosBuildStamp } from "../src/platform/macos/helper-build.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-export const sources = [
-	"activity_glow.swift",
-	"agent_cursor.swift",
-	"agent_cursor_motion.swift",
-	"bridge.swift",
-	"helper_entry.swift",
-].map((name) => `native/macos/${name}`);
+export const sources = macosHelperSourcePaths(root);
 export const testSources = [
-	"native/macos/headless_tests.swift",
-	"native/macos/act_tests.swift",
-	"native/macos/ax_element_tests.swift",
-	"native/macos/cursor_motion_tests.swift",
-	"native/macos/image_encoding_tests.swift",
-	"native/macos/look_tests.swift",
-	"native/macos/overlay_tests.swift",
-	"native/macos/ref_look_tests.swift",
-	"native/macos/request_admission_tests.swift",
-	"native/macos/request_framing_tests.swift",
-	"native/macos/root_event_tests.swift",
-	"native/macos/root_pairing_tests.swift",
-	"native/macos/support_tests.swift",
+	"native/macos/tests/headless_tests.swift",
+	"native/macos/tests/act_tests.swift",
+	"native/macos/tests/ax_element_tests.swift",
+	"native/macos/tests/cursor_motion_tests.swift",
+	"native/macos/tests/image_encoding_tests.swift",
+	"native/macos/tests/look_tests.swift",
+	"native/macos/tests/overlay_tests.swift",
+	"native/macos/tests/ref_look_tests.swift",
+	"native/macos/tests/request_admission_tests.swift",
+	"native/macos/tests/request_framing_tests.swift",
+	"native/macos/tests/root_event_tests.swift",
+	"native/macos/tests/root_pairing_tests.swift",
+	"native/macos/tests/support_tests.swift",
 ];
 
 function count(value) {
@@ -161,9 +155,10 @@ export function main({
 	const directory = path.join(packageRoot, "coverage/swift");
 	rmSync(directory, { recursive: true, force: true });
 	mkdirSync(directory, { recursive: true });
-	const actual = readdirSync(path.join(packageRoot, "native/macos"))
-		.filter((name) => name.endsWith(".swift") && !name.endsWith("_tests.swift"))
-		.map((name) => `native/macos/${name}`)
+	// Every Swift file is a production source in `src/` or a test in `tests/`; a stray one would go unmeasured.
+	const actual = readdirSync(path.join(packageRoot, "native/macos"), { recursive: true })
+		.filter((name) => name.endsWith(".swift") && !(path.dirname(name) === "tests" && name.endsWith("_tests.swift")))
+		.map((name) => path.join("native/macos", name))
 		.sort();
 	if (JSON.stringify(actual) !== JSON.stringify(sources))
 		throw new Error("Swift production inventory changed; update producer and accounting together");

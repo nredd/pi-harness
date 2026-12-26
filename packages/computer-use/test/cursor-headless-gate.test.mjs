@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "vitest";
 
-const source = readFileSync(new URL("../native/macos/agent_cursor_tests.swift", import.meta.url), "utf8");
+const source = readFileSync(new URL("../native/macos/tests/agent_cursor_tests.swift", import.meta.url), "utf8");
 
 test("cursor entry runs deterministic checks before the explicit live gate", () => {
 	const entry = source.slice(
