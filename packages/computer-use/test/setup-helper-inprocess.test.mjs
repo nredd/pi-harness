@@ -2589,7 +2589,10 @@ describe("setup refused by the lifecycle lock (#1904)", () => {
 		host.deps.lockWaitMs = 100;
 		const rec = await runMain(host, []);
 		assert.deepEqual(rec.exit, [1]);
-		assert.match(rec.error[0], /stayed locked for 100 ms\. Retry when it has finished\. The helper was not replaced\.$/);
+		assert.match(
+			rec.error[0],
+			/stayed locked for 100 ms\. Retry when it has finished\. The helper was not replaced\.$/,
+		);
 		assert.deepEqual(rec.spawn, []);
 		assert.equal(await installedBody(host.dirs.app), "old");
 	});
