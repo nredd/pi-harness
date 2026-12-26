@@ -19,3 +19,32 @@ export function toFiniteNumber(value: unknown, fallback: number): number {
 export function toOptionalString(value: unknown): string | undefined {
 	return typeof value === "string" && value.length > 0 ? value : undefined;
 }
+
+/**
+ * A helper error code as rendered. Helpers are untrusted: anything but a short plain identifier could carry prose
+ * or private data into model-facing text.
+ * @param code The code as the helper sent it.
+ * @returns The code itself, or `unknown`.
+ */
+export function renderedErrorCode(code: string): string {
+	return /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : "unknown";
+}
+
+/** Fixed client-side guidance per refusal code of the Windows helper (two match its wording). Host prose is never used. */
+const REFUSAL_GUIDANCE = new Map<string | undefined, string>([
+	[
+		"app_blocked",
+		"The target is blocked by pi-computer-use policy, or its identity could not be verified; adjust blocked_apps in ~/.pi/agent/extensions/pi-computer-use.json (system authentication agents are always blocked).",
+	],
+	["foreground_required", "Explicit focus and fresh observation required."],
+	["root_stale", "Target window is no longer the admitted instance; rediscover it with find_roots."],
+]);
+
+/**
+ * What to tell the model about a Windows helper refusal, for both a thrown refusal and a stopped transaction.
+ * @param code The refusal code, if the stop has one.
+ * @returns The fixed guidance, or undefined for a code without any.
+ */
+export function refusalGuidance(code: string | undefined): string | undefined {
+	return REFUSAL_GUIDANCE.get(code);
+}
