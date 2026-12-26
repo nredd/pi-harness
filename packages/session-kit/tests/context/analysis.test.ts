@@ -271,6 +271,23 @@ describe("system messages", () => {
 	});
 
 	it.each([
+		["a tool", { toolsRemoved: [{ name: "bash" }] }, { toolsAdded: [tool("bash", 200)] }, 200],
+		["a section", { sections: { preamble: null } }, { sections: { preamble: text(300) } }, 300],
+	])("counts %s that is taken away and sent again", (_what, away, again, size) => {
+		const ask = (fields: object, prompt: number) => [
+			...[system(fields), user(10)],
+			reply(prompt, 10, [said(10)], {}, "claude-folding"),
+		];
+		const messages = [...ask(HEAD, 1_000), ...ask(away, 1_020 - size), ...ask(again, 1_040)];
+		const report = analyze(messages, { facts: () => ({}) });
+		expect(report).toMatchObject({ used: 1_050, exact: true, unexplained: 0 });
+		expect(tokens(report)).toMatchObject({ prompt: 440, tools: 300, user: 30, text: 30 });
+		// Both between the same two replies.
+		const quick = [...ask(HEAD, 1_000), system(away), ...ask(again, 1_020)];
+		expect(analyze(quick, { facts: () => ({}) })).toMatchObject({ used: 1_030, exact: true, unexplained: 0 });
+	});
+
+	it.each([
 		["keeps", true, ["bash-package", "edit-package", "read-package"]],
 		["loses", false, ["edit-package", "read-package"]],
 	])("%s a removed tool with `keepsTools: %s`", (_verb, keepsTools, expected) => {

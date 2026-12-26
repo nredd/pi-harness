@@ -79,6 +79,8 @@ interface Part {
 	name: string;
 	tokens: number;
 	tool?: string;
+	/** Set for a part of the head of the request: the number by which a later change finds it. */
+	head?: number;
 }
 
 const sum = (parts: readonly Part[]): number => parts.reduce((total, { tokens }) => total + tokens, 0);
@@ -166,9 +168,7 @@ function settleReply(message: Of<"assistant">, output: number, ratio: number): P
 
 /** What a later system message does to a part that the head of the request already has. */
 interface Change {
-	category: Category;
-	name: string;
-	tool?: string;
+	head: number;
 	/** Tokens the request grows by. */
 	by: number;
 	gone?: true;
@@ -180,41 +180,38 @@ interface Change {
  * removed tool, changes the part that is there.
  */
 function systemReader({ owner }: ContextInput, { keepsSystem, keepsTools }: ModelFacts, ratio: number) {
-	/** The estimated size of each section and definition in the head, by name. */
-	const [sections, tools] = [new Map<string, number>(), new Map<string, number>()];
+	type Held = Map<string, { head: number; tokens: number }>;
+	/** What the head has now, by name, at its estimated size. */
+	const [sections, tools]: [Held, Held] = [new Map(), new Map()];
+	let heads = 0;
 	return ({ content, sections: patch = {}, toolsAdded = [], toolsRemoved = [] }: Of<"system">) => {
 		const parts = contentParts(content, ratio, "prompt", "system prompt").filter(({ tokens }) => tokens > 0);
 		const changes: Change[] = [];
+		const put = (held: Held, key: string, part: Part) => {
+			const old = held.get(key);
+			const head = old?.head ?? ++heads;
+			if (old) changes.push({ head, by: part.tokens - old.tokens });
+			else parts.push({ ...part, head });
+			held.set(key, { head, tokens: part.tokens });
+		};
+		const drop = (held: Held, key: string) => {
+			const old = held.get(key);
+			if (old) changes.push({ head: old.head, by: -old.tokens, gone: true });
+			held.delete(key);
+		};
 		for (const [name, value] of Object.entries(patch)) {
-			const [tokens, held] = [(value?.length ?? 0) / ratio, sections.get(name)];
-			const category = SECTIONS[name] ?? "prompt";
-			if (held !== undefined && keepsSystem) {
+			const tokens = (value?.length ?? 0) / ratio;
+			if (keepsSystem && sections.has(name)) {
 				if (value) parts.push({ category: "resent", name, tokens });
-				continue;
-			}
-			if (!value) {
-				if (held !== undefined) changes.push({ category, name, by: -held, gone: true });
-				sections.delete(name);
-				continue;
-			}
-			if (held === undefined) parts.push({ category, name, tokens });
-			else changes.push({ category, name, by: tokens - held });
-			sections.set(name, tokens);
+			} else if (value) put(sections, name, { category: SECTIONS[name] ?? "prompt", name, tokens });
+			else drop(sections, name);
 		}
 		// A removal that comes with a new definition of the same name is one change of that tool.
-		for (const { name } of toolsRemoved) {
-			const held = tools.get(name);
-			if (keepsTools || held === undefined || toolsAdded.some((tool) => tool.name === name)) continue;
-			changes.push({ category: "tools", name: owner(name), tool: name, by: -held, gone: true });
-			tools.delete(name);
-		}
+		for (const { name } of toolsRemoved)
+			if (!keepsTools && !toolsAdded.some((tool) => tool.name === name)) drop(tools, name);
 		for (const { name, description, parameters } of toolsAdded) {
 			const tokens = JSON.stringify({ name, description, parameters }).length / ratio;
-			const held = tools.get(name);
-			const part = { category: "tools", name: owner(name), tool: name } as const;
-			if (held === undefined) parts.push({ ...part, tokens });
-			else changes.push({ ...part, by: tokens - held });
-			tools.set(name, tokens);
+			put(tools, name, { category: "tools", name: owner(name), tool: name, tokens });
 		}
 		return { parts, changes };
 	};
@@ -223,9 +220,9 @@ function systemReader({ owner }: ContextInput, { keepsSystem, keepsTools }: Mode
 /** `parts` with `changes` made to them, in order. */
 function changed(parts: readonly Part[], changes: readonly Change[]): Part[] {
 	return changes.reduce(
-		(current, { category, name, tool, by, gone }) =>
+		(current, { head, by, gone }) =>
 			current.flatMap((part) => {
-				if (part.category !== category || part.name !== name || part.tool !== tool) return [part];
+				if (part.head !== head) return [part];
 				return gone ? [] : [{ ...part, tokens: Math.max(0, Math.round(part.tokens + by)) }];
 			}),
 		[...parts],
