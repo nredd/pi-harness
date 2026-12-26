@@ -39,6 +39,10 @@ private final class ActFixture {
     /// Scripted sheet counts, consumed per read: `nil` is a failed read. Falls back to 0 once empty.
     var sheetCounts: [Int?] = []
     var value = "before"
+    /// Protection verdict of the live classification; `nil` is a failed one.
+    var classification: Bool? = false
+    /// Scripted verdicts, consumed first. Falls back to `classification` once empty.
+    var classifications: [Bool?] = []
     /// Scripted `AXValue` reads, consumed first: `nil` is a failed read. Falls back to `value` once empty.
     var valueReads: [String?] = []
     var hits: [AXUIElement] = []
@@ -83,6 +87,9 @@ private final class ActFixture {
                     return self.valueReads.isEmpty ? self.value : self.valueReads.removeFirst()
                 default: return nil
                 }
+            },
+            classifyElement: { _ in
+                self.classifications.isEmpty ? self.classification : self.classifications.removeFirst()
             },
             frame: { _ in self.frameReadable ? CGRect(x: 100, y: 200, width: 20, height: 40) : nil },
             hasAncestorRole: { _, _ in self.web },
@@ -310,6 +317,7 @@ private func runActEdgeAssertions() throws {
     try runActSecondaryEdgeAssertions()
     try runActSelectionEdgeAssertions()
     try runActOutcomeEdgeAssertions()
+    try runReadbackGateAssertions()
 }
 
 /// Requests `act` refuses before resolving or posting anything.
@@ -534,6 +542,58 @@ private func runIndeterminatePressAssertions() throws {
     expect(axPressNotDelivered(axError: AXError.invalidUIElement.rawValue) && axPressNotDelivered(axError: AXError.actionUnsupported.rawValue), "a dead element or unsupported action was not pressed")
 }
 
+/// Every text-entry readback runs only after a successful classification (#1902).
+private func runReadbackGateAssertions() throws {
+    let verdicts: [(Bool?, String)] = [(nil, "an unclassified"), (true, "a secure")]
+    for (verdict, label) in verdicts {
+        for (action, web, policy) in [
+            ("setText", false, "ax_only"), ("setText", true, "background"), ("typeText", false, "background"), ("paste", false, "background"),
+        ] {
+            let fixture = ActFixture()
+            fixture.web = web
+            fixture.classification = verdict
+            var reads = 0
+            fixture.onValueRead = { reads += 1 }
+            let result = try fixture.act(action, policy: policy, params: ["text": "typed"])
+            let evidence = result["evidence"] as? [String: Any]
+            expect(reads == 0, "\(action) on \(label) element never reads AXValue (web \(web)): \(reads)")
+            expect(evidence?["value"] == nil && !"\(result)".contains("before"), "\(action) on \(label) element emits no value: \(result)")
+            expect(result["outcome"] as? String == "unknown", "\(action) on \(label) element stays unconfirmed: \(result)")
+            if action == "setText" && web {
+                expect(fixture.trace.contains("key:cmd+a:1234:pid"), "an unread web value is selected with cmd+a: \(fixture.trace)")
+            }
+        }
+    }
+
+    // A transient failure after a classified pre-read: every later readback is skipped.
+    for (action, web, policy, preReads) in [
+        ("setText", false, "ax_only", 0), ("setText", true, "background", 0), ("typeText", false, "background", 1), ("paste", false, "background", 1),
+    ] {
+        let fixture = ActFixture()
+        fixture.web = web
+        fixture.classification = nil
+        if preReads > 0 { fixture.classifications = [false] }
+        var reads = 0
+        fixture.onValueRead = { reads += 1 }
+        let result = try fixture.act(action, policy: policy, params: ["text": "typed"])
+        let evidence = result["evidence"] as? [String: Any]
+        expect(reads == preReads && evidence?["value"] == nil, "\(action) reads nothing once classification fails (web \(web)): \(reads) \(result)")
+        expect(evidence?["valueChanged"] as? Bool != true && result["outcome"] as? String == "unknown", "\(action) confirms nothing from an unread value: \(result)")
+        if action == "paste" {
+            let performed = result["performed"] as? [String: Any]
+            expect(performed?["pasteDeadlineExpired"] as? Bool == true, "an unread value never restores the clipboard early: \(result)")
+        }
+    }
+
+    // A value classified only after posting is emitted, but never counts as movement from an unread one.
+    let late = ActFixture()
+    late.classifications = [nil]
+    let pasted = try late.act("paste", policy: "background", params: ["text": "typed"])
+    let evidence = pasted["evidence"] as? [String: Any]
+    expect(evidence?["value"] as? String == "before" && evidence?["valueChanged"] as? Bool == false && pasted["outcome"] as? String == "unknown", "no pre-read proves no change: \(pasted)")
+    expect((pasted["performed"] as? [String: Any])?["pasteDeadlineExpired"] as? Bool == true, "no pre-read keeps the clipboard until the deadline: \(pasted)")
+}
+
 private func runKeyboardActionAssertions() throws {
     // A stale or failed readback after posted text is unknown, never didnt: didnt invites a resend (#1241).
     let stale = ActFixture()
@@ -574,7 +634,7 @@ private func runKeyboardActionAssertions() throws {
     for policy in ["ax_only", "background", "foreground"] {
         for (stale, label) in [("before", "stale readback"), (nil, "failed readback")] as [(String?, String)] {
             let write = ActFixture()
-            write.valueReads = ["before", stale]
+            write.valueReads = [stale]
             let result = try write.act("setText", policy: policy, params: ["text": "new"])
             let evidence = result["evidence"] as? [String: Any]
             expect(result["outcome"] as? String == "unknown" && evidence?["deliveryUnknown"] as? Bool == true && result["error"] == nil, "\(policy) accepted write with a \(label) is unknown, not refused: \(result)")
@@ -588,7 +648,7 @@ private func runKeyboardActionAssertions() throws {
     _ = try keys.act("setText", policy: "background", params: ["text": "new"])
     expect(keys.trace.contains("atomic:new:1234:pid"), "web replacement posts atomic text after selecting the original value")
     // Posted replacement text whose readback is stale or failed may have landed: unknown, never `didnt`.
-    for (reads, label) in [(["before", "before", "before"], "stale readback"), (["before", "before", nil], "failed readback"), (["before", "before", "new"], "confirmed readback")] as [([String?], String)] {
+    for (reads, label) in [(["before", "before"], "stale readback"), (["before", nil], "failed readback"), (["before", "new"], "confirmed readback")] as [([String?], String)] {
         let web = ActFixture()
         web.web = true
         web.valueReads = reads

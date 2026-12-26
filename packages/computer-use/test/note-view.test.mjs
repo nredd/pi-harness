@@ -346,6 +346,46 @@ describe("changesBetween and renderChanges", () => {
 		);
 	});
 
+	// #1902: a failed classification blanks a node's own fields, so it matches no base node and gets a fresh ref.
+	const unclassified = (ref, children = []) => n(ref, { role: "", truncated: true, children });
+
+	test("an unmatched unread successor withholds removals, also of nodes it may have taken below it", () => {
+		const group = (ref, children) => n(ref, { role: "AXGroup", title: "Form", children });
+		const base = mk([group("@e1", [n("@e2", { title: "Save" })]), n("@e3", { title: "Other" })]);
+		for (const next of [
+			// The node itself failed to classify.
+			mk([unclassified("@e4", [n("@e5", { title: "Save" })]), n("@e3", { title: "Other" })]),
+			// A sibling of the missing node's parent is unread and new: the parent may be that node.
+			mk([n("@e3", { title: "Other" }), unclassified("@e4")]),
+			// Deeper, below a node that changed identity.
+			mk([n("@e6", { role: "AXGroup", title: "Renamed", children: [unclassified("@e4")] })]),
+		]) {
+			const types = changesBetween(base, next).changes.map((c) => c.type);
+			assert.equal(types.includes("removed"), false, `no removal is demonstrated: ${types}`);
+			assert.equal(types.includes("added"), true);
+		}
+	});
+
+	test("an unmatched unread root withholds every removal", () => {
+		const base = mk([n("@e1", { title: "Save" })]);
+		const next = outlineOf(n("@e9", { title: "", truncated: true }));
+		assert.deepEqual(
+			changesBetween(base, next).changes.map((c) => c.type),
+			["added"],
+		);
+	});
+
+	test("demonstrated removals are still reported beside read new nodes and matched unread ones", () => {
+		const base = mk([n("@e1", { title: "Gone" }), n("@e2", { title: "Cut", truncated: true })]);
+		const next = mk([n("@e2", { title: "Cut", truncated: true }), n("@e3", { title: "New" })]);
+		assert.deepEqual(
+			changesBetween(base, next)
+				.changes.filter((c) => c.type === "removed")
+				.map((c) => c.ref),
+			["@e1"],
+		);
+	});
+
 	test("rect jitter below a point is not a change", () => {
 		const a = mk([n("@e1", { rect: { x: 1.1, y: 2.2, w: 3.3, h: 4.4 } })]);
 		const b = mk([n("@e1", { rect: { x: 1.2, y: 2.3, w: 3.2, h: 4.3 } })]);

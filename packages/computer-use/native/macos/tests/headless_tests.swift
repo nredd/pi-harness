@@ -384,6 +384,7 @@ struct HeadlessTests {
         try runRequestAdmissionAssertions()
         runRootPairingAssertions()
         runAXElementAssertions()
+        try runProtectedTextAssertions()
         runRootEventAssertions()
         runImageEncodingAssertions()
         try runLookAssertions()

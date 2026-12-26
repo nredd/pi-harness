@@ -127,6 +127,14 @@ function removalUnproven(node: OutlineNode, after: Map<string, OutlineNode>): bo
 	return false;
 }
 
+/**
+ * A transient classification failure blanks a node's own fields, so the unread successor matches no base node,
+ * and neither does anything below it. Any missing base node may then be one of those: no removal is proven.
+ */
+function identityUncertain(before: Map<string, OutlineNode>, next: Outline): boolean {
+	return next.nodes.some((node) => node.truncated && !before.has(node.ref));
+}
+
 export function changesBetween(base: Outline, next: Outline): OutlineDiff {
 	if (base.root.role !== next.root.role || base.root.subrole !== next.root.subrole) {
 		return {
@@ -154,8 +162,9 @@ export function changesBetween(base: Outline, next: Outline): OutlineDiff {
 			if (Object.keys(fields).length > 0) changes.push({ type: "updated", ref: node.ref, path: refPath(node), fields });
 		}
 	}
+	const uncertain = identityUncertain(before, next);
 	for (const node of base.nodes)
-		if (!after.has(node.ref) && !removalUnproven(node, after))
+		if (!uncertain && !after.has(node.ref) && !removalUnproven(node, after))
 			changes.push({ type: "removed", ref: node.ref, parent: node.parent?.ref });
 	const identityConfidence =
 		next.nodes.length === 0 ? 1 : next.nodes.filter((node) => before.has(node.ref)).length / next.nodes.length;

@@ -70,7 +70,7 @@ func refindSnapshot(fields: LookOwnFields, rect: CGRect, normalize: (String) -> 
 /// Matchable fields read once for a look node. A failed `AXRole` or `AXSubrole` read leaves role and
 /// subrole empty (the TypeScript side treats an empty role as protected) and reads no text, since a secure
 /// field cannot be ruled out. A failed text read leaves that field empty. Either sets `ownFieldsRead = false`.
-/// The secure-field rule here duplicates `Bridge.isSecureTextElement` and the `axWaitFor` check (tracked in #1461).
+/// The secure-field rule here duplicates `classifyProtection`, which gates the helper's other text outputs.
 /// An absent subrole is ordinary: `.noValue` is authoritative absence, not a failed read.
 struct LookOwnFields {
 	let role: String
@@ -944,6 +944,38 @@ func classifyProtection(read: (String) -> AXStringRead) -> Bool? {
 	}
 }
 
+/// An element's own text: empty wherever it was not read.
+struct OwnText {
+	var role = "", subrole = "", title = "", description = "", identifier = "", value = ""
+}
+
+/// The live reads behind the helper's text outputs. `protection` is `classifyProtection`'s verdict: `true` secure,
+/// `false` unprotected, `nil` undecided (a failed, timed out, malformed or empty read).
+struct TextReads {
+	let protection: (AXUIElement) -> Bool?
+	let read: (AXUIElement, CFString) -> AXStringRead
+
+	func string(_ element: AXUIElement, _ attribute: String) -> String? {
+		guard case .value(let string) = read(element, attribute as CFString) else { return nil }
+		return string
+	}
+
+	/// `AXValue`, read only when the element classifies as unprotected now.
+	func value(_ element: AXUIElement) -> String? {
+		protection(element) == false ? string(element, kAXValueAttribute) : nil
+	}
+
+	/// An undecided element has none of its attributes read; a secure one keeps its labels, never its `AXValue`.
+	func ownText(_ element: AXUIElement) -> OwnText {
+		guard let secure = protection(element) else { return OwnText() }
+		func text(_ attribute: String) -> String { string(element, attribute) ?? "" }
+		return OwnText(
+			role: text(kAXRoleAttribute), subrole: text(kAXSubroleAttribute), title: text(kAXTitleAttribute),
+			description: text(kAXDescriptionAttribute), identifier: text("AXIdentifier"),
+			value: secure ? "" : text(kAXValueAttribute))
+	}
+}
+
 /// An AX root absent from the window inventory (including a sheet) cannot be rebound safely.
 func protectionWindowMatch<Element: Equatable>(root: Element, matches: [Element], cgWindowIds: [UInt32], id: UInt32) throws -> Element {
 	guard matches.count == 1, matches[0] == root, cgWindowIds == [id] else { throw VisualWithheld.identityChanged }
@@ -1694,6 +1726,8 @@ struct ActWorld {
 	let refindElement: (String, Int32, UInt32?, String?) -> AXUIElement?
 	let copyAttribute: (AXUIElement, CFString) -> CFTypeRef?
 	let stringAttribute: (AXUIElement, CFString) -> String?
+	/// Live protection classification gating every text-entry `AXValue` read; see `TextReads`.
+	let classifyElement: (AXUIElement) -> Bool?
 	let frame: (AXUIElement) -> CGRect?
 	let hasAncestorRole: (AXUIElement, String) -> Bool
 	let supportsAction: (AXUIElement, CFString) -> Bool
@@ -2132,6 +2166,10 @@ final class Bridge {
 	private let readSession: () -> [String: Any]?
 	private let writeOutput: (Data) throws -> Void
 	private let writeSocket: (Int32, UnsafeRawPointer, Int) -> Int
+	private let injectedTextReads: TextReads?
+	private var textReads: TextReads {
+		injectedTextReads ?? TextReads(protection: protectionClassification, read: stringRead(_:attribute:))
+	}
 
 	/// Narrow IO boundaries; defaults preserve the daemon's real dispatch and transport.
 	init(
@@ -2143,8 +2181,10 @@ final class Bridge {
 		inputSink: NativeInputSink = .live,
 		physicalInputLock: NSLocking = NSRecursiveLock(),
 		refStore: AXRefStore = AXRefStore(),
-		executableId: String? = mappedExecutableId()
+		executableId: String? = mappedExecutableId(),
+		textReads: TextReads? = nil
 	) {
+		self.injectedTextReads = textReads
 		self.executableId = executableId
 		self.refStore = refStore
 		self.activityGlow = activityGlow
@@ -2819,17 +2859,15 @@ final class Bridge {
 			]
 		}
 		if let element = focusedElement {
-			let focusedRole = stringAttribute(element, attribute: kAXRoleAttribute as CFString) ?? ""
-			let focusedSubrole = stringAttribute(element, attribute: kAXSubroleAttribute as CFString) ?? ""
-			result["focusedElement"] = [
-				"role": focusedRole,
-				"subrole": focusedSubrole,
-				"title": stringAttribute(element, attribute: kAXTitleAttribute as CFString) ?? "",
-				"description": stringAttribute(element, attribute: kAXDescriptionAttribute as CFString) ?? "",
-				"value": displayValue(element, role: focusedRole, subrole: focusedSubrole),
-			]
+			result["focusedElement"] = focusedElementContext(element)
 		}
 		return result
+	}
+
+	/// `getUserContext`'s description of the focused element.
+	func focusedElementContext(_ element: AXUIElement) -> [String: Any] {
+		let text = textReads.ownText(element)
+		return ["role": text.role, "subrole": text.subrole, "title": text.title, "description": text.description, "value": text.value]
 	}
 
 	private func beginInputSuppression() throws -> [String: Any] {
@@ -3733,10 +3771,9 @@ final class Bridge {
 			guard role == snapshot.role else { return false }
 			let identifier = stringAttribute(candidate, attribute: "AXIdentifier" as CFString) ?? ""
 			if !snapshot.identifier.isEmpty { return identifier == snapshot.identifier }
-			let subrole = stringAttribute(candidate, attribute: kAXSubroleAttribute as CFString) ?? ""
 			let title = stringAttribute(candidate, attribute: kAXTitleAttribute as CFString) ?? ""
 			let description = stringAttribute(candidate, attribute: kAXDescriptionAttribute as CFString) ?? ""
-			let value = displayValue(candidate, role: role, subrole: subrole)
+			let value = displayValue(candidate)
 			return normalizedLabel([title, description, value].joined(separator: " ")) == snapshot.label
 		}
 		return candidates.min { left, right in
@@ -3764,7 +3801,8 @@ final class Bridge {
 		let scroll = scrollWorld()
 		return ActWorld(
 			lookRecord: lookRecord(for:), cachedElement: refStore.element(for:), refindElement: refindElement(ref:pid:windowId:windowRef:),
-			copyAttribute: copyAttribute(_:attribute:), stringAttribute: stringAttribute(_:attribute:), frame: frameForElement,
+			copyAttribute: copyAttribute(_:attribute:), stringAttribute: stringAttribute(_:attribute:),
+			classifyElement: protectionClassification, frame: frameForElement,
 			hasAncestorRole: hasAncestorRole(_:role:), supportsAction: supportsAction(_:action:),
 			performAction: AXUIElementPerformAction, setAttribute: AXUIElementSetAttributeValue,
 			hitTest: { self.hitTestElement(at: $0) }, sameElement: sameElement, isDescendant: isElement(_:descendantOf:),
@@ -3855,6 +3893,10 @@ final class Bridge {
 			return rootDelta?(response) ?? response
 		}
 
+		let textReads = TextReads(protection: world.classifyElement, read: { element, attribute in
+			world.stringAttribute(element, attribute).map(AXStringRead.value) ?? .failed
+		})
+
 		if let ref = target["ref"] as? String {
 			var refound = false
 			let cached = world.cachedElement(ref)
@@ -3873,8 +3915,14 @@ final class Bridge {
 			}
 			if refound { performed["refound"] = true }
 			element = stored
-			beforeValue = world.stringAttribute(stored, kAXValueAttribute as CFString)
-			beforeSelected = world.stringAttribute(stored, kAXSelectedTextAttribute as CFString)
+			// Text entry reads its value back into evidence, so it reads only a classified element, and no selected text.
+			if ["setText", "typeText", "paste"].contains(action) {
+				beforeValue = action == "setText" ? nil : textReads.value(stored)
+				beforeSelected = nil
+			} else {
+				beforeValue = world.stringAttribute(stored, kAXValueAttribute as CFString)
+				beforeSelected = world.stringAttribute(stored, kAXSelectedTextAttribute as CFString)
+			}
 		} else if let point = coordinateTargetPoint(target, record: record) {
 			guard record.hasImage else {
 				throw BridgeFailure(message: "Coordinate targeting is unavailable for this outline-only root", code: "coordinate_unavailable_for_root")
@@ -4042,11 +4090,14 @@ final class Bridge {
 				if delivery == "hid" { try refuseBlockedKeyboardAfterFocus(preserveFocus: false) } else { focusTargetForPhysicalInput() }
 				_ = world.setAttribute(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
 				try recheckBlockedKeyboard()
-				let currentValue = world.stringAttribute(element, kAXValueAttribute as CFString) ?? ""
+				let currentValue = textReads.value(element)
 				try recheckBlockedKeyboard()
-				var range = CFRange(location: 0, length: (currentValue as NSString).length)
-				let selected = AXValueCreate(.cfRange, &range).map {
-					world.setAttribute(element, kAXSelectedTextRangeAttribute as CFString, $0) == .success
+				// Without a readable value its length is unknown: select with cmd+a instead.
+				let selected = currentValue.map { current in
+					var range = CFRange(location: 0, length: (current as NSString).length)
+					return AXValueCreate(.cfRange, &range).map {
+						world.setAttribute(element, kAXSelectedTextRangeAttribute as CFString, $0) == .success
+					} ?? false
 				} ?? false
 				if !selected {
 					try recheckBlockedKeyboard()
@@ -4057,7 +4108,7 @@ final class Bridge {
 				try keyboard.deliver { try world.postAtomicUnicodeText(text, pid, delivery, admitKeyboard) }
 				world.sleep(40_000)
 				let verificationElement = refreshElement() ?? element
-				let value = world.stringAttribute(verificationElement, kAXValueAttribute as CFString)
+				let value = textReads.value(verificationElement)
 				performed["grounding"] = "keyboard-events"
 				performed["delivery"] = delivery
 				performed["selectionGrounding"] = selected ? "ax" : "keyboard"
@@ -4077,7 +4128,7 @@ final class Bridge {
 			if status == .success {
 				performed["grounding"] = "description"
 				performed["delivery"] = "ax"
-				let value = world.stringAttribute(targetElement, kAXValueAttribute as CFString)
+				let value = textReads.value(targetElement)
 				if value == text { return finish(["outcome": "worked", "performed": performed, "evidence": ["value": text]]) }
 				// The write was accepted, so a stale or failed readback may hide a value that landed: unknown, never
 				// `didnt` or `foreground_required`, either of which invites a second write (#1290).
@@ -4108,7 +4159,7 @@ final class Bridge {
 			performed["grounding"] = "coordinates"
 			if let element, !text.isEmpty {
 				world.sleep(30_000)
-				let afterValue = world.stringAttribute(element, kAXValueAttribute as CFString)
+				let afterValue = textReads.value(element)
 				// Only two successful reads that differ confirm the posted text; a failed read never stands in for a value.
 				let changed = beforeValue != nil && afterValue != nil && afterValue != beforeValue
 				var evidence: [String: Any] = ["valueChanged": changed]
@@ -4200,17 +4251,21 @@ final class Bridge {
 				// The target reads the pasteboard asynchronously: restore once the value moved, or at the deadline.
 				for attempt in 0..<10 {
 					world.sleep(30_000)
-					if attempt >= 2, let element, world.stringAttribute(element, kAXValueAttribute as CFString) != beforeValue { valueMoved = true; break }
+					// Only two successful reads show movement: an unread value must not restore the clipboard early.
+					if attempt >= 2, let element, let beforeValue, let current = textReads.value(element), current != beforeValue {
+						valueMoved = true
+						break
+					}
 				}
 			}
 			performed["grounding"] = "coordinates"
 			performed["clipboardRestored"] = restored
 			// A slow target can still read the pasteboard after the restore and paste the OLD clipboard.
 			if !valueMoved { performed["pasteDeadlineExpired"] = true }
-			let afterValue = element.flatMap { world.stringAttribute($0, kAXValueAttribute as CFString) }
+			let afterValue = element.flatMap(textReads.value)
 			let outcome = pasteOutcome(valueBefore: element == nil ? nil : beforeValue, valueAfter: afterValue)
 			var evidence: [String: Any] = [:]
-			if let afterValue { evidence["value"] = afterValue; evidence["valueChanged"] = afterValue != (beforeValue ?? "") }
+			if let afterValue { evidence["value"] = afterValue; evidence["valueChanged"] = beforeValue.map { afterValue != $0 } ?? false }
 			return finish(["outcome": outcome, "performed": performed, "evidence": evidence])
 		} else if action == "keypress" {
 			try rejectInStrictHeadless("Keypress requires synthesized keyboard input, which strict headless mode prohibits")
@@ -4539,27 +4594,12 @@ final class Bridge {
 		}
 		_ = ensureRootObserver(pid: pid)
 
-		func field(_ element: AXUIElement, _ field: AXWaitField) -> AXStringRead {
-			switch field {
-			case .role: return self.stringRead(element, attribute: kAXRoleAttribute as CFString)
-			case .title: return self.stringRead(element, attribute: kAXTitleAttribute as CFString)
-			case .description: return self.stringRead(element, attribute: kAXDescriptionAttribute as CFString)
-			case .value:
-				// A secure field never exposes its value; an unreadable role or subrole cannot rule one out.
-				let role = self.stringRead(element, attribute: kAXRoleAttribute as CFString)
-				let subrole = self.stringRead(element, attribute: kAXSubroleAttribute as CFString)
-				if role == .value("AXSecureTextField") || subrole == .value("AXSecureTextField") { return .value("") }
-				if role == .failed || subrole == .failed { return .failed }
-				return self.stringRead(element, attribute: kAXValueAttribute as CFString)
-			}
-		}
-
 		var lastCount = 0
 		var lastUndecided = false
 		repeat {
 			let changeGeneration = rootChangeGeneration(pid: pid)
 			let pass = descendantWorld().waitPass(startingAt: rootElement, scopeExact: scopeExact) { element in
-				axWaitConditionMatch(role: role, text: text, value: expectedValue) { field(element, $0) }
+				axWaitConditionMatch(role: role, text: text, value: expectedValue) { self.waitFieldRead(element, $0) }
 			}
 			let descendants = pass.nodes
 			lastCount = descendants.count
@@ -4827,13 +4867,26 @@ final class Bridge {
 		return CGRect(origin: origin, size: size)
 	}
 
+	/// One field `axWaitFor` matches on.
+	func waitFieldRead(_ element: AXUIElement, _ field: AXWaitField) -> AXStringRead {
+		let reads = textReads
+		switch field {
+		case .role: return reads.read(element, kAXRoleAttribute as CFString)
+		case .title: return reads.read(element, kAXTitleAttribute as CFString)
+		case .description: return reads.read(element, kAXDescriptionAttribute as CFString)
+		case .value:
+			// A secure field never exposes its value; an unclassified element cannot rule one out.
+			switch reads.protection(element) {
+			case true?: return .value("")
+			case false?: return reads.read(element, kAXValueAttribute as CFString)
+			case nil: return .failed
+			}
+		}
+	}
+
 	func elementPayload(element: AXUIElement, key: String, score: Double? = nil, source: String? = nil, axVisible: Bool = true) -> [String: Any] {
-		let role = stringAttribute(element, attribute: kAXRoleAttribute as CFString) ?? ""
-		let subrole = stringAttribute(element, attribute: kAXSubroleAttribute as CFString) ?? ""
-		let title = stringAttribute(element, attribute: kAXTitleAttribute as CFString) ?? ""
-		let description = stringAttribute(element, attribute: kAXDescriptionAttribute as CFString) ?? ""
-		let identifier = stringAttribute(element, attribute: "AXIdentifier" as CFString) ?? ""
-		let value = displayValue(element, role: role, subrole: subrole)
+		let text = textReads.ownText(element)
+		let role = text.role
 		let frame = frameForElement(element)
 		let parentFrame = copyAttribute(element, attribute: kAXParentAttribute as CFString).flatMap(asAXElement).flatMap(frameForElement)
 		let centerX = frame.map { $0.midX } ?? 0
@@ -4851,11 +4904,11 @@ final class Bridge {
 			key: true,
 			"elementRef": refStore.storeElement(element),
 			"role": role,
-			"subrole": subrole,
-			"title": title,
-			"description": description,
-			"identifier": identifier,
-			"value": value,
+			"subrole": text.subrole,
+			"title": text.title,
+			"description": text.description,
+			"identifier": text.identifier,
+			"value": text.value,
 			"actions": actions,
 			"isTextInput": textRoles.contains(role),
 			"canSetValue": canSetValue,
@@ -4958,7 +5011,7 @@ final class Bridge {
 
 		let role = stringAttribute(element, attribute: kAXRoleAttribute as CFString) ?? ""
 		let subrole = stringAttribute(element, attribute: kAXSubroleAttribute as CFString) ?? ""
-		let secure = role == "AXSecureTextField" || subrole == "AXSecureTextField"
+		let secure = isSecureTextElement(role: role, subrole: subrole)
 
 		var settable = DarwinBoolean(false)
 		let settableStatus = AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable)
@@ -4995,12 +5048,13 @@ final class Bridge {
 		guard let element = refStore.element(for: elementRef) else {
 			throw BridgeFailure(message: "Element reference is no longer valid", code: "element_ref_invalid")
 		}
-		let role = stringAttribute(element, attribute: kAXRoleAttribute as CFString) ?? ""
-		let subrole = stringAttribute(element, attribute: kAXSubroleAttribute as CFString) ?? ""
-		guard !isSecureTextElement(role: role, subrole: subrole) else {
+		let reads = textReads
+		let secure = reads.protection(element)
+		if secure == true {
 			throw BridgeFailure(message: "Refers to a secure text field; refusing to read its value", code: "secure_text_unreadable")
 		}
-		guard let value = stringAttribute(element, attribute: kAXValueAttribute as CFString) else {
+		// An unclassified element cannot be ruled secure, so its value counts as unreadable.
+		guard secure == false, let value = reads.string(element, kAXValueAttribute) else {
 			throw BridgeFailure(message: "Element has no readable AXValue. Call snapshot/screenshot and choose a text-bearing ref.", code: "text_unavailable")
 		}
 		let characters = Array(value)
@@ -5337,9 +5391,8 @@ final class Bridge {
 		role == "AXSecureTextField" || subrole == "AXSecureTextField"
 	}
 
-	func displayValue(_ element: AXUIElement, role: String, subrole: String) -> String {
-		if isSecureTextElement(role: role, subrole: subrole) { return "" }
-		return stringAttribute(element, attribute: kAXValueAttribute as CFString) ?? ""
+	func displayValue(_ element: AXUIElement) -> String {
+		textReads.value(element) ?? ""
 	}
 
 	// kAXSheetsAttribute is unsupported (-25205) on recent macOS; sheets are

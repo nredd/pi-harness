@@ -17,6 +17,7 @@ export const testSources = [
 	"native/macos/tests/image_encoding_tests.swift",
 	"native/macos/tests/look_tests.swift",
 	"native/macos/tests/overlay_tests.swift",
+	"native/macos/tests/protected_text_tests.swift",
 	"native/macos/tests/ref_look_tests.swift",
 	"native/macos/tests/request_admission_tests.swift",
 	"native/macos/tests/request_framing_tests.swift",
