@@ -474,6 +474,8 @@ interface RuntimeState {
 const CURRENT_TARGET_GONE_ERROR =
 	"The current controlled window is no longer available. Call observe_ui to choose a new target window.";
 
+const NO_FRONTMOST_ROOT_ERROR =
+	"No frontmost controllable root was found. Open an app window and call observe_ui again.";
 const COMMAND_TIMEOUT_MS = 15_000;
 const LOOK_TIMEOUT_MS = 33_000;
 /**
@@ -1287,7 +1289,7 @@ async function resolveFrontmostTarget(signal?: AbortSignal): Promise<ResolvedTar
 				"The frontmost window could not be verified: the window listing was incomplete and reported no windows; it may still be open. Call observe_ui again, or find_roots to choose a root.",
 			);
 		}
-		throw new Error("No frontmost controllable root was found. Open an app window and call observe_ui again.");
+		throw new Error(NO_FRONTMOST_ROOT_ERROR);
 	}
 
 	if (currentPlatformBackend.isBrowserApp(app)) {
@@ -1301,11 +1303,14 @@ async function resolveFrontmostTarget(signal?: AbortSignal): Promise<ResolvedTar
 			"inventory_incomplete",
 			"The frontmost window could not be verified: the window listing was incomplete and does not name it; it may still be open. Call observe_ui again, or find_roots to choose a root.",
 		);
+	// A window that draws nothing is selected only by its own ID, never as a stand-in for another.
+	const standIns = windows.filter((window) => !window.notDrawn);
 	if (!selected && frontmost.windowTitle) {
 		const title = normalizeText(frontmost.windowTitle);
-		selected = windows.find((window) => normalizeText(window.title) === title);
+		selected = standIns.find((window) => normalizeText(window.title) === title);
 	}
-	selected ??= choosePreferredWindow(windows);
+	selected ??= choosePreferredWindow(standIns);
+	if (!selected) throw new Error(NO_FRONTMOST_ROOT_ERROR);
 
 	const resolved = toResolvedTarget(app, selected);
 	setCurrentTarget(resolved);

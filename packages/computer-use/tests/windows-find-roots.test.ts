@@ -142,3 +142,26 @@ test("an exact query still reaches a shell surface, and omissions count only mat
 		/No roots matched the supplied filters\.[\s\S]*Omitted 1 matching window that draws nothing \(1 cloaked, 0 zero-area\)\./,
 	);
 });
+
+test("observe_ui without a root never falls back to a window that draws nothing", async () => {
+	// The frontmost window closed between the two listings, leaving only its process's other windows.
+	const gone = { appName: "App1", appId: "app1.exe", pid: 1, windowId: 10, windowTitle: "Main" };
+	const undrawn = hidden(1, "cloaked", {
+		appId: "app1.exe",
+		windowId: 12,
+		title: "Main",
+		isModal: true,
+		isOnscreen: false,
+	});
+	const drawn = desktopRoot({ pid: 1, appId: "app1.exe", windowId: 11, title: "Other", isFocused: false });
+	const fake = await installFakeDesktop(onTestFinished, { platform: "windows", roots: [undrawn, drawn] });
+	fake.frontmost = gone;
+	fake.apps = [gone];
+	const observed = await fake.observe();
+	assert.equal(observed.result.details.target.windowId, 11);
+
+	const empty = await installFakeDesktop(onTestFinished, { platform: "windows", roots: [undrawn] });
+	empty.frontmost = gone;
+	empty.apps = [gone];
+	await assert.rejects(empty.observe(), /No frontmost controllable root was found/);
+});
