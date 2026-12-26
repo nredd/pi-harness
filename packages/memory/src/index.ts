@@ -1985,7 +1985,8 @@ export default function (pi: ExtensionAPI) {
 
 		qmdAvailable = await detectQmd();
 		if (!qmdAvailable) {
-			if (event.reason !== "reload") notifyCommand(ctx, qmdInstallInstructions());
+			// Not an answer to a command: without a UI it would end up on every run's stderr.
+			if (event.reason !== "reload" && ctx.hasUI) ctx.ui.notify(qmdInstallInstructions(), "info");
 			refreshMemorySnapshot("session_start");
 			return;
 		}
