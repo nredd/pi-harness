@@ -27,7 +27,7 @@ import {
 	WAKEUP_ENQUEUE_EVENT,
 	type WakeupNotice,
 } from "../contracts.ts";
-import { report } from "../report.ts";
+import { notify, report } from "../report.ts";
 import { sessionEnv } from "../session-env.ts";
 import { coordination } from "../shared.ts";
 import { type ManagerOptions, MonitorError, MonitorManager, snapshotParams } from "./manager.ts";
@@ -397,27 +397,26 @@ export function register(
 				.map((value) => ({ value, label: value })),
 		async handler(args, ctx) {
 			if (!manager) {
-				ctx.ui.notify(`/monitor: ${NOT_AVAILABLE}`, "warning");
+				notify(ctx, `/monitor: ${NOT_AVAILABLE}`, "warning");
 				return;
 			}
 			const [sub = "list", ...rest] = args.trim().split(/\s+/).filter(Boolean);
 			const target = rest.join(" ");
 			if (sub === "list" && rest.length === 0) {
 				const all = manager.list();
-				report(pi, ctx, "Monitors", all.length === 0 ? "no monitors" : all.map(describe).join("\n"), "info", {
-					headless: "stderr",
-				});
+				report(pi, ctx, "Monitors", all.length === 0 ? "no monitors" : all.map(describe).join("\n"), "info");
 			} else if (sub === "stop" && target === "all") {
 				const stopped = await manager.stopAll();
-				ctx.ui.notify(
+				notify(
+					ctx,
 					stopped.length === 0 ? "no running monitors" : `stopped ${stopped.map((m) => m.id).join(", ")}`,
 					"info",
 				);
 			} else if (sub === "stop" && target) {
 				const info = await manager.stop(target);
-				ctx.ui.notify(info ? `stopped ${describe(info)}` : `no monitor "${target}"`, info ? "info" : "error");
+				notify(ctx, info ? `stopped ${describe(info)}` : `no monitor "${target}"`, info ? "info" : "error");
 			} else {
-				ctx.ui.notify("usage: /monitor [list] | /monitor stop <id|name|all>", "warning");
+				notify(ctx, "usage: /monitor [list] | /monitor stop <id|name|all>", "warning");
 			}
 		},
 	});

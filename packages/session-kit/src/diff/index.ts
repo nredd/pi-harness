@@ -25,8 +25,8 @@ export function register(pi: ExtensionAPI, _config: KitConfig): void {
 
 			if (ctx.mode !== "tui") {
 				const stat = await loadStat(ctx.cwd, ref);
-				if (!stat.ok) report(pi, ctx, "/diff", `/diff: ${stat.error}`, "error", { headless: "stderr" });
-				else report(pi, ctx, "/diff", stat.text || "/diff: no changes", "info", { headless: "stderr" });
+				if (!stat.ok) report(pi, ctx, "/diff", `/diff: ${stat.error}`, "error");
+				else report(pi, ctx, "/diff", stat.text || "/diff: no changes", "info");
 				return;
 			}
 

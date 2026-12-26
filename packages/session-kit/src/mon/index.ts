@@ -1,6 +1,7 @@
 /** Command/lifecycle shell. Production wiring passes `createSamplerSource` (`source.ts`). */
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { Clock } from "../clock.ts";
+import { notify } from "../report.ts";
 import { MonView } from "./component.ts";
 import { MonPoll, type MonSource } from "./poll.ts";
 
@@ -32,7 +33,7 @@ export function registerMon(pi: ExtensionAPI, options: MonOptions): void {
 		description: "Live local CPU, memory and busy processes (read only)",
 		async handler(_args: string, ctx: ExtensionCommandContext) {
 			if (ctx.mode !== "tui") {
-				ctx.ui.notify("/mon requires an interactive terminal", "warning");
+				notify(ctx, "/mon requires an interactive terminal", "warning");
 				return;
 			}
 			const requestedGeneration = generation;

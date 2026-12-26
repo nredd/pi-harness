@@ -1626,11 +1626,9 @@ function syncCurrentMemory(): MaterializeResult {
 }
 
 function notifyCommand(ctx: ExtensionContext, message: string, level: "info" | "warning" = "info"): void {
-	if (ctx.hasUI) {
-		ctx.ui.notify(message, level);
-	} else if (level === "warning") {
-		process.stderr.write(`${message}\n`);
-	}
+	// Stock Pi drops notifications without a UI (print and JSON modes).
+	if (ctx.hasUI) ctx.ui.notify(message, level);
+	else process.stderr.write(`${message}\n`);
 }
 
 /** Handle the `/memory` slash command for local journal status, entry inspection, sync, consolidation, and quarantine management. */

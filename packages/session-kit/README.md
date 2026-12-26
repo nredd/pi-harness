@@ -146,18 +146,18 @@ If the inspector does not open, multiline TUI reports open in Pi's editor with a
 
 ### Headless report delivery
 
-`/diff`, `/stats`, `/goal`, `/loop list`, `/monitor list` and `/tasks` (and `/agents roster|audit` in
-pi-subagents) never write a session entry and never
-reach model context:
+Command answers and usage errors (`/diff`, `/stats`, `/goal`, `/loop`, `/monitor`, `/tasks`, `/mon`,
+`/orchestrator-watchdog` and `/btw`, its answer included) never write a session message and never reach
+model context:
 
-- Print and JSON modes: the plain report text on stderr; stdout carries no report.
+- Print and JSON modes: the plain text on stderr; stdout carries no report.
   Stock Pi has no public extension API for a JSON stdout report that both avoids a session write and
   stays out of model context. Stderr can also carry Pi diagnostics.
 - RPC mode: an `extension_ui_request` with `method: "notify"`.
 
 ## Session ergonomics
 
-- `/btw <question>`: runs one tool-free model call (including `pi-virtual` models) against the current session context, reports `router:outcome` and `pi.appendUsage({ kind: "btw", ... })`, and displays the answer in a dismissible TUI overlay without appending anything to the session transcript. Works while streaming and in Plan Mode.
+- `/btw <question>`: runs one tool-free model call (including `pi-virtual` models) against the current session context, reports `router:outcome` and `pi.appendUsage({ kind: "btw", ... })`, and displays the answer in a dismissible TUI overlay ([print and JSON modes](#headless-report-delivery): stderr) without appending anything to the session transcript. Works while streaming and in Plan Mode.
 - `/handoff [focus]`: drafts a structured handoff brief from the Orchestration Spine (including extracted `fileOps`) plus model synthesis (including `pi-virtual` models, reporting `router:outcome` and `pi.appendUsage({ kind: "handoff", ... })`, with deterministic offline fallback), opens an editable confirmation overlay with OSC 7501 `blocked` status (`Enter` confirm, `Ctrl+G` edit, `Esc` cancel), seeds non-terminal steps into `pi-steps-state` in the fresh session, and attaches source session provenance. Cancel leaves both sessions untouched; works read-only in Plan Mode.
 
 The approved `/handoff` session is saved as soon as it is seeded, so it can be resumed before its first turn; no message is added (`persistSession` in `src/ergonomics/handoff.ts`). If it cannot be saved, `/handoff` warns and leaves saving to Pi's next turn. In JSON and RPC modes the brief is sent as a message, so clients receive its `message_start` and `message_end` events; if another extension has already started a turn in the new session, Pi queues the brief until it can append it safely, and writing a new session file also needs a user or assistant entry, so `/handoff` warns.

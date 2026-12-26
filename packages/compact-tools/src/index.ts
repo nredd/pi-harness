@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type CommandHost, registerCommands } from "./commands.ts";
 import { getConfig, loadConfig } from "./config.ts";
 import {
@@ -121,6 +121,11 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 	pi.registerMarkdownTransformer((text, context) => run(() => compactThinkingMarkdown(text, context, getConfig())), {
 		messageTypes: ["assistant-thinking"],
 	});
+	/** Stock Pi drops notifications in print and JSON modes without a UI, so command answers go to stderr. */
+	const commandUi = (ctx: ExtensionContext): ExtensionContext["ui"] =>
+		(ctx.mode === "print" || ctx.mode === "json") && !ctx.hasUI
+			? { ...ctx.ui, notify: (message) => void process.stderr.write(`${message}\n`) }
+			: ctx.ui;
 	const commandHost: CommandHost = {
 		registerCommand: (name, options) =>
 			pi.registerCommand(name, {
@@ -130,6 +135,7 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 						run(() =>
 							options.handler(args, {
 								...ctx,
+								ui: commandUi(ctx),
 								openInspector: (report) => {
 									if (openInspector(pi, ctx, report)) return true;
 									if (!isTuiSession(ctx)) return false;

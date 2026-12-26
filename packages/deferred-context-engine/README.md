@@ -76,6 +76,8 @@ DCE makes all visible skills active. Hidden skills are never marked active.
 /deferred status | audit | apply | reload | config | pins | unpin <tool>… | blocked | unblock <tool>… [--persist]
 ```
 
+In print and JSON modes, answers and usage errors go to stderr.
+
 ## Recorded pins
 
 `promotionLifetime: "persist"` records promotions in `deferred-tools.pins.json` next to the config, not

@@ -779,6 +779,11 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				const tui = ctx.mode === "tui";
 				if (tui) ctx.ui.setStatus(REPORT_STATUS_KEY, undefined);
 				const superseded = (): boolean => reportEpochs.get(session) !== epoch;
+				/** Stock Pi drops notifications in print and JSON modes without a UI, so those write to stderr. */
+				const notify = (body: string, level: "info" | "error"): void => {
+					if ((ctx.mode === "print" || ctx.mode === "json") && !ctx.hasUI) process.stderr.write(`${body}\n`);
+					else ctx.ui.notify(body, level);
+				};
 				/** Keep TUI reports in the editor and leave the original notice sink for other modes. */
 				const fallback = (
 					body: string,
@@ -786,7 +791,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					status = level === "error" ? body : INSPECTOR_UNAVAILABLE,
 					editorText?: string,
 				): void => {
-					if (!tui) ctx.ui.notify(body, level);
+					if (!tui) notify(body, level);
 					else {
 						ctx.ui.setStatus(REPORT_STATUS_KEY, status);
 						if (editorText !== undefined) void ctx.ui.editor(status, editorText);
@@ -845,7 +850,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					virtualUsage.clearClamp();
 					virtualUsage.forget();
 					diversity.clear();
-					ctx.ui.notify(
+					notify(
 						"subscription-router: cleared LOCAL provider denials, cooldowns and learned limits; provider state unchanged",
 						"info",
 					);

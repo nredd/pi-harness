@@ -5261,7 +5261,6 @@ Write the file using the write tool. Only write the file, nothing else.`;
 
 	/** Preview or confirm an exact proposal without sending it to the session or model. */
 	async function presentTierProposal(ctx: ExtensionCommandContext, apply: boolean): Promise<void> {
-		if (!ctx.hasUI) return;
 		const load = () => {
 			const { settings, snapshot } = loadTierProposalSettings(apply, options.homeDir);
 			const proposal = proposeModelTiers(ctx.modelRegistry.getAll(), settings.modelTiers, settings.modelAliases);
@@ -5272,13 +5271,18 @@ Write the file using the write tool. Only write the file, nothing else.`;
 			initial = load();
 		} catch (error) {
 			const reason = error instanceof TierSettingsTargetError ? ` ${error.message}.` : "";
-			ctx.ui.notify(
-				`Could not read trusted settings or registered router profiles for the tier proposal.${reason}`,
-				"error",
-			);
+			const message = `Could not read trusted settings or registered router profiles for the tier proposal.${reason}`;
+			if (ctx.hasUI) ctx.ui.notify(message, "error");
+			else process.stderr.write(`${message}\n`);
 			return;
 		}
 		const { proposal, snapshot } = initial;
+		if (!ctx.hasUI) {
+			// Saving needs a confirmation, so without a UI only the preview is available.
+			const note = apply ? "\n/agents apply-tiers needs TUI or RPC mode to confirm. Nothing was saved." : "";
+			process.stderr.write(`${proposal.preview}${note}\n`);
+			return;
+		}
 		if (!apply || !proposal.modelTiers) {
 			await showMenuReport(ctx, "Model tier proposal", proposal.preview);
 			return;
@@ -5326,6 +5330,10 @@ Write the file using the write tool. Only write the file, nothing else.`;
 				} catch (error) {
 					presentRoster(ctx, String(error), "error");
 				}
+				return;
+			}
+			if ((ctx.mode === "print" || ctx.mode === "json") && !ctx.hasUI) {
+				process.stderr.write("usage: /agents roster|audit|propose-tiers (the menu needs TUI or RPC mode)\n");
 				return;
 			}
 			await showAgentsMenu(ctx);

@@ -60,12 +60,11 @@ for (const mode of ["text", "json"] as const) {
 			expect(persisted).toContain("pi-steps-settle-reminder");
 			expect(persisted).not.toContain("These steps are still marked");
 
-			// /steps in a non-UI session: writes the interactive-only error to stderr, never stdout or session.
+			// /steps in a non-UI session: writes the checklist to stderr, never stdout.
 			harness.setResponses([capture(fauxAssistantMessage("unused"))]);
 			const stepsRun = await runStockPrint(harness, { mode, initialMessage: "/steps" });
 			expect(stepsRun.stdout).not.toContain("alpha-step");
-			expect(stepsRun.stdout).not.toContain("Steps command requires an interactive session.");
-			expect(stepsRun.stderr).toContain("Steps command requires an interactive session.\n");
+			expect(stepsRun.stderr).toContain("alpha-step");
 		} finally {
 			harness.cleanup();
 		}

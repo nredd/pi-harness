@@ -1449,7 +1449,7 @@ With the harness inspector available in an interactive session, `/router`, `/rou
 `/router refresh`, and `/router explain` open a scrollable report instead of a notification. Press
 `y` to copy the unwrapped report (the exact JSON for `--json`), or `q` or Escape to close it.
 Refresh shows progress in the inspector. If the inspector is unavailable, the TUI shows a short
-status and opens the full report or refresh error in Pi's editor. RPC and headless modes keep their notifications.
+status and opens the full report or refresh error in Pi's editor. RPC mode keeps its notifications; print and JSON modes write the plain text to stderr.
 
 Where a decision shows:
 

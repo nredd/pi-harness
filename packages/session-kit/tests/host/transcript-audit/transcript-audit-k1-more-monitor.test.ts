@@ -443,7 +443,7 @@ test("monitor in print text, print JSON and stock RPC modes", async ({ onTestFin
 			monitorRoot: join(root, "monitors"),
 		});
 		expect(out.stdout).not.toContain("no monitors");
-		expect(out.stderr).toBe("no monitors\n");
+		expect(out.stderr).toBe("no monitors\nusage: /monitor [list] | /monitor stop <id|name|all>\n");
 		expect(out.persisted).not.toContain("no monitors");
 		expect(out.outgoing).not.toContain("no monitors");
 	}

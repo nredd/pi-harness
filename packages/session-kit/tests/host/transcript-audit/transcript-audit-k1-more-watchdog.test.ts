@@ -457,14 +457,14 @@ test("watchdog orchestrator_checkpoint tool error/stale/suspended branches, chil
 		clock: new FakeClock(),
 	});
 	expect(textRes.stdout).not.toContain("no orchestrator assignment");
-	expect(textRes.stderr).toBe("");
+	expect(textRes.stderr).toBe("no orchestrator assignment\n");
 
 	const rootJson = makeTestTempDir("audit-k1-wd-json-", onTestFinished);
 	const jsonRes = await stockScenario("json", rootJson, ["watchdog"], ["/orchestrator-watchdog"], {
 		clock: new FakeClock(),
 	});
 	expect(jsonRes.stdout).not.toContain("no orchestrator assignment");
-	expect(jsonRes.stderr).toBe("");
+	expect(jsonRes.stderr).toBe("no orchestrator assignment\n");
 
 	const rootRpc = makeTestTempDir("audit-k1-wd-rpc-", onTestFinished);
 	const rpcRes = await runRpc({
