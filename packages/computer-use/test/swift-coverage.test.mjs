@@ -164,6 +164,7 @@ test("Swift producer refuses absent, empty, duplicate profiles and tool failure"
 		"success",
 		"inventory",
 		"stray-test",
+		"misplaced-test",
 	]) {
 		const packageRoot = makeTestTempDir("cu-swift-producer-", onTestFinished);
 		for (const name of ["src", "tests"]) mkdirSync(path.join(packageRoot, "native/macos", name), { recursive: true });
@@ -173,6 +174,7 @@ test("Swift producer refuses absent, empty, duplicate profiles and tool failure"
 		writeFileSync(path.join(packageRoot, "native/macos/README.md"), "fixture");
 		if (mode === "inventory") writeFileSync(path.join(packageRoot, "native/macos/new.swift"), "fixture");
 		if (mode === "stray-test") writeFileSync(path.join(packageRoot, "native/macos/tests/new.swift"), "fixture");
+		if (mode === "misplaced-test") writeFileSync(path.join(packageRoot, "native/macos/src_tests.swift"), "fixture");
 		let moduleName;
 		const run = (command, args) => {
 			const dir = path.join(packageRoot, "coverage/swift");
