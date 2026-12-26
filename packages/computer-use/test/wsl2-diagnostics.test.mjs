@@ -565,6 +565,9 @@ const GUIDANCE = {
 		"The target is blocked by pi-computer-use policy, or its identity could not be verified; adjust blocked_apps in ~/.pi/agent/extensions/pi-computer-use.json (system authentication agents are always blocked).",
 	foreground_required: "Explicit focus and fresh observation required.",
 	root_stale: "Target window is no longer the admitted instance; rediscover it with find_roots.",
+	focus_not_acquired:
+		"Keyboard focus is not on the target in the observed window; observe again, then click a control in it or target its ref.",
+	target_not_editable: "That control takes no typed text; target or click an edit field.",
 };
 /** A scripted `act`: `click` succeeds, anything else is refused with the code carried in its text or keys. */
 const refusingActFixture = fixture.replace(
@@ -580,6 +583,8 @@ for (const [code, expected] of [
 	["app_blocked", `${REFUSAL} (app_blocked). ${GUIDANCE.app_blocked}`],
 	["foreground_required", `${REFUSAL} (foreground_required). ${GUIDANCE.foreground_required}`],
 	["root_stale", `${REFUSAL} (root_stale). ${GUIDANCE.root_stale}`],
+	["focus_not_acquired", `${REFUSAL} (focus_not_acquired). ${GUIDANCE.focus_not_acquired}`],
+	["target_not_editable", `${REFUSAL} (target_not_editable). ${GUIDANCE.target_not_editable}`],
 	["coordinate_blocked", `${REFUSAL} (coordinate_blocked).`],
 	["future_code_7", `${REFUSAL} (future_code_7).`],
 	["constructor", `${REFUSAL} (constructor).`],

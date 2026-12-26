@@ -8,15 +8,30 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
+/** `observed` options for the Windows backend, which requires an executable identity. */
+function windowsDesktop() {
+	const root = desktopRoot({ appId: "fixture-app.exe" });
+	const identity = { appName: root.appName, appId: root.appId, pid: root.pid };
+	return {
+		platform: "windows",
+		roots: [root],
+		setup: (fake) => {
+			fake.apps = [{ ...identity, isFrontmost: true }];
+			fake.frontmost = { ...identity, windowId: root.windowId, rootRef: root.rootRef };
+		},
+	};
+}
+
 /**
  * Install the fake desktop, observe its window and return an `act` shortcut.
  * @param {(fn: () => void | Promise<void>) => void} onTestFinished Vitest cleanup registrar.
- * @param {object} [options] `roots` override for `installFakeDesktop`.
+ * @param {object} [options] `installFakeDesktop` options; `setup(fake)` runs before the observation.
  * @returns {Promise<object>} `{ fake, stateId, act }`; `act(actions, extra)` runs `act_ui` on the observed state.
  * @throws {Error} When the observation fails.
  */
 async function observed(onTestFinished, options = {}) {
 	const fake = await installFakeDesktop(onTestFinished, options);
+	options.setup?.(fake);
 	const { stateId } = await fake.observe();
 	return {
 		fake,
@@ -48,10 +63,16 @@ test.for([
 	{ code: "app_blocked", evidence: undefined, posted: "" },
 	{ code: "app_blocked", evidence: { postedUnits: 1 }, posted: " 1 key pair posted." },
 	{ code: "input_deadline_expired", evidence: { postedUnits: 2 }, posted: " 2 key pairs posted." },
+	...["focus_not_acquired", "target_not_editable"].map((code) => ({
+		code,
+		evidence: undefined,
+		posted: "",
+		platform: "windows",
+	})),
 ])(
 	"keyboard stop ($code, $posted) keeps the completed prefix and does not retry",
-	async ({ code, evidence, posted }, { onTestFinished }) => {
-		const { fake, act } = await observed(onTestFinished);
+	async ({ code, evidence, posted, platform }, { onTestFinished }) => {
+		const { fake, act } = await observed(onTestFinished, platform === "windows" ? windowsDesktop() : {});
 		const { HelperCommandError } = await import("../src/platform/macos/helper.ts");
 		currentPlatformBackend.act = async (request) => {
 			fake.actCalls.push(request);
@@ -68,9 +89,29 @@ test.for([
 		);
 		assert.deepEqual(execution.steps[1].evidence, evidence);
 		assert.equal(execution.error.code, code);
-		assert.ok(
-			fake.text(result).startsWith(`Stopped at action 2 (${code}).${posted}${RAN} Do not replay the transaction:`),
-		);
+		// Only the delivery-stop codes report a posted count.
+		const detail =
+			code === "app_blocked" || code === "input_deadline_expired"
+				? `.${posted}`
+				: "; whether the transaction was delivered is unknown.";
+		// The Windows cases add their fixed guidance between the prefix note and the replay warning.
+		assert.ok(fake.text(result).startsWith(`Stopped at action 2 (${code})${detail}${RAN}`));
+		assert.match(fake.text(result), / Do not replay the transaction:/);
+	},
+);
+
+test.for(["focus_not_acquired", "target_not_editable"])(
+	"outside Windows a later step refusing with %s still throws",
+	async (code, { onTestFinished }) => {
+		const { fake, act } = await observed(onTestFinished);
+		const { HelperCommandError } = await import("../src/platform/macos/helper.ts");
+		currentPlatformBackend.act = async (request) => {
+			fake.actCalls.push(request);
+			if (fake.actCalls.length === 1) return { outcome: "worked", performed: { delivery: "pid" } };
+			throw new HelperCommandError("keyboard stop fixture", code);
+		};
+		await assert.rejects(act([press, { action: "keypress", ref: "@e2", keys: ["enter"] }, press]), { code });
+		assert.equal(fake.actCalls.length, 2);
 	},
 );
 

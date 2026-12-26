@@ -3128,6 +3128,7 @@ async function performInspectUi(params: InspectUiParams): Promise<AgentToolResul
 function prepareUiAction(action: UiAction, state: ActionState, look: LookResponse, headless: boolean): PreparedAction {
 	return prepareAction(action, state, {
 		headless,
+		verifiesCurrentFocus: currentPlatformBackend.name === "windows",
 		image: look.image,
 		node: outlineNodeByRef,
 		center: outlineNodeCenter,
@@ -3258,10 +3259,18 @@ const STOP_REFUSAL_CODES = new Set([
 	"root_stale",
 ]);
 
+/** Windows keyboard refusals, which post nothing. Other helpers' use of these codes keeps throwing. */
+const WINDOWS_STOP_REFUSAL_CODES = new Set(["focus_not_acquired", "target_not_editable"]);
+
 function isStopRefusal(error: unknown): error is Error & { code: string; evidence?: Record<string, unknown> } {
 	const failure = error as { code?: string; helperRefused?: boolean } | undefined;
 	// Any acknowledged WSL host refusal stops the transaction; its code set is the Windows helper's, not this list.
-	return failure?.helperRefused === true || STOP_REFUSAL_CODES.has(failure?.code ?? "");
+	const code = failure?.code ?? "";
+	return (
+		failure?.helperRefused === true ||
+		STOP_REFUSAL_CODES.has(code) ||
+		(currentPlatformBackend.name === "windows" && WINDOWS_STOP_REFUSAL_CODES.has(code))
+	);
 }
 
 function isReplyLost(error: unknown): error is Error & { code: "reply_lost" } {
@@ -5218,7 +5227,7 @@ act_ui({
 
 Steps run sequentially against one resource and retain helper checks. The native helper uses one root baseline and final settle for the transaction, and the bridge returns one final observation. If a transition can change the meaning of later refs or requires a decision, send one action, inspect the returned state, then continue.
 
-Clicks into editable regions establish foreground focus for later keyboard steps in the same transaction. Omit `ref` from `typeText`, `paste` or `keypress` after such a click so input is sent to the editor established by that click:
+Clicks into editable regions establish foreground focus for later keyboard steps in the same transaction. Omit `ref` from `typeText`, `paste` or `keypress` after such a click so input is sent to the editor established by that click. Windows needs no earlier click: the helper types only if the focused control is inside the observed window, and otherwise refuses with \`focus_not_acquired\`. Example:
 
 ```ts
 act_ui({

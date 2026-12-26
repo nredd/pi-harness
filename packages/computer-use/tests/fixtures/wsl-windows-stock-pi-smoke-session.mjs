@@ -254,13 +254,14 @@ try {
 			PI_COMPUTER_USE_WSL_HOST_LOCK: lockDir,
 		};
 
-		const launchSyntheticApp = async () => {
+		const launchSyntheticApp = async (/** @type {string | undefined} */ title = undefined) => {
 			const child = spawn(fixtureExe, [], {
 				cwd: winStageDir,
 				env: {
 					...wslEnv,
 					WSLENV: "PI_CU_WSL_WINDOWS_LIVE:PI_CU_WSL_WINDOWS_TITLE",
 					PI_CU_WSL_WINDOWS_LIVE: "1",
+					...(title === undefined ? {} : { PI_CU_WSL_WINDOWS_TITLE: title }),
 				},
 				stdio: ["pipe", "pipe", "pipe"],
 			});
@@ -357,6 +358,44 @@ try {
 		};
 
 		const app = await launchSyntheticApp();
+
+		// Keyboard input: root ref, current focus without a ref, and a refusal that posts nothing.
+		const keyboardRecords = await runPi("keyboard");
+		const keyboardText = () => JSON.stringify(keyboardRecords.map((r) => [r.tool, r.isError, r.text.slice(0, 600)]));
+		assert.equal(keyboardRecords.length, 9, `expected 9 keyboard records: ${keyboardText()}`);
+		assert.deepEqual(
+			keyboardRecords.map((record) => record.isError),
+			[false, false, false, false, false, true, false, false, false],
+			keyboardText(),
+		);
+		assert.match(keyboardRecords[3].text, /value="abcdeh"/, keyboardText());
+		pass("keyboard on root ref and current focus", "keypress and typeText reached the entry field: abcdeh");
+		assert.match(keyboardRecords[5].text, /failed \(target_not_editable\)/, keyboardText());
+		// The next change to the entry field holds no refused text.
+		await assert.rejects(fs.stat(lockDir), { code: "ENOENT" });
+		pass("keyboard refusal keeps the helper", "typeText on a button refused, lease released, next look served");
+		assert.match(keyboardRecords[7].text, /value="abcdehfg"/, keyboardText());
+		pass("keyboard after click", "ref-less typeText followed the clicked entry field");
+
+		// Current focus outside the observed window: ref-less keyboard input is refused.
+		const other = await launchSyntheticApp("Pi CU Other Window");
+		const outsideRecords = await runPi("outside");
+		const outsideText = () => JSON.stringify(outsideRecords.map((r) => [r.tool, r.isError, r.text.slice(0, 600)]));
+		assert.deepEqual(
+			outsideRecords.map((record) => record.isError),
+			[false, false, false, false, true, false, false, true, false, false],
+			outsideText(),
+		);
+		// Both refusals came from the helper, not from a consumed state.
+		for (const index of [4, 7])
+			assert.match(outsideRecords[index].text, /failed \(focus_not_acquired\)/, outsideText());
+		// The entry field still holds exactly what the earlier cases typed: neither `qq` nor `q` arrived.
+		assert.match(outsideRecords[9].text, /abcdehfg(?!q)/, outsideText());
+		other.child.stdin.end("close\n");
+		pass(
+			"keyboard outside the observed window",
+			"ref-less typeText and keypress refused while another window has focus",
+		);
 
 		// 1-4: discovery, screenshot, unread label read_text, UIA setText+press, HID coordinate click fallback.
 		const mainRecords = await runPi("main");

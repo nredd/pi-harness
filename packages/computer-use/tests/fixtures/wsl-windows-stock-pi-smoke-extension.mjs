@@ -45,6 +45,89 @@ function nextCall(results) {
 				return undefined;
 		}
 	}
+	if (PHASE === "keyboard") {
+		// The outline root ref of the first semantic observation.
+		const root = refFor(textOf(results[2]), "window\\b", "Pi WSL Windows Synthetic App");
+		// A visual look raises the window and gives the later click image coordinates.
+		const observe = (/** @type {string} */ mode = "semantic") =>
+			call("observe_ui", { root: rootOf(results), mode, detail: "outline" });
+		switch (results.length) {
+			case 0:
+				return call("find_roots", { text: "Pi WSL Windows Synthetic App" });
+			case 1:
+				return observe("visual");
+			case 2:
+				return observe();
+			case 3:
+				return call("act_ui", {
+					stateId: stateOf(last),
+					actions: [
+						{ action: "keypress", ref: root, keys: ["a"] },
+						{ action: "typeText", ref: root, text: "bc" },
+						{ action: "typeText", text: "de" },
+						{ action: "keypress", keys: ["h"] },
+					],
+				});
+			case 4:
+				return observe();
+			case 5:
+				return call("act_ui", {
+					stateId: stateOf(last),
+					actions: [{ action: "typeText", ref: refFor(text, "button\\b", "Apply"), text: "zz" }],
+				});
+			case 6:
+				return observe("visual");
+			case 7:
+				return call("act_ui", {
+					stateId: stateOf(last),
+					actions: [
+						{ action: "click", ref: refFor(text, "edit\\b", "Synthetic entry") },
+						{ action: "typeText", text: "fg" },
+					],
+				});
+			case 8:
+				return observe();
+			default:
+				return undefined;
+		}
+	}
+	if (PHASE === "outside") {
+		// Look at the entry window, raise another window, then type without a ref into the first window.
+		// Each act consumes its state, and looking raises a window: look at the first again, then the other.
+		const titles = ["Pi WSL Windows Synthetic App", "Pi CU Other Window"];
+		const rootAt = (/** @type {number} */ index) => /@r\d+/.exec(textOf(results[index]))?.[0];
+		const look = (/** @type {number} */ index) =>
+			call("observe_ui", { root: rootAt(index), mode: "visual", detail: "outline" });
+		const typed = (/** @type {number} */ index, /** @type {Record<string, unknown>} */ action) =>
+			call("act_ui", { stateId: stateOf(results[index]), actions: [action] });
+		switch (results.length) {
+			case 0:
+				return call("find_roots", { text: titles[0] });
+			case 1:
+				return look(0);
+			case 2:
+				return call("find_roots", { text: titles[1] });
+			case 3:
+				return look(2);
+			case 4:
+				return typed(1, { action: "typeText", text: "qq" });
+			case 5:
+				return look(0);
+			case 6:
+				return look(2);
+			case 7:
+				return typed(5, { action: "keypress", keys: ["q"] });
+			case 8:
+				return look(0);
+			case 9:
+				return call("read_text", {
+					stateId: stateOf(results[8]),
+					ref: refFor(textOf(results[8]), "edit\\b", "Synthetic entry"),
+				});
+			default:
+				return undefined;
+		}
+	}
 	if (PHASE === "restore") {
 		switch (results.length) {
 			case 0:
