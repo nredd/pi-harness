@@ -5,8 +5,8 @@ import { test } from "vitest";
 // This is a source-level direct-call guard, not dynamic interposition or a live AX test.
 // Keep the native fixture and the real types it invokes free of AX queries and actions.
 test("ref/look fixture and production types call no AX APIs except handle construction", () => {
-	const bridge = readFileSync(new URL("../native/macos/bridge.swift", import.meta.url), "utf8");
-	const fixture = readFileSync(new URL("../native/macos/ref_look_tests.swift", import.meta.url), "utf8");
+	const bridge = readFileSync(new URL("../native/macos/src/bridge.swift", import.meta.url), "utf8");
+	const fixture = readFileSync(new URL("../native/macos/tests/ref_look_tests.swift", import.meta.url), "utf8");
 	const calls = (source) => [...source.matchAll(/\b(AX\w+)\s*\(/g)].map((match) => match[1]);
 	for (const [start, end] of [
 		["final class AXRefStore {", "/// Modality of a root."],
