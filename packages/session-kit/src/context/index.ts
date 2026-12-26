@@ -16,17 +16,21 @@ import { type ContextViewSource, openContextView } from "./view.ts";
 
 const USAGE = "usage: /context [agent | file.jsonl] [--json]";
 const JSON_FLAG = "--json";
-const JSON_WORD = /(?:^|\s)--json(?=\s|$)/;
+/** Before or after the name, but not inside a path. */
+const JSON_WORD = /^--json(?:\s+|$)|\s+--json$/;
 /** How many agents an answer to an unknown name lists. */
 const SUGGESTED = 5;
 
-/** Register the capture of each request and the command that reports on the last one. */
+/** Register the capture of each request and the command that shows what fills a context. */
 export function register(pi: ExtensionAPI, config: KitConfig): void {
 	const live = captureContext(pi, config);
 	/** For the completion, which gets no context. */
 	let current: ExtensionContext | undefined;
 	pi.on("session_start", (_event, ctx) => {
 		current = ctx;
+	});
+	pi.on("session_shutdown", () => {
+		current = undefined;
 	});
 
 	const read = async (ctx: ExtensionContext, file: string) => {
@@ -37,7 +41,7 @@ export function register(pi: ExtensionAPI, config: KitConfig): void {
 		}
 	};
 	/** What `target` names. Nothing stands for the session itself. */
-	const find = async (ctx: ExtensionContext, target: string): Promise<ContextViewSource> => {
+	const find = async (ctx: ExtensionContext, target: string): Promise<ContextViewSource & { json?(): object }> => {
 		if (target === "")
 			return {
 				getReport: () => live.report(ctx),
@@ -45,18 +49,23 @@ export function register(pi: ExtensionAPI, config: KitConfig): void {
 			};
 		if (target.endsWith(".jsonl")) {
 			const file = resolve(ctx.cwd, target.replace(/^~(?=\/)/, homedir()));
-			const saved = await read(ctx, file);
-			return { name: basename(file), getReport: () => saved, subscribe: () => () => {} };
+			const { report: saved, compactions } = await read(ctx, file);
+			return {
+				name: basename(file),
+				getReport: () => saved,
+				subscribe: () => () => {},
+				json: () => ({ ...saved, compactions: compactions() }),
+			};
 		}
 		const agents = agentsOf(ctx.sessionManager.getEntries());
 		const agent = agents.find(({ names }) => names.has(target));
 		if (!agent) {
 			const some = agents.slice(0, SUGGESTED).map(({ name }) => name);
-			const hint = some.length > 0 ? `. Try ${some.join(", ")}` : ", which has none with a saved transcript";
-			throw new Error(`No agent "${target}" in this session${hint}`);
+			const hint = some.length > 0 ? `. Try ${some.join(", ")}` : "";
+			throw new Error(`No agent "${target}" with a saved session${hint}`);
 		}
 		const { name, file } = agent;
-		const saved = agentReport(file) ?? (await read(ctx, file));
+		const saved = agentReport(file) ?? (await read(ctx, file)).report;
 		const getReport = () => agentReport(file) ?? saved;
 		return { name, getReport, subscribe: (listener) => onAgentChange(file, () => listener(getReport())) };
 	};
@@ -71,21 +80,25 @@ export function register(pi: ExtensionAPI, config: KitConfig): void {
 				label: name,
 				description: about,
 			}));
+			const typed = word.replace(/^@/, "");
 			const items = [...(before === "" || flagged ? agents : []), ...(flagged ? [] : [{ label: JSON_FLAG }])].filter(
-				({ label }) => label.startsWith(word.replace(/^@/, "")),
+				({ label }) => label.startsWith(typed),
 			);
-			return items.length > 0 ? items.map((item) => ({ value: `${before}${item.label}`, ...item })) : null;
+			// Enter takes an offer instead of running the command, so there's none once a name is complete.
+			if (items.length === 0 || items.some(({ label }) => label === typed)) return null;
+			return items.map((item) => ({ value: `${before}${item.label}`, ...item }));
 		},
 		handler: async (args, ctx) => {
-			const target = args.replace(JSON_WORD, "").trim().replace(/^@/, "");
+			const asked = args.trim();
+			const target = asked.replace(JSON_WORD, "").replace(/^@/, "");
 			if (target.startsWith("-")) return void report(pi, ctx, "Context", USAGE, "warning");
-			let source: ContextViewSource;
+			let source: Awaited<ReturnType<typeof find>>;
 			try {
 				source = await find(ctx, target);
 			} catch (error) {
 				return void report(pi, ctx, "Context", (error as Error).message, "warning");
 			}
-			if (JSON_WORD.test(args)) report(pi, ctx, "Context", JSON.stringify(source.getReport()));
+			if (JSON_WORD.test(asked)) report(pi, ctx, "Context", JSON.stringify(source.json?.() ?? source.getReport()));
 			else if (!(await openContextView(pi, ctx, source)))
 				report(pi, ctx, "Context", formatContext(source.getReport(), source.name));
 		},

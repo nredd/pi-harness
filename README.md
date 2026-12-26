@@ -227,7 +227,7 @@ The clean run stays idle slightly longer than the watchdog's wake timer. A secon
 
 Another takes the root through Plan mode: it plans, the plan isn't approved, `/plan finalize` asks again, the second plan is implemented and followed up, and Plan mode is entered and left once more. It runs with each `implementationPlanRetention`.
 
-`context-budget.json` pins the fixed costs in bytes, on Node and Bun with the pinned Pi. It must match exactly, so a saving is recorded too. Edit it by hand and explain an increase in the PR. `packages` splits the bytes of the tool definitions by the package that `/context` names for each tool, so a new tool shows up at its package. `sdk` has the agent tools that `subagents` gives a worker.
+`context-budget.json` pins the fixed costs in bytes, on Node and Bun with the pinned Pi. It must match exactly, so a saving is recorded too. Edit it by hand and explain an increase in the PR. `packages` splits the bytes of the tool definitions by the package that `/context` names for each tool, so a new tool shows up at its package. `sdk` has the agent tools that `subagents` gives a worker, and `__pi_deferred_placeholder__` is Pi's own.
 
 ### Does compacting earlier make the work worse?
 

@@ -418,7 +418,7 @@ export async function simulate(
 		const arrivals: number[] = [];
 		/** The request that waits for `/context`, and the end of the last wait: an answer doesn't say whose it is. */
 		let asking = -1;
-		let answered = Promise.resolve();
+		let lastAsk = Promise.resolve();
 		const reported = new Set<string>();
 		const waiters = new Set<() => void>();
 		let settled = 0;
@@ -475,12 +475,12 @@ export async function simulate(
 					const { actor } = decision;
 					if (inspect && (actor === "root" || actor.startsWith("worker"))) {
 						const target = actor === "root" ? "" : `${actor} `;
-						answered = answered.then(async () => {
+						lastAsk = lastAsk.then(async () => {
 							asking = id - 1;
 							pi.stdin.write(`${JSON.stringify({ type: "prompt", message: `/context ${target}--json` })}\n`);
 							await until("/context", () => run.contexts.at(-1)?.at === asking);
 						});
-						await answered;
+						await lastAsk;
 					}
 					// The summary for a limit is written while the root goes on. Hold the first reply above the limit until
 					// that summary is out, so that the turn which this reply ends is the one that puts it in. The cut falls

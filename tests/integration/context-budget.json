@@ -2,7 +2,25 @@
 	"root": {
 		"toolCount": 42,
 		"tools": 42757,
-		"packages": {
+		"system": 11521,
+		"firstMessage": 10617,
+		"history": 20515,
+		"requests": 17
+	},
+	"worker": {
+		"toolCount": 34,
+		"tools": 28151,
+		"system": 13575,
+		"firstMessage": 95,
+		"history": 939,
+		"requests": 2
+	},
+	"idleTurn": 1773,
+	"nudges": 4,
+	"reports": 58,
+	"completionOverhead": 1470,
+	"packages": {
+		"root": {
 			"__pi_deferred_placeholder__": 194,
 			"built-in": 4784,
 			"deferred-context-engine": 505,
@@ -15,15 +33,7 @@
 			"todo": 697,
 			"web-access": 4544
 		},
-		"system": 11521,
-		"firstMessage": 10617,
-		"history": 20515,
-		"requests": 17
-	},
-	"worker": {
-		"toolCount": 34,
-		"tools": 28151,
-		"packages": {
+		"worker": {
 			"__pi_deferred_placeholder__": 194,
 			"built-in": 4784,
 			"deferred-context-engine": 505,
@@ -34,14 +44,6 @@
 			"subscription-router": 436,
 			"todo": 697,
 			"web-access": 4544
-		},
-		"system": 13575,
-		"firstMessage": 95,
-		"history": 939,
-		"requests": 2
-	},
-	"idleTurn": 1773,
-	"nudges": 4,
-	"reports": 58,
-	"completionOverhead": 1470
+		}
+	}
 }

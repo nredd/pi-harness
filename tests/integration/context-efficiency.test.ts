@@ -7,7 +7,7 @@ import { formatImplementationHandoff, PLAN_CLEARED_MESSAGE } from "../../package
 import { modeContractContent } from "../../packages/plan-mode/src/mode-contract.ts";
 import { WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 import { BACKGROUND_WAKE_HEADER } from "../../packages/subagents/src/background-wake.ts";
-import { type Rule, surface, transcript, violations } from "./context-rules.ts";
+import { type Rule, surface, toolPackages, transcript, violations } from "./context-rules.ts";
 import { decide, mark, NUDGE, type Run, renderPreset, SUMMARIES, simulate, TICKS, textOf } from "./orchestrator-sim.ts";
 
 const budget = JSON.parse(readFileSync(new URL("./context-budget.json", import.meta.url), "utf8"));
@@ -102,7 +102,11 @@ test("no tool schema sends TypeBox's optional marker", () => {
 
 // Stock Pi's own prompt is part of the count, so only the pinned release has a budget.
 test.skipIf(process.env.PI_CHANNEL === "latest")("fixed costs match the reviewed budget", () => {
-	expect(surface(clean), "Explain the change in the PR, then edit context-budget.json by hand").toEqual(budget);
+	const packages = { root: toolPackages(clean, "root"), worker: toolPackages(clean, "worker-0") };
+	expect(
+		{ ...surface(clean), packages },
+		"Explain the change in the PR, then edit context-budget.json by hand",
+	).toEqual(budget);
 });
 
 // How an installation asks for one hour breakpoints.
@@ -467,14 +471,14 @@ describe.concurrent("seeded faults", () => {
 		expect(surface(run).root.toolCount).toBe(surface(clean).root.toolCount + 1);
 		expect(surface(run).root.tools).toBeGreaterThan(surface(clean).root.tools);
 		// It fails at the package that has the tool, and only there.
-		const { "dev-tools": before, ...others } = surface(clean).root.packages;
-		const { "dev-tools": after, ...same } = surface(run).root.packages;
+		const { "dev-tools": before, ...others } = toolPackages(clean, "root");
+		const { "dev-tools": after, ...same } = toolPackages(run, "root");
 		expect(after).toBeGreaterThan(before as number);
 		expect(same).toEqual(others);
 	});
 
 	test.concurrent("the budget fails when a worker's tool result is padded", async () => {
-		const run = await simulate(preset, { inspect: true, seed: extension(padResults("[[PAYLOAD_")) });
+		const run = await simulate(preset, { seed: extension(padResults("[[PAYLOAD_")) });
 		expect(surface(run).worker.history).toBeGreaterThan(surface(clean).worker.history);
 	});
 

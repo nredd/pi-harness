@@ -362,11 +362,13 @@ shows a saved session, with the path taken from the working directory. `--json` 
 - While an agent runs, and until its session is closed, the view follows it as it follows the main one. After that its last
   report stays, for the last 100 agents of this Pi process
 - An agent that doesn't load `session-kit` or ran in another process, and every saved session, is read from its session file.
-  `source` is `"session"` there, and the view stays as it was when it opened, unless the agent is resumed
+  `source` is `"session"` there, and an open view doesn't follow it
+- An agent that is still queued, one that another agent started and one that isn't saved have no entry in this session, so
+  they can't be asked for
 - A file always gives an `estimate`. It lacks what hooks add to a request, and it doesn't say which tool definitions were left
   out of one, as `deferred-context-engine` does. Those count here and end up as a negative `Not explained`
-- With `--json`, a report from a file also has `compactions`: for each one on the branch the time (`at`) and the reports right
-  `before` and right `after` it. The view and the table show the newest state only
+- `/context <file>.jsonl --json` also has `compactions`: for each one on the branch the time (`at`) and the reports right
+  `before` and right `after` it
 - Window and limit are those of the model in this installation. A model that isn't configured here has neither. A tool that
   isn't loaded here counts under `not loaded`
 - An agent that inherits its caller's prompt has all of it in one section, `preamble`, so its instructions are part of

@@ -6,6 +6,8 @@
  */
 
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { sanitize } from "../diff/view.ts";
+import { subagentRecord } from "../subagent-record.ts";
 import type { ContextReport } from "./report.ts";
 
 interface AgentContexts {
@@ -17,7 +19,8 @@ interface AgentContexts {
 	listeners: Set<(file: string) => void>;
 }
 
-const KEY: unique symbol = Symbol.for("pi-session-kit:agent-contexts");
+/** Agents that run on after `/reload` still have the old code. So another shape of the object needs another version. */
+const KEY: unique symbol = Symbol.for("pi-session-kit:agent-contexts:v1");
 /** How many last reports are kept, a few KB each. */
 export const MAX_ENDED = 100;
 
@@ -27,27 +30,42 @@ function contexts(): AgentContexts {
 	return host[KEY];
 }
 
-/** Let other sessions `read` the context of the agent with this session file, which may have changed. */
-export function publishAgent(file: string, read: () => ContextReport): void {
-	const { running, listeners } = contexts();
-	running.set(file, read);
-	for (const listener of listeners) listener(file);
+/** Let other sessions `read` the context of the agent with this session file, until {@link endAgent}. */
+export function shareAgent(file: string, read: () => ContextReport): void {
+	contexts().running.set(file, read);
+}
+
+/** Tell the other sessions that the agent with this session file may have a new report. */
+export function agentChanged(file: string): void {
+	for (const listener of contexts().listeners) listener(file);
+}
+
+/** What a running agent reports. One whose session went away without {@link endAgent} can't be read, and is forgotten. */
+function readRunning(file: string): ContextReport | undefined {
+	const { running } = contexts();
+	try {
+		return running.get(file)?.();
+	} catch {
+		running.delete(file);
+		return undefined;
+	}
 }
 
 /** Keep only the last report of an agent, unless another session has the file open by now. */
 export function endAgent(file: string, read: () => ContextReport): void {
 	const { running, ended } = contexts();
 	if (running.get(file) !== read) return;
+	const last = readRunning(file);
 	running.delete(file);
+	if (!last) return;
 	ended.delete(file);
-	ended.set(file, read());
+	ended.set(file, last);
 	for (const [oldest] of ended) if (ended.size > MAX_ENDED) ended.delete(oldest);
 }
 
 /** What fills the context of the agent with this session file, if it ran in this process. */
 export function agentReport(file: string): ContextReport | undefined {
-	const { running, ended } = contexts();
-	return running.get(file)?.() ?? ended.get(file);
+	return readRunning(file) ?? contexts().ended.get(file);
 }
 
 /** Call `listener` when the agent with this session file may have a new report. Returns the function that stops that. */
@@ -67,7 +85,7 @@ export interface Agent {
 	name: string;
 	/** What it can be asked for by: its alias, its handle and the ID of each run. */
 	names: Set<string>;
-	/** Its type and how its last run went. */
+	/** Its type and what it was started for. */
 	about: string;
 }
 
@@ -75,14 +93,15 @@ export interface Agent {
 export function agentsOf(entries: readonly SessionEntry[]): Agent[] {
 	const agents = new Map<string, Agent>();
 	for (const entry of entries) {
-		if (entry.type !== "custom" || entry.customType !== "subagents:record") continue;
-		const { id, type, handle, alias, status, sessionFile: file } = entry.data as Record<string, string | undefined>;
-		if (!id || !file) continue;
+		const record = entry.type === "custom" ? subagentRecord(entry) : undefined;
+		if (!record?.sessionFile) continue;
+		const { id, type, description, handle, alias, sessionFile: file } = record;
 		const names = agents.get(file)?.names ?? new Set();
 		// A run has an entry at its start and at its end. Only the first one makes it the newest.
 		if (!names.has(id)) agents.delete(file);
 		for (const name of [alias, handle, id]) if (name) names.add(name);
-		agents.set(file, { file, name: alias ?? handle ?? id, names, about: [type, status].filter(Boolean).join(" · ") });
+		const about = sanitize([type, description].filter(Boolean).join(" · "));
+		agents.set(file, { file, name: alias ?? handle ?? id, names, about });
 	}
 	return [...agents.values()].reverse();
 }

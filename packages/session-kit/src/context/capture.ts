@@ -11,7 +11,7 @@ import {
 import { isChildSession } from "../child.ts";
 import { compactionPoint } from "../compaction/index.ts";
 import type { KitConfig } from "../config.ts";
-import { endAgent, publishAgent } from "./agents.ts";
+import { agentChanged, endAgent, shareAgent } from "./agents.ts";
 import { analyzeContext, type ContextInput, type ModelFacts, type Transcript } from "./analysis.ts";
 import type { ContextReport } from "./report.ts";
 
@@ -132,8 +132,12 @@ export function captureContext(pi: ExtensionAPI, config: KitConfig): LiveContext
 		for (const listener of listeners) listener(ctx);
 		const file = isChildSession(pi) ? ctx.sessionManager.getSessionFile() : undefined;
 		if (!file) return;
-		agent ??= { file, read: () => report(ctx) };
-		publishAgent(agent.file, agent.read);
+		// Once only, so that an older session of the same file can't take it back.
+		if (!agent) {
+			agent = { file, read: () => report(ctx) };
+			shareAgent(agent.file, agent.read);
+		}
+		agentChanged(agent.file);
 	};
 	const follow = (_event: unknown, ctx: ExtensionContext) => changed(ctx);
 	pi.on("session_start", forget);
