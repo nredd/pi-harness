@@ -128,7 +128,7 @@ describe("monitor extension", () => {
 
 		await waitFor(() => f.sendMessage.mock.calls.length === 1, 6000);
 		const [msg, opts] = f.sendMessage.mock.calls[0] as [Any, Any];
-		expect(msg).toMatchObject({ customType: MESSAGE_TYPE, display: true });
+		expect(msg).toMatchObject({ customType: MESSAGE_TYPE, display: false });
 		expect(msg.content).toContain("1: ERROR boom");
 		expect(opts).toEqual({ triggerTurn: true, deliverAs: "followUp" });
 
@@ -240,30 +240,32 @@ describe("monitor extension", () => {
 		expect(ctx.ui.notify.mock.calls.at(-1)?.[1]).toBe("warning");
 	});
 
-	it("reports running monitors and what wakes the parent when a run settles, and nothing once they stop", async () => {
-		const f = createMonitorHost();
-		register(f.pi, defaultConfig());
-		const ctx = fakeCtx();
-		await f.emit("session_start", ctx);
-		await f.emit("agent_settled", ctx);
-		expect(ctx.ui.notify).not.toHaveBeenCalled();
+	it.each(["print", "json", "rpc", "tui"])(
+		"in %s mode, a settled run says what is armed only where nothing else shows the monitors",
+		async (mode) => {
+			const f = createMonitorHost();
+			register(f.pi, defaultConfig());
+			const ctx = fakeCtx(mode);
+			await f.emit("session_start", ctx);
+			await f.emit("agent_settled", ctx);
+			expect(ctx.ui.notify).not.toHaveBeenCalled();
 
-		const start = (name: string, extra: Record<string, unknown> = {}) =>
-			f.tools
-				.get("monitor_start")
-				.execute("1", { argv: ["node", "-e", STAY], name, ...extra }, undefined, undefined, ctx);
-		expect((await start("ci", { match: "PASS|FAIL" })).isError).toBe(false);
-		expect((await start("log")).isError).toBe(false);
-		await f.emit("agent_settled", ctx);
-		expect(ctx.ui.notify.mock.calls).toEqual([
-			['Run ended with 2 monitors running, armed: m1 "ci" on /PASS|FAIL/ or exit, m2 "log" on exit', "info"],
-		]);
+			const start = (name: string, extra: Record<string, unknown> = {}) =>
+				f.tools
+					.get("monitor_start")
+					.execute("1", { argv: ["node", "-e", STAY], name, ...extra }, undefined, undefined, ctx);
+			expect((await start("ci", { match: "PASS|FAIL" })).isError).toBe(false);
+			expect((await start("log")).isError).toBe(false);
+			await f.emit("agent_settled", ctx);
+			const notice = 'Run ended with 2 monitors running, armed: m1 "ci" on /PASS|FAIL/ or exit, m2 "log" on exit';
+			expect(ctx.ui.notify.mock.calls).toEqual(mode === "tui" ? [] : [[notice, "info"]]);
 
-		await f.commands.get("monitor").handler("stop all", ctx);
-		ctx.ui.notify.mockClear();
-		await f.emit("agent_settled", ctx);
-		expect(ctx.ui.notify).not.toHaveBeenCalled();
-	});
+			await f.commands.get("monitor").handler("stop all", ctx);
+			ctx.ui.notify.mockClear();
+			await f.emit("agent_settled", ctx);
+			expect(ctx.ui.notify).not.toHaveBeenCalled();
+		},
+	);
 
 	it("announces each monitor once on pi.events as it starts and stops", async () => {
 		const f = createMonitorHost();

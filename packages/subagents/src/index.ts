@@ -1560,7 +1560,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			pi.events.emit(SUBAGENT_FAILED_EVENT, buildEventData(record));
 		},
 		(note) => {
-			// The retention sweep dropped a result nobody read: say so now, where the parent sees it on
+			// The retention sweep dropped a result nobody read: say so now, where the model reads it on
 			// its next turn, instead of leaving `Agent not found` to be discovered by a later lookup (#330).
 			pi.sendMessage(
 				{
@@ -1569,7 +1569,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 						describeEvictedResult(note) === undefined
 							? `${describeEvicted(note)}. Its result was never read and its record is gone; it left no result text. Reopen it with steer_subagent or Agent resume if its session is still saved.`
 							: `${describeEvicted(note)}. Its result was never read and its record is gone, but get_subagent_result still returns its result (capped); reopening it with steer_subagent or Agent resume is optional and needs its session to be saved.`,
-					display: true,
+					display: false,
 				},
 				{ deliverAs: "nextTurn" },
 			);
@@ -2657,15 +2657,18 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		outbox.onAgentEnd();
 		// The run is over but owned agents are not: say so, and say what will
 		// wake the parent, instead of leaving a quiet prompt that looks like
-		// finished work. `currentCtx` is set at `session_start` and cleared only at
-		// `session_shutdown`, and pi settles a run only inside a live session, so
-		// it is defined here.
+		// finished work. The bar above the TUI's prompt already counts them, so there
+		// only a set that will not wake the parent is said. `currentCtx` is set at
+		// `session_start` and cleared only at `session_shutdown`, and pi settles a
+		// run only inside a live session, so it is defined here.
 		const pending = manager.ownedPending();
 		// Said once per set of agents: every later run that ends with only agents already
 		// reported would repeat it word for word. An agent that was not pending then is news.
+		const quiet = isTuiMode && pending.notifying > 0;
 		const news = pending.ids.some((id) => !reportedPending.has(id));
-		reportedPending = new Set(pending.ids);
-		if (news) {
+		// A quiet settle reported nobody: an agent left unarmed later is still news.
+		reportedPending = new Set(quiet ? pending.ids.filter((id) => reportedPending.has(id)) : pending.ids);
+		if (news && !quiet) {
 			emitDiagnostic(formatOwnedPendingNotice(pending), {
 				level: pending.notifying > 0 ? "info" : "warning",
 				ctx: currentCtx,

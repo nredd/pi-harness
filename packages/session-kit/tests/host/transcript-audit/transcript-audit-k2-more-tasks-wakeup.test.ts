@@ -299,7 +299,8 @@ test("streaming TUI holds mid-turn wakeup until turn boundary and delivers it as
 		await host.settle();
 		expect(firstRequest).not.toContain("stream-wakeup-body");
 		expect(secondRequest).toContain("stream-wakeup-body");
-		expect(host.viewport().join("\n")).toContain("stream-sender");
+		expect(host.viewport().join("\n")).toContain("wakeup-turn-answer");
+		expect(host.viewport().join("\n")).not.toContain("stream-sender");
 		expect(readSession(manager)).toContain("stream-wakeup-body");
 	} finally {
 		release.resolve();

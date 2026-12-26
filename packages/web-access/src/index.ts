@@ -938,7 +938,7 @@ export default function (pi: ExtensionAPI) {
 					{
 						customType: "web-search-content-ready",
 						content: `Content fetched for ${ok}/${fetched.length} URLs [${fetchId}]. ${availability}`,
-						display: true,
+						display: false,
 					},
 					{ triggerTurn: true },
 				);
@@ -952,7 +952,7 @@ export default function (pi: ExtensionAPI) {
 						{
 							customType: "web-search-error",
 							content: `Content fetch failed [${fetchId}]: ${message}`,
-							display: true,
+							display: false,
 						},
 						{ triggerTurn: false },
 					);

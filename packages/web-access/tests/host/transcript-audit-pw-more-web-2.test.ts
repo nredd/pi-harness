@@ -64,7 +64,7 @@ function setupSandboxConfig(config: Record<string, unknown>, onTestFinished: (fn
 	return sandbox;
 }
 
-test("publish persists web-search-results across reload and background content fetch emits visible web-search-content-ready turning the model", async ({
+test("publish persists web-search-results across reload and background content fetch turns the model with an unpainted web-search-content-ready", async ({
 	onTestFinished,
 }) => {
 	const baseUrl = await startLocalServer(onTestFinished);
@@ -118,7 +118,10 @@ test("publish persists web-search-results across reload and background content f
 		const readyEntry = manager
 			.getBranch()
 			.find((e) => e.type === "custom_message" && e.customType === "web-search-content-ready");
-		expect(readyEntry).toMatchObject({ display: true });
+		expect(readyEntry).toMatchObject({ display: false });
+		await host.settle();
+		expect(host.viewport().join("\n")).toContain("synthetic-bg-ready-ack");
+		expect(host.viewport().join("\n")).not.toContain("Content fetched for");
 
 		// Reload session and verify stored results survive via publish() + startSession() restore
 		await host.harness.session.reload();

@@ -252,7 +252,7 @@ export class WakeupOutbox {
 				{
 					customType: WAKEUP_MESSAGE_TYPE,
 					content: formatWakeupBatch(batch),
-					display: true,
+					display: false,
 					details: {
 						count: batch.length,
 						priority: highPriority ? "high" : "normal",

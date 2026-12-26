@@ -49,6 +49,7 @@ function textResult(out: string, details?: unknown, isError = false) {
 /** Register the unified task engine, extended `bash`, `manage_task`, `schedule`, and wakeup outbox. */
 export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): void {
 	registerChildIdentity(pi);
+	// New wakeups are not displayed. Sessions saved before #2036 still hold displayed ones.
 	pi.registerMessageRenderer(WAKEUP_MESSAGE_TYPE, renderWakeupMessage);
 	const shared = coordination(pi);
 	let engine: TaskEngine | undefined;

@@ -6,7 +6,8 @@
  *   (bridged through `TaskEngine` when enabled, or directly when `monitor` runs standalone)
  * - output is coalesced for 2s in each monitor's ring buffer; only `match`, exit/timeout or
  *   `wake: true` emits a compact custom wake, while passive output stays out of the session
- * - a run that settles with monitors running gets an info notice naming what each is armed to wake on
+ * - outside the TUI, whose bar above the prompt counts them, a run that settles with monitors running gets an
+ *   info notice naming what each is armed to wake on
  * - every child dies on `session_shutdown`, which pi fires for quit AND for /new, /resume, /fork
  *   and /reload (a reload replaces the extension runtime, so a monitor could not be reattached
  *   anyway). A SIGKILLed pi leaves pidfiles; the next session sweeps only dead owners' files
@@ -231,7 +232,7 @@ export function register(
 				};
 				pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice });
 				pi.sendMessage(
-					{ customType: MESSAGE_TYPE, content: message.text, display: true, details: message.details },
+					{ customType: MESSAGE_TYPE, content: message.text, display: false, details: message.details },
 					{ triggerTurn: true, deliverAs: "followUp" },
 				);
 			},
@@ -277,9 +278,10 @@ export function register(
 	});
 
 	// A root run that settles with monitors running has not finished its work: say what is armed to wake
-	// the parent, instead of leaving a quiet prompt. Child runs drain their own monitors internally.
+	// the parent, instead of leaving a quiet prompt. The bar above the TUI's prompt already counts them, and
+	// child runs drain their own monitors internally.
 	pi.on("agent_settled", (_event, ctx) => {
-		if (isChildSession(pi)) return;
+		if (ctx.mode === "tui" || isChildSession(pi)) return;
 		const message = formatPendingMonitors(manager?.running() ?? []);
 		if (message) ctx.ui.notify(message, "info");
 	});

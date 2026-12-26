@@ -118,7 +118,7 @@ test("monitor orphan cleanup failure warns on busy sweep guard and stays out of 
 	}
 });
 
-test("monitor armed-on-settle notification, match wake, exit wake, passive output and reload replay", async ({
+test("monitor match and exit wakes reach the model and stay off the screen, live and after a reload", async ({
 	onTestFinished,
 }) => {
 	const root = makeTestTempDir("audit-k1-mon-wake-", onTestFinished);
@@ -168,9 +168,7 @@ test("monitor armed-on-settle notification, match wake, exit wake, passive outpu
 		const firstSettle = nextEvent(host.harness, "agent_settled");
 		await host.submit("start the monitor");
 		await firstSettle;
-		// While watcher is running on first settle, root gets info notify naming armed monitor
-		expect(host.viewport().join("\n")).toContain("Run ended with 1 monitor running");
-		expect(host.viewport().join("\n")).toContain("watcher");
+		expect(host.viewport().join("\n")).not.toContain("Run ended with");
 
 		// Wait for watcher to match and exit, triggering followUp custom message session-kit:monitor
 		await vi.waitFor(
@@ -185,23 +183,28 @@ test("monitor armed-on-settle notification, match wake, exit wake, passive outpu
 		await host.settle();
 
 		const jsonl = readSession(manager);
-		// Armed-on-settle notify is NOT persisted
-		expect(jsonl).not.toContain("Run ended with 1 monitor running");
 		// Passive non-matching line is NOT persisted in wake message
 		expect(jsonl).not.toContain("PASSIVE_NOISE_LINE");
-		// Match wake IS persisted as custom_message session-kit:monitor and rendered in viewport
-		expect(host.viewport().join("\n")).toContain("MATCH_TRIGGER_LINE");
-		// Next request after wake received the custom message content, not passive noise or running notify
+		// The wake is saved and starts a turn, but only that turn's answer is painted
+		const live = host.viewport().join("\n");
+		expect(live).toContain("handled-wake-1");
+		// The row of `monitor_start` names the match too, so look for the words of the wake
+		expect(live).not.toContain("matched line");
+		expect(live).not.toContain("session-kit:monitor");
+		// Next request after wake received the custom message content, not passive noise
 		const wakeCtx = seenContexts.slice(2).join("\n");
+		expect(wakeCtx).toContain("matched line");
 		expect(wakeCtx).toContain("MATCH_TRIGGER_LINE");
 		expect(wakeCtx).not.toContain("PASSIVE_NOISE_LINE");
-		expect(wakeCtx).not.toContain("Run ended with 1 monitor running");
 
-		// Reload preserves session-kit:monitor custom message in session messages
-		await host.harness.session.reload();
+		// Reload preserves session-kit:monitor custom message in session messages, still unpainted
+		host.input("/reload");
+		host.input("\r");
+		await host.settle();
 		const reloaded = JSON.stringify(host.harness.session.messages);
 		expect(reloaded).toContain("MATCH_TRIGGER_LINE");
-		expect(reloaded).not.toContain("Run ended with 1 monitor running");
+		expect(host.viewport().join("\n")).toContain("handled-wake-1");
+		expect(host.viewport().join("\n")).not.toContain("matched line");
 		expect(errSpy.stderr).toBe("");
 	} finally {
 		errSpy.restore();
