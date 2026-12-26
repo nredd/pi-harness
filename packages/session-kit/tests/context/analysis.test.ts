@@ -57,6 +57,7 @@ const analyze = (messages: Message[], input: Partial<ContextInput> = {}) => {
 		messages,
 		facts: (model) => MODELS[model],
 		owner: (name) => `${name}-package`,
+		sent: true,
 		breaks: [],
 		...input,
 	});
@@ -315,6 +316,21 @@ describe("system messages", () => {
 		expect(analyze(quick, { facts: () => ({}) })).toMatchObject({ used: 1_030, exact: true, unexplained: 0 });
 	});
 
+	it("adds what a part grows by, however much more than its characters it was counted at", () => {
+		// 60 for the 20 tokens of the second step, which is what a message has around its text.
+		const ask = (fields: object, size: number, prompt: number) => [
+			...[system(fields), user(size)],
+			reply(prompt, 10, [said(10)], {}, "claude-folding"),
+		];
+		const small = [...ask(HEAD, 10, 1_000), ...ask({ sections: { rules: text(10) } }, 10, 1_070)];
+		const messages = [...small, ...ask({ sections: { rules: text(1_000) } }, 20, 2_090)];
+		const pending = analyze(messages.slice(0, -1), { facts: () => ({}) });
+		expect(pending).toMatchObject({ used: 1_080 + 990 + 20, unexplained: 0 });
+		const report = analyze(messages, { facts: () => ({}) });
+		expect(report).toMatchObject({ used: 2_100, exact: true, unexplained: 0 });
+		expect(source(report, "prompt")).toMatchObject({ rules: 30 + 990 });
+	});
+
 	it.each([
 		["keeps", true, ["bash-package", "edit-package", "read-package"]],
 		["loses", false, ["edit-package", "read-package"]],
@@ -481,15 +497,22 @@ describe("after a compaction", () => {
 		expect(source(report, "tools")).toEqual({ "read-package": 80 });
 	});
 
-	it("makes a change to the head that a hook sends between two kept replies", () => {
+	it("takes no growth between two kept replies when a hook changes the head there", () => {
 		const kept = [
 			...[reply(8_000, 40, [said(40)]), system({ toolsRemoved: [{ name: "bash" }] })],
-			...[user(100), reply(8_140, 60, [said(60)])],
+			...[user(100), reply(7_940, 60, [said(60)])],
 		];
 		const summary = message({ role: "compactionSummary", summary: text(400), tokensBefore: 9_000 });
 		const report = analyze([system(HEAD), summary, ...kept], { facts: () => ({}) });
 		expect(report).toMatchObject({ used: 790 + WRAPPED + 200, exact: false, unexplained: 0 });
 		expect(source(report, "tools")).toEqual({ "read-package": 100 });
+	});
+
+	it("is an estimate while the messages are only the session's", () => {
+		const messages = [...compacted(), user(10), reply(990 + WRAPPED + 510, 20, [said(20)])];
+		const { exact, ...rest } = analyze(messages, { sent: false });
+		expect(exact).toBe(false);
+		expect(analyze(messages)).toEqual({ ...rest, exact: true });
 	});
 
 	it("takes no total from a reply as old as the summary", () => {

@@ -127,11 +127,16 @@ describe("the messages", () => {
 	});
 
 	it.each(["session_tree", "session_start", "session_shutdown"])("are the session's after %s", async (event) => {
-		const { live, rec, ctx, projected, request } = setup();
+		const { live, rec, ctx, projected, request, answer } = setup();
 		await request(head, { role: "user", content: "Another branch.", timestamp: 2 });
-		projected.push(head);
+		projected.push(head, reply("big"));
 		await rec.dispatch(event, {}, ctx);
-		expect(names(live.report(ctx))).toEqual(["prompt: preamble"]);
+		expect(names(live.report(ctx))).toEqual(["prompt: preamble", "text: text"]);
+		// The session can differ from what that reply has counted, so its total is an estimate until the next one.
+		expect(live.report(ctx)).toMatchObject({ used: 1_010, exact: false });
+		await request(head, reply("big"), { role: "user", content: "Go on.", timestamp: 6 });
+		await answer({ ...reply("big"), timestamp: 7 });
+		expect(live.report(ctx).exact).toBe(true);
 	});
 
 	it("start with the prompt and tools as they are where nothing was sent yet", async () => {

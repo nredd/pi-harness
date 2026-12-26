@@ -33,6 +33,8 @@ export interface ModelFacts {
 
 export interface ContextInput {
 	messages: Transcript;
+	/** Whether a request had these messages. What the session holds instead can differ from what a reply counted. */
+	sent: boolean;
 	/**
 	 * When the branch was compacted and when its head changed. A compaction keeps neither the older summaries nor the
 	 * system messages, so nothing in the messages says that the growth between two kept replies holds more than them.
@@ -170,8 +172,9 @@ function settleReply(message: Of<"assistant">, output: number, ratio: number): P
 /** What a later system message does to a part that the head of the request already has. */
 interface Change {
 	headId: number;
-	/** The size it has now over the one it had. 0 when it's gone. */
-	factor: number;
+	/** The estimates of what it was and of what it is now, 0 when it's gone. */
+	from: number;
+	to: number;
 }
 
 /**
@@ -190,13 +193,13 @@ function systemReader({ owner }: ContextInput, { keepsSystem, keepsTools }: Mode
 		const put = (held: Held, key: string, part: Part) => {
 			const old = held.get(key);
 			const headId = old?.headId ?? ++ids;
-			if (old) changes.push({ headId, factor: part.tokens / old.tokens });
+			if (old) changes.push({ headId, from: old.tokens, to: part.tokens });
 			else parts.push({ ...part, headId });
 			held.set(key, { headId, tokens: part.tokens });
 		};
 		const drop = (held: Held, key: string) => {
 			const old = held.get(key);
-			if (old) changes.push({ headId: old.headId, factor: 0 });
+			if (old) changes.push({ headId: old.headId, from: old.tokens, to: 0 });
 			held.delete(key);
 		};
 		for (const [name, value] of Object.entries(patch)) {
@@ -218,13 +221,17 @@ function systemReader({ owner }: ContextInput, { keepsSystem, keepsTools }: Mode
 	};
 }
 
-/** `parts` with `changes` made to them, in order. */
+/**
+ * `parts` with `changes` made to them, in order. What goes away goes at the size it was counted at, which can be far
+ * from its estimate. What is new has only an estimate.
+ */
 function changed(parts: readonly Part[], changes: readonly Change[]): Part[] {
 	return changes.reduce(
-		(current, { headId, factor }) =>
+		(current, { headId, from, to }) =>
 			current.flatMap((part) => {
 				if (part.headId !== headId) return [part];
-				return factor > 0 ? [{ ...part, tokens: Math.round(part.tokens * factor) }] : [];
+				const tokens = Math.round(to < from ? part.tokens * (to / from) : part.tokens + to - from);
+				return to > 0 ? [{ ...part, tokens }] : [];
 			}),
 		[...parts],
 	);
@@ -256,7 +263,7 @@ function sizeOf({ usage }: Of<"assistant">): { prompt: number; total: number } {
 
 /** Split the context of `input.messages` into rows. See the top of the file for how sizes are found. */
 export function analyzeContext(input: ContextInput): ContextReport {
-	const { breaks, selected } = input;
+	const { breaks, selected, sent } = input;
 	// Pi doesn't send failed replies again.
 	const messages = input.messages.filter(
 		(message) => message.role !== "assistant" || !["error", "aborted"].includes(message.stopReason),
@@ -273,20 +280,23 @@ export function analyzeContext(input: ContextInput): ContextReport {
 	// Pi sends the summary of the newest compaction only.
 	const compactedAt = messages.find((message) => message.role === "compactionSummary")?.timestamp ?? 0;
 
-	/** What a reply has counted, at its size now. */
+	/** What a reply has counted. */
 	let settled: Part[] = [];
 	/** What came since the last reply of this model, and before that what no reply has sized. */
 	let [step, unsized]: [Part[], Part[]] = [[], []];
-	/** Changes to the head that no reply has counted yet. */
-	let pending: Change[] = [];
 	/** The tokens that `settled` stands for, with what it couldn't explain. */
 	let covered = 0;
+	/** The last reply, while the head is still the one it counted. */
 	let previous: { total: number; whole: boolean; at: number } | undefined;
 	for (const message of messages) {
 		if (message.role === "system") {
 			const { parts, changes } = readSystem(message);
 			step.push(...parts);
-			pending.push(...changes);
+			if (changes.length === 0) continue;
+			const now = changed(settled, changes);
+			covered += sum(now) - sum(settled);
+			[settled, step, unsized] = [now, changed(step, changes), changed(unsized, changes)];
+			previous = undefined;
 			continue;
 		}
 		if (message.role !== "assistant") {
@@ -311,35 +321,25 @@ export function analyzeContext(input: ContextInput): ContextReport {
 			if (!breaks.some((at) => at > since && at <= message.timestamp)) before = then;
 		}
 		if (before !== undefined) {
-			const parts = whole ? [...unsized, ...step] : step;
-			// What the changes do to parts that were settled before isn't part of this step.
-			const now = changed(settled, pending);
-			const size = prompt - before - (sum(now) - sum(settled));
-			settled = [...now, ...settle(changed(parts, pending), size)];
+			settled.push(...settle(whole ? [...unsized, ...step] : step, prompt - before));
 			covered += prompt - before;
-			unsized = whole ? [] : changed(unsized, pending);
-			pending = [];
+			if (whole) unsized = [];
 		} else unsized = [...unsized, ...step];
 		step = [];
 		settled.push(...settleReply(message, total - prompt, ratio));
 		covered += total - prompt;
 		previous = { total, whole, at: message.timestamp };
 	}
-	const now = changed(settled, pending);
-	const rest = changed([...unsized, ...step], pending).map((part) => ({ ...part, tokens: Math.round(part.tokens) }));
-	const parts = [...now, ...rest];
-	const used = covered + sum(now) - sum(settled) + sum(rest);
+	const rest = [...unsized, ...step].map((part) => ({ ...part, tokens: Math.round(part.tokens) }));
+	const parts = [...settled, ...rest];
+	const used = covered + sum(rest);
 
 	return {
 		version: 1,
 		source: "live",
 		...(model && { model }),
 		used,
-		exact:
-			previous?.whole === true &&
-			rest.length === 0 &&
-			pending.length === 0 &&
-			(selected === undefined || selected === model),
+		exact: sent && previous?.whole === true && rest.length === 0 && (selected === undefined || selected === model),
 		...(next.window && { window: next.window }),
 		...(next.compaction && { compaction: next.compaction }),
 		rows: group(

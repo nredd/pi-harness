@@ -98,17 +98,18 @@ export function captureContext(pi: ExtensionAPI, config: KitConfig): LiveContext
 		changed(ctx);
 	});
 
-	const current = (ctx: ExtensionContext): Transcript => {
-		if (captured && captured.compaction === compaction(ctx)) return captured.messages;
+	const upcoming = (ctx: ExtensionContext): Transcript => {
 		const { messages } = ctx.sessionManager.buildSessionProjection();
 		return messages[0]?.role === "system" ? messages : [upcomingHead(pi, ctx), ...messages];
 	};
 	return {
 		report(ctx) {
 			const { model } = ctx;
+			const sent = captured?.compaction === compaction(ctx) ? captured?.messages : undefined;
 			const owners = new Map(pi.getAllTools().map(({ name, sourceInfo }) => [name, sourceName(sourceInfo)]));
 			return analyzeContext({
-				messages: current(ctx),
+				messages: sent ?? upcoming(ctx),
+				sent: sent !== undefined,
 				breaks: ctx.sessionManager
 					.getBranch()
 					.filter(
