@@ -153,6 +153,21 @@ describe("/btw", () => {
 		expect(rpc.notify).toHaveBeenCalledWith("Side answer text", "info");
 	});
 
+	it.each(["print", "json"])("writes the answer and usage error to stderr in %s mode", async (mode) => {
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			const host = makeBtwHost({ hasUI: false });
+			(host.ctx as { mode: string }).mode = mode;
+			registerErgonomics(host.pi);
+			await host.rec.commands.get("btw")?.handler("", host.ctx);
+			await host.rec.commands.get("btw")?.handler("quick question", host.ctx);
+			expect(stderr.mock.calls).toEqual([["usage: /btw <question>\n"], ["Side answer text\n"]]);
+			expect(host.notify).not.toHaveBeenCalled();
+		} finally {
+			stderr.mockRestore();
+		}
+	});
+
 	it("allows virtual models without auth, emits router:outcome, records appendUsage, and does not set blocked or gate on admit", async () => {
 		const usage = {
 			input: 20,

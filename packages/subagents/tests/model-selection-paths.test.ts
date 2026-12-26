@@ -219,14 +219,14 @@ describe("/agents tier proposals", () => {
 	};
 	const register = (id: string, provider = "router") =>
 		registry.registerVirtualModel({ provider, id, name: id, route });
-	async function runProposal(hasUI = true) {
+	async function runProposal(hasUI = true, args = " propose-tiers ") {
 		const roots = [agentDir(), sandbox.dir];
 		const before = roots.map(snapshot);
 		const notify = vi.fn<(message: string, level: string) => void>();
 		const editor = vi.fn<(title: string, body: string) => Promise<undefined>>(async () => undefined);
 		await boot.commands
 			.get("agents")
-			.handler(" propose-tiers ", makeCtx({ hasUI, modelRegistry: registry, ui: { notify, editor } }));
+			.handler(args, makeCtx({ hasUI, modelRegistry: registry, ui: { notify, editor } }));
 		expect(roots.map(snapshot)).toEqual(before);
 		expect(admissionModels).toEqual([]);
 		expect(boot.pi.sendMessage).not.toHaveBeenCalled();
@@ -240,18 +240,33 @@ describe("/agents tier proposals", () => {
 		return editor.mock.calls[0]![1];
 	}
 
-	it("returns headless without reading settings or profiles or emitting output", async () => {
-		const load = vi.spyOn(settings, "loadTierProposalSettings");
-		const list = vi.spyOn(registry, "getAll");
+	it.each(["propose-tiers", "apply-tiers"])("writes the %s preview to stderr without a UI", async (action) => {
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
-			const { notify, editor } = await runProposal(false);
+			const { notify, editor } = await runProposal(false, action);
 			expect(notify).not.toHaveBeenCalled();
 			expect(editor).not.toHaveBeenCalled();
-			expect(load).not.toHaveBeenCalled();
-			expect(list).not.toHaveBeenCalled();
+			expect(stderr).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Registered router profiles:"));
+			const output = String(stderr.mock.calls[0]![0]);
+			expect(output.includes("Nothing was saved.")).toBe(action === "apply-tiers");
+		} finally {
+			stderr.mockRestore();
+		}
+	});
+
+	it("writes a trusted settings read failure to stderr without a UI", async () => {
+		const load = vi.spyOn(settings, "loadTierProposalSettings").mockImplementationOnce(() => {
+			throw new Error("synthetic private read failure");
+		});
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			await runProposal(false);
+			expect(stderr).toHaveBeenCalledExactlyOnceWith(
+				"Could not read trusted settings or registered router profiles for the tier proposal.\n",
+			);
 		} finally {
 			load.mockRestore();
-			list.mockRestore();
+			stderr.mockRestore();
 		}
 	});
 

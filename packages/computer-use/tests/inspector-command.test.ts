@@ -30,9 +30,11 @@ test("computer-use inspection claims the report or preserves the host fallback",
 	await handler("", { ...ctx, mode: "rpc" } as never);
 	assert.deepEqual(notify.mock.calls[0], [report.body, "info"]);
 	notify.mockClear();
-	await handler("", { ...ctx, hasUI: false, mode: "print" } as never);
-	assert.deepEqual(notify.mock.calls[0], [report.body, "info"]);
-	notify.mockClear();
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+	for (const mode of ["print", "json"]) await handler("", { ...ctx, hasUI: false, mode } as never);
+	expect(stderr.mock.calls).toEqual([[`${report.body}\n`], [`${report.body}\n`]]);
+	expect(notify).not.toHaveBeenCalled();
+	stderr.mockRestore();
 	unsubscribe();
 	await handler("", ctx as never);
 	expect(editor).toHaveBeenCalledExactlyOnceWith("Computer use configuration (inspector unavailable)", report.body);

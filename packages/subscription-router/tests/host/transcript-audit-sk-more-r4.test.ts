@@ -111,7 +111,7 @@ test("r4 R4-10: /router refresh, explain, reset, and unknown subcommands in PRT,
 	onTestFinished(registerCollector({ provider: "spike-a", kind: "custom", read: async () => ({ windows: [] }) }));
 	const cmds = ["/router refresh", "/router explain spike", "/router reset", "/router bogus-action"];
 
-	// Print text & JSON: silent no-op notify, no router command text in stdout/stderr/session/request.
+	// Print text & JSON: command answers reach stderr only, never stdout, session or request.
 	for (const mode of ["text", "json"] as const) {
 		const { factory } = setup(onTestFinished);
 		const manager = SessionManager.create(root, join(root, `sessions-${mode}`));
@@ -132,7 +132,9 @@ test("r4 R4-10: /router refresh, explain, reset, and unknown subcommands in PRT,
 			expect(exitCode).toBe(0);
 			expect(stdout).not.toContain("bogus-action");
 			expect(stdout).not.toContain("router/spike");
-			expect(stderr).toBe("");
+			expect(stderr).toContain('unknown action "bogus-action"');
+			expect(stderr).toContain("Cached fresh-dispatch forecast router/spike");
+			expect(stderr).toContain("cleared LOCAL provider denials");
 			const file = manager.getSessionFile();
 			const persisted = file && existsSync(file) ? readFileSync(file, "utf8") : "";
 			expect(persisted).not.toContain("bogus-action");

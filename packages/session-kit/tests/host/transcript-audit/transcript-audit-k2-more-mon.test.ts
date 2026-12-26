@@ -13,7 +13,7 @@ import { readSession, runHeadless, spyStreams } from "./transcript-audit-support
 const WARNING = "/mon requires an interactive terminal";
 const RETRY_NOTICE = "Sampling stopped. Close and reopen to retry.";
 
-test("mon in print text mode silently drops the warning notify without calling sampler", async ({ onTestFinished }) => {
+test("mon in print text mode writes the warning to stderr without calling sampler", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-k2-mon-print-", onTestFinished);
 	let created = 0;
 	const obsResult = await runHeadless("text", {
@@ -39,12 +39,12 @@ test("mon in print text mode silently drops the warning notify without calling s
 	expect(created).toBe(0);
 	expect(obs.stdout).not.toContain(WARNING);
 	expect(obs.stdout).toContain("synthetic-answer");
-	expect(obs.stderr).toBe("");
+	expect(obs.stderr).toBe(`${WARNING}\n`);
 	expect(obs.persisted).not.toContain(WARNING);
 	expect(obs.outgoing.join("\n")).not.toContain(WARNING);
 });
 
-test("mon in JSON mode silently drops the warning notify without calling sampler", async ({ onTestFinished }) => {
+test("mon in JSON mode writes the warning to stderr without calling sampler", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-k2-mon-json-", onTestFinished);
 	let created = 0;
 	const obsResult = await runHeadless("json", {
@@ -69,7 +69,7 @@ test("mon in JSON mode silently drops the warning notify without calling sampler
 	const obs = { ...obsResult, outgoing: obsResult.requests };
 	expect(created).toBe(0);
 	expect(obs.stdout).not.toContain(WARNING);
-	expect(obs.stderr).toBe("");
+	expect(obs.stderr).toBe(`${WARNING}\n`);
 	expect(obs.persisted).not.toContain(WARNING);
 	expect(obs.outgoing.join("\n")).not.toContain(WARNING);
 });

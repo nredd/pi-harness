@@ -296,7 +296,7 @@ test("loop in print text, print JSON and stock RPC modes", async ({ onTestFinish
 		const out = await stockScenario(mode, root, ["loop"], ["/loop list", "/loop badargs"], { clock: new FakeClock() });
 		expect(out.stdout).not.toContain("no loops");
 		expect(out.stdout).not.toContain("usage:");
-		expect(out.stderr).toBe("no loops\n");
+		expect(out.stderr).toMatch(/^no loops\nbad interval "badargs" .*usage: \/loop .*\n$/);
 		expect(out.persisted).not.toContain("no loops");
 		expect(out.outgoing).not.toContain("no loops");
 	}

@@ -6,20 +6,27 @@ import { report, reportDiagnostic } from "../src/report.ts";
 describe("report fallback routing", () => {
 	afterEach(() => vi.restoreAllMocks());
 
-	it.each(["print", "json", "rpc", "tui"])("routes %s reports and preserves notify-only warnings", (mode) => {
+	it.each(["print", "json", "rpc", "tui"])("routes %s reports and warnings", (mode) => {
 		const notify = vi.fn();
 		const sendMessage = vi.fn();
 		const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		const pi = { events: { emit: vi.fn() }, sendMessage } as unknown as ExtensionAPI;
 		const ctx = { mode, hasUI: false, ui: { notify } } as unknown as ExtensionContext;
-		report(pi, ctx, "title", "body", "info", { headless: "stderr" });
+		report(pi, ctx, "title", "body", "info");
 		report(pi, ctx, "title", "usage", "warning");
-		if (mode !== "print" && mode !== "json") expect(notify).toHaveBeenCalledWith("body", "info");
-		expect(notify).toHaveBeenCalledWith("usage", "warning");
+		const headless = mode === "print" || mode === "json";
+		expect(notify.mock.calls).toEqual(
+			headless
+				? []
+				: [
+						["body", "info"],
+						["usage", "warning"],
+					],
+		);
 		expect(sendMessage).not.toHaveBeenCalled();
 		expect(stdout).not.toHaveBeenCalled();
-		expect(stderr.mock.calls).toEqual(mode === "print" || mode === "json" ? [["body\n"]] : []);
+		expect(stderr.mock.calls).toEqual(headless ? [["body\n"], ["usage\n"]] : []);
 	});
 
 	it.each(["tui", "rpc"])("routes an unclaimed multiline report in %s", (mode) => {
@@ -39,26 +46,32 @@ describe("report fallback routing", () => {
 		}
 	});
 
-	it("routes print errors and warnings to stderr and preserves ordered fallback notices", () => {
+	it("routes print errors and warnings to stderr and writes ordered fallback lines", () => {
 		const notify = vi.fn();
 		const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		const pi = { events: { emit: vi.fn() } } as unknown as ExtensionAPI;
 		const ctx = { mode: "print", hasUI: false, ui: { notify } } as unknown as ExtensionContext;
-		report(pi, ctx, "title", "error", "error", { headless: "stderr" });
-		report(pi, ctx, "title", "warn", "warning", { headless: "stderr" });
+		report(pi, ctx, "title", "error", "error");
+		report(pi, ctx, "title", "warn", "warning");
 		report(pi, ctx, "title", "combined", "warning", {
 			fallback: [
 				["first", "warning"],
 				["second", "info"],
 			],
 		});
-		expect(stderr.mock.calls).toEqual([["error\n"], ["warn\n"]]);
+		expect(stderr.mock.calls).toEqual([["error\n"], ["warn\n"], ["first\n"], ["second\n"]]);
 		expect(stdout).not.toHaveBeenCalled();
-		expect(notify.mock.calls).toEqual([
-			["first", "warning"],
-			["second", "info"],
-		]);
+		expect(notify).not.toHaveBeenCalled();
+	});
+
+	it("notifies an SDK host that binds a UI in print mode", () => {
+		const notify = vi.fn();
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		const pi = { events: { emit: vi.fn() } } as unknown as ExtensionAPI;
+		report(pi, { mode: "print", hasUI: true, ui: { notify } } as unknown as ExtensionContext, "title", "body");
+		expect(notify).toHaveBeenCalledExactlyOnceWith("body", "info");
+		expect(stderr).not.toHaveBeenCalled();
 	});
 
 	it.each(["print", "json", "rpc", "tui"])("reportDiagnostic routes %s without ever calling sendMessage", (mode) => {

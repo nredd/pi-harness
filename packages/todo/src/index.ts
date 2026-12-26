@@ -198,11 +198,12 @@ export default function registerSteps(pi: ExtensionAPI): void {
 	});
 
 	const showStepsCommand = async (_args: string, ctx: ExtensionCommandContext): Promise<void> => {
+		const sessionId = sid(ctx);
 		if (!ctx.hasUI) {
-			process.stderr.write("Steps command requires an interactive session.\n");
+			// Print and JSON modes: no overlay to claim it, and stock Pi drops notifications.
+			process.stderr.write(`${formatStepsChecklist(getStepsState(sessionId).steps)}\n`);
 			return;
 		}
-		const sessionId = sid(ctx);
 		let claimed = false;
 		pi.events.emit(UI_OPEN_EVENT, {
 			version: 1,

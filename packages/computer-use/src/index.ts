@@ -445,6 +445,8 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
 			const title = "Computer use configuration";
 			if (openInspector(pi, ctx, { title, body })) return;
 			if (ctx.mode === "tui" && ctx.hasUI) void ctx.ui.editor(`${title} (inspector unavailable)`, body);
+			// Stock Pi drops notifications in print and JSON modes without a UI.
+			else if ((ctx.mode === "print" || ctx.mode === "json") && !ctx.hasUI) process.stderr.write(`${body}\n`);
 			else ctx.ui.notify(body, "info");
 		},
 	});

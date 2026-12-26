@@ -13,7 +13,7 @@ import { Type } from "typebox";
 import { isChildSession, registerChildIdentity, registerParentTool } from "../child.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import type { KitConfig } from "../config.ts";
-import { report, reportDiagnostic } from "../report.ts";
+import { notify, report, reportDiagnostic } from "../report.ts";
 import { coordination, planModeActive, planModeEnteredSince, watchQuota, watchStops } from "../shared.ts";
 import { SubagentTracker } from "../subagent-tracker.ts";
 import {
@@ -314,29 +314,31 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 				lastCtx = ctx;
 				guardPlanMode(ctx);
 				const command = parseGoalArgs(args);
-				if (command.kind === "error") return ctx.ui.notify(command.message, "error");
+				if (command.kind === "error") return notify(ctx, command.message, "error");
 				if (command.kind === "status") {
 					const waiting = tracker.busy() > 0 ? `\nwaiting on ${tracker.busy()} subagent(s)` : "";
-					report(pi, ctx, "Goal", describeGoal(goal) + waiting, "info", { headless: "stderr" });
+					report(pi, ctx, "Goal", describeGoal(goal) + waiting, "info");
 					return;
 				}
 				if (command.kind === "clear") {
 					if (goal) commit(ctx, undefined);
-					return ctx.ui.notify("goal cleared", "info");
+					return notify(ctx, "goal cleared", "info");
 				}
 				if (command.kind === "pause") {
-					if (goal?.status !== "active") return ctx.ui.notify("no active goal to pause", "error");
+					if (goal?.status !== "active") return notify(ctx, "no active goal to pause", "error");
 					commit(ctx, pauseGoal(goal, "paused by user"));
-					return ctx.ui.notify("goal paused. /goal resume to continue", "info");
+					return notify(ctx, "goal paused. /goal resume to continue", "info");
 				}
 				if (planModeActive(ctx)) {
-					return ctx.ui.notify(
+					return notify(
+						ctx,
 						"refused: Plan mode is active. Leave it (/plan) before starting or resuming a goal",
 						"error",
 					);
 				}
 				if (shared.quotaParked.size > 0) {
-					return ctx.ui.notify(
+					return notify(
+						ctx,
 						"refused: quota dispatch is still parked. Resolve it before starting or resuming a goal",
 						"error",
 					);
@@ -344,9 +346,9 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 				if (command.kind !== "set") {
 					// Fails typecheck when a new command kind reaches this resume path.
 					command.kind satisfies "resume";
-					if (!goal) return ctx.ui.notify("no goal to resume", "error");
+					if (!goal) return notify(ctx, "no goal to resume", "error");
 					const result = resumeGoal(goal);
-					if (!result.ok) return ctx.ui.notify(result.error, "error");
+					if (!result.ok) return notify(ctx, result.error, "error");
 					commit(ctx, result.goal);
 					warnMissingTool(ctx);
 					kickoff(ctx, kickoffPrompt(result.goal, true));

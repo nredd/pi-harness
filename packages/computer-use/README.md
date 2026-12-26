@@ -104,7 +104,7 @@ User-global `wsl_host` enforces the same interactive-WSL/non-CI gate, canonical 
 per-request SHA-256 verification, diagnostics capability checks, effect-time blocklist
 forwarding, and shared input-lease safety. `/computer-use` reports `wsl_host: enabled (<path>)`
 when active. Configuration inspection uses the transient inspector when available, Pi's editor as the TUI fallback,
-and the existing host notification outside the TUI. Configuration warnings, setup confirmations and permission notices
+the existing host notification in RPC mode, and stderr in print and JSON modes. Configuration warnings, setup confirmations and permission notices
 remain visible because they report actions or require attention. Run `node scripts/setup-helper.mjs --platform wsl-windows --verify --agent-dir ~/.pi/agent --json`
 (or `--descriptor <file>`) for read-only verification of the pinned binary, PE header, SHA-256
 digest, and lease directory.

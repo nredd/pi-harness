@@ -11,7 +11,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { isChildSession } from "../child.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import type { KitConfig } from "../config.ts";
-import { report, reportDiagnostic } from "../report.ts";
+import { notify, report, reportDiagnostic } from "../report.ts";
 import { coordination, planModeActive, watchQuota, watchStops } from "../shared.ts";
 import { CACHE_WARM_MS, decideTick, describeLoop, formatInterval, type LoopEntry, parseLoopArgs } from "./state.ts";
 
@@ -132,25 +132,25 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 				lastCtx = ctx;
 				shared.reconcilePlanMode?.(ctx);
 				const command = parseLoopArgs(args);
-				if (command.kind === "error") return ctx.ui.notify(command.message, "error");
+				if (command.kind === "error") return notify(ctx, command.message, "error");
 				if (command.kind === "list") {
 					const lines = [...loops.values()].map(({ entry }) => describeLoop(entry));
-					report(pi, ctx, "Loops", lines.length > 0 ? lines.join("\n") : "no loops", "info", { headless: "stderr" });
+					report(pi, ctx, "Loops", lines.length > 0 ? lines.join("\n") : "no loops", "info");
 					return;
 				}
 				if (command.kind !== "start") {
 					// Fails typecheck when a new command kind reaches this stop/resume path.
 					command.kind satisfies "stop" | "resume";
 					if (command.kind === "resume" && shared.quotaParked.size > 0)
-						return ctx.ui.notify("refused: quota dispatch is still parked. Resolve it before resuming loops", "error");
+						return notify(ctx, "refused: quota dispatch is still parked. Resolve it before resuming loops", "error");
 					const ids = select(command.target);
 					if (ids.length === 0)
-						return ctx.ui.notify(command.target === "all" ? "no loops" : `no loop ${command.target}`, "error");
+						return notify(ctx, command.target === "all" ? "no loops" : `no loop ${command.target}`, "error");
 					for (const id of ids) {
 						if (command.kind === "stop") stop(id);
 						else delete loops.get(id)?.entry.paused;
 					}
-					return ctx.ui.notify(`${command.kind === "stop" ? "stopped" : "resumed"} ${ids.join(", ")}`, "info");
+					return notify(ctx, `${command.kind === "stop" ? "stopped" : "resumed"} ${ids.join(", ")}`, "info");
 				}
 				const id = String(nextId++);
 				const entry: LoopEntry = {
@@ -164,11 +164,12 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 				};
 				const loop = { entry, timer: clock.setInterval(() => tick(id, loop), command.intervalMs) };
 				loops.set(id, loop);
-				ctx.ui.notify(`loop ${id}: every ${formatInterval(command.intervalMs)}, max ${command.maxRuns} runs`, "info");
+				notify(ctx, `loop ${id}: every ${formatInterval(command.intervalMs)}, max ${command.maxRuns} runs`, "info");
 				const warmMs = cacheLifetimeMs(ctx);
 				if (command.intervalMs > warmMs) {
 					const lifetime = formatInterval(warmMs);
-					ctx.ui.notify(
+					notify(
+						ctx,
 						`loop ${id}: interval above ${lifetime}, every tick pays a cold prompt cache (use ${lifetime} or less to keep it warm)`,
 						"warning",
 					);

@@ -189,6 +189,8 @@ test("compact-tools session_start warns on malformed config in TUI and config-pa
 		const ctx = headless.session.extensionRunner.createCommandContext();
 		const recording = {
 			...ctx,
+			// A host with a notification UI; without one the command writes to stderr.
+			hasUI: true,
 			ui: {
 				...ctx.ui,
 				notify: (msg: string) => notifications.push(msg),

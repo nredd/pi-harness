@@ -10,6 +10,7 @@ import {
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { isChildSession } from "../child.ts";
+import { notify } from "../report.ts";
 import { emitRouterOutcome } from "../router-admit.ts";
 import { contentText } from "../titles/logic.ts";
 import { TextOverlayComponent } from "./overlay.ts";
@@ -76,18 +77,18 @@ export function registerBtw(pi: ExtensionAPI): void {
 			if (isChildSession(pi)) return;
 			const question = args.trim();
 			if (!question) {
-				ctx.ui.notify("usage: /btw <question>", "warning");
+				notify(ctx, "usage: /btw <question>", "warning");
 				return;
 			}
 			let answer: string;
 			try {
 				answer = await askSideQuestion(ctx, question, pi);
 			} catch (error) {
-				ctx.ui.notify(`/btw failed: ${(error as Error).message}`, "error");
+				notify(ctx, `/btw failed: ${(error as Error).message}`, "error");
 				return;
 			}
 			if (!ctx.hasUI) {
-				ctx.ui.notify(answer, "info");
+				notify(ctx, answer, "info");
 				return;
 			}
 			let mounted = false;
