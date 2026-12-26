@@ -520,10 +520,19 @@ module:
   - Legacy inline branch outlines (`details.outline`) and legacy outline files
     (`{ stateId, outline }` without `version`, `ledgerId`, and `provenance`) are refused and
     never restored, and never trigger fallback to older states for the same root.
-  - Missing `revocation-ledger.json` fails closed whenever `outlines/` is unreadable, non-directory
-    (including symlinked), contains any entry matching `OUTLINE_ENTRY_NAME` (regardless of file
-    type), or the running process already observed a ledger for that store directory. Deleting and
-    re-creating the ledger yields a new `ledgerId`, refusing older records and writers.
+  - Upgrading from a pre-`#1962` install needs no action. When `revocation-ledger.json` is absent
+    and every `outlines/` entry matching `OUTLINE_ENTRY_NAME` is a legacy file (a regular file of at
+    most 16 MiB holding only a string `stateId` and an object `outline`), the first ledger
+    initialization or recorded protection deletes those files under `store.lock`, then creates the
+    ledger. Reads never delete them.
+  - A missing `revocation-ledger.json` otherwise fails closed, deleting nothing: when `outlines/` is
+    unreadable or not a directory (including a symlink), or any matching entry is current-format
+    (`version`, `ledgerId`, or `provenance`), unparseable, oversized, unreadable, or not a regular
+    file. The error names the store directory. To recover, close every Pi session using it, delete
+    its `outlines/` directory, then retry; stored states from before can no longer be restored.
+  - It also fails closed when the running process already observed a ledger for that store
+    directory (restart Pi). Deleting and re-creating the ledger yields a new `ledgerId`, refusing
+    older records and writers.
   - Corrupt, symlinked, schema-invalid, or rolled-back ledgers (lower `nextGeneration` or lowered
     per-scope watermarks relative to what the process observed) fail closed on reads, saves,
     provenance builders, and `isAllowed` without overwriting the corrupt file. If

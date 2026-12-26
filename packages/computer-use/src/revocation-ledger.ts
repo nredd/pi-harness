@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
 	closeSync,
-	type Dirent,
 	fsyncSync,
 	linkSync,
 	lstatSync,
@@ -86,10 +85,13 @@ export interface RevocationLedgerSnapshot {
 	readonly rootDomainsByPid: Readonly<Record<string, Readonly<Record<string, LedgerRootDomainWatermark>>>>;
 }
 
-/** Outcome of inspecting the durable revocation ledger without mutating it. */
+/**
+ * Outcome of inspecting the durable revocation ledger without mutating it. An `"absent"` result lists
+ * the pre-`#1962` outline files that ledger initialization must purge first.
+ */
 export type LedgerReadResult =
 	| { readonly status: "ok"; readonly snapshot: RevocationLedgerSnapshot }
-	| { readonly status: "absent" }
+	| { readonly status: "absent"; readonly legacyOutlines: readonly string[] }
 	| { readonly status: "invalid"; readonly reason: string };
 
 /** Outcome of initializing or mutating the durable revocation ledger (never `"absent"`). */
@@ -124,6 +126,9 @@ const DOMAIN_ENTRY_KEYS = new Set(["max", "roots"]);
 const PROVENANCE_KEYS = new Set(["kind", "scopeKey", "generation", "stateId", "rootIdentity", "ledgerId"]);
 const ROOT_IDENTITY_KEYS = new Set(["domain", "id"]);
 const LOCK_OWNER_KEYS = new Set(["pid", "hostHash", "token", "createdAt"]);
+const LEGACY_OUTLINE_KEYS = new Set(["stateId", "outline"]);
+/** Larger files are never parsed or purged; far above any serialized outline. */
+const MAX_LEGACY_OUTLINE_BYTES = 16 * 1024 * 1024;
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 const HOST_HASH = createHash("sha256").update(os.hostname()).digest("hex").slice(0, 32);
 
@@ -694,23 +699,71 @@ export function withSharedStoreLock<T>(rootDir: string, work: () => T): T {
 	}
 }
 
-function inspectOutlinesPresenceForMissingLedger(rootDir: string): "empty" | { readonly invalid: string } {
-	const dir = outlinesDirFor(rootDir);
-	const dirCheck = checkRealDirectory(dir);
-	if (dirCheck === "absent") return "empty";
-	if (dirCheck !== "ok") return dirCheck;
-	let dirents: Dirent[];
+/**
+ * Classify one `outlines/` entry. `"legacy"` means a regular, bounded `{ stateId, outline }` file as
+ * written before `#1962`; anything unproven is `"refused"`.
+ */
+function classifyOutlineEntry(file: string): "legacy" | "vanished" | "refused" {
 	try {
-		dirents = readdirSync(dir, { withFileTypes: true });
+		const stats = lstatSync(file);
+		if (!stats.isFile() || stats.size > MAX_LEGACY_OUTLINE_BYTES) return "refused";
+		const record: unknown = JSON.parse(readFileSync(file, "utf8"));
+		if (!isPlainRecord(record) || !hasOnlyKeys(record, LEGACY_OUTLINE_KEYS)) return "refused";
+		return typeof record.stateId === "string" && isPlainRecord(record.outline) ? "legacy" : "refused";
 	} catch (error) {
-		return { invalid: `could not read outlines directory '${dir}': ${String(error)}` };
+		// Another process may purge an entry between the listing and this look.
+		return errnoCode(error) === "ENOENT" ? "vanished" : "refused";
 	}
-	for (const dirent of dirents) {
-		if (OUTLINE_ENTRY_NAME.test(dirent.name)) {
-			return { invalid: "revocation ledger is missing while stored outlines exist" };
+}
+
+/** Without a ledger, `outlines/` may hold only legacy files. Read-only. */
+function inspectOutlinesForMissingLedger(
+	rootDir: string,
+): { readonly legacyOutlines: readonly string[] } | { readonly invalid: string } {
+	const dir = outlinesDirFor(rootDir);
+	const refuse = (problem: string): { readonly invalid: string } => ({
+		invalid: `revocation ledger is missing from '${rootDir}' while ${problem}; close every Pi session using this store, delete '${dir}', then retry`,
+	});
+	const dirCheck = checkRealDirectory(dir);
+	if (dirCheck === "absent") return { legacyOutlines: [] };
+	if (dirCheck !== "ok") return refuse(`stored outlines cannot be checked (${dirCheck.invalid})`);
+	let names: string[];
+	try {
+		names = readdirSync(dir);
+	} catch (error) {
+		return refuse(`stored outlines cannot be checked (could not read outlines directory: ${String(error)})`);
+	}
+	const legacyOutlines: string[] = [];
+	for (const name of names) {
+		if (!OUTLINE_ENTRY_NAME.test(name)) continue;
+		const file = path.join(dir, name);
+		const kind = classifyOutlineEntry(file);
+		if (kind === "refused") return refuse(`stored outlines exist ('${name}' is not a legacy outline file)`);
+		if (kind === "legacy") legacyOutlines.push(file);
+	}
+	return { legacyOutlines };
+}
+
+/** Delete the verified legacy files before the first ledger write. Call only under `store.lock`. */
+function purgeLegacyOutlines(files: readonly string[]): void {
+	for (const file of files) {
+		try {
+			unlinkSync(file);
+		} catch (error) {
+			if (errnoCode(error) === "ENOENT") continue;
+			throw new Error(
+				`could not purge legacy outlines; close every Pi session using this store, delete '${path.dirname(file)}', then retry (${String(error)})`,
+				{ cause: error },
+			);
 		}
 	}
-	return "empty";
+}
+
+function disappearedLedger(rootDir: string): { readonly status: "invalid"; readonly reason: string } {
+	return {
+		status: "invalid",
+		reason: `revocation ledger disappeared after initialization from '${rootDir}'; restart Pi`,
+	};
 }
 
 /** Read and validate the durable revocation ledger for `rootDir` without creating it or following symlinks. */
@@ -720,19 +773,19 @@ export function readLedgerInternal(rootDir: string): LedgerReadResult {
 	const rootCheck = checkRealDirectory(rootDir);
 	if (rootCheck === "absent") {
 		if (memory.seenSnapshot) {
-			return { status: "invalid", reason: "revocation ledger disappeared after initialization" };
+			return disappearedLedger(rootDir);
 		}
-		return { status: "absent" };
+		return { status: "absent", legacyOutlines: [] };
 	}
 	if (rootCheck !== "ok") return { status: "invalid", reason: rootCheck.invalid };
 	const file = readRegularFileUtf8(ledgerFileFor(rootDir));
 	if (file.status === "absent") {
 		if (memory.seenSnapshot) {
-			return { status: "invalid", reason: "revocation ledger disappeared after initialization" };
+			return disappearedLedger(rootDir);
 		}
-		const outlines = inspectOutlinesPresenceForMissingLedger(rootDir);
-		if (outlines !== "empty") return { status: "invalid", reason: outlines.invalid };
-		return { status: "absent" };
+		const outlines = inspectOutlinesForMissingLedger(rootDir);
+		if ("invalid" in outlines) return { status: "invalid", reason: outlines.invalid };
+		return { status: "absent", legacyOutlines: outlines.legacyOutlines };
 	}
 	if (file.status === "invalid") return file;
 	let parsed: unknown;
@@ -750,7 +803,10 @@ export function readLedgerInternal(rootDir: string): LedgerReadResult {
 	return { status: "ok", snapshot };
 }
 
-/** Read the current durable ledger, or initialize a fresh one on a truly empty store under `store.lock`. */
+/**
+ * Read the current durable ledger, or initialize a fresh one under `store.lock` on a store that is
+ * empty or holds only legacy outline files, which are purged first.
+ */
 export function ensureLedger(rootDir: string): LedgerWriteResult {
 	try {
 		const fast = readLedgerInternal(rootDir);
@@ -760,6 +816,7 @@ export function ensureLedger(rootDir: string): LedgerWriteResult {
 			const current = readLedgerInternal(rootDir);
 			if (current.status === "invalid") return current;
 			if (current.status === "ok") return { status: "ok", snapshot: current.snapshot, priorRevoked: false };
+			purgeLegacyOutlines(current.legacyOutlines);
 			const created = createEmptyLedgerSnapshot();
 			writeFileAtomic(rootDir, ledgerFileFor(rootDir), JSON.stringify(created));
 			dirMemory(rootDir).seenSnapshot = created;
@@ -787,6 +844,7 @@ export function commitLedgerProtection(
 			if (current.status === "invalid") return current;
 			const base = current.status === "absent" ? createEmptyLedgerSnapshot() : current.snapshot;
 			const priorRevoked = isPriorRevoked ? isPriorRevoked(base, current.status) : false;
+			if (current.status === "absent") purgeLegacyOutlines(current.legacyOutlines);
 			const updated = applyProtectionToLedgerSnapshot(base, scopeKey, rootIdentity);
 			writeFileAtomic(rootDir, ledgerFileFor(rootDir), JSON.stringify(updated.snapshot));
 			dirMemory(rootDir).seenSnapshot = updated.snapshot;
