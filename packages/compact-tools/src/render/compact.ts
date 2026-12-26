@@ -15,6 +15,7 @@ import {
 	type GroupMember,
 	isGroupHead,
 	isHistoricalCall,
+	isInterruptedCall,
 	memberOf,
 	noteResult,
 	requestHeadRender,
@@ -24,7 +25,7 @@ import {
 	trackRenderedRow,
 } from "../grouping.ts";
 import { resolvePolicy } from "../policy.ts";
-import { isExportCall, rowIndent } from "../row.ts";
+import { isExportCall, type RowTone, rowIndent } from "../row.ts";
 import { type CompactRuntime, currentRuntime, getBlockRowJoinable, isBlockRowTool, withRuntime } from "../runtime.ts";
 import { isSettled, type RowState, rowState } from "../state.ts";
 import { lendLast, markCompactRenderers, unwrapCompactRenderers } from "../transcript.ts";
@@ -34,7 +35,7 @@ import type { ToolRenderContext } from "./context.ts";
 import { Frame } from "./frame.ts";
 import { GroupCard } from "./group.ts";
 import { EmptyFallback, Guarded, GuardedInvalidate } from "./guard.ts";
-import { type ActivityTone, activityLine, CompactLines } from "./line.ts";
+import { activityLine, CompactLines } from "./line.ts";
 import { NoInverse } from "./no-inverse.ts";
 import { resultTextLines } from "./result-text.ts";
 import { buildSummary, renderActivityTitle, renderPreviewLines, renderTitleLine } from "./summarize.ts";
@@ -56,15 +57,17 @@ function backgroundToken(context: ToolRenderContext, state: RowState): ThemeBg {
 }
 
 /**
- * A collapsed compact call that did not fail is a quiet sentence.
- * Its tone says whether it settled, still runs, or was restored without a result.
+ * A collapsed `compact` call is a quiet sentence, and so is a failed one in any density.
+ * Its tone says whether it settled, failed, still runs, or was restored without a result.
+ * The call of an interrupted turn is none: Pi reports the interruption only on its row.
  */
 function quietTone(
 	context: ToolRenderContext,
 	state: RowState,
 	policy: ReturnType<typeof resolvePolicy>,
-): ActivityTone | undefined {
-	if (policy.density !== "compact" || isFailed(context, state)) return undefined;
+): RowTone | undefined {
+	if (isFailed(context, state)) return isInterruptedCall(context.toolCallId) ? undefined : "failed";
+	if (policy.density !== "compact") return undefined;
 	if (isSettled(state)) return "done";
 	return !state.hasResult && isHistoricalCall(context.toolCallId) ? "idle" : "live";
 }
@@ -178,10 +181,10 @@ function collapsedRowLines(
 	width: number,
 	policy: ReturnType<typeof resolvePolicy>,
 	isError: boolean,
-	quiet: ActivityTone | undefined,
+	quiet: RowTone | undefined,
 ): string[] {
 	if (quiet) return [activityLine(width, (available) => renderActivityTitle(theme, summary, available, quiet))];
-	// A failure keeps its own title and preview, at the indent of the quiet rows around it.
+	// An interrupted call keeps its own title and preview, at the indent of the quiet rows around it.
 	const indent = isError ? rowIndent(width) : "";
 	return [
 		indent + renderTitleLine(theme, summary, width - indent.length, false, isError, width),
@@ -329,9 +332,10 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 				state.renderedWithResult = false;
 
 				const hasImage = result.content.some((part) => part.type === "image");
-				// A regroup rebinds a row that already shows its image or failure.
-				if (changed || ((hasImage || context.isError) && member?.group)) {
-					noteResult(member, hasImage, context.isError);
+				const interrupted = isInterruptedCall(context.toolCallId);
+				// A regroup rebinds a row that already shows its image or interruption.
+				if (changed || ((hasImage || interrupted) && member?.group)) {
+					noteResult(member, hasImage, interrupted);
 				}
 
 				const group = activeGroup(member);
