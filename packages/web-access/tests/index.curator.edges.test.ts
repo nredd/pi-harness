@@ -223,8 +223,8 @@ test("summary-review runs searches, streams them to the curator and resolves on 
 	await assert.rejects(callbacks.onSummarize([0], new AbortController().signal), /no longer active/);
 	await assert.rejects(callbacks.onAddSearch("q"), /no longer active/);
 	await assert.rejects(callbacks.onRewriteQuery("q", new AbortController().signal), /no longer active/);
-	// The background page fetch must start before the stubbed `fetch` is gone.
-	await vi.waitFor(() => expect(fetches.map(({ url }) => url)).toEqual(["https://x.test/"]));
+	// The background page fetch must start before the stubbed `fetch` is gone. It loads the extractors first.
+	await vi.waitFor(() => expect(fetches.map(({ url }) => url)).toEqual(["https://x.test/"]), { timeout: 20_000 });
 });
 
 test("submitting every result without a summary builds a deterministic one; raw results skip it", async () => {
