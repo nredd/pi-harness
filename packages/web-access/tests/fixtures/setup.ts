@@ -1,4 +1,10 @@
+import { afterEach, vi } from "vitest";
+import { assertNoRefusedLookups, installDnsGuard } from "./dns-guard.ts";
 import { capturePristine } from "./run-node.ts";
+
+vi.mock("node:dns/promises", async () => ({ lookup: (await import("./dns-guard.ts")).lookup }));
+installDnsGuard();
+afterEach(assertNoRefusedLookups);
 
 // Tests write and prune the fetched-content cache, so a cache root exported in the shell must never reach them.
 delete process.env.PI_WEB_ACCESS_CACHE_ROOT;

@@ -133,7 +133,6 @@ vi.mock("defuddle/node", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("defuddle/node")>();
 	return { ...actual, Defuddle: (...a: unknown[]) => (x.defuddle ? x.defuddle(...a) : (actual.Defuddle as any)(...a)) };
 });
-vi.mock("node:dns/promises", () => ({ lookup: async () => [{ address: "93.184.216.34", family: 4 }] }));
 vi.mock("@mozilla/readability", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@mozilla/readability")>();
 	class Readability extends actual.Readability {
