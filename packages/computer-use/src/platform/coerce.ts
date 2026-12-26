@@ -67,8 +67,31 @@ export function renderedPosted(count: number, noun: string): string {
 	return `${bounded ?? "Unknown number of"} ${noun}${bounded === 1 ? "" : "s"}`;
 }
 
+/** Leaves room for a quoted title, escapes included, within a note's 512-character region label. */
+const MAX_TITLE_CHARS = 240;
+const LINE_BREAKING = /[\p{Cc}\p{Zl}\p{Zp}]+/gu;
+
+/**
+ * An app or window title as rendered inside an act result line. It is app-controlled text and stays, but bounded and
+ * with control and line-break characters collapsed, so it cannot start a line of its own.
+ * @param title The title as the helper sent it.
+ * @returns The title, or an empty string for anything but a string.
+ */
+export function renderedTitle(title: unknown): string {
+	return typeof title === "string" ? title.slice(0, MAX_TITLE_CHARS).replace(LINE_BREAKING, " ") : "";
+}
+
 const ROOT_CHANGES = new Set(["appeared", "closed", "focused"]);
 const ROOT_KINDS = new Set(["window", "menu", "sheet", "popover", "dialog", "app"]);
+
+/**
+ * A helper root kind as rendered.
+ * @param kind The kind as the helper sent it.
+ * @returns The kind, or `unknown` for one no helper emits.
+ */
+export function renderedRootKind(kind: string): string {
+	return ROOT_KINDS.has(kind) ? kind : "unknown";
+}
 
 /**
  * A helper root delta as rendered: its change and kind are words the model reads.
@@ -79,7 +102,7 @@ export function renderedRootDelta(delta: PlatformRootDelta): Omit<PlatformRootDe
 	return {
 		...delta,
 		change: ROOT_CHANGES.has(delta.change) ? delta.change : "unknown",
-		kind: ROOT_KINDS.has(delta.kind) ? delta.kind : "unknown",
+		kind: renderedRootKind(delta.kind),
 	};
 }
 

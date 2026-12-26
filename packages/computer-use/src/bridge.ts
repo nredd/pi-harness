@@ -123,6 +123,8 @@ import {
 	renderedPosted,
 	renderedReleases,
 	renderedRootDelta,
+	renderedRootKind,
+	renderedTitle,
 	toFiniteNumber,
 	toOptionalBoolean,
 } from "./platform/coerce.ts";
@@ -1748,7 +1750,8 @@ function helperActRequest(target: ResolvedTarget, action: PreparedAction, policy
 
 function rootDeltaLines(execution: ExecutionTrace): string[] {
 	return (execution.rootDelta ?? []).map(renderedRootDelta).map((delta) => {
-		const quotedTitle = delta.title ? ` ${JSON.stringify(delta.title)}` : "";
+		const title = renderedTitle(delta.title);
+		const quotedTitle = title ? ` ${JSON.stringify(title)}` : "";
 		const ref = delta.ref ? ` (${delta.ref.startsWith("@") ? delta.ref : `@${delta.ref}`})` : "";
 		const rawSheets = delta.metadata?.sheetCount;
 		const sheetCount = typeof rawSheets === "number" ? boundedInteger(Math.trunc(rawSheets), 999) : undefined;
@@ -3416,7 +3419,7 @@ async function foregroundModalNote(target: ResolvedTarget): Promise<string | und
 			.filter((root) => shouldPreferForegroundModalWindow(current, root))
 			.sort((a, b) => scoreWindow(b) - scoreWindow(a))[0];
 		return modal
-			? `Note: ${modal.kind} ${JSON.stringify(modal.title || "(untitled)")} is now a foreground modal in front of this root. Call find_roots, then observe_ui it.`
+			? `Note: ${renderedRootKind(modal.kind)} ${JSON.stringify(renderedTitle(modal.title) || "(untitled)")} is now a foreground modal in front of this root. Call find_roots, then observe_ui it.`
 			: undefined;
 	} catch {
 		return undefined;
@@ -3546,9 +3549,16 @@ export async function terminalDesktopActionResult(
 		exactRootAvailable === true && (error as { code?: string } | undefined)?.code === "root_not_found";
 	const code =
 		staleWaitRoot || rootExpired ? "root_stale" : targetClosed ? "target_closed" : "post_action_observation_failed";
-	const message = rootExpired
-		? `Root expired or was never valid for observation (${rawMessage}). Rediscover with find_roots.`
-		: rawMessage;
+	const observationMessage = (cause: string) =>
+		rootExpired ? `Root expired or was never valid for observation (${cause}). Rediscover with find_roots.` : cause;
+	const message = observationMessage(rawMessage);
+	// The native Windows helper's message reaches this error as sent; the WSL2 client's refusal (`helperRefused`) is
+	// fixed text. Only the latter is rendered, `details` keeps either.
+	const failure = error as { code?: string; helperRefused?: boolean } | undefined;
+	const shownMessage =
+		currentPlatformBackend.name === "windows" && !failure?.helperRefused
+			? observationMessage(`error code ${renderedErrorCode(failure?.code ?? "")}`)
+			: message;
 	clearDesktopOperationState(operationState());
 	const details: TerminalDesktopActionDetails = {
 		tool: "act_ui",
@@ -3569,12 +3579,12 @@ export async function terminalDesktopActionResult(
 	};
 	const successorText =
 		successors.length > 0
-			? ` It was replaced by ${successors.map((item) => `${item.kind} ${JSON.stringify(item.title ?? "")}${item.isModal ? " (modal)" : ""}`).join(", ")}.`
+			? ` It was replaced by ${successors.map((item) => `${item.kind} ${JSON.stringify(renderedTitle(item.title))}${item.isModal ? " (modal)" : ""}`).join(", ")}.`
 			: "";
-	const root = `${target.appName} — ${target.windowTitle}`;
+	const root = `${renderedTitle(target.appName)} — ${renderedTitle(target.windowTitle)}`;
 	const rootFate = targetClosed
 		? `closed before a successor observation could be captured.${successorText}`
-		: `could not be observed afterward: ${message}`;
+		: `could not be observed afterward: ${shownMessage}`;
 	// The text follows the settled outcome: an unknown delivery is never claimed, and never invites a replay. A stop
 	// (an indeterminate step included) opens with its own sentence, and the root observation follows on its own line.
 	const stop = stopReport(execution);
@@ -3829,7 +3839,7 @@ async function performDesktopTransaction(
 					"act_ui",
 					stop
 						? `${stop.opening} ${successorGuidance(stop, capture.capture.stateId)}`
-						: `Executed ${executedActions.length} checked UI action${executedActions.length === 1 ? "" : "s"} in ${target.appName} — ${target.windowTitle}. Returned state ${capture.capture.stateId}.`,
+						: `Executed ${executedActions.length} checked UI action${executedActions.length === 1 ? "" : "s"} in ${renderedTitle(target.appName)} — ${renderedTitle(target.windowTitle)}. Returned state ${capture.capture.stateId}.`,
 					capture,
 					execution,
 					signal,
