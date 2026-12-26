@@ -95,6 +95,8 @@ use windows::Win32::Foundation::{
     CloseHandle, BOOL, ERROR_INSUFFICIENT_BUFFER, HANDLE, HWND, LPARAM, RECT, TRUE,
 };
 #[cfg(windows)]
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+#[cfg(windows)]
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -396,6 +398,45 @@ unsafe fn get_window_bounds_json(hwnd: HWND) -> Result<Value, ()> {
     }))
 }
 
+/// Why a visible window puts nothing on screen: `"cloaked"` when DWM does not compose
+/// it (`cloaked` is its nonzero `DWMWA_CLOAKED` value), `"zero_area"` when its measured
+/// bounds are empty. Minimized windows never qualify, and unread bounds prove no area.
+#[cfg(any(windows, test))]
+fn not_drawn(cloaked: u32, minimized: bool, bounds: Option<&Value>) -> Option<&'static str> {
+    if minimized {
+        return None;
+    }
+    if cloaked != 0 {
+        return Some("cloaked");
+    }
+    let empty = |side: &str| {
+        bounds
+            .and_then(|bounds| bounds.get(side))
+            .and_then(Value::as_i64)
+            .is_some_and(|length| length <= 0)
+    };
+    (empty("width") || empty("height")).then_some("zero_area")
+}
+
+/// Read the DWM cloak reason of `hwnd`; zero when it is not cloaked or the query fails,
+/// so a window is only ever marked on evidence.
+#[cfg(windows)]
+unsafe fn cloak_state(hwnd: HWND) -> u32 {
+    let mut cloaked = 0u32;
+    // SAFETY: the attribute is a DWORD written into a local of exactly that size.
+    let queried = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED,
+        std::ptr::addr_of_mut!(cloaked).cast(),
+        std::mem::size_of::<u32>() as u32,
+    );
+    if queried.is_ok() {
+        cloaked
+    } else {
+        0
+    }
+}
+
 #[cfg(any(windows, test))]
 #[derive(Debug, PartialEq)]
 struct WindowEnumeration {
@@ -480,7 +521,10 @@ unsafe fn read_listed_window(
     if process_name.is_empty() && !mark_live_incomplete(hwnd, &mut entry_complete) {
         return WindowRead::Closed;
     }
-    let bounds = match get_window_bounds_json(hwnd) {
+    let measured = get_window_bounds_json(hwnd);
+    let is_minimized = IsIconic(hwnd).as_bool();
+    let not_drawn = not_drawn(cloak_state(hwnd), is_minimized, measured.as_ref().ok());
+    let bounds = match measured {
         Ok(bounds) => bounds,
         Err(()) => {
             if !mark_live_incomplete(hwnd, &mut entry_complete) {
@@ -520,7 +564,6 @@ unsafe fn read_listed_window(
     };
     let wref = store.insert_window(NativeHandle::new(hwnd.0 as isize), generation);
     let owner = GetWindow(hwnd, GW_OWNER).ok();
-    let is_minimized = IsIconic(hwnd).as_bool();
     let kind = if class_name == "#32768" {
         "menu"
     } else if class_name == "#32770" {
@@ -560,6 +603,7 @@ unsafe fn read_listed_window(
             "isBrowser": is_browser,
             "browserFamily": browser_family,
             "instanceUnavailable": !bound,
+            "notDrawn": not_drawn,
         }),
         complete: entry_complete,
     }
@@ -1490,6 +1534,27 @@ mod unit_tests {
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert_eq!(err.code, ErrorCode::UnsupportedPlatform);
+    }
+
+    // -- Windows that draw nothing ------------------------------------------
+
+    #[test]
+    fn cloaked_and_zero_area_windows_draw_nothing_unless_minimized() {
+        let sized = |width: i32, height: i32| json!({ "width": width, "height": height });
+        let area = sized(1, 1);
+        assert_eq!(not_drawn(0, false, Some(&area)), None);
+        for cloak in [1, 2, 4] {
+            assert_eq!(not_drawn(cloak, false, Some(&area)), Some("cloaked"));
+        }
+        for empty in [sized(0, 0), sized(0, 1), sized(1, 0), sized(-1, 1)] {
+            assert_eq!(not_drawn(0, false, Some(&empty)), Some("zero_area"));
+        }
+        assert_eq!(not_drawn(1, false, Some(&sized(0, 0))), Some("cloaked"));
+        // A minimized window is still a window the user can restore.
+        assert_eq!(not_drawn(2, true, Some(&sized(0, 0))), None);
+        // Unread bounds prove nothing about the window's area.
+        assert_eq!(not_drawn(0, false, None), None);
+        assert_eq!(not_drawn(0, false, Some(&json!({}))), None);
     }
 
     // -- JSON result shape --------------------------------------------------
