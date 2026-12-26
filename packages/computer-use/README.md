@@ -1690,8 +1690,9 @@ src/view.ts                      Stable refs and resulting-state change views
 src/outline.ts                   Outline parsing, folding, control lists, search, and ref mapping
 src/outline-store.ts             Disk store of observation outlines, kept out of the session file
 src/note.ts                      Disposable running-note generation
-native/macos/bridge.swift        macOS helper for AX, capture, permissions, and input
-native/macos/activity_glow.swift macOS activity indicator windows and client ownership
+native/macos/src/bridge.swift        macOS helper for AX, capture, permissions, and input
+native/macos/src/activity_glow.swift macOS activity indicator windows and client ownership
+native/macos/tests/                  Headless Swift tests
 native/windows/                 Windows backend/helper code when developing on Windows
 native/linux/bridge-rs/         Linux AT-SPI2 helper (Rust)
 scripts/build-native.mjs         macOS helper build script
@@ -3429,10 +3430,10 @@ The macOS backend is split between [`src/platform/macos/`](https://github.com/in
 
 | Question | Reference | Primary source |
 |---|---|---|
-| AX trust, roles, trees, attributes, actions, or sparse outlines | [Accessibility and AX](./accessibility.mdx) | `native/macos/bridge.swift` |
-| Screen Recording, window images, pairing, or OCR | [Capture and OCR](./capture.mdx) | `native/macos/bridge.swift` |
-| clicks, typing, scrolling, headless policy, or evidence | [Actions and input delivery](./actions.mdx) | `src/bridge.ts`, `native/macos/bridge.swift` |
-| root targets, unpaired roots, modality, or post-action outcomes | [Root targeting](./root-targeting.mdx) | `src/platform/macos/backend.ts`, `native/macos/bridge.swift` |
+| AX trust, roles, trees, attributes, actions, or sparse outlines | [Accessibility and AX](./accessibility.mdx) | `native/macos/src/bridge.swift` |
+| Screen Recording, window images, pairing, or OCR | [Capture and OCR](./capture.mdx) | `native/macos/src/bridge.swift` |
+| clicks, typing, scrolling, headless policy, or evidence | [Actions and input delivery](./actions.mdx) | `src/bridge.ts`, `native/macos/src/bridge.swift` |
+| root targets, unpaired roots, modality, or post-action outcomes | [Root targeting](./root-targeting.mdx) | `src/platform/macos/backend.ts`, `native/macos/src/bridge.swift` |
 | support boundary, helper behavior, and all limits | [Complete implementation reference](./implementation.mdx) | macOS adapter, helper, and setup sources |
 
 

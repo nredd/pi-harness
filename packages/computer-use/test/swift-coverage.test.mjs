@@ -172,6 +172,7 @@ test("Swift producer refuses absent, empty, duplicate profiles and tool failure"
 		for (const source of sources) writeFileSync(path.join(packageRoot, source), "fixture\n");
 		for (const source of testSources) writeFileSync(path.join(packageRoot, source), "fixture");
 		writeFileSync(path.join(packageRoot, "native/macos/README.md"), "fixture");
+		writeFileSync(path.join(packageRoot, "native/macos/src/._bridge.swift"), "AppleDouble");
 		if (mode === "inventory") writeFileSync(path.join(packageRoot, "native/macos/new.swift"), "fixture");
 		if (mode === "stray-test") writeFileSync(path.join(packageRoot, "native/macos/tests/new.swift"), "fixture");
 		if (mode === "misplaced-test") writeFileSync(path.join(packageRoot, "native/macos/src_tests.swift"), "fixture");

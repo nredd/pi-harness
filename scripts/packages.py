@@ -292,7 +292,12 @@ def listed_files(package: Path, selected: list[str]) -> set[str]:
     required: set[str] = set()
     for item in selected:
         if re.search(r"[*?[]", item):
-            matched = {f.relative_to(package).as_posix() for f in package.glob(item) if f.is_file()}
+            # Dot files are editor and AppleDouble leftovers, which the source lists skip too.
+            matched = {
+                f.relative_to(package).as_posix()
+                for f in package.glob(item)
+                if f.is_file() and not f.name.startswith(".")
+            }
             if not matched:
                 raise ValueError(f"{package}: files entry {item} selects nothing")
             required |= matched

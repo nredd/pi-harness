@@ -166,6 +166,7 @@ def test_archive_wildcard_obliges_every_matching_source(sample: tuple[Path, dict
         packages.archive(package, pack(package, data))
     (package / "native/src").mkdir(parents=True)
     (package / "native/src/a.swift").write_text("MIT")
+    (package / "native/src/._a.swift").write_text("AppleDouble")
     with pytest.raises(ValueError, match=r"missing \['native/src/a\.swift'\]"):
         packages.archive(package, pack(package, data))
     packages.archive(package, pack(package, data, more="native/src/a.swift"))

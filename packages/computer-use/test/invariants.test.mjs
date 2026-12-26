@@ -14,7 +14,7 @@ import {
 	parseLookResponse,
 	renderInteractiveControls,
 } from "../src/outline.ts";
-import { writeMacosBuildStamp } from "../src/platform/macos/helper-build.mjs";
+import { macosHelperSourcePaths, writeMacosBuildStamp } from "../src/platform/macos/helper-build.mjs";
 import { shouldPreferForegroundModalWindow } from "../src/root-selection.ts";
 import { runCheckCommand } from "../tests/fixtures/check-async.mjs";
 import { prepareSwiftSdk, runPreparedSwift, SDK_HOOK_TIMEOUT_MS, SDK_IMPORTS } from "../tests/support/swift-sdk.mjs";
@@ -668,13 +668,8 @@ describeMacosOnly("swiftc", () => {
 	// SDK-only preparation is bounded and reported separately; it never compiles repository source.
 	// Keep the 90s INV-8 source deadline. The child budget leaves room for bounded group cleanup.
 	test("INV-8 swift typecheck", { timeout: 90_000 }, async () => {
-		for (const text of [
-			swift,
-			agentCursorSwift,
-			activityGlowSwift,
-			fs.readFileSync(path.join(root, "native/macos/src/agent_cursor_motion.swift"), "utf8"),
-		]) {
-			for (const match of text.matchAll(/^import (\w+)$/gm))
+		for (const source of macosHelperSourcePaths(root)) {
+			for (const match of fs.readFileSync(path.join(root, source), "utf8").matchAll(/^import (\w+)$/gm))
 				assert(SDK_IMPORTS.includes(match[1]), `SDK preparation omits ${match[1]}`);
 		}
 		await runPreparedSwift(
@@ -691,11 +686,7 @@ describeMacosOnly("swiftc", () => {
 				"-framework",
 				"SwiftUI",
 				"-typecheck",
-				"native/macos/src/activity_glow.swift",
-				"native/macos/src/agent_cursor.swift",
-				"native/macos/src/agent_cursor_motion.swift",
-				"native/macos/src/bridge.swift",
-				"native/macos/src/helper_entry.swift",
+				...macosHelperSourcePaths(root),
 				writeMacosBuildStamp(root, scratch),
 			],
 			{ cwd: root, label: "INV-8 Swift source typecheck", timeoutMs: 65_000 },

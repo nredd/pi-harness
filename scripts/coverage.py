@@ -236,7 +236,7 @@ def native(path: Path, target: str) -> str:
     elif target == "macos-arm64":
         language = "Swift"
         src = Path("packages/computer-use/native/macos/src")
-        expected = {p.name for p in src.glob("*.swift")}
+        expected = {p.name for p in src.glob("*.swift") if not p.name.startswith(".")}
         for row in json.loads((path / "swift/summary.json").read_text())["files"]:
             counts = row["lines"]
             sources.append(

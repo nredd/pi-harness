@@ -157,7 +157,8 @@ export function main({
 	mkdirSync(directory, { recursive: true });
 	// Every Swift file is a production source in `src/` or a test in `tests/`; a stray one would go unmeasured.
 	const actual = readdirSync(path.join(packageRoot, "native/macos"), { recursive: true })
-		.filter((name) => name.endsWith(".swift") && !(path.dirname(name) === "tests" && name.endsWith("_tests.swift")))
+		.filter((name) => name.endsWith(".swift") && !path.basename(name).startsWith("."))
+		.filter((name) => !(path.dirname(name) === "tests" && name.endsWith("_tests.swift")))
 		.map((name) => path.join("native/macos", name))
 		.sort();
 	if (JSON.stringify(actual) !== JSON.stringify(sources))
