@@ -6,7 +6,8 @@
  * was added in between, and a reply comes back at the size of its output. So characters only have to split one step.
  * Without such an anchor they are all there is, and the report isn't `exact`:
  * - before the first reply of a model
- * - after a compaction, where older replies counted a longer history. The growth between two kept ones still holds
+ * - after a compaction, where older replies counted a longer history. The growth between two kept ones still holds,
+ *   unless the head changed or an older compaction was made in between
  *
  * Counting thinking by the reported tokens and never by its text or signature, and summaries as `convertToLlm` sends
  * them, are ideas from `pi-context-view` (https://github.com/dimk90/pi-context-view, MIT). No code is taken from it.
@@ -33,10 +34,10 @@ export interface ModelFacts {
 export interface ContextInput {
 	messages: Transcript;
 	/**
-	 * When each compaction of the branch was made. Pi keeps the summary of the newest one only, so nothing in the
-	 * messages marks the older ones.
+	 * When the branch was compacted and when its head changed. A compaction keeps neither the older summaries nor the
+	 * system messages, so nothing in the messages says that the growth between two kept replies holds more than them.
 	 */
-	compactions?: readonly number[];
+	breaks: readonly number[];
 	/** `provider/id` of the model picked for the next request. Not set for a virtual one, which can be any. */
 	selected?: string;
 	facts: (model: string) => ModelFacts | undefined;
@@ -79,8 +80,8 @@ interface Part {
 	name: string;
 	tokens: number;
 	tool?: string;
-	/** Set for a part of the head of the request: the number by which a later change finds it. */
-	head?: number;
+	/** Set for a part of the head of the request, for a later change to find it. */
+	headId?: number;
 }
 
 const sum = (parts: readonly Part[]): number => parts.reduce((total, { tokens }) => total + tokens, 0);
@@ -168,35 +169,34 @@ function settleReply(message: Of<"assistant">, output: number, ratio: number): P
 
 /** What a later system message does to a part that the head of the request already has. */
 interface Change {
-	head: number;
-	/** Tokens the request grows by. */
-	by: number;
-	gone?: true;
+	headId: number;
+	/** The size it has now over the one it had. 0 when it's gone. */
+	factor: number;
 }
 
 /**
- * Reads system messages in order. A tool counts once, at the size of its last definition. A section counts where it
- * was first sent, and in `resent` for every later value. What the adapter folds into the head instead, a section or a
- * removed tool, changes the part that is there.
+ * Reads system messages in order. Where the model keeps the first copy in place, a later definition of a tool counts
+ * as one more, and a later value of a section in `resent`. What the adapter folds into the head instead changes the
+ * part that is there.
  */
 function systemReader({ owner }: ContextInput, { keepsSystem, keepsTools }: ModelFacts, ratio: number) {
-	type Held = Map<string, { head: number; tokens: number }>;
+	type Held = Map<string, { headId: number; tokens: number }>;
 	/** What the head has now, by name, at its estimated size. */
 	const [sections, tools]: [Held, Held] = [new Map(), new Map()];
-	let heads = 0;
+	let ids = 0;
 	return ({ content, sections: patch = {}, toolsAdded = [], toolsRemoved = [] }: Of<"system">) => {
 		const parts = contentParts(content, ratio, "prompt", "system prompt").filter(({ tokens }) => tokens > 0);
 		const changes: Change[] = [];
 		const put = (held: Held, key: string, part: Part) => {
 			const old = held.get(key);
-			const head = old?.head ?? ++heads;
-			if (old) changes.push({ head, by: part.tokens - old.tokens });
-			else parts.push({ ...part, head });
-			held.set(key, { head, tokens: part.tokens });
+			const headId = old?.headId ?? ++ids;
+			if (old) changes.push({ headId, factor: part.tokens / old.tokens });
+			else parts.push({ ...part, headId });
+			held.set(key, { headId, tokens: part.tokens });
 		};
 		const drop = (held: Held, key: string) => {
 			const old = held.get(key);
-			if (old) changes.push({ head: old.head, by: -old.tokens, gone: true });
+			if (old) changes.push({ headId: old.headId, factor: 0 });
 			held.delete(key);
 		};
 		for (const [name, value] of Object.entries(patch)) {
@@ -207,11 +207,12 @@ function systemReader({ owner }: ContextInput, { keepsSystem, keepsTools }: Mode
 			else drop(sections, name);
 		}
 		// A removal that comes with a new definition of the same name is one change of that tool.
-		for (const { name } of toolsRemoved)
-			if (!keepsTools && !toolsAdded.some((tool) => tool.name === name)) drop(tools, name);
+		for (const { name } of toolsRemoved) if (!toolsAdded.some((tool) => tool.name === name)) drop(tools, name);
 		for (const { name, description, parameters } of toolsAdded) {
 			const tokens = JSON.stringify({ name, description, parameters }).length / ratio;
-			put(tools, name, { category: "tools", name: owner(name), tool: name, tokens });
+			const part: Part = { category: "tools", name: owner(name), tool: name, tokens };
+			if (keepsTools) parts.push(part);
+			else put(tools, name, part);
 		}
 		return { parts, changes };
 	};
@@ -220,16 +221,14 @@ function systemReader({ owner }: ContextInput, { keepsSystem, keepsTools }: Mode
 /** `parts` with `changes` made to them, in order. */
 function changed(parts: readonly Part[], changes: readonly Change[]): Part[] {
 	return changes.reduce(
-		(current, { head, by, gone }) =>
+		(current, { headId, factor }) =>
 			current.flatMap((part) => {
-				if (part.head !== head) return [part];
-				return gone ? [] : [{ ...part, tokens: Math.max(0, Math.round(part.tokens + by)) }];
+				if (part.headId !== headId) return [part];
+				return factor > 0 ? [{ ...part, tokens: Math.round(part.tokens * factor) }] : [];
 			}),
 		[...parts],
 	);
 }
-
-const growth = (changes: readonly Change[]): number => changes.reduce((total, { by }) => total + by, 0);
 
 const bySize = (a: { tokens: number }, b: { tokens: number }): number => b.tokens - a.tokens;
 
@@ -257,7 +256,7 @@ function sizeOf({ usage }: Of<"assistant">): { prompt: number; total: number } {
 
 /** Split the context of `input.messages` into rows. See the top of the file for how sizes are found. */
 export function analyzeContext(input: ContextInput): ContextReport {
-	const { compactions = [], selected } = input;
+	const { breaks, selected } = input;
 	// Pi doesn't send failed replies again.
 	const messages = input.messages.filter(
 		(message) => message.role !== "assistant" || !["error", "aborted"].includes(message.stopReason),
@@ -274,14 +273,12 @@ export function analyzeContext(input: ContextInput): ContextReport {
 	// Pi sends the summary of the newest compaction only.
 	const compactedAt = messages.find((message) => message.role === "compactionSummary")?.timestamp ?? 0;
 
-	const settled: Part[] = [];
+	/** What a reply has counted, at its size now. */
+	let settled: Part[] = [];
 	/** What came since the last reply of this model, and before that what no reply has sized. */
 	let [step, unsized]: [Part[], Part[]] = [[], []];
-	/**
-	 * Changes to the head: those that no reply has counted yet, and those to make to parts that were already
-	 * settled at their earlier size.
-	 */
-	let [pending, later]: [Change[], Change[]] = [[], []];
+	/** Changes to the head that no reply has counted yet. */
+	let pending: Change[] = [];
 	/** The tokens that `settled` stands for, with what it couldn't explain. */
 	let covered = 0;
 	let previous: { total: number; whole: boolean; at: number } | undefined;
@@ -308,21 +305,19 @@ export function analyzeContext(input: ContextInput): ContextReport {
 		/** What the prompt of this reply adds to, if that is known. */
 		let before: number | undefined;
 		if (whole) before = covered;
-		// Between two kept replies the history grew by their difference, unless an older compaction is in between.
+		// Between two kept replies the history grew by their difference, if that is all that changed.
 		else if (previous) {
 			const { at: since, total: then } = previous;
-			if (!compactions.some((at) => at > since && at <= message.timestamp)) before = then;
+			if (!breaks.some((at) => at > since && at <= message.timestamp)) before = then;
 		}
 		if (before !== undefined) {
-			const size = prompt - before;
 			const parts = whole ? [...unsized, ...step] : step;
-			// Before the first reply that counted them, the changes are part of what it counted.
-			if (previous) {
-				settled.push(...settle(parts, size - growth(pending)));
-				later.push(...pending);
-			} else settled.push(...settle(changed(parts, pending), size));
-			covered += size;
-			if (whole) unsized = [];
+			// What the changes do to parts that were settled before isn't part of this step.
+			const now = changed(settled, pending);
+			const size = prompt - before - (sum(now) - sum(settled));
+			settled = [...now, ...settle(changed(parts, pending), size)];
+			covered += prompt - before;
+			unsized = whole ? [] : changed(unsized, pending);
 			pending = [];
 		} else unsized = [...unsized, ...step];
 		step = [];
@@ -330,9 +325,10 @@ export function analyzeContext(input: ContextInput): ContextReport {
 		covered += total - prompt;
 		previous = { total, whole, at: message.timestamp };
 	}
-	const rest = [...unsized, ...step].map((part) => ({ ...part, tokens: Math.round(part.tokens) }));
-	const parts = changed([...settled, ...rest], [...later, ...pending]);
-	const used = covered + sum(rest) + Math.round(growth(pending));
+	const now = changed(settled, pending);
+	const rest = changed([...unsized, ...step], pending).map((part) => ({ ...part, tokens: Math.round(part.tokens) }));
+	const parts = [...now, ...rest];
+	const used = covered + sum(now) - sum(settled) + sum(rest);
 
 	return {
 		version: 1,
@@ -361,7 +357,7 @@ export function analyzeContext(input: ContextInput): ContextReport {
 				tokens: 0,
 				count: 0,
 				...(category === "tools" && {
-					tools: parts.flatMap(({ tool, name: owner }) => (tool && owner === name ? [tool] : [])),
+					tools: [...new Set(parts.flatMap(({ tool, name: owner }) => (tool && owner === name ? [tool] : [])))],
 				}),
 			}),
 		),

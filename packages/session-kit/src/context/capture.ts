@@ -109,9 +109,12 @@ export function captureContext(pi: ExtensionAPI, config: KitConfig): LiveContext
 			const owners = new Map(pi.getAllTools().map(({ name, sourceInfo }) => [name, sourceName(sourceInfo)]));
 			return analyzeContext({
 				messages: current(ctx),
-				compactions: ctx.sessionManager
+				breaks: ctx.sessionManager
 					.getBranch()
-					.flatMap((entry) => (entry.type === "compaction" ? [Date.parse(entry.timestamp)] : [])),
+					.filter(
+						(entry) => entry.type === "compaction" || (entry.type === "message" && entry.message.role === "system"),
+					)
+					.map(({ timestamp }) => Date.parse(timestamp)),
 				selected: model && model.api !== "pi-virtual" ? `${model.provider}/${model.id}` : undefined,
 				owner: (tool) => owners.get(tool) ?? "not loaded",
 				facts: (name): ModelFacts | undefined => {

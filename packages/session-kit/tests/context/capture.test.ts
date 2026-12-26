@@ -95,19 +95,21 @@ describe("the messages", () => {
 		expect(listener).toHaveBeenCalledExactlyOnceWith(ctx);
 	});
 
-	it("know when the branch was compacted before, which the session's messages don't say", async () => {
+	it.each([
+		["was compacted before", { type: "compaction" }],
+		["had another prompt", { type: "message", message: { role: "system", content: "" } }],
+	])("know when the branch %s, which the session's messages don't say", (_what, entry) => {
 		const { live, ctx, branch, projected } = setup();
 		const at = (ms: number) => new Date(ms).toISOString();
-		branch.push({ type: "compaction", id: "c1", timestamp: at(3) } as SessionEntry);
-		branch.push({ type: "compaction", id: "c2", timestamp: at(9) } as SessionEntry);
-		// A reply on each side of the first one, both kept by the second.
-		const first = {
-			...reply("big"),
-			timestamp: 2,
-			usage: { ...reply("big").usage, input: 200_000, totalTokens: 201_000 },
-		};
+		branch.push({ ...entry, id: "e1", timestamp: at(3) } as SessionEntry);
+		branch.push({ type: "message", id: "e2", timestamp: at(4), message: { role: "user" } } as SessionEntry);
+		branch.push({ type: "compaction", id: "e3", timestamp: at(9) } as SessionEntry);
+		// A reply on each side of the first entry, both kept by the compaction at the end.
+		const usage = { ...reply("big").usage, input: 200_000, totalTokens: 200_010 };
+		const first = { ...reply("big"), timestamp: 2, usage };
 		projected.push(head, { role: "compactionSummary", summary: "Short.", timestamp: 9 }, first, reply("big"));
-		expect(live.report(ctx).used).toBeGreaterThan(0);
+		// 4,000 characters of prompt, 113 of the summary as Pi wraps it, and 10 tokens for each reply.
+		expect(live.report(ctx)).toMatchObject({ used: 1_000 + 28 + 20, exact: false, unexplained: 0 });
 	});
 
 	it("are the session's after a compaction that nobody announced", async () => {

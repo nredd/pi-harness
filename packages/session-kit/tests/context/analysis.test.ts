@@ -57,6 +57,7 @@ const analyze = (messages: Message[], input: Partial<ContextInput> = {}) => {
 		messages,
 		facts: (model) => MODELS[model],
 		owner: (name) => `${name}-package`,
+		breaks: [],
 		...input,
 	});
 	// Holds for every report: nothing is lost between the rows, their parts and the total.
@@ -217,16 +218,43 @@ describe("system messages", () => {
 		reply(prompt, 10, [said(10)], {}, model),
 	];
 
-	it("counts a tool that is declared twice once, at its last definition", () => {
+	it.each([
+		["defined anew", [{ toolsAdded: [tool("bash", 250)], toolsRemoved: [{ name: "bash" }] }], 250],
+		["taken away and added again", [{ toolsRemoved: [{ name: "bash" }] }, { toolsAdded: [tool("bash", 200)] }], 200],
+	])("counts a tool that is %s twice where the model keeps the first definition", (_what, changes, size) => {
 		const report = analyze([
-			system(HEAD),
-			system({ toolsAdded: [tool("read", 100), tool("bash", 250)] }),
-			user(10),
-			reply(1_050, 10, [said(10)]),
+			...[system(HEAD), user(10), reply(1_000, 10, [said(10)])],
+			...[...changes.map(system), user(20), reply(1_030 + size, 10, [said(10)])],
 		]);
+		expect(report).toMatchObject({ used: 1_040 + size, unexplained: 0 });
+		expect(source(report, "tools")).toEqual({ "read-package": 100, "bash-package": 200 + size });
+		expect(report.sources).toContainEqual(expect.objectContaining({ count: 2, tools: ["bash"] }));
+	});
+
+	it("counts a change before the first reply in what that reply counted", () => {
+		const report = analyze(
+			[
+				...[system(HEAD), system({ toolsAdded: [tool("bash", 250)] }), user(10)],
+				reply(1_050, 10, [said(10)], {}, "claude-folding"),
+			],
+			{ facts: () => ({}) },
+		);
 		expect(report).toMatchObject({ used: 1_060, unexplained: 0 });
 		expect(source(report, "tools")).toEqual({ "read-package": 100, "bash-package": 250 });
-		expect(report.rows.find(({ category }) => category === "tools")?.count).toBe(2);
+	});
+
+	it("takes away the size a part was counted at, not its estimate", () => {
+		// The provider counted half more than the characters say, so the tools are 450 and not 300.
+		const messages = [
+			...[system(HEAD), user(10), reply(1_500, 10, [said(10)], {}, "claude-folding")],
+			...[system({ toolsRemoved: [{ name: "read" }, { name: "bash" }] }), user(20)],
+		];
+		const pending = analyze(messages, { facts: () => ({}) });
+		expect(pending).toMatchObject({ used: 1_510 - 450 + 20, exact: false, unexplained: 0 });
+		const next = reply(1_080, 10, [said(10)], {}, "claude-folding");
+		const report = analyze([...messages, next], { facts: () => ({}) });
+		expect(report).toMatchObject({ used: 1_090, exact: true, unexplained: 0 });
+		expect(tokens(report)).toEqual({ prompt: 660, instructions: 300, skills: 75, user: 35, text: 20 });
 	});
 
 	it("counts a section that changed in the middle both times where the model keeps the first", () => {
@@ -428,19 +456,40 @@ describe("after a compaction", () => {
 		clock += 1;
 		const kept = [first, user(100), reply(1_000, 60, [said(60)])];
 		const summary = message({ role: "compactionSummary", summary: text(400), tokensBefore: 9_000 });
-		const compactions = [between, (summary as { timestamp: number }).timestamp];
-		return { messages: [system(HEAD), summary, ...kept], compactions };
+		const breaks = [between, (summary as { timestamp: number }).timestamp];
+		return { messages: [system(HEAD), summary, ...kept], breaks };
 	};
 
-	it("takes no growth across an older compaction, which nothing in the messages marks", () => {
-		const { messages, compactions } = twice();
-		const report = analyze(messages, { compactions });
+	it("takes no growth across an older compaction or another head, which nothing in the messages marks", () => {
+		const { messages, breaks } = twice();
+		const report = analyze(messages, { breaks });
 		expect(report).toMatchObject({ used: 990 + WRAPPED + 200, exact: false, unexplained: 0 });
 		expect(tokens(report)).toMatchObject({ prompt: 440, summary: WRAPPED, user: 100, text: 100 });
 		// The next reply has counted the context as it is, and nothing is stretched to make up for a wrong total.
-		const next = analyze([...messages, user(10), reply(990 + WRAPPED + 210, 20, [said(20)])], { compactions });
+		const next = analyze([...messages, user(10), reply(990 + WRAPPED + 210, 20, [said(20)])], { breaks });
 		expect(next).toMatchObject({ used: 990 + WRAPPED + 230, exact: true, unexplained: 0 });
 		expect(tokens(next)).toMatchObject({ prompt: 440, summary: WRAPPED, user: 110, text: 120 });
+	});
+
+	it("makes a change to a head that no reply has counted yet", () => {
+		// 400 are known from the kept replies. The provider counts a fifth less than the characters of the rest say.
+		const rest = 790 + WRAPPED + 100 + 10;
+		const messages = [...compacted(), system({ toolsRemoved: [{ name: "bash" }] }), user(10)];
+		const answered = [...messages, reply(400 + rest * 0.8, 20, [said(20)])];
+		const report = analyze(answered, { facts: () => ({}) });
+		expect(report).toMatchObject({ used: 420 + rest * 0.8, exact: true, unexplained: 0 });
+		expect(source(report, "tools")).toEqual({ "read-package": 80 });
+	});
+
+	it("makes a change to the head that a hook sends between two kept replies", () => {
+		const kept = [
+			...[reply(8_000, 40, [said(40)]), system({ toolsRemoved: [{ name: "bash" }] })],
+			...[user(100), reply(8_140, 60, [said(60)])],
+		];
+		const summary = message({ role: "compactionSummary", summary: text(400), tokensBefore: 9_000 });
+		const report = analyze([system(HEAD), summary, ...kept], { facts: () => ({}) });
+		expect(report).toMatchObject({ used: 790 + WRAPPED + 200, exact: false, unexplained: 0 });
+		expect(source(report, "tools")).toEqual({ "read-package": 100 });
 	});
 
 	it("takes no total from a reply as old as the summary", () => {
