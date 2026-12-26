@@ -58,13 +58,28 @@ case "hold" where arguments.count == 3:
     exit(0)
   }
   say("ready")
-  while readLine() != nil {}
-  if pasteboard.changeCount == before {
+  var written = false
+  while let line = readLine() { written = written || line == "written" }
+  let count = pasteboard.changeCount
+  if count == before {
     say("unchanged")
-  } else if pasteboard.string(forType: .string) != arguments[2] && !(pasteboard.pasteboardItems ?? []).isEmpty {
-    // Someone copied after our probe: theirs is newer than the snapshot.
-    say("superseded")
-  } else if write(saved), let restored = snapshot(), holds(restored, saved) {
+    break
+  }
+  // One change after a confirmed write is that write. Decide without reading it: macOS can refuse to show a
+  // terminal another process's clipboard, and a refused read must not pass for a newer copy.
+  if !(written && count == before + 1) {
+    let text = pasteboard.string(forType: .string)
+    if text == nil && (pasteboard.types ?? []).contains(.string) {
+      say("unreadable")
+      exit(1)
+    }
+    if text != arguments[2] && !(pasteboard.pasteboardItems ?? []).isEmpty {
+      // Someone copied after our probe: theirs is newer than the snapshot.
+      say("superseded")
+      break
+    }
+  }
+  if write(saved), let restored = snapshot(), holds(restored, saved) {
     say("restored")
   } else {
     say("mismatch")

@@ -24,8 +24,8 @@ export function buildPasteboardGuard(directory) {
  * @param {object} [opts]
  * @param {string} [opts.name] A private pasteboard name for headless tests.
  * @param {NodeJS.ProcessEnv} [opts.env]
- * @returns {Promise<{restore: () => Promise<string>} | null>} Null when some flavor cannot be read: write
- * nothing then. `restore` resolves to `restored`, `unchanged`, or `superseded` (a newer copy was left alone).
+ * @returns {Promise<{wrote: () => void, restore: () => Promise<string>} | null>} Null when some flavor cannot
+ * be read: write nothing then. Call `wrote` once the probe write is confirmed. `restore` resolves to `restored`, `unchanged`, or `superseded` (a newer copy was left alone).
  * @throws {Error} When the guard cannot start, or `restore` cannot put the snapshot back.
  */
 export async function holdPasteboard(binary, probe, { name = "general", env = process.env } = {}) {
@@ -44,6 +44,9 @@ export async function holdPasteboard(binary, probe, { name = "general", env = pr
 		throw new Error(`pasteboard guard did not start (exit ${await exited})`);
 	}
 	return {
+		wrote() {
+			child.stdin.write("written\n");
+		},
 		async restore() {
 			child.stdin.end();
 			const code = await exited;

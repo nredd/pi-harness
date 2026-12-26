@@ -1124,13 +1124,14 @@ Recording grant.
 
 The clipboard round trip holds every item and flavor in a separate fixture process and restores them, leaving
 anything copied after the probe alone. It is skipped, without writing, when a flavor can't be read back. macOS
-may ask to let the terminal paste.
+may ask to let the terminal paste; refusing skips the round trip.
 
 By default the helper is a direct child (the installed one unless `PI_COMPUTER_USE_HELPER_APP_PATH` is set), so
 TCC attributes its requests to the launching terminal, which then needs both grants.
 
 `PI_COMPUTER_USE_LIVE_LAUNCH=launchservices` opens the helper through LaunchServices instead, so its own grants
-apply. It only opens a bundle outside `/Applications` and `~/Applications` whose build matches this checkout.
+apply. It only opens a bundle outside `/Applications` and `~/Applications`, and fails when the running build
+doesn't match this checkout.
 Sign it with the identity of the granted helper (setup picks the same one by default), or the grants don't
 carry over. From `packages/computer-use`:
 

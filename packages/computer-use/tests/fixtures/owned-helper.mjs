@@ -7,6 +7,8 @@ import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 
 const execFile = promisify(execFileCallback);
 const OPEN_PATH = "/usr/bin/open";
+/** How long no process may appear before a launch that was never seen counts as dead. */
+const SETTLE_MS = 1000;
 
 // The private directory and child handle are the only cleanup authorities.
 /** @param {string} command @param {string[]} prefix */
@@ -68,11 +70,10 @@ export function createOwnedHelper(command, prefix = []) {
  * @param {NodeJS.ProcessEnv} [opts.env] Environment holding the live opt-in.
  * @param {number} [opts.bindMs] Budget for `open` plus the socket appearing.
  * @param {number} [opts.termMs] Grace after SIGTERM, then again after SIGKILL.
- * @param {number} [opts.settleMs] How long no process may appear before a launch that was never seen counts as dead.
  */
 export function createLaunchServicesHelper(
 	appPath,
-	{ open = OPEN_PATH, env = process.env, bindMs = 20_000, termMs = 2000, settleMs = 1000 } = {},
+	{ open = OPEN_PATH, env = process.env, bindMs = 20_000, termMs = 2000 } = {},
 ) {
 	const { dir: directory, remove } = makeOwnedTempDir("cu-owned-");
 	const socketPath = path.join(directory, "bridge.sock");
@@ -128,8 +129,8 @@ export function createLaunchServicesHelper(
 				for (;;) {
 					const alive = await serving();
 					const elapsed = Date.now() - began;
-					if (alive.length === 0 && (seen || elapsed >= settleMs)) break;
-					if (elapsed >= termMs * 2 + settleMs) {
+					if (alive.length === 0 && (seen || elapsed >= SETTLE_MS)) break;
+					if (elapsed >= termMs * 2 + SETTLE_MS) {
 						throw new Error(`helper processes did not exit: ${alive.join(", ")}`);
 					}
 					seen ||= alive.length > 0;

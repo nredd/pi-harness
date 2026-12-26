@@ -237,6 +237,27 @@ describe.runIf(process.platform === "darwin")("pasteboard guard", () => {
 		assert.deepEqual(dump(), before);
 	});
 
+	// `text` changes the count once, as the helper's write does; other text stands in for a probe the guard
+	// is not allowed to read.
+	test("restores after a confirmed write without reading it back", async () => {
+		run("seed", "");
+		const before = dump();
+		const held = await hold();
+		run("text", "not readable as the probe");
+		held.wrote();
+		assert.equal(await held.restore(), "restored");
+		assert.deepEqual(dump(), before);
+	});
+
+	test("leaves a copy made after a confirmed write alone", async () => {
+		run("seed", "");
+		const held = await hold();
+		run("text", "probe");
+		held.wrote();
+		run("text", "newer");
+		assert.equal(await held.restore(), "superseded");
+	});
+
 	test("leaves a newer copy and an untouched pasteboard alone", async () => {
 		run("seed", "");
 		const newer = await hold();

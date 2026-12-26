@@ -1,9 +1,5 @@
-// Opt-in live check of the Swift helper glue against a real modal NSAlert. It also activates Finder and
-// the fixture, and round-trips the clipboard (restoring every item and flavor). It sends no input events.
+// Opt-in live check of the Swift helper glue against a real modal NSAlert; see README, `Live suite`.
 // Run: PI_COMPUTER_USE_LIVE=1 npm test -- test/macos-helper-live.test.mjs --coverage.enabled=false
-// The helper runs on a private socket, is stopped afterwards, and the shared daemon is never restarted or shut
-// down. By default it is a direct child, so TCC attributes access to the launching terminal;
-// `PI_COMPUTER_USE_LIVE_LAUNCH=launchservices` opens an isolated checkout build instead (README, `Live suite`).
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import os from "node:os";
@@ -46,17 +42,19 @@ describe.skipIf(!live)("macos live helper checks (PI_COMPUTER_USE_LIVE=1 on macO
 		// The bundle with the user's Accessibility grant lives under the account home, not the test home.
 		const mode = liveLaunchMode(process.env);
 		const accountHome = os.userInfo().homedir;
-		// LaunchServices mode never defaults to an installed bundle: it refuses one.
-		const appPath =
-			mode === "launchservices"
-				? isolatedHelperApp(process.env, accountHome)
-				: process.env.PI_COMPUTER_USE_HELPER_APP_PATH?.trim() ||
-					resolveMacosHelperAppPath({ env: {}, homeDir: accountHome });
-		vi.stubEnv("PI_COMPUTER_USE_HELPER_APP_PATH", appPath);
-		ownedHelper =
-			mode === "launchservices"
-				? createLaunchServicesHelper(appPath)
-				: createOwnedHelper(path.join(resolveMacosHelperAppPath(), "Contents", "MacOS", "bridge"));
+		let appPath;
+		if (mode === "launchservices") {
+			// Never defaults to an installed bundle: it refuses one.
+			appPath = isolatedHelperApp(process.env, accountHome);
+			vi.stubEnv("PI_COMPUTER_USE_HELPER_APP_PATH", appPath);
+			ownedHelper = createLaunchServicesHelper(appPath);
+		} else {
+			appPath =
+				process.env.PI_COMPUTER_USE_HELPER_APP_PATH?.trim() ||
+				resolveMacosHelperAppPath({ env: {}, homeDir: accountHome });
+			vi.stubEnv("PI_COMPUTER_USE_HELPER_APP_PATH", appPath);
+			ownedHelper = createOwnedHelper(path.join(resolveMacosHelperAppPath(), "Contents", "MacOS", "bridge"));
+		}
 		vi.stubEnv("PI_CU_SOCKET_PATH", ownedHelper.socketPath);
 		await ownedHelper.start();
 		const helper = await import("../src/platform/macos/helper.ts");
@@ -240,6 +238,7 @@ describe.skipIf(!live)("macos live helper checks (PI_COMPUTER_USE_LIVE=1 on macO
 						(await macosHelper.command("desktopInput", { action: "writeClipboard", text: probe })).length,
 						probe.length,
 					);
+					held.wrote();
 					const back = await macosHelper.command("desktopInput", { action: "readClipboard" });
 					assert.equal(back.text, probe);
 					assert.equal(back.truncated, false);
