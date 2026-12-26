@@ -8,7 +8,7 @@ import {
 	PROTECTED_LABEL,
 	REDACTED_LABEL,
 } from "./outline.ts";
-import { renderedTitle } from "./platform/coerce.ts";
+import { renderedText } from "./platform/coerce.ts";
 
 interface NoteRegion {
 	key: string;
@@ -222,7 +222,7 @@ export function noteAfterAct(
 		}
 	}
 	for (const delta of refreshOutcome.rootDelta ?? []) {
-		const title = renderedTitle(delta.title);
+		const title = renderedText(delta.title);
 		note.regions.unshift({
 			key: `root:${delta.change}:${delta.ref ?? delta.kind}:${delta.title ?? ""}`,
 			label: `${delta.kind}${title ? ` ${JSON.stringify(title)}` : ""}`,
@@ -254,8 +254,10 @@ export function noteRegionKeyForRef(outline: Outline, ref: string): string | und
 export function renderNote(note: WindowNote | undefined): string {
 	if (!note) return "";
 	const looked = note.lastLookId ? "looked just now" : "not looked";
+	// The pairing comes from helper metadata; anything but a known one reads as the fallback for a missing one.
+	const pairing = note.pairing === "exact" || note.pairing === "high" ? note.pairing : "low";
 	const lines = [
-		`note ${note.windowRef} ${JSON.stringify(renderedTitle(note.title, 512))} (pairing ${note.pairing}, ${looked})`,
+		`note ${note.windowRef} ${JSON.stringify(renderedText(note.title, 512))} (pairing ${pairing}, ${looked})`,
 	];
 	const visible = note.regions.slice(0, 64);
 	for (const region of visible) {

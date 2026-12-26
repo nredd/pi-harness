@@ -124,7 +124,7 @@ import {
 	renderedReleases,
 	renderedRootDelta,
 	renderedRootKind,
-	renderedTitle,
+	renderedText,
 	toFiniteNumber,
 	toOptionalBoolean,
 } from "./platform/coerce.ts";
@@ -1748,14 +1748,17 @@ function helperActRequest(target: ResolvedTarget, action: PreparedAction, policy
 	})();
 }
 
-/** The acted app and window as an act result names them: app text, so quoted to keep it apart from our sentences. */
-function quotedTarget(target: Pick<ResolvedTarget, "appName" | "windowTitle">): string {
-	return `${JSON.stringify(renderedTitle(target.appName))} — ${JSON.stringify(renderedTitle(target.windowTitle))}`;
+/** The most characters of a follow-up observation's error message shown in result text. */
+const MAX_MESSAGE_CHARS = 1024;
+
+/** The acted app and window as an act result names them: app text, kept to one line. */
+function targetLabel(target: Pick<ResolvedTarget, "appName" | "windowTitle">): string {
+	return `${renderedText(target.appName)} — ${renderedText(target.windowTitle)}`;
 }
 
 function rootDeltaLines(execution: ExecutionTrace): string[] {
 	return (execution.rootDelta ?? []).map(renderedRootDelta).map((delta) => {
-		const title = renderedTitle(delta.title);
+		const title = renderedText(delta.title);
 		const quotedTitle = title ? ` ${JSON.stringify(title)}` : "";
 		const ref = delta.ref ? ` (${delta.ref.startsWith("@") ? delta.ref : `@${delta.ref}`})` : "";
 		const rawSheets = delta.metadata?.sheetCount;
@@ -2085,7 +2088,7 @@ function browserObservationResult(
 		content: [
 			{
 				type: "text",
-				text: `${tool} completed for ${root.ref} ${JSON.stringify(renderedTitle(browser.title, 512))}. State ${browser.snapshotId}.\n${warning ? "Warning: authentication_required (possible login wall). Ask the user before any sign-in; credentials are not authorized by this observation.\n" : ""}${viewText}`,
+				text: `${tool} completed for ${root.ref} ${JSON.stringify(renderedText(browser.title, 512))}. State ${browser.snapshotId}.\n${warning ? "Warning: authentication_required (possible login wall). Ask the user before any sign-in; credentials are not authorized by this observation.\n" : ""}${viewText}`,
 			},
 		],
 		details,
@@ -3424,7 +3427,7 @@ async function foregroundModalNote(target: ResolvedTarget): Promise<string | und
 			.filter((root) => shouldPreferForegroundModalWindow(current, root))
 			.sort((a, b) => scoreWindow(b) - scoreWindow(a))[0];
 		return modal
-			? `Note: ${renderedRootKind(modal.kind)} ${JSON.stringify(renderedTitle(modal.title) || "(untitled)")} is now a foreground modal in front of this root. Call find_roots, then observe_ui it.`
+			? `Note: ${renderedRootKind(modal.kind)} ${JSON.stringify(renderedText(modal.title) || "(untitled)")} is now a foreground modal in front of this root. Call find_roots, then observe_ui it.`
 			: undefined;
 	} catch {
 		return undefined;
@@ -3558,15 +3561,16 @@ export async function terminalDesktopActionResult(
 		rootExpired ? `Root expired or was never valid for observation (${cause}). Rediscover with find_roots.` : cause;
 	const message = observationMessage(rawMessage);
 	// The native Windows client passes a helper reply's message through, on an error that carries the reply's `code`
-	// (possibly undefined) and no `cause`. Client-written errors, and the WSL2 client's fixed refusal
-	// (`helperRefused`), are rendered; `details` keeps every message.
+	// (possibly undefined) and no `cause`: such an error shows its validated code. Any other message, the WSL2 client's
+	// fixed refusal (`helperRefused`) included, is shown on one bounded line; `details` keeps every message.
 	const failure = error as { code?: string; helperRefused?: boolean; cause?: unknown } | undefined;
 	const helperWritten =
 		typeof error === "object" && error !== null && "code" in error && !failure?.helperRefused && !failure?.cause;
-	const shownMessage =
+	const shownMessage = observationMessage(
 		currentPlatformBackend.name === "windows" && helperWritten
-			? observationMessage(`error code ${renderedErrorCode(failure!.code ?? "")}`)
-			: message;
+			? `error code ${renderedErrorCode(failure!.code ?? "")}`
+			: renderedText(rawMessage, MAX_MESSAGE_CHARS),
+	);
 	clearDesktopOperationState(operationState());
 	const details: TerminalDesktopActionDetails = {
 		tool: "act_ui",
@@ -3587,9 +3591,9 @@ export async function terminalDesktopActionResult(
 	};
 	const successorText =
 		successors.length > 0
-			? ` It was replaced by ${successors.map((item) => `${item.kind} ${JSON.stringify(renderedTitle(item.title))}${item.isModal ? " (modal)" : ""}`).join(", ")}.`
+			? ` It was replaced by ${successors.map((item) => `${item.kind} ${JSON.stringify(renderedText(item.title))}${item.isModal ? " (modal)" : ""}`).join(", ")}.`
 			: "";
-	const root = quotedTarget(target);
+	const root = targetLabel(target);
 	const rootFate = targetClosed
 		? `closed before a successor observation could be captured.${successorText}`
 		: `could not be observed afterward: ${shownMessage}`;
@@ -3847,7 +3851,7 @@ async function performDesktopTransaction(
 					"act_ui",
 					stop
 						? `${stop.opening} ${successorGuidance(stop, capture.capture.stateId)}`
-						: `Executed ${executedActions.length} checked UI action${executedActions.length === 1 ? "" : "s"} in ${quotedTarget(target)}. Returned state ${capture.capture.stateId}.`,
+						: `Executed ${executedActions.length} checked UI action${executedActions.length === 1 ? "" : "s"} in ${targetLabel(target)}. Returned state ${capture.capture.stateId}.`,
 					capture,
 					execution,
 					signal,

@@ -12,7 +12,7 @@ afterEach(() => {
 });
 
 const press: UiAction = { action: "press", ref: "@e2" };
-const ROOT_LINE = 'Its source root "App1" \u2014 "Main" could not be observed afterward: capture failed';
+const ROOT_LINE = "Its source root App1 \u2014 Main could not be observed afterward: capture failed";
 const CHECK = "Do not replay the transaction: call find_roots, then observe_ui to check whether it took effect.";
 const CONTINUE = "Call find_roots, then observe_ui to continue.";
 

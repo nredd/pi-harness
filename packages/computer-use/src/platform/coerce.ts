@@ -73,14 +73,14 @@ const MAX_TITLE_CHARS = 240;
 const LINE_BREAKING = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]+/gu;
 
 /**
- * An app or window title as rendered inside an act result line. It is app-controlled text and stays, but bounded and
+ * App or helper text, a title or an error message, as rendered inside an act result line. It stays, but bounded and
  * with control and line-break characters collapsed, so it cannot start a line of its own.
- * @param title The title as the helper sent it.
- * @param max The most characters kept; the note header and browser result lines keep more.
- * @returns The title, or an empty string for anything but a string.
+ * @param text The text as received.
+ * @param max The most characters kept; the default is the title bound.
+ * @returns The text, or an empty string for anything but a string.
  */
-export function renderedTitle(title: unknown, max = MAX_TITLE_CHARS): string {
-	return typeof title === "string" ? title.slice(0, max).replace(LINE_BREAKING, " ") : "";
+export function renderedText(text: unknown, max = MAX_TITLE_CHARS): string {
+	return typeof text === "string" ? text.slice(0, max).replace(LINE_BREAKING, " ") : "";
 }
 
 const ROOT_CHANGES = new Set(["appeared", "closed", "focused"]);
