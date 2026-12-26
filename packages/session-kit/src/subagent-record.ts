@@ -1,5 +1,4 @@
 /** What `pi-subagents` records in a session about each run of an agent, once at its start and once at its end. */
-
 export interface SubagentRecord {
 	id: string;
 	type?: string;

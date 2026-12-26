@@ -13,6 +13,7 @@ import type { KitConfig } from "../config.ts";
 import { reportOn } from "./capture.ts";
 import type { ContextReport } from "./report.ts";
 
+/** A session as its file has it. */
 export interface SavedSession {
 	/** The newest state. */
 	report: ContextReport;
@@ -52,14 +53,18 @@ export async function readSession(
 	/** The report after the first `length` entries of the branch. */
 	const reportAt = (length: number): ContextReport => {
 		const branch = entries.slice(0, length);
-		// `model` is the last one that was picked or that answered, whichever came later.
+		const find = (model?: { provider: string; modelId: string } | null) =>
+			model ? ctx.modelRegistry.find(model.provider, model.modelId) : undefined;
+		const picked = find(branch.filter((entry) => entry.type === "model_change").at(-1));
+		// `model` is the last one that was picked or that answered.
 		const { messages, model } = buildSessionProjection(branch);
 		return reportOn(pi, ctx, config, {
 			source: "session",
 			messages,
 			sent: false,
 			branch,
-			model: model ? ctx.modelRegistry.find(model.provider, model.modelId) : undefined,
+			// Pi goes on with a virtual pick, whichever model has answered for it.
+			model: picked?.api === "pi-virtual" ? picked : find(model),
 		});
 	};
 	return {

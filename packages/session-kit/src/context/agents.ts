@@ -11,8 +11,8 @@ import { subagentRecord } from "../subagent-record.ts";
 import type { ContextReport } from "./report.ts";
 
 interface AgentContexts {
-	/** Reads the running ones. */
-	running: Map<string, () => ContextReport>;
+	/** Reads the running ones. Held weakly, so a session that goes away without a word isn't kept with all its messages. */
+	running: Map<string, WeakRef<() => ContextReport>>;
 	/** The last report of those whose session ended, oldest first. */
 	ended: Map<string, ContextReport>;
 	/** Told the file of an agent that may have a new report. */
@@ -30,9 +30,14 @@ function contexts(): AgentContexts {
 	return host[KEY];
 }
 
-/** Let other sessions `read` the context of the agent with this session file, until {@link endAgent}. */
+/**
+ * Let other sessions `read` the context of the agent with this session file, until {@link endAgent}. The session has to
+ * keep `read` itself, since it's only held weakly here.
+ */
 export function shareAgent(file: string, read: () => ContextReport): void {
-	contexts().running.set(file, read);
+	const { running, ended } = contexts();
+	running.set(file, new WeakRef(read));
+	ended.delete(file);
 }
 
 /** Tell the other sessions that the agent with this session file may have a new report. */
@@ -40,13 +45,11 @@ export function agentChanged(file: string): void {
 	for (const listener of contexts().listeners) listener(file);
 }
 
-/** What a running agent reports. One whose session went away without {@link endAgent} can't be read, and is forgotten. */
+/** What a running agent reports. One whose session went away without {@link endAgent} can't be read, but its file can. */
 function readRunning(file: string): ContextReport | undefined {
-	const { running } = contexts();
 	try {
-		return running.get(file)?.();
+		return contexts().running.get(file)?.deref()?.();
 	} catch {
-		running.delete(file);
 		return undefined;
 	}
 }
@@ -54,11 +57,10 @@ function readRunning(file: string): ContextReport | undefined {
 /** Keep only the last report of an agent, unless another session has the file open by now. */
 export function endAgent(file: string, read: () => ContextReport): void {
 	const { running, ended } = contexts();
-	if (running.get(file) !== read) return;
+	if (running.get(file)?.deref() !== read) return;
 	const last = readRunning(file);
 	running.delete(file);
 	if (!last) return;
-	ended.delete(file);
 	ended.set(file, last);
 	for (const [oldest] of ended) if (ended.size > MAX_ENDED) ended.delete(oldest);
 }

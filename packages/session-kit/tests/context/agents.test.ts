@@ -39,9 +39,9 @@ const from = ({ provider, model }: { provider: string; model: string }, timestam
 type Answer = ContextReport & { compactions?: ReturnType<SavedSession["compactions"]> };
 
 /** A root whose answers are collected, and what it says to `/context <args>`. */
-async function root() {
+async function root(options: Parameters<ScenarioFixture["start"]>[1] = {}) {
 	fixture = new ScenarioFixture();
-	const harness = await fixture.start(configFor("context", "compaction"));
+	const harness = await fixture.start(configFor("context", "compaction"), options);
 	const received: [string, string?][] = [];
 	const uiContext = createTestUiContext({ notify: (text, level) => received.push([text, level]) });
 	await harness.session.bindExtensions({ mode: "rpc", uiContext });
@@ -105,6 +105,18 @@ it("reads an agent from its file when its session went away without a word", asy
 	const { source, used } = await json("explore --json");
 	expect(source).toBe("live");
 	agent.session.dispose();
+	expect(await json("explore --json")).toMatchObject({ source: "session", used });
+	// The last report of an earlier session of that file is no better.
+	const read = () => ({ used: 1 }) as ContextReport;
+	shareAgent(sessionFile(agent), read);
+	endAgent(sessionFile(agent), read);
+	expect(await json("explore --json")).toEqual({ used: 1 });
+	const gone = () => {
+		throw new Error("This extension ctx is stale");
+	};
+	shareAgent(sessionFile(agent), gone);
+	expect(await json("explore --json")).toMatchObject({ source: "session", used });
+	endAgent(sessionFile(agent), gone);
 	expect(await json("explore --json")).toMatchObject({ source: "session", used });
 });
 
@@ -182,6 +194,30 @@ it("takes window and limit from the model a saved session picked last, if it's c
 	expect(await json(`${file} --json`)).not.toHaveProperty("window");
 });
 
+it("goes by the reserve of a router that a saved session picked, whichever model answered for it", async () => {
+	const { harness, json } = await root({
+		models: [{ id: "big", contextWindow: 200_000 }],
+		settings: { compaction: { modelOverrides: { "router/auto": { reserveTokens: 150_000 } } } },
+		extra: [
+			(pi) =>
+				pi.registerVirtualModel({
+					...{ provider: "router", id: "auto", name: "Auto" },
+					route: () => ({ model: harness.getModel(), thinkingLevel: "off" }),
+				}),
+		],
+	});
+	const { provider, id: model } = harness.getModel();
+	const saved = SessionManager.create(fixture.root, fixture.sessions);
+	saved.appendModelChange("router", "auto");
+	saved.appendMessage(user("Look around."));
+	saved.appendMessage(from({ provider, model }, 2));
+	const file = saved.getSessionFile() as string;
+	const compaction = { tokens: 50_000, by: "pi" };
+	expect(await json(`${file} --json`)).toMatchObject({ model: `${provider}/${model}`, window: 200_000, compaction });
+	saved.appendModelChange(provider, model);
+	expect((await json(`${file} --json`)).compaction).toEqual({ tokens: 180_000, by: "session-kit" });
+});
+
 it("says what's wrong with a name or a file", async () => {
 	const { harness, ask } = await root();
 	expect(await ask("nope")).toEqual(['No agent "nope" with a saved session', "warning"]);
@@ -231,7 +267,7 @@ it("completes the agents of the session, newest first, and the flag before or af
 	expect(await complete("--json ex")).toEqual(["--json explore-2"]);
 	// With an offer on the screen, Enter would take it instead of running the command, also that of a longer name.
 	record(harness, { id: "g", handle: "explore-22", sessionFile: "/x/g.jsonl" });
-	for (const typed of ["nope", "design-1", "@design-1", "design-1 --json", "explore-2"])
+	for (const typed of ["nope", "design-1", "@design-1", "design-1 --json", "explore-2", "explore"])
 		expect(await complete(typed)).toBeUndefined();
 	record(harness, { id: "f", handle: "last", description: "look\u001b[2J around", sessionFile: "/x/f.jsonl" });
 	expect(await harness.session.extensionRunner.getCommand("context")?.getArgumentCompletions?.("la")).toEqual([
@@ -324,11 +360,4 @@ it("keeps a limited number of last reports, and none that a newer session of the
 	}
 	expect(agentReport("/x/same")).toBeUndefined();
 	expect(agentReport(`/x/${MAX_ENDED}`)?.used).toBe(MAX_ENDED);
-	// One that can't be read any more at its end leaves nothing.
-	const gone = () => {
-		throw new Error("This extension ctx is stale");
-	};
-	shareAgent("/x/gone", gone);
-	endAgent("/x/gone", gone);
-	expect(agentReport("/x/gone")).toBeUndefined();
 });

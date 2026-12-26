@@ -76,17 +76,15 @@ export function register(pi: ExtensionAPI, config: KitConfig): void {
 			const word = prefix.slice(prefix.lastIndexOf(" ") + 1);
 			const before = prefix.slice(0, prefix.length - word.length);
 			const flagged = before.includes(JSON_FLAG);
-			const agents = agentsOf(current?.sessionManager.getEntries() ?? []).map(({ name, about }) => ({
-				label: name,
-				description: about,
-			}));
+			const agents = before === "" || flagged ? agentsOf(current?.sessionManager.getEntries() ?? []) : [];
 			const typed = word.replace(/^@/, "");
-			const items = [...(before === "" || flagged ? agents : []), ...(flagged ? [] : [{ label: JSON_FLAG }])].filter(
-				({ label }) => label.startsWith(typed),
-			);
 			// Enter takes an offer instead of running the command, so there's none once a name is complete.
-			if (items.length === 0 || items.some(({ label }) => label === typed)) return null;
-			return items.map((item) => ({ value: `${before}${item.label}`, ...item }));
+			if (typed === JSON_FLAG || agents.some(({ names }) => names.has(typed))) return null;
+			const items = [
+				...agents.map(({ name, about }) => ({ label: name, description: about })),
+				...(flagged ? [] : [{ label: JSON_FLAG }]),
+			].filter(({ label }) => label.startsWith(typed));
+			return items.length > 0 ? items.map((item) => ({ value: `${before}${item.label}`, ...item })) : null;
 		},
 		handler: async (args, ctx) => {
 			const asked = args.trim();
