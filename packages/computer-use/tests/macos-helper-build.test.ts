@@ -537,11 +537,7 @@ test("a slow-starting helper is not refused permanently: a later call binds with
 	const { client, connect, spawn } = await rig(current);
 	connect.failWith = "ENOENT";
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-	const launch = vi.spyOn(client, "launchDaemon").mockImplementation(async () => {
-		setTimeout(() => {
-			connect.failWith = undefined;
-		}, 10_000);
-	});
+	const launch = vi.spyOn(client, "launchDaemon").mockImplementation(async () => {});
 	let gaveUp = false;
 	const first = assert.rejects(client.command("listApps"), /daemon is unavailable/).then(() => {
 		gaveUp = true;
@@ -552,9 +548,9 @@ test("a slow-starting helper is not refused permanently: a later call binds with
 		await vi.advanceTimersByTimeAsync(10);
 	}
 	await first;
-	assert.equal(connect.failWith, "ENOENT");
-	await vi.advanceTimersByTimeAsync(10_000);
 	vi.useRealTimers();
+	// The helper comes up only after the first call gave up.
+	connect.failWith = undefined;
 	assert.deepEqual(await client.command("listApps"), []);
 	assert.equal(launch.mock.calls.length, 1);
 	assert.equal(spawn.mock.calls.length, 0);
