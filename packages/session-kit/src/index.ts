@@ -8,6 +8,7 @@ import { resolveAgentDir } from "./agent-dir.ts";
 import type { Clock } from "./clock.ts";
 import { register as registerCompaction } from "./compaction/index.ts";
 import { configPath, type Feature, type KitConfig, loadConfig } from "./config.ts";
+import { register as registerContext } from "./context/index.ts";
 import { register as registerDiff } from "./diff/index.ts";
 import { register as registerErgonomics } from "./ergonomics/index.ts";
 import { register as registerGoal } from "./goal/index.ts";
@@ -59,6 +60,9 @@ const MODULES: Record<Feature, Register> = {
 	stats: (pi, config, options) => registerStats(pi, config, options),
 	mon: (pi, _config, options) => registerMon(pi, { createSource: () => createSamplerSource(), clock: options.clock }),
 	watchdog: (pi, _config, options) => registerWatchdog(pi, options.clock),
+	// Last, so that its `context_with_system` handler sees what the kit's other ones returned. Those of other packages
+	// only while `session-kit` is listed after them, as the preset has it.
+	context: registerContext,
 };
 
 /** Create the real kit without requiring a machine-local agent configuration. */

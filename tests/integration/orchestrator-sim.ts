@@ -16,6 +16,7 @@ import { FINALIZE_PLAN_PROMPT } from "../../packages/plan-mode/src/finalization-
 import { formatHistoryImplementationPrompt } from "../../packages/plan-mode/src/fresh-implementation.ts";
 import { formatImplementationHandoff } from "../../packages/plan-mode/src/message-transform.ts";
 import { LIMIT_SHARE } from "../../packages/session-kit/src/compaction/limit.ts";
+import type { ContextReport } from "../../packages/session-kit/src/context/report.ts";
 import { BLOCKED_RECHECK_MS, WAKE_MS } from "../../packages/session-kit/src/watchdog/index.ts";
 import { type Answer, type Message, type ModelRequest, WIRES, type WireName } from "./context-wires.ts";
 
@@ -57,6 +58,8 @@ export interface Run {
 	 * reply went out.
 	 */
 	requests: { actor: string; body: ModelRequest; tokens: number; answered?: number }[];
+	/** What `/context --json` said while the root's request `at` was held, with `inspect`. */
+	contexts: { at: number; report: ContextReport }[];
 	/** Types of the custom entries the root session recorded, which the model may never see. */
 	entries: string[];
 	/**
@@ -70,6 +73,7 @@ interface RpcFrame {
 	type?: string;
 	id?: string;
 	method?: string;
+	message?: string;
 	title?: string;
 	options?: string[];
 	success?: boolean;
@@ -116,6 +120,8 @@ export interface SimulationOptions {
 	 * and `limit`.
 	 */
 	standing?: boolean;
+	/** Hold each of the root's requests until `/context --json` has answered. */
+	inspect?: boolean;
 	/** Select this provider model for the root instead of `router/default`. Workers stay routed. */
 	direct?: string;
 	/** The provider format the fleet runs on, Anthropic's unless set. Only its provider gets credentials. */
@@ -146,6 +152,8 @@ export interface ModelLimit {
 }
 /** Room Pi's own trigger leaves below the window of a `ModelLimit` scenario, well past its limit. */
 const LIMIT_RESERVE = 500;
+/** The window that puts a model's own limit at `trigger`. */
+export const windowFor = (trigger: number): number => Math.ceil(trigger / LIMIT_SHARE);
 /** How long Pi gets to read a summary before the reply that follows it. */
 const SUMMARY_READ_MS = 250;
 /**
@@ -332,6 +340,7 @@ export async function simulate(
 		auto,
 		limit,
 		standing = auto !== undefined || limit !== undefined,
+		inspect = false,
 		direct,
 		wire: wireName = "anthropic-messages",
 		env,
@@ -341,7 +350,7 @@ export async function simulate(
 	const trigger = auto?.trigger ?? limit?.trigger;
 	const window = auto
 		? { model: auto.model, contextWindow: WINDOW }
-		: limit && { model: limit.model, contextWindow: Math.ceil(limit.trigger / LIMIT_SHARE) };
+		: limit && { model: limit.model, contextWindow: windowFor(limit.trigger) };
 	const { dir, remove } = makeOwnedTempDir(prefix);
 	/** Whether the run is set up to compact the root. */
 	const compacts = compact || auto !== undefined || limit !== undefined;
@@ -397,12 +406,15 @@ export async function simulate(
 			standing,
 			trigger,
 			requests: [],
+			contexts: [],
 			entries: [],
 			compactions: [],
 		};
 		const held = new Map<string, () => void>();
 		/** When each of `run.requests` arrived. */
 		const arrivals: number[] = [];
+		/** The request that waits for `/context`. */
+		let asking = -1;
 		const reported = new Set<string>();
 		const waiters = new Set<() => void>();
 		let settled = 0;
@@ -456,6 +468,11 @@ export async function simulate(
 					const id = run.requests.push({ actor: decision.actor, body, tokens });
 					arrivals.push(performance.now());
 					wake();
+					if (inspect && decision.actor === "root") {
+						asking = id - 1;
+						pi.stdin.write(`${JSON.stringify({ type: "prompt", message: "/context --json" })}\n`);
+						await until("/context", () => run.contexts.at(-1)?.at === asking);
+					}
 					// The summary for a limit is written while the root goes on. Hold the first reply above the limit until
 					// that summary is out, so that the turn which this reply ends is the one that puts it in. The cut falls
 					// inside a turn here, so Pi asks for two summaries, one after the other.
@@ -568,6 +585,8 @@ export async function simulate(
 				const value = frame.title === "Proposed plan ready" ? choices.shift() : frame.options?.[0];
 				pi.stdin.write(`${JSON.stringify({ type: "extension_ui_response", id: frame.id, value })}\n`);
 			}
+			if (type === "extension_ui_request" && frame.method === "notify" && frame.message?.startsWith('{"version":'))
+				run.contexts.push({ at: asking, report: JSON.parse(frame.message) });
 			if (type === "compaction_end" && !result?.summary) throw new Error(`Compaction failed: ${line}`);
 			// Pi reports its own compaction with `compaction_end`, and one an extension returns from `turn_end` only
 			// as its entry.
@@ -681,7 +700,13 @@ export async function simulate(
 		}
 		await idle();
 		// A copy, because stopping Pi races with any request it still sends.
-		return { ...run, requests: [...run.requests], entries: [...run.entries], compactions: [...run.compactions] };
+		return {
+			...run,
+			requests: [...run.requests],
+			contexts: [...run.contexts],
+			entries: [...run.entries],
+			compactions: [...run.compactions],
+		};
 	} finally {
 		for (const cleanup of cleanups.reverse()) await cleanup();
 	}

@@ -947,6 +947,7 @@ def test_doctor_module_cli_subprocess(home: Path) -> None:
             "stats": {"enabled": False},
             "mon": {"enabled": False},
             "watchdog": {"enabled": True},
+            "context": {"enabled": False},
         },
         # Keys of the removed idle pass, which an older file can still have.
         {"titles": {}, "compaction": {"idleThresholdPercent": 100}},

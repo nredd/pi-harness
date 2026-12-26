@@ -36,21 +36,45 @@ export interface CompactionModuleOptions {
 }
 
 /**
- * Pi's compaction settings as they are now, resolved for the selected model as Pi does.
+ * Pi's compaction settings as they are now, resolved for `selection` as Pi does for the selected model.
  *
  * `settings` keeps the built-in reserve, which the start ahead of Pi's trigger goes by. With the configured one,
  * a summary written early against a much lower trigger removes so little that Pi compacts twice.
  * `piReserveTokens` is the configured one, which says where Pi's trigger is.
  */
-function liveSettings(pi: ExtensionAPI, ctx: ExtensionContext, defaults: ResolvedCompactionSettings) {
+function liveSettings(pi: ExtensionAPI, selection: ExtensionContext["model"], defaults: ResolvedCompactionSettings) {
 	const saved = pi.getSettings().compaction;
-	const own = ctx.model && saved?.modelOverrides?.[`${ctx.model.provider}/${ctx.model.id}`];
+	const own = selection && saved?.modelOverrides?.[`${selection.provider}/${selection.id}`];
 	const settings: ResolvedCompactionSettings = {
 		enabled: saved?.enabled ?? defaults.enabled,
 		reserveTokens: defaults.reserveTokens,
 		keepRecentTokens: own?.keepRecentTokens ?? saved?.keepRecentTokens ?? defaults.keepRecentTokens,
 	};
 	return { settings, piReserveTokens: own?.reserveTokens ?? saved?.reserveTokens ?? defaults.reserveTokens };
+}
+
+/**
+ * The size at which this session compacts by itself once `model` has answered, and whose size that is: the model's
+ * limit, unless `modelLimits` is off or Pi's trigger comes before it. `turn_end` and `/context` both ask.
+ *
+ * Pi files a reserve override under the selected model. A virtual selection stands for whatever answers, so its
+ * override counts, and otherwise the one of `model` itself.
+ *
+ * @returns `undefined` while compaction is off and for a model without a known window.
+ */
+export function compactionPoint(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	model: ExtensionContext["model"],
+	modelLimits: boolean,
+	defaults: ResolvedCompactionSettings = DEFAULT_COMPACTION_SETTINGS,
+): { tokens: number; by: "session-kit" | "pi" } | undefined {
+	const selection = ctx.model?.api === "pi-virtual" ? ctx.model : model;
+	const { settings, piReserveTokens } = liveSettings(pi, selection, defaults);
+	const limit = compactionLimit(model);
+	if (!settings.enabled || !model || limit === undefined) return undefined;
+	const trigger = Math.max(0, model.contextWindow - piReserveTokens);
+	return modelLimits && limit < trigger ? { tokens: limit, by: "session-kit" } : { tokens: trigger, by: "pi" };
 }
 
 /** Register the per-model limit, the background summary and Orchestration Spine enrichment. */
@@ -112,16 +136,14 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 	pi.on("agent_settled", (_event, ctx) => settle(ctx));
 
 	pi.on("turn_end", (event, ctx) => {
-		const { settings, piReserveTokens } = liveSettings(pi, ctx, defaults);
+		const { settings } = liveSettings(pi, ctx.model, defaults);
 		// `compaction.enabled: false` switches this off as it does Pi's own trigger.
 		if (!settings.enabled) return undefined;
 		const { message } = event;
 		const usage = ctx.getContextUsage();
 		// The model that answered: under a virtual selection, the one the request was routed to.
-		const limit =
-			compactionConfig.modelLimits && message.role === "assistant"
-				? compactionLimit(ctx.modelRegistry.find(message.provider, message.model))
-				: undefined;
+		const answered = message.role === "assistant" ? ctx.modelRegistry.find(message.provider, message.model) : undefined;
+		const limit = compactionConfig.modelLimits ? compactionLimit(answered) : undefined;
 		if (limit === undefined || !usage || usage.tokens === null) {
 			precompact.maybeStart(ctx, settings);
 			return undefined;
@@ -138,7 +160,8 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 		if (!ready || !due || event.entries.some((entry) => entry.type === "compaction")) {
 			// Where Pi's trigger comes before the limit, it starts at 75% of the built-in budget instead. A large
 			// configured reserve puts Pi's trigger before that too, and Pi's trigger then writes the summary.
-			const thresholdTokens = limit < usage.contextWindow - piReserveTokens ? limit : undefined;
+			const thresholdTokens =
+				compactionPoint(pi, ctx, answered, true, defaults)?.by === "session-kit" ? limit : undefined;
 			precompact.maybeStart(ctx, settings, { thresholdTokens, limit });
 			return undefined;
 		}

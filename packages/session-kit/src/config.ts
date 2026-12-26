@@ -23,6 +23,7 @@ export const FEATURES = [
 	"stats",
 	"mon",
 	"watchdog",
+	"context",
 ] as const;
 export type Feature = (typeof FEATURES)[number];
 
