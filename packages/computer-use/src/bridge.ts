@@ -51,6 +51,7 @@ import {
 	type ImageMode,
 	type InspectUiParams,
 	type LaunchBrowserParams,
+	MAX_UI_ACTIONS,
 	type NavigateBrowserParams,
 	type ObserveDetail,
 	type ObserveParams,
@@ -1757,7 +1758,8 @@ function rootDeltaLines(execution: ExecutionTrace): string[] {
 		const suffix = `${quotedTitle}${flags ? ` (${flags})` : ""}${ref}`;
 		if (delta.change === "appeared") return `New root: ${delta.kind}${suffix}`;
 		if (delta.change === "closed") return `Root closed: ${delta.kind}${suffix}`;
-		return `Root focused: ${delta.kind}${suffix}`;
+		if (delta.change === "focused") return `Root focused: ${delta.kind}${suffix}`;
+		return `Root changed: ${delta.kind}${suffix}`;
 	});
 }
 
@@ -3369,13 +3371,13 @@ export async function normalizeRootDeltaRefs(
 	const rootsByPid = new Map<number, PlatformRoot[]>();
 	const normalized: NonNullable<ExecutionTrace["rootDelta"]> = [];
 	for (const delta of execution.rootDelta) {
-		if (!delta.ref) {
-			normalized.push(delta);
+		if (!delta.ref || typeof delta.ref !== "string") {
+			normalized.push({ ...delta, ref: undefined });
 			continue;
 		}
-		// Only an extension ref passes through: anything else after `@` would be rendered as the helper wrote it.
+		// Only an extension `@rN` or Windows helper `@wN` ref passes through: other text after `@` would be rendered.
 		if (delta.ref.startsWith("@")) {
-			normalized.push({ ...delta, ref: /^@r\d{1,15}$/.test(delta.ref) ? delta.ref : undefined });
+			normalized.push({ ...delta, ref: /^@[rw]\d{1,20}$/.test(delta.ref) ? delta.ref : undefined });
 			continue;
 		}
 		let ext = extensionRefForNative(delta.pid, delta.ref);
@@ -3612,7 +3614,7 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 			check: `action ${unknownIndex + 1}`,
 		};
 	// A batch's stop index is the helper's own. An invalid one still marks a stop, but is never rendered.
-	const index = boundedInteger(execution.stoppedAt, 19);
+	const index = boundedInteger(execution.stoppedAt, MAX_UI_ACTIONS - 1);
 	const code = execution.error?.code;
 	const evidence = execution.evidence;
 	const units = evidence?.postedUnits;
@@ -4035,7 +4037,8 @@ async function performAct(
 ): Promise<AgentToolResult<ComputerUseDetails | TerminalDesktopActionDetails | BrowserObservationDetails>> {
 	const actions = Array.isArray(params.actions) ? params.actions : [];
 	if (actions.length === 0) throw new Error("act_ui.actions must contain at least one action.");
-	if (actions.length > 20) throw new Error("act_ui supports at most 20 actions per transaction.");
+	if (actions.length > MAX_UI_ACTIONS)
+		throw new Error(`act_ui supports at most ${MAX_UI_ACTIONS} actions per transaction.`);
 	for (const action of actions) validateActionTarget(action);
 	if (operationState().contextId) return await performBrowserTransaction(params, actions, signal);
 	return await performDesktopTransaction(params, actions, signal);

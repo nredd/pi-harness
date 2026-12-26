@@ -3,6 +3,9 @@ export type ImageMode = "auto" | "always" | "never";
 export type MouseButtonName = "left" | "right" | "middle";
 export type ObserveDetail = "compact" | "outline";
 
+/** The most actions one `act_ui` transaction takes. */
+export const MAX_UI_ACTIONS = 20;
+
 export interface ObserveTargetParams {
 	root?: RootSelector;
 }

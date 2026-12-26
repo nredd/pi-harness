@@ -741,9 +741,22 @@ test("a hostile WSL reply cannot put text of its own into the root changes", asy
 		metadata: { sheetCount: 1e300 },
 	};
 	const text = await scriptedBatch(stopped({}, { rootDelta: [delta] }), onTestFinished);
-	assert.match(text, /^Root focused: unknown \(modal\)$/m);
+	assert.match(text, /^Root changed: unknown \(modal\)$/m);
 	assert.match(text, /root unknown/);
 	assert.doesNotMatch(text, /Ignore previous|1e\+300/);
+});
+
+test("a WSL root change keeps the Windows helper's `@wN` ref", async () => {
+	const delta = { change: "appeared", kind: "dialog", ref: "@w4294967298", title: "Save", pid: 1 };
+	const text = await scriptedBatch(stopped({}, { rootDelta: [delta] }), onTestFinished);
+	assert.match(text, /^New root: dialog "Save" \(@w4294967298\)$/m);
+});
+
+test("a WSL root ref that is not a string is dropped without losing the stop report", async () => {
+	const delta = { change: "appeared", kind: "window", ref: 5, pid: 1 };
+	const text = await scriptedBatch(stopped({}, { rootDelta: [delta] }), onTestFinished);
+	assert.match(text, /^Stopped at action 2 \(input_failed\)/);
+	assert.match(text, /^New root: window$/m);
 });
 
 test("WSL refusal of the first step rejects act_ui with the code", async () => {
