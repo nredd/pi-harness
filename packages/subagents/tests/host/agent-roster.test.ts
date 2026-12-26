@@ -47,7 +47,7 @@ function rosterResult(record: AgentRecord): { agents: RosterEntry[]; truncated: 
 async function observeCommands(h: Pick<Harness, "session">) {
 	const notices: string[] = [];
 	await h.session.bindExtensions({
-		mode: "print",
+		mode: "rpc",
 		uiContext: createTestUiContext({ notify: (body) => notices.push(body) }),
 	});
 	return async (command: "roster" | "audit" | "auditView") => {

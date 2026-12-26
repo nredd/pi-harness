@@ -37,6 +37,7 @@ beforeAll(async () => {
 			cwd: home.root,
 			fauxProvider: faux,
 			modelsJson,
+			mode: "rpc",
 			withConfiguredAuth: false,
 			factories: [await loadExtension("subagents")],
 		});

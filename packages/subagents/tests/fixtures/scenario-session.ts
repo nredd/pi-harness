@@ -250,7 +250,8 @@ export class ScenarioSession {
 			this.h = this.host.harness;
 		} else {
 			this.h = await createHarness(config);
-			await this.h.session.bindExtensions({ mode: "print" });
+			// These persistent hosts can receive background completion follow-ups.
+			await this.h.session.bindExtensions({ mode: "rpc" });
 		}
 		return this.h;
 	}
