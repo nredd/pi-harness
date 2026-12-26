@@ -231,9 +231,8 @@ export function analyzeContext(input: ContextInput): ContextReport {
 	const facts = (known && input.facts(known)) || {};
 	const ratio = charsPerToken(known);
 	const readSystem = systemReader(input, facts, ratio);
-	const compactedAt = Math.max(
-		...messages.map((message) => (message.role === "compactionSummary" ? message.timestamp : 0)),
-	);
+	// Pi sends the summary of the newest compaction only.
+	const compactedAt = messages.find((message) => message.role === "compactionSummary")?.timestamp ?? 0;
 
 	const settled: Part[] = [];
 	/** What came since the last reply of this model, and before that what no reply has sized. */

@@ -154,7 +154,8 @@ const SENT_FOR_USER = [
 	formatImplementationHandoff(planText(2)),
 	formatHistoryImplementationPrompt(),
 ];
-const isPrompt = (m: Message): boolean =>
+/** Whether a message is one of the prompts the driver or Plan mode types for the user. */
+export const isPrompt = (m: Message): boolean =>
 	/\[\[(?:SCOPE|TICK_\d+|GOAL)\]\]/.test(textOf(m)) ||
 	PLANNING.some((name) => textOf(m) === mark(name)) ||
 	SENT_FOR_USER.includes(textOf(m));
