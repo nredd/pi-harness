@@ -92,13 +92,14 @@ function nextCall(results) {
 		}
 	}
 	if (PHASE === "outside") {
-		// Look at the entry window, raise another window, then type without a ref into the first look.
+		// Look at the entry window, raise another window, then type without a ref into the first window.
+		// Each act consumes its state, and looking raises a window: look at the first again, then the other.
 		const titles = ["Pi WSL Windows Synthetic App", "Pi CU Other Window"];
 		const rootAt = (/** @type {number} */ index) => /@r\d+/.exec(textOf(results[index]))?.[0];
 		const look = (/** @type {number} */ index) =>
 			call("observe_ui", { root: rootAt(index), mode: "visual", detail: "outline" });
-		const typed = (/** @type {Record<string, unknown>} */ action) =>
-			call("act_ui", { stateId: stateOf(results[1]), actions: [action] });
+		const typed = (/** @type {number} */ index, /** @type {Record<string, unknown>} */ action) =>
+			call("act_ui", { stateId: stateOf(results[index]), actions: [action] });
 		switch (results.length) {
 			case 0:
 				return call("find_roots", { text: titles[0] });
@@ -109,10 +110,14 @@ function nextCall(results) {
 			case 3:
 				return look(2);
 			case 4:
-				return typed({ action: "typeText", text: "qq" });
+				return typed(1, { action: "typeText", text: "qq" });
 			case 5:
-				return typed({ action: "keypress", keys: ["q"] });
+				return look(0);
 			case 6:
+				return look(2);
+			case 7:
+				return typed(5, { action: "keypress", keys: ["q"] });
+			case 8:
 				return look(0);
 			default:
 				return undefined;

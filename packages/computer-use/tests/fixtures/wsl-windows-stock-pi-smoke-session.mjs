@@ -383,10 +383,13 @@ try {
 		const outsideText = () => JSON.stringify(outsideRecords.map((r) => [r.tool, r.isError, r.text.slice(0, 600)]));
 		assert.deepEqual(
 			outsideRecords.map((record) => record.isError),
-			[false, false, false, false, true, true, false],
+			[false, false, false, false, true, false, false, true, false],
 			outsideText(),
 		);
-		assert.doesNotMatch(outsideRecords[6].text, /qq/, outsideText());
+		// Both refusals came from the helper, not from a consumed state.
+		for (const index of [4, 7])
+			assert.match(outsideRecords[index].text, /WSL host helper command failed/, outsideText());
+		assert.doesNotMatch(outsideRecords[8].text, /qq/, outsideText());
 		other.child.stdin.end("close\n");
 		pass(
 			"keyboard outside the observed window",

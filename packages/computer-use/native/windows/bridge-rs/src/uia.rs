@@ -1343,6 +1343,9 @@ mod native {
             .map_err(|error| before_delivery(format!("CurrentIsKeyboardFocusable: {error}")))?
             .as_bool()
         {
+            if keyboard == Keyboard::Text && role != "edit" {
+                return Err(not_editable());
+            }
             return Err(ProtocolError::new(
                 "Target does not accept keyboard focus",
                 ErrorCode::FocusNotAcquired,

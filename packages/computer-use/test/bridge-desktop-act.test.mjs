@@ -46,15 +46,7 @@ test.for([
 	{ code: "app_blocked", evidence: undefined, posted: "" },
 	{ code: "app_blocked", evidence: { postedUnits: 1 }, posted: " 1 key pair posted." },
 	{ code: "input_deadline_expired", evidence: { postedUnits: 2 }, posted: " 2 key pairs posted." },
-	...[
-		"focus_not_acquired",
-		"target_not_editable",
-		"occluded_target",
-		"coordinate_blocked",
-		"stale_ref",
-		"invalid_request",
-		"internal_error",
-	].map((code) => ({ code, evidence: undefined, posted: "" })),
+	...["focus_not_acquired", "target_not_editable"].map((code) => ({ code, evidence: undefined, posted: "" })),
 ])(
 	"keyboard stop ($code, $posted) keeps the completed prefix and does not retry",
 	async ({ code, evidence, posted }, { onTestFinished }) => {
@@ -81,6 +73,29 @@ test.for([
 				? `.${posted}`
 				: "; whether the transaction was delivered is unknown. Action 1 ran before it and may have delivered input.";
 		assert.ok(fake.text(result).startsWith(`Stopped at action 2 (${code})${detail} Do not replay the transaction:`));
+	},
+);
+
+test.for(["stale_look", "coordinate_unavailable_for_root", "occluded_target", "internal_error"])(
+	"a %s failure after a delivered step keeps the prefix without claiming its step posted nothing",
+	async (code, { onTestFinished }) => {
+		const { fake, act } = await observed(onTestFinished);
+		const { HelperCommandError } = await import("../src/platform/macos/helper.ts");
+		currentPlatformBackend.act = async (request) => {
+			fake.actCalls.push(request);
+			if (fake.actCalls.length === 1) return { outcome: "worked", performed: { delivery: "pid" } };
+			throw new HelperCommandError("later failure fixture", code);
+		};
+		const result = await act([press, press, press]);
+		const { execution } = result.details;
+		assert.equal(fake.actCalls.length, 2);
+		assert.equal(execution.stoppedAt, 1);
+		assert.deepEqual(
+			execution.steps.map(({ outcome }) => outcome),
+			["worked", "unknown"],
+		);
+		assert.ok(fake.text(result).startsWith(`Stopped at action 2 (${code});`));
+		assert.match(fake.text(result), /Do not replay the transaction:/);
 	},
 );
 
