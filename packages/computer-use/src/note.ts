@@ -255,7 +255,7 @@ export function renderNote(note: WindowNote | undefined): string {
 	if (!note) return "";
 	const looked = note.lastLookId ? "looked just now" : "not looked";
 	const lines = [
-		`note ${note.windowRef} ${JSON.stringify(note.title.slice(0, 512))} (pairing ${note.pairing}, ${looked})`,
+		`note ${note.windowRef} ${JSON.stringify(renderedTitle(note.title, 512))} (pairing ${note.pairing}, ${looked})`,
 	];
 	const visible = note.regions.slice(0, 64);
 	for (const region of visible) {

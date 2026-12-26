@@ -107,7 +107,7 @@ test("a failed successor capture after an indeterminate press never claims deliv
 	assert.equal(desktopDetails(result).execution.outcome, "unknown");
 	assert.match(
 		fake.text(result),
-		/^Action 1 failed with an AX error after the press may have landed \(ax_delivery_unknown\); whether it was delivered is unknown\.\nIts source root App1 \u2014 Main could not be observed afterward: capture failed\nNo successor state was created\. Do not replay the transaction: call find_roots, then observe_ui to check whether action 1 took effect\.$/,
+		/^Action 1 failed with an AX error after the press may have landed \(ax_delivery_unknown\); whether it was delivered is unknown\.\nIts source root "App1" \u2014 "Main" could not be observed afterward: capture failed\nNo successor state was created\. Do not replay the transaction: call find_roots, then observe_ui to check whether action 1 took effect\.$/,
 	);
 });
 

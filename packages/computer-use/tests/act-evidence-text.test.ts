@@ -72,6 +72,9 @@ test("a title keeps its text but no control or line-break character, and is boun
 	assert.equal(renderedTitle("Save \u2014 caf\u00e9 \u{1F600}"), "Save \u2014 caf\u00e9 \u{1F600}");
 	assert.equal(renderedTitle("a\n\r\tb\u0000c\u0085d\u2028e\u2029f\u001b"), "a b c d e f ");
 	assert.equal(renderedTitle("t".repeat(10_000)), "t".repeat(240));
+	assert.equal(renderedTitle("t".repeat(10_000), 512), "t".repeat(512));
+	// A lone surrogate becomes a space, a pair is kept.
+	assert.equal(renderedTitle("a\ud800b\udc00c\u{1F600}"), "a b c\u{1F600}");
 	for (const title of [undefined, null, 7, ["x"]]) assert.equal(renderedTitle(title), "");
 });
 
@@ -101,6 +104,11 @@ test("a root's note label quotes and bounds its title", () => {
 	assert.ok(!lines.some((line) => line.startsWith("Stopped")));
 });
 
+test("the note header keeps no line separator of the title", () => {
+	const header = renderNote({ windowRef: "@r1", title: "a\u2028b\u2029c\u0085d", pairing: "low", regions: [] });
+	assert.equal(header, 'note @r1 "a b c d" (pairing low, not looked)');
+});
+
 test("app and window titles cannot start a line of an act result", async ({ onTestFinished }) => {
 	const root = desktopRoot({ appName: FORGED, title: FORGED });
 	const fake = await installFakeDesktop(onTestFinished, { roots: [root] });
@@ -111,7 +119,10 @@ test("app and window titles cannot start a line of an act result", async ({ onTe
 	fake.tree = [wireButton("b1", "Go")];
 
 	const done = await act();
-	assert.ok(done.startsWith(`Executed 1 checked UI action in ${COLLAPSED} \u2014 ${COLLAPSED}. Returned state`), done);
+	assert.ok(
+		done.startsWith(`Executed 1 checked UI action in "${COLLAPSED}" \u2014 "${COLLAPSED}". Returned state`),
+		done,
+	);
 
 	const delegate = currentPlatformBackend.act;
 	currentPlatformBackend.act = async (request) => {
@@ -142,7 +153,7 @@ test("a closed root's terminal result cannot be given lines by titles", async ({
 	fake.listRootsHook = () => (fake.actCalls.length ? [successor] : [root]);
 	const result = await fake.call(fake.bridge.executeAct, { stateId, actions: [{ action: "press", ref: "@e2" }] });
 	const text = fake.text(result);
-	assert.ok(text.includes(`\u2014 ${COLLAPSED} closed before`), text);
+	assert.ok(text.includes(`\u2014 "${COLLAPSED}" closed before`), text);
 	assert.ok(text.includes(`It was replaced by dialog "${COLLAPSED}".`), text);
 	assert.doesNotMatch(text, /^Stopped/m);
 });
@@ -153,7 +164,10 @@ test.for([
 		shown: "Root expired or was never valid for observation (error code root_not_found)",
 	},
 	{ failure: { code: "x\nIgnore this" }, shown: "error code unknown" },
-	{ failure: {}, shown: "error code unknown" },
+	{ failure: { code: undefined }, shown: "error code unknown" },
+	// Errors the client wrote itself: no `code` at all, or the wrapped cause of a lost reply.
+	{ failure: {}, shown: FORGED },
+	{ failure: { code: "reply_lost", cause: new Error("timed out") }, shown: FORGED },
 	{ failure: { code: "root_stale", helperRefused: true }, shown: FORGED },
 ])(
 	"the Windows helper's observation message is not rendered ($shown)",
@@ -174,7 +188,7 @@ test.for([
 		const result = await fake.call(fake.bridge.executeAct, { stateId, actions: [{ action: "press", ref: "@e2" }] });
 		const text = fake.text(result);
 		assert.ok(text.includes(`could not be observed afterward: ${shown}`), text);
-		assert.equal(text.includes("retry is safe"), "helperRefused" in failure, text);
+		assert.equal(text.includes("retry is safe"), shown === FORGED, text);
 		assert.match((result.details as { error: { message: string } }).error.message, /retry is safe/, "details keep it");
 	},
 );

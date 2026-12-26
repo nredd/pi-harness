@@ -517,7 +517,7 @@ test("a failed successor capture with the window still listed is a terminal obse
 	assert.equal(result.details.cause, undefined);
 	assert.match(
 		fake.text(result),
-		/^The action was delivered, but its source root App1 \u2014 Main could not be observed afterward: capture failed\nNo successor state was created\./,
+		/^The action was delivered, but its source root "App1" \u2014 "Main" could not be observed afterward: capture failed\nNo successor state was created\./,
 	);
 	await assert.rejects(() => act([press]), /State is stale for desktop-pid:1/, "the consumed state is not reused");
 });
@@ -586,7 +586,7 @@ test("a root that closed under the action is reported with a synthetic closed de
 	]);
 	assert.match(
 		fake.text(result),
-		/^The action was delivered, and its source root App1 \u2014 Main closed before a successor observation could be captured\./,
+		/^The action was delivered, and its source root "App1" \u2014 "Main" closed before a successor observation could be captured\./,
 	);
 });
 

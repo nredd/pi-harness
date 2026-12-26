@@ -1748,6 +1748,11 @@ function helperActRequest(target: ResolvedTarget, action: PreparedAction, policy
 	})();
 }
 
+/** The acted app and window as an act result names them: app text, so quoted to keep it apart from our sentences. */
+function quotedTarget(target: Pick<ResolvedTarget, "appName" | "windowTitle">): string {
+	return `${JSON.stringify(renderedTitle(target.appName))} — ${JSON.stringify(renderedTitle(target.windowTitle))}`;
+}
+
 function rootDeltaLines(execution: ExecutionTrace): string[] {
 	return (execution.rootDelta ?? []).map(renderedRootDelta).map((delta) => {
 		const title = renderedTitle(delta.title);
@@ -2080,7 +2085,7 @@ function browserObservationResult(
 		content: [
 			{
 				type: "text",
-				text: `${tool} completed for ${root.ref} ${JSON.stringify(browser.title)}. State ${browser.snapshotId}.\n${warning ? "Warning: authentication_required (possible login wall). Ask the user before any sign-in; credentials are not authorized by this observation.\n" : ""}${viewText}`,
+				text: `${tool} completed for ${root.ref} ${JSON.stringify(renderedTitle(browser.title, 512))}. State ${browser.snapshotId}.\n${warning ? "Warning: authentication_required (possible login wall). Ask the user before any sign-in; credentials are not authorized by this observation.\n" : ""}${viewText}`,
 			},
 		],
 		details,
@@ -3552,12 +3557,15 @@ export async function terminalDesktopActionResult(
 	const observationMessage = (cause: string) =>
 		rootExpired ? `Root expired or was never valid for observation (${cause}). Rediscover with find_roots.` : cause;
 	const message = observationMessage(rawMessage);
-	// The native Windows helper's message reaches this error as sent; the WSL2 client's refusal (`helperRefused`) is
-	// fixed text. Only the latter is rendered, `details` keeps either.
-	const failure = error as { code?: string; helperRefused?: boolean } | undefined;
+	// The native Windows client passes a helper reply's message through, on an error that carries the reply's `code`
+	// (possibly undefined) and no `cause`. Client-written errors, and the WSL2 client's fixed refusal
+	// (`helperRefused`), are rendered; `details` keeps every message.
+	const failure = error as { code?: string; helperRefused?: boolean; cause?: unknown } | undefined;
+	const helperWritten =
+		typeof error === "object" && error !== null && "code" in error && !failure?.helperRefused && !failure?.cause;
 	const shownMessage =
-		currentPlatformBackend.name === "windows" && !failure?.helperRefused
-			? observationMessage(`error code ${renderedErrorCode(failure?.code ?? "")}`)
+		currentPlatformBackend.name === "windows" && helperWritten
+			? observationMessage(`error code ${renderedErrorCode(failure!.code ?? "")}`)
 			: message;
 	clearDesktopOperationState(operationState());
 	const details: TerminalDesktopActionDetails = {
@@ -3581,7 +3589,7 @@ export async function terminalDesktopActionResult(
 		successors.length > 0
 			? ` It was replaced by ${successors.map((item) => `${item.kind} ${JSON.stringify(renderedTitle(item.title))}${item.isModal ? " (modal)" : ""}`).join(", ")}.`
 			: "";
-	const root = `${renderedTitle(target.appName)} — ${renderedTitle(target.windowTitle)}`;
+	const root = quotedTarget(target);
 	const rootFate = targetClosed
 		? `closed before a successor observation could be captured.${successorText}`
 		: `could not be observed afterward: ${shownMessage}`;
@@ -3839,7 +3847,7 @@ async function performDesktopTransaction(
 					"act_ui",
 					stop
 						? `${stop.opening} ${successorGuidance(stop, capture.capture.stateId)}`
-						: `Executed ${executedActions.length} checked UI action${executedActions.length === 1 ? "" : "s"} in ${renderedTitle(target.appName)} — ${renderedTitle(target.windowTitle)}. Returned state ${capture.capture.stateId}.`,
+						: `Executed ${executedActions.length} checked UI action${executedActions.length === 1 ? "" : "s"} in ${quotedTarget(target)}. Returned state ${capture.capture.stateId}.`,
 					capture,
 					execution,
 					signal,

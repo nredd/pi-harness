@@ -69,16 +69,18 @@ export function renderedPosted(count: number, noun: string): string {
 
 /** Leaves room for a quoted title, escapes included, within a note's 512-character region label. */
 const MAX_TITLE_CHARS = 240;
-const LINE_BREAKING = /[\p{Cc}\p{Zl}\p{Zp}]+/gu;
+// Lone surrogates (`Cs`) go too: `JSON.stringify` would widen each to six characters.
+const LINE_BREAKING = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]+/gu;
 
 /**
  * An app or window title as rendered inside an act result line. It is app-controlled text and stays, but bounded and
  * with control and line-break characters collapsed, so it cannot start a line of its own.
  * @param title The title as the helper sent it.
+ * @param max The most characters kept; the note header and browser result lines keep more.
  * @returns The title, or an empty string for anything but a string.
  */
-export function renderedTitle(title: unknown): string {
-	return typeof title === "string" ? title.slice(0, MAX_TITLE_CHARS).replace(LINE_BREAKING, " ") : "";
+export function renderedTitle(title: unknown, max = MAX_TITLE_CHARS): string {
+	return typeof title === "string" ? title.slice(0, max).replace(LINE_BREAKING, " ") : "";
 }
 
 const ROOT_CHANGES = new Set(["appeared", "closed", "focused"]);
