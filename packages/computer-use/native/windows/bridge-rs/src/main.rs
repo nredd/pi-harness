@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::collections::{hash_map::RandomState, HashMap, VecDeque};
 use std::hash::BuildHasher;
 use std::io::{self, BufRead, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
@@ -73,7 +73,7 @@ struct HelperState {
 const MAX_LOOK_RECORDS: usize = 8;
 const REQUEST_WORKERS: usize = 8;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
-static INPUT_CLOSED: AtomicBool = AtomicBool::new(false);
+use windows_bridge::input::INPUT_CLOSED;
 
 impl Default for HelperState {
     fn default() -> Self {
@@ -1410,7 +1410,7 @@ thread_local! {
     static SCROLL_SPENT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
 
-/// Whether one `ScrollPattern`-style pattern invocation can stand for the click.
+/// Whether one UIA press pattern invocation can stand for the click.
 /// No UIA pattern can double-click, so more presses are posted as raw input.
 fn single_click(params: &Value) -> bool {
     params
@@ -1425,8 +1425,15 @@ fn scroll_response(posted: (u32, u32), wanted: (u32, u32)) -> Value {
     let mut response = json!({ "outcome": "unknown", "performed": { "grounding": "description", "delivery": "ax" }, "evidence": { "postedScrollSteps": { "x": posted.0, "y": posted.1 } } });
     if posted != wanted {
         let delivered = posted.0 + posted.1;
-        response["evidence"]["deliveredUnits"] = json!(delivered);
-        response["error"] = json!({ "code": "input_deadline_expired", "message": format!("Ref scroll posted {delivered} of {} line steps before its time limit", wanted.0 + wanted.1) });
+        response = input::stopped_early(
+            response,
+            u64::from(delivered),
+            "input_deadline_expired",
+            &format!(
+                "Ref scroll posted {delivered} of {} line steps before its time limit",
+                wanted.0 + wanted.1
+            ),
+        );
     }
     response
 }

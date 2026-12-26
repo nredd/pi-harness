@@ -360,6 +360,18 @@ pub fn policy_allows_raw_input(request: &ParsedActRequest) -> Result<(), Protoco
     }
 }
 
+/// Set once the helper is shutting down: no further unit may start.
+pub static INPUT_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Mark a reply whose delivery stopped after `delivered` input events: the error
+/// and the count stop the caller's transaction instead of letting it assume the
+/// whole request ran.
+pub fn stopped_early(mut response: Value, delivered: u64, code: &str, message: &str) -> Value {
+    response["evidence"]["deliveredUnits"] = json!(delivered);
+    response["error"] = json!({ "code": code, "message": message });
+    response
+}
+
 /// Wheel notches for a `scrollX`/`scrollY` delta in pixels, the one scroll unit of
 /// ref and coordinate targets. A notch is nominally 100 pixels, what Chromium
 /// scrolls per notch at 100% display scale; the delta is clamped like TypeScript's.
@@ -587,6 +599,8 @@ mod delivery {
         fn ticks_ms(&self) -> u64;
         /// Block the delivering thread.
         fn pause_ms(&self, milliseconds: u64);
+        /// Whether the helper is shutting down.
+        fn closed(&self) -> bool;
     }
 
     pub fn input_failed(error: impl std::fmt::Display) -> ProtocolError {
@@ -625,6 +639,27 @@ mod delivery {
         }
     }
 
+    /// Refuse the next unit of a delivery already under way once shutdown began, so
+    /// the owed release runs before the forced exit.
+    fn still_open(sink: &impl RawInputSink) -> Result<(), ProtocolError> {
+        if sink.closed() {
+            return Err(input_failed("the helper is shutting down"));
+        }
+        Ok(())
+    }
+
+    /// Why a multi-click stopped short, as the reply's error code and message.
+    type Short = (&'static str, &'static str);
+
+    const LATE_CLICK: Short = (
+        "input_deadline_expired",
+        "A click missed the system double-click time",
+    );
+    const STRAY_CLICK: Short = (
+        "coordinate_blocked",
+        "The pointer left the system double-click rectangle",
+    );
+
     fn send_mark_with(
         sink: &impl RawInputSink,
         units: &[RawUnit],
@@ -659,14 +694,15 @@ mod delivery {
     }
 
     /// Press and release `count` times at one point, as one multi-click, returning
-    /// the presses posted: fewer once the next could no longer join the previous one.
+    /// the presses posted and why they may not all have joined: it stops before a
+    /// press that could no longer join, or after one admission delayed too long.
     fn click_times(
         sink: &impl RawInputSink,
         x: i32,
         y: i32,
         button: &str,
         count: u64,
-    ) -> Result<u64, ProtocolError> {
+    ) -> Result<(u64, Option<Short>), ProtocolError> {
         move_cursor(sink, x, y)?;
         let button = match button {
             "right" => MouseButton::Right,
@@ -676,21 +712,29 @@ mod delivery {
         let limits = sink.double_click();
         let mut pressed_at = None;
         for posted in 0..count {
+            still_open(sink)?;
             if let Some(previous) = pressed_at {
                 let (at_x, at_y) = sink.cursor_pos().map_err(uncertain_if_posted)?;
-                if sink.ticks_ms().saturating_sub(previous) > limits.time_ms
-                    || at_x.abs_diff(x) > limits.width.unsigned_abs() / 2
+                if at_x.abs_diff(x) > limits.width.unsigned_abs() / 2
                     || at_y.abs_diff(y) > limits.height.unsigned_abs() / 2
                 {
-                    return Ok(posted);
+                    return Ok((posted, Some(STRAY_CLICK)));
+                }
+                if sink.ticks_ms().saturating_sub(previous) > limits.time_ms {
+                    return Ok((posted, Some(LATE_CLICK)));
                 }
             }
             let attempted = Cell::new(false);
+            let mut late = false;
             with_input_cleanup(
                 || {
                     send_mark(sink, &[RawUnit::MouseDown(button)], || {
                         attempted.set(true);
-                        pressed_at = Some(sink.ticks_ms());
+                        // Read again here: admission ran since the check above.
+                        let now = sink.ticks_ms();
+                        late = pressed_at
+                            .is_some_and(|previous| now.saturating_sub(previous) > limits.time_ms);
+                        pressed_at = Some(now);
                     })
                 },
                 || {
@@ -701,8 +745,11 @@ mod delivery {
                     }
                 },
             )?;
+            if late {
+                return Ok((posted + 1, Some(LATE_CLICK)));
+            }
         }
-        Ok(count)
+        Ok((count, None))
     }
 
     /// Hold the left button along `points`, returning the vertices posted.
@@ -716,20 +763,26 @@ mod delivery {
             _ => points,
         };
         move_cursor(sink, points[0].0, points[0].1)?;
+        still_open(sink)?;
         let attempted = Cell::new(false);
         with_input_cleanup(
             || {
                 send_mark(sink, &[RawUnit::MouseDown(MouseButton::Left)], || {
                     attempted.set(true)
                 })?;
-                let pace = (DRAG_PACE_BUDGET_MS / (points.len() as u64 - 1)).min(DRAG_PACE_MS);
                 let started = sink.ticks_ms();
-                for &(x, y) in &points[1..] {
+                let mut paused = 0;
+                for (index, &(x, y)) in points.iter().enumerate().skip(1) {
+                    // Share what is left among the remaining motions, so overshoot
+                    // shortens every later pause instead of dropping the last ones.
+                    let spent = sink.ticks_ms().saturating_sub(started).max(paused);
+                    let pace = (DRAG_PACE_BUDGET_MS.saturating_sub(spent)
+                        / (points.len() - index) as u64)
+                        .min(DRAG_PACE_MS);
                     // Before the admission check, never between it and the post.
-                    // Sleeps overshoot, so the budget is also held against the clock.
-                    if sink.ticks_ms().saturating_sub(started) < DRAG_PACE_BUDGET_MS {
-                        sink.pause_ms(pace);
-                    }
+                    sink.pause_ms(pace);
+                    paused += pace;
+                    still_open(sink)?;
                     move_cursor(sink, x, y)?;
                 }
                 Ok(())
@@ -847,14 +900,6 @@ mod delivery {
         Ok(response)
     }
 
-    /// A delivery that stopped after `delivered` units reports them and why, so
-    /// the caller stops its transaction instead of assuming the request ran.
-    fn stopped_early(mut response: Value, delivered: u64, message: &str) -> Value {
-        response["evidence"]["deliveredUnits"] = json!(delivered);
-        response["error"] = json!({ "code": "input_deadline_expired", "message": message });
-        response
-    }
-
     pub fn act_with_sink(
         sink: &impl RawInputSink,
         request: &ParsedActRequest,
@@ -870,7 +915,7 @@ mod delivery {
                     .get("clickCount")
                     .and_then(Value::as_u64)
                     .unwrap_or(1);
-                let posted = click_times(
+                let (posted, short) = click_times(
                     sink,
                     x,
                     y,
@@ -882,14 +927,10 @@ mod delivery {
                     count,
                 )?;
                 let response = ok_posted(grounding, json!({ "postedClicks": posted }))?;
-                Ok(if posted == count {
-                    response
-                } else {
-                    stopped_early(
-                        response,
-                        posted,
-                        "The next click would have missed the system double-click time or distance",
-                    )
+                Ok(match short {
+                    None => response,
+                    // One move, then a down and an up per press.
+                    Some((code, message)) => stopped_early(response, 1 + 2 * posted, code, message),
                 })
             }
             "moveMouse" => {
@@ -1046,6 +1087,10 @@ mod native {
                     height: GetSystemMetrics(SM_CYDOUBLECLK),
                 }
             }
+        }
+
+        fn closed(&self) -> bool {
+            INPUT_CLOSED.load(std::sync::atomic::Ordering::Acquire)
         }
 
         fn pause_ms(&self, milliseconds: u64) {
@@ -1256,6 +1301,8 @@ mod tests {
         pauses: RefCell<Vec<u64>>,
         /// Successive clock reads; 0 once exhausted.
         ticks: RefCell<VecDeque<u64>>,
+        /// Shutdown begins once this many events were recorded.
+        closes_after: std::cell::Cell<Option<usize>>,
         /// Moves are accepted but the pointer stays put.
         swallow_moves: std::cell::Cell<bool>,
         /// Where the pointer lands after each send, when someone else moves it.
@@ -1276,6 +1323,7 @@ mod tests {
                 ticks: RefCell::new(VecDeque::new()),
                 pointer_after_send: std::cell::Cell::new(None),
                 swallow_moves: std::cell::Cell::new(false),
+                closes_after: std::cell::Cell::new(None),
             }
         }
 
@@ -1337,6 +1385,12 @@ mod tests {
 
         fn ticks_ms(&self) -> u64 {
             self.ticks.borrow_mut().pop_front().unwrap_or(0)
+        }
+
+        fn closed(&self) -> bool {
+            self.closes_after
+                .get()
+                .is_some_and(|count| self.events.borrow().len() >= count)
         }
 
         fn pause_ms(&self, milliseconds: u64) {
@@ -1873,15 +1927,18 @@ mod tests {
         let args = pointer_args("click", json!({"clickCount":3}));
         // The edge of both limits still joins the previous click.
         let sink = steady_sink();
-        sink.ticks.borrow_mut().extend([0, 500, 500, 1000, 1000]);
+        sink.ticks.borrow_mut().extend([0, 500, 500, 1_000, 1_000]);
         sink.pointer_after_send.set(Some((12, 23)));
-        run_act(&sink, &args, "coordinates").unwrap();
+        let result = run_act(&sink, &args, "coordinates").unwrap();
+        assert!(result.get("error").is_none());
         assert_eq!(sink.events().len(), 7);
 
-        for (ticks, pointer) in [
-            (vec![0, 501], None),
-            (vec![], Some((13, 20))),
-            (vec![], Some((10, 16))),
+        for (ticks, pointer, presses, code) in [
+            (vec![0, 501], None, 1, "input_deadline_expired"),
+            // Admission ran past the limit: the late press is posted and reported.
+            (vec![0, 500, 501], None, 2, "input_deadline_expired"),
+            (vec![], Some((13, 20)), 1, "coordinate_blocked"),
+            (vec![], Some((10, 16)), 1, "coordinate_blocked"),
         ] {
             let sink = steady_sink();
             sink.ticks.borrow_mut().extend(ticks);
@@ -1889,11 +1946,34 @@ mod tests {
             let result = run_act(&sink, &args, "coordinates").unwrap();
             assert_eq!(
                 result["evidence"],
-                json!({ "postedClicks": 1, "deliveredUnits": 1 })
+                json!({ "postedClicks": presses, "deliveredUnits": 1 + 2 * presses })
             );
-            assert_eq!(result["error"]["code"], "input_deadline_expired");
+            assert_eq!(result["error"]["code"], code);
             assert_eq!(result["outcome"], "unknown");
-            assert_eq!(sink.events(), press_events(MouseButton::Left, 1));
+            assert_eq!(sink.events(), press_events(MouseButton::Left, presses));
+        }
+    }
+
+    #[test]
+    fn shutdown_stops_before_the_next_press_or_vertex_and_releases() {
+        let mut drag = pointer_args("drag", json!({}));
+        drag["resolvedPath"] = json!([{"x":10,"y":20},{"x":30,"y":40},{"x":50,"y":20}]);
+        let click = pointer_args("click", json!({"clickCount":2}));
+        let down = RecordedEvent::Send(vec![RawUnit::MouseDown(MouseButton::Left)]);
+        let up = RecordedEvent::Send(vec![RawUnit::MouseUp(MouseButton::Left)]);
+        let start = RecordedEvent::Move(10, 20);
+        for (args, closes_after, expected) in [
+            (&click, 1, vec![start.clone()]),
+            (&click, 2, vec![start.clone(), down.clone(), up.clone()]),
+            (&drag, 1, vec![start.clone()]),
+            (&drag, 2, vec![start.clone(), down.clone(), up.clone()]),
+        ] {
+            let sink = steady_sink();
+            sink.closes_after.set(Some(closes_after));
+            let error = run_act(&sink, args, "coordinates").unwrap_err();
+            assert!(error.outcome_uncertain());
+            assert!(error.message.contains("shutting down"), "{}", error.message);
+            assert_eq!(sink.events(), expected);
         }
     }
 
@@ -1977,14 +2057,15 @@ mod tests {
     }
 
     #[test]
-    fn drag_stops_pausing_once_the_budget_has_elapsed() {
+    fn drag_overshoot_shortens_every_later_pause() {
         let mut args = pointer_args("drag", json!({}));
-        args["resolvedPath"] = json!([{"x":10,"y":20},{"x":30,"y":40},{"x":50,"y":20}]);
+        args["resolvedPath"] =
+            json!([{"x":10,"y":20},{"x":30,"y":40},{"x":50,"y":20},{"x":70,"y":40}]);
         let sink = steady_sink();
-        sink.ticks.borrow_mut().extend([0, 0, 1_000]);
+        // The drag start, then one read per vertex.
+        sink.ticks.borrow_mut().extend([0, 0, 920, 960]);
         run_act(&sink, &args, "coordinates").unwrap();
-        assert_eq!(*sink.pauses.borrow(), [50]);
-        assert_eq!(sink.events().len(), 5);
+        assert_eq!(*sink.pauses.borrow(), [50, 40, 40]);
     }
 
     #[test]
@@ -1998,12 +2079,16 @@ mod tests {
 
     #[test]
     fn long_drag_keeps_its_pauses_within_the_budget() {
-        for (vertices, pace) in [(21, 50), (101, 10), (1_025, 0)] {
+        for (vertices, first) in [(21, 50), (101, 10), (1_025, 0)] {
             let mut args = pointer_args("drag", json!({}));
             args["resolvedPath"] = (0..vertices).map(|x| json!({"x":x,"y":1})).collect();
             let sink = ScriptedSink::new(std::iter::repeat_n(Some(admitted()), 3_000), []);
             run_act(&sink, &args, "coordinates").unwrap();
-            assert_eq!(*sink.pauses.borrow(), vec![pace; vertices - 1]);
+            let pauses = sink.pauses.borrow();
+            assert_eq!(pauses.len(), vertices - 1);
+            assert_eq!(pauses[0], first);
+            assert!(pauses.iter().sum::<u64>() <= 1_000);
+            assert!(pauses.windows(2).all(|pair| pair[0] <= pair[1]));
             assert_eq!(sink.events().len(), vertices + 2);
         }
     }
