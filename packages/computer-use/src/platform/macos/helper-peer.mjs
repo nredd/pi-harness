@@ -47,7 +47,7 @@ print "$pid ", unpack("H40", $hash), " ", unpack("L", $flags) & 1, "\\n";
 const PEER_LINE_PATTERN = /^([1-9]\d*) ([0-9a-f]{40}) ([01])\n$/;
 
 /**
- * A peer that was not authenticated. `reason` is `missing` (no peer to identify), `mismatched` (identified, and
+ * A peer that was not authenticated. `reason` is `missing` (no peer, or it went away), `mismatched` (identified, and
  * not the installed helper) or `unverifiable` (the identity or the installed helper could not be read).
  */
 export class HelperPeerError extends Error {
@@ -158,7 +158,7 @@ export async function authenticateHelperPeer(socket, appPath, deps = {}) {
  * @param {PeerDeps} [deps] Seams.
  * @returns {Promise<void>} Resolves once the helper acknowledged `shutdown`.
  * @throws {HelperPeerError} When nothing listens, or the peer is not authenticated; nothing was sent.
- * @throws {Error} When the authenticated helper does not acknowledge. `retryable` marks a dropped connection.
+ * @throws {Error} When the authenticated helper does not acknowledge. A dropped connection is `missing`.
  */
 export async function shutdownAuthenticatedHelper(socketPath, appPath, deps = {}) {
 	const { connect = net.createConnection, timeoutMs = PEER_TIMEOUT_MS } = deps;
@@ -166,8 +166,7 @@ export async function shutdownAuthenticatedHelper(socketPath, appPath, deps = {}
 	let reply = "";
 	/** Settles the current step; `step` assigns it before any listener can run. @type {(error?: Error) => void} */
 	let settle;
-	const closed = () =>
-		Object.assign(new Error("the helper disconnected before acknowledging shutdown"), { retryable: true });
+	const closed = () => new HelperPeerError("missing", "the helper disconnected before acknowledging shutdown");
 	/**
 	 * @param {(done: (error?: Error) => void) => void} start Arms one step.
 	 * @returns {Promise<void>} The step, bounded by the deadline.

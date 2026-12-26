@@ -136,7 +136,10 @@ async function rig(
 	});
 	vi.doMock("node:child_process", async (original) => ({ ...(await original<object>()), spawn }));
 	// The fake helper runs in this process, not in the bundle; `macos-helper-peer.test.ts` covers peer authentication.
-	vi.doMock("../src/platform/macos/helper-peer.mjs", () => ({ authenticateHelperPeer: async () => ({ pid: 1 }) }));
+	vi.doMock("../src/platform/macos/helper-peer.mjs", async (original) => ({
+		...(await original<object>()),
+		authenticateHelperPeer: async () => ({ pid: 1 }),
+	}));
 	const { macosHelper, macosActivityGlow, HELPER_APP_EXECUTABLE_PATH } = await import(
 		"../src/platform/macos/helper.ts"
 	);

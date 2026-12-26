@@ -1180,7 +1180,7 @@ describe("peer authentication", () => {
 			assert.equal(error.code, "helper_mismatch");
 			assert.ok(
 				error.message.includes(
-					`failed peer authentication (peer identity is ${reason}: injected ${reason}); the command was not sent and the helper was not stopped. ${rig.RESIDENT_MISMATCH_REPAIR}`,
+					`failed peer authentication (peer identity is ${reason}: injected ${reason}); the command was not sent and the helper was not stopped. ${rig.RESIDENT_MISMATCH_REPAIR} If setup reports it current and the refusal persists, remove ${appPath} and run setup again.`,
 				),
 				error.message,
 			);
@@ -1256,6 +1256,30 @@ describe("peer authentication", () => {
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		assert.deepEqual(rig.sent(), []);
 	});
+
+	test(
+		"a peer check that never ends fails the operator restart instead of reporting one",
+		async () => {
+			const rig = await peerRig({ peer: () => new Promise(() => {}) });
+			await assert.rejects(rig.client.restart(), { code: "helper_timeout" });
+			assert.deepEqual(rig.sent(), []);
+			assert.deepEqual(rig.spawn.calls, []);
+		},
+		SLOW_MS,
+	);
+
+	test(
+		"a slow peer check still lets the operator restart send shutdown",
+		async () => {
+			const rig = await peerRig({
+				peer: () => new Promise((resolve) => setTimeout(() => resolve({ pid: 1 }), 2_500)),
+			});
+			rig.fake.relaunchAfterExit({ delayMs: 0 });
+			await rig.client.restart();
+			assert.deepEqual(rig.sent(), ["shutdown"]);
+		},
+		SLOW_MS,
+	);
 
 	test("a helper that drops the connection during the peer check gets nothing", async () => {
 		const rig = await peerRig({

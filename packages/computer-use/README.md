@@ -1079,11 +1079,12 @@ The helper daemon outlives pi, so a reinstall alone leaves old code running. Two
 
 #### Helper peer authentication
 
-On every managed connection, `ensureProtocol()`, `restart()` and the activity glow included, the macOS client checks who is on the other end before it sends a command. Self-reported `pid`, `executablePath` and `executableId` do not count.
+Before the macOS client sends a command on a managed connection, `restart()`'s `shutdown` and the activity glow included, and before `ensureProtocol()` accepts its report, it checks who is on the other end. The read-only `diagnostics` resident probe is not authenticated: it only decides that nothing needs launching. Self-reported `pid`, `executablePath` and `executableId` do not count.
 
 - The system `/usr/bin/perl` reads the peer's audit token from the connected socket (`LOCAL_PEERTOKEN`) and asks the kernel for that process's running code directory hash (`csops_audittoken`, which fails if the pid was reused or ran `exec` since)
 - `/usr/bin/codesign` checks that hash against the installed helper bundle, so the peer must run exactly the installed signed code
-- A missing, mismatched or unverifiable identity is refused with `helper_mismatch`: the command is not sent and nothing is stopped. A missing `perl` or `codesign`, a timeout (4 s per step) and a damaged or unsigned bundle are unverifiable
+- A missing, mismatched or unverifiable identity is refused with `helper_mismatch`: the command is not sent and nothing is stopped. A missing `perl` or `codesign`, a step past 4 s and a damaged or unsigned bundle are unverifiable. A command whose own deadline ends first fails with `helper_timeout`, still unsent, which `restart()` reports too
+- Setup always seals the bundle it builds, ad-hoc under `PI_COMPUTER_USE_NO_SIGN=1`. A bundle left unsigned by an earlier version must be removed before rerunning setup
 - External `PI_CU_SOCKET_PATH` helpers are their operator's business and are not authenticated. An override that reaches the managed socket is managed, so it is
 
 Limits:

@@ -37,3 +37,12 @@ export function resolveMacosHelperAppPath(options = {}) {
 	}
 	return path.join(homeDir, "Applications", HELPER_APP_NAME);
 }
+
+/**
+ * The managed helper's socket, `defaultSocketPath` in `bridge.swift`.
+ * @param {string} homeDir The user's home directory.
+ * @returns {string} Socket path.
+ */
+export function macosHelperSocketPath(homeDir) {
+	return path.join(homeDir, "Library", "Caches", "pi-computer-use", "bridge.sock");
+}

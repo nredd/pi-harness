@@ -182,13 +182,13 @@ describe("shutdownAuthenticatedHelper over a real socket", () => {
 		await refused(shutdownAuthenticatedHelper(socketPath, APP), "missing", /ENOENT|ECONNREFUSED/);
 	});
 
-	test("any other connect error is a retryable disconnect, not a missing peer", async () => {
+	test("any other connect error is a dropped connection", async () => {
 		const connect = () => {
 			const socket = new net.Socket();
 			queueMicrotask(() => socket.destroy(Object.assign(new Error("connect EACCES"), { code: "EACCES" })));
 			return socket;
 		};
-		await assert.rejects(shutdownAuthenticatedHelper("/unused", APP, { connect }), { retryable: true });
+		await refused(shutdownAuthenticatedHelper("/unused", APP, { connect }), "missing", /disconnected/);
 	});
 
 	test("a connect that never settles is bounded", async () => {
@@ -201,11 +201,11 @@ describe("shutdownAuthenticatedHelper over a real socket", () => {
 		["is refused", { kind: "reply", body: { ok: false } }, /did not acknowledge shutdown/],
 		["gets another request's reply", { kind: "raw", text: '{"id":"x","ok":true}\n' }, /did not acknowledge/],
 		["gets a malformed reply", { kind: "raw", text: "nope\n" }, /did not acknowledge shutdown: "nope"/],
-	])("a shutdown that %s fails, and is not retryable", async (_name, reply, detail) => {
+	])("a shutdown that %s fails, and is not a missing peer", async (_name, reply, detail) => {
 		const { socketPath, deps } = await exchange({ shutdown: reply });
 		await assert.rejects(shutdownAuthenticatedHelper(socketPath, APP, deps), (error: Error) => {
 			assert.match(error.message, detail);
-			assert.equal((error as Error & { retryable?: boolean }).retryable, undefined);
+			assert.ok(!(error instanceof HelperPeerError));
 			return true;
 		});
 	});
@@ -216,9 +216,9 @@ describe("shutdownAuthenticatedHelper over a real socket", () => {
 		await shutdownAuthenticatedHelper(socketPath, APP, deps);
 	});
 
-	test("a helper that drops the connection instead of acknowledging is retryable", async () => {
+	test("a helper that drops the connection instead of acknowledging is missing", async () => {
 		const { socketPath, deps } = await exchange({ shutdown: { kind: "drop" } });
-		await assert.rejects(shutdownAuthenticatedHelper(socketPath, APP, deps), { retryable: true });
+		await refused(shutdownAuthenticatedHelper(socketPath, APP, deps), "missing", /disconnected/);
 	});
 
 	test("a helper that drops the connection during the check is sent nothing", async () => {
@@ -235,12 +235,8 @@ describe("shutdownAuthenticatedHelper over a real socket", () => {
 			if (args[0] === "/usr/bin/codesign") setTimeout(() => child.exit(0), 50);
 			return child;
 		};
-		await assert.rejects(
-			shutdownAuthenticatedHelper(socketPath, APP, { ...deps, spawn: slow as unknown as Deps["spawn"] }),
-			{
-				retryable: true,
-			},
-		);
+		const slowDeps = { ...deps, spawn: slow as unknown as Deps["spawn"] };
+		await refused(shutdownAuthenticatedHelper(socketPath, APP, slowDeps), "missing", /disconnected/);
 		assert.equal(fake.requests.length, 0);
 	});
 });

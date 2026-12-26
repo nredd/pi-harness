@@ -10,7 +10,7 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { writeMacosBuildStamp } from "../src/platform/macos/helper-build.mjs";
-import { resolveMacosHelperAppPath } from "../src/platform/macos/helper-path.mjs";
+import { macosHelperSocketPath, resolveMacosHelperAppPath } from "../src/platform/macos/helper-path.mjs";
 import { shutdownAuthenticatedHelper } from "../src/platform/macos/helper-peer.mjs";
 
 const execFile = promisify(execFileCallback);
@@ -779,11 +779,10 @@ function createSetup(argv, deps) {
 	 * @throws {Error} When `codesign` fails.
 	 */
 	async function signHelper(outputPath, identifier = defaultCodeSignIdentifier, resolvedIdentity = undefined) {
-		if (env.PI_COMPUTER_USE_NO_SIGN === "1") {
-			return "unsigned";
-		}
-
-		const identity = resolvedIdentity ?? (await resolveCodeSignIdentity());
+		// `PI_COMPUTER_USE_NO_SIGN` uses no identity, but the bundle is still sealed ad-hoc: the client authenticates the
+		// running helper against the bundle's code signature, so an unsigned one would be refused.
+		const identity =
+			env.PI_COMPUTER_USE_NO_SIGN === "1" ? "-" : (resolvedIdentity ?? (await resolveCodeSignIdentity()));
 		const commandArgs = ["--force", "--deep", "-i", identifier, "--timestamp=none", "--sign", identity, outputPath];
 		await run("codesign", commandArgs);
 		if (identity === "-") {
@@ -878,7 +877,7 @@ function createSetup(argv, deps) {
 			);
 		}
 		const prefix = `${helperAppExecutablePath} serve`;
-		if (command === prefix) return path.join(os.homedir(), "Library", "Caches", "pi-computer-use", "bridge.sock");
+		if (command === prefix) return macosHelperSocketPath(os.homedir());
 		return command.startsWith(`${prefix} --socket `) ? command.slice(`${prefix} --socket `.length) : undefined;
 	}
 
@@ -918,8 +917,7 @@ function createSetup(argv, deps) {
 					acknowledged.add(candidate);
 				} catch (error) {
 					// Not listening yet, or gone mid-exchange: the next poll decides. Anything else is final.
-					const retryable = error?.reason === "missing" || error?.retryable === true;
-					if (!retryable) {
+					if (error?.reason !== "missing") {
 						throw new HelperLifecycleRefusal(
 							`Did not stop the helper pid ${candidate} at ${socketPath}: ${errorText(error)}; it was not signalled or replaced. ${LIFECYCLE_REPAIR}`,
 						);

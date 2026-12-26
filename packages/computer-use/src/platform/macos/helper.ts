@@ -10,8 +10,8 @@ import { toBoolean, toFiniteNumber, toOptionalString } from "../coerce.ts";
 import { REPLY_LOST, replyLost } from "../reply-lost.ts";
 import type { PlatformDiagnostics } from "../types.ts";
 import { MACOS_HELPER_BUILD_PATTERN, macosHelperBuild } from "./helper-build.mjs";
-import { resolveMacosHelperAppPath } from "./helper-path.mjs";
-import { authenticateHelperPeer } from "./helper-peer.mjs";
+import { macosHelperSocketPath, resolveMacosHelperAppPath } from "./helper-path.mjs";
+import { authenticateHelperPeer, PEER_TIMEOUT_MS } from "./helper-peer.mjs";
 
 const COMMAND_TIMEOUT_MS = 15_000;
 const NO_LISTENER_CODES = new Set<string | undefined>(["ENOENT", "ECONNREFUSED"]);
@@ -21,6 +21,10 @@ const KEYBOARD_COMMANDS = new Set(["desktopInput", "act", "actBatch"]);
 /** Keyboard delivery stops this long before the socket timer, so the helper can still report its posted prefix. */
 const KEYBOARD_DEADLINE_MARGIN_MS = 250;
 const HELPER_SETUP_TIMEOUT_MS = 60_000;
+/** Deadline of `restart`'s `shutdown`: one slow peer authentication step, then the reply. */
+const SHUTDOWN_TIMEOUT_MS = PEER_TIMEOUT_MS + 2_000;
+/** `shutdown` failures that fail `restart`: each means the command was not sent. After a write a timeout is `reply_lost`. */
+const SHUTDOWN_NOT_SENT_CODES = new Set<unknown>(["helper_mismatch", "stale_helper", "helper_timeout"]);
 /** Deadline of one read-only diagnostics probe. A resident that answers within it is used as is. */
 const DIAGNOSTICS_PROBE_TIMEOUT_MS = 4_000;
 /**
@@ -34,7 +38,7 @@ const HEADLESS_LAUNCH_REFUSAL =
 export const HELPER_BUNDLE_ID = "com.injaneity.pi-computer-use";
 export const HELPER_APP_PATH = resolveMacosHelperAppPath();
 export const HELPER_APP_EXECUTABLE_PATH = path.join(HELPER_APP_PATH, "Contents", "MacOS", "bridge");
-const DEFAULT_HELPER_SOCKET_PATH = path.join(os.homedir(), "Library", "Caches", "pi-computer-use", "bridge.sock");
+const DEFAULT_HELPER_SOCKET_PATH = macosHelperSocketPath(os.homedir());
 const configuredSocketPath = path.resolve(process.env.PI_CU_SOCKET_PATH ?? DEFAULT_HELPER_SOCKET_PATH);
 const usingExternalHelperSocket = !isManagedSocket(configuredSocketPath);
 export const HELPER_SOCKET_PATH = usingExternalHelperSocket ? configuredSocketPath : DEFAULT_HELPER_SOCKET_PATH;
@@ -347,8 +351,9 @@ export async function runProcess(
 	});
 }
 
-/** Out-parameter for one connection's classification; starts as managed, so the stricter checks apply by default. */
+/** One connection's classification, reported back to the caller, and the checks the caller asks of it. */
 interface ConnectionClass {
+	/** Set at connect; starts as managed, so the stricter checks apply by default. */
 	managed: boolean;
 	/** On a managed connection, verify the resident and authenticate its peer even for read-only `diagnostics`. */
 	authenticate?: boolean;
@@ -450,7 +455,7 @@ export class MacosHelperClient {
 		} catch (error) {
 			this.daemonAvailable = false;
 			throw new HelperCommandError(
-				`pi-computer-use helper at ${HELPER_SOCKET_PATH} failed peer authentication (${(error as Error).message}); the command was not sent and the helper was not stopped. ${RESIDENT_MISMATCH_REPAIR}`,
+				`pi-computer-use helper at ${HELPER_SOCKET_PATH} failed peer authentication (${(error as Error).message}); the command was not sent and the helper was not stopped. ${RESIDENT_MISMATCH_REPAIR} If setup reports it current and the refusal persists, remove ${HELPER_APP_PATH} and run setup again.`,
 				"helper_mismatch",
 			);
 		}
@@ -822,10 +827,9 @@ export class MacosHelperClient {
 		if (usingExternalHelperSocket) {
 			throw new HelperTransportError(`External helper at ${HELPER_SOCKET_PATH} must be restarted by its operator.`);
 		}
-		// Identity refusals are fatal; other shutdown failures leave the following resident probe to decide.
-		await this.command("shutdown", {}, { signal, timeoutMs: 2_000 }).catch((error: unknown) => {
-			if (error instanceof HelperCommandError && (error.code === "helper_mismatch" || error.code === "stale_helper"))
-				throw error;
+		// A shutdown that was not sent is fatal; other failures leave the following resident probe to decide.
+		await this.command("shutdown", {}, { signal, timeoutMs: SHUTDOWN_TIMEOUT_MS }).catch((error: unknown) => {
+			if (SHUTDOWN_NOT_SENT_CODES.has((error as { code?: unknown }).code)) throw error;
 		});
 		this.daemonAvailable = false;
 		await sleep(400, signal);
@@ -870,10 +874,7 @@ export class MacosHelperClient {
 		// exemption follows that connection's classification, not the import-time one: an override that aliases the
 		// managed socket is managed.
 		const connection: ConnectionClass = { managed: true, authenticate: true };
-		const diagnostics = await this.diagnosticsCommand(signal, connection);
-		if (!connection.managed) return diagnostics;
-		await this.requireInstalledResident(diagnostics);
-		return diagnostics;
+		return await this.diagnosticsCommand(signal, connection);
 	}
 }
 

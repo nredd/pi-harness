@@ -859,7 +859,7 @@ describe("macOS helper lifecycle refusals (#1235)", () => {
 
 	test.each([
 		["not listening yet or gone", new HelperPeerError("missing", "connect ENOENT")],
-		["disconnected mid-exchange", Object.assign(new Error("disconnected"), { retryable: true })],
+		["disconnected mid-exchange", new HelperPeerError("missing", "disconnected")],
 	])("a helper that was %s is asked again on the next poll", async (_name, failure) => {
 		const host = await pendingReplacement();
 		host.state.pgrepAlive = 2;
@@ -1494,13 +1494,17 @@ describe("macOS local helper install and signing", () => {
 		assert.match(rec.log[0], /already current/);
 	});
 
-	test("PI_COMPUTER_USE_NO_SIGN skips signing and never upgrades an installed helper", async () => {
+	test("PI_COMPUTER_USE_NO_SIGN seals the bundle ad-hoc, without an identity, and never upgrades it", async () => {
 		const host = await makeHost({ env: { PI_COMPUTER_USE_NO_SIGN: "1" } });
 		await prebuiltBinary(host, "arm64", "bin");
 		let rec = await runMain(host, []);
+		// An unsigned bundle could not be authenticated by the client.
+		const sign = rec.spawn.find(([command]) => command === "codesign");
+		assert.deepEqual(sign.slice(6, 8), ["--sign", "-"]);
 		assert.equal(
-			rec.spawn.some(([command]) => command === "codesign"),
+			rec.exec.some(([command]) => command === "security" || command === "which"),
 			false,
+			"no identity is looked up",
 		);
 		assert.match(rec.log[0], /installed helper app/);
 		rec = await runMain(host, []);
