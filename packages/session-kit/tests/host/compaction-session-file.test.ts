@@ -1,5 +1,5 @@
 /** Summaries point at the session file, and the model's shell has `$PI_SESSION_FILE` to follow the pointer (#2014). */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage, fauxToolCall, type Harness } from "@nredd/pi-test-lib/harness";
@@ -11,8 +11,8 @@ import { defaultConfig } from "../../src/config.ts";
 import { register as registerMonitor } from "../../src/monitor/index.ts";
 import { register as registerTasks } from "../../src/tasks/index.ts";
 
-const LINE =
-	"The full history from before this summary, including complete tool output, is in the file named by $PI_SESSION_FILE. Search it for exact values that are missing here. A value can be in the middle of a long tool output, so search the whole entry instead of printing only its start or end.";
+const COMMAND = String.raw`awk '{gsub(/\\n/,"\n")}1' "$PI_SESSION_FILE" | grep NAME`;
+const LINE = `The full history from before this summary, including complete tool output, is in the file named by $PI_SESSION_FILE. Search it for exact values that are missing here. Each entry is one long line, and tools cut long lines, so split the entries first: \`${COMMAND}\``;
 
 const harnesses: Harness[] = [];
 afterEach(async () => {
@@ -80,6 +80,19 @@ describe("the pointer at the session file", () => {
 		await turn(h);
 		await turn(h);
 		expect((await h.session.compact()).summary).toBe("SUMMARY");
+	});
+
+	it("names a command that finds a value deep in a long tool output", async ({ onTestFinished }) => {
+		const h = await start(onTestFinished);
+		const filler = Array.from({ length: 400 }, (_, n) => `other.setting_${n} = ${n * 25}`).join("\n");
+		writeFileSync(join(h.cwd, "export.txt"), `${filler}\ngrid.max_rows = 40    # headers not counted\n${filler}\n`);
+		await runTools(h, [{ name: "bash", args: { command: "cat export.txt" } }]);
+		await h.session.compact();
+		const search = async (command: string) => (await runTools(h, [{ name: "bash", args: { command } }]))[0].text;
+		// This package's own `bash` cuts the entry before it gets to the value.
+		expect(await search('grep max_rows "$PI_SESSION_FILE"')).not.toContain("grid.max_rows = 40");
+		const found = await search(COMMAND.replace("NAME", "max_rows"));
+		expect(found.split("\n")).toContain("grid.max_rows = 40    # headers not counted");
 	});
 
 	it("gives a monitor the session's own variables too", async ({ onTestFinished }) => {

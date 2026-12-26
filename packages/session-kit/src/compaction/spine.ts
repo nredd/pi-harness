@@ -42,7 +42,7 @@ const REREAD = "You are the orchestrator and a compaction may have summarized yo
 
 /** How the line that points at the session file opens. */
 const HISTORY = "The full history from before this summary, including complete tool output";
-const HISTORY_LINE = `${HISTORY}, is in the file named by $PI_SESSION_FILE. Search it for exact values that are missing here. A value can be in the middle of a long tool output, so search the whole entry instead of printing only its start or end.`;
+const HISTORY_LINE = `${HISTORY}, is in the file named by $PI_SESSION_FILE. Search it for exact values that are missing here. Each entry is one long line, and tools cut long lines, so split the entries first: \`awk '{gsub(/\\\\n/,"\\n")}1' "$PI_SESSION_FILE" | grep NAME\``;
 
 /**
  * The inverse of {@link enrichCompactionResult}: drop the state block and those two lines, or copies of them,
