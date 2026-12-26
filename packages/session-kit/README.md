@@ -362,7 +362,8 @@ shows a saved session, with the path taken from the working directory. `--json` 
 - While an agent runs, and until its session is closed, the view follows it as it follows the main one. After that its last
   report stays, for the last 100 agents of this Pi process
 - An agent that doesn't load `session-kit` or ran in another process, and every saved session, is read from its session file.
-  `source` is `"session"` there, and an open view stays as it is, unless the agent is resumed in this process
+  `source` is `"session"` there, and an open view stays as it is. Only the view of an agent from another process follows it,
+  once it's resumed here with `session-kit` loaded
 - An agent that is still queued, one that another agent started and one that isn't saved have no entry in this session, so
   they can't be asked for
 - A file always gives an `estimate`. It lacks what hooks add to a request, and it doesn't say which tool definitions were left

@@ -5,7 +5,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, createTestUiContext, fauxAssistantMessage, type Harness } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { afterEach, expect, it, onTestFinished } from "vitest";
-import { agentReport, endAgent, MAX_ENDED, shareAgent } from "../../src/context/agents.ts";
+import { agentChanged, agentReport, endAgent, MAX_ENDED, shareAgent } from "../../src/context/agents.ts";
 import type { ContextReport } from "../../src/context/report.ts";
 import type { SavedSession } from "../../src/context/session.ts";
 import { createSessionKit } from "../../src/index.ts";
@@ -312,7 +312,16 @@ it("follows an agent in the open view, under its name, and not another one", asy
 	expect(used()).toBe(before);
 	await agent.session.prompt("second ".repeat(4_000));
 	await host.settle();
-	expect(used()).not.toBe(before);
+	const after = used();
+	expect(after).not.toBe(before);
+	// It never goes back to what it opened with, also when a later session of the agent can't be read.
+	const gone = () => {
+		throw new Error("This extension ctx is stale");
+	};
+	shareAgent(sessionFile(agent), gone);
+	agentChanged(sessionFile(agent));
+	await host.settle();
+	expect(used()).toBe(after);
 
 	// A saved session doesn't change, whatever runs.
 	host.input("\x1b");

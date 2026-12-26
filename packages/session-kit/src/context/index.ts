@@ -65,9 +65,17 @@ export function register(pi: ExtensionAPI, config: KitConfig): void {
 			throw new Error(`No agent "${target}" with a saved session${hint}`);
 		}
 		const { name, file } = agent;
-		const saved = agentReport(file) ?? (await read(ctx, file)).report;
-		const getReport = () => agentReport(file) ?? saved;
-		return { name, getReport, subscribe: (listener) => onAgentChange(file, () => listener(getReport())) };
+		const opening = agentReport(file) ?? (await read(ctx, file)).report;
+		return {
+			name,
+			getReport: () => opening,
+			// An open view keeps what it shows while the agent can't be read.
+			subscribe: (listener) =>
+				onAgentChange(file, () => {
+					const now = agentReport(file);
+					if (now) listener(now);
+				}),
+		};
 	};
 
 	pi.registerCommand("context", {
