@@ -25,7 +25,7 @@ One pass, before touching anything. Scope is the full requested set, not the fir
 
 - Open PRs: `gh pr list --json number,title,headRefName,baseRefName,autoMergeRequest,mergeStateStatus,mergeable`
 - Protection: list rulesets with `gh api repos/{owner}/{repo}/rulesets`, then read every applicable enforced ruleset detail and classic branch protection for the target base. Establish the effective required checks, merge method, strictness, enforcement and whether the merging caller can bypass each applicable protection. A list of names or readable required-status listing alone does not prove protection. A 403, plan-gated, unreadable or uncertain bypass response is UNKNOWN, never "protected"
-- Whole-PR review receipts: record or reuse the original base per the `Original base` rule in `code-review` step 1 (never recompute it) and record each current full HEAD. Standards and Spec reports must cover that immutable `<base>...<head>` range; the dedicated critic receipt preserves its original invocation's full SHA (or a recorded short-ref -> full-SHA resolution) and tool-routing metadata when the harness provides it
+- Whole-PR review receipts: record or reuse the original base per the `Original base` rule in `code-review` step 1 (never recompute it) and record each current full HEAD. Standards and Spec reports must cover that immutable `<base>...<head>` range; the critic's receipt follows the `Critic` rule in the `shipping-contract` skill
 - Functional dependencies and overlapping paths: `gh pr view`, commit ancestry, and diffs
 - Live CI: record concrete run IDs and states
 
@@ -45,7 +45,7 @@ For the next unblocked PR in the order, use the `PARENT-ADMISSION` column of the
 
 A delegated worker owns its corrective loop, including adjudication, fixes, gate, push and exact-HEAD or corrective-delta review per the `shipping-contract` skill. The parent does not approve worker patches. Take over the worker's critic only when that worker truly cannot spawn it; the admission gate below is separate. If admission finds a confirmed blocker, return it to the worker to fix and re-review (directing an in-scope structural fix directly when `Safety escalation` triggers at the parent tier), and hold for the owner only when `Safety escalation` requires an owner decision.
 
-- When a worker or permitted critic receipt is present, confirm it names `critic` (or `review-coherence`), its identity/model, original SHA-bound invocation, and tool-routing metadata when the harness provides it; accept only its native `No findings.` or structured finding output. Never synthesize `Checked:` evidence for the critic. A worker critic receipt never fills a parent critic slot
+- When a worker or permitted critic receipt is present, confirm it names `critic` (or `review-coherence`) and is complete per the `Critic` rule; accept only its native output. Never synthesize `Checked:` evidence for the critic. A worker critic receipt never fills a parent critic slot
 - Verify each report's original base equals the recorded original base per `code-review` step 1
 - Confirm separate Standards + Spec reviews without model overrides match the selected mode, original base, review base and exact HEAD of the current round
 - Confirm the Standards and Spec axes have `Checked:` evidence and every reviewer has an identity, and a model or `not reported`

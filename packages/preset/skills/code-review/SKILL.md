@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel, each in a fresh read-only context that didn't write the change, and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
+description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel, each in a fresh context that didn't write the change, and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
 ---
 
 Load the `shipping-contract` skill for role ownership, review and admission rules.
@@ -56,11 +56,13 @@ On top of whatever the repo documents, the `review-standards` role text carries 
 3. A separate headless session of your own harness in its read-only mode, briefed the same way.
 4. A general sub-agent told not to edit, with the role text as its brief. Check afterwards that `HEAD` and the worktree are unchanged; otherwise its report does not count.
 
+Options 1 to 3 count only if the harness itself blocks writes, also through a shell. A name or a brief alone makes it option 4. An option your harness can't start at all, such as a nested session its sandbox blocks, is one it doesn't have.
+
 None of them: the slot stays `PENDING`. A quota-parked or failed reviewer keeps it `PENDING` too: wait or retry, never move down the list, silently substitute a model or tier, or invent a receipt. An agent that your allowed-subagent list leaves out is the parent's to dispatch. Record the model your harness reports, else `not reported`.
 
 Pi: call `Agent` with that name as `subagent_type`, `run_in_background: true` (blocking calls in Plan mode) and no `model` override, so `agentModels` picks the reviewer. Only the `Parent design critic` slot passes `model: "@frontier"`.
 
-The role texts are `agents/<name>.md`, beside the `skills/` folder this file really lives in. This skill's folder may be a link, so follow it: `cd -P <this skill's folder>/../../agents`. If the role text is not there, the slot stays `PENDING`. Tell the reviewer that tool names in the role text are Pi's: use its own read tools and a shell only to read (e.g. `git diff`, `gh issue view`), never to write.
+The role texts are `agents/<name>.md`, beside the `skills/` folder this file really lives in. This skill's folder may be a link, so follow it: `cd -P <this skill's folder>/../../agents`. If the role text is not there, the slot stays `PENDING`. Tell the reviewer that the tool names in it are Pi's, and that this replaces its ban on a shell: use your own read tools, and a shell only to read (e.g. `git diff`, `gh issue view`).
 
 Start both axes in one message, in the background if their completion wakes you, also in a delegated session. Otherwise, and in Plan mode, use blocking calls. Wait for both reports without polling before you return: end the turn to wait only if you will be woken. Reviewers still running when your run ends are cancelled.
 

@@ -119,16 +119,14 @@ final-HEAD critic BEFORE merge admission, even if a permitted worker ran one.
 Follow `code-review` step 4 for who may review, the design triggers that add `review-coherence`, dispatch, substance verification and the slot table, and hand back the step 8 review-status lines. Bind mode, original base, review base and HEAD in each invocation. Pass the issue/spec and repo rules.
 
 The critic is supplementary, never a substitute for either axis. It is read-only and already
-carries the refute-before-report rule; bind its invocation per the `Critic` rule in the `shipping-contract` skill. Its receipt preserves
-the original invocation's full SHA (or a recorded short-ref -> full-SHA resolution), identity/model,
-and tool-routing metadata when the harness provides it. Accept only the critic's native `No findings.` or structured finding
-output -- never manufacture `Checked:` evidence. A delegated worker's critic does not replace
+carries the refute-before-report rule; bind its invocation and keep its receipt per the `Critic` rule in the `shipping-contract` skill.
+Accept only its native output -- never manufacture `Checked:` evidence. A delegated worker's critic does not replace
 the parent-owned final critic. A parent driver consumes its own final-HEAD critic; it does not
 hand that responsibility to itself or repeat an unchanged review merely to change its label.
 
 - The worker owns its review loop. Dispatch the permitted worker critic in the same round as Standards and Spec; verify all three reports before adjudicating. Use `WORKER-CORRECTION` for the patch gate and `PARENT-ADMISSION` only at the parent's gate. Only if the critic is truly unavailable to the worker does the parent take that review; a quota-parked route is not a reason to hand it off
 - Apply, gate, commit and push confirmed fixes without parent authorization, including in-scope structural hardening when reviews surface distinct new edge cases. Own the corrective loop through a pushed PR with clean receipts; check `Safety escalation` in the `shipping-contract` skill before each corrective batch and escalate to the parent only when a worker escalation trigger fires, the spec is materially ambiguous, or an external blocker stops progress. After a HEAD change, rerun Standards, Spec and critic in a fresh `whole` round on the new exact HEAD for substantive changes or rewritten non-ancestor history; for minimal/mechanical fixes on ancestor history, carry prior accepted `whole` receipts forward with the delta noted or run a `corrective` delta over `<prior-head>..<new-head>`. For final handback, supply the final whole-round receipts (plus any composed `corrective` or noted trivial delta) from the immutable original base, with no blocking finding remaining; exclude superseded receipts
-- Record reviewer identities/models, reviewed SHA, and `Checked:`/`Findings:` reports for the two axes; record the critic's original SHA-bound invocation, tool-routing metadata when available, and native output
+- Record reviewer identities/models, reviewed SHA, and `Checked:`/`Findings:` reports for the two axes, and the critic's receipt
 - The worker records its final dispositions with concrete rationale for retained judgement findings. The parent owns merge admission, not approval of the worker's corrective patches
 
 ## 8. Open the PR
@@ -147,7 +145,7 @@ Body, in order:
   - Header and slot lines: `Round: <mode>, original base <sha>, review base <sha>, HEAD <sha>`, `Standards: <status>`, `Spec: <status>`, `Parent critic: <status>` and `Parent design critic: <status>`. Add the `Worker critic: <status>` line using the column for the reported round role. State the role with the round. When no worker critic was dispatched, report the absent slot as `NOT REQUIRED`.
   - Status values: `<status>` is one of `NOT REQUIRED`, `PENDING`, `ACCEPTED (replacement)` or `ACCEPTED`. Each line comes from its own slot, never from another line. A worker critic receipt goes on a `Worker critic:` line and never on a parent critic line.
   - An accepted axis line carries axis, mode, original base, review base, HEAD, identity/model and `Checked:`/`Findings:`.
-  - An accepted critic line carries the original SHA-bound invocation, tool-routing metadata when available, native output and role-appropriate dispositions (worker: final worker dispositions and retention rationale; parent: admission dispositions).
+  - An accepted critic line carries the critic's receipt and role-appropriate dispositions (worker: final worker dispositions and retention rationale; parent: admission dispositions).
 - The continuation record: PR URL, original base, final SHA, concrete CI run IDs or commands, and its owner. A delegated worker names the parent; a parent driver keeps ownership
 - The attribution line from step 6
 
@@ -182,7 +180,7 @@ A real conflict (not merely an advanced base) with the target, or with a depende
 - Resolve it, never abort. Merge or rebase, read both sides of every hunk, keep the intent of each, and rerun `git diff --check` plus a search for leftover markers. Never take `-X ours`/`-X theirs` wholesale, drop the other side's work, or abandon the operation to dodge a hard hunk
 - The resolution changes the PR HEAD: disable any armed auto-merge BEFORE any commit or push, and verify it is off
 - Run the repo gate from step 5 in its own order (format, lint, type check, tests) on the resolved tree before committing or pushing
-- Merge path: stage the resolved paths by name, never `-A`, and check the staged list with `git diff --cached --no-renames --no-relative --name-only HEAD` (the resolved paths plus everything the merge brought in). Then run `git commit --no-edit` without paths: git refuses a partial commit during a merge. Pi: `git_commit`, naming EVERY path on that list; a partial list is rejected, and it cannot finish a rebase. Rebase path: stage the resolved paths, run `git rebase --continue`, then `git push --force-with-lease` to your own issue branch only
+- Merge path: stage the resolved paths by name, never `-A`, and check the staged list with `git diff --cached --no-renames --no-relative --name-only HEAD` (the resolved paths plus everything the merge brought in). Then run `git commit --no-edit` without paths: git refuses a partial commit during a merge. Pi: `git_commit`, naming EVERY path on that list; a partial list is rejected, and it cannot finish a rebase. Rebase path: stage the resolved paths, run `GIT_EDITOR=true git rebase --continue`, then `git push --force-with-lease` to your own issue branch only
 - Then follow step 7: nontrivial conflict resolution across reviewed logic or rewritten non-ancestor history requires a fresh whole-change re-review per the `shipping-contract` skill, while trivial/mechanical conflict resolution on ancestor history may carry forward or pair a `corrective` delta with prior accepted `whole` receipts
 
 ## Guardrails

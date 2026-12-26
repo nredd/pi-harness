@@ -1064,9 +1064,10 @@ const missingWaitClauses = (contract: string): string[] => {
 		"one watcher per run": never.includes("a second watcher on the same run"),
 		"no gh pr checks --watch": never.includes("`gh pr checks --watch`"),
 		"interval floor": never.includes("an interval under 60 s (120 s for PR state)"),
-		"no exceptions":
-			never.trim() ===
-			"Every option: never a watcher agent, a second watcher on the same run, `gh pr checks --watch`, or an interval under 60 s (120 s for PR state). Without `timeout`, use the tool's own time limit. When the command ends, read the run's conclusion and the PR's `HEAD` again; a newer applicable run replaces the one watched. On HTTP 403/429 wait until the recorded reset. A timeout, an early check rollup or arming auto-merge is not a terminal result.",
+		"no exceptions": !/\b(?:except|exceptions?|unless)\b/i.test(rule),
+		"what to do when the command ends": rule.includes(
+			"start it again if the run is still going, watch a newer run of the same workflow instead, and go back to admission if `HEAD` moved",
+		),
 		"rate limit waits for the reset": rule.includes("On HTTP 403/429 wait until the recorded reset"),
 		"timeout is no result": /A timeout, an early check rollup or arming auto-merge is not a terminal result/.test(rule),
 	});
@@ -1076,9 +1077,7 @@ const missingWaitClauses = (contract: string): string[] => {
 const unsafeWaits = (text: string): string[] =>
 	sentences(text).filter((sentence) => {
 		if (/gh pr checks[^`\n]*--watch/i.test(sentence))
-			return !/(?:\bnever\s+`?gh pr checks|\bnever a watcher agent, a second watcher on the same run, `gh pr checks)[^`\n]*--watch/i.test(
-				sentence,
-			);
+			return !/\bnever\b(?:(?!\buse\b)[^;])*gh pr checks/i.test(sentence);
 		return [...sentence.matchAll(/(timeout\s+\d+\s+)?gh run watch([^`\n]*)/gi)].some(
 			([, timeout, flags = ""]) => !timeout || Number(/--interval[ =](\d+)/.exec(flags)?.[1] ?? 0) < 60,
 		);
@@ -1097,16 +1096,18 @@ test("the shipping contract holds the CI wait once, with every protection; negat
 		],
 		["2. No wake: once no other lane is ready, run", "2. No wake: run", ["blocking only when no lane is ready"]],
 		["3. Neither: leave CI pending", "3. Neither: start a poller", ["pending names owner, runs and resume"]],
-		["never a watcher agent, a second", "never a second", ["no watcher agent", "no exceptions"]],
-		["a second watcher on the same run, ", "", ["one watcher per run", "no exceptions"]],
-		["`gh pr checks --watch`, ", "", ["no gh pr checks --watch", "no exceptions"]],
-		[" (120 s for PR state)", "", ["interval floor", "no exceptions"]],
-		[
-			"On HTTP 403/429 wait until the recorded reset.",
-			"On HTTP 403/429 retry.",
-			["no exceptions", "rate limit waits for the reset"],
-		],
+		["never a watcher agent, a second", "never a second", ["no watcher agent"]],
+		["a second watcher on the same run, ", "", ["one watcher per run"]],
+		["`gh pr checks --watch`, ", "", ["no gh pr checks --watch"]],
+		[" (120 s for PR state)", "", ["interval floor"]],
+		["On HTTP 403/429 wait until the recorded reset.", "On HTTP 403/429 retry.", ["rate limit waits for the reset"]],
 		["(120 s for PR state).", "(120 s for PR state), except a second watcher may start.", ["no exceptions"]],
+		[
+			"is not a terminal result.",
+			"is not a terminal result. Exception: if CI is queued, a second watcher may start.",
+			["no exceptions"],
+		],
+		["start it again if the run is still going, ", "", ["what to do when the command ends"]],
 		["A child hands back the run IDs", "A child watches the run IDs", ["child hands back"]],
 	];
 	for (const [from, to, expected] of cases) {
@@ -1169,7 +1170,11 @@ const missingReviewerClauses = (review: string): string[] => {
 		"role texts are found through a link":
 			step4.includes("`cd -P <this skill's folder>/../../agents`") &&
 			step4.includes("If the role text is not there, the slot stays `PENDING`") &&
-			step4.includes("a shell only to read"),
+			step4.includes("this replaces its ban on a shell: use your own read tools, and a shell only to read"),
+		"read-only is enforced, not claimed": step4.includes(
+			"Options 1 to 3 count only if the harness itself blocks writes, also through a shell. A name or a brief alone makes it option 4.",
+		),
+		"an option that can't start is skipped": step4.includes("An option your harness can't start at all"),
 		"general agent checked": step4.includes(
 			"Check afterwards that `HEAD` and the worktree are unchanged; otherwise its report does not count",
 		),
@@ -1188,6 +1193,7 @@ test("code-review says once who may review, with every protection; negative cont
 		[", else `not reported`", "", ["model recorded"]],
 		["and no `model` override", "", ["Pi keeps its named agents and routes"]],
 		["cd -P ", "cd ", ["role texts are found through a link"]],
+		["A name or a brief alone makes it option 4.", "", ["read-only is enforced, not claimed"]],
 	];
 	for (const [from, to, expected] of cases) {
 		assert.deepEqual(missingReviewerClauses(mutate(review, from, to)), expected, to);
@@ -2268,6 +2274,10 @@ test("shipping family keeps one home per rule and no private source details", ()
 		const text = readText(rel);
 		assert.ok(!text.includes("Prune only eligible"), `${rel}: prune contradiction`);
 	}
+	assert.ok(contract.includes("tool-routing metadata where the harness reports it"));
+	for (const skill of ["code-review", "get-it-merged", "orchestrator", "ship-issue"]) {
+		assert.ok(!readText(`skills/${skill}/SKILL.md`).includes("routing metadata"), `${skill}: second receipt rule`);
+	}
 	const orchSkill = readText("skills/orchestrator/SKILL.md");
 	assert.ok(orchSkill.includes("**Start slow:**") && orchSkill.includes("**Briefs:**"));
 	const ship = readText("skills/ship-issue/SKILL.md");
@@ -2279,7 +2289,7 @@ test("shipping family keeps one home per rule and no private source details", ()
 	assert.ok(ship.includes("`git diff --cached --no-renames --no-relative --name-only HEAD`"));
 	assert.ok(ship.includes("run `git commit --no-edit` without paths: git refuses a partial commit during a merge"));
 	assert.ok(ship.includes("Pi: `git_commit`, naming EVERY path on that list"));
-	assert.ok(ship.includes("run `git rebase --continue`"));
+	assert.ok(ship.includes("run `GIT_EDITOR=true git rebase --continue`"));
 	assert.ok(ship.includes("naming the agent that did the work"));
 	assert.ok(!/Co-Authored-By: Claude/.test(ship));
 	const disarm = ship.indexOf("disable any armed auto-merge BEFORE any commit or push");
