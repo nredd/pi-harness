@@ -1760,6 +1760,11 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		};
 	}
 
+	// After every `session_start` handler: an orphan must not ask a Plan mode that is still restoring its state.
+	pi.on("resources_discover", () => {
+		withdrawPi = publishLivePi(pi);
+	});
+
 	// Capture ctx from session_start for RPC spawn handler + start the scheduler.
 	// This also wires the RPC handlers and broadcasts readiness — on the first
 	// bound session_start, so a filtered-out activation never advertises (#142).
@@ -1892,7 +1897,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				...retainReferencedTranscripts(referenced, ctx.sessionManager?.getHeader?.()?.parentSession),
 			],
 		});
-		withdrawPi = publishLivePi(pi);
 		announceSurvivors();
 		unwatchAnnounce ??= pi.events.on(SUBAGENT_ANNOUNCE_SURVIVORS_EVENT, announceSurvivors);
 		// Orphans from the previous instance are already registered; show them now.

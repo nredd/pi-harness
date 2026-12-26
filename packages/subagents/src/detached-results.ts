@@ -131,7 +131,7 @@ export interface RunningDetached {
 
 const LIVE_PI_KEY = Symbol.for("pi-subagents:live-pi");
 
-/** The `pi` of the activation bound last in this process, for orphans whose own is stale. */
+/** The `pi` of the activation that started last in this process, for orphans whose own is stale. */
 export function livePi(): ExtensionAPI | undefined {
 	return (globalThis as Record<symbol, unknown>)[LIVE_PI_KEY] as ExtensionAPI | undefined;
 }

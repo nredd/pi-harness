@@ -8,6 +8,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
+import { deferred } from "@nredd/pi-test-lib/deferred";
 import { text, toolCalls } from "@nredd/pi-test-lib/faux";
 import { createHarness, type Harness } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it } from "vitest";
@@ -204,6 +205,38 @@ it.each(["reload", "new"] as const)(
 		expect(transcript(record)).toContain("PLAN BLOCKS write");
 	},
 );
+
+it("a launch while the new session's Plan mode restores its state is refused", { timeout: 30_000 }, async () => {
+	const [restoring, restored] = [deferred(), deferred()];
+	let reloads = false;
+	const { h, hold, record } = await heldWorker({
+		steps: [agent({}), answer("CHILD DONE")],
+		factories: [
+			(pi) => {
+				// Like pi-plan-mode, which says it is off until the saved state is back.
+				pi.events.on(PLAN_MODE_STATE_QUERY, (query) =>
+					(query as { reply(state: unknown): void }).reply({ version: 1, active: false }),
+				);
+				pi.on("session_start", async () => {
+					if (!reloads) return;
+					restoring.resolve();
+					await restored.promise;
+				});
+			},
+		],
+	});
+	reloads = true;
+	const reloaded = reload(h);
+	await restoring.promise;
+	fixture.restoreProviders();
+	hold.release();
+	await record.promise;
+	restored.resolve();
+	await reloaded;
+	expect(transcript(record)).toContain("extension ctx is stale");
+	expect(transcript(record)).not.toContain("REVIEWED");
+	expect(record).toMatchObject({ status: "completed", result: "CHILD DONE" });
+});
 
 it("a launch while no session is open fails inline and leaves the child running", { timeout: 30_000 }, async () => {
 	const { h, hold, record } = await heldWorker({ steps: [agent({}), answer("CHILD DONE")] });
