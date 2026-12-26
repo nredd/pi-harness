@@ -756,18 +756,44 @@ fn an_open_menu_refuses_text_and_lets_keypress_through() {
 
 #[test]
 fn failed_focus_queries_before_input() {
-    use windows_bridge::guard::{already_focused, focus_refusal};
+    use windows_bridge::guard::{already_focused, focus_refusal, leaf_control};
     let error = |code| ProtocolError::new("query failed", code);
-    assert!(already_focused(Ok(true)).unwrap());
-    assert!(!already_focused(Ok(false)).unwrap());
-    // The previously focused element being unreadable only means "move focus".
-    assert!(!already_focused(Err(error(ErrorCode::InternalError))).unwrap());
+    let unread = || panic!("read the target's children");
+    assert!(already_focused(Ok(true), unread).unwrap());
+    assert!(!already_focused(Ok(false), unread).unwrap());
     assert_eq!(
-        already_focused(Err(error(ErrorCode::RootStale)))
+        already_focused(Err(error(ErrorCode::RootStale)), unread)
             .unwrap_err()
             .code,
         ErrorCode::RootStale
     );
+    // Window root 0 holds container 1, which holds edit 2; edit 3 is empty. The edit 2
+    // has focus, and the probe of it fails: only a leaf target may move focus.
+    let children = |node: i32| matches!(node, 0 | 1);
+    for (target, moves) in [(0, false), (1, false), (2, true), (3, true)] {
+        let mut focus = 2;
+        let outcome = already_focused(Err(error(ErrorCode::InternalError)), || {
+            leaf_control(&[target], &[0], || Ok(children(target)))
+        })
+        .map(|inside| {
+            if !inside {
+                focus = target;
+            }
+        });
+        assert_eq!(outcome.is_ok(), moves, "target {target}");
+        assert_eq!(focus, if moves { target } else { 2 });
+        if let Err(refusal) = outcome {
+            assert_eq!(refusal.code, ErrorCode::FocusNotAcquired);
+            assert!(!refusal.outcome_uncertain());
+        }
+    }
+    // The window root refuses even without children, and so does an unreadable target.
+    assert!(!leaf_control(&[0], &[0], unread).unwrap());
+    let refusal = already_focused(Err(error(ErrorCode::InternalError)), || {
+        Err(error(ErrorCode::StaleRef))
+    })
+    .unwrap_err();
+    assert_eq!(refusal.code, ErrorCode::FocusNotAcquired);
     for (from, to) in [
         (ErrorCode::InternalError, ErrorCode::FocusNotAcquired),
         (ErrorCode::StaleRef, ErrorCode::FocusNotAcquired),

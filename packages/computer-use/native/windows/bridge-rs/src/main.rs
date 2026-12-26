@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
-use windows_bridge::guard::Keyboard;
+use windows_bridge::guard::{FocusedWindow, Keyboard};
+use windows_bridge::uia::Focus;
 
 use serde_json::{json, Value};
 use windows_bridge::{
@@ -1443,13 +1444,15 @@ fn coordinate_fallback(
                 Ok(())
             },
             |keyboard| {
-                windows_bridge::uia::focus_for_input(
-                    element.hwnd,
-                    instance,
-                    &element.runtime_id,
-                    &element.automation_id,
-                    keyboard,
-                )
+                focus_unless_menu(keyboard, window::focused_window(element.hwnd), || {
+                    windows_bridge::uia::focus_for_input(
+                        element.hwnd,
+                        instance,
+                        &element.runtime_id,
+                        &element.automation_id,
+                        keyboard,
+                    )
+                })
             },
             |keyboard| {
                 admit_keyboard_receiver(element.hwnd, instance, Some(&element.runtime_id), keyboard)
@@ -1462,6 +1465,18 @@ fn coordinate_fallback(
     })
 }
 
+/// Refuse text for an open menu before `focus` can move anything.
+fn focus_unless_menu(
+    keyboard: Keyboard,
+    window: Option<FocusedWindow>,
+    focus: impl FnOnce() -> Result<(), ProtocolError>,
+) -> Result<(), ProtocolError> {
+    if let Some(window) = window {
+        window.admit(keyboard)?;
+    }
+    focus()
+}
+
 /// Refuse unless keyboard focus is on `target` (the window when `None`) right now and
 /// the focused element's processes are allowed: a hosted app is not its frame's process.
 /// Returns the process of the focused window, which every input unit must still match.
@@ -1471,22 +1486,38 @@ fn admit_keyboard_receiver(
     target: Option<&[i32]>,
     keyboard: Keyboard,
 ) -> Result<u32, ProtocolError> {
+    admit_keyboard_receiver_with(
+        keyboard,
+        target.is_none(),
+        || window::focused_window(hwnd),
+        || windows_bridge::uia::focused_receiver(hwnd, instance, target, keyboard),
+        input::admit_focused,
+    )
+}
+
+/// The admission sequence of `admit_keyboard_receiver`, over injected reads.
+fn admit_keyboard_receiver_with(
+    keyboard: Keyboard,
+    current_focus: bool,
+    window: impl Fn() -> Option<FocusedWindow>,
+    receiver: impl FnOnce() -> Result<Focus, ProtocolError>,
+    admit_owners: impl FnOnce(&[Option<String>]) -> Result<(), ProtocolError>,
+) -> Result<u32, ProtocolError> {
     // First, because an open menu can also move the focused UIA element off the edit.
-    if let Some(window) = window::focused_window(hwnd) {
-        window.admit(keyboard)?;
-    }
-    let focus = windows_bridge::uia::focused_receiver(hwnd, instance, target, keyboard);
+    focus_unless_menu(keyboard, window(), || Ok(()))?;
+    let focus = receiver();
     // Current focus is all a ref-less request has: a failed query of it is a focus refusal.
-    let focus = match target {
-        Some(_) => focus,
-        None => focus.map_err(windows_bridge::guard::focus_refusal),
+    let focus = if current_focus {
+        focus.map_err(windows_bridge::guard::focus_refusal)
+    } else {
+        focus
     }?;
     windows_bridge::guard::admit_receiver(focus.receiver, keyboard)?;
-    input::admit_focused(&focus.owners)?;
+    admit_owners(&focus.owners)?;
     // Sampled after the element check and deliberately not compared with its processes:
     // hosted content can legitimately differ from the focused window's process, and
     // each of them must pass the blocklist on its own.
-    window::focused_window(hwnd)
+    window()
         .ok_or_else(|| {
             ProtocolError::new(
                 "The focused window in the observed window could not be identified",
@@ -2353,6 +2384,81 @@ fn cancelled() -> ProtocolError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keypress_in_menu_mode_needs_focus_inside_the_window() {
+        use windows_bridge::guard::{focus_ancestry, Receiver};
+        let menu = || {
+            Some(FocusedWindow {
+                pid: 40,
+                in_menu: true,
+            })
+        };
+        // Window 0 holds edit 1; 9 is a menu item in a separately owned popup.
+        let receiver = |focused: i32| {
+            let inside = focus_ancestry(
+                &[0],
+                &[0],
+                focused,
+                Keyboard::Keys,
+                |node| Ok(vec![*node]),
+                |node| Ok((*node > 0).then_some(0)),
+                |node| Ok(*node != 9),
+            )?;
+            Ok(Focus {
+                receiver: if inside {
+                    Receiver::Other
+                } else {
+                    Receiver::Outside
+                },
+                owners: vec![Some("safe.exe".into())],
+            })
+        };
+        let admit = |focused| {
+            admit_keyboard_receiver_with(
+                Keyboard::Keys,
+                true,
+                menu,
+                || receiver(focused),
+                |_| Ok(()),
+            )
+        };
+        assert_eq!(admit(1).unwrap(), 40);
+        let error = admit(9).unwrap_err();
+        assert_eq!(error.code, ErrorCode::FocusNotAcquired);
+        assert!(!error.outcome_uncertain());
+    }
+
+    #[test]
+    fn text_in_menu_mode_is_refused_before_focus_is_read_or_moved() {
+        let menu = Some(FocusedWindow {
+            pid: 40,
+            in_menu: true,
+        });
+        for keyboard in [Keyboard::Text, Keyboard::Replace] {
+            for error in [
+                focus_unless_menu(keyboard, menu, || panic!("moved focus")).unwrap_err(),
+                admit_keyboard_receiver_with(
+                    keyboard,
+                    false,
+                    || menu,
+                    || panic!("read focus"),
+                    |_| panic!("read owners"),
+                )
+                .unwrap_err(),
+            ] {
+                assert_eq!(error.code, ErrorCode::FocusNotAcquired);
+                assert!(error.message.contains("dismiss the menu first"));
+            }
+        }
+        let mut moved = false;
+        focus_unless_menu(Keyboard::Keys, menu, || {
+            moved = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(moved, "keypress admission is unchanged");
+    }
     use std::cell::RefCell;
 
     // Tests changing terminal admission must not race tests entering delivery.

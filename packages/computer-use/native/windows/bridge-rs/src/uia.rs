@@ -1336,7 +1336,20 @@ mod native {
         // Focus already inside the target stays where it is.
         let probe = focused_receiver(hwnd, instance, Some(&target), keyboard)
             .map(|focus| focus.receiver != Receiver::Outside);
-        if crate::guard::already_focused(probe)? {
+        let leaf = || {
+            let acquired = acquire_root(hwnd).map_err(before_delivery)?;
+            let window_root = runtime_id(&acquired.root).map_err(before_delivery)?;
+            // SAFETY: owned live COM interface on this thread.
+            let walker = unsafe { acquired.uia.RawViewWalker() }
+                .map_err(|e| before_delivery(format!("RawViewWalker: {e}")))?;
+            crate::guard::leaf_control(&target, &window_root, || {
+                // SAFETY: owned walker/element; optional_element distinguishes null end from failure.
+                optional_element(unsafe { walker.GetFirstChildElement(element) })
+                    .map(|child| child.is_some())
+                    .map_err(before_delivery)
+            })
+        };
+        if crate::guard::already_focused(probe, leaf)? {
             return Ok(());
         }
         if keyboard == Keyboard::Text && !super::focus_may_reach_edit(role) {
@@ -1767,7 +1780,7 @@ mod native {
 pub use native::{
     acquire_root, focus_for_input, focused_receiver, live_elements, live_elements_owned,
     occlusion_ok, press, read_text_in_root, root_elements, scroll, set_text, snapshot, uia_extract,
-    window_runtime_id, ElementSnapshot, PressResult, ScrollResult, SetTextResult, UiaRoot,
+    window_runtime_id, ElementSnapshot, Focus, PressResult, ScrollResult, SetTextResult, UiaRoot,
 };
 
 #[cfg(not(windows))]

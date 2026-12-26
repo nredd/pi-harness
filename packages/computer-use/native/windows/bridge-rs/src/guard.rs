@@ -227,7 +227,7 @@ impl FocusedWindow {
     pub fn admit(self, input: Keyboard) -> Result<u32, ProtocolError> {
         if self.in_menu && input != Keyboard::Keys {
             return Err(ProtocolError::new(
-                "An open menu would read the text as commands; close it with keypress Escape",
+                "An open menu would read the text as commands; dismiss the menu first",
                 ErrorCode::FocusNotAcquired,
             ));
         }
@@ -244,12 +244,31 @@ pub fn focus_refusal(error: ProtocolError) -> ProtocolError {
     }
 }
 
-/// Whether focus is known to be inside the target already. The read is of whatever held
-/// focus before, so its failure only means "move focus"; `root_stale` still refuses.
-pub fn already_focused(probe: Result<bool, ProtocolError>) -> Result<bool, ProtocolError> {
+/// Whether `target` is a control that can take focus only for itself: not the window
+/// root, and nothing inside it.
+pub fn leaf_control(
+    target: &[i32],
+    window_root: &[i32],
+    has_child: impl FnOnce() -> Result<bool, ProtocolError>,
+) -> Result<bool, ProtocolError> {
+    Ok(target != window_root && !has_child()?)
+}
+
+/// Whether focus is known to be inside the target already. When that read fails, only a
+/// `leaf` target goes on to `SetFocus`: on the window root or a container it could take
+/// focus from the child that has it, so those refuse. `root_stale` always refuses.
+pub fn already_focused(
+    probe: Result<bool, ProtocolError>,
+    leaf: impl FnOnce() -> Result<bool, ProtocolError>,
+) -> Result<bool, ProtocolError> {
     match probe {
         Err(error) if error.code == ErrorCode::RootStale => Err(error),
-        probe => Ok(probe.unwrap_or(false)),
+        Err(error) => match leaf() {
+            Ok(true) => Ok(false),
+            Ok(false) => Err(focus_refusal(error)),
+            Err(unknown) => Err(focus_refusal(unknown)),
+        },
+        probe => probe,
     }
 }
 

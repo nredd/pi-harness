@@ -204,18 +204,20 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   unit is a plain refusal; after input was posted it ends the helper without acknowledgement. A blocked app's UI
   hosted inside another process's window without its own window handle is checked only before the first unit.
 - A ref keeps focus that is already inside it and calls `SetFocus` only otherwise, so `keypress` on a window goes to
-  the control that has focus. The outline root ref names the window's own element for `typeText` and `keypress`.
-  Without a ref, focus is never moved: `typeText` and `keypress` go to the focused control of the observed window,
-  with or without an earlier click. `setText` fallback needs the target itself to be a focused edit control, not a
-  descendant of it.
+  the control that has focus. If the focus it already has cannot be read, `SetFocus` is called only for a target that
+  is neither the window root nor has children; the others refuse with `focus_not_acquired`. The outline root ref names
+  the window's own element for `typeText` and `keypress`. Without a ref, focus is never moved: `typeText` and
+  `keypress` go to the focused control of the observed window, with or without an earlier click. `setText` fallback
+  needs the target itself to be a focused edit control, not a descendant of it.
 - `typeText` needs the receiving control to be an edit control, or a `Document` that is focusable and enabled and has
   a read-only signal (`target_not_editable`). Either `ValuePattern` or the TextPattern attribute saying read-only
   refuses, and so does a failed query of either; an edit control that reports neither is treated as writable.
   `keypress` asks neither.
 - While a menu is open (classic Win32 menus take no focus but read the keys), `typeText` and the `setText` keyboard
-  fallback refuse with `focus_not_acquired`. The menu does not refuse `keypress`, which still needs the focus check above, so it can
-  navigate or dismiss the menu.
-  `setText` through `ValuePattern` posts no keys and is unaffected.
+  fallback refuse with `focus_not_acquired`. `keypress` while a menu is open is attempted under the same focus checks,
+  and is refused with `focus_not_acquired` if focus sits in a separately owned popup. Delivery to context menus and
+  the system menu was verified live; menu-bar drop-downs were not. `setText` through `ValuePattern` posts no keys and
+  is unaffected.
 - Focus that is elsewhere, a `SetFocus` call or read-back that fails, and a target that cannot take focus refuse with
   `focus_not_acquired`. Nothing is posted by such a refusal, so it is a normal error reply that keeps the helper and
   releases the lease, even after `SetFocus` moved focus. A transaction keeps the steps delivered before a
