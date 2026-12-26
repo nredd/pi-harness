@@ -52,7 +52,7 @@ import {
 import type { AgentRecord } from "../src/types.ts";
 import { cleanupWorktree, createWorktree } from "../src/worktree.ts";
 
-const pi = {} as any;
+const pi = { events: { emit: vi.fn() } } as any;
 const ctx = { cwd: "/tmp" } as any;
 
 interface Run {
@@ -933,7 +933,7 @@ describe("process budget lease release", () => {
 		const doomed = bg(m, { isolation: "worktree" });
 		await expect(m.awaitStartup(doomed)).rejects.toThrow("onStart blew up");
 		expect(cleanupWorktree).toHaveBeenCalledWith(
-			expect.anything(),
+			expect.objectContaining({ events: pi.events }),
 			"/tmp",
 			expect.objectContaining({ path: "/tmp/wt" }),
 			"bg",
