@@ -254,6 +254,21 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   have run, and a forced stop can leave key/button state uncertain. The owner must verify the stopped
   process and input/app state before clearing the retained WSL lease.
 
+Windows pointer delivery (`act_ui` with `x`/`y` targets, or a ref with no UIA pattern):
+
+- A move is injected with `SendInput`, not `SetCursorPos`, so targets that draw from input events see it.
+- `clickCount` (1 to 3, default 1) posts that many down/up pairs at one point. A later press is not posted once it
+  would miss the system double-click time (`GetDoubleClickTime`) or rectangle (`SM_CXDOUBLECLK`/`SM_CYDOUBLECLK`);
+  the act then fails as uncertain. The reply reports `evidence.postedClicks`.
+- A drag posts every vertex in order, pausing 50 ms before each so the target's queue does not merge the moves.
+  One drag pauses at most 1 s, so paths over 21 vertices pause less and the target may merge some. The reply reports
+  `evidence.postedVertices`.
+- `scrollX`/`scrollY` are pixels, positive right and down, as on macOS and in browsers, clamped to 10000.
+  Windows has no pixel wheel unit: 100 pixels is one wheel notch (`evidence.postedWheel` reports the wheel data) and
+  the target decides the distance.
+- A ref with a UIA `ScrollPattern` is stepped without moving the pointer: three line steps per 100 pixels, at least
+  one. Stepping stops after 5 s on a slow provider; `evidence.postedScrollSteps` reports the steps posted.
+
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
 `read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.
 Before sending `look`, `screenshot`, `focusWindow`, `act`, `actBatch`, or `openBrowserLocation`, a client

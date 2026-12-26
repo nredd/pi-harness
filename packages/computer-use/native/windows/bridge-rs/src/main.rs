@@ -1366,23 +1366,74 @@ fn act_on_ref(
                 .get("scrollY")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0);
-            match windows_bridge::uia::scroll(
-                element.hwnd,
-                record.instance,
-                &element.runtime_id,
-                &element.automation_id,
+            let started = std::time::Instant::now();
+            match step_scroll_pattern(
                 sx,
                 sy,
+                || started.elapsed(),
+                |x, y| {
+                    windows_bridge::uia::scroll(
+                        element.hwnd,
+                        record.instance,
+                        &element.runtime_id,
+                        &element.automation_id,
+                        x,
+                        y,
+                    )
+                },
             )? {
-                windows_bridge::uia::ScrollResult::Scrolled => Ok(
-                    json!({ "outcome": "unknown", "performed": { "grounding": "description", "delivery": "ax" } }),
+                Some((x, y)) => Ok(
+                    json!({ "outcome": "unknown", "performed": { "grounding": "description", "delivery": "ax" }, "evidence": { "postedScrollSteps": { "x": x, "y": y } } }),
                 ),
-                windows_bridge::uia::ScrollResult::NoPattern => {
-                    coordinate_fallback(args, parsed, &element, record.instance)
-                }
+                None => coordinate_fallback(args, parsed, &element, record.instance),
             }
         }
         _ => coordinate_fallback(args, parsed, &element, record.instance),
+    }
+}
+
+/// Longest one ref scroll keeps stepping, well inside the transport deadline.
+const SCROLL_STEP_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `ScrollPattern` line steps for a delta in pixels. The pattern has no pixel unit:
+/// 100 pixels is one wheel notch, which Windows scrolls as three lines by default.
+fn scroll_steps(pixels: f64) -> u32 {
+    if pixels == 0.0 {
+        return 0;
+    }
+    ((pixels.abs().min(10_000.0) * 3.0 / 100.0).round() as u32).max(1)
+}
+
+/// Step the `ScrollPattern` once per line of the delta until done or out of budget,
+/// returning the steps posted per axis, or `None` when there is no pattern.
+fn step_scroll_pattern(
+    x: f64,
+    y: f64,
+    mut elapsed: impl FnMut() -> std::time::Duration,
+    mut step: impl FnMut(f64, f64) -> Result<windows_bridge::uia::ScrollResult, ProtocolError>,
+) -> Result<Option<(u32, u32)>, ProtocolError> {
+    let wanted = (scroll_steps(x), scroll_steps(y));
+    let mut posted = (0, 0);
+    loop {
+        let more = (posted.0 < wanted.0, posted.1 < wanted.1);
+        let delivered = posted != (0, 0);
+        match step(if more.0 { x } else { 0.0 }, if more.1 { y } else { 0.0 })
+            .map_err(|error| windows_bridge::guard::uncertain_if(delivered, error))?
+        {
+            windows_bridge::uia::ScrollResult::Scrolled => {}
+            windows_bridge::uia::ScrollResult::NoPattern if !delivered => return Ok(None),
+            windows_bridge::uia::ScrollResult::NoPattern => {
+                return Err(ProtocolError::uncertain(
+                    "The element stopped offering its scroll pattern",
+                    ErrorCode::StaleRef,
+                ))
+            }
+        }
+        posted.0 += u32::from(more.0);
+        posted.1 += u32::from(more.1);
+        if posted == wanted || elapsed() >= SCROLL_STEP_BUDGET {
+            return Ok(Some(posted));
+        }
     }
 }
 
@@ -2220,6 +2271,75 @@ mod tests {
 
     // Tests changing terminal admission must not race tests entering delivery.
     static ADMISSION_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn scroll_pattern_steps_match_the_pixel_unit() {
+        for (pixels, steps) in [(0.0, 0), (1.0, 1), (-100.0, 3), (300.0, 9), (50_000.0, 300)] {
+            assert_eq!(scroll_steps(pixels), steps, "{pixels}");
+        }
+    }
+
+    #[test]
+    fn scroll_pattern_stepping_posts_each_axis_and_reports_the_count() {
+        use windows_bridge::uia::ScrollResult;
+        let run = |x, y, clock: u64| {
+            let mut calls = Vec::new();
+            let posted = step_scroll_pattern(
+                x,
+                y,
+                || std::time::Duration::from_secs(clock),
+                |x, y| {
+                    calls.push((x, y));
+                    Ok(ScrollResult::Scrolled)
+                },
+            );
+            (posted.unwrap(), calls)
+        };
+        assert_eq!(
+            run(-33.0, 100.0, 0),
+            (
+                Some((1, 3)),
+                vec![(-33.0, 100.0), (0.0, 100.0), (0.0, 100.0)]
+            )
+        );
+        assert_eq!(run(100.0, 0.0, 0), (Some((3, 0)), vec![(100.0, 0.0); 3]));
+        // Out of budget: only what was posted is reported.
+        assert_eq!(run(0.0, 300.0, 5), (Some((0, 1)), vec![(0.0, 300.0)]));
+        // A zero delta still probes the pattern once, moving nothing.
+        assert_eq!(run(0.0, 0.0, 0), (Some((0, 0)), vec![(0.0, 0.0)]));
+    }
+
+    #[test]
+    fn scroll_pattern_stepping_marks_a_later_refusal_uncertain() {
+        use windows_bridge::uia::ScrollResult;
+        let none = step_scroll_pattern(
+            0.0,
+            100.0,
+            || std::time::Duration::ZERO,
+            |_, _| Ok(ScrollResult::NoPattern),
+        );
+        assert_eq!(none.unwrap(), None);
+        for (first_fails, lost_pattern) in [(true, false), (false, false), (false, true)] {
+            let mut calls = 0;
+            let error = step_scroll_pattern(
+                0.0,
+                100.0,
+                || std::time::Duration::ZERO,
+                |_, _| {
+                    calls += 1;
+                    if calls == 1 && !first_fails {
+                        Ok(ScrollResult::Scrolled)
+                    } else if lost_pattern {
+                        Ok(ScrollResult::NoPattern)
+                    } else {
+                        Err(ProtocolError::new("refused", ErrorCode::RootStale))
+                    }
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.outcome_uncertain(), !first_fails);
+        }
+    }
 
     #[test]
     fn semantic_delivery_holds_the_same_lease_as_checked_keyboard_input() {
