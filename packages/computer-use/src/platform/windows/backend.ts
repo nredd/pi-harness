@@ -84,12 +84,14 @@ function parseRoots(result: unknown): PlatformRoot[] {
 			zOrder: Math.trunc(toFiniteNumber(raw?.zOrder, index)),
 			framePoints: parseFramePoints(raw),
 			scaleFactor: Math.max(1, toFiniteNumber(raw?.scaleFactor, 1)),
-			isOnscreen: raw?.isOnscreen === undefined ? true : toBoolean(raw?.isOnscreen),
+			// A window that draws nothing is never onscreen, so no ranking or modal takeover treats it as visible.
+			isOnscreen: raw?.notDrawn ? false : raw?.isOnscreen === undefined ? true : toBoolean(raw?.isOnscreen),
 			isFocused: toBoolean(raw?.isFocused),
 			isMinimized: toBoolean(raw?.isMinimized),
 			isMain: toBoolean(raw?.isMain ?? raw?.isFocused),
 			isModal: toBoolean(raw?.isModal),
 			...(raw?.instanceUnavailable === true ? { instanceUnavailable: true as const } : {}),
+			...(raw?.notDrawn === "cloaked" || raw?.notDrawn === "zero_area" ? { notDrawn: raw.notDrawn } : {}),
 			metadata: raw?.metadata,
 		};
 	});
@@ -174,7 +176,8 @@ export function createWindowsBackend(windowsHelper: WindowsHelperTransport): Com
 					inventoryLabel: "Windows",
 				});
 			}
-			const selected = focused ?? roots[0];
+			// Without a focused root, never stand in a window that draws nothing.
+			const selected = focused ?? roots.find((root) => !root.notDrawn);
 			if (!selected?.pid) throw new Error("No frontmost window was available.");
 			return {
 				appName: selected.appName ?? "Unknown",
