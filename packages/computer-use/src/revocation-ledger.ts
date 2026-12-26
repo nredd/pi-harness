@@ -750,7 +750,11 @@ function purgeLegacyOutlines(files: readonly string[]): void {
 		try {
 			unlinkSync(file);
 		} catch (error) {
-			if (errnoCode(error) !== "ENOENT") throw error;
+			if (errnoCode(error) === "ENOENT") continue;
+			throw new Error(
+				`could not purge legacy outlines; close every Pi session using this store, delete '${path.dirname(file)}', then retry (${String(error)})`,
+				{ cause: error },
+			);
 		}
 	}
 }

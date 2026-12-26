@@ -85,6 +85,8 @@ function listedLegacy(): string[] {
 }
 
 const MAX_BYTES = 16 * 1024 * 1024;
+/** State id whose entry name each refusal row plants its bad entry under. */
+const PLANTED = "S-planted";
 
 /** A valid legacy record padded with JSON whitespace to exactly `bytes`. */
 function paddedLegacy(bytes: number): string {
@@ -165,7 +167,9 @@ describe("pre-#1962 outline store upgrade", () => {
 		fsFaults.unlinkFail = { name: path.basename(first), code: "EPERM" };
 		const failed = ensureLedger(storeRootDir());
 		assert.equal(failed.status, "invalid");
-		assert.match(failed.status === "invalid" ? failed.reason : "", /could not initialize.*EPERM/);
+		const reason = failed.status === "invalid" ? failed.reason : "";
+		assert.match(reason, /could not initialize.*could not purge legacy outlines.*EPERM/);
+		assert.ok(reason.includes(`delete '${outlineStoreDir()}'`), reason);
 		assert.equal(fs.existsSync(revocationLedgerPath()), false);
 		fsFaults.unlinkFail = { name: "", code: "" };
 		assert.equal(ensureLedger(storeRootDir()).status, "ok");
@@ -188,7 +192,7 @@ describe("pre-#1962 outline store upgrade", () => {
 		[
 			"an unreadable file",
 			(file) => {
-				writeLegacy("S-unreadable", 9);
+				writeLegacy(PLANTED, 9);
 				fsFaults.readFail = path.basename(file);
 			},
 		],
@@ -205,7 +209,7 @@ describe("pre-#1962 outline store upgrade", () => {
 
 	test.each(refusals)("%s beside legacy files fails closed and deletes nothing", (_label, plant) => {
 		const files = legacyStore();
-		const bad = path.join(outlineStoreDir(), entryName("S-unreadable", 9));
+		const bad = path.join(outlineStoreDir(), entryName(PLANTED, 9));
 		plant(bad);
 		const before = sorted(fs.readdirSync(outlineStoreDir()));
 		const failure = (error: unknown) => {
