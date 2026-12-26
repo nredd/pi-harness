@@ -115,7 +115,16 @@ import {
 	UI_TEXT_PAGE_CHARS,
 } from "./output.ts";
 import type { PermissionStatus } from "./permissions.ts";
-import { refusalGuidance, renderedErrorCode, toFiniteNumber, toOptionalBoolean } from "./platform/coerce.ts";
+import {
+	boundedInteger,
+	refusalGuidance,
+	renderedErrorCode,
+	renderedPosted,
+	renderedReleases,
+	renderedRootDelta,
+	toFiniteNumber,
+	toOptionalBoolean,
+} from "./platform/coerce.ts";
 import { currentPlatformBackend } from "./platform/index.ts";
 import { LINUX_X11_CHECKED } from "./platform/linux/backend.ts";
 import type {
@@ -1737,13 +1746,11 @@ function helperActRequest(target: ResolvedTarget, action: PreparedAction, policy
 }
 
 function rootDeltaLines(execution: ExecutionTrace): string[] {
-	return (execution.rootDelta ?? []).map((delta) => {
+	return (execution.rootDelta ?? []).map(renderedRootDelta).map((delta) => {
 		const quotedTitle = delta.title ? ` ${JSON.stringify(delta.title)}` : "";
 		const ref = delta.ref ? ` (${delta.ref.startsWith("@") ? delta.ref : `@${delta.ref}`})` : "";
-		const sheetCount =
-			typeof delta.metadata?.sheetCount === "number" && Number.isFinite(delta.metadata.sheetCount)
-				? Math.max(0, Math.trunc(delta.metadata.sheetCount))
-				: undefined;
+		const rawSheets = delta.metadata?.sheetCount;
+		const sheetCount = typeof rawSheets === "number" ? boundedInteger(Math.trunc(rawSheets), 999) : undefined;
 		const flags = [delta.isModal ? "modal" : undefined, sheetCount ? `sheets=${sheetCount}` : undefined]
 			.filter(Boolean)
 			.join(", ");
@@ -3362,8 +3369,13 @@ export async function normalizeRootDeltaRefs(
 	const rootsByPid = new Map<number, PlatformRoot[]>();
 	const normalized: NonNullable<ExecutionTrace["rootDelta"]> = [];
 	for (const delta of execution.rootDelta) {
-		if (!delta.ref || delta.ref.startsWith("@")) {
+		if (!delta.ref) {
 			normalized.push(delta);
+			continue;
+		}
+		// Only an extension ref passes through: anything else after `@` would be rendered as the helper wrote it.
+		if (delta.ref.startsWith("@")) {
+			normalized.push({ ...delta, ref: /^@r\d{1,15}$/.test(delta.ref) ? delta.ref : undefined });
 			continue;
 		}
 		let ext = extensionRefForNative(delta.pid, delta.ref);
@@ -3599,19 +3611,20 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 			retrySafe: false,
 			check: `action ${unknownIndex + 1}`,
 		};
-	const index = execution.stoppedAt;
+	// A batch's stop index is the helper's own. An invalid one still marks a stop, but is never rendered.
+	const index = boundedInteger(execution.stoppedAt, 19);
 	const code = execution.error?.code;
 	const evidence = execution.evidence;
 	const units = evidence?.postedUnits;
 	const delivered = evidence?.deliveredUnits;
 	const uncertain = evidence?.deliveryUncertain === true;
 	const held = evidence?.unconfirmedReleases;
-	const stuck = Array.isArray(held) && held.length > 0 ? ` Release of ${held.join(", ")} is unconfirmed.` : "";
+	const stuck = Array.isArray(held) && held.length > 0 ? ` Release of ${renderedReleases(held)} is unconfirmed.` : "";
 	const keyboard =
 		code === "app_blocked" ||
 		code === "input_deadline_expired" ||
 		(code !== undefined && (typeof delivered === "number" || uncertain));
-	if (!keyboard && index === undefined) return undefined;
+	if (!keyboard && execution.stoppedAt === undefined) return undefined;
 	const postedCount = typeof units === "number" ? units : typeof delivered === "number" ? delivered : undefined;
 	// A batch step's code is the helper's own, unvalidated.
 	const refusal = code === undefined ? "" : ` (${renderedErrorCode(code)})`;
@@ -3637,9 +3650,9 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 	if (keyboard) {
 		const posted =
 			typeof units === "number"
-				? ` ${units} key ${units === 1 ? "pair" : "pairs"} posted.`
+				? ` ${renderedPosted(units, "key pair")} posted.`
 				: typeof delivered === "number"
-					? ` ${delivered} input ${delivered === 1 ? "event" : "events"} posted.`
+					? ` ${renderedPosted(delivered, "input event")} posted.`
 					: "";
 		const more = uncertain ? " More input may have been delivered." : "";
 		return {
@@ -3801,7 +3814,7 @@ async function performDesktopTransaction(
 				for (const [index, action] of executedActions.entries()) {
 					state.currentNote = noteAfterAct(state.currentNote, action.ref, capture.outline, {
 						window: noteWindowForTarget(capture.target, capture.look),
-						rootDelta: execution.rootDelta,
+						rootDelta: execution.rootDelta?.map(renderedRootDelta),
 						// The saved note carries the indeterminate delivery to every later call on this state.
 						unknownDelivery:
 							index === unknownIndex

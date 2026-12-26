@@ -1,3 +1,5 @@
+import type { PlatformRootDelta } from "./types.ts";
+
 export function toBoolean(value: unknown): boolean {
 	return value === true || value === "true" || value === 1;
 }
@@ -28,6 +30,57 @@ export function toOptionalString(value: unknown): string | undefined {
  */
 export function renderedErrorCode(code: string): string {
 	return /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : "unknown";
+}
+
+/** A held input as the Linux helper names it: `keycode N` or `button N`, with `N` a nonzero byte. */
+const RELEASE_NAME = /^(?:keycode|button) (?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-5])$/;
+
+/**
+ * The held inputs of an unconfirmed release as rendered. Repeats are listed once, which bounds the list by the
+ * closed set of names.
+ * @param entries The entries as the helper sent them.
+ * @returns The names, comma-separated, with `unknown` standing for anything else.
+ */
+export function renderedReleases(entries: readonly unknown[]): string {
+	const names = entries.map((entry) => (typeof entry === "string" && RELEASE_NAME.test(entry) ? entry : "unknown"));
+	return [...new Set(names)].join(", ");
+}
+
+/**
+ * A helper number used as a count or index.
+ * @param value The value as the helper sent it.
+ * @param max The largest accepted value.
+ * @returns The value if it is an integer from 0 to `max`, else undefined.
+ */
+export function boundedInteger(value: unknown, max: number): number | undefined {
+	return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max ? value : undefined;
+}
+
+/**
+ * A posted count and its noun as rendered.
+ * @param count The count as the helper sent it.
+ * @param noun The singular noun counted.
+ * @returns E.g. `2 key pairs`, or `Unknown number of key pairs` for anything but a count of at most nine digits.
+ */
+export function renderedPosted(count: number, noun: string): string {
+	const bounded = boundedInteger(count, 999_999_999);
+	return `${bounded ?? "Unknown number of"} ${noun}${bounded === 1 ? "" : "s"}`;
+}
+
+const ROOT_CHANGES = new Set(["appeared", "closed", "focused"]);
+const ROOT_KINDS = new Set(["window", "menu", "sheet", "popover", "dialog", "app"]);
+
+/**
+ * A helper root delta as rendered: its change and kind are words the model reads.
+ * @param delta The delta as the helper sent it.
+ * @returns The delta, with `unknown` for a change or kind no helper emits.
+ */
+export function renderedRootDelta(delta: PlatformRootDelta): Omit<PlatformRootDelta, "change"> & { change: string } {
+	return {
+		...delta,
+		change: ROOT_CHANGES.has(delta.change) ? delta.change : "unknown",
+		kind: ROOT_KINDS.has(delta.kind) ? delta.kind : "unknown",
+	};
 }
 
 /** Fixed client-side guidance per refusal code of the Windows helper (two match its wording). Host prose is never used. */
