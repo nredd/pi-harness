@@ -194,24 +194,28 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   element's ancestry reaches the window's own element through the target, every native handle on that path belongs
   to that window (an owned dialog or popup is a different window), and the focused element's process and its nearest
   native window's process are identified and outside `blockedApps` (`app_blocked`), because an app hosted in another
-  process's frame is not that process.
+  process's frame is not that process. The focused window's process is pinned after this check and not compared with
+  those two, which can legitimately differ for hosted content.
 - Checked before every posted unit: the window is the admitted instance, the foreground window and the focused
   window (`GetGUIThreadInfo`, the active window where no focus window is reported) are inside it, and the focused
-  window's process is the one verified before the first unit and outside `blockedApps`. A failure before the first
+  window's process is the one pinned before the first unit and outside `blockedApps`. A failure before the first
   unit is a plain refusal; after input was posted it ends the helper without acknowledgement. A blocked app's UI
   hosted inside another process's window without its own window handle is checked only before the first unit.
 - A ref keeps focus that is already inside it and calls `SetFocus` only otherwise, so `keypress` on a window goes to
   the control that has focus. The outline root ref names the window's own element for `typeText` and `keypress`.
   Without a ref, focus is never moved: `typeText` and `keypress` go to the focused control of the observed window,
-  with or without an earlier click. `typeText` needs the receiving control to be an edit control, or a `Document`
-  that is focusable and enabled with a read-only signal that says writable (`target_not_editable`). A control whose
-  `ValuePattern` or `TextPattern` reports it read-only is refused the same way; an edit control that reports neither
-  is treated as writable. `setText` fallback needs the target itself to be an edit control. Focus that is elsewhere, a `SetFocus` call or read-back that fails, and a
-  target that cannot take focus refuse with `focus_not_acquired`. Nothing is posted by such a refusal, so it is a
-  normal error reply that keeps the helper and releases the lease, even after `SetFocus` moved focus. A transaction
-  keeps the steps delivered before a `focus_not_acquired` or `target_not_editable` refusal and stops there. A ref,
-  the root ref included, also needs its centre point uncovered (`occluded_target`); current focus does not. The
-  helper does not click again after that verification or type into the previously focused field.
+  with or without an earlier click. `setText` fallback needs the target itself to be a focused edit control, not a
+  descendant of it.
+- `typeText` needs the receiving control to be an edit control, or a `Document` that is focusable and enabled and has
+  a read-only signal (`target_not_editable`). Either `ValuePattern` or the TextPattern attribute saying read-only
+  refuses, and so does a failed query of either; an edit control that reports neither is treated as writable.
+  `keypress` asks neither.
+- Focus that is elsewhere, a `SetFocus` call or read-back that fails, and a target that cannot take focus refuse with
+  `focus_not_acquired`. Nothing is posted by such a refusal, so it is a normal error reply that keeps the helper and
+  releases the lease, even after `SetFocus` moved focus. A transaction keeps the steps delivered before a
+  `focus_not_acquired` or `target_not_editable` refusal and stops there. A ref, the root ref included, also needs its
+  centre point uncovered (`occluded_target`); current focus does not. The helper does not click again after that
+  verification or type into the previously focused field.
 - Every input executable is rebuilt from public request fields. Caller `resolved*` fields are
   discarded, including nested params. Text writes require an explicit string (empty is supported
   only when explicit); invalid button names, mixed/non-string key arrays and nonnumeric scroll

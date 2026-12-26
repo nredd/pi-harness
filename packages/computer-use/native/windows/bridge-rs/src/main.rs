@@ -1468,9 +1468,12 @@ fn admit_keyboard_receiver(
     target: Option<&[i32]>,
     keyboard: Keyboard,
 ) -> Result<u32, ProtocolError> {
-    let focus = windows_bridge::uia::focused_receiver(hwnd, instance, target)?;
+    let focus = windows_bridge::uia::focused_receiver(hwnd, instance, target, keyboard)?;
     windows_bridge::guard::admit_receiver(focus.receiver, keyboard)?;
     input::admit_focused(&focus.owners)?;
+    // Sampled after the element check and deliberately not compared with its processes:
+    // hosted content can legitimately differ from the focused window's process, and
+    // each of them must pass the blocklist on its own.
     window::focused_window_pid(hwnd).ok_or_else(|| {
         ProtocolError::new(
             "The focused window in the observed window could not be identified",

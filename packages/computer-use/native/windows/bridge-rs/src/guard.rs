@@ -182,23 +182,30 @@ pub fn deliver_focus(
     Ok(())
 }
 
-/// Whether either signal says read-only. `value` is `None` without a ValuePattern;
-/// `text` is `None` without a TextPattern, `Some(None)` when it reports no flag.
-pub fn read_only(value: Option<bool>, text: Option<Option<bool>>) -> bool {
-    value == Some(true) || text == Some(Some(true))
+/// The read-only signals of a text control that may take input, or `None`. A read-only
+/// signal from either query refuses, and so does a failed query: input is never posted
+/// on a guess. `value` is `None` without a ValuePattern; `text` is `None` without a
+/// TextPattern, `Some(None)` when it reports no flag.
+pub fn writable_signals(
+    value: Result<Option<bool>, ProtocolError>,
+    text: Result<Option<Option<bool>>, ProtocolError>,
+) -> Option<(Option<bool>, Option<Option<bool>>)> {
+    let (value, text) = (value.ok()?, text.ok()?);
+    (value != Some(true) && text != Some(Some(true))).then_some((value, text))
 }
 
 /// Whether a `Document` control takes typed text: it can hold focus, is enabled and
-/// signals no read-only state. `value_read_only` is `None` without a ValuePattern;
-/// `text` is `None` without a TextPattern, `Some(None)` when it reports no flag.
+/// has a read-only signal that does not refuse (`writable_signals`).
 pub fn document_editable(
     focusable: bool,
     enabled: bool,
-    value_read_only: Option<bool>,
-    text: Option<Option<bool>>,
+    value: Result<Option<bool>, ProtocolError>,
+    text: Result<Option<Option<bool>>, ProtocolError>,
 ) -> bool {
-    let writable_signal = value_read_only.is_some() || text.is_some();
-    focusable && enabled && writable_signal && !read_only(value_read_only, text)
+    focusable
+        && enabled
+        && writable_signals(value, text)
+            .is_some_and(|(value, text)| value.is_some() || text.is_some())
 }
 
 /// The process of the window that has keyboard focus, while the foreground window and
@@ -297,6 +304,7 @@ pub fn focus_ancestry<T>(
     target: &[i32],
     window_root: &[i32],
     mut focused: T,
+    input: Keyboard,
     mut identity: impl FnMut(&T) -> Result<Vec<i32>, ProtocolError>,
     mut parent: impl FnMut(&T) -> Result<Option<T>, ProtocolError>,
     mut owned: impl FnMut(&T) -> Result<bool, ProtocolError>,
@@ -308,12 +316,13 @@ pub fn focus_ancestry<T>(
         ));
     }
     let mut through_target = false;
-    for _ in 0..64 {
+    for depth in 0..64 {
         if !owned(&focused)? {
             return Ok(false);
         }
         let current = identity(&focused)?;
-        through_target |= current == target;
+        // `setText` selects all in whatever has focus, so only the target itself will do.
+        through_target |= current == target && (depth == 0 || input != Keyboard::Replace);
         if current == window_root {
             return Ok(through_target);
         }

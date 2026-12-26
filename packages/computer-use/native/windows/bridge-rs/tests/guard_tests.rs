@@ -180,37 +180,34 @@ fn focus_read_back_elsewhere_is_a_plain_refusal() {
 }
 
 #[test]
-fn a_document_takes_text_only_when_focusable_enabled_and_not_read_only() {
-    use windows_bridge::guard::document_editable;
+fn text_controls_refuse_read_only_signals_and_failed_queries() {
+    use windows_bridge::guard::{document_editable, writable_signals};
+    type Value = Result<Option<bool>, ProtocolError>;
+    type Text = Result<Option<Option<bool>>, ProtocolError>;
+    let failed = || ProtocolError::new("query failed", ErrorCode::InternalError);
+    let check = |value: fn() -> Value, text: fn() -> Text, edit: bool, document: bool| {
+        assert_eq!(writable_signals(value(), text()).is_some(), edit);
+        assert_eq!(document_editable(true, true, value(), text()), document);
+        assert!(!document_editable(false, true, value(), text()));
+        assert!(!document_editable(true, false, value(), text()));
+    };
+    // Writable: no signal refuses. A Document also needs at least one signal.
+    check(|| Ok(None), || Ok(None), true, false);
+    check(|| Ok(Some(false)), || Ok(None), true, true);
+    check(|| Ok(None), || Ok(Some(None)), true, true);
+    check(|| Ok(None), || Ok(Some(Some(false))), true, true);
+    // Either signal saying read-only wins.
+    check(|| Ok(Some(true)), || Ok(Some(Some(false))), false, false);
+    check(|| Ok(Some(false)), || Ok(Some(Some(true))), false, false);
+    // A failed query refuses, whatever the other says.
     for (value, text) in [
-        (Some(false), None),
-        (None, Some(None)),
-        (None, Some(Some(false))),
-        (Some(false), Some(None)),
+        (Err(failed()), Ok(None)),
+        (Ok(Some(false)), Err(failed())),
+        (Ok(Some(true)), Err(failed())),
     ] {
-        assert!(
-            document_editable(true, true, value, text),
-            "{value:?} {text:?}"
-        );
-        assert!(!document_editable(false, true, value, text));
-        assert!(!document_editable(true, false, value, text));
+        assert!(writable_signals(value, text).is_none());
     }
-    for (value, text) in [
-        (None, None),
-        (Some(true), None),
-        (Some(true), Some(Some(false))),
-        (Some(false), Some(Some(true))),
-        (None, Some(Some(true))),
-    ] {
-        assert_eq!(
-            windows_bridge::guard::read_only(value, text),
-            value.is_some() || text.is_some()
-        );
-        assert!(
-            !document_editable(true, true, value, text),
-            "{value:?} {text:?}"
-        );
-    }
+    assert!(writable_signals(Err(failed()), Ok(Some(Some(true)))).is_none());
 }
 
 #[test]
@@ -245,15 +242,53 @@ fn only_keyboard_actions_parse_and_only_set_text_stays_on_its_target() {
 }
 
 /// Walk a scripted tree where node `n` has parent `n - 1` down to the root `0`.
-fn ancestry(target: i32, focused: i32, foreign: Option<i32>) -> Result<bool, ProtocolError> {
+fn ancestry_for(
+    input: windows_bridge::guard::Keyboard,
+    target: i32,
+    focused: i32,
+    foreign: Option<i32>,
+) -> Result<bool, ProtocolError> {
     windows_bridge::guard::focus_ancestry(
         &[target],
         &[0],
         focused,
+        input,
         |node| Ok(vec![*node]),
         |node| Ok((*node > 0).then(|| node - 1)),
         |node| Ok(foreign != Some(*node)),
     )
+}
+
+/// `keypress` admission, which accepts descendants.
+fn ancestry(target: i32, focused: i32, foreign: Option<i32>) -> Result<bool, ProtocolError> {
+    ancestry_for(
+        windows_bridge::guard::Keyboard::Keys,
+        target,
+        focused,
+        foreign,
+    )
+}
+
+#[test]
+fn set_text_needs_the_target_itself_focused_not_an_inner_edit() {
+    use windows_bridge::guard::{admit_receiver, Keyboard, Receiver};
+    // Outer edit 2 holds inner edit 3, which has focus: typed text and keys may go
+    // there, but `setText` would select all in the inner edit.
+    for (input, focused, admitted) in [
+        (Keyboard::Text, 3, true),
+        (Keyboard::Keys, 3, true),
+        (Keyboard::Replace, 3, false),
+        (Keyboard::Replace, 2, true),
+    ] {
+        let inside = ancestry_for(input, 2, focused, None).unwrap();
+        assert_eq!(inside, admitted, "{input:?} on {focused}");
+        let receiver = if inside {
+            Receiver::Editable
+        } else {
+            Receiver::Outside
+        };
+        assert_eq!(admit_receiver(receiver, input).is_ok(), admitted);
+    }
 }
 
 #[test]
@@ -280,6 +315,7 @@ fn focus_is_accepted_only_on_the_target_or_below_it_in_the_same_window() {
         &[1],
         &[0],
         1,
+        windows_bridge::guard::Keyboard::Keys,
         |node| Ok(vec![*node]),
         |_| Ok(None),
         |_| Ok(true),
@@ -295,6 +331,7 @@ fn focus_walk_query_failures_and_empty_identities_refuse() {
             &target,
             &root,
             1,
+            windows_bridge::guard::Keyboard::Keys,
             |node| Ok(vec![*node]),
             |_| Ok(None),
             |_| Ok(true),
@@ -308,6 +345,7 @@ fn focus_walk_query_failures_and_empty_identities_refuse() {
             &[1],
             &[0],
             1,
+            windows_bridge::guard::Keyboard::Keys,
             |node| fail(0).map(|()| vec![*node]),
             |node| fail(1).map(|()| Some(node - 1)),
             |_| fail(2).map(|()| true),

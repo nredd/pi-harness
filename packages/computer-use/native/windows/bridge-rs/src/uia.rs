@@ -1334,7 +1334,8 @@ mod native {
         }
         let target = runtime_id(element).map_err(before_delivery)?;
         // Focus already inside the target stays where it is.
-        if focused_receiver(hwnd, instance, Some(&target))?.receiver != Receiver::Outside {
+        if focused_receiver(hwnd, instance, Some(&target), keyboard)?.receiver != Receiver::Outside
+        {
             return Ok(());
         }
         if keyboard == Keyboard::Text && !super::focus_may_reach_edit(role) {
@@ -1358,7 +1359,7 @@ mod native {
                     .map_err(|error| before_delivery(format!("SetFocus: {error}")))
             },
             || {
-                let focus = focused_receiver(hwnd, instance, Some(&target))?;
+                let focus = focused_receiver(hwnd, instance, Some(&target), keyboard)?;
                 Ok(focus.receiver != Receiver::Outside)
             },
         )
@@ -1381,6 +1382,7 @@ mod native {
         hwnd: isize,
         instance: WindowInstance,
         target: Option<&[i32]>,
+        input: Keyboard,
     ) -> Result<Focus, ProtocolError> {
         let outside = || Focus {
             receiver: Receiver::Outside,
@@ -1412,6 +1414,7 @@ mod native {
                 target.unwrap_or(&window_root),
                 &window_root,
                 focused.clone(),
+                input,
                 |element| runtime_id(element).map_err(before_delivery),
                 |element| {
                     // SAFETY: owned walker/element; optional_element distinguishes null end from failure.
@@ -1443,8 +1446,12 @@ mod native {
             // SAFETY: owned live element on this thread.
             let control_type = unsafe { focused.CurrentControlType() }
                 .map_err(|e| before_delivery(format!("CurrentControlType: {e}")))?;
-            let editable = if control_type == UIA_EditControlTypeId {
-                !known_read_only(&focused)
+            // `keypress` accepts any control, so no editability query can refuse it.
+            let editable = if input == Keyboard::Keys {
+                false
+            } else if control_type == UIA_EditControlTypeId {
+                let (value, text) = read_only_signals(&focused);
+                crate::guard::writable_signals(value, text).is_some()
             } else {
                 control_type == UIA_DocumentControlTypeId && editable_document(&focused)?
             };
@@ -1460,48 +1467,52 @@ mod native {
         crate::window::ensure_instance(hwnd, instance, receiver)
     }
 
-    /// Whether an `Edit` control reports itself read-only. Unreadable signals are not one.
-    fn known_read_only(element: &IUIAutomationElement) -> bool {
-        read_only_signals(element).is_ok_and(|(value, text)| crate::guard::read_only(value, text))
-    }
+    type ValueSignal = Result<Option<bool>, ProtocolError>;
+    type TextSignal = Result<Option<Option<bool>>, ProtocolError>;
 
-    /// `ValuePattern.IsReadOnly` and the TextPattern read-only attribute, as
-    /// `guard::read_only` takes them.
-    fn read_only_signals(
-        element: &IUIAutomationElement,
-    ) -> Result<(Option<bool>, Option<Option<bool>>), ProtocolError> {
-        let value = match probe_pattern::<IUIAutomationValuePattern>(
-            element,
-            UIA_ValuePatternId,
-            UIA_IsValuePatternAvailablePropertyId,
-        )? {
-            // SAFETY: owned live pattern on this thread.
-            Some(pattern) => Some(
-                unsafe { pattern.CurrentIsReadOnly() }
-                    .map_err(|e| before_delivery(format!("CurrentIsReadOnly: {e}")))?
-                    .as_bool(),
-            ),
-            None => None,
+    /// `ValuePattern.IsReadOnly` and the TextPattern read-only attribute, queried
+    /// independently, as `guard::writable_signals` takes them.
+    fn read_only_signals(element: &IUIAutomationElement) -> (ValueSignal, TextSignal) {
+        let value = || -> Result<Option<bool>, ProtocolError> {
+            Ok(
+                match probe_pattern::<IUIAutomationValuePattern>(
+                    element,
+                    UIA_ValuePatternId,
+                    UIA_IsValuePatternAvailablePropertyId,
+                )? {
+                    // SAFETY: owned live pattern on this thread.
+                    Some(pattern) => Some(
+                        unsafe { pattern.CurrentIsReadOnly() }
+                            .map_err(|e| before_delivery(format!("CurrentIsReadOnly: {e}")))?
+                            .as_bool(),
+                    ),
+                    None => None,
+                },
+            )
         };
-        let text = match probe_pattern::<IUIAutomationTextPattern>(
-            element,
-            UIA_TextPatternId,
-            UIA_IsTextPatternAvailablePropertyId,
-        )? {
-            Some(pattern) => {
-                // SAFETY: owned live pattern and range on this thread.
-                let flag = unsafe {
-                    pattern
-                        .DocumentRange()
-                        .and_then(|range| range.GetAttributeValue(UIA_IsReadOnlyAttributeId))
-                }
-                .map_err(|e| before_delivery(format!("IsReadOnly attribute: {e}")))?;
-                // A mixed or unsupported attribute is not a boolean: no signal.
-                Some(bool::try_from(&flag).ok())
-            }
-            None => None,
+        let text = || -> Result<Option<Option<bool>>, ProtocolError> {
+            Ok(
+                match probe_pattern::<IUIAutomationTextPattern>(
+                    element,
+                    UIA_TextPatternId,
+                    UIA_IsTextPatternAvailablePropertyId,
+                )? {
+                    Some(pattern) => {
+                        // SAFETY: owned live pattern and range on this thread.
+                        let flag = unsafe {
+                            pattern.DocumentRange().and_then(|range| {
+                                range.GetAttributeValue(UIA_IsReadOnlyAttributeId)
+                            })
+                        }
+                        .map_err(|e| before_delivery(format!("IsReadOnly attribute: {e}")))?;
+                        // A mixed or unsupported attribute is not a boolean: no signal.
+                        Some(bool::try_from(&flag).ok())
+                    }
+                    None => None,
+                },
+            )
         };
-        Ok((value, text))
+        (value(), text())
     }
 
     /// Read the signals `guard::document_editable` decides on.
@@ -1517,7 +1528,7 @@ mod native {
                     .map_err(|e| before_delivery(format!("CurrentIsEnabled: {e}")))?,
             )
         };
-        let (value, text) = read_only_signals(element)?;
+        let (value, text) = read_only_signals(element);
         Ok(crate::guard::document_editable(
             focusable.as_bool(),
             enabled.as_bool(),
@@ -1884,6 +1895,7 @@ pub fn focused_receiver(
     _hwnd: isize,
     _instance: crate::window::WindowInstance,
     _target: Option<&[i32]>,
+    _input: crate::guard::Keyboard,
 ) -> Result<Focus, crate::ProtocolError> {
     Err(crate::ProtocolError::new(
         "UIA is only supported on Windows",
