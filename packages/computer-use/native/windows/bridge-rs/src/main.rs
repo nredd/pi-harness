@@ -1454,21 +1454,50 @@ fn coordinate_fallback(
             |keyboard| {
                 admit_keyboard_receiver(element.hwnd, instance, Some(&element.runtime_id), keyboard)
             },
-            |executable| input::with_target(element.hwnd, instance, || input::act(executable)),
+            |owners, executable| deliver_input(element.hwnd, instance, owners, executable),
         )
     })
 }
 
-/// Refuse unless keyboard focus is on `target` (the window when `None`) right now.
+/// Refuse unless keyboard focus is on `target` (the window when `None`) right now and
+/// the focused control's owners are allowed: a hosted app is not its frame's process.
+/// Returns those owners.
 fn admit_keyboard_receiver(
     hwnd: isize,
     instance: WindowInstance,
     target: Option<&[i32]>,
     keyboard: Keyboard,
-) -> Result<(), ProtocolError> {
-    windows_bridge::guard::admit_receiver(
-        windows_bridge::uia::focused_receiver(hwnd, instance, target)?,
-        keyboard,
+) -> Result<Vec<Option<String>>, ProtocolError> {
+    let focus = windows_bridge::uia::focused_receiver(hwnd, instance, target)?;
+    windows_bridge::guard::admit_receiver(focus.receiver, keyboard)?;
+    input::admit_focused(&focus.owners)?;
+    Ok(focus.owners)
+}
+
+/// Post `executable` to the admitted window. Keyboard input rechecks before every unit
+/// that focus is still in that window and that the owners of the focused control, as
+/// `owners` read them and as the focused native window names it now, are allowed.
+fn deliver_input(
+    hwnd: isize,
+    instance: WindowInstance,
+    owners: Option<Vec<Option<String>>>,
+    executable: &Value,
+) -> Result<Value, ProtocolError> {
+    let act = || input::with_target(hwnd, instance, || input::act(executable));
+    let Some(owners) = owners else {
+        return act();
+    };
+    input::with_receiver(
+        move || {
+            let Some(focused) = window::focused_window_owner(hwnd) else {
+                return Err(ProtocolError::new(
+                    "Keyboard focus left the observed window",
+                    ErrorCode::FocusNotAcquired,
+                ));
+            };
+            Ok(owners.iter().cloned().chain([focused]).collect())
+        },
+        act,
     )
 }
 
@@ -1490,8 +1519,8 @@ fn act_on_focus(
                 Ok(())
             },
             || admit_keyboard_receiver(record.hwnd, record.instance, None, keyboard),
-            |executable| {
-                input::with_target(record.hwnd, record.instance, || input::act(executable))
+            |owners, executable| {
+                deliver_input(record.hwnd, record.instance, Some(owners), executable)
             },
         )
     })
@@ -1501,13 +1530,13 @@ fn act_on_focus(
 fn focused_input_with(
     parsed: &input::ParsedActRequest,
     admit: impl FnOnce() -> Result<(), ProtocolError>,
-    receiver: impl FnOnce() -> Result<(), ProtocolError>,
-    deliver: impl FnOnce(&Value) -> Result<Value, ProtocolError>,
+    receiver: impl FnOnce() -> Result<Vec<Option<String>>, ProtocolError>,
+    deliver: impl FnOnce(Vec<Option<String>>, &Value) -> Result<Value, ProtocolError>,
 ) -> Result<Value, ProtocolError> {
     admit()?;
     let executable = input::executable_request(parsed);
-    receiver()?;
-    deliver(&executable).map_err(input::uncertain_if_posted)
+    let owners = receiver()?;
+    deliver(owners, &executable).map_err(input::uncertain_if_posted)
 }
 
 /// Drive the live-target coordinate/keyboard fallback sequence with injected guard seams so
@@ -1524,8 +1553,8 @@ fn coordinate_fallback_with(
     hit_test: impl Fn(f64, f64) -> Result<bool, ProtocolError>,
     admit: impl FnOnce() -> Result<(), ProtocolError>,
     focus: impl FnOnce(Keyboard) -> Result<(), ProtocolError>,
-    receiver: impl FnOnce(Keyboard) -> Result<(), ProtocolError>,
-    deliver: impl FnOnce(&Value) -> Result<Value, ProtocolError>,
+    receiver: impl FnOnce(Keyboard) -> Result<Vec<Option<String>>, ProtocolError>,
+    deliver: impl FnOnce(Option<Vec<Option<String>>>, &Value) -> Result<Value, ProtocolError>,
 ) -> Result<Value, ProtocolError> {
     let (window, target) = resolve_target()?;
     let start = (
@@ -1545,10 +1574,10 @@ fn coordinate_fallback_with(
             focus(keyboard)?;
             executable["resolvedPoint"] = Value::Null;
             validate()?; // Focus may have changed layout or ownership.
-            receiver(keyboard)?; // Last read before posting.
-            return deliver(&executable).map_err(input::uncertain_if_posted);
+            let owners = receiver(keyboard)?; // Last read before posting.
+            return deliver(Some(owners), &executable).map_err(input::uncertain_if_posted);
         }
-        deliver(&executable)
+        deliver(None, &executable)
     })
 }
 
@@ -2420,8 +2449,9 @@ mod tests {
             let result = focused_input_with(
                 &parsed,
                 || step(0),
-                || step(1),
-                |executable| {
+                || step(1).map(|()| vec![Some("safe.exe".to_owned())]),
+                |owners, executable| {
+                    assert_eq!(owners, [Some("safe.exe".to_owned())]);
                     assert!(executable.get("resolvedPoint").is_none());
                     step(2).map(|()| json!({"outcome":"unknown"}))
                 },
@@ -2463,7 +2493,7 @@ mod tests {
             || Ok(()),
             |_| Ok(()),
             |_| Err(moved()),
-            |_| panic!("delivered without a verified receiver"),
+            |_, _| panic!("delivered without a verified receiver"),
         )
         .unwrap_err();
         assert_eq!(refused.code, ErrorCode::FocusNotAcquired);
@@ -2475,8 +2505,8 @@ mod tests {
                 |_, _| Ok(true),
                 || Ok(()),
                 |_| Ok(()),
-                |_| Ok(()),
-                |_| Err(windows_bridge::guard::uncertain_if(uncertain, moved())),
+                |_| Ok(Vec::new()),
+                |_, _| Err(windows_bridge::guard::uncertain_if(uncertain, moved())),
             )
             .unwrap_err();
             assert_eq!(error.outcome_uncertain(), uncertain);
@@ -3842,8 +3872,8 @@ mod tests {
                 },
                 || Ok(()),
                 |_| Ok(()),
-                |_| Ok(()),
-                |_| {
+                |_| Ok(Vec::new()),
+                |_, _| {
                     delivered.set(true);
                     Ok(json!({"outcome": "unknown"}))
                 },
@@ -3888,7 +3918,7 @@ mod tests {
                     Ok(())
                 },
                 |_| panic!("receiver read after a failed revalidation"),
-                |_| {
+                |_, _| {
                     delivered.set(true);
                     Ok(json!({"outcome": "unknown"}))
                 },
@@ -3915,8 +3945,8 @@ mod tests {
             |_, _| Ok(true),
             || Ok(()),
             |_| Ok(()),
-            |_| Ok(()),
-            |exec| {
+            |_| Ok(Vec::new()),
+            |_, exec| {
                 assert!(exec["resolvedPoint"].is_null());
                 Ok(json!({"outcome": "unknown"}))
             },

@@ -214,9 +214,10 @@ function containsEditable(node: OutlineNode): boolean {
 export function prepareAction(action: UiAction, state: ActionState, env: ActionEnvironment): PreparedAction {
 	const operation = action.action;
 	const untargeted = action.x === undefined && action.y === undefined;
+	// A verifying helper needs no earlier click, and x/y there always means that point, never current focus.
 	const usesCurrentFocus =
 		!env.headless &&
-		(state.currentFocus || (env.verifiesCurrentFocus === true && untargeted)) &&
+		(env.verifiesCurrentFocus === true ? untargeted : state.currentFocus) &&
 		!action.ref &&
 		(operation === "typeText" || operation === "paste" || operation === "keypress");
 	if (operation === "secondaryAction" || operation === "selectText") {

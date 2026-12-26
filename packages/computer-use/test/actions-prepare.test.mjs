@@ -157,6 +157,21 @@ describe("text and keyboard input", () => {
 		);
 		assert.throws(() => prepare({ action: "scroll" }, verified), /requires either ref or both/);
 	});
+	test("x/y after an editable click stays a point on a verifying host, which the helper refuses", () => {
+		for (const request of [
+			{ action: "typeText", text: "x", x: 3, y: 4 },
+			{ action: "keypress", keys: ["a"], x: 3, y: 4 },
+			{ action: "paste", text: "x", x: 3, y: 4 },
+		]) {
+			const prepared = prepare(request, { focus: true, verifiesCurrentFocus: true });
+			assert.deepEqual(prepared.target, { x: 3, y: 4 }, request.action);
+			assert.equal(prepared.usesCurrentFocus, false, request.action);
+			const elsewhere = prepare(request, { focus: true });
+			assert.deepEqual(elsewhere.target, { focus: { x: 400, y: 300 } }, request.action);
+			assert.equal(elsewhere.usesCurrentFocus, true, request.action);
+		}
+	});
+
 	test("a ref-less typeText follows the established focus only when not headless", () => {
 		const followed = prepare({ action: "typeText", text: "x" }, { focus: true });
 		assert.deepEqual(followed.target, { focus: { x: 400, y: 300 } });

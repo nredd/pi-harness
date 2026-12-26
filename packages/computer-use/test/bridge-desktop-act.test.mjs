@@ -76,29 +76,6 @@ test.for([
 	},
 );
 
-test.for(["stale_look", "coordinate_unavailable_for_root", "occluded_target", "internal_error"])(
-	"a %s failure after a delivered step keeps the prefix without claiming its step posted nothing",
-	async (code, { onTestFinished }) => {
-		const { fake, act } = await observed(onTestFinished);
-		const { HelperCommandError } = await import("../src/platform/macos/helper.ts");
-		currentPlatformBackend.act = async (request) => {
-			fake.actCalls.push(request);
-			if (fake.actCalls.length === 1) return { outcome: "worked", performed: { delivery: "pid" } };
-			throw new HelperCommandError("later failure fixture", code);
-		};
-		const result = await act([press, press, press]);
-		const { execution } = result.details;
-		assert.equal(fake.actCalls.length, 2);
-		assert.equal(execution.stoppedAt, 1);
-		assert.deepEqual(
-			execution.steps.map(({ outcome }) => outcome),
-			["worked", "unknown"],
-		);
-		assert.ok(fake.text(result).startsWith(`Stopped at action 2 (${code});`));
-		assert.match(fake.text(result), /Do not replay the transaction:/);
-	},
-);
-
 test.for([
 	{ units: 1, posted: "1 input event posted." },
 	{ units: 3, posted: "3 input events posted." },

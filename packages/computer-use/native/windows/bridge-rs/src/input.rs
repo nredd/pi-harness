@@ -12,12 +12,18 @@ struct TargetBinding {
     instance: WindowInstance,
 }
 
+/// Re-reads keyboard focus before a unit and returns the focused control's owners.
+#[cfg(any(windows, test))]
+type ReceiverCheck = std::rc::Rc<dyn Fn() -> Result<Vec<Option<String>>, ProtocolError>>;
+
 struct InputPolicy {
     #[cfg(any(windows, test))]
     blocked: Option<Vec<String>>,
     delivered: bool,
     #[cfg(any(windows, test))]
     target: Option<TargetBinding>,
+    #[cfg(any(windows, test))]
+    receiver: Option<ReceiverCheck>,
 }
 
 thread_local! { static INPUT_POLICY: RefCell<Option<InputPolicy>> = const { RefCell::new(None) }; }
@@ -51,6 +57,8 @@ pub fn with_blocklist<T>(
             delivered: false,
             #[cfg(any(windows, test))]
             target: None,
+            #[cfg(any(windows, test))]
+            receiver: None,
         })
     });
     let result = work();
@@ -108,6 +116,19 @@ fn foreground_owner_required(allow_no_foreground: bool, foreground_hwnd: isize) 
     !allow_no_foreground || foreground_hwnd != 0
 }
 
+/// Admit the owners of the focused control against the active effect-time blocklist.
+pub fn admit_focused(owners: &[Option<String>]) -> Result<(), ProtocolError> {
+    #[cfg(not(any(windows, test)))]
+    let blocked: Option<Vec<String>> = None;
+    #[cfg(any(windows, test))]
+    let blocked = INPUT_POLICY.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(|policy| policy.blocked.clone())
+    });
+    admit_owners(blocked.as_deref(), owners)
+}
+
 /// Admit a target HWND and its admitted instance against the active effect-time
 /// blocklist before focus/restore transitions.
 #[cfg(windows)]
@@ -152,6 +173,31 @@ pub fn with_target<T>(
     result
 }
 
+/// Run keyboard delivery with `check` repeated before every posted unit: it fails
+/// when focus left the admitted window, else names the owners of the focused control,
+/// which must pass the same blocklist as the window's.
+pub fn with_receiver<T>(
+    check: impl Fn() -> Result<Vec<Option<String>>, ProtocolError> + 'static,
+    work: impl FnOnce() -> Result<T, ProtocolError>,
+) -> Result<T, ProtocolError> {
+    #[cfg(not(any(windows, test)))]
+    let _ = check;
+    #[cfg(any(windows, test))]
+    let set = |receiver: Option<ReceiverCheck>| {
+        INPUT_POLICY.with(|slot| {
+            if let Some(policy) = slot.borrow_mut().as_mut() {
+                policy.receiver = receiver;
+            }
+        })
+    };
+    #[cfg(any(windows, test))]
+    set(Some(std::rc::Rc::new(check)));
+    let result = work();
+    #[cfg(any(windows, test))]
+    set(None);
+    result
+}
+
 /// Gate one raw OS input step: confirm the admitted `WindowInstance` before and after
 /// owner/foreground admission, mark physical delivery before posting, and preserve uncertainty.
 #[cfg(any(windows, test))]
@@ -164,7 +210,7 @@ fn post_input_on_sink<S: delivery::RawInputSink, T>(
     allow_no_foreground: bool,
     post: impl FnOnce(&S) -> Result<T, ProtocolError>,
 ) -> Result<T, ProtocolError> {
-    let (target, blocked, delivered) = INPUT_POLICY.with(|slot| {
+    let (target, blocked, delivered, receiver) = INPUT_POLICY.with(|slot| {
         let slot = slot.borrow();
         let policy = slot.as_ref().ok_or_else(|| {
             ProtocolError::new("Missing physical input policy", ErrorCode::AppBlocked)
@@ -172,7 +218,12 @@ fn post_input_on_sink<S: delivery::RawInputSink, T>(
         let target = policy.target.ok_or_else(|| {
             ProtocolError::new("Missing physical input target", ErrorCode::AppBlocked)
         })?;
-        Ok::<_, ProtocolError>((target, policy.blocked.clone(), policy.delivered))
+        Ok::<_, ProtocolError>((
+            target,
+            policy.blocked.clone(),
+            policy.delivered,
+            policy.receiver.clone(),
+        ))
     })?;
     let check_instance = || -> Result<(), ProtocolError> {
         if sink.read_instance(target.hwnd) == Some(target.instance) {
@@ -189,6 +240,12 @@ fn post_input_on_sink<S: delivery::RawInputSink, T>(
     if let Err(error) = admit_owners(blocked.as_deref(), &owners) {
         check_instance()?;
         return Err(crate::guard::uncertain_if(delivered, error));
+    }
+    if let Some(check) = receiver {
+        if let Err(error) = check().and_then(|owners| admit_owners(blocked.as_deref(), &owners)) {
+            check_instance()?;
+            return Err(crate::guard::uncertain_if(delivered, error));
+        }
     }
     // Resample the admitted WindowInstance directly before posting so a replacement
     // arriving during owner, foreground, or pointer checks cannot receive raw input.
@@ -1280,6 +1337,76 @@ mod tests {
                 act_with_sink(sink, &parsed, args, grounding)
             })
         })
+    }
+
+    #[test]
+    fn every_keyboard_unit_rechecks_focus_and_the_focused_owner() {
+        let safe = || Ok(vec![Some("safe.exe".to_owned())]);
+        let moved = || Err(ProtocolError::new("moved", ErrorCode::FocusNotAcquired));
+        let hosted = || {
+            Ok(vec![
+                Some("safe.exe".to_owned()),
+                Some("Secret.exe".to_owned()),
+            ])
+        };
+        let unknown = || Ok(vec![None]);
+        type Verdict = fn() -> Result<Vec<Option<String>>, ProtocolError>;
+        let refusals: [(Verdict, ErrorCode); 3] = [
+            (moved, ErrorCode::FocusNotAcquired),
+            (hosted, ErrorCode::AppBlocked),
+            (unknown, ErrorCode::AppBlocked),
+        ];
+        for (refusal, code) in refusals {
+            // Refused on the first unit (nothing posted) and on the second (one posted).
+            for admitted_units in [0, 1] {
+                let sink = ScriptedSink::new(vec![Some(admitted()); 10], []);
+                let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+                let posted = std::cell::Cell::new(0);
+                let count = seen.clone();
+                let error = with_blocklist(&json!({"blockedApps":["secret.exe"]}), || {
+                    with_receiver(
+                        move || {
+                            count.set(count.get() + 1);
+                            if count.get() > admitted_units {
+                                refusal()
+                            } else {
+                                safe()
+                            }
+                        },
+                        || {
+                            with_target(1, admitted(), || {
+                                for _ in 0..2 {
+                                    post_input_on_sink(&sink, None, false, false, |_| {
+                                        posted.set(posted.get() + 1);
+                                        Ok(())
+                                    })?;
+                                }
+                                Ok(())
+                            })
+                        },
+                    )
+                })
+                .unwrap_err();
+                assert_eq!(error.code, code);
+                assert_eq!(posted.get(), admitted_units);
+                assert_eq!(error.outcome_uncertain(), admitted_units > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn focused_owners_are_admitted_against_the_request_blocklist() {
+        with_blocklist(&json!({"blockedApps":["secret.exe"]}), || {
+            admit_focused(&[Some("safe.exe".to_owned())]).unwrap();
+            for owners in [vec![Some("SECRET.exe".to_owned())], vec![None], vec![]] {
+                assert_eq!(
+                    admit_focused(&owners).unwrap_err().code,
+                    ErrorCode::AppBlocked
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

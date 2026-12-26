@@ -153,25 +153,21 @@ fn every_drag_vertex_is_admitted_before_any_input_or_foreground_mutation() {
 }
 
 #[test]
-fn focus_mutation_and_verification_failures_preserve_uncertainty() {
-    let sets = Cell::new(0);
-    let failure = windows_bridge::guard::deliver_focus(
-        || {
-            sets.set(sets.get() + 1);
-            Err(unavailable())
-        },
-        || panic!("read after failed SetFocus"),
-    );
-    assert!(failure.unwrap_err().outcome_uncertain());
-    let failure = windows_bridge::guard::deliver_focus(
-        || {
-            sets.set(sets.get() + 1);
-            Ok(())
-        },
-        || Err(unavailable()),
-    );
-    assert!(failure.unwrap_err().outcome_uncertain());
-    assert_eq!(sets.get(), 2);
+fn a_failed_focus_call_or_read_back_is_a_plain_refusal() {
+    use windows_bridge::guard::deliver_focus;
+    let after = |code| ProtocolError::uncertain("unavailable", code);
+    for (code, expected) in [
+        (ErrorCode::InternalError, ErrorCode::FocusNotAcquired),
+        (ErrorCode::RootStale, ErrorCode::RootStale),
+    ] {
+        let set_failed =
+            deliver_focus(|| Err(after(code)), || panic!("read after failed SetFocus"));
+        let read_failed = deliver_focus(|| Ok(()), || Err(after(code)));
+        for error in [set_failed.unwrap_err(), read_failed.unwrap_err()] {
+            assert_eq!(error.code, expected);
+            assert!(!error.outcome_uncertain());
+        }
+    }
 }
 
 #[test]
@@ -181,6 +177,36 @@ fn focus_read_back_elsewhere_is_a_plain_refusal() {
     assert_eq!(error.code, ErrorCode::FocusNotAcquired);
     assert!(!error.outcome_uncertain());
     assert!(deliver_focus(|| Ok(()), || Ok(true)).is_ok());
+}
+
+#[test]
+fn a_document_takes_text_only_when_focusable_enabled_and_not_read_only() {
+    use windows_bridge::guard::document_editable;
+    for (value, text) in [
+        (Some(false), None),
+        (None, Some(None)),
+        (None, Some(Some(false))),
+        (Some(false), Some(None)),
+    ] {
+        assert!(
+            document_editable(true, true, value, text),
+            "{value:?} {text:?}"
+        );
+        assert!(!document_editable(false, true, value, text));
+        assert!(!document_editable(true, false, value, text));
+    }
+    for (value, text) in [
+        (None, None),
+        (Some(true), None),
+        (Some(true), Some(Some(false))),
+        (Some(false), Some(Some(true))),
+        (None, Some(Some(true))),
+    ] {
+        assert!(
+            !document_editable(true, true, value, text),
+            "{value:?} {text:?}"
+        );
+    }
 }
 
 #[test]

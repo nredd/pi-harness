@@ -383,13 +383,14 @@ try {
 		const outsideText = () => JSON.stringify(outsideRecords.map((r) => [r.tool, r.isError, r.text.slice(0, 600)]));
 		assert.deepEqual(
 			outsideRecords.map((record) => record.isError),
-			[false, false, false, false, true, false, false, true, false],
+			[false, false, false, false, true, false, false, true, false, false],
 			outsideText(),
 		);
 		// Both refusals came from the helper, not from a consumed state.
 		for (const index of [4, 7])
 			assert.match(outsideRecords[index].text, /WSL host helper command failed/, outsideText());
-		assert.doesNotMatch(outsideRecords[8].text, /qq/, outsideText());
+		// The entry field still holds exactly what the earlier cases typed: neither `qq` nor `q` arrived.
+		assert.match(outsideRecords[9].text, /abcdehfg(?!q)/, outsideText());
 		other.child.stdin.end("close\n");
 		pass(
 			"keyboard outside the observed window",

@@ -104,11 +104,11 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetMessageW, GetPropW, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, SetForegroundWindow, SetPropW, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
-    EVENT_OBJECT_HIDE, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GWL_EXSTYLE, GW_OWNER, MSG,
-    WINEVENT_OUTOFCONTEXT, WS_EX_DLGMODALFRAME,
+    EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
+    GetPropW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, SetPropW,
+    EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_SYSTEM_FOREGROUND, GA_ROOT,
+    GUITHREADINFO, GWL_EXSTYLE, GW_OWNER, MSG, WINEVENT_OUTOFCONTEXT, WS_EX_DLGMODALFRAME,
 };
 
 #[cfg(windows)]
@@ -632,8 +632,45 @@ pub fn owner_pid(hwnd: isize) -> Option<u64> {
 #[cfg(windows)]
 pub fn owner_executable(hwnd: isize) -> Option<String> {
     let pid = owner_pid(hwnd)?;
-    let name = unsafe { get_process_name_by_pid(u32::try_from(pid).ok()?) };
-    (owner_pid(hwnd) == Some(pid) && !name.is_empty()).then_some(name)
+    let name = process_executable(u32::try_from(pid).ok()?)?;
+    (owner_pid(hwnd) == Some(pid)).then_some(name)
+}
+
+/// Executable basename of a process, or `None` when it cannot be queried.
+#[cfg(windows)]
+pub fn process_executable(pid: u32) -> Option<String> {
+    // SAFETY: the query opens, reads and closes its own limited-information handle.
+    let name = unsafe { get_process_name_by_pid(pid) };
+    (!name.is_empty()).then_some(name)
+}
+
+/// The executable owning the native window that has keyboard focus, while the
+/// foreground window and that focused window both belong to `hwnd`; `None` once
+/// focus left it. Win32 reads only, cheap enough to repeat before every input unit.
+#[cfg(windows)]
+pub fn focused_window_owner(hwnd: isize) -> Option<Option<String>> {
+    let in_window = |window: HWND| {
+        // SAFETY: plain Win32 read of a borrowed HWND.
+        !window.0.is_null() && unsafe { GetAncestor(window, GA_ROOT) }.0 as isize == hwnd
+    };
+    // SAFETY: borrowed handle, used only for the reads below.
+    let foreground = unsafe { GetForegroundWindow() };
+    if !in_window(foreground) {
+        return None;
+    }
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Windows validates the borrowed HWND and writes only the sized local struct.
+    unsafe { GetGUIThreadInfo(GetWindowThreadProcessId(foreground, None), &mut info) }.ok()?;
+    in_window(info.hwndFocus).then(|| owner_executable(info.hwndFocus.0 as isize))
+}
+
+/// Off Windows there is no focus to read.
+#[cfg(not(windows))]
+pub fn focused_window_owner(_hwnd: isize) -> Option<Option<String>> {
+    None
 }
 
 /// Window property naming the helper's instance tag on a discovered window.

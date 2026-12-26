@@ -156,20 +156,43 @@ pub fn deliver_path<T>(
     mutate()
 }
 
-/// Focus is a mutation even when the API or its verification fails. A successful
-/// read showing focus elsewhere is definite: no input was posted, so it is a plain refusal.
+/// Move focus and read it back. No input has been posted yet, so every failure is a
+/// plain refusal: `root_stale` keeps its code, anything else is `focus_not_acquired`.
 pub fn deliver_focus(
     set: impl FnOnce() -> Result<(), ProtocolError>,
     verify: impl FnOnce() -> Result<bool, ProtocolError>,
 ) -> Result<(), ProtocolError> {
-    observe_after_delivery(set)?;
-    if !observe_after_delivery(verify)? {
-        return Err(ProtocolError::new(
-            "Keyboard focus did not reach the target; no input was posted, though focus may have moved",
+    let refusal = |detail: &str, code: ErrorCode| {
+        ProtocolError::new(
+            format!("{detail}; no input was posted, though focus may have moved"),
+            code,
+        )
+    };
+    let failed = |error: ProtocolError| match error.code {
+        ErrorCode::RootStale => refusal(&error.message, ErrorCode::RootStale),
+        _ => refusal(&error.message, ErrorCode::FocusNotAcquired),
+    };
+    set().map_err(failed)?;
+    if !verify().map_err(failed)? {
+        return Err(refusal(
+            "Keyboard focus did not reach the target",
             ErrorCode::FocusNotAcquired,
         ));
     }
     Ok(())
+}
+
+/// Whether a `Document` control takes typed text: it can hold focus, is enabled and
+/// signals no read-only state. `value_read_only` is `None` without a ValuePattern;
+/// `text` is `None` without a TextPattern, `Some(None)` when it reports no flag.
+pub fn document_editable(
+    focusable: bool,
+    enabled: bool,
+    value_read_only: Option<bool>,
+    text: Option<Option<bool>>,
+) -> bool {
+    let read_only = value_read_only == Some(true) || text == Some(Some(true));
+    focusable && enabled && !read_only && (value_read_only.is_some() || text.is_some())
 }
 
 /// The keyboard actions the helper delivers.

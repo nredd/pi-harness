@@ -119,6 +119,11 @@ function nextCall(results) {
 				return typed(5, { action: "keypress", keys: ["q"] });
 			case 8:
 				return look(0);
+			case 9:
+				return call("read_text", {
+					stateId: stateOf(results[8]),
+					ref: refFor(textOf(results[8]), "edit\\b", "Synthetic entry"),
+				});
 			default:
 				return undefined;
 		}

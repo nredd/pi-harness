@@ -3212,13 +3212,14 @@ async function dispatchUiTransaction(
 			}
 			// A refusal thrown after an earlier step ran, e.g. sticky `input_unsafe` or a helper shutting down,
 			// keeps that checked prefix and its stop index: the transaction is `unknown`, never a bare error.
-			// Any other coded failure after a prefix keeps it too, without claiming that its step posted nothing.
-			const refused = isStopRefusal(failure);
-			if (!refused && (steps.length === 0 || typeof failure?.code !== "string")) throw error;
-			const { code, message, evidence } = failure as Error & { code: string; evidence?: Record<string, unknown> };
-			if (!evidence && steps.length === 0) throw error;
-			const outcome = refused ? "didnt" : "unknown";
-			steps.push(executionTraceFromAct({ outcome, error: { code, message }, evidence }, "foreground"));
+			if (!isStopRefusal(failure)) throw error;
+			if (!failure.evidence && steps.length === 0) throw error;
+			steps.push(
+				executionTraceFromAct(
+					{ outcome: "didnt", error: { code: failure.code, message: failure.message }, evidence: failure.evidence },
+					"foreground",
+				),
+			);
 			return stoppedTransaction(steps);
 		}
 	}

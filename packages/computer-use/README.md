@@ -171,7 +171,7 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   desktop or session is changed. Non-Windows test builds do not advertise this capability.
   The literal is a STATIC claim in `diagnostics()`, not derived at runtime from the routes. It is guarded
   by the headless guard tests in `tests/guard_tests.rs` (live identity, every vertex, hit ancestry,
-  focus-call uncertainty, focused-receiver admission, capture transition; the live-target cases call `validate_live_target` and `deliver_path`, two of the guard functions
+  focus-call refusals, focused-receiver admission, capture transition; the live-target cases call `validate_live_target` and `deliver_path`, two of the guard functions
   `coordinate_fallback` calls, not `coordinate_fallback` itself) and `src/main.rs` unit tests (reserved-field stripping,
   keyboard-at-point refusal, strict RuntimeIds), plus the actual-helper fixture. Removing a guard
   without removing the literal is a review error, not something the helper detects.
@@ -182,19 +182,24 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   A failed pattern-availability query is an error, not an absent pattern or permission to fall back.
   Read-only value patterns refuse before writing. Keyboard text/keys (`typeText`, `keypress`, `setText`) aimed at an x/y point are refused with `coordinate_blocked`
   (nothing would focus the checked point); target a ref instead, or omit it for current focus.
-- Keyboard input is posted only while system keyboard focus is verified on the target or a descendant of it, inside
+- Keyboard input starts only when system keyboard focus is verified on the target or a descendant of it, inside
   the admitted window instance: the window is foreground, the focused UIA element's ancestry reaches the window's own
   element through the target, and every native handle on that path belongs to that window (an owned dialog or popup
-  is a different window). The check is repeated immediately before delivery. A ref keeps focus that is already inside
-  it and calls `SetFocus` only otherwise, so `keypress` on a window goes to the control that has focus. The outline
-  root ref names the window's own element for `typeText` and `keypress`. Without a ref, focus is never moved:
-  `typeText` and `keypress` go to the focused control of the observed window, with or without an earlier click.
-  `typeText` needs the receiving control to be an edit control (`target_not_editable`), and `setText` fallback needs
-  the target itself to be one. Focus that is elsewhere refuses with `focus_not_acquired`. Nothing is posted by a
-  refusal, so it is a normal error reply that keeps the helper and releases the lease, even after `SetFocus` moved
-  focus. A transaction keeps the steps delivered before such a refusal and stops there. A ref, the root ref
-  included, also needs its centre point uncovered (`occluded_target`); current focus does not. The helper does not
-  click again after that verification or type into the previously focused field.
+  is a different window). Before each posted unit the helper then requires the window to be foreground still and the
+  focused native window to be inside it; focus that left after input was posted ends the helper without
+  acknowledgement. The focused element's process and its nearest native window's process must both be identified and
+  outside `blockedApps` (`app_blocked`), because an app hosted in another process's frame is not that process.
+- A ref keeps focus that is already inside it and calls `SetFocus` only otherwise, so `keypress` on a window goes to
+  the control that has focus. The outline root ref names the window's own element for `typeText` and `keypress`.
+  Without a ref, focus is never moved: `typeText` and `keypress` go to the focused control of the observed window,
+  with or without an earlier click. `typeText` needs the receiving control to be an edit control, or a `Document`
+  that is focusable, enabled and signals no read-only state (`target_not_editable`); `setText` fallback needs the
+  target itself to be an edit control. Focus that is elsewhere, a `SetFocus` call or read-back that fails, and a
+  target that cannot take focus refuse with `focus_not_acquired`. Nothing is posted by such a refusal, so it is a
+  normal error reply that keeps the helper and releases the lease, even after `SetFocus` moved focus. A transaction
+  keeps the steps delivered before a `focus_not_acquired` or `target_not_editable` refusal and stops there. A ref,
+  the root ref included, also needs its centre point uncovered (`occluded_target`); current focus does not. The
+  helper does not click again after that verification or type into the previously focused field.
 - Every input executable is rebuilt from public request fields. Caller `resolved*` fields are
   discarded, including nested params. Text writes require an explicit string (empty is supported
   only when explicit); invalid button names, mixed/non-string key arrays and nonnumeric scroll
@@ -219,8 +224,8 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   that hint. `act` never restores or foregrounds a window: use explicit `focusWindow`, then a fresh
   observation when needed. Stale identity/geometry or occlusion refusal changes neither input nor
   foreground/minimized state. UIA control focus happens only after full read-only admission;
-  a failed `SetFocus` call or focus read-back terminates without acknowledgement. A successful read showing focus
-  elsewhere, or a failed revalidation after focus, posted no input and is a plain refusal. A successful `SetValue` with different read-back returns
+  a `SetFocus` call, focus read-back or revalidation after focus that fails has posted no input and is a plain
+  refusal. A successful `SetValue` with different read-back returns
   `didnt` and the observed `evidence.value`, including provider normalization or truncation; it is not
   terminal uncertainty. Password targets are identified before writing and never read back: their
   successful writes return `unknown` without value evidence. A failed write/read-back API remains uncertain.
