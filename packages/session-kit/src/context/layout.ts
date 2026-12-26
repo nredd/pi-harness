@@ -7,6 +7,7 @@ import { sanitize } from "../diff/view.ts";
 import { formatTokens, percent } from "../stats/format.ts";
 import { seriesPalette } from "../stats/palette.ts";
 import { CATEGORIES, type ContextReport } from "./report.ts";
+import { MAX_UNEXPLAINED } from "./text.ts";
 
 const LEADING = "  ";
 const GUTTER = "   ";
@@ -31,7 +32,8 @@ function overviewRows(report: ContextReport, limit: number | undefined, compact:
 	const rows: Row[] = [];
 	let small = 0;
 	for (const { category, tokens } of report.rows) {
-		if (limit !== undefined && tokens < limit * 0.005) small += tokens;
+		// The largest one always has its row, also in a nearly empty context.
+		if (rows.length > 0 && limit !== undefined && tokens < limit * 0.005) small += tokens;
 		else rows.push({ ...CATEGORIES[category], tokens });
 	}
 	if (small) rows.push({ label: "Other", letter: "O", tokens: small });
@@ -62,8 +64,8 @@ function heading(report: ContextReport, limit: number | undefined, width: number
 	const detail = report.compaction ? `${compacts} ${formatTokens(report.compaction.tokens)} · ${room}` : room;
 	const capacity = visibleWidth(detail) <= width ? detail : room;
 	header.push(theme?.fg("muted", capacity) ?? capacity);
-	if (Math.abs(report.unexplained) > report.used * 0.1) {
-		const warning = "! Attribution differs by >10%";
+	if (Math.abs(report.unexplained) > report.used * MAX_UNEXPLAINED) {
+		const warning = `! ${percent(Math.abs(report.unexplained), report.used)} isn't explained`;
 		header.push(theme?.fg("warning", warning) ?? warning);
 	}
 	return header;

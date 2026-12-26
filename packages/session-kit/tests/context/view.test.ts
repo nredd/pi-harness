@@ -155,7 +155,10 @@ it("takes the real terminal keys without losing the editor draft or aborting a h
 	await turn;
 	await host.settle();
 	expect(screen()).toContain("still working above the prompt");
-	expect(JSON.stringify(host.harness.sessionManager.getEntries())).not.toMatch(/147k|208k|tool-01|\/context/);
+	// The system prompt names the folder, which can hold any of these words.
+	const entries = host.harness.sessionManager.getEntries();
+	const saved = entries.filter((entry) => entry.type !== "message" || entry.message.role !== "system");
+	expect(JSON.stringify(saved)).not.toMatch(/147k|208k|tool-01|\/context/);
 });
 
 it("leaves Fleet's empty-editor Down key alone only while the report has focus", async () => {

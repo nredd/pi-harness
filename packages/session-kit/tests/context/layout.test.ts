@@ -49,7 +49,7 @@ describe("context layout without color", () => {
 		expect(text).toMatch(/O Other +~1k +0.3%/);
 		expect(text).toMatch(/Not explained +16k +4.4%/);
 		expect(text).toMatch(/Free.*220k +59.9%/);
-		expect(text).toContain("Attribution differs by >10%");
+		expect(text).toContain("! 10.9% isn't explained");
 	});
 
 	it("scales by Pi's trigger, then falls back to the window, without inventing a limit", () => {

@@ -156,19 +156,6 @@ model context:
   stays out of model context. Stderr can also carry Pi diagnostics.
 - RPC mode: an `extension_ui_request` with `method: "notify"`.
 
-## Interactive context view
-
-`/context` opens a live breakdown below the prompt. Its grid ends at the active compaction threshold, not
-necessarily the model's window. The legend shows each category's share of that threshold. Small categories
-roll up into **Other**; **Not explained** keeps the difference between measured usage and attribution separate.
-The title says **estimate** when provider usage is not yet available for this context.
-
-Use the arrows or `j`/`k`, Page Up/Down, and Home/End to scroll. Tab switches between Overview and Sources,
-including tool results and calls, the largest single results, definitions by package, subagent reports and
-re-sent prompt sections. Esc or `q` restores prompt focus without interrupting the agent or changing any draft.
-The view also closes when Pi reloads, quits or changes sessions. If it cannot mount, the plain report opens in
-[the inspector](#inspector). Neither view enters the transcript or reaches the model.
-
 ## Session ergonomics
 
 - `/btw <question>`: runs one tool-free model call (including `pi-virtual` models) against the current session context, reports `router:outcome` and `pi.appendUsage({ kind: "btw", ... })`, and displays the answer in a dismissible TUI overlay ([print and JSON modes](#headless-report-delivery): stderr) without appending anything to the session transcript. Works while streaming and in Plan Mode.
@@ -354,11 +341,21 @@ remains visible outside an assignment, where calls return an error; it is not a 
 
 ## Context window
 
-`/context` shows what fills the context, also while the agent works: a table with the size of each kind of content and
-what is free until the session compacts. `/context --json` gives a script the whole report as one JSON object, with the
-parts of each row and the largest single results. It holds names and sizes only. In the interactive window both open in the
-[inspector](#inspector), elsewhere they take the [headless channels](#headless-report-delivery). They work before the
-first request too.
+`/context` shows what fills the context, below the prompt and also while the agent works. It follows along after each
+reply. The grid ends where the session compacts, not at the model's window, and each circle has the color of its row.
+`Tab` shows what the rows are made of: results and calls by tool, the largest single results, definitions by package,
+subagent reports and prompt sections sent again. Rows under 0.5% are added up as `Other` on the first page.
+
+- Keys: arrows or `j`/`k`, page keys, `Home` and `End` scroll, `Tab` switches the page, `Esc` or `q` closes. The draft in
+  the prompt stays, and the run goes on. The view closes with `/new`, `/reload` and a session switch
+- Under 110 columns the circles stand closer, under 86 the grid gets smaller, under 55 it's one line. It never takes more
+  than half of the window. With `NO_COLOR` letters stand for the rows
+- Without an interactive window the same numbers come as a table, over the [headless channels](#headless-report-delivery).
+  If the view can't open, the table opens in the [inspector](#inspector)
+- `/context --json` gives a script the whole report as one JSON object. It holds names and sizes only
+- Nothing of it enters the session or reaches the model
+
+How the numbers come about:
 
 - The messages are those of the last request, as the last `context_with_system` handler gets them, and the reply to it. Where no request was sent yet (at the start, after a compaction, after `/tree`) they come from the session.
 - The total is what the provider reported. The title says `estimate` where no reply has counted the context as it is: before the first one, after a compaction, after another model was picked, and while a request with something new in it is in flight.

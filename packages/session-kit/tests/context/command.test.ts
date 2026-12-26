@@ -2,6 +2,7 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { toolCall } from "@nredd/pi-test-lib/faux";
 import { createHarness, createTestUiContext, fauxAssistantMessage, type Harness } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ContextReport } from "../../src/context/report.ts";
 import { createSessionKit } from "../../src/index.ts";
@@ -87,7 +88,33 @@ it("prints to stderr in print mode, before any request too", async () => {
 	expect(text).toMatch(/^No reply yet · .* · estimate\n/);
 });
 
-it("opens in the inspector in the interactive window", async () => {
+it("opens the view below the prompt in the real window and follows the replies", async () => {
+	const host = await createInteractiveHarness({
+		columns: 120,
+		rows: 40,
+		extensionFactories: [createSessionKit({ config: configFor("context") })],
+	});
+	onTestFinished(() => host.dispose());
+	const screen = () => host.viewport().join("\n");
+	const used = () => /(\S+) of \S+ tokens \(/.exec(screen())?.[1];
+	host.harness.setResponses([fauxAssistantMessage("One."), fauxAssistantMessage("Two.")]);
+	await host.submit("first");
+	await host.submit("/context");
+	const before = used();
+	expect(before).toBeDefined();
+	expect(screen()).toMatch(/Free +128k/);
+	await host.harness.session.prompt("second ".repeat(4_000));
+	await host.settle();
+	expect(screen()).toContain("Your messages");
+	expect(used()).not.toBe(before);
+	host.input("\x1b");
+	await host.settle();
+	expect(used()).toBeUndefined();
+	const roles = host.harness.session.messages.map(({ role }) => role);
+	expect(roles).toEqual(["system", "user", "assistant", "user", "assistant"]);
+});
+
+it("opens the table in the inspector where the view can't open", async () => {
 	const opened: string[] = [];
 	const harness = await start([
 		(pi) => {
