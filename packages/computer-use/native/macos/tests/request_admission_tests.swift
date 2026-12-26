@@ -14,7 +14,7 @@ let forbiddenInputSink = NativeInputSink(
     wheelEvent: { _, _ in forbidden("wheel event creation") },
     keyEvent: { _, _ in forbidden("key event creation") },
     postToPid: { _, _ in forbidden("pid event delivery") },
-    prepareHID: { _ in forbidden("HID activation") },
+    activate: { _ in forbidden("HID activation") },
     postHID: { _, _ in forbidden("HID event delivery") },
     sleep: { _ in forbidden("input pacing") },
     keyboardInputSource: { forbidden("keyboard layout reads") },

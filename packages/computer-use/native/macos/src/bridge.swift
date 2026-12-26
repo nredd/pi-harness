@@ -1639,6 +1639,38 @@ final class KeyboardPostCounter {
 	}
 }
 
+/// Admission before each pointer event that is not an owed release: the point, and whether it gets the AX hit test.
+typealias PointerAdmission = (CGPoint, Bool) throws -> Void
+
+/// Admits each pointer event of one action and counts those posted, owed releases included, so every failure after
+/// a posted prefix reports it as `evidence.deliveredUnits`, like `KeyboardPostCounter` does for keys.
+final class PointerPostCounter {
+	private(set) var deliveredUnits = 0
+	let admit: PointerAdmission
+
+	init(_ admit: @escaping PointerAdmission) {
+		self.admit = admit
+	}
+
+	func posted() {
+		deliveredUnits += 1
+	}
+
+	/// Runs pointer delivery. The count is read after `body` unwound, so it includes a drag's deferred release.
+	func deliver(_ body: () throws -> Void) throws {
+		do {
+			try body()
+		} catch var failure as BridgeFailure {
+			if deliveredUnits > 0 {
+				var evidence = failure.evidence ?? [:]
+				evidence["deliveredUnits"] = deliveredUnits
+				failure.evidence = evidence
+			}
+			throw failure
+		}
+	}
+}
+
 /// The longest keyboard delivery `desktopInput` allows: its client's own socket timeout is a fixed 30 s.
 let desktopInputKeyboardCeiling: TimeInterval = 30
 
@@ -1652,10 +1684,24 @@ func keyboardDeadline(_ request: [String: Any], now: TimeInterval, ceiling: Time
 	return min(ms / 1000, now + ceiling)
 }
 
+/// The app HID keys are meant for. `requiresFrontmost` is false with `preserveFocus`, where AX key focus alone says
+/// where keys go, so a target's non-activating panel keeps receiving them.
+struct KeyboardTarget: Equatable {
+	let pid: Int32
+	let requiresFrontmost: Bool
+
+	/// Whether a key posted now reaches the target: no focused app reported falls back to the frontmost one.
+	func receivesKeys(frontmostPid: Int32?, focusedPid: Int32?) -> Bool {
+		guard requiresFrontmost else { return (focusedPid ?? frontmostPid) == pid }
+		return targetHoldsFocus(frontmostPid: frontmostPid, focusedPid: focusedPid, targetPid: pid)
+	}
+}
+
 /// Admits each key-down against the deadline and a fresh frontmost and AX key-focus sample. Nothing is cached
 /// between calls: a blocked non-activating app can take key focus without changing the frontmost app. A failed
 /// or timed-out probe refuses with `app_blocked` (a hung blocked panel is a likely cause); only a probe that
-/// reports no focused app at all falls back to the frontmost check.
+/// reports no focused app at all falls back to the frontmost check. A blocked app refuses first (`app_blocked`); with a
+/// `target`, any other app that took its keys refuses with `focus_not_acquired`. Nothing here activates an app.
 final class KeyboardAdmission {
 	private let now: () -> TimeInterval
 	private let deadline: TimeInterval
@@ -1671,7 +1717,7 @@ final class KeyboardAdmission {
 		}
 	}
 
-	func check(frontmostPid: () -> Int32?, focusProbe: () -> KeyFocusProbe, refuse: (Int32) throws -> Void) throws {
+	func check(target: KeyboardTarget? = nil, frontmostPid: () -> Int32?, focusProbe: () -> KeyFocusProbe, refuse: (Int32) throws -> Void) throws {
 		try checkDeadline()
 		if let frontmost = frontmostPid() { try refuse(frontmost) }
 		let (freshFrontmost, probe) = sampleKeyboardTargets(frontmostPid: frontmostPid, focusedPid: focusProbe)
@@ -1681,6 +1727,9 @@ final class KeyboardAdmission {
 		case .failed:
 			throw BridgeFailure(message: "Key focus could not be read, so the key was not sent", code: "app_blocked")
 		case .focused, .noFocus: break
+		}
+		if let target, !target.receivesKeys(frontmostPid: freshFrontmost, focusedPid: probe.pid) {
+			throw BridgeFailure(message: "The target app lost keyboard focus, so the key was not sent", code: "focus_not_acquired")
 		}
 		try checkDeadline()
 	}
@@ -1706,11 +1755,13 @@ struct ActWorld {
 	let sheetCount: (Int32, LookRecord) -> Int?
 	let focusedWindow: (Int32) -> String
 	let activateIfInactive: (Int32) -> Bool?
+	let frontmostPid: () -> Int32?
 	let raiseWindow: (Int32, LookRecord) -> Bool?
 	let animateCursor: (CGPoint, UInt32) -> Void
 	let requireTargetFocus: (Int32) throws -> Void
-	let keyboardAdmission: ([String]?, TimeInterval) -> FocusCheck
-	let refuseBlockedPoints: ([CGPoint], [String]) throws -> Void
+	let keyboardAdmission: ([String]?, KeyboardTarget?, TimeInterval) -> FocusCheck
+	/// The flag asks for the AX hit test on top of the window list, at the endpoint vertices.
+	let refuseBlockedPoints: ([CGPoint], [String], Bool) throws -> Void
 	let beginRootDelta: (Int32) -> ([String: Any]) -> [String: Any]
 	let lockInput: () -> Void
 	let unlockInput: () -> Void
@@ -1718,10 +1769,10 @@ struct ActWorld {
 	let scrollSignature: (AXUIElement) -> String
 	let scrollAction: (AXUIElement, ActScrollRequest) -> [String: Any]
 	let scrollBar: (AXUIElement, ActScrollRequest) -> ScrollBarWrite?
-	let postMouseClick: (CGPoint, Int32, CGMouseButton, Int, String) throws -> Void
-	let postMouseMove: (CGPoint, Int32, String) throws -> Void
-	let postScrollWheel: (CGPoint, Int, Int, Int32, String) throws -> Void
-	let postMouseDrag: ([CGPoint], Int32, String) throws -> Void
+	let postMouseClick: (CGPoint, Int32, CGMouseButton, Int, String, PointerPostCounter) throws -> Void
+	let postMouseMove: (CGPoint, Int32, String, PointerPostCounter) throws -> Void
+	let postScrollWheel: (CGPoint, Int, Int, Int32, String, PointerPostCounter) throws -> Void
+	let postMouseDrag: ([CGPoint], Int32, String, PointerPostCounter) throws -> Void
 	let postKeyPress: ([String], Int32, String, BeforeKeyDown) throws -> Void
 	let postKeyCode: (CGKeyCode, CGEventFlags, Int32, String, BeforeKeyDown) throws -> Void
 	let postUnicodeText: (String, Int32, String, BeforeKeyDown) throws -> Void
@@ -1745,10 +1796,11 @@ struct AXScrollWorld {
 /// Event creation and delivery boundaries; the sequencer still owns ordering and delays.
 struct NativeInputSink {
 	let mouseEvent: (CGEventType, CGPoint, CGMouseButton) -> CGEvent?
-	let wheelEvent: (Int32, Int32) -> CGEvent?
+	var wheelEvent: (Int32, Int32) -> CGEvent?
 	let keyEvent: (CGKeyCode, Bool) -> CGEvent?
 	let postToPid: (CGEvent, Int32) -> Void
-	let prepareHID: (Int32) -> Bool
+	/// The only activation: `act` asks for it before an action's first admission, never between its events.
+	let activate: (Int32) -> Bool?
 	let postHID: (CGEvent, Int32) -> Void
 	let sleep: (useconds_t) -> Void
 	let keyboardInputSource: () -> KeyboardInputSource
@@ -1774,32 +1826,20 @@ struct NativeInputSink {
 		CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
 	}
 
-	/// Activates `pid` when it is not already active; true when it asked for activation.
-	static func activateIfInactive(_ pid: Int32) -> Bool {
-		guard let app = NSRunningApplication(processIdentifier: pid), !app.isActive else { return false }
-		if #available(macOS 14.0, *) {
-			_ = app.activate()
-		} else {
-			_ = app.activate(options: [.activateIgnoringOtherApps])
-		}
-		return true
+	/// Activates `pid` when it is not already active; nil when there is nothing to activate.
+	static func activateIfInactive(_ pid: Int32) -> Bool? {
+		guard let app = NSRunningApplication(processIdentifier: pid), !app.isActive else { return nil }
+		return app.activate()
 	}
 
-	/// The production HID wiring over its three OS effects, injected one by one so tests run the real ordering:
-	/// an activation settles for 20 ms before admission, and the final post adds no wait of its own.
-	static func production(activate: @escaping (Int32) -> Bool, sleep: @escaping (useconds_t) -> Void, post: @escaping (CGEvent) -> Void) -> NativeInputSink {
+	/// The production wiring over its three OS effects, injected one by one so tests run the real ordering.
+	static func production(activate: @escaping (Int32) -> Bool?, sleep: @escaping (useconds_t) -> Void, post: @escaping (CGEvent) -> Void) -> NativeInputSink {
 		NativeInputSink(
 			mouseEvent: createMouseEvent,
 			wheelEvent: createWheelEvent,
 			keyEvent: createKeyEvent,
 			postToPid: { $0.postToPid($1) },
-			prepareHID: { pid in
-				// AppKit mouseDown handlers can ignore pid-targeted CGEvents. Keep the
-				// target frontmost when posting at the HID event tap instead.
-				guard activate(pid) else { return false }
-				sleep(20_000)
-				return true
-			},
+			activate: activate,
 			postHID: { event, _ in post(event) },
 			sleep: sleep,
 			keyboardInputSource: currentKeyboardInputSource,
@@ -3773,10 +3813,8 @@ final class Bridge {
 				self.windowElement(pid: pid, windowId: record.windowId > 0 ? record.windowId : nil, windowRef: record.windowRef).map { self.sheetElements(of: $0).count }
 			},
 			focusedWindow: focusedWindowSummary(pid:),
-			activateIfInactive: { pid in
-				guard let app = NSRunningApplication(processIdentifier: pid), !app.isActive else { return nil }
-				return app.activate()
-			},
+			activateIfInactive: inputSink.activate,
+			frontmostPid: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
 			raiseWindow: { pid, record in
 				guard let window = self.windowElement(pid: pid, windowId: record.windowId > 0 ? record.windowId : nil, windowRef: record.windowRef) else { return nil }
 				_ = AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
@@ -3784,14 +3822,14 @@ final class Bridge {
 				return AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success
 			},
 			animateCursor: { point, windowId in Task { @MainActor in AgentCursor.shared.animate(to: point, above: windowId) } },
-			requireTargetFocus: requireTargetFocus(pid:), keyboardAdmission: keyboardAdmission(blocked:deadline:),
-			refuseBlockedPoints: refuseBlockedPoints(_:blocked:), beginRootDelta: beginActRootDelta(pid:),
+			requireTargetFocus: requireTargetFocus(pid:), keyboardAdmission: keyboardAdmission(blocked:target:deadline:),
+			refuseBlockedPoints: refuseBlockedPoints(_:blocked:axHitTest:), beginRootDelta: beginActRootDelta(pid:),
 			lockInput: physicalInputLock.lock, unlockInput: physicalInputLock.unlock, sleep: { _ = usleep($0) },
 			scrollSignature: scrollPositionSignature,
 			scrollAction: { self.performScrollActionOrAncestor(startingAt: $0, request: $1, world: scroll) },
 			scrollBar: { self.setScrollBarValueOrAncestor(startingAt: $0, request: $1, world: scroll) },
-			postMouseClick: postMouseClick(at:pid:button:clickCount:delivery:), postMouseMove: postMouseMove(to:pid:delivery:),
-			postScrollWheel: postScrollWheel(at:deltaX:deltaY:pid:delivery:), postMouseDrag: postMouseDrag(points:pid:delivery:),
+			postMouseClick: postMouseClick(at:pid:button:clickCount:delivery:pointer:), postMouseMove: postMouseMove(to:pid:delivery:pointer:),
+			postScrollWheel: postScrollWheel(at:deltaX:deltaY:pid:delivery:pointer:), postMouseDrag: postMouseDrag(points:pid:delivery:pointer:),
 			postKeyPress: postKeyPress(keys:pid:delivery:beforeKeyDown:),
 			postKeyCode: { try self.postKeyCode($0, flags: $1, pid: $2, delivery: $3, beforeKeyDown: $4) },
 			postUnicodeText: postUnicodeText(_:pid:delivery:beforeKeyDown:),
@@ -3904,6 +3942,16 @@ final class Bridge {
 			world.animateCursor(point, record.windowId)
 		}
 
+		/// Waits for a requested activation to take the front, without asking again. A target that never does, e.g.
+		/// a non-activating panel, is left to the admission that follows. True when the target took the front.
+		func awaitActivation() -> Bool {
+			world.frontmostPid() == pid || awaitKeyFocus()
+		}
+
+		func awaitKeyFocus() -> Bool {
+			(try? world.requireTargetFocus(pid)) != nil
+		}
+
 		func focusTargetForPhysicalInput() {
 			guard delivery == "hid" else { return }
 			if let activated = world.activateIfInactive(pid) { performed["activated"] = activated }
@@ -3929,15 +3977,36 @@ final class Bridge {
 
 		/// HID events land on whatever is at the point, which can be a blocked app's floating window. Runs after
 		/// focus and preflight, right before posting; pid delivery skips it (the target root is checked in TypeScript).
-		func refuseBlockedBeforePost(_ points: [CGPoint]) throws {
+		func refuseBlockedBeforePost(_ points: [CGPoint], axHitTest: Bool = true) throws {
 			guard actPointerRefusalApplies(delivery: delivery) else { return }
-			try world.refuseBlockedPoints(points, blockedBundleIdList(request))
+			try world.refuseBlockedPoints(points, blockedBundleIdList(request), axHitTest)
 		}
 
-		let keyboard = KeyboardPostCounter(world.keyboardAdmission(delivery == "hid" ? blockedBundleIdList(request) : nil, deadline))
+		// A target that took the front, after activation or at a pointer event, must still have it at the next event.
+		var targetWasFrontmost = false
+		let pointer = PointerPostCounter { point, axHitTest in
+			guard delivery == "hid" else { return }
+			try refuseBlockedBeforePost([point], axHitTest: axHitTest)
+			if world.frontmostPid() == pid {
+				targetWasFrontmost = true
+			} else if targetWasFrontmost {
+				// A blocked app that took the front without covering the point is still `app_blocked`.
+				try world.keyboardAdmission(blockedBundleIdList(request), nil, deadline)()
+				throw BridgeFailure(message: "The target app lost focus, so pointer input stopped", code: "focus_not_acquired")
+			}
+		}
+
+		let preserveFocus = params["preserveFocus"] as? Bool ?? false
+		let keyboardTarget = delivery == "hid" ? KeyboardTarget(pid: pid, requiresFrontmost: !preserveFocus) : nil
+		let keyboard = KeyboardPostCounter(world.keyboardAdmission(delivery == "hid" ? blockedBundleIdList(request) : nil, keyboardTarget, deadline))
 		let admitKeyboard = keyboard.beforeKeyDown
 		func recheckBlockedKeyboard() throws {
 			try admitKeyboard(false)
+		}
+
+		/// The blocked-app and key-focus refusal alone, with nothing about where the target is.
+		func refuseBlockedFocus() throws {
+			try KeyboardPostCounter(world.keyboardAdmission(blockedBundleIdList(request), nil, deadline)).beforeKeyDown(false)
 		}
 
 		/// HID keys reach the focused app: settle focus on the target first, then refuse a blocked focused app.
@@ -3945,7 +4014,25 @@ final class Bridge {
 			guard delivery == "hid" else { return }
 			if !preserveFocus {
 				focusTargetForPhysicalInput()
-				try world.requireTargetFocus(pid)
+				do {
+					try world.requireTargetFocus(pid)
+				} catch {
+					// A blocked app that kept the target from the front is `app_blocked`, not `focus_not_acquired`.
+					try refuseBlockedFocus()
+					throw error
+				}
+			} else {
+				// An earlier step may have set focus without activating the app, e.g. a background AXPress: activate it
+				// once, with no window raise or focus write, never over a blocked app.
+				if world.frontmostPid() != pid {
+					try refuseBlockedFocus()
+					if let activated = world.activateIfInactive(pid) {
+						performed["activated"] = activated
+						world.sleep(20_000)
+					}
+				}
+				// AX key focus can trail the front app: wait for both. A panel that never takes the front is admitted below.
+				_ = awaitKeyFocus()
 			}
 			try recheckBlockedKeyboard()
 		}
@@ -3965,24 +4052,27 @@ final class Bridge {
 			}
 			acquirePhysicalInputIfNeeded()
 			focusTargetForPhysicalInput()
-			if delivery == "hid" { try preflight(point) }
+			if delivery == "hid" {
+				if awaitActivation() { targetWasFrontmost = true }
+				try preflight(point)
+			}
 			switch action {
 			case "press", "click":
 				animateCursor(at: point)
 				try refuseBlockedBeforePost([point])
-				try world.postMouseClick(point, pid, mouseButton(params["button"] as? String ?? "left"), max(1, min(3, (params["clickCount"] as? NSNumber)?.intValue ?? 1)), delivery)
+				try pointer.deliver { try world.postMouseClick(point, pid, mouseButton(params["button"] as? String ?? "left"), max(1, min(3, (params["clickCount"] as? NSNumber)?.intValue ?? 1)), delivery, pointer) }
 			case "moveMouse":
 				animateCursor(at: point)
 				try refuseBlockedBeforePost([point])
-				try world.postMouseMove(point, pid, delivery)
+				try pointer.deliver { try world.postMouseMove(point, pid, delivery, pointer) }
 			case "scroll":
 				animateCursor(at: point)
 				try refuseBlockedBeforePost([point])
-				try world.postScrollWheel(point, wheelDeltaOverride?.x ?? (params["scrollX"] as? NSNumber)?.intValue ?? 0, wheelDeltaOverride?.y ?? (params["scrollY"] as? NSNumber)?.intValue ?? 0, pid, delivery)
+				try pointer.deliver { try world.postScrollWheel(point, wheelDeltaOverride?.x ?? (params["scrollX"] as? NSNumber)?.intValue ?? 0, wheelDeltaOverride?.y ?? (params["scrollY"] as? NSNumber)?.intValue ?? 0, pid, delivery, pointer) }
 			case "drag":
 				animateCursor(at: point)
 				try refuseBlockedBeforePost(dragPoints)
-				try world.postMouseDrag(dragPoints, pid, delivery)
+				try pointer.deliver { try world.postMouseDrag(dragPoints, pid, delivery, pointer) }
 			default:
 				throw BridgeFailure(message: "Action \(action) cannot use coordinate grounding", code: "invalid_args")
 			}
@@ -4095,7 +4185,6 @@ final class Bridge {
 			return finish(["outcome": "didnt", "performed": performed, "error": ["code": "ax_write_failed", "message": "The element refused AXValue (AXError \(status.rawValue))"]])
 		} else if action == "typeText" {
 			try rejectInStrictHeadless("Typing requires synthesized keyboard input, which strict headless mode prohibits")
-			let preserveFocus = params["preserveFocus"] as? Bool ?? false
 			if let element {
 				let focused = world.setAttribute(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
 				if focused == .success { performed["focused"] = true }
@@ -4176,7 +4265,6 @@ final class Bridge {
 			return finish(["outcome": selectionOutcome(requested: (start, length), readBack: readBack), "performed": performed, "evidence": evidence])
 		} else if action == "paste" {
 			try rejectInStrictHeadless("Paste requires synthesized keyboard input, which strict headless mode prohibits")
-			let preserveFocus = params["preserveFocus"] as? Bool ?? false
 			let text = params["text"] as? String ?? ""
 			guard !text.isEmpty else { throw BridgeFailure(message: "paste requires non-empty text", code: "invalid_args") }
 			if let element {
@@ -4214,7 +4302,6 @@ final class Bridge {
 			return finish(["outcome": outcome, "performed": performed, "evidence": evidence])
 		} else if action == "keypress" {
 			try rejectInStrictHeadless("Keypress requires synthesized keyboard input, which strict headless mode prohibits")
-			let preserveFocus = params["preserveFocus"] as? Bool ?? false
 			guard let keys = params["keys"] as? [String], !keys.isEmpty else {
 				throw BridgeFailure(message: "keypress requires keys", code: "invalid_args")
 			}
@@ -4284,7 +4371,15 @@ final class Bridge {
 					performed["grounding"] = "description"
 					performed["delivery"] = "ax"
 					barEvidence["error"] = ["code": failure.code, "message": failure.message]
-					return finish(["outcome": "unknown", "performed": performed, "evidence": barEvidence])
+					var stopped: [String: Any] = ["outcome": "unknown", "performed": performed]
+					// Posted wheel-path events stop the transaction, like any partial pointer delivery.
+					if let delivered = failure.evidence?["deliveredUnits"] {
+						barEvidence["deliveredUnits"] = delivered
+						barEvidence["deliveryUnknown"] = true
+						stopped["error"] = barEvidence["error"]
+					}
+					stopped["evidence"] = barEvidence
+					return finish(stopped)
 				}
 			} else {
 				performed["axScroll"] = result["reason"] ?? "no_scroll_action"
@@ -4399,7 +4494,8 @@ final class Bridge {
 				steps.append(step)
 				if (step["outcome"] as? String) == "didnt" || stepDeliveryUnknown(step) { stoppedAt = index; break }
 			} catch let failure as BridgeFailure {
-				var step: [String: Any] = ["outcome": "didnt", "error": ["code": failure.code, "message": failure.message]]
+				let posted = ["postedUnits", "deliveredUnits"].contains { ((failure.evidence?[$0] as? Int) ?? 0) > 0 }
+				var step: [String: Any] = ["outcome": posted ? "unknown" : "didnt", "error": ["code": failure.code, "message": failure.message]]
 				if let evidence = failure.evidence { step["evidence"] = evidence }
 				steps.append(step)
 				stoppedAt = index
@@ -5021,11 +5117,11 @@ final class Bridge {
 
 	/// Throws `app_blocked` when keyboard input would reach a blocked app: the frontmost one, or the system-wide
 	/// focused one (a non-activating panel can hold key focus), or when the AX focus probe fails or times out.
-	private func keyboardAdmission(blocked: [String]?, deadline: TimeInterval) -> FocusCheck {
+	private func keyboardAdmission(blocked: [String]?, target: KeyboardTarget? = nil, deadline: TimeInterval) -> FocusCheck {
 		let gate = KeyboardAdmission(now: { ProcessInfo.processInfo.systemUptime }, deadline: deadline)
 		return {
 			guard let blocked else { return try gate.checkDeadline() }
-			try gate.check(frontmostPid: { NSWorkspace.shared.frontmostApplication?.processIdentifier }, focusProbe: self.systemKeyFocus) { pid in
+			try gate.check(target: target, frontmostPid: { NSWorkspace.shared.frontmostApplication?.processIdentifier }, focusProbe: self.systemKeyFocus) { pid in
 				let app = NSRunningApplication(processIdentifier: pid)
 				if isBlockedBundleId(app?.bundleIdentifier, blocked: blocked) {
 					throw BridgeFailure(message: appBlockedMessage(app?.localizedName ?? "app", app?.bundleIdentifier), code: "app_blocked")
@@ -5051,11 +5147,11 @@ final class Bridge {
 	}
 
 	/// Refuses every point against one window-list snapshot; the AX hit test runs only at the endpoints.
-	private func refuseBlockedPoints(_ points: [CGPoint], blocked: [String]) throws {
+	private func refuseBlockedPoints(_ points: [CGPoint], blocked: [String], axHitTest: Bool = true) throws {
 		let windows = onScreenWindowList()
 		let hitIndices = hitTestVertexIndices(count: points.count)
 		for (index, point) in points.enumerated() {
-			try refuseBlockedPointer(at: point, blocked: blocked, windows: windows, axHitTest: hitIndices.contains(index))
+			try refuseBlockedPointer(at: point, blocked: blocked, windows: windows, axHitTest: axHitTest && hitIndices.contains(index))
 		}
 	}
 
@@ -5196,16 +5292,18 @@ final class Bridge {
 			break
 		}
 		let button = mouseButton(optionalStringArg(request, "button") ?? "left")
+		// Pointer points were refused above, once for the whole action.
+		let pointer = PointerPostCounter { _, _ in }
 		switch action {
 		case "moveMouse":
-			try postMouseMove(to: try point(), pid: 0)
+			try postMouseMove(to: try point(), pid: 0, pointer: pointer)
 		case "click":
 			let count = max(1, min(3, optionalIntArg(request, "clickCount") ?? 1))
-			try postMouseClick(at: try point(), pid: 0, button: button, clickCount: count)
+			try postMouseClick(at: try point(), pid: 0, button: button, clickCount: count, pointer: pointer)
 		case "scroll":
-			try postScrollWheel(at: try point(), deltaX: optionalIntArg(request, "scrollX") ?? 0, deltaY: optionalIntArg(request, "scrollY") ?? 0, pid: 0)
+			try postScrollWheel(at: try point(), deltaX: optionalIntArg(request, "scrollX") ?? 0, deltaY: optionalIntArg(request, "scrollY") ?? 0, pid: 0, pointer: pointer)
 		case "drag":
-			try postMouseDrag(points: vertices, pid: 0)
+			try postMouseDrag(points: vertices, pid: 0, pointer: pointer)
 		case "type":
 			let text = try stringArg(request, "text")
 			try keyboard.deliver { try postUnicodeText(text, pid: 0, beforeKeyDown: refuseBlockedKeyboard) }
@@ -5811,10 +5909,17 @@ final class Bridge {
 		return (pid, bounds)
 	}
 
+	/// One admitted pointer event: admission, then the post, with no activation. An owed release skips admission and
+	/// goes straight to `stampAndPost`.
+	private func postPointerEvent(_ event: CGEvent, pid: Int32, delivery: String, pointer: PointerPostCounter, axHitTest: Bool = true) throws {
+		try pointer.admit(event.location, axHitTest)
+		stampAndPost(event, pid: pid, delivery: delivery)
+		pointer.posted()
+	}
+
 	/// Stamps at post time from a monotonic clock: a drag's release is allocated before its mouse-down, so its
 	/// creation time would precede the down and the drag steps.
-	private func postPointerEvent(_ event: CGEvent, pid: Int32, delivery: String) {
-		if delivery == "hid" { _ = inputSink.prepareHID(pid) }
+	private func stampAndPost(_ event: CGEvent, pid: Int32, delivery: String) {
 		event.timestamp = inputSink.eventTimestamp()
 		postEvent(event, pid: pid, delivery: delivery)
 	}
@@ -5827,13 +5932,13 @@ final class Bridge {
 		}
 	}
 
-	private func postMouseMove(to point: CGPoint, pid: Int32, delivery: String = "hid") throws {
+	private func postMouseMove(to point: CGPoint, pid: Int32, delivery: String = "hid", pointer: PointerPostCounter) throws {
 		if delivery == "hid" { physicalInputLock.lock() }
 		defer { if delivery == "hid" { physicalInputLock.unlock() } }
 		guard let move = inputSink.mouseEvent(.mouseMoved, point, .left) else {
 			throw BridgeFailure(message: "Failed to create mouse move event", code: "input_failed")
 		}
-		postPointerEvent(move, pid: pid, delivery: delivery)
+		try postPointerEvent(move, pid: pid, delivery: delivery, pointer: pointer)
 	}
 
 	private func mouseButton(_ name: String) -> CGMouseButton {
@@ -5880,10 +5985,10 @@ final class Bridge {
 		}
 	}
 
-	private func postMouseClick(at point: CGPoint, pid: Int32, button: CGMouseButton = .left, clickCount: Int = 1, delivery: String = "hid") throws {
+	private func postMouseClick(at point: CGPoint, pid: Int32, button: CGMouseButton = .left, clickCount: Int = 1, delivery: String = "hid", pointer: PointerPostCounter) throws {
 		if delivery == "hid" { physicalInputLock.lock() }
 		defer { if delivery == "hid" { physicalInputLock.unlock() } }
-		try postMouseMove(to: point, pid: pid, delivery: delivery)
+		try postMouseMove(to: point, pid: pid, delivery: delivery, pointer: pointer)
 		for index in 1...max(1, clickCount) {
 			guard let down = inputSink.mouseEvent(mouseDownType(for: button), point, button),
 				let up = inputSink.mouseEvent(mouseUpType(for: button), point, button)
@@ -5892,16 +5997,17 @@ final class Bridge {
 			}
 			down.setIntegerValueField(.mouseEventClickState, value: Int64(index))
 			up.setIntegerValueField(.mouseEventClickState, value: Int64(index))
-			postPointerEvent(down, pid: pid, delivery: delivery)
+			try postPointerEvent(down, pid: pid, delivery: delivery, pointer: pointer)
 			inputSink.sleep(12_000)
-			postPointerEvent(up, pid: pid, delivery: delivery)
+			stampAndPost(up, pid: pid, delivery: delivery)
+			pointer.posted()
 			if index < clickCount {
 				inputSink.sleep(70_000)
 			}
 		}
 	}
 
-	private func postMouseDrag(points: [CGPoint], pid: Int32, delivery: String = "hid") throws {
+	private func postMouseDrag(points: [CGPoint], pid: Int32, delivery: String = "hid", pointer: PointerPostCounter) throws {
 		let maxStep = try admittedDragStep(points)
 		guard let first = points.first, let last = points.last else {
 			throw BridgeFailure(message: "Drag requires at least two points", code: "invalid_args")
@@ -5913,17 +6019,18 @@ final class Bridge {
 		guard let up = inputSink.mouseEvent(.leftMouseUp, first, .left) else {
 			throw BridgeFailure(message: "Failed to create mouse up event", code: "input_failed")
 		}
-		try postMouseMove(to: first, pid: pid, delivery: delivery)
+		try postMouseMove(to: first, pid: pid, delivery: delivery, pointer: pointer)
 		guard let down = inputSink.mouseEvent(.leftMouseDown, first, .left) else {
 			throw BridgeFailure(message: "Failed to create mouse down event", code: "input_failed")
 		}
 		down.setIntegerValueField(.mouseEventClickState, value: 1)
-		postPointerEvent(down, pid: pid, delivery: delivery)
+		try postPointerEvent(down, pid: pid, delivery: delivery, pointer: pointer)
 		var releasePosition = first
 		defer {
 			up.location = releasePosition
 			up.setIntegerValueField(.mouseEventClickState, value: 1)
-			postPointerEvent(up, pid: pid, delivery: delivery)
+			stampAndPost(up, pid: pid, delivery: delivery)
+			pointer.posted()
 		}
 		inputSink.sleep(30_000)
 
@@ -5935,7 +6042,7 @@ final class Bridge {
 					throw BridgeFailure(message: "Failed to create mouse drag event", code: "input_failed")
 				}
 				drag.setIntegerValueField(.mouseEventClickState, value: 1)
-				postPointerEvent(drag, pid: pid, delivery: delivery)
+				try postPointerEvent(drag, pid: pid, delivery: delivery, pointer: pointer, axHitTest: false)
 				releasePosition = step
 				inputSink.sleep(8_000)
 			}
@@ -5944,16 +6051,16 @@ final class Bridge {
 		releasePosition = last
 	}
 
-	private func postScrollWheel(at point: CGPoint, deltaX: Int, deltaY: Int, pid: Int32, delivery: String = "hid") throws {
+	private func postScrollWheel(at point: CGPoint, deltaX: Int, deltaY: Int, pid: Int32, delivery: String = "hid", pointer: PointerPostCounter) throws {
 		if delivery == "hid" { physicalInputLock.lock() }
 		defer { if delivery == "hid" { physicalInputLock.unlock() } }
-		try postMouseMove(to: point, pid: pid, delivery: delivery)
+		try postMouseMove(to: point, pid: pid, delivery: delivery, pointer: pointer)
 		let counts = scrollWheelCounts(deltaX: deltaX, deltaY: deltaY)
 		guard let event = inputSink.wheelEvent(counts.wheel1, counts.wheel2) else {
 			throw BridgeFailure(message: "Failed to create scroll event", code: "input_failed")
 		}
 		event.location = point
-		postPointerEvent(event, pid: pid, delivery: delivery)
+		try postPointerEvent(event, pid: pid, delivery: delivery, pointer: pointer)
 	}
 
 	private func modifierFlag(_ key: String) -> CGEventFlags? {
@@ -6088,10 +6195,9 @@ final class Bridge {
 	}
 
 	private func postKeyPair(_ down: CGEvent, _ up: CGEvent, pid: Int32, delivery: String, hold: Bool = false, beforeKeyDown: BeforeKeyDown) throws {
-		if delivery == "hid" { _ = inputSink.prepareHID(pid) }
 		try beforeKeyDown(true)
 		postEvent(down, pid: pid, delivery: delivery)
-		// Release directly, without another activation or refusal.
+		// Release directly, with no admission.
 		if hold { inputSink.sleep(8_000) }
 		postEvent(up, pid: pid, delivery: delivery)
 		if !hold { inputSink.sleep(8_000) }

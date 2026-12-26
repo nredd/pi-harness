@@ -207,8 +207,8 @@ function assertLiveActionBindings(swift) {
 	assert.ok(args, "expected the live actionWorld ActWorld initializer");
 	for (const [binding, helper] of [
 		["requireTargetFocus", "requireTargetFocus(pid:)"],
-		["keyboardAdmission", "keyboardAdmission(blocked:deadline:)"],
-		["refuseBlockedPoints", "refuseBlockedPoints(_:blocked:)"],
+		["keyboardAdmission", "keyboardAdmission(blocked:target:deadline:)"],
+		["refuseBlockedPoints", "refuseBlockedPoints(_:blocked:axHitTest:)"],
 		["snapshotClipboard", "snapshotClipboard"],
 		["pasteKeyCode", "{ pasteKeyCode(layoutData: currentKeyboardInputSource().layoutData) }"],
 	]) {
@@ -220,13 +220,13 @@ function assertLiveActionBindings(swift) {
 }
 
 test("Swift live binding check rejects helpers left only in comments", () => {
-	const original = "keyboardAdmission: keyboardAdmission(blocked:deadline:),";
+	const original = "keyboardAdmission: keyboardAdmission(blocked:target:deadline:),";
 	const fixture = [
 		"\tfunc actionWorld() -> ActWorld {",
 		"\t\treturn ActWorld(",
 		"\t\t\trequireTargetFocus: requireTargetFocus(pid:),",
 		`\t\t\t${original}`,
-		"\t\t\trefuseBlockedPoints: refuseBlockedPoints(_:blocked:),",
+		"\t\t\trefuseBlockedPoints: refuseBlockedPoints(_:blocked:axHitTest:),",
 		"\t\t\tsnapshotClipboard: snapshotClipboard,",
 		"\t\t\tpasteKeyCode: { pasteKeyCode(layoutData: currentKeyboardInputSource().layoutData) }",
 		"\t\t)",
@@ -258,7 +258,7 @@ test("Swift system-agent list mirrors the TypeScript list", async () => {
 	);
 	assert.match(
 		swift,
-		/gate\.check\(frontmostPid: \{ NSWorkspace\.shared\.frontmostApplication\?\.processIdentifier \}, focusProbe: self\.systemKeyFocus/,
+		/gate\.check\(target: target, frontmostPid: \{ NSWorkspace\.shared\.frontmostApplication\?\.processIdentifier \}, focusProbe: self\.systemKeyFocus/,
 		"helper must refuse blocked frontmost or focused apps for keys",
 	);
 	assert.match(
@@ -368,7 +368,7 @@ test("Swift system-agent list mirrors the TypeScript list", async () => {
 	);
 	assert.match(
 		swift,
-		/private func refuseBlockedPoints[\s\S]*?let windows = onScreenWindowList\(\)[\s\S]*?for \(index, point\) in points\.enumerated\(\)[\s\S]*?windows: windows, axHitTest: hitIndices\.contains\(index\)/,
+		/private func refuseBlockedPoints[\s\S]*?let windows = onScreenWindowList\(\)[\s\S]*?for \(index, point\) in points\.enumerated\(\)[\s\S]*?windows: windows, axHitTest: axHitTest && hitIndices\.contains\(index\)/,
 		"one window list per action, AX hit test at endpoints only",
 	);
 	assert.match(

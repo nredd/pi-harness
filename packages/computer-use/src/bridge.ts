@@ -3209,13 +3209,21 @@ async function dispatchUiTransaction(
 				steps.push(step);
 				return stoppedTransaction(steps);
 			}
-			// A refusal thrown after an earlier step ran, e.g. sticky `input_unsafe` or a helper shutting down,
-			// keeps that checked prefix and its stop index: the transaction is `unknown`, never a bare error.
-			if (!isStopRefusal(failure)) throw error;
+			// A helper that had already posted part of the action leaves it `unknown`, never `didnt`.
+			const posted = [failure?.evidence?.postedUnits, failure?.evidence?.deliveredUnits].some(
+				(units) => typeof units === "number" && units > 0,
+			);
+			// A refusal thrown after an earlier step ran, e.g. sticky `input_unsafe` or a helper shutting down, or any
+			// coded failure after posted input, keeps that checked prefix and its stop index: never a bare error.
+			if (!isStopRefusal(failure) && !(posted && failure?.code)) throw error;
 			if (!failure.evidence && steps.length === 0) throw error;
 			steps.push(
 				executionTraceFromAct(
-					{ outcome: "didnt", error: { code: failure.code, message: failure.message }, evidence: failure.evidence },
+					{
+						outcome: posted ? "unknown" : "didnt",
+						error: { code: failure.code!, message: failure.message },
+						evidence: failure.evidence,
+					},
 					"foreground",
 				),
 			);
@@ -3232,6 +3240,7 @@ const STOP_REFUSAL_CODES = new Set([
 	"input_unsafe",
 	"cancelled",
 	"root_stale",
+	"focus_not_acquired",
 ]);
 
 function isStopRefusal(error: unknown): error is Error & { code: string; evidence?: Record<string, unknown> } {
@@ -3610,7 +3619,7 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 	const keyboard =
 		code === "app_blocked" ||
 		code === "input_deadline_expired" ||
-		(code !== undefined && (typeof delivered === "number" || uncertain));
+		(code !== undefined && (typeof units === "number" || typeof delivered === "number" || uncertain));
 	if (!keyboard && index === undefined) return undefined;
 	const postedCount = typeof units === "number" ? units : typeof delivered === "number" ? delivered : undefined;
 	// A batch step's code is the helper's own, unvalidated.
