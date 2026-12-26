@@ -1,12 +1,12 @@
 // The live macOS input sink makes its OS effects only through the three it injects into the production wiring, so
-// the headless Swift test of `NativeInputSink.production` (`native/macos/act_tests.swift`) sees every direct wait and
+// the headless Swift test of `NativeInputSink.production` (`native/macos/tests/act_tests.swift`) sees every direct wait and
 // post (nredd/pi-harness#1198). That Swift test is the behavioral check; this source guard only catches a direct OS
 // call added to the sink outside the injected effects. It cannot see a wait hidden behind another function.
 // Source-only, whitespace-insensitive: no Swift runs here.
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 
-const swift = readFileSync(new URL("../native/macos/bridge.swift", import.meta.url), "utf8");
+const swift = readFileSync(new URL("../native/macos/src/bridge.swift", import.meta.url), "utf8");
 /** Direct OS waits and posts: `usleep`, `Thread.sleep` and `CGEvent.post(tap:)`. */
 const OS_EFFECT = /\busleep\s*\(|\bThread\s*\.\s*sleep\b|\.\s*post\s*\(\s*tap\s*:/g;
 

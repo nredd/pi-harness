@@ -310,7 +310,7 @@ export function prepareAction(action: UiAction, state: ActionState, env: ActionE
 /**
  * Whether strict headless mode refuses `action` before delivery. Mirrors the native macOS
  * `rejectInStrictHeadless` rule (`foreground_required`): `typeText`, `paste` and `keypress` always need
- * synthesized keyboard input there. Other platforms don't enforce it. Keep in step with `native/macos/bridge.swift`.
+ * synthesized keyboard input there. Other platforms don't enforce it. Keep in step with `native/macos/src/bridge.swift`.
  *
  * @param action Requested action.
  * @param headless Whether strict headless mode is on.

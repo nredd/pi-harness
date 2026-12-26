@@ -9,7 +9,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { writeMacosBuildStamp } from "../src/platform/macos/helper-build.mjs";
+import { macosHelperSourcePaths, writeMacosBuildStamp } from "../src/platform/macos/helper-build.mjs";
 import { resolveMacosHelperAppPath } from "../src/platform/macos/helper-path.mjs";
 
 const execFile = promisify(execFileCallback);
@@ -458,13 +458,6 @@ function createSetup(argv, deps) {
 		"pi-computer-use",
 		"windows-bridge-target",
 	);
-	const helperSourcePaths = [
-		"activity_glow.swift",
-		"agent_cursor.swift",
-		"agent_cursor_motion.swift",
-		"bridge.swift",
-		"helper_entry.swift",
-	].map((file) => path.join(rootDir, "native", "macos", file));
 	const packageJsonPath = path.join(rootDir, "package.json");
 	const localSigningLockPath = path.join(os.tmpdir(), `pi-computer-use-local-signing-${uid ?? "user"}.lock`);
 
@@ -1050,9 +1043,7 @@ function createSetup(argv, deps) {
 	}
 
 	async function buildHelper(arch, outputPath) {
-		for (const sourcePath of helperSourcePaths) {
-			if (!(await exists(sourcePath))) throw new Error(`Native helper source not found at ${sourcePath}`);
-		}
+		const helperSourcePaths = macosHelperSourcePaths(rootDir).map((file) => path.join(rootDir, file));
 
 		await fs.mkdir(path.dirname(outputPath), { recursive: true });
 		// A private, owned module cache: a fixed name in a shared `os.tmpdir()` (`/tmp` for several

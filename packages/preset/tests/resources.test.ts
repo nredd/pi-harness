@@ -2,9 +2,14 @@
 // declared external dependencies, and the host-import surface of the footer code.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { createCodingTools, createReadOnlyTools, getPackageDir } from "@earendil-works/pi-coding-agent";
+import {
+	createCodingTools,
+	createReadOnlyTools,
+	getPackageDir,
+	parseFrontmatter,
+} from "@earendil-works/pi-coding-agent";
 import Schema from "typebox/schema";
 import { test } from "vitest";
 import { modelLeaks, modelValues, TIER_REF } from "../../test-lib/src/model-guard.ts";
@@ -182,9 +187,7 @@ test("agents carry no model or logical-role references (strict roles are not imp
 /** A shipped skill to plant cases into, so each case is checked against real surrounding text. */
 test("skills and agents name tiers, never models", () => {
 	for (const file of [...walk("agents"), ...walk("skills")]) assert.deepEqual(modelLeaks(readText(file)), [], file);
-	const ship = readText("skills/ship-issue/SKILL.md");
-	assert.deepEqual(modelValues(ship), ["@frontier"]);
-	assert.match(ship, /If either route\s+is quota-parked, wait; do not silently substitute a model or another tier\./);
+	assert.deepEqual(modelValues(readText("skills/code-review/SKILL.md")), ["@frontier"]);
 });
 
 test("agent extension selectors use short names, never the scoped form", () => {
@@ -295,11 +298,11 @@ test("architect and principal-investigator prompts name gh_* reads as tool calls
 test("ported dotfiles shipping and agent policies remain explicit", () => {
 	const pins: Record<string, string[]> = {
 		"skills/code-review/SKILL.md": [
-			"Wait until parallel tool calls and subagents complete",
-			"Always invoke the Spec sub-agent.",
+			"Wait for both reports without polling before you return",
+			"Always run the Spec review.",
 			"Never accept a self-reported review",
-			"uses background calls when the runtime supports them (#1490)",
-			"Use blocking calls when required by the runtime, including Plan mode.",
+			"in the background if their completion wakes you, also in a delegated session",
+			"Otherwise, and in Plan mode, use blocking calls.",
 			"record axis, mode, original base, review base, HEAD, identity and model.",
 			"never abbreviated",
 			"Do not abort or guess on a gap",
@@ -309,7 +312,6 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 		"agents/review-standards.md": ["No praise, no summary, no restating the diff"],
 		"agents/review-spec.md": ["No praise, no summary, no restating the diff"],
 		"skills/shipping-contract/SKILL.md": [
-			"Tools no longer available: monitor_start",
 			"never remove a PR's worktree before the PR is confirmed `MERGED`",
 			"never `--force`",
 		],
@@ -445,6 +447,7 @@ test("the eleven owned skills ship with valid SKILL.md files", () => {
 			"diagnosing-bugs/SKILL.md",
 			"get-it-merged/SKILL.md",
 			"orchestrator/SKILL.md",
+			"orchestrator/agents/openai.yaml",
 			"research/SKILL.md",
 			"ship-issue/SKILL.md",
 			"shipping-contract/SKILL.md",
@@ -479,16 +482,18 @@ test("the shipping contract is discoverable and every caller names it", () => {
 	]) {
 		assert.match(body, new RegExp(`\\*\\*${label}(?::|\\*\\*)`));
 	}
-	assert.ok(body.includes("`Original base` rule in `/skill:code-review` step 1"));
-	assert.ok(body.includes("`/skill:code-review` step 4"));
+	assert.ok(body.includes("`Original base` rule in `code-review` step 1"));
+	assert.ok(body.includes("`code-review` step 4 says who may review"));
+	assert.match(body, /\*\*Capabilities, not names:\*\*[^\n]*In Pi, use the tool that `Pi:` names\./);
+	assert.match(body, /\*\*Capabilities, not names:\*\*[^\n]*take the fallback written with the rule/);
 	assert.ok(body.includes("Implementation workers link their PR and report blockers"));
 	assert.ok(body.includes("required checks that enforce fresh review receipts for every new HEAD"));
-	assert.ok(readText("skills/ship-issue/SKILL.md").includes("`Tracker owner` rule in `/skill:shipping-contract`"));
+	assert.ok(readText("skills/ship-issue/SKILL.md").includes("`Tracker owner` rule in the `shipping-contract` skill"));
 	const mergeSkill = readText("skills/get-it-merged/SKILL.md");
-	assert.ok(mergeSkill.includes("`Parent` rule in `/skill:shipping-contract`"));
+	assert.ok(mergeSkill.includes("`Parent` rule in the `shipping-contract` skill"));
 	assert.match(
 		mergeSkill,
-		/On `MERGED`:[^\n]*`Tracker owner` rule in `\/skill:shipping-contract`[^\n]*return to step 3/,
+		/On `MERGED`:[^\n]*`Tracker owner` rule in the `shipping-contract` skill[^\n]*return to step 3/,
 	);
 	assert.deepEqual(list(frontmatterOf("agents/orchestrator.md").frontmatter.skills), [
 		"orchestrator",
@@ -498,7 +503,7 @@ test("the shipping contract is discoverable and every caller names it", () => {
 		"prompts/orchestrator.md",
 		...["orchestrator", "ship-issue", "get-it-merged", "code-review"].map((s) => `skills/${s}/SKILL.md`),
 	]) {
-		assert.ok(readText(rel).includes("/skill:shipping-contract"), rel);
+		assert.match(readText(rel), /`(?:\/skill:)?shipping-contract`/, rel);
 	}
 });
 
@@ -570,7 +575,7 @@ const missingDriveClauses = (policy: string): string[] => {
 			/A 403, plan-gated error, unknown, or uncertain bypass eligibility is NOT protected/.test(drive),
 		"caller cannot bypass": drive.includes("the merging caller cannot bypass them"),
 		"no --admin": drive.includes("Never use `--admin` or any bypass"),
-		"native monitor": drive.includes("Start `monitor_start` (discover via `search_tools` if deferred)"),
+		"CI wait": drive.includes("Wait for complete exact-HEAD workflow runs under the `Wait owner` rule"),
 		"next PR loop": drive.includes("return to step 3 for the next unblocked PR"),
 		"whole list": drive.includes("every requested PR is merged"),
 		"continue ready lanes": drive.includes(
@@ -1008,11 +1013,7 @@ test("orchestrator is an autonomous fleet driver preloading single-sourced skill
 		assert.ok(!text.includes("~/.pi/agent/"), `${rel}: hardcoded ~/.pi/agent/ path`);
 		assert.ok(!text.includes("~/.agents/"), `${rel}: hardcoded ~/.agents/ path`);
 	}
-	const reviewSkill = readText("skills/code-review/SKILL.md");
-	for (const tool of ["git_diff", "git_show", "git_log", "git_status"]) {
-		assert.ok(reviewSkill.includes(tool), `code-review skill missing ${tool}`);
-	}
-	assert.ok(!reviewSkill.includes("evidence.mjs"), "code-review skill still references evidence.mjs");
+	assert.ok(!skillBody.includes("orchestrator_checkpoint"), "the watchdog is Pi's own");
 });
 
 test("the original-base rule is pinned across code-review, get-it-merged and ship-issue", () => {
@@ -1029,78 +1030,181 @@ test("the original-base rule is pinned across code-review, get-it-merged and shi
 	}
 	assert.ok(!review.includes("run `git merge-base <pr-base> HEAD` once"), "pre-#230 base rule is back");
 	for (const rel of ["skills/get-it-merged/SKILL.md", "skills/ship-issue/SKILL.md"]) {
-		assert.match(
-			readText(rel),
-			/`Original base` rule in `(?:\/skill:)?code-review` step 1/,
-			`${rel}: original-base rule`,
+		assert.match(readText(rel), /`Original base` rule in `code-review` step 1/, `${rel}: original-base rule`);
+	}
+});
+
+/** The `Wait owner` rule of the shipping contract, the only home of the CI wait. */
+const waitRule = (contract: string): string => {
+	const start = contract.indexOf("- **Wait owner**");
+	return start < 0 ? "" : contract.slice(start, contract.indexOf("\n- **", start + 3));
+};
+
+/** Names of the CI-wait protections a contract text no longer carries. */
+const missingWaitClauses = (contract: string): string[] => {
+	const rule = waitRule(contract);
+	const never = rule.split("\n").find((line) => line.trimStart().startsWith("Every option: never")) ?? "";
+	const order = ["1. A background command that wakes you", "2. No wake:", "3. Neither:"].map((s) => rule.indexOf(s));
+	return missing({
+		"parent waits": rule.startsWith("- **Wait owner** is the parent"),
+		"child hands back": rule.includes("A child hands back the run IDs and the command instead of waiting"),
+		"bounded slow command": rule.includes(
+			"`timeout 1500 gh run watch <run-id> --interval 60 --exit-status`, one per run",
+		),
+		"wake, then blocking, then pending": order.every((at, i) => at >= 0 && at > (order[i - 1] ?? -1)),
+		"Pi monitor":
+			/1\. [^\n]*Pi: `monitor_start`, discovered with `search_tools` if deferred; if unavailable, use option 3, never option 2\./.test(
+				rule,
+			),
+		"blocking only when no lane is ready": /2\. No wake: once no other lane is ready/.test(rule),
+		"pending names owner, runs and resume":
+			/3\. Neither: leave CI pending with a named owner, the exact-HEAD run IDs and the command to resume/.test(rule),
+		"no invented continuation": rule.includes("never claim that a continuation is armed"),
+		"no watcher agent": never.includes("a watcher agent"),
+		"one watcher per run":
+			never.includes("a second watcher on the same run") && rule.split("second watcher").length === 2,
+		"no gh pr checks --watch": never.includes("`gh pr checks --watch`"),
+		"interval floor": never.includes("an interval under 60 s (120 s for PR state)"),
+		"no exceptions": !/\b(?:except|exceptions?|unless)\b/i.test(rule),
+		"what to do when the command ends": rule.includes(
+			"start it again if the run is still going, watch its replacement if it was superseded, and go back to admission if `HEAD` moved",
+		),
+		"rate limit waits for the reset": rule.includes("On HTTP 403/429 wait until the recorded reset"),
+		"timeout is no result": /A timeout, an early check rollup or arming auto-merge is not a terminal result/.test(rule),
+	});
+};
+
+/** `gh` waits that are unbounded, faster than 60 s, or `gh pr checks --watch` outside a "never" sentence. */
+const unsafeWaits = (text: string): string[] =>
+	sentences(text).filter((sentence) => {
+		if (/gh pr checks[^`\n]*--watch/i.test(sentence))
+			return !/\bnever\b(?:(?!\buse\b)[^;])*gh pr checks/i.test(sentence);
+		return [...sentence.matchAll(/(timeout\s+\d+\s+)?gh run watch([^`\n]*)/gi)].some(
+			([, timeout, flags = ""]) => !timeout || Number(/--interval[ =](\d+)/.exec(flags)?.[1] ?? 0) < 60,
+		);
+	});
+
+test("the shipping contract holds the CI wait once, with every protection; negative controls", () => {
+	const contract = readText("skills/shipping-contract/SKILL.md");
+	assert.deepEqual(missingWaitClauses(contract), []);
+	const cases: [string, string, string[]][] = [
+		["--interval 60", "--interval 5", ["bounded slow command"]],
+		["`, one per run", "`", ["bounded slow command"]],
+		[
+			"Pi: `monitor_start`, discovered with `search_tools` if deferred; if unavailable, use option 3, never option 2.",
+			"",
+			["Pi monitor"],
+		],
+		["2. No wake: once no other lane is ready, run", "2. No wake: run", ["blocking only when no lane is ready"]],
+		["3. Neither: leave CI pending", "3. Neither: start a poller", ["pending names owner, runs and resume"]],
+		["never a watcher agent, a second", "never a second", ["no watcher agent"]],
+		["a second watcher on the same run, ", "", ["one watcher per run"]],
+		["`gh pr checks --watch`, ", "", ["no gh pr checks --watch"]],
+		[" (120 s for PR state)", "", ["interval floor"]],
+		["On HTTP 403/429 wait until the recorded reset.", "On HTTP 403/429 retry.", ["rate limit waits for the reset"]],
+		["(120 s for PR state).", "(120 s for PR state), unless CI is queued.", ["no exceptions"]],
+		[
+			"is not a terminal result.",
+			"is not a terminal result. If CI is queued, a second watcher may start.",
+			["one watcher per run"],
+		],
+		["start it again if the run is still going, ", "", ["what to do when the command ends"]],
+		["A child hands back the run IDs", "A child watches the run IDs", ["child hands back"]],
+	];
+	for (const [from, to, expected] of cases) {
+		assert.deepEqual(missingWaitClauses(mutate(contract, from, to)), expected, to);
+	}
+	for (const rel of [...walk("skills"), ...walk("agents"), ...walk("prompts")].filter((r) => r.endsWith(".md"))) {
+		const text = readText(rel);
+		assert.deepEqual(unsafeWaits(text), [], rel);
+		if (rel !== "skills/shipping-contract/SKILL.md")
+			assert.ok(!text.includes("gh run watch"), `${rel}: second CI rule`);
+	}
+	for (const bad of [
+		"Run `gh run watch <id> --interval 60`.",
+		"Run `timeout 1500 gh run watch <id> --exit-status`.",
+		"Run `timeout 1500 gh run watch <id> --interval 30`.",
+		"No watcher agent; use `gh pr checks --watch`.",
+		"If you never get a wake, use `gh pr checks --watch`.",
+	]) {
+		assert.notDeepEqual(unsafeWaits(bad), [], bad);
+	}
+	for (const skill of ["get-it-merged", "ship-issue", "orchestrator"]) {
+		assert.ok(
+			readText(`skills/${skill}/SKILL.md`).includes("`Wait owner` rule in the `shipping-contract` skill"),
+			skill,
 		);
 	}
 });
 
-function monitorWaitViolations(text: string): string[] {
-	const violations: string[] = [];
-	for (const line of text.split("\n")) {
-		const patterns = [
-			/gh pr checks[^`\n]*--watch/gi,
-			/gh run watch[^`\n]*/gi,
-			/foreground\s+(?:wait|poll)\w*|(?:wait|poll)\w*(?:\s+\w+){0,5}\s+in the foreground/gi,
-		];
-		for (const pattern of patterns) {
-			for (const match of line.matchAll(pattern)) {
-				const prefix = line.slice(0, match.index);
-				const negation = /^gh /i.test(match[0])
-					? /\b(?:never|do not|don't|must not)(?:\s+use)?\s*`?$/i
-					: /\b(?:never|do not|don't|must not)\s+$/i;
-				if (negation.test(prefix)) continue;
-				if (/^gh run watch/i.test(match[0])) {
-					const interval = /--interval[ =](\d+)/.exec(match[0]);
-					const monitorArgument = /\bmonitor(?:_start)?`?\s+(?:for|around|running)\s+`?(?:timeout\s+\d+\s+)?$/i.test(
-						prefix,
-					);
-					if (monitorArgument && interval && Number(interval[1]) >= 60) continue;
-				}
-				violations.push(line);
-			}
-		}
-	}
-	return violations;
-}
+/** Names of the reviewer protections `code-review` step 4 no longer carries. */
+const missingReviewerClauses = (review: string): string[] => {
+	const step4 = subsection(review, REVIEW_STEP);
+	const pi = step4.split("\n").filter((line) => line.startsWith("Pi: "));
+	const order = [
+		"1. A named review agent",
+		"2. A sub-agent that can't write",
+		"3. A separate headless session",
+		"4. A general sub-agent told not to edit",
+		"None of them: the slot stays `PENDING`",
+	].map((s) => step4.indexOf(s));
+	return missing({
+		"fresh context, never the author's": step4.includes(
+			"a fresh context that didn't write the change and must not edit it, never the author's own",
+		),
+		"named, general, headless, pending": order.every((at, i) => at >= 0 && at > (order[i - 1] ?? -1)),
+		"a parked or failed reviewer is not replaced": step4.includes(
+			"A quota-parked or failed reviewer keeps it `PENDING` too: wait or retry, never move down the list, silently substitute a model or tier, or invent a receipt.",
+		),
+		"a forbidden agent goes to the parent": step4.includes(
+			"An agent that your allowed-subagent list leaves out is the parent's to dispatch",
+		),
+		"model recorded": step4.includes("Record the model your harness reports, else `not reported`"),
+		"Pi keeps its named agents and routes": pi.some(
+			(line) =>
+				line.includes(
+					"with that name as `subagent_type`, `run_in_background: true` (blocking calls in Plan mode) and no `model` override",
+				) &&
+				line.includes("`agentModels` picks the reviewer") &&
+				line.includes('Only the `Parent design critic` slot passes `model: "@frontier"`'),
+		),
+		"role texts are found through a link":
+			step4.includes("`cd -P <this skill's folder>/../../agents`") &&
+			step4.includes("If the role text is not there, the slot stays `PENDING`") &&
+			step4.includes("this replaces its ban on a shell: use your own read tools, and a shell only to read"),
+		"read-only is enforced, not claimed": step4.includes(
+			"Options 1 to 3 count only if the harness itself blocks writes, also through a shell (running the repo's tests is fine). A name or a brief alone makes it option 4.",
+		),
+		"an option that can't start is skipped": step4.includes("An option your harness can't start at all"),
+		"general agent checked": step4.includes(
+			"Check afterwards that `HEAD` and the worktree are unchanged; otherwise its report does not count",
+		),
+	});
+};
 
-test("shipped skills and agents never instruct a foreground CI wait (monitor-only)", () => {
-	const files = [...walk("skills"), ...walk("agents"), ...walk("prompts")].filter((rel) => rel.endsWith(".md"));
-	assert.ok(files.includes("skills/get-it-merged/SKILL.md"));
-	for (const rel of files) {
-		assert.deepEqual(monitorWaitViolations(readText(rel)), [], rel);
+test("code-review says once who may review, with every protection; negative controls", () => {
+	const review = readText("skills/code-review/SKILL.md");
+	assert.deepEqual(missingReviewerClauses(review), []);
+	const cases: [string, string, string[]][] = [
+		[", never the author's own.", ".", ["fresh context, never the author's"]],
+		["A sub-agent that can't write", "A general sub-agent", ["named, general, headless, pending"]],
+		["None of them: the slot stays `PENDING`.", "", ["named, general, headless, pending"]],
+		["never move down the list, ", "", ["a parked or failed reviewer is not replaced"]],
+		["is the parent's to dispatch", "needs a substitute", ["a forbidden agent goes to the parent"]],
+		[", else `not reported`", "", ["model recorded"]],
+		["and no `model` override", "", ["Pi keeps its named agents and routes"]],
+		["cd -P ", "cd ", ["role texts are found through a link"]],
+		["A name or a brief alone makes it option 4.", "", ["read-only is enforced, not claimed"]],
+	];
+	for (const [from, to, expected] of cases) {
+		assert.deepEqual(missingReviewerClauses(mutate(review, from, to)), expected, to);
 	}
-	const merge = readText("skills/get-it-merged/SKILL.md");
-	const contract = readText("skills/shipping-contract/SKILL.md");
-	assert.ok(contract.includes("CI waits are MONITOR-ONLY"));
-	assert.ok(contract.includes("timeout 1500 gh run watch <run-id> --interval 60 --exit-status"));
-	assert.ok(merge.includes("`Wait owner` rule in `/skill:shipping-contract`"));
-	assert.ok(!merge.includes("bounded foreground waits"));
-	for (const bad of [
-		"If monitor_start is unavailable, run `timeout 1500 gh run watch <id> --interval 60 --exit-status` until it finishes; no watcher agent",
-		"wait in the foreground",
-		"poll CI in the foreground",
-		"no watcher agent; use `gh pr checks --watch`",
-		"Use `monitor_start` if available, otherwise run `gh run watch <id> --interval 60 --exit-status`",
-		"If you cannot use monitor_start, run `gh run watch <id> --interval 60`",
-		"do not stop polling in the foreground",
-	]) {
-		assert.notDeepEqual(monitorWaitViolations(`${merge}\n${bad}`), [], bad);
+	for (const role of ["review-standards", "review-spec", "critic", "review-coherence"]) {
+		assert.ok(review.includes(`\`${role}\``), role);
+		assert.ok(realpathSync(join(pkgRoot, "skills/code-review", "../../agents", `${role}.md`)), role);
 	}
-	for (const rel of ["skills/get-it-merged/SKILL.md", "skills/ship-issue/SKILL.md"]) {
-		const text = readText(rel);
-		for (const phrase of [
-			"no monitor is available",
-			"nothing else is ready",
-			"YIELD",
-			"owner, exact-HEAD run IDs",
-			"continuation: none armed",
-			"exact resume action to arm a monitor",
-		]) {
-			assert.ok(text.includes(phrase), `${rel}: missing ${phrase}`);
-		}
+	for (const skill of ["ship-issue", "get-it-merged", "orchestrator"]) {
+		assert.ok(!readText(`skills/${skill}/SKILL.md`).includes("headless"), `${skill}: second reviewer rule`);
 	}
 });
 
@@ -1112,7 +1216,7 @@ const subsection = (text: string, heading: string): string => {
 	return text.slice(start, next < 0 ? undefined : start + 4 + next);
 };
 
-const REVIEW_STEP = "4. Spawn both sub-agents in parallel";
+const REVIEW_STEP = "4. Dispatch the reviewers";
 /** The review slots and when each is required (#1560). */
 const REVIEW_SLOTS = [
 	["Standards", "axis", "always", "always"],
@@ -1166,18 +1270,13 @@ test("code-review step 4 holds the slot table, independent per-slot retry, and s
 		step4.includes("retry **only that slot** on the pinned round; do not discard or invalidate another healthy slot."),
 	);
 	assert.ok(step4.includes("A worker critic never fills a parent admission slot."));
-	assert.ok(step4.includes('subagent_type: "review-standards"') && step4.includes('subagent_type: "review-spec"'));
-	assert.ok(step4.includes("dispatches `review-coherence` via `@frontier` in `Parent design critic`"));
-	assert.ok(
-		step4.includes(
-			'Workers with `review-coherence` in `allowed_subagents` can also run `Agent(subagent_type: "review-coherence")`',
-		),
-	);
+	assert.ok(step4.includes("dispatches `review-coherence` in `Parent design critic`"));
+	assert.ok(step4.includes("A worker allowed to dispatch `review-coherence` can also run it in `WORKER-CORRECTION`"));
 	assert.ok(!review.includes("evidence.mjs"));
 	const ship = readText("skills/ship-issue/SKILL.md");
-	assert.ok(ship.includes('Agent(subagent_type: "review-coherence", model: "@frontier")'));
-	assert.ok(ship.includes('Agent(subagent_type: "review-coherence")'));
-	assert.ok(!ship.includes('Agent(subagent_type: "critic", model: "@frontier")'));
+	assert.ok(
+		ship.includes("Follow `code-review` step 4 for who may review, the design triggers that add `review-coherence`"),
+	);
 	assert.ok(!ship.includes("code-reviewer"));
 });
 
@@ -1436,8 +1535,7 @@ test("get-it-merged parent drives the whole list; negative controls", () => {
 		],
 		["the merging caller cannot bypass them", "the merging caller can bypass them", ["caller cannot bypass"]],
 		["Never use `--admin` or any bypass", "", ["no --admin"]],
-		["monitor_start", "poll", ["native monitor"]],
-		["Start `monitor_start` (discover via `search_tools` if deferred)", "Start `monitor_start`", ["native monitor"]],
+		["Wait for complete exact-HEAD workflow runs under the `Wait owner` rule", "Poll the runs", ["CI wait"]],
 		["return to step 3 for the next unblocked PR", "stop", ["next PR loop"]],
 		["every requested PR is merged", "one PR is merged", ["whole list"]],
 		[
@@ -1708,7 +1806,7 @@ test("shipping policy pins role ownership, no-wake waits and artifact hygiene", 
 	for (const policy of [ship, merge]) {
 		assert.ok(policy.includes("no-wake lanes from heartbeat polling"));
 		assert.ok(policy.includes("continuation: none armed"));
-		assert.ok(policy.includes("`Workspace hygiene` in `/skill:shipping-contract`"));
+		assert.ok(policy.includes("`Workspace hygiene` in the `shipping-contract` skill"));
 		assert.ok(policy.includes("fresh review receipts for every new HEAD"));
 	}
 	assert.ok(readme.includes("verified disposable artifacts by exact path"));
@@ -1763,7 +1861,7 @@ const MODEL_CARVE_OUT =
 /** Names of the #269 review, train and release clauses the shipping skills no longer carry. */
 const missingReviewPolicy = ({ review, ship, merge, contract }: ShippingSkills): string[] =>
 	missing({
-		"reviewers spawn without a model override": review.includes("and no `model` override."),
+		"reviewers spawn without a model override": review.includes("and no `model` override,"),
 		"no user-named model carve-out": ![review, ship, merge].some((text) => MODEL_CARVE_OUT.test(text)),
 		"non-PR fixed point is the base": review.includes(
 			"For a non-PR review, use the resolved fixed point as `<reviewed-base>`",
@@ -1792,20 +1890,20 @@ const missingReviewPolicy = ({ review, ship, merge, contract }: ShippingSkills):
 		"delegated worker keeps auto-merge off": ship.includes(
 			"Delegated worker: keep auto-merge off, do not merge or arm it",
 		),
-		"ship-issue merges as a one-PR train": ship.includes("follow `/skill:get-it-merged` steps 3-4 as a one-PR train"),
+		"ship-issue merges as a one-PR train": ship.includes("follow `get-it-merged` steps 3-4 as a one-PR train"),
 		"ship-issue needs no base-advance rebase": ship.includes(
 			"Do not require a rebase merely because the base advanced",
 		),
 		"get-it-merged needs no latest-main rebase": merge.includes(
 			"Do not require a latest-main rebase solely because the base advanced",
 		),
-		"parent-only native monitors": merge.includes(
-			"Parent only: passive waiting and every CI wait follow the `Wait owner` rule in `/skill:shipping-contract` (native `monitor_start`, discover via `search_tools` if deferred;",
+		"parent-only CI waits": merge.includes(
+			"Parent only: passive waiting and every CI wait follow the `Wait owner` rule in the `shipping-contract` skill",
 		),
 		"no EnterWorktree tool": !ship.includes("EnterWorktree"),
-		"no ambiguous /code-review command":
-			ship.includes("use `/skill:code-review` for the separate Standards") &&
-			ship.includes("do not use the ambiguous `/code-review` workflow command"),
+		"both axes go through code-review": ship.includes(
+			"use the `code-review` skill for the separate Standards and Spec axes",
+		),
 		"whole-job reruns only": merge.includes(
 			"rerun the whole permitted job, never a selected failed-test subset or an until-green loop",
 		),
@@ -1821,8 +1919,8 @@ test("shipping skills keep the #269 review, train and release clauses; negative 
 	const cases: [keyof ShippingSkills, string, string, string[]][] = [
 		[
 			"review",
-			"and no `model` override.",
-			"and no `model` unless the user named one.",
+			"and no `model` override,",
+			"and no `model` unless the user named one,",
 			["reviewers spawn without a model override", "no user-named model carve-out"],
 		],
 		[
@@ -1887,20 +1985,19 @@ test("shipping skills keep the #269 review, train and release clauses; negative 
 			"Require a latest-main rebase",
 			["get-it-merged needs no latest-main rebase"],
 		],
-		["merge", "Parent only: passive waiting", "Use shell sleep loops", ["parent-only native monitors"]],
-		["merge", ", discover via `search_tools` if deferred;", ";", ["parent-only native monitors"]],
+		["merge", "Parent only: passive waiting", "Use shell sleep loops", ["parent-only CI waits"]],
 		[
 			"review",
-			"and no `model` override.",
-			"and no `model` override. Except when the user picks one, pass that model.",
+			"Only the `Parent design critic` slot",
+			"Except when the user picks one, pass that model. Only the `Parent design critic` slot",
 			["no user-named model carve-out"],
 		],
 		["ship", "Never work in the user's checkout.", "Use the `EnterWorktree` tool.", ["no EnterWorktree tool"]],
 		[
 			"ship",
-			"do not use the ambiguous `/code-review` workflow command",
-			"run the `/code-review` workflow command",
-			["no ambiguous /code-review command"],
+			"use the `code-review` skill for the separate Standards",
+			"review the separate Standards",
+			["both axes go through code-review"],
 		],
 		["merge", "rerun the whole permitted job, never", "rerun only the failed tests, never", ["whole-job reruns only"]],
 		[
@@ -1931,15 +2028,14 @@ test("shipping skills keep the #269 review, train and release clauses; negative 
 /** Names of the caller clauses that keep restricted workers and verified no-spec reviews on both axes. */
 const missingCallerClauses = (ship: string, review: string): string[] =>
 	missing({
-		"critic gated on allowed subagents": ship.includes("only when your actual allowed-subagent list permits it"),
+		"critic gated on allowed subagents": ship.includes("`critic` unless your allowed-subagent list leaves it out"),
 		"restricted worker uses table status":
 			ship.includes("parent critic slots stay marked not required") &&
 			ship.includes("hand back the step 8 review-status lines"),
 		"parent critic before merge": /The parent must run its independent\s+final-HEAD critic BEFORE merge admission/.test(
 			ship,
 		),
-		"spec axis always invoked":
-			review.includes("Always invoke the Spec sub-agent.") && !/skip the Spec sub-agent/.test(review),
+		"spec axis always invoked": review.includes("Always run the Spec review.") && !/skip the Spec review/.test(review),
 		"verified absence supplied": review.includes('explicitly supply "No spec available."'),
 	});
 
@@ -1985,16 +2081,15 @@ test("composed callers preserve restricted workers and verified no-spec dual axe
 	const review = readText("skills/code-review/SKILL.md");
 	assert.deepEqual(missingCallerClauses(ship, review), []);
 	assert.deepEqual(
-		missingCallerClauses(mutate(ship, "only when your actual allowed-subagent list permits it", "always"), review),
+		missingCallerClauses(mutate(ship, "unless your allowed-subagent list leaves it out", "always"), review),
 		["critic gated on allowed subagents"],
 	);
 	assert.deepEqual(missingCallerClauses(mutate(ship, "stay marked not required", "are done"), review), [
 		"restricted worker uses table status",
 	]);
-	assert.deepEqual(
-		missingCallerClauses(ship, mutate(review, "Always invoke the Spec sub-agent.", "skip the Spec sub-agent")),
-		["spec axis always invoked"],
-	);
+	assert.deepEqual(missingCallerClauses(ship, mutate(review, "Always run the Spec review.", "skip the Spec review")), [
+		"spec axis always invoked",
+	]);
 });
 
 const GH_TOOLS = [...DEV_TOOLS].filter((tool) => tool.startsWith("gh_"));
@@ -2077,9 +2172,66 @@ test("no other agent is pinned to gh tools, and only read gh names are ever gran
 	}
 });
 
+/** Pi tool names from the preset's own loadout. Ordinary words such as `bash` and `schedule` have no underscore. */
+const PI_TOOLS = [
+	...new Set([
+		...DEV_TOOLS,
+		"search_tools",
+		"git_worktree_add",
+		...readJson<{ deferredTools: { alwaysActive: string[] } }>("settings/defaults.json").deferredTools.alwaysActive,
+	]),
+].filter((name) => name.includes("_"));
+const PI_TIERS = [
+	...new Set([
+		"@frontier",
+		...Object.values(
+			readJson<{ personal: { agentModels: Record<string, string> } }>("settings/defaults.json").personal.agentModels,
+		),
+	]),
+];
+const PI_ONLY = new RegExp(
+	[
+		String.raw`\/skill:`,
+		String.raw`\b(?:subagent_type|run_in_background|agentModels|${PI_TOOLS.join("|")})\b`,
+		String.raw`\bAgent(?:\(|\x60)`,
+		String.raw`(?:${PI_TIERS.join("|")})(?![\w-])`,
+	].join("|"),
+);
+/** Lines that name something only Pi has without saying so. */
+const unmarkedPiLines = (text: string): string[] =>
+	text.split("\n").filter((line) => PI_ONLY.test(line.split(/\bPi:/)[0] ?? ""));
+
+test("shared skills mark everything only Pi has with `Pi:` (#2038)", () => {
+	const files = walk("skills").filter((rel) => rel.endsWith(".md"));
+	assert.deepEqual(
+		files.flatMap((rel) => unmarkedPiLines(readText(rel)).map((line) => `${rel}: ${line.slice(0, 120)}`)),
+		[],
+	);
+	for (const bad of [
+		"Use `/skill:tdd`.",
+		"Track it in `update_steps`.",
+		"Wait with `monitor_start`.",
+		"Wait with `monitor_start`. Pi: x",
+		"Use `git_worktree_add`.",
+		"Use `search_tools`.",
+		"Commit with `git_commit`.",
+		'Spawn `Agent(subagent_type: "critic")`.',
+		"Dispatch `Agent` calls.",
+		"Set `run_in_background: true`.",
+		"`agentModels` picks the model.",
+		"Pass `@frontier`.",
+		"Routes through `@review-spec`.",
+	]) {
+		assert.deepEqual(unmarkedPiLines(bad), [bad]);
+		assert.deepEqual(unmarkedPiLines(`Pi: ${bad}`), []);
+	}
+	for (const fine of ["Run it in `bash`.", "Schedule a retry.", "Ask `@orchestrator`.", "The `critic` agent."])
+		assert.deepEqual(unmarkedPiLines(fine), [], fine);
+});
+
 const VENDORED = ["codebase-design", "diagnosing-bugs", "research", "tdd", "writing-for-agents"];
 
-test("vendored mattpocock skills carry notices, no Codex metadata and no Skill-tool phrasing", () => {
+test("vendored mattpocock skills carry notices and no Skill-tool phrasing, and only orchestrator has Codex metadata", () => {
 	const notice = readText("NOTICE.md");
 	for (const name of [...VENDORED, "code-review"]) assert.ok(notice.includes(`skills/${name}/`), `NOTICE: ${name}`);
 	assert.equal(readText("licenses/MIT-mattpocock-skills.txt").includes("Copyright (c) 2026 Matt Pocock"), true);
@@ -2087,8 +2239,12 @@ test("vendored mattpocock skills carry notices, no Codex metadata and no Skill-t
 	const files = walk("skills");
 	assert.deepEqual(
 		files.filter((p) => p.endsWith("openai.yaml")),
-		[],
+		["skills/orchestrator/agents/openai.yaml"],
 	);
+	// Codex ignores `disable-model-invocation`, and reads this file instead.
+	assert.deepEqual(parseFrontmatter(`---\n${readText("skills/orchestrator/agents/openai.yaml")}---\n`).frontmatter, {
+		policy: { allow_implicit_invocation: false },
+	});
 	for (const rel of files.filter((p) => /\.(?:md|sh)$/.test(p))) {
 		const text = readText(rel);
 		assert.ok(!text.includes("Skill tool"), `${rel}: Skill tool phrasing`);
@@ -2119,6 +2275,10 @@ test("shipping family keeps one home per rule and no private source details", ()
 		const text = readText(rel);
 		assert.ok(!text.includes("Prune only eligible"), `${rel}: prune contradiction`);
 	}
+	assert.ok(contract.includes("tool-routing metadata where the harness reports it"));
+	for (const skill of ["code-review", "get-it-merged", "orchestrator", "ship-issue"]) {
+		assert.ok(!readText(`skills/${skill}/SKILL.md`).includes("routing metadata"), `${skill}: second receipt rule`);
+	}
 	const orchSkill = readText("skills/orchestrator/SKILL.md");
 	assert.ok(orchSkill.includes("**Start slow:**") && orchSkill.includes("**Briefs:**"));
 	const ship = readText("skills/ship-issue/SKILL.md");
@@ -2126,12 +2286,13 @@ test("shipping family keeps one home per rule and no private source details", ()
 	assert.ok(ship.includes("under `$TMPDIR`"));
 	assert.ok(ship.includes("## Resolving conflicts"));
 	assert.ok(ship.includes("never abort"));
-	assert.ok(
-		ship.includes(
-			"`git_commit` and named paths, naming EVERY path `git diff --cached --no-renames --no-relative --name-only HEAD` lists",
-		),
-	);
-	assert.ok(ship.includes("run `git rebase --continue` (`git_commit` cannot finish a rebase)"));
+	assert.match(ship, /stage the resolved paths by name, never `-A`, and check the staged list/);
+	assert.ok(ship.includes("`git diff --cached --no-renames --no-relative --name-only HEAD`"));
+	assert.ok(ship.includes("run `git commit --no-edit` without paths: git refuses a partial commit during a merge"));
+	assert.ok(ship.includes("Pi: `git_commit`, naming EVERY path on that list"));
+	assert.ok(ship.includes("run `GIT_EDITOR=true git rebase --continue`"));
+	assert.ok(ship.includes("naming the agent that did the work"));
+	assert.ok(!/Co-Authored-By: Claude/.test(ship));
 	const disarm = ship.indexOf("disable any armed auto-merge BEFORE any commit or push");
 	assert.ok(disarm >= 0 && disarm < ship.indexOf("Merge path:"));
 	assert.ok(ship.includes("default for a routine change is a title-only PR"));
@@ -2145,7 +2306,7 @@ test("coding-like-redd drops tox, requires 100% branch coverage and covers TypeS
 	assert.ok(text.includes("never merge `stderr` into `stdout`"));
 	assert.ok(text.includes("docs/coverage.md"));
 	assert.ok(!text.includes("find -O3"));
-	for (const name of ["codebase-design", "tdd"]) assert.ok(text.includes(`/skill:${name}`), name);
+	for (const name of ["codebase-design", "tdd"]) assert.ok(text.includes(`the \`${name}\` skill`), name);
 	for (const phrase of ["one home per fact", "examples checked against the source", "every export documented"]) {
 		assert.ok(text.includes(phrase), phrase);
 	}
