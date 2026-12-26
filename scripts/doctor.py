@@ -54,6 +54,7 @@ SESSION_KIT_SECTIONS = (
     "stats",
     "mon",
     "watchdog",
+    "context",
 )
 RETIRED = ("npm:@nredd/pi-", "npm:@vanillagreen/pi-tool-renderer", "git:github.com/nredd/pi-")
 MODEL = re.compile(r"[^/\s]+/\S+")

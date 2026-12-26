@@ -63,6 +63,7 @@ function homeWith(feature: string): { home: string; agent: string } {
 			stats: { enabled: feature === "stats" },
 			mon: { enabled: false },
 			watchdog: { enabled: false },
+			context: { enabled: false },
 		}),
 	);
 	return { home, agent };
@@ -108,6 +109,7 @@ it("factory loads the injected SDK config", () => {
 			stats: false,
 			mon: false,
 			watchdog: false,
+			context: false,
 		},
 	};
 	const current = probe();

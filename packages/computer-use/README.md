@@ -124,6 +124,13 @@ and `uiaWaitFor`) and refuse mutations with `wsl_blocklist_forwarding_unavailabl
 retaining the lease. Keep helper and lease parents owner-controlled. Hashing is not Authenticode
 and does not protect against same-user replacement between verification and execution. CI cannot opt in.
 
+A refused host command surfaces as `WSL host helper command failed (<code>).`. The code is shown
+only when it is a plain identifier (lowercase letters, digits and `_`, at most 64 characters),
+otherwise as `unknown`; `app_blocked`, `foreground_required`, `root_stale`, `focus_not_acquired` and `target_not_editable` add fixed guidance.
+Neither the refusal's message nor the helper's stderr is surfaced. With `headless` off, a refusal
+after an earlier `act_ui` action ran stops the transaction instead of failing the call, reported
+like any other [stopped transaction](#post-action-outcomes) and with the same guidance.
+
 One bounded long-lived JSON-lines process runs with the executable's host-backed parent as its working directory and handles requests without coordinate conversion. Every
 participating WSL session must use the same initially absent lease directory on the host volume.
 It serializes complete requests and batches, not Windows-native helpers, other automation or human
@@ -538,10 +545,19 @@ module:
   - Legacy inline branch outlines (`details.outline`) and legacy outline files
     (`{ stateId, outline }` without `version`, `ledgerId`, and `provenance`) are refused and
     never restored, and never trigger fallback to older states for the same root.
-  - Missing `revocation-ledger.json` fails closed whenever `outlines/` is unreadable, non-directory
-    (including symlinked), contains any entry matching `OUTLINE_ENTRY_NAME` (regardless of file
-    type), or the running process already observed a ledger for that store directory. Deleting and
-    re-creating the ledger yields a new `ledgerId`, refusing older records and writers.
+  - Upgrading from a pre-`#1962` install needs no action. When `revocation-ledger.json` is absent
+    and every `outlines/` entry matching `OUTLINE_ENTRY_NAME` is a legacy file (a regular file of at
+    most 16 MiB holding only a string `stateId` and an object `outline`), the first ledger
+    initialization or recorded protection deletes those files under `store.lock`, then creates the
+    ledger. Reads never delete them.
+  - A missing `revocation-ledger.json` otherwise fails closed, deleting nothing: when `outlines/` is
+    unreadable or not a directory (including a symlink), or any matching entry is current-format
+    (`version`, `ledgerId`, or `provenance`), unparseable, oversized, unreadable, or not a regular
+    file. The error names the store directory. To recover, close every Pi session using it, delete
+    its `outlines/` directory, then retry; stored states from before can no longer be restored.
+  - It also fails closed when the running process already observed a ledger for that store
+    directory (restart Pi). Deleting and re-creating the ledger yields a new `ledgerId`, refusing
+    older records and writers.
   - Corrupt, symlinked, schema-invalid, or rolled-back ledgers (lower `nextGeneration` or lowered
     per-scope watermarks relative to what the process observed) fail closed on reads, saves,
     provenance builders, and `isAllowed` without overwriting the corrupt file. If
@@ -615,7 +631,7 @@ helpers exposed on the same module without substituting for revocation (note tha
 
 Current native bridge limits (all three remain conservative today):
 
-- **macOS (`native/macos/bridge.swift`)**: `refStore.storeElement` mints monotonic
+- **macOS (`native/macos/src/bridge.swift`)**: `refStore.storeElement` mints monotonic
   `e<epoch>-<nextId>` refs without `CFEqual` deduplication and emits no `nodeIdentity` on the wire.
   Live macOS looks therefore still trigger conservative whole-state revocation.
 - **Linux (`native/linux/bridge-rs/src/atspi.rs`, `src/state.rs`)**: emits `linux:<look_id>:@eN`
@@ -846,52 +862,54 @@ window metadata. It does not connect to X11 or AT-SPI.
 `npm run coverage:swift` runs real-source headless motion and native assertions with one Swift
 compiler worker. It covers analytic geometry, clock/lifecycle checks and the clamp mutation control.
 This does not run the live overlay suite or prove physical pointer behavior.
-`native/macos/overlay_tests.swift` also checks the agent cursor dart on exact `agentCursorShape`
+`native/macos/tests/overlay_tests.swift` also checks the agent cursor dart on exact `agentCursorShape`
 paths (axis, open notch, rounded tip, rotation by heading), renders `AgentCursorView` offscreen
 through `ImageRenderer` (opaque orange body, translucent bloom, nothing past it or for an offscreen
 renderer), pins the 8 s idle-hide delay and checks the idle-hide scheduler through an injected sleep
 (receives the delay, fires once, never after cancellation); the default `Task.sleep` runs only with a
 zero delay. These checks create no window: the cursor overlay window, its hosting view and
 `AgentCursor.shared` stay live-only.
-`native/macos/headless_tests.swift` directly asserts complete `appBlockedMessage` literals for a
+`native/macos/tests/headless_tests.swift` directly asserts complete `appBlockedMessage` literals for a
 named bundle, nil (`unknown bundle id`), an empty bundle and a quoted Unicode application name.
 These pure string checks do not discover applications or exercise live refusal callers, UI,
 capture, input or permissions. LLVM regions are not branch outcomes or statements; the
 full-source producer retains unexecuted live code.
 
-`native/macos/act_tests.swift` drives action dispatch and AX scroll traversal through fake
+`native/macos/tests/act_tests.swift` drives action dispatch and AX scroll traversal through fake
 worlds and records constructed `CGEvent`s instead of posting them. It checks transaction
 stopping, foreground retry and refusal order, scroll fallback, and pointer and keyboard event
 sequences. It does not install a live input-suppression tap or exercise real application delivery.
 
 `npm run coverage:swift` links all shipped Swift sources with the headless assertions.
-`native/macos/ref_look_tests.swift` checks real `AXRefStore` ownership and snapshots plus
+Shipped sources are every `native/macos/src/*.swift`; tests are `native/macos/tests/*_tests.swift`, and a
+Swift file anywhere else under `native/macos/` fails the run.
+`native/macos/tests/ref_look_tests.swift` checks real `AXRefStore` ownership and snapshots plus
 `LookNode.payload()` keys, flags, rectangles and recursive child order. It only constructs
 self-process/managed-child AX handles and synthetic nodes, never queries AX attributes.
 The child is reaped before assertions; a source-level guard forbids AX queries/actions.
 Ordinary regression suites cover window equality, destination ownership, optional flags and child order.
 Its AX traversal fixture returns a fresh equivalent node on the cycle's back edge, so identity-only
 dedupe fails it; the walk dedupes by AX equivalence (hash buckets, then `CFEqual`).
-`native/macos/root_pairing_tests.swift` feeds synthetic CG window lists, detached `LookNode`
+`native/macos/tests/root_pairing_tests.swift` feeds synthetic CG window lists, detached `LookNode`
 trees and fabricated root snapshots to root ranking, CG candidate and owner filters, AX/CG pairing,
 look rect scaling, OCR placement, root identities and the root snapshot delta. Its only live calls
 are AX title and frame reads on handles for PIDs above the macOS range, so pairing there sees empty
 titles and frames; geometry and title pairing are checked on the scoring functions directly.
-`native/macos/ax_element_tests.swift` runs the AX element accessors, element payload and
+`native/macos/tests/ax_element_tests.swift` runs the AX element accessors, element payload and
 `CGSize`/element decoding on application handles for PIDs above the macOS range. Those reads fail
 at once, so it pins failure handling: a failed read stays failed and a sheet inventory incomplete,
 never an authoritative absence; it holds whether the run is AX-trusted (`cannotComplete`) or not
-(`apiDisabled`) and prints which. `native/macos/root_event_tests.swift` installs observer states keyed by
+(`apiDisabled`) and prints which. `native/macos/tests/root_event_tests.swift` installs observer states keyed by
 plain identity tokens through `installRootObserver` (no `AXObserver`, no trust needed) to check the root
 event log's cap, cursor, routing, LRU eviction and change wait, observed through an injected
 `RootChangeWaiter` so nothing sleeps. One check creates a real `AXObserver` and prints `SKIP:` if the
-caller is refused. `native/macos/image_encoding_tests.swift` downscales and JPEG-encodes in-memory bitmaps;
-a noise bitmap must encode larger at quality 1.0 than at 0.1. `native/macos/look_tests.swift` runs
+caller is refused. `native/macos/tests/image_encoding_tests.swift` downscales and JPEG-encodes in-memory bitmaps;
+a noise bitmap must encode larger at quality 1.0 than at 0.1. `native/macos/tests/look_tests.swift` runs
 `look` past ownership on a stored root ref for such a PID, with an injected owner and an in-memory
 capture: root and scope-ref resolution, downscaled JPEG and frame-sized image spaces, the scale factor,
 the truncated outline root, the stored look record and base-look ref transfer across eviction. The
 protection walk and OCR reader are injected; `readText: always` exercises the masked pixels without invoking Vision.
-`native/macos/act_tests.swift` also drives `act` through its edge branches on the injected `ActWorld`:
+`native/macos/tests/act_tests.swift` also drives `act` through its edge branches on the injected `ActWorld`:
 stale look ids, a missing or half target, missing keys, text, start or action name, a refound cached
 handle, a frameless ref, AX value, range and action refusals with their single refind retry, ref paste
 focus evidence and the sheet-count window change. A twice-refused `setText` is `didnt` with
@@ -982,13 +1000,14 @@ confirmed foreground modal, so they can disagree with `act_ui` about which root 
 Terminal `act_ui` results say the action was delivered, or, when the settled outcome is `unknown` without a stop, say
 `Delivery of the action is unknown` and not to replay the transaction. A transaction that stopped (`stoppedAt`, a
 keyboard stop or an indeterminate step) never reads as delivered, in a terminal or a successor result: one stop
-formatter opens with the stopped action and its literal refusal or error code, e.g. `Stopped at action N (code); whether
-the transaction was delivered is unknown.`, or, after a timed-out or otherwise indeterminate action, `Action N timed out;
+formatter opens with the stopped action and its refusal or error code (`unknown` unless a plain identifier), e.g.
+`Stopped at action N (code); whether the transaction was delivered is unknown.`, or, after a timed-out or otherwise indeterminate action, `Action N timed out;
 whether it was delivered is unknown.` (with its code, e.g. `ax_delivery_unknown`, when that is not `timeout`). It names
 earlier actions that may have delivered input, keeps the root observation of a terminal result on its own line, and
 gives the replay decision once. Only a first action refused with a code or `0` posted units, with no uncertain delivery
 or unconfirmed release, says `nothing was posted, so a retry is safe`; an errorless `didnt` does not prove that, and
-every other stop says not to replay the transaction (#1281). A successor result of an unstopped transaction reads
+every other stop says not to replay the transaction (#1281). On Windows, native or over WSL2, a stop also adds the
+[fixed guidance](#windows-host-control-from-wsl2) of a refusal code that has one. A successor result of an unstopped transaction reads
 `Executed N checked UI actions`. An abort during the follow-up observation of a stopped transaction throws the same stop
 text with its `execution` trace. The result is also:
 
@@ -1697,8 +1716,9 @@ src/view.ts                      Stable refs and resulting-state change views
 src/outline.ts                   Outline parsing, folding, control lists, search, and ref mapping
 src/outline-store.ts             Disk store of observation outlines, kept out of the session file
 src/note.ts                      Disposable running-note generation
-native/macos/bridge.swift        macOS helper for AX, capture, permissions, and input
-native/macos/activity_glow.swift macOS activity indicator windows and client ownership
+native/macos/src/bridge.swift        macOS helper for AX, capture, permissions, and input
+native/macos/src/activity_glow.swift macOS activity indicator windows and client ownership
+native/macos/tests/                  Headless Swift tests
 native/windows/                 Windows backend/helper code when developing on Windows
 native/linux/bridge-rs/         Linux AT-SPI2 helper (Rust)
 scripts/build-native.mjs         macOS helper build script
@@ -3368,7 +3388,7 @@ Windows, sheets, dialogs, popovers, and open menus can become roots. Menus are i
 
 ## Observation and capture
 
-A look walks the target Accessibility subtree breadth-first and reads roles, subroles, identifiers, titles, descriptions, values, frames, focus, actions, and settable attributes. The walk stops at 2,000 nodes, 20 seconds after the root node was built, or 25 seconds after the look started (the client gives up at 33), whichever comes first, and marks incomplete ancestors, and nodes whose `AXChildren` read failed, as `truncated` ([`LookOutlineWorld.build` in bridge.swift](https://github.com/nredd/pi-harness/blob/main/packages/computer-use/native/macos/bridge.swift)).
+A look walks the target Accessibility subtree breadth-first and reads roles, subroles, identifiers, titles, descriptions, values, frames, focus, actions, and settable attributes. The walk stops at 2,000 nodes, 20 seconds after the root node was built, or 25 seconds after the look started (the client gives up at 33), whichever comes first, and marks incomplete ancestors, and nodes whose `AXChildren` read failed, as `truncated` ([`LookOutlineWorld.build` in bridge.swift](https://github.com/nredd/pi-harness/blob/main/packages/computer-use/native/macos/src/bridge.swift)).
 
 When an image is requested, the helper:
 
@@ -3436,10 +3456,10 @@ The macOS backend is split between [`src/platform/macos/`](https://github.com/in
 
 | Question | Reference | Primary source |
 |---|---|---|
-| AX trust, roles, trees, attributes, actions, or sparse outlines | [Accessibility and AX](./accessibility.mdx) | `native/macos/bridge.swift` |
-| Screen Recording, window images, pairing, or OCR | [Capture and OCR](./capture.mdx) | `native/macos/bridge.swift` |
-| clicks, typing, scrolling, headless policy, or evidence | [Actions and input delivery](./actions.mdx) | `src/bridge.ts`, `native/macos/bridge.swift` |
-| root targets, unpaired roots, modality, or post-action outcomes | [Root targeting](./root-targeting.mdx) | `src/platform/macos/backend.ts`, `native/macos/bridge.swift` |
+| AX trust, roles, trees, attributes, actions, or sparse outlines | [Accessibility and AX](./accessibility.mdx) | `native/macos/src/bridge.swift` |
+| Screen Recording, window images, pairing, or OCR | [Capture and OCR](./capture.mdx) | `native/macos/src/bridge.swift` |
+| clicks, typing, scrolling, headless policy, or evidence | [Actions and input delivery](./actions.mdx) | `src/bridge.ts`, `native/macos/src/bridge.swift` |
+| root targets, unpaired roots, modality, or post-action outcomes | [Root targeting](./root-targeting.mdx) | `src/platform/macos/backend.ts`, `native/macos/src/bridge.swift` |
 | support boundary, helper behavior, and all limits | [Complete implementation reference](./implementation.mdx) | macOS adapter, helper, and setup sources |
 
 
@@ -3474,7 +3494,7 @@ These are the target, capture, modality, and post-action contracts the macOS pat
 
 ## Post-action outcomes
 
-Terminal `act_ui` results say the action was delivered, or say its delivery is unknown when the settled outcome is `unknown` without a stop (and not to replay it). A stopped transaction (`stoppedAt`, a keyboard stop or a timed-out or otherwise indeterminate action) is never called delivered, in a terminal or a successor result: its first line names the stopped action and its literal refusal or error code, the root observation follows on its own line, and the replay decision comes once. Only a first action refused with a code or `0` posted units says nothing was posted and a retry is safe; every other stop says not to replay the transaction (#1281). The result is also:
+Terminal `act_ui` results say the action was delivered, or say its delivery is unknown when the settled outcome is `unknown` without a stop (and not to replay it). A stopped transaction (`stoppedAt`, a keyboard stop or a timed-out or otherwise indeterminate action) is never called delivered, in a terminal or a successor result: its first line names the stopped action, its refusal or error code (`unknown` unless a plain identifier) and any actions that ran before it, the root observation follows on its own line, and the replay decision comes once. Only a first action refused with a code or `0` posted units says nothing was posted and a retry is safe; every other stop says not to replay the transaction (#1281). The result is also:
 
 - `target_closed`, `cause: replaced`, `successors: [...]`: source root gone and new roots of the same pid appeared. Observe a successor via `find_roots`.
 - `target_closed`, `cause: closed`: source root gone, nothing replaced it.

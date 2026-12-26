@@ -370,7 +370,7 @@ try {
 		);
 		assert.match(keyboardRecords[3].text, /value="abcdeh"/, keyboardText());
 		pass("keyboard on root ref and current focus", "keypress and typeText reached the entry field: abcdeh");
-		// The refusal code is not asserted: the WSL transport does not surface it yet (#2044).
+		assert.match(keyboardRecords[5].text, /failed \(target_not_editable\)/, keyboardText());
 		// The next change to the entry field holds no refused text.
 		await assert.rejects(fs.stat(lockDir), { code: "ENOENT" });
 		pass("keyboard refusal keeps the helper", "typeText on a button refused, lease released, next look served");
@@ -388,7 +388,7 @@ try {
 		);
 		// Both refusals came from the helper, not from a consumed state.
 		for (const index of [4, 7])
-			assert.match(outsideRecords[index].text, /WSL host helper command failed/, outsideText());
+			assert.match(outsideRecords[index].text, /failed \(focus_not_acquired\)/, outsideText());
 		// The entry field still holds exactly what the earlier cases typed: neither `qq` nor `q` arrived.
 		assert.match(outsideRecords[9].text, /abcdehfg(?!q)/, outsideText());
 		other.child.stdin.end("close\n");

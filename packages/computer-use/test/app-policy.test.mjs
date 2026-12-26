@@ -240,7 +240,7 @@ test("Swift live binding check rejects helpers left only in comments", () => {
 });
 
 test("Swift system-agent list mirrors the TypeScript list", async () => {
-	const swift = readFileSync(new URL("../native/macos/bridge.swift", import.meta.url), "utf8");
+	const swift = readFileSync(new URL("../native/macos/src/bridge.swift", import.meta.url), "utf8");
 	const body = swift.match(/let alwaysBlockedBundleIds: \[String\] = \[([\s\S]*?)\]/)?.[1] ?? "";
 	assert.deepEqual(
 		[...body.matchAll(/"([^"]+)"/g)].map((m) => m[1]),

@@ -1,18 +1,16 @@
 ---
 name: code-review
-description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel read-only `review-standards` and `review-spec` sub-agents through their configured review routes (plus trigger-gated `review-coherence` for architectural coherence) and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
+description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel, each in a fresh context that didn't write the change, and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
 ---
 
-Load `/skill:shipping-contract` for role ownership, review and admission rules.
+Load the `shipping-contract` skill for role ownership, review and admission rules.
 
 Two-axis review of the diff between `HEAD` and a fixed point the user supplies:
 
 - **Standards**: does the code conform to this repo's documented coding standards?
 - **Spec**: does the code faithfully implement the originating issue / spec?
 
-Both axes run as **parallel `review-standards` and `review-spec` sub-agents** (read-only with `git_diff`, `git_show`, `git_log`, `git_status`, `read`, `grep`, `find`, and zero edit/write/shell access) so they don't pollute each other's context, then this skill aggregates their findings.
-
-Model ownership stays in the deployment's `subagents.json`: `agentModels["review-standards"]`, `agentModels["review-spec"]`, and `agentModels["review-coherence"]` must select physical models or tiers with physical chains (`@review-standards`, `@review-spec`, `@review-coherence`). This skill supplies no model override or candidate list.
+Each axis gets its own reviewer, so they don't pollute each other's context, then this skill aggregates their findings.
 
 ## Process
 
@@ -29,7 +27,7 @@ Select the mode and pin its review base before dispatching reviewers. Use the fu
 - `whole`: `<review-base>` equals `<reviewed-base>`. Use `git diff <reviewed-base>...<reviewed-head>` (three-dot, so the comparison is against the merge-base) and `git log <reviewed-base>..<reviewed-head> --oneline`.
 - `corrective`: `<review-base>` is the prior reviewed HEAD. Verify `<reviewed-base>` is an ancestor of `<review-base>` and `<review-base>` is an ancestor of `<reviewed-head>`. Use `git diff <review-base>..<reviewed-head>` and `git log <review-base>..<reviewed-head> --oneline`. Keep `<reviewed-base>` as the separate original base, not the start of the corrective range.
 
-Before going further, confirm the selected refs resolve, all changes are committed, and the selected diff is non-empty. A bad ref or empty diff should fail here, not inside two parallel sub-agents. Before aggregating, resolve `HEAD` again. Advancing `HEAD` does not automatically invalidate or discard reports when the prior `<reviewed-head>` remains an ancestor of current `HEAD`: inspect `<reviewed-head>..<current-head>`. For minimal or mechanical follow-ups (e.g., applying agreed review tweaks, lint/format/type fixes, test/doc polish, changelog edits, or trivial conflict resolution that does not alter reviewed behavior or design), retain prior accepted `whole` reports -- either carrying them forward with the follow-up delta noted, or pairing them with a `corrective` delta review over `<prior-head>..<current-head>` that composes with the prior accepted `whole` round for merge admission. Restart a fresh `whole` round from this step with the preserved `<reviewed-base>` only for substantive changes (altered behavior, public API/design changes, security/safety invariant changes, nontrivial merge conflict resolution across reviewed logic, or rewritten history where `<reviewed-head>` is no longer an ancestor).
+Before going further, confirm the selected refs resolve, all changes are committed, and the selected diff is non-empty. A bad ref or empty diff should fail here, not inside two parallel reviews. Before aggregating, resolve `HEAD` again. Advancing `HEAD` does not automatically invalidate or discard reports when the prior `<reviewed-head>` remains an ancestor of current `HEAD`: inspect `<reviewed-head>..<current-head>`. For minimal or mechanical follow-ups (e.g., applying agreed review tweaks, lint/format/type fixes, test/doc polish, changelog edits, or trivial conflict resolution that does not alter reviewed behavior or design), retain prior accepted `whole` reports -- either carrying them forward with the follow-up delta noted, or pairing them with a `corrective` delta review over `<prior-head>..<current-head>` that composes with the prior accepted `whole` round for merge admission. Restart a fresh `whole` round from this step with the preserved `<reviewed-base>` only for substantive changes (altered behavior, public API/design changes, security/safety invariant changes, nontrivial merge conflict resolution across reviewed logic, or rewritten history where `<reviewed-head>` is no longer an ancestor).
 
 ### 2. Identify the spec source
 
@@ -38,29 +36,44 @@ Look for the originating spec, in this order:
 1. Issue references in the commit messages (`#123`, `Closes #45`, GitLab `!67`, etc.), fetched with the repo's documented tracker workflow, else `gh issue view <N>` (read the comments too).
 2. A path the user passed as an argument.
 3. A spec file under `docs/`, `specs/`, or `.scratch/` matching the branch name or feature.
-4. If nothing is found, ask the user where the spec is. If they confirm there is none, record that verified absence and still invoke the **Spec** sub-agent.
+4. If nothing is found, ask the user where the spec is. If they confirm there is none, record that verified absence and still run the **Spec** review.
 
 ### 3. Identify the standards sources
 
 Search the repo for every file that documents how code should be written. When `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list.
 
-On top of whatever the repo documents, `review-standards` already carries the built-in 12-item Fowler **smell baseline** (_Refactoring_, ch.3, including unused config knobs and fallback branches under `Speculative Generality`) in `agents/review-standards.md`. Two rules bind it:
+On top of whatever the repo documents, the `review-standards` role text carries the built-in 12-item Fowler **smell baseline** (_Refactoring_, ch.3, including unused config knobs and fallback branches under `Speculative Generality`). Two rules bind it:
 
 - **The repo overrides.** A documented repo standard always wins; where it endorses something the baseline would flag, suppress the smell.
 - **Always a judgement call.** Each smell is a labelled heuristic ("possible Feature Envy"), never a hard violation. Like any standard here, skip anything tooling already enforces.
 
-### 4. Spawn both sub-agents in parallel
+### 4. Dispatch the reviewers
 
-A top-level parent spawns two `Agent` calls in one message, `subagent_type: "review-standards"` and `subagent_type: "review-spec"`, both with `run_in_background: true`, and no `model` override. A delegated session uses background calls when the runtime supports them (#1490). Wait until parallel tool calls and subagents complete: end the turn to wait without polling, and consume both wakes before returning; outstanding children are cancelled when the parent run settles or stops. Use blocking calls when required by the runtime, including Plan mode. The configured `agentModels` route selects each reviewer model (`@review-standards`, `@review-spec`, and `@review-coherence`).
+**Who may review.** Every slot needs a fresh context that didn't write the change and must not edit it, never the author's own. Use the first option your harness has:
+
+1. A named review agent: `review-standards`, `review-spec`, `critic` or `review-coherence`.
+2. A sub-agent that can't write (a read-only agent type or mode), with the role text as its brief.
+3. A separate headless session of your own harness in its read-only mode, briefed the same way.
+4. A general sub-agent told not to edit, with the role text as its brief. Check afterwards that `HEAD` and the worktree are unchanged; otherwise its report does not count.
+
+Options 1 to 3 count only if the harness itself blocks writes, also through a shell (running the repo's tests is fine). A name or a brief alone makes it option 4. An option your harness can't start at all, such as a nested session its sandbox blocks, is one it doesn't have.
+
+None of them: the slot stays `PENDING`. A quota-parked or failed reviewer keeps it `PENDING` too: wait or retry, never move down the list, silently substitute a model or tier, or invent a receipt. An agent that your allowed-subagent list leaves out is the parent's to dispatch. Record the model your harness reports, else `not reported`.
+
+Pi: call `Agent` with that name as `subagent_type`, `run_in_background: true` (blocking calls in Plan mode) and no `model` override, so `agentModels` picks the reviewer. Only the `Parent design critic` slot passes `model: "@frontier"`.
+
+The role texts are `agents/<name>.md`, beside the `skills/` folder this file really lives in. This skill's folder may be a link, so follow it: `cd -P <this skill's folder>/../../agents`. If the role text is not there, the slot stays `PENDING`. Tell the reviewer that the tool names in it are Pi's, and that this replaces its ban on a shell: use your own read tools, and a shell only to read (e.g. `git diff`, `gh issue view`).
+
+Start both axes in one message, in the background if their completion wakes you, also in a delegated session. Otherwise, and in Plan mode, use blocking calls. Wait for both reports without polling before you return: end the turn to wait only if you will be woken. Reviewers still running when your run ends are cancelled.
 
 For every invocation, record axis, mode, original base, review base, HEAD, identity and model.
 
 Both axis prompts include the repository path, the selected mode, the full `Original base`, `Review base`, and `Reviewed HEAD` SHAs, and the selected mode's diff command and commit list from step 1.
 
-- **Standards prompt** (`Axis: Standards`): include the standards file paths/excerpts and any repo overrides found in step 3 (`review-standards` already carries the 12-item smell baseline).
+- **Standards prompt** (`Axis: Standards`): include the standards file paths/excerpts and any repo overrides found in step 3.
 - **Spec prompt** (`Axis: Spec`): include the spec text or issue details with clear line/section references.
 
-Always invoke the Spec sub-agent. When absence is verified in step 2, explicitly supply "No spec available." and the full SHAs so it returns the no-spec receipt. An unlocated spec without confirmation is not verified absence; ask before dispatch (a delegated worker asks its parent).
+Always run the Spec review. When absence is verified in step 2, explicitly supply "No spec available." and the full SHAs so it returns the no-spec receipt. An unlocated spec without confirmation is not verified absence; ask before dispatch (a delegated worker asks its parent).
 
 Verify each returned report on substance before accepting. Never accept a self-reported review:
 - `HEAD` matches `<reviewed-head>`, or `<reviewed-head>` remains an ancestor of current `HEAD` with only a minimal/mechanical follow-up in `<reviewed-head>..<current-head>` (carried forward with the delta noted, or covered by a `corrective` delta); never accept a report from rewritten non-ancestor history or across an unreviewed substantive change.
@@ -78,7 +91,7 @@ Verify each returned report on substance before accepting. Never accept a self-r
 | Parent design critic | critic | never | design-level work |
 | Worker critic | critic | worker can spawn critic | never |
 
-In `PARENT-ADMISSION`, for design-level work the parent dispatches `review-coherence` via `@frontier` in `Parent design critic` when any objective coherence/design trigger fires: a new module, script, CLI, CI workflow, config surface, or public interface; `>5` changed files; `>250` net added lines; or cross-cutting persistence, concurrency, auth, orchestration, or wire-format changes. Workers with `review-coherence` in `allowed_subagents` can also run `Agent(subagent_type: "review-coherence")` (no `model` override, routing via `@review-coherence`) in `WORKER-CORRECTION` when those triggers fire (recording its output on `Worker critic:`, never on a parent admission slot). A worker critic never fills a parent admission slot. Classify each slot independently as `NOT REQUIRED`, `PENDING`, `ACCEPTED (replacement)`, or `ACCEPTED`. In `WORKER-CORRECTION`, all required slots must be accepted before authorizing fixes. Admission requires every required `PARENT-ADMISSION` slot accepted either in a `whole` round from the original base to the final `HEAD`, or via a prior accepted `whole` round whose reviewed `HEAD` remains an ancestor of the final `HEAD` with only minimal/mechanical follow-ups (carried forward with the delta noted, or paired with a `corrective` delta review over `<prior-head>..<final-head>`).
+In `PARENT-ADMISSION`, for design-level work the parent dispatches `review-coherence` in `Parent design critic` when any objective coherence/design trigger fires: a new module, script, CLI, CI workflow, config surface, or public interface; `>5` changed files; `>250` net added lines; or cross-cutting persistence, concurrency, auth, orchestration, or wire-format changes. A worker allowed to dispatch `review-coherence` can also run it in `WORKER-CORRECTION` when those triggers fire (recording its output on `Worker critic:`, never on a parent admission slot). A worker critic never fills a parent admission slot. Classify each slot independently as `NOT REQUIRED`, `PENDING`, `ACCEPTED (replacement)`, or `ACCEPTED`. In `WORKER-CORRECTION`, all required slots must be accepted before authorizing fixes. Admission requires every required `PARENT-ADMISSION` slot accepted either in a `whole` round from the original base to the final `HEAD`, or via a prior accepted `whole` round whose reviewed `HEAD` remains an ancestor of the final `HEAD` with only minimal/mechanical follow-ups (carried forward with the delta noted, or paired with a `corrective` delta review over `<prior-head>..<final-head>`).
 
 ### 5. Aggregate
 

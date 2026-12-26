@@ -6,10 +6,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-	macosHelperSourcePaths as macosSourcePaths,
-	writeMacosBuildStamp,
-} from "../src/platform/macos/helper-build.mjs";
+import { macosHelperSourcePaths, writeMacosBuildStamp } from "../src/platform/macos/helper-build.mjs";
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 /** @typedef {"arm64" | "x64"} Arch */
@@ -150,7 +147,7 @@ function swiftArgsForArch(ctx, arch, outputPath, moduleCachePath) {
 	];
 	for (const framework of frameworks) args.push("-framework", framework);
 	args.push(
-		...macosSourcePaths.map((file) => path.join(ctx.rootDir, file)),
+		...macosHelperSourcePaths(ctx.rootDir).map((file) => path.join(ctx.rootDir, file)),
 		writeMacosBuildStamp(ctx.rootDir, moduleCachePath),
 		"-o",
 		outputPath,

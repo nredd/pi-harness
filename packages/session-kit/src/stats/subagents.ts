@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
+import { subagentRecord } from "../subagent-record.ts";
 import { feedFile, listJsonl, type ScanDiagnostic, timeOf } from "./jsonl.ts";
 import { type Call, type CallTuple, type FileStats, flatten, legacyKey, opaqueId, SessionParser } from "./load.ts";
 import { nth } from "./nth.ts";
@@ -197,15 +198,10 @@ function collect(scan: Scan, path: string, entry: Record<string, unknown>): stri
 	let parent = "";
 	if (entry.type === "session" && typeof entry.parentSession === "string")
 		parent = resolve(dirname(path), entry.parentSession);
-	if (entry.customType === "subagents:record") {
-		const data = object(entry.data);
-		if (typeof data.id === "string")
-			scan.records.push({
-				parent: path,
-				id: data.id,
-				type: readAgentType(data.type),
-				path: typeof data.sessionFile === "string" ? resolve(dirname(path), data.sessionFile) : "",
-			});
+	const record = subagentRecord(entry);
+	if (record) {
+		const { id, type, sessionFile } = record;
+		scan.records.push({ parent: path, id, type, path: sessionFile ? resolve(dirname(path), sessionFile) : "" });
 	}
 	// Only sessions from before #1997 have workflow progress. It holds stable manager record IDs, not just wf-agent-N handles.
 	const data = entry.customType === "subagents:workflow" ? object(entry.data) : object(message.details);

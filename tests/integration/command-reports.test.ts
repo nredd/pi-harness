@@ -40,6 +40,12 @@ const COMMANDS: Record<string, Classification> = {
 		["/compact-tools nope", "Usage: /compact-tools"],
 	),
 	"computer-use": report(["/computer-use", "pi-computer-use configuration"]),
+	context: report(
+		["/context", "No reply yet"],
+		["/context --json", '{"version":1,"source":"live"'],
+		["/context x", 'No agent "x" with a saved session'],
+		["/context --x", "usage: /context"],
+	),
 	curator: report(["/curator off", "Curator disabled"]),
 	deferred: report(["/deferred status", "deferred on | all="], ["/deferred nope", "usage: /deferred"]),
 	diff: report(["/diff", "/diff: cannot run git"], ["/diff a b", "usage: /diff [ref]"]),
