@@ -3,6 +3,8 @@
  * The analysis writes this report. `/context` and the context check read it.
  */
 
+import { formatTokens, percent } from "../stats/format.ts";
+
 /** Every row a report can have, with its name for the reader and the letter that stands for its color. */
 export const CATEGORIES = {
 	results: { label: "Tool results", letter: "R" },
@@ -40,8 +42,8 @@ export interface ContextSource extends ContextRow {
 
 export interface ContextReport {
 	version: 1;
-	/** Messages of the running session, a saved session file, or the body of a request. */
-	source: "live" | "session" | "request";
+	/** Messages of the running session. */
+	source: "live";
 	/** `provider/id` of the model that answered last. Not set before the first reply. */
 	model?: string;
 	/** Tokens in the context. */
@@ -60,4 +62,29 @@ export interface ContextReport {
 	sources: ContextSource[];
 	/** The largest single tool results, largest first. */
 	largest: { tool: string; tokens: number }[];
+}
+
+/** The share of the context that may stay unexplained without a warning. */
+export const MAX_UNEXPLAINED = 0.1;
+
+/** What the table and the view both work out from a report, so that they say the same. */
+export function summarize({ model, used, window, compaction, unexplained }: ContextReport) {
+	/** Where the session compacts by itself, else the window: what shares are of. */
+	const end = compaction?.tokens ?? window;
+	const left = end === undefined ? undefined : end - used;
+	const by = compaction?.by === "pi" ? "Pi compacts at" : "Compacts at";
+	return {
+		model: model ?? "No reply yet",
+		end,
+		left,
+		compacts: compaction
+			? `${by} ${formatTokens(compaction.tokens)}`
+			: window
+				? "Doesn't compact by itself"
+				: undefined,
+		room: left === undefined ? undefined : `${formatTokens(Math.abs(left))} ${left < 0 ? "over" : "left"}`,
+		window: window ? `window ${formatTokens(window)}` : compaction ? undefined : "window unknown",
+		/** The share that isn't explained, when it's worth a warning. */
+		warn: Math.abs(unexplained) > used * MAX_UNEXPLAINED ? percent(Math.abs(unexplained), used) : undefined,
+	};
 }

@@ -54,7 +54,6 @@ const MODELS: Record<string, ModelFacts> = {
 };
 const analyze = (messages: Message[], input: Partial<ContextInput> = {}) => {
 	const report = analyzeContext({
-		source: "live",
 		messages,
 		facts: (model) => MODELS[model],
 		owner: (name) => `${name}-package`,
@@ -241,11 +240,34 @@ describe("system messages", () => {
 	});
 
 	it("counts only its last value where the adapter folds system messages into the first", () => {
-		// 1,000 for the head at Claude's size, so that both models share the fixture.
-		const folded = later("claude-folding", { sections: { tools: text(80), rules: text(30), memory: null } }, 1_040);
+		// 1,010 counted, 20 and 40 less in the head, and 30 and 20 more.
+		const folded = later("claude-folding", { sections: { tools: text(80), rules: text(30), memory: null } }, 1_000);
 		const report = analyze(folded, { facts: () => ({}) });
 		expect(tokens(report)).not.toHaveProperty("resent");
 		expect(Object.keys(source(report, "prompt")).sort()).toEqual(["preamble", "rules", "tools"]);
+	});
+
+	it.each([
+		["a section grows", { sections: { tools: text(400) } }, 300, { prompt: 740, tools: 300 }],
+		["a section shrinks", { sections: { preamble: text(100) } }, -200, { prompt: 240, tools: 300 }],
+		["a tool is defined anew", { toolsAdded: [tool("bash", 500)] }, 300, { prompt: 440, tools: 600 }],
+		["a tool is taken away", { toolsRemoved: [{ name: "bash" }] }, -200, { prompt: 440, tools: 100 }],
+		[
+			"a tool is defined anew as a removal and an addition",
+			{ toolsAdded: [tool("bash", 500)], toolsRemoved: [{ name: "bash" }] },
+			300,
+			{ prompt: 440, tools: 600 },
+		],
+	])("takes what %s in the head out of the step that sent it", (_what, fields, growth, expected) => {
+		const messages = later("claude-folding", fields, 1_010 + growth + 20);
+		const report = analyze(messages, { facts: () => ({}) });
+		// Claude's ratio, so the head's 990 tokens and the two prompts are what the provider counted.
+		expect(report).toMatchObject({ exact: true, unexplained: 0 });
+		expect(tokens(report)).toMatchObject({ ...expected, user: 30 });
+		// Before the reply that counts it, the change is in the estimate.
+		const pending = analyze(messages.slice(0, -1), { facts: () => ({}) });
+		expect(pending).toMatchObject({ used: 1_010 + growth + 20, exact: false, unexplained: 0 });
+		expect(tokens(pending)).toMatchObject(expected);
 	});
 
 	it.each([
@@ -256,6 +278,15 @@ describe("system messages", () => {
 		const report = analyze(messages, { facts: () => ({ keepsSystem: true, keepsTools }) });
 		expect(Object.keys(source(report, "tools")).sort()).toEqual(expected);
 	});
+
+	it.each([true, false])(
+		"takes the removal of a section that was never there with `keepsSystem: %s`",
+		(keepsSystem) => {
+			const messages = [system(HEAD), system({ sections: { never: null } }), user(10)];
+			const report = analyze(messages, { selected: CLAUDE, facts: () => ({ keepsSystem }) });
+			expect(report).toMatchObject({ used: 1_000, unexplained: 0 });
+		},
+	);
 
 	it("counts a prompt without sections", () => {
 		const report = analyze(
@@ -373,6 +404,28 @@ describe("after a compaction", () => {
 		expect(tokens(report)).toMatchObject({ prompt: 440, summary: WRAPPED, results: 400, user: 10, text: 80 });
 	});
 
+	/** `/compact` again before much was added, so the second summary keeps a reply of each side of the first. */
+	const twice = () => {
+		const first = reply(8_000, 40, [said(40)]);
+		const between = clock + 1;
+		clock += 1;
+		const kept = [first, user(100), reply(1_000, 60, [said(60)])];
+		const summary = message({ role: "compactionSummary", summary: text(400), tokensBefore: 9_000 });
+		const compactions = [between, (summary as { timestamp: number }).timestamp];
+		return { messages: [system(HEAD), summary, ...kept], compactions };
+	};
+
+	it("takes no growth across an older compaction, which nothing in the messages marks", () => {
+		const { messages, compactions } = twice();
+		const report = analyze(messages, { compactions });
+		expect(report).toMatchObject({ used: 990 + WRAPPED + 200, exact: false, unexplained: 0 });
+		expect(tokens(report)).toMatchObject({ prompt: 440, summary: WRAPPED, user: 100, text: 100 });
+		// The next reply has counted the context as it is, and nothing is stretched to make up for a wrong total.
+		const next = analyze([...messages, user(10), reply(990 + WRAPPED + 210, 20, [said(20)])], { compactions });
+		expect(next).toMatchObject({ used: 990 + WRAPPED + 230, exact: true, unexplained: 0 });
+		expect(tokens(next)).toMatchObject({ prompt: 440, summary: WRAPPED, user: 110, text: 120 });
+	});
+
 	it("takes no total from a reply as old as the summary", () => {
 		const messages = compacted();
 		const at = (messages[1] as { timestamp: number }).timestamp;
@@ -401,10 +454,20 @@ describe("after a model switch", () => {
 		expect(tokens(report)).toEqual({ user: 1_000, text: 500 });
 	});
 
-	it("is an estimate from the moment another model is picked until it answers", () => {
+	// Pi checks the next request against the model that is picked.
+	it("takes the window and limit of another picked model, and its sizes from the one that answered", () => {
 		const report = analyze(before(), { selected: GPT });
-		expect(report).toMatchObject({ model: CLAUDE, used: 2_900, exact: false, window: 1_000_000 });
-		expect(analyze(before(), { selected: CLAUDE }).exact).toBe(true);
+		expect(report).toMatchObject({
+			...{ model: CLAUDE, used: 2_900, exact: false },
+			...{ window: 272_000, compaction: { tokens: 244_800, by: "session-kit" } },
+		});
+		expect(report.rows).toEqual(analyze(before(), { selected: CLAUDE }).rows);
+		expect(analyze(before(), { selected: CLAUDE })).toMatchObject({ exact: true, window: 1_000_000 });
+	});
+
+	it("has no window or limit for a picked model that nothing is known of", () => {
+		const report = analyze(before(), { selected: "p/unknown" });
+		for (const key of ["window", "compaction"]) expect(report).not.toHaveProperty(key);
 	});
 
 	it("measures across the replies of another model in between", () => {

@@ -137,6 +137,10 @@ it("takes the real terminal keys without losing the editor draft or aborting a h
 	expect(screen()).toContain("tool-30");
 	await press("\x1b[H");
 	expect(screen()).toContain("tool-01");
+	await press("G");
+	expect(screen()).toContain("tool-30");
+	await press("g");
+	expect(screen()).toContain("tool-01");
 	await press("\t");
 	expect(screen()).not.toContain("tool-01");
 	view.publish({ ...initial, used: 208_000, unexplained: 61_000 });

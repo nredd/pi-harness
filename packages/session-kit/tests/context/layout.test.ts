@@ -44,7 +44,9 @@ describe("context layout without color", () => {
 		const text = lines.join("\n");
 		expect(text).toContain("147k of 367k tokens (40.1%)");
 		expect(text).toContain("220k left");
-		expect(text).toContain("window 1M");
+		// The window is what gives way first.
+		expect(text).toContain(width > 40 ? "Compacts at 367k · 220k left · window 1M" : "Compacts at 367k · 220k left");
+		expect(text.includes("window")).toBe(width > 40);
 		expect(text).toMatch(/R Tool results +~100k +27.2%/);
 		expect(text).toMatch(/O Other +~1k +0.3%/);
 		expect(text).toMatch(/Not explained +16k +4.4%/);
@@ -80,7 +82,7 @@ describe("context layout without color", () => {
 		expect(paint(withoutCompaction)).toMatch(/147k of 1M tokens .*estimate/);
 		expect(paint(withoutCompaction)).toMatch(/Not explained +-3k +-0.3%/);
 		const unknown = paint({ ...withoutCompaction, model: undefined, window: undefined });
-		expect(unknown).toContain("Model not reported · 147k tokens · estimate");
+		expect(unknown).toContain("No reply yet · 147k tokens · estimate");
 		expect(unknown).toContain("window unknown");
 		expect(unknown).not.toContain("left");
 		expect(unknown).not.toContain("○");
@@ -107,6 +109,9 @@ describe("context layout without color", () => {
 		expect(narrow.lines.join("\n")).toContain("27.2%");
 		const tiny = renderContext(report, { width: 16, height: 40, offset: 0, page: "Overview" });
 		expect(tiny.lines.join("\n")).toMatch(/^ {2}R ~100k 27.2%$/m);
+		const unknown = { ...report, compaction: undefined, window: undefined };
+		const narrowest = renderContext(unknown, { width: 16, height: 40, offset: 0, page: "Overview" });
+		expect(narrowest.lines.join("\n")).toContain("window unkn");
 		const tallLegend = renderContext(report, { width: 100, height: 40, offset: 0, page: "Overview" });
 		const noAttribution: ContextReport = { ...report, used: 0, rows: [], unexplained: 0 };
 		const empty = renderContext(noAttribution, { width: 100, height: 24, offset: 0, page: "Overview" });

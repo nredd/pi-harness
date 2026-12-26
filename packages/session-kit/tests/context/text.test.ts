@@ -25,8 +25,8 @@ const lines = (changes: Partial<ContextReport>) => formatContext({ ...report, ..
 it("prints the numbers of the view, with shares of the compaction limit", () => {
 	expect(formatContext(report)).toBe(
 		[
-			"p/demo-model · 147k of 367k tokens (40%)",
-			"Compacts at 367k, 220k left · window 1M",
+			"p/demo-model · 147k of 367k tokens (40.1%)",
+			"Compacts at 367k · 220k left · window 1M",
 			"",
 			"Tool results            ~61k  16.6%",
 			"Tool calls              ~24k   6.5%",
@@ -39,26 +39,26 @@ it("prints the numbers of the view, with shares of the compaction limit", () => 
 });
 
 it("says that a total is an estimate, and that nobody answered yet", () => {
-	expect(lines({ exact: false, model: undefined })[0]).toBe("No reply yet · 147k of 367k tokens (40%) · estimate");
+	expect(lines({ exact: false, model: undefined })[0]).toBe("No reply yet · 147k of 367k tokens (40.1%) · estimate");
 });
 
 it.each([
 	[
 		"Pi's trigger",
 		{ compaction: { tokens: 160_000, by: "pi" as const }, window: 200_000 },
-		"Compacts at 160k (Pi's trigger), 13k left · window 200k",
+		"Pi compacts at 160k · 13k left · window 200k",
 		"Free until compaction    13k   8.1%",
 	],
 	[
 		"the window without compaction",
 		{ compaction: undefined, window: 200_000 },
-		"Doesn't compact by itself, 53k left · window 200k",
+		"Doesn't compact by itself · 53k left · window 200k",
 		"Free                     53k  26.5%",
 	],
 	[
 		"a context over its limit",
 		{ compaction: { tokens: 100_000, by: "session-kit" as const }, window: undefined },
-		"Compacts at 100k, 47k over",
+		"Compacts at 100k · 47k over",
 		"Not explained             2k   2.0%",
 	],
 ])("measures against %s", (_name, changes, second, last) => {
@@ -68,6 +68,7 @@ it.each([
 it("leaves out shares where nothing is known of the model, and what is fully explained", () => {
 	expect(lines({ compaction: undefined, window: undefined, unexplained: 0, rows: report.rows.slice(0, 1) })).toEqual([
 		"p/demo-model · 147k tokens",
+		"window unknown",
 		"",
 		"Tool results            ~61k",
 	]);

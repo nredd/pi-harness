@@ -53,7 +53,8 @@ function setup({
 	const projected: object[] = [];
 	const ctx = {
 		model: { provider: "router", id: "default", api: "pi-virtual", contextWindow: 0 },
-		modelRegistry: { find: (_provider: string, id: string) => MODELS[id] },
+		// A registered model knows its own name.
+		modelRegistry: { find: (provider: string, id: string) => MODELS[id] && { provider, id, ...MODELS[id] } },
 		getSystemPrompt: () => "Be brief.\n\n<skills>\none\n</skills>\n\n<cwd>\n/x\n</cwd>",
 		sessionManager: { getBranch: () => branch, buildSessionProjection: () => ({ messages: [...projected] }) },
 	} as unknown as ExtensionContext;
@@ -69,7 +70,7 @@ describe("the messages", () => {
 		const { live, ctx, projected, request, answer } = setup();
 		projected.push(head, { role: "custom", customType: "not-sent", content: "x".repeat(4_000), timestamp: 2 });
 		const listener = vi.fn();
-		const stop = live.onReply(listener);
+		const stop = live.onChange(listener);
 		const hidden = { role: "custom", customType: "only-sent", content: "x".repeat(40), timestamp: 2 };
 		await request(head, hidden);
 		expect(names(live.report(ctx))).toEqual(["extensions: only-sent", "prompt: preamble"]);
@@ -77,13 +78,36 @@ describe("the messages", () => {
 		expect(live.report(ctx)).not.toHaveProperty("model");
 
 		await answer(hidden);
-		expect(listener).not.toHaveBeenCalled();
-		await answer(reply("big"));
 		expect(listener).toHaveBeenCalledExactlyOnceWith(ctx);
+		await answer(reply("big"));
+		expect(listener).toHaveBeenCalledTimes(2);
 		expect(live.report(ctx)).toMatchObject({ model: "p/big", exact: true, used: 1_010 });
 		stop();
 		await answer(reply("big"));
-		expect(listener).toHaveBeenCalledTimes(1);
+		expect(listener).toHaveBeenCalledTimes(2);
+	});
+
+	it.each(["session_tree", "session_compact", "model_select", "agent_settled"])("change with %s", async (event) => {
+		const { live, rec, ctx } = setup();
+		const listener = vi.fn();
+		live.onChange(listener);
+		await rec.dispatch(event, {}, ctx);
+		expect(listener).toHaveBeenCalledExactlyOnceWith(ctx);
+	});
+
+	it("know when the branch was compacted before, which the session's messages don't say", async () => {
+		const { live, ctx, branch, projected } = setup();
+		const at = (ms: number) => new Date(ms).toISOString();
+		branch.push({ type: "compaction", id: "c1", timestamp: at(3) } as SessionEntry);
+		branch.push({ type: "compaction", id: "c2", timestamp: at(9) } as SessionEntry);
+		// A reply on each side of the first one, both kept by the second.
+		const first = {
+			...reply("big"),
+			timestamp: 2,
+			usage: { ...reply("big").usage, input: 200_000, totalTokens: 201_000 },
+		};
+		projected.push(head, { role: "compactionSummary", summary: "Short.", timestamp: 9 }, first, reply("big"));
+		expect(live.report(ctx).used).toBeGreaterThan(0);
 	});
 
 	it("are the session's after a compaction that nobody announced", async () => {
@@ -115,7 +139,7 @@ describe("the messages", () => {
 		const report = live.report(ctx);
 		expect(names(report)).toEqual([
 			...["prompt: cwd", "prompt: preamble", "skills: skills"],
-			...["tools: @demo/tools", "user: message"].map((name) => name.replace("@demo/", "")),
+			...["tools: tools", "user: message"],
 		]);
 		// "Be brief." and "<cwd>\n/x\n</cwd>", 9 and 15 characters.
 		expect(report.rows.find(({ category }) => category === "prompt")).toMatchObject({ tokens: 6, count: 2 });
@@ -156,6 +180,20 @@ describe("the limit", () => {
 		await request(head);
 		await answer(reply(model));
 		expect(live.report(ctx).compaction).toEqual(expected);
+	});
+
+	it("is that of another model picked after the reply, with that model's own reserve", async () => {
+		const overrides = { "p/big": { reserveTokens: 900_000 }, "p/small": { reserveTokens: 40_000 } };
+		const { live, ctx, request, answer } = setup({ settings: { modelOverrides: overrides } });
+		await request(head);
+		await answer(reply("big"));
+		expect(live.report(ctx).compaction).toEqual({ tokens: 367_000, by: "session-kit" });
+		Object.assign(ctx, { model: { provider: "p", id: "small", api: "demo" } });
+		expect(live.report(ctx)).toMatchObject({
+			model: "p/big",
+			window: 100_000,
+			compaction: { tokens: 60_000, by: "pi" },
+		});
 	});
 
 	it("is the picked model's before it answers, but not a virtual one's", async () => {

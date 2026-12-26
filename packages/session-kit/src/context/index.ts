@@ -2,7 +2,7 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { KitConfig } from "../config.ts";
-import { notify, report } from "../report.ts";
+import { report } from "../report.ts";
 import { captureContext } from "./capture.ts";
 import { formatContext } from "./text.ts";
 import { openContextView } from "./view.ts";
@@ -16,7 +16,7 @@ export function register(pi: ExtensionAPI, config: KitConfig): void {
 	const show = async (ctx: ExtensionContext) => {
 		const opened = await openContextView(pi, ctx, {
 			getReport: () => live.report(ctx),
-			subscribe: (listener) => live.onReply((now) => listener(live.report(now))),
+			subscribe: (listener) => live.onChange((now) => listener(live.report(now))),
 		});
 		if (!opened) report(pi, ctx, "Context", formatContext(live.report(ctx)));
 	};
@@ -29,7 +29,7 @@ export function register(pi: ExtensionAPI, config: KitConfig): void {
 			const flag = args.trim();
 			if (flag === "") await show(ctx);
 			else if (flag === JSON_FLAG) report(pi, ctx, "Context", JSON.stringify(live.report(ctx)));
-			else notify(ctx, USAGE, "warning");
+			else report(pi, ctx, "Context", USAGE, "warning");
 		},
 	});
 }

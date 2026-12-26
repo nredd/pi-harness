@@ -6,8 +6,7 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { sanitize } from "../diff/view.ts";
 import { formatTokens, percent } from "../stats/format.ts";
 import { seriesPalette } from "../stats/palette.ts";
-import { CATEGORIES, type ContextReport } from "./report.ts";
-import { MAX_UNEXPLAINED } from "./text.ts";
+import { CATEGORIES, type ContextReport, summarize } from "./report.ts";
 
 const LEADING = "  ";
 const GUTTER = "   ";
@@ -24,7 +23,6 @@ interface LayoutOptions {
 	height: number;
 	offset: number;
 	page: "Overview" | "Sources";
-	selectedModel?: string;
 	theme?: Theme;
 }
 
@@ -45,26 +43,25 @@ function overviewRows(report: ContextReport, limit: number | undefined, compact:
 	return rows;
 }
 
-function heading(report: ContextReport, limit: number | undefined, width: number, options: LayoutOptions): string[] {
-	const { theme } = options;
-	const model = sanitize(report.model ?? options.selectedModel ?? "Model not reported");
-	const title = theme?.bold(theme.fg("accent", model)) ?? model;
-	const amount = limit ? `${formatTokens(report.used)} of ${formatTokens(limit)}` : formatTokens(report.used);
-	const tail = `${limit ? ` (${percent(report.used, limit)})` : ""}${report.exact ? "" : " · estimate"}`;
+function heading(report: ContextReport, width: number, { theme }: LayoutOptions): string[] {
+	const { model, end, compacts, room, window, warn } = summarize(report);
+	const join = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" · ");
+	const name = sanitize(model);
+	const title = theme?.bold(theme.fg("accent", name)) ?? name;
+	const amount = end ? `${formatTokens(report.used)} of ${formatTokens(end)}` : formatTokens(report.used);
+	const tail = `${end ? ` (${percent(report.used, end)})` : ""}${report.exact ? "" : " · estimate"}`;
 	const full = `${amount} tokens${tail}`;
 	const usage = visibleWidth(full) <= width ? full : `${amount}${tail}`;
 	const inline = `${title} · ${usage}`;
 	const header = visibleWidth(inline) <= width ? [inline] : [title, usage];
-	const window = `window ${report.window ? formatTokens(report.window) : "unknown"}`;
-	const left = limit === undefined ? undefined : limit - report.used;
-	const room =
-		left === undefined ? window : `${formatTokens(Math.abs(left))} ${left < 0 ? "over" : "left"} · ${window}`;
-	const compacts = report.compaction?.by === "session-kit" ? "Compacts at" : "Pi compacts at";
-	const detail = report.compaction ? `${compacts} ${formatTokens(report.compaction.tokens)} · ${room}` : room;
-	const capacity = visibleWidth(detail) <= width ? detail : room;
+	// The window gives way first, then where it compacts.
+	const fitting = [join(compacts, room, window), join(compacts, room)].find(
+		(line) => line !== "" && visibleWidth(line) <= width,
+	);
+	const capacity = fitting ?? join(room ?? window);
 	header.push(theme?.fg("muted", capacity) ?? capacity);
-	if (Math.abs(report.unexplained) > report.used * MAX_UNEXPLAINED) {
-		const warning = `! ${percent(Math.abs(report.unexplained), report.used)} isn't explained`;
+	if (warn) {
+		const warning = `! ${warn} isn't explained`;
 		header.push(theme?.fg("warning", warning) ?? warning);
 	}
 	return header;
@@ -117,7 +114,8 @@ function grid(
 	});
 }
 
-function columns(label: string, figures: string, width: number, maxLabel: number): string {
+/** `label`, cut to what is left of `width`, with `figures` after it in a column of their own. */
+function labelledFigures(label: string, figures: string, width: number, maxLabel: number): string {
 	const space = Math.min(maxLabel, width - figures.length - 2);
 	if (space <= 0) return figures.trim().replace(/ +/g, " ");
 	const fit = truncateToWidth(label, space);
@@ -129,7 +127,7 @@ function legend(rows: Row[], width: number, limit: number | undefined, paint: Re
 		const mark = letter === "○" || letter === "?" ? "" : "~";
 		const amount = `${mark}${formatTokens(tokens)}`.padStart(6);
 		const share = (limit ? percent(tokens, limit) : "—").padStart(7);
-		return `${paint(letter, 1)} ${columns(label, `${amount} ${share}`, width - 2, 23)}`;
+		return `${paint(letter, 1)} ${labelledFigures(label, `${amount} ${share}`, width - 2, 23)}`;
 	});
 }
 
@@ -141,13 +139,13 @@ function sources(report: ContextReport, width: number, theme: Theme | undefined)
 		if (group.length) {
 			rows.push(title(label));
 			for (const { name, tokens, count } of group) {
-				rows.push(`  ${columns(sanitize(name), `~${formatTokens(tokens)} ×${count}`, width - 2, 32)}`);
+				rows.push(`  ${labelledFigures(sanitize(name), `~${formatTokens(tokens)} ×${count}`, width - 2, 32)}`);
 			}
 		}
 		if (category === "results" && report.largest.length) {
 			rows.push(title("Largest single results"));
 			for (const { tool, tokens } of report.largest)
-				rows.push(`  ${columns(sanitize(tool), `~${formatTokens(tokens)}`, width - 2, 32)}`);
+				rows.push(`  ${labelledFigures(sanitize(tool), `~${formatTokens(tokens)}`, width - 2, 32)}`);
 		}
 	}
 	return rows.length ? rows : ["No sources yet"];
@@ -161,14 +159,14 @@ export function renderContext(
 	const { width, height, offset, page, theme } = options;
 	const budget = Math.floor(height / 2);
 	const inner = width - LEADING.length * 2;
-	const limit = report.compaction?.tokens ?? report.window;
+	const limit = summarize(report).end;
 	const paint = ink(theme);
 	const main = page === "Overview";
 	const side = main && !!limit && width >= 86 && budget >= 5;
 	const gap = side && width >= SPACED_WIDTH ? " " : "";
 	const sideWidth = GRID_COLUMNS + (GRID_COLUMNS - 1) * gap.length;
 	const headingWidth = side ? inner - sideWidth - GUTTER.length : inner;
-	const header = heading(report, limit, headingWidth, options);
+	const header = heading(report, headingWidth, options);
 	if (!main) header.push(theme?.bold("Sources") ?? "Sources");
 	else if (side) header.push("");
 	const visible = Math.max(0, budget - header.length);

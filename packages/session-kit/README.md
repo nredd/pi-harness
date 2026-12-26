@@ -341,15 +341,15 @@ remains visible outside an assignment, where calls return an error; it is not a 
 
 ## Context window
 
-`/context` shows what fills the context, below the prompt and also while the agent works. It follows along after each
-reply. The grid ends where the session compacts, not at the model's window, and each circle has the color of its row.
+`/context` shows what fills the context, below the prompt and also while the agent works. It follows along as a request
+starts, after its reply, after a compaction and after `/model`. The grid ends where the session compacts, not at the model's window, and each circle has the color of its row.
 `Tab` shows what the rows are made of: results and calls by tool, the largest single results, definitions by package,
 subagent reports and prompt sections sent again. Rows under 0.5% are added up as `Other` on the first page.
 
-- Keys: arrows or `j`/`k`, page keys, `Home` and `End` scroll, `Tab` switches the page, `Esc` or `q` closes. The draft in
+- Keys: arrows or `j`/`k`, page keys, `Home`/`g` and `End`/`G` scroll, `Tab` switches the page, `Esc` or `q` closes. The draft in
   the prompt stays, and the run goes on. The view closes with `/new`, `/reload` and a session switch
 - Under 110 columns the circles stand closer, under 86 the grid gets smaller, under 55 it's one line. It never takes more
-  than half of the window. With `NO_COLOR` letters stand for the rows
+  than half of the window. With `NO_COLOR` letters stand for the rows. Where the head doesn't fit, the model's window goes first
 - Without an interactive window the same numbers come as a table, over the [headless channels](#headless-report-delivery).
   If the view can't open, the table opens in the [inspector](#inspector)
 - `/context --json` gives a script the whole report as one JSON object. It holds names and sizes only
@@ -358,12 +358,13 @@ subagent reports and prompt sections sent again. Rows under 0.5% are added up as
 How the numbers come about:
 
 - The messages are those of the last request, as the last `context_with_system` handler gets them, and the reply to it. Where no request was sent yet (at the start, after a compaction, after `/tree`) they come from the session.
+- `session-kit` has to be the last package in `settings.json` that changes the messages, as the preset has it. What a package after it adds isn't seen and lands in `Not explained` or stretches rows, and what it removes is still counted.
 - The total is what the provider reported. The title says `estimate` where no reply has counted the context as it is: before the first one, after a compaction, after another model was picked, and while a request with something new in it is in flight.
-- The sizes come from the reported totals too: the growth from one request to the next is the size of what was added, and a reply counts as its output tokens. Characters only split what one step added, so rows are marked `~`. Without such an anchor, characters are divided by 2.4 for Claude, 3.6 for GPT, 3.1 for Gemini and 4 for anything else.
+- The sizes come from the reported totals too: the growth from one request to the next is the size of what was added, and a reply counts as its output tokens. Characters only split what one step added, so rows are marked `~`. Between two replies that a compaction kept, the growth counts only if no older compaction lies between them. Without such an anchor, characters are divided by 2.4 for Claude, 3.6 for GPT, 3.1 for Gemini and 4 for anything else.
 - `Not explained` is the total less all rows. It is shown as it is, and a warning follows when it's more than a tenth of the context. A step may be half larger or a third smaller than its estimate before the rest lands there. A negative one means that something counted here wasn't sent.
-- `Prompt sent again` is a prompt section that changed in the middle of the conversation, on a model that keeps the first copy in place. Models whose adapter puts the new value into the system prompt have no such row.
+- `Prompt sent again` is a prompt section that changed in the middle of the conversation, on a model that keeps the first copy in place. Models whose adapter puts the new value into the system prompt have no such row. There, and for a tool that is taken away or defined anew, what the head grows or shrinks by is taken out of the step that sent the change.
 - Extension messages are told apart by their `customType`, tool definitions by the package that registered the tool. Subagent reports are the messages whose type starts with `subagent`, and a tool's result stays a tool result, also the one of `Agent`.
-- Shares are of the size at which the session compacts: the [limit](#long-running-compaction-engine) of the model that answered, or Pi's trigger where that comes first.
+- Shares are of the size at which the session compacts: the [limit](#long-running-compaction-engine) of the model that answered, or Pi's trigger where that comes first. After another model was picked, window and limit are that one's, because Pi checks the next request against it. While compaction is off, shares are of the window.
 
 Pi's own number (`ctx.getContextUsage()`) can be higher, because it counts a tool that is declared again twice.
 

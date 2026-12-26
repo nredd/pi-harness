@@ -79,7 +79,6 @@ async function mount(
 						height: tui.terminal.rows,
 						page,
 						offset,
-						selectedModel: ctx.model?.id,
 						theme: process.env.NO_COLOR ? undefined : ctx.ui.theme,
 					});
 					({ offset, visible, total } = frame);
@@ -116,8 +115,8 @@ async function mount(
 						else if (matchesKey(data, "down") || matchesKey(data, "j")) offset = Math.min(max, offset + 1);
 						else if (matchesKey(data, "pageUp")) offset = Math.max(0, offset - Math.max(1, visible));
 						else if (matchesKey(data, "pageDown")) offset = Math.min(max, offset + Math.max(1, visible));
-						else if (matchesKey(data, "home")) offset = 0;
-						else if (matchesKey(data, "end")) offset = max;
+						else if (matchesKey(data, "home") || data === "g") offset = 0;
+						else if (matchesKey(data, "end") || data === "G") offset = max;
 					},
 					dispose: () => close(true),
 				};

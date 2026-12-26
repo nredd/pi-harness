@@ -17,8 +17,11 @@ import type { ContextReport } from "./report.ts";
 export interface LiveContext {
 	/** What fills the context now. */
 	report(ctx: ExtensionContext): ContextReport;
-	/** Call `listener` after each reply, when there is a new report. Returns the function that stops that. */
-	onReply(listener: (ctx: ExtensionContext) => void): () => void;
+	/**
+	 * Call `listener` when there may be a new report: as a request starts, after its reply, after a compaction,
+	 * `/tree` or another picked model, and when a run ends. Returns the function that stops that.
+	 */
+	onChange(listener: (ctx: ExtensionContext) => void): () => void;
 }
 
 /** The name of the package or file a tool comes from, without the rest of its path or its version. */
@@ -57,6 +60,7 @@ function upcomingHead(pi: ExtensionAPI, ctx: ExtensionContext): Transcript[numbe
 
 /**
  * Keep the messages of the last request, which only the last `context_with_system` handler sees as they are sent.
+ * That is this one only while `session-kit` is the last package that changes them.
  * The session has prompt sections that aren't sent any more and lacks what hooks add, so it only stands in where no
  * request was sent yet: at the start, after a compaction and after `/tree`. Nothing is kept in subagents.
  */
@@ -69,16 +73,29 @@ export function captureContext(pi: ExtensionAPI, config: KitConfig): LiveContext
 	const forget = () => {
 		captured = undefined;
 	};
+	const changed = (ctx: ExtensionContext) => {
+		for (const listener of listeners) listener(ctx);
+	};
+	const follow = (_event: unknown, ctx: ExtensionContext) => changed(ctx);
 	pi.on("session_start", forget);
-	pi.on("session_tree", forget);
 	pi.on("session_shutdown", forget);
+	pi.on("session_tree", (_event, ctx) => {
+		forget();
+		changed(ctx);
+	});
+	pi.on("session_compact", follow);
+	pi.on("model_select", follow);
+	// Pi doesn't announce every compaction. The next request shows one, and so does the end of the run.
+	pi.on("agent_settled", follow);
 	pi.on("context_with_system", ({ messages }, ctx) => {
-		if (!isChildSession(pi)) captured = { messages: [...messages], compaction: compaction(ctx) };
+		if (isChildSession(pi)) return;
+		captured = { messages: [...messages], compaction: compaction(ctx) };
+		changed(ctx);
 	});
 	pi.on("message_end", ({ message }, ctx) => {
 		if (message.role !== "assistant" || !captured) return;
 		captured.messages.push(message);
-		for (const listener of listeners) listener(ctx);
+		changed(ctx);
 	});
 
 	const current = (ctx: ExtensionContext): Transcript => {
@@ -91,8 +108,10 @@ export function captureContext(pi: ExtensionAPI, config: KitConfig): LiveContext
 			const { model } = ctx;
 			const owners = new Map(pi.getAllTools().map(({ name, sourceInfo }) => [name, sourceName(sourceInfo)]));
 			return analyzeContext({
-				source: "live",
 				messages: current(ctx),
+				compactions: ctx.sessionManager
+					.getBranch()
+					.flatMap((entry) => (entry.type === "compaction" ? [Date.parse(entry.timestamp)] : [])),
 				selected: model && model.api !== "pi-virtual" ? `${model.provider}/${model.id}` : undefined,
 				owner: (tool) => owners.get(tool) ?? "not loaded",
 				facts: (name): ModelFacts | undefined => {
@@ -111,7 +130,7 @@ export function captureContext(pi: ExtensionAPI, config: KitConfig): LiveContext
 				},
 			});
 		},
-		onReply(listener) {
+		onChange(listener) {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
 		},

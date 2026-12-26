@@ -53,7 +53,7 @@ it("reports what the last request held, through hooks of other extensions, and l
 	expect(report.used).toBe(harness.session.getContextUsage()?.tokens);
 	const sources = report.sources.map(({ category, name }) => `${category}: ${name}`);
 	expect(sources).toEqual(expect.arrayContaining(["results: ls", "calls: ls", "extensions: demo:hidden"]));
-	expect(received[1]?.[0]).toMatch(/^\S+ · \S+ of \S+ tokens \(\d+%\)\nCompacts at /);
+	expect(received[1]?.[0]).toMatch(/^\S+ · \S+ of \S+ tokens \(\d+\.\d%\)\nPi compacts at /);
 	expect(received.map(([, level]) => level)).toEqual(["info", "info"]);
 });
 
@@ -112,6 +112,39 @@ it("opens the view below the prompt in the real window and follows the replies",
 	expect(used()).toBeUndefined();
 	const roles = host.harness.session.messages.map(({ role }) => role);
 	expect(roles).toEqual(["system", "user", "assistant", "user", "assistant"]);
+});
+
+it("follows the start of a request and another model in the open view", async () => {
+	const host = await createInteractiveHarness({
+		columns: 120,
+		rows: 40,
+		models: [
+			{ id: "big", contextWindow: 200_000 },
+			{ id: "small", contextWindow: 50_000 },
+		],
+		extensionFactories: [createSessionKit({ config: configFor("context") })],
+	});
+	onTestFinished(() => host.dispose());
+	const screen = () => host.viewport().join("\n");
+	const held = heldResponse("Two.");
+	host.harness.setResponses([fauxAssistantMessage("One."), held.response]);
+	await host.submit("first");
+	await host.submit("/context");
+	expect(screen()).not.toContain("estimate");
+	const run = host.harness.session.prompt("second");
+	await held.entered;
+	await host.settle();
+	expect(screen()).toContain("estimate");
+	held.release();
+	await run;
+	await host.settle();
+	expect(screen()).not.toContain("estimate");
+	expect(screen()).toContain("window 200k");
+	const small = host.harness.getModel("small");
+	if (!small) throw new Error("No second model");
+	await host.harness.session.setModel(small);
+	await host.settle();
+	expect(screen()).toContain("window 50k");
 });
 
 it("opens the table in the inspector where the view can't open", async () => {

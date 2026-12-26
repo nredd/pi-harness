@@ -12,7 +12,6 @@
  * them, are ideas from `pi-context-view` (https://github.com/dimk90/pi-context-view, MIT). No code is taken from it.
  */
 
-import { getCurrentSystemMessage, getCurrentTools, getDeclaredTools } from "@earendil-works/pi-ai";
 import { type ContextWithSystemEvent, convertToLlm } from "@earendil-works/pi-coding-agent";
 import type { Category, ContextReport, ContextRow, ContextSource } from "./report.ts";
 
@@ -32,8 +31,12 @@ export interface ModelFacts {
 }
 
 export interface ContextInput {
-	source: ContextReport["source"];
 	messages: Transcript;
+	/**
+	 * When each compaction of the branch was made. Pi keeps the summary of the newest one only, so nothing in the
+	 * messages marks the older ones.
+	 */
+	compactions?: readonly number[];
 	/** `provider/id` of the model picked for the next request. Not set for a virtual one, which can be any. */
 	selected?: string;
 	facts: (model: string) => ModelFacts | undefined;
@@ -161,37 +164,75 @@ function settleReply(message: Of<"assistant">, output: number, ratio: number): P
 	return [...settle(visible, output - hidden), ...thinking(hidden)];
 }
 
+/** What a later system message does to a part that the head of the request already has. */
+interface Change {
+	category: Category;
+	name: string;
+	tool?: string;
+	/** Tokens the request grows by. */
+	by: number;
+	gone?: true;
+}
+
 /**
- * Reads system messages in order. A tool counts once, where it was first declared and at the size of its last
- * definition. A section counts where it was first sent, and in `resent` for every later value.
+ * Reads system messages in order. A tool counts once, at the size of its last definition. A section counts where it
+ * was first sent, and in `resent` for every later value. What the adapter folds into the head instead, a section or a
+ * removed tool, changes the part that is there.
  */
-function systemReader({ messages, owner }: ContextInput, { keepsSystem, keepsTools }: ModelFacts, ratio: number) {
-	const current = getCurrentSystemMessage(messages)?.sections ?? {};
-	const definitions = new Map(
-		(keepsTools ? getDeclaredTools : getCurrentTools)(messages).map((tool) => [tool.name, tool]),
-	);
-	const seen = new Set<string>();
-	return ({ content, sections = {}, toolsAdded = [] }: Of<"system">): Part[] => {
-		const text = contentParts(content, ratio, "prompt", "system prompt").filter(({ tokens }) => tokens > 0);
-		const prompt = Object.entries(sections).flatMap(([name, sent]): Part[] => {
-			const first = !seen.has(name);
-			seen.add(name);
-			const value = keepsSystem ? sent : first && current[name];
-			if (!value) return [];
-			const category = first ? (SECTIONS[name] ?? "prompt") : "resent";
-			return [{ category, name, tokens: value.length / ratio }];
-		});
-		const tools = toolsAdded.flatMap(({ name }): Part[] => {
-			const definition = definitions.get(name);
-			if (!definition) return [];
-			definitions.delete(name);
-			const { description, parameters } = definition;
-			const chars = JSON.stringify({ name, description, parameters }).length;
-			return [{ category: "tools", name: owner(name), tokens: chars / ratio, tool: name }];
-		});
-		return [...text, ...prompt, ...tools];
+function systemReader({ owner }: ContextInput, { keepsSystem, keepsTools }: ModelFacts, ratio: number) {
+	/** The estimated size of each section and definition in the head, by name. */
+	const [sections, tools] = [new Map<string, number>(), new Map<string, number>()];
+	return ({ content, sections: patch = {}, toolsAdded = [], toolsRemoved = [] }: Of<"system">) => {
+		const parts = contentParts(content, ratio, "prompt", "system prompt").filter(({ tokens }) => tokens > 0);
+		const changes: Change[] = [];
+		for (const [name, value] of Object.entries(patch)) {
+			const [tokens, held] = [(value?.length ?? 0) / ratio, sections.get(name)];
+			const category = SECTIONS[name] ?? "prompt";
+			if (held !== undefined && keepsSystem) {
+				if (value) parts.push({ category: "resent", name, tokens });
+				continue;
+			}
+			if (!value) {
+				if (held !== undefined) changes.push({ category, name, by: -held, gone: true });
+				sections.delete(name);
+				continue;
+			}
+			if (held === undefined) parts.push({ category, name, tokens });
+			else changes.push({ category, name, by: tokens - held });
+			sections.set(name, tokens);
+		}
+		// A removal that comes with a new definition of the same name is one change of that tool.
+		for (const { name } of toolsRemoved) {
+			const held = tools.get(name);
+			if (keepsTools || held === undefined || toolsAdded.some((tool) => tool.name === name)) continue;
+			changes.push({ category: "tools", name: owner(name), tool: name, by: -held, gone: true });
+			tools.delete(name);
+		}
+		for (const { name, description, parameters } of toolsAdded) {
+			const tokens = JSON.stringify({ name, description, parameters }).length / ratio;
+			const held = tools.get(name);
+			const part = { category: "tools", name: owner(name), tool: name } as const;
+			if (held === undefined) parts.push({ ...part, tokens });
+			else changes.push({ ...part, by: tokens - held });
+			tools.set(name, tokens);
+		}
+		return { parts, changes };
 	};
 }
+
+/** `parts` with `changes` made to them, in order. */
+function changed(parts: readonly Part[], changes: readonly Change[]): Part[] {
+	return changes.reduce(
+		(current, { category, name, tool, by, gone }) =>
+			current.flatMap((part) => {
+				if (part.category !== category || part.name !== name || part.tool !== tool) return [part];
+				return gone ? [] : [{ ...part, tokens: Math.max(0, Math.round(part.tokens + by)) }];
+			}),
+		[...parts],
+	);
+}
+
+const growth = (changes: readonly Change[]): number => changes.reduce((total, { by }) => total + by, 0);
 
 const bySize = (a: { tokens: number }, b: { tokens: number }): number => b.tokens - a.tokens;
 
@@ -219,7 +260,7 @@ function sizeOf({ usage }: Of<"assistant">): { prompt: number; total: number } {
 
 /** Split the context of `input.messages` into rows. See the top of the file for how sizes are found. */
 export function analyzeContext(input: ContextInput): ContextReport {
-	const { source, selected } = input;
+	const { compactions = [], selected } = input;
 	// Pi doesn't send failed replies again.
 	const messages = input.messages.filter(
 		(message) => message.role !== "assistant" || !["error", "aborted"].includes(message.stopReason),
@@ -229,6 +270,8 @@ export function analyzeContext(input: ContextInput): ContextReport {
 	const model = last && nameOf(last);
 	const known = model ?? selected;
 	const facts = (known && input.facts(known)) || {};
+	// Pi checks the next request against the model that is picked, so its window and limit count.
+	const next = (selected ? input.facts(selected) : facts) ?? {};
 	const ratio = charsPerToken(known);
 	const readSystem = systemReader(input, facts, ratio);
 	// Pi sends the summary of the newest compaction only.
@@ -237,12 +280,19 @@ export function analyzeContext(input: ContextInput): ContextReport {
 	const settled: Part[] = [];
 	/** What came since the last reply of this model, and before that what no reply has sized. */
 	let [step, unsized]: [Part[], Part[]] = [[], []];
+	/**
+	 * Changes to the head: those that no reply has counted yet, and those to make to parts that were already
+	 * settled at their earlier size.
+	 */
+	let [pending, later]: [Change[], Change[]] = [[], []];
 	/** The tokens that `settled` stands for, with what it couldn't explain. */
 	let covered = 0;
-	let previous: { total: number; whole: boolean } | undefined;
+	let previous: { total: number; whole: boolean; at: number } | undefined;
 	for (const message of messages) {
 		if (message.role === "system") {
-			step.push(...readSystem(message));
+			const { parts, changes } = readSystem(message);
+			step.push(...parts);
+			pending.push(...changes);
 			continue;
 		}
 		if (message.role !== "assistant") {
@@ -258,31 +308,47 @@ export function analyzeContext(input: ContextInput): ContextReport {
 		}
 		// A reply that a compaction kept has counted what came before it in a history that is gone.
 		const whole = message.timestamp > compactedAt;
-		if (whole) {
-			settled.push(...settle([...unsized, ...step], prompt - covered));
-			covered = prompt;
-			unsized = [];
-		} else if (previous) {
-			settled.push(...settle(step, prompt - previous.total));
-			covered += prompt - previous.total;
-		} else unsized = step;
+		/** What the prompt of this reply adds to, if that is known. */
+		let before: number | undefined;
+		if (whole) before = covered;
+		// Between two kept replies the history grew by their difference, unless an older compaction is in between.
+		else if (previous) {
+			const { at: since, total: then } = previous;
+			if (!compactions.some((at) => at > since && at <= message.timestamp)) before = then;
+		}
+		if (before !== undefined) {
+			const size = prompt - before;
+			const parts = whole ? [...unsized, ...step] : step;
+			// Before the first reply that counted them, the changes are part of what it counted.
+			if (previous) {
+				settled.push(...settle(parts, size - growth(pending)));
+				later.push(...pending);
+			} else settled.push(...settle(changed(parts, pending), size));
+			covered += size;
+			if (whole) unsized = [];
+			pending = [];
+		} else unsized = [...unsized, ...step];
 		step = [];
 		settled.push(...settleReply(message, total - prompt, ratio));
 		covered += total - prompt;
-		previous = { total, whole };
+		previous = { total, whole, at: message.timestamp };
 	}
 	const rest = [...unsized, ...step].map((part) => ({ ...part, tokens: Math.round(part.tokens) }));
-	const parts = [...settled, ...rest];
-	const used = covered + sum(rest);
+	const parts = changed([...settled, ...rest], [...later, ...pending]);
+	const used = covered + sum(rest) + Math.round(growth(pending));
 
 	return {
 		version: 1,
-		source,
+		source: "live",
 		...(model && { model }),
 		used,
-		exact: previous?.whole === true && rest.length === 0 && (selected === undefined || selected === model),
-		...(facts.window && { window: facts.window }),
-		...(facts.compaction && { compaction: facts.compaction }),
+		exact:
+			previous?.whole === true &&
+			rest.length === 0 &&
+			pending.length === 0 &&
+			(selected === undefined || selected === model),
+		...(next.window && { window: next.window }),
+		...(next.compaction && { compaction: next.compaction }),
 		rows: group(
 			parts,
 			({ category }) => category,

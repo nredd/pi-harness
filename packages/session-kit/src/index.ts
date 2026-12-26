@@ -60,7 +60,8 @@ const MODULES: Record<Feature, Register> = {
 	stats: (pi, config, options) => registerStats(pi, config, options),
 	mon: (pi, _config, options) => registerMon(pi, { createSource: () => createSamplerSource(), clock: options.clock }),
 	watchdog: (pi, _config, options) => registerWatchdog(pi, options.clock),
-	// Last, so that its `context_with_system` handler sees what every other one returned.
+	// Last, so that its `context_with_system` handler sees what the kit's other ones returned. Those of other packages
+	// only while `session-kit` is listed after them, as the preset has it.
 	context: registerContext,
 };
 
