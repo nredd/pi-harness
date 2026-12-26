@@ -498,6 +498,20 @@ pub fn walk_owned_root<O: PartialEq, R, T>(
 // Windows implementation  (windows crate)
 // ---------------------------------------------------------------------------
 
+/// Whether an element of `role` may be the named target of `action`. `setText`
+/// replaces the target's own value, so it must be an edit; `typeText` may also name a
+/// container whose focused descendant is verified to be an edit before delivery.
+pub fn text_target_admitted(action: &str, role: &str) -> bool {
+    match action {
+        "setText" => role == "edit",
+        "typeText" => matches!(
+            role,
+            "edit" | "window" | "pane" | "group" | "custom" | "document"
+        ),
+        _ => true,
+    }
+}
+
 #[cfg(windows)]
 mod native {
     use super::{
@@ -515,6 +529,7 @@ mod native {
         SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
     };
     use windows::Win32::UI::Accessibility::*;
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetForegroundWindow, GA_ROOT};
 
     const MAX_ELEMENTS: usize = 200;
     const MAX_DEPTH: usize = 64;
@@ -1272,42 +1287,53 @@ mod native {
         Ok(SetTextResult::NoPattern)
     }
 
-    /// Focus and verify the exact control, preserving mutating-call/read-back uncertainty.
+    /// Bring focus onto the control or one of its descendants and verify it there,
+    /// preserving mutating-call/read-back uncertainty.
     pub fn focus_for_input(
         hwnd: isize,
         instance: WindowInstance,
         runtime_id_target: &[i32],
         automation_id: &str,
-        for_text: bool,
+        action: &str,
     ) -> Result<(), ProtocolError> {
         let (_com, _uia, element) =
             resolve(hwnd, instance, runtime_id_target, automation_id).map_err(before_delivery)?;
-        focus_element(hwnd, instance, &element, for_text)
+        focus_element(hwnd, instance, &element, action)
     }
 
     fn focus_element(
         hwnd: isize,
         instance: WindowInstance,
         element: &IUIAutomationElement,
-        for_text: bool,
+        action: &str,
     ) -> Result<(), ProtocolError> {
         ensure_actionable(element).map_err(before_delivery)?;
         // SAFETY: all property calls use this thread's owned live COM interface.
-        if for_text
-            && unsafe { element.CurrentControlType() }
-                .map_err(|error| before_delivery(format!("CurrentControlType: {error}")))?
-                != UIA_EditControlTypeId
-        {
-            return Err(before_delivery(
-                "Target is not a live editable control".to_owned(),
+        let control_type = unsafe { element.CurrentControlType() }
+            .map_err(|error| before_delivery(format!("CurrentControlType: {error}")))?;
+        let role = u32::try_from(control_type.0)
+            .ok()
+            .map(super::control_type_to_role)
+            .unwrap_or("unknown");
+        if !super::text_target_admitted(action, role) {
+            return Err(ProtocolError::new(
+                "Target is not an editable text control",
+                ErrorCode::TargetNotEditable,
             ));
         }
+        let target = runtime_id(element).map_err(before_delivery)?;
+        // Focus already inside the target stays where it is.
+        if focused_receiver(hwnd, instance, Some(&target))?.is_some() {
+            return Ok(());
+        }
+        // SAFETY: same owned COM element on this thread.
         if !unsafe { element.CurrentIsKeyboardFocusable() }
             .map_err(|error| before_delivery(format!("CurrentIsKeyboardFocusable: {error}")))?
             .as_bool()
         {
-            return Err(before_delivery(
-                "Target does not accept keyboard focus".to_owned(),
+            return Err(ProtocolError::new(
+                "Target does not accept keyboard focus",
+                ErrorCode::FocusNotAcquired,
             ));
         }
         crate::window::ensure_instance(hwnd, instance, Ok(()))?;
@@ -1316,14 +1342,82 @@ mod native {
                 // SAFETY: caller validated the exact live target before this mutation.
                 unsafe { element.SetFocus() }.map_err(|error| after_delivery("SetFocus", error))
             },
-            || {
-                // SAFETY: same owned COM element; a read-back failure is uncertain.
-                let focused = unsafe { element.CurrentHasKeyboardFocus() }
-                    .map(|value| value.as_bool())
-                    .map_err(|error| after_delivery("SetFocus read-back", error));
-                crate::window::ensure_instance(hwnd, instance, focused)
-            },
+            || Ok(focused_receiver(hwnd, instance, Some(&target))?.is_some()),
         )
+    }
+
+    /// Where system keyboard focus sits relative to `target` (the whole window when
+    /// `None`): `None` when outside it, else whether the focused control is an edit.
+    /// The window must be foreground and still be `instance`. Read-only.
+    pub fn focused_receiver(
+        hwnd: isize,
+        instance: WindowInstance,
+        target: Option<&[i32]>,
+    ) -> Result<Option<bool>, ProtocolError> {
+        let receiver = (|| -> Result<Option<bool>, ProtocolError> {
+            // SAFETY: plain Win32 reads of borrowed HWND values.
+            let in_window =
+                |window: HWND| unsafe { GetAncestor(window, GA_ROOT) }.0 as isize == hwnd;
+            // SAFETY: as above.
+            if !in_window(unsafe { GetForegroundWindow() }) {
+                return Ok(None);
+            }
+            let UiaRoot {
+                root,
+                uia,
+                com: _com,
+            } = acquire_root(hwnd).map_err(before_delivery)?;
+            // SAFETY: owned live COM interfaces on this COM-initialized thread.
+            let (focused, walker) = unsafe {
+                (
+                    uia.GetFocusedElement()
+                        .map_err(|e| before_delivery(format!("GetFocusedElement: {e}")))?,
+                    uia.RawViewWalker()
+                        .map_err(|e| before_delivery(format!("RawViewWalker: {e}")))?,
+                )
+            };
+            let window_root = runtime_id(&root).map_err(before_delivery)?;
+            let inside = crate::guard::focus_ancestry(
+                target.unwrap_or(&window_root),
+                &window_root,
+                focused.clone(),
+                |element| runtime_id(element).map_err(before_delivery),
+                |element| {
+                    // SAFETY: owned walker/element; optional_element distinguishes null end from failure.
+                    optional_element(unsafe { walker.GetParentElement(element) })
+                        .map_err(before_delivery)
+                },
+                |element| {
+                    // SAFETY: owned live element on this thread.
+                    let native = unsafe { element.CurrentNativeWindowHandle() }
+                        .map_err(|e| before_delivery(format!("CurrentNativeWindowHandle: {e}")))?;
+                    Ok(native.0.is_null() || in_window(native))
+                },
+            )?;
+            if !inside {
+                return Ok(None);
+            }
+            // SAFETY: owned live element on this thread.
+            let control_type = unsafe { focused.CurrentControlType() }
+                .map_err(|e| before_delivery(format!("CurrentControlType: {e}")))?;
+            Ok(Some(control_type == UIA_EditControlTypeId))
+        })();
+        crate::window::ensure_instance(hwnd, instance, receiver)
+    }
+
+    /// RuntimeId of the window's own UIA element, only while it is `instance`.
+    pub fn window_runtime_id(hwnd: isize, instance: WindowInstance) -> Result<Vec<i32>, String> {
+        match super::walk_owned_root(
+            hwnd,
+            instance,
+            crate::window::window_instance,
+            acquire_root,
+            |root| runtime_id(&root.root),
+        ) {
+            Ok(id) => Ok(id),
+            Err(super::OwnedWalkError::RootStale) => Err(crate::window::STALE_INSTANCE.to_owned()),
+            Err(super::OwnedWalkError::Uia(message)) => Err(message),
+        }
     }
 
     pub fn scroll(
@@ -1541,9 +1635,9 @@ mod native {
 
 #[cfg(windows)]
 pub use native::{
-    acquire_root, focus_for_input, live_elements, live_elements_owned, occlusion_ok, press,
-    read_text_in_root, root_elements, scroll, set_text, snapshot, uia_extract, ElementSnapshot,
-    PressResult, ScrollResult, SetTextResult, UiaRoot,
+    acquire_root, focus_for_input, focused_receiver, live_elements, live_elements_owned,
+    occlusion_ok, press, read_text_in_root, root_elements, scroll, set_text, snapshot, uia_extract,
+    window_runtime_id, ElementSnapshot, PressResult, ScrollResult, SetTextResult, UiaRoot,
 };
 
 #[cfg(not(windows))]
@@ -1642,19 +1736,39 @@ pub fn set_text(
         crate::ErrorCode::UnsupportedPlatform,
     ))
 }
-/// Verify the exact live target owns keyboard focus before physical key input.
+/// Verify keyboard focus is on the live target before physical key input.
 #[cfg(not(windows))]
 pub fn focus_for_input(
     _hwnd: isize,
     _instance: crate::window::WindowInstance,
     _runtime_id: &[i32],
     _automation_id: &str,
-    _for_text: bool,
+    _action: &str,
 ) -> Result<(), crate::ProtocolError> {
     Err(crate::ProtocolError::new(
         "UIA is only supported on Windows",
         crate::ErrorCode::UnsupportedPlatform,
     ))
+}
+/// Locate keyboard focus relative to a target in the admitted window.
+#[cfg(not(windows))]
+pub fn focused_receiver(
+    _hwnd: isize,
+    _instance: crate::window::WindowInstance,
+    _target: Option<&[i32]>,
+) -> Result<Option<bool>, crate::ProtocolError> {
+    Err(crate::ProtocolError::new(
+        "UIA is only supported on Windows",
+        crate::ErrorCode::UnsupportedPlatform,
+    ))
+}
+/// RuntimeId of the window's own UIA element.
+#[cfg(not(windows))]
+pub fn window_runtime_id(
+    _hwnd: isize,
+    _instance: crate::window::WindowInstance,
+) -> Result<Vec<i32>, String> {
+    Err("UIA is only supported on Windows".to_owned())
 }
 #[cfg(not(windows))]
 pub fn scroll(
@@ -1691,6 +1805,20 @@ pub fn occlusion_ok(
 
 #[cfg(test)]
 mod unit_tests {
+    #[test]
+    fn typed_text_may_name_a_container_but_set_text_only_an_edit() {
+        use super::text_target_admitted as admitted;
+        for role in ["edit", "window", "pane", "group", "custom", "document"] {
+            assert!(admitted("typeText", role), "{role}");
+            assert_eq!(admitted("setText", role), role == "edit", "{role}");
+        }
+        for role in ["button", "text", "unknown"] {
+            assert!(!admitted("typeText", role), "{role}");
+            assert!(!admitted("setText", role), "{role}");
+            assert!(admitted("keypress", role), "{role}");
+        }
+    }
+
     use super::*;
     use crate::refs::NativeHandle;
     use serde_json::json;

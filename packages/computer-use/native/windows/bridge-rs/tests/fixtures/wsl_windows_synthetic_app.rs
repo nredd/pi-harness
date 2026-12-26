@@ -19,12 +19,13 @@ mod native {
     use windows::Win32::UI::HiDpi::{
         SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
         GetWindowTextLengthW, GetWindowTextW, PostMessageW, PostQuitMessage, RegisterClassW,
         SendMessageW, SetWindowTextW, ShowWindow, TranslateMessage, BM_SETSTYLE, BS_DEFPUSHBUTTON,
         ES_AUTOHSCROLL, HMENU, MSG, SC_MINIMIZE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
-        WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_LBUTTONUP, WM_PAINT, WM_PRINTCLIENT,
+        WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_LBUTTONUP, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS,
         WM_SYSCOMMAND, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
     };
 
@@ -102,6 +103,14 @@ mod native {
                         let entered = read_window_text(edit);
                         set_text(status, &format!("Applied: {entered}"));
                     }
+                }
+                LRESULT(0)
+            }
+            // Like a dialog, hand the window's focus to its entry field.
+            WM_SETFOCUS => {
+                let edit = HWND(EDIT_HWND.load(Ordering::SeqCst) as *mut _);
+                if !edit.0.is_null() {
+                    let _ = SetFocus(edit);
                 }
                 LRESULT(0)
             }
@@ -296,6 +305,7 @@ mod native {
             .expect("create noninvokable child");
 
             let _ = ShowWindow(root, SW_SHOW);
+            let _ = SetFocus(edit);
             tx.send(root.0 as isize).expect("publish root hwnd");
 
             let mut msg = MSG::default();

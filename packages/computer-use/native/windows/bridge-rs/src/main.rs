@@ -29,6 +29,8 @@ struct ElementRecord {
 struct LookRecord {
     pid: u64,
     hwnd: isize,
+    /// The root ref the look's outline root carries; it names the window itself.
+    root_ref: String,
     /// The window instance this look observed; every later use must find it live.
     instance: WindowInstance,
     frame_x: f64,
@@ -48,6 +50,25 @@ impl LookRecord {
             .get(reference)
             .cloned()
             .ok_or_else(|| ProtocolError::new("Element reference is stale", ErrorCode::StaleRef))
+    }
+
+    /// Return the element `action` targets as `reference`. Keyboard input may name
+    /// the outline root, which resolves to the window's own element.
+    fn action_element(
+        &self,
+        action: &str,
+        reference: &str,
+        window_runtime_id: impl FnOnce(isize, WindowInstance) -> Result<Vec<i32>, String>,
+    ) -> Result<ElementRecord, ProtocolError> {
+        if !matches!(action, "typeText" | "keypress") || reference != self.root_ref {
+            return self.element(reference);
+        }
+        Ok(ElementRecord {
+            hwnd: self.hwnd,
+            automation_id: String::new(),
+            is_secure: false,
+            runtime_id: window_runtime_id(self.hwnd, self.instance).map_err(stale_ref_from_uia)?,
+        })
     }
 }
 
@@ -714,6 +735,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
             let record = LookRecord {
                 pid: root.get("pid").and_then(Value::as_u64).unwrap_or(0),
                 hwnd: root_hwnd,
+                root_ref: root_ref.clone(),
                 instance,
                 frame_x: base_look.as_ref().map(|look| look.frame_x).unwrap_or(fx),
                 frame_y: base_look.as_ref().map(|look| look.frame_y).unwrap_or(fy),
@@ -1111,6 +1133,10 @@ fn handle_act(args: &Value) -> Result<Value, ProtocolError> {
             input::ActTarget::Ref(reference) => act_on_ref(args, &parsed, &record, reference)?,
             input::ActTarget::Point { x, y } => {
                 input::refuse_keyboard_at_point(&parsed)?;
+                // A keyboard action past that refusal asks for current focus; the point is unused.
+                if matches!(parsed.action.as_str(), "typeText" | "keypress") {
+                    return act_on_focus(&parsed, &record);
+                }
                 if !record.has_image {
                     return Err(ProtocolError::new(
                         "Coordinate targeting is unavailable for this outline-only root",
@@ -1297,11 +1323,11 @@ fn act_on_ref(
     record: &LookRecord,
     reference: &str,
 ) -> Result<Value, ProtocolError> {
-    let element = record
-        .elements
-        .get(reference)
-        .cloned()
-        .ok_or_else(|| ProtocolError::new("Element reference is stale", ErrorCode::StaleRef))?;
+    let element = record.action_element(
+        &parsed.action,
+        reference,
+        windows_bridge::uia::window_runtime_id,
+    )?;
     // Even semantic mutation must start from the exact live identity/geometry. Each
     // UIA delivery below resolves its element again and refuses it unless the window
     // is still the observed instance after that resolution.
@@ -1413,22 +1439,73 @@ fn coordinate_fallback(
                 input::admit_target(element.hwnd, instance)?;
                 Ok(())
             },
-            |for_text| {
+            || {
                 windows_bridge::uia::focus_for_input(
                     element.hwnd,
                     instance,
                     &element.runtime_id,
                     &element.automation_id,
-                    for_text,
+                    &parsed.action,
                 )
             },
+            || admit_keyboard_receiver(element.hwnd, instance, Some(&element.runtime_id), parsed),
             |executable| input::with_target(element.hwnd, instance, || input::act(executable)),
         )
     })
 }
 
+/// Refuse unless keyboard focus is on `target` (the window when `None`) right now.
+fn admit_keyboard_receiver(
+    hwnd: isize,
+    instance: WindowInstance,
+    target: Option<&[i32]>,
+    parsed: &input::ParsedActRequest,
+) -> Result<(), ProtocolError> {
+    windows_bridge::guard::admit_receiver(
+        windows_bridge::uia::focused_receiver(hwnd, instance, target)?,
+        parsed.action != "keypress",
+    )
+}
+
+/// Deliver `typeText`/`keypress` to the control of the observed window that
+/// already holds keyboard focus. Nothing moves focus or the pointer.
+fn act_on_focus(
+    parsed: &input::ParsedActRequest,
+    record: &LookRecord,
+) -> Result<Value, ProtocolError> {
+    input::policy_allows_raw_input(parsed)?;
+    with_physical_input(|| {
+        focused_input_with(
+            parsed,
+            || {
+                window::validated_instance_bounds(record.hwnd, record.instance)?;
+                #[cfg(windows)]
+                input::admit_target(record.hwnd, record.instance)?;
+                Ok(())
+            },
+            || admit_keyboard_receiver(record.hwnd, record.instance, None, parsed),
+            |executable| {
+                input::with_target(record.hwnd, record.instance, || input::act(executable))
+            },
+        )
+    })
+}
+
+/// Admit the window, then verify its focused control immediately before delivery.
+fn focused_input_with(
+    parsed: &input::ParsedActRequest,
+    admit: impl FnOnce() -> Result<(), ProtocolError>,
+    receiver: impl FnOnce() -> Result<(), ProtocolError>,
+    deliver: impl FnOnce(&Value) -> Result<Value, ProtocolError>,
+) -> Result<Value, ProtocolError> {
+    admit()?;
+    let executable = input::executable_request(parsed);
+    receiver()?;
+    deliver(&executable).map_err(input::uncertain_if_posted)
+}
+
 /// Drive the live-target coordinate/keyboard fallback sequence with injected guard seams so
-/// hit-test replacement, post-focus uncertainty, and `resolvedPoint` clearing are testable.
+/// hit-test replacement, post-focus refusals, and `resolvedPoint` clearing are testable.
 fn coordinate_fallback_with(
     parsed: &input::ParsedActRequest,
     mut resolve_target: impl FnMut() -> Result<
@@ -1440,7 +1517,8 @@ fn coordinate_fallback_with(
     >,
     hit_test: impl Fn(f64, f64) -> Result<bool, ProtocolError>,
     admit: impl FnOnce() -> Result<(), ProtocolError>,
-    focus: impl FnOnce(bool) -> Result<(), ProtocolError>,
+    focus: impl FnOnce() -> Result<(), ProtocolError>,
+    receiver: impl FnOnce() -> Result<(), ProtocolError>,
     deliver: impl FnOnce(&Value) -> Result<Value, ProtocolError>,
 ) -> Result<Value, ProtocolError> {
     let (window, target) = resolve_target()?;
@@ -1458,11 +1536,11 @@ fn coordinate_fallback_with(
         validate()?; // Re-resolve immediately before any mutation.
         admit()?;
         if matches!(parsed.action.as_str(), "setText" | "typeText" | "keypress") {
-            focus(parsed.action != "keypress")?;
+            focus()?;
             executable["resolvedPoint"] = Value::Null;
-            windows_bridge::guard::observe_after_delivery(validate)?; // Focus may have changed layout or ownership.
-            return deliver(&executable)
-                .map_err(|err| windows_bridge::guard::uncertain_if(true, err));
+            validate()?; // Focus may have changed layout or ownership.
+            receiver()?; // Last read before posting.
+            return deliver(&executable).map_err(input::uncertain_if_posted);
         }
         deliver(&executable)
     })
@@ -2217,6 +2295,7 @@ fn cancelled() -> ProtocolError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
 
     // Tests changing terminal admission must not race tests entering delivery.
     static ADMISSION_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -2272,6 +2351,130 @@ mod tests {
         assert!(input::refuse_keyboard_at_point(&click).is_ok());
         let by_ref = input::parse_act_request(&json!({"lookId":"l","action":"typeText","policy":"foreground","target":{"ref":"r"},"params":{"text":"t"}})).unwrap();
         assert!(input::refuse_keyboard_at_point(&by_ref).is_ok());
+    }
+
+    #[test]
+    fn current_focus_keyboard_is_admitted_only_for_typed_text_and_keys() {
+        for (action, preserve, admitted) in [
+            ("typeText", json!(true), true),
+            ("keypress", json!(true), true),
+            ("setText", json!(true), false),
+            ("typeText", json!("true"), false),
+            ("keypress", json!(false), false),
+        ] {
+            let parsed = input::parse_act_request(&json!({"lookId":"l","action":action,"policy":"foreground","target":{"x":1,"y":2},"params":{"text":"t","keys":["a"],"preserveFocus":preserve}})).unwrap();
+            assert_eq!(
+                input::refuse_keyboard_at_point(&parsed).is_ok(),
+                admitted,
+                "{action}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_keyboard_actions_resolve_the_root_ref_to_the_window_element() {
+        let look = look_with_element(1.0);
+        for action in ["typeText", "keypress"] {
+            let element = look
+                .action_element(action, "@w1", |hwnd, instance| {
+                    assert_eq!((hwnd, instance), (1, owned_by(1)));
+                    Ok(vec![7])
+                })
+                .unwrap();
+            assert_eq!((element.hwnd, element.runtime_id), (1, vec![7]));
+        }
+        for (action, reference) in [("click", "@w1"), ("setText", "@w1"), ("keypress", "@w2")] {
+            let error = look
+                .action_element(action, reference, |_, _| panic!("not the root"))
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::StaleRef, "{action} {reference}");
+        }
+        let replaced = look
+            .action_element("keypress", "@w1", |_, _| {
+                Err(window::STALE_INSTANCE.to_owned())
+            })
+            .unwrap_err();
+        assert_eq!(replaced.code, ErrorCode::RootStale);
+    }
+
+    #[test]
+    fn current_focus_input_admits_then_verifies_the_receiver_then_delivers() {
+        let parsed = input::parse_act_request(&json!({"lookId":"l","action":"typeText","policy":"foreground","target":{"x":1,"y":2},"params":{"text":"t","preserveFocus":true}})).unwrap();
+        let refused = || ProtocolError::new("refused", ErrorCode::FocusNotAcquired);
+        for failing in [None, Some(0), Some(1), Some(2)] {
+            let steps = RefCell::new(Vec::new());
+            let step = |index: usize| {
+                steps.borrow_mut().push(index);
+                if failing == Some(index) {
+                    Err(refused())
+                } else {
+                    Ok(())
+                }
+            };
+            let result = focused_input_with(
+                &parsed,
+                || step(0),
+                || step(1),
+                |executable| {
+                    assert!(executable.get("resolvedPoint").is_none());
+                    step(2).map(|()| json!({"outcome":"unknown"}))
+                },
+            );
+            assert_eq!(
+                *steps.borrow(),
+                (0..=failing.unwrap_or(2)).collect::<Vec<_>>()
+            );
+            match failing {
+                None => assert!(result.is_ok()),
+                Some(_) => assert!(!result.unwrap_err().outcome_uncertain()),
+            }
+        }
+    }
+
+    #[test]
+    fn ref_keyboard_verifies_the_receiver_last_and_keeps_posted_uncertainty() {
+        let bounds = windows_bridge::guard::Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        };
+        let live = || {
+            Ok((
+                bounds,
+                windows_bridge::guard::LiveTarget {
+                    runtime_id: vec![9],
+                    bounds,
+                },
+            ))
+        };
+        let parsed = input::parse_act_request(&json!({"lookId":"l","action":"keypress","policy":"foreground","target":{"ref":"r"},"params":{"keys":["a"]}})).unwrap();
+        let moved = || ProtocolError::new("moved", ErrorCode::FocusNotAcquired);
+        let refused = coordinate_fallback_with(
+            &parsed,
+            live,
+            |_, _| Ok(true),
+            || Ok(()),
+            || Ok(()),
+            || Err(moved()),
+            |_| panic!("delivered without a verified receiver"),
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::FocusNotAcquired);
+        assert!(!refused.outcome_uncertain());
+        for uncertain in [false, true] {
+            let error = coordinate_fallback_with(
+                &parsed,
+                live,
+                |_, _| Ok(true),
+                || Ok(()),
+                || Ok(()),
+                || Ok(()),
+                |_| Err(windows_bridge::guard::uncertain_if(uncertain, moved())),
+            )
+            .unwrap_err();
+            assert_eq!(error.outcome_uncertain(), uncertain);
+        }
     }
 
     #[test]
@@ -2527,6 +2730,7 @@ mod tests {
         LookRecord {
             pid: 1,
             hwnd: 1,
+            root_ref: "@w1".to_owned(),
             instance: owned_by(1),
             frame_x: 0.0,
             frame_y: 0.0,
@@ -3631,7 +3835,8 @@ mod tests {
                     }
                 },
                 || Ok(()),
-                |_| Ok(()),
+                || Ok(()),
+                || Ok(()),
                 |_| {
                     delivered.set(true);
                     Ok(json!({"outcome": "unknown"}))
@@ -3643,11 +3848,11 @@ mod tests {
             assert!(!delivered.get(), "{action} must not post after replacement");
         }
 
-        // 2) Ref typeText/keypress/setText: replacement after focus_for_input preserves uncertainty and clears resolvedPoint.
-        for (action, params, expected_for_text) in [
-            ("typeText", json!({"text": "hi"}), true),
-            ("setText", json!({"text": "hi"}), true),
-            ("keypress", json!({"keys": ["enter"]}), false),
+        // 2) Ref typeText/keypress/setText: replacement after focus_for_input posted nothing, so it is a plain refusal.
+        for (action, params) in [
+            ("typeText", json!({"text": "hi"})),
+            ("setText", json!({"text": "hi"})),
+            ("keypress", json!({"keys": ["enter"]})),
         ] {
             let parsed = input::parse_act_request(&json!({
                 "lookId": "look",
@@ -3658,7 +3863,7 @@ mod tests {
             }))
             .unwrap();
             let hits = Cell::new(0);
-            let focused = Cell::new(None);
+            let focused = Cell::new(false);
             let delivered = Cell::new(false);
             let err = coordinate_fallback_with(
                 &parsed,
@@ -3672,22 +3877,20 @@ mod tests {
                     }
                 },
                 || Ok(()),
-                |for_text| {
-                    focused.set(Some(for_text));
+                || {
+                    focused.set(true);
                     Ok(())
                 },
+                || panic!("receiver read after a failed revalidation"),
                 |_| {
                     delivered.set(true);
                     Ok(json!({"outcome": "unknown"}))
                 },
             )
             .unwrap_err();
-            assert_eq!(focused.get(), Some(expected_for_text));
+            assert!(focused.get());
             assert_eq!(err.code, ErrorCode::RootStale, "{action}");
-            assert!(
-                err.outcome_uncertain(),
-                "{action} post-focus replacement must preserve uncertainty"
-            );
+            assert!(!err.outcome_uncertain(), "{action} posted nothing");
             assert!(!delivered.get());
         }
 
@@ -3705,7 +3908,8 @@ mod tests {
             live,
             |_, _| Ok(true),
             || Ok(()),
-            |_| Ok(()),
+            || Ok(()),
+            || Ok(()),
             |exec| {
                 assert!(exec["resolvedPoint"].is_null());
                 Ok(json!({"outcome": "unknown"}))

@@ -45,6 +45,51 @@ function nextCall(results) {
 				return undefined;
 		}
 	}
+	if (PHASE === "keyboard") {
+		// The outline root ref of the first semantic observation.
+		const root = refFor(textOf(results[2]), "window\\b", "Pi WSL Windows Synthetic App");
+		// A visual look raises the window and gives the later click image coordinates.
+		const observe = (/** @type {string} */ mode = "semantic") =>
+			call("observe_ui", { root: rootOf(results), mode, detail: "outline" });
+		switch (results.length) {
+			case 0:
+				return call("find_roots", { text: "Pi WSL Windows Synthetic App" });
+			case 1:
+				return observe("visual");
+			case 2:
+				return observe();
+			case 3:
+				return call("act_ui", {
+					stateId: stateOf(last),
+					actions: [
+						{ action: "keypress", ref: root, keys: ["a"] },
+						{ action: "typeText", ref: root, text: "bc" },
+						{ action: "typeText", text: "de" },
+					],
+				});
+			case 4:
+				return observe();
+			case 5:
+				return call("act_ui", {
+					stateId: stateOf(last),
+					actions: [{ action: "typeText", ref: refFor(text, "button\\b", "Apply"), text: "zz" }],
+				});
+			case 6:
+				return observe("visual");
+			case 7:
+				return call("act_ui", {
+					stateId: stateOf(last),
+					actions: [
+						{ action: "click", ref: refFor(text, "edit\\b", "Synthetic entry") },
+						{ action: "typeText", text: "fg" },
+					],
+				});
+			case 8:
+				return observe();
+			default:
+				return undefined;
+		}
+	}
 	if (PHASE === "restore") {
 		switch (results.length) {
 			case 0:

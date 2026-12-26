@@ -148,7 +148,9 @@ Cross-compiled `windows-bridge.exe`, `disposable_windows_fixture.exe`, and the o
 interop against stock Pi on single-monitor 96 DPI Windows 11 Session 1 (`WinSta0\Default`),
 covering bounded UIA discovery/reads, `setText`/`press` actions, pattern-with-coordinate HID
 fallback, minimize/restore screenshot capture, `blocked_apps` refusal, concurrent session lock
-queueing, and retained-lease preservation. Mixed-DPI negative-origin multi-monitor desktop
+queueing, and retained-lease preservation. Keyboard cases (`#2046`) type into the entry field through
+the outline root ref and through current focus without a ref, before and after a click, and show that a
+refused `typeText` on a button keeps the helper and releases the lease. Mixed-DPI negative-origin multi-monitor desktop
 verification remains **NOT RUN**.
 
 ## Windows native helper safety
@@ -169,7 +171,7 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   desktop or session is changed. Non-Windows test builds do not advertise this capability.
   The literal is a STATIC claim in `diagnostics()`, not derived at runtime from the routes. It is guarded
   by the headless guard tests in `tests/guard_tests.rs` (live identity, every vertex, hit ancestry,
-  focus/read-back uncertainty, capture transition; the live-target cases call `validate_live_target` and `deliver_path`, two of the guard functions
+  focus-call uncertainty, focused-receiver admission, capture transition; the live-target cases call `validate_live_target` and `deliver_path`, two of the guard functions
   `coordinate_fallback` calls, not `coordinate_fallback` itself) and `src/main.rs` unit tests (reserved-field stripping,
   keyboard-at-point refusal, strict RuntimeIds), plus the actual-helper fixture. Removing a guard
   without removing the literal is a review error, not something the helper detects.
@@ -179,9 +181,18 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   coordinates, and no uncertain mutating result is replayed. A reused AutomationId cannot revive a ref.
   A failed pattern-availability query is an error, not an absent pattern or permission to fall back.
   Read-only value patterns refuse before writing. Keyboard text/keys (`typeText`, `keypress`, `setText`) aimed at an x/y point are refused with `coordinate_blocked`
-  (nothing would focus the checked point); target a ref instead. Ref keyboard fallback verifies live keyboard focus;
-  text fallback additionally requires an edit
-  control. It does not click again after that verification or type into the previously focused field.
+  (nothing would focus the checked point); target a ref instead, or omit it for current focus.
+- Keyboard input is posted only while system keyboard focus is verified on the target or a descendant of it, inside
+  the admitted window instance: the window is foreground, the focused UIA element's ancestry reaches the window's own
+  element through the target, and every native handle on that path belongs to that window (an owned dialog or popup
+  is a different window). The check is repeated immediately before delivery. A ref keeps focus that is already inside
+  it and calls `SetFocus` only otherwise, so `keypress` on a window goes to the control that has focus. The outline
+  root ref names the window's own element for `typeText` and `keypress`. Without a ref, focus is never moved:
+  `typeText` and `keypress` go to the focused control of the observed window, with or without an earlier click.
+  `typeText` needs the receiving control to be an edit control (`target_not_editable`), and `setText` fallback needs
+  the target itself to be one. Focus that is elsewhere refuses with `focus_not_acquired`. Nothing is posted by a
+  refusal, so it is a normal error reply that keeps the helper and releases the lease, even after `SetFocus` moved
+  focus. It does not click again after that verification or type into the previously focused field.
 - Every input executable is rebuilt from public request fields. Caller `resolved*` fields are
   discarded, including nested params. Text writes require an explicit string (empty is supported
   only when explicit); invalid button names, mixed/non-string key arrays and nonnumeric scroll
@@ -206,8 +217,8 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   that hint. `act` never restores or foregrounds a window: use explicit `focusWindow`, then a fresh
   observation when needed. Stale identity/geometry or occlusion refusal changes neither input nor
   foreground/minimized state. UIA control focus happens only after full read-only admission;
-  mutating-call or focus read-back failure terminates without acknowledgement, as does any failed
-  revalidation after successful focus. A successful `SetValue` with different read-back returns
+  a failed `SetFocus` call or focus read-back terminates without acknowledgement. A successful read showing focus
+  elsewhere, or a failed revalidation after focus, posted no input and is a plain refusal. A successful `SetValue` with different read-back returns
   `didnt` and the observed `evidence.value`, including provider normalization or truncation; it is not
   terminal uncertainty. Password targets are identified before writing and never read back: their
   successful writes return `unknown` without value evidence. A failed write/read-back API remains uncertain.
@@ -2405,7 +2416,7 @@ act_ui({
 
 Steps run sequentially against one resource and retain helper checks. The native helper uses one root baseline and final settle for the transaction, and the bridge returns one final observation. If a transition can change the meaning of later refs or requires a decision, send one action, inspect the returned state, then continue.
 
-Clicks into editable regions establish foreground focus for later keyboard steps in the same transaction. Omit `ref` from `typeText`, `paste` or `keypress` after such a click so input is sent to the editor established by that click:
+Clicks into editable regions establish foreground focus for later keyboard steps in the same transaction. Omit `ref` from `typeText`, `paste` or `keypress` after such a click so input is sent to the editor established by that click. Windows needs no earlier click: the helper types only if the focused control is inside the observed window, and otherwise refuses with `focus_not_acquired`. Example:
 
 ```ts
 act_ui({

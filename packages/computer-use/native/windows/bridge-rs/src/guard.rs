@@ -156,19 +156,71 @@ pub fn deliver_path<T>(
     mutate()
 }
 
-/// Focus is a mutation even when the API or its verification fails.
+/// Focus is a mutation even when the API or its verification fails. A successful
+/// read showing focus elsewhere is definite: no input was posted, so it is a plain refusal.
 pub fn deliver_focus(
     set: impl FnOnce() -> Result<(), ProtocolError>,
     verify: impl FnOnce() -> Result<bool, ProtocolError>,
 ) -> Result<(), ProtocolError> {
     observe_after_delivery(set)?;
     if !observe_after_delivery(verify)? {
-        return Err(ProtocolError::uncertain(
-            "Focus delivery could not be verified",
-            ErrorCode::InternalError,
+        return Err(ProtocolError::new(
+            "Keyboard focus did not reach the target; no input was posted, though focus may have moved",
+            ErrorCode::FocusNotAcquired,
         ));
     }
     Ok(())
+}
+
+/// Admit the control that will receive keyboard input. `receiver` is `None` when
+/// focus is outside the target, else whether the focused control is an edit control.
+pub fn admit_receiver(receiver: Option<bool>, text: bool) -> Result<(), ProtocolError> {
+    match receiver {
+        None => Err(ProtocolError::new(
+            "Keyboard focus is not on the target inside the observed window; no input was posted. Click a control in that window or target its ref",
+            ErrorCode::FocusNotAcquired,
+        )),
+        Some(false) if text => Err(ProtocolError::new(
+            "The focused control is not an editable text control; no input was posted",
+            ErrorCode::TargetNotEditable,
+        )),
+        Some(_) => Ok(()),
+    }
+}
+
+/// Whether the `focused` element is `target` or its descendant, and every step up to
+/// `window_root` stays in the admitted window (`owned`). An owned popup, dialog or
+/// another window is outside, even where the UIA tree nests it under the window.
+pub fn focus_ancestry<T>(
+    target: &[i32],
+    window_root: &[i32],
+    mut focused: T,
+    mut identity: impl FnMut(&T) -> Result<Vec<i32>, ProtocolError>,
+    mut parent: impl FnMut(&T) -> Result<Option<T>, ProtocolError>,
+    mut owned: impl FnMut(&T) -> Result<bool, ProtocolError>,
+) -> Result<bool, ProtocolError> {
+    if target.is_empty() || window_root.is_empty() {
+        return Err(ProtocolError::new(
+            "Missing target RuntimeId",
+            ErrorCode::StaleRef,
+        ));
+    }
+    let mut through_target = false;
+    for _ in 0..64 {
+        if !owned(&focused)? {
+            return Ok(false);
+        }
+        let current = identity(&focused)?;
+        through_target |= current == target;
+        if current == window_root {
+            return Ok(through_target);
+        }
+        let Some(next) = parent(&focused)? else {
+            return Ok(false);
+        };
+        focused = next;
+    }
+    Ok(false)
 }
 
 /// Walk actual hit identities; query failure never becomes ancestor evidence.
