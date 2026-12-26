@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { writeMacosBuildStamp } from "../src/platform/macos/helper-build.mjs";
 import { resolveMacosHelperAppPath } from "../src/platform/macos/helper-path.mjs";
+import { shutdownAuthenticatedHelper } from "../src/platform/macos/helper-peer.mjs";
 
 const execFile = promisify(execFileCallback);
 const helperBundleId = "com.injaneity.pi-computer-use";
@@ -32,7 +33,7 @@ export const GROUP_TERM_GRACE_MS = 800;
 export const GROUP_KILL_WAIT_MS = 500;
 /** Bound on one `ps` listing; a timeout or kill throws and reads as inconclusive. */
 export const PS_TIMEOUT_MS = 250;
-/** Deadline of one helper lifecycle probe (`pgrep`, `pkill`, `plutil`); past it the probe is killed and failed. */
+/** Deadline of one helper lifecycle probe (`pgrep`, `ps`, `plutil`); past it the probe is killed and failed. */
 export const LIFECYCLE_PROBE_TIMEOUT_MS = 1_000;
 /** Output cap of one helper lifecycle probe; more output fails the probe, it is never read truncated. */
 export const LIFECYCLE_PROBE_MAX_BUFFER = 64 * 1024;
@@ -398,6 +399,7 @@ export async function ensureIdentityOnce(findIdentity, createIdentity, withLock)
  * @property {typeof import("node:os")} os `homedir`, `tmpdir` and signal numbers.
  * @property {typeof spawn} spawn Streaming child-process seam, used by `run`.
  * @property {(command: string, args: string[], options?: object) => Promise<{stdout: string, stderr: string}>} execFile Buffered child-process seam.
+ * @property {(socketPath: string, appPath: string) => Promise<void>} shutdownHelper Stops one authenticated helper.
  * @property {typeof runCancellable} runCancellable Cancellable child-process seam for the Linux cargo build.
  * @property {typeof fetch} fetch Network seam.
  * @property {typeof createWriteStream} createWriteStream Download sink.
@@ -427,6 +429,7 @@ function createSetup(argv, deps) {
 		os,
 		spawn,
 		execFile,
+		shutdownHelper,
 		runCancellable,
 		fetch,
 		createWriteStream,
@@ -816,7 +819,7 @@ function createSetup(argv, deps) {
 		await fs.access(parentPath, fsConstants.W_OK);
 	}
 
-	/** `pkill`/`pgrep -f` pattern for the installed helper daemon: the path escaped so `.`, `+`, `(` and spaces match literally. */
+	/** `pgrep -f` pattern for the installed helper daemon: the path escaped so `.`, `+`, `(` and spaces match literally. */
 	const runningHelperPattern = `${helperAppExecutablePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} serve`;
 
 	/**
@@ -829,7 +832,7 @@ function createSetup(argv, deps) {
 	}
 
 	/**
-	 * Whether `pkill`/`pgrep` reported no matching process: exit status 1, and nothing else.
+	 * Whether `pgrep`/`ps` reported no matching process: exit status 1, and nothing else.
 	 * @param {unknown} error The `execFile` rejection.
 	 * @returns {boolean} True only for exit status 1; 2 and 3 are errors and a spawn failure has a string code.
 	 * @throws {never} Pure.
@@ -839,16 +842,17 @@ function createSetup(argv, deps) {
 	}
 
 	/**
-	 * Whether the installed helper daemon is running.
-	 * @returns {Promise<boolean>} True when `pgrep` matched, false only when it reported no match (exit 1).
-	 * @throws {Error} When `pgrep` fails any other way: that is no proof of absence.
+	 * Pids whose argv names the installed helper daemon. An argv match only selects candidates: nothing is stopped on
+	 * the strength of it.
+	 * @returns {Promise<string[]>} The pids, empty only when `pgrep` reported no match (exit 1).
+	 * @throws {HelperLifecycleRefusal} When `pgrep` fails any other way: that is no proof of absence.
 	 */
-	async function helperIsRunning() {
+	async function runningHelperPids() {
 		try {
-			await execFile("pgrep", ["-f", runningHelperPattern], lifecycleProbeOptions);
-			return true;
+			const { stdout } = await execFile("pgrep", ["-f", runningHelperPattern], lifecycleProbeOptions);
+			return String(stdout).split("\n").filter(Boolean);
 		} catch (error) {
-			if (noProcessMatched(error)) return false;
+			if (noProcessMatched(error)) return [];
 			throw new HelperLifecycleRefusal(
 				`Cannot tell whether the helper at ${helperAppExecutablePath} is running (pgrep: ${errorText(error)}); it was not replaced. ${LIFECYCLE_REPAIR}`,
 			);
@@ -856,41 +860,77 @@ function createSetup(argv, deps) {
 	}
 
 	/**
+	 * The socket a candidate says it serves. The answer is only where to connect; the peer found there is
+	 * authenticated before anything is sent.
+	 * @param {string} candidate Pid from `pgrep`.
+	 * @returns {Promise<string | undefined>} `undefined` when the process is gone or does not run this executable.
+	 * @throws {HelperLifecycleRefusal} When `ps` fails.
+	 */
+	async function helperSocketPath(candidate) {
+		let command;
+		try {
+			const { stdout } = await execFile("ps", ["-ww", "-o", "command=", "-p", candidate], lifecycleProbeOptions);
+			command = String(stdout).replace(/\n$/, "");
+		} catch (error) {
+			if (noProcessMatched(error)) return undefined;
+			throw new HelperLifecycleRefusal(
+				`Cannot inspect pid ${candidate} (ps: ${errorText(error)}); the helper at ${helperAppExecutablePath} was not stopped or replaced. ${LIFECYCLE_REPAIR}`,
+			);
+		}
+		const prefix = `${helperAppExecutablePath} serve`;
+		if (command === prefix) return path.join(os.homedir(), "Library", "Caches", "pi-computer-use", "bridge.sock");
+		return command.startsWith(`${prefix} --socket `) ? command.slice(`${prefix} --socket `.length) : undefined;
+	}
+
+	/**
 	 * A running helper keeps its old code after the bundle is replaced; stop it so the next command relaunches the
-	 * new one. npm `--postinstall` never stops a resident helper: it refuses instead, and the operator repairs with
-	 * `--runtime`. Only a `pgrep` that reports no match proves the helper stopped. Every probe is bounded by
-	 * `lifecycleProbeOptions`; a timeout or output overflow is a failure.
+	 * new one. No process is signalled: each helper is asked to `shutdown` on a connection whose kernel-reported
+	 * peer runs the installed bundle's signed code (see `helper-peer.mjs`). npm `--postinstall` never stops a
+	 * resident helper: it refuses instead, and the operator repairs with `--runtime`. Only a `pgrep` that reports no
+	 * match proves the helper stopped.
 	 *
 	 * Limit (#1285): `pgrep -f` matches the literal argv. A helper launched through a symlinked app path has another
 	 * argv, so exit 1 proves no match, not absence; kernel executable identity needs the shared lifecycle machinery.
 	 * @returns {Promise<void>} Resolves once no helper daemon from this bundle is running.
-	 * @throws {HelperLifecycleRefusal} When `--postinstall` finds a running helper, `pkill` or `pgrep` fails, or the
-	 * helper outlives the wait.
+	 * @throws {HelperLifecycleRefusal} When `--postinstall` finds a running helper, a helper's peer is mismatched or
+	 * unverifiable, it does not acknowledge `shutdown`, `pgrep` or `ps` fails, or it outlives the wait.
 	 */
 	async function stopRunningHelper() {
 		if (isPostinstall) {
-			if (await helperIsRunning()) {
+			if ((await runningHelperPids()).length > 0) {
 				throw new HelperLifecycleRefusal(
 					`The helper at ${helperAppExecutablePath} is running; postinstall does not stop it. Quit it, then run \`node scripts/setup-helper.mjs --runtime\` from the package root.`,
 				);
 			}
 			return;
 		}
-		try {
-			await execFile("pkill", ["-f", runningHelperPattern], lifecycleProbeOptions);
-		} catch (error) {
-			if (!noProcessMatched(error)) {
-				throw new HelperLifecycleRefusal(
-					`Could not stop the helper at ${helperAppExecutablePath} (pkill: ${errorText(error)}); it was not replaced. ${LIFECYCLE_REPAIR}`,
-				);
-			}
-		}
+		const acknowledged = new Set();
+		let lastFailure = "";
 		for (let attempt = 0; attempt < 20; attempt += 1) {
-			if (!(await helperIsRunning())) return;
+			const candidates = await runningHelperPids();
+			if (candidates.length === 0) return;
+			for (const candidate of candidates) {
+				if (acknowledged.has(candidate)) continue;
+				const socketPath = await helperSocketPath(candidate);
+				if (socketPath === undefined) continue;
+				try {
+					await shutdownHelper(socketPath, helperAppPath);
+					acknowledged.add(candidate);
+				} catch (error) {
+					// Not listening yet, or gone mid-exchange: the next poll decides. Anything else is final.
+					const retryable = error?.reason === "missing" || error?.retryable === true;
+					if (!retryable) {
+						throw new HelperLifecycleRefusal(
+							`Did not stop the helper pid ${candidate} at ${socketPath}: ${errorText(error)}; it was not signalled or replaced. ${LIFECYCLE_REPAIR}`,
+						);
+					}
+					lastFailure = ` (${errorText(error)})`;
+				}
+			}
 			await sleep(100);
 		}
 		throw new HelperLifecycleRefusal(
-			`The helper at ${helperAppExecutablePath} is still running after pkill; it was not replaced. ${LIFECYCLE_REPAIR}`,
+			`The helper at ${helperAppExecutablePath} is still running${lastFailure}; it was not signalled or replaced. ${LIFECYCLE_REPAIR}`,
 		);
 	}
 
@@ -1574,6 +1614,7 @@ export function defaultDeps() {
 		os,
 		spawn,
 		execFile,
+		shutdownHelper: shutdownAuthenticatedHelper,
 		runCancellable,
 		fetch,
 		createWriteStream,

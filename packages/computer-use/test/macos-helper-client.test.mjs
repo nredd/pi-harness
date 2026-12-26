@@ -10,6 +10,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, test, vi } from "vitest";
 import { macosHelperBuild } from "../src/platform/macos/helper-build.mjs";
 import { resolveMacosHelperAppPath } from "../src/platform/macos/helper-path.mjs";
+import { HelperPeerError } from "../src/platform/macos/helper-peer.mjs";
 import {
 	createFakeChild,
 	createFakeSpawn,
@@ -25,6 +26,7 @@ import {
 	split,
 	startFakeHelper,
 } from "../tests/support/fake-helper.mjs";
+import { buildPeerApp, startPeerServer } from "../tests/support/peer-server.mjs";
 
 // Cases that wait out the client's own fixed timers (30 x 100 ms probe loop, 400 ms restart pause, 2 s glow
 // timeout). Longest alone: ~5.9 s; budget is ~7x that (#312).
@@ -46,6 +48,7 @@ afterEach(async () => {
 	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
 	vi.doUnmock("node:child_process");
+	vi.doUnmock("../src/platform/macos/helper-peer.mjs");
 	vi.doUnmock("node:net");
 	vi.doUnmock("node:os");
 	vi.resetModules();
@@ -62,9 +65,16 @@ function installExecutable() {
  * Import a fresh `helper.ts` (its socket path, app path and external-socket flag are module constants).
  * `external: true` sets `PI_CU_SOCKET_PATH`; otherwise the default socket path is in effect and `node:net`
  * redirects every connection to the fake's short path. `spawn` replaces `node:child_process.spawn`.
+ * Peer authentication is replaced by `peer` (accepting by default): the fake server runs in this process, not in
+ * the helper bundle. `peer: null` keeps the real check, for real server processes.
  */
-async function load({ external, fake, spawn }) {
+async function load({ external, fake, spawn, peer = async () => ({ pid: 1 }) }) {
 	vi.resetModules();
+	if (peer)
+		vi.doMock("../src/platform/macos/helper-peer.mjs", async (original) => ({
+			...(await original()),
+			authenticateHelperPeer: peer,
+		}));
 	// Keep the guarded app and the explicit app identical even when no spawn mock opts into LIVE.
 	vi.stubEnv("PI_COMPUTER_USE_TEST_HOME", tmp);
 	vi.stubEnv("PI_COMPUTER_USE_HELPER_APP_PATH", appPath);
@@ -1133,6 +1143,182 @@ describe("install, launch and runProcess", () => {
 			await assert.rejects(runProcess("tool", [], 1_000), /spawn tool ENOENT/);
 		});
 	});
+});
+
+describe("peer authentication", () => {
+	/**
+	 * A matching helper whose every self-report is correct, reached through the managed socket or through an
+	 * override the default pathname links to, with a scripted kernel peer check.
+	 */
+	async function peerRig({ route = "managed", peer }) {
+		installExecutable();
+		const fake = await fakeOn({
+			diagnostics: { executablePath: executable, executableId: statExecutableId(), pid: process.pid },
+			handlers: { look: ok({}), setActivityGlow: ok({}) },
+		});
+		const external = route !== "managed";
+		if (route === "alias") {
+			const managed = path.join(tmp, "Library", "Caches", "pi-computer-use", "bridge.sock");
+			mkdirSync(path.dirname(managed), { recursive: true });
+			symlinkSync(fake.socketPath, managed);
+		}
+		const spawn = createFakeSpawn({});
+		const mod = await load({ external, fake, spawn, peer });
+		cleanups.push(() => mod.macosActivityGlow.close());
+		const client = new mod.MacosHelperClient();
+		const sent = () => fake.requests.map(({ cmd }) => cmd).filter((cmd) => cmd !== "diagnostics");
+		return { fake, spawn, client, sent, ...mod };
+	}
+
+	const refusal = (reason) => async () => {
+		throw new HelperPeerError(reason, `injected ${reason}`);
+	};
+
+	/** Every refusal is `helper_mismatch`, names the reason, and nothing but read-only probes reached the helper. */
+	async function assertUnauthenticated(promise, reason, rig) {
+		await assert.rejects(promise, (error) => {
+			assert.equal(error.code, "helper_mismatch");
+			assert.ok(
+				error.message.includes(
+					`failed peer authentication (peer identity is ${reason}: injected ${reason}); the command was not sent and the helper was not stopped. ${rig.RESIDENT_MISMATCH_REPAIR}`,
+				),
+				error.message,
+			);
+			return true;
+		});
+		assert.deepEqual(rig.sent(), []);
+		assert.equal(rig.client.daemonAvailable, false);
+		assert.deepEqual(rig.spawn.calls, [], "nothing is launched or signalled");
+	}
+
+	describe.each(["missing", "mismatched", "unverifiable"])("a %s peer", (reason) => {
+		test.each(["managed", "alias"])("on the %s socket gets no effect command", async (route) => {
+			const rig = await peerRig({ route, peer: refusal(reason) });
+			await assertUnauthenticated(rig.client.command("look"), reason, rig);
+		});
+
+		test.each(["managed", "alias"])("on the %s socket fails ensureProtocol", async (route) => {
+			const rig = await peerRig({ route, peer: refusal(reason) });
+			await assertUnauthenticated(rig.client.ensureProtocol(), reason, rig);
+		});
+
+		test("is never sent shutdown by the operator restart", async () => {
+			const rig = await peerRig({ peer: refusal(reason) });
+			await assertUnauthenticated(rig.client.restart(), reason, rig);
+		});
+
+		test("gets no activity glow", async () => {
+			const rig = await peerRig({ peer: refusal(reason) });
+			await assert.rejects(rig.macosActivityGlow.setActive(true), { code: "helper_mismatch" });
+			assert.deepEqual(rig.sent(), []);
+		});
+	});
+
+	test("authenticates the peer of each connection that carries a command, against the installed bundle", async () => {
+		const seen = [];
+		const rig = await peerRig({
+			peer: async (socket, bundle) => {
+				seen.push([socket.readyState, bundle]);
+				assert.deepEqual(rig.sent().length, seen.length - 1, "checked before this connection's command is written");
+				if (seen.length > 1) throw new HelperPeerError("mismatched", "replaced helper");
+				return { pid: 1 };
+			},
+		});
+		await rig.client.command("look");
+		await assert.rejects(rig.client.command("look"), { code: "helper_mismatch" });
+		assert.deepEqual(seen, [
+			["open", appPath],
+			["open", appPath],
+		]);
+		assert.deepEqual(rig.sent(), ["look"]);
+	});
+
+	test("an external override is its operator's business: no peer check", async () => {
+		const peer = vi.fn(refusal("mismatched"));
+		const rig = await peerRig({ route: "external", peer });
+		await rig.client.command("look");
+		await rig.client.ensureProtocol();
+		await rig.macosActivityGlow.setActive(true);
+		assert.deepEqual(rig.sent(), ["look", "setActivityGlow"]);
+		assert.equal(peer.mock.calls.length, 0);
+	});
+
+	test("a peer check that outlives the command deadline never lets the command through", async () => {
+		let release;
+		const rig = await peerRig({
+			peer: () =>
+				new Promise((resolve) => {
+					release = resolve;
+				}),
+		});
+		await assert.rejects(rig.client.command("look", {}, { timeoutMs: 200 }), { code: "helper_timeout" });
+		release({ pid: 1 });
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		assert.deepEqual(rig.sent(), []);
+	});
+
+	test("a helper that drops the connection during the peer check gets nothing", async () => {
+		const rig = await peerRig({
+			peer: async () => {
+				rig.fake.disconnectAll();
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				return { pid: 1 };
+			},
+		});
+		await assert.rejects(rig.client.command("look"), { code: "helper_disconnected" });
+		assert.deepEqual(rig.sent(), []);
+	});
+});
+
+// Real server processes, kernel peer identity and code signatures, through the client. No real helper runs.
+describe.skipIf(process.platform !== "darwin")("peer authentication of real processes", () => {
+	/**
+	 * A server whose every self-report is that of the installed helper, reached through an override the default
+	 * socket pathname links to. `variant` 2 is another program.
+	 */
+	async function realRig(variant) {
+		buildPeerApp(appPath);
+		const program = variant === 1 ? executable : buildPeerApp(path.join(tmp, "other.app"), variant);
+		const result = {
+			protocolVersion: 8,
+			buildIdentity: matchingBuild,
+			executablePath: executable,
+			executableId: statExecutableId(),
+		};
+		const socketPath = shortSocketPath();
+		const server = await startPeerServer(program, socketPath, { result });
+		cleanups.push(() => server.stop());
+		const managed = path.join(tmp, "Library", "Caches", "pi-computer-use", "bridge.sock");
+		mkdirSync(path.dirname(managed), { recursive: true });
+		symlinkSync(socketPath, managed);
+		const mod = await load({ external: true, fake: { socketPath }, peer: null });
+		cleanups.push(() => mod.macosActivityGlow.close());
+		return { server, client: new mod.MacosHelperClient(), ...mod };
+	}
+
+	test(
+		"an impostor at an alias of the managed socket gets only read-only probes",
+		async () => {
+			const { server, client, macosActivityGlow } = await realRig(2);
+			const mismatch = { code: "helper_mismatch", message: /peer identity is mismatched: pid \d+ runs code/ };
+			await assert.rejects(client.command("look"), mismatch);
+			await assert.rejects(client.ensureProtocol(), mismatch);
+			await assert.rejects(macosActivityGlow.setActive(true), mismatch);
+			assert.deepEqual([...new Set(server.requests())], ["diagnostics"]);
+			assert.equal(server.child.exitCode, null);
+		},
+		SLOW_MS,
+	);
+
+	test(
+		"the installed program at an alias of the managed socket is served",
+		async () => {
+			const { server, client } = await realRig(1);
+			await client.command("look");
+			assert.equal(server.requests().at(-1), "look");
+		},
+		SLOW_MS,
+	);
 });
 
 describe("activity glow connection", () => {

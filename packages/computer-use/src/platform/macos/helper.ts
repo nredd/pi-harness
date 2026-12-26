@@ -11,6 +11,7 @@ import { REPLY_LOST, replyLost } from "../reply-lost.ts";
 import type { PlatformDiagnostics } from "../types.ts";
 import { MACOS_HELPER_BUILD_PATTERN, macosHelperBuild } from "./helper-build.mjs";
 import { resolveMacosHelperAppPath } from "./helper-path.mjs";
+import { authenticateHelperPeer } from "./helper-peer.mjs";
 
 const COMMAND_TIMEOUT_MS = 15_000;
 const NO_LISTENER_CODES = new Set<string | undefined>(["ENOENT", "ECONNREFUSED"]);
@@ -349,6 +350,8 @@ export async function runProcess(
 /** Out-parameter for one connection's classification; starts as managed, so the stricter checks apply by default. */
 interface ConnectionClass {
 	managed: boolean;
+	/** On a managed connection, verify the resident and authenticate its peer even for read-only `diagnostics`. */
+	authenticate?: boolean;
 }
 
 /** One daemon start shared by concurrent `ensureDaemon` callers. */
@@ -421,8 +424,15 @@ export class MacosHelperClient {
 		}
 	}
 
-	/** Verify the mapped executable on the same connection before sending an effect. */
-	async verifyResident(result: Record<string, unknown> | undefined, managed: boolean): Promise<void> {
+	/**
+	 * Verify the mapped executable and authenticate the peer on the same connection before sending a command.
+	 * @param socket The connection the diagnostics `result` arrived on, and the command will be written to.
+	 */
+	async verifyResident(
+		socket: net.Socket,
+		result: Record<string, unknown> | undefined,
+		managed: boolean,
+	): Promise<void> {
 		this.verifyBuild(result, managed);
 		if (!managed) return;
 		await this.requireInstalledResident({
@@ -430,6 +440,20 @@ export class MacosHelperClient {
 			executablePath: toOptionalString(result?.executablePath),
 			executableId: parseExecutableId(result?.executableId),
 		});
+		await this.requireAuthenticPeer(socket);
+	}
+
+	/** Refuse a managed connection whose kernel-reported peer does not run the installed helper's signed code. */
+	private async requireAuthenticPeer(socket: net.Socket): Promise<void> {
+		try {
+			await authenticateHelperPeer(socket, HELPER_APP_PATH);
+		} catch (error) {
+			this.daemonAvailable = false;
+			throw new HelperCommandError(
+				`pi-computer-use helper at ${HELPER_SOCKET_PATH} failed peer authentication (${(error as Error).message}); the command was not sent and the helper was not stopped. ${RESIDENT_MISMATCH_REPAIR}`,
+				"helper_mismatch",
+			);
+		}
 	}
 
 	/** Refuse a managed resident whose mapped image does not match the installed executable. */
@@ -594,7 +618,7 @@ export class MacosHelperClient {
 							throw new HelperTransportError("Invalid helper build probe reply.");
 						}
 						socket.pause();
-						void this.verifyResident(probe.result, managed)
+						void this.verifyResident(socket, probe.result, managed)
 							.then(() => {
 								if (settled) return;
 								if (KEYBOARD_COMMANDS.has(cmd))
@@ -622,29 +646,53 @@ export class MacosHelperClient {
 					}
 					return;
 				}
-				settle(() => {
-					socket.end();
-					try {
-						const parsed = parseReply(buffer.slice(0, newline));
-						if (cmd === "diagnostics" && parsed.id !== id) {
-							throw new HelperTransportError("Invalid helper diagnostics reply ID.");
+				const answer = () =>
+					settle(() => {
+						socket.end();
+						try {
+							const parsed = parseReply(buffer.slice(0, newline));
+							if (cmd === "diagnostics" && parsed.id !== id) {
+								throw new HelperTransportError("Invalid helper diagnostics reply ID.");
+							}
+							if (parsed.ok === true) {
+								if (cmd === "diagnostics") this.verifyBuild(parsed.result, managed);
+								resolve(parsed.result as T);
+							} else
+								reject(
+									new HelperCommandError(
+										parsed?.error?.message ?? `Daemon command '${cmd}' failed.`,
+										parsed?.error?.code,
+										parsed?.error?.evidence,
+									),
+								);
+						} catch (error) {
+							// Only `parseReply`'s transport errors can throw here.
+							reject(lostAfterWrite(error as Error));
 						}
-						if (parsed.ok === true) {
-							if (cmd === "diagnostics") this.verifyBuild(parsed.result, managed);
-							resolve(parsed.result as T);
-						} else
-							reject(
-								new HelperCommandError(
-									parsed?.error?.message ?? `Daemon command '${cmd}' failed.`,
-									parsed?.error?.code,
-									parsed?.error?.evidence,
-								),
-							);
-					} catch (error) {
-						// Only `parseReply`'s transport errors can throw here.
-						reject(lostAfterWrite(error as Error));
+					});
+				// `ensureProtocol` reports on a managed resident, so its reply counts only once this very connection
+				// passed the checks an effect command gets.
+				let unverified: HelperReply | undefined;
+				if (managed && connection?.authenticate) {
+					try {
+						unverified = parseReply(buffer.slice(0, newline));
+					} catch {
+						// `answer` reports the malformed reply.
 					}
-				});
+				}
+				if (unverified?.ok !== true || unverified.id !== id) return answer();
+				socket.pause();
+				void this.verifyResident(socket, unverified.result, managed).then(
+					() => {
+						socket.resume();
+						answer();
+					},
+					(error: unknown) =>
+						settle(() => {
+							socket.destroy();
+							reject(error);
+						}),
+				);
 			};
 			const onError = (error: NodeJS.ErrnoException) =>
 				settle(() => {
@@ -814,14 +862,14 @@ export class MacosHelperClient {
 
 	/**
 	 * Check that a managed daemon whose build matched is the installed helper: expected protocol, executable path and
-	 * mapped executable `dev:ino`. A mismatch, or missing evidence, is refused with `helper_mismatch`; the daemon is
-	 * never shut down, relaunched or stopped here.
+	 * mapped executable `dev:ino`, and the connection's authenticated peer. A mismatch, or missing evidence, is refused
+	 * with `helper_mismatch`; the daemon is never shut down, relaunched or stopped here.
 	 */
 	async ensureProtocol(signal?: AbortSignal): Promise<PlatformDiagnostics> {
 		// `verifyBuild` already refused a wrong build (managed) or protocol (external) on this connection. The
 		// exemption follows that connection's classification, not the import-time one: an override that aliases the
 		// managed socket is managed.
-		const connection: ConnectionClass = { managed: true };
+		const connection: ConnectionClass = { managed: true, authenticate: true };
 		const diagnostics = await this.diagnosticsCommand(signal, connection);
 		if (!connection.managed) return diagnostics;
 		await this.requireInstalledResident(diagnostics);
@@ -877,7 +925,7 @@ class MacosActivityGlowConnection {
 						if (this.socket === socket) this.socket = undefined;
 					});
 					const verify = async () => {
-						await macosHelper.verifyResident(await this.send(socket, "diagnostics"), managed);
+						await macosHelper.verifyResident(socket, await this.send(socket, "diagnostics"), managed);
 						this.socket = socket;
 						resolve(socket);
 					};

@@ -27,6 +27,7 @@ import {
 	runCancellable,
 	withDirectoryLock,
 } from "../scripts/setup-helper.mjs";
+import { HelperPeerError } from "../src/platform/macos/helper-peer.mjs";
 
 const LSREGISTER =
 	"/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
@@ -165,6 +166,9 @@ async function makeHost({ platform = "darwin", hostArch = "arm64", env = {}, sou
 		lsregister: false,
 		pgrepAlive: 0,
 		pgrepForever: false,
+		psCommand: undefined,
+		psError: undefined,
+		shutdownFailures: [],
 		opensslFail: new Set(),
 		securityImportFail: undefined,
 		spawnExit: {},
@@ -187,7 +191,8 @@ async function makeHost({ platform = "darwin", hostArch = "arm64", env = {}, sou
 		cargo: [],
 		fetch: [],
 		pgrep: 0,
-		/** `execFile` options of every lifecycle probe (`pgrep`, `pkill`, `plutil`). */
+		shutdown: [],
+		/** `execFile` options of every lifecycle probe (`pgrep`, `ps`, `plutil`). */
 		probeOptions: [],
 	};
 	const fsFake = {
@@ -238,7 +243,7 @@ async function makeHost({ platform = "darwin", hostArch = "arm64", env = {}, sou
 	};
 	const execFile = async (command, args, options) => {
 		rec.exec.push([command, ...args]);
-		if (["pgrep", "pkill", "plutil"].includes(command)) rec.probeOptions.push([command, options]);
+		if (["pgrep", "ps", "plutil"].includes(command)) rec.probeOptions.push([command, options]);
 		if (command === "plutil") {
 			if (state.plutilError !== undefined) throw state.plutilError;
 			// Stands in for `plutil -extract CFBundleIdentifier raw [-expect string] [-n] -o - -- <path>` on an XML
@@ -274,11 +279,10 @@ async function makeHost({ platform = "darwin", hostArch = "arm64", env = {}, sou
 			if (state.codesignInfo instanceof Error) throw state.codesignInfo;
 			return state.codesignInfo;
 		}
-		if (command === "pkill") {
-			state.duringPkill?.();
-			if (state.pkillError !== undefined) throw state.pkillError;
-			// `pkill` exits 1 when nothing matched; a real execFile reports that as a numeric code.
-			throw sysError("no match", 1);
+		if (command === "ps") {
+			if (state.psError !== undefined) throw state.psError;
+			const serve = `${path.join(dirs.app, "Contents", "MacOS", "bridge")} serve --socket /run/helper.sock`;
+			return { stdout: `${state.psCommand ?? serve}\n`, stderr: "" };
 		}
 		if (command === "pgrep") {
 			rec.pgrep += 1;
@@ -311,6 +315,12 @@ async function makeHost({ platform = "darwin", hostArch = "arm64", env = {}, sou
 		os: osFake,
 		spawn,
 		execFile,
+		shutdownHelper: async (socketPath, appPath) => {
+			rec.shutdown.push([socketPath, appPath]);
+			state.duringShutdown?.();
+			const failure = state.shutdownFailures.shift();
+			if (failure !== undefined) throw failure;
+		},
 		runCancellable: async (command, args) => {
 			rec.cargo.push([command, ...args]);
 			if (state.cargoFail) throw state.cargoFail;
@@ -715,14 +725,19 @@ describe("macOS sealed app installs", () => {
 		const names = rec.spawn.map(([command, ...args]) => `${command} ${args[0]}`);
 		assert.deepEqual(names, ["codesign --verify", `/usr/bin/ditto ${universal(host)}`, `${LSREGISTER} -f`]);
 		assert.deepEqual(rec.spawn[0], ["codesign", "--verify", "--strict", universal(host)]);
-		// Regex metacharacters, spaces and parens in the bundle path match literally under `pkill -f`.
+		// Regex metacharacters, spaces and parens in the bundle path match literally under `pgrep -f`.
 		const escaped = `${path.join(host.dirs.app, "Contents", "MacOS", "bridge").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} serve`;
 		assert.deepEqual(
-			rec.exec.find(([command]) => command === "pkill"),
-			["pkill", "-f", escaped],
+			rec.exec.find(([command]) => command === "pgrep"),
+			["pgrep", "-f", escaped],
 		);
 		assert.match(escaped, /app dir \\\(1\\\)\\\+x/);
 		assert.equal(rec.exec.filter(([command]) => command === "pgrep").length, 3, "polls until pgrep stops matching");
+		assert.deepEqual(rec.shutdown, [["/run/helper.sock", host.dirs.app]], "one acknowledged shutdown is not resent");
+		assert.deepEqual(
+			rec.exec.find(([command]) => command === "ps"),
+			["ps", "-ww", "-o", "command=", "-p", "1"],
+		);
 		assert.equal(host.rec.sleep, 2);
 		assert.equal(await realFs.readFile(path.join(host.dirs.app, "Contents", "MacOS", "bridge"), "utf8"), "sealed exe");
 
@@ -819,30 +834,98 @@ describe("macOS helper lifecycle refusals (#1235)", () => {
 	});
 
 	test.each([
-		["exit status 3", sysError("pkill: failed", 3), /pkill: pkill: failed/],
-		["a non-Error rejection", "boom", /pkill: boom/],
-	])("a pkill failure (%s) refuses the replacement", async (_name, failure, message) => {
+		["mismatched", new HelperPeerError("mismatched", "another program")],
+		["unverifiable", new HelperPeerError("unverifiable", "codesign failed")],
+		["unresponsive", new Error("the helper did not answer in 4000ms")],
+		["non-Error", "boom"],
+	])("a %s peer is not signalled and nothing is replaced", async (_name, failure) => {
 		const host = await pendingReplacement();
-		host.state.pkillError = failure;
+		host.state.pgrepForever = true;
+		host.state.shutdownFailures = [failure];
 		const rec = await runMain(host, []);
 		assert.deepEqual(rec.exit, [1]);
-		assert.match(rec.error[0], /^Could not stop the helper at /);
-		assert.match(rec.error[0], message);
-		assert.ok(rec.error[0].endsWith(`it was not replaced. ${REPAIR}`), rec.error[0]);
-		assert.equal(rec.pgrep, 0);
+		const reason = failure instanceof Error ? failure.message : failure;
+		assert.equal(
+			rec.error[0],
+			`Did not stop the helper pid 1 at /run/helper.sock: ${reason}; it was not signalled or replaced. ${REPAIR}`,
+		);
+		assert.equal(rec.shutdown.length, 1, "final: not retried");
+		assert.equal(
+			rec.exec.some(([command]) => command === "pkill" || command === "kill"),
+			false,
+		);
 		assert.equal(await realFs.readFile(installedExe(host), "utf8"), "old");
 	});
 
-	test("a pkill that matched (exit 0) is followed by pgrep until it reports no match", async () => {
+	test.each([
+		["not listening yet or gone", new HelperPeerError("missing", "connect ENOENT")],
+		["disconnected mid-exchange", Object.assign(new Error("disconnected"), { retryable: true })],
+	])("a helper that was %s is asked again on the next poll", async (_name, failure) => {
 		const host = await pendingReplacement();
-		host.deps.execFile = (
-			(inner) => async (command, args) =>
-				command === "pkill" ? { stdout: "", stderr: "" } : inner(command, args)
-		)(host.deps.execFile);
+		host.state.pgrepAlive = 2;
+		host.state.shutdownFailures = [failure];
 		const rec = await runMain(host, []);
 		assert.deepEqual(rec.exit, []);
-		assert.equal(rec.pgrep, 1);
+		assert.equal(rec.shutdown.length, 2);
 		assert.equal(await realFs.readFile(installedExe(host), "utf8"), "new");
+	});
+
+	test("a helper that stays unidentifiable is refused with the last reason after the bounded wait", async () => {
+		const host = await pendingReplacement();
+		host.state.pgrepForever = true;
+		host.state.shutdownFailures = Array.from({ length: 20 }, () => new HelperPeerError("missing", "connect ENOENT"));
+		const rec = await runMain(host, []);
+		assert.equal(
+			rec.error[0],
+			`The helper at ${installedExe(host)} is still running (peer identity is missing: connect ENOENT); it was not signalled or replaced. ${REPAIR}`,
+		);
+		assert.equal(rec.shutdown.length, 20);
+		assert.equal(await realFs.readFile(installedExe(host), "utf8"), "old");
+	});
+
+	test.each([
+		["names no socket", "", "Library/Caches/pi-computer-use/bridge.sock"],
+		["names a socket path with spaces", " --socket /tmp/a b/c.sock", "/tmp/a b/c.sock"],
+	])("a helper whose argv %s is asked there", async (_name, suffix, socketPath) => {
+		const host = await pendingReplacement();
+		host.state.pgrepAlive = 1;
+		host.state.psCommand = `${installedExe(host)} serve${suffix}`;
+		const rec = await runMain(host, []);
+		assert.deepEqual(rec.exit, []);
+		assert.deepEqual(rec.shutdown, [[path.resolve(host.dirs.home, socketPath), host.dirs.app]]);
+	});
+
+	test.each([
+		["another program that only mentions the helper", (exe) => `/bin/sh -c ${exe} serve`],
+		["an unrecognized argument", (exe) => `${exe} serve --other`],
+	])("%s is neither contacted nor signalled, and blocks the replacement", async (_name, argv) => {
+		const host = await pendingReplacement();
+		host.state.pgrepForever = true;
+		host.state.psCommand = argv(installedExe(host));
+		const rec = await runMain(host, []);
+		assert.deepEqual(rec.exit, [1]);
+		assert.match(rec.error[0], /is still running; it was not signalled or replaced/);
+		assert.deepEqual(rec.shutdown, []);
+	});
+
+	test("a candidate that exits before ps reads it is left to the next poll", async () => {
+		const host = await pendingReplacement();
+		host.state.pgrepAlive = 1;
+		host.state.psError = sysError("no such process", 1);
+		const rec = await runMain(host, []);
+		assert.deepEqual(rec.exit, []);
+		assert.deepEqual(rec.shutdown, []);
+		assert.equal(await realFs.readFile(installedExe(host), "utf8"), "new");
+	});
+
+	test("a ps failure refuses the replacement", async () => {
+		const host = await pendingReplacement();
+		host.state.pgrepForever = true;
+		host.state.psError = sysError("ps: bad", 2);
+		const rec = await runMain(host, []);
+		assert.deepEqual(rec.exit, [1]);
+		assert.match(rec.error[0], /^Cannot inspect pid 1 \(ps: ps: bad\); .* was not stopped or replaced/);
+		assert.deepEqual(rec.shutdown, []);
 	});
 
 	test.each([
@@ -860,14 +943,14 @@ describe("macOS helper lifecycle refusals (#1235)", () => {
 		assert.equal(await realFs.readFile(installedExe(host), "utf8"), "old");
 	});
 
-	test("every pgrep, pkill and plutil probe runs with a deadline and an output cap", async () => {
+	test("every pgrep, ps and plutil probe runs with a deadline and an output cap", async () => {
 		const host = await pendingReplacement();
 		host.state.pgrepAlive = 1;
 		const rec = await runMain(host, ["--runtime"]);
 		assert.deepEqual(rec.exit, []);
 		assert.deepEqual(
 			rec.probeOptions.map(([command]) => command),
-			["plutil", "pkill", "pgrep", "pgrep", "plutil"],
+			["plutil", "pgrep", "ps", "pgrep", "plutil"],
 		);
 		for (const [, options] of rec.probeOptions) {
 			assert.deepEqual(options, {
@@ -911,9 +994,7 @@ describe("macOS helper lifecycle refusals (#1235)", () => {
 		const host = await pendingReplacement();
 		const bin = path.join(host.dirs.base, "bin");
 		await put(path.join(bin, "pgrep"), `#!/bin/sh\n${body}\n`);
-		await put(path.join(bin, "pkill"), "#!/bin/sh\nexit 1\n");
 		await realFs.chmod(path.join(bin, "pgrep"), 0o755);
-		await realFs.chmod(path.join(bin, "pkill"), 0o755);
 		vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
 		onTestFinished(() => vi.unstubAllEnvs());
 		host.deps.execFile = defaultDeps().execFile;
@@ -952,7 +1033,9 @@ describe("macOS helper lifecycle refusals (#1235)", () => {
 			}
 			const plist = path.join(host.dirs.app, "Contents", "Info.plist");
 			const swapped = infoPlist("com.example.other");
-			host.state.duringPkill = () => writeFileSync(plist, swapped);
+			host.rec.pgrep = 0;
+			host.state.pgrepAlive = 1;
+			host.state.duringShutdown = () => writeFileSync(plist, swapped);
 			const before = await realFs.readFile(installedExe(host), "utf8");
 			const rec = await runMain(host, ["--runtime"]);
 			assert.deepEqual(rec.exit, [1], rec.error.join("\n") || rec.log.join("\n"));
@@ -966,14 +1049,14 @@ describe("macOS helper lifecycle refusals (#1235)", () => {
 		},
 	);
 
-	test("a helper that outlives pkill is never replaced", async () => {
+	test("a helper that outlives its shutdown is never replaced", async () => {
 		const host = await pendingReplacement();
 		host.state.pgrepForever = true;
 		const rec = await runMain(host, []);
 		assert.deepEqual(rec.exit, [1]);
 		assert.equal(
 			rec.error[0],
-			`The helper at ${installedExe(host)} is still running after pkill; it was not replaced. ${REPAIR}`,
+			`The helper at ${installedExe(host)} is still running; it was not signalled or replaced. ${REPAIR}`,
 		);
 		assert.equal(host.rec.pgrep, 20, "gives up after 20 polls rather than hanging");
 		assert.equal(host.rec.sleep, 20);
@@ -1168,7 +1251,8 @@ describe("macOS helper lifecycle refusals (#1235)", () => {
 		const plist = path.join(host.dirs.app, "Contents", "Info.plist");
 		const swapped = infoPlist("com.example.other");
 		// Another writer swaps the destination while setup stops the helper.
-		host.state.duringPkill = () => writeFileSync(plist, swapped);
+		host.state.pgrepAlive = 1;
+		host.state.duringShutdown = () => writeFileSync(plist, swapped);
 		const rec = await runMain(host, ["--runtime"]);
 		assert.deepEqual(rec.exit, [1]);
 		assert.match(
@@ -1375,7 +1459,7 @@ describe("macOS local helper install and signing", () => {
 		assert.equal(rec.log[0], `[pi-computer-use] installed helper app (arm64) at ${host.dirs.app}`);
 		assert.equal(rec.spawn.filter(([command]) => command === "codesign").length, 1, "re-signed in place");
 		assert.equal(
-			rec.exec.some(([command]) => command === "pkill"),
+			rec.exec.some(([command]) => command === "pgrep"),
 			true,
 			"re-signing rewrites the binary, so the resident helper is stopped first",
 		);
