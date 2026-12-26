@@ -13,7 +13,7 @@ import {
 	liveLaunchMode,
 } from "./fixtures/live-preflight.mjs";
 import { createLaunchServicesHelper } from "./fixtures/owned-helper.mjs";
-import { buildPasteboardGuard, holdPasteboard } from "./fixtures/pasteboard-guard.mjs";
+import { buildPasteboardGuard, holdPasteboard, parseRestoreOutcome } from "./fixtures/pasteboard-guard.mjs";
 
 const SWIFT_BUILD_TIMEOUT_MS = 180_000;
 
@@ -317,6 +317,39 @@ describe.runIf(process.platform === "darwin")("pasteboard guard", () => {
 		const before = dump();
 		await assert.rejects(hold(), /left untouched, cannot save 'dev\.nredd\.pi-computer-use\.promise'/);
 		assert.deepEqual(dump(), before);
+	});
+
+	test("names the flavor that cannot be saved, not one macOS derives again", async () => {
+		run("seed-mixed", "");
+		const before = dump();
+		assert.ok(before.flat().some(([type, data]) => type === "public.utf16-external-plain-text" && data === null));
+		await assert.rejects(hold(), /cannot save 'dev\.nredd\.pi-computer-use\.promise'/);
+		assert.deepEqual(dump(), before);
+		assert.equal(run("check-altered", "").trim(), "dev.nredd.pi-computer-use.twice");
+	});
+
+	test("calls a pasteboard it cannot list unreadable, and an empty one empty", () => {
+		assert.equal(run("check-listed", "").trim(), "no no no yes yes yes");
+	});
+
+	test("accepts only the known restore outcomes", () => {
+		assert.equal(parseRestoreOutcome("restored"), "restored");
+		assert.equal(parseRestoreOutcome("superseded"), "superseded");
+		for (const line of [undefined, "", "toString", "mismatch"]) {
+			assert.throws(() => parseRestoreOutcome(line), /unknown restore outcome/);
+		}
+	});
+
+	test("rejects a restore that reports nothing or something unknown", async () => {
+		for (const tail of ["", `console.log("bogus");`]) {
+			const fake = script(
+				path.join(scratch(), "guard"),
+				`console.log("ready");
+process.stdin.resume().on("end", () => {${tail}});`,
+			);
+			const held = await holdPasteboard(fake, "probe", { name, env: {} });
+			await assert.rejects(held.restore(), /unknown restore outcome/);
+		}
 	});
 
 	test("leaves a newer copy and an untouched pasteboard alone", async () => {

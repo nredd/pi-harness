@@ -90,7 +90,7 @@ export function createLaunchServicesHelper(
 		} catch (error) {
 			// Exit 1 is "no match"; anything else proves nothing about absence.
 			if (/** @type {{code?: unknown}} */ (error).code === 1) return [];
-			throw new Error("cannot list helper processes", { cause: error });
+			throw new Error(`cannot list helper processes for ${socketPath}`, { cause: error });
 		}
 	};
 
@@ -100,9 +100,9 @@ export function createLaunchServicesHelper(
 			return pid;
 		},
 		async start() {
-			if (launched) throw new Error("helper already started");
+			if (launched) throw new Error(`helper already started on ${socketPath}`);
 			if (open === OPEN_PATH && env.PI_COMPUTER_USE_LIVE !== "1") {
-				throw new Error("refusing to launch a helper from a test without PI_COMPUTER_USE_LIVE=1");
+				throw new Error(`refusing to launch a helper from a test without PI_COMPUTER_USE_LIVE=1: ${appPath}`);
 			}
 			launched = true;
 			const deadline = Date.now() + bindMs;
@@ -113,12 +113,13 @@ export function createLaunchServicesHelper(
 			});
 			while (Date.now() < deadline) {
 				const [found] = await serving();
-				if (found === undefined && pid !== undefined) throw new Error("helper exited before binding socket");
+				if (found === undefined && pid !== undefined)
+					throw new Error(`helper exited before binding socket ${socketPath}`);
 				pid = found;
 				if (found !== undefined && existsSync(socketPath)) return;
 				await delay(50);
 			}
-			throw new Error("helper did not bind socket");
+			throw new Error(`helper did not bind socket ${socketPath}`);
 		},
 		/**
 		 * @throws {Error} When a process serving the socket survives SIGTERM and SIGKILL, or a launch was attempted
@@ -140,7 +141,8 @@ export function createLaunchServicesHelper(
 						}
 					} else {
 						seenAt ??= now;
-						if (now - seenAt >= termMs * 2) throw new Error(`helper processes did not exit: ${alive.join(", ")}`);
+						if (now - seenAt >= termMs * 2)
+							throw new Error(`helper processes on ${socketPath} did not exit: ${alive.join(", ")}`);
 						for (const target of alive) {
 							try {
 								process.kill(target, now - seenAt < termMs ? "SIGTERM" : "SIGKILL");

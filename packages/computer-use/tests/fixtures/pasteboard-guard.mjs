@@ -4,6 +4,27 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
+/** Why each restore outcome other than `restored` fails a run. */
+export const CLIPBOARD_FAILURES = Object.freeze({
+	superseded: "something was copied after the probe: it was left alone, so the earlier clipboard is not restored",
+	"restored-after-lost-copy": "the earlier clipboard is restored, but a copy made just before the probe is lost",
+	unchanged: "the probe never reached the clipboard",
+});
+
+/** @typedef {"restored" | keyof typeof CLIPBOARD_FAILURES} RestoreOutcome */
+
+/**
+ * @param {string | undefined} line The guard's last line.
+ * @returns {RestoreOutcome}
+ * @throws {Error} On anything else, a missing line included.
+ */
+export function parseRestoreOutcome(line) {
+	if (line === "restored" || (line !== undefined && Object.hasOwn(CLIPBOARD_FAILURES, line))) {
+		return /** @type {RestoreOutcome} */ (line);
+	}
+	throw new Error(`pasteboard guard reported an unknown restore outcome: '${line}'`);
+}
+
 /**
  * Compile `pasteboard-guard.swift` into `directory`.
  * @param {string} directory
@@ -24,9 +45,8 @@ export function buildPasteboardGuard(directory) {
  * @param {object} [opts]
  * @param {string} [opts.name] A private pasteboard name for headless tests.
  * @param {NodeJS.ProcessEnv} [opts.env]
- * @returns {Promise<{wrote: () => void, restore: () => Promise<string>}>} Call `wrote` once the probe write is
- * confirmed. `restore` resolves to `restored`, `unchanged`, `superseded` (a newer copy was left alone), or
- * `restored-after-lost-copy` (restored, but a copy made just before the probe write is gone).
+ * @returns {Promise<{wrote: () => void, restore: () => Promise<RestoreOutcome>}>} Call `wrote` once the probe write
+ * is confirmed. `restore` resolves to `restored` or a key of `CLIPBOARD_FAILURES`.
  * @throws {Error} When the guard cannot start, a flavor cannot be saved (nothing is written then; write nothing
  * yourself), or `restore` cannot put the snapshot back.
  */
@@ -57,7 +77,7 @@ export async function holdPasteboard(binary, probe, { name = "general", env = pr
 			const code = await exited;
 			const { value } = await lines.next();
 			if (code !== 0) throw new Error(`pasteboard guard failed to restore: '${value}' (exit ${code})`);
-			return String(value);
+			return parseRestoreOutcome(value);
 		},
 	};
 }

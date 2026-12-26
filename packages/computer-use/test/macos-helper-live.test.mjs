@@ -17,7 +17,7 @@ import {
 	liveLaunchMode,
 } from "../tests/fixtures/live-preflight.mjs";
 import { createLaunchServicesHelper, createOwnedHelper } from "../tests/fixtures/owned-helper.mjs";
-import { buildPasteboardGuard, holdPasteboard } from "../tests/fixtures/pasteboard-guard.mjs";
+import { buildPasteboardGuard, CLIPBOARD_FAILURES, holdPasteboard } from "../tests/fixtures/pasteboard-guard.mjs";
 
 // Measured on an M-series Mac under fleet load: 43 s with swiftc's default module cache, 87 s with a cold
 // one. ~2x the cold figure, like the INV-8/INV-17 budgets in `invariants.test.mjs`.
@@ -26,12 +26,6 @@ const FIXTURE_BUILD_TIMEOUT_MS = 180_000;
 const SETUP_TIMEOUT_MS = 2 * FIXTURE_BUILD_TIMEOUT_MS;
 // Teardown may wait 30 s for a launch it never saw, past the default hook timeout.
 const TEARDOWN_TIMEOUT_MS = 60_000;
-// What the pasteboard guard reports instead of `restored`.
-const CLIPBOARD_FAILURES = {
-	superseded: "something was copied after the probe: it was left alone, so the earlier clipboard is not restored",
-	"restored-after-lost-copy": "the earlier clipboard is restored, but a copy made just before the probe is lost",
-	unchanged: "the probe never reached the clipboard",
-};
 // Never timed live. The bounded waits a passing run can hit: the 30 x 200 ms root poll, axWaitFor's 1.4 s,
 // and the owned child's bounded stop and startup waits, plus ~40 helper round trips. Each helper command is separately capped at 15 s by `src/platform/macos/helper.ts`.
 const SCENARIO_TIMEOUT_MS = 120_000;
