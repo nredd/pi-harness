@@ -358,20 +358,23 @@ fn handle_request(request: &Request) -> Response {
         return Response::err(&request.id, ProtocolError::new(format!("Unsupported Windows helper protocol {}; expected {}. Restart Pi to use the installed helper.", request.protocol_version, PROTOCOL_VERSION), ErrorCode::InvalidRequest));
     }
 
-    let result = input::with_blocklist(&request.args, || match request.cmd.as_str() {
-        "diagnostics" => diagnostics(),
-        "listRoots" | "listWindows" => handle_list_roots(&request.args),
-        "look" | "screenshot" => handle_look(&request.args),
-        "focusWindow" => handle_focus_window(&request.args),
-        "act" => handle_act(&request.args),
-        "actBatch" => handle_act_batch(&request.args),
-        "uiaReadText" | "axReadText" => handle_read_text(&request.args),
-        "uiaWaitFor" | "axWaitFor" => handle_wait_for(&request.args),
-        "openBrowserLocation" => handle_open_browser_location(&request.args),
-        other => Err(ProtocolError::new(
-            format!("Unknown command '{other}'"),
-            ErrorCode::UnsupportedCommand,
-        )),
+    let result = input::with_blocklist(&request.args, || {
+        SCROLL_SPENT.set(Duration::ZERO);
+        match request.cmd.as_str() {
+            "diagnostics" => diagnostics(),
+            "listRoots" | "listWindows" => handle_list_roots(&request.args),
+            "look" | "screenshot" => handle_look(&request.args),
+            "focusWindow" => handle_focus_window(&request.args),
+            "act" => handle_act(&request.args),
+            "actBatch" => handle_act_batch(&request.args),
+            "uiaReadText" | "axReadText" => handle_read_text(&request.args),
+            "uiaWaitFor" | "axWaitFor" => handle_wait_for(&request.args),
+            "openBrowserLocation" => handle_open_browser_location(&request.args),
+            other => Err(ProtocolError::new(
+                format!("Unknown command '{other}'"),
+                ErrorCode::UnsupportedCommand,
+            )),
+        }
     });
 
     match result {
@@ -1235,9 +1238,9 @@ fn handle_act_batch(args: &Value) -> Result<Value, ProtocolError> {
                     break;
                 }
             };
-            let didnt = step.get("outcome").and_then(Value::as_str) == Some("didnt");
+            let stop = stops_batch(&step);
             steps.push(step);
-            if didnt {
+            if stop {
                 stopped_at = Some(index);
                 break;
             }
@@ -1309,7 +1312,7 @@ fn act_on_ref(
     #[cfg(windows)]
     input::admit_target(element.hwnd, record.instance)?;
     match parsed.action.as_str() {
-        "press" | "click" => match windows_bridge::uia::press(
+        "press" | "click" if single_click(&parsed.params) => match windows_bridge::uia::press(
             element.hwnd,
             record.instance,
             &element.runtime_id,
@@ -1366,12 +1369,15 @@ fn act_on_ref(
                 .get("scrollY")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0);
-            let started = std::time::Instant::now();
-            match step_scroll_pattern(
+            let (spent, started) = (SCROLL_SPENT.get(), Instant::now());
+            let stepped = step_scroll_pattern(
                 sx,
                 sy,
-                || started.elapsed(),
+                || spent + started.elapsed(),
                 |x, y| {
+                    if INPUT_CLOSED.load(Ordering::Acquire) {
+                        return Err(cancelled());
+                    }
                     windows_bridge::uia::scroll(
                         element.hwnd,
                         record.instance,
@@ -1381,10 +1387,13 @@ fn act_on_ref(
                         y,
                     )
                 },
-            )? {
-                Some((x, y)) => Ok(
-                    json!({ "outcome": "unknown", "performed": { "grounding": "description", "delivery": "ax" }, "evidence": { "postedScrollSteps": { "x": x, "y": y } } }),
-                ),
+            );
+            SCROLL_SPENT.set(spent + started.elapsed());
+            match stepped? {
+                Some(posted) => Ok(scroll_response(
+                    posted,
+                    (scroll_steps(sx), scroll_steps(sy)),
+                )),
                 None => coordinate_fallback(args, parsed, &element, record.instance),
             }
         }
@@ -1392,16 +1401,48 @@ fn act_on_ref(
     }
 }
 
-/// Longest one ref scroll keeps stepping, well inside the transport deadline.
-const SCROLL_STEP_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+/// Longest one request's ref scrolls keep stepping, together: well inside the
+/// transport deadline, which a batch shares between its actions.
+const SCROLL_STEP_BUDGET: Duration = Duration::from_secs(5);
+
+thread_local! {
+    /// Stepping time the current request has used; reset as each request starts.
+    static SCROLL_SPENT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// Whether one `ScrollPattern`-style pattern invocation can stand for the click.
+/// No UIA pattern can double-click, so more presses are posted as raw input.
+fn single_click(params: &Value) -> bool {
+    params
+        .get("clickCount")
+        .and_then(Value::as_u64)
+        .is_none_or(|count| count == 1)
+}
+
+/// The reply of a stepped ref scroll. A shortfall carries an error and the steps
+/// delivered, which stops the transaction and the batch.
+fn scroll_response(posted: (u32, u32), wanted: (u32, u32)) -> Value {
+    let mut response = json!({ "outcome": "unknown", "performed": { "grounding": "description", "delivery": "ax" }, "evidence": { "postedScrollSteps": { "x": posted.0, "y": posted.1 } } });
+    if posted != wanted {
+        let delivered = posted.0 + posted.1;
+        response["evidence"]["deliveredUnits"] = json!(delivered);
+        response["error"] = json!({ "code": "input_deadline_expired", "message": format!("Ref scroll posted {delivered} of {} line steps before its time limit", wanted.0 + wanted.1) });
+    }
+    response
+}
+
+/// Whether a batch must not run its next action after this step.
+fn stops_batch(step: &Value) -> bool {
+    step.get("outcome").and_then(Value::as_str) == Some("didnt") || step.get("error").is_some()
+}
 
 /// `ScrollPattern` line steps for a delta in pixels. The pattern has no pixel unit:
-/// 100 pixels is one wheel notch, which Windows scrolls as three lines by default.
+/// a wheel notch is what Windows scrolls as three lines by default.
 fn scroll_steps(pixels: f64) -> u32 {
     if pixels == 0.0 {
         return 0;
     }
-    ((pixels.abs().min(10_000.0) * 3.0 / 100.0).round() as u32).max(1)
+    ((input::scroll_notches(pixels).abs() * 3.0).round() as u32).max(1)
 }
 
 /// Step the `ScrollPattern` once per line of the delta until done or out of budget,
@@ -2271,6 +2312,34 @@ mod tests {
 
     // Tests changing terminal admission must not race tests entering delivery.
     static ADMISSION_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_multi_click_bypasses_the_single_invocation_patterns() {
+        for (params, single) in [
+            (json!({}), true),
+            (json!({"clickCount":1}), true),
+            (json!({"clickCount":2}), false),
+            (json!({"clickCount":3}), false),
+        ] {
+            assert_eq!(single_click(&params), single, "{params}");
+        }
+    }
+
+    #[test]
+    fn a_short_ref_scroll_reports_its_steps_and_stops_the_batch() {
+        let complete = scroll_response((0, 9), (0, 9));
+        assert!(complete.get("error").is_none());
+        assert!(!stops_batch(&complete));
+        let short = scroll_response((1, 4), (3, 9));
+        assert_eq!(short["evidence"]["deliveredUnits"], 5);
+        assert_eq!(short["error"]["code"], "input_deadline_expired");
+        assert!(short["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("5 of 12"));
+        assert!(stops_batch(&short));
+        assert!(stops_batch(&json!({"outcome":"didnt"})));
+    }
 
     #[test]
     fn scroll_pattern_steps_match_the_pixel_unit() {

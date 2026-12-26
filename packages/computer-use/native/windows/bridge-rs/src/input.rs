@@ -360,6 +360,13 @@ pub fn policy_allows_raw_input(request: &ParsedActRequest) -> Result<(), Protoco
     }
 }
 
+/// Wheel notches for a `scrollX`/`scrollY` delta in pixels, the one scroll unit of
+/// ref and coordinate targets. A notch is nominally 100 pixels, what Chromium
+/// scrolls per notch at 100% display scale; the delta is clamped like TypeScript's.
+pub fn scroll_notches(pixels: f64) -> f64 {
+    pixels.clamp(-10_000.0, 10_000.0) / 100.0
+}
+
 pub fn response_with_delta(mut response: Value, source: &str, delta: Vec<Value>) -> Value {
     if !response
         .get("performed")
@@ -480,15 +487,8 @@ mod delivery {
     use super::*;
     use std::cell::Cell;
 
-    /// Nominal pixels scrolled by one wheel notch: what Chromium scrolls at 100%
-    /// display scale. Windows has no pixel wheel unit, so `scrollX`/`scrollY` pixels
-    /// are converted to wheel data with this ratio; the target decides the distance.
-    const PIXELS_PER_NOTCH: f64 = 100.0;
     /// `WHEEL_DELTA`: the wheel data of one notch.
     const WHEEL_DELTA_UNITS: f64 = 120.0;
-    /// Largest scroll delta per axis, matching the TypeScript clamp.
-    const MAX_SCROLL_PIXELS: f64 = 10_000.0;
-
     /// Pause before each drag motion: without one the target's queue coalesces
     /// consecutive mouse moves into the last one.
     const DRAG_PACE_MS: u64 = 50;
@@ -498,8 +498,7 @@ mod delivery {
 
     /// Wheel data for a scroll delta in pixels.
     fn wheel_data(pixels: f64) -> i32 {
-        (pixels.clamp(-MAX_SCROLL_PIXELS, MAX_SCROLL_PIXELS) * WHEEL_DELTA_UNITS / PIXELS_PER_NOTCH)
-            .round() as i32
+        (scroll_notches(pixels) * WHEEL_DELTA_UNITS).round() as i32
     }
 
     /// The `MOUSEEVENTF_ABSOLUTE` coordinate naming pixel `offset` of a desktop axis
@@ -512,8 +511,11 @@ mod delivery {
     /// How close in time and space successive presses must be to form a multi-click.
     #[derive(Clone, Copy, Debug)]
     pub struct DoubleClick {
+        /// Longest gap between two presses, in milliseconds.
         pub time_ms: u64,
+        /// Width of the rectangle around the first press, in pixels.
         pub width: i32,
+        /// Height of that rectangle, in pixels.
         pub height: i32,
     }
 
@@ -579,9 +581,11 @@ mod delivery {
         fn cursor_pos(&self) -> Result<(i32, i32), ProtocolError>;
         fn move_cursor_raw(&self, x: i32, y: i32) -> Result<(), ProtocolError>;
         fn send_raw(&self, units: &[RawUnit]) -> Result<(), ProtocolError>;
+        /// The system's multi-click limits.
         fn double_click(&self) -> DoubleClick;
         /// Monotonic milliseconds.
         fn ticks_ms(&self) -> u64;
+        /// Block the delivering thread.
         fn pause_ms(&self, milliseconds: u64);
     }
 
@@ -609,7 +613,16 @@ mod delivery {
     fn move_cursor(sink: &impl RawInputSink, x: i32, y: i32) -> Result<(), ProtocolError> {
         post_input_on_sink(sink, Some((x, y)), false, false, |sink| {
             sink.move_cursor_raw(x, y)
-        })
+        })?;
+        // `SendInput` reports success for input that another process's integrity
+        // level swallows, so only the pointer itself shows the move happened.
+        if sink.cursor_pos().map_err(uncertain_if_posted)? == (x, y) {
+            Ok(())
+        } else {
+            Err(input_failed(
+                "the pointer did not reach the requested point",
+            ))
+        }
     }
 
     fn send_mark_with(
@@ -642,18 +655,18 @@ mod delivery {
     }
 
     fn click(sink: &impl RawInputSink, x: i32, y: i32, button: &str) -> Result<(), ProtocolError> {
-        click_times(sink, x, y, button, 1)
+        click_times(sink, x, y, button, 1).map(|_| ())
     }
 
-    /// Press and release `count` times at one point, as one multi-click: each later
-    /// press is refused once it could no longer join the previous one.
+    /// Press and release `count` times at one point, as one multi-click, returning
+    /// the presses posted: fewer once the next could no longer join the previous one.
     fn click_times(
         sink: &impl RawInputSink,
         x: i32,
         y: i32,
         button: &str,
         count: u64,
-    ) -> Result<(), ProtocolError> {
+    ) -> Result<u64, ProtocolError> {
         move_cursor(sink, x, y)?;
         let button = match button {
             "right" => MouseButton::Right,
@@ -662,16 +675,14 @@ mod delivery {
         };
         let limits = sink.double_click();
         let mut pressed_at = None;
-        for _ in 0..count {
+        for posted in 0..count {
             if let Some(previous) = pressed_at {
                 let (at_x, at_y) = sink.cursor_pos().map_err(uncertain_if_posted)?;
                 if sink.ticks_ms().saturating_sub(previous) > limits.time_ms
                     || at_x.abs_diff(x) > limits.width.unsigned_abs() / 2
                     || at_y.abs_diff(y) > limits.height.unsigned_abs() / 2
                 {
-                    return Err(input_failed(
-                        "the next click would fall outside the system double-click time or distance",
-                    ));
+                    return Ok(posted);
                 }
             }
             let attempted = Cell::new(false);
@@ -691,13 +702,19 @@ mod delivery {
                 },
             )?;
         }
-        Ok(())
+        Ok(count)
     }
 
-    fn drag(sink: &impl RawInputSink, points: &[(i32, i32)]) -> Result<(), ProtocolError> {
+    /// Hold the left button along `points`, returning the vertices posted.
+    fn drag(sink: &impl RawInputSink, points: &[(i32, i32)]) -> Result<usize, ProtocolError> {
         if points.len() < 2 {
             return Err(invalid("drag requires at least two points"));
         }
+        // A drag targeted by its own path resolves that start twice.
+        let points = match points {
+            [first, second, rest @ ..] if first == second && !rest.is_empty() => &points[1..],
+            _ => points,
+        };
         move_cursor(sink, points[0].0, points[0].1)?;
         let attempted = Cell::new(false);
         with_input_cleanup(
@@ -706,9 +723,13 @@ mod delivery {
                     attempted.set(true)
                 })?;
                 let pace = (DRAG_PACE_BUDGET_MS / (points.len() as u64 - 1)).min(DRAG_PACE_MS);
+                let started = sink.ticks_ms();
                 for &(x, y) in &points[1..] {
                     // Before the admission check, never between it and the post.
-                    sink.pause_ms(pace);
+                    // Sleeps overshoot, so the budget is also held against the clock.
+                    if sink.ticks_ms().saturating_sub(started) < DRAG_PACE_BUDGET_MS {
+                        sink.pause_ms(pace);
+                    }
                     move_cursor(sink, x, y)?;
                 }
                 Ok(())
@@ -721,6 +742,7 @@ mod delivery {
                 }
             },
         )
+        .map(|()| points.len())
     }
 
     /// Post one wheel event per nonzero axis at the point; returns the wheel data posted.
@@ -825,6 +847,14 @@ mod delivery {
         Ok(response)
     }
 
+    /// A delivery that stopped after `delivered` units reports them and why, so
+    /// the caller stops its transaction instead of assuming the request ran.
+    fn stopped_early(mut response: Value, delivered: u64, message: &str) -> Value {
+        response["evidence"]["deliveredUnits"] = json!(delivered);
+        response["error"] = json!({ "code": "input_deadline_expired", "message": message });
+        response
+    }
+
     pub fn act_with_sink(
         sink: &impl RawInputSink,
         request: &ParsedActRequest,
@@ -840,7 +870,7 @@ mod delivery {
                     .get("clickCount")
                     .and_then(Value::as_u64)
                     .unwrap_or(1);
-                click_times(
+                let posted = click_times(
                     sink,
                     x,
                     y,
@@ -851,7 +881,16 @@ mod delivery {
                         .unwrap_or("left"),
                     count,
                 )?;
-                ok_posted(grounding, json!({ "postedClicks": count }))
+                let response = ok_posted(grounding, json!({ "postedClicks": posted }))?;
+                Ok(if posted == count {
+                    response
+                } else {
+                    stopped_early(
+                        response,
+                        posted,
+                        "The next click would have missed the system double-click time or distance",
+                    )
+                })
             }
             "moveMouse" => {
                 let (x, y) = point.ok_or_else(|| invalid("moveMouse requires resolvedPoint"))?;
@@ -867,8 +906,8 @@ mod delivery {
                     .iter()
                     .map(point_value_required)
                     .collect::<Result<Vec<_>, _>>()?;
-                drag(sink, &points)?;
-                ok_posted("coordinates", json!({ "postedVertices": points.len() }))
+                let posted = drag(sink, &points)?;
+                ok_posted("coordinates", json!({ "postedVertices": posted }))
             }
             "scroll" => {
                 let (x, y) = point.ok_or_else(|| invalid("scroll requires resolvedPoint"))?;
@@ -1068,7 +1107,6 @@ mod native {
         }
 
         fn move_cursor_raw(&self, x: i32, y: i32) -> Result<(), ProtocolError> {
-            // SAFETY: plain Win32 call on borrowed values; caller holds the physical-input lease.
             // An injected move, not `SetCursorPos`: that warps the cursor without the
             // input event pointer-input targets such as Paint draw from.
             // SAFETY: plain Win32 queries with no pointer arguments.
@@ -1101,6 +1139,7 @@ mod native {
     }
 
     impl Win32Sink {
+        /// Inject `inputs`; the caller holds the physical-input lease.
         fn post(&self, inputs: &[INPUT]) -> Result<(), ProtocolError> {
             // SAFETY: the input array is valid and the caller holds the physical-input lease.
             let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
@@ -1217,6 +1256,8 @@ mod tests {
         pauses: RefCell<Vec<u64>>,
         /// Successive clock reads; 0 once exhausted.
         ticks: RefCell<VecDeque<u64>>,
+        /// Moves are accepted but the pointer stays put.
+        swallow_moves: std::cell::Cell<bool>,
         /// Where the pointer lands after each send, when someone else moves it.
         pointer_after_send: std::cell::Cell<Option<(i32, i32)>>,
     }
@@ -1234,6 +1275,7 @@ mod tests {
                 pauses: RefCell::new(Vec::new()),
                 ticks: RefCell::new(VecDeque::new()),
                 pointer_after_send: std::cell::Cell::new(None),
+                swallow_moves: std::cell::Cell::new(false),
             }
         }
 
@@ -1268,7 +1310,9 @@ mod tests {
         }
 
         fn move_cursor_raw(&self, x: i32, y: i32) -> Result<(), ProtocolError> {
-            *self.cursor.borrow_mut() = (x, y);
+            if !self.swallow_moves.get() {
+                *self.cursor.borrow_mut() = (x, y);
+            }
             self.events.borrow_mut().push(RecordedEvent::Move(x, y));
             Ok(())
         }
@@ -1842,9 +1886,13 @@ mod tests {
             let sink = steady_sink();
             sink.ticks.borrow_mut().extend(ticks);
             sink.pointer_after_send.set(pointer);
-            let error = run_act(&sink, &args, "coordinates").unwrap_err();
-            assert!(error.outcome_uncertain());
-            assert!(error.message.contains("double-click"), "{}", error.message);
+            let result = run_act(&sink, &args, "coordinates").unwrap();
+            assert_eq!(
+                result["evidence"],
+                json!({ "postedClicks": 1, "deliveredUnits": 1 })
+            );
+            assert_eq!(result["error"]["code"], "input_deadline_expired");
+            assert_eq!(result["outcome"], "unknown");
             assert_eq!(sink.events(), press_events(MouseButton::Left, 1));
         }
     }
@@ -1911,6 +1959,41 @@ mod tests {
         );
         assert_eq!(result["evidence"], json!({ "postedVertices": 4 }));
         assert_eq!(*sink.pauses.borrow(), [50, 50, 50]);
+    }
+
+    #[test]
+    fn drag_posts_a_start_that_repeats_the_first_path_point_once() {
+        let mut args = pointer_args("drag", json!({}));
+        args["resolvedPath"] = json!([{"x":10,"y":20},{"x":10,"y":20},{"x":30,"y":40}]);
+        let sink = steady_sink();
+        let result = run_act(&sink, &args, "coordinates").unwrap();
+        assert_eq!(result["evidence"], json!({ "postedVertices": 2 }));
+        assert_eq!(sink.events().len(), 4);
+
+        // A press that goes nowhere keeps its two vertices.
+        args["resolvedPath"] = json!([{"x":10,"y":20},{"x":10,"y":20}]);
+        let result = run_act(&steady_sink(), &args, "coordinates").unwrap();
+        assert_eq!(result["evidence"], json!({ "postedVertices": 2 }));
+    }
+
+    #[test]
+    fn drag_stops_pausing_once_the_budget_has_elapsed() {
+        let mut args = pointer_args("drag", json!({}));
+        args["resolvedPath"] = json!([{"x":10,"y":20},{"x":30,"y":40},{"x":50,"y":20}]);
+        let sink = steady_sink();
+        sink.ticks.borrow_mut().extend([0, 0, 1_000]);
+        run_act(&sink, &args, "coordinates").unwrap();
+        assert_eq!(*sink.pauses.borrow(), [50]);
+        assert_eq!(sink.events().len(), 5);
+    }
+
+    #[test]
+    fn a_move_the_pointer_did_not_follow_is_uncertain_and_posts_nothing_more() {
+        let sink = steady_sink();
+        sink.swallow_moves.set(true);
+        let error = run_act(&sink, &pointer_args("click", json!({})), "coordinates").unwrap_err();
+        assert!(error.outcome_uncertain());
+        assert_eq!(sink.events(), vec![RecordedEvent::Move(10, 20)]);
     }
 
     #[test]
