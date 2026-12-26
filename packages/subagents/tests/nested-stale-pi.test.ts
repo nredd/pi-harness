@@ -3,13 +3,13 @@
  * is dead from then on, so what it launches must reach the activation that took over.
  */
 
-import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { deferred } from "@nredd/pi-test-lib/deferred";
-import { text, toolCalls } from "@nredd/pi-test-lib/faux";
+import { outcomes, text, toolCalls } from "@nredd/pi-test-lib/faux";
+import { git as runGit } from "@nredd/pi-test-lib/git";
 import { createHarness, type Harness } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it } from "vitest";
 import { createSubagentsExtension } from "../src/index.ts";
@@ -35,6 +35,13 @@ const agent = (args: Record<string, unknown>) =>
 
 type Steps = Parameters<ScenarioSession["physical"]>[2];
 
+function latestAgentId(h: Harness): string {
+	const receipt = outcomes(h, "Agent").at(-1);
+	const id = receipt?.text.match(/Agent ID: (\S+)/)?.[1];
+	if (!id) throw new Error(`No Agent ID in launch receipt: ${receipt?.text}`);
+	return id;
+}
+
 /** A background `worker` stopped inside its `hold` tool, about to take `steps` once it is released. */
 async function heldWorker(options: {
 	before?: Steps;
@@ -42,27 +49,29 @@ async function heldWorker(options: {
 	leaf?: Steps;
 	factories?: ExtensionFactory[];
 	extra?: Record<string, unknown>;
+	restart?: "resume" | "reopen";
 }) {
-	fixture = new ScenarioSession();
+	fixture = new ScenarioSession({ rememberAgents: options.restart === "reopen" });
 	const agents = join(fixture.cwd, ".pi", "agents");
 	mkdirSync(agents, { recursive: true });
-	writeFileSync(join(agents, "worker.md"), "---\ndescription: Worker\nallowed_subagents: reviewer\n---\nWork.\n");
+	writeFileSync(
+		join(agents, "worker.md"),
+		"---\ndescription: Worker\nmodel: kid/child\nallowed_subagents: reviewer\n---\nWork.\n",
+	);
 	writeFileSync(
 		join(agents, "reviewer.md"),
 		"---\ndescription: Reviewer\ntools: read, write\nextensions: false\n---\nReview.\n",
 	);
 	const hold = fixture.heldTool();
-	const git = (...args: string[]) =>
-		execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
-			cwd: fixture.cwd,
-			encoding: "utf8",
-		});
+	const git = (...args: string[]) => runGit(fixture.cwd, ...args);
 	git("init", "-q", "-b", "trunk");
-	git("config", "user.name", "t");
-	git("config", "user.email", "t@example.com");
+	git("config", "user.name", "h");
+	git("config", "user.email", "h@h");
+	git("config", "commit.gpgsign", "false");
 	git("add", "-A");
-	git("commit", "-q", "--no-verify", "-m", "base");
+	git("commit", "-q", "-m", "base");
 	fixture.physical("kid", "child", [
+		...(options.restart ? [answer("FIRST RUN")] : []),
 		...(options.before ?? []),
 		toolCalls({ name: "hold", args: {} }),
 		...(options.steps ?? []),
@@ -72,12 +81,34 @@ async function heldWorker(options: {
 		factories: options.factories,
 		harness: { sessionManager: SessionManager.create(fixture.cwd, join(fixture.root, "sessions")) },
 	});
-	h.setResponses([toolCalls(spawn("worker", { subagent_type: "worker", ...options.extra })), answer("SPAWNED")]);
+	h.setResponses([
+		toolCalls(spawn("worker", { subagent_type: "worker", ...options.extra })),
+		...(options.restart
+			? [() => toolCalls({ name: "get_subagent_result", args: { agent_id: latestAgentId(h), wait: true } })]
+			: []),
+		answer("SPAWNED"),
+	]);
 	await h.session.prompt("go");
-	await hold.entered;
-	const launched = text(h.session.messages.find((m) => m.role === "toolResult" && m.toolName === "Agent"));
-	const record = fixture.record(launched.match(/Agent ID: (\S+)/)?.[1] ?? "");
-	return { h, hold, record, git };
+	const id = latestAgentId(h);
+	const original = fixture.record(id);
+	if (options.restart) {
+		expect(outcomes(h, "get_subagent_result").at(-1)?.text).toContain("FIRST RUN");
+		expect(original.status).toBe("completed");
+		if (options.restart === "reopen") {
+			expect(original.sessionFile).toBeTruthy();
+			fixture.clock.advance(11 * 60_000);
+			expect(() => fixture.record(id)).toThrow(`No record ${id}`);
+		}
+		h.setResponses([
+			toolCalls(spawn("continue worker", { resume: id, prompt: "Continue the review." })),
+			answer("RESUMED"),
+		]);
+		await h.session.prompt("continue");
+	}
+	const record = fixture.record(latestAgentId(h));
+	const held = await Promise.race([hold.entered.then(() => true), record.promise?.then(() => false)]);
+	expect(held, record.error ?? "Worker finished before reaching hold").toBe(true);
+	return { h, hold, record, original, git };
 }
 
 async function reload(h: Harness) {
@@ -117,6 +148,30 @@ it.each([
 	// `detectEnv` swallows a dead `pi.exec`: the reviewer would be told this is no repository.
 	expect(prompts[0]).toContain("trunk");
 });
+
+it.each(["resume", "reopen"] as const)(
+	"a background child launches its own subagent after %s and parent reload",
+	{ timeout: 30_000 },
+	async (restart) => {
+		const { h, hold, record, original } = await heldWorker({ restart, steps: [agent({}), answer("CHILD DONE")] });
+		expect(record).toMatchObject({ status: "running", isBackground: true });
+		if (restart === "reopen") {
+			expect(record.id).not.toBe(original.id);
+			expect(record.sessionFile).toBe(original.sessionFile);
+		} else {
+			expect(record).toBe(original);
+		}
+		await reload(h);
+		hold.release();
+		await record.promise;
+		const messages = transcript(record);
+		expect(messages).toContain("FIRST RUN");
+		expect(messages).toContain("Continue the review.");
+		expect(messages).not.toContain("extension ctx is stale");
+		expect(messages).toContain("REVIEWED");
+		expect(record).toMatchObject({ status: "completed", result: "CHILD DONE" });
+	},
+);
 
 it("a background child resumes its own subagent after a reload", { timeout: 30_000 }, async () => {
 	let reviewer = "";
