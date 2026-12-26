@@ -319,20 +319,25 @@ test("result changes invalidate the group head once", async () => {
 	assert.equal(invalidations, 1);
 });
 
-test("an errored result detaches itself so failures are never hidden inside a group", async () => {
+test("a failed result stays in its run, and one that only its own row can show leaves it", async () => {
 	resetGrouping();
 	const first = beginTool("a", "read", {});
 	beginTool("b", "read", {});
 	const third = beginTool("c", "bash", {});
 	const fourth = beginTool("d", "read", {});
 	const fifth = beginTool("e", "read", {});
+	assert.ok(third);
+	third.state = { hasResult: true, isError: true };
+	noteResult(third, false);
+	await tick();
 	assert.equal(activeGroup(first)?.members.length, 5);
+	assert.equal(third.detached, false);
+	assert.ok(third.finishedAt, "a failure ends the call");
 
 	noteResult(third, false, true);
 	await tick();
-
-	assert.equal(third?.group, undefined);
-	assert.equal(third?.detached, true);
+	assert.equal(third.group, undefined);
+	assert.equal(third.detached, true);
 	assert.deepEqual(
 		activeGroup(first)?.members.map((member) => member.id),
 		["a", "b"],
@@ -368,17 +373,17 @@ test("one call after an image paints alone until the next call joins it", async 
 	assert.equal(activeGroup(first), undefined);
 });
 
-test("a late failure cannot reopen an earlier run across a visible boundary", async () => {
+test("a call that leaves late cannot reopen an earlier run across a visible boundary", async () => {
 	resetGrouping();
-	const failure = beginTool("a", "read", {});
+	const leaving = beginTool("a", "read", {});
 	const last = beginTool("b", "read", {});
 	closeGroup();
 	const next = beginTool("c", "read", {});
-	noteResult(failure, false, true);
+	noteResult(leaving, false, true);
 	const tail = beginTool("d", "read", {});
 	await tick();
 
-	assert.equal(activeGroup(failure), undefined);
+	assert.equal(activeGroup(leaving), undefined);
 	assert.equal(activeGroup(last), undefined);
 	assert.equal(last?.group?.closed, true);
 	assert.ok(isGroupHead(next));

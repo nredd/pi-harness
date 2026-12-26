@@ -21,7 +21,14 @@ import { drawOwn, invalidateOwn, leaveRun, renderOwn } from "./block.ts";
 import type { ToolRenderContext } from "./context.ts";
 import { activityInk, activityLine } from "./line.ts";
 import { diffBodyLines } from "./result-text.ts";
-import { buildSummary, type MemberStatus, renderMemberTitle, type Summary, targetOf } from "./summarize.ts";
+import {
+	buildSummary,
+	failureStats,
+	type MemberStatus,
+	renderMemberTitle,
+	type Summary,
+	targetOf,
+} from "./summarize.ts";
 import { type ActivityVerb, activityVerb, byWeight, countedPhrase, NEUTRAL_LIVE } from "./verbs.ts";
 
 const MAX_VISIBLE_BODY_LINES = 4;
@@ -358,7 +365,9 @@ function groupTitle(
 		const doing = action === undefined ? "" : ink.detail(` · ${action}`);
 		return clipRow(`${rowBullet(theme, "live")} ${ink.verb(label)}${doing}`, width);
 	}
-	const mark = expanded ? theme.fg("accent", "▾") : rowBullet(theme, unsettled.length > 0 ? "live" : "done");
+	const failures = members.filter((member) => member.state.isError);
+	const tone = unsettled.length > 0 ? "live" : failures.length === count ? "failed" : "done";
+	const mark = expanded ? theme.fg("accent", "▾") : rowBullet(theme, tone);
 	let remaining = width - BULLET_WIDTH;
 	// Whole sections claim the row in priority order and paint in reading order.
 	const fit = (part: string): string | undefined => {
@@ -374,6 +383,10 @@ function groupTitle(
 		remaining -= visibleWidth(phrase.text);
 		phrase.shown = true;
 	}
+	// Failures claim their cells first: without them only the bullet could tell, and it stays green in a mixed run.
+	const [failure] = failures;
+	const failed =
+		failure && fit(ink.detail(count === 1 ? failureStats(memberSummary(failure, width)) : `${failures.length} failed`));
 	const live = pending > 0 ? fit(ink.detail(pending === count ? "running…" : `${pending} running`)) : undefined;
 	// Only a finished run reports its total; while it is open the header shows
 	// running/pending state instead of a number that keeps changing.
@@ -401,7 +414,7 @@ function groupTitle(
 		const text = named.get(phrase) ?? phrase.text;
 		return ink.verb(phrase.verb.past) + ink.detail(text.slice(phrase.verb.past.length));
 	});
-	const sections = [...sentence, live, elapsed].filter((section) => section !== undefined);
+	const sections = [...sentence, failed, live, elapsed].filter((section) => section !== undefined);
 	return clipRow(`${mark} ${sections.join(ink.detail(" · "))}`, width);
 }
 
@@ -698,7 +711,6 @@ export class GroupCard implements Component {
 						lines.push(...renderBlockMemberLines(segment.member, this.theme, width, false, this.pad, this.runtime));
 						continue;
 					}
-					// A failed call leaves its run in the `renderResult` that reports it, so no row here is a failure.
 					const title = activityLine(innerWidth, (available) =>
 						groupTitle(this.theme, this.group, segment.members, available, false),
 					);

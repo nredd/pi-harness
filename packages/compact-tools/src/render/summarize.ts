@@ -4,7 +4,7 @@ import type { Component } from "@earendil-works/pi-tui";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { getConfig } from "../config.ts";
 import type { ToolPolicy } from "../policy.ts";
-import { clipRow, failureMark, rowBullet } from "../row.ts";
+import { clipRow, failureMark, type RowTone, rowBullet } from "../row.ts";
 import type { RowState } from "../state.ts";
 import {
 	displayPath,
@@ -20,7 +20,7 @@ import {
 	truncateMiddle,
 } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
-import { type ActivityTone, activityInk } from "./line.ts";
+import { activityInk } from "./line.ts";
 import { type ActivityVerb, activityVerb } from "./verbs.ts";
 
 /** Visual styling category for a collapsed preview row. */
@@ -1135,11 +1135,16 @@ function liveStats(stats: string | undefined, verb: ActivityVerb): string | unde
 	return stats.slice(own.length).replace(/^(?:…| )(?: · )?/, "") || undefined;
 }
 
+/** What a quiet row says of a failed call: `exit 2` for a shell command that reports its code, else `failed`. */
+export function failureStats(summary: Summary): string {
+	return summary.stats ?? "failed";
+}
+
 /**
  * Render a quiet standalone call as a sentence: a status bullet, a bold verb, then
  * the target and stats, as in `● Read notes.md · 42 lines` or `○ Running npm test`.
  */
-export function renderActivityTitle(theme: Theme, summary: Summary, width: number, tone: ActivityTone): string {
+export function renderActivityTitle(theme: Theme, summary: Summary, width: number, tone: RowTone): string {
 	const verb = activityVerb(summary.toolName);
 	const ink = activityInk(theme, true);
 	const live = tone === "live";
@@ -1148,9 +1153,13 @@ export function renderActivityTitle(theme: Theme, summary: Summary, width: numbe
 	if (summary.status === "pending") {
 		return clipRow(`${bullet} ${ink.verb(`${verb.live}…`)}`, width);
 	}
-	const stats = live ? liveStats(summary.stats, verb) : summary.stats;
-	const statsText = stats && width >= 50 ? ink.detail(` · ${stats}`) : "";
+	const failed = tone === "failed";
+	const stats = failed ? failureStats(summary) : live ? liveStats(summary.stats, verb) : summary.stats;
+	const detail = stats ? ` · ${stats}` : "";
 	const name = `${bullet} ${ink.verb(live ? verb.live : verb.past)}`;
+	// Without its stats a failure is told by color alone, so they stay as long as the verb and a cut target fit.
+	const statsWidth = failed ? visibleWidth(name) + visibleWidth(" …") + visibleWidth(detail) : 50;
+	const statsText = detail && width >= statsWidth ? ink.detail(detail) : "";
 	return renderTitle(summary, width, name, statsText, { target: ink.detail, detail: ink.detail });
 }
 

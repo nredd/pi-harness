@@ -68,7 +68,13 @@ test("compact-tools renders grouped tool calls, tool errors, resize and replay w
 		await host.submit("synthetic-read-two-files");
 		const view = host.viewport().join("\n");
 		expect(view).toContain("synthetic-grouped-answer");
-		expect(view).toContain("synthetic-tool-boom");
+		expect(view).toMatch(/Used synth_fail · 1 failed/);
+		expect(view).not.toContain("synthetic-tool-boom");
+		host.input("\x0f");
+		await host.settle();
+		expect(host.viewport().join("\n")).toContain("synthetic-tool-boom");
+		host.input("\x0f");
+		await host.settle();
 
 		// Underlying host records and next request preserve exact real tool outputs
 		expect(outgoing[1]).toContain("alpha-content");

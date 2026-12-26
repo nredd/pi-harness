@@ -43,6 +43,8 @@ export interface HistoricalGroupSeed {
 export interface HistoricalPlan {
 	/** Every tool call id visible in the history, including standalone calls. */
 	toolCallIds: Set<string>;
+	/** The calls Pi failed because their turn was interrupted or errored. */
+	interruptedIds: Set<string>;
 	/** Every activity row. The trailing unbroken run stays open for the next call. */
 	groups: HistoricalGroupSeed[];
 }
@@ -168,6 +170,7 @@ export function planHistoricalGroups(
 	nativeRow?: (toolCallId: string) => boolean,
 ): HistoricalPlan {
 	const toolCallIds = new Set<string>();
+	const interruptedIds = new Set<string>();
 	const planned: HistoricalGroupSeed[] = [];
 	const byToolCallId = new Map<string, { group: HistoricalGroupSeed; member: HistoricalMemberSeed }>();
 	const fallbackNow = Date.now();
@@ -195,6 +198,7 @@ export function planHistoricalGroups(
 			for (const part of content) {
 				if (!isToolCall(part) || toolCallIds.has(part.id)) continue;
 				toolCallIds.add(part.id);
+				if (failed) interruptedIds.add(part.id);
 
 				if (failed || !isGroupKind(part.name, visibility.blockRows) || nativeRow?.(part.id)) {
 					current = undefined;
@@ -226,27 +230,27 @@ export function planHistoricalGroups(
 		const joinable = blockRows.get(member.toolName);
 		const blocked =
 			hasImage(record.content) ||
-			isError ||
 			(joinable !== undefined &&
-				!joinable({
-					toolName: member.toolName,
-					toolCallId,
-					args: member.args,
-					isError,
-					isPartial: false,
-					result: {
-						content: Array.isArray(record.content) ? record.content : undefined,
-						details: record.details,
-					},
-				}));
+				(isError ||
+					!joinable({
+						toolName: member.toolName,
+						toolCallId,
+						args: member.args,
+						isError,
+						isPartial: false,
+						result: {
+							content: Array.isArray(record.content) ? record.content : undefined,
+							details: record.details,
+						},
+					})));
 		if (!blocked) {
 			member.finishedAt = resultAt(message, timestamp);
 			continue;
 		}
 
-		// Pi appends images outside the renderer and errors must never hide inside
-		// a collapsed activity card. Keep the calls before it in their run, detach the
-		// image/errored member itself, and let later members start a fresh run.
+		// Pi appends images outside the renderer, and a block row that failed or is not quiet
+		// draws itself. Keep the calls before it in their run, detach the member itself, and
+		// let later members start a fresh run.
 		const index = group.members.indexOf(member);
 		const rest = group.members.slice(index + 1);
 		byToolCallId.delete(toolCallId);
@@ -264,10 +268,10 @@ export function planHistoricalGroups(
 
 	const groups: HistoricalGroupSeed[] = [];
 	for (const group of planned) {
-		// A run that lost every call to a failure or an image draws no row of its own.
+		// A run that lost every call to an image or a block row draws no row of its own.
 		if (group.members.length === 0) continue;
 		groups.push({ open: group === current, members: group.members });
 	}
 
-	return { toolCallIds, groups };
+	return { toolCallIds, interruptedIds, groups };
 }

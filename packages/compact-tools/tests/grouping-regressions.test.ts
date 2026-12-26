@@ -307,11 +307,11 @@ for (const scenario of ["aborted", "image"]) {
 			const shown = new ToolExecutionComponent("read", "c", call.arguments, {}, readDefinition, ui, cwd);
 			if (scenario === "aborted") {
 				// Pi fails the pending row itself and saves the message without a result.
+				harness.emit("message_end", { message: { ...message, stopReason: "aborted" } });
 				shown.updateResult(
 					{ content: [{ type: "text", text: "Operation aborted" }], details: {}, isError: true },
 					false,
 				);
-				harness.emit("message_end", { message });
 				const saved = assistantMessage([call]) as Extract<SessionEntry, { type: "message" }>;
 				entries.push({ ...saved, message: { ...saved.message, stopReason: "aborted" } } as SessionEntry);
 			} else {
@@ -650,17 +650,11 @@ for (const scenario of ["joining", "toggle", "prose", "native", "saved", "error"
 			harness.emit("message_start", { message: { role: "assistant", content: [] } });
 			const next = row("read", "d", { path: "d.ts" }, readDefinition);
 			await tick();
-			if (scenario === "error") {
-				assert.match(plain(head.render(100)).join(""), /Read 2 files/);
-				assert.match(plain(pending.render(100)).join(""), /✗ read c.ts/);
-				assert.match(plain(next.render(100)).join(""), /● Read d.ts/);
-			} else {
-				assert.deepEqual(next.render(100), []);
-				assert.match(
-					plain((split ? pending : head).render(100)).join(""),
-					new RegExp(`● Read ${split ? 2 : count + 1} files`),
-				);
-			}
+			assert.deepEqual(next.render(100), []);
+			assert.match(
+				plain((split ? pending : head).render(100)).join(""),
+				new RegExp(`● Read ${split ? 2 : count + 1} files \\([^)]*\\)${scenario === "error" ? " · 1 failed" : ""}$`),
+			);
 		} finally {
 			harness.emit("session_shutdown", {});
 		}
@@ -1134,35 +1128,48 @@ test("group header folds trailing +K target counts into one combined suffix", as
 	assert.equal(plain(unsafeSum.render(100))[1], "● Used codemode 2 times (foo +9007199254740991, +1)");
 });
 
-test("a read after a failed read keeps its row and heads the run later turns join", async () => {
+test("a failed read stays in the run that later turns join", async () => {
 	resetGrouping();
 	const first = row("read", "f1", { path: "f1.ts" }, readDefinition);
 	const failed = row("read", "f2", { path: "f2.ts" }, readDefinition);
 	const third = row("read", "f3", { path: "f3.ts" }, readDefinition);
 	failed.updateResult({ content: [{ type: "text", text: "ENOENT: no such file" }], details: {}, isError: true }, false);
 	await tick();
-
-	assert.match(plain(first.render(100))[1] ?? "", /^● Read f1\.ts/);
-	assert.match(plain(failed.render(100)).join("\n"), /✗ read f2\.ts\n✗ ENOENT/);
-	assert.match(plain(third.render(100))[1] ?? "", /^● Read f3\.ts/);
+	assert.equal(plain(first.render(100))[1], "● Read 3 files (f1.ts, +2) · 1 failed");
 
 	harness.emit("message_start", { message: { role: "assistant", content: [] } });
 	const fourth = row("read", "f4", { path: "f4.ts" }, readDefinition);
 	harness.emit("message_start", { message: { role: "assistant", content: [] } });
 	const fifth = row("read", "f5", { path: "f5.ts" }, readDefinition);
 	await tick();
-
-	assert.match(plain(first.render(100))[1] ?? "", /^● Read f1\.ts/);
-	assert.match(plain(failed.render(100)).join("\n"), /ENOENT/);
-	assert.match(plain(third.render(100))[1] ?? "", /^● Read 3 files/);
-	assert.equal(fourth.render(100).length, 0);
-	assert.equal(fifth.render(100).length, 0);
+	assert.equal(plain(first.render(100))[1], "● Read 5 files (f1.ts, +4) · 1 failed");
+	for (const hidden of [failed, third, fourth, fifth]) assert.deepEqual(hidden.render(100), []);
 });
 
-for (const scenario of ["failure", "image"] as const) {
-	const failure = { content: [{ type: "text" as const, text: "ENOENT: no such file" }], details: {} };
+test("a failure that arrives after prose closed its painted run counts there, whichever call it is", async () => {
+	for (const failing of ["head", "last"]) {
+		resetGrouping();
+		const head = new ToolExecutionComponent("read", `${failing}-1`, { path: "p1.ts" }, {}, readDefinition, ui, cwd);
+		const last = new ToolExecutionComponent("read", `${failing}-2`, { path: "p2.ts" }, {}, readDefinition, ui, cwd);
+		const [late, early] = failing === "head" ? [head, last] : [last, head];
+		early.updateResult({ ...readResult("p.ts"), isError: false }, false);
+		harness.emit("message_start", { message: { role: "assistant", content: [{ type: "text", text: "Next." }] } });
+		const below = row("read", `${failing}-3`, { path: "p3.ts" }, readDefinition);
+		await tick();
+		assert.match(plain(head.render(100))[1] ?? "", /^○ Read 2 files/, failing);
+
+		late.updateResult({ content: [{ type: "text", text: "ENOENT" }], details: {}, isError: true }, false);
+		await tick();
+		assert.match(plain(head.render(100))[1] ?? "", /^● Read 2 files \(p1\.ts, \+1\) · 1 failed(?: · \S+)?$/, failing);
+		assert.equal(head.render(100).length, 2, failing);
+		assert.deepEqual(last.render(100), [], failing);
+		assert.match(plain(below.render(100))[1] ?? "", /^● Read p3\.ts/, failing);
+	}
+});
+
+for (const scenario of ["failed image", "image"] as const) {
 	const image = { content: [{ type: "image" as const, data: "AA==", mimeType: "image/png" }], details: {} };
-	const outcome = { ...(scenario === "failure" ? failure : image), isError: scenario === "failure" };
+	const outcome = { ...image, isError: scenario === "failed image" };
 	const savedResult = (toolCallId: string, result: AgentToolResult<unknown>, isError: boolean): SessionEntry =>
 		({
 			type: "message",
@@ -1507,6 +1514,26 @@ test("a closed bar with a call still running shows no duration", async () => {
 	closeGroup();
 	await tick();
 	assert.equal(plain(head.render(100))[1], "○ Read 2 files (u1.ts, +1)");
+});
+
+test("a run gives up targets, times and names before its failures", async () => {
+	resetGrouping();
+	const head = row("read", "n1", { path: "src/alpha.ts" }, readDefinition);
+	for (const id of ["n2", "n3"]) {
+		const failed = row("read", id, { path: `src/${id}.ts` }, readDefinition);
+		failed.updateResult({ content: [{ type: "text", text: "ENOENT" }], details: {}, isError: true }, false);
+	}
+	row("ls", "n4", { path: "src" }, readDefinition);
+	await tick();
+	for (const [width, line] of [
+		[80, "● Read 3 files (src/alpha.ts, +2) · Listed src · 2 failed"],
+		[53, "● Read 3 files · Listed src · 2 failed"],
+		[48, "● Read 3 files (src/alpha.ts, +2) · 2 failed"],
+		[30, "● Read 3 files · 2 failed"],
+		[24, "● Read 3 files"],
+	] as const) {
+		assert.equal(plain(head.render(width))[1], line, `${width}`);
+	}
 });
 
 test("a mixed run reads as one sentence that drops whole phrases as the row narrows", async () => {

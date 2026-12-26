@@ -60,6 +60,25 @@ test("a collapsed row lets go of the results it showed before", async () => {
 	assert.ok(component.render(80).length > 0);
 });
 
+test("a failed call in a run lets go of the results it showed before, collapsed and opened", async () => {
+	const head = row("probe", "head", keeper().renderers);
+	const failed = row("probe", "failed", keeper().renderers);
+	const member = memberOf("head");
+	assert.ok(member?.group);
+	const cards = [false, true].map((open) => new GroupCard(member.group as never, theme, open, 0, undefined, member));
+	const results: WeakRef<object>[] = [];
+	for (let n = 0; n < DRAWS; n++) {
+		const result = textResult(`line ${n}`);
+		results.push(new WeakRef(result.content));
+		failed.updateResult({ ...result, isError: true }, false);
+		for (const card of cards) card.render(80);
+	}
+	const held = await reachable(results);
+	assert.ok(held <= STRAYS, `${held} of ${DRAWS} results are still held`);
+	assert.equal(memberOf("failed")?.group, member.group);
+	assert.ok(head.render(80).length > 0);
+});
+
 test("an expanded row lets go of what its tool drew before, and still hands it over", async () => {
 	const tool = keeper();
 	const component = row("probe", "expanded", tool.renderers);
