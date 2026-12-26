@@ -174,7 +174,7 @@ test.for([
 	{ failure: { code: "reply_lost", cause: new Error("timed out") }, shown: COLLAPSED },
 	{ failure: { code: "root_stale", helperRefused: true }, shown: COLLAPSED },
 ])(
-	"the Windows helper's observation message is not rendered ($shown)",
+	"a failed observation renders a code or a one-line message ($shown)",
 	async ({ failure, shown }, { onTestFinished }) => {
 		const fake = await installFakeDesktop(onTestFinished, {
 			platform: "windows",
