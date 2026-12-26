@@ -127,6 +127,7 @@ import type {
 	PlatformApp as HelperApp,
 	PlatformRoot as HelperWindow,
 	NativeInputDelivery,
+	NotDrawnReason,
 	PlatformActRequest,
 	PlatformDiagnostics,
 	PlatformRoot,
@@ -304,6 +305,8 @@ interface ListWindowsDetails {
 	totalMatches?: number;
 	returned?: number;
 	hasMore?: boolean;
+	/** Matching roots left out of `windows` and `totalMatches` because they draw nothing (Windows). */
+	omitted?: { cloaked: number; zeroArea: number };
 	windows: Array<{
 		app: string;
 		appId?: string;
@@ -331,6 +334,7 @@ interface ListWindowsDetails {
 		blocked: boolean;
 		identityUnresolved?: true;
 		instanceUnavailable?: true;
+		notDrawn?: NotDrawnReason;
 		score: number;
 		url?: string;
 	}>;
@@ -470,6 +474,8 @@ interface RuntimeState {
 const CURRENT_TARGET_GONE_ERROR =
 	"The current controlled window is no longer available. Call observe_ui to choose a new target window.";
 
+const NO_FRONTMOST_ROOT_ERROR =
+	"No frontmost controllable root was found. Open an app window and call observe_ui again.";
 const COMMAND_TIMEOUT_MS = 15_000;
 const LOOK_TIMEOUT_MS = 33_000;
 /**
@@ -971,8 +977,8 @@ function storeWindowRefForAppWindow(app: HelperApp, window: HelperWindow): Windo
 	});
 }
 
-/** Highest-scoring root; callers pass a non-empty list. */
-function choosePreferredWindow(windows: HelperWindow[]): HelperWindow {
+/** Highest-scoring root, or `undefined` for an empty list. */
+function choosePreferredWindow(windows: HelperWindow[]): HelperWindow | undefined {
 	return [...windows].sort((a, b) => scoreWindow(b) - scoreWindow(a))[0];
 }
 
@@ -1283,7 +1289,7 @@ async function resolveFrontmostTarget(signal?: AbortSignal): Promise<ResolvedTar
 				"The frontmost window could not be verified: the window listing was incomplete and reported no windows; it may still be open. Call observe_ui again, or find_roots to choose a root.",
 			);
 		}
-		throw new Error("No frontmost controllable root was found. Open an app window and call observe_ui again.");
+		throw new Error(NO_FRONTMOST_ROOT_ERROR);
 	}
 
 	if (currentPlatformBackend.isBrowserApp(app)) {
@@ -1297,11 +1303,14 @@ async function resolveFrontmostTarget(signal?: AbortSignal): Promise<ResolvedTar
 			"inventory_incomplete",
 			"The frontmost window could not be verified: the window listing was incomplete and does not name it; it may still be open. Call observe_ui again, or find_roots to choose a root.",
 		);
+	// A window that draws nothing is selected only by its own ID, never as a stand-in for another.
+	const standIns = windows.filter((window) => !window.notDrawn);
 	if (!selected && frontmost.windowTitle) {
 		const title = normalizeText(frontmost.windowTitle);
-		selected = windows.find((window) => normalizeText(window.title) === title);
+		selected = standIns.find((window) => normalizeText(window.title) === title);
 	}
-	selected ??= choosePreferredWindow(windows);
+	selected ??= choosePreferredWindow(standIns);
+	if (!selected) throw new Error(NO_FRONTMOST_ROOT_ERROR);
 
 	const resolved = toResolvedTarget(app, selected);
 	setCurrentTarget(resolved);
@@ -1787,6 +1796,7 @@ function windowDetails(
 		blocked: blockReason !== undefined,
 		...(typeof blockReason === "object" ? blockReason : {}),
 		...(window.instanceUnavailable ? { instanceUnavailable: true as const } : {}),
+		...(window.notDrawn ? { notDrawn: window.notDrawn } : {}),
 		score: scoreWindow(window),
 	};
 }
@@ -1845,6 +1855,9 @@ async function windowDetailsForFind(
 	return await collectWindowDetails(apps, config, signal);
 }
 
+/** The Windows taskbar and desktop: always listed, so they rank behind every other match instead of taking page slots. */
+const SHELL_SURFACE_CLASSES = new Set(["Shell_TrayWnd", "Progman"]);
+
 async function performListWindows(
 	params: FindParams,
 	signal?: AbortSignal,
@@ -1878,7 +1891,7 @@ async function performListWindows(
 			}));
 	const allRoots = [...desktopForest, ...browserForest];
 	const forest = allRoots.filter((root) => !query.kind || root.kind === query.kind);
-	const ranked = forest
+	const matched = forest
 		.map((root, order) => ({
 			root,
 			order,
@@ -1886,16 +1899,26 @@ async function performListWindows(
 				? rankedTextMatch([root.app, root.windowTitle], query.text)
 				: { reason: "filter" as const, score: 1 },
 		}))
-		.filter((entry) => entry.match)
+		.filter((entry) => entry.match);
+	const ranked = matched
+		.filter((entry) => !entry.root.notDrawn)
 		.sort(
 			(a, b) =>
 				b.match!.score - a.match!.score ||
+				Number(SHELL_SURFACE_CLASSES.has(a.root.subrole ?? "")) -
+					Number(SHELL_SURFACE_CLASSES.has(b.root.subrole ?? "")) ||
 				Number(b.root.isFocused === true) - Number(a.root.isFocused === true) ||
 				a.root.zOrder - b.root.zOrder ||
 				a.order - b.order,
 		);
 	const totalMatches = ranked.length;
 	const windows = ranked.slice(0, 12).map((entry) => entry.root);
+	const cloaked = matched.filter((entry) => entry.root.notDrawn === "cloaked").length;
+	const zeroArea = matched.filter((entry) => entry.root.notDrawn === "zero_area").length;
+	const hidden = cloaked + zeroArea;
+	const omittedNote = hidden
+		? `Omitted ${hidden} matching window${hidden === 1 ? " that draws" : "s that draw"} nothing (${cloaked} cloaked, ${zeroArea} zero-area).`
+		: undefined;
 	const details: ListWindowsDetails = {
 		tool: "find_roots",
 		query,
@@ -1903,6 +1926,7 @@ async function performListWindows(
 		totalMatches,
 		returned: windows.length,
 		hasMore: totalMatches > windows.length,
+		...(hidden ? { omitted: { cloaked, zeroArea } } : {}),
 		config,
 	};
 	const lines = windows.map(formatWindowLine);
@@ -1913,7 +1937,7 @@ async function performListWindows(
 			: ["No roots are currently visible to pi-computer-use.", currentPlatformBackend.emptyRootsHint?.()]
 					.filter(Boolean)
 					.join(" ");
-	return { content: [{ type: "text", text }], details };
+	return { content: [{ type: "text", text: omittedNote ? `${text}\n${omittedNote}` : text }], details };
 }
 
 function normalizeImageMode(value: unknown): ImageMode {
