@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, onTestFinished, test } from "vitest";
 import {
 	assertLaunchedCheckoutHelper,
 	assertLiveGrants,
+	assertScreenUnlocked,
 	isolatedHelperApp,
 	liveLaunchMode,
 } from "./fixtures/live-preflight.mjs";
@@ -106,12 +107,17 @@ describe("LaunchServices helper", () => {
 		assert.equal(alive(pid), false);
 	});
 
-	test("waits for a launch that lands after `open` gave up", async () => {
-		const { app, open } = fakeLaunchServices(SERVE);
+	test("waits for a launch that lands well after `open` gave up", async () => {
+		// Like the real `runServer`, the fake recreates the socket directory, so a removed one stops nothing.
+		const { app, open } = fakeLaunchServices(
+			`const path = require("node:path");
+require("node:fs").mkdirSync(path.dirname(process.argv[process.argv.indexOf("--socket") + 1]), { recursive: true });
+${SERVE}`,
+		);
 		script(
 			open,
 			`const [, , app, , , , socket] = process.argv.slice(2);
-require("node:child_process").spawn("/bin/sh", ["-c", 'sleep 0.3; exec "$EXE" serve --socket "$SOCK"'], {
+require("node:child_process").spawn("/bin/sh", ["-c", 'sleep 1.5; exec "$EXE" serve --socket "$SOCK"'], {
 	detached: true, stdio: "ignore", env: { ...process.env, EXE: app + "/Contents/MacOS/bridge", SOCK: socket },
 }).unref();
 process.exit(1);`,
@@ -119,10 +125,20 @@ process.exit(1);`,
 		const helper = createLaunchServicesHelper(app, { open });
 		onTestFinished(() => helper.dispose());
 		await assert.rejects(helper.start());
-		// `stop`, not `dispose`: with the directory gone a late helper would fail to bind and hide a miss.
+		// `stop`, not `dispose`, so a miss leaves the private directory to inspect.
 		await helper.stop();
-		await delay(800);
+		await delay(500);
 		assertNoneServing(helper.socketPath);
+	});
+
+	test("never reports success for a launch it could not observe", async () => {
+		const { app, open } = fakeLaunchServices(SERVE);
+		script(open, "process.exit(1);");
+		const helper = createLaunchServicesHelper(app, { open, unseenMs: 200 });
+		await assert.rejects(helper.start());
+		await assert.rejects(helper.dispose(), /outcome unknown.*pgrep -fl '.*serve --socket/);
+		assert.ok(existsSync(path.dirname(helper.socketPath)), "the directory stays while the outcome is open");
+		rmSync(path.dirname(helper.socketPath), { recursive: true });
 	});
 
 	test("reaps what a failed `open` still launched", async () => {
@@ -135,6 +151,15 @@ process.exit(1);`,
 });
 
 describe("live preflight", () => {
+	const refusing = (code: string) => () => Promise.reject(Object.assign(new Error(code), { code }));
+
+	test("fails on a locked screen before any fixture", async () => {
+		await assert.rejects(assertScreenUnlocked(refusing("screen_locked")), /the screen is locked/);
+		await assertScreenUnlocked(refusing("invalid_args"));
+		await assertScreenUnlocked(async () => ({}));
+		await assert.rejects(assertScreenUnlocked(refusing("timeout")), { code: "timeout" });
+	});
+
 	test("accepts only the two launch modes", () => {
 		assert.equal(liveLaunchMode({}), "direct");
 		assert.equal(liveLaunchMode({ PI_COMPUTER_USE_LIVE_LAUNCH: "launchservices" }), "launchservices");
@@ -198,11 +223,9 @@ describe.runIf(process.platform === "darwin")("pasteboard guard", () => {
 	let binary = "";
 	let dispose: (() => void) | undefined;
 	const run = (...args: string[]) => execFileSync(binary, [name, ...args], { encoding: "utf8" });
-	const dump = () => JSON.parse(run("dump", "")) as [string, string][][];
+	const dump = () => JSON.parse(run("dump", "")) as [string, string | null][][];
 	const hold = async () => {
-		const held = await holdPasteboard(binary, "probe", { name, env: {} });
-		assert.ok(held);
-		return held;
+		return holdPasteboard(binary, "probe", { name, env: {} });
 	};
 
 	beforeAll(() => {
@@ -256,6 +279,44 @@ describe.runIf(process.platform === "darwin")("pasteboard guard", () => {
 		held.wrote();
 		run("text", "newer");
 		assert.equal(await held.restore(), "superseded");
+	});
+
+	test("reports a copy that the probe write overwrote", async () => {
+		run("seed", "");
+		const before = dump();
+		const held = await hold();
+		run("text", "newer");
+		run("text", "probe");
+		held.wrote();
+		assert.equal(await held.restore(), "restored-after-lost-copy");
+		assert.deepEqual(dump(), before);
+	});
+
+	// On macOS 27.3 the UTF-16 flavor is unreadable to the guard here; after the restore it is derived again.
+	test("brings back rich text whose derived flavor cannot be read", async () => {
+		run("seed-rich", "");
+		const before = dump();
+		const types = before.flat().map(([type]) => type);
+		assert.ok(types.includes("public.rtf") && types.includes("public.utf16-external-plain-text"));
+		const held = await hold();
+		run("text", "probe");
+		held.wrote();
+		assert.equal(await held.restore(), "restored");
+		const after = dump().flat();
+		assert.deepEqual(
+			after.map(([type]) => type),
+			types,
+		);
+		for (const [type, data] of before.flat()) {
+			if (data !== null) assert.equal(new Map(after).get(type), data, type);
+		}
+	});
+
+	test("fails by name, writing nothing, on a flavor it cannot save", async () => {
+		run("seed-unsaveable", "");
+		const before = dump();
+		await assert.rejects(hold(), /left untouched, cannot save 'dev\.nredd\.pi-computer-use\.promise'/);
+		assert.deepEqual(dump(), before);
 	});
 
 	test("leaves a newer copy and an untouched pasteboard alone", async () => {

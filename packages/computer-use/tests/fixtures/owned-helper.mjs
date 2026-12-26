@@ -7,8 +7,6 @@ import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 
 const execFile = promisify(execFileCallback);
 const OPEN_PATH = "/usr/bin/open";
-/** How long no process may appear before a launch that was never seen counts as dead. */
-const SETTLE_MS = 1000;
 
 // The private directory and child handle are the only cleanup authorities.
 /** @param {string} command @param {string[]} prefix */
@@ -70,10 +68,11 @@ export function createOwnedHelper(command, prefix = []) {
  * @param {NodeJS.ProcessEnv} [opts.env] Environment holding the live opt-in.
  * @param {number} [opts.bindMs] Budget for `open` plus the socket appearing.
  * @param {number} [opts.termMs] Grace after SIGTERM, then again after SIGKILL.
+ * @param {number} [opts.unseenMs] How long teardown waits for a launch whose process was never seen.
  */
 export function createLaunchServicesHelper(
 	appPath,
-	{ open = OPEN_PATH, env = process.env, bindMs = 20_000, termMs = 2000 } = {},
+	{ open = OPEN_PATH, env = process.env, bindMs = 20_000, termMs = 2000, unseenMs = 30_000 } = {},
 ) {
 	const { dir: directory, remove } = makeOwnedTempDir("cu-owned-");
 	const socketPath = path.join(directory, "bridge.sock");
@@ -121,24 +120,33 @@ export function createLaunchServicesHelper(
 			}
 			throw new Error("helper did not bind socket");
 		},
-		/** @throws {Error} When a process serving the socket survives SIGTERM and SIGKILL. */
+		/**
+		 * @throws {Error} When a process serving the socket survives SIGTERM and SIGKILL, or a launch was attempted
+		 * and no process ever appeared: LaunchServices may still start it, so nothing proves it is gone.
+		 */
 		async stop() {
 			if (launched) {
 				const began = Date.now();
-				let seen = pid !== undefined;
+				let seenAt = pid === undefined ? undefined : began;
 				for (;;) {
 					const alive = await serving();
-					const elapsed = Date.now() - began;
-					if (alive.length === 0 && (seen || elapsed >= SETTLE_MS)) break;
-					if (elapsed >= termMs * 2 + SETTLE_MS) {
-						throw new Error(`helper processes did not exit: ${alive.join(", ")}`);
-					}
-					seen ||= alive.length > 0;
-					for (const target of alive) {
-						try {
-							process.kill(target, elapsed < termMs ? "SIGTERM" : "SIGKILL");
-						} catch (error) {
-							if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ESRCH") throw error;
+					const now = Date.now();
+					if (alive.length === 0) {
+						if (seenAt !== undefined) break;
+						if (now - began >= unseenMs) {
+							throw new Error(
+								`launch outcome unknown: no helper process appeared within ${unseenMs} ms, but one may still start. Check with: pgrep -fl '${pattern}'`,
+							);
+						}
+					} else {
+						seenAt ??= now;
+						if (now - seenAt >= termMs * 2) throw new Error(`helper processes did not exit: ${alive.join(", ")}`);
+						for (const target of alive) {
+							try {
+								process.kill(target, now - seenAt < termMs ? "SIGTERM" : "SIGKILL");
+							} catch (error) {
+								if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ESRCH") throw error;
+							}
 						}
 					}
 					await delay(50);

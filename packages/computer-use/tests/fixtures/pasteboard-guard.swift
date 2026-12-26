@@ -1,46 +1,53 @@
 // Saves every item and flavor of a pasteboard and puts them back. The snapshot lives only in this process, so
 // clipboard contents never reach disk.
-// Usage: pasteboard-guard <name|general> hold <probe> | seed | dump | text <string> | release
+// Usage: pasteboard-guard <name|general> hold <probe> | seed[-rich|-unsaveable] | dump | text <string> | release
 import AppKit
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 guard arguments.count >= 2 else { exit(64) }
 let pasteboard = arguments[0] == "general" ? NSPasteboard.general : NSPasteboard(name: NSPasteboard.Name(arguments[0]))
 
-// An array, not a dictionary: flavor order is the writer's preference order.
-typealias Item = [(type: NSPasteboard.PasteboardType, data: Data)]
+// An array, not a dictionary: flavor order is the writer's preference order. Nil data is a flavor this process
+// cannot read, e.g. the UTF-16 text macOS derives from another process's RTF.
+typealias Item = [(type: NSPasteboard.PasteboardType, data: Data?)]
 
-/// Nil when anything cannot be read, so the caller never overwrites what it could not put back.
-func snapshot() -> [Item]? {
-  guard let items = pasteboard.pasteboardItems else { return nil }
-  if items.isEmpty && !(pasteboard.types ?? []).isEmpty { return nil }
-  var saved: [Item] = []
-  for item in items {
-    var flavors: Item = []
-    for type in item.types {
-      guard let data = item.data(forType: type) else { return nil }
-      flavors.append((type, data))
-    }
-    saved.append(flavors)
-  }
-  return saved
+/// Nil when the items cannot be listed, so the caller never overwrites what it could not see.
+func snapshot(_ board: NSPasteboard) -> [Item]? {
+  guard let items = board.pasteboardItems else { return nil }
+  if items.isEmpty && !(board.types ?? []).isEmpty { return nil }
+  return items.map { item in item.types.map { ($0, item.data(forType: $0)) } }
 }
 
-func write(_ items: [Item]) -> Bool {
+func write(_ items: [Item], to board: NSPasteboard) -> Bool {
   // Host-only: the original may be a host-only secret, and a plain clear would republish it as syncable.
-  pasteboard.prepareForNewContents(with: .currentHostOnly)
+  board.prepareForNewContents(with: .currentHostOnly)
   let objects = items.map { flavors -> NSPasteboardItem in
     let item = NSPasteboardItem()
-    for flavor in flavors { item.setData(flavor.data, forType: flavor.type) }
+    for flavor in flavors { if let data = flavor.data { item.setData(data, forType: flavor.type) } }
     return item
   }
-  return objects.isEmpty || pasteboard.writeObjects(objects)
+  return objects.isEmpty || board.writeObjects(objects)
 }
 
-func holds(_ actual: [Item], _ saved: [Item]) -> Bool {
-  actual.count == saved.count && zip(actual, saved).allSatisfy { now, then in
-    then.allSatisfy { flavor in now.contains { $0.type == flavor.type && $0.data == flavor.data } }
+/// The first flavor of `saved` that `board` does not offer: unlisted, or listed with other bytes.
+func missing(_ board: NSPasteboard, _ saved: [Item]) -> String? {
+  guard let actual = snapshot(board), actual.count == saved.count else { return "an item" }
+  for (now, then) in zip(actual, saved) {
+    for flavor in then
+    where !now.contains(where: { $0.type == flavor.type && (flavor.data == nil || $0.data == flavor.data) }) {
+      return flavor.type.rawValue
+    }
   }
+  return nil
+}
+
+/// Proves on a scratch pasteboard, before anything is overwritten, that writing the readable flavors brings back
+/// every listed one: macOS regenerates derived flavors, and nothing else may be dropped.
+func unsaveable(_ saved: [Item]) -> String? {
+  let scratch = NSPasteboard.withUniqueName()
+  defer { scratch.releaseGlobally() }
+  if write(saved, to: scratch) && missing(scratch, saved) == nil { return nil }
+  return saved.joined().first { $0.data == nil }?.type.rawValue ?? "an item"
 }
 
 func say(_ line: String) {
@@ -53,8 +60,12 @@ case "hold" where arguments.count == 3:
   // Ctrl-C reaches the whole process group: survive it, and restore once the parent's end of stdin closes.
   for name in [SIGINT, SIGTERM, SIGHUP, SIGPIPE] { signal(name, SIG_IGN) }
   let before = pasteboard.changeCount
-  guard let saved = snapshot() else {
-    say("unreadable")
+  guard let saved = snapshot(pasteboard) else {
+    say("unreadable the pasteboard items")
+    exit(0)
+  }
+  if let flavor = unsaveable(saved) {
+    say("unreadable \(flavor)")
     exit(0)
   }
   say("ready")
@@ -67,6 +78,7 @@ case "hold" where arguments.count == 3:
   }
   // One change after a confirmed write is that write. Decide without reading it: macOS can refuse to show a
   // terminal another process's clipboard, and a refused read must not pass for a newer copy.
+  var outcome = "restored"
   if !(written && count == before + 1) {
     let text = pasteboard.string(forType: .string)
     if text == nil && (pasteboard.types ?? []).contains(.string) {
@@ -78,23 +90,37 @@ case "hold" where arguments.count == 3:
       say("superseded")
       break
     }
+    // Our write is one change; more, with the probe on top, means a copy landed between snapshot and probe.
+    if written && count > before + 1 && text == arguments[2] { outcome = "restored-after-lost-copy" }
   }
-  if write(saved), let restored = snapshot(), holds(restored, saved) {
-    say("restored")
+  if write(saved, to: pasteboard) && missing(pasteboard, saved) == nil {
+    say(outcome)
   } else {
     say("mismatch")
     exit(1)
   }
 case "seed":
   let custom = NSPasteboard.PasteboardType("dev.nredd.pi-computer-use.fixture")
-  let ok = write([
-    [(.html, Data("<b>one</b>".utf8)), (.string, Data("one".utf8)), (custom, Data([0, 1, 2, 255]))],
-    [(.string, Data("two é".utf8)), (custom, Data())],
-  ])
+  let ok = write(
+    [
+      [(.html, Data("<b>one</b>".utf8)), (.string, Data("one".utf8)), (custom, Data([0, 1, 2, 255]))],
+      [(.string, Data("two é".utf8)), (custom, Data())],
+    ], to: pasteboard)
   exit(ok ? 0 : 1)
+case "seed-rich":
+  // RTF from another process: macOS also lists UTF-16 text that the reader cannot fetch.
+  pasteboard.clearContents()
+  let rich = NSAttributedString(string: "rich é", attributes: [.font: NSFont.boldSystemFont(ofSize: 12)])
+  exit(pasteboard.writeObjects([rich]) ? 0 : 1)
+case "seed-unsaveable":
+  // A flavor promised by a writer that is gone: listed, unreadable and not derivable from the rest.
+  pasteboard.declareTypes([NSPasteboard.PasteboardType("dev.nredd.pi-computer-use.promise"), .string], owner: nil)
+  exit(pasteboard.setString("kept", forType: .string) ? 0 : 1)
 case "dump":
-  guard let saved = snapshot() else { exit(1) }
-  let items = saved.map { flavors in flavors.map { [$0.type.rawValue, $0.data.base64EncodedString()] } }
+  guard let saved = snapshot(pasteboard) else { exit(1) }
+  let items = saved.map { flavors in
+    flavors.map { [$0.type.rawValue, $0.data?.base64EncodedString() ?? NSNull()] as [Any] }
+  }
   say(String(decoding: try! JSONSerialization.data(withJSONObject: items), as: UTF8.self))
 case "text" where arguments.count == 3:
   // The same two calls as the helper's `writeClipboard`.

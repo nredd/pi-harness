@@ -12,6 +12,7 @@ import { resolveMacosHelperAppPath } from "../src/platform/macos/helper-path.mjs
 import {
 	assertLaunchedCheckoutHelper,
 	assertLiveGrants,
+	assertScreenUnlocked,
 	isolatedHelperApp,
 	liveLaunchMode,
 } from "../tests/fixtures/live-preflight.mjs";
@@ -23,6 +24,14 @@ import { buildPasteboardGuard, holdPasteboard } from "../tests/fixtures/pasteboa
 const FIXTURE_BUILD_TIMEOUT_MS = 180_000;
 // Two `swiftc` fixtures (the alert and the pasteboard guard), each budgeted as above.
 const SETUP_TIMEOUT_MS = 2 * FIXTURE_BUILD_TIMEOUT_MS;
+// Teardown may wait 30 s for a launch it never saw, past the default hook timeout.
+const TEARDOWN_TIMEOUT_MS = 60_000;
+// What the pasteboard guard reports instead of `restored`.
+const CLIPBOARD_FAILURES = {
+	superseded: "something was copied after the probe: it was left alone, so the earlier clipboard is not restored",
+	"restored-after-lost-copy": "the earlier clipboard is restored, but a copy made just before the probe is lost",
+	unchanged: "the probe never reached the clipboard",
+};
 // Never timed live. The bounded waits a passing run can hit: the 30 x 200 ms root poll, axWaitFor's 1.4 s,
 // and the owned child's bounded stop and startup waits, plus ~40 helper round trips. Each helper command is separately capped at 15 s by `src/platform/macos/helper.ts`.
 const SCENARIO_TIMEOUT_MS = 120_000;
@@ -72,6 +81,7 @@ describe.skipIf(!live)("macos live helper checks (PI_COMPUTER_USE_LIVE=1 on macO
 			assertLaunchedCheckoutHelper(diagnostics, { appPath, build, pid: ownedHelper.pid });
 		}
 		assertLiveGrants(diagnostics, mode);
+		await assertScreenUnlocked((cmd, args) => macosHelper.command(cmd, args));
 
 		dir = makeTestTempDir("pcu-alert-", (cleanup) => {
 			dispose = cleanup;
@@ -92,7 +102,7 @@ describe.skipIf(!live)("macos live helper checks (PI_COMPUTER_USE_LIVE=1 on macO
 			dispose?.();
 			vi.unstubAllEnvs();
 		}
-	});
+	}, TEARDOWN_TIMEOUT_MS);
 
 	test(
 		"alert fixture refs, restart epochs, activation, clipboard and chained looks",
@@ -228,27 +238,24 @@ describe.skipIf(!live)("macos live helper checks (PI_COMPUTER_USE_LIVE=1 on macO
 				(error) => error.code === "app_not_found",
 			);
 
-			// Clipboard round trip. The guard holds every item and flavor; nothing is written if one is unreadable.
+			// Clipboard round trip. The guard holds every item and flavor, and throws before anything is written when
+			// it cannot save them all.
 			const probe = `pi-clip-${Date.now()}-é`;
 			const held = await holdPasteboard(pasteboardGuard, probe);
-			if (held) {
-				let outcome;
-				try {
-					assert.equal(
-						(await macosHelper.command("desktopInput", { action: "writeClipboard", text: probe })).length,
-						probe.length,
-					);
-					held.wrote();
-					const back = await macosHelper.command("desktopInput", { action: "readClipboard" });
-					assert.equal(back.text, probe);
-					assert.equal(back.truncated, false);
-				} finally {
-					outcome = await held.restore();
-				}
-				assert.equal(outcome, "restored", "clipboard restored (`superseded`: something else was copied mid-test)");
-			} else {
-				console.log("clipboard round trip skipped (some clipboard flavor cannot be read back)");
+			let outcome;
+			try {
+				assert.equal(
+					(await macosHelper.command("desktopInput", { action: "writeClipboard", text: probe })).length,
+					probe.length,
+				);
+				held.wrote();
+				const back = await macosHelper.command("desktopInput", { action: "readClipboard" });
+				assert.equal(back.text, probe);
+				assert.equal(back.truncated, false);
+			} finally {
+				outcome = await held.restore();
 			}
+			assert.equal(outcome, "restored", CLIPBOARD_FAILURES[outcome]);
 			await assert.rejects(
 				macosHelper.command("desktopInput", { action: "writeClipboard", text: "" }),
 				(error) => error.code === "invalid_args",

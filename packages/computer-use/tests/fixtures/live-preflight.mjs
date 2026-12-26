@@ -97,3 +97,23 @@ export function assertLiveGrants(diagnostics, mode) {
 			: `Grant ${names} to pi-computer-use in System Settings > Privacy & Security, and sign the isolated build with the same identity as the granted helper.`;
 	throw new Error(`live suite preflight: the helper has no ${names} grant (${flags}). ${repair} ${README_HINT}`);
 }
+
+/**
+ * A locked screen passes the grant checks and then only reports `alert root not found`. Diagnostics carry no
+ * lock flag, so ask for an input action that does not exist: a locked helper refuses it first, and an unlocked
+ * one rejects the arguments without posting anything.
+ * @param {(cmd: string, args: Record<string, unknown>) => Promise<unknown>} command The helper client.
+ * @throws {Error} When the screen is locked, or the probe fails for any other reason than its arguments.
+ */
+export async function assertScreenUnlocked(command) {
+	try {
+		await command("desktopInput", { action: "preflight-noop" });
+	} catch (error) {
+		const { code } = /** @type {{code?: unknown}} */ (error);
+		if (code === "invalid_args") return;
+		if (code !== "screen_locked") throw error;
+		throw new Error(`live suite preflight: the screen is locked. Unlock it, keep it awake and rerun. ${README_HINT}`, {
+			cause: error,
+		});
+	}
+}

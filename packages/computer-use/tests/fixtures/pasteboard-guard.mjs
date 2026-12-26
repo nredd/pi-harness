@@ -24,9 +24,11 @@ export function buildPasteboardGuard(directory) {
  * @param {object} [opts]
  * @param {string} [opts.name] A private pasteboard name for headless tests.
  * @param {NodeJS.ProcessEnv} [opts.env]
- * @returns {Promise<{wrote: () => void, restore: () => Promise<string>} | null>} Null when some flavor cannot
- * be read: write nothing then. Call `wrote` once the probe write is confirmed. `restore` resolves to `restored`, `unchanged`, or `superseded` (a newer copy was left alone).
- * @throws {Error} When the guard cannot start, or `restore` cannot put the snapshot back.
+ * @returns {Promise<{wrote: () => void, restore: () => Promise<string>}>} Call `wrote` once the probe write is
+ * confirmed. `restore` resolves to `restored`, `unchanged`, `superseded` (a newer copy was left alone), or
+ * `restored-after-lost-copy` (restored, but a copy made just before the probe write is gone).
+ * @throws {Error} When the guard cannot start, a flavor cannot be saved (nothing is written then; write nothing
+ * yourself), or `restore` cannot put the snapshot back.
  */
 export async function holdPasteboard(binary, probe, { name = "general", env = process.env } = {}) {
 	if (name === "general" && env.PI_COMPUTER_USE_LIVE !== "1") {
@@ -39,7 +41,10 @@ export async function holdPasteboard(binary, probe, { name = "general", env = pr
 	const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
 	await started;
 	const first = await lines.next();
-	if (first.value === "unreadable") return null;
+	if (first.value?.startsWith("unreadable ")) {
+		const flavor = first.value.slice("unreadable ".length);
+		throw new Error(`clipboard left untouched, cannot save '${flavor}': copy something else and rerun`);
+	}
 	if (first.value !== "ready") {
 		throw new Error(`pasteboard guard did not start (exit ${await exited})`);
 	}

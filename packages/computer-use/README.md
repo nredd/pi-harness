@@ -1119,11 +1119,14 @@ restore, ref epoch across a restart, look-scoped ref eviction). See [Live suite]
 Owner-only, on an otherwise idle desktop: it manipulates fixture windows, apps and the clipboard. It starts
 a helper on a private `cu-owned-*` socket, restarts it, and stops it in teardown; the shared daemon is never
 restarted or stopped. Before any fixture runs it fails when the helper reports no Accessibility or Screen
-Recording grant.
+Recording grant, or a locked screen. If `open` fails before any helper process is seen, teardown waits 30s and
+then fails: the launch outcome is unknown, and the error has the `pgrep` to run.
 
 The clipboard round trip holds every item and flavor in a separate fixture process and restores them, leaving
-anything copied after the probe alone. It is skipped, without writing, when a flavor can't be read back. macOS
-may ask to let the terminal paste; refusing skips the round trip.
+anything copied after the probe alone. A flavor it can't read is left for macOS to regenerate from the rest,
+once a scratch pasteboard shows it does (e.g. the UTF-16 text derived from RTF); otherwise the run fails, naming
+the flavor, before anything is written. A copy made between the snapshot and the probe is overwritten by the
+probe and fails the run. macOS may ask to let the terminal paste; refusing fails the run.
 
 By default the helper is a direct child (the installed one unless `PI_COMPUTER_USE_HELPER_APP_PATH` is set), so
 TCC attributes its requests to the launching terminal, which then needs both grants.
@@ -1149,16 +1152,18 @@ rm -rf "$dir"
 
 A run killed before teardown can leave the helper running: `pgrep -fl 'bridge serve --socket .*cu-owned-'`.
 
-To check TCC, read the log right after the run (`--info --debug` entries don't last):
+To check TCC, read the log right after the run (`--info --debug` entries don't last). Line shapes as seen on
+macOS 27.3:
 
 ```sh
-log show --info --debug --last 10m --predicate 'subsystem == "com.apple.TCC"' |
-  grep -E 'AUTHREQ_(ATTRIBUTION|SUBJECT|RESULT|PROMPTING)'
+log show --info --debug --last 10m --predicate 'subsystem == "com.apple.TCC"' >"${log:=$(mktemp)}"
+grep -F 'Handling access request' "$log" | grep -F 'Sub:{com.injaneity.pi-computer-use}'
+grep -F 'AUTHREQ_PROMPTING' "$log" | grep -F 'com.injaneity.pi-computer-use'
 ```
 
-`tccd` logs allowed requests too, so the bar is zero denials and prompts for the helper, not zero entries.
-Join lines by `msgID`. For requests naming `com.injaneity.pi-computer-use`, `authValue=0` is a denial and
-`AUTHREQ_PROMPTING` a prompt.
+`tccd` logs allowed requests too, so the bar is zero denials and prompts for the helper, not zero entries:
+the first `grep` prints lines and every one says `Auth Right: Allowed`, the second prints nothing and no
+permission dialog appears. No lines at all proves nothing.
 
 ### Real GUI validation
 
