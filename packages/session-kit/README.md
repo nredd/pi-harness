@@ -10,7 +10,7 @@ cross-pane supervisor or persistent cron. The only installed persistence is the 
 - [Long-running compaction engine](#long-running-compaction-engine)
 - [Session ergonomics (`/btw` and `/handoff`)](#session-ergonomics)
 - [Orchestrator watchdog](#orchestrator-watchdog), [goals and loops](#goal-and-loop), [monitors](#monitor) and [process recovery limits](#monitor-process-and-matching-limits)
-- [Diff](#diff), [stats](#stats), [portable export/import](#offline-stats-and-portable-snapshots)
+- [Context window](#context-window), [diff](#diff), [stats](#stats), [portable export/import](#offline-stats-and-portable-snapshots)
 - [Titles and rules](#titles-and-rules), [child restrictions](#subagents-and-verification)
 - [Resource dashboard](#mon-resource-dashboard), [development](#development)
 
@@ -81,7 +81,8 @@ Optional `~/.pi/agent/pi-session-kit.json` (respects `PI_CODING_AGENT_DIR`):
   "diff": { "enabled": true },
   "stats": { "enabled": true },
   "mon": { "enabled": true },
-  "watchdog": { "enabled": true }
+  "watchdog": { "enabled": true },
+  "context": { "enabled": true }
 }
 ```
 
@@ -139,14 +140,14 @@ Window and price steps (`contextWindow`, `cost.tiers`) come from the model regis
 
 `inspector` claims `pi-harness:inspector:v1:open` in the interactive TUI and shows the report in a scrollable overlay
 (arrows, PgUp/PgDn, Home/End, `y` copies the unwrapped text, Esc/`q` closes). Reports are never transcript rows, session
-entries or model context. Interactive reports include `/diff` and `/stats` usage, error and empty-state messages,
+entries or model context. Interactive reports include `/context`, `/diff` and `/stats` usage, error and empty-state messages,
 `/stats` load errors, `/goal` status, `/loop list`, `/monitor list`, task lists and details when the task UI does not
 claim them, and `/orchestrator-watchdog` status. Other command notifications continue to use their existing surfaces.
 If the inspector does not open, multiline TUI reports open in Pi's editor with an unavailable status in the title. Esc dismisses the report without adding a transcript row. When the inspector does not open, load warnings, including an empty history that has them, fall back to notifications instead of the editor. If the warning inspector cannot open before Stats, its data-load warnings still use notifications before the Stats overlay opens. Short notices and non-TUI delivery keep their existing paths.
 
 ### Headless report delivery
 
-Command answers and usage errors (`/diff`, `/stats`, `/goal`, `/loop`, `/monitor`, `/tasks`, `/mon`,
+Command answers and usage errors (`/context`, `/diff`, `/stats`, `/goal`, `/loop`, `/monitor`, `/tasks`, `/mon`,
 `/orchestrator-watchdog` and `/btw`, its answer included) never write a session message and never reach
 model context:
 
@@ -337,6 +338,24 @@ remains visible outside an assignment, where calls return an error; it is not a 
   members bound that case, they do not exclude it.
 - Plan mode admits only `monitor_read`; start and stop are mutating tools. Ordinary tool hooks apply
   to the tool call, but a custom argv tool does not automatically inherit Bash-specific policies.
+
+## Context window
+
+`/context` shows what fills the context, also while the agent works: a table with the size of each kind of content and
+what is free until the session compacts. `/context --json` gives a script the whole report as one JSON object, with the
+parts of each row and the largest single results. It holds names and sizes only. In the interactive window both open in the
+[inspector](#inspector), elsewhere they take the [headless channels](#headless-report-delivery). They work before the
+first request too.
+
+- The messages are those of the last request, as the last `context_with_system` handler gets them, and the reply to it. Where no request was sent yet (at the start, after a compaction, after `/tree`) they come from the session.
+- The total is what the provider reported. The title says `estimate` where no reply has counted the context as it is: before the first one, after a compaction, after another model was picked, and while a request with something new in it is in flight.
+- The sizes come from the reported totals too: the growth from one request to the next is the size of what was added, and a reply counts as its output tokens. Characters only split what one step added, so rows are marked `~`. Without such an anchor, characters are divided by 2.4 for Claude, 3.6 for GPT, 3.1 for Gemini and 4 for anything else.
+- `Not explained` is the total less all rows. It is shown as it is, and a warning follows when it's more than a tenth of the context. A step may be half larger or a third smaller than its estimate before the rest lands there. A negative one means that something counted here wasn't sent.
+- `Prompt sent again` is a prompt section that changed in the middle of the conversation, on a model that keeps the first copy in place. Models whose adapter puts the new value into the system prompt have no such row.
+- Extension messages are told apart by their `customType`, tool definitions by the package that registered the tool. Subagent reports are the messages whose type starts with `subagent`, and a tool's result stays a tool result, also the one of `Agent`.
+- Shares are of the size at which the session compacts: the [limit](#long-running-compaction-engine) of the model that answered, or Pi's trigger where that comes first.
+
+Pi's own number (`ctx.getContextUsage()`) can be higher, because it counts a tool that is declared again twice.
 
 ## Diff
 

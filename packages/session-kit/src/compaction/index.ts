@@ -53,6 +53,25 @@ function liveSettings(pi: ExtensionAPI, ctx: ExtensionContext, defaults: Resolve
 	return { settings, piReserveTokens: own?.reserveTokens ?? saved?.reserveTokens ?? defaults.reserveTokens };
 }
 
+/**
+ * The size at which this session compacts by itself once `model` has answered, and whose size that is: the model's
+ * limit, unless `modelLimits` is off or Pi's trigger comes before it.
+ *
+ * @returns `undefined` while compaction is off and for a model without a known window.
+ */
+export function compactionPoint(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	model: ExtensionContext["model"],
+	modelLimits: boolean,
+): { tokens: number; by: "session-kit" | "pi" } | undefined {
+	const { settings, piReserveTokens } = liveSettings(pi, ctx, DEFAULT_COMPACTION_SETTINGS);
+	const limit = compactionLimit(model);
+	if (!settings.enabled || !model || limit === undefined) return undefined;
+	const trigger = Math.max(0, model.contextWindow - piReserveTokens);
+	return modelLimits && limit < trigger ? { tokens: limit, by: "session-kit" } : { tokens: trigger, by: "pi" };
+}
+
 /** Register the per-model limit, the background summary and Orchestration Spine enrichment. */
 export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}): void {
 	const defaults = options.settings ?? DEFAULT_COMPACTION_SETTINGS;

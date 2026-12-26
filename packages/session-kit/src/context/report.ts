@@ -34,6 +34,8 @@ export interface ContextRow {
 /** What a row is made of: a tool for results and calls, a package for definitions, a type for messages. */
 export interface ContextSource extends ContextRow {
 	name: string;
+	/** The tools whose definitions these are, by name. Only set for definitions. */
+	tools?: string[];
 }
 
 export interface ContextReport {

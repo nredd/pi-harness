@@ -1,0 +1,433 @@
+/** What each part of a small made-up conversation counts as. Every size here can be added up by hand. */
+import type { ContextWithSystemEvent } from "@earendil-works/pi-coding-agent";
+import { describe, expect, it } from "vitest";
+import { analyzeContext, type ContextInput, type ModelFacts } from "../../src/context/analysis.ts";
+import type { Category, ContextReport } from "../../src/context/report.ts";
+
+type Message = ContextWithSystemEvent["messages"][number];
+
+const CLAUDE = "p/claude-demo";
+const GPT = "p/gpt-demo";
+/** A text of so many tokens at the ratio of Claude, 2.4 characters each. Whole numbers for multiples of 5. */
+const text = (tokens: number, ratio = 2.4) => "x".repeat(Math.round(tokens * ratio));
+/** A definition whose JSON has so many tokens at the ratio of Claude. */
+const tool = (name: string, tokens: number) => {
+	const definition = { name, description: "", parameters: {} };
+	const padding = Math.round(tokens * 2.4) - JSON.stringify(definition).length;
+	return { ...definition, description: "x".repeat(padding) };
+};
+
+let clock = 0;
+const message = (fields: object): Message => ({ timestamp: ++clock, ...fields }) as unknown as Message;
+const system = (fields: object) => message({ role: "system", content: "", ...fields });
+const user = (tokens: number) => message({ role: "user", content: text(tokens) });
+const result = (toolName: string, tokens: number) =>
+	message({ role: "toolResult", toolCallId: "c", toolName, content: [{ type: "text", text: text(tokens) }] });
+const custom = (customType: string, tokens: number, display = false) =>
+	message({ role: "custom", customType, display, content: text(tokens), details: { copy: text(tokens) } });
+const said = (tokens: number) => ({ type: "text", text: text(tokens) });
+/** A call whose name and arguments have so many tokens. */
+const call = (name: string, tokens: number) => {
+	const padding = Math.round(tokens * 2.4) - name.length - JSON.stringify({ a: "" }).length;
+	return { type: "toolCall", id: "c", name, arguments: { a: "x".repeat(padding) } };
+};
+const reply = (prompt: number, output: number, content: object[], fields: object = {}, model = "claude-demo") =>
+	message({
+		role: "assistant",
+		provider: "p",
+		model,
+		stopReason: "stop",
+		// Most of a prompt comes from the cache, and all of it is in the context.
+		usage: { input: 10, cacheRead: prompt - 15, cacheWrite: 5, output, totalTokens: prompt + output },
+		content,
+		...fields,
+	});
+
+const MODELS: Record<string, ModelFacts> = {
+	[CLAUDE]: {
+		window: 1_000_000,
+		compaction: { tokens: 367_000, by: "session-kit" },
+		keepsSystem: true,
+		keepsTools: true,
+	},
+	[GPT]: { window: 272_000, compaction: { tokens: 244_800, by: "session-kit" } },
+};
+const analyze = (messages: Message[], input: Partial<ContextInput> = {}) => {
+	const report = analyzeContext({
+		source: "live",
+		messages,
+		facts: (model) => MODELS[model],
+		owner: (name) => `${name}-package`,
+		...input,
+	});
+	// Holds for every report: nothing is lost between the rows, their parts and the total.
+	const sum = (rows: { tokens: number }[]) => rows.reduce((total, { tokens }) => total + tokens, 0);
+	expect(sum(report.rows) + report.unexplained).toBe(report.used);
+	expect(sum(report.sources)).toBe(sum(report.rows));
+	for (const rows of [report.rows, report.sources, report.largest])
+		expect(rows.map(({ tokens }) => tokens)).toEqual(rows.map(({ tokens }) => tokens).sort((a, b) => b - a));
+	return report;
+};
+const tokens = (report: ContextReport): Partial<Record<Category, number>> =>
+	Object.fromEntries(report.rows.map(({ category, tokens }) => [category, tokens]));
+const source = (report: ContextReport, category: Category) =>
+	Object.fromEntries(report.sources.filter((s) => s.category === category).map((s) => [s.name, s.tokens]));
+
+const HEAD = {
+	sections: {
+		preamble: text(300),
+		tools: text(100),
+		project_context: text(200),
+		skills: text(50),
+		memory: text(40),
+	},
+	toolsAdded: [tool("read", 100), tool("bash", 200)],
+};
+
+describe("without a reply", () => {
+	it("estimates everything with the ratio of the picked model's family", () => {
+		const report = analyze([system(HEAD), user(10)], { selected: CLAUDE });
+		expect(report).toMatchObject({
+			version: 1,
+			source: "live",
+			used: 1_000,
+			exact: false,
+			window: 1_000_000,
+			compaction: { tokens: 367_000, by: "session-kit" },
+			unexplained: 0,
+		});
+		expect(report).not.toHaveProperty("model");
+		expect(tokens(report)).toEqual({ prompt: 440, tools: 300, instructions: 200, skills: 50, user: 10 });
+		expect(source(report, "prompt")).toEqual({ preamble: 300, tools: 100, memory: 40 });
+		expect(report.sources).toContainEqual({
+			category: "tools",
+			name: "bash-package",
+			tokens: 200,
+			count: 1,
+			tools: ["bash"],
+		});
+	});
+
+	it.each([
+		["anthropic/claude-demo", 1_000],
+		["openai-codex/gpt-demo", 667],
+		["google/gemini-demo", 774],
+		["other/demo", 600],
+	])("counts 2,400 characters for %s as %i tokens", (selected, expected) => {
+		expect(analyze([user(1_000)], { selected }).used).toBe(expected);
+	});
+
+	it("knows no model, window or limit behind a router, and nothing of an empty session", () => {
+		const report = analyze([message({ role: "user", content: "x".repeat(400) })]);
+		expect(report).toMatchObject({ used: 100, exact: false });
+		for (const key of ["model", "window", "compaction"]) expect(report).not.toHaveProperty(key);
+		expect(analyze([])).toMatchObject({ used: 0, exact: false, rows: [], unexplained: 0, sources: [], largest: [] });
+	});
+});
+
+describe("between two requests", () => {
+	it("counts what was added as the growth, a reply as its output, and leaves nothing over", () => {
+		const report = analyze([
+			system(HEAD),
+			user(10),
+			reply(1_000, 40, [said(40)]),
+			user(60),
+			reply(1_100, 30, [call("read", 30)]),
+			// Three results in one step whose growth is twice what their characters say.
+			result("read", 100),
+			result("bash", 200),
+			result("read", 300),
+			// 1,100 and 30, then 900: 1.5 times 600.
+			reply(2_030, 70, [said(70)]),
+		]);
+		expect(report).toMatchObject({ model: CLAUDE, used: 2_100, exact: true, unexplained: 0 });
+		expect(tokens(report)).toMatchObject({ results: 900, text: 110, calls: 30, user: 70 });
+		expect(source(report, "results")).toEqual({ read: 600, bash: 300 });
+		expect(report.rows.find(({ category }) => category === "results")?.count).toBe(3);
+		expect(report.largest).toEqual([
+			{ tool: "read", tokens: 450 },
+			{ tool: "bash", tokens: 300 },
+			{ tool: "read", tokens: 150 },
+		]);
+	});
+
+	it("shows what characters can't explain instead of spreading it", () => {
+		// 100 tokens by their characters may be 150, and 50 more for the framing of one message.
+		const more = analyze([user(100), reply(1_000, 10, [said(10)])]);
+		expect(more).toMatchObject({ used: 1_010, unexplained: 800 });
+		expect(tokens(more)).toEqual({ user: 200, text: 10 });
+		// 300 may be 200, but not the 50 the provider counted: something here wasn't sent.
+		const less = analyze([user(300), reply(50, 10, [said(10)])]);
+		expect(less).toMatchObject({ used: 60, unexplained: -150 });
+		expect(tokens(less)).toEqual({ user: 200, text: 10 });
+	});
+
+	it("keeps whole numbers that add up", () => {
+		const report = analyze([user(10), user(10), user(10), reply(31, 10, [said(10)])]);
+		expect(tokens(report)).toEqual({ user: 31, text: 10 });
+	});
+
+	it("counts a message without text only where the provider counted something for it", () => {
+		const report = analyze([
+			user(100),
+			reply(100, 10, [call("bash", 10)]),
+			result("bash", 0),
+			reply(115, 5, [said(5)]),
+		]);
+		expect(report).toMatchObject({ used: 120, unexplained: 0 });
+		expect(source(report, "results")).toEqual({ bash: 5 });
+	});
+
+	it("estimates what came after the last reply", () => {
+		const report = analyze([user(100), reply(100, 10, [call("bash", 10)]), result("bash", 40)]);
+		expect(report).toMatchObject({ used: 150, exact: false, unexplained: 0 });
+	});
+
+	it("takes the total as the sum of its parts where a provider reports none", () => {
+		const usage = { input: 60, cacheRead: 30, cacheWrite: 10, output: 20, totalTokens: 0 };
+		expect(analyze([user(100), reply(0, 0, [said(20)], { usage })])).toMatchObject({ used: 120, exact: true });
+	});
+
+	it("skips failed replies, which Pi doesn't send again", () => {
+		const failed = ["error", "aborted"].map((stopReason) => reply(500, 500, [said(500)], { stopReason }));
+		const report = analyze([user(100), ...failed]);
+		expect(report).not.toHaveProperty("model");
+		expect(analyze([user(100), reply(100, 10, [said(10)]), ...failed])).toMatchObject({ used: 110, exact: true });
+	});
+
+	it("sizes a reply without usage by its characters", () => {
+		const usage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, totalTokens: 0 };
+		const thinking = { type: "thinking", thinking: text(30) };
+		const report = analyze([
+			user(100),
+			reply(0, 0, [said(5)], { usage }),
+			reply(0, 0, [thinking, said(20)], { usage }),
+		]);
+		expect(report).toMatchObject({ model: CLAUDE, used: 155, exact: false });
+		expect(tokens(report)).toEqual({ user: 100, thinking: 30, text: 25 });
+	});
+});
+
+describe("system messages", () => {
+	const later = (model: string, fields: object, prompt: number) => [
+		system(HEAD),
+		user(10),
+		reply(1_000, 10, [said(10)], {}, model),
+		system(fields),
+		user(20),
+		reply(prompt, 10, [said(10)], {}, model),
+	];
+
+	it("counts a tool that is declared twice once, at its last definition", () => {
+		const report = analyze([
+			system(HEAD),
+			system({ toolsAdded: [tool("read", 100), tool("bash", 250)] }),
+			user(10),
+			reply(1_050, 10, [said(10)]),
+		]);
+		expect(report).toMatchObject({ used: 1_060, unexplained: 0 });
+		expect(source(report, "tools")).toEqual({ "read-package": 100, "bash-package": 250 });
+		expect(report.rows.find(({ category }) => category === "tools")?.count).toBe(2);
+	});
+
+	it("counts a section that changed in the middle both times where the model keeps the first", () => {
+		const report = analyze(
+			later("claude-demo", { sections: { tools: text(80), rules: text(30), memory: null } }, 1_140),
+		);
+		expect(report.unexplained).toBe(0);
+		expect(source(report, "resent")).toEqual({ tools: 80 });
+		// A new section is there for the first time, and a removed one stays where it was.
+		expect(source(report, "prompt")).toEqual({ preamble: 300, tools: 100, memory: 40, rules: 30 });
+	});
+
+	it("counts only its last value where the adapter folds system messages into the first", () => {
+		// 1,000 for the head at Claude's size, so that both models share the fixture.
+		const folded = later("claude-folding", { sections: { tools: text(80), rules: text(30), memory: null } }, 1_040);
+		const report = analyze(folded, { facts: () => ({}) });
+		expect(tokens(report)).not.toHaveProperty("resent");
+		expect(Object.keys(source(report, "prompt")).sort()).toEqual(["preamble", "rules", "tools"]);
+	});
+
+	it.each([
+		["keeps", true, ["bash-package", "edit-package", "read-package"]],
+		["loses", false, ["edit-package", "read-package"]],
+	])("%s a removed tool with `keepsTools: %s`", (_verb, keepsTools, expected) => {
+		const messages = later("claude-demo", { toolsAdded: [tool("edit", 100)], toolsRemoved: [{ name: "bash" }] }, 1_130);
+		const report = analyze(messages, { facts: () => ({ keepsSystem: true, keepsTools }) });
+		expect(Object.keys(source(report, "tools")).sort()).toEqual(expected);
+	});
+
+	it("counts a prompt without sections", () => {
+		const report = analyze(
+			[system({ content: text(100) }), system({ content: [{ type: "text", text: text(20) }] }), user(10)],
+			{ selected: CLAUDE },
+		);
+		expect(source(report, "prompt")).toEqual({ "system prompt": 120 });
+	});
+});
+
+describe("messages", () => {
+	it("tells hidden messages, subagent reports and what the user wrote apart by their type", () => {
+		const report = analyze(
+			[
+				user(10),
+				message({ role: "bashExecution", command: "ls", output: "", exitCode: 0 }),
+				message({ role: "bashExecution", command: "ls", output: text(500), exitCode: 0, excludeFromContext: true }),
+				custom("a-new-package:note", 40),
+				custom("a-new-package:shown", 30, true),
+				custom("subagent-notification", 70),
+				message({ role: "branchSummary", summary: text(100), fromId: "e" }),
+				// Pi sends no message of a role it doesn't know.
+				message({ role: "from-the-future", content: text(1_000) }),
+			],
+			{ selected: CLAUDE },
+		);
+		expect(source(report, "extensions")).toEqual({ "a-new-package:note": 40, "a-new-package:shown": 30 });
+		expect(source(report, "agents")).toEqual({ "subagent-notification": 70 });
+		// "Ran `ls`\n(no output)" is what's sent for the command, 20 characters.
+		expect(source(report, "user")).toEqual({ message: 10, "! command": 8 });
+		// With the words Pi puts around it, 99 characters.
+		expect(source(report, "summary")).toEqual({ branch: 141 });
+		expect(report.used).toBe(299);
+	});
+
+	it("counts an image apart from the result it came with, and lets it be larger than usual", () => {
+		const image = { type: "image", data: "x".repeat(100_000), mimeType: "image/png" };
+		const read = (content: object[]) => message({ role: "toolResult", toolCallId: "c", toolName: "read", content });
+		const estimate = analyze([read([said(10), image]), message({ role: "user", content: [image] })], {
+			selected: CLAUDE,
+		});
+		expect(source(estimate, "images")).toEqual({ read: 1_200, message: 1_200 });
+		expect(source(estimate, "results")).toEqual({ read: 10 });
+		const exact = analyze([
+			user(100),
+			reply(100, 10, [call("read", 10)]),
+			read([said(10), image]),
+			reply(3_735, 5, [said(5)]),
+		]);
+		// 3,625 for 10 and 1,200 by the estimate.
+		expect(exact).toMatchObject({ unexplained: 0 });
+		expect(tokens(exact)).toMatchObject({ images: 3_595, results: 30 });
+	});
+
+	it("counts a kind of content it doesn't know by its JSON", () => {
+		const report = analyze([message({ role: "user", content: [{ type: "file", data: "x".repeat(215) }] })], {
+			selected: CLAUDE,
+		});
+		// {"type":"file","data":"..."} has 25 characters around the data.
+		expect(report.used).toBe(100);
+	});
+});
+
+describe("thinking", () => {
+	const signed = { type: "thinking", thinking: text(5), thinkingSignature: "x".repeat(9_000) };
+
+	it("is as large as the provider says, whatever its text and its signature show", () => {
+		const usage = { input: 100, cacheRead: 0, cacheWrite: 0, output: 500, reasoning: 440, totalTokens: 600 };
+		const report = analyze([user(100), reply(0, 0, [signed, said(20), call("bash", 40)], { usage })]);
+		expect(report).toMatchObject({ used: 600, unexplained: 0 });
+		expect(tokens(report)).toEqual({ user: 100, thinking: 440, text: 20, calls: 40 });
+	});
+
+	it("is the output that text and calls leave where the provider doesn't say", () => {
+		const report = analyze([user(100), reply(100, 500, [signed, signed, said(20), call("bash", 40)])]);
+		expect(tokens(report)).toEqual({ user: 100, thinking: 440, text: 20, calls: 40 });
+		expect(source(report, "thinking")).toEqual({ thinking: 440 });
+	});
+
+	it("takes nothing from a reply that has no room for it", () => {
+		const report = analyze([user(100), reply(100, 45, [signed, said(20), call("bash", 40)])]);
+		expect(report).toMatchObject({ used: 145, unexplained: 0 });
+		expect(tokens(report)).toEqual({ user: 100, text: 15, calls: 30 });
+	});
+});
+
+describe("after a compaction", () => {
+	/** What Pi keeps of the history stands behind the summary, and is older. */
+	const compacted = () => {
+		const kept = [
+			result("read", 100),
+			reply(8_000, 40, [call("read", 40)]),
+			result("read", 200),
+			reply(8_340, 60, [said(60)]),
+		];
+		return [system(HEAD), message({ role: "compactionSummary", summary: text(400), tokensBefore: 9_000 }), ...kept];
+	};
+	/** The summary with the words Pi puts around it, 107 characters. */
+	const WRAPPED = 445;
+
+	it("takes the growth between two kept replies, and never their totals", () => {
+		const report = analyze(compacted());
+		expect(report).toMatchObject({ model: CLAUDE, exact: false, unexplained: 0 });
+		// 300 between the two replies. The first result has no reply before it, so 100 is an estimate.
+		expect(tokens(report)).toEqual({
+			...{ prompt: 440, tools: 300, instructions: 200, skills: 50 },
+			...{ summary: WRAPPED, results: 400, calls: 40, text: 60 },
+		});
+		expect(report.used).toBe(990 + WRAPPED + 500);
+	});
+
+	it("is exact again with the next reply, whose total covers what had no size yet", () => {
+		const report = analyze([...compacted(), user(10), reply(990 + WRAPPED + 510, 20, [said(20)])]);
+		expect(report).toMatchObject({ used: 990 + WRAPPED + 530, exact: true, unexplained: 0 });
+		expect(tokens(report)).toMatchObject({ prompt: 440, summary: WRAPPED, results: 400, user: 10, text: 80 });
+	});
+
+	it("takes no total from a reply as old as the summary", () => {
+		const messages = compacted();
+		const at = (messages[1] as { timestamp: number }).timestamp;
+		const reported = analyze([...messages, user(10), reply(5_000, 20, [said(20)], { timestamp: at })]);
+		expect(reported.exact).toBe(false);
+	});
+});
+
+describe("after a model switch", () => {
+	const before = () => [
+		user(1_200),
+		reply(2_000, 900, [{ type: "thinking", thinking: text(5), thinkingSignature: "x".repeat(900) }, said(600)]),
+	];
+
+	it("starts over with the total of the model that answers now, and its limit", () => {
+		// Behind a router nobody announces the switch. 2,880 and 1,440 characters at 3.6 each, no thinking.
+		const report = analyze([...before(), user(300), reply(1_400, 100, [said(150)], {}, "gpt-demo")]);
+		expect(report).toMatchObject({
+			model: GPT,
+			used: 1_500,
+			exact: true,
+			window: 272_000,
+			compaction: { tokens: 244_800, by: "session-kit" },
+			unexplained: 0,
+		});
+		expect(tokens(report)).toEqual({ user: 1_000, text: 500 });
+	});
+
+	it("is an estimate from the moment another model is picked until it answers", () => {
+		const report = analyze(before(), { selected: GPT });
+		expect(report).toMatchObject({ model: CLAUDE, used: 2_900, exact: false, window: 1_000_000 });
+		expect(analyze(before(), { selected: CLAUDE }).exact).toBe(true);
+	});
+
+	it("measures across the replies of another model in between", () => {
+		const report = analyze([
+			user(100),
+			reply(100, 10, [said(10)]),
+			user(50),
+			reply(110, 40, [said(60)], {}, "gpt-demo"),
+			user(30),
+			reply(250, 10, [said(10)]),
+		]);
+		expect(report).toMatchObject({ model: CLAUDE, used: 260, exact: true, unexplained: 0 });
+		expect(tokens(report)).toEqual({ user: 180, text: 80 });
+	});
+});
+
+it("holds names and sizes only", () => {
+	const secret = "SECRET-CONTENT";
+	const report = analyze([
+		system({ sections: { cwd: secret }, toolsAdded: [{ name: "read", description: secret, parameters: {} }] }),
+		message({ role: "user", content: secret }),
+		reply(100, 20, [{ type: "toolCall", id: secret, name: "read", arguments: { path: secret } }]),
+		message({ role: "toolResult", toolCallId: secret, toolName: "read", content: [{ type: "text", text: secret }] }),
+	]);
+	expect(JSON.stringify(report)).not.toContain(secret);
+});
