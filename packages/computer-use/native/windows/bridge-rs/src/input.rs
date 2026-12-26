@@ -508,6 +508,10 @@ mod delivery {
     /// grace so a held button is still released. Long paths pause less per vertex.
     const DRAG_PACE_BUDGET_MS: u64 = 1_000;
 
+    /// Pause before each later press of a multi-click, so a window the previous press
+    /// opens is there for the ownership check. A slower one can still take the press.
+    const CLICK_PACE_MS: u64 = 100;
+
     /// Wheel data for a scroll delta in pixels.
     fn wheel_data(pixels: f64) -> i32 {
         (scroll_notches(pixels) * WHEEL_DELTA_UNITS).round() as i32
@@ -590,6 +594,13 @@ mod delivery {
             current_pointer: bool,
             allow_no_foreground: bool,
         ) -> Vec<Option<String>>;
+        /// Refuse unless `instance` still owns the foreground and the root window at `point`.
+        fn point_owned(
+            &self,
+            hwnd: isize,
+            instance: WindowInstance,
+            point: (i32, i32),
+        ) -> Result<(), ProtocolError>;
         fn cursor_pos(&self) -> Result<(i32, i32), ProtocolError>;
         fn move_cursor_raw(&self, x: i32, y: i32) -> Result<(), ProtocolError>;
         fn send_raw(&self, units: &[RawUnit]) -> Result<(), ProtocolError>;
@@ -648,7 +659,7 @@ mod delivery {
         Ok(())
     }
 
-    /// Why a multi-click stopped short, as the reply's error code and message.
+    /// Why a multi-click or drag stopped short, as the reply's error code and message.
     type Short = (&'static str, &'static str);
 
     const LATE_CLICK: Short = (
@@ -659,6 +670,28 @@ mod delivery {
         "coordinate_blocked",
         "The pointer left the system double-click rectangle",
     );
+    const LOST_POINT: Short = (
+        "occluded_target",
+        "The point no longer belongs to the foreground target window",
+    );
+
+    /// The up-front path check ages while a delivery runs (the first press can open
+    /// a window), so ask again whether the bound target still owns `point`.
+    fn lost_point(
+        sink: &impl RawInputSink,
+        point: (i32, i32),
+    ) -> Result<Option<Short>, ProtocolError> {
+        let target = INPUT_POLICY
+            .with(|slot| slot.borrow().as_ref().and_then(|policy| policy.target))
+            .ok_or_else(|| {
+                ProtocolError::new("Missing physical input target", ErrorCode::AppBlocked)
+            })?;
+        match sink.point_owned(target.hwnd, target.instance, point) {
+            Ok(()) => Ok(None),
+            Err(error) if error.code == ErrorCode::OccludedTarget => Ok(Some(LOST_POINT)),
+            Err(error) => Err(uncertain_if_posted(error)),
+        }
+    }
 
     fn send_mark_with(
         sink: &impl RawInputSink,
@@ -695,7 +728,8 @@ mod delivery {
 
     /// Press and release `count` times at one point, as one multi-click, returning
     /// the presses posted and why they may not all have joined: it stops before a
-    /// press that could no longer join, or after one admission delayed too long.
+    /// press that could no longer join or would reach another window, or after one
+    /// admission delayed too long.
     fn click_times(
         sink: &impl RawInputSink,
         x: i32,
@@ -712,6 +746,9 @@ mod delivery {
         let limits = sink.double_click();
         let mut pressed_at = None;
         for posted in 0..count {
+            if pressed_at.is_some() {
+                sink.pause_ms(CLICK_PACE_MS);
+            }
             still_open(sink)?;
             if let Some(previous) = pressed_at {
                 let (at_x, at_y) = sink.cursor_pos().map_err(uncertain_if_posted)?;
@@ -722,6 +759,9 @@ mod delivery {
                 }
                 if sink.ticks_ms().saturating_sub(previous) > limits.time_ms {
                     return Ok((posted, Some(LATE_CLICK)));
+                }
+                if let Some(lost) = lost_point(sink, (at_x, at_y))? {
+                    return Ok((posted, Some(lost)));
                 }
             }
             let attempted = Cell::new(false);
@@ -752,8 +792,12 @@ mod delivery {
         Ok((count, None))
     }
 
-    /// Hold the left button along `points`, returning the vertices posted.
-    fn drag(sink: &impl RawInputSink, points: &[(i32, i32)]) -> Result<usize, ProtocolError> {
+    /// Hold the left button along `points`, returning the vertices posted and why it
+    /// stopped before the last one.
+    fn drag(
+        sink: &impl RawInputSink,
+        points: &[(i32, i32)],
+    ) -> Result<(usize, Option<Short>), ProtocolError> {
         if points.len() < 2 {
             return Err(invalid("drag requires at least two points"));
         }
@@ -783,9 +827,12 @@ mod delivery {
                     sink.pause_ms(pace);
                     paused += pace;
                     still_open(sink)?;
+                    if let Some(lost) = lost_point(sink, (x, y))? {
+                        return Ok((index, Some(lost)));
+                    }
                     move_cursor(sink, x, y)?;
                 }
-                Ok(())
+                Ok((points.len(), None))
             },
             || {
                 if attempted.get() {
@@ -795,7 +842,6 @@ mod delivery {
                 }
             },
         )
-        .map(|()| points.len())
     }
 
     /// Post one wheel event per nonzero axis at the point; returns the wheel data posted.
@@ -947,8 +993,15 @@ mod delivery {
                     .iter()
                     .map(point_value_required)
                     .collect::<Result<Vec<_>, _>>()?;
-                let posted = drag(sink, &points)?;
-                ok_posted("coordinates", json!({ "postedVertices": posted }))
+                let (posted, short) = drag(sink, &points)?;
+                let response = ok_posted("coordinates", json!({ "postedVertices": posted }))?;
+                Ok(match short {
+                    None => response,
+                    // The vertices, then one down and one up.
+                    Some((code, message)) => {
+                        stopped_early(response, posted as u64 + 2, code, message)
+                    }
+                })
             }
             "scroll" => {
                 let (x, y) = point.ok_or_else(|| invalid("scroll requires resolvedPoint"))?;
@@ -1144,6 +1197,15 @@ mod native {
             }
         }
 
+        fn point_owned(
+            &self,
+            hwnd: isize,
+            instance: WindowInstance,
+            (x, y): (i32, i32),
+        ) -> Result<(), ProtocolError> {
+            crate::window::ensure_point_owned(hwnd, instance, &json!({ "x": x, "y": y }))
+        }
+
         fn cursor_pos(&self) -> Result<(i32, i32), ProtocolError> {
             let mut point = POINT::default();
             unsafe { GetCursorPos(&mut point) }
@@ -1293,6 +1355,9 @@ mod tests {
         Send(Vec<RawUnit>),
     }
 
+    /// The point and current-pointer arguments of one admission.
+    type Admission = (Option<(i32, i32)>, bool);
+
     struct ScriptedSink {
         instances: RefCell<VecDeque<Option<WindowInstance>>>,
         owners_list: RefCell<VecDeque<Vec<Option<String>>>>,
@@ -1307,6 +1372,11 @@ mod tests {
         swallow_moves: std::cell::Cell<bool>,
         /// Where the pointer lands after each send, when someone else moves it.
         pointer_after_send: std::cell::Cell<Option<(i32, i32)>>,
+        admissions: RefCell<Vec<Admission>>,
+        /// Points asked of `point_owned`.
+        ownership: RefCell<Vec<(i32, i32)>>,
+        /// Another window covers the point once this many events were recorded.
+        covered_after: std::cell::Cell<Option<usize>>,
     }
 
     impl ScriptedSink {
@@ -1324,6 +1394,9 @@ mod tests {
                 pointer_after_send: std::cell::Cell::new(None),
                 swallow_moves: std::cell::Cell::new(false),
                 closes_after: std::cell::Cell::new(None),
+                admissions: RefCell::new(Vec::new()),
+                ownership: RefCell::new(Vec::new()),
+                covered_after: std::cell::Cell::new(None),
             }
         }
 
@@ -1343,14 +1416,32 @@ mod tests {
         fn owners(
             &self,
             _hwnd: isize,
-            _point: Option<(i32, i32)>,
-            _current_pointer: bool,
+            point: Option<(i32, i32)>,
+            current_pointer: bool,
             _allow_no_foreground: bool,
         ) -> Vec<Option<String>> {
+            self.admissions.borrow_mut().push((point, current_pointer));
             self.owners_list
                 .borrow_mut()
                 .pop_front()
                 .unwrap_or_else(|| vec![Some("safe.exe".to_owned())])
+        }
+
+        fn point_owned(
+            &self,
+            _hwnd: isize,
+            _instance: WindowInstance,
+            point: (i32, i32),
+        ) -> Result<(), ProtocolError> {
+            self.ownership.borrow_mut().push(point);
+            if self
+                .covered_after
+                .get()
+                .is_some_and(|count| self.events.borrow().len() >= count)
+            {
+                return Err(ProtocolError::new("covered", ErrorCode::OccludedTarget));
+            }
+            Ok(())
         }
 
         fn cursor_pos(&self) -> Result<(i32, i32), ProtocolError> {
@@ -1905,6 +1996,13 @@ mod tests {
             let result = run_act(&sink, &args, "coordinates").unwrap();
             assert_eq!(sink.events(), press_events(unit, count));
             assert_eq!(result["evidence"], json!({ "postedClicks": count }));
+            // The move is admitted at its destination, each press at the pointer,
+            // and every press after the first is checked for ownership there.
+            let mut admissions = vec![(Some((10, 20)), false)];
+            admissions.extend((0..count).map(|_| (Some((10, 20)), true)));
+            assert_eq!(*sink.admissions.borrow(), admissions);
+            assert_eq!(*sink.ownership.borrow(), vec![(10, 20); count - 1]);
+            assert_eq!(*sink.pauses.borrow(), vec![100; count - 1]);
         }
         let sink = steady_sink();
         let result = run_act(&sink, &pointer_args("press", json!({})), "coordinates").unwrap();
@@ -2039,6 +2137,61 @@ mod tests {
         );
         assert_eq!(result["evidence"], json!({ "postedVertices": 4 }));
         assert_eq!(*sink.pauses.borrow(), [50, 50, 50]);
+        assert_eq!(
+            *sink.admissions.borrow(),
+            [
+                (Some((10, 20)), false),
+                (Some((10, 20)), true),
+                (Some((30, 40)), false),
+                (Some((50, 20)), false),
+                (Some((70, 40)), false),
+            ]
+        );
+        assert_eq!(*sink.ownership.borrow(), [(30, 40), (50, 20), (70, 40)]);
+    }
+
+    #[test]
+    fn a_later_press_that_would_reach_another_window_is_not_posted() {
+        let args = pointer_args("click", json!({"clickCount":3}));
+        // The first press opens a window; then the second one does.
+        for (covered_after, presses) in [(2, 1), (4, 2)] {
+            let sink = steady_sink();
+            sink.covered_after.set(Some(covered_after));
+            // Drift inside the rectangle is checked where the pointer now is.
+            sink.pointer_after_send.set(Some((11, 21)));
+            let result = run_act(&sink, &args, "coordinates").unwrap();
+            assert_eq!(result["outcome"], "unknown");
+            assert_eq!(result["error"]["code"], "occluded_target");
+            assert_eq!(
+                result["evidence"],
+                json!({ "postedClicks": presses, "deliveredUnits": 1 + 2 * presses })
+            );
+            assert_eq!(sink.events(), press_events(MouseButton::Left, presses));
+            assert_eq!(sink.ownership.borrow().last(), Some(&(11, 21)));
+        }
+    }
+
+    #[test]
+    fn a_drag_vertex_in_another_window_is_not_posted_and_the_button_is_released() {
+        let mut args = pointer_args("drag", json!({}));
+        args["resolvedPath"] = json!([{"x":10,"y":20},{"x":30,"y":40},{"x":50,"y":20}]);
+        let down = RecordedEvent::Send(vec![RawUnit::MouseDown(MouseButton::Left)]);
+        let up = RecordedEvent::Send(vec![RawUnit::MouseUp(MouseButton::Left)]);
+        for (covered_after, posted) in [(2, 1), (3, 2)] {
+            let sink = steady_sink();
+            sink.covered_after.set(Some(covered_after));
+            let result = run_act(&sink, &args, "coordinates").unwrap();
+            assert_eq!(result["outcome"], "unknown");
+            assert_eq!(result["error"]["code"], "occluded_target");
+            assert_eq!(
+                result["evidence"],
+                json!({ "postedVertices": posted, "deliveredUnits": posted + 2 })
+            );
+            let mut expected = vec![RecordedEvent::Move(10, 20), down.clone()];
+            expected.extend((posted == 2).then_some(RecordedEvent::Move(30, 40)));
+            expected.push(up.clone());
+            assert_eq!(sink.events(), expected);
+        }
     }
 
     #[test]

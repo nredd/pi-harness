@@ -262,12 +262,15 @@ Windows pointer delivery (`act_ui` with `x`/`y` targets, a ref with no UIA patte
   would miss the system double-click time (`GetDoubleClickTime`) or rectangle (`SM_CXDOUBLECLK`/`SM_CYDOUBLECLK`).
   The reply reports `evidence.postedClicks`; one that may not have joined adds `evidence.deliveredUnits` (input
   events posted) and the error `input_deadline_expired` (time) or `coordinate_blocked` (the pointer left the
-  rectangle). A UIA pattern cannot double-click, so a ref with `clickCount` over 1 is clicked with the
+  rectangle). Each later press waits 100 ms, so a window the previous one opens can appear (a slower one can still
+  take the press), and then the target must still own the foreground and the root window under the
+  pointer; otherwise it is not posted and the error is `occluded_target`. A UIA pattern cannot double-click, so a ref with `clickCount` over 1 is clicked with the
   pointer: it needs foreground delivery and strict headless refuses it.
 - A drag posts every vertex in order, pausing 50 ms before each so the target's queue does not merge the moves.
   One drag pauses about 1 s at most, so paths over 21 vertices pause less and the target may merge some. A helper
-  shutting down posts no further press or vertex and releases the button. The reply reports
-  `evidence.postedVertices`.
+  shutting down posts no further press or vertex and releases the button. Each vertex after the start is posted
+  only while the target owns the foreground and the root window at that point; otherwise the drag releases where
+  it is, with `occluded_target` and `evidence.deliveredUnits`. The reply reports `evidence.postedVertices`.
 - `scrollX`/`scrollY` are pixels, positive right and down, as on macOS and in browsers, clamped to 10000.
   Windows has no pixel wheel unit: 100 pixels is one wheel notch (`evidence.postedWheel` reports the wheel data) and
   the target decides the distance.

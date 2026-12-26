@@ -1312,31 +1312,18 @@ fn act_on_ref(
     #[cfg(windows)]
     input::admit_target(element.hwnd, record.instance)?;
     match parsed.action.as_str() {
-        "press" | "click" if single_click(&parsed.params) => match windows_bridge::uia::press(
-            element.hwnd,
-            record.instance,
-            &element.runtime_id,
-            &element.automation_id,
-        )? {
-            windows_bridge::uia::PressResult::Invoked => Ok(
-                json!({ "outcome": "worked", "performed": { "grounding": "description", "delivery": "ax" } }),
-            ),
-            windows_bridge::uia::PressResult::Toggled(state) => Ok(
-                json!({ "outcome": "worked", "performed": { "grounding": "description", "delivery": "ax" }, "evidence": { "toggleState": state } }),
-            ),
-            windows_bridge::uia::PressResult::Selected(selected) => Ok(
-                json!({ "outcome": if selected { "worked" } else { "didnt" }, "performed": { "grounding": "description", "delivery": "ax" }, "evidence": { "selected": selected } }),
-            ),
-            windows_bridge::uia::PressResult::Expanded => Ok(
-                json!({ "outcome": "worked", "performed": { "grounding": "description", "delivery": "ax" } }),
-            ),
-            windows_bridge::uia::PressResult::LegacyDefaultAction => Ok(
-                json!({ "outcome": "worked", "performed": { "grounding": "description", "delivery": "ax" } }),
-            ),
-            windows_bridge::uia::PressResult::NoPattern => {
-                coordinate_fallback(args, parsed, &element, record.instance)
-            }
-        },
+        "press" | "click" => click_ref(
+            parsed,
+            || {
+                windows_bridge::uia::press(
+                    element.hwnd,
+                    record.instance,
+                    &element.runtime_id,
+                    &element.automation_id,
+                )
+            },
+            || coordinate_fallback(args, parsed, &element, record.instance),
+        ),
         "setText" => {
             let text = parsed
                 .params
@@ -1399,6 +1386,41 @@ fn act_on_ref(
         }
         _ => coordinate_fallback(args, parsed, &element, record.instance),
     }
+}
+
+/// Click a ref: one press pattern invocation where that stands for the click,
+/// otherwise the pointer `fallback`.
+fn click_ref(
+    parsed: &input::ParsedActRequest,
+    press: impl FnOnce() -> Result<windows_bridge::uia::PressResult, ProtocolError>,
+    fallback: impl FnOnce() -> Result<Value, ProtocolError>,
+) -> Result<Value, ProtocolError> {
+    use windows_bridge::uia::PressResult;
+    if !single_click(&parsed.params) {
+        return fallback();
+    }
+    let ax = json!({ "grounding": "description", "delivery": "ax" });
+    Ok(match press()? {
+        PressResult::Invoked | PressResult::Expanded | PressResult::LegacyDefaultAction => {
+            json!({ "outcome": "worked", "performed": ax })
+        }
+        PressResult::Toggled(state) => {
+            json!({ "outcome": "worked", "performed": ax, "evidence": { "toggleState": state } })
+        }
+        PressResult::Selected(selected) => {
+            json!({ "outcome": if selected { "worked" } else { "didnt" }, "performed": ax, "evidence": { "selected": selected } })
+        }
+        PressResult::NoPattern => return fallback(),
+    })
+}
+
+/// Run a ref's pointer fallback only where the policy allows raw input.
+fn raw_fallback(
+    parsed: &input::ParsedActRequest,
+    deliver: impl FnOnce() -> Result<Value, ProtocolError>,
+) -> Result<Value, ProtocolError> {
+    input::policy_allows_raw_input(parsed)?;
+    deliver()
 }
 
 /// Longest one request's ref scrolls keep stepping, together: well inside the
@@ -1491,38 +1513,39 @@ fn coordinate_fallback(
     element: &ElementRecord,
     instance: WindowInstance,
 ) -> Result<Value, ProtocolError> {
-    input::policy_allows_raw_input(parsed)?;
-    with_physical_input(|| {
-        coordinate_fallback_with(
-            parsed,
-            || live_ref_target(element, instance),
-            |x, y| {
-                window::ensure_point_owned(element.hwnd, instance, &json!({"x":x,"y":y}))?;
-                windows_bridge::uia::occlusion_ok(
-                    element.hwnd,
-                    instance,
-                    &element.runtime_id,
-                    &element.automation_id,
-                    x,
-                    y,
-                )
-            },
-            || {
-                #[cfg(windows)]
-                input::admit_target(element.hwnd, instance)?;
-                Ok(())
-            },
-            |for_text| {
-                windows_bridge::uia::focus_for_input(
-                    element.hwnd,
-                    instance,
-                    &element.runtime_id,
-                    &element.automation_id,
-                    for_text,
-                )
-            },
-            |executable| input::with_target(element.hwnd, instance, || input::act(executable)),
-        )
+    raw_fallback(parsed, || {
+        with_physical_input(|| {
+            coordinate_fallback_with(
+                parsed,
+                || live_ref_target(element, instance),
+                |x, y| {
+                    window::ensure_point_owned(element.hwnd, instance, &json!({"x":x,"y":y}))?;
+                    windows_bridge::uia::occlusion_ok(
+                        element.hwnd,
+                        instance,
+                        &element.runtime_id,
+                        &element.automation_id,
+                        x,
+                        y,
+                    )
+                },
+                || {
+                    #[cfg(windows)]
+                    input::admit_target(element.hwnd, instance)?;
+                    Ok(())
+                },
+                |for_text| {
+                    windows_bridge::uia::focus_for_input(
+                        element.hwnd,
+                        instance,
+                        &element.runtime_id,
+                        &element.automation_id,
+                        for_text,
+                    )
+                },
+                |executable| input::with_target(element.hwnd, instance, || input::act(executable)),
+            )
+        })
     })
 }
 
@@ -2346,6 +2369,79 @@ mod tests {
             .contains("5 of 12"));
         assert!(stops_batch(&short));
         assert!(stops_batch(&json!({"outcome":"didnt"})));
+    }
+
+    #[test]
+    fn a_multi_click_ref_never_uses_uia_and_posts_only_in_the_foreground() {
+        for (policy, count, refusal) in [
+            ("background", 2, Some(ErrorCode::ForegroundRequired)),
+            ("ax_only", 2, Some(ErrorCode::CoordinateBlocked)),
+            ("foreground", 2, None),
+            ("background", 1, None),
+        ] {
+            let parsed = input::parse_act_request(&json!({
+                "lookId": "l", "pid": 1, "action": "click", "policy": policy,
+                "target": { "ref": "@e1" }, "params": { "clickCount": count }
+            }))
+            .unwrap();
+            let (presses, posts) = (Cell::new(0), Cell::new(0));
+            let result = click_ref(
+                &parsed,
+                || {
+                    presses.set(presses.get() + 1);
+                    Ok(windows_bridge::uia::PressResult::Invoked)
+                },
+                || {
+                    raw_fallback(&parsed, || {
+                        posts.set(posts.get() + 1);
+                        Ok(json!({ "outcome": "unknown" }))
+                    })
+                },
+            );
+            assert_eq!(result.as_ref().err().map(|error| error.code), refusal);
+            assert_eq!(presses.get(), u32::from(count == 1));
+            assert_eq!(posts.get(), u32::from(count == 2 && refusal.is_none()));
+        }
+    }
+
+    #[test]
+    fn a_single_click_ref_reports_its_pattern_or_falls_back() {
+        use windows_bridge::uia::PressResult;
+        let parsed = input::parse_act_request(&json!({
+            "lookId": "l", "pid": 1, "action": "press", "policy": "foreground",
+            "target": { "ref": "@e1" }
+        }))
+        .unwrap();
+        for (pressed, outcome, evidence) in [
+            (PressResult::Invoked, "worked", Value::Null),
+            (PressResult::Expanded, "worked", Value::Null),
+            (PressResult::LegacyDefaultAction, "worked", Value::Null),
+            (
+                PressResult::Toggled(true),
+                "worked",
+                json!({ "toggleState": true }),
+            ),
+            (
+                PressResult::Selected(true),
+                "worked",
+                json!({ "selected": true }),
+            ),
+            (
+                PressResult::Selected(false),
+                "didnt",
+                json!({ "selected": false }),
+            ),
+            (PressResult::NoPattern, "fallback", Value::Null),
+        ] {
+            let reply = click_ref(
+                &parsed,
+                || Ok(pressed),
+                || Ok(json!({ "outcome": "fallback" })),
+            )
+            .unwrap();
+            assert_eq!(reply["outcome"], outcome);
+            assert_eq!(reply["evidence"], evidence);
+        }
     }
 
     #[test]
