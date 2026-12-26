@@ -90,6 +90,7 @@ function parseRoots(result: unknown): PlatformRoot[] {
 			isMain: toBoolean(raw?.isMain ?? raw?.isFocused),
 			isModal: toBoolean(raw?.isModal),
 			...(raw?.instanceUnavailable === true ? { instanceUnavailable: true as const } : {}),
+			...(raw?.notDrawn === "cloaked" || raw?.notDrawn === "zero_area" ? { notDrawn: raw.notDrawn } : {}),
 			metadata: raw?.metadata,
 		};
 	});

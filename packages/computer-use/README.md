@@ -264,6 +264,16 @@ Coordinate acts with `preserveFocus` require the target to already be foreground
 
 Native `openBrowserLocation` requires an explicit nonempty `appName` matching a discovered browser root; it never types a URL into the first unrelated window.
 
+The helper marks a window that draws nothing as `notDrawn`: `cloaked` when DWM does not compose it
+(nonzero `DWMWA_CLOAKED`, e.g. a suspended app, an idle shell surface or a window on another virtual
+desktop), or `zero_area` when its bounds are empty. Minimized windows are never marked, nor is a window
+whose cloak state or bounds could not be read. `find_roots` leaves marked windows out of the page and
+`totalMatches`, also for an exact `pid` or title query, and reports the matching ones it left out
+(`details.omitted` and a final `Omitted N matching windows ...` line). They stay in the helper's listing,
+so `complete` still covers every visible window and a saved root that becomes cloaked is not reported
+closed. The taskbar (`Shell_TrayWnd`) and desktop (`Progman`) rank behind every other root with the same
+text match, focused or not. Tool windows are kept, as real popups use that style.
+
 Build and execute on an authorized Windows checkout, not inside an interop-disabled CI guest:
 
 ```sh
@@ -3537,7 +3547,7 @@ description: 'Windows backend contract, UIA behavior, refs, actions, deltas, pro
 
 The TypeScript Windows backend is intentionally stateless. It forwards root-forest seam calls to the Rust helper:
 
-- `listRoots({ pid? })`: cheap HWND metadata only, plus `instanceUnavailable` when the window could not be bound to a verifiable instance, and `complete` indicating whether every visible window (or PID-scoped window) could be enumerated and read completely. `rootRef` is issued per HWND and instance tag. Roots do not fabricate pairing or sheet counts; HWND/class/style diagnostics live under `metadata` when useful.
+- `listRoots({ pid? })`: cheap HWND metadata only, plus `instanceUnavailable` when the window could not be bound to a verifiable instance, `notDrawn` (`"cloaked"` or `"zero_area"`, else `null`) when it puts nothing on screen, and `complete` indicating whether every visible window (or PID-scoped window) could be enumerated and read completely. `rootRef` is issued per HWND and instance tag. Roots do not fabricate pairing or sheet counts; HWND/class/style diagnostics live under `metadata` when useful.
 - `look`: atomic observe result with `lookId`, outline, window payload (`rootRef`, `kind`, frame, scale), and optional image. Menu/outline-only roots omit `image`; coordinate acts against those roots fail with `coordinate_unavailable_for_root`.
 - `act`: forwards the typed `PlatformActRequest` whole. The helper validates `lookId`, resolves refs from helper-owned look state, applies policy, executes, and returns honest outcome/evidence plus `performed.deltaSource` and shallow `rootDelta`.
 - `uiaReadText` / `uiaWaitFor`: helper-side live UIA reads/polls. No TypeScript screenshot polling or module-level element state is used.
