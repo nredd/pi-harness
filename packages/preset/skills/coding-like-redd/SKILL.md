@@ -5,7 +5,7 @@ description: Redd's Python, Rust and TypeScript coding standards -- tooling (uv/
 
 ## Cross-language
 
-- Design: use `/skill:codebase-design` for module, interface and seam vocabulary and `/skill:tdd` for the red -> green loop and where tests go
+- Design: use the `codebase-design` skill for module, interface and seam vocabulary and the `tdd` skill for the red -> green loop and where tests go
 - Docs, three rules: one home per fact (link to it, never restate it), examples checked against the source they describe, and every export documented
 - Coverage: every owned source line, function and branch is covered, 100%, enforced in the gate. Matrix testing (OS, interpreter versions) lives in the `.github` workflows and actions, not in local tooling. Never waive a gap (`# pragma: no cover` and its equivalents); write the test or delete the dead code. Worked example: `docs/coverage.md` in `nredd/pi-harness`
 

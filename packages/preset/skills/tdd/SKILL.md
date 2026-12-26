@@ -23,7 +23,7 @@ A **seam** is the public surface you test at: the interface where you observe be
 
 State the public interface and the proposed seams, each with a one-line note on what it catches and what it misses. With a user present, wait for their confirmation; otherwise state the proposed seams to the parent and proceed on them. No test is written at an unnamed seam.
 
-When the shape of that interface is itself in question (how deep the module is, where the seam belongs, what the interface should expose), read `/skill:codebase-design` for the vocabulary. It is the shared source of the module, interface, depth, seam, adapter, leverage and locality terms, and it is a reference to consult, not a session to run.
+When the shape of that interface is itself in question (how deep the module is, where the seam belongs, what the interface should expose), read the `codebase-design` skill for the vocabulary. It is the shared source of the module, interface, depth, seam, adapter, leverage and locality terms, and it is a reference to consult, not a session to run.
 
 ## Anti-patterns
 
@@ -38,4 +38,4 @@ See [tests.md](tests.md) for bad/good pairs illustrating the first two anti-patt
 
 - **Red before green.** Write the failing test first, then only enough code to pass it, and watch it fail for the reason you expect. If you forced the red by mutating code or a fixture, `diff` against a pristine copy to prove the mutation landed. Don't anticipate future tests or add speculative features.
 - **One slice at a time.** One seam, one test, one minimal implementation per cycle.
-- **Refactoring is not part of the loop.** It belongs to the review stage (see `/skill:code-review`), not the red -> green implementation cycle.
+- **Refactoring is not part of the loop.** It belongs to the review stage (see the `code-review` skill), not the red -> green implementation cycle.

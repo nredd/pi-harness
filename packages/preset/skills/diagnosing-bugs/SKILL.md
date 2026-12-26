@@ -25,7 +25,7 @@ Spend disproportionate effort here. **Be aggressive. Be creative. Refuse to give
 
 ### Ways to construct one, in roughly this order
 
-1. **Failing test** at whatever seam reaches the bug: unit, integration, e2e. See `/skill:tdd` for choosing the seam.
+1. **Failing test** at whatever seam reaches the bug: unit, integration, e2e. See the `tdd` skill for choosing the seam.
 2. **Script against the running system**: `curl` an HTTP endpoint, invoke the CLI with a fixture and diff stdout against a known-good snapshot, or drive the UI with a headless browser and assert on DOM, console and network.
 3. **Replay a captured trace.** Save a real request, payload or event log to disk and replay it through the code path in isolation. Throwaway harnesses (one service, mocked deps, a single function call) fit here too.
 4. **Property / fuzz loop.** If the bug is "sometimes wrong output", run 1000 random inputs and look for the failure mode.
@@ -111,7 +111,7 @@ Tool preference:
 
 ## Phase 5: Fix + regression test
 
-Write the regression test **before the fix**, but only if there is a **correct seam** for it (`/skill:tdd` covers seams and the red -> green loop).
+Write the regression test **before the fix**, but only if there is a **correct seam** for it (the `tdd` skill covers seams and the red -> green loop).
 
 A correct seam is one where the test exercises the **real bug pattern** as it occurs at the call site. If the only available seam is too shallow (single-caller test when the bug needs multiple callers, unit test that can't replicate the chain that triggered the bug), a regression test there gives false confidence.
 
