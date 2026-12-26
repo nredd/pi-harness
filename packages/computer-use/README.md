@@ -977,8 +977,8 @@ whether it was delivered is unknown.` (with its code, e.g. `ax_delivery_unknown`
 earlier actions that may have delivered input, keeps the root observation of a terminal result on its own line, and
 gives the replay decision once. Only a first action refused with a code or `0` posted units, with no uncertain delivery
 or unconfirmed release, says `nothing was posted, so a retry is safe`; an errorless `didnt` does not prove that, and
-every other stop says not to replay the transaction (#1281). On Windows, native or over WSL2, a stop on `app_blocked`,
-`foreground_required` or `root_stale` adds that code's fixed guidance. A successor result of an unstopped transaction reads
+every other stop says not to replay the transaction (#1281). On Windows, native or over WSL2, a stop also adds the
+[fixed guidance](#windows-host-control-from-wsl2) of a refusal code that has one. A successor result of an unstopped transaction reads
 `Executed N checked UI actions`. An abort during the follow-up observation of a stopped transaction throws the same stop
 text with its `execution` trace. The result is also:
 
