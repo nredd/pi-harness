@@ -23,7 +23,10 @@ const KEYBOARD_DEADLINE_MARGIN_MS = 250;
 const HELPER_SETUP_TIMEOUT_MS = 60_000;
 /** Deadline of `restart`'s `shutdown`: one slow peer authentication step, then the reply. */
 const SHUTDOWN_TIMEOUT_MS = PEER_TIMEOUT_MS + 2_000;
-/** `shutdown` failures that fail `restart`: each means the command was not sent. After a write a timeout is `reply_lost`. */
+/**
+ * `shutdown` failures that fail `restart`: identity refusals, and a deadline that ended before the write (after it
+ * the error is `reply_lost`). Other transport failures do not.
+ */
 const SHUTDOWN_NOT_SENT_CODES = new Set<unknown>(["helper_mismatch", "stale_helper", "helper_timeout"]);
 /** Deadline of one read-only diagnostics probe. A resident that answers within it is used as is. */
 const DIAGNOSTICS_PROBE_TIMEOUT_MS = 4_000;
@@ -827,7 +830,7 @@ export class MacosHelperClient {
 		if (usingExternalHelperSocket) {
 			throw new HelperTransportError(`External helper at ${HELPER_SOCKET_PATH} must be restarted by its operator.`);
 		}
-		// A shutdown that was not sent is fatal; other failures leave the following resident probe to decide.
+		// Identity refusals and timeouts are fatal; other shutdown failures leave the following resident probe to decide.
 		await this.command("shutdown", {}, { signal, timeoutMs: SHUTDOWN_TIMEOUT_MS }).catch((error: unknown) => {
 			if (SHUTDOWN_NOT_SENT_CODES.has((error as { code?: unknown }).code)) throw error;
 		});

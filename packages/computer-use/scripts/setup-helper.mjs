@@ -775,7 +775,7 @@ function createSetup(argv, deps) {
 	 * @param {string} [identifier] Code-signing identifier.
 	 * @param {string} [resolvedIdentity] An identity the caller already resolved, so no lookup runs between the
 	 * caller's last destination check and `codesign`.
-	 * @returns {Promise<string>} The identity used, or `unsigned`.
+	 * @returns {Promise<string>} The identity used, `-` for ad-hoc.
 	 * @throws {Error} When `codesign` fails.
 	 */
 	async function signHelper(outputPath, identifier = defaultCodeSignIdentifier, resolvedIdentity = undefined) {
