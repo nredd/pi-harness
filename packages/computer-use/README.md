@@ -124,6 +124,13 @@ and `uiaWaitFor`) and refuse mutations with `wsl_blocklist_forwarding_unavailabl
 retaining the lease. Keep helper and lease parents owner-controlled. Hashing is not Authenticode
 and does not protect against same-user replacement between verification and execution. CI cannot opt in.
 
+A refused host command surfaces as `WSL host helper command failed (<code>).`. The code is shown
+only when it is a plain identifier (lowercase letters, digits and `_`, at most 64 characters),
+otherwise as `unknown`; `app_blocked`, `foreground_required` and `root_stale` add fixed guidance.
+The helper's message and stderr are never surfaced. A refusal after an earlier `act_ui` step ran
+stops the transaction there instead of failing the call: the result names the refused action and
+its code, says which actions ran before it and warns against replaying.
+
 One bounded long-lived JSON-lines process runs with the executable's host-backed parent as its working directory and handles requests without coordinate conversion. Every
 participating WSL session must use the same initially absent lease directory on the host volume.
 It serializes complete requests and batches, not Windows-native helpers, other automation or human

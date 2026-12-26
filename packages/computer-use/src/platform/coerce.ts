@@ -19,3 +19,13 @@ export function toFiniteNumber(value: unknown, fallback: number): number {
 export function toOptionalString(value: unknown): string | undefined {
 	return typeof value === "string" && value.length > 0 ? value : undefined;
 }
+
+/**
+ * A helper error code as rendered. Helpers are untrusted: anything but a short plain identifier could carry prose
+ * or private data into model-facing text.
+ * @param code The code as the helper sent it.
+ * @returns The code itself, or `unknown`.
+ */
+export function renderedErrorCode(code: string): string {
+	return /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : "unknown";
+}

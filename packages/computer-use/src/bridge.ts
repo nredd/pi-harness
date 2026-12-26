@@ -3235,7 +3235,9 @@ const STOP_REFUSAL_CODES = new Set([
 ]);
 
 function isStopRefusal(error: unknown): error is Error & { code: string; evidence?: Record<string, unknown> } {
-	return STOP_REFUSAL_CODES.has((error as { code?: string } | undefined)?.code ?? "");
+	const failure = error as { code?: string; helperRefused?: boolean } | undefined;
+	// Any acknowledged WSL host refusal stops the transaction; its code set is the Windows helper's, not this list.
+	return failure?.helperRefused === true || STOP_REFUSAL_CODES.has(failure?.code ?? "");
 }
 
 function isReplyLost(error: unknown): error is Error & { code: "reply_lost" } {

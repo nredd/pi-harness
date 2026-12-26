@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { AgentToolResult, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { effectiveBlockedBundleIds, getComputerUseConfig } from "./config.ts";
+import { renderedErrorCode } from "./platform/coerce.ts";
 import { HelperCommandError, macosHelper } from "./platform/macos/helper.ts";
 
 /** Global-desktop tools: whole-screen capture and physical input in global point coordinates (macOS). */
@@ -234,11 +235,6 @@ const KEYBOARD_STOP_REASONS: Readonly<Record<string, string>> = {
 	invalid_args: "the key sequence was rejected before delivery",
 };
 
-/** A helper error code as rendered: a plain identifier as is, anything else as `unknown`. */
-function renderedStopCode(code: string): string {
-	return /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : "unknown";
-}
-
 function isPostedCount(value: unknown): value is number {
 	return Number.isSafeInteger(value) && (value as number) >= 0;
 }
@@ -260,7 +256,7 @@ function desktopInputFailure(error: unknown): unknown {
 			? "No key pairs posted."
 			: `${units} key ${units === 1 ? "pair" : "pairs"} posted. Do not replay this call; take a desktop_screenshot to see what arrived.`;
 	return new HelperCommandError(
-		`desktop_input stopped (${renderedStopCode(error.code)}): ${reason}. ${posted}`,
+		`desktop_input stopped (${renderedErrorCode(error.code)}): ${reason}. ${posted}`,
 		error.code,
 		error.evidence,
 	);

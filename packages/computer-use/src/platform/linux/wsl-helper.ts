@@ -4,6 +4,7 @@ import { access, lstat, mkdir, open, realpath, rmdir } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { effectiveWindowsBlockedApps } from "../../config.ts";
+import { renderedErrorCode } from "../coerce.ts";
 import {
 	assertWslHostDiagnostics,
 	readUserWslHostConfig,
@@ -22,6 +23,23 @@ const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_PENDING = 32;
 const MAX_TIMEOUT_MS = 120_000;
 const READ_ONLY_COMMANDS = new Set(["diagnostics", "listRoots", "uiaReadText", "uiaWaitFor"]);
+/** Fixed guidance per refusal code, worded as on native Windows. The host's message is never surfaced. */
+const REFUSAL_GUIDANCE = new Map([
+	[
+		"app_blocked",
+		"The target is blocked by pi-computer-use policy, or its identity could not be verified; adjust blocked_apps in ~/.pi/agent/extensions/pi-computer-use.json (system authentication agents are always blocked).",
+	],
+	["foreground_required", "Explicit focus and fresh observation required."],
+	["root_stale", "Target window is no longer the admitted instance; rediscover it with find_roots."],
+]);
+
+/** The error for an acknowledged host refusal; `helperRefused` lets `act_ui` keep the steps that already ran. */
+function helperRefusal(hostCode: string): Error & { code: string; helperRefused: true } {
+	const code = renderedErrorCode(hostCode);
+	const guidance = REFUSAL_GUIDANCE.get(code);
+	const message = `WSL host helper command failed (${code}).${guidance ? ` ${guidance}` : ""}`;
+	return Object.assign(new Error(message), { code, helperRefused: true as const });
+}
 
 /** Refusal when the helper does not advertise effect-time blocklist enforcement. */
 export class WslMutationUnavailableError extends Error {
@@ -207,11 +225,7 @@ export class WslHelperClient implements WindowsHelperTransport {
 				const pending = this.reply;
 				this.reply = undefined;
 				if (response.ok) pending.resolve(response.result);
-				else {
-					const error = new Error("WSL host helper command failed.") as Error & { code?: string };
-					error.code = response.error.code;
-					pending.reject(error, true);
-				}
+				else pending.reject(helperRefusal(response.error.code), true);
 			} catch {
 				fail(new Error("WSL host helper returned an invalid protocol frame."));
 			}
