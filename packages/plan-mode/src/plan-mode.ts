@@ -85,6 +85,7 @@ import {
 	type AutoHandoffMessageDetails,
 	type AutoReviewMessageDetails,
 	clearPlanModeUi,
+	deliverText,
 	planModeStatusText as formatPlanModeStatusText,
 	PLAN_MESSAGE_TYPE,
 	renderAutoHandoffMessage,
@@ -667,11 +668,11 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		if (command === "start") {
 			if (savedPlanBlocksNewWorkflow(ctx, state.savedPlan !== undefined && !state.enabled)) return;
 			if (state.enabled) {
-				ctx.ui.notify("Plan mode is already active.", "info");
+				deliverText(ctx, "Plan mode is already active.", "info");
 				return;
 			}
 			if (enterPlanMode(ctx)) {
-				ctx.ui.notify("Plan mode enabled. I will explore and plan, but not modify files.", "info");
+				deliverText(ctx, "Plan mode enabled. I will explore and plan, but not modify files.", "info");
 			}
 			return;
 		}
@@ -682,9 +683,9 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			if (autoPrompt) {
 				enterPlanModeWithPrompt(autoPrompt, ctx, "auto");
 			} else if (state.enabled && state.executionMode === "auto") {
-				ctx.ui.notify("Auto Plan mode is already active.", "info");
+				deliverText(ctx, "Auto Plan mode is already active.", "info");
 			} else if (enterPlanMode(ctx, state, { executionMode: "auto", phase: "planning" })) {
-				ctx.ui.notify("Auto Plan mode enabled. I will plan first, then execute automatically.", "info");
+				deliverText(ctx, "Auto Plan mode enabled. I will plan first, then execute automatically.", "info");
 			}
 			return;
 		}
@@ -698,7 +699,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		}
 		if (command === "implement") {
 			if (!(state.enabled && state.latestPlan?.trim()) && !state.savedPlan?.plan.trim()) {
-				ctx.ui.notify("No completed plan is available to implement.", "warning");
+				deliverText(ctx, "No completed plan is available to implement.", "warning");
 				return;
 			}
 			await startImplementation(ctx);
@@ -724,7 +725,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		}
 		if (command === "exit" || command === "off") {
 			const notification = planModeDisableNotification();
-			if (exitPlanMode(ctx)) ctx.ui.notify(notification, "info");
+			if (exitPlanMode(ctx)) deliverText(ctx, notification, "info");
 			return;
 		}
 		if (command === "tools") {
@@ -1388,7 +1389,8 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		const options = executionMode === "auto" ? { executionMode: "auto" as const, phase: "planning" as const } : {};
 		if (!enterPlanMode(ctx, state, options)) return;
 		if (!wasEnabled) {
-			ctx.ui.notify(
+			deliverText(
+				ctx,
 				executionMode === "auto"
 					? "Auto Plan mode enabled. I will plan first, then execute automatically."
 					: "Plan mode enabled. I will explore and plan, but not modify files.",
@@ -1596,7 +1598,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			return true;
 		} catch (error: unknown) {
 			const detail = errorText(error);
-			ctx.ui.notify(`Unable to send Plan-mode message: ${detail}`, "error");
+			deliverText(ctx, `Unable to send Plan-mode message: ${detail}`, "error");
 			return false;
 		}
 	}
@@ -1788,7 +1790,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 
 	function requestFinalPlan(ctx: ExtensionContext) {
 		if (!state.enabled) {
-			ctx.ui.notify("Plan mode is not active. Use /plan first.", "warning");
+			deliverText(ctx, "Plan mode is not active. Use /plan first.", "warning");
 			return;
 		}
 		finalizationRequest.request(workflowGeneration);
@@ -1859,7 +1861,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		persistState();
 		updateUi(ctx);
 		releaseWorkflowOwner();
-		ctx.ui.notify("Plan saved for later. Plan mode disabled.", "info");
+		deliverText(ctx, "Plan saved for later. Plan mode disabled.", "info");
 	}
 
 	async function startFreshImplementation(

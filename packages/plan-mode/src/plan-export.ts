@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { type ExtensionContext, withFileMutationQueue } from "@earendil-works/pi-coding-agent";
+import { deliverText } from "./presentation.ts";
 import { DEFAULT_PLAN_EXPORT_PATH } from "./settings.ts";
 import type { PlanModeState } from "./state.ts";
 
@@ -58,7 +59,7 @@ export async function exportStoredPlan(
 	const finishedReady = state.enabled && Boolean(state.latestPlan?.trim()) && lifecycle?.finishReady !== undefined;
 	if (finishedReady) lifecycle.finishReady?.();
 	const detail = finishedReady ? " Plan mode disabled." : "";
-	ctx.ui.notify(safeNotification(`Plan exported to ${result.path}.${detail}`), "info");
+	deliverText(ctx, safeNotification(`Plan exported to ${result.path}.${detail}`));
 	return true;
 }
 

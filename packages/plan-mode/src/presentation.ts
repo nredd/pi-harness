@@ -133,9 +133,9 @@ export async function showStoredPlan(
 }
 
 /** Show text without a session message: stderr when no UI is bound in print or JSON mode, otherwise a notification. */
-function deliverText(ctx: ExtensionContext, body: string) {
+export function deliverText(ctx: ExtensionContext, body: string, level: "info" | "warning" | "error" = "info") {
 	if ((ctx.mode === "print" || ctx.mode === "json") && !ctx.hasUI) process.stderr.write(`${body}\n`);
-	else ctx.ui.notify(body, "info");
+	else ctx.ui.notify(body, level);
 }
 
 export function planMessageMarkdown(title: string, plan: string) {
