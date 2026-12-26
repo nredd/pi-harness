@@ -144,6 +144,7 @@ import {
 	SUBAGENT_STARTED_EVENT,
 	TASKS_CHANGED_EVENT,
 	TASKS_QUERY_EVENT,
+	TASKS_SHOWN_EVENT,
 	type TasksChangedPayload,
 	UI_OPEN_EVENT,
 } from "./events.ts";
@@ -1659,6 +1660,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	let unwatchFleetSchedules: (() => void) | undefined;
 	let unwatchExternalSteps: (() => void) | undefined;
 	let unwatchExternalTasks: (() => void) | undefined;
+	let unwatchTasksShown: (() => void) | undefined;
 	let unwatchUiOpen: (() => void) | undefined;
 
 	function syncExternalDeck(ctx: ExtensionContext): void {
@@ -1772,7 +1774,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		currentCtx = ctx;
 		recoverCompletionPresentation(ctx);
 		isTuiMode = ctx.mode === "tui";
-		manager.inlineOnly = ctx.mode === "print" || ctx.mode === "json";
+		// An SDK host may bind a UI and keep the default print mode. It lives on, so a later wake reaches it.
+		manager.inlineOnly = (ctx.mode === "print" || ctx.mode === "json") && !ctx.hasUI;
 		attachDiagnosticContext(diagnosticOwner, ctx);
 		warnedScopeMessages.clear();
 		restoreFleetDisclosure(ctx);
@@ -1827,6 +1830,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				if (activeSessionId && payload.sessionId && payload.sessionId !== activeSessionId) return;
 				fleet.setExternalTasks(payload);
 				fleet.update();
+			});
+			unwatchTasksShown ??= pi.events.on(TASKS_SHOWN_EVENT, (query) => {
+				if (isTuiMode && isFleetViewEnabled()) (query as { shown?: () => void }).shown?.();
 			});
 			unwatchUiOpen ??= pi.events.on(UI_OPEN_EVENT, (payload) => {
 				if (!isUiOpenPayload(payload)) return;
@@ -2232,6 +2238,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		unwatchExternalSteps = undefined;
 		unwatchExternalTasks?.();
 		unwatchExternalTasks = undefined;
+		unwatchTasksShown?.();
+		unwatchTasksShown = undefined;
 		unwatchUiOpen?.();
 		unwatchUiOpen = undefined;
 		unsubHandoffKey?.();
@@ -2657,14 +2665,15 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		outbox.onAgentEnd();
 		// The run is over but owned agents are not: say so, and say what will
 		// wake the parent, instead of leaving a quiet prompt that looks like
-		// finished work. The bar above the TUI's prompt already counts them, so there
-		// only a set that will not wake the parent is said. `currentCtx` is set at
+		// finished work. Where the TUI already counts them at the prompt, only a set
+		// that will not wake the parent is said. `currentCtx` is set at
 		// `session_start` and cleared only at `session_shutdown`, and pi settles a
 		// run only inside a live session, so it is defined here.
 		const pending = manager.ownedPending();
 		// Said once per set of agents: every later run that ends with only agents already
 		// reported would repeat it word for word. An agent that was not pending then is news.
-		const quiet = isTuiMode && pending.notifying > 0;
+		const counted = isTuiMode && (isFleetViewEnabled() || getWidgetMode() !== "off");
+		const quiet = counted && pending.notifying > 0;
 		const news = pending.ids.some((id) => !reportedPending.has(id));
 		// A quiet settle reported nobody: an agent left unarmed later is still news.
 		reportedPending = new Set(quiet ? pending.ids.filter((id) => reportedPending.has(id)) : pending.ids);

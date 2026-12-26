@@ -851,6 +851,19 @@ describe("input that is not a mention", () => {
 		expect(runMentionClone).not.toHaveBeenCalled();
 	});
 
+	it("keeps background launches in an SDK host that binds a UI in print mode", async () => {
+		const { lifecycle, tools } = bootDirect();
+		const ui = { notify: vi.fn(), setStatus: vi.fn(), setWidget: vi.fn(), onTerminalInput: vi.fn(() => vi.fn()) };
+		const host = ctx({ mode: "print", hasUI: true, ui });
+		await lifecycle.get("session_start")!({ type: "session_start" }, host);
+		heldRun(fakeSession());
+
+		expect(await spawnBackground(tools)).toBeTruthy();
+		expect(await lifecycle.get("input")!({ type: "input", text: "@explore go", source: "interactive" }, host)).toEqual({
+			action: "continue",
+		});
+	});
+
 	it("leaves an RPC-driven prompt to the main model", async () => {
 		const { tools, lifecycle } = boot();
 		const session = fakeSession();

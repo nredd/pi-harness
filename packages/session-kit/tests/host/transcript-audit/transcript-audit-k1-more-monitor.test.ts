@@ -168,7 +168,8 @@ test("monitor match and exit wakes reach the model and stay off the screen, live
 		const firstSettle = nextEvent(host.harness, "agent_settled");
 		await host.submit("start the monitor");
 		await firstSettle;
-		expect(host.viewport().join("\n")).not.toContain("Run ended with");
+		// No bar shows the monitor here, so Pi's notice line says it.
+		expect(host.viewport().join("\n")).toContain('Run ended with 1 monitor running, armed: m1 "watcher"');
 
 		// Wait for watcher to match and exit, triggering followUp custom message session-kit:monitor
 		await vi.waitFor(

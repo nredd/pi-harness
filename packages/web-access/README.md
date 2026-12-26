@@ -491,7 +491,7 @@ Persists to `~/.pi/agent/web-search.json` and takes effect on the next `web_sear
 
 ### /search
 
-Browse stored search results interactively. Lists all results from the current session with their response IDs for easy retrieval. Empty-list and detail reports use the transient inspector when available. Without it, the TUI opens detail reports in Pi's editor and keeps the short empty-list notice. Print and JSON modes have nothing to browse with, so they write the list to stderr. Deletion confirmations, curator status, errors and search handoffs remain visible because they report actions, failures or ongoing work. The startup upgrade notice and asynchronous fetch completion/error messages are unchanged: they are lifecycle notices or model handoffs, not command inspections.
+Browse stored search results interactively. Lists all results from the current session with their response IDs for easy retrieval. Empty-list and detail reports use the transient inspector when available. Without it, the TUI opens detail reports in Pi's editor and keeps the short empty-list notice. Print and JSON modes have nothing to browse with, so they write the list to stderr. Deletion confirmations, curator status, errors and search handoffs remain visible because they report actions, failures or ongoing work. The startup upgrade notice is unchanged. The messages about pages fetched in the background, finished or failed, go to the model and aren't shown in the transcript.
 
 ### /google-account
 

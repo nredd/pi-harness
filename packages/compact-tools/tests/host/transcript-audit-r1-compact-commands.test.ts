@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
 import registerCompactTools from "../../src/index.ts";
@@ -206,3 +207,17 @@ test("compact-tools session_start warns on malformed config in TUI and config-pa
 		vi.unstubAllEnvs();
 	}
 }, 30_000);
+
+test.each(["text", "json"] as const)("compact-tools answers on stderr in %s mode", async (mode) => {
+	const harness = await createHarness({ extensionFactories: [registerCompactTools] });
+	try {
+		const messages = ["/compact-tools show", "/compact-tools group bogus"];
+		const { exitCode, stdout, stderr } = await runStockPrint(harness, { mode, messages });
+		expect(exitCode).toBe(0);
+		expect(stderr).toContain("verbosity");
+		expect(stderr).toContain("Usage:");
+		expect(stdout).not.toContain("Usage:");
+	} finally {
+		harness.cleanup();
+	}
+});

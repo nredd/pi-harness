@@ -819,6 +819,30 @@ it.each(["on", "off"])(
 	},
 );
 
+it("counts a command stopped with escape as failed, below which Pi reports the interruption", async () => {
+	const started = deferred<void>();
+	const held = (pi: ExtensionAPI) =>
+		pi.registerTool({
+			name: "gated",
+			label: "Gated",
+			description: "Runs until it is aborted",
+			parameters: Type.Object({}),
+			execute: (_id, _params, signal) =>
+				new Promise<never>((_resolve, reject) => {
+					signal?.addEventListener("abort", () => reject(new Error("Command aborted")));
+					started.resolve();
+				}),
+		});
+	const { host } = await open({ factories: [held] });
+	host.harness.setResponses([read("a.txt"), calls(call("gated", {})), turn("NEVER")]);
+	const done = host.submit("go");
+	await started.promise;
+	host.input("\x1b");
+	await done;
+	expect(visible(host)).toEqual([" go", "   ● Read a.txt · Used gated · 1 failed", " Operation aborted"]);
+	await expectSameAfterReload(host);
+});
+
 it("puts the next call below the summary of a compaction and regroups the retained rows on a rebuild", async () => {
 	const stage = await open({ settings: { compaction: { enabled: false, keepRecentTokens: 25, reserveTokens: 1000 } } });
 	const { host } = stage;

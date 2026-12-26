@@ -23,6 +23,7 @@ vi.mock("../src/worktree.ts", async () => {
 });
 
 import { resumeAgent, runAgent } from "../src/agent-runner.ts";
+import { TASKS_SHOWN_EVENT } from "../src/events.ts";
 import subagentsExtension from "../src/index.ts";
 import { createWorktree } from "../src/worktree.ts";
 import { type BootedPi, bootPi, ctx, type Hermetic, hermeticDir } from "./fixtures/boot-extension.ts";
@@ -683,6 +684,26 @@ describe("settling with owned agents still running", () => {
 		expect(said()).toEqual([]);
 		await finish("delta");
 		expect(said()).toEqual([]);
+	});
+
+	it.each([
+		{ fleetView: true, widgetMode: "off", bar: true, quiet: true },
+		{ fleetView: false, widgetMode: "background", bar: false, quiet: true },
+		{ fleetView: false, widgetMode: "off", bar: false, quiet: false },
+	])("in the TUI, says what still runs only when nothing shows it: %o", async ({ bar, quiet, ...settings }) => {
+		vi.useFakeTimers();
+		controllableRuns();
+		const bus = eventBus();
+		const b = await boot(settings, bus, true);
+		await spawn(b, b.parentCtx, "alpha");
+		runEnds(b);
+		b.parentCtx.ui.notify.mockClear();
+		settled(b);
+		expect(notices(b.parentCtx)).toHaveLength(quiet ? 0 : 1);
+		// `session-kit` asks the same for its monitors, which only the bar counts.
+		const shown = vi.fn();
+		bus.emit(TASKS_SHOWN_EVENT, { version: 1, shown });
+		expect(shown).toHaveBeenCalledTimes(bar ? 1 : 0);
 	});
 
 	it("stays silent when no owned agent is pending", async () => {

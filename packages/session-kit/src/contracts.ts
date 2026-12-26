@@ -67,6 +67,9 @@ export const TASKS_CHANGED_EVENT = "pi-harness:tasks:v1:changed";
 /** Query event answered synchronously with the session's current task snapshot. */
 export const TASKS_QUERY_EVENT = "pi-harness:tasks:v1:query";
 
+/** Asked with `{ version: 1, shown }` when a run settles with tasks running. Whoever shows them calls `shown` synchronously. */
+export const TASKS_SHOWN_EVENT = "pi-harness:tasks:v1:shown";
+
 /** Structured reactive wakeup notice delivered through the unified wakeup outbox. */
 export interface WakeupNotice {
 	version: 1;

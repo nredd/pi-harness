@@ -111,7 +111,7 @@ Compatible with stock Pi `1.10.0`. The `tasks` module registers a unified per-se
 
 - `bash`: extends stock `bash` with optional `waitMsBeforeAsync` (`500..60000` ms), `isDaemon`, `notificationTimeoutSeconds`, `wakePattern`, `pty` (stdin pipe), `toolSummary`, the `PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`, `PI_MODEL` and `PI_REASONING_LEVEL` variables of its own session, live foreground `onUpdate` progress streaming (last 5 lines), `ctrl+b` foreground-to-background promotion, and Plan Mode enforcement via `pi-plan-mode:state-query` (refusing `isDaemon: true` and `pty: true` when active).
 - `manage_task`: `list`, `status`, `send_input`, and `kill` across commands, bridged monitors, and schedules (read-only `list`/`status` admitted in Plan Mode).
-- `/tasks [id | stop <id>]`: offers `pi-harness:ui:v1:open` when the host has UI. If unclaimed, the task list, even when empty, or an existing task's detail uses the inspector when available, then Pi's editor for multiline reports in the TUI, stderr in print and JSON modes without a bound UI, or `ctx.ui.notify` elsewhere. Usage errors, unknown IDs, stop results and an unavailable task engine use notifications directly. `/tasks stop <id>` stops a task.
+- `/tasks [id | stop <id>]`: offers `pi-harness:ui:v1:open` when the host has UI. If unclaimed, the task list, even when empty, or an existing task's detail uses the inspector when available, then Pi's editor for multiline reports in the TUI, stderr in print and JSON modes without a bound UI, or `ctx.ui.notify` elsewhere. Usage errors, unknown IDs, stop results and an unavailable task engine are notifications, or [plain text on stderr](#headless-report-delivery) in print and JSON modes. `/tasks stop <id>` stops a task.
 - `schedule`: pure TypeScript one-shot timers (`durationSeconds`, optional `timerCondition` early cancellation on `"any"` or `<senderId>`) and recurring 5-field cron jobs (`cronExpression`, optional `maxIterations`). Active schedules persist to `session-kit:schedules:v1` entries and recover across `session_start` and `session_tree` (overdue one-shot timers fire once immediately; overdue cron schedules emit at most one catch-up wakeup and re-arm for the next strictly future slot).
 - Unified reactive wakeup outbox (`pi-harness:wakeup:v1:enqueue`): acknowledges `handled?.()` synchronously when bound, cancels matching `schedule` timers, and coalesces burst wakeups at turn boundaries into one structured `[Message]` follow-up (`session-kit:wakeup`). The model reads it, the transcript doesn't show it. Older sessions still hold displayed ones, rendered via `src/tasks/wakeup-view.ts` as a compact 1-line collapsible pill (`⚡ Wakeup · <sender> (<kind>)` / `⚡ N wakeups · ...`) that expands to the full `[Message]` details and output. The pill lists each sender and kind once, with a repeat count (`×N`) for a source that recurs in a mixed batch. When the list does not fit, it shortens to the first sender and the number of other sources (`⚡ 5 wakeups · cmd-5 +1`), then to the total alone. Expanded headers and output wrap under the notice body, indented below the summary.
 - If the session closes or is replaced with notices still queued, the outbox reports the batch and reason to stderr. If the session is unavailable at flush or `pi.sendMessage` throws synchronously, the bound outbox reports through the inspector or a UI notification when available, otherwise stderr. It does not retry a synchronous failure because delivery may already have occurred. Diagnostics are not durable storage.
@@ -287,9 +287,9 @@ remains visible outside an assignment, where calls return an error; it is not a 
   shell remains arbitrary command execution; this is not a sandbox.
 - `monitor_read({id, since?})`: numbered output since a cursor. Ring buffers retain 2000 lines.
 - `monitor_stop({id})`, `/monitor list`, `/monitor stop <id|all>`: stop and inspect owned monitors.
-- In print, JSON and RPC mode a run that settles with monitors running gives an info notice naming each one and what
-  wakes the parent (the `match` with terminal controls stripped). The interactive window gives none, the
-  `pi-subagents` bar above its prompt counts them. E.g.
+- A run that settles with monitors running gives an info notice (on stderr in print and JSON mode) naming each one and
+  what wakes the parent (the `match` with terminal controls stripped). It gives none where the `pi-subagents` bar at
+  the prompt already counts them: whoever shows them answers `pi-harness:tasks:v1:shown`. E.g.
   `Run ended with 2 monitors running, armed: m1 "ci" on /PASS|FAIL/ or exit, m2 "log" on exit`.
 - Each monitor emits `session-kit:monitor:started` and, once, `session-kit:monitor:stopped` (exit, timeout, stop or
   session shutdown) on `pi.events` with `{ sessionId, id, name, wake, match?, todos? }`: `wake` is true when every batch
@@ -343,8 +343,7 @@ remains visible outside an assignment, where calls return an error; it is not a 
 `/diff [ref]` opens a read-only file/patch overlay. Default: staged and working changes against HEAD,
 with untracked files listed. `j/k` or arrows scroll, `n/p` select files, `g/G` and PageUp/PageDown
 navigate, `q` or Escape closes. Output is capped. Invalid refs and non-repositories produce clear
-errors. Print mode emits a stat (pi currently redirects extension stdout to stderr). JSON mode writes
-the report as [plain text on stderr](#headless-report-delivery). The overlay is TUI-only and works in Plan mode.
+errors. Print and JSON modes write a stat as [plain text on stderr](#headless-report-delivery). The overlay is TUI-only and works in Plan mode.
 
 ## Local subagent usage report
 

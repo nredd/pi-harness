@@ -6,8 +6,8 @@
  *   (bridged through `TaskEngine` when enabled, or directly when `monitor` runs standalone)
  * - output is coalesced for 2s in each monitor's ring buffer; only `match`, exit/timeout or
  *   `wake: true` emits a compact custom wake, while passive output stays out of the session
- * - outside the TUI, whose bar above the prompt counts them, a run that settles with monitors running gets an
- *   info notice naming what each is armed to wake on
+ * - a run that settles with monitors running gets an info notice naming what each is armed to wake on,
+ *   unless something at the prompt already counts them (`pi-harness:tasks:v1:shown`)
  * - every child dies on `session_shutdown`, which pi fires for quit AND for /new, /resume, /fork
  *   and /reload (a reload replaces the extension runtime, so a monitor could not be reattached
  *   anyway). A SIGKILLed pi leaves pidfiles; the next session sweeps only dead owners' files
@@ -23,6 +23,7 @@ import type { KitConfig } from "../config.ts";
 import {
 	TASKS_CHANGED_EVENT,
 	TASKS_QUERY_EVENT,
+	TASKS_SHOWN_EVENT,
 	type TasksChangedPayload,
 	WAKEUP_ENQUEUE_EVENT,
 	type WakeupNotice,
@@ -278,12 +279,20 @@ export function register(
 	});
 
 	// A root run that settles with monitors running has not finished its work: say what is armed to wake
-	// the parent, instead of leaving a quiet prompt. The bar above the TUI's prompt already counts them, and
-	// child runs drain their own monitors internally.
+	// the parent, instead of leaving a quiet prompt, unless something at the prompt already counts them.
+	// Child runs drain their own monitors internally.
 	pi.on("agent_settled", (_event, ctx) => {
-		if (ctx.mode === "tui" || isChildSession(pi)) return;
+		if (isChildSession(pi)) return;
 		const message = formatPendingMonitors(manager?.running() ?? []);
-		if (message) ctx.ui.notify(message, "info");
+		if (!message) return;
+		let shown = false;
+		pi.events.emit(TASKS_SHOWN_EVENT, {
+			version: 1,
+			shown: () => {
+				shown = true;
+			},
+		});
+		if (!shown) notify(ctx, message, "info");
 	});
 
 	pi.registerTool({

@@ -2,8 +2,9 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { defaultConfig } from "../../src/config.ts";
+import { TASKS_SHOWN_EVENT } from "../../src/contracts.ts";
 import {
 	MESSAGE_TYPE,
 	MONITOR_CHILD_GATE_EVENT,
@@ -241,11 +242,13 @@ describe("monitor extension", () => {
 	});
 
 	it.each(["print", "json", "rpc", "tui"])(
-		"in %s mode, a settled run says what is armed only where nothing else shows the monitors",
+		"in %s mode, a settled run says what is armed when nothing shows the monitors",
 		async (mode) => {
 			const f = createMonitorHost();
 			register(f.pi, defaultConfig());
-			const ctx = fakeCtx(mode);
+			const ctx = { ...fakeCtx(mode), hasUI: mode === "tui" || mode === "rpc" };
+			const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+			onTestFinished(() => stderr.mockRestore());
 			await f.emit("session_start", ctx);
 			await f.emit("agent_settled", ctx);
 			expect(ctx.ui.notify).not.toHaveBeenCalled();
@@ -258,14 +261,33 @@ describe("monitor extension", () => {
 			expect((await start("log")).isError).toBe(false);
 			await f.emit("agent_settled", ctx);
 			const notice = 'Run ended with 2 monitors running, armed: m1 "ci" on /PASS|FAIL/ or exit, m2 "log" on exit';
-			expect(ctx.ui.notify.mock.calls).toEqual(mode === "tui" ? [] : [[notice, "info"]]);
+			expect(ctx.ui.notify.mock.calls).toEqual(ctx.hasUI ? [[notice, "info"]] : []);
+			// Stock Pi drops notifications in print and JSON mode.
+			expect(stderr.mock.calls).toEqual(ctx.hasUI ? [] : [[`${notice}\n`]]);
 
 			await f.commands.get("monitor").handler("stop all", ctx);
 			ctx.ui.notify.mockClear();
+			stderr.mockClear();
 			await f.emit("agent_settled", ctx);
 			expect(ctx.ui.notify).not.toHaveBeenCalled();
+			expect(stderr).not.toHaveBeenCalled();
 		},
 	);
+
+	it("leaves a settled run quiet when something at the prompt shows the monitors", async () => {
+		const f = createMonitorHost();
+		register(f.pi, defaultConfig());
+		const ctx = fakeCtx();
+		await f.emit("session_start", ctx);
+		await f.tools
+			.get("monitor_start")
+			.execute("1", { argv: ["node", "-e", STAY], name: "ci" }, undefined, undefined, ctx);
+		vi.mocked(f.bus.emit).mockImplementation((channel, data) => {
+			if (channel === TASKS_SHOWN_EVENT) (data as { shown(): void }).shown();
+		});
+		await f.emit("agent_settled", ctx);
+		expect(ctx.ui.notify).not.toHaveBeenCalled();
+	});
 
 	it("announces each monitor once on pi.events as it starts and stops", async () => {
 		const f = createMonitorHost();
