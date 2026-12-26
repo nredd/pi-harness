@@ -290,6 +290,20 @@ const each = (change: string) => `return { messages: messages.flatMap((m: any) =
 describe("seeded faults of /context", () => {
 	test.concurrent.each<[Check, string, string, string]>([
 		[
+			"total",
+			"a reply is said to have been larger than it was",
+			"tokens in all",
+			each('m.role === "assistant" ? { ...m, usage: { ...m.usage, input: m.usage.input * 2, totalTokens: 0 } } : m'),
+		],
+		[
+			"sections",
+			"a prompt section is dropped",
+			"has the sections",
+			each(
+				'm.sections ? { ...m, sections: Object.fromEntries(Object.entries(m.sections).filter(([k]) => k !== "rules")) } : m',
+			),
+		],
+		[
 			"tools",
 			"a tool is dropped",
 			"declares read, the report doesn't",

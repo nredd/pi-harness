@@ -6,7 +6,7 @@ import { type Message, type ModelRequest, sent, WIRES } from "./context-wires.ts
 import { mark, type Run, textOf, windowFor } from "./orchestrator-sim.ts";
 
 /** A way for the report to be wrong. See `misreports`. */
-export type Check = "tools" | "results" | "hidden" | "history" | "limit";
+export type Check = "total" | "sections" | "tools" | "results" | "hidden" | "history" | "limit";
 
 /** What Anthropic's adapter adds to the tools, to anchor those that are deferred. */
 const PLACEHOLDER = "__pi_deferred_placeholder__";
@@ -16,6 +16,14 @@ const PLACEHOLDER = "__pi_deferred_placeholder__";
  */
 const SHARE = 0.15;
 const PART_TOKENS = 100;
+/** A prompt section isn't split from anything, so it has less room. */
+const SECTION_TOKENS = 10;
+/** How far the total may be off: before the first reply the report has the text, and the server counts the JSON too. */
+const TOTAL_SHARE = 0.05;
+/** What the server reports for every reply, whatever its size. */
+const REPLY_TOKENS = 3;
+/** A top-level section of a system prompt: a tag alone on its line, up to where it closes. */
+const SECTION = /^<([a-z][a-z0-9_-]*)>\n[\s\S]*?\n<\/\1>$/gm;
 
 /** Something the body has: its text, and all of its bytes. */
 interface Piece {
@@ -54,10 +62,20 @@ function piecesOf({ messages }: ModelRequest) {
 const userKind = (message: Message): string =>
 	textOf(message).includes(mark("SUMMARY")) ? "summary" : isPrompt(message) ? "typed" : "hidden";
 
+/** The sections of the body's system prompt by name. The text ahead of them is the preamble. */
+function sectionsOf({ system = [] }: ModelRequest): [name: string, text: string][] {
+	const prompt = system.map((block) => textOf({ content: [block] })).join("\n\n");
+	const sections = [...prompt.matchAll(SECTION)].map(([text, name = ""]): [string, string] => [name, text]);
+	const preamble = prompt.replace(SECTION, "").trim();
+	return preamble ? [["preamble", preamble], ...sections] : sections;
+}
+
 /**
  * Check each report of a run with `inspect` and a limit. The body is read apart from the analysis, and only what
  * both can see is compared.
  *
+ * - `total`: the size of the whole body.
+ * - `sections`: the same prompt sections by name, none of them twice, and their size.
  * - `tools`: the same definitions by name, and their size.
  * - `results`: as many results of each tool, and their size.
  * - `hidden`: as many messages from the user as were typed, and as many from extensions and subagents as the rest,
@@ -65,7 +83,8 @@ const userKind = (message: Message): string =>
  * - `history`: as many replies, calls and summaries, so nothing from before a compaction.
  * - `limit`: the model that answered last, its window and the limit it compacts at.
  *
- * The server counts four bytes a token. What no reply has counted yet is an estimate by the ratio of the model.
+ * The server counts four bytes a token. What no reply has counted yet is an estimate by the ratio of the model. The
+ * check takes that ratio from the analysis, so it can't show that a ratio is wrong.
  */
 export function misreports(run: Run): Partial<Record<Check, string[]>> {
 	const found: Partial<Record<Check, string[]>> = {};
@@ -88,7 +107,7 @@ export function misreports(run: Run): Partial<Record<Check, string[]>> {
 		// Without a window, the report didn't know the model either.
 		const ratio = charsPerToken(report.window ? body.model : undefined);
 		/** Compare a size with `pieces`: by their bytes once a reply has counted them, by their text before. */
-		const size = (check: Check, what: string, tokens: number, pieces: Piece[]) => {
+		const size = (check: Check, what: string, tokens: number, pieces: Piece[], each = PART_TOKENS) => {
 			const counted = ({ at: position }: Piece) => position < answered;
 			const byText = ({ chars }: Piece) => chars / ratio;
 			const byBytes = ({ bytes }: Piece) => bytes / 4;
@@ -99,13 +118,42 @@ export function misreports(run: Run): Partial<Record<Check, string[]>> {
 				at === rewritten
 					? [sum((p) => Math.min(byText(p), byBytes(p))), sum((p) => Math.max(byText(p), byBytes(p)))]
 					: [expected, expected];
-			const room = PART_TOKENS * pieces.length;
+			const room = each * pieces.length;
 			if (tokens < low * (1 - SHARE) - room || tokens > high * (1 + SHARE) + room)
 				add(check, `has ${Math.round(expected)} tokens of ${what}, the report ${tokens}`);
 		};
 		const count = (check: Check, what: string, reported: number, actual: number) => {
 			if (reported !== actual) add(check, `has ${actual} ${what}, the report ${reported}`);
 		};
+
+		// All of the body, but what came after the last reply by its text, and that reply at what the server said.
+		const { tokens: whole } = run.requests[at] as Run["requests"][number];
+		let total = [(whole * 4) / ratio];
+		if (answered >= 0) {
+			const after = body.messages.slice(answered);
+			const bytes = after.reduce((n, message) => n + Buffer.byteLength(sent(message) ?? JSON.stringify(message)), 0);
+			const chars = after.slice(1).reduce((n, message) => n + textOf(message).length, 0);
+			total = [whole - bytes / 4 + REPLY_TOKENS + chars / ratio];
+		}
+		// Right after a compaction, how much of it a reply has counted is for the analysis to say.
+		if (at === rewritten) total = [whole, (whole * 4) / ratio];
+		const [low, high] = [Math.min(...total), Math.max(...total)];
+		if (report.used < low * (1 - TOTAL_SHARE) || report.used > high * (1 + TOTAL_SHARE))
+			add("total", `has ${Math.round(low)} tokens in all, the report ${report.used}`);
+
+		const sections = sectionsOf(body);
+		const prompt = report.sources.filter(({ category }) =>
+			["prompt", "instructions", "skills", "resent"].includes(category),
+		);
+		const listedSections = prompt.map(({ name }) => name).sort();
+		const sentSections = sections.map(([name]) => name).sort();
+		if (listedSections.join() !== sentSections.join())
+			add("sections", `has the sections ${sentSections.join(", ")}, the report ${listedSections.join(", ")}`);
+		for (const [name, text] of sections) {
+			const piece = { name, at: -1, chars: text.length, bytes: JSON.stringify(text).length - 2 };
+			const tokens = prompt.find((source) => source.name === name)?.tokens ?? 0;
+			size("sections", `the section ${name}`, tokens, [piece], SECTION_TOKENS);
+		}
 
 		const tools = (body.tools ?? []).filter(({ name }) => name !== PLACEHOLDER);
 		const listed = report.sources.flatMap((source) => source.tools ?? []);
