@@ -590,9 +590,29 @@ export function violations(run: Run, other?: Run): Partial<Record<Rule, string[]
 	return found;
 }
 
+const bytesIn = (run: Run, parts: string[]) =>
+	parts.reduce((sum, part) => sum + Buffer.byteLength(normalize(part, run.root)), 0);
+
+/**
+ * The bytes of the tool definitions in the first request of `actor`, by the package that `/context` names for each. So
+ * the run needs `inspect`. A tool `/context` doesn't know counts under its own name.
+ */
+export function toolPackages(run: Run, actor: string): Record<string, number> {
+	const [first] = from(run, actor) as [ModelRequest];
+	const report = run.contexts.find(({ at }) => run.requests[at]?.body === first)?.report;
+	if (!report) throw new Error(`No report on ${actor}. Set \`inspect\``);
+	const { tools } = segments(first);
+	const packages: Record<string, number> = {};
+	for (const [n, { name }] of (first.tools ?? []).entries()) {
+		const owner = report.sources.find((source) => source.tools?.includes(name))?.name ?? name;
+		packages[owner] = (packages[owner] ?? 0) + bytesIn(run, tools.slice(n, n + 1));
+	}
+	return packages;
+}
+
 /** Fixed costs in bytes of normalized JSON, plus the counts that multiply them. */
 export function surface(run: Run) {
-	const bytes = (parts: string[]) => parts.reduce((sum, part) => sum + Buffer.byteLength(normalize(part, run.root)), 0);
+	const bytes = (parts: string[]) => bytesIn(run, parts);
 	const fixed = (actor: string) => {
 		const requests = from(run, actor);
 		const { tools, system, messages } = segments(requests[0] as ModelRequest);

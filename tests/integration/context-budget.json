@@ -18,5 +18,32 @@
 	"idleTurn": 1773,
 	"nudges": 4,
 	"reports": 58,
-	"completionOverhead": 1470
+	"completionOverhead": 1470,
+	"packages": {
+		"root": {
+			"__pi_deferred_placeholder__": 194,
+			"built-in": 4784,
+			"deferred-context-engine": 505,
+			"dev-tools": 6988,
+			"memory": 3985,
+			"plan-mode": 3368,
+			"session-kit": 5898,
+			"subagents": 11358,
+			"subscription-router": 436,
+			"todo": 697,
+			"web-access": 4544
+		},
+		"worker": {
+			"__pi_deferred_placeholder__": 194,
+			"built-in": 4784,
+			"deferred-context-engine": 505,
+			"dev-tools": 6988,
+			"plan-mode": 3368,
+			"sdk": 2577,
+			"session-kit": 4058,
+			"subscription-router": 436,
+			"todo": 697,
+			"web-access": 4544
+		}
+	}
 }

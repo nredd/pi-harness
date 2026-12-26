@@ -18,7 +18,7 @@ const SHARE = 0.15;
 const PART_TOKENS = 100;
 /** A prompt section isn't split from anything, so it has less room. */
 const SECTION_TOKENS = 10;
-/** How far the total may be off: before the first reply the report has the text, and the server counts the JSON too. */
+/** How far the total may be off. */
 const TOTAL_SHARE = 0.05;
 /** What the server reports for every reply, whatever its size. */
 const REPLY_TOKENS = 3;
@@ -59,8 +59,12 @@ function piecesOf({ messages }: ModelRequest) {
 	}
 	return { calls, results, texts, users };
 }
-const userKind = (message: Message): string =>
-	textOf(message).includes(mark("SUMMARY")) ? "summary" : isPrompt(message) ? "typed" : "hidden";
+/** To an agent, its brief is what the user typed. */
+const userKind = (message: Message): string => {
+	const text = textOf(message);
+	if (text.includes(mark("SUMMARY"))) return "summary";
+	return isPrompt(message) || text.startsWith("[[BRIEF_") ? "typed" : "hidden";
+};
 
 /** The sections of the body's system prompt by name. The text ahead of them is the preamble. */
 function sectionsOf({ system = [] }: ModelRequest): [name: string, text: string][] {
@@ -71,11 +75,13 @@ function sectionsOf({ system = [] }: ModelRequest): [name: string, text: string]
 }
 
 /**
- * Check each report of a run with `inspect` and a limit. The body is read apart from the analysis, and only what
- * both can see is compared.
+ * Check each report of a run with `inspect` and a limit, the root's and those it got about its workers. The body is
+ * read apart from the analysis, and only what both can see is compared.
  *
  * - `total`: the size of the whole body.
- * - `sections`: the same prompt sections by name, none of them twice, and their size.
+ * - `sections`: the same prompt sections by name, none of them twice, and their size. A worker inherits the root's
+ *   prompt as one text, its preamble. The body doesn't show where that ends, so there a section that the report
+ *   doesn't name counts as part of the preamble, and only its size tells whether it's missing.
  * - `tools`: the same definitions by name, and their size.
  * - `results`: as many results of each tool, and their size.
  * - `hidden`: as many messages from the user as were typed, and as many from extensions and subagents as the rest,
@@ -89,13 +95,13 @@ function sectionsOf({ system = [] }: ModelRequest): [name: string, text: string]
 export function misreports(run: Run): Partial<Record<Check, string[]>> {
 	const found: Partial<Record<Check, string[]>> = {};
 	if (run.contexts.length === 0) throw new Error("The run has no reports. Set `inspect`");
-	const asked = run.contexts.map(({ at }) => at);
+	const asked = run.contexts.map(({ at }) => at).filter((at) => run.requests[at]?.actor === "root");
 	const rewritten = asked.find((at) => at >= (run.compactions[0]?.before ?? Number.POSITIVE_INFINITY));
 	for (const { at, report } of run.contexts) {
 		const add = (check: Check, message: string) => {
-			found[check] = [...(found[check] ?? []), `request ${at} ${message}`];
+			found[check] = [...(found[check] ?? []), `${actor} request ${at} ${message}`];
 		};
-		const { body } = run.requests[at] as Run["requests"][number];
+		const { actor, body } = run.requests[at] as Run["requests"][number];
 		const { calls, results, texts, users } = piecesOf(body);
 		const row = (...categories: Category[]) => {
 			const rows = report.rows.filter(({ category }) => categories.includes(category));
@@ -126,9 +132,12 @@ export function misreports(run: Run): Partial<Record<Check, string[]>> {
 			if (reported !== actual) add(check, `has ${actual} ${what}, the report ${reported}`);
 		};
 
-		// All of the body, but what came after the last reply by its text, and that reply at what the server said.
+		const tools = (body.tools ?? []).filter(({ name }) => name !== PLACEHOLDER);
+		// Before the first reply the text of the body. Then all of it, but what came after the last reply by its text,
+		// and that reply at what the server said.
 		const { tokens: whole } = run.requests[at] as Run["requests"][number];
-		let total = [(whole * 4) / ratio];
+		const text = [...(body.system ?? []).map((block) => textOf({ content: [block] })), ...body.messages.map(textOf)];
+		let total = [(JSON.stringify(tools).length + text.join("").length) / ratio];
 		if (answered >= 0) {
 			const after = body.messages.slice(answered);
 			const bytes = after.reduce((n, message) => n + Buffer.byteLength(sent(message) ?? JSON.stringify(message)), 0);
@@ -141,11 +150,17 @@ export function misreports(run: Run): Partial<Record<Check, string[]>> {
 		if (report.used < low * (1 - TOTAL_SHARE) || report.used > high * (1 + TOTAL_SHARE))
 			add("total", `has ${Math.round(low)} tokens in all, the report ${report.used}`);
 
-		const sections = sectionsOf(body);
 		const prompt = report.sources.filter(({ category }) =>
 			["prompt", "instructions", "skills", "resent"].includes(category),
 		);
 		const listedSections = prompt.map(({ name }) => name).sort();
+		let sections = sectionsOf(body);
+		if (actor !== "root") {
+			const [[preamble = "", text = ""] = [], ...others] = sections;
+			const inherited = others.filter(([name]) => !listedSections.includes(name));
+			sections = others.filter(([name]) => listedSections.includes(name));
+			sections.unshift([preamble, [text, ...inherited.map(([, part]) => part)].join("\n\n")]);
+		}
 		const sentSections = sections.map(([name]) => name).sort();
 		if (listedSections.join() !== sentSections.join())
 			add("sections", `has the sections ${sentSections.join(", ")}, the report ${listedSections.join(", ")}`);
@@ -155,7 +170,6 @@ export function misreports(run: Run): Partial<Record<Check, string[]>> {
 			size("sections", `the section ${name}`, tokens, [piece], SECTION_TOKENS);
 		}
 
-		const tools = (body.tools ?? []).filter(({ name }) => name !== PLACEHOLDER);
 		const listed = report.sources.flatMap((source) => source.tools ?? []);
 		const names = tools.map(({ name }) => name);
 		for (const name of names) if (!listed.includes(name)) add("tools", `declares ${name}, the report doesn't`);

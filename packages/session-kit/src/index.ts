@@ -1,6 +1,7 @@
 /**
  * pi-session-kit: session-scoped extensions. No daemon and no shared state: every feature keeps its
- * state in session entries (or per-session files) so concurrent pi processes never see each other.
+ * state in session entries (or per-session files) so concurrent pi processes never see each other. Within one process,
+ * a session can read what fills the context of its subagents (`context/agents.ts`).
  */
 
 import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";

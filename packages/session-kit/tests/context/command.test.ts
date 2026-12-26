@@ -163,11 +163,11 @@ it("opens the table in the inspector where the view can't open", async () => {
 	expect(opened).toEqual([expect.stringMatching(/^Context: No reply yet · /)]);
 });
 
-it("refuses anything else, and completes its one flag", async () => {
+it("refuses an unknown flag, and completes `--json`", async () => {
 	const harness = await start();
 	const received = await notices(harness, "rpc");
-	await harness.session.prompt("/context nope");
-	expect(received).toEqual([["usage: /context [--json]", "warning"]]);
+	await harness.session.prompt("/context --nope");
+	expect(received).toEqual([["usage: /context [agent | file.jsonl] [--json]", "warning"]]);
 	const command = harness.session.extensionRunner.getCommand("context");
 	expect(command?.getArgumentCompletions?.("--")).toEqual([{ value: "--json", label: "--json" }]);
 	expect(command?.getArgumentCompletions?.("x")).toBeNull();

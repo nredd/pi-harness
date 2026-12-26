@@ -64,7 +64,7 @@ function liveSettings(pi: ExtensionAPI, selection: ExtensionContext["model"], de
  */
 export function compactionPoint(
 	pi: ExtensionAPI,
-	ctx: ExtensionContext,
+	ctx: Pick<ExtensionContext, "model">,
 	model: ExtensionContext["model"],
 	modelLimits: boolean,
 	defaults: ResolvedCompactionSettings = DEFAULT_COMPACTION_SETTINGS,

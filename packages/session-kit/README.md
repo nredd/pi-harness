@@ -355,10 +355,30 @@ subagent reports and prompt sections sent again. Rows under 0.5% are added up as
 - `/context --json` gives a script the whole report as one JSON object. It holds names and sizes only
 - Nothing of it enters the session or reaches the model
 
+`/context <agent>` shows the context of a subagent of this session in the same view, with its name in front of the model.
+It takes the agent's name, handle or ID, with or without `@`, and completes the names, newest first. `/context <file>.jsonl`
+shows a saved session, with the path taken from the working directory. `--json` works with both, before or after the name.
+
+- While an agent runs, and until its session is closed, the view follows it as it follows the main one. After that its last
+  report stays, for the last 100 agents of this Pi process
+- An agent that doesn't load `session-kit` or ran in another process, and every saved session, is read from its session file.
+  `source` is `"session"` there, and an open view stays as it is. Only the view of an agent from another process follows it,
+  once it's resumed here with `session-kit` loaded
+- An agent that is still queued, one that another agent started and one that isn't saved have no entry in this session, so
+  they can't be asked for
+- A file always gives an `estimate`. It lacks what hooks add to a request, and it doesn't say which tool definitions were left
+  out of one, as `deferred-context-engine` does. Those count here and end up as a negative `Not explained`
+- `/context <file>.jsonl --json` also has `compactions`: for each one on the branch the time (`at`) and the reports right
+  `before` and right `after` it
+- Window and limit are those of the model in this installation. A model that isn't configured here has neither. A tool that
+  isn't loaded here counts under `not loaded`
+- An agent that inherits its caller's prompt has all of it in one section, `preamble`, so its instructions are part of
+  `System prompt`
+
 How the numbers come about:
 
 - The messages are those of the last request, as the last `context_with_system` handler gets them, and the reply to it. Where no request was sent yet (at the start, after a compaction, after `/tree`) they come from the session.
-- `session-kit` has to be the last package in `settings.json` that changes the messages, as the preset has it. What a package after it adds isn't seen and lands in `Not explained` or stretches rows, and what it removes is still counted.
+- `session-kit` has to be the last package in `settings.json` that changes the messages, as the preset has it. What a package after it adds isn't seen and lands in `Not explained` or stretches rows, and what it removes is still counted. So is a tool definition that `prepareLoadout` hides from requests, unless it's taken out of the messages too, as `deferred-context-engine` does.
 - The total is what the provider reported. The title says `estimate` where no reply has counted the context as it is: before the first one, after a compaction, after `/tree`, when a session is opened again, after another model was picked (not a virtual one, which can stand for the same), and while a request with something new in it is in flight.
 - The sizes come from the reported totals too: the growth from one request to the next is the size of what was added, and a reply counts as its output tokens. Characters only split what one step added, so rows are marked `~`. Between two replies that a compaction kept, the growth counts only if neither an older compaction nor another prompt lies between them. Without such an anchor, characters are divided by 2.4 for Claude, 3.6 for GPT, 3.1 for Gemini and 4 for anything else.
 - `Not explained` is the total less all rows. It is shown as it is, and a warning follows when it's more than a tenth of the context. A step may be half larger or a third smaller than its estimate before the rest lands there. A negative one means that something counted here wasn't sent.

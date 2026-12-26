@@ -10,6 +10,8 @@ const WIDGET = "session-kit:context";
 
 /** The current context reading and a subscription that returns its removal function. */
 export interface ContextViewSource {
+	/** Whose context it is, when it isn't this session's. */
+	name?: string;
 	getReport(): ContextReport;
 	subscribe(listener: (report: ContextReport) => void): () => void;
 }
@@ -79,6 +81,7 @@ async function mount(
 						height: tui.terminal.rows,
 						page,
 						offset,
+						name: source.name,
 						theme: process.env.NO_COLOR ? undefined : ctx.ui.theme,
 					});
 					({ offset, visible, total } = frame);
