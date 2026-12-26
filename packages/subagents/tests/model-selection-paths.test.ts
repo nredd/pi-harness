@@ -240,6 +240,18 @@ describe("/agents tier proposals", () => {
 		return editor.mock.calls[0]![1];
 	}
 
+	it.each(["print", "json"])("names its reports on stderr instead of opening the menu in %s mode", async (mode) => {
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			await boot.commands.get("agents").handler("", makeCtx({ hasUI: false, mode }));
+			expect(stderr).toHaveBeenCalledExactlyOnceWith(
+				expect.stringContaining("usage: /agents roster|audit|propose-tiers"),
+			);
+		} finally {
+			stderr.mockRestore();
+		}
+	});
+
 	it.each(["propose-tiers", "apply-tiers"])("writes the %s preview to stderr without a UI", async (action) => {
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {

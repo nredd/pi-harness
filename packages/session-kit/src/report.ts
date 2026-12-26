@@ -22,7 +22,7 @@ export interface ReportOptions {
  * @param body - Text shown in the notification or written to stderr.
  * @param level - Severity level passed to `ctx.ui.notify`.
  */
-export function notify(ctx: ExtensionContext, body: string, level: Level = "info"): void {
+export function notify(ctx: ExtensionContext, body: string, level: Level): void {
 	const mode = (ctx as { mode?: string }).mode;
 	// An SDK host may bind a UI while keeping print mode; its notifications are visible.
 	if ((mode === "print" || mode === "json") && !ctx.hasUI) process.stderr.write(`${body}\n`);
