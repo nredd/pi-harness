@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 
 /** Selects how the live suite starts the helper: `direct` (default) or `launchservices`. */
-export const LAUNCH_ENV = "PI_COMPUTER_USE_LIVE_LAUNCH";
+const LAUNCH_ENV = "PI_COMPUTER_USE_LIVE_LAUNCH";
 
 const README_HINT = "See packages/computer-use/README.md, `Live suite`.";
 

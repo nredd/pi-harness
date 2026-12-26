@@ -806,9 +806,8 @@ and `scripts/*.mjs`, including `src/platform/macos/helper-build.mjs` and
 (#645, #1274, #1915). Under WSL2, Node and Bun report `process.platform === "linux"`, so local runs
 account as `linux-<arch>` rather than a separate WSL2 or Windows receipt; opt-in `test:wslg-smoke`
 and `test:wsl-windows-smoke` stay outside deterministic coverage accounting.
-Vitest reports native and live suites off their platform or opt-in as skipped. Never run
-`test/macos-helper-live.test.mjs` on an occupied desktop; see [Live suite](#live-suite) for how to run it.
-`test/macos-helper-live.test.mjs` and the TCC-granted smoke are owner-only and NOT RUN in CI.
+Vitest reports native and live suites off their platform or opt-in as skipped. `test/macos-helper-live.test.mjs`
+and the TCC-granted smoke are NOT RUN in CI; see [Live suite](#live-suite).
 
 `npm run coverage:rust` needs Rust `1.97.1` with `llvm-tools-preview` and `cargo-llvm-cov` `0.9.1`, with
 that rustup toolchain first on `PATH` (never a Homebrew `rustc` sysroot). The producer hashes
