@@ -12,7 +12,7 @@ import { register as registerMonitor } from "../../src/monitor/index.ts";
 import { register as registerTasks } from "../../src/tasks/index.ts";
 
 const LINE =
-	"The full history from before this summary, including complete tool output, is in the file named by $PI_SESSION_FILE. Search it for exact values that are missing here.";
+	"The full history from before this summary, including complete tool output, is in the file named by $PI_SESSION_FILE. Search it for exact values that are missing here. A value can be in the middle of a long tool output, so search the whole entry instead of printing only its start or end.";
 
 const harnesses: Harness[] = [];
 afterEach(async () => {
