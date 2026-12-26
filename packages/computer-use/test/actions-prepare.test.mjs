@@ -136,6 +136,27 @@ describe("text and keyboard input", () => {
 			);
 	});
 
+	test("a host that verifies focus at delivery needs no earlier click for ref-less keyboard input", () => {
+		const verified = { verifiesCurrentFocus: true };
+		for (const request of [
+			{ action: "typeText", text: "x" },
+			{ action: "keypress", keys: ["a"] },
+		]) {
+			const prepared = prepare(request, verified);
+			assert.deepEqual(prepared.target, { focus: { x: 400, y: 300 } }, request.action);
+			assert.equal(prepared.usesCurrentFocus, true, request.action);
+		}
+		assert.deepEqual(prepare({ action: "typeText", text: "x" }, { ...verified, image: undefined }).target, {
+			focus: { x: 0, y: 0 },
+		});
+		assert.deepEqual(prepare({ action: "typeText", text: "x", x: 3, y: 4 }, verified).target, { x: 3, y: 4 });
+		assert.throws(() => prepare({ action: "typeText", text: "x", x: 3 }, verified), /requires either ref or both/);
+		assert.throws(
+			() => prepare({ action: "typeText", text: "x" }, { ...verified, headless: true }),
+			/requires either ref or both/,
+		);
+		assert.throws(() => prepare({ action: "scroll" }, verified), /requires either ref or both/);
+	});
 	test("a ref-less typeText follows the established focus only when not headless", () => {
 		const followed = prepare({ action: "typeText", text: "x" }, { focus: true });
 		assert.deepEqual(followed.target, { focus: { x: 400, y: 300 } });

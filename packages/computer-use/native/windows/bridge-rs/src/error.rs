@@ -34,6 +34,10 @@ pub enum ErrorCode {
     ForegroundRequired,
     #[serde(rename = "occluded_target")]
     OccludedTarget,
+    #[serde(rename = "focus_not_acquired")]
+    FocusNotAcquired,
+    #[serde(rename = "target_not_editable")]
+    TargetNotEditable,
     #[serde(rename = "secure_text_unreadable")]
     SecureTextUnreadable,
 }
@@ -56,6 +60,8 @@ impl fmt::Display for ErrorCode {
             ErrorCode::AppBlocked => "app_blocked",
             ErrorCode::ForegroundRequired => "foreground_required",
             ErrorCode::OccludedTarget => "occluded_target",
+            ErrorCode::FocusNotAcquired => "focus_not_acquired",
+            ErrorCode::TargetNotEditable => "target_not_editable",
             ErrorCode::SecureTextUnreadable => "secure_text_unreadable",
         };
         write!(f, "{s}")

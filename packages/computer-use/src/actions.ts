@@ -93,6 +93,8 @@ export interface ActionState {
 
 export interface ActionEnvironment {
 	headless: boolean;
+	/** The helper verifies current keyboard focus at delivery (Windows), so no earlier click is needed. */
+	verifiesCurrentFocus?: boolean;
 	image?: { width: number; height: number };
 	node(ref: string): OutlineNode;
 	center(node: OutlineNode): { x: number; y: number };
@@ -163,6 +165,8 @@ function nativeTarget(action: UiAction, operation: PreparedAction["action"], env
 }
 
 function focusedTarget(env: ActionEnvironment): ActionTarget {
+	// A verifying helper never uses the point, so an outline-only state can type into current focus.
+	if (!env.image && env.verifiesCurrentFocus) return { focus: { x: 0, y: 0 } };
 	if (!env.image) throw new Error("Focused keyboard input requires an image-bearing state.");
 	return { focus: { x: Math.floor(env.image.width / 2), y: Math.floor(env.image.height / 2) } };
 }
@@ -209,9 +213,10 @@ function containsEditable(node: OutlineNode): boolean {
 
 export function prepareAction(action: UiAction, state: ActionState, env: ActionEnvironment): PreparedAction {
 	const operation = action.action;
+	const untargeted = action.x === undefined && action.y === undefined;
 	const usesCurrentFocus =
 		!env.headless &&
-		state.currentFocus &&
+		(state.currentFocus || (env.verifiesCurrentFocus === true && untargeted)) &&
 		!action.ref &&
 		(operation === "typeText" || operation === "paste" || operation === "keypress");
 	if (operation === "secondaryAction" || operation === "selectText") {

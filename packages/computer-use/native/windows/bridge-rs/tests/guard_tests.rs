@@ -163,17 +163,111 @@ fn focus_mutation_and_verification_failures_preserve_uncertainty() {
         || panic!("read after failed SetFocus"),
     );
     assert!(failure.unwrap_err().outcome_uncertain());
-    for read in [Err(unavailable()), Ok(false)] {
-        let failure = windows_bridge::guard::deliver_focus(
-            || {
-                sets.set(sets.get() + 1);
-                Ok(())
-            },
-            || read,
-        );
-        assert!(failure.unwrap_err().outcome_uncertain());
+    let failure = windows_bridge::guard::deliver_focus(
+        || {
+            sets.set(sets.get() + 1);
+            Ok(())
+        },
+        || Err(unavailable()),
+    );
+    assert!(failure.unwrap_err().outcome_uncertain());
+    assert_eq!(sets.get(), 2);
+}
+
+#[test]
+fn focus_read_back_elsewhere_is_a_plain_refusal() {
+    use windows_bridge::guard::deliver_focus;
+    let error = deliver_focus(|| Ok(()), || Ok(false)).unwrap_err();
+    assert_eq!(error.code, ErrorCode::FocusNotAcquired);
+    assert!(!error.outcome_uncertain());
+    assert!(deliver_focus(|| Ok(()), || Ok(true)).is_ok());
+}
+
+#[test]
+fn keyboard_receiver_must_be_inside_the_target_and_editable_for_text() {
+    use windows_bridge::guard::admit_receiver;
+    for text in [true, false] {
+        let outside = admit_receiver(None, text).unwrap_err();
+        assert_eq!(outside.code, ErrorCode::FocusNotAcquired);
+        assert!(!outside.outcome_uncertain());
+        assert!(admit_receiver(Some(true), text).is_ok());
     }
-    assert_eq!(sets.get(), 3);
+    assert!(admit_receiver(Some(false), false).is_ok());
+    let error = admit_receiver(Some(false), true).unwrap_err();
+    assert_eq!(error.code, ErrorCode::TargetNotEditable);
+    assert!(!error.outcome_uncertain());
+}
+
+/// Walk a scripted tree where node `n` has parent `n - 1` down to the root `0`.
+fn ancestry(target: i32, focused: i32, foreign: Option<i32>) -> Result<bool, ProtocolError> {
+    windows_bridge::guard::focus_ancestry(
+        &[target],
+        &[0],
+        focused,
+        |node| Ok(vec![*node]),
+        |node| Ok((*node > 0).then(|| node - 1)),
+        |node| Ok(foreign != Some(*node)),
+    )
+}
+
+#[test]
+fn focus_is_accepted_only_on_the_target_or_below_it_in_the_same_window() {
+    assert!(ancestry(3, 3, None).unwrap(), "the target itself");
+    assert!(ancestry(2, 5, None).unwrap(), "a descendant");
+    assert!(
+        ancestry(0, 4, None).unwrap(),
+        "anything inside the window root"
+    );
+    assert!(!ancestry(3, 2, None).unwrap(), "an ancestor of the target");
+    assert!(!ancestry(9, 4, None).unwrap(), "an unrelated subtree");
+    for foreign in [5, 3, 1, 0] {
+        assert!(
+            !ancestry(2, 5, Some(foreign)).unwrap(),
+            "node {foreign} belongs to another window"
+        );
+    }
+    assert!(
+        !ancestry(0, 64, None).unwrap(),
+        "a walk deeper than the bound"
+    );
+    let detached = windows_bridge::guard::focus_ancestry(
+        &[1],
+        &[0],
+        1,
+        |node| Ok(vec![*node]),
+        |_| Ok(None),
+        |_| Ok(true),
+    );
+    assert!(!detached.unwrap(), "never reaches the admitted window");
+}
+
+#[test]
+fn focus_walk_query_failures_and_empty_identities_refuse() {
+    use windows_bridge::guard::focus_ancestry;
+    for (target, root) in [(vec![], vec![0]), (vec![1], vec![])] {
+        let error = focus_ancestry(
+            &target,
+            &root,
+            1,
+            |node| Ok(vec![*node]),
+            |_| Ok(None),
+            |_| Ok(true),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::StaleRef);
+    }
+    for failing in 0..3 {
+        let fail = |step: i32| (step != failing).then_some(()).ok_or_else(unavailable);
+        let result = focus_ancestry(
+            &[1],
+            &[0],
+            1,
+            |node| fail(0).map(|()| vec![*node]),
+            |node| fail(1).map(|()| Some(node - 1)),
+            |_| fail(2).map(|()| true),
+        );
+        assert!(result.is_err(), "query {failing}");
+    }
 }
 
 #[test]

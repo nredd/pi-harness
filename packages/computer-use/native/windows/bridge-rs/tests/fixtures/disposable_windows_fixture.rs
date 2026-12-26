@@ -367,7 +367,7 @@ mod native {
                 instance,
                 &identity,
                 automation_id,
-                true
+                "typeText"
             )
             .is_err(),
             "a noneditable label cannot receive text fallback"

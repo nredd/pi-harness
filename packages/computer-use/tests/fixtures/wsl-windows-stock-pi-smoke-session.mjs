@@ -358,6 +358,24 @@ try {
 
 		const app = await launchSyntheticApp();
 
+		// Keyboard input: root ref, current focus without a ref, and a refusal that posts nothing.
+		const keyboardRecords = await runPi("keyboard");
+		const keyboardText = () => JSON.stringify(keyboardRecords.map((r) => [r.tool, r.isError, r.text.slice(0, 600)]));
+		assert.equal(keyboardRecords.length, 9, `expected 9 keyboard records: ${keyboardText()}`);
+		assert.deepEqual(
+			keyboardRecords.map((record) => record.isError),
+			[false, false, false, false, false, true, false, false, false],
+			keyboardText(),
+		);
+		assert.match(keyboardRecords[3].text, /value="abcde"/, keyboardText());
+		pass("keyboard on root ref and current focus", "keypress and typeText reached the entry field: abcde");
+		// The refusal code is not asserted: the WSL transport does not surface it yet (#2044).
+		// The next change to the entry field holds no refused text.
+		await assert.rejects(fs.stat(lockDir), { code: "ENOENT" });
+		pass("keyboard refusal keeps the helper", "typeText on a button refused, lease released, next look served");
+		assert.match(keyboardRecords[7].text, /value="abcdefg"/, keyboardText());
+		pass("keyboard after click", "ref-less typeText followed the clicked entry field");
+
 		// 1-4: discovery, screenshot, unread label read_text, UIA setText+press, HID coordinate click fallback.
 		const mainRecords = await runPi("main");
 		const summary = mainRecords.map((r, i) => ({
