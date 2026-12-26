@@ -54,6 +54,7 @@ const MODELS: Record<string, ModelFacts> = {
 };
 const analyze = (messages: Message[], input: Partial<ContextInput> = {}) => {
 	const report = analyzeContext({
+		source: "live",
 		messages,
 		facts: (model) => MODELS[model],
 		owner: (name) => `${name}-package`,

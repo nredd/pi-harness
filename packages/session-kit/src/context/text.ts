@@ -5,9 +5,9 @@ import { CATEGORIES, type ContextReport, summarize } from "./report.ts";
 
 /**
  * Format `report` for print, JSON and RPC mode. Shares are of the size at which the session compacts, or of the
- * window without one.
+ * window without one. `name` says whose context it is, when it isn't the session's own.
  */
-export function formatContext(report: ContextReport): string {
+export function formatContext(report: ContextReport, name?: string): string {
 	const { used, exact, compaction, rows, unexplained } = report;
 	const { model, end, left, compacts, room, window, warn } = summarize(report);
 	const share = (tokens: number) => (end ? percent(tokens, end).padStart(7) : "");
@@ -18,7 +18,7 @@ export function formatContext(report: ContextReport): string {
 		? `${formatTokens(used)} of ${formatTokens(end)} tokens (${percent(used, end)})`
 		: `${formatTokens(used)} tokens`;
 	const lines = [
-		[model, size, ...(exact ? [] : ["estimate"])].join(" · "),
+		[...(name ? [name] : []), model, size, ...(exact ? [] : ["estimate"])].join(" · "),
 		[compacts, room, window].filter(Boolean).join(" · "),
 		"",
 	];

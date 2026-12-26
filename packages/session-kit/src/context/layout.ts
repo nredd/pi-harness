@@ -23,6 +23,8 @@ interface LayoutOptions {
 	height: number;
 	offset: number;
 	page: "Overview" | "Sources";
+	/** Whose context it is, when it isn't the session's own. */
+	name?: string;
 	theme?: Theme;
 }
 
@@ -43,10 +45,10 @@ function overviewRows(report: ContextReport, limit: number | undefined, compact:
 	return rows;
 }
 
-function heading(report: ContextReport, width: number, { theme }: LayoutOptions): string[] {
+function heading(report: ContextReport, width: number, { name: owner, theme }: LayoutOptions): string[] {
 	const { model, end, compacts, room, window, warn } = summarize(report);
 	const join = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" · ");
-	const name = sanitize(model);
+	const name = sanitize(join(owner, model));
 	const title = theme?.bold(theme.fg("accent", name)) ?? name;
 	const amount = end ? `${formatTokens(report.used)} of ${formatTokens(end)}` : formatTokens(report.used);
 	const tail = `${end ? ` (${percent(report.used, end)})` : ""}${report.exact ? "" : " · estimate"}`;

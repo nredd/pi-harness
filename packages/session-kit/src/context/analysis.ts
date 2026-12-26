@@ -32,6 +32,7 @@ export interface ModelFacts {
 }
 
 export interface ContextInput {
+	source: ContextReport["source"];
 	messages: Transcript;
 	/** Whether a request had these messages. What the session holds instead can differ from what a reply counted. */
 	sent: boolean;
@@ -336,7 +337,7 @@ export function analyzeContext(input: ContextInput): ContextReport {
 
 	return {
 		version: 1,
-		source: "live",
+		source: input.source,
 		...(model && { model }),
 		used,
 		exact: sent && previous?.whole === true && rest.length === 0 && (selected === undefined || selected === model),

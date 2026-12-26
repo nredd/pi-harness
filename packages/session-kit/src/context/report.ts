@@ -42,8 +42,8 @@ export interface ContextSource extends ContextRow {
 
 export interface ContextReport {
 	version: 1;
-	/** Messages of the running session. */
-	source: "live";
+	/** Messages of a session in this process, or what a session file says. */
+	source: "live" | "session";
 	/** `provider/id` of the model that answered last. Not set before the first reply. */
 	model?: string;
 	/** Tokens in the context. */
