@@ -1,21 +1,28 @@
-// Opt-in live check of the Swift helper glue against a real modal NSAlert. It also activates Finder and
-// the fixture, and round-trips the clipboard (restoring the original text).
-// Run: PI_COMPUTER_USE_LIVE=1 npm test -- test/macos-helper-live.test.mjs --coverage.enabled=false   (needs Accessibility; sends no input events). The
-// test starts the installed executable directly as an owned child on a private socket, then stops that
-// exact child and removes its socket. It never restarts or shuts down the shared daemon. Direct launch
-// attributes TCC access to the caller, so the launching terminal needs Accessibility and Screen Recording grants.
+// Opt-in live check of the Swift helper glue against a real modal NSAlert; see README, `Live suite`.
+// Run: PI_COMPUTER_USE_LIVE=1 npm test -- test/macos-helper-live.test.mjs --coverage.enabled=false
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, beforeAll, describe, test, vi } from "vitest";
+import { macosHelperBuild } from "../src/platform/macos/helper-build.mjs";
 import { resolveMacosHelperAppPath } from "../src/platform/macos/helper-path.mjs";
-import { createOwnedHelper } from "../tests/fixtures/owned-helper.mjs";
+import {
+	assertLaunchedCheckoutHelper,
+	assertLiveGrants,
+	isolatedHelperApp,
+	liveLaunchMode,
+} from "../tests/fixtures/live-preflight.mjs";
+import { createLaunchServicesHelper, createOwnedHelper } from "../tests/fixtures/owned-helper.mjs";
+import { buildPasteboardGuard, holdPasteboard } from "../tests/fixtures/pasteboard-guard.mjs";
 
 // Measured on an M-series Mac under fleet load: 43 s with swiftc's default module cache, 87 s with a cold
 // one. ~2x the cold figure, like the INV-8/INV-17 budgets in `invariants.test.mjs`.
 const FIXTURE_BUILD_TIMEOUT_MS = 180_000;
+// Two `swiftc` fixtures (the alert and the pasteboard guard), each budgeted as above.
+const SETUP_TIMEOUT_MS = 2 * FIXTURE_BUILD_TIMEOUT_MS;
 // Never timed live. The bounded waits a passing run can hit: the 30 x 200 ms root poll, axWaitFor's 1.4 s,
 // and the owned child's bounded stop and startup waits, plus ~40 helper round trips. Each helper command is separately capped at 15 s by `src/platform/macos/helper.ts`.
 const SCENARIO_TIMEOUT_MS = 120_000;
@@ -28,18 +35,26 @@ describe.skipIf(!live)("macos live helper checks (PI_COMPUTER_USE_LIVE=1 on macO
 	let macosBackend;
 	let macosHelper;
 	let ownedHelper;
+	let pasteboardGuard;
 
 	let dispose;
 	beforeAll(async () => {
 		// The bundle with the user's Accessibility grant lives under the account home, not the test home.
-		if (!process.env.PI_COMPUTER_USE_HELPER_APP_PATH?.trim()) {
-			vi.stubEnv(
-				"PI_COMPUTER_USE_HELPER_APP_PATH",
-				resolveMacosHelperAppPath({ env: {}, homeDir: os.userInfo().homedir }),
-			);
+		const mode = liveLaunchMode(process.env);
+		const accountHome = os.userInfo().homedir;
+		let appPath;
+		if (mode === "launchservices") {
+			// Never defaults to an installed bundle: it refuses one.
+			appPath = isolatedHelperApp(process.env, accountHome);
+			vi.stubEnv("PI_COMPUTER_USE_HELPER_APP_PATH", appPath);
+			ownedHelper = createLaunchServicesHelper(appPath);
+		} else {
+			appPath =
+				process.env.PI_COMPUTER_USE_HELPER_APP_PATH?.trim() ||
+				resolveMacosHelperAppPath({ env: {}, homeDir: accountHome });
+			vi.stubEnv("PI_COMPUTER_USE_HELPER_APP_PATH", appPath);
+			ownedHelper = createOwnedHelper(path.join(resolveMacosHelperAppPath(), "Contents", "MacOS", "bridge"));
 		}
-		const appPath = resolveMacosHelperAppPath();
-		ownedHelper = createOwnedHelper(path.join(appPath, "Contents", "MacOS", "bridge"));
 		vi.stubEnv("PI_CU_SOCKET_PATH", ownedHelper.socketPath);
 		await ownedHelper.start();
 		const helper = await import("../src/platform/macos/helper.ts");
@@ -51,6 +66,13 @@ describe.skipIf(!live)("macos live helper checks (PI_COMPUTER_USE_LIVE=1 on macO
 		macosHelper = helper.macosHelper;
 		({ macosBackend } = await import("../src/platform/macos/backend.ts"));
 
+		const diagnostics = await macosHelper.command("diagnostics", {});
+		if (mode === "launchservices") {
+			const build = macosHelperBuild(fileURLToPath(new URL("..", import.meta.url)));
+			assertLaunchedCheckoutHelper(diagnostics, { appPath, build, pid: ownedHelper.pid });
+		}
+		assertLiveGrants(diagnostics, mode);
+
 		dir = makeTestTempDir("pcu-alert-", (cleanup) => {
 			dispose = cleanup;
 		});
@@ -58,8 +80,9 @@ describe.skipIf(!live)("macos live helper checks (PI_COMPUTER_USE_LIVE=1 on macO
 		execFileSync("swiftc", ["-o", bin, new URL("../tests/fixtures/alert-app.swift", import.meta.url).pathname], {
 			stdio: "inherit",
 		});
+		pasteboardGuard = buildPasteboardGuard(dir);
 		child = spawn(bin, [], { stdio: "ignore" });
-	}, FIXTURE_BUILD_TIMEOUT_MS);
+	}, SETUP_TIMEOUT_MS);
 
 	afterAll(async () => {
 		try {
@@ -205,30 +228,26 @@ describe.skipIf(!live)("macos live helper checks (PI_COMPUTER_USE_LIVE=1 on macO
 				(error) => error.code === "app_not_found",
 			);
 
-			// Clipboard round trip, restoring the user's text. Skipped when the clipboard holds non-text (cannot restore it).
-			const original = await macosHelper
-				.command("desktopInput", { action: "readClipboard" })
-				.catch((error) => (error.code === "clipboard_empty" ? undefined : Promise.reject(error)));
-			if (original && !original.truncated) {
+			// Clipboard round trip. The guard holds every item and flavor; nothing is written if one is unreadable.
+			const probe = `pi-clip-${Date.now()}-é`;
+			const held = await holdPasteboard(pasteboardGuard, probe);
+			if (held) {
+				let outcome;
 				try {
-					const probe = `pi-clip-${Date.now()}-é`;
 					assert.equal(
 						(await macosHelper.command("desktopInput", { action: "writeClipboard", text: probe })).length,
 						probe.length,
 					);
+					held.wrote();
 					const back = await macosHelper.command("desktopInput", { action: "readClipboard" });
 					assert.equal(back.text, probe);
 					assert.equal(back.truncated, false);
 				} finally {
-					await macosHelper.command("desktopInput", { action: "writeClipboard", text: original.text });
+					outcome = await held.restore();
 				}
-				assert.equal(
-					(await macosHelper.command("desktopInput", { action: "readClipboard" })).text,
-					original.text,
-					"clipboard restored",
-				);
+				assert.equal(outcome, "restored", "clipboard restored (`superseded`: something else was copied mid-test)");
 			} else {
-				console.log("clipboard round trip skipped (clipboard holds no restorable text)");
+				console.log("clipboard round trip skipped (some clipboard flavor cannot be read back)");
 			}
 			await assert.rejects(
 				macosHelper.command("desktopInput", { action: "writeClipboard", text: "" }),
