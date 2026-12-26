@@ -20,6 +20,8 @@ const O_EXLOCK = 0x20;
 const LOCK_FLAGS =
 	fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK | O_EXLOCK;
 const RETRY_MS = 50;
+/** Longest an install or a launch waits for another one to release the lock. */
+export const MACOS_HELPER_LOCK_WAIT_MS = 30_000;
 
 /** The lock stayed held past the caller's wait. */
 export class HelperLockBusyError extends Error {
@@ -77,8 +79,8 @@ async function tryLock(lockPath, open) {
  * @template T
  * @param {string} lockPath From `resolveMacosHelperLockPath`.
  * @param {() => Promise<T>} callback The critical section.
- * @param {{waitMs: number, signal?: AbortSignal, open?: typeof fs.open}} options Longest wait for the lock, an abort
- * for the wait only (never for the callback), and the file seam.
+ * @param {{waitMs?: number, signal?: AbortSignal, open?: typeof fs.open}} options Longest wait for the lock
+ * (`MACOS_HELPER_LOCK_WAIT_MS`), an abort for the wait only (never for the callback), and the file seam.
  *
  * Returns:
  * @returns {Promise<T>} What `callback` returns.
@@ -87,8 +89,13 @@ async function tryLock(lockPath, open) {
  * @throws {HelperLockBusyError} When the lock stays held for `waitMs`; `callback` did not run.
  * @throws {Error} On abort while waiting, an unusable lock file, or whatever `callback` throws.
  */
-export async function withMacosHelperLock(lockPath, callback, { waitMs, signal, open = fs.open }) {
-	await fs.mkdir(path.dirname(lockPath), { recursive: true });
+export async function withMacosHelperLock(
+	lockPath,
+	callback,
+	{ waitMs = MACOS_HELPER_LOCK_WAIT_MS, signal, open = fs.open },
+) {
+	const directory = path.dirname(lockPath);
+	const created = await fs.mkdir(directory, { recursive: true });
 	const deadline = performance.now() + waitMs;
 	let handle;
 	for (;;) {
@@ -103,6 +110,12 @@ export async function withMacosHelperLock(lockPath, callback, { waitMs, signal, 
 		await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
 	}
 	try {
+		// `sudo` keeps `HOME`: what root creates there must stay usable by the home's owner.
+		if (process.getuid?.() === 0) {
+			const owner = await fs.stat(created === undefined ? directory : path.dirname(directory));
+			if (created !== undefined) await fs.lchown(directory, owner.uid, owner.gid);
+			await handle.chown(owner.uid, owner.gid);
+		}
 		return await callback();
 	} finally {
 		await handle.close();

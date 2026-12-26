@@ -7,9 +7,8 @@
  */
 
 import assert from "node:assert/strict";
-import { spawn as childSpawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { EventEmitter, once } from "node:events";
+import { EventEmitter } from "node:events";
 import { createWriteStream, readFileSync, rmSync, writeFileSync } from "node:fs";
 import realFs from "node:fs/promises";
 import realOs from "node:os";
@@ -30,6 +29,7 @@ import {
 	runCancellable,
 	withDirectoryLock,
 } from "../scripts/setup-helper.mjs";
+import { holdWithLockf } from "../tests/support/lockf.mjs";
 
 const LSREGISTER =
 	"/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
@@ -2528,25 +2528,6 @@ describe("macOS helper quarantine before removal (#1904)", () => {
 	});
 });
 
-/** A real `lockf(1)` holding `lockPath` until `release`. */
-async function holdWithLockf(lockPath) {
-	await realFs.mkdir(path.dirname(lockPath), { recursive: true });
-	const holder = childSpawn("/usr/bin/lockf", ["-k", lockPath, "/bin/sh", "-c", "echo held; exec /bin/cat"], {
-		stdio: ["pipe", "pipe", "inherit"],
-	});
-	onTestFinished(() => {
-		holder.stdin.end();
-	});
-	await once(holder.stdout, "data");
-	return {
-		release: async () => {
-			const closed = once(holder, "close");
-			holder.stdin.end();
-			await closed;
-		},
-	};
-}
-
 const lifecycleLock = (host) => path.join(host.dirs.home, "Library", "Caches", "pi-computer-use", "lifecycle.lock");
 
 // `O_EXLOCK` and `lockf(1)` are Darwin's: elsewhere nothing contends.
@@ -2571,28 +2552,6 @@ describe.skipIf(process.platform !== "darwin")("setup under the lifecycle lock (
 		assert.equal(await installedBody(host.dirs.app), "new");
 	});
 
-	test.each([
-		["a sealed bundle", pending],
-		[
-			"a loose binary",
-			async () => {
-				const host = await makeHost({ env: { PI_COMPUTER_USE_NO_SIGN: "1" } });
-				await makeApp(host.dirs.app, "old", infoPlist());
-				await prebuiltBinary(host, "arm64", "new");
-				return host;
-			},
-		],
-	])("a lock that stays busy refuses to install %s", async (_name, arrange) => {
-		const host = await arrange();
-		await holdWithLockf(lifecycleLock(host));
-		host.deps.lockWaitMs = 100;
-		const rec = await runMain(host, []);
-		assert.deepEqual(rec.exit, [1]);
-		assert.match(rec.error[0], /stayed locked for 100 ms\. The helper was not replaced; retry when it has finished\.$/);
-		assert.deepEqual(rec.spawn, []);
-		assert.equal(await installedBody(host.dirs.app), "old");
-	});
-
 	test("a lock file nobody holds is not stale state: setup proceeds and keeps it", async () => {
 		const host = await pending();
 		await put(lifecycleLock(host), "left by a killed process");
@@ -2609,14 +2568,56 @@ describe.skipIf(process.platform !== "darwin")("setup under the lifecycle lock (
 		assert.equal(host.rec.exec.filter(([command]) => command === "pkill").length, 1);
 		assert.deepEqual(host.rec.log.map((line) => line.includes("already current")).sort(), [false, true]);
 	});
+});
+
+// Held or unusable locks, on every platform: Linux has no `O_EXLOCK`, so the busy open is scripted there.
+describe("setup refused by the lifecycle lock (#1904)", () => {
+	afterEach(() => vi.restoreAllMocks());
+
+	test.each([
+		["a sealed bundle", async (host) => makeApp(universalApp(host), "new", infoPlist()), {}],
+		["a loose binary", (host) => prebuiltBinary(host, "arm64", "new"), { PI_COMPUTER_USE_NO_SIGN: "1" }],
+	])("a lock that stays busy refuses to install %s", async (_name, arrange, env) => {
+		const host = await makeHost({ env });
+		await makeApp(host.dirs.app, "old", infoPlist());
+		await arrange(host);
+		const open = realFs.open;
+		vi.spyOn(realFs, "open").mockImplementation(async (target, ...rest) => {
+			if (target === lifecycleLock(host)) throw sysError("busy", "EAGAIN");
+			return open(target, ...rest);
+		});
+		host.deps.lockWaitMs = 100;
+		const rec = await runMain(host, []);
+		assert.deepEqual(rec.exit, [1]);
+		assert.match(rec.error[0], /stayed locked for 100 ms\. The helper was not replaced; retry when it has finished\.$/);
+		assert.deepEqual(rec.spawn, []);
+		assert.equal(await installedBody(host.dirs.app), "old");
+	});
 
 	test("an unusable lock file fails setup without touching the helper", async () => {
-		const host = await pending();
+		const host = await makeHost();
+		await makeApp(host.dirs.app, "old", infoPlist());
+		await makeApp(universalApp(host), "new", infoPlist());
 		await realFs.mkdir(path.dirname(lifecycleLock(host)), { recursive: true });
 		await realFs.symlink(path.join(host.dirs.base, "elsewhere"), lifecycleLock(host));
 		const rec = await runMain(host, []);
 		assert.deepEqual(rec.exit, [1]);
 		assert.match(rec.error[0], /ELOOP/);
 		assert.equal(await installedBody(host.dirs.app), "old");
+	});
+
+	test("the documented repair for an overwritten install: setup alone calls it current, deleting it reinstalls", async () => {
+		const host = await makeHost({ env: { PI_COMPUTER_USE_NO_SIGN: "1" } });
+		await prebuiltBinary(host, "arm64", "shipped");
+		await runMain(host, ["--runtime"]);
+		const executable = path.join(host.dirs.app, "Contents", "MacOS", "bridge");
+		await realFs.writeFile(executable, "overwritten");
+		let rec = await runMain(host, ["--runtime"]);
+		assert.match(rec.log[0], /already current/);
+		assert.equal(await installedBody(host.dirs.app), "overwritten");
+		await realFs.rm(host.dirs.app, { recursive: true });
+		rec = await runMain(host, ["--runtime"]);
+		assert.deepEqual(rec.exit, []);
+		assert.equal(await installedBody(host.dirs.app), "shipped");
 	});
 });

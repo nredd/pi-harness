@@ -22,8 +22,6 @@ const KEYBOARD_COMMANDS = new Set(["desktopInput", "act", "actBatch"]);
 /** Keyboard delivery stops this long before the socket timer, so the helper can still report its posted prefix. */
 const KEYBOARD_DEADLINE_MARGIN_MS = 250;
 const HELPER_SETUP_TIMEOUT_MS = 60_000;
-/** Longest a launch waits for another process's install or launch to release the lifecycle lock. */
-const LIFECYCLE_LOCK_WAIT_MS = 30_000;
 /** Probes, 100 ms apart, for a launched helper's socket. The launcher holds the lifecycle lock meanwhile. */
 const READINESS_PROBES = 30;
 /** Deadline of one read-only diagnostics probe. A resident that answers within it is used as is. */
@@ -127,6 +125,11 @@ function parseExecutableId(value: unknown): string | undefined {
 	return BigInt(dev) <= MAX_UINT64 && BigInt(ino) <= MAX_UINT64 ? value : undefined;
 }
 
+/** Validate a helper-reported `codeHash`; anything but 40 lowercase hex characters is `undefined`. */
+function parseCodeHash(value: unknown): string | undefined {
+	return typeof value === "string" && CODE_HASH_PATTERN.test(value) ? value : undefined;
+}
+
 /** A reported build safe to display: a well-formed build ID, `none` when absent, otherwise `unrecognized`. */
 function displayBuild(value: unknown): string {
 	if (value === undefined || value === null) return "none";
@@ -160,8 +163,7 @@ export const STALE_HELPER_REPAIR =
 	"from the package root, run `node scripts/setup-helper.mjs --runtime`. For a source checkout, rebuild first with `npm run build:native`. See https://github.com/nredd/pi-harness/tree/main/packages/computer-use#repair-a-missing-macos-helper";
 
 /** The operator's repair for a matching-build daemon that is not the installed helper. */
-export const RESIDENT_MISMATCH_REPAIR =
-	"Quit that helper process, then retry: the next command launches the installed app. If the refusal persists, repair the install: from the package root, run `node scripts/setup-helper.mjs --runtime`.";
+export const RESIDENT_MISMATCH_REPAIR = `Quit that helper process, then retry: the next command launches the installed app. If the refusal persists, delete '${HELPER_APP_PATH}' and, from the package root, run \`node scripts/setup-helper.mjs --runtime\`: setup alone can report a damaged install as already current.`;
 
 export class HelperTransportError extends Error {
 	readonly code?: string;
@@ -253,15 +255,12 @@ async function isResolvedHelperExecutable(filePath: string): Promise<boolean> {
 	return actualPath === expectedPath;
 }
 
-/** The resident's evidence about the code it runs, unvalidated, from one `diagnostics` reply. */
-interface RunningCode {
-	codeHash?: unknown;
-	arch?: unknown;
-}
-
 /** Why the running code is not the installed file's, which a same-inode overwrite leaves only in the CDHash. */
-async function installedCodeMismatch({ codeHash, arch }: RunningCode): Promise<string | undefined> {
-	if (typeof codeHash !== "string" || !CODE_HASH_PATTERN.test(codeHash)) {
+async function installedCodeMismatch(
+	codeHash: string | undefined,
+	arch: string | undefined,
+): Promise<string | undefined> {
+	if (!codeHash) {
 		return `reports no code hash (CDHash) for the image it runs (expected the one of ${HELPER_APP_EXECUTABLE_PATH})`;
 	}
 	let installed: string;
@@ -294,15 +293,18 @@ async function installedExecutableMismatch(reportedId: string | undefined): Prom
 	return undefined;
 }
 
+/** The diagnostics fields that say which image a resident runs. */
+type ResidentImage = Pick<
+	PlatformDiagnostics,
+	"protocolVersion" | "executablePath" | "executableId" | "codeHash" | "arch"
+>;
+
 /**
  * Why a managed daemon whose build already matched is still not the installed helper, or `undefined` when it is.
  * Missing evidence is a mismatch, never a match: protocol, executable path, the mapped executable's `dev:ino` and
  * the running image's CDHash must all match `HELPER_APP_EXECUTABLE_PATH`. Neither side reads timestamps.
  */
-async function residentMismatch(
-	diagnostics: Pick<PlatformDiagnostics, "protocolVersion" | "executablePath" | "executableId">,
-	code: RunningCode,
-): Promise<string | undefined> {
+async function residentMismatch(diagnostics: ResidentImage): Promise<string | undefined> {
 	if (diagnostics.protocolVersion !== HELPER_PROTOCOL_VERSION) {
 		return `reports protocol ${diagnostics.protocolVersion} (expected ${HELPER_PROTOCOL_VERSION})`;
 	}
@@ -310,7 +312,10 @@ async function residentMismatch(
 	if (!(await isResolvedHelperExecutable(diagnostics.executablePath))) {
 		return `runs ${diagnostics.executablePath} (expected ${HELPER_APP_EXECUTABLE_PATH})`;
 	}
-	return (await installedExecutableMismatch(diagnostics.executableId)) ?? (await installedCodeMismatch(code));
+	return (
+		(await installedExecutableMismatch(diagnostics.executableId)) ??
+		(await installedCodeMismatch(diagnostics.codeHash, diagnostics.arch))
+	);
 }
 
 export async function runProcess(
@@ -454,22 +459,18 @@ export class MacosHelperClient {
 	async verifyResident(result: Record<string, unknown> | undefined, managed: boolean): Promise<void> {
 		this.verifyBuild(result, managed);
 		if (!managed) return;
-		await this.requireInstalledResident(
-			{
-				protocolVersion: Math.trunc(toFiniteNumber(result?.protocolVersion, 0)),
-				executablePath: toOptionalString(result?.executablePath),
-				executableId: parseExecutableId(result?.executableId),
-			},
-			{ codeHash: result?.codeHash, arch: result?.arch },
-		);
+		await this.requireInstalledResident({
+			protocolVersion: Math.trunc(toFiniteNumber(result?.protocolVersion, 0)),
+			executablePath: toOptionalString(result?.executablePath),
+			executableId: parseExecutableId(result?.executableId),
+			codeHash: parseCodeHash(result?.codeHash),
+			arch: toOptionalString(result?.arch),
+		});
 	}
 
 	/** Refuse a managed resident whose mapped image does not match the installed executable. */
-	private async requireInstalledResident(
-		diagnostics: Pick<PlatformDiagnostics, "protocolVersion" | "executablePath" | "executableId">,
-		code: RunningCode,
-	): Promise<void> {
-		const mismatch = await residentMismatch(diagnostics, code);
+	private async requireInstalledResident(diagnostics: ResidentImage): Promise<void> {
+		const mismatch = await residentMismatch(diagnostics);
 		if (mismatch === undefined) return;
 		this.daemonAvailable = false;
 		throw new HelperCommandError(
@@ -805,7 +806,7 @@ export class MacosHelperClient {
 				throwIfAborted(signal);
 				return ready;
 			},
-			{ waitMs: LIFECYCLE_LOCK_WAIT_MS, signal },
+			{ signal },
 		);
 	}
 
@@ -851,18 +852,11 @@ export class MacosHelperClient {
 		}
 	}
 
-	/**
-	 * @param connection Receives the classification of the connection that answered (see `daemonCommand`).
-	 * @param code Receives the same reply's evidence about the running code.
-	 */
-	async diagnosticsCommand(
-		signal?: AbortSignal,
-		connection?: ConnectionClass,
-		code?: RunningCode,
-	): Promise<PlatformDiagnostics> {
+	/** @param connection Receives the classification of the connection that answered (see `daemonCommand`). */
+	async diagnosticsCommand(signal?: AbortSignal, connection?: ConnectionClass): Promise<PlatformDiagnostics> {
 		const result = await this.command<any>("diagnostics", {}, { signal, connection });
-		if (code) Object.assign(code, { codeHash: result?.codeHash, arch: result?.arch });
 		const executableId = parseExecutableId(result?.executableId);
+		const codeHash = parseCodeHash(result?.codeHash);
 		const diagnostics: PlatformDiagnostics = {
 			protocolVersion: Math.trunc(toFiniteNumber(result?.protocolVersion, 0)),
 			architectureVersion: Math.trunc(toFiniteNumber(result?.architectureVersion, 0)),
@@ -876,6 +870,7 @@ export class MacosHelperClient {
 			parentPath: toOptionalString(result?.parentPath),
 			executablePath: toOptionalString(result?.executablePath),
 			...(executableId ? { executableId } : {}),
+			...(codeHash ? { codeHash } : {}),
 			os: toOptionalString(result?.macOS),
 			arch: toOptionalString(result?.arch),
 			accessibility: toBoolean(result?.accessibility),
@@ -895,10 +890,9 @@ export class MacosHelperClient {
 		// exemption follows that connection's classification, not the import-time one: an override that aliases the
 		// managed socket is managed.
 		const connection: ConnectionClass = { managed: true };
-		const code: RunningCode = {};
-		const diagnostics = await this.diagnosticsCommand(signal, connection, code);
+		const diagnostics = await this.diagnosticsCommand(signal, connection);
 		if (!connection.managed) return diagnostics;
-		await this.requireInstalledResident(diagnostics, code);
+		await this.requireInstalledResident(diagnostics);
 		return diagnostics;
 	}
 }

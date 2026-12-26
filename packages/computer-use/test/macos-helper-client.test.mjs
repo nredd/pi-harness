@@ -587,6 +587,7 @@ describe("diagnostics", () => {
 			parentPath: "/Applications/Ghostty.app",
 			executablePath: "/x/bridge",
 			executableId: "18446744071562067969:1152921500312611962",
+			codeHash: "c".repeat(40),
 			os: "15.1",
 			arch: "arm64",
 			accessibility: true,

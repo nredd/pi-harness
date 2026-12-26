@@ -41,8 +41,6 @@ export const PS_TIMEOUT_MS = 250;
 export const LIFECYCLE_PROBE_TIMEOUT_MS = 1_000;
 /** Output cap of one helper lifecycle probe; more output fails the probe, it is never read truncated. */
 export const LIFECYCLE_PROBE_MAX_BUFFER = 64 * 1024;
-/** Longest an install waits for a client launch, or another install, to release the lifecycle lock. */
-export const LIFECYCLE_LOCK_WAIT_MS = 30_000;
 /** Prefix of the private directory, beside the destination, that holds a bundle while it is verified and removed. */
 export const QUARANTINE_PREFIX = ".pi-computer-use-quarantine-";
 /** `execFile` options for every helper lifecycle probe. */
@@ -60,9 +58,12 @@ const LIFECYCLE_REPAIR = "Quit the helper, then run `node scripts/setup-helper.m
  * (e.g. a source build after a release download) may retry the replacement.
  */
 export class HelperLifecycleRefusal extends Error {
-	/** @param {string} message Why, with the repair command. */
-	constructor(message) {
-		super(message);
+	/**
+	 * @param {string} message Why, with the repair command.
+	 * @param {ErrorOptions} [options] The underlying failure, as `cause`.
+	 */
+	constructor(message, options) {
+		super(message, options);
 		this.name = "HelperLifecycleRefusal";
 	}
 }
@@ -415,7 +416,7 @@ export async function ensureIdentityOnce(findIdentity, createIdentity, withLock)
  * @property {(ms: number) => Promise<void>} sleep Pause seam.
  * @property {Pick<Console, "log" | "warn" | "error">} console Output seam.
  * @property {(code: number) => never} exit Process exit seam.
- * @property {number} [lockWaitMs] Longest wait for the lifecycle lock; `LIFECYCLE_LOCK_WAIT_MS` when absent.
+ * @property {number} [lockWaitMs] Longest wait for the lifecycle lock, when not the lock's own default.
  */
 
 /**
@@ -871,8 +872,8 @@ function createSetup(argv, deps) {
 	 * `--runtime`. Only a `pgrep` that reports no match proves the helper stopped. Every probe is bounded by
 	 * `lifecycleProbeOptions`; a timeout or output overflow is a failure.
 	 *
-	 * Limit (#1285): `pgrep -f` matches the literal argv. A helper launched through a symlinked app path has another
-	 * argv, so exit 1 proves no match, not absence; kernel executable identity needs the shared lifecycle machinery.
+	 * Limit: `pgrep -f` matches the literal argv. A helper launched through a symlinked app path has another argv,
+	 * so exit 1 proves no match, not absence; the client's image check refuses such a survivor.
 	 * @returns {Promise<void>} Resolves once no helper daemon from this bundle is running.
 	 * @throws {HelperLifecycleRefusal} When `--postinstall` finds a running helper, `pkill` or `pgrep` fails, or the
 	 * helper outlives the wait.
@@ -984,11 +985,13 @@ function createSetup(argv, deps) {
 	async function withLifecycleLock(install) {
 		try {
 			return await withMacosHelperLock(resolveMacosHelperLockPath({ env, homeDir: os.homedir() }), install, {
-				waitMs: deps.lockWaitMs ?? LIFECYCLE_LOCK_WAIT_MS,
+				waitMs: deps.lockWaitMs,
 			});
 		} catch (error) {
 			if (!(error instanceof HelperLockBusyError)) throw error;
-			throw new HelperLifecycleRefusal(`${error.message} The helper was not replaced; retry when it has finished.`);
+			throw new HelperLifecycleRefusal(`${error.message} The helper was not replaced; retry when it has finished.`, {
+				cause: error,
+			});
 		}
 	}
 
@@ -1022,6 +1025,7 @@ function createSetup(argv, deps) {
 			await fs.rmdir(quarantine);
 			throw new HelperLifecycleRefusal(
 				`Could not move the helper at ${target} aside (${errorText(error)}); it was not replaced. ${LIFECYCLE_REPAIR}`,
+				{ cause: error },
 			);
 		}
 		let reason;

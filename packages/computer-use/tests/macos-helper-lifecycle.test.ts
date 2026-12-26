@@ -1,10 +1,10 @@
 // The shared lifecycle lock under real `lockf(1)` contention, and client launch coordination against the fake helper.
 // No Swift helper, `open` or desktop: `spawn` is faked for the client, and lock holders are real processes.
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, statSync, writeFileSync } from "node:fs";
-import { cp, open, rm, stat, symlink, writeFile } from "node:fs/promises";
+import fsPromises, { cp, open, rm, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,7 @@ import {
 	withMacosHelperLock,
 } from "../src/platform/macos/helper-lock.mjs";
 import { createFakeChild, createFakeSpawn, shortSocketPath, startFakeHelper } from "./support/fake-helper.mjs";
+import { holdWithLockf } from "./support/lockf.mjs";
 
 const darwin = process.platform === "darwin";
 /** Imported through a variable so the type check does not pull in the untyped installer. */
@@ -43,28 +44,6 @@ function lockfCanTake(lockPath: string): boolean {
 	const { status } = spawnSync("/usr/bin/lockf", ["-k", "-s", "-t", "0", lockPath, "/usr/bin/true"]);
 	assert.ok(status === 0 || status === 75, `lockf exited ${status}`);
 	return status === 0;
-}
-
-/** A real `lockf` process holding `lockPath`, in its own group so it can be killed with its command. */
-async function holdWithLockf(lockPath: string): Promise<{ child: ChildProcess; release: () => Promise<void> }> {
-	mkdirSync(path.dirname(lockPath), { recursive: true });
-	const child = spawn("/usr/bin/lockf", ["-k", lockPath, "/bin/sh", "-c", "echo held; exec /bin/cat"], {
-		detached: true,
-		stdio: ["pipe", "pipe", "inherit"],
-	});
-	onTestFinished(() => {
-		child.stdin?.end();
-	});
-	assert.ok(child.stdout);
-	await once(child.stdout, "data");
-	return {
-		child,
-		release: async () => {
-			const closed = once(child, "close");
-			child.stdin?.end();
-			await closed;
-		},
-	};
 }
 
 test("one lock path per user, redirected for headless tests only", () => {
@@ -148,6 +127,30 @@ describe("lifecycle lock", () => {
 			withMacosHelperLock(lockPath, async () => 1, { waitMs: 1_000 }),
 			{ code: "ELOOP" },
 		);
+	});
+
+	test("run as root, hands what it created to the owner of the directory above", async () => {
+		const home = temporaryDirectory();
+		const directory = path.join(home, "pi-computer-use");
+		const lockPath = path.join(directory, "l.lock");
+		const owner = await stat(home);
+		vi.spyOn(process, "getuid").mockReturnValue(0);
+		const lchown = vi.spyOn(fsPromises, "lchown").mockResolvedValue();
+		const chowned: number[][] = [];
+		const spying: typeof open = async (...args) => {
+			const handle = await open(...args);
+			handle.chown = async (uid, gid) => {
+				chowned.push([uid, gid]);
+			};
+			return handle;
+		};
+		await withMacosHelperLock(lockPath, async () => undefined, { open: spying });
+		assert.deepEqual(lchown.mock.calls, [[directory, owner.uid, owner.gid]]);
+		assert.deepEqual(chowned, [[owner.uid, owner.gid]]);
+		// An existing directory keeps its owner; only the lock follows it.
+		await withMacosHelperLock(lockPath, async () => undefined, { open: spying });
+		assert.equal(lchown.mock.calls.length, 1);
+		assert.equal(chowned.length, 2);
 	});
 
 	describe.skipIf(!darwin)("against lockf(1)", () => {
