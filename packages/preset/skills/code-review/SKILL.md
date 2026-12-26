@@ -56,7 +56,7 @@ On top of whatever the repo documents, the `review-standards` role text carries 
 3. A separate headless session of your own harness in its read-only mode, briefed the same way.
 4. A general sub-agent told not to edit, with the role text as its brief. Check afterwards that `HEAD` and the worktree are unchanged; otherwise its report does not count.
 
-Options 1 to 3 count only if the harness itself blocks writes, also through a shell. A name or a brief alone makes it option 4. An option your harness can't start at all, such as a nested session its sandbox blocks, is one it doesn't have.
+Options 1 to 3 count only if the harness itself blocks writes, also through a shell (running the repo's tests is fine). A name or a brief alone makes it option 4. An option your harness can't start at all, such as a nested session its sandbox blocks, is one it doesn't have.
 
 None of them: the slot stays `PENDING`. A quota-parked or failed reviewer keeps it `PENDING` too: wait or retry, never move down the list, silently substitute a model or tier, or invent a receipt. An agent that your allowed-subagent list leaves out is the parent's to dispatch. Record the model your harness reports, else `not reported`.
 

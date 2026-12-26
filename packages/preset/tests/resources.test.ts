@@ -1061,12 +1061,13 @@ const missingWaitClauses = (contract: string): string[] => {
 			/3\. Neither: leave CI pending with a named owner, the exact-HEAD run IDs and the command to resume/.test(rule),
 		"no invented continuation": rule.includes("never claim that a continuation is armed"),
 		"no watcher agent": never.includes("a watcher agent"),
-		"one watcher per run": never.includes("a second watcher on the same run"),
+		"one watcher per run":
+			never.includes("a second watcher on the same run") && rule.split("second watcher").length === 2,
 		"no gh pr checks --watch": never.includes("`gh pr checks --watch`"),
 		"interval floor": never.includes("an interval under 60 s (120 s for PR state)"),
 		"no exceptions": !/\b(?:except|exceptions?|unless)\b/i.test(rule),
 		"what to do when the command ends": rule.includes(
-			"start it again if the run is still going, watch a newer run of the same workflow instead, and go back to admission if `HEAD` moved",
+			"start it again if the run is still going, watch its replacement if it was superseded, and go back to admission if `HEAD` moved",
 		),
 		"rate limit waits for the reset": rule.includes("On HTTP 403/429 wait until the recorded reset"),
 		"timeout is no result": /A timeout, an early check rollup or arming auto-merge is not a terminal result/.test(rule),
@@ -1101,11 +1102,11 @@ test("the shipping contract holds the CI wait once, with every protection; negat
 		["`gh pr checks --watch`, ", "", ["no gh pr checks --watch"]],
 		[" (120 s for PR state)", "", ["interval floor"]],
 		["On HTTP 403/429 wait until the recorded reset.", "On HTTP 403/429 retry.", ["rate limit waits for the reset"]],
-		["(120 s for PR state).", "(120 s for PR state), except a second watcher may start.", ["no exceptions"]],
+		["(120 s for PR state).", "(120 s for PR state), unless CI is queued.", ["no exceptions"]],
 		[
 			"is not a terminal result.",
-			"is not a terminal result. Exception: if CI is queued, a second watcher may start.",
-			["no exceptions"],
+			"is not a terminal result. If CI is queued, a second watcher may start.",
+			["one watcher per run"],
 		],
 		["start it again if the run is still going, ", "", ["what to do when the command ends"]],
 		["A child hands back the run IDs", "A child watches the run IDs", ["child hands back"]],
@@ -1172,7 +1173,7 @@ const missingReviewerClauses = (review: string): string[] => {
 			step4.includes("If the role text is not there, the slot stays `PENDING`") &&
 			step4.includes("this replaces its ban on a shell: use your own read tools, and a shell only to read"),
 		"read-only is enforced, not claimed": step4.includes(
-			"Options 1 to 3 count only if the harness itself blocks writes, also through a shell. A name or a brief alone makes it option 4.",
+			"Options 1 to 3 count only if the harness itself blocks writes, also through a shell (running the repo's tests is fine). A name or a brief alone makes it option 4.",
 		),
 		"an option that can't start is skipped": step4.includes("An option your harness can't start at all"),
 		"general agent checked": step4.includes(

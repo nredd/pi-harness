@@ -415,10 +415,7 @@ independently of axis status, and verifies them before adjudication; critic reus
 matching mode, both bases and HEAD. Shared critic, disposition and tracker rules stay in `shipping-contract`; the skills add only their distinct procedure. `ship-issue` keeps the test-first, mutation-check and self-review implementation rules. The
 architect requires a concrete change case for each candidate and explains what it would not change.
 
-Critic receipts retain the original SHA-bound
-invocation and tool-routing metadata, accepting its native findings-only output rather than a
-fabricated `Checked:` checklist. A future configurable role is not permission to silently
-substitute reviewers.
+A future configurable role is not permission to silently substitute reviewers.
 
 No preset agent pins `thinking:`. With no `thinking` on the `Agent` call, pi-subagents passes no level
 to the child session, so pi picks it: the per-model setting, else `defaultThinkingLevel`, clamped to the
