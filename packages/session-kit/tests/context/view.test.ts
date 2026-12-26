@@ -63,7 +63,7 @@ async function start({ columns = 100, rows = 26, fleet = false } = {}) {
 				api.registerCommand("context", {
 					async handler(_args, ctx) {
 						if (!(await openContextView(api, ctx, source)))
-							showReport(api, ctx, "Context", "Plain context\n147k / 367k");
+							showReport(api, ctx, "Context", "Plain context\n147k of 367k");
 					},
 				});
 				api.registerCommand("replace-fixture", {
@@ -117,7 +117,7 @@ it("takes the real terminal keys without losing the editor draft or aborting a h
 	await started.promise;
 	const ui = host.harness.session.extensionRunner.getUIContext();
 	await press("/context", "\r");
-	expect(screen()).toContain("147k / 367k");
+	expect(screen()).toContain("147k of 367k");
 	expect(screen()).toContain("Tab Sources");
 	await press("\t");
 	expect(screen()).toContain("tool-01");
@@ -141,9 +141,9 @@ it("takes the real terminal keys without losing the editor draft or aborting a h
 	expect(screen()).not.toContain("tool-01");
 	view.publish({ ...initial, used: 208_000, unexplained: 61_000 });
 	await host.settle();
-	expect(screen()).toContain("208k / 367k");
+	expect(screen()).toContain("208k of 367k");
 	await press("\x1b");
-	expect(screen()).not.toContain("208k / 367k");
+	expect(screen()).not.toContain("208k of 367k");
 	expect(host.harness.session.isStreaming).toBe(true);
 	expect(view.listeners.size).toBe(0);
 	await press("draft");
@@ -185,12 +185,12 @@ it("dismounts on a real reload, new session, and quit, with no stale listeners",
 	await host.harness.session.reload({});
 	await host.settle();
 	expect(view.listeners.size).toBe(0);
-	expect(screen()).not.toContain("147k / 367k");
+	expect(screen()).not.toContain("147k of 367k");
 	expect(await view.open()).toBe(true);
 	await host.harness.session.prompt("/replace-fixture");
 	await host.settle();
 	expect(view.listeners.size).toBe(0);
-	expect(screen()).not.toContain("147k / 367k");
+	expect(screen()).not.toContain("147k of 367k");
 	expect(await view.open()).toBe(true);
 	await host.dispose();
 	expect(view.listeners.size).toBe(0);
@@ -207,7 +207,7 @@ it("replaces rather than stacks a live view and dismounts on resume", async () =
 	const render = vi.spyOn(host.tui, "requestRender");
 	view.notifyLate();
 	expect(render).not.toHaveBeenCalled();
-	expect(screen()).not.toContain("147k / 367k");
+	expect(screen()).not.toContain("147k of 367k");
 });
 
 it("uses letters without color, keeps the narrow hints, and leaves non-TUI modes unclaimed", async () => {

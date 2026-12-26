@@ -12,6 +12,9 @@ const LEADING = "  ";
 const GUTTER = "   ";
 const LETTERS = [...Object.values(CATEGORIES).map(({ letter }) => letter), "O"];
 const PALETTE_SIZE = 17;
+const GRID_COLUMNS = 25;
+/** From this width on the cells stand apart, which makes them about as wide as they are high. */
+const SPACED_WIDTH = 110;
 
 type Row = { label: string; letter: string; tokens: number };
 
@@ -45,20 +48,18 @@ function heading(report: ContextReport, limit: number | undefined, width: number
 	const { theme } = options;
 	const model = sanitize(report.model ?? options.selectedModel ?? "Model not reported");
 	const title = theme?.bold(theme.fg("accent", model)) ?? model;
-	const amount = limit
-		? `${formatTokens(report.used)} / ${formatTokens(limit)} (${percent(report.used, limit)})`
-		: formatTokens(report.used);
-	const estimate = report.exact ? "" : " · estimate";
-	const full = `${amount} tokens${estimate}`;
-	const usage = visibleWidth(full) <= width ? full : `${amount}${estimate}`;
+	const amount = limit ? `${formatTokens(report.used)} of ${formatTokens(limit)}` : formatTokens(report.used);
+	const tail = `${limit ? ` (${percent(report.used, limit)})` : ""}${report.exact ? "" : " · estimate"}`;
+	const full = `${amount} tokens${tail}`;
+	const usage = visibleWidth(full) <= width ? full : `${amount}${tail}`;
 	const inline = `${title} · ${usage}`;
 	const header = visibleWidth(inline) <= width ? [inline] : [title, usage];
 	const window = `window ${report.window ? formatTokens(report.window) : "unknown"}`;
 	const left = limit === undefined ? undefined : limit - report.used;
 	const room =
 		left === undefined ? window : `${formatTokens(Math.abs(left))} ${left < 0 ? "over" : "left"} · ${window}`;
-	const compact = report.compaction?.by === "session-kit" ? "Compaction limit" : "Pi trigger";
-	const detail = report.compaction ? `${compact} ${formatTokens(report.compaction.tokens)} · ${room}` : room;
+	const compacts = report.compaction?.by === "session-kit" ? "Compacts at" : "Pi compacts at";
+	const detail = report.compaction ? `${compacts} ${formatTokens(report.compaction.tokens)} · ${room}` : room;
 	const capacity = visibleWidth(detail) <= width ? detail : room;
 	header.push(theme?.fg("muted", capacity) ?? capacity);
 	if (Math.abs(report.unexplained) > report.used * 0.1) {
@@ -68,12 +69,13 @@ function heading(report: ContextReport, limit: number | undefined, width: number
 	return header;
 }
 
-function ink(theme: Theme | undefined): (letter: string, length: number) => string {
-	if (!theme) return (letter, length) => letter.repeat(length);
+function ink(theme: Theme | undefined): (letter: string, length: number, gap?: string) => string {
+	const cells = (cell: string, length: number, gap = "") => Array.from({ length }, () => cell).join(gap);
+	if (!theme) return cells;
 	const palette = seriesPalette(theme.colors.accent, PALETTE_SIZE);
-	return (letter, length) => {
-		if (letter === "○") return theme.fg("dim", letter.repeat(length));
-		const circles = "●".repeat(length);
+	return (letter, length, gap) => {
+		if (letter === "○") return theme.fg("dim", cells(letter, length, gap));
+		const circles = cells("●", length, gap);
 		if (letter === "?") return theme.fg("warning", circles);
 		// Keep a category's hue when it changes rank; spread neighboring categories around the wheel.
 		return theme.style(circles, { fg: palette[(LETTERS.indexOf(letter) * 7) % PALETTE_SIZE] });
@@ -87,6 +89,7 @@ function grid(
 	used: number,
 	limit: number,
 	paint: ReturnType<typeof ink>,
+	gap: string,
 ): string[] {
 	const size = columns * height;
 	const occupied = Math.min(size, Math.round((used / limit) * size));
@@ -109,7 +112,7 @@ function grid(
 		.padEnd(size, "○");
 	return Array.from({ length: height }, (_, i) => {
 		const line = cells.slice(i * columns, (i + 1) * columns);
-		return Array.from(line.matchAll(/(.)\1*/g), ([run]) => paint(run.charAt(0), run.length)).join("");
+		return Array.from(line.matchAll(/(.)\1*/g), ([run]) => paint(run.charAt(0), run.length, gap)).join(gap);
 	});
 }
 
@@ -161,7 +164,9 @@ export function renderContext(
 	const paint = ink(theme);
 	const main = page === "Overview";
 	const side = main && !!limit && width >= 86 && budget >= 5;
-	const headingWidth = side ? inner - 25 - GUTTER.length : inner;
+	const gap = side && width >= SPACED_WIDTH ? " " : "";
+	const sideWidth = GRID_COLUMNS + (GRID_COLUMNS - 1) * gap.length;
+	const headingWidth = side ? inner - sideWidth - GUTTER.length : inner;
 	const header = heading(report, limit, headingWidth, options);
 	if (!main) header.push(theme?.bold("Sources") ?? "Sources");
 	else if (side) header.push("");
@@ -171,14 +176,15 @@ export function renderContext(
 	const stacked = main && !!limit && width < 55 && visible > 1;
 	const narrowGrid = main && !!limit && width >= 55 && !side && visible > 1;
 	const beside = side || narrowGrid;
-	const gridWidth = beside ? (side ? 25 : Math.min(20, inner - GUTTER.length - 35)) : inner;
+	const gridWidth = beside ? (side ? sideWidth : Math.min(20, inner - GUTTER.length - 35)) : inner;
 	const rowWidth = beside ? inner - gridWidth - GUTTER.length : inner;
 	const body = main ? legend(rows, rowWidth, limit, paint) : sources(report, inner, theme);
 	const room = visible - Number(stacked);
 	const start = Math.min(offset, Math.max(0, body.length - room));
 	const shown = body.slice(start, start + room);
 	const gridHeight = side ? Math.min(17, budget) : narrowGrid ? Math.min(5, visible) : Number(stacked);
-	const cells = limit && gridHeight ? grid(rows, gridWidth, gridHeight, report.used, limit, paint) : [];
+	const columnCount = side ? GRID_COLUMNS : gridWidth;
+	const cells = limit && gridHeight ? grid(rows, columnCount, gridHeight, report.used, limit, paint, gap) : [];
 	const pair = (labels: string[]) =>
 		Array.from(
 			{ length: Math.max(labels.length, cells.length) },

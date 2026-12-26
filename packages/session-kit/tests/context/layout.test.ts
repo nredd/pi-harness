@@ -22,7 +22,10 @@ const report: ContextReport = {
 };
 
 const gridFrom = (lines: string[]) =>
-	lines.map((line) => line.match(/^ {2}([RDO?○]{2,})(?= {3}|$)/)?.[1] ?? "").join("");
+	lines
+		.map((line) => line.match(/^ {2}((?:[RDO?○] ){24}[RDO?○]|[RDO?○]{2,})(?= {3}|$)/)?.[1] ?? "")
+		.join("")
+		.replaceAll(" ", "");
 
 describe("context layout without color", () => {
 	it.each([
@@ -39,7 +42,7 @@ describe("context layout without color", () => {
 		expect(lines.every((line) => visibleWidth(line) <= width)).toBe(true);
 		expect(lines.length).toBeLessThanOrEqual(20);
 		const text = lines.join("\n");
-		expect(text).toContain("147k / 367k");
+		expect(text).toContain("147k of 367k tokens (40.1%)");
 		expect(text).toContain("220k left");
 		expect(text).toContain("window 1M");
 		expect(text).toMatch(/R Tool results +~100k +27.2%/);
@@ -54,12 +57,12 @@ describe("context layout without color", () => {
 			{ ...report, compaction: { by: "pi", tokens: 100_000 } },
 			{ width: 160, height: 40, offset: 0, page: "Overview" },
 		);
-		expect(lines.join("\n")).toContain("Pi trigger 100k · 47k over · window 1M");
+		expect(lines.join("\n")).toContain("Pi compacts at 100k · 47k over · window 1M");
 		expect(gridFrom(lines)).not.toContain("○");
 		const withoutCompaction = { ...report, compaction: undefined, unexplained: -3_000, exact: false };
 		const paint = (data: ContextReport) =>
 			renderContext(data, { width: 100, height: 20, offset: 0, page: "Overview" }).lines.join("\n");
-		expect(paint(withoutCompaction)).toMatch(/147k \/ 1M .*estimate/);
+		expect(paint(withoutCompaction)).toMatch(/147k of 1M tokens .*estimate/);
 		expect(paint(withoutCompaction)).toMatch(/Not explained +-3k +-0.3%/);
 		const unknown = paint({ ...withoutCompaction, model: undefined, window: undefined });
 		expect(unknown).toContain("Model not reported · 147k tokens · estimate");
@@ -84,9 +87,11 @@ describe("context layout without color", () => {
 	});
 
 	it("cuts the grid before the numbers on short or unusually narrow terminals", () => {
-		const narrow = renderContext(report, { width: 16, height: 40, offset: 0, page: "Overview" });
-		expect(narrow.lines.join("\n")).toContain("147k / 367k");
+		const narrow = renderContext(report, { width: 24, height: 40, offset: 0, page: "Overview" });
+		expect(narrow.lines.join("\n")).toContain("147k of 367k (40.1%)");
 		expect(narrow.lines.join("\n")).toContain("27.2%");
+		const tiny = renderContext(report, { width: 16, height: 40, offset: 0, page: "Overview" });
+		expect(tiny.lines.join("\n")).toMatch(/^ {2}R ~100k 27.2%$/m);
 		const tallLegend = renderContext(report, { width: 100, height: 40, offset: 0, page: "Overview" });
 		const noAttribution: ContextReport = { ...report, used: 0, rows: [], unexplained: 0 };
 		const empty = renderContext(noAttribution, { width: 100, height: 24, offset: 0, page: "Overview" });
