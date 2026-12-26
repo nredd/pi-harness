@@ -1377,6 +1377,8 @@ mod tests {
         ownership: RefCell<Vec<(i32, i32)>>,
         /// Another window covers the point once this many events were recorded.
         covered_after: std::cell::Cell<Option<usize>>,
+        /// Another window appears during this pause (counted from 1).
+        covered_during_pause: std::cell::Cell<Option<usize>>,
     }
 
     impl ScriptedSink {
@@ -1397,6 +1399,7 @@ mod tests {
                 admissions: RefCell::new(Vec::new()),
                 ownership: RefCell::new(Vec::new()),
                 covered_after: std::cell::Cell::new(None),
+                covered_during_pause: std::cell::Cell::new(None),
             }
         }
 
@@ -1438,6 +1441,10 @@ mod tests {
                 .covered_after
                 .get()
                 .is_some_and(|count| self.events.borrow().len() >= count)
+                || self
+                    .covered_during_pause
+                    .get()
+                    .is_some_and(|pause| self.pauses.borrow().len() >= pause)
             {
                 return Err(ProtocolError::new("covered", ErrorCode::OccludedTarget));
             }
@@ -2168,6 +2175,32 @@ mod tests {
             );
             assert_eq!(sink.events(), press_events(MouseButton::Left, presses));
             assert_eq!(sink.ownership.borrow().last(), Some(&(11, 21)));
+        }
+    }
+
+    #[test]
+    fn a_window_appearing_during_the_pause_is_seen_before_the_next_post() {
+        let click = pointer_args("click", json!({"clickCount":3}));
+        let mut drag = pointer_args("drag", json!({}));
+        drag["resolvedPath"] = json!([{"x":10,"y":20},{"x":30,"y":40},{"x":50,"y":20}]);
+        for (args, pause, evidence) in [
+            (&click, 1, json!({ "postedClicks": 1, "deliveredUnits": 3 })),
+            (&click, 2, json!({ "postedClicks": 2, "deliveredUnits": 5 })),
+            (
+                &drag,
+                1,
+                json!({ "postedVertices": 1, "deliveredUnits": 3 }),
+            ),
+            (
+                &drag,
+                2,
+                json!({ "postedVertices": 2, "deliveredUnits": 4 }),
+            ),
+        ] {
+            let sink = steady_sink();
+            sink.covered_during_pause.set(Some(pause));
+            let result = run_act(&sink, args, "coordinates").unwrap();
+            assert_eq!(result["evidence"], evidence);
         }
     }
 
