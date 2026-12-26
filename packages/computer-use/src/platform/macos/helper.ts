@@ -10,6 +10,8 @@ import { toBoolean, toFiniteNumber, toOptionalString } from "../coerce.ts";
 import { REPLY_LOST, replyLost } from "../reply-lost.ts";
 import type { PlatformDiagnostics } from "../types.ts";
 import { MACOS_HELPER_BUILD_PATTERN, macosHelperBuild } from "./helper-build.mjs";
+import { installedCodeHash } from "./helper-image.ts";
+import { resolveMacosHelperLockPath, withMacosHelperLock } from "./helper-lock.mjs";
 import { resolveMacosHelperAppPath } from "./helper-path.mjs";
 
 const COMMAND_TIMEOUT_MS = 15_000;
@@ -20,6 +22,10 @@ const KEYBOARD_COMMANDS = new Set(["desktopInput", "act", "actBatch"]);
 /** Keyboard delivery stops this long before the socket timer, so the helper can still report its posted prefix. */
 const KEYBOARD_DEADLINE_MARGIN_MS = 250;
 const HELPER_SETUP_TIMEOUT_MS = 60_000;
+/** Longest a launch waits for another process's install or launch to release the lifecycle lock. */
+const LIFECYCLE_LOCK_WAIT_MS = 30_000;
+/** Probes, 100 ms apart, for a launched helper's socket. The launcher holds the lifecycle lock meanwhile. */
+const READINESS_PROBES = 30;
 /** Deadline of one read-only diagnostics probe. A resident that answers within it is used as is. */
 const DIAGNOSTICS_PROBE_TIMEOUT_MS = 4_000;
 /**
@@ -103,6 +109,7 @@ const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 const SETUP_HELPER_SCRIPT = path.join(PACKAGE_ROOT, "scripts", "setup-helper.mjs");
 const EXECUTABLE_ID_PATTERN = /^(?:0|[1-9]\d{0,19}):[1-9]\d{0,19}$/;
 const MAX_UINT64 = 0xffff_ffff_ffff_ffffn;
+const CODE_HASH_PATTERN = /^[0-9a-f]{40}$/;
 let expectedBuild: string | undefined;
 
 /**
@@ -246,6 +253,27 @@ async function isResolvedHelperExecutable(filePath: string): Promise<boolean> {
 	return actualPath === expectedPath;
 }
 
+/** The resident's evidence about the code it runs, unvalidated, from one `diagnostics` reply. */
+interface RunningCode {
+	codeHash?: unknown;
+	arch?: unknown;
+}
+
+/** Why the running code is not the installed file's, which a same-inode overwrite leaves only in the CDHash. */
+async function installedCodeMismatch({ codeHash, arch }: RunningCode): Promise<string | undefined> {
+	if (typeof codeHash !== "string" || !CODE_HASH_PATTERN.test(codeHash)) {
+		return `reports no code hash (CDHash) for the image it runs (expected the one of ${HELPER_APP_EXECUTABLE_PATH})`;
+	}
+	let installed: string;
+	try {
+		installed = await installedCodeHash(HELPER_APP_EXECUTABLE_PATH, arch);
+	} catch (error) {
+		return `cannot be compared with installed executable ${HELPER_APP_EXECUTABLE_PATH}: ${(error as Error).message}`;
+	}
+	if (codeHash !== installed) return `runs code ${codeHash} (expected ${installed} at ${HELPER_APP_EXECUTABLE_PATH})`;
+	return undefined;
+}
+
 async function installedExecutableMismatch(reportedId: string | undefined): Promise<string | undefined> {
 	let installed: BigIntStats;
 	try {
@@ -268,11 +296,12 @@ async function installedExecutableMismatch(reportedId: string | undefined): Prom
 
 /**
  * Why a managed daemon whose build already matched is still not the installed helper, or `undefined` when it is.
- * Missing evidence is a mismatch, never a match: protocol, executable path and the mapped executable's `dev:ino`
- * must all match `HELPER_APP_EXECUTABLE_PATH`. Neither side reads timestamps.
+ * Missing evidence is a mismatch, never a match: protocol, executable path, the mapped executable's `dev:ino` and
+ * the running image's CDHash must all match `HELPER_APP_EXECUTABLE_PATH`. Neither side reads timestamps.
  */
 async function residentMismatch(
 	diagnostics: Pick<PlatformDiagnostics, "protocolVersion" | "executablePath" | "executableId">,
+	code: RunningCode,
 ): Promise<string | undefined> {
 	if (diagnostics.protocolVersion !== HELPER_PROTOCOL_VERSION) {
 		return `reports protocol ${diagnostics.protocolVersion} (expected ${HELPER_PROTOCOL_VERSION})`;
@@ -281,7 +310,7 @@ async function residentMismatch(
 	if (!(await isResolvedHelperExecutable(diagnostics.executablePath))) {
 		return `runs ${diagnostics.executablePath} (expected ${HELPER_APP_EXECUTABLE_PATH})`;
 	}
-	return await installedExecutableMismatch(diagnostics.executableId);
+	return (await installedExecutableMismatch(diagnostics.executableId)) ?? (await installedCodeMismatch(code));
 }
 
 export async function runProcess(
@@ -425,18 +454,22 @@ export class MacosHelperClient {
 	async verifyResident(result: Record<string, unknown> | undefined, managed: boolean): Promise<void> {
 		this.verifyBuild(result, managed);
 		if (!managed) return;
-		await this.requireInstalledResident({
-			protocolVersion: Math.trunc(toFiniteNumber(result?.protocolVersion, 0)),
-			executablePath: toOptionalString(result?.executablePath),
-			executableId: parseExecutableId(result?.executableId),
-		});
+		await this.requireInstalledResident(
+			{
+				protocolVersion: Math.trunc(toFiniteNumber(result?.protocolVersion, 0)),
+				executablePath: toOptionalString(result?.executablePath),
+				executableId: parseExecutableId(result?.executableId),
+			},
+			{ codeHash: result?.codeHash, arch: result?.arch },
+		);
 	}
 
 	/** Refuse a managed resident whose mapped image does not match the installed executable. */
 	private async requireInstalledResident(
 		diagnostics: Pick<PlatformDiagnostics, "protocolVersion" | "executablePath" | "executableId">,
+		code: RunningCode,
 	): Promise<void> {
-		const mismatch = await residentMismatch(diagnostics);
+		const mismatch = await residentMismatch(diagnostics, code);
 		if (mismatch === undefined) return;
 		this.daemonAvailable = false;
 		throw new HelperCommandError(
@@ -486,12 +519,17 @@ export class MacosHelperClient {
 		}
 	}
 
-	async launchDaemon(signal?: AbortSignal): Promise<void> {
+	/** Refuse a launch nobody may make: an external socket's helper, or the production app from a headless test. */
+	private assertLaunchAllowed(): void {
 		if (usingExternalHelperSocket)
 			throw new HelperTransportError(`External helper socket is unavailable at ${HELPER_SOCKET_PATH}.`);
 		if (process.env.PI_COMPUTER_USE_TEST_HOME && process.env.PI_COMPUTER_USE_LIVE !== "1") {
 			throw new Error(HEADLESS_LAUNCH_REFUSAL);
 		}
+	}
+
+	async launchDaemon(signal?: AbortSignal): Promise<void> {
+		this.assertLaunchAllowed();
 		await mkdir(path.dirname(HELPER_SOCKET_PATH), { recursive: true });
 		// Open the resolved bundle directly so a legacy system-wide copy with the
 		// same bundle id cannot win LaunchServices resolution.
@@ -738,18 +776,45 @@ export class MacosHelperClient {
 	}
 
 	private async startDaemon(signal: AbortSignal): Promise<boolean> {
-		// Launch only on positive absence: `probeResident` throws on anything inconclusive, and `launchDaemon`
-		// refuses an external socket.
+		// Launch only on positive absence: `probeResident` throws on anything inconclusive. Nothing launches an
+		// external socket's helper, so that one is only waited for.
 		if (!(await this.probeResident(signal))) {
-			await this.launchDaemon(signal).catch((error: unknown) => {
-				if (error instanceof Error && error.message === HEADLESS_LAUNCH_REFUSAL) throw error;
-			});
-			for (let index = 1; !(await this.probeResident(signal)); index += 1) {
-				if (index >= 30) return false;
-				await sleep(100, signal);
-			}
+			const ready = usingExternalHelperSocket ? await this.awaitReadiness(signal) : await this.launchLocked(signal);
+			if (!ready) return false;
 		}
 		this.daemonAvailable = true;
+		return true;
+	}
+
+	/**
+	 * Launch under the lifecycle lock that setup and every other client share, and keep it until the socket answers:
+	 * `open` returns before the helper is listening. Once `open` ran, an abort no longer ends the wait, since
+	 * LaunchServices may already have the launch; releasing early would let another process launch or replace it.
+	 */
+	private async launchLocked(signal: AbortSignal): Promise<boolean> {
+		this.assertLaunchAllowed();
+		return await withMacosHelperLock(
+			resolveMacosHelperLockPath(),
+			async () => {
+				// Another process may have launched it while this one waited for the lock.
+				if (await this.probeResident(signal)) return true;
+				throwIfAborted(signal);
+				// A failed `open` proves nothing either way; the probes decide.
+				await this.launchDaemon(signal).catch(() => undefined);
+				const ready = await this.awaitReadiness();
+				throwIfAborted(signal);
+				return ready;
+			},
+			{ waitMs: LIFECYCLE_LOCK_WAIT_MS, signal },
+		);
+	}
+
+	/** Probe until a resident answers: `READINESS_PROBES` times, 100 ms apart. */
+	private async awaitReadiness(signal?: AbortSignal): Promise<boolean> {
+		for (let index = 1; !(await this.probeResident(signal)); index += 1) {
+			if (index >= READINESS_PROBES) return false;
+			await sleep(100, signal);
+		}
 		return true;
 	}
 
@@ -786,9 +851,17 @@ export class MacosHelperClient {
 		}
 	}
 
-	/** @param connection Receives the classification of the connection that answered (see `daemonCommand`). */
-	async diagnosticsCommand(signal?: AbortSignal, connection?: ConnectionClass): Promise<PlatformDiagnostics> {
+	/**
+	 * @param connection Receives the classification of the connection that answered (see `daemonCommand`).
+	 * @param code Receives the same reply's evidence about the running code.
+	 */
+	async diagnosticsCommand(
+		signal?: AbortSignal,
+		connection?: ConnectionClass,
+		code?: RunningCode,
+	): Promise<PlatformDiagnostics> {
 		const result = await this.command<any>("diagnostics", {}, { signal, connection });
+		if (code) Object.assign(code, { codeHash: result?.codeHash, arch: result?.arch });
 		const executableId = parseExecutableId(result?.executableId);
 		const diagnostics: PlatformDiagnostics = {
 			protocolVersion: Math.trunc(toFiniteNumber(result?.protocolVersion, 0)),
@@ -822,9 +895,10 @@ export class MacosHelperClient {
 		// exemption follows that connection's classification, not the import-time one: an override that aliases the
 		// managed socket is managed.
 		const connection: ConnectionClass = { managed: true };
-		const diagnostics = await this.diagnosticsCommand(signal, connection);
+		const code: RunningCode = {};
+		const diagnostics = await this.diagnosticsCommand(signal, connection, code);
 		if (!connection.managed) return diagnostics;
-		await this.requireInstalledResident(diagnostics);
+		await this.requireInstalledResident(diagnostics, code);
 		return diagnostics;
 	}
 }

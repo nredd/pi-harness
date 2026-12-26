@@ -31,6 +31,9 @@ import {
 const SLOW_MS = 45_000;
 const matchingBuild = macosHelperBuild(fileURLToPath(new URL("../", import.meta.url)));
 
+// The installed executable is a stand-in text file, so `codesign` is faked: its CDHash and the resident's agree.
+const CODE_HASH = "c".repeat(40);
+
 const cleanups = [];
 let tmp;
 let appPath;
@@ -48,6 +51,7 @@ afterEach(async () => {
 	vi.doUnmock("node:child_process");
 	vi.doUnmock("node:net");
 	vi.doUnmock("node:os");
+	vi.doUnmock("../src/platform/macos/helper-image.ts");
 	vi.resetModules();
 	while (cleanups.length) await cleanups.pop()();
 });
@@ -91,6 +95,7 @@ async function load({ external, fake, spawn }) {
 			return { ...patched, default: patched };
 		});
 	}
+	vi.doMock("../src/platform/macos/helper-image.ts", () => ({ installedCodeHash: async () => CODE_HASH }));
 	const helper = await import("../src/platform/macos/helper.ts");
 	assert.equal(helper.HELPER_APP_EXECUTABLE_PATH, executable);
 	return helper;
@@ -103,7 +108,7 @@ async function fakeOn({ protocol = 8, ...options } = {}) {
 		protocolVersion: protocol,
 		...options,
 		// Managed effect connections also require the mapped executable identity.
-		diagnostics: { buildIdentity: matchingBuild, ...options.diagnostics },
+		diagnostics: { buildIdentity: matchingBuild, codeHash: CODE_HASH, arch: "arm64", ...options.diagnostics },
 	});
 	cleanups.push(async () => {
 		await fake.stop();
@@ -915,16 +920,18 @@ describe("install, launch and runProcess", () => {
 		test(
 			"poll sleeps remove abort listeners",
 			async () => {
-				const child = createFakeChild({ hang: true });
-				const { client, opens } = await launchRig([child]);
+				// Only an external socket's wait carries the caller's signal: a launch waits for readiness regardless.
+				const fake = await fakeOn();
+				await fake.stop();
+				const { MacosHelperClient } = await load({ external: true, fake });
+				const client = new MacosHelperClient();
 				const originalProbe = client.probeResident.bind(client);
 				const counts = [];
 				const timers = new Set();
-				let exited = false;
 				vi.spyOn(client, "probeResident").mockImplementation(async (signal) => {
-					if (exited) counts.push(["probe", getEventListeners(signal, "abort").length]);
+					counts.push(["probe", getEventListeners(signal, "abort").length]);
 					const result = await originalProbe(signal);
-					if (exited && !result) {
+					if (!result) {
 						const timer = setTimeout(() => {
 							timers.delete(timer);
 							counts.push(["sleep", getEventListeners(signal, "abort").length]);
@@ -938,10 +945,7 @@ describe("install, launch and runProcess", () => {
 				const rejected = assert.rejects(pending, /Operation aborted\./);
 				let sharedStart;
 				try {
-					await vi.waitFor(() => assert.equal(opens(), 1), { timeout: 15_000 });
 					sharedStart = client.pendingStart;
-					exited = true;
-					child.exit(0);
 					await vi.waitFor(() => assert.ok(counts.filter(([phase]) => phase === "sleep").length >= 3), {
 						timeout: 15_000,
 					});
@@ -963,12 +967,11 @@ describe("install, launch and runProcess", () => {
 			SLOW_MS,
 		);
 
-		test("a handoff can bind after the last waiter aborts and another launch starts", async () => {
+		test("a handoff that binds after the last waiter aborts is joined, not launched again", async () => {
 			const fake = await fakeOn();
 			await fake.stop();
 			const hung = createFakeChild({ hang: true });
-			let launches = 0;
-			const spawn = createFakeSpawn({ open: () => (++launches === 1 ? hung : { exitCode: 0 }) });
+			const spawn = createFakeSpawn({ open: () => hung });
 			const { MacosHelperClient } = await load({ external: false, fake, spawn });
 			const client = new MacosHelperClient();
 			const controller = new AbortController();
@@ -977,10 +980,10 @@ describe("install, launch and runProcess", () => {
 			controller.abort();
 			await assert.rejects(abandoned, /Operation aborted\./);
 			const fresh = client.ensureDaemon();
-			await vi.waitFor(() => assert.equal(spawn.calls.length, 2));
 			await fake.start();
 			assert.deepEqual(hung.signals, ["SIGTERM"]);
 			assert.equal(await fresh, true);
+			assert.equal(spawn.calls.length, 1);
 		});
 
 		test("a propagation-stopping listener cannot keep an abandoned start alive", async () => {
@@ -1064,7 +1067,8 @@ describe("install, launch and runProcess", () => {
 			assert.deepEqual(hung.signals, ["SIGTERM"], "the abandoned launch is killed");
 			// Created while the abandoned start is still settling: it must neither join nor be cleared by that start.
 			const later = client.ensureDaemon();
-			await vi.waitFor(() => assert.equal(opens(), 2));
+			// The abandoned launch keeps the lifecycle lock for its readiness window before this one may launch.
+			await vi.waitFor(() => assert.equal(opens(), 2), { timeout: 15_000 });
 			const joined = client.ensureDaemon();
 			assert.deepEqual(await Promise.all([later, joined]), [true, true], "neither inherits the abort");
 			assert.equal(opens(), 2);

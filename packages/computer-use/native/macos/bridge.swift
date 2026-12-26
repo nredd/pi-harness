@@ -2103,6 +2103,19 @@ func mappedExecutableId(
 	return "\(dev):\(vst.vst_ino)"
 }
 
+@_silgen_name("csops")
+private func csops(_ pid: pid_t, _ operation: UInt32, _ address: UnsafeMutableRawPointer?, _ size: Int) -> Int32
+
+/// Code directory hash (CDHash) of the running image, as the kernel recorded it at `exec`. Unlike `dev:ino` it still
+/// names the launched code after the file is overwritten in place. `nil` for an unsigned process.
+func runningCodeHash(
+	_ read: (UnsafeMutableRawPointer?, Int) -> Int32 = { csops(getpid(), 5 /* CS_OPS_CDHASH */, $0, $1) }
+) -> String? {
+	var hash = [UInt8](repeating: 0, count: 20)
+	guard hash.withUnsafeMutableBytes({ read($0.baseAddress, $0.count) }) == 0 else { return nil }
+	return hash.map { String(format: "%02x", $0) }.joined()
+}
+
 /// Keep a denied grant separate from capture readiness without probing ScreenCaptureKit on denial.
 func screenRecordingReadiness(preflight: Bool, probe: () -> Bool) -> (granted: Bool, capturable: Bool) {
 	(preflight, preflight && probe())
@@ -2116,6 +2129,7 @@ func screenRecordingRegistrationFields(grant: Bool, capturable: Bool) -> (screen
 final class Bridge {
 	private let protocolVersion = 8
 	private let executableId: String?
+	private let codeHash: String?
 	private let refStore: AXRefStore
 	private let activityGlow: ActivityGlowController?
 	private let inputSuppressionGuard = InputSuppressionGuard()
@@ -2143,9 +2157,11 @@ final class Bridge {
 		inputSink: NativeInputSink = .live,
 		physicalInputLock: NSLocking = NSRecursiveLock(),
 		refStore: AXRefStore = AXRefStore(),
-		executableId: String? = mappedExecutableId()
+		executableId: String? = mappedExecutableId(),
+		codeHash: String? = runningCodeHash()
 	) {
 		self.executableId = executableId
+		self.codeHash = codeHash
 		self.refStore = refStore
 		self.activityGlow = activityGlow
 		self.inputSink = inputSink
@@ -2574,6 +2590,9 @@ final class Bridge {
 		]
 		if let executableId {
 			output["executableId"] = executableId
+		}
+		if let codeHash {
+			output["codeHash"] = codeHash
 		}
 		if let parentPath {
 			output["parentPath"] = parentPath

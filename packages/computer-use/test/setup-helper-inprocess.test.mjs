@@ -7,13 +7,15 @@
  */
 
 import assert from "node:assert/strict";
+import { spawn as childSpawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { createWriteStream, readFileSync, rmSync, writeFileSync } from "node:fs";
 import realFs from "node:fs/promises";
 import realOs from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, describe, onTestFinished, test, vi } from "vitest";
 import {
@@ -23,6 +25,7 @@ import {
 	LIFECYCLE_PROBE_MAX_BUFFER,
 	LIFECYCLE_PROBE_TIMEOUT_MS,
 	main,
+	QUARANTINE_PREFIX,
 	reapProcessGroup,
 	runCancellable,
 	withDirectoryLock,
@@ -867,7 +870,7 @@ describe("macOS helper lifecycle refusals (#1235)", () => {
 		assert.deepEqual(rec.exit, []);
 		assert.deepEqual(
 			rec.probeOptions.map(([command]) => command),
-			["plutil", "pkill", "pgrep", "pgrep", "plutil"],
+			["plutil", "pkill", "pgrep", "pgrep", "plutil", "plutil"],
 		);
 		for (const [, options] of rec.probeOptions) {
 			assert.deepEqual(options, {
@@ -887,10 +890,11 @@ describe("macOS helper lifecycle refusals (#1235)", () => {
 		let rec = await runMain(host, ["--runtime"]);
 		assert.deepEqual(rec.exit, []);
 		const argv = ["plutil", "-extract", "CFBundleIdentifier", "raw", "-expect", "string", "-n", "-o", "-", "--", plist];
-		assert.deepEqual(
-			rec.exec.filter(([command]) => command === "plutil"),
-			[argv, argv],
-		);
+		const [first, second, quarantined, ...rest] = rec.exec.filter(([command]) => command === "plutil");
+		assert.deepEqual([first, second, rest], [argv, argv, []]);
+		// The third reads the bundle after it was moved aside, under the same rule.
+		assert.deepEqual(quarantined.slice(0, -1), argv.slice(0, -1));
+		assert.match(quarantined.at(-1), /\.pi-computer-use-quarantine-.*Info\.plist$/);
 
 		// Any extra byte, even a trailing newline, is another identifier.
 		const padded = await pendingReplacement();
@@ -1124,9 +1128,11 @@ describe("macOS helper lifecycle refusals (#1235)", () => {
 			rec.exec.some(([command]) => command === "pkill" || command === "pgrep"),
 			false,
 		);
+		// The lifecycle lock lives under the home directory and is never removed; it is not part of the destination.
+		const destination = (lines) => lines.filter((line) => !/^(root|home)\//.test(line));
 		assert.deepEqual(
-			(await tree(host.dirs.base)).filter((line) => !line.startsWith("root/")),
-			before.filter((line) => !line.startsWith("root/")),
+			destination(await tree(host.dirs.base)),
+			destination(before),
 			"the destination and everything it links to are byte-identical",
 		);
 	});
@@ -2349,5 +2355,268 @@ describe("withDirectoryLock", () => {
 			return realStat(target);
 		});
 		assert.equal(await withDirectoryLock(lock, async () => "won", { retryMs: 1 }), "won");
+	});
+});
+
+const universalApp = (host) => path.join(host.dirs.root, "prebuilt", "macos", "universal", "pi-computer-use.app");
+
+/** @returns {Promise<string>} The installed executable body. */
+const installedBody = (appPath) => realFs.readFile(path.join(appPath, "Contents", "MacOS", "bridge"), "utf8");
+
+/** @returns {Promise<string[]>} Quarantine directories left beside `appPath`. */
+const quarantines = async (appPath) =>
+	(await realFs.readdir(path.dirname(appPath))).filter((name) => name.startsWith(QUARANTINE_PREFIX));
+
+describe("macOS helper quarantine before removal (#1904)", () => {
+	/** `old` installed, `new` waiting; `onRename` runs before each rename inside the destination's directory. */
+	async function replacement(onRename = async () => {}, options = {}) {
+		const host = await makeHost(options);
+		await makeApp(host.dirs.app, "old", infoPlist());
+		await makeApp(universalApp(host), "new", infoPlist());
+		const rename = host.deps.fs.rename;
+		host.deps.fs.rename = async (from, to) => {
+			await onRename(from, to);
+			return rename(from, to);
+		};
+		return host;
+	}
+	const isMoveAside = (to) => to.includes(QUARANTINE_PREFIX);
+
+	test("removes the moved entry, leaves no quarantine and installs under the resolved parent", async () => {
+		const host = await replacement();
+		const rec = await runMain(host, []);
+		assert.deepEqual(rec.exit, []);
+		assert.equal(await installedBody(host.dirs.app), "new");
+		assert.deepEqual(await quarantines(host.dirs.app), []);
+		const destination = path.join(await realFs.realpath(path.dirname(host.dirs.app)), "pi-computer-use.app");
+		assert.deepEqual(
+			rec.spawn.find(([command]) => command === "/usr/bin/ditto"),
+			["/usr/bin/ditto", universalApp(host), destination],
+		);
+	});
+
+	test.each([
+		["an operator run", []],
+		["an automatic run with an override", ["--runtime"]],
+	])("%s never follows an ancestor symlink retargeted after the checks", async (_name, argv) => {
+		const host = await replacement();
+		// `<base>/link/apps/pi-computer-use.app`, with `link` retargeted to another tree right after it is resolved.
+		const real = path.join(host.dirs.base, "real", "apps", "pi-computer-use.app");
+		const victim = path.join(host.dirs.base, "victim", "apps", "pi-computer-use.app");
+		const link = path.join(host.dirs.base, "link");
+		await makeApp(real, "old", infoPlist());
+		await makeApp(victim, "victim", infoPlist());
+		await realFs.symlink(path.join(host.dirs.base, "real"), link);
+		host.deps.env.PI_COMPUTER_USE_HELPER_APP_PATH = path.join(link, "apps", "pi-computer-use.app");
+		host.deps.fs.realpath = async (target) => {
+			const resolved = await realFs.realpath(target);
+			await realFs.rm(link);
+			await realFs.symlink(path.join(host.dirs.base, "victim"), link);
+			return resolved;
+		};
+		const rec = await runMain(host, argv);
+		assert.deepEqual(rec.exit, []);
+		assert.equal(await installedBody(victim), "victim");
+		assert.equal(await installedBody(real), "new");
+	});
+
+	test.each([
+		["an operator run", []],
+		["an automatic run with an override", ["--runtime"]],
+	])("%s puts back an entry that took the inspected one's place", async (_name, argv) => {
+		const host = await replacement(async (from, to) => {
+			if (!isMoveAside(to)) return;
+			await realFs.rename(from, `${from}.inspected`);
+			await makeApp(from, "swapped in", infoPlist());
+		});
+		const rec = await runMain(host, argv);
+		assert.deepEqual(rec.exit, [1]);
+		assert.match(rec.error[0], /changed while it was being replaced \(another entry took its place\)/);
+		assert.match(rec.error[0], /nothing was deleted and it is at .*pi-computer-use\.app\. /);
+		assert.equal(await installedBody(host.dirs.app), "swapped in");
+		assert.deepEqual(await quarantines(host.dirs.app), []);
+		assert.equal(
+			rec.spawn.some(([command]) => command === "/usr/bin/ditto"),
+			false,
+		);
+	});
+
+	test("puts back the same directory when it stopped being this helper's bundle", async () => {
+		const host = await replacement(async (from, to) => {
+			if (isMoveAside(to)) await put(path.join(from, "Contents", "Info.plist"), infoPlist("com.example.other"));
+		});
+		const rec = await runMain(host, ["--runtime"]);
+		assert.deepEqual(rec.exit, [1]);
+		assert.match(rec.error[0], /\(its CFBundleIdentifier is "com\.example\.other"\)/);
+		assert.equal(await installedBody(host.dirs.app), "old");
+		assert.deepEqual(await quarantines(host.dirs.app), []);
+	});
+
+	test.each([
+		[
+			"the name is taken again",
+			async (from, to, host) => {
+				if (isMoveAside(to)) {
+					await realFs.rename(from, `${from}.inspected`);
+					await makeApp(from, "swapped in", infoPlist());
+					host.state.retaken = from;
+				}
+			},
+		],
+		[
+			"it cannot be moved back",
+			async (from, to) => {
+				if (isMoveAside(to)) {
+					await realFs.rename(from, `${from}.inspected`);
+					await makeApp(from, "swapped in", infoPlist());
+				} else if (from.includes(QUARANTINE_PREFIX)) throw sysError("denied", "EPERM");
+			},
+		],
+	])("keeps a rejected entry in quarantine when %s", async (name, onRename) => {
+		const host = await replacement((from, to) => onRename(from, to, host));
+		if (name === "the name is taken again") {
+			const lstat = host.deps.fs.lstat;
+			host.deps.fs.lstat = async (target, options) => {
+				// An empty directory: `rename` onto it would silently replace it.
+				if (isMoveAside(target) && host.state.retaken) await realFs.mkdir(host.state.retaken, { recursive: true });
+				return lstat(target, options);
+			};
+		}
+		const rec = await runMain(host, []);
+		assert.deepEqual(rec.exit, [1]);
+		const [quarantine] = await quarantines(host.dirs.app);
+		const held = path.join(path.dirname(host.dirs.app), quarantine, "pi-computer-use.app");
+		assert.equal(await installedBody(held), "swapped in");
+		assert.ok(rec.error[0].includes(`nothing was deleted and it is at ${await realFs.realpath(held)}. `), rec.error[0]);
+		if (name === "the name is taken again") assert.deepEqual(await realFs.readdir(host.dirs.app), []);
+	});
+
+	test("an entry that cannot be moved aside is not replaced", async () => {
+		const host = await replacement(async (_from, to) => {
+			if (isMoveAside(to)) throw sysError("operation not permitted", "EPERM");
+		});
+		const rec = await runMain(host, []);
+		assert.deepEqual(rec.exit, [1]);
+		assert.match(
+			rec.error[0],
+			/^Could not move the helper at .* aside \(operation not permitted\); it was not replaced\./,
+		);
+		assert.equal(await installedBody(host.dirs.app), "old");
+		assert.deepEqual(await quarantines(host.dirs.app), []);
+	});
+
+	test("an entry that cannot be inspected before or after the move deletes nothing", async () => {
+		const host = await replacement();
+		const lstat = host.deps.fs.lstat;
+		host.deps.fs.lstat = async (target, options) => {
+			if (isMoveAside(target)) throw sysError("held denied", "EACCES");
+			return lstat(target, options);
+		};
+		let rec = await runMain(host, []);
+		assert.match(rec.error[0], /\(it cannot be inspected: held denied\)/);
+		assert.equal(await installedBody(host.dirs.app), "old");
+
+		const target = path.join(await realFs.realpath(path.dirname(host.dirs.app)), "pi-computer-use.app");
+		host.deps.fs.lstat = async (entry, options) => {
+			if (entry === target && options?.bigint) throw sysError("target denied", "EACCES");
+			return lstat(entry, options);
+		};
+		rec = await runMain(host, []);
+		assert.deepEqual(rec.exit, [1]);
+		assert.equal(rec.error[0], "target denied");
+		assert.equal(await installedBody(host.dirs.app), "old");
+	});
+});
+
+/** A real `lockf(1)` holding `lockPath` until `release`. */
+async function holdWithLockf(lockPath) {
+	await realFs.mkdir(path.dirname(lockPath), { recursive: true });
+	const holder = childSpawn("/usr/bin/lockf", ["-k", lockPath, "/bin/sh", "-c", "echo held; exec /bin/cat"], {
+		stdio: ["pipe", "pipe", "inherit"],
+	});
+	onTestFinished(() => {
+		holder.stdin.end();
+	});
+	await once(holder.stdout, "data");
+	return {
+		release: async () => {
+			const closed = once(holder, "close");
+			holder.stdin.end();
+			await closed;
+		},
+	};
+}
+
+const lifecycleLock = (host) => path.join(host.dirs.home, "Library", "Caches", "pi-computer-use", "lifecycle.lock");
+
+// `O_EXLOCK` and `lockf(1)` are Darwin's: elsewhere nothing contends.
+describe.skipIf(process.platform !== "darwin")("setup under the lifecycle lock (#1904)", () => {
+	async function pending() {
+		const host = await makeHost();
+		await makeApp(host.dirs.app, "old", infoPlist());
+		await makeApp(universalApp(host), "new", infoPlist());
+		return host;
+	}
+
+	test("touches nothing until lockf releases, then installs", async () => {
+		const host = await pending();
+		const holder = await holdWithLockf(lifecycleLock(host));
+		const running = runMain(host, []);
+		await delay(300);
+		assert.deepEqual(host.rec.exec, [], "no probe, stop or ownership check while another holds the lock");
+		assert.deepEqual(host.rec.spawn, []);
+		assert.equal(await installedBody(host.dirs.app), "old");
+		await holder.release();
+		assert.deepEqual((await running).exit, []);
+		assert.equal(await installedBody(host.dirs.app), "new");
+	});
+
+	test.each([
+		["a sealed bundle", pending],
+		[
+			"a loose binary",
+			async () => {
+				const host = await makeHost({ env: { PI_COMPUTER_USE_NO_SIGN: "1" } });
+				await makeApp(host.dirs.app, "old", infoPlist());
+				await prebuiltBinary(host, "arm64", "new");
+				return host;
+			},
+		],
+	])("a lock that stays busy refuses to install %s", async (_name, arrange) => {
+		const host = await arrange();
+		await holdWithLockf(lifecycleLock(host));
+		host.deps.lockWaitMs = 100;
+		const rec = await runMain(host, []);
+		assert.deepEqual(rec.exit, [1]);
+		assert.match(rec.error[0], /stayed locked for 100 ms\. The helper was not replaced; retry when it has finished\.$/);
+		assert.deepEqual(rec.spawn, []);
+		assert.equal(await installedBody(host.dirs.app), "old");
+	});
+
+	test("a lock file nobody holds is not stale state: setup proceeds and keeps it", async () => {
+		const host = await pending();
+		await put(lifecycleLock(host), "left by a killed process");
+		assert.deepEqual((await runMain(host, [])).exit, []);
+		assert.equal(await installedBody(host.dirs.app), "new");
+		assert.equal(await present(lifecycleLock(host)), true);
+	});
+
+	test("concurrent setups replace the bundle once", async () => {
+		const host = await pending();
+		await Promise.all([main([], host.deps), main([], host.deps)]);
+		assert.deepEqual(host.rec.exit, []);
+		assert.equal(host.rec.spawn.filter(([command]) => command === "/usr/bin/ditto").length, 1);
+		assert.equal(host.rec.exec.filter(([command]) => command === "pkill").length, 1);
+		assert.deepEqual(host.rec.log.map((line) => line.includes("already current")).sort(), [false, true]);
+	});
+
+	test("an unusable lock file fails setup without touching the helper", async () => {
+		const host = await pending();
+		await realFs.mkdir(path.dirname(lifecycleLock(host)), { recursive: true });
+		await realFs.symlink(path.join(host.dirs.base, "elsewhere"), lifecycleLock(host));
+		const rec = await runMain(host, []);
+		assert.deepEqual(rec.exit, [1]);
+		assert.match(rec.error[0], /ELOOP/);
+		assert.equal(await installedBody(host.dirs.app), "old");
 	});
 });

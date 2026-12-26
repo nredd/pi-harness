@@ -25,6 +25,8 @@ const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
 assert.ok(platformDescriptor);
 const current = macosHelperBuild(fileURLToPath(new URL("../", import.meta.url)));
 const older = `0.0.0+${"0".repeat(64)}`;
+/** The fixture executable is a text file, so `codesign` is faked: its CDHash and the resident's agree. */
+const codeHash = "c".repeat(40);
 const staleMessage = (executable: string, build = "none") =>
 	`pi-computer-use helper at ${executable} is stale (helper build ${build}, expected ${current}): from the package root, run \`node scripts/setup-helper.mjs --runtime\`. For a source checkout, rebuild first with \`npm run build:native\`. See https://github.com/nredd/pi-harness/tree/main/packages/computer-use#repair-a-missing-macos-helper`;
 
@@ -37,6 +39,7 @@ afterEach(() => {
 	vi.doUnmock("node:os");
 	vi.doUnmock("node:child_process");
 	vi.doUnmock("node:fs/promises");
+	vi.doUnmock("../src/platform/macos/helper-image.ts");
 	vi.resetModules();
 });
 
@@ -69,7 +72,7 @@ async function rig(
 	const fake = await startFakeHelper({
 		socketPath,
 		// The installed helper as `ensureProtocol` expects it: its protocol, executable path and mapped vnode.
-		diagnostics: { protocolVersion: 8, pid: 0, executablePath: executable, executableId, buildIdentity },
+		diagnostics: { protocolVersion: 8, pid: 0, executablePath: executable, executableId, codeHash, buildIdentity },
 		handlers: { listApps: ok([]), setActivityGlow: ok({}) },
 	});
 	onTestFinished(() => fake.stop());
@@ -135,6 +138,8 @@ async function rig(
 		throw new Error("Unexpected helper process launch");
 	});
 	vi.doMock("node:child_process", async (original) => ({ ...(await original<object>()), spawn }));
+	const installedCodeHash = vi.fn(async (_executablePath: string, _arch: unknown) => codeHash);
+	vi.doMock("../src/platform/macos/helper-image.ts", () => ({ installedCodeHash }));
 	const { macosHelper, macosActivityGlow, HELPER_APP_EXECUTABLE_PATH } = await import(
 		"../src/platform/macos/helper.ts"
 	);
@@ -147,6 +152,7 @@ async function rig(
 		glow: macosActivityGlow,
 		fake,
 		spawn,
+		installedCodeHash,
 		executable,
 		commands: () => fake.requests.map((r: { cmd: string }) => r.cmd),
 	};
@@ -185,6 +191,63 @@ test.each(["directory", "socket"])("a symlinked %s override still refuses a stal
 	await assert.rejects(client.command("listApps"), { code: "stale_helper" });
 	assert.deepEqual(commands(), ["diagnostics"]);
 	assert.equal(spawn.mock.calls.length, 0);
+});
+
+// A same-inode overwrite keeps the path, the `dev:ino` and the build; only the running image's CDHash differs. Every
+// managed connection refuses it, with or without `ensureProtocol()`.
+test.each(["ensureProtocol", "listApps", "desktopInput", "glow"])(
+	"refuses a managed helper running other code than the installed file before %s",
+	async (cmd) => {
+		const { client, glow, fake, commands, installedCodeHash, executable } = await rig(current);
+		installedCodeHash.mockResolvedValue("d".repeat(40));
+		const run = () =>
+			cmd === "ensureProtocol" ? client.ensureProtocol() : cmd === "glow" ? glow.setActive(true) : client.command(cmd);
+		await assert.rejects(run(), (error: Error & { code?: string }) => {
+			assert.equal(error.code, "helper_mismatch");
+			assert.ok(
+				error.message.includes(`runs code ${codeHash} (expected ${"d".repeat(40)} at ${executable})`),
+				error.message,
+			);
+			return true;
+		});
+		assert.ok(commands().every((command: string) => command === "diagnostics"));
+		assert.equal(installedCodeHash.mock.calls[0]?.[0], executable);
+		assert.equal(fake.diagnostics.codeHash, codeHash);
+	},
+);
+
+test.each([undefined, "", "C".repeat(40), "c".repeat(39), "bad\ninjected", 5])(
+	"refuses a managed helper reporting the code hash %j, without echoing it",
+	async (reported) => {
+		const { client, fake, commands, installedCodeHash } = await rig(current);
+		fake.diagnostics.codeHash = reported;
+		await assert.rejects(client.command("listApps"), (error: Error & { code?: string }) => {
+			assert.equal(error.code, "helper_mismatch");
+			assert.match(error.message, /reports no code hash \(CDHash\)/);
+			assert.equal(error.message.includes("injected"), false);
+			return true;
+		});
+		assert.ok(commands().every((command: string) => command === "diagnostics"));
+		assert.equal(installedCodeHash.mock.calls.length, 0);
+	},
+);
+
+test("fails closed when the installed file's code identity cannot be established", async () => {
+	const { client, commands, installedCodeHash } = await rig(current);
+	installedCodeHash.mockRejectedValue(new Error("code object is not signed at all"));
+	await assert.rejects(client.command("listApps"), {
+		code: "helper_mismatch",
+		message: /cannot be compared with installed executable .*: code object is not signed at all/,
+	});
+	assert.ok(commands().every((command: string) => command === "diagnostics"));
+});
+
+test("an external helper's code hash is its operator's business", async () => {
+	const { client, fake, installedCodeHash } = await rig(current, { external: true });
+	fake.diagnostics.codeHash = undefined;
+	assert.deepEqual(await client.command("listApps"), []);
+	await client.ensureProtocol();
+	assert.equal(installedCodeHash.mock.calls.length, 0);
 });
 
 const managedSocket = (home: string) => path.join(home, "Library", "Caches", "pi-computer-use", "bridge.sock");
@@ -479,11 +542,18 @@ test("a slow-starting helper is not refused permanently: a later call binds with
 			connect.failWith = undefined;
 		}, 10_000);
 	});
-	const first = assert.rejects(client.command("listApps"), /daemon is unavailable/);
-	await vi.advanceTimersByTimeAsync(9_000);
+	let gaveUp = false;
+	const first = assert.rejects(client.command("listApps"), /daemon is unavailable/).then(() => {
+		gaveUp = true;
+	});
+	// The lifecycle lock is real file I/O, which only a real turn of the event loop completes.
+	while (!gaveUp) {
+		await new Promise((resolve) => setImmediate(resolve));
+		await vi.advanceTimersByTimeAsync(10);
+	}
 	await first;
 	assert.equal(connect.failWith, "ENOENT");
-	await vi.advanceTimersByTimeAsync(1_000);
+	await vi.advanceTimersByTimeAsync(10_000);
 	vi.useRealTimers();
 	assert.deepEqual(await client.command("listApps"), []);
 	assert.equal(launch.mock.calls.length, 1);

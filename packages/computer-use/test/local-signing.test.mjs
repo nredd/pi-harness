@@ -28,7 +28,7 @@ Policy: Code Signing
 	// Both replacement paths must stop old code and recheck the destination before writing to it. No real helper is launched here.
 	assert.match(
 		setupCopy,
-		/await stopRunningHelper\(\);\s+await assertReplaceableDestination\(\);\s+await fs\.rm\(helperAppPath/,
+		/await stopRunningHelper\(\);\s+const destination = await removeDestination\(\);/,
 		"sealed bundle replacement must stop the helper",
 	);
 	assert.match(
