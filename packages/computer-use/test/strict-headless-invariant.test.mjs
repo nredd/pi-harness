@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import { strictHeadlessRejection } from "../src/actions.ts";
 
-const swift = readFileSync(new URL("../native/macos/bridge.swift", import.meta.url), "utf8");
+const swift = readFileSync(new URL("../native/macos/src/bridge.swift", import.meta.url), "utf8");
 
 test("INV-strict-headless TS rejection mirrors the native keyboard-input rejections", () => {
 	// Native side: `action == "X"` branches whose first statement unconditionally rejects keyboard input.

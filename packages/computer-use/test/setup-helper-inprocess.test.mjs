@@ -126,7 +126,7 @@ function sysError(message, code) {
  * @param {string} [options.platform] Reported `process.platform`.
  * @param {string} [options.hostArch] Reported `process.arch`.
  * @param {Record<string, string>} [options.env] Extra environment.
- * @param {boolean} [options.sources] Create the Swift sources under `native/macos`.
+ * @param {boolean} [options.sources] Create the Swift sources under `native/macos/src`.
  * @returns {Promise<object>} Host with `deps`, `dirs`, `state` and recorders.
  * @throws {Error} On filesystem failure.
  */
@@ -152,7 +152,7 @@ async function makeHost({ platform = "darwin", hostArch = "arm64", env = {}, sou
 			"bridge.swift",
 			"helper_entry.swift",
 		]) {
-			await put(path.join(dirs.root, "native", "macos", file), "// swift");
+			await put(path.join(dirs.root, "native", "macos", "src", file), "// swift");
 		}
 	}
 	const state = {
@@ -1918,7 +1918,7 @@ describe("macOS source build fallback", () => {
 		for (const framework of ["ApplicationServices", "AppKit", "ScreenCaptureKit", "Foundation", "SwiftUI"]) {
 			assert.ok(xcrun.join(" ").includes(`-framework ${framework}`));
 		}
-		assert.ok(xcrun.includes(path.join(host.dirs.root, "native", "macos", "bridge.swift")));
+		assert.ok(xcrun.includes(path.join(host.dirs.root, "native", "macos", "src", "bridge.swift")));
 		assert.equal(path.basename(xcrun.at(-3)), "HelperBuildStamp.swift");
 		assert.equal(
 			await realFs.readFile(path.join(host.dirs.app, "Contents", "MacOS", "bridge"), "utf8"),
@@ -1956,7 +1956,7 @@ describe("macOS source build fallback", () => {
 		host.state.failRm = (target) => path.basename(target).startsWith("pi-computer-use-bridge-");
 		const rec = await runMain(host, ["--allow-build"]);
 		assert.deepEqual(rec.exit, [1]);
-		assert.match(rec.error[0], /^Native helper source not found at .*activity_glow\.swift$/);
+		assert.match(rec.error[0], /^Native helper source not found at .*native[/\\]macos[/\\]src$/);
 		assert.equal(
 			rec.spawn.some(([command]) => command === "xcrun"),
 			false,

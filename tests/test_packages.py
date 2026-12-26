@@ -115,7 +115,7 @@ def sample(tmp_path: Path) -> tuple[Path, dict]:
     return package, data
 
 
-def pack(package: Path, data: dict, *, extra: str = "dist/index.js", skip: str = "") -> Path:
+def pack(package: Path, data: dict, *, extra: str = "dist/index.js", skip: str = "", more: str = "") -> Path:
     path = package.parent / "fixture.tgz"
     with tarfile.open(path, "w:gz") as stream:
         for name in [
@@ -125,8 +125,9 @@ def pack(package: Path, data: dict, *, extra: str = "dist/index.js", skip: str =
             "dist/index.d.ts",
             "skills/demo/SKILL.md",
             extra,
+            more,
         ]:
-            if name == skip:
+            if name in ("", skip):
                 continue
             info = tarfile.TarInfo(f"package/{name}")
             raw = json.dumps(data).encode() if name == "package.json" else b"MIT"
@@ -155,6 +156,20 @@ def test_archive_rejections(sample: tuple[Path, dict], extra: str, skip: str, me
     package, data = sample
     with pytest.raises(ValueError, match=message):
         packages.archive(package, pack(package, data, extra=extra, skip=skip))
+
+
+def test_archive_wildcard_obliges_every_matching_source(sample: tuple[Path, dict]) -> None:
+    package, data = sample
+    data["files"] = ["dist", "skills", "native/src/*.swift"]
+    (package / "package.json").write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="selects nothing"):
+        packages.archive(package, pack(package, data))
+    (package / "native/src").mkdir(parents=True)
+    (package / "native/src/a.swift").write_text("MIT")
+    (package / "native/src/._a.swift").write_text("AppleDouble")
+    with pytest.raises(ValueError, match=r"missing \['native/src/a\.swift'\]"):
+        packages.archive(package, pack(package, data))
+    packages.archive(package, pack(package, data, more="native/src/a.swift"))
 
 
 def test_wrong_manifest_or_license(sample: tuple[Path, dict]) -> None:

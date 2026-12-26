@@ -14,15 +14,15 @@ import {
 	parseLookResponse,
 	renderInteractiveControls,
 } from "../src/outline.ts";
-import { writeMacosBuildStamp } from "../src/platform/macos/helper-build.mjs";
+import { macosHelperSourcePaths, writeMacosBuildStamp } from "../src/platform/macos/helper-build.mjs";
 import { shouldPreferForegroundModalWindow } from "../src/root-selection.ts";
 import { runCheckCommand } from "../tests/fixtures/check-async.mjs";
 import { prepareSwiftSdk, runPreparedSwift, SDK_HOOK_TIMEOUT_MS, SDK_IMPORTS } from "../tests/support/swift-sdk.mjs";
 
 const root = path.resolve(new URL("..", import.meta.url).pathname);
-const swift = fs.readFileSync(path.join(root, "native/macos/bridge.swift"), "utf8");
-const agentCursorSwift = fs.readFileSync(path.join(root, "native/macos/agent_cursor.swift"), "utf8");
-const activityGlowSwift = fs.readFileSync(path.join(root, "native/macos/activity_glow.swift"), "utf8");
+const swift = fs.readFileSync(path.join(root, "native/macos/src/bridge.swift"), "utf8");
+const agentCursorSwift = fs.readFileSync(path.join(root, "native/macos/src/agent_cursor.swift"), "utf8");
+const activityGlowSwift = fs.readFileSync(path.join(root, "native/macos/src/activity_glow.swift"), "utf8");
 const extensionTs = fs.readFileSync(path.join(root, "src/index.ts"), "utf8");
 const macosHelperTs = fs.readFileSync(path.join(root, "src/platform/macos/helper.ts"), "utf8");
 const ts = fs.readFileSync(path.join(root, "src/bridge.ts"), "utf8");
@@ -173,7 +173,7 @@ test("INV-8 deleted architecture-v1 identifiers absent", () => {
 	}
 	const deletedNativeIdentifiers = ["visionTargets", "axSnapshotTree", "reacquireAxTarget"];
 	for (const identifier of deletedNativeIdentifiers) {
-		assert(!swift.includes(identifier), `${identifier} appears in native/macos/bridge.swift`);
+		assert(!swift.includes(identifier), `${identifier} appears in native/macos/src/bridge.swift`);
 	}
 });
 
@@ -338,7 +338,7 @@ test("INV-11a compact observe view", () => {
 });
 
 test("INV-12 parallel native transports", () => {
-	const swift = fs.readFileSync(path.join(root, "native/macos/bridge.swift"), "utf8");
+	const swift = fs.readFileSync(path.join(root, "native/macos/src/bridge.swift"), "utf8");
 	const windows = fs.readFileSync(path.join(root, "native/windows/bridge-rs/src/main.rs"), "utf8");
 	assert(
 		swift.includes("Thread.detachNewThread") && swift.includes("physicalInputLock"),
@@ -352,7 +352,7 @@ test("INV-12 parallel native transports", () => {
 });
 
 test("INV-14 native batches settle once", () => {
-	const swift = fs.readFileSync(path.join(root, "native/macos/bridge.swift"), "utf8");
+	const swift = fs.readFileSync(path.join(root, "native/macos/src/bridge.swift"), "utf8");
 	const windows = fs.readFileSync(path.join(root, "native/windows/bridge-rs/src/main.rs"), "utf8");
 	assert(
 		ts.includes("currentPlatformBackend.actBatch") && ts.includes("dispatchUiTransaction"),
@@ -375,7 +375,7 @@ test("INV-14 native batches settle once", () => {
 test("INV-15 semantic action postconditions", () => {
 	const extension = fs.readFileSync(path.join(root, "src/index.ts"), "utf8");
 	const actions = fs.readFileSync(path.join(root, "src/actions.ts"), "utf8");
-	const swift = fs.readFileSync(path.join(root, "native/macos/bridge.swift"), "utf8");
+	const swift = fs.readFileSync(path.join(root, "native/macos/src/bridge.swift"), "utf8");
 	assert(
 		extension.includes("expect: Type.Optional") && extension.includes("timeoutMs"),
 		"act_ui does not expose a semantic postcondition",
@@ -668,13 +668,8 @@ describeMacosOnly("swiftc", () => {
 	// SDK-only preparation is bounded and reported separately; it never compiles repository source.
 	// Keep the 90s INV-8 source deadline. The child budget leaves room for bounded group cleanup.
 	test("INV-8 swift typecheck", { timeout: 90_000 }, async () => {
-		for (const text of [
-			swift,
-			agentCursorSwift,
-			activityGlowSwift,
-			fs.readFileSync(path.join(root, "native/macos/agent_cursor_motion.swift"), "utf8"),
-		]) {
-			for (const match of text.matchAll(/^import (\w+)$/gm))
+		for (const source of macosHelperSourcePaths(root)) {
+			for (const match of fs.readFileSync(path.join(root, source), "utf8").matchAll(/^import (\w+)$/gm))
 				assert(SDK_IMPORTS.includes(match[1]), `SDK preparation omits ${match[1]}`);
 		}
 		await runPreparedSwift(
@@ -691,11 +686,7 @@ describeMacosOnly("swiftc", () => {
 				"-framework",
 				"SwiftUI",
 				"-typecheck",
-				"native/macos/activity_glow.swift",
-				"native/macos/agent_cursor.swift",
-				"native/macos/agent_cursor_motion.swift",
-				"native/macos/bridge.swift",
-				"native/macos/helper_entry.swift",
+				...macosHelperSourcePaths(root),
 				writeMacosBuildStamp(root, scratch),
 			],
 			{ cwd: root, label: "INV-8 Swift source typecheck", timeoutMs: 65_000 },
@@ -738,10 +729,10 @@ describeMacosOnly("swiftc", () => {
 				"AppKit",
 				"-framework",
 				"SwiftUI",
-				"native/macos/agent_cursor.swift",
-				"native/macos/agent_cursor_motion.swift",
-				"native/macos/agent_cursor_tests.swift",
-				"native/macos/support_tests.swift",
+				"native/macos/src/agent_cursor.swift",
+				"native/macos/src/agent_cursor_motion.swift",
+				"native/macos/tests/agent_cursor_tests.swift",
+				"native/macos/tests/support_tests.swift",
 				"-o",
 				binary,
 			],

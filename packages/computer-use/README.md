@@ -606,7 +606,7 @@ helpers exposed on the same module without substituting for revocation (note tha
 
 Current native bridge limits (all three remain conservative today):
 
-- **macOS (`native/macos/bridge.swift`)**: `refStore.storeElement` mints monotonic
+- **macOS (`native/macos/src/bridge.swift`)**: `refStore.storeElement` mints monotonic
   `e<epoch>-<nextId>` refs without `CFEqual` deduplication and emits no `nodeIdentity` on the wire.
   Live macOS looks therefore still trigger conservative whole-state revocation.
 - **Linux (`native/linux/bridge-rs/src/atspi.rs`, `src/state.rs`)**: emits `linux:<look_id>:@eN`
@@ -837,52 +837,54 @@ window metadata. It does not connect to X11 or AT-SPI.
 `npm run coverage:swift` runs real-source headless motion and native assertions with one Swift
 compiler worker. It covers analytic geometry, clock/lifecycle checks and the clamp mutation control.
 This does not run the live overlay suite or prove physical pointer behavior.
-`native/macos/overlay_tests.swift` also checks the agent cursor dart on exact `agentCursorShape`
+`native/macos/tests/overlay_tests.swift` also checks the agent cursor dart on exact `agentCursorShape`
 paths (axis, open notch, rounded tip, rotation by heading), renders `AgentCursorView` offscreen
 through `ImageRenderer` (opaque orange body, translucent bloom, nothing past it or for an offscreen
 renderer), pins the 8 s idle-hide delay and checks the idle-hide scheduler through an injected sleep
 (receives the delay, fires once, never after cancellation); the default `Task.sleep` runs only with a
 zero delay. These checks create no window: the cursor overlay window, its hosting view and
 `AgentCursor.shared` stay live-only.
-`native/macos/headless_tests.swift` directly asserts complete `appBlockedMessage` literals for a
+`native/macos/tests/headless_tests.swift` directly asserts complete `appBlockedMessage` literals for a
 named bundle, nil (`unknown bundle id`), an empty bundle and a quoted Unicode application name.
 These pure string checks do not discover applications or exercise live refusal callers, UI,
 capture, input or permissions. LLVM regions are not branch outcomes or statements; the
 full-source producer retains unexecuted live code.
 
-`native/macos/act_tests.swift` drives action dispatch and AX scroll traversal through fake
+`native/macos/tests/act_tests.swift` drives action dispatch and AX scroll traversal through fake
 worlds and records constructed `CGEvent`s instead of posting them. It checks transaction
 stopping, foreground retry and refusal order, scroll fallback, and pointer and keyboard event
 sequences. It does not install a live input-suppression tap or exercise real application delivery.
 
 `npm run coverage:swift` links all shipped Swift sources with the headless assertions.
-`native/macos/ref_look_tests.swift` checks real `AXRefStore` ownership and snapshots plus
+Shipped sources are every `native/macos/src/*.swift`; tests are `native/macos/tests/*_tests.swift`, and a
+Swift file anywhere else under `native/macos/` fails the run.
+`native/macos/tests/ref_look_tests.swift` checks real `AXRefStore` ownership and snapshots plus
 `LookNode.payload()` keys, flags, rectangles and recursive child order. It only constructs
 self-process/managed-child AX handles and synthetic nodes, never queries AX attributes.
 The child is reaped before assertions; a source-level guard forbids AX queries/actions.
 Ordinary regression suites cover window equality, destination ownership, optional flags and child order.
 Its AX traversal fixture returns a fresh equivalent node on the cycle's back edge, so identity-only
 dedupe fails it; the walk dedupes by AX equivalence (hash buckets, then `CFEqual`).
-`native/macos/root_pairing_tests.swift` feeds synthetic CG window lists, detached `LookNode`
+`native/macos/tests/root_pairing_tests.swift` feeds synthetic CG window lists, detached `LookNode`
 trees and fabricated root snapshots to root ranking, CG candidate and owner filters, AX/CG pairing,
 look rect scaling, OCR placement, root identities and the root snapshot delta. Its only live calls
 are AX title and frame reads on handles for PIDs above the macOS range, so pairing there sees empty
 titles and frames; geometry and title pairing are checked on the scoring functions directly.
-`native/macos/ax_element_tests.swift` runs the AX element accessors, element payload and
+`native/macos/tests/ax_element_tests.swift` runs the AX element accessors, element payload and
 `CGSize`/element decoding on application handles for PIDs above the macOS range. Those reads fail
 at once, so it pins failure handling: a failed read stays failed and a sheet inventory incomplete,
 never an authoritative absence; it holds whether the run is AX-trusted (`cannotComplete`) or not
-(`apiDisabled`) and prints which. `native/macos/root_event_tests.swift` installs observer states keyed by
+(`apiDisabled`) and prints which. `native/macos/tests/root_event_tests.swift` installs observer states keyed by
 plain identity tokens through `installRootObserver` (no `AXObserver`, no trust needed) to check the root
 event log's cap, cursor, routing, LRU eviction and change wait, observed through an injected
 `RootChangeWaiter` so nothing sleeps. One check creates a real `AXObserver` and prints `SKIP:` if the
-caller is refused. `native/macos/image_encoding_tests.swift` downscales and JPEG-encodes in-memory bitmaps;
-a noise bitmap must encode larger at quality 1.0 than at 0.1. `native/macos/look_tests.swift` runs
+caller is refused. `native/macos/tests/image_encoding_tests.swift` downscales and JPEG-encodes in-memory bitmaps;
+a noise bitmap must encode larger at quality 1.0 than at 0.1. `native/macos/tests/look_tests.swift` runs
 `look` past ownership on a stored root ref for such a PID, with an injected owner and an in-memory
 capture: root and scope-ref resolution, downscaled JPEG and frame-sized image spaces, the scale factor,
 the truncated outline root, the stored look record and base-look ref transfer across eviction. The
 protection walk and OCR reader are injected; `readText: always` exercises the masked pixels without invoking Vision.
-`native/macos/act_tests.swift` also drives `act` through its edge branches on the injected `ActWorld`:
+`native/macos/tests/act_tests.swift` also drives `act` through its edge branches on the injected `ActWorld`:
 stale look ids, a missing or half target, missing keys, text, start or action name, a refound cached
 handle, a frameless ref, AX value, range and action refusals with their single refind retry, ref paste
 focus evidence and the sheet-count window change. A twice-refused `setText` is `didnt` with
@@ -1688,8 +1690,9 @@ src/view.ts                      Stable refs and resulting-state change views
 src/outline.ts                   Outline parsing, folding, control lists, search, and ref mapping
 src/outline-store.ts             Disk store of observation outlines, kept out of the session file
 src/note.ts                      Disposable running-note generation
-native/macos/bridge.swift        macOS helper for AX, capture, permissions, and input
-native/macos/activity_glow.swift macOS activity indicator windows and client ownership
+native/macos/src/bridge.swift        macOS helper for AX, capture, permissions, and input
+native/macos/src/activity_glow.swift macOS activity indicator windows and client ownership
+native/macos/tests/                  Headless Swift tests
 native/windows/                 Windows backend/helper code when developing on Windows
 native/linux/bridge-rs/         Linux AT-SPI2 helper (Rust)
 scripts/build-native.mjs         macOS helper build script
@@ -3359,7 +3362,7 @@ Windows, sheets, dialogs, popovers, and open menus can become roots. Menus are i
 
 ## Observation and capture
 
-A look walks the target Accessibility subtree breadth-first and reads roles, subroles, identifiers, titles, descriptions, values, frames, focus, actions, and settable attributes. The walk stops at 2,000 nodes, 20 seconds after the root node was built, or 25 seconds after the look started (the client gives up at 33), whichever comes first, and marks incomplete ancestors, and nodes whose `AXChildren` read failed, as `truncated` ([`LookOutlineWorld.build` in bridge.swift](https://github.com/nredd/pi-harness/blob/main/packages/computer-use/native/macos/bridge.swift)).
+A look walks the target Accessibility subtree breadth-first and reads roles, subroles, identifiers, titles, descriptions, values, frames, focus, actions, and settable attributes. The walk stops at 2,000 nodes, 20 seconds after the root node was built, or 25 seconds after the look started (the client gives up at 33), whichever comes first, and marks incomplete ancestors, and nodes whose `AXChildren` read failed, as `truncated` ([`LookOutlineWorld.build` in bridge.swift](https://github.com/nredd/pi-harness/blob/main/packages/computer-use/native/macos/src/bridge.swift)).
 
 When an image is requested, the helper:
 
@@ -3427,10 +3430,10 @@ The macOS backend is split between [`src/platform/macos/`](https://github.com/in
 
 | Question | Reference | Primary source |
 |---|---|---|
-| AX trust, roles, trees, attributes, actions, or sparse outlines | [Accessibility and AX](./accessibility.mdx) | `native/macos/bridge.swift` |
-| Screen Recording, window images, pairing, or OCR | [Capture and OCR](./capture.mdx) | `native/macos/bridge.swift` |
-| clicks, typing, scrolling, headless policy, or evidence | [Actions and input delivery](./actions.mdx) | `src/bridge.ts`, `native/macos/bridge.swift` |
-| root targets, unpaired roots, modality, or post-action outcomes | [Root targeting](./root-targeting.mdx) | `src/platform/macos/backend.ts`, `native/macos/bridge.swift` |
+| AX trust, roles, trees, attributes, actions, or sparse outlines | [Accessibility and AX](./accessibility.mdx) | `native/macos/src/bridge.swift` |
+| Screen Recording, window images, pairing, or OCR | [Capture and OCR](./capture.mdx) | `native/macos/src/bridge.swift` |
+| clicks, typing, scrolling, headless policy, or evidence | [Actions and input delivery](./actions.mdx) | `src/bridge.ts`, `native/macos/src/bridge.swift` |
+| root targets, unpaired roots, modality, or post-action outcomes | [Root targeting](./root-targeting.mdx) | `src/platform/macos/backend.ts`, `native/macos/src/bridge.swift` |
 | support boundary, helper behavior, and all limits | [Complete implementation reference](./implementation.mdx) | macOS adapter, helper, and setup sources |
 
 

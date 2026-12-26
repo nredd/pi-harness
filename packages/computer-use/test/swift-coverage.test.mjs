@@ -43,7 +43,7 @@ test("Swift converter preserves all production zeroes and region units without b
 		sources,
 	);
 	assert.deepEqual(result.files[0].regions, { total: 2, covered: 1, uncovered: 1 });
-	assert.ok(result.lcov.includes("SF:native/macos/helper_entry.swift"));
+	assert.ok(result.lcov.includes("SF:native/macos/src/helper_entry.swift"));
 	assert.ok(!result.lcov.includes("BRDA:"));
 });
 
@@ -154,14 +154,28 @@ test("Swift profiles must belong to the unique compiled module, not another buil
 });
 
 test("Swift producer refuses absent, empty, duplicate profiles and tool failure", () => {
-	for (const mode of ["missing", "empty", "duplicate", "tool", "export", "wrong-binary", "success", "inventory"]) {
+	for (const mode of [
+		"missing",
+		"empty",
+		"duplicate",
+		"tool",
+		"export",
+		"wrong-binary",
+		"success",
+		"inventory",
+		"stray-test",
+		"misplaced-test",
+	]) {
 		const packageRoot = makeTestTempDir("cu-swift-producer-", onTestFinished);
-		mkdirSync(path.join(packageRoot, "native/macos"), { recursive: true });
+		for (const name of ["src", "tests"]) mkdirSync(path.join(packageRoot, "native/macos", name), { recursive: true });
 		writeFileSync(path.join(packageRoot, "package.json"), JSON.stringify({ version: "1.2.3" }));
 		for (const source of sources) writeFileSync(path.join(packageRoot, source), "fixture\n");
 		for (const source of testSources) writeFileSync(path.join(packageRoot, source), "fixture");
 		writeFileSync(path.join(packageRoot, "native/macos/README.md"), "fixture");
+		writeFileSync(path.join(packageRoot, "native/macos/src/._bridge.swift"), "AppleDouble");
 		if (mode === "inventory") writeFileSync(path.join(packageRoot, "native/macos/new.swift"), "fixture");
+		if (mode === "stray-test") writeFileSync(path.join(packageRoot, "native/macos/tests/new.swift"), "fixture");
+		if (mode === "misplaced-test") writeFileSync(path.join(packageRoot, "native/macos/src_tests.swift"), "fixture");
 		let moduleName;
 		const run = (command, args) => {
 			const dir = path.join(packageRoot, "coverage/swift");
@@ -174,7 +188,7 @@ test("Swift producer refuses absent, empty, duplicate profiles and tool failure"
 			if (args[0] === "swiftc") {
 				if (args.includes("--version")) return "Swift fixture";
 				assert.ok(args.includes("-profile-coverage-mapping"));
-				assert.ok(args.includes(path.join(packageRoot, "native/macos/helper_entry.swift")));
+				assert.ok(args.includes(path.join(packageRoot, "native/macos/src/helper_entry.swift")));
 				for (const source of testSources) assert.ok(args.includes(path.join(packageRoot, source)));
 				moduleName = args[args.indexOf("-module-name") + 1];
 				writeFileSync(path.join(dir, "headless-tests"), "binary");
