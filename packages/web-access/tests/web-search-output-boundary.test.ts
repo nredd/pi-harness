@@ -92,11 +92,15 @@ async function runIncludeContentScenario(mode) {
 			};
 			const tools = [];
 			const handlers = new Map();
-			const pi = { registerTool(tool) { tools.push(tool); }, registerCommand() {}, registerShortcut() {}, on(event, handler) { handlers.set(event, handler); }, appendEntry() {}, sendMessage() {} };
+			let fetched;
+			const backgroundFetch = new Promise(resolve => { fetched = resolve; });
+			const pi = { registerTool(tool) { tools.push(tool); }, registerCommand() {}, registerShortcut() {}, on(event, handler) { handlers.set(event, handler); }, appendEntry() {}, sendMessage() { fetched(); } };
 			const initializeExtension = (await import(${JSON.stringify(indexUrl)})).default;
 			initializeExtension(pi);
 			await handlers.get("session_start")({}, { sessionManager: { getBranch: () => [] } });
 			const result = await tools.find(tool => tool.name === "web_search").execute("call", { query: "content guidance", includeContent: true });
+			// The page fetch must end before the stubbed fetch is gone.
+			if (${JSON.stringify(mode)} === "background") await backgroundFetch;
 			console.log(JSON.stringify({ text: result.content[0].text, details: result.details }));
 			`,
 			encoding: "utf8",

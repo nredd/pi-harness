@@ -236,10 +236,15 @@ under Node and Bun. Run `make -C packages/preset check` from the root for the pa
 - `agents/`: `Explore`, `Plan`, `architect`, `critic`, `debugger`, `general-purpose`, `memory-sleep`,
   `orchestrator`, `principal-investigator`, `researcher`, `review-coherence`, `review-spec`, `review-standards`, `verifier`. Declared in `pi.subagents.agents`, found
   through pi-subagents' package-agent discovery (the pinned `@nredd/pi-subagents`; Pi itself ignores the key)
-- `prompts/`: `orchestrator`. Declared in `pi.prompts`; keeps `/orchestrator` autocomplete and delegates to the single-sourced `skills/orchestrator/SKILL.md` (`pi-session-kit`'s watchdog transforms `/orchestrator <args>` to `/skill:orchestrator <args>` and arms on both)
-- `skills/`: `code-review` (discovers documented standards and runs parallel read-only Standards/Spec reviewers), `orchestrator` (`disable-model-invocation: true`; shared fleet loop preloaded by `@orchestrator` and invoked by `/orchestrator`), `ship-issue`, `get-it-merged`, `shipping-contract`, `coding-like-redd`, and the vendored `tdd`, `diagnosing-bugs`, `codebase-design`, `writing-for-agents` and `research` (see [`NOTICE.md`](NOTICE.md)). `shipping-contract` is the sole home of the CI-wait, workspace hygiene, worktree cleanup, tracker and fallback rules; `ship-issue` and `get-it-merged` point to it, and `ship-issue` carries a short conflicts section. The shipping skills and orchestrator reference the shipped contract. Discovered by Pi
+- `prompts/`: `orchestrator`. Declared in `pi.prompts`; keeps `/orchestrator` autocomplete, delegates to the single-sourced `skills/orchestrator/SKILL.md`. `pi-session-kit`'s watchdog transforms `/orchestrator <args>` to `/skill:orchestrator <args>` and arms on both
+- `skills/`: `code-review` (discovers documented standards and runs parallel read-only Standards/Spec reviewers), `orchestrator` (`disable-model-invocation: true`; shared fleet loop preloaded by `@orchestrator` and invoked by `/orchestrator`), `ship-issue`, `get-it-merged`, `shipping-contract`, `coding-like-redd`, and the vendored `tdd`, `diagnosing-bugs`, `codebase-design`, `writing-for-agents` and `research` (see [`NOTICE.md`](NOTICE.md)). `shipping-contract` is the sole home of the capability, CI-wait, workspace hygiene, worktree cleanup, tracker and fallback rules; `ship-issue`, `get-it-merged` and `orchestrator` point to it, `code-review` step 4 says once who may review, and `ship-issue` carries a short conflicts section. The shipping skills and orchestrator reference the shipped contract. Discovered by Pi
   through `pi.skills`. `coding-like-redd` is explicitly opinionated (Python, Rust and TypeScript conventions
-  of the author, including the 100% coverage gate) and is public, opt-in content
+  of the author, including the 100% coverage gate) and is public, opt-in content.
+  Claude Code, Codex and other harnesses can read the same skills. A skill says what a step needs, names
+  Pi's tool on a line marked `Pi:`, and says what to do without it; `tests/resources.test.ts` rejects a
+  Pi tool, `/skill:`, dispatch field or model tier without that mark. Link the skill folders rather
+  than copying them: `code-review` finds the reviewers' role texts in `agents/` beside the real `skills/` folder.
+  Codex ignores `disable-model-invocation`, so `orchestrator/agents/openai.yaml` keeps that skill manual there
 - `src/index.ts` with sibling `src/footer-cache.ts` and `src/footer-quota.ts`.
   The quota row stays hidden unless a `router:rpc:usage` responder (the subscription router) answers
 - `themes/`: `belafonte-day`, `tokyonight-storm`. **Separately licensed**, see below.
@@ -410,10 +415,7 @@ independently of axis status, and verifies them before adjudication; critic reus
 matching mode, both bases and HEAD. Shared critic, disposition and tracker rules stay in `shipping-contract`; the skills add only their distinct procedure. `ship-issue` keeps the test-first, mutation-check and self-review implementation rules. The
 architect requires a concrete change case for each candidate and explains what it would not change.
 
-Critic receipts retain the original SHA-bound
-invocation and tool-routing metadata, accepting its native findings-only output rather than a
-fabricated `Checked:` checklist. A future configurable role is not permission to silently
-substitute reviewers.
+A future configurable role is not permission to silently substitute reviewers.
 
 No preset agent pins `thinking:`. With no `thinking` on the `Agent` call, pi-subagents passes no level
 to the child session, so pi picks it: the per-model setting, else `defaultThinkingLevel`, clamped to the

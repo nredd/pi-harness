@@ -41,7 +41,10 @@ test("subagents S1 + S5 in stock RPC: Agent persists and enters next request; se
 			await stack.subagents(),
 			stack.router([{ provider: "kid", id: "child" }]),
 			(pi) => {
-				pi.events.on("subagents:completed", () => completed.resolve());
+				// The foreground child completes too. The harness must not go while the background one still runs.
+				pi.events.on("subagents:completed", (data) => {
+					if ((data as { description?: string }).description === "rpc bg child") completed.resolve();
+				});
 			},
 		],
 	});

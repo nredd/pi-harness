@@ -86,17 +86,17 @@ Source: [mattpocock/skills](https://github.com/mattpocock/skills), MIT, "Copyrig
   `scripts/hitl-loop.template.sh` inlined as a fenced template), `skills/codebase-design/` (`skills/engineering/codebase-design`),
   `skills/writing-for-agents/` (`skills/productivity/writing-for-agents`) and `skills/research/`
   (`skills/engineering/research`)
-- MODIFIED, all five: dropped `agents/openai.yaml`; replaced "Skill tool" phrasing with `/skill:` and
-  `read`; made user-confirmation steps non-blocking for delegated runs; ASCII punctuation and diagrams
+- MODIFIED, all five: dropped `agents/openai.yaml`; replaced "Skill tool" phrasing with the skill's name
+  and `read`; made user-confirmation steps non-blocking for delegated runs; ASCII punctuation and diagrams
   - `tdd`: named-seam wording, `pytest` and `cargo nextest` examples next to the TypeScript ones,
     anti-patterns defined once, a mutation-proof line in the loop rules
-  - `diagnosing-bugs`: shorter Phase 1 menu, `/skill:tdd` link, a public-repository confidentiality line
+  - `diagnosing-bugs`: shorter Phase 1 menu, `tdd` skill link, a public-repository confidentiality line
   - `codebase-design`: `DESIGN-IT-TWICE.md` runs only on explicit request, `GLOSSARY.md` only when present
-  - `research`: reduced to a dispatch note that routes to one `researcher` agent or several in
-    parallel, keeping the primary-source and cited-file rules
+  - `research`: reduced to a dispatch note that routes to one sub-agent (Pi: `researcher`) or several in
+    parallel, or inline without sub-agents, keeping the primary-source and cited-file rules
 - Derived: `skills/code-review/` descends from `skills/engineering/code-review` at
   `5b15a47f2d7150f545fbcacbfe381787fc0230dc` (two-axis Standards/Spec review and the smell baseline).
-  Rewritten here for read-only `code-reviewer` agents and the shipping contract
+  Rewritten here for read-only reviewers and the shipping contract
 - Selective pulls: standards discovery from `3da8c01116264675eeefbd6e9d59c734de9095cc` into `skills/code-review/SKILL.md`, and mock drift guidance from `5bcbabacf49c8158152a05ce361e0b5b846dd888` into `skills/tdd/SKILL.md`; existing local contracts remain.
 - `improve-codebase-architecture` (same upstream) is not vendored. Its candidate-card idea is ported
   as plain text into `agents/architect.md`; the upstream HTML report is deliberately not carried
