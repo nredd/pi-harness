@@ -87,11 +87,14 @@ describe("the pointer at the session file", () => {
 		const filler = Array.from({ length: 400 }, (_, n) => `other.setting_${n} = ${n * 25}`).join("\n");
 		writeFileSync(join(h.cwd, "export.txt"), `${filler}\ngrid.max_rows = 40    # headers not counted\n${filler}\n`);
 		await runTools(h, [{ name: "bash", args: { command: "cat export.txt" } }]);
-		await h.session.compact();
+		const { summary } = await h.session.compact();
+		const command = /`(awk .+)`$/.exec(summary)?.[1] ?? "";
 		const search = async (command: string) => (await runTools(h, [{ name: "bash", args: { command } }]))[0].text;
 		// This package's own `bash` cuts the entry before it gets to the value.
-		expect(await search('grep max_rows "$PI_SESSION_FILE"')).not.toContain("grid.max_rows = 40");
-		const found = await search(COMMAND.replace("NAME", "max_rows"));
+		const cut = await search('grep max_rows "$PI_SESSION_FILE"');
+		expect(cut).toContain("[line truncated]");
+		expect(cut).not.toContain("grid.max_rows = 40");
+		const found = await search(command.replace("NAME", "max_rows"));
 		expect(found.split("\n")).toContain("grid.max_rows = 40    # headers not counted");
 	});
 
