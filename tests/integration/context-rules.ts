@@ -590,15 +590,27 @@ export function violations(run: Run, other?: Run): Partial<Record<Rule, string[]
 	return found;
 }
 
-/** Fixed costs in bytes of normalized JSON, plus the counts that multiply them. */
+/**
+ * Fixed costs in bytes of normalized JSON, plus the counts that multiply them. `/context` says which package a tool is
+ * from, so the run needs `inspect`. A tool it doesn't know counts under its own name.
+ */
 export function surface(run: Run) {
 	const bytes = (parts: string[]) => parts.reduce((sum, part) => sum + Buffer.byteLength(normalize(part, run.root)), 0);
 	const fixed = (actor: string) => {
 		const requests = from(run, actor);
-		const { tools, system, messages } = segments(requests[0] as ModelRequest);
+		const [first] = requests as [ModelRequest];
+		const { tools, system, messages } = segments(first);
+		const report = run.contexts.find(({ at }) => run.requests[at]?.body === first)?.report;
+		if (!report) throw new Error(`No report on ${actor}. Set \`inspect\``);
+		const packages: Record<string, number> = {};
+		for (const [n, { name }] of (first.tools ?? []).entries()) {
+			const owner = report.sources.find((source) => source.tools?.includes(name))?.name ?? name;
+			packages[owner] = (packages[owner] ?? 0) + bytes(tools.slice(n, n + 1));
+		}
 		return {
 			toolCount: tools.length,
 			tools: bytes(tools),
+			packages,
 			system: bytes(system),
 			firstMessage: bytes(messages.slice(0, 1)),
 			history: bytes(segments(finalRequest(run, actor)).messages),

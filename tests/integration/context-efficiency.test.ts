@@ -34,7 +34,7 @@ beforeAll(async () => {
 	blocked = [simulate(preset, { blocked: true }), simulate(preset, { blocked: true, seed: twice })];
 	// A failure is reported by the test that awaits the run.
 	for (const run of blocked) run.catch(() => {});
-	clean = await simulate(preset, { quiet: true });
+	clean = await simulate(preset, { quiet: true, inspect: true });
 }, 60_000);
 afterAll(async () => {
 	await Promise.allSettled(blocked);
@@ -456,6 +456,7 @@ describe.concurrent("seeded faults", () => {
 
 	test.concurrent("the budget fails when another tool is always active", async () => {
 		const run = await simulate(preset, {
+			inspect: true,
 			seed: (agentDir) => {
 				const path = join(agentDir, "deferred-tools.json");
 				const config = JSON.parse(readFileSync(path, "utf8"));
@@ -465,10 +466,15 @@ describe.concurrent("seeded faults", () => {
 		});
 		expect(surface(run).root.toolCount).toBe(surface(clean).root.toolCount + 1);
 		expect(surface(run).root.tools).toBeGreaterThan(surface(clean).root.tools);
+		// It fails at the package that has the tool, and only there.
+		const { "dev-tools": before, ...others } = surface(clean).root.packages;
+		const { "dev-tools": after, ...same } = surface(run).root.packages;
+		expect(after).toBeGreaterThan(before as number);
+		expect(same).toEqual(others);
 	});
 
 	test.concurrent("the budget fails when a worker's tool result is padded", async () => {
-		const run = await simulate(preset, { seed: extension(padResults("[[PAYLOAD_")) });
+		const run = await simulate(preset, { inspect: true, seed: extension(padResults("[[PAYLOAD_")) });
 		expect(surface(run).worker.history).toBeGreaterThan(surface(clean).worker.history);
 	});
 

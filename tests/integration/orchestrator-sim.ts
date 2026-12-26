@@ -58,7 +58,10 @@ export interface Run {
 	 * reply went out.
 	 */
 	requests: { actor: string; body: ModelRequest; tokens: number; answered?: number }[];
-	/** What `/context --json` said while the root's request `at` was held, with `inspect`. */
+	/**
+	 * What `/context --json` said while request `at` was held, with `inspect`: one of the root's, or of a worker's when
+	 * asked for that agent.
+	 */
 	contexts: { at: number; report: ContextReport }[];
 	/** Types of the custom entries the root session recorded, which the model may never see. */
 	entries: string[];
@@ -120,7 +123,7 @@ export interface SimulationOptions {
 	 * and `limit`.
 	 */
 	standing?: boolean;
-	/** Hold each of the root's requests until `/context --json` has answered. */
+	/** Hold each request of the root and of its workers until `/context --json` has answered for it. */
 	inspect?: boolean;
 	/** Select this provider model for the root instead of `router/default`. Workers stay routed. */
 	direct?: string;
@@ -413,8 +416,9 @@ export async function simulate(
 		const held = new Map<string, () => void>();
 		/** When each of `run.requests` arrived. */
 		const arrivals: number[] = [];
-		/** The request that waits for `/context`. */
+		/** The request that waits for `/context`, and the end of the last wait: an answer doesn't say whose it is. */
 		let asking = -1;
+		let answered = Promise.resolve();
 		const reported = new Set<string>();
 		const waiters = new Set<() => void>();
 		let settled = 0;
@@ -468,10 +472,15 @@ export async function simulate(
 					const id = run.requests.push({ actor: decision.actor, body, tokens });
 					arrivals.push(performance.now());
 					wake();
-					if (inspect && decision.actor === "root") {
-						asking = id - 1;
-						pi.stdin.write(`${JSON.stringify({ type: "prompt", message: "/context --json" })}\n`);
-						await until("/context", () => run.contexts.at(-1)?.at === asking);
+					const { actor } = decision;
+					if (inspect && (actor === "root" || actor.startsWith("worker"))) {
+						const target = actor === "root" ? "" : `${actor} `;
+						answered = answered.then(async () => {
+							asking = id - 1;
+							pi.stdin.write(`${JSON.stringify({ type: "prompt", message: `/context ${target}--json` })}\n`);
+							await until("/context", () => run.contexts.at(-1)?.at === asking);
+						});
+						await answered;
 					}
 					// The summary for a limit is written while the root goes on. Hold the first reply above the limit until
 					// that summary is out, so that the turn which this reply ends is the one that puts it in. The cut falls

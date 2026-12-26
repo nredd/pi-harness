@@ -153,11 +153,12 @@ describe("the messages", () => {
 		expect(report.sources.find(({ category }) => category === "tools")?.tools).toEqual(["read"]);
 	});
 
-	it("aren't kept in a subagent", async () => {
+	it("of a subagent are its last request's too, also without a session file to find them by", async () => {
 		const { live, ctx, projected, request } = setup({ name: "Explore#0123abcd" });
+		Object.assign(ctx.sessionManager, { getSessionFile: () => undefined });
 		projected.push(head);
 		await request(head, { role: "user", content: "Look around.", timestamp: 2 });
-		expect(names(live.report(ctx))).toEqual(["prompt: preamble"]);
+		expect(names(live.report(ctx))).toEqual(["prompt: preamble", "user: message"]);
 	});
 });
 

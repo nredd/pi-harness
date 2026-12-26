@@ -118,8 +118,10 @@ describe.each(FORMATS)("%s", (wire) => {
 			.filter(({ actor, tokens }) => actor === "root" && tokens > options.limit.trigger);
 		expect(above.length).toBeGreaterThan(0);
 		expect(run.requests.filter(({ actor }) => actor === SUMMARIES.history)).toHaveLength(1);
-		// `/context`, asked while each request of the root was held, agrees with its body.
-		expect(run.contexts.length).toBe(run.requests.filter(({ actor }) => actor === "root").length);
+		// `/context`, asked while each request of the root and of its workers was held, agrees with its body.
+		const summaries = Object.values(SUMMARIES);
+		expect(run.contexts.length).toBe(run.requests.filter(({ actor }) => !summaries.includes(actor)).length);
+		expect(run.contexts.every(({ report }) => report.source === "live")).toBe(true);
 		expect(misreports(run)).toEqual({});
 	});
 
@@ -308,6 +310,15 @@ describe("seeded faults of /context", () => {
 			"a tool is dropped",
 			"declares read, the report doesn't",
 			each('m.toolsAdded ? { ...m, toolsAdded: m.toolsAdded.filter(({ name }: any) => name !== "read") } : m'),
+		],
+		[
+			"tools",
+			"what a subagent's request leaves out is counted",
+			"doesn't declare list_capabilities, the report does",
+			`const declared = new Set(messages.flatMap((m: any) => m.toolsAdded ?? []).map(({ name }: any) => name));
+			const toolsAdded = pi.getAllTools().filter(({ name }: any) => !declared.has(name));
+			if (pi.getSessionName()?.startsWith("general-purpose#"))
+				return { messages: [...messages, { role: "system", content: "", toolsAdded, timestamp: 0 }] };`,
 		],
 		["results", "a result is counted twice", "results of read, the report", each('m.toolName === "read" ? [m, m] : m')],
 		[

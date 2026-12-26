@@ -2,6 +2,19 @@
 	"root": {
 		"toolCount": 42,
 		"tools": 42757,
+		"packages": {
+			"__pi_deferred_placeholder__": 194,
+			"built-in": 4784,
+			"deferred-context-engine": 505,
+			"dev-tools": 6988,
+			"memory": 3985,
+			"plan-mode": 3368,
+			"session-kit": 5898,
+			"subagents": 11358,
+			"subscription-router": 436,
+			"todo": 697,
+			"web-access": 4544
+		},
 		"system": 11521,
 		"firstMessage": 10617,
 		"history": 20515,
@@ -10,6 +23,18 @@
 	"worker": {
 		"toolCount": 34,
 		"tools": 28151,
+		"packages": {
+			"__pi_deferred_placeholder__": 194,
+			"built-in": 4784,
+			"deferred-context-engine": 505,
+			"dev-tools": 6988,
+			"plan-mode": 3368,
+			"sdk": 2577,
+			"session-kit": 4058,
+			"subscription-router": 436,
+			"todo": 697,
+			"web-access": 4544
+		},
 		"system": 13575,
 		"firstMessage": 95,
 		"history": 939,
