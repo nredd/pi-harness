@@ -27,6 +27,8 @@ async function observed(onTestFinished, options = {}) {
 
 const press = { action: "press", ref: "@e2" };
 
+const RAN = " Action 1 ran before it and may have delivered input.";
+
 test("a step the helper reports as didnt stops the transaction and only the executed steps are counted", async ({
 	onTestFinished,
 }) => {
@@ -66,7 +68,9 @@ test.for([
 		);
 		assert.deepEqual(execution.steps[1].evidence, evidence);
 		assert.equal(execution.error.code, code);
-		assert.ok(fake.text(result).startsWith(`Stopped at action 2 (${code}).${posted} Do not replay the transaction:`));
+		assert.ok(
+			fake.text(result).startsWith(`Stopped at action 2 (${code}).${posted}${RAN} Do not replay the transaction:`),
+		);
 	},
 );
 
@@ -96,7 +100,7 @@ test.for([
 		assert.ok(
 			fake
 				.text(result)
-				.startsWith(`Stopped at action 2 (foreground_required). ${posted} Do not replay the transaction:`),
+				.startsWith(`Stopped at action 2 (foreground_required). ${posted}${RAN} Do not replay the transaction:`),
 		);
 	},
 );
@@ -128,7 +132,7 @@ test.for([
 			fake
 				.text(result)
 				.startsWith(
-					`Stopped at action ${at + 1} (reply_lost). More input may have been delivered. Do not replay the transaction:`,
+					`Stopped at action ${at + 1} (reply_lost). More input may have been delivered.${first ? "" : RAN} Do not replay the transaction:`,
 				),
 		);
 	},

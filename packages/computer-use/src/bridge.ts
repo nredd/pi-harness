@@ -115,7 +115,7 @@ import {
 	UI_TEXT_PAGE_CHARS,
 } from "./output.ts";
 import type { PermissionStatus } from "./permissions.ts";
-import { toFiniteNumber, toOptionalBoolean } from "./platform/coerce.ts";
+import { refusalGuidance, renderedErrorCode, toFiniteNumber, toOptionalBoolean } from "./platform/coerce.ts";
 import { currentPlatformBackend } from "./platform/index.ts";
 import { LINUX_X11_CHECKED } from "./platform/linux/backend.ts";
 import type {
@@ -3235,7 +3235,9 @@ const STOP_REFUSAL_CODES = new Set([
 ]);
 
 function isStopRefusal(error: unknown): error is Error & { code: string; evidence?: Record<string, unknown> } {
-	return STOP_REFUSAL_CODES.has((error as { code?: string } | undefined)?.code ?? "");
+	const failure = error as { code?: string; helperRefused?: boolean } | undefined;
+	// Any acknowledged WSL host refusal stops the transaction; its code set is the Windows helper's, not this list.
+	return failure?.helperRefused === true || STOP_REFUSAL_CODES.has(failure?.code ?? "");
 }
 
 function isReplyLost(error: unknown): error is Error & { code: "reply_lost" } {
@@ -3611,7 +3613,11 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 		(code !== undefined && (typeof delivered === "number" || uncertain));
 	if (!keyboard && index === undefined) return undefined;
 	const postedCount = typeof units === "number" ? units : typeof delivered === "number" ? delivered : undefined;
-	const refusal = code === undefined ? "" : ` (${code})`;
+	// A batch step's code is the helper's own, unvalidated.
+	const refusal = code === undefined ? "" : ` (${renderedErrorCode(code)})`;
+	// The wording describes the Windows helper's refusals, native or over WSL2.
+	const guidance = currentPlatformBackend.name === "windows" ? refusalGuidance(code) : undefined;
+	const hint = guidance === undefined ? "" : ` ${guidance}`;
 	const nothingPosted =
 		index === 0 &&
 		execution.outcome === "didnt" &&
@@ -3620,11 +3626,14 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 		(postedCount === 0 || (postedCount === undefined && code !== undefined));
 	if (nothingPosted)
 		return {
-			opening: `Stopped at action 1${refusal}: nothing was posted, so a retry is safe.`,
+			opening: `Stopped at action 1${refusal}: nothing was posted, so a retry is safe.${hint}`,
 			retrySafe: true,
 			check: "it",
 		};
 	const atAction = index === undefined ? "" : ` at action ${index + 1}`;
+	const prefix = !index
+		? ""
+		: ` ${index === 1 ? "Action 1" : `Actions 1-${index}`} ran before it and may have delivered input.`;
 	if (keyboard) {
 		const posted =
 			typeof units === "number"
@@ -3633,14 +3642,14 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 					? ` ${delivered} input ${delivered === 1 ? "event" : "events"} posted.`
 					: "";
 		const more = uncertain ? " More input may have been delivered." : "";
-		return { opening: `Stopped${atAction}${refusal}.${posted}${more}${stuck}`, retrySafe: false, check: "it" };
+		return {
+			opening: `Stopped${atAction}${refusal}.${posted}${more}${stuck}${prefix}${hint}`,
+			retrySafe: false,
+			check: "it",
+		};
 	}
-	const prefix =
-		index === 0
-			? ""
-			: ` ${index === 1 ? "Action 1" : `Actions 1-${index}`} ran before it and may have delivered input.`;
 	return {
-		opening: `Stopped${atAction}${refusal}; whether the transaction was delivered is unknown.${prefix}`,
+		opening: `Stopped${atAction}${refusal}; whether the transaction was delivered is unknown.${prefix}${hint}`,
 		retrySafe: false,
 		check: "it",
 	};
@@ -3676,7 +3685,8 @@ function settledOutcome(execution: ExecutionTrace, settled: ActOutcome): ActOutc
  */
 function indeterminateSentence(execution: ExecutionTrace, index: number): string {
 	const step = execution.steps![index]!;
-	const code = step.error && step.error.code !== "timeout" ? ` (${step.error.code})` : "";
+	const stepCode = step.error?.code;
+	const code = stepCode && stepCode !== "timeout" ? ` (${renderedErrorCode(stepCode)})` : "";
 	const prefix = index === 0 ? "" : index === 1 ? " Action 1 completed." : ` Actions 1-${index} completed.`;
 	return `Action ${index + 1} ${indeterminateReason(step)}${code}; whether it was delivered is unknown.${prefix}`;
 }

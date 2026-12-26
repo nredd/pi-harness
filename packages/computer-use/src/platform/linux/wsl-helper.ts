@@ -4,6 +4,7 @@ import { access, lstat, mkdir, open, realpath, rmdir } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { effectiveWindowsBlockedApps } from "../../config.ts";
+import { refusalGuidance, renderedErrorCode } from "../coerce.ts";
 import {
 	assertWslHostDiagnostics,
 	readUserWslHostConfig,
@@ -22,6 +23,13 @@ const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_PENDING = 32;
 const MAX_TIMEOUT_MS = 120_000;
 const READ_ONLY_COMMANDS = new Set(["diagnostics", "listRoots", "uiaReadText", "uiaWaitFor"]);
+/** The error for an acknowledged host refusal; `helperRefused` lets `act_ui` keep the steps that already ran. */
+function helperRefusal(hostCode: string): Error & { code: string; helperRefused: true } {
+	const code = renderedErrorCode(hostCode);
+	const guidance = refusalGuidance(code);
+	const message = `WSL host helper command failed (${code}).${guidance ? ` ${guidance}` : ""}`;
+	return Object.assign(new Error(message), { code, helperRefused: true as const });
+}
 
 /** Refusal when the helper does not advertise effect-time blocklist enforcement. */
 export class WslMutationUnavailableError extends Error {
@@ -207,11 +215,7 @@ export class WslHelperClient implements WindowsHelperTransport {
 				const pending = this.reply;
 				this.reply = undefined;
 				if (response.ok) pending.resolve(response.result);
-				else {
-					const error = new Error("WSL host helper command failed.") as Error & { code?: string };
-					error.code = response.error.code;
-					pending.reject(error, true);
-				}
+				else pending.reject(helperRefusal(response.error.code), true);
 			} catch {
 				fail(new Error("WSL host helper returned an invalid protocol frame."));
 			}

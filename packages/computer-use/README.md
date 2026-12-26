@@ -124,6 +124,13 @@ and `uiaWaitFor`) and refuse mutations with `wsl_blocklist_forwarding_unavailabl
 retaining the lease. Keep helper and lease parents owner-controlled. Hashing is not Authenticode
 and does not protect against same-user replacement between verification and execution. CI cannot opt in.
 
+A refused host command surfaces as `WSL host helper command failed (<code>).`. The code is shown
+only when it is a plain identifier (lowercase letters, digits and `_`, at most 64 characters),
+otherwise as `unknown`; `app_blocked`, `foreground_required` and `root_stale` add fixed guidance.
+Neither the refusal's message nor the helper's stderr is surfaced. With `headless` off, a refusal
+after an earlier `act_ui` action ran stops the transaction instead of failing the call, reported
+like any other [stopped transaction](#post-action-outcomes) and with the same guidance.
+
 One bounded long-lived JSON-lines process runs with the executable's host-backed parent as its working directory and handles requests without coordinate conversion. Every
 participating WSL session must use the same initially absent lease directory on the host volume.
 It serializes complete requests and batches, not Windows-native helpers, other automation or human
@@ -973,13 +980,14 @@ confirmed foreground modal, so they can disagree with `act_ui` about which root 
 Terminal `act_ui` results say the action was delivered, or, when the settled outcome is `unknown` without a stop, say
 `Delivery of the action is unknown` and not to replay the transaction. A transaction that stopped (`stoppedAt`, a
 keyboard stop or an indeterminate step) never reads as delivered, in a terminal or a successor result: one stop
-formatter opens with the stopped action and its literal refusal or error code, e.g. `Stopped at action N (code); whether
-the transaction was delivered is unknown.`, or, after a timed-out or otherwise indeterminate action, `Action N timed out;
+formatter opens with the stopped action and its refusal or error code (`unknown` unless a plain identifier), e.g.
+`Stopped at action N (code); whether the transaction was delivered is unknown.`, or, after a timed-out or otherwise indeterminate action, `Action N timed out;
 whether it was delivered is unknown.` (with its code, e.g. `ax_delivery_unknown`, when that is not `timeout`). It names
 earlier actions that may have delivered input, keeps the root observation of a terminal result on its own line, and
 gives the replay decision once. Only a first action refused with a code or `0` posted units, with no uncertain delivery
 or unconfirmed release, says `nothing was posted, so a retry is safe`; an errorless `didnt` does not prove that, and
-every other stop says not to replay the transaction (#1281). A successor result of an unstopped transaction reads
+every other stop says not to replay the transaction (#1281). On Windows, native or over WSL2, a stop on `app_blocked`,
+`foreground_required` or `root_stale` adds that code's fixed guidance. A successor result of an unstopped transaction reads
 `Executed N checked UI actions`. An abort during the follow-up observation of a stopped transaction throws the same stop
 text with its `execution` trace. The result is also:
 
@@ -3465,7 +3473,7 @@ These are the target, capture, modality, and post-action contracts the macOS pat
 
 ## Post-action outcomes
 
-Terminal `act_ui` results say the action was delivered, or say its delivery is unknown when the settled outcome is `unknown` without a stop (and not to replay it). A stopped transaction (`stoppedAt`, a keyboard stop or a timed-out or otherwise indeterminate action) is never called delivered, in a terminal or a successor result: its first line names the stopped action and its literal refusal or error code, the root observation follows on its own line, and the replay decision comes once. Only a first action refused with a code or `0` posted units says nothing was posted and a retry is safe; every other stop says not to replay the transaction (#1281). The result is also:
+Terminal `act_ui` results say the action was delivered, or say its delivery is unknown when the settled outcome is `unknown` without a stop (and not to replay it). A stopped transaction (`stoppedAt`, a keyboard stop or a timed-out or otherwise indeterminate action) is never called delivered, in a terminal or a successor result: its first line names the stopped action, its refusal or error code (`unknown` unless a plain identifier) and any actions that ran before it, the root observation follows on its own line, and the replay decision comes once. Only a first action refused with a code or `0` posted units says nothing was posted and a retry is safe; every other stop says not to replay the transaction (#1281). The result is also:
 
 - `target_closed`, `cause: replaced`, `successors: [...]`: source root gone and new roots of the same pid appeared. Observe a successor via `find_roots`.
 - `target_closed`, `cause: closed`: source root gone, nothing replaced it.
