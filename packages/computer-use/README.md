@@ -187,8 +187,9 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   offscreen, occluded, reused or inaccessible elements refuse. No error falls back to screenshot
   coordinates, and no uncertain mutating result is replayed. A reused AutomationId cannot revive a ref.
   A failed pattern-availability query is an error, not an absent pattern or permission to fall back.
-  Read-only value patterns refuse before writing. Keyboard text/keys (`typeText`, `keypress`, `setText`) aimed at an x/y point are refused with `coordinate_blocked`
-  (nothing would focus the checked point); target a ref instead, or omit it for current focus.
+  Read-only value patterns refuse before writing. Keyboard text/keys (`typeText`, `keypress`, `setText`) aimed at an x/y point are
+  refused with `coordinate_blocked` (nothing would focus the checked point); target a ref instead, or omit it from
+  `typeText` or `keypress` to use current focus.
 - Keyboard input starts only when system keyboard focus is verified on the target or a descendant of it, inside
   the admitted window instance. Checked once, before the first unit: the window is foreground, the focused UIA
   element's ancestry reaches the window's own element through the target, every native handle on that path belongs
