@@ -1334,8 +1334,9 @@ mod native {
         }
         let target = runtime_id(element).map_err(before_delivery)?;
         // Focus already inside the target stays where it is.
-        if focused_receiver(hwnd, instance, Some(&target), keyboard)?.receiver != Receiver::Outside
-        {
+        let probe = focused_receiver(hwnd, instance, Some(&target), keyboard)
+            .map(|focus| focus.receiver != Receiver::Outside);
+        if crate::guard::already_focused(probe)? {
             return Ok(());
         }
         if keyboard == Keyboard::Text && !super::focus_may_reach_edit(role) {

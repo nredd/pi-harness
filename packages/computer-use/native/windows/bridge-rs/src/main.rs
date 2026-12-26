@@ -1454,7 +1454,10 @@ fn coordinate_fallback(
             |keyboard| {
                 admit_keyboard_receiver(element.hwnd, instance, Some(&element.runtime_id), keyboard)
             },
-            |verified, executable| deliver_input(element.hwnd, instance, verified, executable),
+            |verified, executable| {
+                let verified = verified.zip(Keyboard::parse(&parsed.action));
+                deliver_input(element.hwnd, instance, verified, executable)
+            },
         )
     })
 }
@@ -1468,37 +1471,50 @@ fn admit_keyboard_receiver(
     target: Option<&[i32]>,
     keyboard: Keyboard,
 ) -> Result<u32, ProtocolError> {
-    let focus = windows_bridge::uia::focused_receiver(hwnd, instance, target, keyboard)?;
+    // First, because an open menu can also move the focused UIA element off the edit.
+    if let Some(window) = window::focused_window_pid(hwnd) {
+        window.admit(keyboard)?;
+    }
+    let focus = windows_bridge::uia::focused_receiver(hwnd, instance, target, keyboard);
+    // Current focus is all a ref-less request has: a failed query of it is a focus refusal.
+    let focus = match target {
+        Some(_) => focus,
+        None => focus.map_err(windows_bridge::guard::focus_refusal),
+    }?;
     windows_bridge::guard::admit_receiver(focus.receiver, keyboard)?;
     input::admit_focused(&focus.owners)?;
     // Sampled after the element check and deliberately not compared with its processes:
     // hosted content can legitimately differ from the focused window's process, and
     // each of them must pass the blocklist on its own.
-    window::focused_window_pid(hwnd).ok_or_else(|| {
-        ProtocolError::new(
-            "The focused window in the observed window could not be identified",
-            ErrorCode::FocusNotAcquired,
-        )
-    })
+    window::focused_window_pid(hwnd)
+        .ok_or_else(|| {
+            ProtocolError::new(
+                "The focused window in the observed window could not be identified",
+                ErrorCode::FocusNotAcquired,
+            )
+        })?
+        .admit(keyboard)
 }
 
 /// Post `executable` to the admitted window. Keyboard input carries the `verified`
-/// focused process and rechecks before every unit that the focused window is still
-/// inside the window, still belongs to that process and that it is allowed.
+/// focused process and its action, and rechecks before every unit that the focused window
+/// is still inside the window, still belongs to that process, is allowed and has no menu
+/// open in the way of that action.
 fn deliver_input(
     hwnd: isize,
     instance: WindowInstance,
-    verified: Option<u32>,
+    verified: Option<(u32, Keyboard)>,
     executable: &Value,
 ) -> Result<Value, ProtocolError> {
     let act = || input::with_target(hwnd, instance, || input::act(executable));
-    let Some(verified) = verified else {
+    let Some((verified, keyboard)) = verified else {
         return act();
     };
     input::with_receiver(
         move || {
             windows_bridge::guard::unit_owner(
                 verified,
+                keyboard,
                 window::focused_window_pid(hwnd),
                 window::process_executable,
             )
@@ -1526,7 +1542,8 @@ fn act_on_focus(
             },
             || admit_keyboard_receiver(record.hwnd, record.instance, None, keyboard),
             |verified, executable| {
-                deliver_input(record.hwnd, record.instance, Some(verified), executable)
+                let verified = Some((verified, keyboard));
+                deliver_input(record.hwnd, record.instance, verified, executable)
             },
         )
     })

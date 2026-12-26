@@ -653,14 +653,14 @@ fn bounds_validate_path_and_hit_ancestry_edge_cases() {
 
 #[test]
 fn the_focused_window_must_be_identified_inside_the_foreground_target() {
-    use windows_bridge::guard::focused_window_pid;
+    use windows_bridge::guard::{focused_window_pid, FocusedWindow};
     // Windows 1 (target) and 11 (its child) belong to process 40, child 12 to process
     // 41; 2 is another top-level window; 13 has no readable owner.
-    let read = |foreground, gui| {
+    let read = |foreground, gui: Option<(isize, isize)>| {
         focused_window_pid(
             1,
             foreground,
-            gui,
+            gui.map(|(focus, active)| (focus, active, 0)),
             |window| if window == 2 { 2 } else { 1 },
             |window| match window {
                 1 | 11 => Some(40),
@@ -669,11 +669,29 @@ fn the_focused_window_must_be_identified_inside_the_foreground_target() {
             },
         )
     };
-    assert_eq!(read(1, Some((11, 1))), Some(40));
-    assert_eq!(read(1, Some((12, 1))), Some(41));
+    assert_eq!(
+        read(1, Some((11, 1))),
+        Some(FocusedWindow {
+            pid: 40,
+            in_menu: false
+        })
+    );
+    assert_eq!(
+        read(1, Some((12, 1))),
+        Some(FocusedWindow {
+            pid: 41,
+            in_menu: false
+        })
+    );
     // A classic console reports no focus window: its own window is the active one, and
     // Win32 names the attached client as its owner.
-    assert_eq!(read(1, Some((0, 1))), Some(40));
+    assert_eq!(
+        read(1, Some((0, 1))),
+        Some(FocusedWindow {
+            pid: 40,
+            in_menu: false
+        })
+    );
     for (foreground, gui) in [
         (1, None),
         (1, Some((0, 0))),
@@ -689,17 +707,74 @@ fn the_focused_window_must_be_identified_inside_the_foreground_target() {
 
 #[test]
 fn a_later_unit_needs_the_same_focused_process() {
-    use windows_bridge::guard::unit_owner;
+    use windows_bridge::guard::{unit_owner, FocusedWindow, Keyboard};
     let name = |pid| (pid == 40).then(|| "safe.exe".to_owned());
-    assert_eq!(
-        unit_owner(40, Some(40), name).unwrap(),
-        [Some("safe.exe".to_owned())]
-    );
+    let window = |pid| {
+        Some(FocusedWindow {
+            pid,
+            in_menu: false,
+        })
+    };
+    let unit = |verified, current| unit_owner(verified, Keyboard::Text, current, name);
+    assert_eq!(unit(40, window(40)).unwrap(), [Some("safe.exe".to_owned())]);
     // An unreadable executable stays unidentified, which the blocklist refuses.
-    assert_eq!(unit_owner(41, Some(41), name).unwrap(), [None]);
-    for current in [None, Some(41)] {
-        let error = unit_owner(40, current, |_| panic!("read a refused owner")).unwrap_err();
+    assert_eq!(unit(41, window(41)).unwrap(), [None]);
+    for current in [None, window(41)] {
+        let error = unit_owner(40, Keyboard::Keys, current, |_| {
+            panic!("read a refused owner")
+        })
+        .unwrap_err();
         assert_eq!(error.code, ErrorCode::FocusNotAcquired);
         assert!(!error.outcome_uncertain());
+    }
+}
+
+#[test]
+fn an_open_menu_refuses_text_and_lets_keypress_through() {
+    use windows_bridge::guard::{focused_window_pid, unit_owner, Keyboard};
+    // Focus stays on the edit (11) while its window's thread runs a menu loop.
+    let read = |flags| focused_window_pid(1, 1, Some((11, 1, flags)), |_| 1, |_| Some(40));
+    // Move/size and caret blinking are not menu mode.
+    assert!(!read(0x01 | 0x02).unwrap().in_menu);
+    for flag in [0x04, 0x08, 0x10] {
+        let window = read(flag).unwrap();
+        assert!(window.in_menu, "{flag:#x}");
+        for input in [Keyboard::Text, Keyboard::Replace] {
+            for error in [
+                window.admit(input).unwrap_err(),
+                unit_owner(40, input, Some(window), |_| panic!("read a refused owner"))
+                    .unwrap_err(),
+            ] {
+                assert_eq!(error.code, ErrorCode::FocusNotAcquired);
+                assert!(!error.outcome_uncertain());
+            }
+        }
+        assert_eq!(window.admit(Keyboard::Keys).unwrap(), 40);
+        assert!(unit_owner(40, Keyboard::Keys, Some(window), |_| None).is_ok());
+    }
+}
+
+#[test]
+fn failed_focus_queries_before_input() {
+    use windows_bridge::guard::{already_focused, focus_refusal};
+    let error = |code| ProtocolError::new("query failed", code);
+    assert!(already_focused(Ok(true)).unwrap());
+    assert!(!already_focused(Ok(false)).unwrap());
+    // The previously focused element being unreadable only means "move focus".
+    assert!(!already_focused(Err(error(ErrorCode::InternalError))).unwrap());
+    assert_eq!(
+        already_focused(Err(error(ErrorCode::RootStale)))
+            .unwrap_err()
+            .code,
+        ErrorCode::RootStale
+    );
+    for (from, to) in [
+        (ErrorCode::InternalError, ErrorCode::FocusNotAcquired),
+        (ErrorCode::StaleRef, ErrorCode::FocusNotAcquired),
+        (ErrorCode::RootStale, ErrorCode::RootStale),
+    ] {
+        let refusal = focus_refusal(error(from));
+        assert_eq!(refusal.code, to);
+        assert!(!refusal.outcome_uncertain());
     }
 }

@@ -703,16 +703,20 @@ pub fn process_executable(pid: u32) -> Option<String> {
 /// answers for a console window whose reported thread is its client's. Win32 reads
 /// only, cheap enough to repeat before every input unit.
 #[cfg(windows)]
-pub fn focused_window_pid(hwnd: isize) -> Option<u32> {
+pub fn focused_window_pid(hwnd: isize) -> Option<crate::guard::FocusedWindow> {
     let window = |handle: isize| HWND(handle as *mut _);
     let mut info = GUITHREADINFO {
         cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
         ..Default::default()
     };
     // SAFETY: Windows writes only the sized local struct.
-    let gui = unsafe { GetGUIThreadInfo(0, &mut info) }
-        .ok()
-        .map(|()| (info.hwndFocus.0 as isize, info.hwndActive.0 as isize));
+    let gui = unsafe { GetGUIThreadInfo(0, &mut info) }.ok().map(|()| {
+        (
+            info.hwndFocus.0 as isize,
+            info.hwndActive.0 as isize,
+            info.flags.0,
+        )
+    });
     crate::guard::focused_window_pid(
         hwnd,
         // SAFETY: borrowed handle, used only for the reads below.
@@ -726,7 +730,7 @@ pub fn focused_window_pid(hwnd: isize) -> Option<u32> {
 
 /// Off Windows there is no focus to read.
 #[cfg(not(windows))]
-pub fn focused_window_pid(_hwnd: isize) -> Option<u32> {
+pub fn focused_window_pid(_hwnd: isize) -> Option<crate::guard::FocusedWindow> {
     None
 }
 

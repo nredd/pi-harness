@@ -208,33 +208,84 @@ pub fn document_editable(
             .is_some_and(|(value, text)| value.is_some() || text.is_some())
 }
 
+/// `GUITHREADINFO.flags` bits of an open menu: `GUI_INMENUMODE`, `GUI_SYSTEMMENUMODE`
+/// and `GUI_POPUPMENUMODE`. A menu takes no focus, yet its modal loop reads the keys.
+pub const GUI_MENU_FLAGS: u32 = 0x04 | 0x08 | 0x10;
+
+/// The window that has keyboard focus, as input admission sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FocusedWindow {
+    /// Owning process.
+    pub pid: u32,
+    /// Its thread is in menu mode.
+    pub in_menu: bool,
+}
+
+impl FocusedWindow {
+    /// The process `input` would reach. An open menu reads typed characters as its
+    /// mnemonics, so only `keypress`, which may navigate or dismiss it, goes through.
+    pub fn admit(self, input: Keyboard) -> Result<u32, ProtocolError> {
+        if self.in_menu && input != Keyboard::Keys {
+            return Err(ProtocolError::new(
+                "An open menu would read the text as commands; close it with keypress Escape",
+                ErrorCode::FocusNotAcquired,
+            ));
+        }
+        Ok(self.pid)
+    }
+}
+
+/// Map a failed focus query made before any input was posted: `root_stale` keeps its
+/// code, anything else is `focus_not_acquired`.
+pub fn focus_refusal(error: ProtocolError) -> ProtocolError {
+    match error.code {
+        ErrorCode::RootStale => error,
+        _ => ProtocolError::new(error.message, ErrorCode::FocusNotAcquired),
+    }
+}
+
+/// Whether focus is known to be inside the target already. The read is of whatever held
+/// focus before, so its failure only means "move focus"; `root_stale` still refuses.
+pub fn already_focused(probe: Result<bool, ProtocolError>) -> Result<bool, ProtocolError> {
+    match probe {
+        Err(error) if error.code == ErrorCode::RootStale => Err(error),
+        probe => Ok(probe.unwrap_or(false)),
+    }
+}
+
 /// The process of the window that has keyboard focus, while the foreground window and
 /// that focused window both belong to the top-level `hwnd`; `None` otherwise, or when
-/// either is unidentified. `gui` is the foreground thread's `(hwndFocus, hwndActive)`:
-/// the active window stands in when no focus window is reported.
+/// either is unidentified. `gui` is the foreground thread's `(hwndFocus, hwndActive,
+/// flags)`: the active window stands in when no focus window is reported.
 pub fn focused_window_pid(
     hwnd: isize,
     foreground: isize,
-    gui: Option<(isize, isize)>,
+    gui: Option<(isize, isize, u32)>,
     root_of: impl Fn(isize) -> isize,
     pid_of: impl Fn(isize) -> Option<u32>,
-) -> Option<u32> {
+) -> Option<FocusedWindow> {
     let inside = |window: isize| window != 0 && root_of(window) == hwnd;
-    let (focus, active) = gui?;
+    let (focus, active, flags) = gui?;
     let focused = if focus != 0 { focus } else { active };
     (inside(foreground) && inside(focused))
         .then(|| pid_of(focused))
         .flatten()
+        .map(|pid| FocusedWindow {
+            pid,
+            in_menu: flags & GUI_MENU_FLAGS != 0,
+        })
 }
 
 /// Admit one more input unit: focus must still be in a window of the process
-/// `verified` before the first unit. Returns that process's executable for the blocklist.
+/// `verified` before the first unit, with no open menu in the way of `input`
+/// (`FocusedWindow::admit`). Returns that process's executable for the blocklist.
 pub fn unit_owner(
     verified: u32,
-    current: Option<u32>,
+    input: Keyboard,
+    current: Option<FocusedWindow>,
     executable: impl FnOnce(u32) -> Option<String>,
 ) -> Result<Vec<Option<String>>, ProtocolError> {
-    if current != Some(verified) {
+    if current.map(|window| window.admit(input)).transpose()? != Some(verified) {
         return Err(ProtocolError::new(
             "Keyboard focus left the verified process in the observed window",
             ErrorCode::FocusNotAcquired,

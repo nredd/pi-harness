@@ -3257,15 +3257,20 @@ const STOP_REFUSAL_CODES = new Set([
 	"input_unsafe",
 	"cancelled",
 	"root_stale",
-	// Windows keyboard refusals: nothing was posted by the refused step.
-	"focus_not_acquired",
-	"target_not_editable",
 ]);
+
+/** Windows keyboard refusals, which post nothing. Other helpers' use of these codes keeps throwing. */
+const WINDOWS_STOP_REFUSAL_CODES = new Set(["focus_not_acquired", "target_not_editable"]);
 
 function isStopRefusal(error: unknown): error is Error & { code: string; evidence?: Record<string, unknown> } {
 	const failure = error as { code?: string; helperRefused?: boolean } | undefined;
 	// Any acknowledged WSL host refusal stops the transaction; its code set is the Windows helper's, not this list.
-	return failure?.helperRefused === true || STOP_REFUSAL_CODES.has(failure?.code ?? "");
+	const code = failure?.code ?? "";
+	return (
+		failure?.helperRefused === true ||
+		STOP_REFUSAL_CODES.has(code) ||
+		(currentPlatformBackend.name === "windows" && WINDOWS_STOP_REFUSAL_CODES.has(code))
+	);
 }
 
 function isReplyLost(error: unknown): error is Error & { code: "reply_lost" } {
