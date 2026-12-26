@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, expect, test, vi } from "vitest";
-import { freshImport, withConfig } from "./fixtures/harness.ts";
+import { freshImport, stubFetch, withConfig } from "./fixtures/harness.ts";
 import { makeCtx, makePi } from "./fixtures/index-harness.ts";
 
 const h = vi.hoisted(() => ({
@@ -127,6 +127,7 @@ test("a failed upgrade notice logs the failure without blocking session startup"
 
 test("summary-review runs searches, streams them to the curator and resolves on submit", async () => {
 	const { fake, webSearch, dir } = await setup({ summaryModel: " anthropic/claude-haiku-4-5 " });
+	const fetches = stubFetch(new Response("page", { headers: { "content-type": "text/plain" } }));
 	const models = [
 		{ provider: "anthropic", id: "claude-haiku-4-5" },
 		{ provider: "openai", id: "gpt-5-mini" },
@@ -222,6 +223,8 @@ test("summary-review runs searches, streams them to the curator and resolves on 
 	await assert.rejects(callbacks.onSummarize([0], new AbortController().signal), /no longer active/);
 	await assert.rejects(callbacks.onAddSearch("q"), /no longer active/);
 	await assert.rejects(callbacks.onRewriteQuery("q", new AbortController().signal), /no longer active/);
+	// The background page fetch must start before the stubbed `fetch` is gone.
+	await vi.waitFor(() => expect(fetches.map(({ url }) => url)).toEqual(["https://x.test/"]));
 });
 
 test("submitting every result without a summary builds a deterministic one; raw results skip it", async () => {

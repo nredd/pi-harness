@@ -86,7 +86,7 @@ test("Curator represents unavailable auto honestly while keeping explicit Serply
 		},
 		`
     const nativeFetch = globalThis.fetch;
-    globalThis.fetch = async (url, init) => String(url) === "https://api.serply.io/v1/search"
+    globalThis.fetch = async (url, init) => String(url).startsWith("https://api.serply.io/v1/search?")
       ? new Response(JSON.stringify({ results: [{ title: "Serply", link: "https://example.com/serply", description: "answer" }] }), { status: 200 })
       : nativeFetch(url, init);
     const tools = [];

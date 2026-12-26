@@ -38,8 +38,6 @@ vi.mock("node:child_process", async (importOriginal) => {
 	};
 });
 
-vi.mock("node:dns/promises", () => ({ lookup: async () => [{ address: "140.82.112.6", family: 4 }] }));
-
 type Mod = typeof import("../src/github-issue-pr.ts");
 const lookup = async () => [{ address: "140.82.112.6", family: 4 }];
 const FAIL: GhReply = { error: { message: "boom", code: 1 } };

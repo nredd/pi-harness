@@ -1,11 +1,6 @@
 import assert from "node:assert/strict";
 import { test, vi } from "vitest";
 
-vi.mock("node:dns/promises", async (original) => ({
-	...(await original<typeof import("node:dns/promises")>()),
-	lookup: async () => [{ address: "192.0.2.10", family: 4 }],
-}));
-
 import { freshImport, stubFetch, withConfig } from "./fixtures/harness.ts";
 
 const url = "https://docs.example/page";
