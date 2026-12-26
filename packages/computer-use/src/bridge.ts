@@ -115,7 +115,7 @@ import {
 	UI_TEXT_PAGE_CHARS,
 } from "./output.ts";
 import type { PermissionStatus } from "./permissions.ts";
-import { toFiniteNumber, toOptionalBoolean } from "./platform/coerce.ts";
+import { renderedErrorCode, toFiniteNumber, toOptionalBoolean } from "./platform/coerce.ts";
 import { currentPlatformBackend } from "./platform/index.ts";
 import { LINUX_X11_CHECKED } from "./platform/linux/backend.ts";
 import type {
@@ -3613,7 +3613,8 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 		(code !== undefined && (typeof delivered === "number" || uncertain));
 	if (!keyboard && index === undefined) return undefined;
 	const postedCount = typeof units === "number" ? units : typeof delivered === "number" ? delivered : undefined;
-	const refusal = code === undefined ? "" : ` (${code})`;
+	// A batch step's code is the helper's own, unvalidated.
+	const refusal = code === undefined ? "" : ` (${renderedErrorCode(code)})`;
 	const nothingPosted =
 		index === 0 &&
 		execution.outcome === "didnt" &&
@@ -3627,6 +3628,9 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 			check: "it",
 		};
 	const atAction = index === undefined ? "" : ` at action ${index + 1}`;
+	const prefix = !index
+		? ""
+		: ` ${index === 1 ? "Action 1" : `Actions 1-${index}`} ran before it and may have delivered input.`;
 	if (keyboard) {
 		const posted =
 			typeof units === "number"
@@ -3635,12 +3639,8 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 					? ` ${delivered} input ${delivered === 1 ? "event" : "events"} posted.`
 					: "";
 		const more = uncertain ? " More input may have been delivered." : "";
-		return { opening: `Stopped${atAction}${refusal}.${posted}${more}${stuck}`, retrySafe: false, check: "it" };
+		return { opening: `Stopped${atAction}${refusal}.${posted}${more}${stuck}${prefix}`, retrySafe: false, check: "it" };
 	}
-	const prefix =
-		index === 0
-			? ""
-			: ` ${index === 1 ? "Action 1" : `Actions 1-${index}`} ran before it and may have delivered input.`;
 	return {
 		opening: `Stopped${atAction}${refusal}; whether the transaction was delivered is unknown.${prefix}`,
 		retrySafe: false,
@@ -3678,7 +3678,8 @@ function settledOutcome(execution: ExecutionTrace, settled: ActOutcome): ActOutc
  */
 function indeterminateSentence(execution: ExecutionTrace, index: number): string {
 	const step = execution.steps![index]!;
-	const code = step.error && step.error.code !== "timeout" ? ` (${step.error.code})` : "";
+	const stepCode = step.error?.code;
+	const code = stepCode && stepCode !== "timeout" ? ` (${renderedErrorCode(stepCode)})` : "";
 	const prefix = index === 0 ? "" : index === 1 ? " Action 1 completed." : ` Actions 1-${index} completed.`;
 	return `Action ${index + 1} ${indeterminateReason(step)}${code}; whether it was delivered is unknown.${prefix}`;
 }

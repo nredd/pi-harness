@@ -23,7 +23,7 @@ const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_PENDING = 32;
 const MAX_TIMEOUT_MS = 120_000;
 const READ_ONLY_COMMANDS = new Set(["diagnostics", "listRoots", "uiaReadText", "uiaWaitFor"]);
-/** Fixed guidance per refusal code, worded as on native Windows. The host's message is never surfaced. */
+/** Fixed client-side guidance per refusal code (two match the Windows helper's wording). Host prose is never used. */
 const REFUSAL_GUIDANCE = new Map([
 	[
 		"app_blocked",

@@ -216,7 +216,7 @@ test("a keyboard stop keeps the root observation on its own line", async ({ onTe
 	const text = fake.text(await act([press, { action: "keypress", ref: "@e2", keys: ["tab"] }]));
 	assert.equal(
 		text,
-		`Stopped at action 2 (app_blocked). 1 key pair posted.\n${ROOT_LINE}\nNo successor state was created. ${CHECK}`,
+		`Stopped at action 2 (app_blocked). 1 key pair posted. Action 1 ran before it and may have delivered input.\n${ROOT_LINE}\nNo successor state was created. ${CHECK}`,
 	);
 });
 
