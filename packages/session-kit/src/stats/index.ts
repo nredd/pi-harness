@@ -66,7 +66,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, options: AgentDir
 				routerQuota = await readRouterQuota(agentDir, now);
 			} catch (error) {
 				const message = `/stats: ${(error as Error).message}`;
-				report(pi, ctx, "/stats", message, "error", { headless: "stderr" });
+				report(pi, ctx, "/stats", message, "error");
 				return;
 			} finally {
 				if (tui) ctx.ui.setStatus(STATUS_KEY, undefined);
@@ -98,7 +98,6 @@ export function register(pi: ExtensionAPI, _config: KitConfig, options: AgentDir
 						...damage,
 					].join("\n"),
 					"info",
-					{ headless: "stderr" },
 				);
 				return;
 			}

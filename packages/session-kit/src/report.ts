@@ -12,23 +12,21 @@ export interface ReportOptions {
 	fallback?: readonly (readonly [string, Level])[];
 	/** Use the notice sink for diagnostics that should not open a fallback editor. */
 	tuiFallback?: "notify";
-	/** Print and JSON delivery without a UI. Default `notify`, which stock Pi drops there; `stderr` writes the body. */
-	headless?: "notify" | "stderr";
 }
 
-function deliverFallback(
-	ctx: ExtensionContext,
-	body: string,
-	level: Level,
-	{ fallback, headless = "notify" }: ReportOptions,
-): void {
+/**
+ * A command's answer or usage error: a notification, or plain stderr in print and JSON modes without a
+ * UI, where stock Pi drops notifications. Never sends a session message.
+ *
+ * @param ctx - Command context supplying the session mode and UI notification sink.
+ * @param body - Text shown in the notification or written to stderr.
+ * @param level - Severity level passed to `ctx.ui.notify`.
+ */
+export function notify(ctx: ExtensionContext, body: string, level: Level): void {
 	const mode = (ctx as { mode?: string }).mode;
 	// An SDK host may bind a UI while keeping print mode; its notifications are visible.
-	if (headless === "stderr" && (mode === "print" || mode === "json") && !ctx.hasUI) {
-		process.stderr.write(`${body}\n`);
-	} else {
-		for (const [line, lineLevel] of fallback ?? [[body, level]]) ctx.ui.notify(line, lineLevel);
-	}
+	if ((mode === "print" || mode === "json") && !ctx.hasUI) process.stderr.write(`${body}\n`);
+	else ctx.ui.notify(body, level);
 }
 
 function deliverDiagnosticFallback(ctx: ExtensionContext, body: string, level: Level): void {
@@ -55,15 +53,14 @@ export function notifyDiagnostic(ctx: ExtensionContext, body: string, level: Lev
 
 /**
  * Open an inspector when claimed, otherwise use Pi's editor for multiline TUI reports.
- * Other reports keep the existing notice delivery. Never sends a session message.
- * With `headless: "stderr"`, print and JSON modes write the body to stderr; by default they stay silent.
+ * Other reports use {@link notify}. Never sends a session message.
  *
  * @param pi - Extension API used to emit inspector events.
  * @param ctx - Active extension context supplying the session mode and UI notification sink.
  * @param title - Short heading displayed in the inspector header.
  * @param body - Report body shown in the inspector or fallback sink.
  * @param level - Severity level for fallback notifications.
- * @param options - Fallback lines and headless delivery.
+ * @param options - Fallback lines and TUI delivery.
  * @returns The claimed {@link InspectorHandle} when an interactive inspector opened, or `undefined` when routed via fallback.
  */
 export function report(
@@ -81,7 +78,7 @@ export function report(
 			});
 			return;
 		}
-		deliverFallback(ctx, body, level, options);
+		for (const [line, lineLevel] of options.fallback ?? [[body, level] as const]) notify(ctx, line, lineLevel);
 	};
 	const handle = openInspector(pi, ctx, { title, body });
 	if (handle) handle.onFailure?.(fallback);

@@ -160,9 +160,9 @@ function presentReport(
 	title: string,
 	body: string,
 	level: "info" | "error" = "info",
-	options: { tuiEditor?: "always"; headless?: "notify" } = {},
+	options: { tuiEditor?: "always" } = {},
 ): Promise<string | undefined> | undefined {
-	if (isHeadless(ctx) && options.headless !== "notify") {
+	if (isHeadless(ctx)) {
 		process.stderr.write(`${body}\n`);
 		return;
 	}
@@ -938,7 +938,7 @@ export default function (pi: ExtensionAPI) {
 					{
 						customType: "web-search-content-ready",
 						content: `Content fetched for ${ok}/${fetched.length} URLs [${fetchId}]. ${availability}`,
-						display: true,
+						display: false,
 					},
 					{ triggerTurn: true },
 				);
@@ -952,7 +952,7 @@ export default function (pi: ExtensionAPI) {
 						{
 							customType: "web-search-error",
 							content: `Content fetch failed [${fetchId}]: ${message}`,
-							display: true,
+							display: false,
 						},
 						{ triggerTurn: false },
 					);
@@ -2812,8 +2812,7 @@ export default function (pi: ExtensionAPI) {
 				const results = getAllResults().filter((r) => ownedResults.has(r.id));
 
 				if (results.length === 0) {
-					const body = "No stored search results";
-					if (!openInspector(pi, ctx, { title: "Stored Search Results", body })) ctx.ui.notify(body, "info");
+					presentReport(pi, ctx, "Stored Search Results", "No stored search results");
 					return;
 				}
 
@@ -2829,6 +2828,12 @@ export default function (pi: ExtensionAPI) {
 					}
 					return `[${r.id.slice(0, 6)}] ${r.type} - ${ageStr}`;
 				});
+
+				// Without a UI there is nothing to pick from: list the results.
+				if (isHeadless(ctx)) {
+					presentReport(pi, ctx, "Stored Search Results", options.join("\n"));
+					return;
+				}
 
 				const choice = await ctx.ui.select("Stored Search Results", options);
 				if (!choice) return;
@@ -2873,7 +2878,7 @@ export default function (pi: ExtensionAPI) {
 							info += `... and ${urlItems.length - 10} more\n`;
 						}
 					}
-					await presentReport(pi, ctx, "Search result details", info, "info", { headless: "notify" });
+					await presentReport(pi, ctx, "Search result details", info);
 				}
 			},
 		});

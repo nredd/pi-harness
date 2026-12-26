@@ -268,10 +268,10 @@ for (const mode of ["text", "json"] as const) {
 			absent("untracked-synthetic.txt", o);
 		});
 
-		test("/diff and /stats usage warnings are silent (ui.notify is a no-op without UI)", async ({ onTestFinished }) => {
+		test("/diff and /stats usage warnings reach stderr only", async ({ onTestFinished }) => {
 			const root = makeTestTempDir(`k3-usage-${mode}-`, onTestFinished);
 			const o = await stockScenario(mode, root, ["diff", "stats"], ["/diff a b", "/stats x"]);
-			expect(o.stderr).not.toContain("usage:");
+			expect(o.stderr).toContain("usage: /diff [ref]\nusage: /stats\n");
 			expect(o.stdout).not.toContain("usage:");
 			absent("usage:", o);
 		});

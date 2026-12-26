@@ -740,15 +740,13 @@ describe("letting a clone of the conversation start the agent", () => {
 		expect(runMentionClone).not.toHaveBeenCalled();
 	});
 
-	it("works headlessly, where the visible-turn version never could", async () => {
-		// The TUI-only guard exists because a claimed turn answers `pi -p` with
-		// silence. The clone starts a real agent whose completion still reports.
+	it("continues to use the clone for a new mention in RPC", async () => {
 		const { lifecycle } = boot();
 		cloneReturns({ spawned: true });
 
 		const result = await lifecycle.get("input")!(
-			{ type: "input", text: "@explore find the flaky test", source: "interactive" },
-			ctx({ mode: "print" }),
+			{ type: "input", text: "@explore find the flaky test", source: "rpc" },
+			ctx({ mode: "rpc" }),
 		);
 		await flush();
 
@@ -834,22 +832,36 @@ describe("input that is not a mention", () => {
 		expect(session.steer).not.toHaveBeenCalled();
 	});
 
-	it("leaves a headless prompt to the main model", async () => {
-		// Pi defaults session.prompt() to source "interactive", so `pi -p "@explore
-		// …"` lands in this hook too. Claiming it there would answer with silence:
-		// the agent detaches, notify is a no-op outside the TUI, and print mode
-		// exits having printed nothing. Only `direct` has that problem — the model
-		// mode's headless behaviour is pinned separately below.
+	it("transforms a direct mention in print mode and passes unknown handles through", async () => {
 		const { lifecycle } = bootDirect();
+		const host = ctx({ mode: "print" });
+		await lifecycle.get("session_start")!({ type: "session_start" }, host);
+		const input = lifecycle.get("input")!;
+		const images = [{ type: "image", mimeType: "image/png", data: "AA==" }];
+
+		expect(await input({ type: "input", text: "@explore go\n  now", source: "interactive", images }, host)).toEqual({
+			action: "transform",
+			text: 'Use the `Agent` tool with subagent_type "Explore" for this task and reply with its answer.\n\ngo\n  now',
+			images,
+		});
+		expect(await input({ type: "input", text: "@nosuchagent go", source: "interactive" }, host)).toEqual({
+			action: "continue",
+		});
+		expect(runAgent).not.toHaveBeenCalled();
+		expect(runMentionClone).not.toHaveBeenCalled();
+	});
+
+	it("keeps background launches in an SDK host that binds a UI in print mode", async () => {
+		const { lifecycle, tools } = bootDirect();
+		const ui = { notify: vi.fn(), setStatus: vi.fn(), setWidget: vi.fn(), onTerminalInput: vi.fn(() => vi.fn()) };
+		const host = ctx({ mode: "print", hasUI: true, ui });
+		await lifecycle.get("session_start")!({ type: "session_start" }, host);
 		heldRun(fakeSession());
 
-		const result = await lifecycle.get("input")!(
-			{ type: "input", text: "@explore go", source: "interactive" },
-			ctx({ mode: "print" }),
-		);
-
-		expect(result).toEqual({ action: "continue" });
-		expect(runAgent).not.toHaveBeenCalled();
+		expect(await spawnBackground(tools)).toBeTruthy();
+		expect(await lifecycle.get("input")!({ type: "input", text: "@explore go", source: "interactive" }, host)).toEqual({
+			action: "continue",
+		});
 	});
 
 	it("leaves an RPC-driven prompt to the main model", async () => {
@@ -1437,6 +1449,28 @@ describe("resuming an evicted agent by name", () => {
 				.then(textOf);
 		/** The id runAgent was last started under: the only handle on an agent spawned without a receipt. */
 		const lastAgentId = () => (vi.mocked(runAgent).mock.calls.at(-1)![3] as any).agentId as string;
+
+		it("refuses to reopen an evicted agent in print mode", async () => {
+			const { lifecycle, tools } = boot();
+			const host = ctx({ mode: "print" });
+			await lifecycle.get("session_start")!({ type: "session_start" }, host);
+			finishedRun(fakeSession());
+			const launched = await tools
+				.get("Agent")
+				.execute(
+					"tc-spawn",
+					{ prompt: "go", description: "find flaky tests", subagent_type: "Explore", run_in_background: true },
+					undefined,
+					undefined,
+					host,
+				);
+			const id: string = launched.details.agentId;
+			await evict(id);
+			vi.mocked(runAgent).mockClear();
+
+			expect(await resume(tools, id)).toContain("resume it in an interactive or RPC session.");
+			expect(runAgent).not.toHaveBeenCalled();
+		});
 
 		it("refuses a blocking resume instead of silently detaching it", async () => {
 			const { tools } = boot();

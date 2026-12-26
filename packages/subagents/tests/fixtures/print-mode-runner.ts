@@ -10,16 +10,9 @@
  * This runner closes that gap: it boots a real headless pi session with the
  * pi-subagents extension loaded, drives a real assistant turn that calls the
  * `Agent` tool, and lets the extension spawn a real child session through the
- * real `runAgent` path — then waits for it to finish exactly like a production
- * print-mode host does.
- *
- * It is the pi-subagents analogue of pi-chonky-step's `src/agent.ts` headless
- * runner: same shape (DefaultResourceLoader → createAgentSession → prompt loop),
- * and crucially it replicates pi-chonky-step's SUBAGENT HOLD CONDITION — the
- * `dequeueFollowUpMessages` monkey-patch that blocks the parent agent loop until
- * background subagents complete (via the `Symbol.for("pi-subagents:manager")`
- * global the extension publishes). Without that patch, `session.prompt()`
- * resolves and the parent finishes before background children report back.
+ * real `runAgent` path. Use `stockMode` to drive Pi's single-shot print/JSON
+ * host and capture its stdout. Otherwise the harness uses RPC mode with the
+ * explicit background hold used by long-lived headless hosts such as pi-chonky-step.
  *
  * MODEL BACKEND (faux default, real opt-in)
  * -----------------------------------------
@@ -66,6 +59,7 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { configureFauxModels, fauxTransportBridgePath } from "@nredd/pi-test-lib/faux-models";
+import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { fauxModelBackend } from "./faux-model-backend.ts";
 import { getModel, registerFauxProvider } from "./pi-ai.ts";
@@ -116,6 +110,8 @@ export interface RunPrintModeOptions {
 	 * background subagents finish (the pi-chonky-step monkey-patch). Default true.
 	 */
 	hold?: boolean;
+	/** Use Pi's single-shot host and capture stdout, without the custom hold. */
+	stockMode?: "text" | "json";
 	/**
 	 * Run before the parent turn, after globals are isolated — e.g.
 	 * `registerAgents(loadCustomAgents(cwd))` to install frontmatter agents.
@@ -167,6 +163,10 @@ export interface RunPrintModeOptions {
 export interface PrintModeRun {
 	/** Last assistant text the parent produced (the "printed" answer). */
 	responseText: string;
+	/** Output from the stock host, when requested. */
+	stdout: string;
+	/** Exit status from the stock host, when requested. */
+	exitCode?: number;
 	/** The live parent session (history, tool calls, etc.). */
 	parentSession: AgentSession;
 	/** The extension's manager handle (undefined if the extension didn't load). */
@@ -203,8 +203,10 @@ export function agentCall(
 	return fauxToolCall("Agent", { subagent_type: "general-purpose", ...args }, opts);
 }
 
-function resolveReply(reply: FauxReply | ((ctx: Context) => FauxReply), ctx: Context): FauxReply {
-	return typeof reply === "function" ? (reply as (c: Context) => FauxReply)(ctx) : reply;
+type SessionReply = FauxReply | ((ctx: Context) => FauxReply | Promise<FauxReply>);
+
+function resolveReply(reply: SessionReply, ctx: Context): FauxReply | Promise<FauxReply> {
+	return typeof reply === "function" ? reply(ctx) : reply;
 }
 
 /**
@@ -217,9 +219,9 @@ function resolveReply(reply: FauxReply | ((ctx: Context) => FauxReply), ctx: Con
  * Each route may be a value or a `(ctx) => value` function.
  */
 export function routeBySession(routes: {
-	parentInitial: FauxReply | ((ctx: Context) => FauxReply);
-	parentFinal?: FauxReply | ((ctx: Context) => FauxReply);
-	subagent: FauxReply | ((ctx: Context) => FauxReply);
+	parentInitial: SessionReply;
+	parentFinal?: SessionReply;
+	subagent: SessionReply;
 }): FauxResponder {
 	return (context) => {
 		const isParent = getCurrentTools(context.messages).some((t) => t.name === "Agent");
@@ -390,7 +392,8 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
 
 	// Binding fires session_start so the extension initializes and publishes its
 	// manager on the global Symbol.
-	await session.bindExtensions({});
+	// The custom host supports follow-up turns like RPC. Only the stock host is single-shot.
+	if (!options.stockMode) await session.bindExtensions({ mode: "rpc" });
 
 	const manager = (globalThis as Record<symbol, unknown>)[MANAGER_KEY] as ManagerHandle | undefined;
 	options.onParentSession?.(session, manager);
@@ -398,7 +401,7 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
 	// --- subagent hold condition (the pi-chonky-step monkey-patch) ---
 	// Block the parent agent loop while background subagents are still running, so
 	// their completion nudges land before the parent's final turn.
-	const hold = options.hold ?? true;
+	const hold = !options.stockMode && (options.hold ?? true);
 	if (hold && manager) {
 		// dequeueFollowUpMessages is internal — reach through with a cast.
 		const agent = (session as any).agent;
@@ -419,6 +422,8 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
 
 	// --- collect the parent's last assistant text ---
 	let responseText = "";
+	let stdout = "";
+	let exitCode: number | undefined;
 	const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
 		if (event.type === "message_start") responseText = "";
 		if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
@@ -474,6 +479,13 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
 	try {
 		await Promise.race([
 			(async () => {
+				if (options.stockMode) {
+					({ stdout, exitCode } = await runStockPrint(session, {
+						mode: options.stockMode,
+						initialMessage: options.prompt,
+					}));
+					return;
+				}
 				await session.prompt(options.prompt);
 				// Fallback for when the hold patch is unavailable: catch any subagents
 				// still running after prompt() returns and process their results.
@@ -524,6 +536,8 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
 
 	return {
 		responseText: responseText.trim(),
+		stdout,
+		exitCode,
 		parentSession: session,
 		manager,
 		subagents,

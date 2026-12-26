@@ -59,7 +59,7 @@ describe("WakeupOutbox", () => {
 			{ customType: string; content: string; details: { count: number; priority: string } },
 			{ triggerTurn: boolean; deliverAs: string },
 		];
-		expect(msg.customType).toBe(WAKEUP_MESSAGE_TYPE);
+		expect(msg).toMatchObject({ customType: WAKEUP_MESSAGE_TYPE, display: false });
 		expect(msg.content).toContain("[Message] sender=cmd-1 kind=command priority=normal");
 		expect(msg.content).toContain("[Message] sender=sched-1 kind=schedule priority=high");
 		expect(msg.details.count).toBe(2);

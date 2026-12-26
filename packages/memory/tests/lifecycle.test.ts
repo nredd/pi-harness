@@ -321,7 +321,10 @@ describe("session_start", () => {
 			createCtx({ hasUI: true, ui: { notify, onTerminalInput: () => vi.fn() } }),
 		);
 		expect(notify).toHaveBeenCalledOnce();
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		await hooks.session_start({}, createCtx());
+		expect(stderr).not.toHaveBeenCalled();
+		stderr.mockRestore();
 	});
 
 	test("creates the collection when it is missing and starts the catch-up embed", async () => {

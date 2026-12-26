@@ -24,7 +24,7 @@ import { isChildWakeAllowed, MONITOR_STOP_ALL_EVENT } from "../monitor/index.ts"
 import { boundTail } from "../monitor/output.ts";
 import { ensureRoot, rootDir } from "../monitor/pidfiles.ts";
 import type { MonitorProcess, SpawnOptions } from "../monitor/process.ts";
-import { report, reportDiagnostic } from "../report.ts";
+import { notify, report, reportDiagnostic } from "../report.ts";
 import { sessionEnv } from "../session-env.ts";
 import { coordination } from "../shared.ts";
 import { readPersistedSchedules, SCHEDULE_STATE_ENTRY_TYPE, TaskEngine } from "./engine.ts";
@@ -49,6 +49,7 @@ function textResult(out: string, details?: unknown, isError = false) {
 /** Register the unified task engine, extended `bash`, `manage_task`, `schedule`, and wakeup outbox. */
 export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): void {
 	registerChildIdentity(pi);
+	// New wakeups are not displayed. Sessions saved before #2036 still hold displayed ones.
 	pi.registerMessageRenderer(WAKEUP_MESSAGE_TYPE, renderWakeupMessage);
 	const shared = coordination(pi);
 	let engine: TaskEngine | undefined;
@@ -374,18 +375,19 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 		async handler(args, ctx) {
 			if (isChildSession(pi)) return;
 			if (!engine) {
-				ctx.ui.notify(`/tasks: ${NOT_AVAILABLE}`, "warning");
+				notify(ctx, `/tasks: ${NOT_AVAILABLE}`, "warning");
 				return;
 			}
 			const parts = args.trim().split(/\s+/).filter(Boolean);
 			if (parts[0] === "stop") {
 				const id = parts[1];
 				if (!id) {
-					ctx.ui.notify("usage: /tasks stop <id>", "warning");
+					notify(ctx, "usage: /tasks stop <id>", "warning");
 					return;
 				}
 				const stopped = await engine.killTask(id);
-				ctx.ui.notify(
+				notify(
+					ctx,
 					stopped ? `Stopped ${stopped.id} (${stopped.status}).` : `No task "${id}"`,
 					stopped ? "info" : "error",
 				);
@@ -410,22 +412,22 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 				const snap = engine.getSnapshot(id);
 				const controls = engine.getControls(id);
 				if (!snap || !controls) {
-					ctx.ui.notify(`No task "${id}"`, "error");
+					notify(ctx, `No task "${id}"`, "error");
 					return;
 				}
 				const output = controls.readOutput(20);
 				const header = `${snap.id} [${snap.kind}] (${snap.status}) ${snap.title} — ${snap.summary}`;
 				const body = output.lines.length > 0 ? `${header}\n${output.lines.join("\n")}` : `${header}\n(no output)`;
-				report(pi, ctx, `Task ${id}`, body, "info", { headless: "stderr" });
+				report(pi, ctx, `Task ${id}`, body, "info");
 				return;
 			}
 			const tasks = engine.listSnapshots();
 			if (tasks.length === 0) {
-				report(pi, ctx, "Tasks", "No tasks.", "info", { headless: "stderr" });
+				report(pi, ctx, "Tasks", "No tasks.", "info");
 				return;
 			}
 			const lines = tasks.map((t) => `${t.id} [${t.kind}] (${t.status}) ${t.title} — ${t.summary}`);
-			report(pi, ctx, "Tasks", lines.join("\n"), "info", { headless: "stderr" });
+			report(pi, ctx, "Tasks", lines.join("\n"), "info");
 		},
 	});
 }

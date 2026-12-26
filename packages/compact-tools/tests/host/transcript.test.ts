@@ -74,7 +74,18 @@ async function open(scene: Scene = {}): Promise<Stage> {
 		cwd,
 		columns: scene.columns ?? 100,
 		rows: 50,
-		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls", "Agent", "plan_mode_question"],
+		initialActiveToolNames: [
+			"bash",
+			"read",
+			"edit",
+			"write",
+			"grep",
+			"find",
+			"ls",
+			"Agent",
+			"plan_mode_question",
+			"gated",
+		],
 		settings: { hideThinkingBlock: true, terminal: { showImages: false }, ...scene.settings },
 		sessionManager: scene.sessionManager,
 		extensionFactories: [
@@ -617,7 +628,7 @@ it.each(Object.entries(HIDDEN))("draws nothing for %s and keeps the run whole", 
 	await expectSameAfterReload(host);
 });
 
-it("keeps a failed call and an image result on their own rows and out of the runs around them", async () => {
+it("keeps a failed call in its run and an image result on its own row", async () => {
 	const { host } = await open();
 	host.harness.setResponses([
 		read("a.txt"),
@@ -630,19 +641,106 @@ it("keeps a failed call and an image result on their own rows and out of the run
 		turn("DONE"),
 	]);
 	await host.submit("go");
-	const rows = visible(host);
-	expect(rows[3]).toMatch(/^ {5}✗ ENOENT/);
-	rows.splice(3, 1);
-	expect(rows).toEqual([
+	expect(visible(host)).toEqual([
 		" go",
-		BOTH,
-		"   ✗ read missing.txt",
-		"   ● Read c.txt · 2 lines",
+		"   ● Read 4 files (a.txt, +3) · 1 failed",
 		"   ● Read dot.png · 1 image",
 		BOTH,
 		" DONE",
 	]);
 	await expectSameAfterReload(host);
+});
+
+/** A tool whose calls fail when the test says so. */
+function gated(gate: Promise<void>, started: () => void) {
+	return (pi: ExtensionAPI) => {
+		pi.registerTool({
+			name: "gated",
+			label: "Gated",
+			description: "Settles on demand",
+			parameters: Type.Object({ id: Type.String() }),
+			execute: async (_id, { id }) => {
+				started();
+				await gate;
+				throw new Error(`broke ${id}`);
+			},
+		});
+	};
+}
+
+it.each(["head", "middle", "last"])(
+	"keeps a %s call that fails after its neighbours in the painted run",
+	async (at) => {
+		const gate = deferred<void>();
+		const started = deferred<void>();
+		const { host } = await open({ factories: [gated(gate.promise, started.resolve)] });
+		cleanups.push(gate.resolve);
+		const bad = call("gated", { id: "bad" });
+		const reads = [call("read", { path: "a.txt" }), call("read", { path: "b.txt" })];
+		reads.splice(["head", "middle", "last"].indexOf(at), 0, bad);
+		host.harness.setResponses([calls(...reads), read("c.txt"), turn("DONE")]);
+		const done = host.submit("go");
+		await started.promise;
+		const rows = () => host.viewport().map((row) => row.trimEnd());
+		await expect.poll(rows).toContain("   ○ 3 calls · Using gated");
+		gate.resolve();
+		await done;
+		expect(visible(host)).toEqual([" go", "   ● Read 3 files (a.txt, +2) · Used gated (bad) · 1 failed", " DONE"]);
+		await expectSameAfterReload(host);
+	},
+);
+
+it("paints a lone failed call as one quiet line and names the failures of a run", async () => {
+	const { host } = await open();
+	const say = (text: string, ...blocks: ReturnType<typeof call>[]) =>
+		turn([fauxText(text), ...blocks], { stopReason: "toolUse" });
+	const badEdit = () => call("edit", { path: "a.txt", edits: [{ oldText: "absent", newText: "gamma" }] });
+	host.harness.setResponses([
+		say("ONE", call("bash", { command: "exit 2" })),
+		say("TWO", badEdit()),
+		// Fails schema validation.
+		say("THREE", call("grep", {})),
+		say("FOUR", call("read", { path: "x" }), call("read", { path: "y" })),
+		say("FIVE", call("read", { path: "a.txt" }), badEdit(), call("grep", {})),
+		turn("DONE"),
+	]);
+	await host.submit("go");
+	const quiet = [
+		" go",
+		" ONE",
+		"   ● Ran exit 2 · exit 2",
+		" TWO",
+		"   ● Edited a.txt · failed",
+		" THREE",
+		"   ● Searched · failed",
+		" FOUR",
+		"   ● Read 2 files (x, +1) · 2 failed",
+		" FIVE",
+		"   ● Edited a.txt · Read a.txt · Searched · 2 failed",
+		" DONE",
+	];
+	expect(visible(host)).toEqual(quiet);
+	// Only the bullet says it in color, and only when nothing in the row succeeded.
+	const bullet = (text: string) => {
+		const at = host.viewport().findIndex((row) => row.includes(text));
+		return host.terminal.getStyledLine(at)[3];
+	};
+	const red = bullet("Ran exit 2");
+	expect(bullet("Read 2 files")).toMatchObject({ foreground: red?.foreground });
+	expect(bullet("Edited a.txt · Read")?.foreground).not.toBe(red?.foreground);
+	await expectSameAfterReload(host);
+
+	// Opened, every failure shows its error.
+	host.input("\x0f");
+	await host.settle();
+	const opened = visible(host).join("\n");
+	expect(opened).toMatch(/✗ read x\n {5}ENOENT/);
+	expect(opened).toMatch(/✓ read a\.txt/);
+	expect(opened).toMatch(/✗ edit a\.txt\n.*Could not find/);
+	expect(opened).toMatch(/✗ grep.*\n.*Validation failed/);
+	host.input("\x0f");
+	await host.settle();
+	expect(visible(host).filter((row) => quiet.includes(row))).toEqual(quiet);
 });
 
 it("joins diff edit rows with surrounding compact activity", async () => {
@@ -659,7 +757,7 @@ it("joins diff edit rows with surrounding compact activity", async () => {
 });
 
 it.each(["dark", "light"].flatMap((theme) => [40, 80, 140].map((columns) => ({ theme, columns }))))(
-	"paints a failed edit without a background at $columns columns in the $theme theme, live and after reload",
+	"paints a failed edit as one row without a background at $columns columns in the $theme theme, live and after reload",
 	async ({ theme, columns }) => {
 		const { host } = await open({ columns, settings: { theme } });
 		host.harness.setResponses([
@@ -667,12 +765,12 @@ it.each(["dark", "light"].flatMap((theme) => [40, 80, 140].map((columns) => ({ t
 			silent(),
 		]);
 		await host.submit("go");
-		/** The title and error rows of the failed call, checked for their column and painted cells. */
+		/** The row of the failed call and the blank one below it, with their painted cells. */
 		const failedRows = () => {
 			const rows = host.viewport();
-			const at = rows.findIndex((row) => row.includes("✗ edit a.txt"));
-			expect(rows[at]).toMatch(/^ {3}✗ edit a\.txt/);
-			expect(rows[at + 1]).toMatch(/^ {5}✗ /);
+			const at = rows.findIndex((row) => row.includes("Edited a.txt"));
+			expect(rows[at]?.trimEnd()).toBe("   ● Edited a.txt · failed");
+			expect(rows[at + 1]?.trim()).toBe("");
 			return [at, at + 1].map((index) => ({ text: rows[index], cells: host.terminal.getStyledLine(index) }));
 		};
 		const live = failedRows();
@@ -691,7 +789,7 @@ it("opens a failed row into its tinted card by a click on any of its columns, an
 	host.harness.setResponses([read("missing.txt"), silent()]);
 	await host.submit("go");
 	const collapsed = visible(host);
-	const title = () => host.viewport().findIndex((row) => row.includes("read missing.txt"));
+	const title = () => host.viewport().findIndex((row) => /read missing\.txt/i.test(row));
 	for (const column of [0, 3, 40]) {
 		await host.click(column, title());
 		// The expanded card is stock Pi's: the title without its mark.
@@ -701,36 +799,69 @@ it("opens a failed row into its tinted card by a click on any of its columns, an
 	}
 });
 
-it("keeps the calls of an interrupted turn on their own failed rows", async () => {
-	const { host } = await open();
-	host.harness.setResponses([
-		read("a.txt"),
-		turn([call("read", { path: "b.txt" })], { stopReason: "error", errorMessage: "boom" }),
-	]);
-	await host.submit("go");
-	const failed = [" go", A, "   ✗ read b.txt", "     ✗ boom"];
-	expect(visible(host)).toEqual([
-		...failed,
-		" If this looks like a pi bug, use /bug to send a report to the developers.",
-	]);
-	expect(texts(await reload(host))).toEqual(failed);
+it.each(["on", "off"])(
+	"keeps the calls of an interrupted turn on their own failed rows with grouping %s",
+	async (grouping) => {
+		const { host } = await open();
+		if (grouping === "off") await host.submit("/compact-tools group off");
+		host.harness.setResponses([
+			read("a.txt"),
+			turn([call("read", { path: "b.txt" })], { stopReason: "error", errorMessage: "boom" }),
+		]);
+		await host.submit("go");
+		const failed = [" go", A, "   ✗ read b.txt", "     ✗ boom"];
+		const chat = (rows: string[]) => rows.slice(rows.indexOf(" go"));
+		expect(chat(visible(host))).toEqual([
+			...failed,
+			" If this looks like a pi bug, use /bug to send a report to the developers.",
+		]);
+		expect(chat(texts(await reload(host)))).toEqual(failed);
+	},
+);
+
+it("counts a command stopped with escape as failed, below which Pi reports the interruption", async () => {
+	const started = deferred<void>();
+	const held = (pi: ExtensionAPI) =>
+		pi.registerTool({
+			name: "gated",
+			label: "Gated",
+			description: "Runs until it is aborted",
+			parameters: Type.Object({}),
+			execute: (_id, _params, signal) =>
+				new Promise<never>((_resolve, reject) => {
+					signal?.addEventListener("abort", () => reject(new Error("Command aborted")));
+					started.resolve();
+				}),
+		});
+	const { host } = await open({ factories: [held] });
+	host.harness.setResponses([read("a.txt"), calls(call("gated", {})), turn("NEVER")]);
+	const done = host.submit("go");
+	await started.promise;
+	host.input("\x1b");
+	await done;
+	expect(visible(host)).toEqual([" go", "   ● Read a.txt · Used gated · 1 failed", " Operation aborted"]);
+	await expectSameAfterReload(host);
 });
 
 it("puts the next call below the summary of a compaction and regroups the retained rows on a rebuild", async () => {
-	const stage = await open({ settings: { compaction: { enabled: false, keepRecentTokens: 10, reserveTokens: 1000 } } });
+	const stage = await open({ settings: { compaction: { enabled: false, keepRecentTokens: 25, reserveTokens: 1000 } } });
 	const { host } = stage;
 	host.harness.setResponses([turn("old answer")]);
 	await host.submit("first");
-	host.harness.setResponses([read("a.txt"), silent()]);
+	host.harness.setResponses([calls(call("read", { path: "a.txt" }), call("bash", { command: "exit 2" })), silent()]);
 	await host.submit("go");
 	host.harness.setResponses([turn("SUMMARY"), read("b.txt"), silent()]);
 	await host.harness.session.compact();
 	await continueQuietly(stage);
 	// Live, Pi redraws the retained rows above its summary.
 	const summary = [" [compaction]", expect.stringMatching(/^ Compacted from [\d,]+ tokens \(ctrl\+o to expand\)$/)];
-	expect(visible(host)).toEqual([" old answer", " go", A, ...summary, B]);
+	expect(visible(host)).toEqual([" go", "   ● Ran exit 2 · Read a.txt · 1 failed", ...summary, B]);
 	// A rebuild draws the summary first, so nothing separates the two calls any more.
-	expect(texts(await reload(host))).toEqual([...summary, " old answer", " go", BOTH]);
+	expect(texts(await reload(host))).toEqual([
+		...summary,
+		" go",
+		"   ● Read 2 files (a.txt, +1) · Ran exit 2 · 1 failed",
+	]);
 });
 
 it("replays a resumed session to the rows the live session painted, and splits at a branch summary", async () => {
@@ -745,14 +876,8 @@ it("replays a resumed session to the rows the live session painted, and splits a
 	]);
 	await first.host.submit("go");
 	const live = painted(first.host);
-	expect(texts(live).filter((row) => !row.includes("ENOENT"))).toEqual([
-		" go",
-		BOTH,
-		" Looking further",
-		"   ● Read c.txt · 2 lines",
-		"   ✗ read missing.txt",
-		A,
-	]);
+	const run = "   ● Read 3 files (c.txt, +2) · 1 failed";
+	expect(texts(live)).toEqual([" go", BOTH, " Looking further", run]);
 	const { sessionManager } = first.host.harness;
 	await first.host.dispose();
 
@@ -766,7 +891,7 @@ it("replays a resumed session to the rows the live session painted, and splits a
 	branched.host.harness.setResponses([read("b.txt"), silent()]);
 	await continueQuietly(branched);
 	expect(visible(branched.host).slice(texts(live).length - 1)).toEqual([
-		A,
+		run,
 		" [branch]",
 		" Branch summary (ctrl+o to expand)",
 		B,
@@ -934,6 +1059,17 @@ it("joins group, Agent, group and edit into one block with one blank above and n
 		"",
 		" DONE",
 	]);
+	await expectSameAfterReload(host);
+});
+
+it("shows the stats of a failed call that stands between two Agents of its block, live and after reload", async () => {
+	const { host } = await open({ factories: [quietAgentFactory()] });
+	host.harness.setResponses([
+		calls(call("Agent", { task: "one" }), call("bash", { command: "exit 2" }), call("Agent", { task: "two" })),
+		silent(),
+	]);
+	await host.submit("go");
+	expect(visible(host)).toEqual([" go", "   ● Explore  one", "   ● Ran exit 2 · exit 2", "   ● Explore  two"]);
 	await expectSameAfterReload(host);
 });
 

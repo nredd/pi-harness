@@ -4,7 +4,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { isChildSession, registerChildIdentity, registerParentTool } from "../child.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
-import { report } from "../report.ts";
+import { notify, report } from "../report.ts";
 import { coordination, orchestratorSkill, planModeActive, watchQuota, watchStops } from "../shared.ts";
 import { SubagentTracker } from "../subagent-tracker.ts";
 import {
@@ -401,18 +401,18 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 		handler: async (args, ctx) => {
 			if (isChildSession(pi)) return;
 			context = ctx;
-			if (!state) return ctx.ui.notify("no orchestrator assignment", "info");
+			if (!state) return notify(ctx, "no orchestrator assignment", "info");
 			if (args.trim() === "stop") {
 				state = stop(state);
 				reschedule();
-				return ctx.ui.notify("orchestrator watchdog stopped", "info");
+				return notify(ctx, "orchestrator watchdog stopped", "info");
 			}
 			if (args.trim() === "resume") {
 				const refusal = resumeRefusal(ctx, state);
-				if (refusal) return ctx.ui.notify(`cannot resume watchdog: ${refusal}`, "error");
+				if (refusal) return notify(ctx, `cannot resume watchdog: ${refusal}`, "error");
 				state = unblock(resume(state));
 				reschedule();
-				return ctx.ui.notify("orchestrator watchdog resumed", "info");
+				return notify(ctx, "orchestrator watchdog resumed", "info");
 			}
 			report(
 				pi,

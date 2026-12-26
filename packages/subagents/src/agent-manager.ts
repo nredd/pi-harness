@@ -31,6 +31,7 @@ import { getAgentConfig } from "./agent-types.ts";
 import { type BackgroundWake, createBackgroundWake } from "./background-wake.ts";
 import { shutdownChildSession } from "./child-shutdown.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
+import { livePi } from "./detached-results.ts";
 import { emitDiagnostic } from "./diagnostics.ts";
 import { errorMessage } from "./error-message.ts";
 import { assignHandle, handleBase } from "./mention.ts";
@@ -769,6 +770,8 @@ export class AgentManager {
 	private runningBackground = 0;
 	/** Number of currently running foreground (blocking) agents. */
 	private runningForeground = 0;
+	/** The root host is single-shot, even though child SDK sessions also call themselves print. */
+	inlineOnly = false;
 
 	private readonly clock: Clock;
 	private readonly homeDir?: string;
@@ -836,6 +839,24 @@ export class AgentManager {
 	resumePlanPolicy(record: AgentRecord): PlanToolPolicy | undefined {
 		// `spawn` sets `planQuery` on every record this manager holds, as `resume` relies on.
 		return this.planPolicyFor(record, record.planQuery!);
+	}
+
+	/** Set by {@link detach}: from then on the `pi` this manager's agents were launched with is stale. */
+	private detached = false;
+
+	/**
+	 * `pi` for a run that may outlive the activation that launched it (#1943). Its bus and `exec` are looked
+	 * up at each use, so once this manager is orphaned they are those of the activation that took over.
+	 */
+	private survivingPi(pi: ExtensionAPI): ExtensionAPI {
+		const current = () => (this.detached && livePi()) || pi;
+		return {
+			...pi,
+			get events() {
+				return current().events;
+			},
+			exec: (...args) => current().exec(...args),
+		};
 	}
 
 	/** Spawns and settles, in order: `spawnSeq` / `settleSeq` on lifecycle events. */
@@ -924,6 +945,7 @@ export class AgentManager {
 		if (typeof selection === "string") throw new Error(selection);
 		if (!options.modelSelection) notifyScopeWarning(ctx, selection.scopeWarning, this.warnedScopeMessages);
 		options = { ...options, model: selection.model, modelSelection: selection };
+		pi = this.survivingPi(pi);
 
 		const id = randomUUID().slice(0, 17);
 		const rosterParent = options.parentAgentId === undefined ? undefined : this.agents.get(options.parentAgentId);
@@ -2565,6 +2587,7 @@ export class AgentManager {
 
 	/** Keep only running background roots and descendants of surviving owners. */
 	detach(): number {
+		this.detached = true;
 		const survives = (record: AgentRecord): boolean => {
 			if (record.parentAgentId === undefined) return record.status === "running" && record.isBackground === true;
 			const owner = this.agents.get(record.parentAgentId);

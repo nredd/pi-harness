@@ -342,7 +342,7 @@ test("arguments still streaming show a placeholder instead of a half-written tar
 	assert.deepEqual(lines, ["", "○ Reading…"]);
 });
 
-test("failed bash keeps the exit code and first error line", () => {
+test("failed bash is one quiet line with its exit code", () => {
 	const lines = render(
 		"bash",
 		{ command: "pnpm test" },
@@ -351,9 +351,7 @@ test("failed bash keeps the exit code and first error line", () => {
 		},
 		{ base: createBashToolDefinition(cwd), error: true },
 	);
-	assert.equal(lines.length, 3);
-	assert.match(plain(lines)[1] ?? "", /^✗ bash pnpm test · exit 1$/);
-	assert.match(plain(lines)[2] ?? "", /^✗ FAIL src\/auth\.test\.ts/);
+	assert.deepEqual(plain(lines), ["", "● Ran pnpm test · exit 1"]);
 });
 
 test("bash preview mode still shows the last output line", () => {
@@ -418,7 +416,7 @@ test("edit preview reads a sanitized details.diff", () => {
 	}
 });
 
-test("errors keep title plus first error line", () => {
+test("a failed call is one quiet line that says so", () => {
 	const lines = render(
 		"read",
 		{ path: "src/auth.ts" },
@@ -427,9 +425,7 @@ test("errors keep title plus first error line", () => {
 		},
 		{ base: createReadToolDefinition(cwd), error: true },
 	);
-	assert.equal(lines.length, 3);
-	assert.match(plain(lines)[1] ?? "", /^✗ read src\/auth\.ts$/);
-	assert.match(plain(lines)[2] ?? "", /^✗ ENOENT/);
+	assert.deepEqual(plain(lines), ["", "● Read src/auth.ts · failed"]);
 });
 
 test("image-only fallback has no extra blank lead row", async () => {
@@ -1089,7 +1085,7 @@ test("an already-painted first read upgrades to the five-call group", async () =
 	for (const member of rest) assert.equal(member.render(78).length, 0);
 });
 
-test("a failed call detaches from its group and an expanded card keeps its spacer transparent", async () => {
+test("a failed call stays in its group and an expanded card keeps its spacer transparent", async () => {
 	resetGrouping();
 	const read = createComponent(
 		"read",
@@ -1111,15 +1107,11 @@ test("a failed call detaches from its group and an expanded card keeps its space
 	);
 	await tick();
 
-	// Errored grep detaches so the error is surfaced standalone.
-	const readLines = plain(read.render(78));
-	const failedLines = plain(failed.render(78));
-	assert.ok(!failed.render(78)[1]?.includes("\x1b[48;"), "a failure has no background block");
-	assert.match(readLines[1] ?? "", /^● Read src\/a\.ts/);
-	assert.match(failedLines[1] ?? "", /^✗ grep "foo"/);
-	assert.match(failedLines[2] ?? "", /^✗ E_REGEX/);
+	const collapsed = read.render(78);
+	assert.equal(plain(collapsed)[1], '● Read src/a.ts · Searched "foo" · 1 failed');
+	assert.ok(!collapsed[1]?.includes("\x1b[48;"), "no background block");
+	assert.deepEqual(failed.render(78), []);
 
-	// A failure never stays in a run. A card built by hand still paints one without tinting its spacer.
 	const { GroupCard } = await import("../src/render/group.ts");
 	const cardTheme = {
 		fg: (_color: string, text: string) => text,
@@ -1129,8 +1121,6 @@ test("a failed call detaches from its group and an expanded card keeps its space
 	const okMember = memberOf(callIdOf(read));
 	const errMember = memberOf(callIdOf(failed));
 	assert.ok(okMember && errMember);
-	okMember.detached = false;
-	errMember.detached = false;
 	const syntheticGroup = { id: 77, members: [okMember, errMember], closed: true };
 	const expandedCard = new GroupCard(syntheticGroup, cardTheme, true, 0, () => {});
 	const bottom = expandedCard.render(78).at(-1);
@@ -1204,11 +1194,11 @@ test("only a collapsed compact call drops its block", () => {
 
 	resetGrouping();
 	const failed = renderWith("read", { path: "a.ts" }, ok, { definition: read, error: true });
-	assert.deepEqual(texts(failed), ["   ✗ read a.ts", "     ✗ one line"]);
-	assert.deepEqual(tinted(failed), [false, false]);
+	assert.deepEqual(texts(failed), ["   ● Read a.ts · failed"]);
+	assert.deepEqual(tinted(failed), [false]);
 	resetGrouping();
 	const narrow = renderWith("read", { path: "a.ts" }, ok, { definition: read, error: true, width: 30 });
-	assert.deepEqual(texts(narrow), [" ✗ read a.ts", "   ✗ one line"]);
+	assert.deepEqual(texts(narrow), [" ● Read a.ts · failed"]);
 
 	resetGrouping();
 	assert.ok(tinted(renderWith("read", { path: "a.ts" }, ok, { definition: read, expanded: true })).every(Boolean));
@@ -1232,9 +1222,8 @@ test("a collapsed failed call has no background through its clipped rows, and re
 			resetGrouping();
 			const options = { definition: read, error: true, width };
 			const rows = renderWith("read", { path }, output, options).slice(1);
-			const [title = "", preview = ""] = rows.map((row) => stripTerminalSequences(row));
-			assert.match(title, /^ {3}✗ read .*… *$/, `${theme} ${width}`);
-			assert.match(preview, /^ {5}✗ word .*… *$/, `${theme} ${width}`);
+			assert.equal(rows.length, 1);
+			assert.match(stripTerminalSequences(rows[0] ?? ""), /^ {3}● Read .*… · failed *$/, `${theme} ${width}`);
 			for (const cells of await backgrounds(rows, width)) {
 				assert.deepEqual(
 					cells,
@@ -1247,13 +1236,19 @@ test("a collapsed failed call has no background through its clipped rows, and re
 	initTheme("dark", false);
 });
 
-test("the indent of a failed row does not cost it its stats", () => {
+test("a failed row gives up its target before its stats, and never cuts its verb", () => {
 	const bash = resolveTool("bash", () => createBashToolDefinition(cwd));
 	const output = { content: [{ type: "text", text: "boom\n\nCommand exited with code 1" }], details: {} };
-	for (const width of [52, 53]) {
+	for (const [width, line] of [
+		[52, "   ● Ran npm run check · exit 1"],
+		[26, " ● Ran npm …heck · exit 1"],
+		[18, " ● Ran … · exit 1"],
+		[17, " ● Ran npm …heck"],
+	] as const) {
 		resetGrouping();
-		const rows = renderWith("bash", { command: "false" }, output, { definition: bash, error: true, width });
-		assert.match(stripTerminalSequences(rows[1] ?? ""), /^ {3}✗ bash false · exit 1/, `${width}`);
+		const options = { definition: bash, error: true, width };
+		const rows = renderWith("bash", { command: "npm run check" }, output, options);
+		assert.equal(stripTerminalSequences(rows[1] ?? "").trimEnd(), line, `${width}`);
 	}
 });
 
@@ -1274,9 +1269,11 @@ test("a collapsed failed edit or preview row has no background either, whatever 
 				const options = { definition: resolveTool(name, () => definition), error: true, width };
 				const rows = renderWith(name, args, output, options).slice(1);
 				const label = `${name} ${theme} ${width}`;
-				assert.equal(rows.length, 2, label);
-				assert.match(stripTerminalSequences(rows[0] ?? ""), new RegExp(`^ {3}✗ ${name} a\\.ts`), label);
-				assert.match(stripTerminalSequences(rows[1] ?? ""), /^ {5}✗ Could not find/, label);
+				assert.deepEqual(
+					rows.map((row) => stripTerminalSequences(row).trimEnd()),
+					[`   ● ${name === "edit" ? "Edited" : "Read"} a.ts · failed`],
+					label,
+				);
 				for (const cells of await backgrounds(rows, width)) {
 					assert.deepEqual(
 						cells,
@@ -1313,7 +1310,7 @@ test("an edit that fails after showing its pending diff leaves neither the block
 			const failed = rows().slice(1);
 			assert.deepEqual(
 				failed.map((row) => stripTerminalSequences(row).trimEnd().replace(path, "a.ts")),
-				["   ✗ edit a.ts", "     ✗ EACCES: permission denied"],
+				["   ● Edited a.ts · failed"],
 				frame,
 			);
 			for (const cells of await backgrounds(failed, 140)) {
@@ -2184,6 +2181,7 @@ test("powershell success, failure and preview follow the shell contract", () => 
 	assert.equal(success.length, 2);
 	assert.match(success[1] ?? "", /^● Ran Get-ChildItem · \d+ms$/);
 
+	resetGrouping();
 	const failure = plain(
 		render(
 			"powershell",
@@ -2194,9 +2192,7 @@ test("powershell success, failure and preview follow the shell contract", () => 
 			{ base, error: true },
 		),
 	);
-	assert.equal(failure.length, 3);
-	assert.match(failure[1] ?? "", /^✗ powershell Get-ChildItem · exit 1$/);
-	assert.match(failure[2] ?? "", /^✗ Write-Error: access denied$/);
+	assert.deepEqual(failure, ["", "● Ran Get-ChildItem · exit 1"]);
 
 	const config = createDefaultConfig();
 	config.tools.powershell = { mode: "preview" };
@@ -3015,7 +3011,7 @@ test("a one-line read names its line once in the collapsed row and the expanded 
 	assert.ok(lines.some((line) => line.includes("215 more lines in file")));
 });
 
-test("collapsed validation failure row shows the first detail line while expanded keeps the full error", () => {
+test("a collapsed validation failure is one quiet line while expanded keeps the full error", () => {
 	resetGrouping();
 	const definition = resolveTool("update_steps", () => undefined);
 	const errorText = [
@@ -3032,15 +3028,7 @@ test("collapsed validation failure row shows the first detail line while expande
 		{ definition, error: true },
 	);
 
-	const collapsed = plain(component.render(100));
-	assert.ok(
-		collapsed.some((line) => line.includes('update_steps: steps.1.status: expected "pending"')),
-		collapsed.join("\n"),
-	);
-	assert.ok(
-		collapsed.every((line) => !line.includes('Validation failed for tool "update_steps":')),
-		collapsed.join("\n"),
-	);
+	assert.deepEqual(plain(component.render(100)), ["", "● Updated steps · failed"]);
 
 	component.setExpanded(true);
 	const expanded = plain(component.render(100));

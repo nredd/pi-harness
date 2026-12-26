@@ -6,7 +6,8 @@
  *   (bridged through `TaskEngine` when enabled, or directly when `monitor` runs standalone)
  * - output is coalesced for 2s in each monitor's ring buffer; only `match`, exit/timeout or
  *   `wake: true` emits a compact custom wake, while passive output stays out of the session
- * - a run that settles with monitors running gets an info notice naming what each is armed to wake on
+ * - a run that settles with monitors running gets an info notice naming what each is armed to wake on,
+ *   unless something at the prompt already counts them (`pi-harness:tasks:v1:shown`)
  * - every child dies on `session_shutdown`, which pi fires for quit AND for /new, /resume, /fork
  *   and /reload (a reload replaces the extension runtime, so a monitor could not be reattached
  *   anyway). A SIGKILLed pi leaves pidfiles; the next session sweeps only dead owners' files
@@ -22,11 +23,12 @@ import type { KitConfig } from "../config.ts";
 import {
 	TASKS_CHANGED_EVENT,
 	TASKS_QUERY_EVENT,
+	TASKS_SHOWN_EVENT,
 	type TasksChangedPayload,
 	WAKEUP_ENQUEUE_EVENT,
 	type WakeupNotice,
 } from "../contracts.ts";
-import { report } from "../report.ts";
+import { notify, report } from "../report.ts";
 import { sessionEnv } from "../session-env.ts";
 import { coordination } from "../shared.ts";
 import { type ManagerOptions, MonitorError, MonitorManager, snapshotParams } from "./manager.ts";
@@ -231,7 +233,7 @@ export function register(
 				};
 				pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice });
 				pi.sendMessage(
-					{ customType: MESSAGE_TYPE, content: message.text, display: true, details: message.details },
+					{ customType: MESSAGE_TYPE, content: message.text, display: false, details: message.details },
 					{ triggerTurn: true, deliverAs: "followUp" },
 				);
 			},
@@ -277,11 +279,20 @@ export function register(
 	});
 
 	// A root run that settles with monitors running has not finished its work: say what is armed to wake
-	// the parent, instead of leaving a quiet prompt. Child runs drain their own monitors internally.
+	// the parent, instead of leaving a quiet prompt, unless something at the prompt already counts them.
+	// Child runs drain their own monitors internally.
 	pi.on("agent_settled", (_event, ctx) => {
 		if (isChildSession(pi)) return;
 		const message = formatPendingMonitors(manager?.running() ?? []);
-		if (message) ctx.ui.notify(message, "info");
+		if (!message) return;
+		let shown = false;
+		pi.events.emit(TASKS_SHOWN_EVENT, {
+			version: 1,
+			shown: () => {
+				shown = true;
+			},
+		});
+		if (!shown) notify(ctx, message, "info");
 	});
 
 	pi.registerTool({
@@ -395,27 +406,26 @@ export function register(
 				.map((value) => ({ value, label: value })),
 		async handler(args, ctx) {
 			if (!manager) {
-				ctx.ui.notify(`/monitor: ${NOT_AVAILABLE}`, "warning");
+				notify(ctx, `/monitor: ${NOT_AVAILABLE}`, "warning");
 				return;
 			}
 			const [sub = "list", ...rest] = args.trim().split(/\s+/).filter(Boolean);
 			const target = rest.join(" ");
 			if (sub === "list" && rest.length === 0) {
 				const all = manager.list();
-				report(pi, ctx, "Monitors", all.length === 0 ? "no monitors" : all.map(describe).join("\n"), "info", {
-					headless: "stderr",
-				});
+				report(pi, ctx, "Monitors", all.length === 0 ? "no monitors" : all.map(describe).join("\n"), "info");
 			} else if (sub === "stop" && target === "all") {
 				const stopped = await manager.stopAll();
-				ctx.ui.notify(
+				notify(
+					ctx,
 					stopped.length === 0 ? "no running monitors" : `stopped ${stopped.map((m) => m.id).join(", ")}`,
 					"info",
 				);
 			} else if (sub === "stop" && target) {
 				const info = await manager.stop(target);
-				ctx.ui.notify(info ? `stopped ${describe(info)}` : `no monitor "${target}"`, info ? "info" : "error");
+				notify(ctx, info ? `stopped ${describe(info)}` : `no monitor "${target}"`, info ? "info" : "error");
 			} else {
-				ctx.ui.notify("usage: /monitor [list] | /monitor stop <id|name|all>", "warning");
+				notify(ctx, "usage: /monitor [list] | /monitor stop <id|name|all>", "warning");
 			}
 		},
 	});

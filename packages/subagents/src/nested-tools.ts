@@ -121,6 +121,8 @@ interface NestedSpawnOptions {
 }
 
 export interface NestedAgentManager extends RefManager {
+	/** Whether the root host requires tool calls to return their results inline. */
+	readonly inlineOnly?: boolean;
 	/** Optional on hosts without root-scoped discovery; callers fail closed. */
 	readonly roster?: AgentRoster;
 	spawn(pi: ExtensionAPI, ctx: ExtensionContext, type: string, prompt: string, options: NestedSpawnOptions): string;
@@ -291,7 +293,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 			...requiredToolsParam,
 		}),
 		execute: async (_toolCallId, params, signal, _onUpdate, ctx) => {
-			const background = params.run_in_background === true;
+			const background = params.run_in_background === true && !context.manager.inlineOnly;
 			// Plan keeps delegated work inline; everyone else may detach (#1490).
 			if (background && context.manager.getRecord(context.parentAgentId)?.planGate?.policy) {
 				return textResult(NESTED_BACKGROUND_ERROR, true);

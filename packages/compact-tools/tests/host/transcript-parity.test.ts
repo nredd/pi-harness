@@ -320,7 +320,7 @@ const SPLITS: [string, (scene: Scene) => Promise<void>, string[], boolean?][] = 
 				fauxAssistantMessage("Done"),
 			);
 		},
-		["● Read 2 files (a.txt, +1)", "✗ read missing", "● Read 2 files (c.txt, +1)", "Done"],
+		["● Read 5 files (a.txt, +3) · 1 failed", "Done"],
 	],
 	...(["error", "aborted", "length"] as const).map((stopReason): (typeof SPLITS)[number] => [
 		`a turn that stopped with ${stopReason}`,
@@ -331,7 +331,7 @@ const SPLITS: [string, (scene: Scene) => Promise<void>, string[], boolean?][] = 
 		},
 		// A response cut at the token limit is answered by another one in the same run.
 		stopReason === "length"
-			? ["● Read 2 files (a.txt, +1)", "✗ read c.txt", "after", "● Read 2 files (a.txt, +1)", "after"]
+			? ["● Read 2 files (a.txt, +1)", "● Read c.txt · failed", "after", "● Read 2 files (a.txt, +1)", "after"]
 			: ["● Read 2 files (a.txt, +1)", "✗ read c.txt", "● Read 2 files (a.txt, +1)", "after"],
 		stopReason === "error",
 	]),

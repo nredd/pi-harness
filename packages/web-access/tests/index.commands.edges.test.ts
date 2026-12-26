@@ -569,8 +569,12 @@ test("/search lists, views and deletes the results this session owns", async () 
 	await pick("sea111", "View details", tui);
 	expect(tui.ui.editor).toHaveBeenLastCalledWith("Search result details (inspector unavailable)", info);
 	expect(notify.mock.calls).toHaveLength(previousNotices);
-	await pick("sea111", "View details", { ...ctx, mode: "print", hasUI: false });
-	expect(notify).toHaveBeenLastCalledWith(info, "info");
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+	select.mockClear();
+	await command.handler("", { ...ctx, mode: "print", hasUI: false });
+	expect(select).not.toHaveBeenCalled();
+	expect(stderr).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^\[sea111.*\n\[sea222[\s\S]*\n$/));
+	stderr.mockRestore();
 	assert.match(info, /and 2 more/);
 	let detail: { title: string; body: string } | undefined;
 	fake.pi.events.emit = (

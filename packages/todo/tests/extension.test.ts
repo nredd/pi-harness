@@ -227,7 +227,7 @@ describe("registerSteps extension", () => {
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			await mock.commands.get(COMMAND_NAME)!.handler("", headless);
-			expect(stderr).toHaveBeenCalledWith("Steps command requires an interactive session.\n");
+			expect(stderr).toHaveBeenCalledWith("No active steps.\n");
 			expect(headless.notifications).toEqual([]);
 		} finally {
 			stderr.mockRestore();

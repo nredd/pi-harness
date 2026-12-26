@@ -23,7 +23,7 @@ import { resumeAgent, runAgent } from "../src/agent-runner.ts";
 import { addUsage } from "../src/usage.ts";
 import { createWorktree, isWorktreeIsolationEnabled } from "../src/worktree.ts";
 
-const mockPi = {} as any;
+const mockPi = { events: { emit: vi.fn() } } as any;
 const mockCtx = { cwd: "/tmp" } as any;
 
 const mockSession = () => ({ dispose: vi.fn() }) as any;
@@ -1117,7 +1117,12 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
 		await manager.awaitStartup(id);
 
 		expect(runAgent).not.toHaveBeenCalled();
-		expect(cleanupWorktree).toHaveBeenCalledWith(mockPi, "/tmp", wt, "stopped");
+		expect(cleanupWorktree).toHaveBeenCalledWith(
+			expect.objectContaining({ events: mockPi.events }),
+			"/tmp",
+			wt,
+			"stopped",
+		);
 		expect(manager.getRecord(id)!.status).toBe("stopped");
 	});
 
@@ -1418,7 +1423,7 @@ describe("AgentManager — SpawnOptions.cwd passthrough (#96)", () => {
 		await manager.awaitStartup(id);
 		await manager.getRecord(id)!.promise;
 
-		expect(createWorktree).toHaveBeenCalledWith(mockPi, "/", id);
+		expect(createWorktree).toHaveBeenCalledWith(expect.objectContaining({ events: mockPi.events }), "/", id);
 		// Worktree wins for the working dir — at workPath, so subdirectory scoping
 		// survives isolation. Config still anchored to the parent.
 		expect(runAgent).toHaveBeenCalledWith(
@@ -1427,7 +1432,12 @@ describe("AgentManager — SpawnOptions.cwd passthrough (#96)", () => {
 			"test",
 			expect.objectContaining({ cwd: "/wt/copy/packages/api", configCwd: "/tmp", worktreeBase: "/" }),
 		);
-		expect(cleanupWorktree).toHaveBeenCalledWith(mockPi, "/", expect.anything(), "test");
+		expect(cleanupWorktree).toHaveBeenCalledWith(
+			expect.objectContaining({ events: mockPi.events }),
+			"/",
+			expect.anything(),
+			"test",
+		);
 	});
 
 	it("cwd + isolation: worktree \u2014 the branch note names the repo toplevel, not the (sub)directory passed", async () => {

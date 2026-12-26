@@ -1626,11 +1626,9 @@ function syncCurrentMemory(): MaterializeResult {
 }
 
 function notifyCommand(ctx: ExtensionContext, message: string, level: "info" | "warning" = "info"): void {
-	if (ctx.hasUI) {
-		ctx.ui.notify(message, level);
-	} else if (level === "warning") {
-		process.stderr.write(`${message}\n`);
-	}
+	// Stock Pi drops notifications without a UI (print and JSON modes).
+	if (ctx.hasUI) ctx.ui.notify(message, level);
+	else process.stderr.write(`${message}\n`);
 }
 
 /** Handle the `/memory` slash command for local journal status, entry inspection, sync, consolidation, and quarantine management. */
@@ -1987,7 +1985,8 @@ export default function (pi: ExtensionAPI) {
 
 		qmdAvailable = await detectQmd();
 		if (!qmdAvailable) {
-			if (event.reason !== "reload") notifyCommand(ctx, qmdInstallInstructions());
+			// Not an answer to a command: without a UI it would end up on every run's stderr.
+			if (event.reason !== "reload" && ctx.hasUI) ctx.ui.notify(qmdInstallInstructions(), "info");
 			refreshMemorySnapshot("session_start");
 			return;
 		}

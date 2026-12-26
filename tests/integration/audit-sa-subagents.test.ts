@@ -382,7 +382,7 @@ test("real subagents: failed foreground child is an error tool row, a record ent
 	expect(host?.viewport().join("\n")).toContain("SYNTHETIC-CHILD-FAILURE");
 });
 
-test("real subagents: parent settles with an owned child still running -> transient toast (not a session entry), then control tools", async () => {
+test("real subagents: parent settles with an owned child still running -> only the fleet bar says so, then control tools", async () => {
 	stack = await GoalStack.create();
 	seen.length = 0;
 	const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
@@ -416,8 +416,9 @@ test("real subagents: parent settles with an owned child still running -> transi
 	await host?.submit("go");
 	await host?.settle();
 	const afterSettle = host?.viewport().join("\n") ?? "";
-	// (a/b) a notice row (ui.notify) tells the user an owned agent is pending
-	expect(afterSettle).toContain("Run ended with 1 agent running or queued");
+	// (a/b) the bar above the prompt counts the pending agent; no notice row repeats it
+	expect(afterSettle).toContain("agents: 1 running");
+	expect(afterSettle).not.toContain("Run ended with");
 	// (c) it is not a session entry
 	const rows = entries(manager.getSessionFile() as string);
 	expect(json(rows)).not.toContain("Run ended with");
@@ -463,7 +464,7 @@ test("real todo + subagents together: /steps is claimed by the fleet as a transi
 	expect(json(seen.at(-1)?.messages)).not.toContain("Steps checklist");
 });
 
-test("real subagents: an unread, evicted result is announced by a display:true nextTurn message that reaches the model", async () => {
+test("real subagents: an unread, evicted result is announced to the model by an unpainted nextTurn message", async () => {
 	vi.stubEnv("PI_SUBAGENTS_UNREAD_TTL_MIN", "0.05");
 	stack = await GoalStack.create();
 	seen.length = 0;
@@ -501,8 +502,9 @@ test("real subagents: an unread, evicted result is announced by a display:true n
 	await host?.submit("again");
 	const rows = entries(manager.getSessionFile() as string);
 	const reaped = rows.find((r) => r.customType === "subagent-reaped");
-	expect(reaped?.display).toBe(true);
-	// (d) display:true nextTurn content reached a model request
+	expect(reaped?.display).toBe(false);
+	// (d) its nextTurn content reached a model request
 	expect(seen.some((s) => json(s.messages).includes("never read"))).toBe(true);
-	expect(host?.viewport().join("\n")).toContain("never read");
+	expect(host?.viewport().join("\n")).toContain("PARENT-AFTER-EVICT");
+	expect(host?.viewport().join("\n")).not.toContain("never read");
 });

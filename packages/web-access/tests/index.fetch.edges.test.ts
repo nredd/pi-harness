@@ -75,6 +75,7 @@ test("content fetched in the background is announced as full, partial or empty",
 		await vi.waitFor(() => expect(fake.messages.length).toBe(n));
 		const message = fake.messages[n - 1];
 		assert.equal(message.message.customType, "web-search-content-ready");
+		assert.equal(message.message.display, false);
 		assert.match(message.message.content, expected);
 		assert.equal(message.options.triggerTurn, true);
 	};
@@ -113,6 +114,7 @@ test("background fetch failures are reported unless they are aborts", async () =
 	await fail(1, new Error("network down"));
 	await vi.waitFor(() => expect(fake.messages.length).toBe(1));
 	assert.equal(fake.messages[0].message.customType, "web-search-error");
+	assert.equal(fake.messages[0].message.display, false);
 	assert.match(fake.messages[0].message.content, /network down/);
 	assert.equal(fake.messages[0].options.triggerTurn, false);
 	await fail(2, "plain string");

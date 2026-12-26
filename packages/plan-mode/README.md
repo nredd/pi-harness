@@ -296,7 +296,7 @@ Starting another workflow with `/plan start`, `/plan <prompt>`, or `/plan tools`
 Resuming that session keeps the plan saved; open `/plan` to review, implement, export, or clear it.
 Cancellation or failed implementation preflight leaves it unchanged.
 
-Text print and JSON modes cannot display the bare `/plan` menu and reject that route before changing state, a ready plan included. Use `/plan implement`, `/plan save`, `/plan export`, or `/plan exit` for a ready plan; `/plan <prompt>` continues planning and declines the ready plan. Without a ready plan, `/plan start` activates Plan mode and `/plan <prompt>` starts with a prompt.
+Text print and JSON modes cannot display the bare `/plan` menu and reject that route before changing state, a ready plan included. Use `/plan implement`, `/plan save`, `/plan export`, or `/plan exit` for a ready plan; `/plan <prompt>` continues planning and declines the ready plan. Without a ready plan, `/plan start` activates Plan mode and `/plan <prompt>` starts with a prompt. In print and JSON mode, the other `/plan` answers (entering, leaving, saving, exporting and their refusals) are written to stderr.
 `/plan tools` also rejects before changing state because its staged selector requires TUI or RPC.
 These modes can export any stored plan with `/plan export [path]`, save a ready plan with `/plan save`, and clear it with `/plan exit` or `/plan off`.
 Successful export is observable through the created file; exporting a ready plan also leaves Plan mode, while saved and active implementation state remains unchanged.

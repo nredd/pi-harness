@@ -15,8 +15,9 @@
 import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type Context, getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai";
+import { type Context, fauxToolCall, getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { deferred } from "@nredd/pi-test-lib/deferred";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -24,7 +25,9 @@ import {
 	agentToolCalls,
 	agentToolResults,
 	conversationText,
+	fauxToolResults,
 	invokedToolNames,
+	messageText,
 	type PrintModeRun,
 	routeBySession,
 	runPrintMode,
@@ -42,6 +45,79 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
 	afterEach(async () => {
 		await run?.dispose();
 		run = undefined;
+	});
+
+	it("prints both inline results of one background-requested batch without serializing the launches", async () => {
+		const started = new Set<string>();
+		const bothStarted = deferred();
+		run = await runPrintMode({
+			stockMode: "text",
+			prompt: "Delegate both greetings.",
+			respond: routeBySession({
+				parentInitial: ["FIRST", "SECOND"].map((prompt) =>
+					agentCall({ description: prompt, prompt, run_in_background: true }),
+				),
+				parentFinal: (ctx) => fauxToolResults(ctx, "Agent").join("\n"),
+				subagent: async (ctx: Context) => {
+					const greeting = messageText(ctx.messages.findLast((m) => m.role === "user")!);
+					started.add(greeting);
+					if (started.size === 2) bothStarted.resolve();
+					await bothStarted.promise;
+					return `HELLO_${greeting}`;
+				},
+			}),
+		});
+		expect(run.exitCode).toBe(0);
+		expect(run.stdout).toContain("HELLO_FIRST");
+		expect(run.stdout).toContain("HELLO_SECOND");
+		expect(run.stdout).not.toContain("started in background");
+	});
+
+	it.each(["text", "json"] as const)("relays a piped mention through the stock %s host", async (stockMode) => {
+		const task = "Say hello.\nKeep it brief.";
+		run = await runPrintMode({
+			stockMode,
+			prompt: `@general-purpose ${task}`,
+			respond: routeBySession({
+				parentInitial: (ctx) => {
+					const prompt = messageText(ctx.messages.findLast((m) => m.role === "user")!);
+					if (!prompt.includes("`Agent`") || !prompt.includes("general-purpose") || !prompt.endsWith(task))
+						return "MENTION_NOT_ROUTED";
+					return agentCall({ description: "greet", prompt: task, run_in_background: true });
+				},
+				parentFinal: (ctx) => `Parent relays: ${fauxToolResults(ctx, "Agent").join("\n")}`,
+				subagent: "CHILD_MENTION_ANSWER",
+			}),
+		});
+		expect(run.exitCode).toBe(0);
+		expect(run.stdout).toContain("Parent relays:");
+		expect(run.stdout).toContain("CHILD_MENTION_ANSWER");
+		expect(run.modelCalls).toBe(3);
+	});
+
+	it("refuses a schedule and relays the result of steering a finished agent", async () => {
+		run = await runPrintMode({
+			stockMode: "text",
+			prompt: "Ask a greeter to say hello now and later.",
+			respond: routeBySession({
+				parentInitial: [
+					agentCall({ description: "later", prompt: "Say hello later", schedule: "in 1 hour" }),
+					agentCall({ description: "now", prompt: "Say hello now", name: "greeter" }),
+				],
+				parentFinal: (ctx) => {
+					const steered = fauxToolResults(ctx, "steer_subagent");
+					return steered.length === 0
+						? fauxToolCall("steer_subagent", { agent_id: "greeter", message: "Say hello again" })
+						: [...fauxToolResults(ctx, "Agent"), ...steered].join("\n");
+				},
+				subagent: (ctx) => messageText(ctx.messages.findLast((m) => m.role === "user")!).toUpperCase(),
+			}),
+		});
+		expect(run.exitCode).toBe(0);
+		expect(run.stdout).toContain("omit `schedule` to run now");
+		expect(run.stdout).toContain("SAY HELLO NOW");
+		expect(run.stdout).toContain("SAY HELLO AGAIN");
+		expect(run.stdout).not.toContain("SAY HELLO LATER");
 	});
 
 	// The one assumption the model/thinking display rests on, checked against a

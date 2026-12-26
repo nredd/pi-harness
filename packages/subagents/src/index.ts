@@ -111,6 +111,7 @@ import {
 	drainDetached,
 	listAllRunningDetached,
 	listRunningDetached,
+	publishLivePi,
 	registerRunningDetached,
 	spoolDetached,
 	unregisterRunningDetached,
@@ -143,6 +144,7 @@ import {
 	SUBAGENT_STARTED_EVENT,
 	TASKS_CHANGED_EVENT,
 	TASKS_QUERY_EVENT,
+	TASKS_SHOWN_EVENT,
 	type TasksChangedPayload,
 	UI_OPEN_EVENT,
 } from "./events.ts";
@@ -1396,6 +1398,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 
 	let unwatchDetached: (() => void) | undefined;
 	let unwatchAnnounce: (() => void) | undefined;
+	let withdrawPi: (() => void) | undefined;
 
 	// At load, before pi-plan-mode's session_start ask: Plan admits `Agent` only with this gate (#437).
 	answerPlanGateQueries(pi.events);
@@ -1558,7 +1561,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			pi.events.emit(SUBAGENT_FAILED_EVENT, buildEventData(record));
 		},
 		(note) => {
-			// The retention sweep dropped a result nobody read: say so now, where the parent sees it on
+			// The retention sweep dropped a result nobody read: say so now, where the model reads it on
 			// its next turn, instead of leaving `Agent not found` to be discovered by a later lookup (#330).
 			pi.sendMessage(
 				{
@@ -1567,7 +1570,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 						describeEvictedResult(note) === undefined
 							? `${describeEvicted(note)}. Its result was never read and its record is gone; it left no result text. Reopen it with steer_subagent or Agent resume if its session is still saved.`
 							: `${describeEvicted(note)}. Its result was never read and its record is gone, but get_subagent_result still returns its result (capped); reopening it with steer_subagent or Agent resume is optional and needs its session to be saved.`,
-					display: true,
+					display: false,
 				},
 				{ deliverAs: "nextTurn" },
 			);
@@ -1657,6 +1660,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	let unwatchFleetSchedules: (() => void) | undefined;
 	let unwatchExternalSteps: (() => void) | undefined;
 	let unwatchExternalTasks: (() => void) | undefined;
+	let unwatchTasksShown: (() => void) | undefined;
 	let unwatchUiOpen: (() => void) | undefined;
 
 	function syncExternalDeck(ctx: ExtensionContext): void {
@@ -1758,6 +1762,11 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		};
 	}
 
+	// After every `session_start` handler: an orphan must not ask a Plan mode that is still restoring its state.
+	pi.on("resources_discover", () => {
+		withdrawPi = publishLivePi(pi);
+	});
+
 	// Capture ctx from session_start for RPC spawn handler + start the scheduler.
 	// This also wires the RPC handlers and broadcasts readiness — on the first
 	// bound session_start, so a filtered-out activation never advertises (#142).
@@ -1765,6 +1774,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		currentCtx = ctx;
 		recoverCompletionPresentation(ctx);
 		isTuiMode = ctx.mode === "tui";
+		// An SDK host may bind a UI and keep the default print mode. It lives on, so a later wake reaches it.
+		manager.inlineOnly = (ctx.mode === "print" || ctx.mode === "json") && !ctx.hasUI;
 		attachDiagnosticContext(diagnosticOwner, ctx);
 		warnedScopeMessages.clear();
 		restoreFleetDisclosure(ctx);
@@ -1819,6 +1830,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				if (activeSessionId && payload.sessionId && payload.sessionId !== activeSessionId) return;
 				fleet.setExternalTasks(payload);
 				fleet.update();
+			});
+			unwatchTasksShown ??= pi.events.on(TASKS_SHOWN_EVENT, (query) => {
+				if (isTuiMode && isFleetViewEnabled()) (query as { shown?: () => void }).shown?.();
 			});
 			unwatchUiOpen ??= pi.events.on(UI_OPEN_EVENT, (payload) => {
 				if (!isUiOpenPayload(payload)) return;
@@ -1952,28 +1966,17 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	 * start it if it never ran. Everything that isn't an agent mention falls
 	 * through untouched, which is what keeps `@src/foo.ts summarize this`, a bare
 	 * `@handle`, and ordinary prose working. A delivered mention costs no
-	 * main-model turn; the answer arrives through the ordinary completion
-	 * notification either way.
+	 * main-model turn in the TUI; in a single-shot host the main model relays
+	 * the inline answer instead.
 	 */
 	pi.on("input", async (event, ctx) => {
 		// Never hijack text the extension layer itself submitted (pi.sendMessage,
 		// scheduled prompts) — only something a person typed can be a mention.
 		if (event.source === "extension" || !isAgentMentionsEnabled()) return { action: "continue" };
-		// Claiming the turn is TUI only, matching the `@` completion that teaches
-		// the syntax. Pi defaults `session.prompt()` to source "interactive", so a
-		// headless `pi -p "@explore …"` reaches here too — and claiming it would
-		// answer with silence, which the background hold cannot fix: `handled`
-		// returns from prompt() before any turn starts, so the loop that patch wraps
-		// never runs (it holds subagents spawned by the Agent tool MID-turn, a
-		// different path). The agent would detach, `ctx.ui.notify` is a no-op
-		// outside the TUI, and print mode would exit having printed nothing.
-		//
-		// `model` mode has none of that problem: it queues a reminder and lets the
-		// turn run, so the answer is the model's own, printed as usual. It is the
-		// only branch allowed to act headlessly; everything else falls through to
-		// the main model exactly as it did before mentions existed.
 		const canDispatchDirectly = ctx.mode === "tui";
-		if (!canDispatchDirectly && getAgentMentionMode() !== "model") return { action: "continue" };
+		if (!canDispatchDirectly && !manager.inlineOnly && getAgentMentionMode() !== "model") {
+			return { action: "continue" };
+		}
 
 		const mention = parseMention(event.text);
 		if (!mention) return { action: "continue" };
@@ -2059,6 +2062,15 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			resolveHandleToType(typeHandle, getAvailableTypes()) ??
 			(alias ? resolveHandleToType(alias, getAvailableTypes()) : undefined);
 		if (!type) return { action: "continue" };
+
+		// A handled input would end the prompt without an assistant reply to print.
+		if (manager.inlineOnly) {
+			return {
+				action: "transform",
+				text: `Use the \`Agent\` tool with subagent_type ${JSON.stringify(type)} for this task and reply with its answer.\n\n${mention.message}`,
+				...(event.images && { images: event.images }),
+			};
+		}
 
 		// Claude Code never starts the agent itself: `@agent-<type>` becomes an
 		// attachment asking the main model to do it, and the model writes the
@@ -2163,6 +2175,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		completionRouter.clear();
 		unwatchAnnounce?.();
 		unwatchAnnounce = undefined;
+		withdrawPi?.();
 		rpcHandle?.unsubSpawn();
 		rpcHandle?.unsubStop();
 		rpcHandle?.unsubPing();
@@ -2225,6 +2238,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		unwatchExternalSteps = undefined;
 		unwatchExternalTasks?.();
 		unwatchExternalTasks = undefined;
+		unwatchTasksShown?.();
+		unwatchTasksShown = undefined;
 		unwatchUiOpen?.();
 		unwatchUiOpen = undefined;
 		unsubHandoffKey?.();
@@ -2650,15 +2665,19 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		outbox.onAgentEnd();
 		// The run is over but owned agents are not: say so, and say what will
 		// wake the parent, instead of leaving a quiet prompt that looks like
-		// finished work. `currentCtx` is set at `session_start` and cleared only at
-		// `session_shutdown`, and pi settles a run only inside a live session, so
-		// it is defined here.
+		// finished work. Where the TUI already counts them at the prompt, only a set
+		// that will not wake the parent is said. `currentCtx` is set at
+		// `session_start` and cleared only at `session_shutdown`, and pi settles a
+		// run only inside a live session, so it is defined here.
 		const pending = manager.ownedPending();
 		// Said once per set of agents: every later run that ends with only agents already
 		// reported would repeat it word for word. An agent that was not pending then is news.
+		const counted = isTuiMode && (isFleetViewEnabled() || getWidgetMode() !== "off");
+		const quiet = counted && pending.notifying > 0;
 		const news = pending.ids.some((id) => !reportedPending.has(id));
-		reportedPending = new Set(pending.ids);
-		if (news) {
+		// A quiet settle reported nobody: an agent left unarmed later is still news.
+		reportedPending = new Set(quiet ? pending.ids.filter((id) => reportedPending.has(id)) : pending.ids);
+		if (news && !quiet) {
 			emitDiagnostic(formatOwnedPendingNotice(pending), {
 				level: pending.notifying > 0 ? "info" : "warning",
 				ctx: currentCtx,
@@ -3220,7 +3239,7 @@ Terse command-style prompts produce shallow, generic work.
 
 			const thinking = resolvedConfig.thinking;
 			const inheritContext = resolvedConfig.inheritContext;
-			const runInBackground = resolvedConfig.runInBackground;
+			const runInBackground = !manager.inlineOnly && resolvedConfig.runInBackground;
 			const isolated = resolvedConfig.isolated;
 			const isolation = resolvedConfig.isolation;
 			// Undefined = the session cwd. The manager validates it (absolute,
@@ -3340,6 +3359,9 @@ Terse command-style prompts produce shallow, generic work.
 
 			// ---- Schedule: register a job, don't spawn now ----
 			if (params.schedule) {
+				if (manager.inlineOnly) {
+					return rejectedResult("Scheduling is unavailable in print and JSON mode; omit `schedule` to run now.");
+				}
 				if (!isSchedulingEnabled()) {
 					return rejectedResult("Scheduling is disabled in this project. Enable via /agents → Settings → Scheduling.");
 				}
@@ -3455,6 +3477,11 @@ Terse command-style prompts produce shallow, generic work.
 						return errorResult(`${continued}${why}`);
 					}
 					// The reopen is a fresh detached spawn: nothing can block on it here.
+					if (manager.inlineOnly) {
+						return errorResult(
+							`${continued}Saved agent "${latest}" cannot reopen in print or JSON mode; resume it in an interactive or RPC session.`,
+						);
+					}
 					if (!runInBackground) {
 						return errorResult(
 							`${continued}Agent "${latest}" was evicted; its conversation reopens only in the background, under a new Agent ID. ` +
@@ -5243,7 +5270,6 @@ Write the file using the write tool. Only write the file, nothing else.`;
 
 	/** Preview or confirm an exact proposal without sending it to the session or model. */
 	async function presentTierProposal(ctx: ExtensionCommandContext, apply: boolean): Promise<void> {
-		if (!ctx.hasUI) return;
 		const load = () => {
 			const { settings, snapshot } = loadTierProposalSettings(apply, options.homeDir);
 			const proposal = proposeModelTiers(ctx.modelRegistry.getAll(), settings.modelTiers, settings.modelAliases);
@@ -5254,13 +5280,18 @@ Write the file using the write tool. Only write the file, nothing else.`;
 			initial = load();
 		} catch (error) {
 			const reason = error instanceof TierSettingsTargetError ? ` ${error.message}.` : "";
-			ctx.ui.notify(
-				`Could not read trusted settings or registered router profiles for the tier proposal.${reason}`,
-				"error",
-			);
+			const message = `Could not read trusted settings or registered router profiles for the tier proposal.${reason}`;
+			if (ctx.hasUI) ctx.ui.notify(message, "error");
+			else process.stderr.write(`${message}\n`);
 			return;
 		}
 		const { proposal, snapshot } = initial;
+		if (!ctx.hasUI) {
+			// Saving needs a confirmation, so without a UI only the preview is available.
+			const note = apply ? "\n/agents apply-tiers needs TUI or RPC mode to confirm. Nothing was saved." : "";
+			process.stderr.write(`${proposal.preview}${note}\n`);
+			return;
+		}
 		if (!apply || !proposal.modelTiers) {
 			await showMenuReport(ctx, "Model tier proposal", proposal.preview);
 			return;
@@ -5308,6 +5339,10 @@ Write the file using the write tool. Only write the file, nothing else.`;
 				} catch (error) {
 					presentRoster(ctx, String(error), "error");
 				}
+				return;
+			}
+			if ((ctx.mode === "print" || ctx.mode === "json") && !ctx.hasUI) {
+				process.stderr.write("usage: /agents roster|audit|propose-tiers (the menu needs TUI or RPC mode)\n");
 				return;
 			}
 			await showAgentsMenu(ctx);

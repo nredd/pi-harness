@@ -21,6 +21,8 @@ export const STEPS_QUERY_EVENT = "pi-harness:steps:v1:query";
 export const TASKS_CHANGED_EVENT = "pi-harness:tasks:v1:changed";
 /** Channel queried to fetch the current external tasks snapshot. */
 export const TASKS_QUERY_EVENT = "pi-harness:tasks:v1:query";
+/** Channel asked with `{ version: 1, shown }` when a run settles with tasks running. Call `shown` if they are on screen. */
+export const TASKS_SHOWN_EVENT = "pi-harness:tasks:v1:shown";
 /** Channel emitted to hand a completion wakeup notice to session-kit. */
 export const WAKEUP_ENQUEUE_EVENT = "pi-harness:wakeup:v1:enqueue";
 /** Channel queried by compact-tools for the custom entry types that draw a row. */

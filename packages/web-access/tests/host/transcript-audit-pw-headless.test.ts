@@ -29,7 +29,7 @@ test("real empty search in print and JSON modes does not enter the next request"
 		try {
 			const searchRun = await runStockPrint(harness, { mode, initialMessage: "/search" });
 			expect(searchRun.exitCode).toBe(0);
-			expect(searchRun.stderr).toBe("");
+			expect(searchRun.stderr).toContain("No stored search results");
 			let outgoing = "";
 			harness.setResponses([
 				(context) => {

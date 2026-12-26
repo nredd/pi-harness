@@ -7,6 +7,7 @@ import {
 	noticeMayFollow,
 	planHistoricalGroups,
 	resultAt,
+	turnFailed,
 } from "./history.ts";
 import { isGroupKind } from "./policy.ts";
 import type { ToolRenderContext } from "./render/context.ts";
@@ -197,6 +198,7 @@ export function seedHistoricalGroups(entries: readonly SessionEntry[], options: 
 
 	runtime.historicalIds.clear();
 	for (const id of plan.toolCallIds) runtime.historicalIds.add(id);
+	for (const id of plan.interruptedIds) runtime.interruptedIds.add(id);
 	for (const id of runtime.renderedRows.keys()) {
 		if (!plan.toolCallIds.has(id) && !stream?.calls.has(id)) runtime.renderedRows.delete(id);
 	}
@@ -373,6 +375,11 @@ export function isHistoricalCall(toolCallId: string | undefined): boolean {
 	return toolCallId !== undefined && currentRuntime().historicalIds.has(toolCallId);
 }
 
+/** Whether Pi failed this call because its turn was interrupted or errored. */
+export function isInterruptedCall(toolCallId: string | undefined): boolean {
+	return toolCallId !== undefined && currentRuntime().interruptedIds.has(toolCallId);
+}
+
 /** Bind the latest renderer, row state, and render context to a tracked member. */
 export function attachMember(
 	member: GroupMember | undefined,
@@ -463,10 +470,13 @@ export function isHiddenMember(member: GroupMember | undefined): boolean {
 	return Boolean(bounds && bounds.end - bounds.start >= 2 && member?.group?.members[bounds.start] !== member);
 }
 
-/** Record an incoming tool result, detaching image-bearing or errored members and repainting the group head. */
-export function noteResult(member: GroupMember | undefined, hasImage: boolean, isError = false): void {
+/**
+ * Record an incoming tool result and repaint the group head. A failure is a result like any other.
+ * A member with an image leaves its run, and so does one whose result only its own row can show (`ownRow`).
+ */
+export function noteResult(member: GroupMember | undefined, hasImage: boolean, ownRow = false): void {
 	if (!member) return;
-	if (hasImage || isError) {
+	if (hasImage || ownRow) {
 		if (hasImage) member.hasImage = true;
 		detachFrom(member);
 		return;
@@ -496,7 +506,7 @@ export function closeGroup(): void {
 
 /**
  * Images are appended by the host outside renderers, so a zero-row member could
- * still leak an image. Keep the image or error visible and let the members
+ * still leak an image. Keep the image visible and let the members
  * after it start a fresh run. A single one paints alone until a call joins it,
  * and a single one left before it keeps its row.
  */
@@ -831,6 +841,18 @@ function noteMessageTimes(message: unknown): void {
 	}
 }
 
+/**
+ * Pi fails every unfinished call right after a turn failed, and their rows then leave the run. A run
+ * that broke says so in a message of its own, which names none of the calls before it.
+ */
+function noteInterruption(stream: AssistantStream): void {
+	const { interruptedIds, members } = currentRuntime();
+	for (const id of stream.calls.keys()) interruptedIds.add(id);
+	for (const member of members.values()) {
+		if (!member.restored && !isSettled(member.state)) interruptedIds.add(member.id);
+	}
+}
+
 /** Public Pi events keep grouping boundaries independent of render order. */
 export function registerGroupingEvents(pi: GroupingHost): void {
 	pi.on("tool_execution_start", (event, ctx) => {
@@ -893,6 +915,7 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 		if (!stream) return;
 		// An entry can arrive after the last delta but before this turn is saved.
 		syncTranscriptBoundaries();
+		if (turnFailed(event.message)) noteInterruption(stream);
 		// Only the final message carries a stop reason. Pi draws a failure or truncation line for it.
 		if (stream.phase === "joining" && messageBreaksGroup(event.message, currentRuntime())) breakBeforeTurn(stream);
 		stream.noticeBelow = noticeMayFollow(currentRuntime());
@@ -908,6 +931,7 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 		runtime.compactionId = undefined;
 		runtime.aboveSummary = undefined;
 		runtime.leafId = undefined;
+		runtime.interruptedIds.clear();
 		resetGrouping({ repaint: false });
 		clearRenderedRows();
 	});

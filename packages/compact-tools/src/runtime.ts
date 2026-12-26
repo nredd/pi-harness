@@ -22,6 +22,8 @@ export interface CompactRuntime extends TranscriptVisibility {
 	config: CompactConfig | undefined;
 	members: Map<string, GroupMember>;
 	historicalIds: Set<string>;
+	/** Calls of turns that were interrupted or failed. Only their rows report that, so no run sums them up. */
+	interruptedIds: Set<string>;
 	scheduledGroups: Set<ToolGroup>;
 	scheduledMembers: Set<string>;
 	headScheduled: Set<ToolGroup>;
@@ -55,6 +57,7 @@ export function createRuntime(config?: CompactConfig): CompactRuntime {
 		config,
 		members: new Map(),
 		historicalIds: new Set(),
+		interruptedIds: new Set(),
 		entryRenderers: new Map(),
 		blockRows: new Map(),
 		scheduledGroups: new Set(),

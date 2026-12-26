@@ -20,8 +20,14 @@ export const PLAN_MODE_STATE_QUERY = "pi-plan-mode:state-query";
 export const PLAN_MODE_GATE_QUERY = "pi-plan-mode:gate-query";
 const PLAN_MODE_STATE_VERSION = 1;
 
-/** Buses on which pi-plan-mode has shown itself by asking {@link PLAN_MODE_GATE_QUERY}. */
-const planModeSeen = new WeakSet<object>();
+const PLAN_MODE_SEEN_KEY = Symbol.for("pi-subagents:plan-mode-seen");
+const shared = globalThis as Record<symbol, unknown>;
+shared[PLAN_MODE_SEEN_KEY] ??= new WeakSet<object>();
+/**
+ * Buses on which pi-plan-mode has shown itself by asking {@link PLAN_MODE_GATE_QUERY}. Shared across module
+ * instances: after a reload an orphaned manager asks on the bus of the activation that took over.
+ */
+const planModeSeen = shared[PLAN_MODE_SEEN_KEY] as WeakSet<object>;
 
 /**
  * Answer pi-plan-mode's gate query, so Plan admits `Agent` and friends, and remember that Plan

@@ -244,7 +244,7 @@ test("historical text and non-group tools break the run, while compact tools gro
 	assert.equal(withEdit.toolCallIds.size, 3);
 });
 
-test("errored historical tool results detach while keeping valid prefix and suffix grouped", () => {
+test("an errored historical tool result stays in its run with the time it failed at", () => {
 	resetTestConfig();
 	const plan = planHistoricalGroups([
 		entry(calls(["a", "b", "c", "d", "e"]), 0),
@@ -256,11 +256,10 @@ test("errored historical tool results detach while keeping valid prefix and suff
 	]);
 	assert.deepEqual(
 		plan.groups.map((group) => group.members.map((member) => member.id)),
-		[
-			["a", "b"],
-			["d", "e"],
-		],
+		[["a", "b", "c", "d", "e"]],
 	);
+	assert.equal(plan.groups[0]?.members[2]?.finishedAt, BASE_TIME + 3000);
+	assert.equal(plan.interruptedIds.size, 0);
 });
 
 test("the calls of an interrupted assistant message stay standalone", () => {
@@ -354,7 +353,7 @@ test("only visible entries split consecutive calls on replay", () => {
 	assert.equal(plan.toolCallIds.size, 8);
 });
 
-test("a single success after a failed read joins later turns on replay", () => {
+test("a failed read keeps its place in a run that later turns join on replay", () => {
 	resetTestConfig();
 	const batch = [
 		entry(calls(["a", "b", "c"]), 0),
@@ -365,34 +364,29 @@ test("a single success after a failed read joins later turns on replay", () => {
 	const later = [entry(calls(["d"]), 4), entry(result("d"), 5), entry(calls(["e"]), 6), entry(result("e"), 7)];
 	const ids = (entries: SessionEntry[]) =>
 		planHistoricalGroups(entries).groups.map((group) => group.members.map((member) => member.id));
+	const member = (id: string, seconds: number) => ({
+		id,
+		toolName: "read",
+		args: { path: `${id}.ts` },
+		startedAt: BASE_TIME,
+		finishedAt: BASE_TIME + seconds * 1000,
+	});
 
-	// The lone trailing call is the open tail, so it paints alone and accepts the next call.
-	// The call before the failure keeps its own closed row.
 	assert.deepEqual(planHistoricalGroups(batch).groups, [
-		{
-			open: false,
-			members: [
-				{ id: "a", toolName: "read", args: { path: "a.ts" }, startedAt: BASE_TIME, finishedAt: BASE_TIME + 1000 },
-			],
-		},
-		{
-			open: true,
-			members: [
-				{ id: "c", toolName: "read", args: { path: "c.ts" }, startedAt: BASE_TIME, finishedAt: BASE_TIME + 3000 },
-			],
-		},
+		{ open: true, members: [member("a", 1), member("b", 2), member("c", 3)] },
 	]);
-	assert.deepEqual(ids([...batch, ...later]), [["a"], ["c", "d", "e"]]);
-	assert.deepEqual(ids([...batch, entry(text("Next.")), ...later]), [["a"], ["c"], ["d", "e"]]);
+	assert.deepEqual(ids([...batch, ...later]), [["a", "b", "c", "d", "e"]]);
+	assert.deepEqual(ids([...batch, entry(text("Next.")), ...later]), [
+		["a", "b", "c"],
+		["d", "e"],
+	]);
 
 	seedHistoricalGroups([...batch, ...later]);
-	assert.equal(activeGroup(memberOf("a")), undefined);
-	assert.equal(memberOf("b"), undefined);
 	assert.deepEqual(
-		activeGroup(memberOf("c"))?.members.map((member) => member.id),
-		["c", "d", "e"],
+		activeGroup(memberOf("b"))?.members.map((member) => member.id),
+		["a", "b", "c", "d", "e"],
 	);
-	assert.equal(beginTool("f", "read", {})?.group, memberOf("c")?.group);
+	assert.equal(beginTool("f", "read", {})?.group, memberOf("b")?.group);
 });
 
 test("a single success after an image joins the next turn on replay", () => {
@@ -410,7 +404,7 @@ test("a single success after an image joins the next turn on replay", () => {
 	);
 });
 
-test("a trailing call that also fails stays out of the next group", () => {
+test("trailing calls that fail stay in the run the next turns join", () => {
 	resetTestConfig();
 	const plan = planHistoricalGroups([
 		entry(calls(["a", "b", "c", "d"])),
@@ -421,10 +415,7 @@ test("a trailing call that also fails stays out of the next group", () => {
 	]);
 	assert.deepEqual(
 		plan.groups.map((group) => group.members.map((member) => member.id)),
-		[
-			["a", "b"],
-			["e", "f"],
-		],
+		[["a", "b", "c", "d", "e", "f"]],
 	);
 });
 
@@ -697,12 +688,12 @@ test("missing and invalid message times fall back to the caller's clock", () => 
 test("a detached call does not extend the run on either side of it", () => {
 	resetTestConfig();
 	const plan = planHistoricalGroups([
-		entry(calls(["a", "b", "error", "c", "d"]), 2),
+		entry(calls(["a", "b", "image", "c", "d"]), 2),
 		entry(result("a"), 3),
 		entry(result("b"), 4),
 		entry(result("d"), 7),
 		entry(result("c"), 6),
-		entry(result("error", [], true), 9),
+		entry(result("image", [{ type: "image", data: "", mimeType: "image/png" }]), 9),
 	]);
 	assert.deepEqual(groupShapes(plan), [
 		[false, ["a", "b"]],

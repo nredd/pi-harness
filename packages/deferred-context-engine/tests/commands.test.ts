@@ -46,6 +46,20 @@ describe("/deferred", () => {
 		await hostWithoutEvents.command("blocked", { hasUI: true, mode: "tui" });
 		expect(hostWithoutEvents.notices[0]?.text).toContain("no blocked tools");
 	});
+	it("answers on stderr in print and JSON mode, unless a UI is bound", async ({ onTestFinished }) => {
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		onTestFinished(() => stderr.mockRestore());
+		const h = await host({}, [tool("a")]);
+		for (const mode of ["print", "json"]) await h.command("blocked", { hasUI: false, mode });
+		expect(stderr.mock.calls).toEqual([
+			[expect.stringMatching(/no blocked tools.*\n$/s)],
+			[expect.stringMatching(/no blocked tools.*\n$/s)],
+		]);
+		expect(h.notices).toEqual([]);
+		await h.command("blocked", { hasUI: true, mode: "print" });
+		expect(h.notices).toHaveLength(1);
+		expect(stderr).toHaveBeenCalledTimes(2);
+	});
 	it("reports status, warning when pins are missing or tools are blocked", async () => {
 		const plain = await host({}, [tool("a")]);
 		await plain.command("status");

@@ -28,6 +28,13 @@ type Controller = ReturnType<typeof createDeferredController>;
 /** A command context whose `ui` is known to exist (commands only run with a UI surface). */
 type CommandContext = HostContext & { ui: NonNullable<HostContext["ui"]> };
 
+/** Stock Pi drops notifications in print and JSON modes without a UI, so command answers go to stderr. */
+function withAnswersOnStderr(ctx: CommandContext): CommandContext {
+	const { mode, hasUI } = ctx as ExtensionContext;
+	if ((mode !== "print" && mode !== "json") || hasUI) return ctx;
+	return { ...ctx, ui: { ...ctx.ui, notify: (message) => void process.stderr.write(`${message}\n`) } };
+}
+
 const PRESET_PINS_RETURN = "a pin the preset ships comes back with the next configure";
 
 function notifyTransition(
@@ -298,7 +305,8 @@ export function createDeferredCommand(
 			report(ctx, "Deferred config", `config: ${userConfigPath()}`),
 	};
 
-	return async (args: unknown, ctx: CommandContext): Promise<void> => {
+	return async (args: unknown, context: CommandContext): Promise<void> => {
+		const ctx = withAnswersOnStderr(context);
 		const parsed = parseDeferredCommand(args);
 
 		if (!parsed.ok) {

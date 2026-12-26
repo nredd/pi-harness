@@ -23,6 +23,7 @@ vi.mock("../src/worktree.ts", async () => {
 });
 
 import { resumeAgent, runAgent } from "../src/agent-runner.ts";
+import { TASKS_SHOWN_EVENT } from "../src/events.ts";
 import subagentsExtension from "../src/index.ts";
 import { createWorktree } from "../src/worktree.ts";
 import { type BootedPi, bootPi, ctx, type Hermetic, hermeticDir } from "./fixtures/boot-extension.ts";
@@ -45,7 +46,7 @@ afterEach(async () => {
 });
 
 /** Boot the extension with a parent whose run state the test controls. */
-async function boot(settings: Record<string, unknown> = {}, events?: unknown, hasUI = false) {
+async function boot(settings: Record<string, unknown> = {}, events?: unknown, hasUI = false, mode = "tui") {
 	hermetic = hermeticDir({ settings: { outputTranscript: false, schedulingEnabled: false, ...settings } });
 	booted = bootPi();
 	if (events) booted.pi.events = events;
@@ -56,6 +57,7 @@ async function boot(settings: Record<string, unknown> = {}, events?: unknown, ha
 	const parentCtx = {
 		...baseCtx,
 		hasUI,
+		mode,
 		ui: {
 			...baseCtx.ui,
 			onTerminalInput: vi.fn(() => () => {}),
@@ -443,18 +445,19 @@ describe("settling with owned agents still running", () => {
 	}
 
 	/** Spawn over RPC without `isBackground`, as another extension may: running, but its settle notifies nobody. */
-	async function rpcSpawn(bus: ReturnType<typeof eventBus>, prompt: string): Promise<string> {
+	async function rpcSpawn(bus: ReturnType<typeof eventBus>, prompt: string, options = {}): Promise<string> {
 		const reply = new Promise<any>((resolve) => bus.on(`subagents:rpc:spawn:reply:${prompt}`, resolve));
 		bus.emit("subagents:rpc:spawn", {
 			requestId: prompt,
 			type: "general-purpose",
 			prompt,
-			options: { description: prompt },
+			options: { description: prompt, ...options },
 		});
 		return (await reply).data.id;
 	}
 
-	const uiBoot = (settings: Record<string, unknown> = {}, events?: unknown) => boot(settings, events, true);
+	/** A session with a UI but no bar above the prompt, so its settle notices are the only sign of pending agents. */
+	const uiBoot = (settings: Record<string, unknown> = {}, events?: unknown) => boot(settings, events, true, "rpc");
 
 	it.each(["async", "group", "smart"])(
 		"counts background agents under `%s` join as armed, and their completion notice does start a parent turn",
@@ -552,29 +555,35 @@ describe("settling with owned agents still running", () => {
 		]);
 	});
 
-	it("writes the pending-agents notice to stderr in headless print/JSON sessions instead of dropping it", async () => {
-		vi.useFakeTimers();
-		controllableRuns();
-		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-		try {
-			const b = await boot();
-			await spawn(b, b.parentCtx, "headless-alpha");
-			runEnds(b);
-			b.parentCtx.ui.notify.mockClear();
-			settled(b);
-			expect(notices(b.parentCtx)).toEqual([]);
-			expect(stderr).toHaveBeenCalledWith(
-				"[pi-subagents] Run ended with 1 agent running or queued, armed: 1 agent completion notice wakes the parent\n",
-			);
-		} finally {
-			stderr.mockRestore();
-		}
-	});
+	it.each(["print", "json"])(
+		"writes the pending-agents notice to stderr in %s mode instead of dropping it",
+		async (mode) => {
+			vi.useFakeTimers();
+			controllableRuns();
+			const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+			try {
+				const bus = eventBus();
+				const b = await boot({}, bus, false, mode);
+				// These modes run the `Agent` tool inline, so only another extension leaves a background agent pending.
+				await rpcSpawn(bus, "headless-alpha", { isBackground: true });
+				runEnds(b);
+				b.parentCtx.ui.notify.mockClear();
+				settled(b);
+				expect(notices(b.parentCtx)).toEqual([]);
+				expect(stderr).toHaveBeenCalledWith(
+					"[pi-subagents] Run ended with 1 agent running or queued, armed: 1 agent completion notice wakes the parent\n",
+				);
+			} finally {
+				stderr.mockRestore();
+			}
+		},
+	);
 
 	it("counts an `@handle` mention's agent as armed: it starts in the background", async () => {
 		vi.useFakeTimers();
 		controllableRuns();
-		const b = await uiBoot({ agentMentions: "direct" });
+		// A mention starts an agent directly only in the TUI, where an unarmed one would be warned about.
+		const b = await boot({ agentMentions: "direct" }, undefined, true);
 		b.parent.running = false;
 		const handled = await b.lifecycle.get("input")!(
 			{ type: "input", text: "@general-purpose look around", source: "interactive" },
@@ -582,11 +591,10 @@ describe("settling with owned agents still running", () => {
 		);
 		expect(handled).toEqual({ action: "handled" });
 		expect(notices(b.parentCtx)).toContainEqual(["Started @general-purpose", "info"]);
+		expect((globalThis as any)[MANAGER_KEY].hasRunning()).toBe(true);
 		b.parentCtx.ui.notify.mockClear();
 		settled(b);
-		expect(notices(b.parentCtx)).toEqual([
-			["Run ended with 1 agent running or queued, armed: 1 agent completion notice wakes the parent", "info"],
-		]);
+		expect(notices(b.parentCtx)).toEqual([]);
 	});
 
 	it("names an RPC spawn without `isBackground` as not armed, beside an armed background agent", async () => {
@@ -640,6 +648,62 @@ describe("settling with owned agents still running", () => {
 		]);
 		runs.settle("fg");
 		await call;
+	});
+
+	it("in the TUI, leaves armed agents to the bar and warns once only an unarmed one is left", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const bus = eventBus();
+		const b = await boot({}, bus, true);
+		await spawn(b, b.parentCtx, "alpha");
+		await rpcSpawn(bus, "gamma");
+		const said = () => {
+			b.parentCtx.ui.notify.mockClear();
+			settled(b);
+			return notices(b.parentCtx);
+		};
+		const finish = async (name: string) => {
+			runs.settle(name);
+			await vi.advanceTimersByTimeAsync(60_000);
+		};
+		runEnds(b);
+		expect(said()).toEqual([]);
+
+		// Nothing named the unarmed agent before, so it is news although it was already pending.
+		await finish("alpha");
+		expect(said()).toEqual([
+			[
+				"Run ended with 1 agent running or queued, armed: no agent completion notice wakes the parent; 1 foreground or RPC-spawned agent will not",
+				"warning",
+			],
+		]);
+		expect(said()).toEqual([]);
+
+		// An armed agent that comes and goes does not bring the same warning back.
+		await spawn(b, b.parentCtx, "delta");
+		expect(said()).toEqual([]);
+		await finish("delta");
+		expect(said()).toEqual([]);
+	});
+
+	it.each([
+		{ fleetView: true, widgetMode: "off", bar: true, quiet: true },
+		{ fleetView: false, widgetMode: "background", bar: false, quiet: true },
+		{ fleetView: false, widgetMode: "off", bar: false, quiet: false },
+	])("in the TUI, says what still runs only when nothing shows it: %o", async ({ bar, quiet, ...settings }) => {
+		vi.useFakeTimers();
+		controllableRuns();
+		const bus = eventBus();
+		const b = await boot(settings, bus, true);
+		await spawn(b, b.parentCtx, "alpha");
+		runEnds(b);
+		b.parentCtx.ui.notify.mockClear();
+		settled(b);
+		expect(notices(b.parentCtx)).toHaveLength(quiet ? 0 : 1);
+		// `session-kit` asks the same for its monitors, which only the bar counts.
+		const shown = vi.fn();
+		bus.emit(TASKS_SHOWN_EVENT, { version: 1, shown });
+		expect(shown).toHaveBeenCalledTimes(bar ? 1 : 0);
 	});
 
 	it("stays silent when no owned agent is pending", async () => {
