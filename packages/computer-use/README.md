@@ -235,9 +235,8 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   Alt hint and `BringWindowToTop` under the physical-input lease. Ref action preflight never sends
   that hint. `act` never restores or foregrounds a window: use explicit `focusWindow`, then a fresh
   observation when needed. Stale identity/geometry or occlusion refusal changes neither input nor
-  foreground/minimized state. UIA control focus happens only after full read-only admission;
-  a `SetFocus` call, focus read-back or revalidation after focus that fails has posted no input and is a plain
-  refusal. A successful `SetValue` with different read-back returns
+  foreground/minimized state. UIA control focus happens only after full read-only admission.
+  A successful `SetValue` with different read-back returns
   `didnt` and the observed `evidence.value`, including provider normalization or truncation; it is not
   terminal uncertainty. Password targets are identified before writing and never read back: their
   successful writes return `unknown` without value evidence. A failed write/read-back API remains uncertain.
