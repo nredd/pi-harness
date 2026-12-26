@@ -133,18 +133,20 @@ describe("ensurePermissions", () => {
 describe("ensureMacosReady", () => {
 	const readyState = { lastPermissionCheckAt: 0 };
 	const goodDiagnostics = { architectureVersion: 1, invariants: [...REQUIRED_PLATFORM_INVARIANTS], pid: 1 };
-	const reply = (over = {}) => ({
-		accessibility: true,
-		screenRecordingCapturable: true,
-		screenRecordingPreflight: true,
-		...over,
-	});
+	const reply = (over = {}) => ({ accessibility: true, screenRecordingPreflight: true, ...over });
+	/** Answer like the helper: `screenRecordingCapturable` only for an explicit probe of a granted preflight. */
+	const helperReplies = (answer) => async (command, args) => {
+		if (command !== "checkPermissions") return {};
+		const { screenRecordingCapturable = true, ...passive } = answer();
+		return args.probeCapture && passive.screenRecordingPreflight ? { ...passive, screenRecordingCapturable } : passive;
+	};
+	const sent = () => fakes.macos.command.mock.calls.map(([command, args]) => [command, args]);
 
 	beforeEach(() => {
 		for (const fake of Object.values(fakes.macos)) fake.mockReset();
 		fakes.macos.ensureDaemon.mockResolvedValue(true);
 		fakes.macos.ensureProtocol.mockResolvedValue(goodDiagnostics);
-		fakes.macos.command.mockImplementation(async (command) => (command === "checkPermissions" ? reply() : {}));
+		fakes.macos.command.mockImplementation(helperReplies(() => reply()));
 	});
 
 	const checks = () => fakes.macos.command.mock.calls.filter(([command]) => command === "checkPermissions");
@@ -164,7 +166,6 @@ describe("ensureMacosReady", () => {
 	test("checks granted permissions and parses the attribution source", async () => {
 		fakes.macos.command.mockResolvedValueOnce(
 			reply({
-				screenRecordingPreflight: false,
 				source: {
 					attribution: "helper-app",
 					pid: 12.5,
@@ -182,7 +183,8 @@ describe("ensureMacosReady", () => {
 		assert.deepEqual(next.permissionStatus, {
 			accessibility: true,
 			screenRecording: true,
-			screenRecordingPreflight: false,
+			screenRecordingPreflight: true,
+			captureReadiness: "unprobed",
 			source: {
 				attribution: "helper-app",
 				pid: 12,
@@ -217,6 +219,50 @@ describe("ensureMacosReady", () => {
 		assert.equal(checks().length, 4);
 	});
 
+	test("a passive check of a granted preflight stays unprobed, also from the 2s cache", async () => {
+		const next = await ensureMacosReady(makeCtx([], false), readyState);
+		assert.equal(next.permissionStatus.screenRecording, true);
+		assert.equal(next.permissionStatus.captureReadiness, "unprobed");
+		const cached = await ensureMacosReady(makeCtx([], false), next);
+		assert.equal(cached.permissionStatus.captureReadiness, "unprobed");
+		assert.deepEqual(sent(), [["checkPermissions", {}]], "no registration, pane or capture probe");
+	});
+
+	test("a passive check of a denied preflight neither requests nor probes", async () => {
+		fakes.macos.command.mockImplementation(helperReplies(() => reply({ screenRecordingPreflight: false })));
+		await assert.rejects(ensureMacosReady(makeCtx([], false), readyState), /requires an interactive session/);
+		// The setup flow reads again itself, still passively.
+		assert.deepEqual(sent(), [
+			["checkPermissions", {}],
+			["checkPermissions", {}],
+		]);
+	});
+
+	test("a passive check ignores a capture answer it did not ask for", async () => {
+		fakes.macos.command.mockResolvedValue(reply({ screenRecordingCapturable: false }));
+		const next = await ensureMacosReady(makeCtx([], false), readyState);
+		assert.equal(next.permissionStatus.screenRecording, true);
+		assert.equal(next.permissionStatus.captureReadiness, "unprobed");
+	});
+
+	test("only an explicit recheck probes capture and reports it ready", async () => {
+		let accessibility = false;
+		fakes.macos.command.mockImplementation(helperReplies(() => reply({ accessibility })));
+		fakes.macos.restart.mockImplementationOnce(async () => {
+			accessibility = true;
+		});
+		const ctx = makeCtx(["Recheck (restarts helper)"]);
+		const next = await ensureMacosReady(ctx, readyState);
+		assert.equal(next.permissionStatus.captureReadiness, "ready");
+		assert.match(ctx.prompts[0].prompt, /Screen Recording: granted \(capture not checked\)\n/);
+		assert.deepEqual(sent(), [
+			["checkPermissions", {}],
+			["checkPermissions", {}],
+			["registerPermissions", {}],
+			["checkPermissions", { probeCapture: true }],
+		]);
+	});
+
 	test("a missing grant without a UI explains the setup", async () => {
 		fakes.macos.command.mockResolvedValue(reply({ accessibility: false, source: "not an object" }));
 		await assert.rejects(
@@ -237,11 +283,9 @@ describe("ensureMacosReady", () => {
 			"Recheck (restarts helper)",
 			"Recheck (restarts helper)",
 		]);
-		fakes.macos.command.mockImplementation(async (command) => {
-			if (command === "checkPermissions")
-				return reply({ accessibility: granted, screenRecordingCapturable: granted, screenRecordingPreflight: true });
-			return {};
-		});
+		fakes.macos.command.mockImplementation(
+			helperReplies(() => reply({ accessibility: granted, screenRecordingPreflight: granted })),
+		);
 		fakes.macos.restart
 			.mockImplementationOnce(async () => undefined)
 			.mockImplementationOnce(async () => {
@@ -278,37 +322,32 @@ describe("ensureMacosReady", () => {
 		]);
 		assert.match(
 			ctx.prompts[0].prompt,
-			/^pi-computer-use needs macOS permissions for its helper app\.\nAccessibility: missing; Screen Recording: missing; \(Screen Recording reads granted/,
+			/^pi-computer-use needs macOS permissions for its helper app\.\nAccessibility: missing; Screen Recording: missing\n/,
 		);
 	});
 
-	test("a granted preflight does not imply capture readiness", async () => {
-		fakes.macos.command.mockResolvedValue(
-			reply({ screenRecording: true, screenRecordingPreflight: true, screenRecordingCapturable: false }),
+	test("a failed explicit probe keeps setup incomplete and reports the mismatch", async () => {
+		let accessibility = false;
+		fakes.macos.command.mockImplementation(
+			helperReplies(() =>
+				reply({
+					accessibility,
+					screenRecordingCapturable: false,
+					source: { attribution: "caller", executablePath: "/x/bridge" },
+				}),
+			),
 		);
-		const ctx = makeCtx(["Cancel"]);
-		await assert.rejects(ensureMacosReady(ctx, readyState), /setup is incomplete/);
-		assert.match(ctx.prompts[0].prompt, /Screen Recording: missing/);
-	});
-
-	test("registration grant without capture readiness does not make setup ready", async () => {
-		fakes.macos.command.mockResolvedValue(reply({ screenRecording: true, screenRecordingCapturable: false }));
+		fakes.macos.restart.mockImplementationOnce(async () => {
+			accessibility = true;
+		});
 		const ctx = makeCtx(["Recheck (restarts helper)", "Cancel"]);
-		await assert.rejects(ensureMacosReady(ctx, readyState), /setup is incomplete/);
+		await assert.rejects(ensureMacosReady(ctx, readyState), /setup is incomplete\. Grant Accessibility/);
 		assert.equal(
 			ctx.notices.some(([message]) => message === "pi-computer-use is ready."),
 			false,
 		);
-		assert.ok(fakes.macos.command.mock.calls.some(([command]) => command === "registerPermissions"));
-	});
-
-	test("the prompt reports a failed capture probe and the caller-attribution warning", async () => {
-		fakes.macos.command.mockResolvedValue(
-			reply({ screenRecordingCapturable: false, source: { attribution: "caller", executablePath: "/x/bridge" } }),
-		);
-		const ctx = makeCtx(["Cancel"]);
-		await assert.rejects(ensureMacosReady(ctx, readyState), /setup is incomplete\. Grant Accessibility/);
-		const { prompt } = ctx.prompts[0];
+		const { prompt, options } = ctx.prompts[1];
+		assert.ok(options.includes("Open Screen Recording Settings (missing)"));
 		assert.match(
 			prompt,
 			/Accessibility: granted; Screen Recording: missing; \(Screen Recording reads granted in the TCC database but a live capture probe failed/,
@@ -329,7 +368,6 @@ describe("ensureMacosReady", () => {
 		fakes.macos.command.mockResolvedValue(
 			reply({
 				accessibility: false,
-				screenRecordingCapturable: false,
 				screenRecordingPreflight: false,
 				source: { attribution: "helper-app" },
 			}),
@@ -349,12 +387,13 @@ describe("ensureMacosReady", () => {
 		fakes.macos.isExternal.mockReturnValue(true);
 		fakes.macos.restart.mockRejectedValue(new Error("External helper must be restarted by its operator."));
 		let reads = 0;
-		fakes.macos.command.mockImplementation(async (command) => {
-			if (command !== "checkPermissions") return {};
-			// The operator grants and restarts the external helper before the second Recheck.
-			const granted = ++reads >= 4;
-			return reply({ accessibility: granted, screenRecordingCapturable: granted });
-		});
+		fakes.macos.command.mockImplementation(
+			helperReplies(() => {
+				// The operator grants and restarts the external helper before the second Recheck.
+				const granted = ++reads >= 4;
+				return reply({ accessibility: granted, screenRecordingPreflight: granted });
+			}),
+		);
 		const ctx = makeCtx([recheck, recheck]);
 		const next = await ensureMacosReady(ctx, readyState, signal);
 		assert.equal(next.permissionStatus.accessibility, true);

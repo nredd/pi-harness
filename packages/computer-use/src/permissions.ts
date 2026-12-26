@@ -6,6 +6,12 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 export type PermissionAttribution = "helper-app" | "caller";
 export type PermissionKind = "accessibility" | "screenRecording";
 
+/**
+ * Whether window capture has been verified. `unprobed` is neither success nor failure: a passive check reads the
+ * grant only, and `ready` or `unavailable` come from an explicit probe of a granted preflight.
+ */
+export type CaptureReadiness = "unprobed" | "ready" | "unavailable";
+
 export interface PermissionSource {
 	attribution: PermissionAttribution;
 	pid?: number;
@@ -18,8 +24,10 @@ export interface PermissionSource {
 
 export interface PermissionStatus {
 	accessibility: boolean;
+	// The preflight grant, false also when an explicit probe found capture unavailable.
 	screenRecording: boolean;
 	screenRecordingPreflight?: boolean;
+	captureReadiness?: CaptureReadiness;
 	source?: PermissionSource;
 }
 
@@ -39,7 +47,8 @@ interface PermissionFlowCopy {
 export interface PermissionBridge {
 	kinds: PermissionKindCopy[];
 	copy: PermissionFlowCopy;
-	checkPermissions(signal?: AbortSignal): Promise<PermissionStatus>;
+	// Passive by default. `probeCapture` is for an explicit recheck: it also verifies capture where the grant allows.
+	checkPermissions(signal?: AbortSignal, options?: { probeCapture?: boolean }): Promise<PermissionStatus>;
 	registerPermissions(signal?: AbortSignal): Promise<void>;
 	openPermissionPane(kind: PermissionKind, signal?: AbortSignal): Promise<void>;
 	// Platforms may cache permission answers per process, so restart before
@@ -102,7 +111,7 @@ export async function ensurePermissions(
 			// Restart first: permission decisions can be cached by a running
 			// helper process and remain stale after the user grants access.
 			await bridge.restartHelper?.(signal);
-			status = await bridge.checkPermissions(signal);
+			status = await bridge.checkPermissions(signal, { probeCapture: true });
 			if (allGranted(status, bridge.kinds)) {
 				ctx.ui.notify(bridge.copy.readyMessage, "info");
 			} else {

@@ -9,14 +9,35 @@ func runPureAssertions() {
     var failures = 0
     func check(_ ok: Bool, _ name: String) { if !ok { failures += 1; print("FAIL: \(name)") } }
 
-    // A negative TCC preflight must not start a ScreenCaptureKit probe.
+    // A passive permission read reports the preflight alone; only an explicit probe of a granted preflight may
+    // query ScreenCaptureKit. The reply is read live, so a later preflight change is never served from a cache.
+    var screenGrant = false
     var captureProbes = 0
-    let denied = screenRecordingReadiness(preflight: false) { captureProbes += 1; return true }
-    check(!denied.granted && !denied.capturable && captureProbes == 0, "denied preflight never probes capture")
-    let unavailable = screenRecordingReadiness(preflight: true) { captureProbes += 1; return false }
-    check(unavailable.granted && !unavailable.capturable && captureProbes == 1, "capture failure does not revoke grant")
-    let ready = screenRecordingReadiness(preflight: true) { captureProbes += 1; return true }
-    check(ready.granted && ready.capturable && captureProbes == 2, "granted preflight can probe capture")
+    var captureWorks = true
+    let permissionBridge = Bridge(activityGlow: nil, readSession: { nil }, screenCapture: ScreenCaptureAccess(
+        preflight: { screenGrant }, probe: { captureProbes += 1; return captureWorks }))
+    func permissions(_ probeCapture: Bool?) -> (grant: Bool?, preflight: Bool?, capturable: Bool?) {
+        var request: [String: Any] = ["cmd": "checkPermissions"]
+        if let probeCapture { request["probeCapture"] = probeCapture }
+        let reply = (try? permissionBridge.handleRequest(request, clientID: nil)) as? [String: Any] ?? [:]
+        return (reply["screenRecording"] as? Bool, reply["screenRecordingPreflight"] as? Bool, reply["screenRecordingCapturable"] as? Bool)
+    }
+    for passive in [nil, false] as [Bool?] {
+        for granted in [false, true, true, false] {
+            screenGrant = granted
+            let reply = permissions(passive)
+            check(reply.grant == granted && reply.preflight == granted && reply.capturable == nil, "passive read reports the live preflight and leaves capture unprobed")
+        }
+    }
+    check(captureProbes == 0, "passive permission reads never probe capture")
+    screenGrant = false
+    check(permissions(true).capturable == nil && captureProbes == 0, "denied preflight never probes capture")
+    screenGrant = true
+    check(permissions(true).capturable == true && captureProbes == 1, "explicit probe verifies capture")
+    captureWorks = false
+    let unavailable = permissions(true)
+    check(unavailable.grant == true && unavailable.capturable == false && captureProbes == 2, "capture failure does not revoke grant")
+    check(permissions(nil).capturable == nil && captureProbes == 2, "a probed result is not replayed to a passive read")
 
     let registration = screenRecordingRegistrationFields(grant: true, capturable: false)
     check(registration.screenRecording && !registration.screenRecordingCapturable, "registration keeps grant separate from capture readiness")

@@ -25,8 +25,13 @@ require new grants. A headless macOS test builds two helper versions, installs e
 through `setup-helper.mjs` with one disposable self-signed identity, and compares their `codesign`
 designated requirements. It does not cover transitions to release signing. Whether TCC grants survive
 an upgrade cannot be proven headlessly: it needs a real TCC database and a signed app on a live desktop.
-That live permission check is owner-only. Passive status checks do not probe ScreenCaptureKit after a denied preflight;
-a successful preflight and capture readiness are reported separately.
+That live permission check is owner-only.
+
+A passive permission check is preflight-only: it never requests a grant or queries `SCShareableContent`, whether the
+preflight is granted or denied. A granted preflight is not verified capture readiness, which stays `unprobed` until setup's
+explicit Recheck probes it (`ready` or `unavailable`). Actions proceed on the grant, so a stale grant that cannot capture
+fails at the first observation instead of at the permission check. Only setup registration (`registerPermissions`)
+requests grants; it also queries ScreenCaptureKit.
 
 Headless Vitest runs use a fake helper path and refuse to launch a helper without
 `PI_COMPUTER_USE_LIVE=1`. The live opt-in can trigger TCC prompts and is owner-only. A `--keep-home`
@@ -2123,7 +2128,7 @@ If the macOS helper crashes or drops its socket, or the Windows or Linux helper 
 
 Grant Accessibility and Screen Recording to the resolved `pi-computer-use.app`, normally `~/Applications/pi-computer-use.app`, then choose Recheck. Recheck restarts the helper before checking again. With an external `PI_CU_SOCKET_PATH` helper, Recheck only checks again: grant access to that helper and have its operator restart it first if needed.
 
-The helper checks Accessibility with `AXIsProcessTrusted` and Screen Recording with Core Graphics preflight plus, only after a positive preflight, a ScreenCaptureKit content query ([macOS permissions reference](../reference/platforms/macos/accessibility.mdx#trust-and-permission)). System Settings labels can vary by macOS version, so identify the app by its name and path rather than relying on one pane label.
+The helper checks Accessibility with `AXIsProcessTrusted` and Screen Recording with Core Graphics preflight. Only setup's Recheck, after a positive preflight, adds a ScreenCaptureKit content query ([macOS permissions reference](../reference/platforms/macos/accessibility.mdx#trust-and-permission)). System Settings labels can vary by macOS version, so identify the app by its name and path rather than relying on one pane label.
 
 If setup reports `source.attribution: caller`, the bridge is not running as the installed helper app. Restart Pi and rerun setup so the client launches the installed bundle.
 
@@ -3261,7 +3266,7 @@ macOS image evidence is separate from Accessibility. A target can have a complet
 
 ## Screen Recording permission
 
-The helper preflights Screen Recording with [`CGPreflightScreenCaptureAccess()`](https://developer.apple.com/documentation/coregraphics/cgpreflightscreencaptureaccess%28%29) and requests it with [`CGRequestScreenCaptureAccess()`](https://developer.apple.com/documentation/coregraphics/cgrequestscreencaptureaccess%28%29). It additionally requires a nonempty [`SCShareableContent`](https://developer.apple.com/documentation/screencapturekit/scshareablecontent) query before reporting capture readiness.
+The helper preflights Screen Recording with [`CGPreflightScreenCaptureAccess()`](https://developer.apple.com/documentation/coregraphics/cgpreflightscreencaptureaccess%28%29) and requests it with [`CGRequestScreenCaptureAccess()`](https://developer.apple.com/documentation/coregraphics/cgrequestscreencaptureaccess%28%29). Passive permission status is the preflight alone. Reporting capture readiness additionally requires a nonempty [`SCShareableContent`](https://developer.apple.com/documentation/screencapturekit/scshareablecontent) query, which only registration and an explicit probe run.
 
 That content query is a project readiness check, not an Apple-defined permission-status API. Passing it does not guarantee that every later window capture will succeed.
 
@@ -3340,7 +3345,7 @@ Two grants are required for the complete feature set:
 - Accessibility is checked with `AXIsProcessTrusted()` and requested with `AXIsProcessTrustedWithOptions(_:)` ([Apple: `AXIsProcessTrusted`](https://developer.apple.com/documentation/applicationservices/1460720-axisprocesstrusted), [Apple: `AXIsProcessTrustedWithOptions`](https://developer.apple.com/documentation/applicationservices/1459186-axisprocesstrustedwithoptions), [bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L872)). It enables Accessibility API observation and actions.
 - Screen Recording is preflighted and requested with `CGPreflightScreenCaptureAccess()` and `CGRequestScreenCaptureAccess()` ([Apple: preflight](https://developer.apple.com/documentation/coregraphics/cgpreflightscreencaptureaccess%28%29), [Apple: request](https://developer.apple.com/documentation/coregraphics/cgrequestscreencaptureaccess%28%29), [bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L872)). It enables window image capture.
 
-Both `checkPermissions` and `registerPermissions` report the preflight grant as `screenRecording` and capture readiness as `screenRecordingCapturable`. Capture readiness additionally requires nonempty display content through `SCShareableContent`. Apple documents that API as retrieving matching displays, apps, and windows; the project uses it as an additional readiness check, not as an Apple-defined permission-status API ([Apple: `getExcludingDesktopWindows`](https://developer.apple.com/documentation/screencapturekit/scshareablecontent/getexcludingdesktopwindows%28_%3Aonscreenwindowsonly%3Acompletionhandler%3A%29), [bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L812)).
+`checkPermissions` is preflight-only by default: it never requests a grant or queries `SCShareableContent`, and leaves capture readiness unprobed. `registerPermissions`, and `checkPermissions` with `probeCapture` after a granted preflight, report capture readiness as `screenRecordingCapturable`, apart from the `screenRecording` grant. Capture readiness additionally requires nonempty display content through `SCShareableContent`. Apple documents that API as retrieving matching displays, apps, and windows; the project uses it as an additional readiness check, not as an Apple-defined permission-status API ([Apple: `getExcludingDesktopWindows`](https://developer.apple.com/documentation/screencapturekit/scshareablecontent/getexcludingdesktopwindows%28_%3Aonscreenwindowsonly%3Acompletionhandler%3A%29), [bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L812)).
 
 Setup invokes the request APIs before opening the relevant System Settings pane, then restarts the helper after the user chooses recheck ([permissions.ts](https://github.com/injaneity/pi-computer-use/blob/main/src/platform/macos/permissions.ts#L82), [permissions.ts](https://github.com/injaneity/pi-computer-use/blob/main/src/platform/macos/permissions.ts#L136)). The helper reports `source.attribution: helper-app` only when its executable path is inside the installed bundle and its parent PID is 1; every other launch reports `caller` ([bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L836)). This is a project launch diagnostic, not an Apple API statement about grant ownership.
 

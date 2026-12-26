@@ -2103,9 +2103,13 @@ func mappedExecutableId(
 	return "\(dev):\(vst.vst_ino)"
 }
 
-/// Keep a denied grant separate from capture readiness without probing ScreenCaptureKit on denial.
-func screenRecordingReadiness(preflight: Bool, probe: () -> Bool) -> (granted: Bool, capturable: Bool) {
-	(preflight, preflight && probe())
+/// The two Screen Recording reads behind `checkPermissions`: `preflight` reports the grant, and `probe` queries
+/// ScreenCaptureKit to verify capture, which only registration and an explicit probe may do.
+struct ScreenCaptureAccess {
+	let preflight: () -> Bool
+	let probe: () -> Bool
+
+	static let live = ScreenCaptureAccess(preflight: CGPreflightScreenCaptureAccess, probe: Bridge.screenRecordingCapturable)
 }
 
 /// Map the post-request preflight grant and capture probe to their distinct wire fields.
@@ -2130,6 +2134,7 @@ final class Bridge {
 	private var stdinBuffer = Data()
 	private let dispatchRequest: (([String: Any], UUID?) throws -> Any)?
 	private let readSession: () -> [String: Any]?
+	private let screenCapture: ScreenCaptureAccess
 	private let writeOutput: (Data) throws -> Void
 	private let writeSocket: (Int32, UnsafeRawPointer, Int) -> Int
 
@@ -2143,8 +2148,10 @@ final class Bridge {
 		inputSink: NativeInputSink = .live,
 		physicalInputLock: NSLocking = NSRecursiveLock(),
 		refStore: AXRefStore = AXRefStore(),
-		executableId: String? = mappedExecutableId()
+		executableId: String? = mappedExecutableId(),
+		screenCapture: ScreenCaptureAccess = .live
 	) {
+		self.screenCapture = screenCapture
 		self.executableId = executableId
 		self.refStore = refStore
 		self.activityGlow = activityGlow
@@ -2162,8 +2169,6 @@ final class Bridge {
 	private let rootObserverLock = NSLock()
 	private var rootObservers: [Int32: RootAXObserverState] = [:]
 	private let maxRootObservers = 4
-	private let permissionCacheLock = NSLock()
-	private var grantedPermissionStatus: [String: Any]?
 	private let completedRequestLock = NSLock()
 	private var recentCompletedRequestIds: [String] = []
 
@@ -2386,7 +2391,7 @@ final class Bridge {
 		case "diagnostics":
 			return diagnostics()
 		case "checkPermissions":
-			return checkPermissions()
+			return checkPermissions(probeCapture: boolArg(request, "probeCapture") == true)
 		case "registerPermissions":
 			return try registerPermissions()
 		case "openPermissionPane":
@@ -2592,7 +2597,7 @@ final class Bridge {
 	/// reset` or a Settings toggle; a ScreenCaptureKit content fetch only
 	/// checks whether content is available to this process. A failed probe
 	/// reports capture unavailability separately from the preflight grant.
-	private func screenRecordingCapturable() -> Bool {
+	fileprivate static func screenRecordingCapturable() -> Bool {
 		if #available(macOS 14.0, *) {
 			let sema = DispatchSemaphore(value: 0)
 			let capturable = Box<Bool>(false)
@@ -2647,36 +2652,19 @@ final class Bridge {
 		return source
 	}
 
-	private func checkPermissions() -> [String: Any] {
-		permissionCacheLock.lock()
-		if let cached = grantedPermissionStatus {
-			permissionCacheLock.unlock()
-			return cached
-		}
-		permissionCacheLock.unlock()
-		let accessibility = AXIsProcessTrusted()
-		let screenRecordingPreflight: Bool
-		if #available(macOS 10.15, *) {
-			screenRecordingPreflight = CGPreflightScreenCaptureAccess()
-		} else {
-			screenRecordingPreflight = true
-		}
-		let readiness = screenRecordingReadiness(preflight: screenRecordingPreflight, probe: screenRecordingCapturable)
-		let result: [String: Any] = [
-			"accessibility": accessibility,
-			"screenRecording": readiness.granted,
-			"screenRecordingPreflight": screenRecordingPreflight,
-			"screenRecordingCapturable": readiness.capturable,
+	/// Permission truth, read fresh on every call. A passive read is preflight-only: it never requests a grant or
+	/// queries ScreenCaptureKit. `screenRecordingCapturable` is present only when `probeCapture` verified a granted
+	/// preflight, so its absence means capture readiness is unprobed.
+	private func checkPermissions(probeCapture: Bool) -> [String: Any] {
+		let preflight = screenCapture.preflight()
+		var result: [String: Any] = [
+			"accessibility": AXIsProcessTrusted(),
+			"screenRecording": preflight,
+			"screenRecordingPreflight": preflight,
 			"source": permissionSource(),
 		]
-		// A successful TCC grant is process-stable in practice. Cache only the
-		// positive result so missing grants are always rechecked after the user
-		// enables them, while fresh agent processes avoid repeating a multi-second
-		// ScreenCaptureKit probe against the same long-lived helper daemon.
-		if accessibility && readiness.capturable {
-			permissionCacheLock.lock()
-			grantedPermissionStatus = result
-			permissionCacheLock.unlock()
+		if probeCapture && preflight {
+			result["screenRecordingCapturable"] = screenCapture.probe()
 		}
 		return result
 	}
@@ -2698,7 +2686,7 @@ final class Bridge {
 		} else {
 			grant = true
 		}
-		let fields = screenRecordingRegistrationFields(grant: grant, capturable: screenRecordingCapturable())
+		let fields = screenRecordingRegistrationFields(grant: grant, capturable: screenCapture.probe())
 		return [
 			"accessibility": accessibility,
 			"screenRecording": fields.screenRecording,
@@ -6183,7 +6171,7 @@ macOS image evidence is separate from Accessibility. A target can have a complet
 
 ## Screen Recording permission
 
-The helper preflights Screen Recording with [`CGPreflightScreenCaptureAccess()`](https://developer.apple.com/documentation/coregraphics/cgpreflightscreencaptureaccess%28%29) and requests it with [`CGRequestScreenCaptureAccess()`](https://developer.apple.com/documentation/coregraphics/cgrequestscreencaptureaccess%28%29). It additionally requires a nonempty [`SCShareableContent`](https://developer.apple.com/documentation/screencapturekit/scshareablecontent) query before reporting capture readiness.
+The helper preflights Screen Recording with [`CGPreflightScreenCaptureAccess()`](https://developer.apple.com/documentation/coregraphics/cgpreflightscreencaptureaccess%28%29) and requests it with [`CGRequestScreenCaptureAccess()`](https://developer.apple.com/documentation/coregraphics/cgrequestscreencaptureaccess%28%29). Passive permission status is the preflight alone. Reporting capture readiness additionally requires a nonempty [`SCShareableContent`](https://developer.apple.com/documentation/screencapturekit/scshareablecontent) query, which only registration and an explicit probe run.
 
 That content query is a project readiness check, not an Apple-defined permission-status API. Passing it does not guarantee that every later window capture will succeed.
 
@@ -6402,7 +6390,7 @@ Two grants are required for the complete feature set:
 - Accessibility is checked with `AXIsProcessTrusted()` and requested with `AXIsProcessTrustedWithOptions(_:)` ([Apple: `AXIsProcessTrusted`](https://developer.apple.com/documentation/applicationservices/1460720-axisprocesstrusted), [Apple: `AXIsProcessTrustedWithOptions`](https://developer.apple.com/documentation/applicationservices/1459186-axisprocesstrustedwithoptions), [bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L872)). It enables Accessibility API observation and actions.
 - Screen Recording is preflighted and requested with `CGPreflightScreenCaptureAccess()` and `CGRequestScreenCaptureAccess()` ([Apple: preflight](https://developer.apple.com/documentation/coregraphics/cgpreflightscreencaptureaccess%28%29), [Apple: request](https://developer.apple.com/documentation/coregraphics/cgrequestscreencaptureaccess%28%29), [bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L872)). It enables window image capture.
 
-Both `checkPermissions` and `registerPermissions` report the preflight grant as `screenRecording` and capture readiness as `screenRecordingCapturable`. Capture readiness additionally requires nonempty display content through `SCShareableContent`. Apple documents that API as retrieving matching displays, apps, and windows; the project uses it as an additional readiness check, not as an Apple-defined permission-status API ([Apple: `getExcludingDesktopWindows`](https://developer.apple.com/documentation/screencapturekit/scshareablecontent/getexcludingdesktopwindows%28_%3Aonscreenwindowsonly%3Acompletionhandler%3A%29), [bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L812)).
+`checkPermissions` is preflight-only by default: it never requests a grant or queries `SCShareableContent`, and leaves capture readiness unprobed. `registerPermissions`, and `checkPermissions` with `probeCapture` after a granted preflight, report capture readiness as `screenRecordingCapturable`, apart from the `screenRecording` grant. Capture readiness additionally requires nonempty display content through `SCShareableContent`. Apple documents that API as retrieving matching displays, apps, and windows; the project uses it as an additional readiness check, not as an Apple-defined permission-status API ([Apple: `getExcludingDesktopWindows`](https://developer.apple.com/documentation/screencapturekit/scshareablecontent/getexcludingdesktopwindows%28_%3Aonscreenwindowsonly%3Acompletionhandler%3A%29), [bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L812)).
 
 Setup invokes the request APIs before opening the relevant System Settings pane, then restarts the helper after the user chooses recheck ([permissions.ts](https://github.com/injaneity/pi-computer-use/blob/main/src/platform/macos/permissions.ts#L82), [permissions.ts](https://github.com/injaneity/pi-computer-use/blob/main/src/platform/macos/permissions.ts#L136)). The helper reports `source.attribution: helper-app` only when its executable path is inside the installed bundle and its parent PID is 1; every other launch reports `caller` ([bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L836)). This is a project launch diagnostic, not an Apple API statement about grant ownership.
 

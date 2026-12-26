@@ -20,11 +20,12 @@ const macosPermissionKinds = [
 ];
 
 function permissionStatusSummary(status: PermissionStatus): string {
+	const granted = status.captureReadiness === "unprobed" ? "granted (capture not checked)" : "granted";
 	const lines = [
 		`Accessibility: ${status.accessibility ? "granted" : "missing"}`,
-		`Screen Recording: ${status.screenRecording ? "granted" : "missing"}`,
+		`Screen Recording: ${status.screenRecording ? granted : "missing"}`,
 	];
-	if (status.screenRecordingPreflight && !status.screenRecording) {
+	if (status.captureReadiness === "unavailable") {
 		lines.push(
 			"(Screen Recording reads granted in the TCC database but a live capture probe failed — " +
 				"the grant likely belongs to a different app identity, or the helper needs a restart.)",
@@ -57,16 +58,23 @@ function missingExternalPermissionMessage(kinds: PermissionKind[]): string {
 	return `Still missing: ${kinds.join(" and ")}. Grant them to the external helper, have its operator restart it if needed, then choose Recheck again.`;
 }
 
-async function checkPermissions(signal?: AbortSignal): Promise<PermissionStatus> {
-	const result = await macosHelper.command<any>("checkPermissions", {}, { signal });
+async function checkPermissions(
+	signal?: AbortSignal,
+	{ probeCapture = false }: { probeCapture?: boolean } = {},
+): Promise<PermissionStatus> {
+	const result = await macosHelper.command<any>("checkPermissions", probeCapture ? { probeCapture } : {}, { signal });
+	const preflight = toBoolean(result?.screenRecordingPreflight);
+	// A capture answer counts only when this call asked for it, and the helper only probes a granted preflight.
+	const captureReadiness =
+		probeCapture && preflight ? (toBoolean(result?.screenRecordingCapturable) ? "ready" : "unavailable") : "unprobed";
 	const rawSource = result?.source;
 	return {
 		accessibility: toBoolean(result?.accessibility),
-		// Authoritative: the helper's live ScreenCaptureKit probe.
-		screenRecording: toBoolean(result?.screenRecordingCapturable),
-		// Keep the preflight value separate: disagreement means stale per-process
-		// TCC cache or a grant row belonging to another app identity.
-		screenRecordingPreflight: toBoolean(result?.screenRecordingPreflight),
+		screenRecording: preflight && captureReadiness !== "unavailable",
+		// Keep the preflight value separate: a failed probe of a granted preflight means a
+		// stale per-process TCC cache or a grant row belonging to another app identity.
+		screenRecordingPreflight: preflight,
+		captureReadiness,
 		source:
 			rawSource && typeof rawSource === "object"
 				? {
