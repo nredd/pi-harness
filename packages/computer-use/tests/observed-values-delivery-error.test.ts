@@ -16,7 +16,7 @@ test("matching observed values promote only an error-free setText outcome", () =
 	expect(outcomeAfterObservedValues("unknown", [setText], saved, { code: "app_blocked" })).toBe("unknown");
 });
 
-test("a coded refusal after the cmd+a fallback stays didnt when the field already held the text", async ({
+test("a coded refusal after the cmd+a fallback stays unknown when the field already held the text", async ({
 	onTestFinished,
 }) => {
 	const fake = await installFakeDesktop(onTestFinished, { platform: "macos" });
@@ -29,6 +29,6 @@ test("a coded refusal after the cmd+a fallback stays didnt when the field alread
 	const { execution } = desktopDetails(result);
 	expect(fake.actCalls).toHaveLength(1);
 	expect(execution.error?.code).toBe("app_blocked");
-	expect(execution.outcome).toBe("didnt");
+	expect(execution.outcome).toBe("unknown");
 	expect(fake.text(result)).toMatch(/^Stopped at action 1 \(app_blocked\)\. 1 key pair posted\. Do not replay/);
 });

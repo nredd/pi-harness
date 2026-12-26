@@ -338,3 +338,38 @@ test.for<{ outcome: ActOutcome; stoppedAt: number; steps: { outcome: ActOutcome 
 		assert.equal(fake.text(result), `${stop}\n${ROOT_LINE}\nNo successor state was created. ${CHECK}`);
 	},
 );
+
+test.for([
+	{ code: "focus_not_acquired", evidence: { postedUnits: 2 }, posted: " 2 key pairs posted." },
+	{ code: "app_blocked", evidence: { postedUnits: 1 }, posted: " 1 key pair posted." },
+	{ code: "focus_not_acquired", evidence: { deliveredUnits: 2 }, posted: " 2 input events posted." },
+])(
+	"a $code thrown after input was posted is unknown, never didnt ($posted)",
+	async ({ code, evidence, posted }, { onTestFinished }) => {
+		const { fake, act } = await capturing(onTestFinished);
+		fake.actHook = () => {
+			throw Object.assign(new Error(`Refused: ${code}`), { code, evidence });
+		};
+		const result = await act([press, press]);
+		assert.equal(fake.actCalls.length, 1, "nothing after the stop is dispatched");
+		const execution = desktopDetails(result).execution;
+		assert.equal(execution.outcome, "unknown");
+		assert.deepEqual(
+			execution.steps?.map(({ outcome }) => outcome),
+			["unknown"],
+		);
+		assert.deepEqual(execution.evidence, evidence);
+		assert.ok(fake.text(result).startsWith(`Stopped at action 1 (${code}).${posted}`), fake.text(result));
+		assertOneReplayWarning(fake.text(result));
+	},
+);
+
+test("a focus_not_acquired that posted nothing stays a didnt that is safe to retry", async ({ onTestFinished }) => {
+	const { fake, act } = await capturing(onTestFinished);
+	fake.actHook = () => {
+		throw Object.assign(new Error("Refused"), { code: "focus_not_acquired", evidence: { postedUnits: 0 } });
+	};
+	const result = await act([press]);
+	assert.equal(desktopDetails(result).execution.outcome, "didnt");
+	assert.match(fake.text(result), /^Stopped at action 1 \(focus_not_acquired\): nothing was posted/);
+});

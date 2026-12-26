@@ -2,6 +2,8 @@ import ApplicationServices
 import Carbon.HIToolbox
 import Foundation
 
+private let vaultPid: Int32 = 99
+
 private final class ActFixture {
     // Opaque handles only. No AX query is made on either handle.
     let element = AXUIElementCreateApplication(1234)
@@ -23,7 +25,13 @@ private final class ActFixture {
     }
     let point = CGPoint(x: 110, y: 220)
     var windowFrame = CGRect(x: 100, y: 200, width: 300, height: 200)
-    var postDrag: (([CGPoint], Int32, String) throws -> Void)?
+    var postDrag: (([CGPoint], Int32, String, PointerAdmission) throws -> Void)?
+    /// The scripted frontmost app and AX key focus; `sampledAdmission` runs the real `KeyboardAdmission` over them.
+    var front: Int32? = 1234
+    var keyFocus: Int32? = 1234
+    var sampledAdmission = false
+    var targets: [KeyboardTarget?] = []
+    var axHitTests: [Bool] = []
     var hasImage = true
     var web = false
     var supported = true
@@ -120,15 +128,22 @@ private final class ActFixture {
             },
             sameElement: { $0 === $1 }, isDescendant: { _, _ in false }, describeElement: { _ in "other" },
             sheetCount: { _, _ in self.sheetCounts.isEmpty ? 0 : self.sheetCounts.removeFirst() }, focusedWindow: { _ in "none" },
-            activateIfInactive: { _ in self.trace.append("activate"); return true },
+            activateIfInactive: { pid in
+                if let keyboard { return keyboard.activateIfInactive(pid) }
+                self.trace.append("activate")
+                return true
+            },
+            frontmostPid: { self.front },
             raiseWindow: { _, _ in self.trace.append("raise"); return true },
             animateCursor: { _, window in self.trace.append("cursor:\(window)") },
             requireTargetFocus: { pid in
                 self.trace.append("require:\(pid)")
                 if self.focusFails { throw BridgeFailure(message: "focus fixture", code: "focus_not_acquired") }
             },
-            keyboardAdmission: { blocked, deadline in
+            keyboardAdmission: { blocked, target, deadline in
                 self.deadlines.append(deadline)
+                self.targets.append(target)
+                if self.sampledAdmission { return self.sample(blocked: blocked, target: target) }
                 if let clocked = self.clockedAdmission { return clocked(deadline) }
                 return {
                 if let override = self.admissionOverride { return try override() }
@@ -138,10 +153,11 @@ private final class ActFixture {
                 try self.checkBlocked()
                 }
             },
-            refuseBlockedPoints: { points, blocked in
+            refuseBlockedPoints: { points, blocked, axHitTest in
                 expect(blocked.last == "com.example.Vault" && blocked.contains("com.apple.SecurityAgent"), "pointer refusal receives request and built-in blocks")
                 self.trace.append("pointer")
                 self.pointers = points
+                self.axHitTests.append(axHitTest)
                 try self.checkBlocked()
             },
             beginRootDelta: { pid in
@@ -161,14 +177,22 @@ private final class ActFixture {
                 self.trace.append("bar:\(request.scrollX):\(request.scrollY)")
                 return self.bar
             },
-            postMouseClick: { point, pid, button, count, delivery in
+            postMouseClick: { point, pid, button, count, delivery, admit in
+                if let keyboard { return try keyboard.postMouseClick(point, pid, button, count, delivery, admit) }
                 expect(point == self.point, "click uses the grounded point")
                 self.trace.append("click:\(pid):\(button.rawValue):\(count):\(delivery)")
             },
-            postMouseMove: { _, pid, delivery in self.trace.append("move:\(pid):\(delivery)") },
-            postScrollWheel: { _, x, y, pid, delivery in self.trace.append("wheel:\(pid):\(x):\(y):\(delivery)") },
-            postMouseDrag: { points, pid, delivery in
-                if let post = self.postDrag { return try post(points, pid, delivery) }
+            postMouseMove: { point, pid, delivery, admit in
+                if let keyboard { return try keyboard.postMouseMove(point, pid, delivery, admit) }
+                self.trace.append("move:\(pid):\(delivery)")
+            },
+            postScrollWheel: { point, x, y, pid, delivery, admit in
+                if let keyboard { return try keyboard.postScrollWheel(point, x, y, pid, delivery, admit) }
+                self.trace.append("wheel:\(pid):\(x):\(y):\(delivery)")
+            },
+            postMouseDrag: { points, pid, delivery, admit in
+                if let post = self.postDrag { return try post(points, pid, delivery, admit) }
+                if let keyboard { return try keyboard.postMouseDrag(points, pid, delivery, admit) }
                 expect(points == [self.point, CGPoint(x: 130, y: 240), CGPoint(x: 150, y: 260)], "ground every drag vertex")
                 self.trace.append("drag:\(pid):\(delivery)")
             },
@@ -211,6 +235,17 @@ private final class ActFixture {
         )
     }
 
+    /// The production admission over the scripted samples, with `vaultPid` as the only blocked app.
+    private func sample(blocked: [String]?, target: KeyboardTarget?) -> FocusCheck {
+        let gate = KeyboardAdmission(now: { 0 }, deadline: 1)
+        return {
+            guard blocked != nil else { return try gate.checkDeadline() }
+            try gate.check(target: target, frontmostPid: { self.front }, focusProbe: { self.keyFocus.map { .focused($0) } ?? .noFocus }) { pid in
+                if pid == vaultPid { throw BridgeFailure(message: "blocked fixture", code: "app_blocked") }
+            }
+        }
+    }
+
     private func checkBlocked() throws {
         if blocked { throw BridgeFailure(message: "blocked fixture", code: "app_blocked") }
     }
@@ -226,13 +261,16 @@ private final class ActFixture {
     }
 }
 
-private func actionFailure(_ code: String, message: String? = nil, postedUnits: Int? = nil, _ body: () throws -> [String: Any]) throws {
+private func actionFailure(_ code: String, message: String? = nil, postedUnits: Int? = nil, deliveredUnits: Int? = nil, _ body: () throws -> [String: Any]) throws {
     do {
         _ = try body()
         expect(false, "expected action failure \(code)")
     } catch let error as BridgeFailure {
         expect(error.code == code, "expected \(code), got \(error.code): \(error.message)")
         if let message { expect(error.message == message, "expected '\(message)', got '\(error.message)'") }
+        if let deliveredUnits {
+            expect(error.evidence?["deliveredUnits"] as? Int == deliveredUnits, "\(code) carries deliveredUnits \(deliveredUnits): \(String(describing: error.evidence))")
+        }
         if let postedUnits {
             let bytes = try JSONSerialization.data(withJSONObject: error.wireError)
             let wire = try JSONSerialization.jsonObject(with: bytes) as? [String: Any]
@@ -259,6 +297,7 @@ func runActAssertions() throws {
     try runEventAssertions()
     runKeyboardDeadlineAssertions()
     try runProductionSinkAssertions()
+    try runForegroundLossAssertions()
     print("macos action dispatch assertions passed")
 }
 
@@ -964,7 +1003,7 @@ private func runEventAssertions() throws {
     var testLayout: Data?
     var onLayoutLookup: () -> Void = {}
     var onInputSleep: () -> Void = {}
-    var onHIDPrepare: () -> Bool = { false }
+    var onHIDActivate: () -> Bool? = { nil }
     var onHIDPost: (CGEventType) -> Void = { _ in }
     // Fake monotonic clock shared by allocation and post. Every tick is unique, so a creation stamp can never
     // equal the stamp issued for a post: each pointer event must carry the stamp issued for its own post.
@@ -1023,7 +1062,7 @@ private func runEventAssertions() throws {
             return keyAllocations == rejectKeyAllocation ? nil : NativeInputSink.createKeyEvent(code, down)
         },
         postToPid: { record($0, pid: $1, delivery: "pid") },
-        prepareHID: { _ in onHIDPrepare() },
+        activate: { _ in onHIDActivate() },
         postHID: { record($0, pid: $1, delivery: "hid"); onHIDPost($0.type) },
         sleep: { delays.append($0); onInputSleep() },
         keyboardInputSource: {
@@ -1042,11 +1081,11 @@ private func runEventAssertions() throws {
     func mouse(_ type: CGEventType, _ point: CGPoint, _ data: Int64 = 0, delivery: String = "pid") -> Event {
         Event(type: type, pid: 1234, delivery: delivery, point: point, data: data)
     }
-    try world.postMouseClick(start, 1234, .right, 2, "pid")
+    try world.postMouseClick(start, 1234, .right, 2, "pid", { _, _ in })
     expect(events == [mouse(.mouseMoved, start), mouse(.rightMouseDown, start, 1), mouse(.rightMouseUp, start, 1), mouse(.rightMouseDown, start, 2), mouse(.rightMouseUp, start, 2)] && delays == [12_000, 70_000, 12_000], "PID double click emits ordered pairs with click-state increments and delays")
     expect(stampedAtPost(events), "every PID double-click event carries the stamp issued for its own post: \(events.map { ($0.stamp, $0.issued) })")
     events = []; delays = []
-    try world.postMouseDrag([start, end], 1234, "pid")
+    try world.postMouseDrag([start, end], 1234, "pid", { _, _ in })
     expect(events == [mouse(.mouseMoved, start), mouse(.leftMouseDown, start, 1), mouse(.leftMouseDragged, midpoint, 1), mouse(.leftMouseDragged, end, 1), mouse(.leftMouseUp, end, 1)] && delays == [30_000, 8_000, 8_000], "drag interpolates and releases at destination")
     expect(stampedAtPost(events), "every drag event, including the preallocated release, carries the stamp issued for its own post: \(events.map { ($0.stamp, $0.issued) })")
     events = []; delays = []
@@ -1056,7 +1095,7 @@ private func runEventAssertions() throws {
     mouseAllocations = []
     for x: Double in [1e100, 1e39, 1.7e308, -1_000_000.0001, .nan, .infinity, -.infinity] {
         try actionFailure("invalid_args", message: invalidDrag) {
-            try world.postMouseDrag([.zero, CGPoint(x: x, y: 0)], 1234, "hid")
+            try world.postMouseDrag([.zero, CGPoint(x: x, y: 0)], 1234, "hid", { _, _ in })
             return [:]
         }
         expect(inputLock.acquisitions == 0, "invalid native drag must not acquire HID lock")
@@ -1092,13 +1131,13 @@ private func runEventAssertions() throws {
 
     let signedZero = CGPoint(x: -0.0, y: 0)
     let subnormal = CGPoint(x: Double.leastNonzeroMagnitude, y: -Double.leastNonzeroMagnitude)
-    try world.postMouseDrag([signedZero, subnormal], 1234, "pid")
+    try world.postMouseDrag([signedZero, subnormal], 1234, "pid", { _, _ in })
     expect(events.first?.point == signedZero && events.last?.point == subnormal && events.last?.type == .leftMouseUp, "signed zero and subnormal vertices are in range")
     events = []; delays = []; mouseAllocations = []
 
     let secondary = CGPoint(x: -240, y: -120)
     let boundary = CGPoint(x: -1_000_000, y: 1_000_000)
-    try world.postMouseDrag([secondary, boundary], 1234, "hid")
+    try world.postMouseDrag([secondary, boundary], 1234, "hid", { _, _ in })
     expect(inputLock.acquisitions > 0 && mouseAllocations.first == .leftMouseUp, "valid drag acquires HID lock and reserves release first")
     expect(events.first?.point == secondary && events.last?.point == boundary, "signed secondary-display coordinates and inclusive boundary are accepted")
     expect(events.allSatisfy { abs($0.point.x) <= 1_000_000 && abs($0.point.y) <= 1_000_000 }, "all derived drag steps stay in range")
@@ -1114,7 +1153,7 @@ private func runEventAssertions() throws {
     events = []; delays = []
     rejectDragAt = end
     try actionFailure("input_failed", message: "Failed to create mouse drag event") {
-        try world.postMouseDrag([start, end], 1234, "pid")
+        try world.postMouseDrag([start, end], 1234, "pid", { _, _ in })
         return [:]
     }
     expect(events == [mouse(.mouseMoved, start), mouse(.leftMouseDown, start, 1), mouse(.leftMouseDragged, midpoint, 1), mouse(.leftMouseUp, midpoint, 1)], "drag creation failure releases at last posted position")
@@ -1122,7 +1161,7 @@ private func runEventAssertions() throws {
     rejectDragAt = nil
     cancelAfterFirstDrag = true
     do {
-        try world.postMouseDrag([start, end], 1234, "pid")
+        try world.postMouseDrag([start, end], 1234, "pid", { _, _ in })
         expect(false, "cancelled drag must throw")
     } catch is CancellationError {
         expect(events == [mouse(.mouseMoved, start), mouse(.leftMouseDown, start, 1), mouse(.leftMouseDragged, midpoint, 1), mouse(.leftMouseUp, midpoint, 1)], "cancelled drag releases once at the last posted position")
@@ -1131,26 +1170,26 @@ private func runEventAssertions() throws {
     events = []; delays = []
     rejectNextMouseType = .leftMouseUp
     try actionFailure("input_failed", message: "Failed to create mouse up event") {
-        try world.postMouseDrag([start, end], 1234, "pid")
+        try world.postMouseDrag([start, end], 1234, "pid", { _, _ in })
         return [:]
     }
     expect(rejectNextMouseType == nil && events.isEmpty && delays.isEmpty, "failed mouse-up reservation posts no mouse-down or other input")
     events = []; delays = []
     rejectNextMouseType = .mouseMoved
     try actionFailure("input_failed", message: "Failed to create mouse move event") {
-        try world.postMouseDrag([start, end], 1234, "pid")
+        try world.postMouseDrag([start, end], 1234, "pid", { _, _ in })
         return [:]
     }
     expect(rejectNextMouseType == nil && events.isEmpty && delays.isEmpty, "failed initial move posts no release or other input: \(events)")
     events = []; delays = []
     rejectNextMouseType = .leftMouseDown
     try actionFailure("input_failed", message: "Failed to create mouse down event") {
-        try world.postMouseDrag([start, end], 1234, "pid")
+        try world.postMouseDrag([start, end], 1234, "pid", { _, _ in })
         return [:]
     }
     expect(rejectNextMouseType == nil && events == [mouse(.mouseMoved, start)] && delays.isEmpty, "failed mouse-down posts only the initial move, no unmatched release: \(events)")
     events = []; delays = []
-    try world.postScrollWheel(start, 15, -25, 1234, "hid")
+    try world.postScrollWheel(start, 15, -25, 1234, "hid", { _, _ in })
     expect(events == [mouse(.mouseMoved, start, delivery: "hid"), Event(type: .scrollWheel, pid: 1234, delivery: "hid", point: start, data: 25, horizontal: -15)] && delays.isEmpty, "HID wheel emits signed vertical and horizontal deltas at the point")
     expect(stampedAtPost(events), "HID move and wheel events carry the stamp issued for their own post: \(events.map { ($0.stamp, $0.issued) })")
     events = []; delays = []
@@ -1167,7 +1206,7 @@ private func runEventAssertions() throws {
     events = []; delays = []
     rejectNextMouseType = .rightMouseUp
     try actionFailure("input_failed", message: "Failed to create mouse click event") {
-        try world.postMouseClick(start, 1234, .right, 2, "pid")
+        try world.postMouseClick(start, 1234, .right, 2, "pid", { _, _ in })
         return [:]
     }
     expect(rejectNextMouseType == nil, "click fixture rejects the first right-button-up allocation")
@@ -1176,7 +1215,7 @@ private func runEventAssertions() throws {
     events = []; delays = []
     rejectWheel = true
     try actionFailure("input_failed", message: "Failed to create scroll event") {
-        try world.postScrollWheel(start, 15, -25, 1234, "hid")
+        try world.postScrollWheel(start, 15, -25, 1234, "hid", { _, _ in })
         return [:]
     }
     expect(events == [mouse(.mouseMoved, start, delivery: "hid")] && delays.isEmpty, "failed wheel posts only the preceding mouse move")
@@ -1307,21 +1346,20 @@ private func runEventAssertions() throws {
 
     let keys = ActFixture(inputSink: sink)
     events = []; delays = []
-    onHIDPrepare = {
-        delays.append(20_000)
+    onHIDActivate = {
         keys.blocked = true
         return true
     }
     try actionFailure("app_blocked") { try keys.act("keypress", coords: true, params: ["keys": ["tab"]]) }
-    expect(delays == [20_000] && events.isEmpty, "activation wait finishes before admission and no key posts after focus flips")
-    var preparations = 0
-    onHIDPrepare = { preparations += 1; return false }
+    expect(keys.trace.contains("sleep:20000") && events.isEmpty, "activation wait finishes before admission and no key posts after focus flips")
+    var activations = 0
+    onHIDActivate = { activations += 1; return nil }
     keys.blocked = false
     onHIDPost = { if $0 == .keyDown { keys.blocked = true } }
     try actionFailure("app_blocked", postedUnits: 1) { try keys.act("keypress", coords: true, params: ["keys": ["cmd+a", "tab", "b"]]) }
     expect(events.map(\.type) == [.keyDown, .keyUp] && events.map(\.data) == [0, 0] && events.map(\.flags) == [.maskCommand, .maskCommand], "keypress releases the posted chord after focus moves and refuses the next key")
-    expect(preparations == 2, "prepare each attempted key-down but never prepare its owed release")
-    onHIDPrepare = { false }
+    expect(activations == 1, "one activation for the action, none per key-down: \(activations)")
+    onHIDActivate = { nil }
     onHIDPost = { _ in }
 
     // An unsupported key anywhere refuses the whole sequence before its first key-down, and names no key.
@@ -1464,17 +1502,14 @@ private func runBatchDeadlineAssertions() throws {
     expect(long.deadlines == [5_000_129, 5_000_129], "a batch keeps the client's length-based deadline for every step: \(long.deadlines)")
 }
 
-/// The production sink with activation, its settle wait and the final OS post injected one at a time.
+/// The production sink with activation and the final OS post injected one at a time.
 private func runProductionSinkAssertions() throws {
-    expect(!NativeInputSink.activateIfInactive(-1), "no running app at the pid means no activation")
+    expect(NativeInputSink.activateIfInactive(-1) == nil, "no running app at the pid means no activation")
     var effects: [String] = []
-    var activates = true
-    var onActivate: () -> Void = {}
     let sink = NativeInputSink.production(
         activate: { pid in
             effects.append("activate:\(pid)")
-            onActivate()
-            return activates
+            return true
         },
         sleep: { effects.append("sleep:\($0)") },
         post: { effects.append("post:\($0.type == .keyDown ? "down" : "up"):\($0.getIntegerValueField(.keyboardEventKeycode))") }
@@ -1482,19 +1517,128 @@ private func runProductionSinkAssertions() throws {
     let keys = ActFixture(inputSink: sink)
     keys.admissionOverride = { effects.append("admit") }
     _ = try keys.act("keypress", coords: true, params: ["keys": ["tab"]])
-    // The first admission is the early check before any activation.
-    expect(effects == ["admit", "activate:1234", "sleep:20000", "admit", "post:down:48", "post:up:48", "sleep:8000"],
-           "activation settles before admission and the final post adds no wait: \(effects)")
+    // The first admission follows the action's one activation; the key-down's own admission activates nothing.
+    expect(effects == ["activate:1234", "admit", "admit", "post:down:48", "post:up:48", "sleep:8000"],
+           "one activation precedes admission and the final post adds no wait: \(effects)")
+}
 
-    effects = []
-    activates = false
-    _ = try keys.act("keypress", coords: true, params: ["keys": ["tab"]])
-    expect(effects == ["admit", "activate:1234", "admit", "post:down:48", "post:up:48", "sleep:8000"], "an active target posts with no settle wait: \(effects)")
+/// #2053: an action activates its target once, before its first admission. A foreground lost afterwards refuses
+/// the next unit instead of being taken back.
+private func runForegroundLossAssertions() throws {
+    var log: [String] = []
+    var fixture = ActFixture()
+    var onActivate: () -> Void = {}
+    var onPost: (CGEventType) -> Void = { _ in }
+    let names: [CGEventType: String] = [.keyDown: "down", .keyUp: "up", .mouseMoved: "move", .leftMouseDown: "mouseDown",
+        .leftMouseUp: "mouseUp", .leftMouseDragged: "drag", .scrollWheel: "wheel"]
+    let sink = NativeInputSink.production(
+        activate: { _ in
+            log.append("activate")
+            onActivate()
+            return true
+        },
+        sleep: { _ in },
+        post: {
+            log.append(names[$0.type] ?? "other")
+            onPost($0.type)
+        }
+    )
+    func reset(front: Int32 = 1234) {
+        fixture = ActFixture(inputSink: sink)
+        fixture.sampledAdmission = true
+        fixture.front = front
+        fixture.keyFocus = front
+        log = []
+        onActivate = { [unowned fixture] in
+            fixture.front = 1234
+            fixture.keyFocus = 1234
+        }
+        onPost = { _ in }
+    }
+    func take(_ pid: Int32) {
+        fixture.front = pid
+        fixture.keyFocus = pid
+    }
+    /// Runs `effect` once the `nth` event of `type` is posted.
+    func after(_ nth: Int, _ type: CGEventType, _ effect: @escaping () -> Void) {
+        var seen = 0
+        onPost = {
+            guard $0 == type else { return }
+            seen += 1
+            if seen == nth { effect() }
+        }
+    }
+    let pair = ["down", "up"]
+    let typing: [(String, [String: Any])] = [("typeText", ["text": "abc"]), ("keypress", ["keys": ["a", "b", "c"]])]
 
-    effects = []
-    activates = true
-    keys.admissionOverride = nil
-    onActivate = { keys.blocked = true }
-    try actionFailure("app_blocked", postedUnits: 0) { try keys.act("keypress", coords: true, params: ["keys": ["tab"]]) }
-    expect(effects == ["activate:1234", "sleep:20000"], "focus lost during the settle wait refuses before any post: \(effects)")
+    for (action, params) in typing {
+        reset(front: 55)
+        _ = try fixture.act(action, coords: true, params: params)
+        expect(log == ["activate"] + pair + pair + pair, "\(action): a background target is activated once, before its first key: \(log)")
+        expect(fixture.targets == [KeyboardTarget(pid: 1234, requiresFrontmost: true)], "\(action): HID keys name their target")
+
+        reset()
+        onActivate = { take(vaultPid) }
+        try actionFailure("app_blocked", postedUnits: 0) { try fixture.act(action, coords: true, params: params) }
+        expect(log == ["activate"], "\(action): a blocked app taking the front before the first key is not activated over: \(log)")
+
+        for (intruder, code) in [(vaultPid, "app_blocked"), (55, "focus_not_acquired")] {
+            for unit in [1, 2] {
+                reset()
+                after(unit, .keyDown) { take(intruder) }
+                try actionFailure(code, postedUnits: unit) { try fixture.act(action, coords: true, params: params) }
+                expect(log == ["activate"] + Array(repeating: pair, count: unit).flatMap { $0 },
+                       "\(action): pid \(intruder) after key \(unit) gets no key and no reactivation: \(log)")
+            }
+        }
+
+        reset()
+        after(1, .keyDown) { fixture.keyFocus = 55 }
+        try actionFailure("focus_not_acquired", postedUnits: 1) { try fixture.act(action, coords: true, params: params) }
+        expect(log == ["activate"] + pair, "\(action): key focus alone leaving the target refuses: \(log)")
+
+        let preserved = params.merging(["preserveFocus": true]) { $1 }
+        reset(front: 55)
+        fixture.keyFocus = 1234
+        _ = try fixture.act(action, coords: true, params: preserved)
+        expect(log == pair + pair + pair, "\(action): preserveFocus keeps typing into a non-activating panel of the target: \(log)")
+        reset(front: 55)
+        try actionFailure("focus_not_acquired", postedUnits: 0) { try fixture.act(action, coords: true, params: preserved) }
+        expect(log.isEmpty, "\(action): preserveFocus never takes a lost focus back: \(log)")
+    }
+
+    let pointers: [(String, [String: Any])] = [("click", ["clickCount": 2]), ("moveMouse", [:]), ("scroll", ["scrollY": 5]),
+        ("drag", ["path": [["x": 10, "y": 20], ["x": 30, "y": 40]]])]
+    for (action, params) in pointers {
+        reset()
+        onActivate = { [unowned fixture] in fixture.blocked = true }
+        try actionFailure("app_blocked") { try fixture.act(action, coords: true, params: params) }
+        expect(log == ["activate"], "\(action): a blocked window over the point before the first event gets none: \(log)")
+
+        reset(front: 55)
+        onActivate = {}
+        _ = try fixture.act(action, coords: true, params: params)
+        expect(log.first == "activate" && log.filter { $0 == "activate" }.count == 1,
+               "\(action): a target that never takes the front still gets its events after one activation: \(log)")
+    }
+
+    let click = ["clickCount": 2]
+    for (intruder, code) in [(vaultPid, "app_blocked"), (55, "focus_not_acquired")] {
+        reset()
+        after(1, .leftMouseDown) { intruder == vaultPid ? (fixture.blocked = true) : take(intruder) }
+        try actionFailure(code, deliveredUnits: 2) { try fixture.act("click", coords: true, params: click) }
+        expect(log == ["activate", "move", "mouseDown", "mouseUp"], "the second click is refused with no reactivation: \(log)")
+
+        reset()
+        let path: [String: Any] = ["path": [["x": 10, "y": 20], ["x": 30, "y": 40]]]
+        after(1, .leftMouseDragged) { intruder == vaultPid ? (fixture.blocked = true) : take(intruder) }
+        try actionFailure(code, deliveredUnits: 3) { try fixture.act("drag", coords: true, params: path) }
+        expect(log == ["activate", "move", "mouseDown", "drag", "mouseUp"], "a stopped drag only sends its owed release: \(log)")
+        expect(fixture.axHitTests == [true, true, true, false, false], "drag steps are checked against the window list only: \(fixture.axHitTests)")
+    }
+
+    reset()
+    after(1, .mouseMoved) { fixture.blocked = true }
+    try actionFailure("app_blocked", deliveredUnits: 1) { try fixture.act("scroll", coords: true, params: ["scrollY": 5]) }
+    expect(log == ["activate", "move"], "the wheel is refused after the move: \(log)")
 }

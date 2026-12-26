@@ -62,7 +62,8 @@ test.for([
 		assert.equal(execution.stoppedAt, 1);
 		assert.deepEqual(
 			execution.steps.map(({ outcome }) => outcome),
-			["worked", "didnt"],
+			// A posted prefix leaves the step unknown, never didnt.
+			["worked", evidence ? "unknown" : "didnt"],
 		);
 		assert.deepEqual(execution.steps[1].evidence, evidence);
 		assert.equal(execution.error.code, code);
