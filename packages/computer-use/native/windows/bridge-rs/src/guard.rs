@@ -257,7 +257,7 @@ pub fn already_focused(probe: Result<bool, ProtocolError>) -> Result<bool, Proto
 /// that focused window both belong to the top-level `hwnd`; `None` otherwise, or when
 /// either is unidentified. `gui` is the foreground thread's `(hwndFocus, hwndActive,
 /// flags)`: the active window stands in when no focus window is reported.
-pub fn focused_window_pid(
+pub fn focused_window(
     hwnd: isize,
     foreground: isize,
     gui: Option<(isize, isize, u32)>,

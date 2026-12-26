@@ -1472,7 +1472,7 @@ fn admit_keyboard_receiver(
     keyboard: Keyboard,
 ) -> Result<u32, ProtocolError> {
     // First, because an open menu can also move the focused UIA element off the edit.
-    if let Some(window) = window::focused_window_pid(hwnd) {
+    if let Some(window) = window::focused_window(hwnd) {
         window.admit(keyboard)?;
     }
     let focus = windows_bridge::uia::focused_receiver(hwnd, instance, target, keyboard);
@@ -1486,7 +1486,7 @@ fn admit_keyboard_receiver(
     // Sampled after the element check and deliberately not compared with its processes:
     // hosted content can legitimately differ from the focused window's process, and
     // each of them must pass the blocklist on its own.
-    window::focused_window_pid(hwnd)
+    window::focused_window(hwnd)
         .ok_or_else(|| {
             ProtocolError::new(
                 "The focused window in the observed window could not be identified",
@@ -1515,7 +1515,7 @@ fn deliver_input(
             windows_bridge::guard::unit_owner(
                 verified,
                 keyboard,
-                window::focused_window_pid(hwnd),
+                window::focused_window(hwnd),
                 window::process_executable,
             )
         },

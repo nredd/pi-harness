@@ -653,11 +653,11 @@ fn bounds_validate_path_and_hit_ancestry_edge_cases() {
 
 #[test]
 fn the_focused_window_must_be_identified_inside_the_foreground_target() {
-    use windows_bridge::guard::{focused_window_pid, FocusedWindow};
+    use windows_bridge::guard::{focused_window, FocusedWindow};
     // Windows 1 (target) and 11 (its child) belong to process 40, child 12 to process
     // 41; 2 is another top-level window; 13 has no readable owner.
     let read = |foreground, gui: Option<(isize, isize)>| {
-        focused_window_pid(
+        focused_window(
             1,
             foreground,
             gui.map(|(focus, active)| (focus, active, 0)),
@@ -731,9 +731,9 @@ fn a_later_unit_needs_the_same_focused_process() {
 
 #[test]
 fn an_open_menu_refuses_text_and_lets_keypress_through() {
-    use windows_bridge::guard::{focused_window_pid, unit_owner, Keyboard};
+    use windows_bridge::guard::{focused_window, unit_owner, Keyboard};
     // Focus stays on the edit (11) while its window's thread runs a menu loop.
-    let read = |flags| focused_window_pid(1, 1, Some((11, 1, flags)), |_| 1, |_| Some(40));
+    let read = |flags| focused_window(1, 1, Some((11, 1, flags)), |_| 1, |_| Some(40));
     // Move/size and caret blinking are not menu mode.
     assert!(!read(0x01 | 0x02).unwrap().in_menu);
     for flag in [0x04, 0x08, 0x10] {

@@ -213,7 +213,8 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   refuses, and so does a failed query of either; an edit control that reports neither is treated as writable.
   `keypress` asks neither.
 - While a menu is open (classic Win32 menus take no focus but read the keys), `typeText` and the `setText` keyboard
-  fallback refuse with `focus_not_acquired`, and `keypress` is still delivered so it can navigate or dismiss the menu.
+  fallback refuse with `focus_not_acquired`. The menu does not refuse `keypress`, which still needs the focus check above, so it can
+  navigate or dismiss the menu.
   `setText` through `ValuePattern` posts no keys and is unaffected.
 - Focus that is elsewhere, a `SetFocus` call or read-back that fails, and a target that cannot take focus refuse with
   `focus_not_acquired`. Nothing is posted by such a refusal, so it is a normal error reply that keeps the helper and

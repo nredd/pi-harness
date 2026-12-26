@@ -699,11 +699,11 @@ pub fn process_executable(pid: u32) -> Option<String> {
 }
 
 /// Owning process of the window with keyboard focus inside the foreground `hwnd`
-/// (`guard::focused_window_pid`). Thread 0 asks for the foreground thread, which also
+/// (`guard::focused_window`). Thread 0 asks for the foreground thread, which also
 /// answers for a console window whose reported thread is its client's. Win32 reads
 /// only, cheap enough to repeat before every input unit.
 #[cfg(windows)]
-pub fn focused_window_pid(hwnd: isize) -> Option<crate::guard::FocusedWindow> {
+pub fn focused_window(hwnd: isize) -> Option<crate::guard::FocusedWindow> {
     let window = |handle: isize| HWND(handle as *mut _);
     let mut info = GUITHREADINFO {
         cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
@@ -717,7 +717,7 @@ pub fn focused_window_pid(hwnd: isize) -> Option<crate::guard::FocusedWindow> {
             info.flags.0,
         )
     });
-    crate::guard::focused_window_pid(
+    crate::guard::focused_window(
         hwnd,
         // SAFETY: borrowed handle, used only for the reads below.
         unsafe { GetForegroundWindow() }.0 as isize,
@@ -730,7 +730,7 @@ pub fn focused_window_pid(hwnd: isize) -> Option<crate::guard::FocusedWindow> {
 
 /// Off Windows there is no focus to read.
 #[cfg(not(windows))]
-pub fn focused_window_pid(_hwnd: isize) -> Option<crate::guard::FocusedWindow> {
+pub fn focused_window(_hwnd: isize) -> Option<crate::guard::FocusedWindow> {
     None
 }
 
