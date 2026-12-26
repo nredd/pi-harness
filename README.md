@@ -106,7 +106,8 @@ instead of the one-row default; the footer reads it directly, so `/reload` is en
   profiles and their model list are retired. Edited or additional routes move into
   `piHarness.router`. A customized `enabledModels` list stays in place.
   An empty list leaves all models available. For a nonempty scope with `defaultProvider`
-  set to `router`, include the startup route and list all `router/` entries first.
+  set to `router`, include the startup route. Each apply moves the `router/` entries first and
+  keeps the order within them and within the other models.
 - First personal setup imports edited Plan, subagent, Web Access and Session Kit settings
   once. Global preferences win. Personal titles use `router/cheap` when available. Work titles
   stay off unless the manifest sets `piHarness.sessionKit.titles.model`.

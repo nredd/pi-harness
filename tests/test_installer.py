@@ -1477,6 +1477,28 @@ def test_invalid_preferences_cannot_silently_enable_routing(agent: Path, cfg: di
     assert list(agent.iterdir()) == [agent / "settings.json"]
 
 
+@pytest.mark.parametrize("startup", [{}, {"defaultModel": "deep"}])
+def test_router_startup_sorts_virtual_models_first(agent: Path, startup: dict) -> None:
+    path = agent / "settings.json"
+    scope = ["example/two", "router/deep", "example/one", "router/cheap"]
+    put(path, {"defaultProvider": "router", "enabledModels": scope} | startup)
+    for _ in range(2):
+        assert configure(agent) == 0
+        cfg = get(path)
+        assert cfg["enabledModels"] == ["router/deep", "router/cheap", "example/two", "example/one"]
+        assert cfg["defaultModel"] == "deep"
+        assert doctor.router(agent, cfg, {"subscription-router"}) == 1
+
+
+def test_failed_check_names_its_reason(
+    agent: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    row = doctor.Check("router-startup", "fail", "router default must be enabled")
+    monkeypatch.setattr(doctor, "run_doctor", lambda *args, **kwargs: [row])
+    assert configure(agent) == 1
+    assert "Check 'router-startup' failed: router default must be enabled" in caplog.text
+
+
 @pytest.mark.parametrize("scope", [[], ["router/default"], ["router/deep", "router/cheap"]])
 def test_reenable_routing_with_no_physical_scope(agent: Path, scope: list[str]) -> None:
     path = agent / "settings.json"

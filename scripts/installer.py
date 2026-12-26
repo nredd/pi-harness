@@ -308,6 +308,11 @@ def apply_routing(defaults: dict, router: dict, subagents: dict, settings: dict,
     if title in available:
         session["titles"]["model"] = "router/" + title
     fallback = "default" if "default" in available else next(iter(explicit))
+    if settings.get("defaultProvider") == "router" and "enabledModels" in settings:
+        # The doctor's `router-startup` check wants virtual models first. The sort keeps each group's order.
+        settings["enabledModels"] = sorted(
+            settings["enabledModels"], key=lambda m: not m.startswith("router/")
+        )
     enabled = settings.get("enabledModels") or ["router/" + fallback]
     selected = next((m[7:] for m in enabled if m.startswith("router/") and m[7:] in available), None)
     if (
@@ -814,7 +819,7 @@ def configure(agent: Path, access: dict, link: str, *, wsl_host: dict | None = N
             stage, overlay=enterprise, strict="subscription-router.json" in files, env={}
         )
         for check in checks:
-            require(check.status != "fail", f"Check '{check.name}' failed")
+            require(check.status != "fail", f"Check '{check.name}' failed: {check.reason}")
         verify(Path.cwd(), stage)
         cfg["packages"] = packages(specs, link, extras)
         (stage / "settings.json").write_text(json.dumps(cfg, indent=2, allow_nan=False) + "\n")
