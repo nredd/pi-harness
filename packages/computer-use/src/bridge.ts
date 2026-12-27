@@ -3259,7 +3259,10 @@ const STOP_REFUSAL_CODES = new Set([
 	"root_stale",
 ]);
 
-/** Windows keyboard refusals, which post nothing. Other helpers' use of these codes keeps throwing. */
+/**
+ * Windows helper refusals that post nothing for their step: keyboard focus and edit-control refusals, and
+ * `invalid_request`, which the helper only answers before delivery. Other helpers' use of these codes keeps throwing.
+ */
 const WINDOWS_STOP_REFUSAL_CODES = new Set(["focus_not_acquired", "target_not_editable", "invalid_request"]);
 
 function isStopRefusal(error: unknown): error is Error & { code: string; evidence?: Record<string, unknown> } {
