@@ -1212,7 +1212,12 @@ const BATCH_PROTECTIONS: [name: string, rule: string, clause: string][] = [
 	],
 	["no empty PR", "Integration batch", "If no lane merged, open no PR"],
 	["lane cleanup", "Worktree cleanup", "once the pushed integration branch contains the lane's `HEAD`"],
-	["lane branch is deleted where it is merged", "Worktree cleanup", "delete it from the integration worktree"],
+	[
+		"lane branch is deleted where it is merged",
+		"Worktree cleanup",
+		"delete the local one from the integration worktree",
+	],
+	["a moved remote lane is kept", "Worktree cleanup", "Delete the remote one only while its tip is still that `HEAD`"],
 	["integration worktree stays", "Worktree cleanup", "The integration worktree is the PR's worktree."],
 	["escalation count", "Safety escalation", "(in a batch lane the `Lane review cap` counts instead)"],
 ];

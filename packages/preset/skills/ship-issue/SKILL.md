@@ -13,8 +13,9 @@ owns the final critic, the CI waits, and the protected merge outcome; a delegate
 worker hands those back with concrete handles.
 
 Two or more issues in one repo: the parent reads every issue (step 1), then plans the lanes per the
-`Integration batch` rule in the `shipping-contract` skill. Each lane worker runs steps 1 to 7 and its handoff in step 9,
-and the parent runs steps 8 to 10 once, for the integration branch.
+`Integration batch` rule in the `shipping-contract` skill. Each lane worker runs steps 1 to 7 and its handoff in step 9
+(a parent that works a lane itself lands it instead), and the parent runs steps 8 to 10 once, for the
+integration branch.
 
 The repo's own `CLAUDE.md` / `AGENTS.md` OVERRIDES everything below. Read it first (step 3) and
 let it win on gate commands, coverage bars, layout, and style. This file is the procedure, not
@@ -122,7 +123,7 @@ ship on a gate you did not actually run -- "the imports resolved" is not evidenc
 
 Before dispatching the first review round, pin and record the original base against the intended target per the `Original base` rule in `code-review` step 1, and carry it into the PR receipts and handback. A batch lane follows `Lane review` and `Lane review cap` in the `Integration batch` rule for its slots and round limit. After the gate, use the `code-review` skill for the separate Standards and Spec axes. Run one dedicated
 `critic` unless your allowed-subagent list leaves it out. A delegated worker restricted to
-`review-standards` and `review-spec` opens the PR, unless it works a lane, and returns the original axis reports; in `WORKER-CORRECTION`, parent critic slots stay marked not required unless separately dispatched for `PARENT-ADMISSION`. Keep permissions unchanged. The parent must run its independent
+`review-standards` and `review-spec` opens the PR, unless it works a lane, and returns the original axis reports and the `Worker critic` slot, still open, for the parent; in `WORKER-CORRECTION`, parent critic slots stay marked not required unless separately dispatched for `PARENT-ADMISSION`. Keep permissions unchanged. The parent must run its independent
 final-HEAD critic BEFORE merge admission, even if a permitted worker ran one.
 
 Follow `code-review` step 4 for who may review, the design triggers that add `review-coherence`, dispatch, substance verification and the slot table, and hand back the step 8 review-status lines. Bind mode, original base, review base and HEAD in each invocation. Pass the issue/spec and repo rules.
@@ -158,7 +159,7 @@ Body, in order:
   - Status values: `<status>` is one of `NOT REQUIRED`, `PENDING`, `ACCEPTED (replacement)` or `ACCEPTED`. Each line comes from its own slot, never from another line. A worker critic receipt goes on a `Worker critic:` line and never on a parent critic line.
   - An accepted axis line carries axis, mode, original base, review base, HEAD, identity/model and `Checked:`/`Findings:`.
   - An accepted critic line carries the critic's receipt and role-appropriate dispositions (worker: final worker dispositions and retention rationale; parent: admission dispositions).
-- In a batch, one line per lane: branch, reviewed HEAD, original base, review rounds used, findings kept and `Lane design critic: <status>`
+- In a batch, one line per lane: branch, reviewed HEAD, original base, review rounds used, findings kept and `Lane design critic: <status>`. For a held lane its issues and what holds it
 - The continuation record: PR URL, original base, final SHA, concrete CI run IDs or commands, and its owner. A delegated worker names the parent; a parent driver keeps ownership
 - The attribution line from step 6
 
