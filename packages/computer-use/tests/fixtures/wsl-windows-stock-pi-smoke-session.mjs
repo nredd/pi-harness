@@ -10,7 +10,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { explainFailure, runBridgeOnce, stopOwnScript } from "./wsl-windows-smoke-host.mjs";
+import { runBridgeOnce, stopOwnScript } from "./wsl-windows-smoke-host.mjs";
 
 const execFileAsync = promisify(execFile);
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -133,11 +133,6 @@ const lockDir = path.join(winStageDir, "shared-input-lease");
 const owned = [];
 /** Windows pids of the fixtures this run started, as each reported its own. */
 const ownPids = /** @type {Set<number>} */ (new Set());
-/** The tool results of the latest stock Pi phase, to explain its failure. */
-let lastToolLog = "";
-let lastPhase = "";
-/** Where the extension's check before each act says why it refused one. */
-const diagnosisPath = path.join(prefix, "foreground.log");
 /** @type {string | undefined} */
 let resolvedInterop;
 /** @type {string | undefined} */
@@ -292,7 +287,6 @@ try {
 						...wslEnv,
 						PI_CU_WSL_WIN_PHASE: phase,
 						PI_CU_SMOKE_LOG: targetLog,
-						PI_CU_SMOKE_DIAG: diagnosisPath,
 						PI_CU_SMOKE_OWN_PIDS: JSON.stringify([...ownPids]),
 						...extraEnv,
 					},
@@ -307,14 +301,12 @@ try {
 				new Promise((resolve) => (child.exitCode === null ? child.once("exit", resolve) : resolve(child.exitCode))),
 				120_000,
 			);
-			lastToolLog = await fs.readFile(targetLog, "utf8");
-			lastPhase = phase;
 			if (code !== 0) {
 				child.kill("SIGKILL");
 				throw new Error(`stock Pi (${phase}) exited with ${code}: ${piOut}`);
 			}
 			return /** @type {SmokeRecord[]} */ (
-				lastToolLog
+				(await fs.readFile(targetLog, "utf8"))
 					.trim()
 					.split("\n")
 					.map((line) => JSON.parse(line))
@@ -546,10 +538,6 @@ if (notRunReason) {
 }
 
 if (failure) {
-	const detail = failure instanceof Error ? (failure.stack ?? failure.message) : String(failure);
-	const diagnosis = await fs.readFile(diagnosisPath, "utf8").catch(() => "");
-	const explanation = explainFailure(lastToolLog, lastPhase, diagnosis);
-	if (explanation) console.error(explanation);
-	console.error(`FAILED: ${detail}`);
+	console.error(`FAILED: ${failure instanceof Error ? failure.stack : String(failure)}`);
 	process.exitCode = 1;
 }

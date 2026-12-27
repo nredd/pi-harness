@@ -165,10 +165,7 @@ verification remains **NOT RUN**.
 The smoke needs a quiet desktop: its fixtures must be able to take and keep the foreground. It uses its own staged
 helper copy and lease directory, so it does not serialize with a session on the configured shared lease, and do not
 drive the Windows desktop from anything else while it runs. It checks the foreground before each act: with another
-process holding it, the act is refused and the run fails with a `CONTENTION:` line. A failed run also prints
-`POSSIBLE CONTENTION:`, with the tool's message, for a tool error at a step that expects none which another window can
-cause (`occluded_target`, `focus_not_acquired`, `app_blocked` or a lost helper). It does not inspect a transaction
-that stopped after its first action, so no such line does not rule contention out. Cleanup stops only processes running from its own staging directory, so other
+process holding it, the act is refused and the run fails with a `CONTENTION:` line. Cleanup stops only processes running from its own staging directory, so other
 sessions' `windows-bridge.exe` processes are left alone. It honors `CARGO_TARGET_DIR`.
 
 ## Windows native helper safety

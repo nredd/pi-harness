@@ -4,26 +4,6 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 
-/** Marks a failure caused by another window, seen holding the foreground. */
-export const CONTENTION = "CONTENTION";
-
-const QUIET_DESKTOP =
-	"the smoke could not keep the foreground. It needs a quiet desktop: leave the Windows session alone and rerun";
-
-/**
- * What another window can cause in a tool result, though a computer-use regression can too. A look
- * that cannot raise its window ends the helper without a reply, so only the disconnect arrives.
- */
-const EXPLAINABLE = /occluded_target|focus_not_acquired|app_blocked|disconnected before replying/;
-
-/** The tool results each phase expects to fail, by record index. */
-const EXPECTED_REFUSALS = /** @type {Record<string, number[]>} */ ({
-	keyboard: [5],
-	menu: [4],
-	outside: [4, 7],
-	blocked: [1],
-});
-
 /**
  * @typedef {{ pid: number; isFocused: boolean; processName: string }} HostRoot
  * @typedef {{ ok?: boolean; result?: { roots?: unknown }; error?: { code?: unknown; message?: unknown } }} BridgeReply
@@ -82,7 +62,8 @@ export function parseRoots(reply) {
 	if (reply?.ok !== true)
 		throw new Error(`listRoots failed with code '${reply?.error?.code}': '${reply?.error?.message}'`);
 	const roots = reply.result?.roots;
-	if (!Array.isArray(roots)) throw new Error(`listRoots returned roots of type '${typeof roots}'`);
+	if (!Array.isArray(roots))
+		throw new Error(`listRoots returned roots '${String(JSON.stringify(roots)).slice(0, 200)}', not an array`);
 	return roots.map((root, index) => {
 		for (const [key, valid] of /** @type {const} */ ([
 			["pid", Number.isInteger(root?.pid)],
@@ -97,58 +78,41 @@ export function parseRoots(reply) {
 /**
  * @param {string | undefined} text JSON list of the fixture pids this run started.
  * @returns {Set<number>} The pids.
- * @throws {Error} When it is not a list of integers.
+ * @throws {Error} When it is not a JSON list of integers; a parse failure is its `cause`.
  */
 export function parseOwnPids(text) {
-	const pids = JSON.parse(text ?? "null");
-	if (!Array.isArray(pids) || !pids.every((pid) => Number.isInteger(pid)))
-		throw new Error(`PI_CU_SMOKE_OWN_PIDS is '${text}'`);
+	const invalid = `PI_CU_SMOKE_OWN_PIDS is '${text}', not a JSON list of integers`;
+	let pids;
+	try {
+		pids = JSON.parse(text ?? "null");
+	} catch (cause) {
+		throw new Error(invalid, { cause });
+	}
+	if (!Array.isArray(pids) || !pids.every((pid) => Number.isInteger(pid))) throw new Error(invalid);
 	return new Set(pids);
 }
 
 /**
- * Why an act must not run, sampled before it: only another process seen holding the foreground is
- * reported as contention fact. Names that process by pid and image, never a title.
+ * Why an act must not run, sampled before it: another process holds the foreground, or that could
+ * not be checked. Names the holder by pid and image, never a title.
  * @param {string} bridgeExe Staged bridge executable.
  * @param {string | undefined} ownPids `PI_CU_SMOKE_OWN_PIDS`.
  * @param {NodeJS.ProcessEnv} env Child environment.
- * @returns {Promise<string | undefined>} The reason, or `undefined` while a fixture of this run holds it.
+ * @returns {Promise<string | undefined>} The reason, or `undefined` while no other listed process holds it.
  */
 export async function foregroundRefusal(bridgeExe, ownPids, env) {
 	try {
 		const own = parseOwnPids(ownPids);
 		const roots = parseRoots(await runBridgeOnce(bridgeExe, { cmd: "listRoots", args: {} }, env));
 		const holder = roots.find((root) => root.isFocused);
-		if (!holder) return `POSSIBLE ${CONTENTION}: ${QUIET_DESKTOP} (no listed window holds the foreground)`;
-		if (own.has(holder.pid)) return undefined;
-		return `${CONTENTION}: ${QUIET_DESKTOP} (pid ${holder.pid} (${holder.processName}) holds it)`;
+		if (!holder || own.has(holder.pid)) return undefined;
+		return (
+			"CONTENTION: the smoke could not keep the foreground. It needs a quiet desktop: leave the Windows " +
+			`session alone and rerun (pid ${holder.pid} (${holder.processName}) holds it)`
+		);
 	} catch (error) {
 		return `foreground check failed: ${error instanceof Error ? error.message : error}`;
 	}
-}
-
-/**
- * What to print before a failure. What the check before an act found wins; otherwise a phase's
- * unexpected tool error that another window can cause is marked possible, with its own text.
- * @param {string} toolLog The JSON lines of the latest phase's tool results.
- * @param {string} phase That phase.
- * @param {string} diagnosis The lines `foregroundRefusal` reported.
- * @returns {string | undefined} The lines to print, if another window can be the cause.
- */
-export function explainFailure(toolLog, phase, diagnosis) {
-	if (diagnosis.trim()) return [...new Set(diagnosis.trim().split("\n"))].join("\n");
-	const records = toolLog
-		.split("\n")
-		.filter(Boolean)
-		.map((line) => /** @type {{ tool?: string; isError?: boolean; text: string }} */ (JSON.parse(line)));
-	const found = records.find(
-		(record, index) => record.isError && !EXPECTED_REFUSALS[phase]?.includes(index) && EXPLAINABLE.test(record.text),
-	);
-	return (
-		found &&
-		`POSSIBLE ${CONTENTION}: another window can cause this, but none was seen holding the foreground. ` +
-			`Rerun on a quiet desktop; if it repeats, treat it as a real failure. ${found.tool} said: ${found.text}`
-	);
 }
 
 /**

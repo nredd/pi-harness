@@ -229,8 +229,8 @@ function nextCall(results) {
 }
 
 export default function (/** @type {import("@earendil-works/pi-coding-agent").ExtensionAPI} */ pi) {
-	// Every act follows a look that raised a fixture: refuse it once that no longer holds. What the
-	// check says goes to its own file, never into the tool log the session asserts on.
+	// Every act follows a look that raised a fixture: refuse it once another process holds the
+	// foreground. The reason goes to stderr, which the session forwards, never into the tool log.
 	pi.on("tool_call", async (event) => {
 		if (event.toolName !== "act_ui") return undefined;
 		const reason = await foregroundRefusal(
@@ -239,7 +239,7 @@ export default function (/** @type {import("@earendil-works/pi-coding-agent").Ex
 			process.env,
 		);
 		if (reason === undefined) return undefined;
-		fs.appendFileSync(/** @type {string} */ (process.env.PI_CU_SMOKE_DIAG), `${reason}\n`);
+		process.stderr.write(`${reason}\n`);
 		return { block: true, reason };
 	});
 	pi.on("tool_result", async (event) => {

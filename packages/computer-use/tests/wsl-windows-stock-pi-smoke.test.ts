@@ -5,13 +5,7 @@ import path from "node:path";
 import { afterEach, test, vi } from "vitest";
 import manifest from "../package.json" with { type: "json" };
 import { NOT_RUN, PI_VERSION, runWslWindowsStockPiSmoke } from "../scripts/wsl-windows-stock-pi-smoke.mjs";
-import {
-	CONTENTION,
-	explainFailure,
-	foregroundRefusal,
-	parseOwnPids,
-	stopOwnScript,
-} from "./fixtures/wsl-windows-smoke-host.mjs";
+import { foregroundRefusal, parseOwnPids, stopOwnScript } from "./fixtures/wsl-windows-smoke-host.mjs";
 import extension from "./fixtures/wsl-windows-stock-pi-smoke-extension.mjs";
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
@@ -19,6 +13,7 @@ const temporary: string[] = [];
 afterEach(async () => {
 	Object.defineProperty(process, "platform", platform);
 	vi.unstubAllEnvs();
+	vi.restoreAllMocks();
 	for (const dir of temporary.splice(0)) await fs.rm(dir, { recursive: true, force: true });
 });
 
@@ -160,19 +155,21 @@ const listed = (...roots: unknown[]) => ({ ok: true, result: { roots } });
 const refusalFor = async (reply: unknown, ownPids = "[7]") =>
 	await foregroundRefusal((await fakeHelper(reply)).exe, ownPids, process.env);
 
-test("states contention as fact only for another process seen holding the foreground", async () => {
+test("reports contention only for another process seen holding the foreground", async () => {
 	assert.equal(await refusalFor(listed(OVERLAY, FIXTURE)), undefined);
+	assert.equal(await refusalFor(listed(OVERLAY)), undefined);
 	assert.match(
 		(await refusalFor(listed({ ...OVERLAY, isFocused: true }))) ?? "",
 		/^CONTENTION: .*quiet desktop.*\(pid 9 \(overlay\.exe\) holds it\)$/,
 	);
-	assert.match((await refusalFor(listed(OVERLAY))) ?? "", /^POSSIBLE CONTENTION: .*no listed window/);
 });
 
 test("keeps the reason when the foreground check fails", async () => {
 	for (const [reply, reason] of <[unknown, RegExp][]>[
 		[{ ok: false, error: { code: "boom", message: "no desktop" } }, /code 'boom': 'no desktop'/],
-		[{ ok: true, result: { roots: "none" } }, /roots of type 'string'/],
+		[{ ok: true, result: { roots: "none" } }, /roots '"none"', not an array/],
+		[{ ok: true, result: { roots: { count: 0 } } }, /roots '\{"count":0\}', not an array/],
+		[{ ok: true, result: {} }, /roots 'undefined', not an array/],
 		[listed({ ...FIXTURE, pid: "seven" }), /root 0 has pid 'seven'/],
 		[listed(FIXTURE, { ...OVERLAY, isFocused: 1 }), /root 1 has isFocused '1'/],
 		[listed({ ...FIXTURE, processName: null }), /root 0 has processName 'null'/],
@@ -180,58 +177,26 @@ test("keeps the reason when the foreground check fails", async () => {
 		const refusal = (await refusalFor(reply)) ?? "";
 		assert.match(refusal, /^foreground check failed: /);
 		assert.match(refusal, reason);
-		assert.equal(explainFailure("", "main", `${refusal}\n`), refusal);
 	}
 	assert.match((await refusalFor(listed(FIXTURE), '["7"]')) ?? "", /PI_CU_SMOKE_OWN_PIDS is '\["7"\]'/);
-	assert.throws(() => parseOwnPids(undefined), /is 'undefined'/);
+	assert.throws(() => parseOwnPids(undefined), /PI_CU_SMOKE_OWN_PIDS is 'undefined'/);
+	assert.throws(
+		() => parseOwnPids("[7"),
+		(error: Error) => /PI_CU_SMOKE_OWN_PIDS is '\[7'/.test(error.message) && error.cause instanceof SyntaxError,
+	);
 	assert.match(
 		(await foregroundRefusal("/nonexistent/helper", "[7]", process.env)) ?? "",
 		/^foreground check failed: .*ENOENT/,
 	);
 });
 
-test("marks an unexpected error another window can cause as possible, with its own text", () => {
-	const log = (...texts: string[]) =>
-		texts.map((text) => JSON.stringify({ tool: "act_ui", isError: text !== "ok", text })).join("\n");
-	for (const text of [
-		"WSL host helper command failed (occluded_target). Raise it.",
-		"WSL host helper command failed (focus_not_acquired).",
-		"WSL host helper command failed (app_blocked).",
-		"WSL host helper disconnected before replying; input lease retained.",
-	]) {
-		const line = explainFailure(log("ok", text), "main", "") ?? "";
-		assert.match(line, /^POSSIBLE CONTENTION: .*none was seen/);
-		assert.ok(line.endsWith(`act_ui said: ${text}`), line);
-	}
-	assert.equal(explainFailure(log("failed (target_not_editable)"), "main", ""), undefined);
-	const seen = `${CONTENTION}: seen`;
-	assert.equal(explainFailure(log("failed (occluded_target)"), "main", `${seen}\n${seen}\n`), seen);
-});
-
-test("says nothing about the refusals a phase expects", () => {
-	const record = (isError: boolean, text = "ok") => JSON.stringify({ tool: "act_ui", isError, text });
-	for (const [phase, refused] of <[string, number[]][]>[
-		["keyboard", [5]],
-		["menu", [4]],
-		["outside", [4, 7]],
-		["blocked", [1]],
-	]) {
-		const log = Array.from({ length: 10 }, (_, index) =>
-			refused.includes(index) ? record(true, "failed (focus_not_acquired)") : record(false),
-		).join("\n");
-		assert.equal(explainFailure(log, phase, ""), undefined, phase);
-	}
-});
-
 test("an expected refusal with an overlay over the fixture passes and prints nothing", async () => {
 	const { dir, exe } = await fakeHelper(listed(OVERLAY, FIXTURE));
 	const logPath = path.join(dir, "tool-log.jsonl");
-	const diagnosisPath = path.join(dir, "foreground.log");
 	const env = {
 		PI_COMPUTER_USE_WSL_HOST_HELPER: exe,
 		PI_CU_SMOKE_OWN_PIDS: "[7]",
 		PI_CU_SMOKE_LOG: logPath,
-		PI_CU_SMOKE_DIAG: diagnosisPath,
 	};
 	for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
 	type Handler = (event: Record<string, unknown>) => Promise<unknown>;
@@ -240,19 +205,20 @@ test("an expected refusal with an overlay over the fixture passes and prints not
 		on: (name: string, handler: Handler) => handlers.set(name, handler),
 		registerProvider: () => {},
 	} as unknown as Parameters<typeof extension>[0]);
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 	const refused = { toolName: "act_ui", isError: true, content: [{ type: "text", text: "failed (app_blocked)" }] };
 	assert.equal(await handlers.get("tool_call")?.({ toolName: "act_ui" }), undefined);
 	await handlers.get("tool_result")?.(refused);
 	const records = (await fs.readFile(logPath, "utf8")).trim().split("\n");
 	assert.equal(records.length, 1);
 	assert.doesNotMatch(records[0] as string, /CONTENTION/);
-	await assert.rejects(fs.access(diagnosisPath), { code: "ENOENT" });
+	assert.equal(stderr.mock.calls.length, 0);
 
-	// A blocked act is explained in the diagnosis file and nowhere else.
+	// A blocked act is explained on stderr, never in the tool log.
 	vi.stubEnv("PI_CU_SMOKE_OWN_PIDS", "[8]");
 	const blocked = await handlers.get("tool_call")?.({ toolName: "act_ui" });
 	assert.match(JSON.stringify(blocked), /"block":true,"reason":"CONTENTION: /);
-	assert.match(await fs.readFile(diagnosisPath, "utf8"), /^CONTENTION: .*pid 7/);
+	assert.match(String(stderr.mock.calls[0]?.[0]), /^CONTENTION: .*pid 7 .*\n$/);
 	assert.equal((await fs.readFile(logPath, "utf8")).trim().split("\n").length, 1);
 });
 
