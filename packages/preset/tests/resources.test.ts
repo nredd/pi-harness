@@ -1195,7 +1195,7 @@ const BATCH_PROTECTIONS: [name: string, rule: string, clause: string][] = [
 	[
 		"push only when green",
 		"Integration batch",
-		"Push the integration branch once they are green; until then merge no other lane and branch none off it.",
+		"Push the integration branch once they are green; until then, or until the merge is undone, merge no other lane and branch none off it.",
 	],
 	["checks on the merged result", "Integration batch", "rerun the affected checks on the merged result"],
 	[
