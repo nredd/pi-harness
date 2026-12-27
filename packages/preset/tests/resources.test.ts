@@ -1163,7 +1163,11 @@ const BATCH_PROTECTIONS: [name: string, rule: string, clause: string][] = [
 	["lane gate", "Integration batch", "Run the repo's own check for every package the lane changed, or the full gate"],
 	["no lane PR", "Integration batch", "Push the lane branch as backup, without a PR."],
 	["lane slots", "Integration batch", "runs every slot that the table in `code-review` step 4 requires for a lane"],
-	["round cap", "Integration batch", "Two rounds, or three when the lane touches"],
+	[
+		"round cap",
+		"Integration batch",
+		"Two rounds, or three when the lane touches security, concurrency, persistence or a public interface.",
+	],
 	[
 		"worker stops",
 		"Integration batch",
@@ -1182,13 +1186,17 @@ const BATCH_PROTECTIONS: [name: string, rule: string, clause: string][] = [
 	[
 		"held edits are saved",
 		"Integration batch",
-		"Its worker first commits unfinished edits to the lane branch, or saves them as a patch",
+		"Its worker first commits unfinished edits to the lane branch, or saves them as a patch in its scratch if a hook refuses, and leaves the worktree clean.",
 	],
 	["no blocker through", "Integration batch", "The cap never lets a blocker through."],
 	["reviewed before merged", "Integration batch", "As soon as a lane's review is accepted, check"],
 	["merge on the right branch", "Integration batch", "the integration worktree is clean and on the integration branch"],
 	["merge keeps the lane's commits", "Integration batch", "merge the lane with `git merge --no-ff`"],
-	["push only when green", "Integration batch", "Push the integration branch once they are green."],
+	[
+		"push only when green",
+		"Integration batch",
+		"Push the integration branch once they are green; until then merge no other lane and branch none off it.",
+	],
 	["checks on the merged result", "Integration batch", "rerun the affected checks on the merged result"],
 	[
 		"a red merge is undone",
