@@ -320,8 +320,9 @@ over 1 or a right or middle `button`):
   only while the target owns the foreground and the root window at that point; otherwise the drag releases where
   it is, with `occluded_target` and `evidence.deliveredUnits`. The reply reports `evidence.postedVertices`.
   A drag that moves or resizes its own window (title bar or edge) leaves later vertices outside it, so while the
-  foreground thread is moving or sizing that window (`GUI_INMOVESIZE`, `hwndMoveSize`) only the foreground and the
-  window instance are checked, not the window at the point. A menu gets no such exception: a press on a menu-bar item that opens its
+  foreground thread is moving or sizing that window (`GUI_INMOVESIZE`, `hwndMoveSize`) the window at the point need
+  not be the target, but the blocklist still applies to its owner: a blocked or unreadable one stops the drag with
+  `occluded_target` as above. A menu gets no such exception: a press on a menu-bar item that opens its
   drop-down, then a drag to an entry, stops at the start with `occluded_target`, because the drop-down is its own
   window (one that opens late can still receive the drag).
 - `scrollX`/`scrollY` are pixels, positive right and down, as on macOS and in browsers, clamped to 10000.

@@ -769,18 +769,31 @@ mod delivery {
     }
 
     /// `lost_point` for a drag vertex. A window that the drag itself moves or sizes
-    /// leaves the later vertices behind, so while that is happening only the
-    /// foreground and the instance are checked, not the window at the point.
+    /// leaves the later vertices behind, so while that is happening the window at the
+    /// point need not be the target. Its owner must still pass the blocklist: a
+    /// refusal there stops the drag here, before the motion's own admission would
+    /// make it uncertain.
     fn lost_vertex(
         sink: &impl RawInputSink,
         point: (i32, i32),
     ) -> Result<Option<Short>, ProtocolError> {
         let target = bound_target()?;
-        if sink.in_move_size(target.hwnd) {
-            lost(sink.foreground_owned(target.hwnd, target.instance))
-        } else {
-            lost_point(sink, point)
+        if !sink.in_move_size(target.hwnd) {
+            return lost_point(sink, point);
         }
+        let blocked = INPUT_POLICY.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .and_then(|policy| policy.blocked.clone())
+        });
+        let owners = sink.owners(target.hwnd, Some(point), false, false);
+        // Asked after the owners, so a replaced window is reported as that.
+        if let Some(short) = lost(sink.foreground_owned(target.hwnd, target.instance))? {
+            return Ok(Some(short));
+        }
+        Ok(admit_owners(blocked.as_deref(), &owners)
+            .is_err()
+            .then_some(LOST_POINT))
     }
 
     /// An ownership refusal stops the delivery short; any other failure ends it.
@@ -1548,6 +1561,9 @@ mod tests {
         Send(Vec<RawUnit>),
     }
 
+    /// A point and the process of another window under it.
+    type PointOwner = ((i32, i32), Option<String>);
+
     /// The point and current-pointer arguments of one admission.
     type Admission = (Option<(i32, i32)>, bool);
 
@@ -1578,6 +1594,8 @@ mod tests {
         moving_after: std::cell::Cell<Option<usize>>,
         /// Another window takes the foreground once this many events were recorded.
         background_after: std::cell::Cell<Option<usize>>,
+        /// The process of another window under this point, `None` when unreadable.
+        other_owner_at: RefCell<Option<PointOwner>>,
     }
 
     impl ScriptedSink {
@@ -1602,6 +1620,7 @@ mod tests {
                 covered_during_pause: std::cell::Cell::new(None),
                 moving_after: std::cell::Cell::new(None),
                 background_after: std::cell::Cell::new(None),
+                other_owner_at: RefCell::new(None),
             }
         }
 
@@ -1626,6 +1645,11 @@ mod tests {
             _allow_no_foreground: bool,
         ) -> Vec<Option<String>> {
             self.admissions.borrow_mut().push((point, current_pointer));
+            if let Some((at, owner)) = self.other_owner_at.borrow().as_ref() {
+                if point == Some(*at) {
+                    return vec![Some("safe.exe".to_owned()), owner.clone()];
+                }
+            }
             self.owners_list
                 .borrow_mut()
                 .pop_front()
@@ -2656,6 +2680,33 @@ mod tests {
         assert!(error.outcome_uncertain());
         assert_eq!(sink.events().last(), Some(&up));
         assert_eq!(sink.events().len(), 3, "start, press and release only");
+    }
+
+    #[test]
+    fn a_moving_window_stops_before_a_vertex_over_a_blocked_or_unreadable_owner() {
+        let mut args = pointer_args("drag", json!({}));
+        args["resolvedPath"] = json!([{"x":10,"y":20},{"x":30,"y":40},{"x":50,"y":20}]);
+        for owner in [Some("Secret.exe".to_owned()), None] {
+            let sink = steady_sink();
+            sink.moving_after.set(Some(2));
+            *sink.other_owner_at.borrow_mut() = Some(((50, 20), owner));
+            let result = run_act(&sink, &args, "coordinates").unwrap();
+            assert_eq!(result["outcome"], "unknown");
+            assert_eq!(result["error"]["code"], "occluded_target");
+            assert_eq!(
+                result["evidence"],
+                json!({ "postedVertices": 2, "deliveredUnits": 4 })
+            );
+            assert_eq!(
+                sink.events(),
+                [
+                    RecordedEvent::Move(10, 20),
+                    RecordedEvent::Send(vec![RawUnit::MouseDown(MouseButton::Left)]),
+                    RecordedEvent::Move(30, 40),
+                    RecordedEvent::Send(vec![RawUnit::MouseUp(MouseButton::Left)]),
+                ]
+            );
+        }
     }
 
     #[test]
