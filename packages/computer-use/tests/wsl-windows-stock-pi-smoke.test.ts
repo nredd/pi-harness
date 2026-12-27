@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, test } from "vitest";
 import manifest from "../package.json" with { type: "json" };
 import { NOT_RUN, PI_VERSION, runWslWindowsStockPiSmoke } from "../scripts/wsl-windows-stock-pi-smoke.mjs";
+import { CONTENTION, explainFailure, foreignForeground, stopOwnScript } from "./fixtures/wsl-windows-smoke-host.mjs";
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
 afterEach(() => Object.defineProperty(process, "platform", platform));
@@ -19,7 +20,9 @@ function fakes({
 	failing,
 	env = { PI_CU_WSL_WINDOWS_LIVE: "1", WSL_DISTRO_NAME: "Ubuntu" },
 	error,
+	binfmt = false,
 }: {
+	binfmt?: boolean;
 	failing?: string;
 	env?: NodeJS.ProcessEnv;
 	error?: Error;
@@ -34,6 +37,10 @@ function fakes({
 		deps: {
 			platform: "linux",
 			env,
+			wslProbes: {
+				existsSync: () => binfmt,
+				readFileSync: () => "Linux version 6.1 (gcc)",
+			},
 			access: async (file: string) => {
 				if (file === failing) throw new Error("missing");
 			},
@@ -85,7 +92,7 @@ test("returns NOT RUN when approval, CI, WSL env, or Cargo probe fails", async (
 	for (const [env, expected] of <[NodeJS.ProcessEnv, RegExp][]>[
 		[{ WSL_DISTRO_NAME: "Ubuntu" }, /PI_CU_WSL_WINDOWS_LIVE=1 is required/],
 		[{ PI_CU_WSL_WINDOWS_LIVE: "1", WSL_DISTRO_NAME: "Ubuntu", CI: "1" }, /CI cannot run/],
-		[{ PI_CU_WSL_WINDOWS_LIVE: "1" }, /WSL_DISTRO_NAME or WSL_INTEROP is required/],
+		[{ PI_CU_WSL_WINDOWS_LIVE: "1" }, /a WSL2 guest is required/],
 	]) {
 		const { calls, logs, deps } = fakes({ env });
 		assert.equal(await runWslWindowsStockPiSmoke(deps), NOT_RUN);
@@ -94,6 +101,10 @@ test("returns NOT RUN when approval, CI, WSL env, or Cargo probe fails", async (
 	}
 	const interopOnly = fakes({ env: { PI_CU_WSL_WINDOWS_LIVE: "1", WSL_INTEROP: "/run/WSL/1_interop" } });
 	assert.equal(await runWslWindowsStockPiSmoke(interopOnly.deps), 0);
+
+	// The binfmt entry alone marks a WSL guest, as `detectWsl` reads it.
+	const binfmtOnly = fakes({ env: { PI_CU_WSL_WINDOWS_LIVE: "1" }, binfmt: true });
+	assert.equal(await runWslWindowsStockPiSmoke(binfmtOnly.deps), 0);
 
 	const probeFail = fakes({ failing: "Cargo probe" });
 	assert.equal(await runWslWindowsStockPiSmoke(probeFail.deps), NOT_RUN);
@@ -117,4 +128,38 @@ test("reports NOT RUN on non-Linux or missing mingw prerequisite and uses defaul
 	const prefix = realPrefix.calls[1].args[realPrefix.calls[1].args.indexOf("--prefix") + 1];
 	assert.match(path.basename(prefix), /^pi-cu-wsl-win-smoke-/);
 	await assert.rejects(fs.access(prefix), { code: "ENOENT" });
+});
+
+test("names a foreign foreground holder by pid and image only", () => {
+	const own = new Set([7]);
+	assert.equal(foreignForeground([{ pid: 7, isFocused: true }], own), undefined);
+	assert.equal(
+		foreignForeground(
+			[
+				{ pid: 7, isFocused: false },
+				{ pid: 9, isFocused: true, processName: "other.exe" },
+			],
+			own,
+		),
+		"pid 9 (other.exe) holds it",
+	);
+	assert.equal(foreignForeground([{ pid: 7 }], own), "no listed window holds it");
+});
+
+test("explains only failures another window can cause", () => {
+	for (const text of [
+		`${CONTENTION}: pid 9 holds it`,
+		"act_ui failed (occluded_target)",
+		"Windows foreground transition could not be verified",
+	])
+		assert.match(explainFailure(text) ?? "", /needs a quiet desktop/);
+	for (const text of ["failed (focus_not_acquired)", "failed (target_not_editable)", "main tool error"])
+		assert.equal(explainFailure(text), undefined);
+});
+
+test("stops only processes running from the run's own staging directory", () => {
+	const script = stopOwnScript("C:\\Temp\\o'run\\");
+	assert.match(script, /^\$dir = 'C:\\Temp\\o''run\\'; /);
+	assert.match(script, /\.Path\.StartsWith\(\$dir, \[StringComparison\]::OrdinalIgnoreCase\)/);
+	assert.doesNotMatch(script, /taskkill|\/IM/);
 });

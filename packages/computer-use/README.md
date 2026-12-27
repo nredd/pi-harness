@@ -157,8 +157,16 @@ covering bounded UIA discovery/reads, `setText`/`press` actions, pattern-with-co
 fallback, minimize/restore screenshot capture, `blocked_apps` refusal, concurrent session lock
 queueing, and retained-lease preservation. Keyboard cases (`#2046`) type into the entry field through
 the outline root ref and through current focus without a ref, before and after a click, and show that a
-refused `typeText` on a button keeps the helper and releases the lease. Mixed-DPI negative-origin multi-monitor desktop
+refused `typeText` on a button keeps the helper and releases the lease. A menu-bar case (`#2068`) opens the `File`
+drop-down with `Alt+F`, shows from the fixture's own state that `Down` and `Escape` arrived and closed the menu without
+running a command, and that `typeText` is refused with nothing typed. Mixed-DPI negative-origin multi-monitor desktop
 verification remains **NOT RUN**.
+
+The smoke needs a quiet desktop: its fixtures must be able to take and keep the foreground. It uses its own staged
+helper copy and lease directory, so it does not serialize with a session on the configured shared lease, and do not
+drive the Windows desktop from anything else while it runs. When another window covers a fixture or takes its focus,
+it fails with a `CONTENTION:` line. Cleanup stops only processes running from its own staging directory, so other
+sessions' `windows-bridge.exe` processes are left alone. It honors `CARGO_TARGET_DIR`.
 
 ## Windows native helper safety
 
@@ -215,9 +223,9 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   `keypress` asks neither.
 - While a menu is open (classic Win32 menus take no focus but read the keys), `typeText` and the `setText` keyboard
   fallback refuse with `focus_not_acquired`. `keypress` while a menu is open is attempted under the same focus checks,
-  and is refused with `focus_not_acquired` if focus sits in a separately owned popup. Delivery to context menus and
-  the system menu was verified live; menu-bar drop-downs were not. `setText` through `ValuePattern` posts no keys and
-  is unaffected.
+  and is refused with `focus_not_acquired` if focus sits in a separately owned popup. Delivery to context menus, the
+  system menu and a menu-bar drop-down (ref-less `Down` and `Escape` on the classic Win32 synthetic fixture) was
+  verified live. `setText` through `ValuePattern` posts no keys and is unaffected.
 - Focus that is elsewhere, a `SetFocus` call or read-back that fails, and a target that cannot take focus refuse with
   `focus_not_acquired`. Nothing is posted by such a refusal, so it is a normal error reply that keeps the helper and
   releases the lease, even after `SetFocus` moved focus. A transaction keeps the steps delivered before a
