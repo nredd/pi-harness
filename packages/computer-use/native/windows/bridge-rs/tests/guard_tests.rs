@@ -621,6 +621,17 @@ fn a_hit_element_without_an_identity_is_judged_by_its_ancestors() {
 }
 
 #[test]
+fn only_the_window_being_moved_or_sized_counts_as_moving() {
+    use windows_bridge::guard::{moving_or_sizing, GUI_MOVE_SIZE_FLAG};
+    assert!(moving_or_sizing(7, GUI_MOVE_SIZE_FLAG | 0x01, 7));
+    assert!(
+        !moving_or_sizing(7, GUI_MOVE_SIZE_FLAG, 8),
+        "another window"
+    );
+    assert!(!moving_or_sizing(7, 0x04, 7), "no move or size loop");
+}
+
+#[test]
 fn bounds_validate_path_and_hit_ancestry_edge_cases() {
     assert!(WINDOW.valid());
     assert!(WINDOW.contains(-1000.0, 20.0));

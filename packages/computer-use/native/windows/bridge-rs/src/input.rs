@@ -669,7 +669,7 @@ mod delivery {
             hwnd: isize,
             instance: WindowInstance,
         ) -> Result<(), ProtocolError>;
-        /// Whether the thread of `hwnd` is in its modal loop for moving or sizing a window.
+        /// Whether `hwnd` itself is being moved or sized by its thread's modal loop.
         fn in_move_size(&self, hwnd: isize) -> bool;
         fn cursor_pos(&self) -> Result<(i32, i32), ProtocolError>;
         /// `VkKeyScanExW` on the keyboard layout of the window that has focus inside
@@ -769,7 +769,7 @@ mod delivery {
     }
 
     /// `lost_point` for a drag vertex. A window that the drag itself moves or sizes
-    /// leaves the later vertices behind, so while its thread is doing that only the
+    /// leaves the later vertices behind, so while that is happening only the
     /// foreground and the instance are checked, not the window at the point.
     fn lost_vertex(
         sink: &impl RawInputSink,
@@ -1256,10 +1256,9 @@ mod native {
     use windows::Win32::Foundation::{HWND, POINT};
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
-        GetWindowThreadProcessId, WindowFromPoint, GUITHREADINFO, GUI_INMOVESIZE, SM_CXDOUBLECLK,
-        SM_CXVIRTUALSCREEN, SM_CYDOUBLECLK, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-        SM_YVIRTUALSCREEN,
+        GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId,
+        WindowFromPoint, SM_CXDOUBLECLK, SM_CXVIRTUALSCREEN, SM_CYDOUBLECLK, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
     };
 
     const _: () = {
@@ -1284,6 +1283,10 @@ mod native {
         assert!(VK_F1_CODE == VK_F1.0);
         assert!(VK_A_CODE == VK_A.0);
         assert!(VK_L_CODE == VK_L.0);
+        assert!(
+            crate::guard::GUI_MOVE_SIZE_FLAG
+                == windows::Win32::UI::WindowsAndMessaging::GUI_INMOVESIZE.0
+        );
     };
 
     struct Win32Sink;
@@ -1373,18 +1376,7 @@ mod native {
         }
 
         fn in_move_size(&self, hwnd: isize) -> bool {
-            let mut info = GUITHREADINFO {
-                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-                ..Default::default()
-            };
-            // SAFETY: a borrowed handle, and Windows writes only the sized local struct.
-            // A failed read answers no, which keeps the window-at-point check.
-            unsafe {
-                let thread = GetWindowThreadProcessId(HWND(hwnd as *mut _), None);
-                thread != 0
-                    && GetGUIThreadInfo(thread, &mut info).is_ok()
-                    && info.flags.0 & GUI_INMOVESIZE.0 != 0
-            }
+            crate::window::moving_or_sizing(hwnd)
         }
 
         fn cursor_pos(&self) -> Result<(i32, i32), ProtocolError> {

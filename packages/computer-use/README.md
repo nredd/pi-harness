@@ -320,16 +320,17 @@ over 1 or a right or middle `button`):
   only while the target owns the foreground and the root window at that point; otherwise the drag releases where
   it is, with `occluded_target` and `evidence.deliveredUnits`. The reply reports `evidence.postedVertices`.
   A drag that moves or resizes its own window (title bar or edge) leaves later vertices outside it, so while the
-  target's thread is in that move or size loop (`GUI_INMOVESIZE`) only the foreground and the window instance are
-  checked, not the window at the point. A menu gets no such exception: a press on a menu-bar item that opens its
+  foreground thread is moving or sizing that window (`GUI_INMOVESIZE`, `hwndMoveSize`) only the foreground and the
+  window instance are checked, not the window at the point. A menu gets no such exception: a press on a menu-bar item that opens its
   drop-down, then a drag to an entry, stops at the start with `occluded_target`, because the drop-down is its own
   window (one that opens late can still receive the drag).
 - `scrollX`/`scrollY` are pixels, positive right and down, as on macOS and in browsers, clamped to 10000.
   Windows has no pixel wheel unit: 100 pixels is one wheel notch (`evidence.postedWheel` reports the wheel data) and
   the target decides the distance.
 - A ref with a UIA `ScrollPattern` is stepped without moving the pointer: three line steps per 100 pixels, at least
-  one. `evidence.postedScrollSteps` reports the steps posted. The element is resolved once per scroll. The ref
-  scrolls of one request get 5 s in all, resolving included: one cut short on a slow provider or a very long delta adds `evidence.deliveredUnits` and the error `input_deadline_expired`, which stops
+  one. `evidence.postedScrollSteps` reports the steps posted. The element is looked up once for all the steps, and
+  its identity rechecked before each. The ref scrolls of one request step for 5 s in all, counting that lookup but
+  not the live-target check before it: one cut short on a slow provider or a very long delta adds `evidence.deliveredUnits` and the error `input_deadline_expired`, which stops
   the transaction.
 
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and

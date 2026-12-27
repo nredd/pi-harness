@@ -698,25 +698,40 @@ pub fn process_executable(pid: u32) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// Owning process of the window with keyboard focus inside the foreground `hwnd`
-/// (`guard::focused_window`). Thread 0 asks for the foreground thread, which also
-/// answers for a console window whose reported thread is its client's. Win32 reads
-/// only, cheap enough to repeat before every input unit.
+/// `GetGUIThreadInfo` of the foreground thread. Thread 0 asks for it, which also
+/// answers for a console window whose reported thread is its client's.
 #[cfg(windows)]
-pub fn focused_window(hwnd: isize) -> Option<crate::guard::FocusedWindow> {
-    let window = |handle: isize| HWND(handle as *mut _);
+fn foreground_gui_thread() -> Option<GUITHREADINFO> {
     let mut info = GUITHREADINFO {
         cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
         ..Default::default()
     };
     // SAFETY: Windows writes only the sized local struct.
-    let gui = unsafe { GetGUIThreadInfo(0, &mut info) }
+    unsafe { GetGUIThreadInfo(0, &mut info) }
         .ok()
-        .map(|()| crate::guard::GuiThread {
-            focus: info.hwndFocus.0 as isize,
-            active: info.hwndActive.0 as isize,
-            flags: info.flags.0,
-        });
+        .map(|()| info)
+}
+
+/// Whether the user or a drag is moving or sizing `hwnd` itself right now. A failed
+/// read answers no, which keeps the window-at-point check.
+#[cfg(windows)]
+pub fn moving_or_sizing(hwnd: isize) -> bool {
+    foreground_gui_thread().is_some_and(|info| {
+        crate::guard::moving_or_sizing(hwnd, info.flags.0, info.hwndMoveSize.0 as isize)
+    })
+}
+
+/// Owning process of the window with keyboard focus inside the foreground `hwnd`
+/// (`guard::focused_window`). Win32 reads only, cheap enough to repeat before every
+/// input unit.
+#[cfg(windows)]
+pub fn focused_window(hwnd: isize) -> Option<crate::guard::FocusedWindow> {
+    let window = |handle: isize| HWND(handle as *mut _);
+    let gui = foreground_gui_thread().map(|info| crate::guard::GuiThread {
+        focus: info.hwndFocus.0 as isize,
+        active: info.hwndActive.0 as isize,
+        flags: info.flags.0,
+    });
     crate::guard::focused_window(
         hwnd,
         // SAFETY: borrowed handle, used only for the reads below.

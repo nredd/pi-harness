@@ -1337,7 +1337,8 @@ fn act_on_ref(
     )?;
     // Even semantic mutation must start from the exact live identity/geometry. Each
     // UIA delivery below resolves its element again and refuses it unless the window
-    // is still the observed instance after that resolution.
+    // is still the observed instance after that resolution; a scroll resolves once
+    // and rechecks identity and instance before every step.
     live_ref_target(&element, record.instance)?;
     #[cfg(windows)]
     input::admit_target(element.hwnd, record.instance)?;
@@ -1386,31 +1387,33 @@ fn act_on_ref(
                 .get("scrollY")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0);
+            if INPUT_CLOSED.load(Ordering::Acquire) {
+                return Err(cancelled());
+            }
             let (spent, started) = (SCROLL_SPENT.get(), Instant::now());
-            let mut scroller = None;
-            let stepped = step_scroll_pattern(
-                sx,
-                sy,
-                || spent + started.elapsed(),
-                |x, y| {
-                    if INPUT_CLOSED.load(Ordering::Acquire) {
-                        return Err(cancelled());
-                    }
-                    if scroller.is_none() {
-                        scroller = windows_bridge::uia::scroller(
-                            element.hwnd,
-                            record.instance,
-                            &element.runtime_id,
-                            &element.automation_id,
-                        )?;
-                    }
-                    let Some(scroller) = &scroller else {
-                        return Ok(windows_bridge::uia::ScrollResult::NoPattern);
-                    };
-                    scroller.step(x, y)?;
-                    Ok(windows_bridge::uia::ScrollResult::Scrolled)
-                },
-            );
+            let stepped = windows_bridge::uia::scroller(
+                element.hwnd,
+                record.instance,
+                &element.runtime_id,
+                &element.automation_id,
+            )
+            .and_then(|scroller| {
+                scroller
+                    .map(|scroller| {
+                        step_scroll_pattern(
+                            sx,
+                            sy,
+                            || spent + started.elapsed(),
+                            |x, y| {
+                                if INPUT_CLOSED.load(Ordering::Acquire) {
+                                    return Err(cancelled());
+                                }
+                                scroller.step(x, y)
+                            },
+                        )
+                    })
+                    .transpose()
+            });
             SCROLL_SPENT.set(spent + started.elapsed());
             match stepped? {
                 Some(posted) => Ok(scroll_response(
@@ -1516,34 +1519,24 @@ fn scroll_steps(pixels: f64) -> u32 {
 }
 
 /// Step the `ScrollPattern` once per line of the delta until done or out of budget,
-/// returning the steps posted per axis, or `None` when there is no pattern.
+/// returning the steps posted per axis.
 fn step_scroll_pattern(
     x: f64,
     y: f64,
     mut elapsed: impl FnMut() -> std::time::Duration,
-    mut step: impl FnMut(f64, f64) -> Result<windows_bridge::uia::ScrollResult, ProtocolError>,
-) -> Result<Option<(u32, u32)>, ProtocolError> {
+    mut step: impl FnMut(f64, f64) -> Result<(), ProtocolError>,
+) -> Result<(u32, u32), ProtocolError> {
     let wanted = (scroll_steps(x), scroll_steps(y));
     let mut posted = (0, 0);
     loop {
         let more = (posted.0 < wanted.0, posted.1 < wanted.1);
         let delivered = posted != (0, 0);
-        match step(if more.0 { x } else { 0.0 }, if more.1 { y } else { 0.0 })
-            .map_err(|error| windows_bridge::guard::uncertain_if(delivered, error))?
-        {
-            windows_bridge::uia::ScrollResult::Scrolled => {}
-            windows_bridge::uia::ScrollResult::NoPattern if !delivered => return Ok(None),
-            windows_bridge::uia::ScrollResult::NoPattern => {
-                return Err(ProtocolError::uncertain(
-                    "The element stopped offering its scroll pattern",
-                    ErrorCode::StaleRef,
-                ))
-            }
-        }
+        step(if more.0 { x } else { 0.0 }, if more.1 { y } else { 0.0 })
+            .map_err(|error| windows_bridge::guard::uncertain_if(delivered, error))?;
         posted.0 += u32::from(more.0);
         posted.1 += u32::from(more.1);
         if posted == wanted || elapsed() >= SCROLL_STEP_BUDGET {
-            return Ok(Some(posted));
+            return Ok(posted);
         }
     }
 }
@@ -2656,7 +2649,7 @@ mod tests {
 
     #[test]
     fn multi_and_non_left_clicks_bypass_the_invocation_patterns() {
-        for (params, single) in [
+        for (params, pattern) in [
             (json!({}), true),
             (json!({"clickCount":1}), true),
             (json!({"button":"left"}), true),
@@ -2665,7 +2658,7 @@ mod tests {
             (json!({"clickCount":2}), false),
             (json!({"clickCount":3}), false),
         ] {
-            assert_eq!(pattern_click(&params), single, "{params}");
+            assert_eq!(pattern_click(&params), pattern, "{params}");
         }
     }
 
@@ -2767,7 +2760,6 @@ mod tests {
 
     #[test]
     fn scroll_pattern_stepping_posts_each_axis_and_reports_the_count() {
-        use windows_bridge::uia::ScrollResult;
         let run = |x, y, clock: u64| {
             let mut calls = Vec::new();
             let posted = step_scroll_pattern(
@@ -2776,36 +2768,25 @@ mod tests {
                 || std::time::Duration::from_secs(clock),
                 |x, y| {
                     calls.push((x, y));
-                    Ok(ScrollResult::Scrolled)
+                    Ok(())
                 },
             );
             (posted.unwrap(), calls)
         };
         assert_eq!(
             run(-33.0, 100.0, 0),
-            (
-                Some((1, 3)),
-                vec![(-33.0, 100.0), (0.0, 100.0), (0.0, 100.0)]
-            )
+            ((1, 3), vec![(-33.0, 100.0), (0.0, 100.0), (0.0, 100.0)])
         );
-        assert_eq!(run(100.0, 0.0, 0), (Some((3, 0)), vec![(100.0, 0.0); 3]));
+        assert_eq!(run(100.0, 0.0, 0), ((3, 0), vec![(100.0, 0.0); 3]));
         // Out of budget: only what was posted is reported.
-        assert_eq!(run(0.0, 300.0, 5), (Some((0, 1)), vec![(0.0, 300.0)]));
-        // A zero delta still probes the pattern once, moving nothing.
-        assert_eq!(run(0.0, 0.0, 0), (Some((0, 0)), vec![(0.0, 0.0)]));
+        assert_eq!(run(0.0, 300.0, 5), ((0, 1), vec![(0.0, 300.0)]));
+        // A zero delta still steps once, moving nothing.
+        assert_eq!(run(0.0, 0.0, 0), ((0, 0), vec![(0.0, 0.0)]));
     }
 
     #[test]
     fn scroll_pattern_stepping_marks_a_later_refusal_uncertain() {
-        use windows_bridge::uia::ScrollResult;
-        let none = step_scroll_pattern(
-            0.0,
-            100.0,
-            || std::time::Duration::ZERO,
-            |_, _| Ok(ScrollResult::NoPattern),
-        );
-        assert_eq!(none.unwrap(), None);
-        for (first_fails, lost_pattern) in [(true, false), (false, false), (false, true)] {
+        for first_fails in [true, false] {
             let mut calls = 0;
             let error = step_scroll_pattern(
                 0.0,
@@ -2814,9 +2795,7 @@ mod tests {
                 |_, _| {
                     calls += 1;
                     if calls == 1 && !first_fails {
-                        Ok(ScrollResult::Scrolled)
-                    } else if lost_pattern {
-                        Ok(ScrollResult::NoPattern)
+                        Ok(())
                     } else {
                         Err(ProtocolError::new("refused", ErrorCode::RootStale))
                     }

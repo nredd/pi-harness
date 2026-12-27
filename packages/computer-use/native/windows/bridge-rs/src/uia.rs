@@ -1021,11 +1021,6 @@ mod native {
         NoPattern,
     }
 
-    pub enum ScrollResult {
-        Scrolled,
-        NoPattern,
-    }
-
     pub fn snapshot(
         hwnd: isize,
         instance: WindowInstance,
@@ -1577,12 +1572,15 @@ mod native {
         element: IUIAutomationElement,
         hwnd: isize,
         instance: WindowInstance,
+        runtime_id: Vec<i32>,
+        automation_id: String,
         _com: ComGuard,
     }
 
     impl Scroller {
         /// One line step toward the signs of `x` and `y`, refused once the element
-        /// is disabled or offscreen or the window is no longer the observed one.
+        /// no longer has its observed identity, is disabled or offscreen, or the
+        /// window is no longer the observed one.
         pub fn step(&self, x: f64, y: f64) -> Result<(), ProtocolError> {
             let amount = |delta: f64| {
                 if delta > 0.0 {
@@ -1593,6 +1591,11 @@ mod native {
                     ScrollAmount_NoAmount
                 }
             };
+            if runtime_id(&self.element).map_err(before_delivery)? != self.runtime_id {
+                return Err(before_delivery("Element reference is stale".to_owned()));
+            }
+            ensure_observed_automation_id(&self.element, &self.automation_id)
+                .map_err(before_delivery)?;
             ensure_actionable(&self.element).map_err(before_delivery)?;
             crate::window::ensure_instance(self.hwnd, self.instance, Ok(()))?;
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
@@ -1616,11 +1619,18 @@ mod native {
             UIA_ScrollPatternId,
             UIA_IsScrollPatternAvailablePropertyId,
         )?;
-        Ok(pattern.map(|pattern| Scroller {
+        // Not `pattern.map`: dropping its unused closure would uninitialize COM
+        // while `_uia` is still alive.
+        let Some(pattern) = pattern else {
+            return Ok(None);
+        };
+        Ok(Some(Scroller {
             pattern,
             element,
             hwnd,
             instance,
+            runtime_id: runtime_id_target.to_vec(),
+            automation_id: automation_id.to_owned(),
             _com: com,
         }))
     }
@@ -1789,8 +1799,8 @@ mod native {
 pub use native::{
     acquire_root, focus_for_input, focused_receiver, live_elements, live_elements_owned,
     occlusion_ok, press, read_text_in_root, root_elements, scroller, set_text, snapshot,
-    uia_extract, window_runtime_id, ElementSnapshot, Focus, PressResult, ScrollResult, Scroller,
-    SetTextResult, UiaRoot,
+    uia_extract, window_runtime_id, ElementSnapshot, Focus, PressResult, Scroller, SetTextResult,
+    UiaRoot,
 };
 
 #[cfg(not(windows))]
@@ -1811,11 +1821,6 @@ pub enum PressResult {
 #[cfg(not(windows))]
 pub enum SetTextResult {
     Set { value: Option<String> },
-    NoPattern,
-}
-#[cfg(not(windows))]
-pub enum ScrollResult {
-    Scrolled,
     NoPattern,
 }
 #[cfg(not(windows))]
@@ -1944,6 +1949,7 @@ impl Scroller {
         match *self {}
     }
 }
+/// Off Windows there is no UIA to resolve an element with.
 #[cfg(not(windows))]
 pub fn scroller(
     _hwnd: isize,

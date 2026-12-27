@@ -223,6 +223,16 @@ pub fn admit_value_write(read_only: bool) -> Result<(), ProtocolError> {
 /// and `GUI_POPUPMENUMODE`. A menu takes no focus, yet its modal loop reads the keys.
 pub const GUI_MENU_FLAGS: u32 = 0x04 | 0x08 | 0x10;
 
+/// `GUITHREADINFO.flags` bit of a thread in its modal loop for moving or sizing a
+/// window: `GUI_INMOVESIZE`.
+pub const GUI_MOVE_SIZE_FLAG: u32 = 0x02;
+
+/// Whether the foreground GUI thread, with `flags` and `hwndMoveSize` `moving`, is
+/// moving or sizing the window `hwnd` itself.
+pub fn moving_or_sizing(hwnd: isize, flags: u32, moving: isize) -> bool {
+    flags & GUI_MOVE_SIZE_FLAG != 0 && moving == hwnd
+}
+
 /// The window that has keyboard focus, as input admission sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FocusedWindow {
