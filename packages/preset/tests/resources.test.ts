@@ -302,7 +302,7 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 			"Always run the Spec review.",
 			"Never accept a self-reported review",
 			"in the background if their completion wakes you, also in a delegated session",
-			"Otherwise, and in Plan mode, use blocking calls.",
+			"Otherwise use blocking calls.",
 			"record axis, mode, original base, review base, HEAD, identity and model.",
 			"never abbreviated",
 			"Do not abort or guess on a gap",
@@ -1037,7 +1037,8 @@ test("the original-base rule is pinned across code-review, get-it-merged and shi
 /** One top-level rule of the shipping contract, with its sub-bullets. */
 const contractRule = (contract: string, label: string): string => {
 	const start = contract.indexOf(`\n- **${label}`) + 1;
-	return start === 0 ? "" : contract.slice(start, contract.indexOf("\n- **", start));
+	const next = contract.indexOf("\n- **", start);
+	return start === 0 ? "" : contract.slice(start, next < 0 ? undefined : next);
 };
 
 /** Names of the CI-wait protections a contract text no longer carries. */
@@ -1211,6 +1212,7 @@ const BATCH_PROTECTIONS: [name: string, rule: string, clause: string][] = [
 	],
 	["no empty PR", "Integration batch", "If no lane merged, open no PR"],
 	["lane cleanup", "Worktree cleanup", "once the pushed integration branch contains the lane's `HEAD`"],
+	["lane branch is deleted where it is merged", "Worktree cleanup", "delete it from the integration worktree"],
 	["integration worktree stays", "Worktree cleanup", "The integration worktree is the PR's worktree."],
 	["escalation count", "Safety escalation", "(in a batch lane the `Lane review cap` counts instead)"],
 ];
@@ -1258,6 +1260,8 @@ test("batch callers point to the integration batch rule and restate none of it",
 	assert.ok(!/\b(?:all three|both) reports\b/.test(round), "the slot table is the only reviewer list");
 	assert.ok(section(ship, "8. Open the PR").includes("`--head <integration-branch> --base <target-branch>`"));
 	assert.ok(section(ship, "8. Open the PR").includes("A lane worker opens no PR"));
+	assert.ok(section(ship, "8. Open the PR").includes("none for a held lane's issues"), "a merge must not close them");
+	assert.ok(ship.includes("Each lane worker runs steps 1 to 7 and its handoff in step 9"));
 	const review = readText("skills/code-review/SKILL.md");
 	assert.ok(review.includes("For a lane of an `Integration batch` the target is the integration branch"));
 });
@@ -1360,7 +1364,7 @@ const REVIEW_SLOTS = [
 	["Spec", "axis", "always", "always"],
 	["Parent critic", "critic", "never", "always"],
 	["Parent design critic", "critic", "never", "design-level work"],
-	["Worker critic", "critic", "worker can spawn critic", "never"],
+	["Worker critic", "critic", "always", "never"],
 	["Lane design critic", "critic", "every lane of an `Integration batch`", "never"],
 ];
 const STATUS_LITERALS = ["`NOT REQUIRED`", "`PENDING`", "`ACCEPTED (replacement)`", "`ACCEPTED`"];
@@ -1381,8 +1385,21 @@ const tableBody = (lines: string[], header: string): string[][] => {
 	return body;
 };
 
-const slotRequired = (rule: string, design: boolean, canSpawn: boolean): boolean =>
-	rule === "always" || (rule === "design-level work" && design) || (rule === "worker can spawn critic" && canSpawn);
+/** Whether a table cell requires its slot. A cell this doesn't know throws, so a new rule can't go untested. */
+const slotRequired = (rule: string, design: boolean, lane: boolean): boolean => {
+	switch (rule) {
+		case "always":
+			return true;
+		case "never":
+			return false;
+		case "design-level work":
+			return design;
+		case "every lane of an `Integration batch`":
+			return lane;
+		default:
+			throw new Error(`unknown slot rule: ${rule}`);
+	}
+};
 
 /** Sentences of a markdown passage, with bullets and line wraps folded in. */
 const sentences = (text: string): string[] =>
@@ -1519,25 +1536,29 @@ test("worker patch and parent admission require different complete slot sets", (
 		),
 	);
 	assert.ok(step4.includes("In `WORKER-CORRECTION`, all required slots must be accepted before authorizing fixes."));
-	const passes = (column: number, ready: string[], design = false, canSpawn = true) =>
-		slots.every((slot) => !slotRequired(slot[column] ?? "", design, canSpawn) || ready.includes(slot[0] ?? ""));
+	const passes = (column: number, ready: string[], { design = false, lane = false } = {}) =>
+		slots.every((slot) => !slotRequired(slot[column] ?? "", design, lane) || ready.includes(slot[0] ?? ""));
 	const axes = ["Standards", "Spec"];
 	const trio = [...axes, "Worker critic"];
+	const laneSlots = [...trio, "Lane design critic"];
 	const parent = [...axes, "Parent critic"];
 	assert.ok(passes(2, trio));
 	assert.ok(!passes(2, parent));
+	assert.ok(!passes(2, axes), "the parent runs the critic a worker can't start");
 	assert.ok(!passes(2, ["Standards", "Worker critic"]));
-	assert.ok(passes(2, axes, true, false));
+	assert.ok(!passes(2, trio, { lane: true }), "a lane needs its design review");
+	assert.ok(passes(2, laneSlots, { lane: true }));
 	assert.ok(!passes(3, trio));
 	assert.ok(passes(3, parent));
-	assert.ok(!passes(3, parent, true));
-	assert.ok(passes(3, [...parent, "Parent design critic"], true));
-	const requiredFor = (column: number, design: boolean, canSpawn: boolean) =>
-		slots.filter((slot) => slotRequired(slot[column] ?? "", design, canSpawn)).map((slot) => slot[0]);
+	assert.ok(!passes(3, parent, { design: true }));
+	assert.ok(passes(3, [...parent, "Parent design critic"], { design: true }));
+	assert.throws(() => slotRequired("sometimes", false, false), /unknown slot rule: sometimes/);
+	const requiredFor = (column: number, design: boolean, lane: boolean) =>
+		slots.filter((slot) => slotRequired(slot[column] ?? "", design, lane)).map((slot) => slot[0]);
 	for (const design of BOOLS) {
-		for (const canSpawn of BOOLS) {
-			assert.deepEqual(requiredFor(2, design, canSpawn), canSpawn ? trio : axes);
-			assert.deepEqual(requiredFor(3, design, canSpawn), design ? [...parent, "Parent design critic"] : parent);
+		for (const lane of BOOLS) {
+			assert.deepEqual(requiredFor(2, design, lane), lane ? laneSlots : trio);
+			assert.deepEqual(requiredFor(3, design, lane), design ? [...parent, "Parent design critic"] : parent);
 		}
 	}
 });

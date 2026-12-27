@@ -66,7 +66,7 @@ Pi: call `Agent` with that name as `subagent_type`, `run_in_background: true` (b
 
 The role texts are `agents/<name>.md`, beside the `skills/` folder this file really lives in. This skill's folder may be a link, so follow it: `cd -P <this skill's folder>/../../agents`. If the role text is not there, the slot stays `PENDING`. Tell the reviewer that the tool names in it are Pi's, and that this replaces its ban on a shell: use your own read tools, and a shell only to read (e.g. `git diff`, `gh issue view`).
 
-Start both axes in one message, in the background if their completion wakes you, also in a delegated session. Otherwise, and in Plan mode, use blocking calls. Wait for both reports without polling before you return: end the turn to wait only if you will be woken. Reviewers still running when your run ends are cancelled. To hand slots to your parent, return once your own reviewers are done, with their reports and every open slot by name with its pins. The parent runs all of them and resumes you with their reports, or starts a new worker on your branch with the whole round; that worker adjudicates it.
+Start both axes in one message, in the background if their completion wakes you, also in a delegated session. Otherwise use blocking calls. Wait for both reports without polling before you return: end the turn to wait only if you will be woken. Reviewers still running when your run ends are cancelled. To hand slots to your parent, return once your own reviewers are done, with their reports and every open slot by name with its pins. The parent runs all of them and resumes you with their reports, or starts a new worker on your branch with the whole round; that worker adjudicates it.
 
 For every invocation, record axis, mode, original base, review base, HEAD, identity and model.
 
@@ -91,7 +91,7 @@ Verify each returned report on substance before accepting. Never accept a self-r
 | Spec | axis | always | always |
 | Parent critic | critic | never | always |
 | Parent design critic | critic | never | design-level work |
-| Worker critic | critic | worker can spawn critic | never |
+| Worker critic | critic | always | never |
 | Lane design critic | critic | every lane of an `Integration batch` | never |
 
 In `PARENT-ADMISSION`, for design-level work the parent dispatches `review-coherence` in `Parent design critic` when any objective coherence/design trigger fires: a new module, script, CLI, CI workflow, config surface, or public interface; `>5` changed files; `>250` net added lines; or cross-cutting persistence, concurrency, auth, orchestration, or wire-format changes. A worker allowed to dispatch `review-coherence` can also run it in `WORKER-CORRECTION` when those triggers fire (recording its output on `Worker critic:`, never on a parent admission slot). In `Lane design critic`, `review-coherence` runs without a trigger and has its own receipt. A worker critic never fills a parent admission slot. Classify each slot independently as `NOT REQUIRED`, `PENDING`, `ACCEPTED (replacement)`, or `ACCEPTED`. In `WORKER-CORRECTION`, all required slots must be accepted before authorizing fixes. Admission requires every required `PARENT-ADMISSION` slot accepted either in a `whole` round from the original base to the final `HEAD`, or via a prior accepted `whole` round whose reviewed `HEAD` remains an ancestor of the final `HEAD` with only minimal/mechanical follow-ups (carried forward with the delta noted, or paired with a `corrective` delta review over `<prior-head>..<final-head>`).

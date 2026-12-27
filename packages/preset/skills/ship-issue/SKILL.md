@@ -13,8 +13,8 @@ owns the final critic, the CI waits, and the protected merge outcome; a delegate
 worker hands those back with concrete handles.
 
 Two or more issues in one repo: the parent reads every issue (step 1), then plans the lanes per the
-`Integration batch` rule in the `shipping-contract` skill. Each lane runs steps 1 to 7, and the parent
-runs steps 8 to 10 once, for the integration branch.
+`Integration batch` rule in the `shipping-contract` skill. Each lane worker runs steps 1 to 7 and its handoff in step 9,
+and the parent runs steps 8 to 10 once, for the integration branch.
 
 The repo's own `CLAUDE.md` / `AGENTS.md` OVERRIDES everything below. Read it first (step 3) and
 let it win on gate commands, coverage bars, layout, and style. This file is the procedure, not
@@ -148,13 +148,13 @@ under `$TMPDIR` (`mktemp`), not the scratchpad; do not fight shell quoting. For 
 
 Body, in order:
 
-- `Closes #<N>.` when complete under repo policy, otherwise `Refs #<N>.` One line per issue in a batch
+- `Closes #<N>.` when complete under repo policy, otherwise `Refs #<N>.` In a batch one line per merged issue, none for a held lane's issues
 - `Changes:` plus bullets -- one concrete change each, backtick every identifier, path, and
   dotted module path
 - `Verification:` plus prose bullets carrying REAL command output. Fence it when long. Test
   counts, coverage numbers, and actual failure transcripts, not "tests pass"
 - Review status, one line per slot from `code-review` step 4:
-  - Header and slot lines: `Round: <mode>, original base <sha>, review base <sha>, HEAD <sha>`, `Standards: <status>`, `Spec: <status>`, `Parent critic: <status>` and `Parent design critic: <status>`. Add the `Worker critic: <status>` line using the column for the reported round role. State the role with the round. When no worker critic was dispatched, report the absent slot as `NOT REQUIRED`.
+  - Header and slot lines: `Round: <mode>, original base <sha>, review base <sha>, HEAD <sha>`, `Standards: <status>`, `Spec: <status>`, `Parent critic: <status>` and `Parent design critic: <status>`. Add the `Worker critic: <status>` line using the column for the reported round role. State the role with the round. Report a slot that the column doesn't require as `NOT REQUIRED`.
   - Status values: `<status>` is one of `NOT REQUIRED`, `PENDING`, `ACCEPTED (replacement)` or `ACCEPTED`. Each line comes from its own slot, never from another line. A worker critic receipt goes on a `Worker critic:` line and never on a parent critic line.
   - An accepted axis line carries axis, mode, original base, review base, HEAD, identity/model and `Checked:`/`Findings:`.
   - An accepted critic line carries the critic's receipt and role-appropriate dispositions (worker: final worker dispositions and retention rationale; parent: admission dispositions).
