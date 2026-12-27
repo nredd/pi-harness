@@ -133,8 +133,8 @@ Accept only its native output -- never manufacture `Checked:` evidence. A delega
 the parent-owned final critic. A parent driver consumes its own final-HEAD critic; it does not
 hand that responsibility to itself or repeat an unchanged review merely to change its label.
 
-- The worker owns its review loop. Dispatch the permitted worker critic in the same round as Standards and Spec; verify all three reports before adjudicating. Use `WORKER-CORRECTION` for the patch gate and `PARENT-ADMISSION` only at the parent's gate. Only a slot that is truly unavailable to the worker, axis or critic, goes to the parent, per `code-review` step 4; a quota-parked route is not a reason to hand it off
-- Apply, gate, commit and push confirmed fixes without parent authorization, including in-scope structural hardening when reviews surface distinct new edge cases. Own the corrective loop through a pushed PR, or a lane's pushed branch, with clean receipts; check `Safety escalation` in the `shipping-contract` skill before each corrective batch and escalate to the parent only when a worker escalation trigger fires, the spec is materially ambiguous, or an external blocker stops progress. After a HEAD change, rerun Standards, Spec and critic in a fresh `whole` round on the new exact HEAD for substantive changes or rewritten non-ancestor history; for minimal/mechanical fixes on ancestor history, carry prior accepted `whole` receipts forward with the delta noted or run a `corrective` delta over `<prior-head>..<new-head>`. For final handback, supply the final whole-round receipts (plus any composed `corrective` or noted trivial delta) from the immutable original base, with no blocking finding remaining; exclude superseded receipts
+- The worker owns its review loop. Dispatch every slot required for `WORKER-CORRECTION` in the same round; verify all their reports before adjudicating. Use `WORKER-CORRECTION` for the patch gate and `PARENT-ADMISSION` only at the parent's gate. Only a slot that is truly unavailable to the worker, axis or critic, goes to the parent, per `code-review` step 4; a quota-parked route is not a reason to hand it off
+- Apply, gate, commit and push confirmed fixes without parent authorization, including in-scope structural hardening when reviews surface distinct new edge cases. Own the corrective loop through a pushed PR, or a lane's pushed branch, with clean receipts; check `Safety escalation` in the `shipping-contract` skill before each corrective batch and escalate to the parent only when a worker escalation trigger fires, the spec is materially ambiguous, or an external blocker stops progress. After a HEAD change, rerun every required slot in a fresh `whole` round on the new exact HEAD for substantive changes or rewritten non-ancestor history; for minimal/mechanical fixes on ancestor history, carry prior accepted `whole` receipts forward with the delta noted or run a `corrective` delta over `<prior-head>..<new-head>`. For final handback, supply the final whole-round receipts (plus any composed `corrective` or noted trivial delta) from the immutable original base, with no blocking finding remaining (a lane at its `Lane review cap` hands its open ones to the parent); exclude superseded receipts
 - Record reviewer identities/models, reviewed SHA, and `Checked:`/`Findings:` reports for the two axes, and the critic's receipt
 - The worker records its final dispositions with concrete rationale for retained judgement findings. The parent owns merge admission, not approval of the worker's corrective patches
 
@@ -143,7 +143,8 @@ hand that responsibility to itself or repeat an unchanged review merely to chang
 A lane worker opens no PR: go to step 9. The parent opens one for the integration branch.
 
 `gh pr create --title "<commit subject>" --body-file <tmpfile>`. Write the body to a file made
-under `$TMPDIR` (`mktemp`), not the scratchpad; do not fight shell quoting.
+under `$TMPDIR` (`mktemp`), not the scratchpad; do not fight shell quoting. For a batch add
+`--head <integration-branch> --base <target-branch>`.
 
 Body, in order:
 

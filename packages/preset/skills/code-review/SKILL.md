@@ -66,7 +66,7 @@ Pi: call `Agent` with that name as `subagent_type`, `run_in_background: true` (b
 
 The role texts are `agents/<name>.md`, beside the `skills/` folder this file really lives in. This skill's folder may be a link, so follow it: `cd -P <this skill's folder>/../../agents`. If the role text is not there, the slot stays `PENDING`. Tell the reviewer that the tool names in it are Pi's, and that this replaces its ban on a shell: use your own read tools, and a shell only to read (e.g. `git diff`, `gh issue view`).
 
-Start both axes in one message, unless you hand them to your parent, in the background if their completion wakes you, also in a delegated session. Otherwise, and in Plan mode, use blocking calls. Wait for both reports without polling before you return: end the turn to wait only if you will be woken. Reviewers still running when your run ends are cancelled.
+Start both axes in one message, in the background if their completion wakes you, also in a delegated session. Otherwise, and in Plan mode, use blocking calls. Wait for both reports without polling before you return: end the turn to wait only if you will be woken. Reviewers still running when your run ends are cancelled. To hand a slot to your parent, return once your own reviewers are done, and name the slot and its pins.
 
 For every invocation, record axis, mode, original base, review base, HEAD, identity and model.
 

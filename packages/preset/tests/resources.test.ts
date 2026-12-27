@@ -1137,78 +1137,80 @@ test("the shipping contract holds the CI wait once, with every protection; negat
 	}
 });
 
-/** What the batch rules protect: the contract rule, the words that carry it, and an edit that would weaken it (#2075). */
-const BATCH_PROTECTIONS: [name: string, rule: string, pin: string, weaker: string][] = [
-	[
-		"default",
-		"Integration batch",
-		"default for two or more issues in one repo, with or without an orchestrator",
-		"option",
-	],
-	["own PR is the exception", "Integration batch", "only when the owner asks for it, repo rules require it,", "if"],
-	["own PR leaves the batch", "Integration batch", "from the target branch and outside the batch", "as a lane"],
-	["joining ends", "Integration batch", "until the PR's admission review starts", "at any time"],
+/** What the batch rules protect: the contract rule and the clause that decides it (#2075). */
+const BATCH_PROTECTIONS: [name: string, rule: string, clause: string][] = [
+	["default", "Integration batch", "The default for two or more issues in one repo, with or without an orchestrator"],
+	["own PR is the exception", "Integration batch", "An issue gets its own PR only when the owner asks for it"],
+	["own PR leaves the batch", "Integration batch", "from the target branch and outside the batch"],
+	["joining ends", "Integration batch", "Issues can join until the PR's admission review starts"],
 	[
 		"shared files share a lane",
 		"Integration batch",
-		"touch the same files or interface into one lane",
-		"overlap anywhere",
+		"Put issues that touch the same files or interface into one lane.",
 	],
-	["small issues share a lane", "Integration batch", "together into one more lane", "into a lane each"],
-	["one writer", "Integration batch", "One writer per lane.", "One or more writers per lane."],
-	["dependents of a held lane", "Integration batch", "if the dependency is held, so is the dependent lane", "or wait"],
-	["one branch per lane", "Integration batch", "Every lane has its own branch", "Most lanes have a branch"],
-	["writers are isolated", "Integration batch", "Simultaneous writers never share a worktree", "Writers may share"],
-	["a lone lane blocks the worktree", "Integration batch", "until that lane is merged or held", "for long"],
-	["no start directory", "Integration batch", "or gives it the absolute path if the harness can't", ""],
-	["no sub-agents", "Integration batch", "Without sub-agents, work the lanes one after another", "Work the lanes"],
-	["lane gate", "Integration batch", "or the full gate if there is no narrower one", "if there is one"],
-	["no lane PR", "Integration batch", "as backup, without a PR.", "and open a PR."],
-	["coherence on every lane", "Integration batch", "even when no design trigger fires", "when a design trigger fires"],
-	["round cap", "Integration batch", "Two rounds, or three when the lane touches", "More rounds when the lane touches"],
-	["worker stops", "Integration batch", "the worker stops patching and hands its", "the worker goes on and lists its"],
-	["one directed fix", "Integration batch", "at most one more in-scope fix", "more fixes"],
-	["directed fix is reviewed", "Integration batch", ", checked by one last round", ""],
-	["a blocked lane stays out", "Integration batch", "it stays out of the integration branch", "it merges with a note"],
-	["no blocker through", "Integration batch", "a blocker through.", "a blocker through, unless the parent accepts it."],
+	["one writer", "Integration batch", "One writer per lane."],
+	["dependents of a held lane", "Integration batch", "if the dependency is held, so is the dependent lane."],
+	["one branch per lane", "Integration batch", "Every lane has its own branch off the integration `HEAD`."],
+	["writers are isolated", "Integration batch", "Simultaneous writers never share a worktree"],
 	[
-		"reviewed before merged",
+		"a lone lane locks the worktree",
 		"Integration batch",
-		"As soon as a lane's review is accepted",
-		"As soon as a lane is pushed",
+		"nothing else is written or merged there until that lane is accepted or held.",
 	],
-	["checks on the merged result", "Integration batch", "rerun the affected checks on the merged result", "move on"],
+	["switch back", "Integration batch", "The parent then switches it back to the integration branch."],
+	["no start directory", "Integration batch", "or gives it the absolute path if the harness can't"],
+	["no sub-agents", "Integration batch", "Without sub-agents, work the lanes one after another"],
+	["lane gate", "Integration batch", "Run the repo's own check for every package the lane changed, or the full gate"],
+	["no lane PR", "Integration batch", "Push the lane branch as backup, without a PR."],
+	["lane slots", "Integration batch", "even when no design trigger fires, `Lane design critic` (`review-coherence`)"],
+	["round cap", "Integration batch", "Two rounds, or three when the lane touches"],
 	[
-		"one PR, whole review",
+		"worker stops",
 		"Integration batch",
-		"open one PR, and run the `PARENT-ADMISSION` round over the whole diff",
-		"open one PR",
+		"At the cap the worker stops patching and hands its open findings to the parent.",
 	],
-	["no empty PR", "Integration batch", "If no lane merged, open no PR", "Open it even when empty"],
 	[
-		"lane cleanup",
-		"Worktree cleanup",
-		"once the pushed integration branch contains the lane's `HEAD`",
-		"after its review",
+		"one directed fix, reviewed",
+		"Integration batch",
+		"at most one more in-scope fix for the blocking ones, checked by one",
 	],
-	["integration worktree stays", "Worktree cleanup", "The integration worktree is the PR's worktree.", ""],
-	["escalation count", "Safety escalation", "(in a batch lane the `Lane review cap` counts instead)", ""],
+	[
+		"a blocked lane stays out",
+		"Integration batch",
+		"A lane that still blocks is held: it stays out of the integration branch",
+	],
+	["held edits are saved", "Integration batch", "leaves the worktree clean."],
+	["no blocker through", "Integration batch", "The cap never lets a blocker through."],
+	["reviewed before merged", "Integration batch", "As soon as a lane's review is accepted, check"],
+	["merge on the right branch", "Integration batch", "the integration worktree is clean and on the integration branch"],
+	["checks on the merged result", "Integration batch", "rerun the affected checks on the merged result"],
+	["red stops the next merge", "Integration batch", "fix a red result before the next merge."],
+	["full gate", "Integration batch", "Once every lane is merged or held, run the full gate on the integration branch"],
+	[
+		"whole admission review",
+		"Integration batch",
+		"and run the `PARENT-ADMISSION` round over the whole diff; the lane review cap does not apply",
+	],
+	["no empty PR", "Integration batch", "If no lane merged, open no PR"],
+	["lane cleanup", "Worktree cleanup", "once the pushed integration branch contains the lane's `HEAD`"],
+	["integration worktree stays", "Worktree cleanup", "The integration worktree is the PR's worktree."],
+	["escalation count", "Safety escalation", "(in a batch lane the `Lane review cap` counts instead)"],
 ];
 
 /** Names of the batch protections a contract text no longer carries. */
 const missingBatchProtections = (contract: string): string[] =>
 	missing(
 		Object.fromEntries(
-			BATCH_PROTECTIONS.map(([name, rule, pin]) => [name, contractRule(contract, rule).includes(pin)]),
+			BATCH_PROTECTIONS.map(([name, rule, clause]) => [name, contractRule(contract, rule).includes(clause)]),
 		),
 	);
 
 test("the shipping contract holds the integration batch rule, with every protection; negative controls", () => {
 	const contract = readText("skills/shipping-contract/SKILL.md");
 	assert.deepEqual(missingBatchProtections(contract), []);
-	assert.ok(!/\bPi\b/.test(contractRule(contract, "Integration batch")), "the rule needs no Pi hint");
-	for (const [name, , pin, weaker] of BATCH_PROTECTIONS)
-		assert.deepEqual(missingBatchProtections(mutate(contract, pin, weaker)), [name], `${pin} -> ${weaker}`);
+	assert.ok(!/\b(?:Pi|unless)\b/.test(contractRule(contract, "Integration batch")), "no Pi hint, no exception");
+	for (const [name, , clause] of BATCH_PROTECTIONS)
+		assert.deepEqual(missingBatchProtections(mutate(contract, clause, "")), [name], clause);
 });
 
 test("batch callers point to the integration batch rule and restate none of it", () => {
@@ -1235,6 +1237,8 @@ test("batch callers point to the integration batch rule and restate none of it",
 	const round = section(ship, "7. Review round -- exact final HEAD");
 	assert.ok(round.includes("`Lane review cap`"));
 	assert.ok(!/opens? (?:the|a) PR/.test(round), "only step 8 opens a PR");
+	assert.ok(!/\b(?:all three|both) reports\b/.test(round), "the slot table is the only reviewer list");
+	assert.ok(section(ship, "8. Open the PR").includes("`--head <integration-branch> --base <target-branch>`"));
 	assert.ok(section(ship, "8. Open the PR").includes("A lane worker opens no PR"));
 	const review = readText("skills/code-review/SKILL.md");
 	assert.ok(review.includes("For a lane of an `Integration batch` the target is the integration branch"));
@@ -2186,7 +2190,7 @@ test("shipping policies pin autonomous fixes and final-only handback", () => {
 		assert.match(policy, /Safety escalation/);
 	}
 	for (const policy of policies.slice(0, 2)) {
-		assert.match(policy, /rerun Standards, Spec and critic in a (?:fresh )?`whole` round on the new exact HEAD/);
+		assert.match(policy, /rerun every required slot in a (?:fresh )?`whole` round on the new exact HEAD/);
 		assert.match(policy, /immutable original base/);
 		assert.match(policy, /exclude superseded receipts/);
 	}
