@@ -76,6 +76,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
  if (r.cmd === 'stderr') process.stderr.write('synthetic diagnostic');
  if (r.cmd === 'keepalive') setInterval(() => {}, 1000);
  if (r.cmd === 'exit') return process.exit(0);
+ if (r.cmd === 'uncertain') return process.stderr.write('private host diagnostic\\nMutating input outcome uncertain; terminating without acknowledgement or replay: command=focusWindow code=target_not_found raised=window.rs:12 marked=input.rs:34\\n', () => process.exit(3));
  if (r.cmd === 'invalid') return process.stdout.write('not-json\\n');
  if (r.cmd === 'invalidUtf8') return process.stdout.write(Buffer.concat([
   Buffer.from(JSON.stringify({ protocolVersion: 7, id: r.id, ok: true, result: '' }).slice(0, -2)),
@@ -801,6 +802,20 @@ for (const command of [
 		});
 	});
 }
+
+test("WSL names the command and step of an uncertain helper exit without other host stderr", async () => {
+	await withClient(async (client, config) => {
+		await assert.rejects(client.command("uncertain", {}, { timeoutMs: 3000 }), (error) => {
+			assert.equal(error.code, "reply_lost");
+			assert.equal(
+				error.message,
+				"WSL host helper disconnected before replying; input lease retained. The helper reported an uncertain input outcome: command 'focusWindow', code target_not_found, raised at window.rs:12, marked at input.rs:34.",
+			);
+			return true;
+		});
+		assert.ok((await stat(config.lock)).isDirectory());
+	});
+});
 
 test("WSL abort after send retains the lease; queue overflow cannot deliver work", async () => {
 	await withClient(async (client, config) => {

@@ -285,10 +285,26 @@ fn main() {
                     Ok(request) => {
                         // EOF cancels queued mutations. Cheap read-only diagnostics
                         // still drain, preserving one-shot readiness probes.
-                        if INPUT_CLOSED.load(Ordering::Acquire) && !matches!(request.cmd.as_str(), "diagnostics" | "listRoots" | "listWindows") { continue; }
+                        if INPUT_CLOSED.load(Ordering::Acquire)
+                            && !matches!(
+                                request.cmd.as_str(),
+                                "diagnostics" | "listRoots" | "listWindows"
+                            )
+                        {
+                            continue;
+                        }
                         let response = handle_request(&request);
-                        if response.error.as_ref().is_some_and(ProtocolError::outcome_uncertain) {
-                            let _ = writeln!(io::stderr().lock(), "Mutating input outcome uncertain; terminating without acknowledgement or replay");
+                        if let Some(error) = response
+                            .error
+                            .as_ref()
+                            .filter(|error| error.outcome_uncertain())
+                        {
+                            // Only known commands can post, so `cmd` is one of the dispatched names.
+                            let _ = writeln!(
+                                io::stderr().lock(),
+                                "{}",
+                                error.exit_report(&request.cmd)
+                            );
                             terminate_without_ack(Instant::now() + SHUTDOWN_GRACE);
                         }
                         emit_response(&response);
@@ -626,11 +642,10 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
     let mut image_h = fh;
 
     let capture_started = Instant::now();
-    let mut capture_raised = false;
     if !is_outline_only {
         let wref = windows_bridge::refs::WindowRef::parse(&root_ref)
             .ok_or_else(|| invalid(format!("Invalid root ref '{root_ref}'")))?;
-        let (shot, raised) = with_physical_input(|| {
+        let shot = with_physical_input(|| {
             // Rechecked after the lease wait, before foreground capture may restore or raise.
             window::validated_instance_bounds(root_hwnd, instance)?;
             capture::screenshot(
@@ -641,7 +656,6 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
                 instance,
             )
         })?;
-        capture_raised = raised;
         if let Some(capture) = shot.get("capture") {
             fx = number_at(capture, "x", fx);
             fy = number_at(capture, "y", fy);
@@ -684,87 +698,83 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
     }
 
     let capture_ms = capture_started.elapsed().as_millis() as u64;
-    let (look_id, outline, describe_ms) =
-        windows_bridge::guard::observe_capture(capture_raised, || {
-            let mut base_look = None;
-            if let Some(scope_ref) = scope_ref.as_deref() {
-                let (owning_look, scope) = look_record_for_element(scope_ref, base_look_id)
-                    .ok_or_else(|| {
-                        ProtocolError::new(
-                            "Scope ref is stale or outside the target root",
-                            ErrorCode::StaleRef,
-                        )
-                    })?;
-                if scope.hwnd != root_hwnd || owning_look.instance != instance {
-                    return Err(ProtocolError::new(
-                        "Scope ref is stale or outside the target root",
-                        ErrorCode::StaleRef,
-                    ));
-                }
-                let extraction = windows_bridge::uia::extract_elements_from(
-                    &mut store,
-                    scope.hwnd,
-                    instance,
-                    &scope.runtime_id,
-                    &scope.automation_id,
+    let mut base_look = None;
+    if let Some(scope_ref) = scope_ref.as_deref() {
+        let (owning_look, scope) =
+            look_record_for_element(scope_ref, base_look_id).ok_or_else(|| {
+                ProtocolError::new(
+                    "Scope ref is stale or outside the target root",
+                    ErrorCode::StaleRef,
                 )
-                .map_err(stale_ref_from_uia)?;
-                elements = extraction.elements;
-                elements_complete = extraction.complete;
-                base_look = Some(owning_look);
-            }
-            // Discard elements captured across a replacement of the observed instance.
-            window::ensure_instance(root_hwnd, instance, Ok(()))?;
+            })?;
+        if scope.hwnd != root_hwnd || owning_look.instance != instance {
+            return Err(ProtocolError::new(
+                "Scope ref is stale or outside the target root",
+                ErrorCode::StaleRef,
+            ));
+        }
+        let extraction = windows_bridge::uia::extract_elements_from(
+            &mut store,
+            scope.hwnd,
+            instance,
+            &scope.runtime_id,
+            &scope.automation_id,
+        )
+        .map_err(stale_ref_from_uia)?;
+        elements = extraction.elements;
+        elements_complete = extraction.complete;
+        base_look = Some(owning_look);
+    }
+    // Discard elements captured across a replacement of the observed instance.
+    window::ensure_instance(root_hwnd, instance, Ok(()))?;
 
-            let look_id = fresh_look_id()?;
-            let describe_started = Instant::now();
-            let (mut outline, mut element_records) = outline_from_elements(
-                scope_ref.as_deref().unwrap_or(&root_ref),
-                &look_id,
-                kind,
-                &root,
-                &elements,
-                elements_complete,
-                fx,
-                fy,
-                image_w,
-                image_h,
-                fw,
-                fh,
-            )?;
-            if let Some(scope_ref) = scope_ref.as_deref() {
-                outline = scoped_outline_root(outline, scope_ref);
-            }
-            if let Some(base) = base_look.as_ref() {
-                element_records.extend(base.elements.clone());
-            }
-            let describe_ms = describe_started.elapsed().as_millis() as u64;
-            let record = LookRecord {
-                pid: root.get("pid").and_then(Value::as_u64).unwrap_or(0),
-                hwnd: root_hwnd,
-                root_ref: root_ref.clone(),
-                instance,
-                frame_x: base_look.as_ref().map(|look| look.frame_x).unwrap_or(fx),
-                frame_y: base_look.as_ref().map(|look| look.frame_y).unwrap_or(fy),
-                frame_w: base_look.as_ref().map(|look| look.frame_w).unwrap_or(fw),
-                frame_h: base_look.as_ref().map(|look| look.frame_h).unwrap_or(fh),
-                image_w: base_look
-                    .as_ref()
-                    .map(|look| look.image_w)
-                    .unwrap_or(image_w),
-                image_h: base_look
-                    .as_ref()
-                    .map(|look| look.image_h)
-                    .unwrap_or(image_h),
-                has_image: base_look
-                    .as_ref()
-                    .map(|look| look.has_image)
-                    .unwrap_or_else(|| image_payload.is_some()),
-                elements: element_records,
-            };
-            store_look_record(look_id.clone(), record)?;
-            Ok((look_id, outline, describe_ms))
-        })?;
+    let look_id = fresh_look_id()?;
+    let describe_started = Instant::now();
+    let (mut outline, mut element_records) = outline_from_elements(
+        scope_ref.as_deref().unwrap_or(&root_ref),
+        &look_id,
+        kind,
+        &root,
+        &elements,
+        elements_complete,
+        fx,
+        fy,
+        image_w,
+        image_h,
+        fw,
+        fh,
+    )?;
+    if let Some(scope_ref) = scope_ref.as_deref() {
+        outline = scoped_outline_root(outline, scope_ref);
+    }
+    if let Some(base) = base_look.as_ref() {
+        element_records.extend(base.elements.clone());
+    }
+    let describe_ms = describe_started.elapsed().as_millis() as u64;
+    let record = LookRecord {
+        pid: root.get("pid").and_then(Value::as_u64).unwrap_or(0),
+        hwnd: root_hwnd,
+        root_ref: root_ref.clone(),
+        instance,
+        frame_x: base_look.as_ref().map(|look| look.frame_x).unwrap_or(fx),
+        frame_y: base_look.as_ref().map(|look| look.frame_y).unwrap_or(fy),
+        frame_w: base_look.as_ref().map(|look| look.frame_w).unwrap_or(fw),
+        frame_h: base_look.as_ref().map(|look| look.frame_h).unwrap_or(fh),
+        image_w: base_look
+            .as_ref()
+            .map(|look| look.image_w)
+            .unwrap_or(image_w),
+        image_h: base_look
+            .as_ref()
+            .map(|look| look.image_h)
+            .unwrap_or(image_h),
+        has_image: base_look
+            .as_ref()
+            .map(|look| look.has_image)
+            .unwrap_or_else(|| image_payload.is_some()),
+        elements: element_records,
+    };
+    store_look_record(look_id.clone(), record)?;
 
     let mut response = json!({
         "lookId": look_id,
@@ -2431,12 +2441,9 @@ fn handle_open_browser_location(args: &Value) -> Result<Value, ProtocolError> {
         };
         with_physical_input(|| {
             window::validated_instance_bounds(hwnd, instance)?;
-            let raised = window::request_foreground(hwnd, instance)?;
-            windows_bridge::guard::observe_capture(raised, || {
-                window::ensure_instance(hwnd, instance, Ok(()))
-            })?;
+            window::request_foreground(hwnd, instance)?;
+            window::ensure_instance(hwnd, instance, Ok(()))?;
             input::with_target(hwnd, instance, || input::open_browser_location(url))
-                .map_err(|err| windows_bridge::guard::uncertain_if(raised, err))
         })?;
         Ok(json!({ "opened": true }))
     } else {
@@ -2500,6 +2507,7 @@ fn emit_response(response: &Response) {
 }
 
 /// Preserve uncertainty when a disconnected owner leaves admitted work behind.
+#[track_caller]
 fn cancelled() -> ProtocolError {
     ProtocolError::uncertain(
         "Input stream closed; stopping without replay",

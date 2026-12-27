@@ -70,6 +70,7 @@ pub fn with_blocklist<T>(
 }
 
 /// Preserve uncertainty when a later batch step refuses after an earlier physical post.
+#[track_caller]
 pub fn uncertain_if_posted(error: ProtocolError) -> ProtocolError {
     let delivered = INPUT_POLICY.with(|slot| {
         slot.borrow()

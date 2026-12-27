@@ -1172,6 +1172,7 @@ mod native {
     }
 
     /// Query failures refuse safely; no mutating pattern has been attempted.
+    #[track_caller]
     fn before_delivery(message: String) -> ProtocolError {
         let code = if message == "Element reference is stale" {
             ErrorCode::StaleRef
@@ -1184,6 +1185,7 @@ mod native {
     }
 
     /// A failed mutation/read-back cannot acknowledge that nothing happened.
+    #[track_caller]
     fn after_delivery(operation: &str, error: impl std::fmt::Display) -> ProtocolError {
         ProtocolError::uncertain(
             format!("UIA '{operation}' outcome uncertain: {error}"),

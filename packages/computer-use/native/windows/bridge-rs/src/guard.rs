@@ -5,13 +5,13 @@
 
 use crate::{ErrorCode, ProtocolError};
 
-/// Mark `error` uncertain when a state-changing transition already ran.
-pub fn uncertain_if(uncertain: bool, error: ProtocolError) -> ProtocolError {
-    if uncertain && !error.outcome_uncertain() {
-        ProtocolError::uncertain(error.message, error.code)
-    } else {
-        error
+/// Mark `error` uncertain when input or a mutating call already ran.
+#[track_caller]
+pub fn uncertain_if(uncertain: bool, mut error: ProtocolError) -> ProtocolError {
+    if uncertain {
+        error.mark_uncertain();
     }
+    error
 }
 
 /// Observe the result of an already delivered mutation exactly once.
@@ -19,29 +19,13 @@ pub fn uncertain_if(uncertain: bool, error: ProtocolError) -> ProtocolError {
 pub fn observe_after_delivery<T>(
     read: impl FnOnce() -> Result<T, ProtocolError>,
 ) -> Result<T, ProtocolError> {
-    read().map_err(|error| {
-        if error.outcome_uncertain() {
-            error
-        } else {
-            ProtocolError::uncertain(
-                format!("Post-delivery observation failed: {error}"),
-                error.code,
-            )
+    read().map_err(|mut error| {
+        if !error.outcome_uncertain() {
+            error.message = format!("Post-delivery observation failed: {error}");
+            error.mark_uncertain();
         }
+        error
     })
-}
-
-/// Capture is read-only unless a restore/focus transition really happened.
-/// A failure after a real transition is uncertain; otherwise it is a plain refusal.
-pub fn observe_capture<T>(
-    transition_performed: bool,
-    read: impl FnOnce() -> Result<T, ProtocolError>,
-) -> Result<T, ProtocolError> {
-    if transition_performed {
-        observe_after_delivery(read)
-    } else {
-        read()
-    }
 }
 
 /// Report observed value evidence without replaying or hiding a definite mismatch.
