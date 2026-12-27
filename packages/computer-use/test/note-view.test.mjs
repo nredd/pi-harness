@@ -161,7 +161,7 @@ describe("noteAfterAct", () => {
 		});
 		assert.deepEqual(regionsOf(note).slice(0, 2), [
 			["root:appeared:menu:", "menu", "never-looked", "root appeared"],
-			["root:closed:@r5:Save", 'dialog "Save"', "changed", "root closed"],
+			["root:closed:@r5:Save", "dialog Save", "changed", "root closed"],
 		]);
 	});
 

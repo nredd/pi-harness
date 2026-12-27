@@ -225,7 +225,7 @@ export function noteAfterAct(
 		const title = renderedText(delta.title);
 		note.regions.unshift({
 			key: `root:${delta.change}:${delta.ref ?? delta.kind}:${delta.title ?? ""}`,
-			label: `${delta.kind}${title ? ` ${JSON.stringify(title)}` : ""}`,
+			label: `${delta.kind}${title ? ` ${title}` : ""}`,
 			status: delta.change === "closed" ? "changed" : "never-looked",
 			detail: `root ${delta.change}`,
 			source: "root",
@@ -262,7 +262,7 @@ export function renderNote(note: WindowNote | undefined): string {
 	const visible = note.regions.slice(0, 64);
 	for (const region of visible) {
 		const detail = region.detail ? `   (${region.detail.slice(0, 256)})` : "";
-		lines.push(`  ${region.label.slice(0, 512).padEnd(14, " ")} ${region.status}${detail}`);
+		lines.push(`  ${renderedText(region.label, 512).padEnd(14, " ")} ${region.status}${detail}`);
 	}
 	if (note.regions.length > visible.length)
 		lines.push(`  … ${note.regions.length - visible.length} more note regions; use search_ui or expand_ui`);

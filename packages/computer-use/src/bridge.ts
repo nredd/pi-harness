@@ -3560,17 +3560,8 @@ export async function terminalDesktopActionResult(
 	const observationMessage = (cause: string) =>
 		rootExpired ? `Root expired or was never valid for observation (${cause}). Rediscover with find_roots.` : cause;
 	const message = observationMessage(rawMessage);
-	// The native Windows client passes a helper reply's message through, on an error that carries the reply's `code`
-	// (possibly undefined) and no `cause`: such an error shows its validated code. Any other message, the WSL2 client's
-	// fixed refusal (`helperRefused`) included, is shown on one bounded line; `details` keeps every message.
-	const failure = error as { code?: string; helperRefused?: boolean; cause?: unknown } | undefined;
-	const helperWritten =
-		typeof error === "object" && error !== null && "code" in error && !failure?.helperRefused && !failure?.cause;
-	const shownMessage = observationMessage(
-		currentPlatformBackend.name === "windows" && helperWritten
-			? `error code ${renderedErrorCode(failure!.code ?? "")}`
-			: renderedText(rawMessage, MAX_MESSAGE_CHARS),
-	);
+	// Helper or client text, shown on one bounded line; `details` keeps the whole message.
+	const shownMessage = observationMessage(renderedText(rawMessage, MAX_MESSAGE_CHARS));
 	clearDesktopOperationState(operationState());
 	const details: TerminalDesktopActionDetails = {
 		tool: "act_ui",
