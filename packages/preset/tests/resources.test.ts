@@ -1162,7 +1162,7 @@ const BATCH_PROTECTIONS: [name: string, rule: string, clause: string][] = [
 	["no sub-agents", "Integration batch", "Without sub-agents, work the lanes one after another"],
 	["lane gate", "Integration batch", "Run the repo's own check for every package the lane changed, or the full gate"],
 	["no lane PR", "Integration batch", "Push the lane branch as backup, without a PR."],
-	["lane slots", "Integration batch", "even when no design trigger fires, `Lane design critic` (`review-coherence`)"],
+	["lane slots", "Integration batch", "runs every slot that the table in `code-review` step 4 requires for a lane"],
 	["round cap", "Integration batch", "Two rounds, or three when the lane touches"],
 	[
 		"worker stops",
@@ -1172,19 +1172,29 @@ const BATCH_PROTECTIONS: [name: string, rule: string, clause: string][] = [
 	[
 		"one directed fix, reviewed",
 		"Integration batch",
-		"at most one more in-scope fix for the blocking ones, checked by one",
+		"at most one more in-scope fix for the blocking ones, checked by one last round in the mode the `Parent` rule picks.",
 	],
 	[
 		"a blocked lane stays out",
 		"Integration batch",
 		"A lane that still blocks is held: it stays out of the integration branch",
 	],
-	["held edits are saved", "Integration batch", "leaves the worktree clean."],
+	[
+		"held edits are saved",
+		"Integration batch",
+		"Its worker first commits unfinished edits to the lane branch, or saves them as a patch",
+	],
 	["no blocker through", "Integration batch", "The cap never lets a blocker through."],
 	["reviewed before merged", "Integration batch", "As soon as a lane's review is accepted, check"],
 	["merge on the right branch", "Integration batch", "the integration worktree is clean and on the integration branch"],
+	["merge keeps the lane's commits", "Integration batch", "merge the lane with `git merge --no-ff`"],
+	["push only when green", "Integration batch", "Push the integration branch once they are green."],
 	["checks on the merged result", "Integration batch", "rerun the affected checks on the merged result"],
-	["red stops the next merge", "Integration batch", "fix a red result before the next merge."],
+	[
+		"a red merge is undone",
+		"Integration batch",
+		"If a red result can't be fixed in scope, undo that unpushed merge and hold the lane.",
+	],
 	["full gate", "Integration batch", "Once every lane is merged or held, run the full gate on the integration branch"],
 	[
 		"whole admission review",
@@ -1236,7 +1246,7 @@ test("batch callers point to the integration batch rule and restate none of it",
 	assert.ok(section(ship, "5. Gate -- before review, not after").includes("`Lane gate`"));
 	const round = section(ship, "7. Review round -- exact final HEAD");
 	assert.ok(round.includes("`Lane review cap`"));
-	assert.ok(!/opens? (?:the|a) PR/.test(round), "only step 8 opens a PR");
+	assert.ok(round.includes("opens the PR, unless it works a lane,"));
 	assert.ok(!/\b(?:all three|both) reports\b/.test(round), "the slot table is the only reviewer list");
 	assert.ok(section(ship, "8. Open the PR").includes("`--head <integration-branch> --base <target-branch>`"));
 	assert.ok(section(ship, "8. Open the PR").includes("A lane worker opens no PR"));
