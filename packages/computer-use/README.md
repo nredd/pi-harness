@@ -157,8 +157,16 @@ covering bounded UIA discovery/reads, `setText`/`press` actions, pattern-with-co
 fallback, minimize/restore screenshot capture, `blocked_apps` refusal, concurrent session lock
 queueing, and retained-lease preservation. Keyboard cases (`#2046`) type into the entry field through
 the outline root ref and through current focus without a ref, before and after a click, and show that a
-refused `typeText` on a button keeps the helper and releases the lease. Mixed-DPI negative-origin multi-monitor desktop
+refused `typeText` on a button keeps the helper and releases the lease. A menu-bar case (`#2068`) opens the `File`
+drop-down with `Alt+F`, shows from the fixture's own state that `Down` and `Escape` arrived and closed the menu without
+running a command, and that `typeText` is refused with nothing typed. Mixed-DPI negative-origin multi-monitor desktop
 verification remains **NOT RUN**.
+
+The smoke needs a quiet desktop: its fixtures must be able to take and keep the foreground. It uses its own staged
+helper copy and lease directory, so it does not serialize with a session on the configured shared lease, and do not
+drive the Windows desktop from anything else while it runs. It checks the foreground before each act: with another
+process holding it, the act is refused and the run fails with a `CONTENTION:` line. Cleanup stops only processes running from its own staging directory, so other
+sessions' `windows-bridge.exe` processes are left alone. It honors `CARGO_TARGET_DIR`.
 
 ## Windows native helper safety
 
@@ -215,9 +223,9 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   `keypress` asks neither.
 - While a menu is open (classic Win32 menus take no focus but read the keys), `typeText` and the `setText` keyboard
   fallback refuse with `focus_not_acquired`. `keypress` while a menu is open is attempted under the same focus checks,
-  and is refused with `focus_not_acquired` if focus sits in a separately owned popup. Context menus and the system
-  menu are supported `keypress` targets; delivery to menu-bar drop-downs is attempted but not supported. `setText`
-  through `ValuePattern` posts no keys and is unaffected.
+  and is refused with `focus_not_acquired` if focus sits in a separately owned popup. `keypress` to an open context
+  menu, system menu or menu-bar drop-down is supported. `setText` through `ValuePattern` posts no keys and is
+  unaffected.
 - `keypress` takes `enter`/`return`, `escape`/`esc`, `tab`, `backspace`, `delete`, `space`, the arrows (`left` or
   `arrowleft`, and so on), `home`, `end`, `pageup`, `pagedown`, `f1`-`f24`, `ctrl`/`control`, `shift`, `alt`/`option`,
   `cmd`/`win`/`meta`, or one character; all keys of a call are held as one chord. An ASCII letter or digit presses its

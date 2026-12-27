@@ -3,6 +3,7 @@
 // fallback click, minimized capture restore, and blocked_apps refusal.
 import fs from "node:fs";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { foregroundRefusal } from "./wsl-windows-smoke-host.mjs";
 
 /** @typedef {import("@earendil-works/pi-ai").AssistantMessage} AssistantMessage */
 /**
@@ -86,6 +87,35 @@ function nextCall(results) {
 					],
 				});
 			case 8:
+				return observe();
+			default:
+				return undefined;
+		}
+	}
+	if (PHASE === "menu") {
+		const observe = (/** @type {string} */ mode = "semantic") =>
+			call("observe_ui", { root: rootOf(results), mode, detail: "outline" });
+		const act = (/** @type {Record<string, unknown>[]} */ ...actions) =>
+			call("act_ui", { stateId: stateOf(last), actions });
+		const press = (/** @type {string[]} */ ...keys) => ({ action: "keypress", keys });
+		switch (results.length) {
+			case 0:
+				return call("find_roots", { text: "Pi WSL Windows Synthetic App" });
+			case 1:
+				return observe("visual");
+			// `Alt+F` opens the `File` drop-down; every later step runs with it open.
+			case 2:
+				return act(press("alt", "f"));
+			case 4:
+				return act({ action: "typeText", text: "zz" });
+			case 6:
+				return act(press("down"));
+			case 8:
+				return act(press("escape"), press("escape"));
+			case 3:
+			case 5:
+			case 7:
+			case 9:
 				return observe();
 			default:
 				return undefined;
@@ -178,8 +208,9 @@ function nextCall(results) {
 					{ action: "press", ref: refFor(textOf(results[1]), "button\\b", "Apply") },
 				],
 			});
+		// A visual look raises the fixture before the physical click.
 		case 4:
-			return call("observe_ui", { root: rootOf(results), mode: "semantic", detail: "outline" });
+			return call("observe_ui", { root: rootOf(results), mode: "visual", detail: "outline" });
 		case 5:
 			return call("act_ui", {
 				stateId: stateOf(last),
@@ -198,6 +229,19 @@ function nextCall(results) {
 }
 
 export default function (/** @type {import("@earendil-works/pi-coding-agent").ExtensionAPI} */ pi) {
+	// Every act follows a look that raised a fixture: refuse it once another process holds the
+	// foreground. The reason goes to stderr, which the session forwards, never into the tool log.
+	pi.on("tool_call", async (event) => {
+		if (event.toolName !== "act_ui") return undefined;
+		const reason = await foregroundRefusal(
+			/** @type {string} */ (process.env.PI_COMPUTER_USE_WSL_HOST_HELPER),
+			process.env.PI_CU_SMOKE_OWN_PIDS,
+			process.env,
+		);
+		if (reason === undefined) return undefined;
+		process.stderr.write(`${reason}\n`);
+		return { block: true, reason };
+	});
 	pi.on("tool_result", async (event) => {
 		log({
 			tool: event.toolName,
