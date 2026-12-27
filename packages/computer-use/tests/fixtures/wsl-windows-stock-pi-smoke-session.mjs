@@ -135,6 +135,9 @@ const owned = [];
 const ownPids = /** @type {Set<number>} */ (new Set());
 /** The tool results of the latest stock Pi phase, to explain its failure. */
 let lastToolLog = "";
+let lastPhase = "";
+/** Where the extension's check before each act says why it refused one. */
+const diagnosisPath = path.join(prefix, "foreground.log");
 /** @type {string | undefined} */
 let resolvedInterop;
 /** @type {string | undefined} */
@@ -289,6 +292,7 @@ try {
 						...wslEnv,
 						PI_CU_WSL_WIN_PHASE: phase,
 						PI_CU_SMOKE_LOG: targetLog,
+						PI_CU_SMOKE_DIAG: diagnosisPath,
 						PI_CU_SMOKE_OWN_PIDS: JSON.stringify([...ownPids]),
 						...extraEnv,
 					},
@@ -304,6 +308,7 @@ try {
 				120_000,
 			);
 			lastToolLog = await fs.readFile(targetLog, "utf8");
+			lastPhase = phase;
 			if (code !== 0) {
 				child.kill("SIGKILL");
 				throw new Error(`stock Pi (${phase}) exited with ${code}: ${piOut}`);
@@ -542,7 +547,8 @@ if (notRunReason) {
 
 if (failure) {
 	const detail = failure instanceof Error ? (failure.stack ?? failure.message) : String(failure);
-	const explanation = explainFailure(`${detail}\n${lastToolLog}`);
+	const diagnosis = await fs.readFile(diagnosisPath, "utf8").catch(() => "");
+	const explanation = explainFailure(lastToolLog, lastPhase, diagnosis);
 	if (explanation) console.error(explanation);
 	console.error(`FAILED: ${detail}`);
 	process.exitCode = 1;

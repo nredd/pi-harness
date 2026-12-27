@@ -1,19 +1,26 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
-import { afterEach, test } from "vitest";
+import { afterEach, test, vi } from "vitest";
 import manifest from "../package.json" with { type: "json" };
 import { NOT_RUN, PI_VERSION, runWslWindowsStockPiSmoke } from "../scripts/wsl-windows-stock-pi-smoke.mjs";
 import {
 	CONTENTION,
 	explainFailure,
-	foreignCover,
-	foreignForeground,
+	foregroundRefusal,
+	parseOwnPids,
 	stopOwnScript,
 } from "./fixtures/wsl-windows-smoke-host.mjs";
+import extension from "./fixtures/wsl-windows-stock-pi-smoke-extension.mjs";
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
-afterEach(() => Object.defineProperty(process, "platform", platform));
+const temporary: string[] = [];
+afterEach(async () => {
+	Object.defineProperty(process, "platform", platform);
+	vi.unstubAllEnvs();
+	for (const dir of temporary.splice(0)) await fs.rm(dir, { recursive: true, force: true });
+});
 
 interface RecordedCall {
 	command: string;
@@ -136,51 +143,117 @@ test("reports NOT RUN on non-Linux or missing mingw prerequisite and uses defaul
 	await assert.rejects(fs.access(prefix), { code: "ENOENT" });
 });
 
-test("names a foreign foreground holder by pid and image only", () => {
-	const own = new Set([7]);
-	assert.equal(foreignForeground([{ pid: 7, isFocused: true }], own), undefined);
-	assert.equal(
-		foreignForeground(
-			[
-				{ pid: 7, isFocused: false },
-				{ pid: 9, isFocused: true, processName: "other.exe" },
-			],
-			own,
-		),
-		"pid 9 (other.exe) holds it",
+const FIXTURE = { pid: 7, isFocused: true, processName: "fixture.exe", zOrder: 3 };
+const OVERLAY = { pid: 9, isFocused: false, processName: "overlay.exe", zOrder: 0 };
+
+/** A stand-in helper executable that answers one request with `reply`, in a temporary directory. */
+async function fakeHelper(reply: unknown): Promise<{ dir: string; exe: string }> {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-cu-smoke-host-"));
+	temporary.push(dir);
+	const exe = path.join(dir, "helper");
+	const script = `process.stdin.once("data", () => console.log(${JSON.stringify(JSON.stringify(reply))}));`;
+	await fs.writeFile(exe, `#!${process.execPath}\n${script}\n`, { mode: 0o700 });
+	return { dir, exe };
+}
+
+const listed = (...roots: unknown[]) => ({ ok: true, result: { roots } });
+const refusalFor = async (reply: unknown, ownPids = "[7]") =>
+	await foregroundRefusal((await fakeHelper(reply)).exe, ownPids, process.env);
+
+test("states contention as fact only for another process seen holding the foreground", async () => {
+	assert.equal(await refusalFor(listed(OVERLAY, FIXTURE)), undefined);
+	assert.match(
+		(await refusalFor(listed({ ...OVERLAY, isFocused: true }))) ?? "",
+		/^CONTENTION: .*quiet desktop.*\(pid 9 \(overlay\.exe\) holds it\)$/,
 	);
-	assert.equal(foreignForeground([{ pid: 7 }], own), "no listed window holds it");
+	assert.match((await refusalFor(listed(OVERLAY))) ?? "", /^POSSIBLE CONTENTION: .*no listed window/);
 });
 
-test("reports a window drawn over the foreground fixture", () => {
-	const own = new Set([7]);
-	const box = (x: number, y: number) => ({ x, y, width: 100, height: 100 });
-	const held = { pid: 7, isFocused: true, zOrder: 3, bounds: box(100, 100) };
-	const above = { pid: 9, processName: "other.exe", zOrder: 1, bounds: box(150, 150), isOnscreen: true };
-	assert.equal(foreignCover([above, held], own), "pid 9 (other.exe) covers it");
-	for (const harmless of [
-		{ ...above, zOrder: 4 },
-		{ ...above, bounds: box(200, 100) },
-		{ ...above, bounds: box(100, 0) },
-		{ ...above, isOnscreen: false },
-		{ ...above, notDrawn: "cloaked" },
-		{ ...above, pid: 7 },
-	])
-		assert.equal(foreignCover([harmless, held], own), undefined);
-	assert.equal(foreignCover([above], own), undefined);
+test("keeps the reason when the foreground check fails", async () => {
+	for (const [reply, reason] of <[unknown, RegExp][]>[
+		[{ ok: false, error: { code: "boom", message: "no desktop" } }, /code 'boom': 'no desktop'/],
+		[{ ok: true, result: { roots: "none" } }, /roots of type 'string'/],
+		[listed({ ...FIXTURE, pid: "seven" }), /root 0 has pid 'seven'/],
+		[listed(FIXTURE, { ...OVERLAY, isFocused: 1 }), /root 1 has isFocused '1'/],
+		[listed({ ...FIXTURE, processName: null }), /root 0 has processName 'null'/],
+	]) {
+		const refusal = (await refusalFor(reply)) ?? "";
+		assert.match(refusal, /^foreground check failed: /);
+		assert.match(refusal, reason);
+		assert.equal(explainFailure("", "main", `${refusal}\n`), refusal);
+	}
+	assert.match((await refusalFor(listed(FIXTURE), '["7"]')) ?? "", /PI_CU_SMOKE_OWN_PIDS is '\["7"\]'/);
+	assert.throws(() => parseOwnPids(undefined), /is 'undefined'/);
+	assert.match(
+		(await foregroundRefusal("/nonexistent/helper", "[7]", process.env)) ?? "",
+		/^foreground check failed: .*ENOENT/,
+	);
 });
 
-test("states contention as fact only when the probe saw another window", () => {
-	const seen = `${CONTENTION}: needs a quiet desktop (pid 9 (other.exe) holds it)`;
-	assert.equal(explainFailure(`{"text":${JSON.stringify(seen)}}\n`), seen);
+test("marks an unexpected error another window can cause as possible, with its own text", () => {
+	const log = (...texts: string[]) =>
+		texts.map((text) => JSON.stringify({ tool: "act_ui", isError: text !== "ok", text })).join("\n");
 	for (const text of [
-		"act_ui failed (occluded_target)",
-		"Windows foreground transition could not be verified",
-		"Windows refused to raise the target after a focus attempt",
-	])
-		assert.match(explainFailure(text) ?? "", /^POSSIBLE CONTENTION: .*none was seen/);
-	for (const text of ["failed (focus_not_acquired)", "failed (target_not_editable)", "main tool error"])
-		assert.equal(explainFailure(text), undefined);
+		"WSL host helper command failed (occluded_target). Raise it.",
+		"WSL host helper command failed (focus_not_acquired).",
+		"WSL host helper command failed (app_blocked).",
+		"WSL host helper disconnected before replying; input lease retained.",
+	]) {
+		const line = explainFailure(log("ok", text), "main", "") ?? "";
+		assert.match(line, /^POSSIBLE CONTENTION: .*none was seen/);
+		assert.ok(line.endsWith(`act_ui said: ${text}`), line);
+	}
+	assert.equal(explainFailure(log("failed (target_not_editable)"), "main", ""), undefined);
+	const seen = `${CONTENTION}: seen`;
+	assert.equal(explainFailure(log("failed (occluded_target)"), "main", `${seen}\n${seen}\n`), seen);
+});
+
+test("says nothing about the refusals a phase expects", () => {
+	const record = (isError: boolean, text = "ok") => JSON.stringify({ tool: "act_ui", isError, text });
+	for (const [phase, refused] of <[string, number[]][]>[
+		["keyboard", [5]],
+		["menu", [4]],
+		["outside", [4, 7]],
+		["blocked", [1]],
+	]) {
+		const log = Array.from({ length: 10 }, (_, index) =>
+			refused.includes(index) ? record(true, "failed (focus_not_acquired)") : record(false),
+		).join("\n");
+		assert.equal(explainFailure(log, phase, ""), undefined, phase);
+	}
+});
+
+test("an expected refusal with an overlay over the fixture passes and prints nothing", async () => {
+	const { dir, exe } = await fakeHelper(listed(OVERLAY, FIXTURE));
+	const logPath = path.join(dir, "tool-log.jsonl");
+	const diagnosisPath = path.join(dir, "foreground.log");
+	const env = {
+		PI_COMPUTER_USE_WSL_HOST_HELPER: exe,
+		PI_CU_SMOKE_OWN_PIDS: "[7]",
+		PI_CU_SMOKE_LOG: logPath,
+		PI_CU_SMOKE_DIAG: diagnosisPath,
+	};
+	for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+	type Handler = (event: Record<string, unknown>) => Promise<unknown>;
+	const handlers = new Map<string, Handler>();
+	extension({
+		on: (name: string, handler: Handler) => handlers.set(name, handler),
+		registerProvider: () => {},
+	} as unknown as Parameters<typeof extension>[0]);
+	const refused = { toolName: "act_ui", isError: true, content: [{ type: "text", text: "failed (app_blocked)" }] };
+	assert.equal(await handlers.get("tool_call")?.({ toolName: "act_ui" }), undefined);
+	await handlers.get("tool_result")?.(refused);
+	const records = (await fs.readFile(logPath, "utf8")).trim().split("\n");
+	assert.equal(records.length, 1);
+	assert.doesNotMatch(records[0] as string, /CONTENTION/);
+	await assert.rejects(fs.access(diagnosisPath), { code: "ENOENT" });
+
+	// A blocked act is explained in the diagnosis file and nowhere else.
+	vi.stubEnv("PI_CU_SMOKE_OWN_PIDS", "[8]");
+	const blocked = await handlers.get("tool_call")?.({ toolName: "act_ui" });
+	assert.match(JSON.stringify(blocked), /"block":true,"reason":"CONTENTION: /);
+	assert.match(await fs.readFile(diagnosisPath, "utf8"), /^CONTENTION: .*pid 7/);
+	assert.equal((await fs.readFile(logPath, "utf8")).trim().split("\n").length, 1);
 });
 
 test("stops only processes running from the run's own staging directory", () => {

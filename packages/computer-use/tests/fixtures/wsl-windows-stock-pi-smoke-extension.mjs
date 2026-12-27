@@ -3,7 +3,7 @@
 // fallback click, minimized capture restore, and blocked_apps refusal.
 import fs from "node:fs";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
-import { foregroundContention } from "./wsl-windows-smoke-host.mjs";
+import { foregroundRefusal } from "./wsl-windows-smoke-host.mjs";
 
 /** @typedef {import("@earendil-works/pi-ai").AssistantMessage} AssistantMessage */
 /**
@@ -228,31 +228,21 @@ function nextCall(results) {
 	}
 }
 
-/**
- * @param {boolean} [failed] A call already failed: also report a window covering the fixture.
- * @returns {Promise<string | undefined>} Why the smoke does not hold the foreground, if it does not.
- */
-const contention = (failed = false) =>
-	foregroundContention(
-		/** @type {string} */ (process.env.PI_COMPUTER_USE_WSL_HOST_HELPER),
-		new Set(JSON.parse(process.env.PI_CU_SMOKE_OWN_PIDS ?? "[]")),
-		process.env,
-		failed,
-	);
-
 export default function (/** @type {import("@earendil-works/pi-coding-agent").ExtensionAPI} */ pi) {
-	// Every act follows a look that raised a fixture: refuse it once another window holds the foreground.
+	// Every act follows a look that raised a fixture: refuse it once that no longer holds. What the
+	// check says goes to its own file, never into the tool log the session asserts on.
 	pi.on("tool_call", async (event) => {
 		if (event.toolName !== "act_ui") return undefined;
-		const reason = await contention();
-		if (!reason) return undefined;
-		log({ tool: event.toolName, isError: true, text: reason, images: 0 });
+		const reason = await foregroundRefusal(
+			/** @type {string} */ (process.env.PI_COMPUTER_USE_WSL_HOST_HELPER),
+			process.env.PI_CU_SMOKE_OWN_PIDS,
+			process.env,
+		);
+		if (reason === undefined) return undefined;
+		fs.appendFileSync(/** @type {string} */ (process.env.PI_CU_SMOKE_DIAG), `${reason}\n`);
 		return { block: true, reason };
 	});
 	pi.on("tool_result", async (event) => {
-		// A look that could not raise its window, or an act refused under another window.
-		const raises = event.toolName === "act_ui" || (event.toolName === "observe_ui" && event.input.mode === "visual");
-		// The result first: Pi swallows a handler error, so a failed probe must not lose it.
 		log({
 			tool: event.toolName,
 			isError: event.isError,
@@ -260,8 +250,6 @@ export default function (/** @type {import("@earendil-works/pi-coding-agent").Ex
 			images: event.content.filter((part) => part.type === "image").length,
 			details: event.details,
 		});
-		const reason = event.isError && raises ? await contention(true) : undefined;
-		if (reason) log({ tool: event.toolName, isError: true, text: reason, images: 0 });
 	});
 	pi.registerProvider("synthetic", {
 		name: "Synthetic",

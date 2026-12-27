@@ -164,9 +164,9 @@ verification remains **NOT RUN**.
 
 The smoke needs a quiet desktop: its fixtures must be able to take and keep the foreground. It uses its own staged
 helper copy and lease directory, so it does not serialize with a session on the configured shared lease, and do not
-drive the Windows desktop from anything else while it runs. When it sees another window over a fixture or holding
-the foreground, it fails with a `CONTENTION:` line; an error another window can cause, with none seen, is marked
-`POSSIBLE CONTENTION:`. Cleanup stops only processes running from its own staging directory, so other
+drive the Windows desktop from anything else while it runs. It checks the foreground before each act: with another
+process holding it, the act is refused and the run fails with a `CONTENTION:` line. Any other failure another window
+can cause, a covered fixture included, is marked `POSSIBLE CONTENTION:` with the helper's own message. Cleanup stops only processes running from its own staging directory, so other
 sessions' `windows-bridge.exe` processes are left alone. It honors `CARGO_TARGET_DIR`.
 
 ## Windows native helper safety
@@ -224,9 +224,9 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   `keypress` asks neither.
 - While a menu is open (classic Win32 menus take no focus but read the keys), `typeText` and the `setText` keyboard
   fallback refuse with `focus_not_acquired`. `keypress` while a menu is open is attempted under the same focus checks,
-  and is refused with `focus_not_acquired` if focus sits in a separately owned popup. Delivery to context menus, the
-  system menu and a menu-bar drop-down (ref-less `Down` and `Escape` on the classic Win32 synthetic fixture) was
-  verified live. `setText` through `ValuePattern` posts no keys and is unaffected.
+  and is refused with `focus_not_acquired` if focus sits in a separately owned popup. `keypress` to an open context
+  menu, system menu or menu-bar drop-down is supported. `setText` through `ValuePattern` posts no keys and is
+  unaffected.
 - `keypress` takes `enter`/`return`, `escape`/`esc`, `tab`, `backspace`, `delete`, `space`, the arrows (`left` or
   `arrowleft`, and so on), `home`, `end`, `pageup`, `pagedown`, `f1`-`f24`, `ctrl`/`control`, `shift`, `alt`/`option`,
   `cmd`/`win`/`meta`, or one character; all keys of a call are held as one chord. An ASCII letter or digit presses its
