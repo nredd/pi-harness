@@ -1195,6 +1195,28 @@ fn foreground_impl(
     }
 }
 
+/// The refusal for a delivery whose target lost its claim to the screen.
+#[cfg(windows)]
+fn ownership_refused() -> ProtocolError {
+    ProtocolError::new(
+        "Screen point ownership could not be verified",
+        ErrorCode::OccludedTarget,
+    )
+}
+
+/// Refuse unless `instance` still owns `hwnd` and that window is in the foreground.
+#[cfg(windows)]
+pub fn ensure_foreground_owned(hwnd: isize, instance: WindowInstance) -> Result<(), ProtocolError> {
+    ensure_instance(hwnd, instance, Ok(()))?;
+    // SAFETY: plain Win32 read with no pointer arguments.
+    let owned = unsafe { GetForegroundWindow() } == HWND(hwnd as *mut _);
+    ensure_instance(
+        hwnd,
+        instance,
+        owned.then_some(()).ok_or_else(ownership_refused),
+    )
+}
+
 /// Refuse physical screen points not owned by the selected foreground window.
 #[cfg(windows)]
 pub fn ensure_point_owned(
@@ -1205,12 +1227,7 @@ pub fn ensure_point_owned(
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT};
     ensure_instance(hwnd, instance, Ok(()))?;
-    let refused = || {
-        ProtocolError::new(
-            "Screen point ownership could not be verified",
-            ErrorCode::OccludedTarget,
-        )
-    };
+    let refused = ownership_refused;
     let x = point.get("x").and_then(Value::as_f64).ok_or_else(refused)?;
     let y = point.get("y").and_then(Value::as_f64).ok_or_else(refused)?;
     if !x.is_finite()

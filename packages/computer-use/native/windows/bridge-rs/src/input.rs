@@ -663,6 +663,14 @@ mod delivery {
             instance: WindowInstance,
             point: (i32, i32),
         ) -> Result<(), ProtocolError>;
+        /// Refuse unless `instance` still owns the foreground.
+        fn foreground_owned(
+            &self,
+            hwnd: isize,
+            instance: WindowInstance,
+        ) -> Result<(), ProtocolError>;
+        /// Whether the thread of `hwnd` is in its modal loop for moving or sizing a window.
+        fn in_move_size(&self, hwnd: isize) -> bool;
         fn cursor_pos(&self) -> Result<(i32, i32), ProtocolError>;
         /// `VkKeyScanExW` on the keyboard layout of the window that has focus inside
         /// `hwnd`: the virtual key that types `unit`, its shift state in the high byte,
@@ -757,7 +765,27 @@ mod delivery {
         point: (i32, i32),
     ) -> Result<Option<Short>, ProtocolError> {
         let target = bound_target()?;
-        match sink.point_owned(target.hwnd, target.instance, point) {
+        lost(sink.point_owned(target.hwnd, target.instance, point))
+    }
+
+    /// `lost_point` for a drag vertex. A window that the drag itself moves or sizes
+    /// leaves the later vertices behind, so while its thread is doing that only the
+    /// foreground and the instance are checked, not the window at the point.
+    fn lost_vertex(
+        sink: &impl RawInputSink,
+        point: (i32, i32),
+    ) -> Result<Option<Short>, ProtocolError> {
+        let target = bound_target()?;
+        if sink.in_move_size(target.hwnd) {
+            lost(sink.foreground_owned(target.hwnd, target.instance))
+        } else {
+            lost_point(sink, point)
+        }
+    }
+
+    /// An ownership refusal stops the delivery short; any other failure ends it.
+    fn lost(owned: Result<(), ProtocolError>) -> Result<Option<Short>, ProtocolError> {
+        match owned {
             Ok(()) => Ok(None),
             Err(error) if error.code == ErrorCode::OccludedTarget => Ok(Some(LOST_POINT)),
             Err(error) => Err(uncertain_if_posted(error)),
@@ -898,7 +926,7 @@ mod delivery {
                     sink.pause_ms(pace);
                     paused += pace;
                     still_open(sink)?;
-                    if let Some(lost) = lost_point(sink, (x, y))? {
+                    if let Some(lost) = lost_vertex(sink, (x, y))? {
                         return Ok((index, Some(lost)));
                     }
                     move_cursor(sink, x, y)?;
@@ -1228,9 +1256,10 @@ mod native {
     use windows::Win32::Foundation::{HWND, POINT};
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId,
-        WindowFromPoint, SM_CXDOUBLECLK, SM_CXVIRTUALSCREEN, SM_CYDOUBLECLK, SM_CYVIRTUALSCREEN,
-        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
+        GetWindowThreadProcessId, WindowFromPoint, GUITHREADINFO, GUI_INMOVESIZE, SM_CXDOUBLECLK,
+        SM_CXVIRTUALSCREEN, SM_CYDOUBLECLK, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
     };
 
     const _: () = {
@@ -1333,6 +1362,29 @@ mod native {
             (x, y): (i32, i32),
         ) -> Result<(), ProtocolError> {
             crate::window::ensure_point_owned(hwnd, instance, &json!({ "x": x, "y": y }))
+        }
+
+        fn foreground_owned(
+            &self,
+            hwnd: isize,
+            instance: WindowInstance,
+        ) -> Result<(), ProtocolError> {
+            crate::window::ensure_foreground_owned(hwnd, instance)
+        }
+
+        fn in_move_size(&self, hwnd: isize) -> bool {
+            let mut info = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: a borrowed handle, and Windows writes only the sized local struct.
+            // A failed read answers no, which keeps the window-at-point check.
+            unsafe {
+                let thread = GetWindowThreadProcessId(HWND(hwnd as *mut _), None);
+                thread != 0
+                    && GetGUIThreadInfo(thread, &mut info).is_ok()
+                    && info.flags.0 & GUI_INMOVESIZE.0 != 0
+            }
         }
 
         fn cursor_pos(&self) -> Result<(i32, i32), ProtocolError> {
@@ -1530,6 +1582,10 @@ mod tests {
         covered_after: std::cell::Cell<Option<usize>>,
         /// Another window appears during this pause (counted from 1).
         covered_during_pause: std::cell::Cell<Option<usize>>,
+        /// The target thread is moving its window once this many events were recorded.
+        moving_after: std::cell::Cell<Option<usize>>,
+        /// Another window takes the foreground once this many events were recorded.
+        background_after: std::cell::Cell<Option<usize>>,
     }
 
     impl ScriptedSink {
@@ -1552,6 +1608,8 @@ mod tests {
                 layout_unreadable: std::cell::Cell::new(false),
                 covered_after: std::cell::Cell::new(None),
                 covered_during_pause: std::cell::Cell::new(None),
+                moving_after: std::cell::Cell::new(None),
+                background_after: std::cell::Cell::new(None),
             }
         }
 
@@ -1601,6 +1659,28 @@ mod tests {
                 return Err(ProtocolError::new("covered", ErrorCode::OccludedTarget));
             }
             Ok(())
+        }
+
+        fn foreground_owned(
+            &self,
+            _hwnd: isize,
+            _instance: WindowInstance,
+        ) -> Result<(), ProtocolError> {
+            if self
+                .background_after
+                .get()
+                .is_some_and(|count| self.events.borrow().len() >= count)
+            {
+                return Err(ProtocolError::new("background", ErrorCode::OccludedTarget));
+            }
+            Ok(())
+        }
+
+        fn in_move_size(&self, hwnd: isize) -> bool {
+            assert_eq!(hwnd, 1, "the bound target");
+            self.moving_after
+                .get()
+                .is_some_and(|count| self.events.borrow().len() >= count)
         }
 
         fn cursor_pos(&self) -> Result<(i32, i32), ProtocolError> {
@@ -2539,6 +2619,61 @@ mod tests {
             expected.push(up.clone());
             assert_eq!(sink.events(), expected);
         }
+    }
+
+    #[test]
+    fn a_drag_moving_its_own_window_posts_every_vertex_without_the_point_check() {
+        let mut args = pointer_args("drag", json!({}));
+        args["resolvedPath"] = json!([{"x":10,"y":20},{"x":30,"y":40},{"x":50,"y":20}]);
+        let sink = steady_sink();
+        // The window moved away after the first motion (the third event is the second).
+        sink.moving_after.set(Some(3));
+        sink.covered_after.set(Some(3));
+        let result = run_act(&sink, &args, "coordinates").unwrap();
+        assert_eq!(result["evidence"], json!({ "postedVertices": 3 }));
+        assert_eq!(result.get("error"), None);
+        assert_eq!(
+            *sink.ownership.borrow(),
+            [(30, 40)],
+            "checked until it moved"
+        );
+    }
+
+    #[test]
+    fn a_moving_window_that_loses_the_foreground_or_instance_stops_the_drag() {
+        let mut args = pointer_args("drag", json!({}));
+        args["resolvedPath"] = json!([{"x":10,"y":20},{"x":30,"y":40},{"x":50,"y":20}]);
+        let up = RecordedEvent::Send(vec![RawUnit::MouseUp(MouseButton::Left)]);
+        let sink = steady_sink();
+        sink.moving_after.set(Some(2));
+        sink.background_after.set(Some(3));
+        let result = run_act(&sink, &args, "coordinates").unwrap();
+        assert_eq!(result["error"]["code"], "occluded_target");
+        assert_eq!(
+            result["evidence"],
+            json!({ "postedVertices": 2, "deliveredUnits": 4 })
+        );
+        assert_eq!(sink.events().last(), Some(&up));
+
+        // The window is replaced before the second vertex.
+        let instances = std::iter::repeat_n(Some(admitted()), 5)
+            .chain(std::iter::repeat_n(Some(replaced()), 10));
+        let sink = ScriptedSink::new(instances, []);
+        sink.moving_after.set(Some(0));
+        let error = run_act(&sink, &args, "coordinates").unwrap_err();
+        assert!(error.outcome_uncertain());
+        assert_eq!(sink.events().last(), Some(&up));
+        assert_eq!(sink.events().len(), 3, "start, press and release only");
+    }
+
+    #[test]
+    fn a_later_press_still_checks_the_window_at_the_point_while_moving() {
+        let args = pointer_args("click", json!({ "clickCount": 2 }));
+        let sink = steady_sink();
+        sink.moving_after.set(Some(0));
+        sink.covered_after.set(Some(2));
+        let result = run_act(&sink, &args, "coordinates").unwrap();
+        assert_eq!(result["error"]["code"], "occluded_target");
     }
 
     #[test]

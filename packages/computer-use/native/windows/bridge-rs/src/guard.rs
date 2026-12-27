@@ -441,6 +441,10 @@ pub fn focus_ancestry<T>(
 }
 
 /// Walk actual hit identities; query failure never becomes ancestor evidence.
+///
+/// The hit element alone may report an empty RuntimeId, as a WinForms listbox item
+/// does: it cannot be the target, so its ancestors decide. An empty ancestor id, or
+/// an empty hit with no parent, still refuses.
 pub fn hit_ancestry<T>(
     target: &[i32],
     mut hit: T,
@@ -453,21 +457,20 @@ pub fn hit_ancestry<T>(
             ErrorCode::StaleRef,
         ));
     }
-    for _ in 0..64 {
+    let unidentified = || ProtocolError::new("Missing hit RuntimeId", ErrorCode::StaleRef);
+    for depth in 0..64 {
         let current = identity(&hit)?;
-        if current.is_empty() {
-            return Err(ProtocolError::new(
-                "Missing hit RuntimeId",
-                ErrorCode::StaleRef,
-            ));
-        }
         if current == target {
             return Ok(true);
         }
-        let Some(next) = parent(&hit)? else {
-            return Ok(false);
-        };
-        hit = next;
+        if current.is_empty() && depth > 0 {
+            return Err(unidentified());
+        }
+        match parent(&hit)? {
+            Some(next) => hit = next,
+            None if current.is_empty() => return Err(unidentified()),
+            None => return Ok(false),
+        }
     }
     Ok(false)
 }

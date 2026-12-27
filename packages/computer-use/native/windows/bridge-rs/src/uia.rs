@@ -797,6 +797,16 @@ mod native {
     }
 
     fn runtime_id(element: &IUIAutomationElement) -> Result<Vec<i32>, String> {
+        let values = runtime_id_or_empty(element)?;
+        if values.is_empty() {
+            return Err("Invalid RuntimeId length".to_owned());
+        }
+        Ok(values)
+    }
+
+    /// `runtime_id`, but an element that reports no identity yields an empty one:
+    /// only `hit_ancestry` may accept that, for the hit element itself.
+    fn runtime_id_or_empty(element: &IUIAutomationElement) -> Result<Vec<i32>, String> {
         // SAFETY: caller owns the live COM interface; the returned array is owned here.
         let array =
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
@@ -814,7 +824,7 @@ mod native {
         let count = upper
             .checked_sub(lower)
             .and_then(|value| value.checked_add(1))
-            .filter(|count| (1..=128).contains(count))
+            .filter(|count| (0..=128).contains(count))
             .ok_or("Invalid RuntimeId length")?;
         let mut values = Vec::with_capacity(count as usize);
         for index in lower..=upper {
@@ -1559,45 +1569,60 @@ mod native {
         })
     }
 
-    pub fn scroll(
+    /// A ref's `ScrollPattern`, resolved once so that a long scroll spends its time
+    /// stepping instead of finding the element again for every line.
+    pub struct Scroller {
+        // Declared first so both are released before COM is uninitialized.
+        pattern: IUIAutomationScrollPattern,
+        element: IUIAutomationElement,
+        hwnd: isize,
+        instance: WindowInstance,
+        _com: ComGuard,
+    }
+
+    impl Scroller {
+        /// One line step toward the signs of `x` and `y`, refused once the element
+        /// is disabled or offscreen or the window is no longer the observed one.
+        pub fn step(&self, x: f64, y: f64) -> Result<(), ProtocolError> {
+            let amount = |delta: f64| {
+                if delta > 0.0 {
+                    ScrollAmount_SmallIncrement
+                } else if delta < 0.0 {
+                    ScrollAmount_SmallDecrement
+                } else {
+                    ScrollAmount_NoAmount
+                }
+            };
+            ensure_actionable(&self.element).map_err(before_delivery)?;
+            crate::window::ensure_instance(self.hwnd, self.instance, Ok(()))?;
+            // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
+            unsafe { self.pattern.Scroll(amount(x), amount(y)) }
+                .map_err(|e| after_delivery("Scroll", e))
+        }
+    }
+
+    /// Resolve the observed element's `ScrollPattern`, or `None` when it has none.
+    pub fn scroller(
         hwnd: isize,
         instance: WindowInstance,
         runtime_id_target: &[i32],
         automation_id: &str,
-        x: f64,
-        y: f64,
-    ) -> Result<ScrollResult, ProtocolError> {
-        let (_com, _uia, element) =
+    ) -> Result<Option<Scroller>, ProtocolError> {
+        let (com, _uia, element) =
             resolve(hwnd, instance, runtime_id_target, automation_id).map_err(before_delivery)?;
         ensure_actionable(&element).map_err(before_delivery)?;
-        if let Some(pattern) = probe_pattern::<IUIAutomationScrollPattern>(
+        let pattern = probe_pattern::<IUIAutomationScrollPattern>(
             &element,
             UIA_ScrollPatternId,
             UIA_IsScrollPatternAvailablePropertyId,
-        )? {
-            let horizontal = if x > 0.0 {
-                ScrollAmount_SmallIncrement
-            } else if x < 0.0 {
-                ScrollAmount_SmallDecrement
-            } else {
-                ScrollAmount_NoAmount
-            };
-            let vertical = if y > 0.0 {
-                ScrollAmount_SmallIncrement
-            } else if y < 0.0 {
-                ScrollAmount_SmallDecrement
-            } else {
-                ScrollAmount_NoAmount
-            };
-            crate::window::ensure_instance(hwnd, instance, Ok(()))?;
-            unsafe {
-                pattern
-                    .Scroll(horizontal, vertical)
-                    .map_err(|e| after_delivery("Scroll", e))?;
-            }
-            return Ok(ScrollResult::Scrolled);
-        }
-        Ok(ScrollResult::NoPattern)
+        )?;
+        Ok(pattern.map(|pattern| Scroller {
+            pattern,
+            element,
+            hwnd,
+            instance,
+            _com: com,
+        }))
     }
 
     pub fn occlusion_ok(
@@ -1626,7 +1651,7 @@ mod native {
             crate::guard::hit_ancestry(
                 &target_id,
                 hit,
-                |element| runtime_id(element).map_err(before_delivery),
+                |element| runtime_id_or_empty(element).map_err(before_delivery),
                 |element| {
                     // SAFETY: owned walker/element; optional_element distinguishes null end from failure.
                     optional_element(unsafe { walker.GetParentElement(element) })
@@ -1763,8 +1788,9 @@ mod native {
 #[cfg(windows)]
 pub use native::{
     acquire_root, focus_for_input, focused_receiver, live_elements, live_elements_owned,
-    occlusion_ok, press, read_text_in_root, root_elements, scroll, set_text, snapshot, uia_extract,
-    window_runtime_id, ElementSnapshot, Focus, PressResult, ScrollResult, SetTextResult, UiaRoot,
+    occlusion_ok, press, read_text_in_root, root_elements, scroller, set_text, snapshot,
+    uia_extract, window_runtime_id, ElementSnapshot, Focus, PressResult, ScrollResult, Scroller,
+    SetTextResult, UiaRoot,
 };
 
 #[cfg(not(windows))]
@@ -1908,15 +1934,23 @@ pub fn window_runtime_id(
 ) -> Result<Vec<i32>, String> {
     Err("UIA is only supported on Windows".to_owned())
 }
+/// Off Windows no `ScrollPattern` can be resolved, so none exists.
 #[cfg(not(windows))]
-pub fn scroll(
+pub enum Scroller {}
+#[cfg(not(windows))]
+impl Scroller {
+    /// Unreachable: there is no value of this type.
+    pub fn step(&self, _x: f64, _y: f64) -> Result<(), crate::ProtocolError> {
+        match *self {}
+    }
+}
+#[cfg(not(windows))]
+pub fn scroller(
     _hwnd: isize,
     _instance: crate::window::WindowInstance,
     _runtime_id: &[i32],
     _automation_id: &str,
-    _x: f64,
-    _y: f64,
-) -> Result<ScrollResult, crate::ProtocolError> {
+) -> Result<Option<Scroller>, crate::ProtocolError> {
     Err(crate::ProtocolError::new(
         "UIA is only supported on Windows",
         crate::ErrorCode::UnsupportedPlatform,

@@ -1387,6 +1387,7 @@ fn act_on_ref(
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0);
             let (spent, started) = (SCROLL_SPENT.get(), Instant::now());
+            let mut scroller = None;
             let stepped = step_scroll_pattern(
                 sx,
                 sy,
@@ -1395,14 +1396,19 @@ fn act_on_ref(
                     if INPUT_CLOSED.load(Ordering::Acquire) {
                         return Err(cancelled());
                     }
-                    windows_bridge::uia::scroll(
-                        element.hwnd,
-                        record.instance,
-                        &element.runtime_id,
-                        &element.automation_id,
-                        x,
-                        y,
-                    )
+                    if scroller.is_none() {
+                        scroller = windows_bridge::uia::scroller(
+                            element.hwnd,
+                            record.instance,
+                            &element.runtime_id,
+                            &element.automation_id,
+                        )?;
+                    }
+                    let Some(scroller) = &scroller else {
+                        return Ok(windows_bridge::uia::ScrollResult::NoPattern);
+                    };
+                    scroller.step(x, y)?;
+                    Ok(windows_bridge::uia::ScrollResult::Scrolled)
                 },
             );
             SCROLL_SPENT.set(spent + started.elapsed());
@@ -1426,7 +1432,7 @@ fn click_ref(
     fallback: impl FnOnce() -> Result<Value, ProtocolError>,
 ) -> Result<Value, ProtocolError> {
     use windows_bridge::uia::PressResult;
-    if !single_click(&parsed.params) {
+    if !pattern_click(&parsed.params) {
         return fallback();
     }
     let ax = json!({ "grounding": "description", "delivery": "ax" });
@@ -1463,12 +1469,17 @@ thread_local! {
 }
 
 /// Whether one UIA press pattern invocation can stand for the click.
-/// No UIA pattern can double-click, so more presses are posted as raw input.
-fn single_click(params: &Value) -> bool {
+/// No UIA pattern can double-click or press another button, so those are posted
+/// as raw input.
+fn pattern_click(params: &Value) -> bool {
     params
         .get("clickCount")
         .and_then(Value::as_u64)
         .is_none_or(|count| count == 1)
+        && params
+            .get("button")
+            .and_then(Value::as_str)
+            .is_none_or(|button| button == "left")
 }
 
 /// The reply of a stepped ref scroll. A shortfall carries an error and the steps
@@ -2567,6 +2578,30 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_receiver_read_on_a_ref_keeps_stale_codes_and_refuses_focus() {
+        let window = Some(FocusedWindow {
+            window: 1,
+            pid: 40,
+            in_menu: false,
+        });
+        for (failed, expected) in [
+            (ErrorCode::InternalError, ErrorCode::FocusNotAcquired),
+            (ErrorCode::RootStale, ErrorCode::RootStale),
+            (ErrorCode::StaleRef, ErrorCode::StaleRef),
+        ] {
+            let error = admit_keyboard_receiver_with(
+                Keyboard::Keys,
+                || window,
+                || Err(ProtocolError::new("unread", failed)),
+                |_| panic!("read owners"),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, expected);
+            assert!(!error.outcome_uncertain());
+        }
+    }
+
+    #[test]
     fn a_ref_in_menu_mode_moves_focus_only_for_keypress() {
         let bounds = windows_bridge::guard::Bounds {
             x: 0.0,
@@ -2620,14 +2655,17 @@ mod tests {
     static ADMISSION_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
-    fn a_multi_click_bypasses_the_single_invocation_patterns() {
+    fn multi_and_non_left_clicks_bypass_the_invocation_patterns() {
         for (params, single) in [
             (json!({}), true),
             (json!({"clickCount":1}), true),
+            (json!({"button":"left"}), true),
+            (json!({"button":"right"}), false),
+            (json!({"button":"middle","clickCount":1}), false),
             (json!({"clickCount":2}), false),
             (json!({"clickCount":3}), false),
         ] {
-            assert_eq!(single_click(&params), single, "{params}");
+            assert_eq!(pattern_click(&params), single, "{params}");
         }
     }
 
