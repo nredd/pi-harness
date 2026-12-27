@@ -116,7 +116,8 @@ fn foreground_owner_required(allow_no_foreground: bool, foreground_hwnd: isize) 
     !allow_no_foreground || foreground_hwnd != 0
 }
 
-/// Admit the owners of the focused control against the active effect-time blocklist.
+/// Admit owners read outside a post, the focused control's or those at a drag vertex,
+/// against the active effect-time blocklist.
 pub fn admit_focused(owners: &[Option<String>]) -> Result<(), ProtocolError> {
     #[cfg(not(any(windows, test)))]
     let blocked: Option<Vec<String>> = None;
@@ -781,19 +782,12 @@ mod delivery {
         if !sink.in_move_size(target.hwnd) {
             return lost_point(sink, point);
         }
-        let blocked = INPUT_POLICY.with(|slot| {
-            slot.borrow()
-                .as_ref()
-                .and_then(|policy| policy.blocked.clone())
-        });
         let owners = sink.owners(target.hwnd, Some(point), false, false);
         // Asked after the owners, so a replaced window is reported as that.
         if let Some(short) = lost(sink.foreground_owned(target.hwnd, target.instance))? {
             return Ok(Some(short));
         }
-        Ok(admit_owners(blocked.as_deref(), &owners)
-            .is_err()
-            .then_some(LOST_POINT))
+        Ok(admit_focused(&owners).is_err().then_some(LOST_POINT))
     }
 
     /// An ownership refusal stops the delivery short; any other failure ends it.
