@@ -128,8 +128,9 @@ A refused host command surfaces as `WSL host helper command failed (<code>).`. T
 only when it is a plain identifier (lowercase letters, digits and `_`, at most 64 characters),
 otherwise as `unknown`; `app_blocked`, `foreground_required`, `root_stale`, `focus_not_acquired` and `target_not_editable` add fixed guidance.
 Neither the refusal's message nor the helper's stderr is surfaced, with one exception: when the helper exits because an
-input outcome is uncertain, the lost-reply error names the command, the error code and the helper source positions
-where the error was raised and marked, from a fixed-format stderr line that carries no message, title or text. With `headless` off, a refusal
+input outcome is uncertain, the lost-reply error names the command, the error code, the helper source position
+where the error was raised and the step that made the outcome uncertain (e.g. where input was posted), from a
+fixed-format stderr line that carries no message, title or text. With `headless` off, a refusal
 after an earlier `act_ui` action ran stops the transaction instead of failing the call, reported
 like any other [stopped transaction](#post-action-outcomes) and with the same guidance.
 

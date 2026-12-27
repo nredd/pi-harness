@@ -107,7 +107,12 @@ impl ProtocolError {
     /// Mark this error as following a possibly applied mutation; the first mark is kept.
     #[track_caller]
     pub fn mark_uncertain(&mut self) {
-        self.uncertain_at.get_or_insert(Location::caller());
+        self.mark_uncertain_at(Location::caller());
+    }
+
+    /// `mark_uncertain` for a mutation that happened at `step`, e.g. the input post a later refusal follows.
+    pub fn mark_uncertain_at(&mut self, step: &'static Location<'static>) {
+        self.uncertain_at.get_or_insert(step);
     }
 
     /// Whether acknowledging this error would lose uncertain-input ownership.
@@ -118,7 +123,8 @@ impl ProtocolError {
     /// The stderr line the helper writes before it exits instead of replying to `command`.
     ///
     /// Clients parse this line, so it carries only closed forms: the command name, the error
-    /// code and source positions. The message is left out: it can quote provider or request data.
+    /// code and source positions (`raised`: the error's origin; `marked`: the step that made the
+    /// outcome uncertain, e.g. where input was posted). The message is left out: it can quote provider or request data.
     pub fn exit_report(&self, command: &str) -> String {
         let marked = self.uncertain_at.unwrap_or(self.raised_at);
         format!(
@@ -173,5 +179,17 @@ mod tests {
         assert!(error.exit_report("look").ends_with(&format!(
             "command=look code=capture_failed raised=error.rs:{line} marked=error.rs:{line}"
         )));
+    }
+
+    #[test]
+    fn a_tracked_constructor_reached_through_a_closure_keeps_the_helper_line() {
+        // By function name (`map_err(f)`) the position would be inside `core`.
+        let line = line!() + 2;
+        let error = Err::<(), _>("m")
+            .map_err(|m| ProtocolError::uncertain(m, ErrorCode::InternalError))
+            .unwrap_err();
+        assert!(error
+            .exit_report("act")
+            .contains(&format!("raised=error.rs:{line} marked=error.rs:{line}")));
     }
 }

@@ -833,6 +833,7 @@ pub fn admit_window_instance(hwnd: isize) -> Option<WindowInstance> {
 /// result seen across a replacement (or a closed window) reports `root_stale`
 /// instead. Pass `Ok(())` for a bare check. Never pass a mutation's outcome; a
 /// performed or uncertain mutation must not be relabelled.
+#[track_caller]
 pub fn ensure_instance<T>(
     hwnd: isize,
     admitted: WindowInstance,
@@ -960,6 +961,18 @@ struct ForegroundOps<'a> {
     sleep: &'a mut dyn FnMut(std::time::Duration),
 }
 
+/// Refuse once the admitted instance is gone, naming the calling step.
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+#[track_caller]
+fn check(is_admitted: &mut dyn FnMut() -> bool) -> Result<(), ProtocolError> {
+    if is_admitted() {
+        Ok(())
+    } else {
+        Err(unverified_instance(true))
+    }
+}
+
 /// Run the restore, foreground transfer, input hint, and verification retries while verifying the
 /// admitted instance before and after every step that can alter focus state.
 ///
@@ -973,14 +986,6 @@ fn foreground_transition(
     ops: ForegroundOps<'_>,
 ) -> Result<(), ProtocolError> {
     (ops.pre_check)()?;
-    let check = |is_admitted: &mut dyn FnMut() -> bool| -> Result<(), ProtocolError> {
-        if is_admitted() {
-            Ok(())
-        } else {
-            Err(unverified_instance(true))
-        }
-    };
-
     let was_minimized = (ops.is_minimized)();
     check(ops.is_admitted)?;
     if was_minimized {
@@ -1741,7 +1746,7 @@ mod unit_tests {
     }
 
     #[test]
-    fn foreground_transition_refusals_after_a_raise_that_posted_nothing_stay_plain() {
+    fn foreground_transition_replacements_and_hint_refusals_are_plain_until_input_posts() {
         // 1) Replacement right after SW_RESTORE -> plain root_stale, no SetForegroundWindow.
         {
             use std::cell::RefCell;
@@ -1996,6 +2001,43 @@ mod unit_tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn foreground_transition_failures_after_a_posted_hint_are_uncertain() {
+        // Admission checks 6 and 7 follow the hint; `None` keeps the instance, so a
+        // refused raise or a foreground that never arrives ends the transition.
+        for (fail_at_check, top_refused, code) in [
+            (Some(6usize), false, ErrorCode::RootStale),
+            (Some(7), false, ErrorCode::RootStale),
+            (None, true, ErrorCode::TargetNotFound),
+            (None, false, ErrorCode::TargetNotFound),
+        ] {
+            let mut checks = 0usize;
+            let err = crate::input::with_blocklist(&json!({"blockedApps":["secret.exe"]}), || {
+                foreground_transition(
+                    true,
+                    ForegroundOps {
+                        pre_check: &mut || Ok(()),
+                        is_admitted: &mut || {
+                            checks += 1;
+                            fail_at_check.is_none_or(|fail| checks < fail)
+                        },
+                        is_minimized: &mut || false,
+                        restore: &mut || {},
+                        is_foreground: &mut || false,
+                        set_foreground: &mut || {},
+                        attach_transfer: &mut || true,
+                        send_input_hint: &mut crate::input::tests::post_once,
+                        bring_to_top: &mut || if top_refused { Err(()) } else { Ok(()) },
+                        sleep: &mut |_| {},
+                    },
+                )
+            })
+            .unwrap_err();
+            assert_eq!(err.code, code, "{fail_at_check:?} {top_refused}");
+            assert!(err.outcome_uncertain(), "{fail_at_check:?} {top_refused}");
+        }
     }
 
     #[test]

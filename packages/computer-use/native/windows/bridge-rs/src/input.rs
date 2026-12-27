@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::panic::Location;
 
 use serde_json::{json, Value};
 
@@ -10,6 +11,8 @@ use crate::window::WindowInstance;
 struct TargetBinding {
     hwnd: isize,
     instance: WindowInstance,
+    /// Where `with_target` bound this target: the step an exit report names for its posts.
+    bound_at: &'static Location<'static>,
 }
 
 /// Re-reads keyboard focus before a unit and returns the focused control's owners.
@@ -19,7 +22,8 @@ type ReceiverCheck = std::rc::Rc<dyn Fn() -> Result<Vec<Option<String>>, Protoco
 struct InputPolicy {
     #[cfg(any(windows, test))]
     blocked: Option<Vec<String>>,
-    delivered: bool,
+    /// The step that first posted input, if any did.
+    posted_at: Option<&'static Location<'static>>,
     #[cfg(any(windows, test))]
     target: Option<TargetBinding>,
     #[cfg(any(windows, test))]
@@ -54,7 +58,7 @@ pub fn with_blocklist<T>(
         *slot.borrow_mut() = Some(InputPolicy {
             #[cfg(any(windows, test))]
             blocked,
-            delivered: false,
+            posted_at: None,
             #[cfg(any(windows, test))]
             target: None,
             #[cfg(any(windows, test))]
@@ -64,20 +68,26 @@ pub fn with_blocklist<T>(
     let result = work();
     let policy = INPUT_POLICY.with(|slot| slot.borrow_mut().take());
     match (result, policy) {
-        (Err(error), Some(policy)) => Err(crate::guard::uncertain_if(policy.delivered, error)),
+        (Err(error), Some(policy)) => Err(after_post(error, policy.posted_at)),
         (result, _) => result,
     }
 }
 
 /// Preserve uncertainty when a later batch step refuses after an earlier physical post.
-#[track_caller]
 pub fn uncertain_if_posted(error: ProtocolError) -> ProtocolError {
-    let delivered = INPUT_POLICY.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .is_some_and(|policy| policy.delivered)
-    });
-    crate::guard::uncertain_if(delivered, error)
+    let posted_at = INPUT_POLICY.with(|slot| slot.borrow().as_ref().and_then(|p| p.posted_at));
+    after_post(error, posted_at)
+}
+
+/// Mark `error` uncertain when input was already posted, at the step that posted it.
+fn after_post(
+    mut error: ProtocolError,
+    posted_at: Option<&'static Location<'static>>,
+) -> ProtocolError {
+    if let Some(step) = posted_at {
+        error.mark_uncertain_at(step);
+    }
+    error
 }
 
 /// Refuse missing, blocked or unreadable identities before posting an input unit.
@@ -149,6 +159,7 @@ pub fn admit_target(target: isize, instance: WindowInstance) -> Result<(), Proto
 }
 
 /// Bind a live selected HWND and its admitted instance while delivering an operation.
+#[track_caller]
 pub fn with_target<T>(
     target: isize,
     instance: WindowInstance,
@@ -157,11 +168,14 @@ pub fn with_target<T>(
     #[cfg(not(any(windows, test)))]
     let _ = (target, instance);
     #[cfg(any(windows, test))]
+    let bound_at = Location::caller();
+    #[cfg(any(windows, test))]
     let previous = INPUT_POLICY.with(|slot| {
         slot.borrow_mut().as_mut().and_then(|policy| {
             policy.target.replace(TargetBinding {
                 hwnd: target,
                 instance,
+                bound_at,
             })
         })
     });
@@ -212,7 +226,7 @@ fn post_input_on_sink<S: delivery::RawInputSink, T>(
     allow_no_foreground: bool,
     post: impl FnOnce(&S) -> Result<T, ProtocolError>,
 ) -> Result<T, ProtocolError> {
-    let (target, blocked, delivered, receiver) = INPUT_POLICY.with(|slot| {
+    let (target, blocked, posted_at, receiver) = INPUT_POLICY.with(|slot| {
         let slot = slot.borrow();
         let policy = slot.as_ref().ok_or_else(|| {
             ProtocolError::new("Missing physical input policy", ErrorCode::AppBlocked)
@@ -223,7 +237,7 @@ fn post_input_on_sink<S: delivery::RawInputSink, T>(
         Ok::<_, ProtocolError>((
             target,
             policy.blocked.clone(),
-            policy.delivered,
+            policy.posted_at,
             policy.receiver.clone(),
         ))
     })?;
@@ -231,9 +245,9 @@ fn post_input_on_sink<S: delivery::RawInputSink, T>(
         if sink.read_instance(target.hwnd) == Some(target.instance) {
             Ok(())
         } else {
-            Err(crate::guard::uncertain_if(
-                delivered,
+            Err(after_post(
                 crate::window::unverified_instance(true),
+                posted_at,
             ))
         }
     };
@@ -241,12 +255,12 @@ fn post_input_on_sink<S: delivery::RawInputSink, T>(
     let owners = sink.owners(target.hwnd, point, current_pointer, allow_no_foreground);
     if let Err(error) = admit_owners(blocked.as_deref(), &owners) {
         check_instance()?;
-        return Err(crate::guard::uncertain_if(delivered, error));
+        return Err(after_post(error, posted_at));
     }
     if let Some(check) = receiver {
         if let Err(error) = check().and_then(|owners| admit_owners(blocked.as_deref(), &owners)) {
             check_instance()?;
-            return Err(crate::guard::uncertain_if(delivered, error));
+            return Err(after_post(error, posted_at));
         }
     }
     // Resample the admitted WindowInstance directly before posting so a replacement
@@ -255,7 +269,7 @@ fn post_input_on_sink<S: delivery::RawInputSink, T>(
     // A failing OS post may have partially delivered; preserve that uncertainty.
     INPUT_POLICY.with(|slot| {
         if let Some(policy) = slot.borrow_mut().as_mut() {
-            policy.delivered = true;
+            policy.posted_at.get_or_insert(target.bound_at);
         }
     });
     post(sink)
@@ -1545,7 +1559,7 @@ mod native {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::delivery::*;
     use super::*;
     use std::collections::VecDeque;
@@ -1805,6 +1819,32 @@ mod tests {
             assert!(!error.outcome_uncertain());
             assert!(!posted.get());
         }
+    }
+
+    /// One admitted post through the real gate, for tests of code that posts a hint.
+    pub(crate) fn post_once() -> Result<(), ProtocolError> {
+        let instance = admitted();
+        let sink = ScriptedSink::new([Some(instance); 3], [vec![Some("safe.exe".to_owned())]]);
+        with_target(1, instance, || {
+            post_input_on_sink(&sink, None, false, false, |_| Ok(()))
+        })
+    }
+
+    #[test]
+    fn a_refusal_after_a_post_names_the_step_that_posted() {
+        let instance = admitted();
+        let sink = ScriptedSink::new([Some(instance); 3], [vec![Some("safe.exe".to_owned())]]);
+        let line = line!() + 2;
+        let error = with_blocklist(&json!({"blockedApps":["secret.exe"]}), || {
+            with_target(1, instance, || {
+                post_input_on_sink(&sink, None, false, false, |_| Ok(()))
+            })?;
+            Err::<(), _>(ProtocolError::new("later", ErrorCode::InternalError))
+        })
+        .unwrap_err();
+        assert!(error
+            .exit_report("look")
+            .ends_with(&format!("marked=input.rs:{line}")));
     }
 
     #[test]
