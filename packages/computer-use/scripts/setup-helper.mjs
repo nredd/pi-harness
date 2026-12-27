@@ -10,6 +10,11 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { macosHelperSourcePaths, writeMacosBuildStamp } from "../src/platform/macos/helper-build.mjs";
+import {
+	HelperLockRefusedError,
+	resolveMacosHelperLockPath,
+	withMacosHelperLock,
+} from "../src/platform/macos/helper-lock.mjs";
 import { resolveMacosHelperAppPath } from "../src/platform/macos/helper-path.mjs";
 
 const execFile = promisify(execFileCallback);
@@ -36,6 +41,8 @@ export const PS_TIMEOUT_MS = 250;
 export const LIFECYCLE_PROBE_TIMEOUT_MS = 1_000;
 /** Output cap of one helper lifecycle probe; more output fails the probe, it is never read truncated. */
 export const LIFECYCLE_PROBE_MAX_BUFFER = 64 * 1024;
+/** Prefix of the private directory, beside the destination, that holds a bundle while it is verified and removed. */
+export const QUARANTINE_PREFIX = ".pi-computer-use-quarantine-";
 /** `execFile` options for every helper lifecycle probe. */
 const lifecycleProbeOptions = {
 	encoding: "utf8",
@@ -51,9 +58,12 @@ const LIFECYCLE_REPAIR = "Quit the helper, then run `node scripts/setup-helper.m
  * (e.g. a source build after a release download) may retry the replacement.
  */
 export class HelperLifecycleRefusal extends Error {
-	/** @param {string} message Why, with the repair command. */
-	constructor(message) {
-		super(message);
+	/**
+	 * @param {string} message Why, with the repair command.
+	 * @param {ErrorOptions} [options] The underlying failure, as `cause`.
+	 */
+	constructor(message, options) {
+		super(message, options);
 		this.name = "HelperLifecycleRefusal";
 	}
 }
@@ -406,6 +416,7 @@ export async function ensureIdentityOnce(findIdentity, createIdentity, withLock)
  * @property {(ms: number) => Promise<void>} sleep Pause seam.
  * @property {Pick<Console, "log" | "warn" | "error">} console Output seam.
  * @property {(code: number) => never} exit Process exit seam.
+ * @property {number} [lockWaitMs] Longest wait for the lifecycle lock, when not the lock's own default.
  */
 
 /**
@@ -854,8 +865,8 @@ function createSetup(argv, deps) {
 	 * `--runtime`. Only a `pgrep` that reports no match proves the helper stopped. Every probe is bounded by
 	 * `lifecycleProbeOptions`; a timeout or output overflow is a failure.
 	 *
-	 * Limit (#1285): `pgrep -f` matches the literal argv. A helper launched through a symlinked app path has another
-	 * argv, so exit 1 proves no match, not absence; kernel executable identity needs the shared lifecycle machinery.
+	 * Limit: `pgrep -f` matches the literal argv. A helper launched through a symlinked app path has another argv,
+	 * so exit 1 proves no match, not absence; the client's image check refuses such a survivor.
 	 * @returns {Promise<void>} Resolves once no helper daemon from this bundle is running.
 	 * @throws {HelperLifecycleRefusal} When `--postinstall` finds a running helper, `pkill` or `pgrep` fails, or the
 	 * helper outlives the wait.
@@ -894,17 +905,18 @@ function createSetup(argv, deps) {
 	 * byte-for-byte `helperBundleId` (`-expect string` rejects a dictionary, whose keys `raw` would print; `-n` drops
 	 * the newline so nothing is trimmed). This guards against accidental overwrites; it is not authentication.
 	 *
-	 * Limit (#1285): only the parent is checked, and a concurrent retarget of a symlinked ancestor between this check
-	 * and the removal is not closed; that needs a private quarantine rename under a trusted parent.
+	 * Only the bundle and its parent are checked for symlinks; `removeDestination` covers the ancestors by checking
+	 * the entry it actually moved.
+	 * @param {string} [appPath] Bundle to judge.
 	 * @returns {Promise<string | undefined>} The reason, or `undefined`.
 	 * @throws {never} Every failure is a reason.
 	 */
-	async function foreignDestinationReason() {
-		const infoPlistPath = path.join(helperAppPath, "Contents", "Info.plist");
+	async function foreignDestinationReason(appPath = helperAppPath) {
+		const infoPlistPath = path.join(appPath, "Contents", "Info.plist");
 		/** @type {[string, string, boolean][]} Entry, label and whether it must be a directory. */
 		const entries = [
-			[helperAppPath, "the bundle", true],
-			[path.dirname(helperAppPath), "its parent directory", true],
+			[appPath, "the bundle", true],
+			[path.dirname(appPath), "its parent directory", true],
 			[path.dirname(infoPlistPath), "Contents", true],
 			[infoPlistPath, "Contents/Info.plist", false],
 		];
@@ -913,7 +925,7 @@ function createSetup(argv, deps) {
 			try {
 				stats = await fs.lstat(entry);
 			} catch (error) {
-				if (entry === helperAppPath && error?.code === "ENOENT") return undefined;
+				if (entry === appPath && error?.code === "ENOENT") return undefined;
 				return `${label} cannot be inspected: ${String(error?.code)}`;
 			}
 			if (stats.isSymbolicLink()) return `${label} is a symbolic link`;
@@ -935,15 +947,20 @@ function createSetup(argv, deps) {
 		return identifier === helperBundleId ? undefined : `its CFBundleIdentifier is ${JSON.stringify(identifier)}`;
 	}
 
+	/** @returns {boolean} Whether only this helper's own bundle may be replaced: automatic setup with an override. */
+	function guardsDestination() {
+		return isAutomatic && Boolean(env.PI_COMPUTER_USE_HELPER_APP_PATH?.trim());
+	}
+
 	/**
 	 * Automatic setup (`--postinstall`, `--runtime`) with a `PI_COMPUTER_USE_HELPER_APP_PATH` override replaces only
 	 * nothing or this helper's own bundle (see `foreignDestinationReason`). Called before anything else and again
-	 * right before each mutation of the destination.
+	 * right before each mutation of the destination; a removal checks the quarantined entry once more.
 	 * @returns {Promise<void>} Resolves when the destination may be replaced.
 	 * @throws {HelperLifecycleRefusal} When the override names an entry that is not provably this helper.
 	 */
 	async function assertReplaceableDestination() {
-		if (!isAutomatic || !env.PI_COMPUTER_USE_HELPER_APP_PATH?.trim()) return;
+		if (!guardsDestination()) return;
 		const reason = await foreignDestinationReason();
 		if (reason === undefined) return;
 		throw new HelperLifecycleRefusal(
@@ -951,7 +968,91 @@ function createSetup(argv, deps) {
 		);
 	}
 
+	/**
+	 * Run one install step under the lifecycle lock shared with client launches and other installs.
+	 * @template T
+	 * @param {() => Promise<T>} install The step.
+	 * @returns {Promise<T>} What `install` returns.
+	 * @throws {HelperLifecycleRefusal} When the lock stays held or is refused.
+	 */
+	async function withLifecycleLock(install) {
+		try {
+			return await withMacosHelperLock(resolveMacosHelperLockPath({ env, homeDir: os.homedir() }), install, {
+				waitMs: deps.lockWaitMs,
+			});
+		} catch (error) {
+			if (!(error instanceof HelperLockRefusedError)) throw error;
+			throw new HelperLifecycleRefusal(`${error.message} The helper was not replaced.`, { cause: error });
+		}
+	}
+
+	/**
+	 * Remove the installed bundle without trusting its path twice. The entry is renamed into a private directory
+	 * beside its resolved parent, then checked to be the entry that was inspected (and, under `guardsDestination`,
+	 * this helper's bundle) before anything is deleted: an ancestor symlink retargeted in between cannot redirect the
+	 * deletion. An entry that fails the check is put back when its name is free, else kept where the message says.
+	 * @returns {Promise<string>} The destination under its resolved parent, now free.
+	 * @throws {HelperLifecycleRefusal} When the entry cannot be quarantined or is not the one that was inspected.
+	 */
+	async function removeDestination() {
+		const parent = await fs.realpath(path.dirname(helperAppPath));
+		const target = path.join(parent, path.basename(helperAppPath));
+		const identity = async (entry) => {
+			const stats = await fs.lstat(entry, { bigint: true });
+			return `${stats.dev}:${stats.ino}`;
+		};
+		// Taken before the ownership check, so the check and the removal are about the same entry.
+		const inspected = await identity(target).catch((error) => {
+			if (error?.code === "ENOENT") return undefined;
+			throw error;
+		});
+		await assertReplaceableDestination();
+		if (inspected === undefined) return target;
+		const quarantine = await fs.mkdtemp(path.join(parent, QUARANTINE_PREFIX));
+		const held = path.join(quarantine, path.basename(target));
+		try {
+			await fs.rename(target, held);
+		} catch (error) {
+			await fs.rmdir(quarantine);
+			throw new HelperLifecycleRefusal(
+				`Could not move the helper at ${target} aside (${errorText(error)}); it was not replaced. ${LIFECYCLE_REPAIR}`,
+				{ cause: error },
+			);
+		}
+		let reason;
+		let failure;
+		try {
+			if ((await identity(held)) !== inspected) reason = "another entry took its place";
+			else if (guardsDestination()) reason = await foreignDestinationReason(held);
+		} catch (error) {
+			failure = { cause: error };
+			reason = `it cannot be inspected: ${errorText(error)}`;
+		}
+		if (reason === undefined) {
+			await fs.rm(quarantine, { force: true, recursive: true });
+			return target;
+		}
+		let kept = held;
+		if (!(await fs.lstat(target).catch(() => undefined))) {
+			await fs.rename(held, target).then(
+				() => {
+					kept = target;
+				},
+				() => {},
+			);
+			if (kept === target) await fs.rmdir(quarantine);
+		}
+		throw new HelperLifecycleRefusal(
+			`The entry at ${target} changed while it was being replaced (${reason}); nothing was deleted and it is at ${kept}. ${LIFECYCLE_REPAIR}`,
+			failure,
+		);
+	}
+
 	async function installPrebuiltHelperApp(sourceAppPath) {
+		return await withLifecycleLock(() => replaceWithPrebuiltHelperApp(sourceAppPath));
+	}
+
+	async function replaceWithPrebuiltHelperApp(sourceAppPath) {
 		await assertReplaceableDestination();
 		await ensureHelperParentDirectory();
 		const sourceExecutablePath = path.join(sourceAppPath, "Contents", "MacOS", "bridge");
@@ -970,18 +1071,21 @@ function createSetup(argv, deps) {
 		// the user's TCC grants on an identity that can never validate.
 		await run("codesign", ["--verify", "--strict", sourceAppPath]);
 		await stopRunningHelper();
-		await assertReplaceableDestination();
-		await fs.rm(helperAppPath, { force: true, recursive: true });
+		const destination = await removeDestination();
 		// ditto preserves the bundle byte-for-byte (signature + stapled
 		// notarization ticket). The sealed app is NEVER re-signed here: its
 		// Developer ID designated requirement (identifier + team) is exactly
 		// what gives release builds their best chance of retaining TCC grants.
-		await run("/usr/bin/ditto", [sourceAppPath, helperAppPath]);
+		await run("/usr/bin/ditto", [sourceAppPath, destination]);
 		await registerHelperApp();
 		return true;
 	}
 
 	async function installHelperApp(sourcePath) {
+		return await withLifecycleLock(() => replaceHelperExecutable(sourcePath));
+	}
+
+	async function replaceHelperExecutable(sourcePath) {
 		await assertReplaceableDestination();
 		await ensureHelperParentDirectory();
 		const version = await packageVersion();

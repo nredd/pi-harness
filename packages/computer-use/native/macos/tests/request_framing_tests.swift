@@ -142,12 +142,33 @@ func runRequestFramingAssertions() {
         info.pointee.prp_vip.vip_vi.vi_stat.vst_ino = .max
         return size
     } == "18446744071562067969:18446744073709551615", "mappedExecutableId preserves high-bit dev_t sign extension and 64-bit inode")
+    // `codesign` reads the file independently of the kernel record the helper reports.
+    let display = Process()
+    display.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+    display.arguments = ["--display", "--verbose=3", CommandLine.arguments[0]]
+    let displayed = Pipe()
+    display.standardError = displayed
+    var fileCodeHash: String?
+    do {
+        try display.run()
+        let text = String(decoding: displayed.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        display.waitUntilExit()
+        fileCodeHash = text.split(separator: "\n").first { $0.hasPrefix("CDHash=") }.map { String($0.dropFirst(7)) }
+    } catch {
+        check(false, "codesign runs")
+    }
+    check(fileCodeHash != nil && diagnostics?["codeHash"] as? String == fileCodeHash, "wire diagnostics reports the running image's CDHash")
+    check(runningCodeHash { _, _ in -1 } == nil, "runningCodeHash rejects a failed csops")
+    check(runningCodeHash { address, size in
+        _ = memset(address, 0xab, size)
+        return 0
+    } == String(repeating: "ab", count: 20), "runningCodeHash hex-encodes all 20 bytes")
     var missingIdFrames: [Data] = []
-    Bridge(activityGlow: nil, readSession: { [:] }, writeOutput: { missingIdFrames.append($0) }, executableId: nil)
+    Bridge(activityGlow: nil, readSession: { [:] }, writeOutput: { missingIdFrames.append($0) }, executableId: nil, codeHash: nil)
         .handleLine("{\"id\":\"no-id\",\"cmd\":\"diagnostics\"}")
     let missingIdResult = missingIdFrames.last
         .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["result"] as? [String: Any]
-    check(missingIdResult?["buildIdentity"] as? String == helperBuildIdentity && missingIdResult?["executableId"] == nil, "wire diagnostics omits executableId when unavailable")
+    check(missingIdResult?["buildIdentity"] as? String == helperBuildIdentity && missingIdResult?["executableId"] == nil && missingIdResult?["codeHash"] == nil, "wire diagnostics omits executableId and codeHash when unavailable")
     // No live input, capture, or shutdown is invoked here.
     for invalid: Any in [NSNull(), true, 7, 1.5, [], [:]] {
         failure("invalid_args", "Missing string argument 'value'") { try actual.stringArg(["value": invalid], "value") }

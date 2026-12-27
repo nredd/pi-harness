@@ -27,6 +27,8 @@ export interface PlatformDiagnostics {
 	executablePath?: string;
 	/** macOS kernel vnode identity (`"<dev>:<ino>"`) of the helper's mapped executable image. */
 	executableId?: string;
+	/** CDHash of the image the helper runs, as its kernel recorded it at launch. macOS only. */
+	codeHash?: string;
 	os?: string;
 	arch?: string;
 	accessibility?: boolean;

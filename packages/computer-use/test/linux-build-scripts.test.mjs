@@ -131,7 +131,7 @@ test("Linux build/setup scripts and process lifetime", async () => {
 			...["setup-helper.mjs", "build-native.mjs"].map((name) =>
 				fs.copyFile(path.join(scriptsDir, name), path.join(fixtureScriptsDir, name)),
 			),
-			...["helper-path.mjs", "helper-build.mjs"].map((name) =>
+			...["helper-path.mjs", "helper-build.mjs", "helper-lock.mjs"].map((name) =>
 				fs.copyFile(path.join(rootDir, "src", "platform", "macos", name), path.join(fixtureHelperPathDir, name)),
 			),
 		]);
