@@ -223,6 +223,16 @@ pub fn admit_value_write(read_only: bool) -> Result<(), ProtocolError> {
 /// and `GUI_POPUPMENUMODE`. A menu takes no focus, yet its modal loop reads the keys.
 pub const GUI_MENU_FLAGS: u32 = 0x04 | 0x08 | 0x10;
 
+/// `GUITHREADINFO.flags` bit of a thread in its modal loop for moving or sizing a
+/// window: `GUI_INMOVESIZE`.
+pub const GUI_MOVE_SIZE_FLAG: u32 = 0x02;
+
+/// Whether the foreground GUI thread, with `flags` and `hwndMoveSize` `moving`, is
+/// moving or sizing the window `hwnd` itself.
+pub fn moving_or_sizing(hwnd: isize, flags: u32, moving: isize) -> bool {
+    flags & GUI_MOVE_SIZE_FLAG != 0 && moving == hwnd
+}
+
 /// The window that has keyboard focus, as input admission sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FocusedWindow {
@@ -441,6 +451,10 @@ pub fn focus_ancestry<T>(
 }
 
 /// Walk actual hit identities; query failure never becomes ancestor evidence.
+///
+/// The hit element alone may report an empty RuntimeId, as a WinForms listbox item
+/// does: it cannot be the target, so its ancestors decide. An empty ancestor id, or
+/// an empty hit with no parent, still refuses.
 pub fn hit_ancestry<T>(
     target: &[i32],
     mut hit: T,
@@ -453,21 +467,20 @@ pub fn hit_ancestry<T>(
             ErrorCode::StaleRef,
         ));
     }
-    for _ in 0..64 {
+    let unidentified = || ProtocolError::new("Missing hit RuntimeId", ErrorCode::StaleRef);
+    for depth in 0..64 {
         let current = identity(&hit)?;
-        if current.is_empty() {
-            return Err(ProtocolError::new(
-                "Missing hit RuntimeId",
-                ErrorCode::StaleRef,
-            ));
-        }
         if current == target {
             return Ok(true);
         }
-        let Some(next) = parent(&hit)? else {
-            return Ok(false);
-        };
-        hit = next;
+        if current.is_empty() && depth > 0 {
+            return Err(unidentified());
+        }
+        match parent(&hit)? {
+            Some(next) => hit = next,
+            None if current.is_empty() => return Err(unidentified()),
+            None => return Ok(false),
+        }
     }
     Ok(false)
 }

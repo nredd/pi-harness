@@ -246,6 +246,8 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   current center, and remain entirely within that control and its owning window. Paths contain at
   most 1024 requested vertices. Scroll/click/move paths use the same read-only ownership boundary.
   Hit/ancestor RuntimeId or parent-provider errors propagate; only a genuine null tree end is absence.
+  The hit element alone may report an empty RuntimeId (a WinForms listbox item does): it cannot be the
+  target, so its ancestors decide, and one with no parent refuses.
 - Discovery registers a temporary UIA event listener on the selected subtree and walks raw-view
   children, at most 200 nodes/64 levels with a 1.5-second traversal budget and 500-ms UIA provider
   connection/transaction limits. The listener is removed on scope exit. UIA can exceed a traversal
@@ -298,7 +300,8 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   have run, and a forced stop can leave key/button state uncertain. The owner must verify the stopped
   process and input/app state before clearing the retained WSL lease.
 
-Windows pointer delivery (`act_ui` with `x`/`y` targets, a ref with no UIA pattern, or a ref `clickCount` over 1):
+Windows pointer delivery (`act_ui` with `x`/`y` targets, a ref with no UIA pattern, or a ref click with `clickCount`
+over 1 or a right or middle `button`):
 
 - A move is injected with `SendInput`, not `SetCursorPos`, so targets that draw from input events see it. A pointer
   that does not reach the point fails the act as uncertain.
@@ -308,19 +311,27 @@ Windows pointer delivery (`act_ui` with `x`/`y` targets, a ref with no UIA patte
   events posted) and the error `input_deadline_expired` (time) or `coordinate_blocked` (the pointer left the
   rectangle). Each later press waits 100 ms, so a window the previous one opens can appear (a slower one can still
   take the press), and then the target must still own the foreground and the root window under the
-  pointer; otherwise it is not posted and the error is `occluded_target`. A UIA pattern cannot double-click, so a ref with `clickCount` over 1 is clicked with the
-  pointer: it needs foreground delivery and strict headless refuses it.
+  pointer; otherwise it is not posted and the error is `occluded_target`. A UIA pattern cannot double-click or press
+  another button, so a ref with `clickCount` over 1 or a right or middle `button` is clicked with the pointer: it
+  needs foreground delivery and strict headless refuses it.
 - A drag posts every vertex in order, pausing 50 ms before each so the target's queue does not merge the moves.
   One drag pauses about 1 s at most, so paths over 21 vertices pause less and the target may merge some. A helper
   shutting down posts no further press or vertex and releases the button. Each vertex after the start is posted
   only while the target owns the foreground and the root window at that point; otherwise the drag releases where
   it is, with `occluded_target` and `evidence.deliveredUnits`. The reply reports `evidence.postedVertices`.
+  A drag that moves or resizes its own window (title bar or edge) leaves later vertices outside it, so while the
+  foreground thread is moving or sizing that window (`GUI_INMOVESIZE`, `hwndMoveSize`) the window at the point need
+  not be the target, but the blocklist still applies to its owner: a blocked or unreadable one stops the drag with
+  `occluded_target` as above. A menu gets no such exception: a press on a menu-bar item that opens its
+  drop-down, then a drag to an entry, stops at the start with `occluded_target`, because the drop-down is its own
+  window (one that opens late can still receive the drag).
 - `scrollX`/`scrollY` are pixels, positive right and down, as on macOS and in browsers, clamped to 10000.
   Windows has no pixel wheel unit: 100 pixels is one wheel notch (`evidence.postedWheel` reports the wheel data) and
   the target decides the distance.
 - A ref with a UIA `ScrollPattern` is stepped without moving the pointer: three line steps per 100 pixels, at least
-  one. `evidence.postedScrollSteps` reports the steps posted. The ref scrolls of one request step for 5 s in all:
-  one cut short on a slow provider adds `evidence.deliveredUnits` and the error `input_deadline_expired`, which stops
+  one. `evidence.postedScrollSteps` reports the steps posted. The element is looked up once for all the steps, and
+  its identity rechecked before each. The ref scrolls of one request step for 5 s in all, counting that lookup but
+  not the live-target check before it: one cut short on a slow provider or a very long delta adds `evidence.deliveredUnits` and the error `input_deadline_expired`, which stops
   the transaction.
 
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
