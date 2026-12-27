@@ -710,13 +710,13 @@ pub fn focused_window(hwnd: isize) -> Option<crate::guard::FocusedWindow> {
         ..Default::default()
     };
     // SAFETY: Windows writes only the sized local struct.
-    let gui = unsafe { GetGUIThreadInfo(0, &mut info) }.ok().map(|()| {
-        (
-            info.hwndFocus.0 as isize,
-            info.hwndActive.0 as isize,
-            info.flags.0,
-        )
-    });
+    let gui = unsafe { GetGUIThreadInfo(0, &mut info) }
+        .ok()
+        .map(|()| crate::guard::GuiThread {
+            focus: info.hwndFocus.0 as isize,
+            active: info.hwndActive.0 as isize,
+            flags: info.flags.0,
+        });
     crate::guard::focused_window(
         hwnd,
         // SAFETY: borrowed handle, used only for the reads below.

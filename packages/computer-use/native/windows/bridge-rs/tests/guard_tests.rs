@@ -653,14 +653,18 @@ fn bounds_validate_path_and_hit_ancestry_edge_cases() {
 
 #[test]
 fn the_focused_window_must_be_identified_inside_the_foreground_target() {
-    use windows_bridge::guard::{focused_window, FocusedWindow};
+    use windows_bridge::guard::{focused_window, FocusedWindow, GuiThread};
     // Windows 1 (target) and 11 (its child) belong to process 40, child 12 to process
     // 41; 2 is another top-level window; 13 has no readable owner.
     let read = |foreground, gui: Option<(isize, isize)>| {
         focused_window(
             1,
             foreground,
-            gui.map(|(focus, active)| (focus, active, 0)),
+            gui.map(|(focus, active)| GuiThread {
+                focus,
+                active,
+                flags: 0,
+            }),
             |window| if window == 2 { 2 } else { 1 },
             |window| match window {
                 1 | 11 => Some(40),
@@ -672,6 +676,7 @@ fn the_focused_window_must_be_identified_inside_the_foreground_target() {
     assert_eq!(
         read(1, Some((11, 1))),
         Some(FocusedWindow {
+            window: 11,
             pid: 40,
             in_menu: false
         })
@@ -679,6 +684,7 @@ fn the_focused_window_must_be_identified_inside_the_foreground_target() {
     assert_eq!(
         read(1, Some((12, 1))),
         Some(FocusedWindow {
+            window: 12,
             pid: 41,
             in_menu: false
         })
@@ -688,6 +694,7 @@ fn the_focused_window_must_be_identified_inside_the_foreground_target() {
     assert_eq!(
         read(1, Some((0, 1))),
         Some(FocusedWindow {
+            window: 1,
             pid: 40,
             in_menu: false
         })
@@ -711,6 +718,7 @@ fn a_later_unit_needs_the_same_focused_process() {
     let name = |pid| (pid == 40).then(|| "safe.exe".to_owned());
     let window = |pid| {
         Some(FocusedWindow {
+            window: 11,
             pid,
             in_menu: false,
         })
@@ -731,9 +739,17 @@ fn a_later_unit_needs_the_same_focused_process() {
 
 #[test]
 fn an_open_menu_refuses_text_and_lets_keypress_through() {
-    use windows_bridge::guard::{focused_window, unit_owner, Keyboard};
+    use windows_bridge::guard::{focused_window, GuiThread};
+    use windows_bridge::guard::{unit_owner, Keyboard};
     // Focus stays on the edit (11) while its window's thread runs a menu loop.
-    let read = |flags| focused_window(1, 1, Some((11, 1, flags)), |_| 1, |_| Some(40));
+    let read = |flags| {
+        let gui = GuiThread {
+            focus: 11,
+            active: 1,
+            flags,
+        };
+        focused_window(1, 1, Some(gui), |_| 1, |_| Some(40))
+    };
     // Move/size and caret blinking are not menu mode.
     assert!(!read(0x01 | 0x02).unwrap().in_menu);
     for flag in [0x04, 0x08, 0x10] {
@@ -803,4 +819,13 @@ fn failed_focus_queries_before_input() {
         assert_eq!(refusal.code, to);
         assert!(!refusal.outcome_uncertain());
     }
+}
+
+#[test]
+fn only_a_read_only_value_refuses_a_value_write() {
+    use windows_bridge::guard::admit_value_write;
+    assert!(admit_value_write(false).is_ok());
+    let error = admit_value_write(true).unwrap_err();
+    assert_eq!(error.code, ErrorCode::TargetNotEditable);
+    assert!(!error.outcome_uncertain());
 }

@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
-use windows_bridge::guard::{FocusedWindow, Keyboard};
+use windows_bridge::guard::{refuse_menu, FocusedWindow, Keyboard};
 use windows_bridge::uia::Focus;
 
 use serde_json::{json, Value};
@@ -1564,8 +1564,9 @@ fn coordinate_fallback(
                     input::admit_target(element.hwnd, instance)?;
                     Ok(())
                 },
-                |keyboard| {
-                    focus_unless_menu(keyboard, window::focused_window(element.hwnd), || {
+                KeyboardFocus {
+                    window: || window::focused_window(element.hwnd),
+                    set: |keyboard| {
                         windows_bridge::uia::focus_for_input(
                             element.hwnd,
                             instance,
@@ -1573,11 +1574,11 @@ fn coordinate_fallback(
                             &element.automation_id,
                             keyboard,
                         )
-                    })
-                },
-                |keyboard| {
-                    let target = Some(element.runtime_id.as_slice());
-                    admit_keyboard_receiver(element.hwnd, instance, target, keyboard)
+                    },
+                    receiver: |keyboard| {
+                        let target = Some(element.runtime_id.as_slice());
+                        admit_keyboard_receiver(element.hwnd, instance, target, keyboard)
+                    },
                 },
                 |verified, executable| {
                     let verified = verified.zip(Keyboard::parse(&parsed.action));
@@ -1586,18 +1587,6 @@ fn coordinate_fallback(
             )
         })
     })
-}
-
-/// Refuse text for an open menu before `focus` can move anything.
-fn focus_unless_menu(
-    keyboard: Keyboard,
-    window: Option<FocusedWindow>,
-    focus: impl FnOnce() -> Result<(), ProtocolError>,
-) -> Result<(), ProtocolError> {
-    if let Some(window) = window {
-        window.admit(keyboard)?;
-    }
-    focus()
 }
 
 /// Refuse unless keyboard focus is on `target` (the window when `None`) right now and
@@ -1611,7 +1600,6 @@ fn admit_keyboard_receiver(
 ) -> Result<u32, ProtocolError> {
     admit_keyboard_receiver_with(
         keyboard,
-        target.is_none(),
         || window::focused_window(hwnd),
         || windows_bridge::uia::focused_receiver(hwnd, instance, target, keyboard),
         input::admit_focused,
@@ -1621,20 +1609,17 @@ fn admit_keyboard_receiver(
 /// The admission sequence of `admit_keyboard_receiver`, over injected reads.
 fn admit_keyboard_receiver_with(
     keyboard: Keyboard,
-    current_focus: bool,
     window: impl Fn() -> Option<FocusedWindow>,
     receiver: impl FnOnce() -> Result<Focus, ProtocolError>,
     admit_owners: impl FnOnce(&[Option<String>]) -> Result<(), ProtocolError>,
 ) -> Result<u32, ProtocolError> {
     // First, because an open menu can also move the focused UIA element off the edit.
-    focus_unless_menu(keyboard, window(), || Ok(()))?;
-    let focus = receiver();
-    // Current focus is all a ref-less request has: a failed query of it is a focus refusal.
-    let focus = if current_focus {
-        focus.map_err(windows_bridge::guard::focus_refusal)
-    } else {
-        focus
-    }?;
+    refuse_menu(keyboard, window())?;
+    // The last read before posting: a failed query of it is a focus refusal.
+    let focus = receiver().map_err(|error| match error.code {
+        ErrorCode::StaleRef => error,
+        _ => windows_bridge::guard::focus_refusal(error),
+    })?;
     windows_bridge::guard::admit_receiver(focus.receiver, keyboard)?;
     admit_owners(&focus.owners)?;
     // Sampled after the element check and deliberately not compared with its processes:
@@ -1713,7 +1698,17 @@ fn focused_input_with(
     admit()?;
     let executable = input::executable_request(parsed);
     let verified = receiver()?;
-    deliver(verified, &executable).map_err(input::uncertain_if_posted)
+    deliver(verified, &executable)
+}
+
+/// The keyboard reads and the one focus write of a ref delivery.
+struct KeyboardFocus<W, S, R> {
+    /// The focused window, read before `set` so an open menu refuses text first.
+    window: W,
+    /// Move focus onto the target.
+    set: S,
+    /// Verify the target has focus and name the process that will receive input.
+    receiver: R,
 }
 
 /// Drive the live-target coordinate/keyboard fallback sequence with injected guard seams so
@@ -1729,8 +1724,11 @@ fn coordinate_fallback_with(
     >,
     hit_test: impl Fn(f64, f64) -> Result<bool, ProtocolError>,
     admit: impl FnOnce() -> Result<(), ProtocolError>,
-    focus: impl FnOnce(Keyboard) -> Result<(), ProtocolError>,
-    receiver: impl FnOnce(Keyboard) -> Result<u32, ProtocolError>,
+    keyboard_focus: KeyboardFocus<
+        impl FnOnce() -> Option<FocusedWindow>,
+        impl FnOnce(Keyboard) -> Result<(), ProtocolError>,
+        impl FnOnce(Keyboard) -> Result<u32, ProtocolError>,
+    >,
     deliver: impl FnOnce(Option<u32>, &Value) -> Result<Value, ProtocolError>,
 ) -> Result<Value, ProtocolError> {
     let (window, target) = resolve_target()?;
@@ -1748,11 +1746,12 @@ fn coordinate_fallback_with(
         validate()?; // Re-resolve immediately before any mutation.
         admit()?;
         if let Some(keyboard) = Keyboard::parse(&parsed.action) {
-            focus(keyboard)?;
+            refuse_menu(keyboard, (keyboard_focus.window)())?;
+            (keyboard_focus.set)(keyboard)?;
             executable["resolvedPoint"] = Value::Null;
             validate()?; // Focus may have changed layout or ownership.
-            let verified = receiver(keyboard)?; // Last read before posting.
-            return deliver(Some(verified), &executable).map_err(input::uncertain_if_posted);
+            let verified = (keyboard_focus.receiver)(keyboard)?; // Last read before posting.
+            return deliver(Some(verified), &executable);
         }
         deliver(None, &executable)
     })
@@ -2513,6 +2512,7 @@ mod tests {
         use windows_bridge::guard::{focus_ancestry, Receiver};
         let menu = || {
             Some(FocusedWindow {
+                window: 1,
                 pid: 40,
                 in_menu: true,
             })
@@ -2538,13 +2538,7 @@ mod tests {
             })
         };
         let admit = |focused| {
-            admit_keyboard_receiver_with(
-                Keyboard::Keys,
-                true,
-                menu,
-                || receiver(focused),
-                |_| Ok(()),
-            )
+            admit_keyboard_receiver_with(Keyboard::Keys, menu, || receiver(focused), |_| Ok(()))
         };
         assert_eq!(admit(1).unwrap(), 40);
         let error = admit(9).unwrap_err();
@@ -2555,32 +2549,70 @@ mod tests {
     #[test]
     fn text_in_menu_mode_is_refused_before_focus_is_read_or_moved() {
         let menu = Some(FocusedWindow {
+            window: 1,
             pid: 40,
             in_menu: true,
         });
         for keyboard in [Keyboard::Text, Keyboard::Replace] {
-            for error in [
-                focus_unless_menu(keyboard, menu, || panic!("moved focus")).unwrap_err(),
-                admit_keyboard_receiver_with(
-                    keyboard,
-                    false,
-                    || menu,
-                    || panic!("read focus"),
-                    |_| panic!("read owners"),
-                )
-                .unwrap_err(),
-            ] {
+            let error = admit_keyboard_receiver_with(
+                keyboard,
+                || menu,
+                || panic!("read focus"),
+                |_| panic!("read owners"),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, ErrorCode::FocusNotAcquired);
+            assert!(error.message.contains("dismiss the menu first"));
+        }
+    }
+
+    #[test]
+    fn a_ref_in_menu_mode_moves_focus_only_for_keypress() {
+        let bounds = windows_bridge::guard::Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        };
+        for (action, moves) in [("typeText", false), ("setText", false), ("keypress", true)] {
+            let parsed = input::parse_act_request(&json!({"lookId":"l","action":action,"policy":"foreground","target":{"ref":"r"},"params":{"text":"t","keys":["a"]}})).unwrap();
+            let moved = Cell::new(false);
+            let result = coordinate_fallback_with(
+                &parsed,
+                || {
+                    Ok((
+                        bounds,
+                        windows_bridge::guard::LiveTarget {
+                            runtime_id: vec![9],
+                            bounds,
+                        },
+                    ))
+                },
+                |_, _| Ok(true),
+                || Ok(()),
+                KeyboardFocus {
+                    window: || {
+                        Some(FocusedWindow {
+                            window: 1,
+                            pid: 40,
+                            in_menu: true,
+                        })
+                    },
+                    set: |_| {
+                        moved.set(true);
+                        Ok(())
+                    },
+                    receiver: |_| Ok(40),
+                },
+                |_, _| Ok(json!({"outcome":"unknown"})),
+            );
+            assert_eq!(moved.get(), moves, "{action}");
+            assert_eq!(result.is_ok(), moves, "{action}");
+            if let Err(error) = result {
                 assert_eq!(error.code, ErrorCode::FocusNotAcquired);
-                assert!(error.message.contains("dismiss the menu first"));
+                assert!(!error.outcome_uncertain());
             }
         }
-        let mut moved = false;
-        focus_unless_menu(Keyboard::Keys, menu, || {
-            moved = true;
-            Ok(())
-        })
-        .unwrap();
-        assert!(moved, "keypress admission is unchanged");
     }
     use std::cell::RefCell;
 
@@ -2913,8 +2945,11 @@ mod tests {
             live,
             |_, _| Ok(true),
             || Ok(()),
-            |_| Ok(()),
-            |_| Err(moved()),
+            KeyboardFocus {
+                window: || None,
+                set: |_| Ok(()),
+                receiver: |_| Err(moved()),
+            },
             |_, _| panic!("delivered without a verified receiver"),
         )
         .unwrap_err();
@@ -2926,8 +2961,11 @@ mod tests {
                 live,
                 |_, _| Ok(true),
                 || Ok(()),
-                |_| Ok(()),
-                |_| Ok(40),
+                KeyboardFocus {
+                    window: || None,
+                    set: |_| Ok(()),
+                    receiver: |_| Ok(40),
+                },
                 |_, _| Err(windows_bridge::guard::uncertain_if(uncertain, moved())),
             )
             .unwrap_err();
@@ -4293,8 +4331,11 @@ mod tests {
                     }
                 },
                 || Ok(()),
-                |_| Ok(()),
-                |_| Ok(40),
+                KeyboardFocus {
+                    window: || None,
+                    set: |_| Ok(()),
+                    receiver: |_| Ok(40),
+                },
                 |_, _| {
                     delivered.set(true);
                     Ok(json!({"outcome": "unknown"}))
@@ -4335,11 +4376,14 @@ mod tests {
                     }
                 },
                 || Ok(()),
-                |_| {
-                    focused.set(true);
-                    Ok(())
+                KeyboardFocus {
+                    window: || None,
+                    set: |_| {
+                        focused.set(true);
+                        Ok(())
+                    },
+                    receiver: |_| panic!("receiver read after a failed revalidation"),
                 },
-                |_| panic!("receiver read after a failed revalidation"),
                 |_, _| {
                     delivered.set(true);
                     Ok(json!({"outcome": "unknown"}))
@@ -4366,8 +4410,11 @@ mod tests {
             live,
             |_, _| Ok(true),
             || Ok(()),
-            |_| Ok(()),
-            |_| Ok(40),
+            KeyboardFocus {
+                window: || None,
+                set: |_| Ok(()),
+                receiver: |_| Ok(40),
+            },
             |_, exec| {
                 assert!(exec["resolvedPoint"].is_null());
                 Ok(json!({"outcome": "unknown"}))

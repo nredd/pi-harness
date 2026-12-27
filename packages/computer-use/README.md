@@ -187,7 +187,7 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   offscreen, occluded, reused or inaccessible elements refuse. No error falls back to screenshot
   coordinates, and no uncertain mutating result is replayed. A reused AutomationId cannot revive a ref.
   A failed pattern-availability query is an error, not an absent pattern or permission to fall back.
-  Read-only value patterns refuse before writing. Keyboard text/keys (`typeText`, `keypress`, `setText`) aimed at an x/y point are
+  Read-only value patterns refuse before writing (`target_not_editable`). Keyboard text/keys (`typeText`, `keypress`, `setText`) aimed at an x/y point are
   refused with `coordinate_blocked` (nothing would focus the checked point); target a ref instead, or omit it from
   `typeText` or `keypress` to use current focus.
 - `act` keyboard input starts only when system keyboard focus is verified on the target or a descendant of it, inside
@@ -215,13 +215,23 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   `keypress` asks neither.
 - While a menu is open (classic Win32 menus take no focus but read the keys), `typeText` and the `setText` keyboard
   fallback refuse with `focus_not_acquired`. `keypress` while a menu is open is attempted under the same focus checks,
-  and is refused with `focus_not_acquired` if focus sits in a separately owned popup. Delivery to context menus and
-  the system menu was verified live; menu-bar drop-downs were not. `setText` through `ValuePattern` posts no keys and
-  is unaffected.
+  and is refused with `focus_not_acquired` if focus sits in a separately owned popup. Context menus and the system
+  menu are supported `keypress` targets; delivery to menu-bar drop-downs is attempted but not supported. `setText`
+  through `ValuePattern` posts no keys and is unaffected.
+- `keypress` takes `enter`/`return`, `escape`/`esc`, `tab`, `backspace`, `delete`, `space`, the arrows (`left` or
+  `arrowleft`, and so on), `home`, `end`, `pageup`, `pagedown`, `f1`-`f24`, `ctrl`/`control`, `shift`, `alt`/`option`,
+  `cmd`/`win`/`meta`, or one character; all keys of a call are held as one chord. An ASCII letter or digit presses its
+  own virtual key without Shift on every layout, so `A` types `a` and a layout that shifts its digits types the
+  unshifted character. Space, backspace, tab, carriage return and escape given as characters press their keys; other
+  control characters are refused. Any other character is looked up on the focused window's keyboard layout
+  (`VkKeyScanExW`; a layout that cannot be read, as in a classic console window, refuses with `focus_not_acquired`), and
+  the Shift, Ctrl and Alt it needs (AltGr is Ctrl with Alt) are pressed just before it and held for the rest of the
+  chord. A dead key is pressed as such and composes with the next keystroke. A key the layout has no virtual key for
+  refuses the whole call with `invalid_request` before any key-down.
 - Focus that is elsewhere, a `SetFocus` call or read-back that fails, and a target that cannot take focus refuse with
   `focus_not_acquired`. Nothing is posted by such a refusal, so it is a normal error reply that keeps the helper and
   releases the lease, even after `SetFocus` moved focus. A transaction keeps the steps delivered before a
-  `focus_not_acquired` or `target_not_editable` refusal and stops there. A ref, the root ref included, also needs its
+  `focus_not_acquired`, `target_not_editable` or `invalid_request` refusal and stops there. A ref, the root ref included, also needs its
   centre point uncovered (`occluded_target`); current focus does not. The helper does not click again after that
   verification or type into the previously focused field.
 - Every input executable is rebuilt from public request fields. Caller `resolved*` fields are
