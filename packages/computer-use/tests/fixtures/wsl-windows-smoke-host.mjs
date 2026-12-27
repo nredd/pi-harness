@@ -12,11 +12,17 @@ export const QUIET_DESKTOP =
 	"the smoke could not keep the foreground; another window covered its fixture or took focus. " +
 	"It needs a quiet desktop: leave the Windows session alone and rerun";
 
-/** Errors the helper reports when another window covers the fixture or keeps the foreground. */
-const FOREGROUND_ERRORS = /occluded_target|foreground transition could not be verified|while a blocked app holds/i;
+/** The probe's line inside a failure or a JSON tool log. */
+const SEEN = new RegExp(`${CONTENTION}: [^"\\\\\\n]*`);
+
+/** Helper errors another window can cause, though a computer-use regression can cause them too. */
+const FOREGROUND_ERRORS =
+	/occluded_target|foreground transition could not be verified|refused to raise the target after a focus attempt/i;
 
 /**
- * @typedef {{ pid?: number; isFocused?: boolean; processName?: string }} HostRoot
+ * @typedef {{ x: number; y: number; width: number; height: number }} HostBounds
+ * @typedef {{ pid?: number; isFocused?: boolean; processName?: string; zOrder?: number; bounds?: HostBounds;
+ *   isOnscreen?: boolean; notDrawn?: string | null }} HostRoot
  * @typedef {{ ok?: boolean; result?: Record<string, unknown> }} BridgeReply
  */
 
@@ -77,30 +83,66 @@ export function foreignForeground(roots, ownPids) {
 }
 
 /**
+ * A window of another process drawn above, and overlapping, the fixture that holds the foreground.
+ * Only for explaining a failure: a transparent overlay would match on every act.
+ * @param {HostRoot[]} roots Every listed Windows root.
+ * @param {ReadonlySet<number>} ownPids Fixture processes this run started.
+ * @returns {string | undefined} The covering window's pid and image, or `undefined`.
+ */
+export function foreignCover(roots, ownPids) {
+	const held = roots.find((root) => root.isFocused);
+	const under = held?.bounds;
+	if (!under) return undefined;
+	const cover = roots.find((root) => {
+		const over = root.bounds;
+		return (
+			over !== undefined &&
+			!ownPids.has(root.pid ?? -1) &&
+			root.isOnscreen === true &&
+			!root.notDrawn &&
+			(root.zOrder ?? Infinity) < (held.zOrder ?? 0) &&
+			over.x < under.x + under.width &&
+			under.x < over.x + over.width &&
+			over.y < under.y + under.height &&
+			under.y < over.y + over.height
+		);
+	});
+	return cover && `pid ${cover.pid} (${cover.processName}) covers it`;
+}
+
+/**
  * Ask a one-shot helper who holds the foreground.
  * @param {string} bridgeExe Staged bridge executable.
  * @param {ReadonlySet<number>} ownPids Fixture processes this run started.
  * @param {NodeJS.ProcessEnv} env Child environment.
+ * @param {boolean} [failed] A call already failed: also report a window covering the fixture.
  * @returns {Promise<string | undefined>} The contention message, or `undefined` while the smoke holds it.
  * @throws {Error} When the roots cannot be listed.
  */
-export async function foregroundContention(bridgeExe, ownPids, env) {
+export async function foregroundContention(bridgeExe, ownPids, env, failed = false) {
 	const reply = await runBridgeOnce(bridgeExe, { cmd: "listRoots", args: {} }, env);
 	const roots = reply.result?.roots;
 	if (!reply.ok || !Array.isArray(roots)) throw new Error("could not list Windows roots to check the foreground");
-	const holder = foreignForeground(roots, ownPids);
+	const holder = foreignForeground(roots, ownPids) ?? (failed ? foreignCover(roots, ownPids) : undefined);
 	return holder === undefined ? undefined : `${CONTENTION}: ${QUIET_DESKTOP} (${holder})`;
 }
 
 /**
- * Explain a smoke failure that another window can cause.
+ * Explain a smoke failure that another window can cause. Only a window the probe saw is
+ * reported as fact.
  * @param {string} failureText The failure and the tool results of its phase.
- * @returns {string | undefined} The contention message to print before the failure.
+ * @returns {string | undefined} The line to print before the failure.
  */
 export function explainFailure(failureText) {
-	return failureText.includes(CONTENTION) || FOREGROUND_ERRORS.test(failureText)
-		? `${CONTENTION}: ${QUIET_DESKTOP}`
-		: undefined;
+	// The probe's own line, which names the window it saw.
+	const seen = SEEN.exec(failureText)?.[0];
+	if (seen) return seen;
+	if (FOREGROUND_ERRORS.test(failureText))
+		return (
+			"POSSIBLE CONTENTION: another window can cause this error, but none was seen. " +
+			"Rerun on a quiet desktop; if it repeats, treat the error below as a real failure"
+		);
+	return undefined;
 }
 
 /**

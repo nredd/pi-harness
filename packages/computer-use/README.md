@@ -164,8 +164,9 @@ verification remains **NOT RUN**.
 
 The smoke needs a quiet desktop: its fixtures must be able to take and keep the foreground. It uses its own staged
 helper copy and lease directory, so it does not serialize with a session on the configured shared lease, and do not
-drive the Windows desktop from anything else while it runs. When another window covers a fixture or takes its focus,
-it fails with a `CONTENTION:` line. Cleanup stops only processes running from its own staging directory, so other
+drive the Windows desktop from anything else while it runs. When it sees another window over a fixture or holding
+the foreground, it fails with a `CONTENTION:` line; an error another window can cause, with none seen, is marked
+`POSSIBLE CONTENTION:`. Cleanup stops only processes running from its own staging directory, so other
 sessions' `windows-bridge.exe` processes are left alone. It honors `CARGO_TARGET_DIR`.
 
 ## Windows native helper safety

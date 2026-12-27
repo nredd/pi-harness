@@ -225,20 +225,23 @@ try {
 			child.stderr?.on("data", (chunk) => process.stderr.write(chunk));
 			owned.push(child);
 			const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-			/** @returns {Promise<any>} The fixture's next JSON line. */
+			/** @returns {Promise<unknown>} The fixture's next JSON line. */
 			const nextLine = async () => {
 				const next = /** @type {IteratorResult<string> | "timeout"} */ (await within(lines.next(), 15_000));
 				if (next === "timeout" || next.done)
 					throw new Error(`Synthetic Windows fixture sent no line (exit=${child.exitCode})`);
 				return JSON.parse(next.value);
 			};
-			const ready = await nextLine();
+			const ready = /** @type {{ pid: number; hwnd: number }} */ (await nextLine());
+			assert(Number.isInteger(ready?.pid) && Number.isInteger(ready?.hwnd), "fixture ready line lacks pid or hwnd");
 			ownPids.add(ready.pid);
 			await delay(300);
 			/** @returns {Promise<{ menu: string[]; entry: string }>} What the fixture itself saw. */
 			const state = async () => {
 				child.stdin.write("state\n");
-				return await nextLine();
+				const reply = /** @type {{ menu: string[]; entry: string }} */ (await nextLine());
+				assert(Array.isArray(reply?.menu) && typeof reply?.entry === "string", "fixture state line is malformed");
+				return reply;
 			};
 			return { child, state, ...ready };
 		};
@@ -519,6 +522,12 @@ try {
 		const stopped = stdout.split(/\r?\n/).filter(Boolean);
 		console.log(`stopped own Windows processes: ${stopped.join(", ") || "none left running"}`);
 		assert.doesNotMatch(stdout, /left/, "a process this run started is still running");
+	} catch (error) {
+		console.error(`could not stop own Windows processes: ${error instanceof Error ? error.message : error}`);
+		failure ??= error;
+	}
+	// Windows locks a running image, so a surviving process makes this fail visibly.
+	try {
 		await fs.rm(winStageDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 	} catch (error) {
 		console.error(`cleanup failed, retained ${winStageDir}: ${error instanceof Error ? error.message : error}`);

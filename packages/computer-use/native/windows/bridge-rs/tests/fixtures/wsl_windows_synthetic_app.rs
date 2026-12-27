@@ -28,9 +28,9 @@ mod native {
         TranslateMessage, BM_SETSTYLE, BS_DEFPUSHBUTTON, ES_AUTOHSCROLL, HMENU, MF_POPUP,
         MF_STRING, MSG, SC_MINIMIZE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND,
         WM_DESTROY, WM_ENTERMENULOOP, WM_EXITMENULOOP, WM_GETOBJECT, WM_INITMENUPOPUP,
-        WM_LBUTTONUP, WM_MENUSELECT, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS, WM_SYSCOMMAND,
-        WM_UNINITMENUPOPUP, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
-        WS_VISIBLE,
+        WM_LBUTTONUP, WM_MENUCHAR, WM_MENUSELECT, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS,
+        WM_SYSCOMMAND, WM_UNINITMENUPOPUP, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW,
+        WS_TABSTOP, WS_VISIBLE,
     };
 
     const ID_APPLY_BUTTON: usize = 102;
@@ -64,6 +64,10 @@ mod native {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(event);
+    }
+
+    fn is_file_command(id: usize) -> bool {
+        id == ID_FILE_NEW || id == ID_FILE_OPEN
     }
 
     /// A `File` menu bar item with two commands, each with its mnemonic.
@@ -131,17 +135,23 @@ mod native {
                 );
                 DefWindowProcW(hwnd, message, wparam, lparam)
             }
+            // A character the open menu read that is no mnemonic of its items.
+            WM_MENUCHAR => {
+                let code = (wparam.0 & 0xffff) as u32;
+                menu_event(format!("char:{}", char::from_u32(code).unwrap_or('?')));
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
             // The highlighted command; the menu bar item itself and the menu closing are not commands.
             WM_MENUSELECT => {
                 let id = wparam.0 & 0xffff;
-                if id == ID_FILE_NEW || id == ID_FILE_OPEN {
+                if is_file_command(id) {
                     menu_event(format!("select:{id}"));
                 }
                 DefWindowProcW(hwnd, message, wparam, lparam)
             }
             WM_COMMAND => {
                 let id = wparam.0 & 0xffff;
-                if id == ID_FILE_NEW || id == ID_FILE_OPEN {
+                if is_file_command(id) {
                     menu_event(format!("command:{id}"));
                 }
                 if id == ID_APPLY_BUTTON {

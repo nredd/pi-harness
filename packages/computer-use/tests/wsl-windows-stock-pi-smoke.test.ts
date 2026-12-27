@@ -4,7 +4,13 @@ import path from "node:path";
 import { afterEach, test } from "vitest";
 import manifest from "../package.json" with { type: "json" };
 import { NOT_RUN, PI_VERSION, runWslWindowsStockPiSmoke } from "../scripts/wsl-windows-stock-pi-smoke.mjs";
-import { CONTENTION, explainFailure, foreignForeground, stopOwnScript } from "./fixtures/wsl-windows-smoke-host.mjs";
+import {
+	CONTENTION,
+	explainFailure,
+	foreignCover,
+	foreignForeground,
+	stopOwnScript,
+} from "./fixtures/wsl-windows-smoke-host.mjs";
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
 afterEach(() => Object.defineProperty(process, "platform", platform));
@@ -146,13 +152,33 @@ test("names a foreign foreground holder by pid and image only", () => {
 	assert.equal(foreignForeground([{ pid: 7 }], own), "no listed window holds it");
 });
 
-test("explains only failures another window can cause", () => {
+test("reports a window drawn over the foreground fixture", () => {
+	const own = new Set([7]);
+	const box = (x: number, y: number) => ({ x, y, width: 100, height: 100 });
+	const held = { pid: 7, isFocused: true, zOrder: 3, bounds: box(100, 100) };
+	const above = { pid: 9, processName: "other.exe", zOrder: 1, bounds: box(150, 150), isOnscreen: true };
+	assert.equal(foreignCover([above, held], own), "pid 9 (other.exe) covers it");
+	for (const harmless of [
+		{ ...above, zOrder: 4 },
+		{ ...above, bounds: box(200, 100) },
+		{ ...above, bounds: box(100, 0) },
+		{ ...above, isOnscreen: false },
+		{ ...above, notDrawn: "cloaked" },
+		{ ...above, pid: 7 },
+	])
+		assert.equal(foreignCover([harmless, held], own), undefined);
+	assert.equal(foreignCover([above], own), undefined);
+});
+
+test("states contention as fact only when the probe saw another window", () => {
+	const seen = `${CONTENTION}: needs a quiet desktop (pid 9 (other.exe) holds it)`;
+	assert.equal(explainFailure(`{"text":${JSON.stringify(seen)}}\n`), seen);
 	for (const text of [
-		`${CONTENTION}: pid 9 holds it`,
 		"act_ui failed (occluded_target)",
 		"Windows foreground transition could not be verified",
+		"Windows refused to raise the target after a focus attempt",
 	])
-		assert.match(explainFailure(text) ?? "", /needs a quiet desktop/);
+		assert.match(explainFailure(text) ?? "", /^POSSIBLE CONTENTION: .*none was seen/);
 	for (const text of ["failed (focus_not_acquired)", "failed (target_not_editable)", "main tool error"])
 		assert.equal(explainFailure(text), undefined);
 });
