@@ -226,6 +226,8 @@ pub const GUI_MENU_FLAGS: u32 = 0x04 | 0x08 | 0x10;
 /// The window that has keyboard focus, as input admission sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FocusedWindow {
+    /// Its handle: the focus window, else the active one.
+    pub window: isize,
     /// Owning process.
     pub pid: u32,
     /// Its thread is in menu mode.
@@ -323,6 +325,7 @@ pub fn focused_window(
         .then(|| pid_of(focused))
         .flatten()
         .map(|pid| FocusedWindow {
+            window: focused,
             pid,
             in_menu: flags & GUI_MENU_FLAGS != 0,
         })

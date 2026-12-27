@@ -2512,6 +2512,7 @@ mod tests {
         use windows_bridge::guard::{focus_ancestry, Receiver};
         let menu = || {
             Some(FocusedWindow {
+                window: 1,
                 pid: 40,
                 in_menu: true,
             })
@@ -2548,6 +2549,7 @@ mod tests {
     #[test]
     fn text_in_menu_mode_is_refused_before_focus_is_read_or_moved() {
         let menu = Some(FocusedWindow {
+            window: 1,
             pid: 40,
             in_menu: true,
         });
@@ -2591,6 +2593,7 @@ mod tests {
                 KeyboardFocus {
                     window: || {
                         Some(FocusedWindow {
+                            window: 1,
                             pid: 40,
                             in_menu: true,
                         })

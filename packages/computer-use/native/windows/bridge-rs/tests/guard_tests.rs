@@ -676,6 +676,7 @@ fn the_focused_window_must_be_identified_inside_the_foreground_target() {
     assert_eq!(
         read(1, Some((11, 1))),
         Some(FocusedWindow {
+            window: 11,
             pid: 40,
             in_menu: false
         })
@@ -683,6 +684,7 @@ fn the_focused_window_must_be_identified_inside_the_foreground_target() {
     assert_eq!(
         read(1, Some((12, 1))),
         Some(FocusedWindow {
+            window: 12,
             pid: 41,
             in_menu: false
         })
@@ -692,6 +694,7 @@ fn the_focused_window_must_be_identified_inside_the_foreground_target() {
     assert_eq!(
         read(1, Some((0, 1))),
         Some(FocusedWindow {
+            window: 1,
             pid: 40,
             in_menu: false
         })
@@ -715,6 +718,7 @@ fn a_later_unit_needs_the_same_focused_process() {
     let name = |pid| (pid == 40).then(|| "safe.exe".to_owned());
     let window = |pid| {
         Some(FocusedWindow {
+            window: 11,
             pid,
             in_menu: false,
         })

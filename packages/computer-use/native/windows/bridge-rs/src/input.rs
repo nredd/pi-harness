@@ -664,9 +664,10 @@ mod delivery {
             point: (i32, i32),
         ) -> Result<(), ProtocolError>;
         fn cursor_pos(&self) -> Result<(i32, i32), ProtocolError>;
-        /// `VkKeyScanExW` on the keyboard layout of the focused window: the virtual
-        /// key that types `unit`, its shift state in the high byte, or -1.
-        fn layout_key(&self, unit: u16) -> i16;
+        /// `VkKeyScanExW` on the keyboard layout of the window that has focus inside
+        /// `hwnd`: the virtual key that types `unit`, its shift state in the high byte,
+        /// or -1 when the layout has none. Refuses when that layout cannot be read.
+        fn layout_key(&self, hwnd: isize, unit: u16) -> Result<i16, ProtocolError>;
         fn move_cursor_raw(&self, x: i32, y: i32) -> Result<(), ProtocolError>;
         fn send_raw(&self, units: &[RawUnit]) -> Result<(), ProtocolError>;
         /// The system's multi-click limits.
@@ -740,17 +741,22 @@ mod delivery {
         "The point no longer belongs to the foreground target window",
     );
 
+    /// The window this delivery is bound to.
+    fn bound_target() -> Result<TargetBinding, ProtocolError> {
+        INPUT_POLICY
+            .with(|slot| slot.borrow().as_ref().and_then(|policy| policy.target))
+            .ok_or_else(|| {
+                ProtocolError::new("Missing physical input target", ErrorCode::AppBlocked)
+            })
+    }
+
     /// The up-front path check ages while a delivery runs (the first press can open
     /// a window), so ask again whether the bound target still owns `point`.
     fn lost_point(
         sink: &impl RawInputSink,
         point: (i32, i32),
     ) -> Result<Option<Short>, ProtocolError> {
-        let target = INPUT_POLICY
-            .with(|slot| slot.borrow().as_ref().and_then(|policy| policy.target))
-            .ok_or_else(|| {
-                ProtocolError::new("Missing physical input target", ErrorCode::AppBlocked)
-            })?;
+        let target = bound_target()?;
         match sink.point_owned(target.hwnd, target.instance, point) {
             Ok(()) => Ok(None),
             Err(error) if error.code == ErrorCode::OccludedTarget => Ok(Some(LOST_POINT)),
@@ -950,20 +956,24 @@ mod delivery {
         if names.is_empty() {
             return Err(invalid("keypress requires at least one key"));
         }
+        let target = bound_target()?;
         // Resolved whole before the first key-down, so a refusal posts nothing.
-        let vks = chord_keys(&names, |unit| sink.layout_key(unit))?;
+        let vks = chord_keys(&names, |unit| sink.layout_key(target.hwnd, unit))?;
         press_chord_with(sink, &vks, false)
     }
 
     /// The virtual keys that press `names` as one chord, in order. A character
     /// `layout` types only with Shift, Ctrl or Alt gets those keys ahead of it,
     /// unless the chord already holds them.
-    fn chord_keys(names: &[&str], layout: impl Fn(u16) -> i16) -> Result<Vec<u16>, ProtocolError> {
+    fn chord_keys(
+        names: &[&str],
+        layout: impl Fn(u16) -> Result<i16, ProtocolError>,
+    ) -> Result<Vec<u16>, ProtocolError> {
         let mut keys = Vec::new();
         for name in names {
             let (vk, state) = match vk_for(name) {
                 Some(vk) => (vk, 0),
-                None => layout_stroke(name, &layout)
+                None => layout_stroke(name, &layout)?
                     .ok_or_else(|| invalid(format!("Unsupported key '{name}'")))?,
             };
             for (bit, modifier) in LAYOUT_MODIFIERS {
@@ -982,17 +992,24 @@ mod delivery {
         [(1, VK_SHIFT_CODE), (2, VK_CONTROL_CODE), (4, VK_MENU_CODE)];
 
     /// The virtual key and shift state `layout` types the single character `name`
-    /// with; `None` when `name` is not one character, the layout has no key for it
-    /// or the key needs a state no modifier key provides.
-    fn layout_stroke(name: &str, layout: impl Fn(u16) -> i16) -> Option<(u16, u8)> {
+    /// with; `None` when `name` is not one printable character, the layout has no
+    /// key for it or the key needs a state no modifier key provides.
+    fn layout_stroke(
+        name: &str,
+        layout: impl Fn(u16) -> Result<i16, ProtocolError>,
+    ) -> Result<Option<(u16, u8)>, ProtocolError> {
         let mut units = name.encode_utf16();
-        let (unit, None) = (units.next()?, units.next()) else {
-            return None;
+        let (Some(unit), None) = (units.next(), units.next()) else {
+            return Ok(None);
         };
-        let [vk, state] = layout(unit).to_le_bytes();
+        // A layout answers some control characters with a Ctrl chord.
+        if name.chars().any(char::is_control) {
+            return Ok(None);
+        }
+        let [vk, state] = layout(unit)?.to_le_bytes();
         let known = LAYOUT_MODIFIERS.iter().fold(0, |mask, (bit, _)| mask | bit);
         // -1, "no key", is 0xFF in both bytes.
-        (vk != 0xFF && state & !known == 0).then_some((u16::from(vk), state))
+        Ok((vk != 0xFF && state & !known == 0).then_some((u16::from(vk), state)))
     }
 
     fn hotkey(sink: &impl RawInputSink, mods: &[u16], key_vk: u16) -> Result<(), ProtocolError> {
@@ -1185,12 +1202,12 @@ mod delivery {
             "alt" | "option" => Some(VK_MENU_CODE),
             "cmd" | "win" | "meta" => Some(VK_LWIN_CODE),
             // A letter or digit is its own virtual key on every layout, which keeps
-            // shortcuts working where the layout does not type it; space and the
-            // control characters are their own too. Other characters need the layout.
+            // shortcuts working where the layout does not type it. So are space,
+            // backspace, tab, carriage return and escape, whose codes are their
+            // virtual keys. Other printable characters need the layout.
             key if key.len() == 1
                 && (key.as_bytes()[0].is_ascii_alphanumeric()
-                    || key.as_bytes()[0].is_ascii_control()
-                    || key == " ") =>
+                    || matches!(key, " " | "\x08" | "\t" | "\r" | "\x1b")) =>
             {
                 Some(u16::from(key.as_bytes()[0].to_ascii_uppercase()))
             }
@@ -1208,13 +1225,12 @@ mod delivery {
 mod native {
     use super::delivery::*;
     use super::*;
-    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Foundation::{HWND, POINT};
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
-        GetWindowThreadProcessId, WindowFromPoint, GUITHREADINFO, SM_CXDOUBLECLK,
-        SM_CXVIRTUALSCREEN, SM_CYDOUBLECLK, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-        SM_YVIRTUALSCREEN,
+        GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId,
+        WindowFromPoint, SM_CXDOUBLECLK, SM_CXVIRTUALSCREEN, SM_CYDOUBLECLK, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
     };
 
     const _: () = {
@@ -1326,21 +1342,23 @@ mod native {
                 .map_err(|_| ProtocolError::new("Pointer owner unavailable", ErrorCode::AppBlocked))
         }
 
-        fn layout_key(&self, unit: u16) -> i16 {
-            let mut info = GUITHREADINFO {
-                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-                ..Default::default()
+        fn layout_key(&self, hwnd: isize, unit: u16) -> Result<i16, ProtocolError> {
+            let unreadable = || {
+                ProtocolError::new(
+                    "The keyboard layout of the focused window cannot be read",
+                    ErrorCode::FocusNotAcquired,
+                )
             };
-            // SAFETY: Windows writes only the sized local struct; the handles are
-            // borrowed for these reads. Thread 0 names this thread's layout.
+            let focused = crate::window::focused_window(hwnd).ok_or_else(unreadable)?;
+            // SAFETY: plain Win32 reads of a borrowed handle and its layout.
             unsafe {
-                let focus = GetGUIThreadInfo(0, &mut info)
-                    .ok()
-                    .map(|()| info.hwndFocus)
-                    .filter(|window| !window.0.is_null())
-                    .unwrap_or_else(|| GetForegroundWindow());
-                let thread = GetWindowThreadProcessId(focus, None);
-                VkKeyScanExW(unit, GetKeyboardLayout(thread))
+                let thread = GetWindowThreadProcessId(HWND(focused.window as *mut _), None);
+                // Thread 0 would name the helper's own layout.
+                let layout = (thread != 0).then(|| GetKeyboardLayout(thread));
+                let layout = layout
+                    .filter(|hkl| !hkl.0.is_null())
+                    .ok_or_else(unreadable)?;
+                Ok(VkKeyScanExW(unit, layout))
             }
         }
 
@@ -1504,6 +1522,8 @@ mod tests {
         /// Where the pointer lands after each send, when someone else moves it.
         pointer_after_send: std::cell::Cell<Option<(i32, i32)>>,
         admissions: RefCell<Vec<Admission>>,
+        /// The focused window's layout cannot be read.
+        layout_unreadable: std::cell::Cell<bool>,
         /// Points asked of `point_owned`.
         ownership: RefCell<Vec<(i32, i32)>>,
         /// Another window covers the point once this many events were recorded.
@@ -1529,6 +1549,7 @@ mod tests {
                 closes_after: std::cell::Cell::new(None),
                 admissions: RefCell::new(Vec::new()),
                 ownership: RefCell::new(Vec::new()),
+                layout_unreadable: std::cell::Cell::new(false),
                 covered_after: std::cell::Cell::new(None),
                 covered_during_pause: std::cell::Cell::new(None),
             }
@@ -1588,8 +1609,12 @@ mod tests {
 
         /// A US layout for a few characters, plus AltGr, a state no key provides
         /// and no mapping at all.
-        fn layout_key(&self, unit: u16) -> i16 {
-            match char::from_u32(u32::from(unit)) {
+        fn layout_key(&self, hwnd: isize, unit: u16) -> Result<i16, ProtocolError> {
+            assert_eq!(hwnd, 1, "the bound target");
+            if self.layout_unreadable.get() {
+                return Err(ProtocolError::new("unread", ErrorCode::FocusNotAcquired));
+            }
+            Ok(match char::from_u32(u32::from(unit)) {
                 Some('-') => 0x00BD,
                 Some('=') => 0x00BB,
                 Some('/') => 0x00BF,
@@ -1597,8 +1622,11 @@ mod tests {
                 Some('?') => 0x01BF,
                 Some('€') => 0x0635,
                 Some('ﾟ') => 0x0832,
+                // As a US layout answers Enter's line feed and Ctrl+C.
+                Some('\n') => 0x020D,
+                Some('\u{3}') => 0x0243,
                 _ => -1,
-            }
+            })
         }
 
         fn move_cursor_raw(&self, x: i32, y: i32) -> Result<(), ProtocolError> {
@@ -2093,6 +2121,9 @@ mod tests {
             (&["7"], vec![0x37]),
             (&[" "], vec![VK_SPACE_CODE]),
             (&["\r"], vec![VK_RETURN_CODE]),
+            (&["\t"], vec![VK_TAB_CODE]),
+            (&["\x08"], vec![VK_BACK_CODE]),
+            (&["\x1b"], vec![VK_ESCAPE_CODE]),
             (&["f"], vec![0x46]),
             (&["f5"], vec![VK_F1_CODE + 4]),
         ] {
@@ -2112,13 +2143,27 @@ mod tests {
     fn keypress_without_a_key_on_the_layout_posts_nothing() {
         // No mapping, a state no key provides, two characters, and a character
         // outside one UTF-16 unit.
-        for key in ["é", "ﾟ", "--", "😀", "f25"] {
+        for key in [
+            "é", "ﾟ", "--", "😀", "f25", "\n", "\x7f", "\u{1}", "\u{3}", "\u{14}",
+        ] {
             let sink = steady_sink();
             let error = run_act(&sink, &keypress_args(&["ctrl", key]), "coordinates").unwrap_err();
             assert_eq!(error.code, ErrorCode::InvalidRequest, "{key}");
             assert!(!error.outcome_uncertain());
             assert!(sink.events().is_empty());
         }
+    }
+
+    #[test]
+    fn keypress_with_an_unreadable_layout_posts_nothing() {
+        let sink = steady_sink();
+        sink.layout_unreadable.set(true);
+        let error = run_act(&sink, &keypress_args(&["ctrl", "-"]), "coordinates").unwrap_err();
+        assert_eq!(error.code, ErrorCode::FocusNotAcquired);
+        assert!(!error.outcome_uncertain());
+        assert!(sink.events().is_empty());
+        // Keys that need no layout are unaffected.
+        run_act(&sink, &keypress_args(&["ctrl", "a"]), "coordinates").unwrap();
     }
 
     #[test]

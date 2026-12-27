@@ -63,7 +63,7 @@ test.for([
 	{ code: "app_blocked", evidence: undefined, posted: "" },
 	{ code: "app_blocked", evidence: { postedUnits: 1 }, posted: " 1 key pair posted." },
 	{ code: "input_deadline_expired", evidence: { postedUnits: 2 }, posted: " 2 key pairs posted." },
-	...["focus_not_acquired", "target_not_editable"].map((code) => ({
+	...["focus_not_acquired", "target_not_editable", "invalid_request"].map((code) => ({
 		code,
 		evidence: undefined,
 		posted: "",
@@ -100,7 +100,7 @@ test.for([
 	},
 );
 
-test.for(["focus_not_acquired", "target_not_editable"])(
+test.for(["focus_not_acquired", "target_not_editable", "invalid_request"])(
 	"outside Windows a later step refusing with %s still throws",
 	async (code, { onTestFinished }) => {
 		const { fake, act } = await observed(onTestFinished);

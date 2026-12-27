@@ -3260,7 +3260,7 @@ const STOP_REFUSAL_CODES = new Set([
 ]);
 
 /** Windows keyboard refusals, which post nothing. Other helpers' use of these codes keeps throwing. */
-const WINDOWS_STOP_REFUSAL_CODES = new Set(["focus_not_acquired", "target_not_editable"]);
+const WINDOWS_STOP_REFUSAL_CODES = new Set(["focus_not_acquired", "target_not_editable", "invalid_request"]);
 
 function isStopRefusal(error: unknown): error is Error & { code: string; evidence?: Record<string, unknown> } {
 	const failure = error as { code?: string; helperRefused?: boolean } | undefined;
