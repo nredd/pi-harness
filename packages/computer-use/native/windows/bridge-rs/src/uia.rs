@@ -989,17 +989,7 @@ mod native {
         hwnd: isize,
         instance: WindowInstance,
     ) -> Result<UiaExtraction, String> {
-        match super::walk_owned_root(
-            hwnd,
-            instance,
-            crate::window::window_instance,
-            acquire_root,
-            root_elements,
-        ) {
-            Ok(extraction) => Ok(extraction),
-            Err(super::OwnedWalkError::RootStale) => Err(crate::window::STALE_INSTANCE.to_owned()),
-            Err(super::OwnedWalkError::Uia(message)) => Err(message),
-        }
+        walk_instance(hwnd, instance, root_elements)
     }
 
     pub struct ElementSnapshot {
@@ -1252,15 +1242,9 @@ mod native {
             UIA_IsValuePatternAvailablePropertyId,
         )? {
             // SAFETY: pattern is an owned live COM interface on this initialized thread.
-            if unsafe { pattern.CurrentIsReadOnly() }
-                .map_err(|error| before_delivery(format!("CurrentIsReadOnly: {error}")))?
-                .as_bool()
-            {
-                return Err(ProtocolError::new(
-                    "Target value is read-only",
-                    ErrorCode::CoordinateBlocked,
-                ));
-            }
+            let read_only = unsafe { pattern.CurrentIsReadOnly() }
+                .map_err(|error| before_delivery(format!("CurrentIsReadOnly: {error}")))?;
+            crate::guard::admit_value_write(read_only.as_bool())?;
             // SAFETY: element is a live owned COM interface on this initialized thread.
             let ctrl_type = unsafe { element.CurrentControlType() }
                 .map_err(|error| before_delivery(format!("CurrentControlType: {error}")))?;
