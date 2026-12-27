@@ -4,6 +4,7 @@
 //! never screenshot coordinates, and keep the physical-input lease throughout.
 
 use crate::{ErrorCode, ProtocolError};
+use std::panic::Location;
 
 /// Mark `error` uncertain when input or a mutating call already ran.
 #[track_caller]
@@ -16,13 +17,18 @@ pub fn uncertain_if(uncertain: bool, mut error: ProtocolError) -> ProtocolError 
 
 /// Observe the result of an already delivered mutation exactly once.
 /// Post-delivery read failures cannot acknowledge that no action happened.
+/// The exit report names the step that posted input, or else this call (a semantic mutation).
+#[track_caller]
 pub fn observe_after_delivery<T>(
     read: impl FnOnce() -> Result<T, ProtocolError>,
 ) -> Result<T, ProtocolError> {
-    read().map_err(|mut error| {
-        if !error.outcome_uncertain() {
+    let step = Location::caller();
+    read().map_err(|error| {
+        let plain = !error.outcome_uncertain();
+        let mut error = crate::input::uncertain_if_posted(error);
+        if plain {
             error.message = format!("Post-delivery observation failed: {error}");
-            error.mark_uncertain();
+            error.mark_uncertain_at(step);
         }
         error
     })
@@ -42,6 +48,7 @@ pub fn written_text_response(expected: &str, actual: Option<&str>) -> serde_json
 }
 
 /// Observe a value after SetValue; the password property is queried before delivery.
+#[track_caller]
 pub fn read_written_text(
     password: bool,
     read: impl FnOnce() -> Result<String, ProtocolError>,

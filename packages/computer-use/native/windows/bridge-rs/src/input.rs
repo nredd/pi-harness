@@ -704,6 +704,7 @@ mod delivery {
         fn closed(&self) -> bool;
     }
 
+    #[track_caller]
     pub fn input_failed(error: impl std::fmt::Display) -> ProtocolError {
         ProtocolError::uncertain(format!("Input failed: {error}"), ErrorCode::CaptureFailed)
     }
@@ -1844,6 +1845,31 @@ pub(crate) mod tests {
         .unwrap_err();
         assert!(error
             .exit_report("look")
+            .ends_with(&format!("marked=input.rs:{line}")));
+    }
+
+    #[test]
+    fn a_failed_post_delivery_read_names_the_post_or_else_the_observation() {
+        let failed = || Err::<(), _>(ProtocolError::new("read", ErrorCode::InternalError));
+        // A semantic mutation posts nothing: the observation is the step.
+        let line = line!() + 1;
+        let error = crate::guard::observe_after_delivery(failed).unwrap_err();
+        assert!(error
+            .exit_report("act")
+            .ends_with(&format!("marked=input.rs:{line}")));
+
+        let instance = admitted();
+        let sink = ScriptedSink::new([Some(instance); 3], [vec![Some("safe.exe".to_owned())]]);
+        let line = line!() + 2;
+        let error = with_blocklist(&json!({"blockedApps":["secret.exe"]}), || {
+            with_target(1, instance, || {
+                post_input_on_sink(&sink, None, false, false, |_| Ok(()))
+            })?;
+            crate::guard::observe_after_delivery(failed)
+        })
+        .unwrap_err();
+        assert!(error
+            .exit_report("act")
             .ends_with(&format!("marked=input.rs:{line}")));
     }
 

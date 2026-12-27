@@ -963,6 +963,7 @@ struct ForegroundOps<'a> {
 
 /// Refuse once the admitted instance is gone, naming the calling step.
 #[cfg(any(windows, test))]
+// Only exercised under #[cfg(test)] on non-Windows targets.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[track_caller]
 fn check(is_admitted: &mut dyn FnMut() -> bool) -> Result<(), ProtocolError> {

@@ -1172,6 +1172,7 @@ mod native {
     }
 
     /// Query failures refuse safely; no mutating pattern has been attempted.
+    /// Pass it to `map_err` in a closure: by name, `track_caller` reports a `core` line.
     #[track_caller]
     fn before_delivery(message: String) -> ProtocolError {
         let code = if message == "Element reference is stale" {
