@@ -1,5 +1,6 @@
 use serde::Serialize;
 use std::fmt;
+use std::panic::Location;
 
 /// Error code strings sent in JSON error responses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -75,33 +76,74 @@ impl fmt::Display for ErrorCode {
 pub struct ProtocolError {
     pub message: String,
     pub code: ErrorCode,
+    /// Where the error was created.
     #[serde(skip)]
-    outcome_uncertain: bool,
+    raised_at: &'static Location<'static>,
+    /// Where it was first marked as a possibly applied mutation.
+    #[serde(skip)]
+    uncertain_at: Option<&'static Location<'static>>,
 }
 
 impl ProtocolError {
+    #[track_caller]
     pub fn new(message: impl Into<String>, code: ErrorCode) -> Self {
         Self {
             message: message.into(),
             code,
-            outcome_uncertain: false,
+            raised_at: Location::caller(),
+            uncertain_at: None,
         }
     }
 
     /// Record a possibly applied mutation. This is internal delivery state,
     /// never a new protocol field: the helper exits without acknowledging it.
+    #[track_caller]
     pub fn uncertain(message: impl Into<String>, code: ErrorCode) -> Self {
-        Self {
-            message: message.into(),
-            code,
-            outcome_uncertain: true,
-        }
+        let mut error = Self::new(message, code);
+        error.mark_uncertain();
+        error
+    }
+
+    /// Mark this error as following a possibly applied mutation; the first mark is kept.
+    #[track_caller]
+    pub fn mark_uncertain(&mut self) {
+        self.mark_uncertain_at(Location::caller());
+    }
+
+    /// `mark_uncertain` for a mutation that happened at `step`, e.g. the input post a later refusal follows.
+    pub fn mark_uncertain_at(&mut self, step: &'static Location<'static>) {
+        self.uncertain_at.get_or_insert(step);
     }
 
     /// Whether acknowledging this error would lose uncertain-input ownership.
     pub fn outcome_uncertain(&self) -> bool {
-        self.outcome_uncertain
+        self.uncertain_at.is_some()
     }
+
+    /// The stderr line the helper writes before it exits instead of replying to `command`.
+    ///
+    /// Clients parse this line, so it carries only closed forms: the command name, the error
+    /// code and source positions (`raised`: the error's origin; `marked`: the step that made the
+    /// outcome uncertain, e.g. where input was posted). The message is left out: it can quote provider or request data.
+    pub fn exit_report(&self, command: &str) -> String {
+        let marked = self.uncertain_at.unwrap_or(self.raised_at);
+        format!(
+            "Mutating input outcome uncertain; terminating without acknowledgement or replay: command={command} code={} raised={} marked={}",
+            self.code,
+            position(self.raised_at),
+            position(marked),
+        )
+    }
+}
+
+/// `file.rs:line` without directories, on any build host.
+fn position(location: &Location<'_>) -> String {
+    let file = location
+        .file()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default();
+    format!("{file}:{}", location.line())
 }
 
 impl std::error::Error for ProtocolError {}
@@ -109,5 +151,45 @@ impl std::error::Error for ProtocolError {}
 impl fmt::Display for ProtocolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "[{}] {}", self.code, self.message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_report_names_the_command_and_positions_and_never_the_message() {
+        let line = line!() + 1;
+        let mut error = ProtocolError::new("secret window title", ErrorCode::RootStale);
+        assert!(!error.outcome_uncertain());
+        error.mark_uncertain();
+        let first_mark = line + 2;
+        error.mark_uncertain();
+        assert_eq!(
+            error.exit_report("focusWindow"),
+            format!("Mutating input outcome uncertain; terminating without acknowledgement or replay: command=focusWindow code=root_stale raised=error.rs:{line} marked=error.rs:{first_mark}")
+        );
+    }
+
+    #[test]
+    fn exit_report_of_an_unmarked_error_repeats_where_it_was_raised() {
+        let line = line!() + 1;
+        let error = ProtocolError::new("plain", ErrorCode::CaptureFailed);
+        assert!(error.exit_report("look").ends_with(&format!(
+            "command=look code=capture_failed raised=error.rs:{line} marked=error.rs:{line}"
+        )));
+    }
+
+    #[test]
+    fn a_tracked_constructor_reached_through_a_closure_keeps_the_helper_line() {
+        // By function name (`map_err(f)`) the position would be inside `core`.
+        let line = line!() + 2;
+        let error = Err::<(), _>("m")
+            .map_err(|m| ProtocolError::uncertain(m, ErrorCode::InternalError))
+            .unwrap_err();
+        assert!(error
+            .exit_report("act")
+            .contains(&format!("raised=error.rs:{line} marked=error.rs:{line}")));
     }
 }

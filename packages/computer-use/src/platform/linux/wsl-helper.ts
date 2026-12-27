@@ -16,6 +16,7 @@ import {
 import { replyLost } from "../reply-lost.ts";
 import type { ComputerUsePlatformBackend } from "../types.ts";
 import { createWindowsBackend, type WindowsHelperTransport } from "../windows/backend.ts";
+import { watchUncertainExit } from "../windows/exit-report.ts";
 import { isWsl, wslProbe } from "./wsl.ts";
 
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
@@ -183,9 +184,8 @@ export class WslHelperClient implements WindowsHelperTransport {
 		child.stdout.on("error", fail);
 		child.stderr.on("error", fail);
 		child.on("error", fail);
-		child.stderr.on("data", () => {
-			/* Drain without retaining host diagnostics or private app data. */
-		});
+		// Drains stderr; only the closed form of an uncertain exit is kept, never other host diagnostics or app data.
+		const uncertainExit = watchUncertainExit(child.stderr);
 		child.stdout.on("data", (chunk: Buffer) => {
 			if (buffer.length + chunk.length > MAX_FRAME_BYTES)
 				return fail(new Error("WSL host helper response exceeded the frame limit."));
@@ -221,7 +221,8 @@ export class WslHelperClient implements WindowsHelperTransport {
 			}
 		});
 		child.on("close", () => {
-			if (this.reply) fail(new Error("WSL host helper disconnected before replying; input lease retained."));
+			if (this.reply)
+				fail(new Error(`WSL host helper disconnected before replying; input lease retained.${uncertainExit()}`));
 			// Never restart behind existing observations: a new helper could reuse native refs.
 			else if (this.child === child) this.dispose();
 		});

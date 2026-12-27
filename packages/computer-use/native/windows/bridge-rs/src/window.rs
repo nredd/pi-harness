@@ -833,6 +833,7 @@ pub fn admit_window_instance(hwnd: isize) -> Option<WindowInstance> {
 /// result seen across a replacement (or a closed window) reports `root_stale`
 /// instead. Pass `Ok(())` for a bare check. Never pass a mutation's outcome; a
 /// performed or uncertain mutation must not be relabelled.
+#[track_caller]
 pub fn ensure_instance<T>(
     hwnd: isize,
     admitted: WindowInstance,
@@ -853,6 +854,7 @@ pub const STALE_INSTANCE: &str =
 /// The `root_stale` refusal for a window that is not provably its admitted instance:
 /// `admitted` names a verified root that went stale, otherwise discovery could never
 /// bind it (its owner, process start or instance tag was unreadable).
+#[track_caller]
 pub fn unverified_instance(admitted: bool) -> ProtocolError {
     ProtocolError::new(
         if admitted {
@@ -959,87 +961,78 @@ struct ForegroundOps<'a> {
     sleep: &'a mut dyn FnMut(std::time::Duration),
 }
 
-/// Build an instance-stale error, marking uncertainty once a raise step may have altered state.
+/// Refuse once the admitted instance is gone, naming the calling step.
 #[cfg(any(windows, test))]
 // Only exercised under #[cfg(test)] on non-Windows targets.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn instance_lost_error(raised: bool) -> ProtocolError {
-    if raised {
-        ProtocolError::uncertain(STALE_INSTANCE, ErrorCode::RootStale)
+#[track_caller]
+fn check(is_admitted: &mut dyn FnMut() -> bool) -> Result<(), ProtocolError> {
+    if is_admitted() {
+        Ok(())
     } else {
-        unverified_instance(true)
+        Err(unverified_instance(true))
     }
 }
 
 /// Run the restore, foreground transfer, input hint, and verification retries while verifying the
 /// admitted instance before and after every step that can alter focus state.
+///
+/// Restoring and raising a window posts no input, so a refusal here is a plain one. The Alt hint does
+/// post: `input::with_blocklist` marks every later refusal of that request uncertain.
 #[cfg(any(windows, test))]
 // Only exercised under #[cfg(test)] on non-Windows targets.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn foreground_transition(
     allow_input_hint: bool,
     ops: ForegroundOps<'_>,
-) -> Result<bool, ProtocolError> {
+) -> Result<(), ProtocolError> {
     (ops.pre_check)()?;
-    let mut raised = false;
-    let check =
-        |raised: bool, is_admitted: &mut dyn FnMut() -> bool| -> Result<(), ProtocolError> {
-            if is_admitted() {
-                Ok(())
-            } else {
-                Err(instance_lost_error(raised))
-            }
-        };
-
     let was_minimized = (ops.is_minimized)();
-    check(raised, ops.is_admitted)?;
+    check(ops.is_admitted)?;
     if was_minimized {
         (ops.restore)();
-        raised = true;
-        check(raised, ops.is_admitted)?;
+        check(ops.is_admitted)?;
     }
     if !(ops.is_foreground)() {
-        check(raised, ops.is_admitted)?;
+        check(ops.is_admitted)?;
         (ops.set_foreground)();
-        raised = true;
-        check(raised, ops.is_admitted)?;
+        check(ops.is_admitted)?;
         if !(ops.is_foreground)() && (ops.attach_transfer)() {
-            check(raised, ops.is_admitted)?;
+            check(ops.is_admitted)?;
         }
         if allow_input_hint && !(ops.is_foreground)() {
-            check(raised, ops.is_admitted)?;
+            check(ops.is_admitted)?;
             if let Err(error) = (ops.send_input_hint)() {
-                check(raised, ops.is_admitted)?;
-                return Err(crate::guard::uncertain_if(true, error));
+                check(ops.is_admitted)?;
+                return Err(error);
             }
-            check(raised, ops.is_admitted)?;
+            check(ops.is_admitted)?;
             if (ops.bring_to_top)().is_err() {
-                check(raised, ops.is_admitted)?;
-                return Err(ProtocolError::uncertain(
+                check(ops.is_admitted)?;
+                return Err(ProtocolError::new(
                     "Windows refused to raise the target after a focus attempt",
                     ErrorCode::TargetNotFound,
                 ));
             }
-            check(raised, ops.is_admitted)?;
+            check(ops.is_admitted)?;
         }
     }
     for _ in 0..4 {
-        check(raised, ops.is_admitted)?;
+        check(ops.is_admitted)?;
         if (ops.is_foreground)() {
-            check(raised, ops.is_admitted)?;
-            return Ok(raised);
+            check(ops.is_admitted)?;
+            return Ok(());
         }
         (ops.set_foreground)();
-        raised = true;
-        check(raised, ops.is_admitted)?;
+        check(ops.is_admitted)?;
         (ops.sleep)(std::time::Duration::from_millis(20));
     }
-    check(raised, ops.is_admitted)?;
+    check(ops.is_admitted)?;
     if (ops.is_foreground)() {
-        check(raised, ops.is_admitted)?;
-        Ok(raised)
+        check(ops.is_admitted)?;
+        Ok(())
     } else {
-        Err(ProtocolError::uncertain(
+        Err(ProtocolError::new(
             "Windows foreground transition could not be verified",
             ErrorCode::TargetNotFound,
         ))
@@ -1071,7 +1064,7 @@ pub fn focus_window(
         let hwnd = HWND(native.raw() as *mut _);
         // SAFETY: GetForegroundWindow returns a borrowed handle used only for comparison.
         let already_focused = unsafe { GetForegroundWindow() == hwnd };
-        let _ = foreground_impl(native.raw(), instance, true)?;
+        foreground_impl(native.raw(), instance, true)?;
         Ok(json!({ "focused": true, "alreadyFocused": already_focused }))
     }
 }
@@ -1107,8 +1100,7 @@ pub fn ensure_foreground(hwnd: isize) -> Result<(), ProtocolError> {
 /// Explicit focus/capture transition, including one paired Alt hint if needed.
 /// The caller must hold the shared physical-input lease. Action preflight uses
 /// `ensure_foreground` instead, so stale/occluded refs never send an Alt hint.
-/// Returns `true` when any restore, raise or input hint ran.
-pub fn request_foreground(hwnd: isize, instance: WindowInstance) -> Result<bool, ProtocolError> {
+pub fn request_foreground(hwnd: isize, instance: WindowInstance) -> Result<(), ProtocolError> {
     foreground_impl(hwnd, instance, true)
 }
 
@@ -1116,7 +1108,7 @@ fn foreground_impl(
     hwnd: isize,
     instance: WindowInstance,
     allow_input_hint: bool,
-) -> Result<bool, ProtocolError> {
+) -> Result<(), ProtocolError> {
     #[cfg(not(windows))]
     {
         let _ = (hwnd, instance, allow_input_hint);
@@ -1708,25 +1700,6 @@ mod unit_tests {
     }
 
     #[test]
-    fn observe_capture_preserves_pre_delivery_refusal_unless_raised() {
-        let refused_no_restore: Result<(), ProtocolError> =
-            crate::guard::observe_capture(false, || {
-                Err(ProtocolError::new("blocked", ErrorCode::AppBlocked))
-            });
-        let err_no_restore = refused_no_restore.unwrap_err();
-        assert_eq!(err_no_restore.code, ErrorCode::AppBlocked);
-        assert!(!err_no_restore.outcome_uncertain());
-
-        let refused_after_restore: Result<(), ProtocolError> =
-            crate::guard::observe_capture(true, || {
-                Err(ProtocolError::new("blocked", ErrorCode::AppBlocked))
-            });
-        let err_after_restore = refused_after_restore.unwrap_err();
-        assert_eq!(err_after_restore.code, ErrorCode::AppBlocked);
-        assert!(err_after_restore.outcome_uncertain());
-    }
-
-    #[test]
     fn foreground_transition_refuses_replacement_before_any_raise_without_uncertainty() {
         use std::cell::Cell;
         for (minimized, foreground, fail_at_check) in [
@@ -1774,8 +1747,8 @@ mod unit_tests {
     }
 
     #[test]
-    fn foreground_transition_preserves_uncertainty_on_replacement_between_raise_and_retry() {
-        // 1) Replacement right after SW_RESTORE -> uncertain root_stale, no SetForegroundWindow.
+    fn foreground_transition_replacements_and_hint_refusals_are_plain_until_input_posts() {
+        // 1) Replacement right after SW_RESTORE -> plain root_stale, no SetForegroundWindow.
         {
             use std::cell::RefCell;
             let mut checks = 0usize;
@@ -1809,7 +1782,7 @@ mod unit_tests {
             )
             .unwrap_err();
             assert_eq!(err.code, ErrorCode::RootStale);
-            assert!(err.outcome_uncertain());
+            assert!(!err.outcome_uncertain());
             assert_eq!(*raises.borrow(), ["restore"]);
         }
 
@@ -1837,11 +1810,11 @@ mod unit_tests {
             )
             .unwrap_err();
             assert_eq!(err.code, ErrorCode::RootStale, "fail_at={fail_at_check}");
-            assert!(err.outcome_uncertain(), "fail_at={fail_at_check}");
+            assert!(!err.outcome_uncertain(), "fail_at={fail_at_check}");
             assert_eq!(retries, 1, "must stop before retrying on replacement");
         }
 
-        // 3) Replacement during send_input_hint failure preserves uncertainty even when not minimized.
+        // 3) Replacement during send_input_hint failure stays plain even when not minimized.
         {
             let mut checks = 0usize;
             let err = foreground_transition(
@@ -1866,10 +1839,10 @@ mod unit_tests {
             )
             .unwrap_err();
             assert_eq!(err.code, ErrorCode::RootStale);
-            assert!(err.outcome_uncertain());
+            assert!(!err.outcome_uncertain());
         }
 
-        // 3b) send_input_hint failure after set_foreground (still admitted, not minimized) stays uncertain.
+        // 3b) send_input_hint failure after set_foreground (still admitted, not minimized) stays plain.
         {
             let err = foreground_transition(
                 true,
@@ -1890,7 +1863,7 @@ mod unit_tests {
             )
             .unwrap_err();
             assert_eq!(err.code, ErrorCode::AppBlocked);
-            assert!(err.outcome_uncertain());
+            assert!(!err.outcome_uncertain());
         }
 
         // 4) Replacement between retry iterations (after retry 1 + sleep, before retry 2).
@@ -1918,12 +1891,12 @@ mod unit_tests {
             )
             .unwrap_err();
             assert_eq!(err.code, ErrorCode::RootStale);
-            assert!(err.outcome_uncertain());
+            assert!(!err.outcome_uncertain());
             assert_eq!(retries, 2, "initial set_foreground + 1 retry before drift");
             assert_eq!(sleeps, 1);
         }
 
-        // 5) Replacement at final post-retry verification preserves uncertainty.
+        // 5) Replacement at final post-retry verification stays plain.
         {
             let mut checks = 0usize;
             let mut retries = 0usize;
@@ -1947,7 +1920,7 @@ mod unit_tests {
             )
             .unwrap_err();
             assert_eq!(err.code, ErrorCode::RootStale);
-            assert!(err.outcome_uncertain());
+            assert!(!err.outcome_uncertain());
             assert_eq!(retries, 5);
         }
     }
@@ -1955,9 +1928,9 @@ mod unit_tests {
     #[test]
     fn foreground_transition_allows_safe_unaffected_captures_and_raises() {
         use std::cell::Cell;
-        // Already foreground and not minimized: zero mutations, returns Ok(false).
+        // Already foreground and not minimized: zero mutations, succeeds.
         let mutations = Cell::new(0usize);
-        let raised = foreground_transition(
+        foreground_transition(
             true,
             ForegroundOps {
                 pre_check: &mut || Ok(()),
@@ -1982,7 +1955,6 @@ mod unit_tests {
             },
         )
         .unwrap();
-        assert!(!raised);
         assert_eq!(mutations.get(), 0);
 
         // Replacement while already foreground without any raise stays plain root_stale.
@@ -2009,9 +1981,9 @@ mod unit_tests {
         assert_eq!(err.code, ErrorCode::RootStale);
         assert!(!err.outcome_uncertain());
 
-        // Successful raise returns Ok(true).
+        // A raise that reaches the foreground succeeds.
         let mut foreground_calls = 0usize;
-        let raised = foreground_transition(
+        foreground_transition(
             true,
             ForegroundOps {
                 pre_check: &mut || Ok(()),
@@ -2030,7 +2002,43 @@ mod unit_tests {
             },
         )
         .unwrap();
-        assert!(raised);
+    }
+
+    #[test]
+    fn foreground_transition_failures_after_a_posted_hint_are_uncertain() {
+        // Admission checks 6 and 7 follow the hint; `None` keeps the instance, so a
+        // refused raise or a foreground that never arrives ends the transition.
+        for (fail_at_check, top_refused, code) in [
+            (Some(6usize), false, ErrorCode::RootStale),
+            (Some(7), false, ErrorCode::RootStale),
+            (None, true, ErrorCode::TargetNotFound),
+            (None, false, ErrorCode::TargetNotFound),
+        ] {
+            let mut checks = 0usize;
+            let err = crate::input::with_blocklist(&json!({"blockedApps":["secret.exe"]}), || {
+                foreground_transition(
+                    true,
+                    ForegroundOps {
+                        pre_check: &mut || Ok(()),
+                        is_admitted: &mut || {
+                            checks += 1;
+                            fail_at_check.is_none_or(|fail| checks < fail)
+                        },
+                        is_minimized: &mut || false,
+                        restore: &mut || {},
+                        is_foreground: &mut || false,
+                        set_foreground: &mut || {},
+                        attach_transfer: &mut || true,
+                        send_input_hint: &mut crate::input::tests::post_once,
+                        bring_to_top: &mut || if top_refused { Err(()) } else { Ok(()) },
+                        sleep: &mut |_| {},
+                    },
+                )
+            })
+            .unwrap_err();
+            assert_eq!(err.code, code, "{fail_at_check:?} {top_refused}");
+            assert!(err.outcome_uncertain(), "{fail_at_check:?} {top_refused}");
+        }
     }
 
     #[test]

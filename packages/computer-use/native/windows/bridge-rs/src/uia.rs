@@ -1058,9 +1058,9 @@ mod native {
         runtime_id_target: &[i32],
         automation_id: &str,
     ) -> Result<PressResult, ProtocolError> {
-        let (_com, _uia, element) =
-            resolve(hwnd, instance, runtime_id_target, automation_id).map_err(before_delivery)?;
-        ensure_actionable(&element).map_err(before_delivery)?;
+        let (_com, _uia, element) = resolve(hwnd, instance, runtime_id_target, automation_id)
+            .map_err(|message| before_delivery(message))?;
+        ensure_actionable(&element).map_err(|message| before_delivery(message))?;
         if let Some(pattern) = probe_pattern::<IUIAutomationInvokePattern>(
             &element,
             UIA_InvokePatternId,
@@ -1172,6 +1172,8 @@ mod native {
     }
 
     /// Query failures refuse safely; no mutating pattern has been attempted.
+    /// Pass it to `map_err` in a closure: by name, `track_caller` reports a `core` line.
+    #[track_caller]
     fn before_delivery(message: String) -> ProtocolError {
         let code = if message == "Element reference is stale" {
             ErrorCode::StaleRef
@@ -1184,6 +1186,7 @@ mod native {
     }
 
     /// A failed mutation/read-back cannot acknowledge that nothing happened.
+    #[track_caller]
     fn after_delivery(operation: &str, error: impl std::fmt::Display) -> ProtocolError {
         ProtocolError::uncertain(
             format!("UIA '{operation}' outcome uncertain: {error}"),
@@ -1238,9 +1241,9 @@ mod native {
         automation_id: &str,
         text: &str,
     ) -> Result<SetTextResult, ProtocolError> {
-        let (_com, _uia, element) =
-            resolve(hwnd, instance, runtime_id_target, automation_id).map_err(before_delivery)?;
-        ensure_actionable(&element).map_err(before_delivery)?;
+        let (_com, _uia, element) = resolve(hwnd, instance, runtime_id_target, automation_id)
+            .map_err(|message| before_delivery(message))?;
+        ensure_actionable(&element).map_err(|message| before_delivery(message))?;
         if let Some(pattern) = probe_pattern::<IUIAutomationValuePattern>(
             &element,
             UIA_ValuePatternId,
@@ -1292,8 +1295,8 @@ mod native {
         automation_id: &str,
         keyboard: Keyboard,
     ) -> Result<(), ProtocolError> {
-        let (_com, _uia, element) =
-            resolve(hwnd, instance, runtime_id_target, automation_id).map_err(before_delivery)?;
+        let (_com, _uia, element) = resolve(hwnd, instance, runtime_id_target, automation_id)
+            .map_err(|message| before_delivery(message))?;
         focus_element(hwnd, instance, &element, keyboard)
     }
 
@@ -1303,7 +1306,7 @@ mod native {
         element: &IUIAutomationElement,
         keyboard: Keyboard,
     ) -> Result<(), ProtocolError> {
-        ensure_actionable(element).map_err(before_delivery)?;
+        ensure_actionable(element).map_err(|message| before_delivery(message))?;
         // SAFETY: all property calls use this thread's owned live COM interface.
         let control_type = unsafe { element.CurrentControlType() }
             .map_err(|error| before_delivery(format!("CurrentControlType: {error}")))?;
@@ -1321,13 +1324,14 @@ mod native {
         if keyboard == Keyboard::Replace && role != "edit" {
             return Err(not_editable());
         }
-        let target = runtime_id(element).map_err(before_delivery)?;
+        let target = runtime_id(element).map_err(|message| before_delivery(message))?;
         // Focus already inside the target stays where it is.
         let probe = focused_receiver(hwnd, instance, Some(&target), keyboard)
             .map(|focus| focus.receiver != Receiver::Outside);
         let leaf = || {
-            let acquired = acquire_root(hwnd).map_err(before_delivery)?;
-            let window_root = runtime_id(&acquired.root).map_err(before_delivery)?;
+            let acquired = acquire_root(hwnd).map_err(|message| before_delivery(message))?;
+            let window_root =
+                runtime_id(&acquired.root).map_err(|message| before_delivery(message))?;
             // SAFETY: owned live COM interface on this thread.
             let walker = unsafe { acquired.uia.RawViewWalker() }
                 .map_err(|e| before_delivery(format!("RawViewWalker: {e}")))?;
@@ -1335,7 +1339,7 @@ mod native {
                 // SAFETY: owned walker/element; optional_element distinguishes null end from failure.
                 optional_element(unsafe { walker.GetFirstChildElement(element) })
                     .map(|child| child.is_some())
-                    .map_err(before_delivery)
+                    .map_err(|message| before_delivery(message))
             })
         };
         if crate::guard::already_focused(probe, leaf)? {
@@ -1400,7 +1404,7 @@ mod native {
                 return Ok(outside());
             }
             // Kept whole: its fields drop in order, releasing UIA before COM.
-            let acquired = acquire_root(hwnd).map_err(before_delivery)?;
+            let acquired = acquire_root(hwnd).map_err(|message| before_delivery(message))?;
             let (root, uia) = (&acquired.root, &acquired.uia);
             // SAFETY: owned live COM interfaces on this COM-initialized thread.
             let (focused, walker) = unsafe {
@@ -1411,18 +1415,18 @@ mod native {
                         .map_err(|e| before_delivery(format!("RawViewWalker: {e}")))?,
                 )
             };
-            let window_root = runtime_id(root).map_err(before_delivery)?;
+            let window_root = runtime_id(root).map_err(|message| before_delivery(message))?;
             let nearest = std::cell::Cell::new(None);
             let inside = crate::guard::focus_ancestry(
                 target.unwrap_or(&window_root),
                 &window_root,
                 focused.clone(),
                 input,
-                |element| runtime_id(element).map_err(before_delivery),
+                |element| runtime_id(element).map_err(|message| before_delivery(message)),
                 |element| {
                     // SAFETY: owned walker/element; optional_element distinguishes null end from failure.
                     optional_element(unsafe { walker.GetParentElement(element) })
-                        .map_err(before_delivery)
+                        .map_err(|message| before_delivery(message))
                 },
                 |element| {
                     // SAFETY: owned live element on this thread.
@@ -1591,12 +1595,14 @@ mod native {
                     ScrollAmount_NoAmount
                 }
             };
-            if runtime_id(&self.element).map_err(before_delivery)? != self.runtime_id {
+            if runtime_id(&self.element).map_err(|message| before_delivery(message))?
+                != self.runtime_id
+            {
                 return Err(before_delivery("Element reference is stale".to_owned()));
             }
             ensure_observed_automation_id(&self.element, &self.automation_id)
-                .map_err(before_delivery)?;
-            ensure_actionable(&self.element).map_err(before_delivery)?;
+                .map_err(|message| before_delivery(message))?;
+            ensure_actionable(&self.element).map_err(|message| before_delivery(message))?;
             crate::window::ensure_instance(self.hwnd, self.instance, Ok(()))?;
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
             unsafe { self.pattern.Scroll(amount(x), amount(y)) }
@@ -1611,9 +1617,9 @@ mod native {
         runtime_id_target: &[i32],
         automation_id: &str,
     ) -> Result<Option<Scroller>, ProtocolError> {
-        let (com, _uia, element) =
-            resolve(hwnd, instance, runtime_id_target, automation_id).map_err(before_delivery)?;
-        ensure_actionable(&element).map_err(before_delivery)?;
+        let (com, _uia, element) = resolve(hwnd, instance, runtime_id_target, automation_id)
+            .map_err(|message| before_delivery(message))?;
+        ensure_actionable(&element).map_err(|message| before_delivery(message))?;
         let pattern = probe_pattern::<IUIAutomationScrollPattern>(
             &element,
             UIA_ScrollPatternId,
@@ -1643,8 +1649,8 @@ mod native {
         x: f64,
         y: f64,
     ) -> Result<bool, ProtocolError> {
-        let (_com, uia, target) =
-            resolve(hwnd, instance, runtime_id_target, automation_id).map_err(before_delivery)?;
+        let (_com, uia, target) = resolve(hwnd, instance, runtime_id_target, automation_id)
+            .map_err(|message| before_delivery(message))?;
         let unoccluded = (|| -> Result<bool, ProtocolError> {
             let hit = unsafe {
                 uia.ElementFromPoint(POINT {
@@ -1653,7 +1659,7 @@ mod native {
                 })
                 .map_err(|e| before_delivery(format!("ElementFromPoint: {e}")))?
             };
-            let target_id = runtime_id(&target).map_err(before_delivery)?;
+            let target_id = runtime_id(&target).map_err(|message| before_delivery(message))?;
             let walker = unsafe {
                 uia.ControlViewWalker()
                     .map_err(|e| before_delivery(format!("ControlViewWalker: {e}")))?
@@ -1661,11 +1667,11 @@ mod native {
             crate::guard::hit_ancestry(
                 &target_id,
                 hit,
-                |element| runtime_id_or_empty(element).map_err(before_delivery),
+                |element| runtime_id_or_empty(element).map_err(|message| before_delivery(message)),
                 |element| {
                     // SAFETY: owned walker/element; optional_element distinguishes null end from failure.
                     optional_element(unsafe { walker.GetParentElement(element) })
-                        .map_err(before_delivery)
+                        .map_err(|message| before_delivery(message))
                 },
             )
         })();
