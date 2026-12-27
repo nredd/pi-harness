@@ -2,15 +2,15 @@
 	"root": {
 		"toolCount": 42,
 		"tools": 42757,
-		"system": 11521,
-		"firstMessage": 10617,
-		"history": 20515,
+		"system": 11541,
+		"firstMessage": 10877,
+		"history": 20775,
 		"requests": 17
 	},
 	"worker": {
 		"toolCount": 34,
 		"tools": 28151,
-		"system": 13575,
+		"system": 13595,
 		"firstMessage": 95,
 		"history": 939,
 		"requests": 2
