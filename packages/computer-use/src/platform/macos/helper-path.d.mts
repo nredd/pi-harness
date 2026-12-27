@@ -7,3 +7,5 @@ export interface MacosHelperPathOptions {
 }
 
 export function resolveMacosHelperAppPath(options?: MacosHelperPathOptions): string;
+
+export function macosHelperSocketPath(homeDir: string): string;
