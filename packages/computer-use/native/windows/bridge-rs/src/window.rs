@@ -95,6 +95,8 @@ use windows::Win32::Foundation::{
     CloseHandle, BOOL, ERROR_INSUFFICIENT_BUFFER, HANDLE, HWND, LPARAM, RECT, TRUE,
 };
 #[cfg(windows)]
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+#[cfg(windows)]
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -104,11 +106,11 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetMessageW, GetPropW, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, SetForegroundWindow, SetPropW, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
-    EVENT_OBJECT_HIDE, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GWL_EXSTYLE, GW_OWNER, MSG,
-    WINEVENT_OUTOFCONTEXT, WS_EX_DLGMODALFRAME,
+    EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
+    GetPropW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, SetPropW,
+    EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_SYSTEM_FOREGROUND, GA_ROOT,
+    GUITHREADINFO, GWL_EXSTYLE, GW_OWNER, MSG, WINEVENT_OUTOFCONTEXT, WS_EX_DLGMODALFRAME,
 };
 
 #[cfg(windows)]
@@ -396,6 +398,55 @@ unsafe fn get_window_bounds_json(hwnd: HWND) -> Result<Value, ()> {
     }))
 }
 
+/// Why a visible window puts nothing on screen.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum NotDrawn {
+    /// DWM does not compose the window.
+    Cloaked,
+    /// The window's measured bounds are empty.
+    ZeroArea,
+}
+
+/// Classify a window from its `DWMWA_CLOAKED` value and measured bounds. Minimized
+/// windows never qualify, and unread bounds prove no area.
+#[cfg(any(windows, test))]
+fn not_drawn(cloaked: u32, minimized: bool, bounds: Option<&Value>) -> Option<NotDrawn> {
+    if minimized {
+        return None;
+    }
+    if cloaked != 0 {
+        return Some(NotDrawn::Cloaked);
+    }
+    let empty = |side: &str| {
+        bounds
+            .and_then(|bounds| bounds.get(side))
+            .and_then(Value::as_i64)
+            .is_some_and(|length| length <= 0)
+    };
+    (empty("width") || empty("height")).then_some(NotDrawn::ZeroArea)
+}
+
+/// Read the DWM cloak reason of `hwnd`; zero when it is not cloaked or the query fails,
+/// so a window is only ever marked on evidence.
+#[cfg(windows)]
+unsafe fn cloak_state(hwnd: HWND) -> u32 {
+    let mut cloaked = 0u32;
+    // SAFETY: the attribute is a DWORD written into a local of exactly that size.
+    let queried = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED,
+        std::ptr::addr_of_mut!(cloaked).cast(),
+        std::mem::size_of::<u32>() as u32,
+    );
+    if queried.is_ok() {
+        cloaked
+    } else {
+        0
+    }
+}
+
 #[cfg(any(windows, test))]
 #[derive(Debug, PartialEq)]
 struct WindowEnumeration {
@@ -480,7 +531,10 @@ unsafe fn read_listed_window(
     if process_name.is_empty() && !mark_live_incomplete(hwnd, &mut entry_complete) {
         return WindowRead::Closed;
     }
-    let bounds = match get_window_bounds_json(hwnd) {
+    let measured = get_window_bounds_json(hwnd);
+    let is_minimized = IsIconic(hwnd).as_bool();
+    let not_drawn = not_drawn(cloak_state(hwnd), is_minimized, measured.as_ref().ok());
+    let bounds = match measured {
         Ok(bounds) => bounds,
         Err(()) => {
             if !mark_live_incomplete(hwnd, &mut entry_complete) {
@@ -520,7 +574,6 @@ unsafe fn read_listed_window(
     };
     let wref = store.insert_window(NativeHandle::new(hwnd.0 as isize), generation);
     let owner = GetWindow(hwnd, GW_OWNER).ok();
-    let is_minimized = IsIconic(hwnd).as_bool();
     let kind = if class_name == "#32768" {
         "menu"
     } else if class_name == "#32770" {
@@ -560,6 +613,7 @@ unsafe fn read_listed_window(
             "isBrowser": is_browser,
             "browserFamily": browser_family,
             "instanceUnavailable": !bound,
+            "notDrawn": not_drawn,
         }),
         complete: entry_complete,
     }
@@ -632,8 +686,73 @@ pub fn owner_pid(hwnd: isize) -> Option<u64> {
 #[cfg(windows)]
 pub fn owner_executable(hwnd: isize) -> Option<String> {
     let pid = owner_pid(hwnd)?;
-    let name = unsafe { get_process_name_by_pid(u32::try_from(pid).ok()?) };
-    (owner_pid(hwnd) == Some(pid) && !name.is_empty()).then_some(name)
+    let name = process_executable(u32::try_from(pid).ok()?)?;
+    (owner_pid(hwnd) == Some(pid)).then_some(name)
+}
+
+/// Executable basename of a process, or `None` when it cannot be queried.
+#[cfg(windows)]
+pub fn process_executable(pid: u32) -> Option<String> {
+    // SAFETY: the query opens, reads and closes its own limited-information handle.
+    let name = unsafe { get_process_name_by_pid(pid) };
+    (!name.is_empty()).then_some(name)
+}
+
+/// `GetGUIThreadInfo` of the foreground thread. Thread 0 asks for it, which also
+/// answers for a console window whose reported thread is its client's.
+#[cfg(windows)]
+fn foreground_gui_thread() -> Option<GUITHREADINFO> {
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Windows writes only the sized local struct.
+    unsafe { GetGUIThreadInfo(0, &mut info) }
+        .ok()
+        .map(|()| info)
+}
+
+/// Whether the user or a drag is moving or sizing `hwnd` itself right now. A failed
+/// read answers no, which keeps the window-at-point check.
+#[cfg(windows)]
+pub fn moving_or_sizing(hwnd: isize) -> bool {
+    foreground_gui_thread().is_some_and(|info| {
+        crate::guard::moving_or_sizing(hwnd, info.flags.0, info.hwndMoveSize.0 as isize)
+    })
+}
+
+/// Owning process of the window with keyboard focus inside the foreground `hwnd`
+/// (`guard::focused_window`). Win32 reads only, cheap enough to repeat before every
+/// input unit.
+#[cfg(windows)]
+pub fn focused_window(hwnd: isize) -> Option<crate::guard::FocusedWindow> {
+    let window = |handle: isize| HWND(handle as *mut _);
+    let gui = foreground_gui_thread().map(|info| crate::guard::GuiThread {
+        focus: info.hwndFocus.0 as isize,
+        active: info.hwndActive.0 as isize,
+        flags: info.flags.0,
+    });
+    crate::guard::focused_window(
+        hwnd,
+        // SAFETY: borrowed handle, used only for the reads below.
+        unsafe { GetForegroundWindow() }.0 as isize,
+        gui,
+        // SAFETY: plain Win32 read of a borrowed HWND.
+        |handle| unsafe { GetAncestor(window(handle), GA_ROOT) }.0 as isize,
+        |handle| owner_pid(handle).and_then(|pid| u32::try_from(pid).ok()),
+    )
+}
+
+/// Off Windows there is no focus to read.
+#[cfg(not(windows))]
+pub fn focused_window(_hwnd: isize) -> Option<crate::guard::FocusedWindow> {
+    None
+}
+
+/// Off Windows there is no process to query.
+#[cfg(not(windows))]
+pub fn process_executable(_pid: u32) -> Option<String> {
+    None
 }
 
 /// Window property naming the helper's instance tag on a discovered window.
@@ -1091,6 +1210,28 @@ fn foreground_impl(
     }
 }
 
+/// The refusal for a delivery whose target lost its claim to the screen.
+#[cfg(windows)]
+fn ownership_refused() -> ProtocolError {
+    ProtocolError::new(
+        "Screen point ownership could not be verified",
+        ErrorCode::OccludedTarget,
+    )
+}
+
+/// Refuse unless `instance` still owns `hwnd` and that window is in the foreground.
+#[cfg(windows)]
+pub fn ensure_foreground_owned(hwnd: isize, instance: WindowInstance) -> Result<(), ProtocolError> {
+    ensure_instance(hwnd, instance, Ok(()))?;
+    // SAFETY: plain Win32 read with no pointer arguments.
+    let owned = unsafe { GetForegroundWindow() } == HWND(hwnd as *mut _);
+    ensure_instance(
+        hwnd,
+        instance,
+        owned.then_some(()).ok_or_else(ownership_refused),
+    )
+}
+
 /// Refuse physical screen points not owned by the selected foreground window.
 #[cfg(windows)]
 pub fn ensure_point_owned(
@@ -1101,12 +1242,7 @@ pub fn ensure_point_owned(
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT};
     ensure_instance(hwnd, instance, Ok(()))?;
-    let refused = || {
-        ProtocolError::new(
-            "Screen point ownership could not be verified",
-            ErrorCode::OccludedTarget,
-        )
-    };
+    let refused = ownership_refused;
     let x = point.get("x").and_then(Value::as_f64).ok_or_else(refused)?;
     let y = point.get("y").and_then(Value::as_f64).ok_or_else(refused)?;
     if !x.is_finite()
@@ -1490,6 +1626,39 @@ mod unit_tests {
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert_eq!(err.code, ErrorCode::UnsupportedPlatform);
+    }
+
+    // -- Windows that draw nothing ------------------------------------------
+
+    #[test]
+    fn cloaked_and_zero_area_windows_draw_nothing_unless_minimized() {
+        let sized = |width: i32, height: i32| json!({ "width": width, "height": height });
+        let area = sized(1, 1);
+        assert_eq!(not_drawn(0, false, Some(&area)), None);
+        for cloak in [1, 2, 4] {
+            assert_eq!(
+                not_drawn(cloak, false, Some(&area)),
+                Some(NotDrawn::Cloaked)
+            );
+        }
+        for empty in [sized(0, 0), sized(0, 1), sized(1, 0), sized(-1, 1)] {
+            assert_eq!(not_drawn(0, false, Some(&empty)), Some(NotDrawn::ZeroArea));
+        }
+        assert_eq!(
+            not_drawn(1, false, Some(&sized(0, 0))),
+            Some(NotDrawn::Cloaked)
+        );
+        // One failed read leaves the other read's evidence standing.
+        assert_eq!(not_drawn(1, false, None), Some(NotDrawn::Cloaked));
+        assert_eq!(
+            json!([NotDrawn::Cloaked, NotDrawn::ZeroArea]),
+            json!(["cloaked", "zero_area"])
+        );
+        // A minimized window is still a window the user can restore.
+        assert_eq!(not_drawn(2, true, Some(&sized(0, 0))), None);
+        // Unread bounds prove nothing about the window's area.
+        assert_eq!(not_drawn(0, false, None), None);
+        assert_eq!(not_drawn(0, false, Some(&json!({}))), None);
     }
 
     // -- JSON result shape --------------------------------------------------

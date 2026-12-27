@@ -2,10 +2,12 @@ use std::cell::Cell;
 use std::collections::{hash_map::RandomState, HashMap, VecDeque};
 use std::hash::BuildHasher;
 use std::io::{self, BufRead, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
+use windows_bridge::guard::{refuse_menu, FocusedWindow, Keyboard};
+use windows_bridge::uia::Focus;
 
 use serde_json::{json, Value};
 use windows_bridge::{
@@ -29,6 +31,8 @@ struct ElementRecord {
 struct LookRecord {
     pid: u64,
     hwnd: isize,
+    /// The root ref the look's outline root carries; it names the window itself.
+    root_ref: String,
     /// The window instance this look observed; every later use must find it live.
     instance: WindowInstance,
     frame_x: f64,
@@ -48,6 +52,27 @@ impl LookRecord {
             .get(reference)
             .cloned()
             .ok_or_else(|| ProtocolError::new("Element reference is stale", ErrorCode::StaleRef))
+    }
+
+    /// Return the element `action` targets as `reference`. Keyboard input may name
+    /// the outline root, which resolves to the window's own element.
+    fn action_element(
+        &self,
+        action: &str,
+        reference: &str,
+        window_runtime_id: impl FnOnce(isize, WindowInstance) -> Result<Vec<i32>, String>,
+    ) -> Result<ElementRecord, ProtocolError> {
+        if !Keyboard::parse(action).is_some_and(Keyboard::follows_focus)
+            || reference != self.root_ref
+        {
+            return self.element(reference);
+        }
+        Ok(ElementRecord {
+            hwnd: self.hwnd,
+            automation_id: String::new(),
+            is_secure: false,
+            runtime_id: window_runtime_id(self.hwnd, self.instance).map_err(stale_ref_from_uia)?,
+        })
     }
 }
 
@@ -73,7 +98,7 @@ struct HelperState {
 const MAX_LOOK_RECORDS: usize = 8;
 const REQUEST_WORKERS: usize = 8;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
-static INPUT_CLOSED: AtomicBool = AtomicBool::new(false);
+use windows_bridge::input::INPUT_CLOSED;
 
 impl Default for HelperState {
     fn default() -> Self {
@@ -358,20 +383,23 @@ fn handle_request(request: &Request) -> Response {
         return Response::err(&request.id, ProtocolError::new(format!("Unsupported Windows helper protocol {}; expected {}. Restart Pi to use the installed helper.", request.protocol_version, PROTOCOL_VERSION), ErrorCode::InvalidRequest));
     }
 
-    let result = input::with_blocklist(&request.args, || match request.cmd.as_str() {
-        "diagnostics" => diagnostics(),
-        "listRoots" | "listWindows" => handle_list_roots(&request.args),
-        "look" | "screenshot" => handle_look(&request.args),
-        "focusWindow" => handle_focus_window(&request.args),
-        "act" => handle_act(&request.args),
-        "actBatch" => handle_act_batch(&request.args),
-        "uiaReadText" | "axReadText" => handle_read_text(&request.args),
-        "uiaWaitFor" | "axWaitFor" => handle_wait_for(&request.args),
-        "openBrowserLocation" => handle_open_browser_location(&request.args),
-        other => Err(ProtocolError::new(
-            format!("Unknown command '{other}'"),
-            ErrorCode::UnsupportedCommand,
-        )),
+    let result = input::with_blocklist(&request.args, || {
+        SCROLL_SPENT.set(Duration::ZERO);
+        match request.cmd.as_str() {
+            "diagnostics" => diagnostics(),
+            "listRoots" | "listWindows" => handle_list_roots(&request.args),
+            "look" | "screenshot" => handle_look(&request.args),
+            "focusWindow" => handle_focus_window(&request.args),
+            "act" => handle_act(&request.args),
+            "actBatch" => handle_act_batch(&request.args),
+            "uiaReadText" | "axReadText" => handle_read_text(&request.args),
+            "uiaWaitFor" | "axWaitFor" => handle_wait_for(&request.args),
+            "openBrowserLocation" => handle_open_browser_location(&request.args),
+            other => Err(ProtocolError::new(
+                format!("Unknown command '{other}'"),
+                ErrorCode::UnsupportedCommand,
+            )),
+        }
     });
 
     match result {
@@ -714,6 +742,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
             let record = LookRecord {
                 pid: root.get("pid").and_then(Value::as_u64).unwrap_or(0),
                 hwnd: root_hwnd,
+                root_ref: root_ref.clone(),
                 instance,
                 frame_x: base_look.as_ref().map(|look| look.frame_x).unwrap_or(fx),
                 frame_y: base_look.as_ref().map(|look| look.frame_y).unwrap_or(fy),
@@ -1111,6 +1140,10 @@ fn handle_act(args: &Value) -> Result<Value, ProtocolError> {
             input::ActTarget::Ref(reference) => act_on_ref(args, &parsed, &record, reference)?,
             input::ActTarget::Point { x, y } => {
                 input::refuse_keyboard_at_point(&parsed)?;
+                // A keyboard action past that refusal asks for current focus; the point is unused.
+                if let Some(keyboard) = Keyboard::parse(&parsed.action) {
+                    return act_on_focus(&parsed, &record, keyboard);
+                }
                 if !record.has_image {
                     return Err(ProtocolError::new(
                         "Coordinate targeting is unavailable for this outline-only root",
@@ -1235,9 +1268,9 @@ fn handle_act_batch(args: &Value) -> Result<Value, ProtocolError> {
                     break;
                 }
             };
-            let didnt = step.get("outcome").and_then(Value::as_str) == Some("didnt");
+            let stop = stops_batch(&step);
             steps.push(step);
-            if didnt {
+            if stop {
                 stopped_at = Some(index);
                 break;
             }
@@ -1297,43 +1330,31 @@ fn act_on_ref(
     record: &LookRecord,
     reference: &str,
 ) -> Result<Value, ProtocolError> {
-    let element = record
-        .elements
-        .get(reference)
-        .cloned()
-        .ok_or_else(|| ProtocolError::new("Element reference is stale", ErrorCode::StaleRef))?;
+    let element = record.action_element(
+        &parsed.action,
+        reference,
+        windows_bridge::uia::window_runtime_id,
+    )?;
     // Even semantic mutation must start from the exact live identity/geometry. Each
     // UIA delivery below resolves its element again and refuses it unless the window
-    // is still the observed instance after that resolution.
+    // is still the observed instance after that resolution; a scroll resolves once
+    // and rechecks identity and instance before every step.
     live_ref_target(&element, record.instance)?;
     #[cfg(windows)]
     input::admit_target(element.hwnd, record.instance)?;
     match parsed.action.as_str() {
-        "press" | "click" => match windows_bridge::uia::press(
-            element.hwnd,
-            record.instance,
-            &element.runtime_id,
-            &element.automation_id,
-        )? {
-            windows_bridge::uia::PressResult::Invoked => Ok(
-                json!({ "outcome": "worked", "performed": { "grounding": "description", "delivery": "ax" } }),
-            ),
-            windows_bridge::uia::PressResult::Toggled(state) => Ok(
-                json!({ "outcome": "worked", "performed": { "grounding": "description", "delivery": "ax" }, "evidence": { "toggleState": state } }),
-            ),
-            windows_bridge::uia::PressResult::Selected(selected) => Ok(
-                json!({ "outcome": if selected { "worked" } else { "didnt" }, "performed": { "grounding": "description", "delivery": "ax" }, "evidence": { "selected": selected } }),
-            ),
-            windows_bridge::uia::PressResult::Expanded => Ok(
-                json!({ "outcome": "worked", "performed": { "grounding": "description", "delivery": "ax" } }),
-            ),
-            windows_bridge::uia::PressResult::LegacyDefaultAction => Ok(
-                json!({ "outcome": "worked", "performed": { "grounding": "description", "delivery": "ax" } }),
-            ),
-            windows_bridge::uia::PressResult::NoPattern => {
-                coordinate_fallback(args, parsed, &element, record.instance)
-            }
-        },
+        "press" | "click" => click_ref(
+            parsed,
+            || {
+                windows_bridge::uia::press(
+                    element.hwnd,
+                    record.instance,
+                    &element.runtime_id,
+                    &element.automation_id,
+                )
+            },
+            || coordinate_fallback(args, parsed, &element, record.instance),
+        ),
         "setText" => {
             let text = parsed
                 .params
@@ -1366,23 +1387,157 @@ fn act_on_ref(
                 .get("scrollY")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0);
-            match windows_bridge::uia::scroll(
+            if INPUT_CLOSED.load(Ordering::Acquire) {
+                return Err(cancelled());
+            }
+            let (spent, started) = (SCROLL_SPENT.get(), Instant::now());
+            let stepped = windows_bridge::uia::scroller(
                 element.hwnd,
                 record.instance,
                 &element.runtime_id,
                 &element.automation_id,
-                sx,
-                sy,
-            )? {
-                windows_bridge::uia::ScrollResult::Scrolled => Ok(
-                    json!({ "outcome": "unknown", "performed": { "grounding": "description", "delivery": "ax" } }),
-                ),
-                windows_bridge::uia::ScrollResult::NoPattern => {
-                    coordinate_fallback(args, parsed, &element, record.instance)
-                }
+            )
+            .and_then(|scroller| {
+                scroller
+                    .map(|scroller| {
+                        step_scroll_pattern(
+                            sx,
+                            sy,
+                            || spent + started.elapsed(),
+                            |x, y| {
+                                if INPUT_CLOSED.load(Ordering::Acquire) {
+                                    return Err(cancelled());
+                                }
+                                scroller.step(x, y)
+                            },
+                        )
+                    })
+                    .transpose()
+            });
+            SCROLL_SPENT.set(spent + started.elapsed());
+            match stepped? {
+                Some(posted) => Ok(scroll_response(
+                    posted,
+                    (scroll_steps(sx), scroll_steps(sy)),
+                )),
+                None => coordinate_fallback(args, parsed, &element, record.instance),
             }
         }
         _ => coordinate_fallback(args, parsed, &element, record.instance),
+    }
+}
+
+/// Click a ref: one press pattern invocation where that stands for the click,
+/// otherwise the pointer `fallback`.
+fn click_ref(
+    parsed: &input::ParsedActRequest,
+    press: impl FnOnce() -> Result<windows_bridge::uia::PressResult, ProtocolError>,
+    fallback: impl FnOnce() -> Result<Value, ProtocolError>,
+) -> Result<Value, ProtocolError> {
+    use windows_bridge::uia::PressResult;
+    if !pattern_click(&parsed.params) {
+        return fallback();
+    }
+    let ax = json!({ "grounding": "description", "delivery": "ax" });
+    Ok(match press()? {
+        PressResult::Invoked | PressResult::Expanded | PressResult::LegacyDefaultAction => {
+            json!({ "outcome": "worked", "performed": ax })
+        }
+        PressResult::Toggled(state) => {
+            json!({ "outcome": "worked", "performed": ax, "evidence": { "toggleState": state } })
+        }
+        PressResult::Selected(selected) => {
+            json!({ "outcome": if selected { "worked" } else { "didnt" }, "performed": ax, "evidence": { "selected": selected } })
+        }
+        PressResult::NoPattern => return fallback(),
+    })
+}
+
+/// Run a ref's pointer fallback only where the policy allows raw input.
+fn raw_fallback(
+    parsed: &input::ParsedActRequest,
+    deliver: impl FnOnce() -> Result<Value, ProtocolError>,
+) -> Result<Value, ProtocolError> {
+    input::policy_allows_raw_input(parsed)?;
+    deliver()
+}
+
+/// Longest one request's ref scrolls keep stepping, together: well inside the
+/// transport deadline, which a batch shares between its actions.
+const SCROLL_STEP_BUDGET: Duration = Duration::from_secs(5);
+
+thread_local! {
+    /// Stepping time the current request has used; reset as each request starts.
+    static SCROLL_SPENT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// Whether one UIA press pattern invocation can stand for the click.
+/// No UIA pattern can double-click or press another button, so those are posted
+/// as raw input.
+fn pattern_click(params: &Value) -> bool {
+    params
+        .get("clickCount")
+        .and_then(Value::as_u64)
+        .is_none_or(|count| count == 1)
+        && params
+            .get("button")
+            .and_then(Value::as_str)
+            .is_none_or(|button| button == "left")
+}
+
+/// The reply of a stepped ref scroll. A shortfall carries an error and the steps
+/// delivered, which stops the transaction and the batch.
+fn scroll_response(posted: (u32, u32), wanted: (u32, u32)) -> Value {
+    let mut response = json!({ "outcome": "unknown", "performed": { "grounding": "description", "delivery": "ax" }, "evidence": { "postedScrollSteps": { "x": posted.0, "y": posted.1 } } });
+    if posted != wanted {
+        let delivered = posted.0 + posted.1;
+        response = input::stopped_early(
+            response,
+            u64::from(delivered),
+            "input_deadline_expired",
+            &format!(
+                "Ref scroll posted {delivered} of {} line steps before its time limit",
+                wanted.0 + wanted.1
+            ),
+        );
+    }
+    response
+}
+
+/// Whether a batch must not run its next action after this step.
+fn stops_batch(step: &Value) -> bool {
+    step.get("outcome").and_then(Value::as_str) == Some("didnt") || step.get("error").is_some()
+}
+
+/// `ScrollPattern` line steps for a delta in pixels. The pattern has no pixel unit:
+/// a wheel notch is what Windows scrolls as three lines by default.
+fn scroll_steps(pixels: f64) -> u32 {
+    if pixels == 0.0 {
+        return 0;
+    }
+    ((input::scroll_notches(pixels).abs() * 3.0).round() as u32).max(1)
+}
+
+/// Step the `ScrollPattern` once per line of the delta until done or out of budget,
+/// returning the steps posted per axis.
+fn step_scroll_pattern(
+    x: f64,
+    y: f64,
+    mut elapsed: impl FnMut() -> std::time::Duration,
+    mut step: impl FnMut(f64, f64) -> Result<(), ProtocolError>,
+) -> Result<(u32, u32), ProtocolError> {
+    let wanted = (scroll_steps(x), scroll_steps(y));
+    let mut posted = (0, 0);
+    loop {
+        let more = (posted.0 < wanted.0, posted.1 < wanted.1);
+        let delivered = posted != (0, 0);
+        step(if more.0 { x } else { 0.0 }, if more.1 { y } else { 0.0 })
+            .map_err(|error| windows_bridge::guard::uncertain_if(delivered, error))?;
+        posted.0 += u32::from(more.0);
+        posted.1 += u32::from(more.1);
+        if posted == wanted || elapsed() >= SCROLL_STEP_BUDGET {
+            return Ok(posted);
+        }
     }
 }
 
@@ -1392,43 +1547,176 @@ fn coordinate_fallback(
     element: &ElementRecord,
     instance: WindowInstance,
 ) -> Result<Value, ProtocolError> {
+    raw_fallback(parsed, || {
+        with_physical_input(|| {
+            coordinate_fallback_with(
+                parsed,
+                || live_ref_target(element, instance),
+                |x, y| {
+                    window::ensure_point_owned(element.hwnd, instance, &json!({"x":x,"y":y}))?;
+                    windows_bridge::uia::occlusion_ok(
+                        element.hwnd,
+                        instance,
+                        &element.runtime_id,
+                        &element.automation_id,
+                        x,
+                        y,
+                    )
+                },
+                || {
+                    #[cfg(windows)]
+                    input::admit_target(element.hwnd, instance)?;
+                    Ok(())
+                },
+                KeyboardFocus {
+                    window: || window::focused_window(element.hwnd),
+                    set: |keyboard| {
+                        windows_bridge::uia::focus_for_input(
+                            element.hwnd,
+                            instance,
+                            &element.runtime_id,
+                            &element.automation_id,
+                            keyboard,
+                        )
+                    },
+                    receiver: |keyboard| {
+                        let target = Some(element.runtime_id.as_slice());
+                        admit_keyboard_receiver(element.hwnd, instance, target, keyboard)
+                    },
+                },
+                |verified, executable| {
+                    let verified = verified.zip(Keyboard::parse(&parsed.action));
+                    deliver_input(element.hwnd, instance, verified, executable)
+                },
+            )
+        })
+    })
+}
+
+/// Refuse unless keyboard focus is on `target` (the window when `None`) right now and
+/// the focused element's processes are allowed: a hosted app is not its frame's process.
+/// Returns the process of the focused window, which every input unit must still match.
+fn admit_keyboard_receiver(
+    hwnd: isize,
+    instance: WindowInstance,
+    target: Option<&[i32]>,
+    keyboard: Keyboard,
+) -> Result<u32, ProtocolError> {
+    admit_keyboard_receiver_with(
+        keyboard,
+        || window::focused_window(hwnd),
+        || windows_bridge::uia::focused_receiver(hwnd, instance, target, keyboard),
+        input::admit_focused,
+    )
+}
+
+/// The admission sequence of `admit_keyboard_receiver`, over injected reads.
+fn admit_keyboard_receiver_with(
+    keyboard: Keyboard,
+    window: impl Fn() -> Option<FocusedWindow>,
+    receiver: impl FnOnce() -> Result<Focus, ProtocolError>,
+    admit_owners: impl FnOnce(&[Option<String>]) -> Result<(), ProtocolError>,
+) -> Result<u32, ProtocolError> {
+    // First, because an open menu can also move the focused UIA element off the edit.
+    refuse_menu(keyboard, window())?;
+    // The last read before posting: a failed query of it is a focus refusal.
+    let focus = receiver().map_err(|error| match error.code {
+        ErrorCode::StaleRef => error,
+        _ => windows_bridge::guard::focus_refusal(error),
+    })?;
+    windows_bridge::guard::admit_receiver(focus.receiver, keyboard)?;
+    admit_owners(&focus.owners)?;
+    // Sampled after the element check and deliberately not compared with its processes:
+    // hosted content can legitimately differ from the focused window's process, and
+    // each of them must pass the blocklist on its own.
+    window()
+        .ok_or_else(|| {
+            ProtocolError::new(
+                "The focused window in the observed window could not be identified",
+                ErrorCode::FocusNotAcquired,
+            )
+        })?
+        .admit(keyboard)
+}
+
+/// Post `executable` to the admitted window. Keyboard input carries the `verified`
+/// focused process and its action, and rechecks before every unit that the focused window
+/// is still inside the window, still belongs to that process, is allowed and has no menu
+/// open in the way of that action.
+fn deliver_input(
+    hwnd: isize,
+    instance: WindowInstance,
+    verified: Option<(u32, Keyboard)>,
+    executable: &Value,
+) -> Result<Value, ProtocolError> {
+    let act = || input::with_target(hwnd, instance, || input::act(executable));
+    let Some((verified, keyboard)) = verified else {
+        return act();
+    };
+    input::with_receiver(
+        move || {
+            windows_bridge::guard::unit_owner(
+                verified,
+                keyboard,
+                window::focused_window(hwnd),
+                window::process_executable,
+            )
+        },
+        act,
+    )
+}
+
+/// Deliver `typeText`/`keypress` to the control of the observed window that
+/// already holds keyboard focus. Nothing moves focus or the pointer.
+fn act_on_focus(
+    parsed: &input::ParsedActRequest,
+    record: &LookRecord,
+    keyboard: Keyboard,
+) -> Result<Value, ProtocolError> {
     input::policy_allows_raw_input(parsed)?;
     with_physical_input(|| {
-        coordinate_fallback_with(
+        focused_input_with(
             parsed,
-            || live_ref_target(element, instance),
-            |x, y| {
-                window::ensure_point_owned(element.hwnd, instance, &json!({"x":x,"y":y}))?;
-                windows_bridge::uia::occlusion_ok(
-                    element.hwnd,
-                    instance,
-                    &element.runtime_id,
-                    &element.automation_id,
-                    x,
-                    y,
-                )
-            },
             || {
+                window::validated_instance_bounds(record.hwnd, record.instance)?;
                 #[cfg(windows)]
-                input::admit_target(element.hwnd, instance)?;
+                input::admit_target(record.hwnd, record.instance)?;
                 Ok(())
             },
-            |for_text| {
-                windows_bridge::uia::focus_for_input(
-                    element.hwnd,
-                    instance,
-                    &element.runtime_id,
-                    &element.automation_id,
-                    for_text,
-                )
+            || admit_keyboard_receiver(record.hwnd, record.instance, None, keyboard),
+            |verified, executable| {
+                let verified = Some((verified, keyboard));
+                deliver_input(record.hwnd, record.instance, verified, executable)
             },
-            |executable| input::with_target(element.hwnd, instance, || input::act(executable)),
         )
     })
 }
 
+/// Admit the window, then verify its focused control immediately before delivery.
+fn focused_input_with(
+    parsed: &input::ParsedActRequest,
+    admit: impl FnOnce() -> Result<(), ProtocolError>,
+    receiver: impl FnOnce() -> Result<u32, ProtocolError>,
+    deliver: impl FnOnce(u32, &Value) -> Result<Value, ProtocolError>,
+) -> Result<Value, ProtocolError> {
+    admit()?;
+    let executable = input::executable_request(parsed);
+    let verified = receiver()?;
+    deliver(verified, &executable)
+}
+
+/// The keyboard reads and the one focus write of a ref delivery.
+struct KeyboardFocus<W, S, R> {
+    /// The focused window, read before `set` so an open menu refuses text first.
+    window: W,
+    /// Move focus onto the target.
+    set: S,
+    /// Verify the target has focus and name the process that will receive input.
+    receiver: R,
+}
+
 /// Drive the live-target coordinate/keyboard fallback sequence with injected guard seams so
-/// hit-test replacement, post-focus uncertainty, and `resolvedPoint` clearing are testable.
+/// hit-test replacement, post-focus refusals, and `resolvedPoint` clearing are testable.
 fn coordinate_fallback_with(
     parsed: &input::ParsedActRequest,
     mut resolve_target: impl FnMut() -> Result<
@@ -1440,8 +1728,12 @@ fn coordinate_fallback_with(
     >,
     hit_test: impl Fn(f64, f64) -> Result<bool, ProtocolError>,
     admit: impl FnOnce() -> Result<(), ProtocolError>,
-    focus: impl FnOnce(bool) -> Result<(), ProtocolError>,
-    deliver: impl FnOnce(&Value) -> Result<Value, ProtocolError>,
+    keyboard_focus: KeyboardFocus<
+        impl FnOnce() -> Option<FocusedWindow>,
+        impl FnOnce(Keyboard) -> Result<(), ProtocolError>,
+        impl FnOnce(Keyboard) -> Result<u32, ProtocolError>,
+    >,
+    deliver: impl FnOnce(Option<u32>, &Value) -> Result<Value, ProtocolError>,
 ) -> Result<Value, ProtocolError> {
     let (window, target) = resolve_target()?;
     let start = (
@@ -1457,14 +1749,15 @@ fn coordinate_fallback_with(
     windows_bridge::guard::deliver_path(window, Some(target.bounds), &points, &hit_test, || {
         validate()?; // Re-resolve immediately before any mutation.
         admit()?;
-        if matches!(parsed.action.as_str(), "setText" | "typeText" | "keypress") {
-            focus(parsed.action != "keypress")?;
+        if let Some(keyboard) = Keyboard::parse(&parsed.action) {
+            refuse_menu(keyboard, (keyboard_focus.window)())?;
+            (keyboard_focus.set)(keyboard)?;
             executable["resolvedPoint"] = Value::Null;
-            windows_bridge::guard::observe_after_delivery(validate)?; // Focus may have changed layout or ownership.
-            return deliver(&executable)
-                .map_err(|err| windows_bridge::guard::uncertain_if(true, err));
+            validate()?; // Focus may have changed layout or ownership.
+            let verified = (keyboard_focus.receiver)(keyboard)?; // Last read before posting.
+            return deliver(Some(verified), &executable);
         }
-        deliver(&executable)
+        deliver(None, &executable)
     })
 }
 
@@ -2218,8 +2511,300 @@ fn cancelled() -> ProtocolError {
 mod tests {
     use super::*;
 
+    #[test]
+    fn keypress_in_menu_mode_needs_focus_inside_the_window() {
+        use windows_bridge::guard::{focus_ancestry, Receiver};
+        let menu = || {
+            Some(FocusedWindow {
+                window: 1,
+                pid: 40,
+                in_menu: true,
+            })
+        };
+        // Window 0 holds edit 1; 9 is a menu item in a separately owned popup.
+        let receiver = |focused: i32| {
+            let inside = focus_ancestry(
+                &[0],
+                &[0],
+                focused,
+                Keyboard::Keys,
+                |node| Ok(vec![*node]),
+                |node| Ok((*node > 0).then_some(0)),
+                |node| Ok(*node != 9),
+            )?;
+            Ok(Focus {
+                receiver: if inside {
+                    Receiver::Other
+                } else {
+                    Receiver::Outside
+                },
+                owners: vec![Some("safe.exe".into())],
+            })
+        };
+        let admit = |focused| {
+            admit_keyboard_receiver_with(Keyboard::Keys, menu, || receiver(focused), |_| Ok(()))
+        };
+        assert_eq!(admit(1).unwrap(), 40);
+        let error = admit(9).unwrap_err();
+        assert_eq!(error.code, ErrorCode::FocusNotAcquired);
+        assert!(!error.outcome_uncertain());
+    }
+
+    #[test]
+    fn text_in_menu_mode_is_refused_before_focus_is_read_or_moved() {
+        let menu = Some(FocusedWindow {
+            window: 1,
+            pid: 40,
+            in_menu: true,
+        });
+        for keyboard in [Keyboard::Text, Keyboard::Replace] {
+            let error = admit_keyboard_receiver_with(
+                keyboard,
+                || menu,
+                || panic!("read focus"),
+                |_| panic!("read owners"),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, ErrorCode::FocusNotAcquired);
+            assert!(error.message.contains("dismiss the menu first"));
+        }
+    }
+
+    #[test]
+    fn a_failed_receiver_read_on_a_ref_keeps_stale_codes_and_refuses_focus() {
+        let window = Some(FocusedWindow {
+            window: 1,
+            pid: 40,
+            in_menu: false,
+        });
+        for (failed, expected) in [
+            (ErrorCode::InternalError, ErrorCode::FocusNotAcquired),
+            (ErrorCode::RootStale, ErrorCode::RootStale),
+            (ErrorCode::StaleRef, ErrorCode::StaleRef),
+        ] {
+            let error = admit_keyboard_receiver_with(
+                Keyboard::Keys,
+                || window,
+                || Err(ProtocolError::new("unread", failed)),
+                |_| panic!("read owners"),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, expected);
+            assert!(!error.outcome_uncertain());
+        }
+    }
+
+    #[test]
+    fn a_ref_in_menu_mode_moves_focus_only_for_keypress() {
+        let bounds = windows_bridge::guard::Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        };
+        for (action, moves) in [("typeText", false), ("setText", false), ("keypress", true)] {
+            let parsed = input::parse_act_request(&json!({"lookId":"l","action":action,"policy":"foreground","target":{"ref":"r"},"params":{"text":"t","keys":["a"]}})).unwrap();
+            let moved = Cell::new(false);
+            let result = coordinate_fallback_with(
+                &parsed,
+                || {
+                    Ok((
+                        bounds,
+                        windows_bridge::guard::LiveTarget {
+                            runtime_id: vec![9],
+                            bounds,
+                        },
+                    ))
+                },
+                |_, _| Ok(true),
+                || Ok(()),
+                KeyboardFocus {
+                    window: || {
+                        Some(FocusedWindow {
+                            window: 1,
+                            pid: 40,
+                            in_menu: true,
+                        })
+                    },
+                    set: |_| {
+                        moved.set(true);
+                        Ok(())
+                    },
+                    receiver: |_| Ok(40),
+                },
+                |_, _| Ok(json!({"outcome":"unknown"})),
+            );
+            assert_eq!(moved.get(), moves, "{action}");
+            assert_eq!(result.is_ok(), moves, "{action}");
+            if let Err(error) = result {
+                assert_eq!(error.code, ErrorCode::FocusNotAcquired);
+                assert!(!error.outcome_uncertain());
+            }
+        }
+    }
+    use std::cell::RefCell;
+
     // Tests changing terminal admission must not race tests entering delivery.
     static ADMISSION_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn multi_and_non_left_clicks_bypass_the_invocation_patterns() {
+        for (params, pattern) in [
+            (json!({}), true),
+            (json!({"clickCount":1}), true),
+            (json!({"button":"left"}), true),
+            (json!({"button":"right"}), false),
+            (json!({"button":"middle","clickCount":1}), false),
+            (json!({"clickCount":2}), false),
+            (json!({"clickCount":3}), false),
+        ] {
+            assert_eq!(pattern_click(&params), pattern, "{params}");
+        }
+    }
+
+    #[test]
+    fn a_short_ref_scroll_reports_its_steps_and_stops_the_batch() {
+        let complete = scroll_response((0, 9), (0, 9));
+        assert!(complete.get("error").is_none());
+        assert!(!stops_batch(&complete));
+        let short = scroll_response((1, 4), (3, 9));
+        assert_eq!(short["evidence"]["deliveredUnits"], 5);
+        assert_eq!(short["error"]["code"], "input_deadline_expired");
+        assert!(short["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("5 of 12"));
+        assert!(stops_batch(&short));
+        assert!(stops_batch(&json!({"outcome":"didnt"})));
+    }
+
+    #[test]
+    fn a_multi_click_ref_never_uses_uia_and_posts_only_in_the_foreground() {
+        for (policy, count, refusal) in [
+            ("background", 2, Some(ErrorCode::ForegroundRequired)),
+            ("ax_only", 2, Some(ErrorCode::CoordinateBlocked)),
+            ("foreground", 2, None),
+            ("background", 1, None),
+        ] {
+            let parsed = input::parse_act_request(&json!({
+                "lookId": "l", "pid": 1, "action": "click", "policy": policy,
+                "target": { "ref": "@e1" }, "params": { "clickCount": count }
+            }))
+            .unwrap();
+            let (presses, posts) = (Cell::new(0), Cell::new(0));
+            let result = click_ref(
+                &parsed,
+                || {
+                    presses.set(presses.get() + 1);
+                    Ok(windows_bridge::uia::PressResult::Invoked)
+                },
+                || {
+                    raw_fallback(&parsed, || {
+                        posts.set(posts.get() + 1);
+                        Ok(json!({ "outcome": "unknown" }))
+                    })
+                },
+            );
+            assert_eq!(result.as_ref().err().map(|error| error.code), refusal);
+            assert_eq!(presses.get(), u32::from(count == 1));
+            assert_eq!(posts.get(), u32::from(count == 2 && refusal.is_none()));
+        }
+    }
+
+    #[test]
+    fn a_single_click_ref_reports_its_pattern_or_falls_back() {
+        use windows_bridge::uia::PressResult;
+        let parsed = input::parse_act_request(&json!({
+            "lookId": "l", "pid": 1, "action": "press", "policy": "foreground",
+            "target": { "ref": "@e1" }
+        }))
+        .unwrap();
+        for (pressed, outcome, evidence) in [
+            (PressResult::Invoked, "worked", Value::Null),
+            (PressResult::Expanded, "worked", Value::Null),
+            (PressResult::LegacyDefaultAction, "worked", Value::Null),
+            (
+                PressResult::Toggled(true),
+                "worked",
+                json!({ "toggleState": true }),
+            ),
+            (
+                PressResult::Selected(true),
+                "worked",
+                json!({ "selected": true }),
+            ),
+            (
+                PressResult::Selected(false),
+                "didnt",
+                json!({ "selected": false }),
+            ),
+            (PressResult::NoPattern, "fallback", Value::Null),
+        ] {
+            let reply = click_ref(
+                &parsed,
+                || Ok(pressed),
+                || Ok(json!({ "outcome": "fallback" })),
+            )
+            .unwrap();
+            assert_eq!(reply["outcome"], outcome);
+            assert_eq!(reply["evidence"], evidence);
+        }
+    }
+
+    #[test]
+    fn scroll_pattern_steps_match_the_pixel_unit() {
+        for (pixels, steps) in [(0.0, 0), (1.0, 1), (-100.0, 3), (300.0, 9), (50_000.0, 300)] {
+            assert_eq!(scroll_steps(pixels), steps, "{pixels}");
+        }
+    }
+
+    #[test]
+    fn scroll_pattern_stepping_posts_each_axis_and_reports_the_count() {
+        let run = |x, y, clock: u64| {
+            let mut calls = Vec::new();
+            let posted = step_scroll_pattern(
+                x,
+                y,
+                || std::time::Duration::from_secs(clock),
+                |x, y| {
+                    calls.push((x, y));
+                    Ok(())
+                },
+            );
+            (posted.unwrap(), calls)
+        };
+        assert_eq!(
+            run(-33.0, 100.0, 0),
+            ((1, 3), vec![(-33.0, 100.0), (0.0, 100.0), (0.0, 100.0)])
+        );
+        assert_eq!(run(100.0, 0.0, 0), ((3, 0), vec![(100.0, 0.0); 3]));
+        // Out of budget: only what was posted is reported.
+        assert_eq!(run(0.0, 300.0, 5), ((0, 1), vec![(0.0, 300.0)]));
+        // A zero delta still steps once, moving nothing.
+        assert_eq!(run(0.0, 0.0, 0), ((0, 0), vec![(0.0, 0.0)]));
+    }
+
+    #[test]
+    fn scroll_pattern_stepping_marks_a_later_refusal_uncertain() {
+        for first_fails in [true, false] {
+            let mut calls = 0;
+            let error = step_scroll_pattern(
+                0.0,
+                100.0,
+                || std::time::Duration::ZERO,
+                |_, _| {
+                    calls += 1;
+                    if calls == 1 && !first_fails {
+                        Ok(())
+                    } else {
+                        Err(ProtocolError::new("refused", ErrorCode::RootStale))
+                    }
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.outcome_uncertain(), !first_fails);
+        }
+    }
 
     #[test]
     fn semantic_delivery_holds_the_same_lease_as_checked_keyboard_input() {
@@ -2272,6 +2857,137 @@ mod tests {
         assert!(input::refuse_keyboard_at_point(&click).is_ok());
         let by_ref = input::parse_act_request(&json!({"lookId":"l","action":"typeText","policy":"foreground","target":{"ref":"r"},"params":{"text":"t"}})).unwrap();
         assert!(input::refuse_keyboard_at_point(&by_ref).is_ok());
+    }
+
+    #[test]
+    fn current_focus_keyboard_is_admitted_only_for_typed_text_and_keys() {
+        for (action, preserve, admitted) in [
+            ("typeText", json!(true), true),
+            ("keypress", json!(true), true),
+            ("setText", json!(true), false),
+            ("typeText", json!("true"), false),
+            ("keypress", json!(false), false),
+        ] {
+            let parsed = input::parse_act_request(&json!({"lookId":"l","action":action,"policy":"foreground","target":{"x":1,"y":2},"params":{"text":"t","keys":["a"],"preserveFocus":preserve}})).unwrap();
+            assert_eq!(
+                input::refuse_keyboard_at_point(&parsed).is_ok(),
+                admitted,
+                "{action}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_keyboard_actions_resolve_the_root_ref_to_the_window_element() {
+        let look = look_with_element(1.0);
+        for action in ["typeText", "keypress"] {
+            let element = look
+                .action_element(action, "@w1", |hwnd, instance| {
+                    assert_eq!((hwnd, instance), (1, owned_by(1)));
+                    Ok(vec![7])
+                })
+                .unwrap();
+            assert_eq!((element.hwnd, element.runtime_id), (1, vec![7]));
+        }
+        for (action, reference) in [("click", "@w1"), ("setText", "@w1"), ("keypress", "@w2")] {
+            let error = look
+                .action_element(action, reference, |_, _| panic!("not the root"))
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::StaleRef, "{action} {reference}");
+        }
+        let replaced = look
+            .action_element("keypress", "@w1", |_, _| {
+                Err(window::STALE_INSTANCE.to_owned())
+            })
+            .unwrap_err();
+        assert_eq!(replaced.code, ErrorCode::RootStale);
+    }
+
+    #[test]
+    fn current_focus_input_admits_then_verifies_the_receiver_then_delivers() {
+        let parsed = input::parse_act_request(&json!({"lookId":"l","action":"typeText","policy":"foreground","target":{"x":1,"y":2},"params":{"text":"t","preserveFocus":true}})).unwrap();
+        let refused = || ProtocolError::new("refused", ErrorCode::FocusNotAcquired);
+        for failing in [None, Some(0), Some(1), Some(2)] {
+            let steps = RefCell::new(Vec::new());
+            let step = |index: usize| {
+                steps.borrow_mut().push(index);
+                if failing == Some(index) {
+                    Err(refused())
+                } else {
+                    Ok(())
+                }
+            };
+            let result = focused_input_with(
+                &parsed,
+                || step(0),
+                || step(1).map(|()| 40),
+                |verified, executable| {
+                    assert_eq!(verified, 40);
+                    assert!(executable.get("resolvedPoint").is_none());
+                    step(2).map(|()| json!({"outcome":"unknown"}))
+                },
+            );
+            assert_eq!(
+                *steps.borrow(),
+                (0..=failing.unwrap_or(2)).collect::<Vec<_>>()
+            );
+            match failing {
+                None => assert!(result.is_ok()),
+                Some(_) => assert!(!result.unwrap_err().outcome_uncertain()),
+            }
+        }
+    }
+
+    #[test]
+    fn ref_keyboard_verifies_the_receiver_last_and_keeps_posted_uncertainty() {
+        let bounds = windows_bridge::guard::Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        };
+        let live = || {
+            Ok((
+                bounds,
+                windows_bridge::guard::LiveTarget {
+                    runtime_id: vec![9],
+                    bounds,
+                },
+            ))
+        };
+        let parsed = input::parse_act_request(&json!({"lookId":"l","action":"keypress","policy":"foreground","target":{"ref":"r"},"params":{"keys":["a"]}})).unwrap();
+        let moved = || ProtocolError::new("moved", ErrorCode::FocusNotAcquired);
+        let refused = coordinate_fallback_with(
+            &parsed,
+            live,
+            |_, _| Ok(true),
+            || Ok(()),
+            KeyboardFocus {
+                window: || None,
+                set: |_| Ok(()),
+                receiver: |_| Err(moved()),
+            },
+            |_, _| panic!("delivered without a verified receiver"),
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::FocusNotAcquired);
+        assert!(!refused.outcome_uncertain());
+        for uncertain in [false, true] {
+            let error = coordinate_fallback_with(
+                &parsed,
+                live,
+                |_, _| Ok(true),
+                || Ok(()),
+                KeyboardFocus {
+                    window: || None,
+                    set: |_| Ok(()),
+                    receiver: |_| Ok(40),
+                },
+                |_, _| Err(windows_bridge::guard::uncertain_if(uncertain, moved())),
+            )
+            .unwrap_err();
+            assert_eq!(error.outcome_uncertain(), uncertain);
+        }
     }
 
     #[test]
@@ -2527,6 +3243,7 @@ mod tests {
         LookRecord {
             pid: 1,
             hwnd: 1,
+            root_ref: "@w1".to_owned(),
             instance: owned_by(1),
             frame_x: 0.0,
             frame_y: 0.0,
@@ -3631,8 +4348,12 @@ mod tests {
                     }
                 },
                 || Ok(()),
-                |_| Ok(()),
-                |_| {
+                KeyboardFocus {
+                    window: || None,
+                    set: |_| Ok(()),
+                    receiver: |_| Ok(40),
+                },
+                |_, _| {
                     delivered.set(true);
                     Ok(json!({"outcome": "unknown"}))
                 },
@@ -3643,11 +4364,11 @@ mod tests {
             assert!(!delivered.get(), "{action} must not post after replacement");
         }
 
-        // 2) Ref typeText/keypress/setText: replacement after focus_for_input preserves uncertainty and clears resolvedPoint.
-        for (action, params, expected_for_text) in [
-            ("typeText", json!({"text": "hi"}), true),
-            ("setText", json!({"text": "hi"}), true),
-            ("keypress", json!({"keys": ["enter"]}), false),
+        // 2) Ref typeText/keypress/setText: replacement after focus_for_input posted nothing, so it is a plain refusal.
+        for (action, params) in [
+            ("typeText", json!({"text": "hi"})),
+            ("setText", json!({"text": "hi"})),
+            ("keypress", json!({"keys": ["enter"]})),
         ] {
             let parsed = input::parse_act_request(&json!({
                 "lookId": "look",
@@ -3658,7 +4379,7 @@ mod tests {
             }))
             .unwrap();
             let hits = Cell::new(0);
-            let focused = Cell::new(None);
+            let focused = Cell::new(false);
             let delivered = Cell::new(false);
             let err = coordinate_fallback_with(
                 &parsed,
@@ -3672,22 +4393,23 @@ mod tests {
                     }
                 },
                 || Ok(()),
-                |for_text| {
-                    focused.set(Some(for_text));
-                    Ok(())
+                KeyboardFocus {
+                    window: || None,
+                    set: |_| {
+                        focused.set(true);
+                        Ok(())
+                    },
+                    receiver: |_| panic!("receiver read after a failed revalidation"),
                 },
-                |_| {
+                |_, _| {
                     delivered.set(true);
                     Ok(json!({"outcome": "unknown"}))
                 },
             )
             .unwrap_err();
-            assert_eq!(focused.get(), Some(expected_for_text));
+            assert!(focused.get());
             assert_eq!(err.code, ErrorCode::RootStale, "{action}");
-            assert!(
-                err.outcome_uncertain(),
-                "{action} post-focus replacement must preserve uncertainty"
-            );
+            assert!(!err.outcome_uncertain(), "{action} posted nothing");
             assert!(!delivered.get());
         }
 
@@ -3705,8 +4427,12 @@ mod tests {
             live,
             |_, _| Ok(true),
             || Ok(()),
-            |_| Ok(()),
-            |exec| {
+            KeyboardFocus {
+                window: || None,
+                set: |_| Ok(()),
+                receiver: |_| Ok(40),
+            },
+            |_, exec| {
                 assert!(exec["resolvedPoint"].is_null());
                 Ok(json!({"outcome": "unknown"}))
             },

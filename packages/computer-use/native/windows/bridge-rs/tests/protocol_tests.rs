@@ -207,6 +207,8 @@ fn test_error_code_display() {
         (ErrorCode::AppBlocked, "app_blocked"),
         (ErrorCode::ForegroundRequired, "foreground_required"),
         (ErrorCode::OccludedTarget, "occluded_target"),
+        (ErrorCode::FocusNotAcquired, "focus_not_acquired"),
+        (ErrorCode::TargetNotEditable, "target_not_editable"),
         (ErrorCode::SecureTextUnreadable, "secure_text_unreadable"),
     ] {
         assert_eq!(code.to_string(), expected);

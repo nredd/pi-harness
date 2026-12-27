@@ -7,19 +7,17 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { runBridgeOnce, stopOwnScript } from "./wsl-windows-smoke-host.mjs";
 
 const execFileAsync = promisify(execFile);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const packageDir = path.resolve(here, "..", "..");
 const bridgeManifest = path.join(packageDir, "native", "windows", "bridge-rs", "Cargo.toml");
 const targetReleaseDir = path.join(
-	packageDir,
-	"native",
-	"windows",
-	"bridge-rs",
-	"target",
+	process.env.CARGO_TARGET_DIR ?? path.join(path.dirname(bridgeManifest), "target"),
 	"x86_64-pc-windows-gnu",
 	"release",
 );
@@ -68,7 +66,6 @@ async function findWindowsTempRoot() {
 /**
  * @typedef {import("../../src/platform/windows/helper.ts").WindowsSessionDiagnostics} BridgeDiagnostics
  * @typedef {{ windowId?: number; isMinimized?: boolean }} BridgeRoot
- * @typedef {{ ok?: boolean; result?: Record<string, unknown> }} BridgeReply
  */
 
 /**
@@ -109,50 +106,6 @@ async function resolveWorkingInterop(bridgeExe) {
 	return undefined;
 }
 
-/**
- * @param {string} bridgeExe Staged bridge executable.
- * @param {Record<string, unknown>} request Wire request.
- * @param {NodeJS.ProcessEnv} env Child environment.
- * @returns {Promise<BridgeReply>} The parsed reply line.
- */
-function runBridgeOnce(bridgeExe, request, env) {
-	return new Promise((resolve, reject) => {
-		const child = spawn(bridgeExe, [], { cwd: path.dirname(bridgeExe), env, stdio: ["pipe", "pipe", "pipe"] });
-		let out = "";
-		let err = "";
-		const timer = setTimeout(() => {
-			child.kill("SIGKILL");
-			reject(new Error(`windows-bridge probe timed out: ${err}`));
-		}, 10_000);
-		child.stdout.on("data", (chunk) => {
-			out += String(chunk);
-			const nl = out.indexOf("\n");
-			if (nl >= 0) {
-				clearTimeout(timer);
-				const line = out.slice(0, nl);
-				child.stdin.end();
-				try {
-					resolve(JSON.parse(line));
-				} catch (error) {
-					reject(error);
-				}
-			}
-		});
-		child.stderr?.on("data", (chunk) => {
-			err += String(chunk);
-		});
-		child.on("error", (error) => {
-			clearTimeout(timer);
-			reject(error);
-		});
-		child.on("exit", (code) => {
-			clearTimeout(timer);
-			if (!out.includes("\n")) reject(new Error(`windows-bridge exited (${code}): ${err}`));
-		});
-		child.stdin.write(`${JSON.stringify({ protocolVersion: 7, id: "probe-1", ...request })}\n`);
-	});
-}
-
 const cases = [];
 const pass = (/** @type {string} */ name, detail = "") => {
 	cases.push(name);
@@ -178,6 +131,8 @@ const lockDir = path.join(winStageDir, "shared-input-lease");
  */
 /** @type {import("node:child_process").ChildProcess[]} */
 const owned = [];
+/** Windows pids of the fixtures this run started, as each reported its own. */
+const ownPids = /** @type {Set<number>} */ (new Set());
 /** @type {string | undefined} */
 let resolvedInterop;
 /** @type {string | undefined} */
@@ -254,44 +209,45 @@ try {
 			PI_COMPUTER_USE_WSL_HOST_LOCK: lockDir,
 		};
 
-		const launchSyntheticApp = async () => {
+		const launchSyntheticApp = async (/** @type {string | undefined} */ title = undefined) => {
 			const child = spawn(fixtureExe, [], {
 				cwd: winStageDir,
 				env: {
 					...wslEnv,
 					WSLENV: "PI_CU_WSL_WINDOWS_LIVE:PI_CU_WSL_WINDOWS_TITLE",
 					PI_CU_WSL_WINDOWS_LIVE: "1",
+					...(title === undefined ? {} : { PI_CU_WSL_WINDOWS_TITLE: title }),
 				},
 				stdio: ["pipe", "pipe", "pipe"],
 			});
 			child.stderr?.on("data", (chunk) => process.stderr.write(chunk));
 			owned.push(child);
-			let out = "";
-			const ready = await new Promise((resolve, reject) => {
-				const timer = setTimeout(() => reject(new Error(`Timed out waiting for synthetic HWND (${out})`)), 15_000);
-				child.once("exit", (code) => {
-					clearTimeout(timer);
-					reject(new Error(`Synthetic Windows fixture exited early with ${code}`));
-				});
-				child.stdout.on("data", (chunk) => {
-					out += String(chunk);
-					const nl = out.indexOf("\n");
-					if (nl >= 0) {
-						clearTimeout(timer);
-						resolve(JSON.parse(out.slice(0, nl)));
-					}
-				});
-			});
+			const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+			/** @returns {Promise<unknown>} The fixture's next JSON line. */
+			const nextLine = async () => {
+				const next = /** @type {IteratorResult<string> | "timeout"} */ (await within(lines.next(), 15_000));
+				if (next === "timeout" || next.done)
+					throw new Error(`Synthetic Windows fixture sent no line (exit=${child.exitCode})`);
+				return JSON.parse(next.value);
+			};
+			const ready = /** @type {{ pid: number; hwnd: number }} */ (await nextLine());
+			assert(Number.isInteger(ready?.pid) && Number.isInteger(ready?.hwnd), "fixture ready line lacks pid or hwnd");
+			ownPids.add(ready.pid);
 			await delay(300);
-			return { child, ...ready };
+			/** @returns {Promise<{ menu: string[]; entry: string }>} What the fixture itself saw. */
+			const state = async () => {
+				child.stdin.write("state\n");
+				const reply = /** @type {{ menu: string[]; entry: string }} */ (await nextLine());
+				assert(Array.isArray(reply?.menu) && typeof reply?.entry === "string", "fixture state line is malformed");
+				return reply;
+			};
+			return { child, state, ...ready };
 		};
 
 		const extDir = path.join(prefix, "ext");
 		await fs.mkdir(extDir);
-		await fs.copyFile(
-			path.join(here, "wsl-windows-stock-pi-smoke-extension.mjs"),
-			path.join(extDir, "wsl-windows-stock-pi-smoke-extension.mjs"),
-		);
+		for (const name of ["wsl-windows-stock-pi-smoke-extension.mjs", "wsl-windows-smoke-host.mjs"])
+			await fs.copyFile(path.join(here, name), path.join(extDir, name));
 		const logPath = path.join(prefix, "tool-log.jsonl");
 		const piCli = path.join(prefix, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js");
 		const computerUseEntry = path.join(installedDir, "src", "index.ts");
@@ -331,6 +287,7 @@ try {
 						...wslEnv,
 						PI_CU_WSL_WIN_PHASE: phase,
 						PI_CU_SMOKE_LOG: targetLog,
+						PI_CU_SMOKE_OWN_PIDS: JSON.stringify([...ownPids]),
 						...extraEnv,
 					},
 				},
@@ -357,6 +314,65 @@ try {
 		};
 
 		const app = await launchSyntheticApp();
+
+		// Keyboard input: root ref, current focus without a ref, and a refusal that posts nothing.
+		const keyboardRecords = await runPi("keyboard");
+		const keyboardText = () => JSON.stringify(keyboardRecords.map((r) => [r.tool, r.isError, r.text.slice(0, 600)]));
+		assert.equal(keyboardRecords.length, 9, `expected 9 keyboard records: ${keyboardText()}`);
+		assert.deepEqual(
+			keyboardRecords.map((record) => record.isError),
+			[false, false, false, false, false, true, false, false, false],
+			keyboardText(),
+		);
+		assert.match(keyboardRecords[3].text, /value="abcdeh"/, keyboardText());
+		pass("keyboard on root ref and current focus", "keypress and typeText reached the entry field: abcdeh");
+		assert.match(keyboardRecords[5].text, /failed \(target_not_editable\)/, keyboardText());
+		// The next change to the entry field holds no refused text.
+		await assert.rejects(fs.stat(lockDir), { code: "ENOENT" });
+		pass("keyboard refusal keeps the helper", "typeText on a button refused, lease released, next look served");
+		assert.match(keyboardRecords[7].text, /value="abcdehfg"/, keyboardText());
+		pass("keyboard after click", "ref-less typeText followed the clicked entry field");
+
+		// An open menu-bar drop-down: `keypress` navigates and dismisses it, `typeText` is refused.
+		const menuRecords = await runPi("menu");
+		const menuState = await app.state();
+		const menuText = () =>
+			`${JSON.stringify(menuState)} ${JSON.stringify(menuRecords.map((r) => [r.tool, r.isError, r.text.slice(0, 600)]))}`;
+		assert.deepEqual(
+			menuRecords.map((record) => record.isError),
+			[false, false, false, false, true, false, false, false, false, false],
+			menuText(),
+		);
+		assert.match(menuRecords[4].text, /failed \(focus_not_acquired\)/, menuText());
+		// `Alt+F` highlighted the first command, `Down` the second, and the two `Escape`s closed the
+		// drop-down and left the menu bar without running either command.
+		assert.deepEqual(
+			menuState.menu,
+			["enter", "popup", "select:201", "select:202", "popup-closed", "exit"],
+			menuText(),
+		);
+		assert.equal(menuState.entry, "abcdehfg", menuText());
+		pass("keypress on an open menu-bar drop-down", "Down and Escape delivered, menu closed, typeText refused");
+
+		// Current focus outside the observed window: ref-less keyboard input is refused.
+		const other = await launchSyntheticApp("Pi CU Other Window");
+		const outsideRecords = await runPi("outside");
+		const outsideText = () => JSON.stringify(outsideRecords.map((r) => [r.tool, r.isError, r.text.slice(0, 600)]));
+		assert.deepEqual(
+			outsideRecords.map((record) => record.isError),
+			[false, false, false, false, true, false, false, true, false, false],
+			outsideText(),
+		);
+		// Both refusals came from the helper, not from a consumed state.
+		for (const index of [4, 7])
+			assert.match(outsideRecords[index].text, /failed \(focus_not_acquired\)/, outsideText());
+		// The entry field still holds exactly what the earlier cases typed: neither `qq` nor `q` arrived.
+		assert.match(outsideRecords[9].text, /abcdehfg(?!q)/, outsideText());
+		other.child.stdin.end("close\n");
+		pass(
+			"keyboard outside the observed window",
+			"ref-less typeText and keypress refused while another window has focus",
+		);
 
 		// 1-4: discovery, screenshot, unread label read_text, UIA setText+press, HID coordinate click fallback.
 		const mainRecords = await runPi("main");
@@ -490,15 +506,30 @@ try {
 	for (const child of owned) {
 		if (child.exitCode === null) child.kill("SIGKILL");
 	}
-	const killInterop = resolvedInterop ?? process.env.WSL_INTEROP ?? "/run/WSL/1_interop";
-	await execFileAsync("/mnt/c/Windows/System32/taskkill.exe", ["/F", "/IM", "wsl_windows_synthetic_app.exe"], {
-		env: { ...process.env, WSL_INTEROP: killInterop },
-	}).catch(() => {});
-	await execFileAsync("/mnt/c/Windows/System32/taskkill.exe", ["/F", "/IM", "windows-bridge.exe"], {
-		env: { ...process.env, WSL_INTEROP: killInterop },
-	}).catch(() => {});
-	await delay(200);
-	await fs.rm(winStageDir, { recursive: true, force: true }).catch(() => {});
+	// Killing a WSL proxy does not prove its Windows process stopped. Stop what runs from this
+	// run's own staging directory, and nothing else on the host.
+	try {
+		const env = { ...process.env, WSL_INTEROP: resolvedInterop ?? process.env.WSL_INTEROP ?? "/run/WSL/1_interop" };
+		const windowsStageDir = (await execFileAsync("wslpath", ["-w", winStageDir], { env })).stdout.trim();
+		const { stdout } = await execFileAsync(
+			"/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+			["-NoProfile", "-NonInteractive", "-Command", stopOwnScript(windowsStageDir)],
+			{ env, timeout: 30_000 },
+		);
+		const stopped = stdout.split(/\r?\n/).filter(Boolean);
+		console.log(`stopped own Windows processes: ${stopped.join(", ") || "none left running"}`);
+		assert.doesNotMatch(stdout, /left/, "a process this run started is still running");
+	} catch (error) {
+		console.error(`could not stop own Windows processes: ${error instanceof Error ? error.message : error}`);
+		failure ??= error;
+	}
+	// Windows locks a running image, so a surviving process makes this fail visibly.
+	try {
+		await fs.rm(winStageDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+	} catch (error) {
+		console.error(`cleanup failed, retained ${winStageDir}: ${error instanceof Error ? error.message : error}`);
+		failure ??= error;
+	}
 }
 
 if (notRunReason) {

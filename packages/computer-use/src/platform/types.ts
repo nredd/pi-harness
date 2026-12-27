@@ -105,8 +105,16 @@ export interface PlatformRoot extends PlatformAppIdentity {
 	isModal: boolean;
 	/** Windows: discovery could not bind this root to a verifiable window instance, so it is refused. */
 	instanceUnavailable?: true;
+	/**
+	 * Windows: the window puts nothing on screen. It stays listed, so its absence from a complete listing still means
+	 * closure; only the `find_roots` page omits it.
+	 */
+	notDrawn?: NotDrawnReason;
 	metadata?: Record<string, unknown>;
 }
+
+/** Why a listed Windows root draws nothing: DWM cloaks it, or it is not minimized and has no area. */
+export type NotDrawnReason = "cloaked" | "zero_area";
 
 /**
  * A root listing. `complete: false` (macOS and Windows) marks one the helper could not read completely: a root it omits is

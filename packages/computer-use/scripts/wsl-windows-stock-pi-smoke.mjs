@@ -5,6 +5,7 @@
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { detectWsl } from "../src/platform/helper-contract.mjs";
 import { NOT_RUN, PI_VERSION, runPackagedPiSmoke } from "./stock-pi-smoke.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -16,11 +17,12 @@ export { NOT_RUN, PI_VERSION };
 
 /**
  * Run the live WSL2 -> Windows stock-Pi smoke; external effects are injectable for unit tests.
- * @param {object} [deps] Replaceable effects.
+ * @param {object} [deps] Replaceable effects; `wslProbes` replaces the `detectWsl` file reads.
  * @returns {Promise<number>} The process exit code.
  * @throws {Error} Never for a failed step: failures are logged and return 1.
  */
 export async function runWslWindowsStockPiSmoke(deps = {}) {
+	const { wslProbes } = /** @type {{ wslProbes?: Parameters<typeof detectWsl>[1] }} */ (deps);
 	return await runPackagedPiSmoke(deps, {
 		prefixName: "pi-cu-wsl-win-smoke-",
 		prerequisites: PREREQUISITES,
@@ -31,9 +33,7 @@ export async function runWslWindowsStockPiSmoke(deps = {}) {
 				return "PI_CU_WSL_WINDOWS_LIVE=1 is required for live WSL2 -> Windows host tests";
 			}
 			if (env.CI) return "CI cannot run live WSL2 -> Windows host tests";
-			if (!env.WSL_DISTRO_NAME && !env.WSL_INTEROP) {
-				return "WSL_DISTRO_NAME or WSL_INTEROP is required for WSL2 -> Windows interop";
-			}
+			if (!detectWsl(env, wslProbes)) return "a WSL2 guest is required for WSL2 -> Windows interop";
 			return undefined;
 		},
 		extraProbe: async (

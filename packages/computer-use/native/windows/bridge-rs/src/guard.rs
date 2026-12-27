@@ -156,22 +156,305 @@ pub fn deliver_path<T>(
     mutate()
 }
 
-/// Focus is a mutation even when the API or its verification fails.
+/// Move focus and read it back. No input has been posted yet, so every failure is a
+/// plain refusal: `root_stale` keeps its code, anything else is `focus_not_acquired`.
 pub fn deliver_focus(
     set: impl FnOnce() -> Result<(), ProtocolError>,
     verify: impl FnOnce() -> Result<bool, ProtocolError>,
 ) -> Result<(), ProtocolError> {
-    observe_after_delivery(set)?;
-    if !observe_after_delivery(verify)? {
-        return Err(ProtocolError::uncertain(
-            "Focus delivery could not be verified",
-            ErrorCode::InternalError,
+    let refusal = |detail: &str, code: ErrorCode| {
+        ProtocolError::new(
+            format!("{detail}; no input was posted, though focus may have moved"),
+            code,
+        )
+    };
+    let failed = |error: ProtocolError| match error.code {
+        ErrorCode::RootStale => refusal(&error.message, ErrorCode::RootStale),
+        _ => refusal(&error.message, ErrorCode::FocusNotAcquired),
+    };
+    set().map_err(failed)?;
+    if !verify().map_err(failed)? {
+        return Err(refusal(
+            "Keyboard focus did not reach the target",
+            ErrorCode::FocusNotAcquired,
         ));
     }
     Ok(())
 }
 
+/// The read-only signals of a text control that may take input, or `None`. A read-only
+/// signal from either query refuses, and so does a failed query: input is never posted
+/// on a guess. `value` is `None` without a ValuePattern; `text` is `None` without a
+/// TextPattern, `Some(None)` when it reports no flag.
+pub fn writable_signals(
+    value: Result<Option<bool>, ProtocolError>,
+    text: Result<Option<Option<bool>>, ProtocolError>,
+) -> Option<(Option<bool>, Option<Option<bool>>)> {
+    let (value, text) = (value.ok()?, text.ok()?);
+    (value != Some(true) && text != Some(Some(true))).then_some((value, text))
+}
+
+/// Whether a `Document` control takes typed text: it can hold focus, is enabled and
+/// has a read-only signal that does not refuse (`writable_signals`).
+pub fn document_editable(
+    focusable: bool,
+    enabled: bool,
+    value: Result<Option<bool>, ProtocolError>,
+    text: Result<Option<Option<bool>>, ProtocolError>,
+) -> bool {
+    focusable
+        && enabled
+        && writable_signals(value, text)
+            .is_some_and(|(value, text)| value.is_some() || text.is_some())
+}
+
+/// Refuse a `ValuePattern` write to a control whose value is read-only.
+pub fn admit_value_write(read_only: bool) -> Result<(), ProtocolError> {
+    if read_only {
+        return Err(ProtocolError::new(
+            "Target value is read-only",
+            ErrorCode::TargetNotEditable,
+        ));
+    }
+    Ok(())
+}
+
+/// `GUITHREADINFO.flags` bits of an open menu: `GUI_INMENUMODE`, `GUI_SYSTEMMENUMODE`
+/// and `GUI_POPUPMENUMODE`. A menu takes no focus, yet its modal loop reads the keys.
+pub const GUI_MENU_FLAGS: u32 = 0x04 | 0x08 | 0x10;
+
+/// `GUITHREADINFO.flags` bit of a thread in its modal loop for moving or sizing a
+/// window: `GUI_INMOVESIZE`.
+pub const GUI_MOVE_SIZE_FLAG: u32 = 0x02;
+
+/// Whether the foreground GUI thread, with `flags` and `hwndMoveSize` `moving`, is
+/// moving or sizing the window `hwnd` itself.
+pub fn moving_or_sizing(hwnd: isize, flags: u32, moving: isize) -> bool {
+    flags & GUI_MOVE_SIZE_FLAG != 0 && moving == hwnd
+}
+
+/// The window that has keyboard focus, as input admission sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FocusedWindow {
+    /// Its handle: the focus window, else the active one.
+    pub window: isize,
+    /// Owning process.
+    pub pid: u32,
+    /// Its thread is in menu mode.
+    pub in_menu: bool,
+}
+
+impl FocusedWindow {
+    /// The process `input` would reach. An open menu reads typed characters as its
+    /// mnemonics, so only `keypress`, which may navigate or dismiss it, goes through.
+    pub fn admit(self, input: Keyboard) -> Result<u32, ProtocolError> {
+        if self.in_menu && input != Keyboard::Keys {
+            return Err(ProtocolError::new(
+                "An open menu would read the text as commands; dismiss the menu first",
+                ErrorCode::FocusNotAcquired,
+            ));
+        }
+        Ok(self.pid)
+    }
+}
+
+/// Map a failed focus query made before any input was posted: `root_stale` keeps its
+/// code, anything else is `focus_not_acquired`.
+pub fn focus_refusal(error: ProtocolError) -> ProtocolError {
+    match error.code {
+        ErrorCode::RootStale => error,
+        _ => ProtocolError::new(error.message, ErrorCode::FocusNotAcquired),
+    }
+}
+
+/// Whether `target` is a control that can take focus only for itself: not the window
+/// root, and nothing inside it.
+pub fn leaf_control(
+    target: &[i32],
+    window_root: &[i32],
+    has_child: impl FnOnce() -> Result<bool, ProtocolError>,
+) -> Result<bool, ProtocolError> {
+    Ok(target != window_root && !has_child()?)
+}
+
+/// Whether focus is known to be inside the target already. When that read fails, only a
+/// `leaf` target goes on to `SetFocus`: on the window root or a container it could take
+/// focus from the child that has it, so those refuse. `root_stale` always refuses.
+pub fn already_focused(
+    probe: Result<bool, ProtocolError>,
+    leaf: impl FnOnce() -> Result<bool, ProtocolError>,
+) -> Result<bool, ProtocolError> {
+    match probe {
+        Err(error) if error.code == ErrorCode::RootStale => Err(error),
+        Err(error) => match leaf() {
+            Ok(true) => Ok(false),
+            Ok(false) => Err(focus_refusal(error)),
+            Err(unknown) => Err(focus_refusal(unknown)),
+        },
+        probe => probe,
+    }
+}
+
+/// What `GUITHREADINFO` says about the foreground thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuiThread {
+    /// `hwndFocus`, 0 where none is reported.
+    pub focus: isize,
+    /// `hwndActive`.
+    pub active: isize,
+    /// `flags`, with the menu-mode bits of `GUI_MENU_FLAGS`.
+    pub flags: u32,
+}
+
+/// Refuse text for an open menu in the focused `window`; an unidentified window is
+/// left to the focus checks that follow.
+pub fn refuse_menu(input: Keyboard, window: Option<FocusedWindow>) -> Result<(), ProtocolError> {
+    window.map(|window| window.admit(input)).transpose()?;
+    Ok(())
+}
+
+/// The process of the window that has keyboard focus, while the foreground window and
+/// that focused window both belong to the top-level `hwnd`; `None` otherwise, or when
+/// either is unidentified. `gui` describes the foreground thread: the active window
+/// stands in when no focus window is reported.
+pub fn focused_window(
+    hwnd: isize,
+    foreground: isize,
+    gui: Option<GuiThread>,
+    root_of: impl Fn(isize) -> isize,
+    pid_of: impl Fn(isize) -> Option<u32>,
+) -> Option<FocusedWindow> {
+    let inside = |window: isize| window != 0 && root_of(window) == hwnd;
+    let GuiThread {
+        focus,
+        active,
+        flags,
+    } = gui?;
+    let focused = if focus != 0 { focus } else { active };
+    (inside(foreground) && inside(focused))
+        .then(|| pid_of(focused))
+        .flatten()
+        .map(|pid| FocusedWindow {
+            window: focused,
+            pid,
+            in_menu: flags & GUI_MENU_FLAGS != 0,
+        })
+}
+
+/// Admit one more input unit: focus must still be in a window of the process
+/// `verified` before the first unit, with no open menu in the way of `input`
+/// (`FocusedWindow::admit`). Returns that process's executable for the blocklist.
+pub fn unit_owner(
+    verified: u32,
+    input: Keyboard,
+    current: Option<FocusedWindow>,
+    executable: impl FnOnce(u32) -> Option<String>,
+) -> Result<Vec<Option<String>>, ProtocolError> {
+    if current.map(|window| window.admit(input)).transpose()? != Some(verified) {
+        return Err(ProtocolError::new(
+            "Keyboard focus left the verified process in the observed window",
+            ErrorCode::FocusNotAcquired,
+        ));
+    }
+    Ok(vec![executable(verified)])
+}
+
+/// The keyboard actions the helper delivers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keyboard {
+    /// `keypress`: key chords for whatever control has focus.
+    Keys,
+    /// `typeText`: text inserted into the focused edit control.
+    Text,
+    /// `setText`: replaces the value of the named edit control.
+    Replace,
+}
+
+impl Keyboard {
+    /// Parse a protocol action name; `None` for actions that are not keyboard input.
+    pub fn parse(action: &str) -> Option<Self> {
+        match action {
+            "keypress" => Some(Self::Keys),
+            "typeText" => Some(Self::Text),
+            "setText" => Some(Self::Replace),
+            _ => None,
+        }
+    }
+
+    /// Whether it may go to current focus or name the window by its root ref.
+    pub fn follows_focus(self) -> bool {
+        self != Self::Replace
+    }
+}
+
+/// Where system keyboard focus sits relative to a target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Receiver {
+    /// Not on the target, or not in its admitted window.
+    Outside,
+    /// On the target, in an edit control.
+    Editable,
+    /// On the target, in any other control.
+    Other,
+}
+
+/// Admit the control that will receive `input`.
+pub fn admit_receiver(receiver: Receiver, input: Keyboard) -> Result<(), ProtocolError> {
+    match receiver {
+        Receiver::Outside => Err(ProtocolError::new(
+            "Keyboard focus is not on the target inside the observed window; no input was posted. Click a control in that window or target its ref",
+            ErrorCode::FocusNotAcquired,
+        )),
+        Receiver::Other if input != Keyboard::Keys => Err(ProtocolError::new(
+            "The focused control is not an editable text control; no input was posted",
+            ErrorCode::TargetNotEditable,
+        )),
+        Receiver::Editable | Receiver::Other => Ok(()),
+    }
+}
+
+/// Whether the `focused` element is `target` or its descendant, and every step up to
+/// `window_root` stays in the admitted window (`owned`). An owned popup, dialog or
+/// another window is outside, even where the UIA tree nests it under the window.
+pub fn focus_ancestry<T>(
+    target: &[i32],
+    window_root: &[i32],
+    mut focused: T,
+    input: Keyboard,
+    mut identity: impl FnMut(&T) -> Result<Vec<i32>, ProtocolError>,
+    mut parent: impl FnMut(&T) -> Result<Option<T>, ProtocolError>,
+    mut owned: impl FnMut(&T) -> Result<bool, ProtocolError>,
+) -> Result<bool, ProtocolError> {
+    if target.is_empty() || window_root.is_empty() {
+        return Err(ProtocolError::new(
+            "Missing target RuntimeId",
+            ErrorCode::StaleRef,
+        ));
+    }
+    let mut through_target = false;
+    for depth in 0..64 {
+        if !owned(&focused)? {
+            return Ok(false);
+        }
+        let current = identity(&focused)?;
+        // `setText` selects all in whatever has focus, so only the target itself will do.
+        through_target |= current == target && (depth == 0 || input != Keyboard::Replace);
+        if current == window_root {
+            return Ok(through_target);
+        }
+        let Some(next) = parent(&focused)? else {
+            return Ok(false);
+        };
+        focused = next;
+    }
+    Ok(false)
+}
+
 /// Walk actual hit identities; query failure never becomes ancestor evidence.
+///
+/// The hit element alone may report an empty RuntimeId, as a WinForms listbox item
+/// does: it cannot be the target, so its ancestors decide. An empty ancestor id, or
+/// an empty hit with no parent, still refuses.
 pub fn hit_ancestry<T>(
     target: &[i32],
     mut hit: T,
@@ -184,21 +467,20 @@ pub fn hit_ancestry<T>(
             ErrorCode::StaleRef,
         ));
     }
-    for _ in 0..64 {
+    let unidentified = || ProtocolError::new("Missing hit RuntimeId", ErrorCode::StaleRef);
+    for depth in 0..64 {
         let current = identity(&hit)?;
-        if current.is_empty() {
-            return Err(ProtocolError::new(
-                "Missing hit RuntimeId",
-                ErrorCode::StaleRef,
-            ));
-        }
         if current == target {
             return Ok(true);
         }
-        let Some(next) = parent(&hit)? else {
-            return Ok(false);
-        };
-        hit = next;
+        if current.is_empty() && depth > 0 {
+            return Err(unidentified());
+        }
+        match parent(&hit)? {
+            Some(next) => hit = next,
+            None if current.is_empty() => return Err(unidentified()),
+            None => return Ok(false),
+        }
     }
     Ok(false)
 }

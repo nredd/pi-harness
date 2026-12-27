@@ -1,12 +1,13 @@
 //! Disposable Win32 GUI fixture for opt-in WSL2 -> Windows stock-Pi end-to-end tests.
-//! Refuses launch unless `PI_CU_WSL_WINDOWS_LIVE=1` is set.
+//! Refuses launch unless `PI_CU_WSL_WINDOWS_LIVE=1` is set. A `state` line on stdin prints what the
+//! menu bar saw and what the entry field holds.
 #[cfg(windows)]
 mod native {
     use serde_json::json;
     use std::ffi::OsStr;
     use std::io::{BufRead, BufReader};
     use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
-    use std::sync::mpsc;
+    use std::sync::{mpsc, Mutex, PoisonError};
     use std::time::Duration;
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -19,16 +20,24 @@ mod native {
     use windows::Win32::UI::HiDpi::{
         SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-        GetWindowTextLengthW, GetWindowTextW, PostMessageW, PostQuitMessage, RegisterClassW,
-        SendMessageW, SetWindowTextW, ShowWindow, TranslateMessage, BM_SETSTYLE, BS_DEFPUSHBUTTON,
-        ES_AUTOHSCROLL, HMENU, MSG, SC_MINIMIZE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
-        WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_LBUTTONUP, WM_PAINT, WM_PRINTCLIENT,
-        WM_SYSCOMMAND, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+        AppendMenuW, CreateMenu, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyWindow,
+        DispatchMessageW, GetMessageW, GetWindowTextLengthW, GetWindowTextW, PostMessageW,
+        PostQuitMessage, RegisterClassW, SendMessageW, SetWindowTextW, ShowWindow,
+        TranslateMessage, BM_SETSTYLE, BS_DEFPUSHBUTTON, ES_AUTOHSCROLL, HMENU, MF_POPUP,
+        MF_STRING, MSG, SC_MINIMIZE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND,
+        WM_DESTROY, WM_ENTERMENULOOP, WM_EXITMENULOOP, WM_GETOBJECT, WM_INITMENUPOPUP,
+        WM_LBUTTONUP, WM_MENUCHAR, WM_MENUSELECT, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS,
+        WM_SYSCOMMAND, WM_UNINITMENUPOPUP, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW,
+        WS_TABSTOP, WS_VISIBLE,
     };
 
     const ID_APPLY_BUTTON: usize = 102;
+    const ID_FILE_NEW: usize = 201;
+    const ID_FILE_OPEN: usize = 202;
+    /// What the menu bar saw, in order.
+    static MENU_EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static CLICKS: AtomicUsize = AtomicUsize::new(0);
     static EDIT_HWND: AtomicIsize = AtomicIsize::new(0);
     static STATUS_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -48,6 +57,27 @@ mod native {
         let mut buf = vec![0u16; (len as usize) + 2];
         let copied = GetWindowTextW(hwnd, &mut buf);
         String::from_utf16_lossy(&buf[..copied as usize])
+    }
+
+    fn menu_event(event: String) {
+        MENU_EVENTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event);
+    }
+
+    fn is_file_command(id: usize) -> bool {
+        id == ID_FILE_NEW || id == ID_FILE_OPEN
+    }
+
+    /// A `File` menu bar item with two commands, each with its mnemonic.
+    unsafe fn file_menu_bar() -> HMENU {
+        let file = CreatePopupMenu().expect("create File menu");
+        AppendMenuW(file, MF_STRING, ID_FILE_NEW, w!("&New")).expect("append New");
+        AppendMenuW(file, MF_STRING, ID_FILE_OPEN, w!("&Open")).expect("append Open");
+        let bar = CreateMenu().expect("create menu bar");
+        AppendMenuW(bar, MF_POPUP, file.0 as usize, w!("&File")).expect("append File");
+        bar
     }
 
     unsafe extern "system" fn root_proc(
@@ -93,8 +123,37 @@ mod native {
                 }
                 LRESULT(0)
             }
+            WM_ENTERMENULOOP | WM_EXITMENULOOP | WM_INITMENUPOPUP | WM_UNINITMENUPOPUP => {
+                menu_event(
+                    match message {
+                        WM_ENTERMENULOOP => "enter",
+                        WM_EXITMENULOOP => "exit",
+                        WM_INITMENUPOPUP => "popup",
+                        _ => "popup-closed",
+                    }
+                    .to_owned(),
+                );
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
+            // A character the open menu read that is no mnemonic of its items.
+            WM_MENUCHAR => {
+                let code = (wparam.0 & 0xffff) as u32;
+                menu_event(format!("char:{}", char::from_u32(code).unwrap_or('?')));
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
+            // The highlighted command; the menu bar item itself and the menu closing are not commands.
+            WM_MENUSELECT => {
+                let id = wparam.0 & 0xffff;
+                if is_file_command(id) {
+                    menu_event(format!("select:{id}"));
+                }
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
             WM_COMMAND => {
                 let id = wparam.0 & 0xffff;
+                if is_file_command(id) {
+                    menu_event(format!("command:{id}"));
+                }
                 if id == ID_APPLY_BUTTON {
                     let edit = HWND(EDIT_HWND.load(Ordering::SeqCst) as *mut _);
                     let status = HWND(STATUS_HWND.load(Ordering::SeqCst) as *mut _);
@@ -102,6 +161,14 @@ mod native {
                         let entered = read_window_text(edit);
                         set_text(status, &format!("Applied: {entered}"));
                     }
+                }
+                LRESULT(0)
+            }
+            // Like a dialog, hand the window's focus to its entry field.
+            WM_SETFOCUS => {
+                let edit = HWND(EDIT_HWND.load(Ordering::SeqCst) as *mut _);
+                if !edit.0.is_null() {
+                    let _ = SetFocus(edit);
                 }
                 LRESULT(0)
             }
@@ -202,7 +269,7 @@ mod native {
                 520,
                 320,
                 None,
-                None,
+                file_menu_bar(),
                 instance,
                 None,
             )
@@ -296,6 +363,7 @@ mod native {
             .expect("create noninvokable child");
 
             let _ = ShowWindow(root, SW_SHOW);
+            let _ = SetFocus(edit);
             tx.send(root.0 as isize).expect("publish root hwnd");
 
             let mut msg = MSG::default();
@@ -321,6 +389,17 @@ mod native {
                         LPARAM(0),
                     );
                 },
+                Ok("state") => {
+                    let edit = HWND(EDIT_HWND.load(Ordering::SeqCst) as *mut _);
+                    // SAFETY: reads the text of this process's own edit control.
+                    let entry = unsafe { read_window_text(edit) };
+                    let menu = MENU_EVENTS
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone();
+                    println!("{}", json!({ "menu": menu, "entry": entry }));
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                }
                 Ok("close") => break,
                 Ok(_) => {}
                 Err(_) => break,
