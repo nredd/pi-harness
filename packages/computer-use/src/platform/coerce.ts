@@ -67,7 +67,7 @@ export function renderedPosted(count: number, noun: string): string {
 	return `${bounded ?? "Unknown number of"} ${noun}${bounded === 1 ? "" : "s"}`;
 }
 
-/** Leaves room for a quoted title, escapes included, within a note's 512-character region label. */
+/** The default bound on app or window title text; a root change's note label stays within 512 characters. */
 const MAX_TITLE_CHARS = 240;
 // Lone surrogates (`Cs`) go too: `JSON.stringify` would widen each to six characters.
 const LINE_BREAKING = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]+/gu;
