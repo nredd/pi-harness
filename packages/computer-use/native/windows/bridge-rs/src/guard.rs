@@ -208,6 +208,17 @@ pub fn document_editable(
             .is_some_and(|(value, text)| value.is_some() || text.is_some())
 }
 
+/// Refuse a `ValuePattern` write to a control whose value is read-only.
+pub fn admit_value_write(read_only: bool) -> Result<(), ProtocolError> {
+    if read_only {
+        return Err(ProtocolError::new(
+            "Target value is read-only",
+            ErrorCode::TargetNotEditable,
+        ));
+    }
+    Ok(())
+}
+
 /// `GUITHREADINFO.flags` bits of an open menu: `GUI_INMENUMODE`, `GUI_SYSTEMMENUMODE`
 /// and `GUI_POPUPMENUMODE`. A menu takes no focus, yet its modal loop reads the keys.
 pub const GUI_MENU_FLAGS: u32 = 0x04 | 0x08 | 0x10;
@@ -272,19 +283,41 @@ pub fn already_focused(
     }
 }
 
+/// What `GUITHREADINFO` says about the foreground thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuiThread {
+    /// `hwndFocus`, 0 where none is reported.
+    pub focus: isize,
+    /// `hwndActive`.
+    pub active: isize,
+    /// `flags`, with the menu-mode bits of `GUI_MENU_FLAGS`.
+    pub flags: u32,
+}
+
+/// Refuse text for an open menu in the focused `window`; an unidentified window is
+/// left to the focus checks that follow.
+pub fn refuse_menu(input: Keyboard, window: Option<FocusedWindow>) -> Result<(), ProtocolError> {
+    window.map(|window| window.admit(input)).transpose()?;
+    Ok(())
+}
+
 /// The process of the window that has keyboard focus, while the foreground window and
 /// that focused window both belong to the top-level `hwnd`; `None` otherwise, or when
-/// either is unidentified. `gui` is the foreground thread's `(hwndFocus, hwndActive,
-/// flags)`: the active window stands in when no focus window is reported.
+/// either is unidentified. `gui` describes the foreground thread: the active window
+/// stands in when no focus window is reported.
 pub fn focused_window(
     hwnd: isize,
     foreground: isize,
-    gui: Option<(isize, isize, u32)>,
+    gui: Option<GuiThread>,
     root_of: impl Fn(isize) -> isize,
     pid_of: impl Fn(isize) -> Option<u32>,
 ) -> Option<FocusedWindow> {
     let inside = |window: isize| window != 0 && root_of(window) == hwnd;
-    let (focus, active, flags) = gui?;
+    let GuiThread {
+        focus,
+        active,
+        flags,
+    } = gui?;
     let focused = if focus != 0 { focus } else { active };
     (inside(foreground) && inside(focused))
         .then(|| pid_of(focused))

@@ -664,6 +664,9 @@ mod delivery {
             point: (i32, i32),
         ) -> Result<(), ProtocolError>;
         fn cursor_pos(&self) -> Result<(i32, i32), ProtocolError>;
+        /// `VkKeyScanExW` on the keyboard layout of the focused window: the virtual
+        /// key that types `unit`, its shift state in the high byte, or -1.
+        fn layout_key(&self, unit: u16) -> i16;
         fn move_cursor_raw(&self, x: i32, y: i32) -> Result<(), ProtocolError>;
         fn send_raw(&self, units: &[RawUnit]) -> Result<(), ProtocolError>;
         /// The system's multi-click limits.
@@ -947,11 +950,49 @@ mod delivery {
         if names.is_empty() {
             return Err(invalid("keypress requires at least one key"));
         }
-        let vks = names
-            .iter()
-            .map(|name| vk_for(name).ok_or_else(|| invalid(format!("Unsupported key '{name}'"))))
-            .collect::<Result<Vec<_>, _>>()?;
+        // Resolved whole before the first key-down, so a refusal posts nothing.
+        let vks = chord_keys(&names, |unit| sink.layout_key(unit))?;
         press_chord_with(sink, &vks, false)
+    }
+
+    /// The virtual keys that press `names` as one chord, in order. A character
+    /// `layout` types only with Shift, Ctrl or Alt gets those keys ahead of it,
+    /// unless the chord already holds them.
+    fn chord_keys(names: &[&str], layout: impl Fn(u16) -> i16) -> Result<Vec<u16>, ProtocolError> {
+        let mut keys = Vec::new();
+        for name in names {
+            let (vk, state) = match vk_for(name) {
+                Some(vk) => (vk, 0),
+                None => layout_stroke(name, &layout)
+                    .ok_or_else(|| invalid(format!("Unsupported key '{name}'")))?,
+            };
+            for (bit, modifier) in LAYOUT_MODIFIERS {
+                if state & bit != 0 && !keys.contains(&modifier) {
+                    keys.push(modifier);
+                }
+            }
+            keys.push(vk);
+        }
+        Ok(keys)
+    }
+
+    /// The shift-state bits of `VkKeyScanExW` and the key each one holds. AltGr
+    /// is Ctrl with Alt.
+    const LAYOUT_MODIFIERS: [(u8, u16); 3] =
+        [(1, VK_SHIFT_CODE), (2, VK_CONTROL_CODE), (4, VK_MENU_CODE)];
+
+    /// The virtual key and shift state `layout` types the single character `name`
+    /// with; `None` when `name` is not one character, the layout has no key for it
+    /// or the key needs a state no modifier key provides.
+    fn layout_stroke(name: &str, layout: impl Fn(u16) -> i16) -> Option<(u16, u8)> {
+        let mut units = name.encode_utf16();
+        let (unit, None) = (units.next()?, units.next()) else {
+            return None;
+        };
+        let [vk, state] = layout(unit).to_le_bytes();
+        let known = LAYOUT_MODIFIERS.iter().fold(0, |mask, (bit, _)| mask | bit);
+        // -1, "no key", is 0xFF in both bytes.
+        (vk != 0xFF && state & !known == 0).then_some((u16::from(vk), state))
     }
 
     fn hotkey(sink: &impl RawInputSink, mods: &[u16], key_vk: u16) -> Result<(), ProtocolError> {
@@ -1143,7 +1184,16 @@ mod delivery {
             "shift" => Some(VK_SHIFT_CODE),
             "alt" | "option" => Some(VK_MENU_CODE),
             "cmd" | "win" | "meta" => Some(VK_LWIN_CODE),
-            key if key.len() == 1 => Some(key.as_bytes()[0].to_ascii_uppercase() as u16),
+            // A letter or digit is its own virtual key on every layout, which keeps
+            // shortcuts working where the layout does not type it; space and the
+            // control characters are their own too. Other characters need the layout.
+            key if key.len() == 1
+                && (key.as_bytes()[0].is_ascii_alphanumeric()
+                    || key.as_bytes()[0].is_ascii_control()
+                    || key == " ") =>
+            {
+                Some(u16::from(key.as_bytes()[0].to_ascii_uppercase()))
+            }
             key if key.starts_with('f') => key[1..]
                 .parse::<u16>()
                 .ok()
@@ -1161,7 +1211,8 @@ mod native {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetForegroundWindow, GetSystemMetrics, WindowFromPoint, SM_CXDOUBLECLK,
+        GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
+        GetWindowThreadProcessId, WindowFromPoint, GUITHREADINFO, SM_CXDOUBLECLK,
         SM_CXVIRTUALSCREEN, SM_CYDOUBLECLK, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
         SM_YVIRTUALSCREEN,
     };
@@ -1273,6 +1324,24 @@ mod native {
             unsafe { GetCursorPos(&mut point) }
                 .map(|()| (point.x, point.y))
                 .map_err(|_| ProtocolError::new("Pointer owner unavailable", ErrorCode::AppBlocked))
+        }
+
+        fn layout_key(&self, unit: u16) -> i16 {
+            let mut info = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: Windows writes only the sized local struct; the handles are
+            // borrowed for these reads. Thread 0 names this thread's layout.
+            unsafe {
+                let focus = GetGUIThreadInfo(0, &mut info)
+                    .ok()
+                    .map(|()| info.hwndFocus)
+                    .filter(|window| !window.0.is_null())
+                    .unwrap_or_else(|| GetForegroundWindow());
+                let thread = GetWindowThreadProcessId(focus, None);
+                VkKeyScanExW(unit, GetKeyboardLayout(thread))
+            }
         }
 
         fn move_cursor_raw(&self, x: i32, y: i32) -> Result<(), ProtocolError> {
@@ -1515,6 +1584,21 @@ mod tests {
 
         fn cursor_pos(&self) -> Result<(i32, i32), ProtocolError> {
             Ok(*self.cursor.borrow())
+        }
+
+        /// A US layout for a few characters, plus AltGr, a state no key provides
+        /// and no mapping at all.
+        fn layout_key(&self, unit: u16) -> i16 {
+            match char::from_u32(u32::from(unit)) {
+                Some('-') => 0x00BD,
+                Some('=') => 0x00BB,
+                Some('/') => 0x00BF,
+                Some('!') => 0x0131,
+                Some('?') => 0x01BF,
+                Some('€') => 0x0635,
+                Some('ﾟ') => 0x0832,
+                _ => -1,
+            }
         }
 
         fn move_cursor_raw(&self, x: i32, y: i32) -> Result<(), ProtocolError> {
@@ -1982,6 +2066,59 @@ mod tests {
                 RecordedEvent::Send(vec![RawUnit::MouseUp(MouseButton::Left)]),
             ]
         );
+    }
+
+    fn keypress_args(keys: &[&str]) -> Value {
+        json!({"lookId":"l","action":"keypress","policy":"foreground","target":{"ref":"@e1"},"params":{"keys":keys}})
+    }
+
+    #[test]
+    fn keypress_presses_layout_characters_with_the_modifiers_the_layout_needs() {
+        let shift = VK_SHIFT_CODE;
+        let ctrl = VK_CONTROL_CODE;
+        let alt = VK_MENU_CODE;
+        for (keys, expected) in [
+            (&["-"][..], vec![0xBD]),
+            (&["="], vec![0xBB]),
+            (&["!"], vec![shift, 0x31]),
+            (&["?"], vec![shift, 0xBF]),
+            (&["€"], vec![ctrl, alt, 0x35]),
+            (&["ctrl", "/"], vec![ctrl, 0xBF]),
+            (&["ctrl", "?"], vec![ctrl, shift, 0xBF]),
+            // Already held: not pressed a second time.
+            (&["shift", "!"], vec![shift, 0x31]),
+            (&["ctrl", "€"], vec![ctrl, alt, 0x35]),
+            // Letters, digits, space and named keys never ask the layout.
+            (&["A"], vec![0x41]),
+            (&["7"], vec![0x37]),
+            (&[" "], vec![VK_SPACE_CODE]),
+            (&["\r"], vec![VK_RETURN_CODE]),
+            (&["f"], vec![0x46]),
+            (&["f5"], vec![VK_F1_CODE + 4]),
+        ] {
+            let sink = steady_sink();
+            run_act(&sink, &keypress_args(keys), "coordinates").unwrap();
+            let downs = expected.iter().map(|vk| RawUnit::KeyDown(*vk));
+            let ups = expected.iter().rev().map(|vk| RawUnit::KeyUp(*vk));
+            let mut events = downs
+                .map(|unit| RecordedEvent::Send(vec![unit]))
+                .collect::<Vec<_>>();
+            events.push(RecordedEvent::Send(ups.collect()));
+            assert_eq!(sink.events(), events, "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn keypress_without_a_key_on_the_layout_posts_nothing() {
+        // No mapping, a state no key provides, two characters, and a character
+        // outside one UTF-16 unit.
+        for key in ["é", "ﾟ", "--", "😀", "f25"] {
+            let sink = steady_sink();
+            let error = run_act(&sink, &keypress_args(&["ctrl", key]), "coordinates").unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidRequest, "{key}");
+            assert!(!error.outcome_uncertain());
+            assert!(sink.events().is_empty());
+        }
     }
 
     #[test]
