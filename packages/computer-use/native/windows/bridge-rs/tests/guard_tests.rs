@@ -840,8 +840,9 @@ fn only_a_read_only_value_refuses_a_value_write() {
 }
 
 use windows_bridge::guard::{
-    focus_ancestry, owned_popup, pointer_lands_on_window, popups_admitted, DrawnPopup, Keyboard,
-    PopupPlace, TopLevel, WS_CAPTION_STYLE, WS_POPUP_STYLE,
+    focus_ancestry, focus_stays_within, owned_popup, pointer_lands_on_window, popups_admitted,
+    DrawnPopup, Keyboard, PopupPlace, TopLevel, WS_CAPTION_STYLE, WS_EX_CLICK_THROUGH,
+    WS_POPUP_STYLE,
 };
 use windows_bridge::window::WindowInstance;
 
@@ -850,12 +851,15 @@ const FRAME: isize = 10;
 const FRAME_PID: u32 = 1;
 /// The process of the window with keyboard focus inside the frame.
 const CONTENT_PID: u32 = 2;
+/// A third process, of neither the frame nor its content.
+const OTHER_PID: u32 = 3;
 
 fn top_level(owner: isize, pid: u32) -> Option<TopLevel> {
     Some(TopLevel {
         owner,
         pid,
         style: WS_POPUP_STYLE,
+        ex_style: 0,
         dialog: false,
     })
 }
@@ -868,6 +872,7 @@ fn popup_of_frame(window: isize, windows: &[(isize, Option<TopLevel>)]) -> bool 
             owner: 0,
             pid: FRAME_PID,
             style: WS_CAPTION_STYLE,
+            ex_style: 0,
             dialog: false,
         }),
     );
@@ -895,7 +900,6 @@ fn a_popup_of_the_window_or_its_content_process_is_part_of_it() {
 
 #[test]
 fn a_window_that_only_names_the_window_as_owner_is_not_its_popup() {
-    const OTHER_PID: u32 = 3;
     // Any process may name another process's window as its owner.
     assert!(!popup_of_frame(20, &[(20, top_level(FRAME, OTHER_PID))]));
     // Nor may a same-process popup come through another process's popup.
@@ -940,6 +944,7 @@ fn a_dialog_or_a_child_window_is_not_a_popup() {
             owner: FRAME,
             pid: CONTENT_PID,
             style,
+            ex_style: 0,
             dialog: false,
         })
     };
@@ -962,6 +967,7 @@ fn a_dialog_or_a_child_window_is_not_a_popup() {
         owner: FRAME,
         pid: CONTENT_PID,
         style: WS_POPUP_STYLE,
+        ex_style: 0,
         dialog: true,
     });
     assert!(!popup_of_frame(20, &[(20, captionless)]));
@@ -1103,19 +1109,68 @@ fn a_hosted_app_without_a_focused_window_keeps_only_the_frame_process() {
 /// sits between them, and `keypress` is admitted only while it is that window's popup.
 #[test]
 fn keyboard_focus_in_a_popup_counts_only_while_the_popup_is_owned() {
-    // Elements 3 (item) -> 2 (popup window) -> 1 (window root).
-    let admitted = |popup_pid| {
+    // Elements 3 (item) -> 2 (popup window) -> 1 (window root); only 2 has a window, 20.
+    let admitted = |keyboard, popup_pid| {
         focus_ancestry(
             &[1],
             &[1],
             3,
-            Keyboard::Keys,
+            keyboard,
             |element| Ok(vec![*element]),
             |element| Ok((*element > 1).then(|| element - 1)),
-            |element| Ok(*element != 2 || popup_of_frame(20, &[(20, top_level(FRAME, popup_pid))])),
+            |element| {
+                Ok(focus_stays_within(
+                    FRAME,
+                    if *element == 2 { 20 } else { 0 },
+                    keyboard,
+                    |native| native,
+                    || Some(CONTENT_PID),
+                    |handle| match handle {
+                        FRAME => top_level(0, FRAME_PID),
+                        _ => top_level(FRAME, popup_pid),
+                    },
+                ))
+            },
         )
         .unwrap()
     };
-    assert!(admitted(CONTENT_PID));
-    assert!(!admitted(3));
+    assert!(admitted(Keyboard::Keys, CONTENT_PID));
+    assert!(!admitted(Keyboard::Keys, OTHER_PID));
+    // Text needs the window itself, owned popup or not.
+    assert!(!admitted(Keyboard::Text, CONTENT_PID));
+}
+
+#[test]
+fn a_focused_window_of_the_target_needs_no_ownership_read() {
+    for keyboard in [Keyboard::Keys, Keyboard::Text, Keyboard::Replace] {
+        for (native, root) in [(0, 0), (30, FRAME)] {
+            assert!(focus_stays_within(
+                FRAME,
+                native,
+                keyboard,
+                |_| root,
+                || panic!("read the focused process"),
+                |_| panic!("read a window"),
+            ));
+        }
+    }
+}
+
+/// A layered, transparent popup such as a tooltip takes no click, so it is left out of the
+/// owned set; either style alone still takes clicks. Another process's popup is out either way.
+#[test]
+fn a_click_through_popup_is_not_part_of_the_window() {
+    let popup = |pid, ex_style| top_level(FRAME, pid).map(|popup| TopLevel { ex_style, ..popup });
+    for (ex_style, owned) in [
+        (0, true),
+        (0x0000_0020, true),
+        (0x0008_0000, true),
+        (WS_EX_CLICK_THROUGH, false),
+        (WS_EX_CLICK_THROUGH | 0x0800_0080, false),
+    ] {
+        let own = [(20, popup(CONTENT_PID, ex_style))];
+        assert_eq!(popup_of_frame(20, &own), owned, "{ex_style:#x}");
+        let foreign = [(20, popup(OTHER_PID, ex_style))];
+        assert!(!popup_of_frame(20, &foreign), "{ex_style:#x}");
+    }
 }

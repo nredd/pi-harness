@@ -243,8 +243,10 @@ export function scrollReport(
 		const after = percent(position.after);
 		if (before !== undefined && after !== undefined) {
 			const name = `${axis === "x" ? "horizontal" : "vertical"} position`;
-			// A provider may queue the write, so an unchanged read-back does not show the view stayed.
-			if (step.outcome === "unknown" && before === after) still.push(`${name} ${before}%`);
+			// A provider may queue the write, so a read-back still at the start of an asked move does not show the
+			// view stayed. Raw values: the step's `unknown` can come from the other axis.
+			const unread = position.written !== position.before && position.after === position.before;
+			if (step.outcome === "unknown" && unread) still.push(`${name} ${before}%`);
 			else moved.push(`${name} ${before}% to ${after}%`);
 		}
 		const left = boundedInteger(

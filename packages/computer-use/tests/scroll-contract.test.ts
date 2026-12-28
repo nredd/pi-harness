@@ -240,11 +240,19 @@ test.for([false, true])("hostile evidence never reaches the text (batch %s)", as
 });
 
 test("an unconfirmed position that reads unchanged is not shown as a move", () => {
-	const scrollPercent = { x: { before: 5, written: 9, after: 5.01 }, y: { before: 0, written: 40, after: 40 } };
+	const report = (x: Record<string, number>, outcome = "unknown") => {
+		const scrollPercent = { x, y: { before: 0, written: 40, after: 40 } };
+		return scrollReport({ x: 1, y: 1 }, step({ scrollPercent }, { outcome }), false);
+	};
 	assert.equal(
-		scrollReport({ x: 1, y: 1 }, step({ scrollPercent }), false),
+		report({ before: 5, written: 9, after: 5 }),
 		"vertical position 0% to 40%. Horizontal position 5%; movement not confirmed.",
 	);
+	// Each axis is decided on its own raw values: a read-back that differs at all, and an axis already at its end.
+	const shown = "vertical position 0% to 40%, horizontal position";
+	assert.equal(report({ before: 5, written: 9, after: 5.01 }), `${shown} 5% to 5%.`);
+	assert.equal(report({ before: 100, written: 100, after: 100 }), `${shown} 100% to 100%.`);
+	assert.equal(report({ before: 5, written: 9, after: 5 }, "worked"), `${shown} 5% to 5%.`);
 });
 
 test("only a delivery known to have happened is said to be sent", () => {
