@@ -357,15 +357,15 @@ over 1 or a right or middle `button`):
   The reply reports `evidence.postedClicks`; one that may not have joined adds `evidence.deliveredUnits` (input
   events posted) and the error `input_deadline_expired` (time) or `coordinate_blocked` (the pointer left the
   rectangle). Each later press waits 100 ms, so a window the previous one opens can appear (a slower one can still
-  take the press), and then the target must still own the foreground and the root window under the
-  pointer; otherwise it is not posted and the error is `occluded_target`. A UIA pattern cannot double-click or press
+  take the press). Every press, the first included, is posted only while the target owns the foreground and the root
+  window under the pointer; otherwise the error is `occluded_target`. A UIA pattern cannot double-click or press
   another button, so a ref with `clickCount` over 1 or a right or middle `button` is clicked with the pointer: it
   needs foreground delivery and strict headless refuses it.
 - A drag posts every vertex in order, pausing 50 ms before each so the target's queue does not merge the moves.
   One drag pauses about 1 s at most, so paths over 21 vertices pause less and the target may merge some. A helper
-  shutting down posts no further press or vertex and releases the button. Each vertex after the start is posted
-  only while the target owns the foreground and the root window at that point; otherwise the drag releases where
-  it is, with `occluded_target` and `evidence.deliveredUnits`. The reply reports `evidence.postedVertices`.
+  shutting down posts no further press or vertex and releases the button. The press at the start and each later
+  vertex are posted only while the target owns the foreground and the root window at that point; otherwise the drag
+  releases where it is, with `occluded_target`. The reply reports `evidence.postedVertices`.
   A drag that moves or resizes its own window (title bar or edge) leaves later vertices outside it, so while the
   foreground thread is moving or sizing that window (`GUI_INMOVESIZE`, `hwndMoveSize`) the window at the point need
   not be the target, but the blocklist still applies to its owner: a blocked or unreadable one stops the drag with
@@ -375,11 +375,30 @@ over 1 or a right or middle `button`):
 - `scrollX`/`scrollY` are pixels, positive right and down, as on macOS and in browsers, clamped to 10000.
   Windows has no pixel wheel unit: 100 pixels is one wheel notch (`evidence.postedWheel` reports the wheel data) and
   the target decides the distance.
-- A ref with a UIA `ScrollPattern` is stepped without moving the pointer: three line steps per 100 pixels, at least
-  one. `evidence.postedScrollSteps` reports the steps posted. The element is looked up once for all the steps, and
-  its identity rechecked before each. The ref scrolls of one request step for 5 s in all, counting that lookup but
-  not the live-target check before it: one cut short on a slow provider or a very long delta adds `evidence.deliveredUnits` and the error `input_deadline_expired`, which stops
-  the transaction.
+- The wheel data is posted one notch per event, vertical axis first and the remainder of an axis last, at most 100
+  events per axis. The target must still own the point before each event; before each event after the first, the
+  pointer must also still be there, the helper not be shutting down and less than 2 s have passed. A scroll stopped
+  short reports the `postedWheel` sent, the pixels left in `evidence.unmovedScrollX`/`unmovedScrollY` (signed as
+  requested) and `occluded_target`, `coordinate_blocked` (the pointer moved) or `input_deadline_expired`. A replaced
+  window or a shutdown between events ends the act as uncertain.
+- A click, drag or scroll act that stops because of those checks on a press, the drag start or a wheel event replies
+  with `evidence.deliveredUnits`, the input events already posted: the move alone counts as 1.
+- On a ref with a UIA `ScrollPattern`, a scroll of at least one viewport is one absolute position write computed from
+  the requested pixels and the reported view size, clamped to the ends; shorter scrolls and elements without usable
+  position data move three lines per 100 pixels, at least one; the distance is approximate in both cases. The pointer
+  does not move and no ancestor is searched.
+  - The write is used when every requested axis the element can scroll reports a view size between 0 and 100 and a
+    position, and one delta is at least the element's width or height on that axis. It covers all of those axes.
+    `evidence.scrollPercent` reports `x`/`y` as `{before, written, after}`, without `after` when it cannot be read
+    back. The outcome is `worked` only when every requested axis moved toward its request, or was at that end and
+    still is; otherwise `unknown`.
+  - Line steps report `evidence.postedScrollSteps`. The ref scrolls of one request step for 5 s in all, counting the
+    element lookup but not the live-target check before it: one cut short adds `evidence.deliveredUnits`,
+    `unmovedScrollX`/`unmovedScrollY` in pixels and the error `input_deadline_expired`, which stops the transaction.
+  - A requested axis the element cannot scroll is reported in `unmovedScrollX`/`unmovedScrollY`. When it can scroll
+    none of them, the act is refused with `invalid_request` and nothing changes: target the scrolling container.
+  - The element is looked up once. Its identity, enabled and offscreen state, the window and shutdown are checked
+    directly before every write; a write that fails is uncertain and nothing follows it.
 
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
 `read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.

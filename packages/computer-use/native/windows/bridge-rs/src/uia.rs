@@ -524,6 +524,7 @@ mod native {
         build_element_json, collect_elements_with, walk_bounded_elements, ElementAnnotationSignals,
         ElementRead, ElementSource, UiaExtraction,
     };
+    use super::{ScrollAxis, ScrollTarget};
     use crate::guard::{Keyboard, Receiver};
     use crate::refs::RefStore;
     use crate::window::WindowInstance;
@@ -1576,7 +1577,7 @@ mod native {
     }
 
     /// A ref's `ScrollPattern`, resolved once so that a long scroll spends its time
-    /// stepping instead of finding the element again for every line.
+    /// scrolling instead of finding the element again for every call.
     pub struct Scroller {
         // Declared first so both are released before COM is uninitialized.
         pattern: IUIAutomationScrollPattern,
@@ -1588,11 +1589,70 @@ mod native {
         _com: ComGuard,
     }
 
-    impl Scroller {
-        /// One line step toward the signs of `x` and `y`, refused once the element
-        /// no longer has its observed identity, is disabled or offscreen, or the
-        /// window is no longer the observed one.
-        pub fn step(&self, x: f64, y: f64) -> Result<(), ProtocolError> {
+    impl ScrollTarget for Scroller {
+        fn axis(&self, vertical: bool) -> Result<Option<ScrollAxis>, ProtocolError> {
+            let read = || -> Result<Option<ScrollAxis>, ProtocolError> {
+                let pattern = &self.pattern;
+                // SAFETY: owned live COM interface on this COM-initialized thread.
+                let scrollable = unsafe {
+                    if vertical {
+                        pattern.CurrentVerticallyScrollable()
+                    } else {
+                        pattern.CurrentHorizontallyScrollable()
+                    }
+                }
+                .map_err(|e| before_delivery(format!("Scrollable: {e}")))?;
+                if !scrollable.as_bool() {
+                    return Ok(None);
+                }
+                // SAFETY: as above.
+                let view_size = unsafe {
+                    if vertical {
+                        pattern.CurrentVerticalViewSize()
+                    } else {
+                        pattern.CurrentHorizontalViewSize()
+                    }
+                }
+                .map_err(|e| before_delivery(format!("ViewSize: {e}")))?;
+                // SAFETY: as above.
+                let percent = unsafe {
+                    if vertical {
+                        pattern.CurrentVerticalScrollPercent()
+                    } else {
+                        pattern.CurrentHorizontalScrollPercent()
+                    }
+                }
+                .map_err(|e| before_delivery(format!("ScrollPercent: {e}")))?;
+                // SAFETY: owned live element on this thread.
+                let rect = unsafe { self.element.CurrentBoundingRectangle() }
+                    .map_err(|e| before_delivery(format!("BoundingRectangle: {e}")))?;
+                let extent = if vertical {
+                    rect.bottom - rect.top
+                } else {
+                    rect.right - rect.left
+                };
+                Ok(Some(ScrollAxis {
+                    view_size,
+                    percent,
+                    extent: f64::from(extent),
+                }))
+            };
+            crate::window::ensure_instance(self.hwnd, self.instance, read())
+        }
+
+        fn check(&self) -> Result<(), ProtocolError> {
+            if runtime_id(&self.element).map_err(|message| before_delivery(message))?
+                != self.runtime_id
+            {
+                return Err(before_delivery("Element reference is stale".to_owned()));
+            }
+            ensure_observed_automation_id(&self.element, &self.automation_id)
+                .map_err(|message| before_delivery(message))?;
+            ensure_actionable(&self.element).map_err(|message| before_delivery(message))?;
+            crate::window::ensure_instance(self.hwnd, self.instance, Ok(()))
+        }
+
+        fn scroll(&self, x: f64, y: f64) -> Result<(), ProtocolError> {
             let amount = |delta: f64| {
                 if delta > 0.0 {
                     ScrollAmount_SmallIncrement
@@ -1602,18 +1662,34 @@ mod native {
                     ScrollAmount_NoAmount
                 }
             };
-            if runtime_id(&self.element).map_err(|message| before_delivery(message))?
-                != self.runtime_id
-            {
-                return Err(before_delivery("Element reference is stale".to_owned()));
-            }
-            ensure_observed_automation_id(&self.element, &self.automation_id)
-                .map_err(|message| before_delivery(message))?;
-            ensure_actionable(&self.element).map_err(|message| before_delivery(message))?;
-            crate::window::ensure_instance(self.hwnd, self.instance, Ok(()))?;
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
             unsafe { self.pattern.Scroll(amount(x), amount(y)) }
                 .map_err(|e| after_delivery("Scroll", e))
+        }
+
+        fn set_percent(&self, x: Option<f64>, y: Option<f64>) -> Result<(), ProtocolError> {
+            // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
+            unsafe {
+                self.pattern.SetScrollPercent(
+                    x.unwrap_or(UIA_ScrollPatternNoScroll),
+                    y.unwrap_or(UIA_ScrollPatternNoScroll),
+                )
+            }
+            .map_err(|e| after_delivery("SetScrollPercent", e))
+        }
+
+        fn percent(&self, vertical: bool) -> Option<f64> {
+            // SAFETY: owned live COM interface on this COM-initialized thread.
+            let read = unsafe {
+                if vertical {
+                    self.pattern.CurrentVerticalScrollPercent()
+                } else {
+                    self.pattern.CurrentHorizontalScrollPercent()
+                }
+            };
+            // A value read across a window replacement describes nothing.
+            crate::window::ensure_instance(self.hwnd, self.instance, Ok(())).ok()?;
+            read.ok()
         }
     }
 
@@ -1808,6 +1884,44 @@ mod native {
     }
 }
 
+/// What a scrollable `ScrollPattern` axis reports.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollAxis {
+    /// Part of the content in view, in percent.
+    pub view_size: f64,
+    /// Scroll position, 0 to 100, or -1 when the provider reports none.
+    pub percent: f64,
+    /// The element's height or width on that axis, in screen pixels.
+    pub extent: f64,
+}
+
+/// The calls a ref scroll makes on its resolved element.
+pub trait ScrollTarget {
+    /// The vertical or horizontal axis, `None` when it cannot scroll.
+    ///
+    /// # Errors
+    /// A property read that fails, before anything was changed.
+    fn axis(&self, vertical: bool) -> Result<Option<ScrollAxis>, crate::ProtocolError>;
+    /// Refuse once the element no longer has its observed identity, is disabled or
+    /// offscreen, or the window is no longer the observed one.
+    ///
+    /// # Errors
+    /// The refusal, before the write that follows.
+    fn check(&self) -> Result<(), crate::ProtocolError>;
+    /// One line step toward the signs of `x` and `y`; 0 leaves that axis alone.
+    ///
+    /// # Errors
+    /// A failed step, whose delivery is uncertain.
+    fn scroll(&self, x: f64, y: f64) -> Result<(), crate::ProtocolError>;
+    /// Write absolute positions in percent; `None` leaves that axis alone.
+    ///
+    /// # Errors
+    /// A failed write, whose delivery is uncertain.
+    fn set_percent(&self, x: Option<f64>, y: Option<f64>) -> Result<(), crate::ProtocolError>;
+    /// The position of one axis, `None` when it cannot be read from the observed window.
+    fn percent(&self, vertical: bool) -> Option<f64>;
+}
+
 #[cfg(windows)]
 pub use native::{
     acquire_root, focus_for_input, focused_receiver, live_elements, live_elements_owned,
@@ -1956,9 +2070,20 @@ pub fn window_runtime_id(
 #[cfg(not(windows))]
 pub enum Scroller {}
 #[cfg(not(windows))]
-impl Scroller {
-    /// Unreachable: there is no value of this type.
-    pub fn step(&self, _x: f64, _y: f64) -> Result<(), crate::ProtocolError> {
+impl ScrollTarget for Scroller {
+    fn axis(&self, _vertical: bool) -> Result<Option<ScrollAxis>, crate::ProtocolError> {
+        match *self {}
+    }
+    fn check(&self) -> Result<(), crate::ProtocolError> {
+        match *self {}
+    }
+    fn scroll(&self, _x: f64, _y: f64) -> Result<(), crate::ProtocolError> {
+        match *self {}
+    }
+    fn set_percent(&self, _x: Option<f64>, _y: Option<f64>) -> Result<(), crate::ProtocolError> {
+        match *self {}
+    }
+    fn percent(&self, _vertical: bool) -> Option<f64> {
         match *self {}
     }
 }

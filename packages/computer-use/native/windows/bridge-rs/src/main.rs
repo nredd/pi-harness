@@ -7,7 +7,7 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 use windows_bridge::guard::{refuse_menu, FocusedWindow, Keyboard};
-use windows_bridge::uia::Focus;
+use windows_bridge::uia::{Focus, ScrollAxis, ScrollTarget};
 
 use serde_json::{json, Value};
 use windows_bridge::{
@@ -1394,7 +1394,7 @@ fn act_on_ref(
     // Even semantic mutation must start from the exact live identity/geometry. Each
     // UIA delivery below resolves its element again and refuses it unless the window
     // is still the observed instance after that resolution; a scroll resolves once
-    // and rechecks identity and instance before every step.
+    // and rechecks identity and instance before every step or position write.
     live_ref_target(&element, record.instance)?;
     #[cfg(windows)]
     input::admit_target(element.hwnd, record.instance)?;
@@ -1447,7 +1447,7 @@ fn act_on_ref(
                 return Err(cancelled());
             }
             let (spent, started) = (SCROLL_SPENT.get(), Instant::now());
-            let stepped = windows_bridge::uia::scroller(
+            let scrolled = windows_bridge::uia::scroller(
                 element.hwnd,
                 record.instance,
                 &element.runtime_id,
@@ -1456,26 +1456,18 @@ fn act_on_ref(
             .and_then(|scroller| {
                 scroller
                     .map(|scroller| {
-                        step_scroll_pattern(
-                            sx,
-                            sy,
+                        scroll_ref(
+                            &scroller,
+                            [sx, sy],
                             || spent + started.elapsed(),
-                            |x, y| {
-                                if INPUT_CLOSED.load(Ordering::Acquire) {
-                                    return Err(cancelled());
-                                }
-                                scroller.step(x, y)
-                            },
+                            || INPUT_CLOSED.load(Ordering::Acquire),
                         )
                     })
                     .transpose()
             });
             SCROLL_SPENT.set(spent + started.elapsed());
-            match stepped? {
-                Some(posted) => Ok(scroll_response(
-                    posted,
-                    (scroll_steps(sx), scroll_steps(sy)),
-                )),
+            match scrolled? {
+                Some(response) => Ok(response),
                 None => coordinate_fallback(args, parsed, &element, record.instance),
             }
         }
@@ -1541,9 +1533,152 @@ fn pattern_click(params: &Value) -> bool {
             .is_none_or(|button| button == "left")
 }
 
-/// The reply of a stepped ref scroll. A shortfall carries an error and the steps
-/// delivered, which stops the transaction and the batch.
-fn scroll_response(posted: (u32, u32), wanted: (u32, u32)) -> Value {
+/// Scroll a ref's `ScrollPattern` by `[x, y]` pixels: one absolute position write
+/// for a viewport or more, line steps otherwise. A requested axis the element cannot
+/// scroll is reported unmoved; with none it can, nothing is changed.
+fn scroll_ref(
+    target: &impl ScrollTarget,
+    requested: [f64; 2],
+    elapsed: impl FnMut() -> Duration,
+    closed: impl Fn() -> bool,
+) -> Result<Value, ProtocolError> {
+    let requested = requested.map(input::scroll_pixels);
+    let mut axes = [None; 2];
+    for (index, axis) in axes.iter_mut().enumerate() {
+        if requested[index] != 0.0 {
+            *axis = target.axis(index == 1)?;
+        }
+    }
+    if requested != [0.0; 2] && axes == [None; 2] {
+        return Err(invalid(
+            "The element cannot scroll in the requested direction; target its scrolling container",
+        ));
+    }
+    let moving = [0, 1].map(|index| match axes[index] {
+        Some(_) => requested[index],
+        None => 0.0,
+    });
+    let open = || {
+        target.check()?;
+        if closed() {
+            return Err(cancelled());
+        }
+        Ok(())
+    };
+    let mut response = match percent_plan(moving, axes) {
+        Some(plan) => {
+            open()?;
+            write_percent(target, moving, plan)?
+        }
+        None => {
+            let posted = step_scroll_pattern(moving[0], moving[1], elapsed, |x, y| {
+                open()?;
+                target.scroll(x, y)
+            })?;
+            scroll_response(posted, moving)
+        }
+    };
+    for (index, field) in ["unmovedScrollX", "unmovedScrollY"].into_iter().enumerate() {
+        if requested[index] != 0.0 && axes[index].is_none() {
+            response["outcome"] = json!("unknown");
+            let pixels = input::unscrolled_pixels(requested[index], 1, 1);
+            input::report_unmoved(&mut response, field, pixels);
+        }
+    }
+    Ok(response)
+}
+
+/// One axis of a position write, in percent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PercentWrite {
+    before: f64,
+    written: f64,
+}
+
+/// The write that scrolls every moving axis at once, or `None` when line steps must:
+/// every moving axis needs a partial view size and a known position, and one of them
+/// a delta of at least the element's size on that axis.
+fn percent_plan(
+    pixels: [f64; 2],
+    axes: [Option<ScrollAxis>; 2],
+) -> Option<[Option<PercentWrite>; 2]> {
+    let mut plan = [None; 2];
+    let mut long = false;
+    for index in 0..2 {
+        if pixels[index] == 0.0 {
+            continue;
+        }
+        let ScrollAxis {
+            view_size,
+            percent,
+            extent,
+        } = axes[index]?;
+        // False for every value that is not finite; -1, no position, is out of range.
+        let usable = view_size > 0.0
+            && view_size < 100.0
+            && (0.0..=100.0).contains(&percent)
+            && extent > 0.0
+            && extent.is_finite();
+        if !usable {
+            return None;
+        }
+        // The hidden content, in pixels: what 0 to 100 percent spans.
+        let range = extent * 100.0 / view_size - extent;
+        plan[index] = Some(PercentWrite {
+            before: percent,
+            written: (percent + pixels[index] / range * 100.0).clamp(0.0, 100.0),
+        });
+        long |= pixels[index].abs() >= extent;
+    }
+    long.then_some(plan)
+}
+
+/// Write the planned positions once and read them back. `worked` only when every
+/// written axis moved toward its request, or was and still is at that end.
+fn write_percent(
+    target: &impl ScrollTarget,
+    pixels: [f64; 2],
+    plan: [Option<PercentWrite>; 2],
+) -> Result<Value, ProtocolError> {
+    target.set_percent(
+        plan[0].map(|write| write.written),
+        plan[1].map(|write| write.written),
+    )?;
+    let mut positions = serde_json::Map::new();
+    let mut confirmed = true;
+    for (index, name) in ["x", "y"].into_iter().enumerate() {
+        let Some(PercentWrite { before, written }) = plan[index] else {
+            continue;
+        };
+        let after = target
+            .percent(index == 1)
+            .filter(|percent| (0.0..=100.0).contains(percent));
+        let end = if pixels[index] > 0.0 { 100.0 } else { 0.0 };
+        confirmed &= after.is_some_and(|after| {
+            (after - before) * pixels[index].signum() > PERCENT_TOLERANCE
+                || [before, after]
+                    .iter()
+                    .all(|percent| (percent - end).abs() <= PERCENT_TOLERANCE)
+        });
+        let mut position = json!({ "before": before, "written": written });
+        if let Some(after) = after {
+            position["after"] = json!(after);
+        }
+        positions.insert(name.to_owned(), position);
+    }
+    let outcome = if confirmed { "worked" } else { "unknown" };
+    Ok(
+        json!({ "outcome": outcome, "performed": { "grounding": "description", "delivery": "ax" }, "evidence": { "scrollPercent": positions } }),
+    )
+}
+
+/// Differences in scroll percent below this are rounding, not movement.
+const PERCENT_TOLERANCE: f64 = 1e-6;
+
+/// The reply of a stepped ref scroll of `pixels`. A shortfall carries an error, the
+/// steps delivered and the pixels left, which stops the transaction and the batch.
+fn scroll_response(posted: (u32, u32), pixels: [f64; 2]) -> Value {
+    let wanted = (scroll_steps(pixels[0]), scroll_steps(pixels[1]));
     let mut response = json!({ "outcome": "unknown", "performed": { "grounding": "description", "delivery": "ax" }, "evidence": { "postedScrollSteps": { "x": posted.0, "y": posted.1 } } });
     if posted != wanted {
         let delivered = posted.0 + posted.1;
@@ -1556,6 +1691,13 @@ fn scroll_response(posted: (u32, u32), wanted: (u32, u32)) -> Value {
                 wanted.0 + wanted.1
             ),
         );
+        for (field, pixels, left, total) in [
+            ("unmovedScrollX", pixels[0], wanted.0 - posted.0, wanted.0),
+            ("unmovedScrollY", pixels[1], wanted.1 - posted.1, wanted.1),
+        ] {
+            let pixels = input::unscrolled_pixels(pixels, left, total);
+            input::report_unmoved(&mut response, field, pixels);
+        }
     }
     response
 }
@@ -2743,10 +2885,16 @@ mod tests {
 
     #[test]
     fn a_short_ref_scroll_reports_its_steps_and_stops_the_batch() {
-        let complete = scroll_response((0, 9), (0, 9));
+        let complete = scroll_response((0, 9), [0.0, 300.0]);
         assert!(complete.get("error").is_none());
         assert!(!stops_batch(&complete));
-        let short = scroll_response((1, 4), (3, 9));
+        assert_eq!(
+            complete["evidence"],
+            json!({ "postedScrollSteps": { "x": 0, "y": 9 } })
+        );
+        let short = scroll_response((1, 4), [-100.0, 300.0]);
+        assert_eq!(short["evidence"]["unmovedScrollX"], -67);
+        assert_eq!(short["evidence"]["unmovedScrollY"], 167);
         assert_eq!(short["evidence"]["deliveredUnits"], 5);
         assert_eq!(short["error"]["code"], "input_deadline_expired");
         assert!(short["error"]["message"]
@@ -2882,6 +3030,294 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!(error.outcome_uncertain(), !first_fails);
+        }
+    }
+
+    /// A `ScrollPattern` with scripted axes that records every write.
+    struct FakeScroll {
+        axes: [Result<Option<ScrollAxis>, ErrorCode>; 2],
+        /// The positions read back after a write.
+        after: [Option<f64>; 2],
+        /// Refuse the check after this many writes.
+        refuse_after: Option<usize>,
+        write_fails: bool,
+        reads: RefCell<Vec<bool>>,
+        writes: RefCell<Vec<Write>>,
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Write {
+        Step(f64, f64),
+        Percent(Option<f64>, Option<f64>),
+    }
+
+    /// A 100 pixel axis at `percent` that shows `view_size` percent of its content:
+    /// a view size of 10 hides 900 pixels.
+    fn axis(view_size: f64, percent: f64) -> Result<Option<ScrollAxis>, ErrorCode> {
+        Ok(Some(ScrollAxis {
+            view_size,
+            percent,
+            extent: 100.0,
+        }))
+    }
+
+    impl FakeScroll {
+        fn new(
+            x: Result<Option<ScrollAxis>, ErrorCode>,
+            y: Result<Option<ScrollAxis>, ErrorCode>,
+        ) -> Self {
+            Self {
+                axes: [x, y],
+                after: [None, None],
+                refuse_after: None,
+                write_fails: false,
+                reads: RefCell::default(),
+                writes: RefCell::default(),
+            }
+        }
+
+        fn scroll_by(&self, x: f64, y: f64) -> Result<Value, ProtocolError> {
+            scroll_ref(self, [x, y], || Duration::ZERO, || false)
+        }
+
+        fn record(&self, write: Write) -> Result<(), ProtocolError> {
+            self.writes.borrow_mut().push(write);
+            if self.write_fails {
+                return Err(ProtocolError::uncertain("failed", ErrorCode::CaptureFailed));
+            }
+            Ok(())
+        }
+    }
+
+    impl ScrollTarget for FakeScroll {
+        fn axis(&self, vertical: bool) -> Result<Option<ScrollAxis>, ProtocolError> {
+            self.reads.borrow_mut().push(vertical);
+            self.axes[usize::from(vertical)].map_err(|code| ProtocolError::new("read", code))
+        }
+
+        fn check(&self) -> Result<(), ProtocolError> {
+            match self.refuse_after {
+                Some(writes) if self.writes.borrow().len() >= writes => {
+                    Err(ProtocolError::new("replaced", ErrorCode::RootStale))
+                }
+                _ => Ok(()),
+            }
+        }
+
+        fn scroll(&self, x: f64, y: f64) -> Result<(), ProtocolError> {
+            self.record(Write::Step(x, y))
+        }
+
+        fn set_percent(&self, x: Option<f64>, y: Option<f64>) -> Result<(), ProtocolError> {
+            self.record(Write::Percent(x, y))
+        }
+
+        fn percent(&self, vertical: bool) -> Option<f64> {
+            self.after[usize::from(vertical)]
+        }
+    }
+
+    #[test]
+    fn a_long_ref_scroll_makes_one_clamped_write_and_no_line_steps() {
+        for (percent, delta, written) in [
+            (0.0, 10_000.0, 100.0),
+            (50.0, 50_000.0, 100.0),
+            (100.0, -10_000.0, 0.0),
+            (50.0, -90.0 * 3.0, 20.0),
+            (50.0, 100.0, 50.0 + 100.0 / 9.0),
+        ] {
+            let mut target = FakeScroll::new(Ok(None), axis(10.0, percent));
+            target.after[1] = Some(written);
+            let reply = target.scroll_by(0.0, delta).unwrap();
+            // x is not requested, so it is never read and `None` leaves it alone.
+            assert_eq!(*target.reads.borrow(), [true], "{delta}");
+            assert_eq!(
+                *target.writes.borrow(),
+                [Write::Percent(None, Some(written))],
+                "{delta}"
+            );
+            assert_eq!(reply["outcome"], "worked", "{delta}");
+            assert_eq!(
+                reply["evidence"],
+                json!({ "scrollPercent": { "y": { "before": percent, "written": written, "after": written } } })
+            );
+        }
+        // Both axes go in the one write, the short one by percent too.
+        let mut target = FakeScroll::new(axis(10.0, 90.0), axis(50.0, 0.0));
+        target.after = [Some(0.0), Some(50.0)];
+        let reply = target.scroll_by(-900.0, 50.0).unwrap();
+        assert_eq!(
+            *target.writes.borrow(),
+            [Write::Percent(Some(0.0), Some(50.0))]
+        );
+        assert_eq!(reply["outcome"], "worked");
+        assert_eq!(
+            reply["evidence"]["scrollPercent"]["x"],
+            json!({ "before": 90.0, "written": 0.0, "after": 0.0 })
+        );
+    }
+
+    #[test]
+    fn a_position_write_is_worked_only_when_every_axis_is_confirmed() {
+        for (before, delta, after, outcome) in [
+            // Moved toward the request, or already at the end it was sent to.
+            (0.0, 500.0, Some(40.0), "worked"),
+            (100.0, 500.0, Some(100.0), "worked"),
+            (0.0, -500.0, Some(0.0), "worked"),
+            // Unchanged, moved away, or not read back.
+            (10.0, 500.0, Some(10.0), "unknown"),
+            (10.0, 500.0, Some(5.0), "unknown"),
+            (100.0, 500.0, Some(0.0), "unknown"),
+            (0.0, 500.0, None, "unknown"),
+            (0.0, 500.0, Some(-1.0), "unknown"),
+            (0.0, 500.0, Some(f64::NAN), "unknown"),
+        ] {
+            let mut target = FakeScroll::new(Ok(None), axis(10.0, before));
+            target.after[1] = after;
+            let reply = target.scroll_by(0.0, delta).unwrap();
+            assert_eq!(reply["outcome"], outcome, "{before} {delta} {after:?}");
+            assert!(reply.get("error").is_none());
+            let read = &reply["evidence"]["scrollPercent"]["y"];
+            assert_eq!(
+                read.get("after").is_some(),
+                after.is_some_and(|after| after >= 0.0),
+                "{read}"
+            );
+        }
+        let mut target = FakeScroll::new(axis(10.0, 0.0), axis(10.0, 0.0));
+        target.after = [Some(0.0), Some(100.0)];
+        assert_eq!(
+            target.scroll_by(900.0, 900.0).unwrap()["outcome"],
+            "unknown"
+        );
+    }
+
+    #[test]
+    fn a_short_or_unusable_axis_steps_lines_without_a_position_write() {
+        // Just under one viewport, then every unusable view size, position and size.
+        let unsized_axis = |extent| {
+            Ok(Some(ScrollAxis {
+                view_size: 10.0,
+                percent: 0.0,
+                extent,
+            }))
+        };
+        for (vertical, delta) in [
+            (axis(10.0, 0.0), 99.0),
+            (axis(0.0, 0.0), 1_000.0),
+            (axis(100.0, 0.0), 1_000.0),
+            (axis(f64::NAN, 0.0), 1_000.0),
+            (axis(f64::INFINITY, 0.0), 1_000.0),
+            (axis(10.0, -1.0), 1_000.0),
+            (axis(10.0, f64::NAN), 1_000.0),
+            (axis(10.0, 101.0), 1_000.0),
+            (unsized_axis(0.0), 1_000.0),
+            (unsized_axis(f64::INFINITY), 1_000.0),
+        ] {
+            let target = FakeScroll::new(Ok(None), vertical);
+            let reply = target.scroll_by(0.0, delta).unwrap();
+            let steps = scroll_steps(delta) as usize;
+            assert_eq!(target.writes.borrow().len(), steps, "{vertical:?}");
+            assert!(target
+                .writes
+                .borrow()
+                .iter()
+                .all(|write| *write == Write::Step(0.0, delta)));
+            assert_eq!(
+                reply["evidence"],
+                json!({ "postedScrollSteps": { "x": 0, "y": steps } })
+            );
+        }
+        // One unusable axis keeps the long usable one on line steps too.
+        let target = FakeScroll::new(axis(10.0, -1.0), axis(10.0, 0.0));
+        target.scroll_by(100.0, 1_000.0).unwrap();
+        assert!(target
+            .writes
+            .borrow()
+            .iter()
+            .all(|write| matches!(write, Write::Step(..))));
+        // A zero delta reads nothing and steps once, moving nothing.
+        let target = FakeScroll::new(Err(ErrorCode::InternalError), Err(ErrorCode::InternalError));
+        target.scroll_by(0.0, 0.0).unwrap();
+        assert!(target.reads.borrow().is_empty());
+        assert_eq!(*target.writes.borrow(), [Write::Step(0.0, 0.0)]);
+    }
+
+    #[test]
+    fn an_axis_that_cannot_scroll_is_reported_unmoved_or_refused_before_any_write() {
+        // None of the requested axes can scroll: a plain refusal and no call.
+        for (x, y) in [(300.0, 0.0), (0.0, 300.0), (300.0, -300.0)] {
+            let target = FakeScroll::new(Ok(None), Ok(None));
+            let error = target.scroll_by(x, y).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidRequest);
+            assert!(error.message.contains("scrolling container"), "{error}");
+            assert!(!error.outcome_uncertain());
+            assert!(target.writes.borrow().is_empty());
+        }
+        // One can: it scrolls, and the other is reported with the request's sign.
+        let target = FakeScroll::new(Ok(None), axis(10.0, 0.0));
+        let reply = target.scroll_by(-50_000.0, 30.0).unwrap();
+        assert_eq!(*target.writes.borrow(), [Write::Step(0.0, 30.0)]);
+        assert_eq!(reply["evidence"]["unmovedScrollX"], -10_000);
+        assert!(reply["evidence"].get("unmovedScrollY").is_none());
+        let mut target = FakeScroll::new(axis(10.0, 0.0), Ok(None));
+        target.after[0] = Some(100.0);
+        let reply = target.scroll_by(1_000.0, -20.0).unwrap();
+        assert_eq!(*target.writes.borrow(), [Write::Percent(Some(100.0), None)]);
+        assert_eq!(reply["outcome"], "unknown");
+        assert_eq!(reply["evidence"]["unmovedScrollY"], -20);
+        // A failed property read refuses plainly, whichever axis it is.
+        for (x, y) in [
+            (Err(ErrorCode::InternalError), axis(10.0, 0.0)),
+            (axis(10.0, 0.0), Err(ErrorCode::InternalError)),
+        ] {
+            let target = FakeScroll::new(x, y);
+            let error = target.scroll_by(1_000.0, 1_000.0).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InternalError);
+            assert!(!error.outcome_uncertain());
+            assert!(target.writes.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_refusal_directly_before_a_ref_scroll_write_posts_nothing() {
+        for delta in [50.0, 1_000.0] {
+            let mut target = FakeScroll::new(Ok(None), axis(10.0, 0.0));
+            target.refuse_after = Some(0);
+            let error = target.scroll_by(0.0, delta).unwrap_err();
+            assert_eq!(error.code, ErrorCode::RootStale);
+            assert!(!error.outcome_uncertain());
+            assert!(target.writes.borrow().is_empty());
+
+            let target = FakeScroll::new(Ok(None), axis(10.0, 0.0));
+            let error = scroll_ref(&target, [0.0, delta], || Duration::ZERO, || true).unwrap_err();
+            // As elsewhere, a shutting-down helper ends without a reply.
+            assert!(error.outcome_uncertain());
+            assert!(target.writes.borrow().is_empty());
+        }
+    }
+
+    /// A check that fails once a step was posted makes the delivery uncertain.
+    #[test]
+    fn a_refusal_between_ref_scroll_steps_is_uncertain() {
+        let mut target = FakeScroll::new(Ok(None), axis(10.0, 0.0));
+        target.refuse_after = Some(1);
+        let error = target.scroll_by(0.0, 90.0).unwrap_err();
+        assert_eq!(error.code, ErrorCode::RootStale);
+        assert!(error.outcome_uncertain());
+        assert_eq!(*target.writes.borrow(), [Write::Step(0.0, 90.0)]);
+    }
+
+    #[test]
+    fn a_failed_ref_scroll_write_is_uncertain_and_nothing_follows_it() {
+        for delta in [50.0, 1_000.0] {
+            let mut target = FakeScroll::new(Ok(None), axis(10.0, 0.0));
+            target.write_fails = true;
+            assert!(target
+                .scroll_by(0.0, delta)
+                .unwrap_err()
+                .outcome_uncertain());
+            assert_eq!(target.writes.borrow().len(), 1);
         }
     }
 
