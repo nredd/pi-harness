@@ -392,7 +392,8 @@ over 1 or a right or middle `button`):
     moved toward its request, or was at that end and still is; otherwise `unknown`.
   - The line steps of one request's ref scrolls run for 5 s in all, counting the element lookup but not the
     live-target check before it: a scroll cut short adds `evidence.deliveredUnits` and the error
-    `input_deadline_expired`, which stops the transaction.
+    `input_deadline_expired`, which stops the transaction. A position write due after that time is not made and stops
+    it the same way, with `deliveredUnits: 0` and the whole request left.
   - A requested axis the element cannot scroll is reported as not scrolled. When it can scroll none of them, the act
     is refused with `invalid_request` and nothing changes: target the scrolling container.
   - The element is looked up once. Its identity, enabled and offscreen state, the window and shutdown are checked
@@ -517,9 +518,12 @@ Each is built from fixed wording and these `evidence` fields; a value of another
 | `400 px down not scrolled.` | `unmovedScrollX`, `unmovedScrollY`: whole pixels, positive right and down, up to 10000 either way |
 | `scroll sent; movement not confirmed.` | `outcome` `unknown` and none of the above |
 
-Sentences that apply to one action share its line. The last one also needs a step that did not stop, reported no error
-and no uncertain delivery (no `evidence.error` either), or else a positive `deliveredUnits` count; `deliveredUnits: 0`
-never shows it.
+Sentences that apply to one action share its line. When the outcome is `unknown`, an axis whose `before` and `after`
+read the same shows as `vertical position 0%; movement not confirmed.`, because a queued write can read back stale.
+
+The last line also needs a step that did not stop, reported no error and no uncertain delivery (no `evidence.error`
+either) and whose `deliveredUnits` is not 0. Any other step needs a `deliveredUnits` count of at least 2, since 1 is
+the pointer move alone.
 
 ## In-process retained-state revocation
 

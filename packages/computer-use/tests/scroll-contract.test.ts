@@ -128,9 +128,10 @@ const FORMS = [
 	],
 	[
 		scroll(100, 100),
-		step({
-			scrollPercent: { x: { before: 0, written: 5, after: 5.55 }, y: { before: 100, written: 100, after: 100 } },
-		}),
+		step(
+			{ scrollPercent: { x: { before: 0, written: 5, after: 5.55 }, y: { before: 100, written: 100, after: 100 } } },
+			{ outcome: "worked" },
+		),
 		"vertical position 100% to 100%, horizontal position 0% to 5.6%.",
 	],
 	[
@@ -238,6 +239,14 @@ test.for([false, true])("hostile evidence never reaches the text (batch %s)", as
 	assert.doesNotMatch(text, /Stopped|1e\+300|\u2028/);
 });
 
+test("an unconfirmed position that reads unchanged is not shown as a move", () => {
+	const scrollPercent = { x: { before: 5, written: 9, after: 5.01 }, y: { before: 0, written: 40, after: 40 } };
+	assert.equal(
+		scrollReport({ x: 1, y: 1 }, step({ scrollPercent }), false),
+		"vertical position 0% to 40%. Horizontal position 5%; movement not confirmed.",
+	);
+});
+
 test("only a delivery known to have happened is said to be sent", () => {
 	const report = (reply: HelperActResult, stopped = false) => scrollReport({ x: 0, y: 1 }, reply, stopped);
 	const sent = "scroll sent; movement not confirmed.";
@@ -249,7 +258,11 @@ test("only a delivery known to have happened is said to be sent", () => {
 	// macOS: one axis written to the scroll bar, the wheel for the other refused.
 	assert.equal(report(step({ scrollBarValue: 0.4, error: { code: "input_failed", message: "x" } })), "");
 	assert.equal(report(step(undefined), true), "");
-	assert.equal(report(step({ deliveredUnits: 170 }, { error }), true), sent);
+	// One unit of a stopped scroll is the pointer move alone.
+	assert.equal(report(step({ deliveredUnits: 1 }, { error }), true), "");
+	assert.equal(report(step({ deliveredUnits: 1 }, { error })), "");
+	assert.equal(report(step({ deliveredUnits: 2 }, { error }), true), sent);
+	assert.equal(report(step({ deliveredUnits: 1 })), sent);
 	assert.equal(report(step(undefined, { outcome: "worked" })), "");
 	assert.equal(report(step(undefined, { outcome: "didnt" })), "");
 });

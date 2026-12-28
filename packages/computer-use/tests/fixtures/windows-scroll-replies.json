@@ -8,6 +8,28 @@
 			"evidence": { "scrollPercent": { "y": { "before": 0.0, "written": 100.0, "after": 100.0 } } }
 		}
 	},
+	"percentUnconfirmed": {
+		"request": { "scrollX": 0, "scrollY": 10000 },
+		"line": "vertical position 0%; movement not confirmed.",
+		"reply": {
+			"outcome": "unknown",
+			"performed": { "grounding": "description", "delivery": "ax" },
+			"evidence": { "scrollPercent": { "y": { "before": 0.0, "written": 100.0, "after": 0.0 } } }
+		}
+	},
+	"percentOutOfTime": {
+		"request": { "scrollX": 0, "scrollY": 10000 },
+		"line": "10000 px down not scrolled.",
+		"reply": {
+			"outcome": "unknown",
+			"performed": { "grounding": "description", "delivery": "ax" },
+			"evidence": { "deliveredUnits": 0, "unmovedScrollY": 10000 },
+			"error": {
+				"code": "input_deadline_expired",
+				"message": "Ref scroll wrote no position: its time limit was already spent"
+			}
+		}
+	},
 	"lineStepPartial": {
 		"request": { "scrollX": 0, "scrollY": 300 },
 		"line": "posted 1 scroll step down; the app decides the distance. 267 px down not scrolled.",
