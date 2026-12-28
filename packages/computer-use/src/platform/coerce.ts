@@ -47,13 +47,14 @@ export function renderedReleases(entries: readonly unknown[]): string {
 }
 
 /**
- * A helper number used as a count or index.
+ * A helper number used as a count, index or signed amount.
  * @param value The value as the helper sent it.
  * @param max The largest accepted value.
- * @returns The value if it is an integer from 0 to `max`, else undefined.
+ * @param min The smallest accepted value.
+ * @returns The value if it is an integer from `min` to `max`, else undefined.
  */
-export function boundedInteger(value: unknown, max: number): number | undefined {
-	return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max ? value : undefined;
+export function boundedInteger(value: unknown, max: number, min = 0): number | undefined {
+	return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max ? value : undefined;
 }
 
 /**
@@ -167,17 +168,13 @@ export function refusalGuidance(code: string | undefined): string | undefined {
 	return REFUSAL_GUIDANCE.get(code);
 }
 
-/** The most wheel data one action posts per axis: 10000 pixels at 120 per 100. */
-const MAX_WHEEL_DATA = 12_000;
-/** The most scroll steps, or unmoved pixels, one action reports per axis. */
-const MAX_SCROLL_AMOUNT = 10_000;
+/** The most pixels one action scrolls per axis; it also bounds the steps and unmoved pixels a helper reports. */
+export const MAX_SCROLL_PIXELS = 10_000;
+/** The wheel data of that many pixels, at 120 per 100. */
+const MAX_WHEEL_DATA = (MAX_SCROLL_PIXELS * 120) / 100;
 
 function fields(value: unknown): Record<string, unknown> {
 	return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
-}
-
-function integerWithin(value: unknown, min: number, max: number): number | undefined {
-	return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max ? value : undefined;
 }
 
 /** A scroll position in percent, to one decimal. */
@@ -196,12 +193,8 @@ function direction(axis: "x" | "y", amount: number): string {
 
 /**
  * What one scroll step's evidence says it did, in fixed wording and bounded numbers only: a value of the wrong
- * type or out of range is treated as absent.
- * - `postedWheel {x, y}`: wheel data, 120 per notch, positive right and up
- * - `postedScrollSteps {x, y}`: unsigned steps, in the requested direction
- * - `scrollPercent {x?, y?}`: each `{before, written, after}`, 0 to 100
- * - `unmovedScrollX`, `unmovedScrollY`: pixels, positive right and down
- * - `deliveredUnits`: input events posted; 0 means nothing was sent
+ * type or out of range is treated as absent. The `evidence` fields, their ranges and the sentence each gives are
+ * listed under "Scroll deltas" in the package README.
  *
  * @param requested The requested delta in pixels, positive right and down.
  * @param step The step as the helper replied: `outcome`, `evidence` and `error`.
@@ -224,7 +217,7 @@ export function scrollReport(
 	const unmoved: string[] = [];
 	// Vertical first: it is the common axis.
 	for (const axis of ["y", "x"] as const) {
-		const data = integerWithin(wheel[axis], -MAX_WHEEL_DATA, MAX_WHEEL_DATA);
+		const data = boundedInteger(wheel[axis], MAX_WHEEL_DATA, -MAX_WHEEL_DATA);
 		if (data) {
 			// Wheel data is positive up, unlike the pixel convention.
 			const way = direction(axis, axis === "y" ? -data : data);
@@ -232,17 +225,17 @@ export function scrollReport(
 			notches.push(`${counted(count, "wheel notch", "wheel notches")} ${way}`);
 			pixels.push({ amount: Math.round((Math.abs(data) * 100) / 120), way });
 		}
-		const count = integerWithin(steps[axis], 1, MAX_SCROLL_AMOUNT);
+		const count = boundedInteger(steps[axis], MAX_SCROLL_PIXELS, 1);
 		if (count && requested[axis]) stepped.push(`${counted(count, "scroll step")} ${direction(axis, requested[axis])}`);
 		const position = fields(positions[axis]);
 		const before = percent(position.before);
 		const after = percent(position.after);
 		if (before !== undefined && after !== undefined)
 			moved.push(`${axis === "x" ? "horizontal" : "vertical"} position ${before}% to ${after}%`);
-		const left = integerWithin(
+		const left = boundedInteger(
 			evidence[axis === "x" ? "unmovedScrollX" : "unmovedScrollY"],
-			-MAX_SCROLL_AMOUNT,
-			MAX_SCROLL_AMOUNT,
+			MAX_SCROLL_PIXELS,
+			-MAX_SCROLL_PIXELS,
 		);
 		if (left) unmoved.push(`${Math.abs(left)} px ${direction(axis, left)}`);
 	}
@@ -260,8 +253,13 @@ export function scrollReport(
 			.join(" ");
 	// Without any amount, say it was sent only where that is known: a stop or an uncertain delivery says its own.
 	const delivered = boundedInteger(evidence.deliveredUnits, 999_999_999);
+	// The macOS helper reports the refused half of a two-axis scroll in `evidence.error` alone.
 	const uncertain =
-		stopped || step.error !== undefined || evidence.deliveryUncertain === true || evidence.deliveryUnknown === true;
+		stopped ||
+		step.error !== undefined ||
+		evidence.error !== undefined ||
+		evidence.deliveryUncertain === true ||
+		evidence.deliveryUnknown === true;
 	const sent = delivered === undefined ? !uncertain : delivered > 0;
 	return step.outcome === "unknown" && sent ? "scroll sent; movement not confirmed." : "";
 }

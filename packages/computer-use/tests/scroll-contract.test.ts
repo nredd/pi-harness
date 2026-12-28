@@ -235,6 +235,8 @@ test("only a delivery known to have happened is said to be sent", () => {
 	assert.equal(report(step({ deliveryUncertain: true })), "");
 	assert.equal(report(step({ deliveryUnknown: true })), "");
 	assert.equal(report(step(undefined, { error })), "");
+	// macOS: one axis written to the scroll bar, the wheel for the other refused.
+	assert.equal(report(step({ scrollBarValue: 0.4, error: { code: "input_failed", message: "x" } })), "");
 	assert.equal(report(step(undefined), true), "");
 	assert.equal(report(step({ deliveredUnits: 170 }, { error }), true), sent);
 	assert.equal(report(step(undefined, { outcome: "worked" })), "");
@@ -269,6 +271,22 @@ test("a result without a successor state keeps the scroll lines", async ({ onTes
 	assert.match(
 		text,
 		/No successor state was created\. [^\n]+\nAction 1: posted 3 scroll steps down; the app decides the distance\.$/,
+	);
+});
+
+test("an aborted follow-up of a stopped scroll keeps its lines", async ({ onTestFinished }) => {
+	const fake = await installFakeDesktop(onTestFinished);
+	const { stateId } = await fake.observe();
+	const controller = new AbortController();
+	const error = { code: "input_deadline_expired", message: "ran out of time" };
+	fake.actResult = step({ postedScrollSteps: { x: 0, y: 2 }, deliveredUnits: 2 }, { error });
+	fake.lookPayload = () => {
+		controller.abort();
+		throw new Error("aborted look");
+	};
+	await assert.rejects(
+		fake.call(fake.bridge.executeAct, { stateId, actions: [scroll(0, 100)] }, controller.signal),
+		/The follow-up observation was aborted\. [^\n]+\nAction 1: posted 2 scroll steps down; the app decides the distance\./,
 	);
 });
 

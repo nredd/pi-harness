@@ -3930,7 +3930,7 @@ async function performDesktopTransaction(
 						throw Object.assign(
 							new ComputerUseError(
 								execution.error?.code ?? "aborted",
-								`${stop.opening} The follow-up observation was aborted. ${observeAgainGuidance(stop)}`,
+								`${stop.opening} The follow-up observation was aborted. ${observeAgainGuidance(stop)}${scrollLines(executedActions, execution)}`,
 							),
 							{ execution, cause: error },
 						);

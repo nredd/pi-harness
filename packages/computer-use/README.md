@@ -453,7 +453,8 @@ A larger delta is cut to 10000, and `act_ui` refuses a `scroll` that rounds to z
 takes a `ref`, or `x`/`y` as a screenshot-pixel point. A browser page ignores `x`/`y` and scrolls its window without a
 `ref`; a browser ref that is not a scroll container does not scroll.
 
-After its summary, the `act_ui` result of a desktop root has one line per `scroll` action with something to report.
+After its summary, the `act_ui` result of a desktop root, or the error of a stopped one whose follow-up observation
+was aborted, has one line per `scroll` action with something to report.
 Each is built from fixed wording and these `evidence` fields; a value of another type or out of range is ignored:
 
 | Line, after `Action N: ` | Evidence |
@@ -465,7 +466,8 @@ Each is built from fixed wording and these `evidence` fields; a value of another
 | `scroll sent; movement not confirmed.` | `outcome` `unknown` and none of the above |
 
 Sentences that apply to one action share its line. The last one also needs a step that did not stop, reported no error
-and no uncertain delivery, or else a positive `deliveredUnits` count; `deliveredUnits: 0` never shows it.
+and no uncertain delivery (no `evidence.error` either), or else a positive `deliveredUnits` count; `deliveredUnits: 0`
+never shows it.
 
 ## In-process retained-state revocation
 
@@ -815,7 +817,7 @@ offset, so it can begin in the middle of one of these lines.
 
 `search_ui` and compact control lines also cut a `value` to 40 characters. The element bound is past the model text
 limit: a longer result is cut there and the rest kept under an `@o` ref.
-A console entry cut at its bound ends `… (N more characters)`, with the count dropped. `read_text` returns an element's
+A console entry's text cut at its bound ends `… (N more characters)`, with the count dropped. `read_text` returns an element's
 text in pages of 12288 characters, line breaks included.
 
 ## Input delivery safety contract
