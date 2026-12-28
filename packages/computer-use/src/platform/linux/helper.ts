@@ -45,10 +45,11 @@ const MANUAL_SETUP_HINT = `Run \`PI_COMPUTER_USE_ALLOW_BUILD=1 node ${QUOTED_SET
 export const LINUX_HELPER_PROTOCOL_VERSION = 11;
 /**
  * Helper features the client requires beyond the protocol version, from `diagnostics.features`. Reject and
- * replace even a protocol-11 helper if it lacks `snapshot-deadline` or `release-journal`. The latter
- * prevents an older helper from dispatching physical input without persistent release debt (#1256).
+ * replace even a protocol-11 helper if it lacks `snapshot-deadline`, `release-journal` or `pixel-wheel-v1`.
+ * `release-journal` prevents an older helper from dispatching physical input without persistent release debt
+ * (#1256); `pixel-wheel-v1` prevents one from over-scrolling by reading a pixel delta as wheel clicks (#2082).
  */
-export const LINUX_REQUIRED_HELPER_FEATURES = ["snapshot-deadline", "release-journal"] as const;
+export const LINUX_REQUIRED_HELPER_FEATURES = ["snapshot-deadline", "release-journal", "pixel-wheel-v1"] as const;
 /**
  * How far ahead of the client's own timeout the helper's request deadline sits: past it the helper starts no press,
  * motion, activation or semantic mutation for the request (one already in flight completes). It also covers the time

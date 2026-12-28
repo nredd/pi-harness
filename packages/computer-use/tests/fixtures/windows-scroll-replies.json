@@ -1,0 +1,73 @@
+{
+	"percentWrite": {
+		"request": { "scrollX": 0, "scrollY": 10000 },
+		"line": "vertical position 0% to 100%.",
+		"reply": {
+			"outcome": "worked",
+			"performed": { "grounding": "description", "delivery": "ax" },
+			"evidence": { "scrollPercent": { "y": { "before": 0.0, "written": 100.0, "after": 100.0 } } }
+		}
+	},
+	"percentUnconfirmed": {
+		"request": { "scrollX": 0, "scrollY": 10000 },
+		"line": "vertical position 0%; movement not confirmed.",
+		"reply": {
+			"outcome": "unknown",
+			"performed": { "grounding": "description", "delivery": "ax" },
+			"evidence": { "scrollPercent": { "y": { "before": 0.0, "written": 100.0, "after": 0.0 } } }
+		}
+	},
+	"percentOutOfTime": {
+		"request": { "scrollX": 0, "scrollY": 10000 },
+		"line": "10000 px down not scrolled.",
+		"reply": {
+			"outcome": "unknown",
+			"performed": { "grounding": "description", "delivery": "ax" },
+			"evidence": { "deliveredUnits": 0, "unmovedScrollY": 10000 },
+			"error": {
+				"code": "input_deadline_expired",
+				"message": "Ref scroll wrote no position: its time limit was already spent"
+			}
+		}
+	},
+	"lineStepPartial": {
+		"request": { "scrollX": 0, "scrollY": 300 },
+		"line": "posted 1 scroll step down; the app decides the distance. 267 px down not scrolled.",
+		"reply": {
+			"outcome": "unknown",
+			"performed": { "grounding": "description", "delivery": "ax" },
+			"evidence": { "postedScrollSteps": { "x": 0, "y": 1 }, "deliveredUnits": 1, "unmovedScrollY": 267 },
+			"error": {
+				"code": "input_deadline_expired",
+				"message": "Ref scroll posted 1 of 9 line steps before its time limit"
+			}
+		}
+	},
+	"unscrollableAxis": {
+		"request": { "scrollX": 500, "scrollY": 90 },
+		"line": "posted 3 scroll steps down; the app decides the distance. 500 px right not scrolled.",
+		"reply": {
+			"outcome": "unknown",
+			"performed": { "grounding": "description", "delivery": "ax" },
+			"evidence": { "postedScrollSteps": { "x": 0, "y": 3 }, "unmovedScrollX": 500 }
+		}
+	},
+	"pointerShortStop": {
+		"request": { "scrollX": -200, "scrollY": 450 },
+		"line": "posted 2 wheel notches down (about 200 px; the app decides the distance). 250 px down and 200 px left not scrolled.",
+		"reply": {
+			"outcome": "unknown",
+			"performed": { "grounding": "coordinates", "delivery": "hid" },
+			"evidence": {
+				"postedWheel": { "x": 0, "y": -240 },
+				"deliveredUnits": 3,
+				"unmovedScrollX": -200,
+				"unmovedScrollY": 250
+			},
+			"error": {
+				"code": "occluded_target",
+				"message": "The point no longer belongs to the foreground target window"
+			}
+		}
+	}
+}

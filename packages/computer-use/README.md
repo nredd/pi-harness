@@ -357,29 +357,47 @@ over 1 or a right or middle `button`):
   The reply reports `evidence.postedClicks`; one that may not have joined adds `evidence.deliveredUnits` (input
   events posted) and the error `input_deadline_expired` (time) or `coordinate_blocked` (the pointer left the
   rectangle). Each later press waits 100 ms, so a window the previous one opens can appear (a slower one can still
-  take the press), and then the target must still own the foreground and the root window under the
-  pointer; otherwise it is not posted and the error is `occluded_target`. A UIA pattern cannot double-click or press
+  take the press). Every press, the first included, is posted only while the target owns the foreground and the root
+  window under the pointer; otherwise the error is `occluded_target`. A UIA pattern cannot double-click or press
   another button, so a ref with `clickCount` over 1 or a right or middle `button` is clicked with the pointer: it
   needs foreground delivery and strict headless refuses it.
 - A drag posts every vertex in order, pausing 50 ms before each so the target's queue does not merge the moves.
   One drag pauses about 1 s at most, so paths over 21 vertices pause less and the target may merge some. A helper
-  shutting down posts no further press or vertex and releases the button. Each vertex after the start is posted
-  only while the target owns the foreground and the root window at that point; otherwise the drag releases where
-  it is, with `occluded_target` and `evidence.deliveredUnits`. The reply reports `evidence.postedVertices`.
+  shutting down posts no further press or vertex and releases the button. The press at the start and each later
+  vertex are posted only while the target owns the foreground and the root window at that point; otherwise the drag
+  releases where it is, with `occluded_target`. The reply reports `evidence.postedVertices`.
   A drag that moves or resizes its own window (title bar or edge) leaves later vertices outside it, so while the
   foreground thread is moving or sizing that window (`GUI_INMOVESIZE`, `hwndMoveSize`) the window at the point need
   not be the target, but the blocklist still applies to its owner: a blocked or unreadable one stops the drag with
   `occluded_target` as above. A menu gets no such exception: a press on a menu-bar item that opens its
   drop-down, then a drag to an entry, stops at the start with `occluded_target`, because the drop-down is its own
   window (one that opens late can still receive the drag).
-- `scrollX`/`scrollY` are pixels, positive right and down, as on macOS and in browsers, clamped to 10000.
-  Windows has no pixel wheel unit: 100 pixels is one wheel notch (`evidence.postedWheel` reports the wheel data) and
-  the target decides the distance.
-- A ref with a UIA `ScrollPattern` is stepped without moving the pointer: three line steps per 100 pixels, at least
-  one. `evidence.postedScrollSteps` reports the steps posted. The element is looked up once for all the steps, and
-  its identity rechecked before each. The ref scrolls of one request step for 5 s in all, counting that lookup but
-  not the live-target check before it: one cut short on a slow provider or a very long delta adds `evidence.deliveredUnits` and the error `input_deadline_expired`, which stops
-  the transaction.
+- [`scrollX`/`scrollY`](#scroll-deltas): Windows has no pixel wheel unit, so 100 pixels is one wheel notch
+  (`evidence.postedWheel` reports the wheel data).
+- The wheel data is posted one notch per event, vertical axis first and the remainder of an axis last, at most 100
+  events per axis. The target must still own the point before each event; before each event after the first, the
+  pointer must also still be there, the helper not be shutting down and less than 2 s have passed. A scroll stopped
+  short reports what it posted and [what is left](#scroll-deltas), with `occluded_target`, `coordinate_blocked` (the
+  pointer moved) or `input_deadline_expired`. A replaced window or a shutdown between events ends the act as
+  uncertain.
+- A click, drag or scroll act that stops because of those checks on a press, the drag start, a later drag vertex or a
+  wheel event replies with `evidence.deliveredUnits`, the input events already posted: the move alone counts as 1.
+- On a ref with a UIA `ScrollPattern`, a scroll of at least one viewport is one absolute position write computed from
+  the requested pixels and the reported view size, clamped to the ends; shorter scrolls and elements without usable
+  position data move three lines per 100 pixels, at least one; the distance is approximate in both cases. The pointer
+  does not move and no ancestor is searched. What each path reports is listed under [scroll deltas](#scroll-deltas).
+  - The write is used when every requested axis the element can scroll reports a view size between 0 and 100 and a
+    position, and one delta is at least the element's width or height on that axis. It covers all of those axes and
+    reads each back once; an unreadable one has no `after`. The outcome is `worked` only when every requested axis
+    moved toward its request, or was at that end and still is; otherwise `unknown`.
+  - The line steps of one request's ref scrolls run for 5 s in all, counting the element lookup but not the
+    live-target check before it: a scroll cut short adds `evidence.deliveredUnits` and the error
+    `input_deadline_expired`, which stops the transaction. A position write due after that time is not made and stops
+    it the same way, with `deliveredUnits: 0` and the whole request left.
+  - A requested axis the element cannot scroll is reported as not scrolled. When it can scroll none of them, the act
+    is refused with `invalid_request` and nothing changes: target the scrolling container.
+  - The element is looked up once. Its identity, enabled and offscreen state, the window and shutdown are checked
+    directly before every write; a write that fails is uncertain and nothing follows it.
 
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
 `read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.
@@ -478,6 +496,34 @@ On CDP browser states, `act_ui` `moveMouse` requires explicit `x`/`y` coordinate
 target fails with `invalid_args` rather than sending absent coordinates. Browser `keypress` requires
 a non-empty `keys` array (`invalid_args`). Both checks run before any batch step is delivered or
 the observation epoch advances. Desktop ref movement is unchanged.
+
+### Scroll deltas
+
+`scrollX`/`scrollY` are screen pixels (points on macOS, CSS pixels in a browser), not screenshot pixels; positive is
+right and down, at most 10000 per action. Outside a browser the distance is approximate: check the returned state.
+
+A larger delta is cut to 10000, and `act_ui` refuses a `scroll` that rounds to zero on both axes. `act_ui` `scroll`
+takes a `ref`, or `x`/`y` as a screenshot-pixel point. A browser page ignores `x`/`y` and scrolls its window without a
+`ref`; a browser ref that is not a scroll container does not scroll.
+
+After its summary, the `act_ui` result of a desktop root, or the error of a stopped one whose follow-up observation
+was aborted, has one line per `scroll` action with something to report.
+Each is built from fixed wording and these `evidence` fields; a value of another type or out of range is ignored:
+
+| Line, after `Action N: ` | Evidence |
+| --- | --- |
+| `posted 3 wheel notches down (about 300 px; the app decides the distance).` | `postedWheel {x, y}`: 120 per notch, positive right and up, up to 12000 either way |
+| `posted 9 scroll steps down; the app decides the distance.` | `postedScrollSteps {x, y}`: 1 to 10000, in the requested direction |
+| `vertical position 12% to 57%.` | `scrollPercent {x, y}`, each `{before, written, after}`: `before` and `after` from 0 to 100 |
+| `400 px down not scrolled.` | `unmovedScrollX`, `unmovedScrollY`: whole pixels, positive right and down, up to 10000 either way |
+| `scroll sent; movement not confirmed.` | `outcome` `unknown` and none of the above |
+
+Sentences that apply to one action share its line. When the outcome is `unknown`, an axis whose `before` and `after`
+read the same shows as `vertical position 0%; movement not confirmed.`, because a queued write can read back stale.
+
+The last line also needs a step that did not stop, reported no error and no uncertain delivery (no `evidence.error`
+either) and whose `deliveredUnits` is not 0. Any other step needs a `deliveredUnits` count of at least 2, since 1 is
+the pointer move alone.
 
 ## In-process retained-state revocation
 
@@ -812,8 +858,8 @@ own (#2057, #2080, #2070, #2085):
   collapse), each run of control characters (U+2028 and U+2029 included) collapses to one space
 
 Text without such characters and within its bound is shown as before. `details` is not rewritten, except
-`details.matches[].path` of `search_ui`, which is the rendered path, and `details.renderedOutline`, which is the
-rendered outline. An `@o` continuation page starts at a byte
+`details.matches[].path` of `search_ui`, which is the rendered path, `details.renderedOutline`, which is the rendered
+outline, and `details.note.regions[].label`. An `@o` continuation page starts at a byte
 offset, so it can begin in the middle of one of these lines.
 
 | Text | Where | Bound (characters) |
@@ -827,7 +873,8 @@ offset, so it can begin in the middle of one of these lines.
 
 `search_ui` and compact control lines also cut a `value` to 40 characters. The element bound is past the model text
 limit: a longer result is cut there and the rest kept under an `@o` ref.
-`read_text` returns an element's text whole, line breaks included.
+A console entry's text cut at its bound ends `… (N more characters)`, with the count dropped. `read_text` returns an element's
+text in pages of 12288 characters, line breaks included.
 
 ## Input delivery safety contract
 
@@ -1286,7 +1333,7 @@ Non-pointer actions on the same tool:
   gated only by `desktop_control`.
 - `writeClipboard { text }`: replaces the clipboard with plain text.
 
-`scroll` follows macOS natural scrolling: `scrollY: -5` arrives as a positive delta. Prefer `act_ui` for controls reachable by ref. Helper commands:
+`scroll` takes [scroll deltas](#scroll-deltas) and follows macOS natural scrolling: `scrollY: -5` arrives as a positive delta. Prefer `act_ui` for controls reachable by ref. Helper commands:
 `captureDisplay`, `desktopInput` (wire actions `type`/`key`). Needs Screen Recording and Accessibility.
 
 ### Tests
@@ -2061,7 +2108,7 @@ The npm package ships no Linux binary. It ships the locked Rust crate source (`n
 
 Every replacement helper is probed before it receives commands, including after a running helper exits. After a successful validation, respawns request static compatibility metadata without probing desktop services. A compatibility timeout discards the child without reinstalling: a stalled helper does not prove the installed binary is stale. Older helpers that ignore the metadata request may still stall; rebuild the helper to use this mode. When `exit` arrives before a replacement starts, replies already buffered on the old helper's stdout can drain before `close`. A stdin error such as `EPIPE` before `exit` instead discards that helper and may lose buffered replies; their outcome is unknown.
 
-The client also requires `release-journal` on every helper child, including respawns: protocol-11 helpers without it are rejected before physical commands. Rebuild the helper with the updated package; remove or rebuild any stale prebuilt first so setup does not reinstall it. The `snapshot-deadline` marker ships with protocol `11`. It marks the per-snapshot AT-SPI deadline (#1349) and helpers built from merged `main` with the marker also include the interpreter `blockAliases` (#1359); earlier branch builds can report the marker without them. A protocol-11 helper missing the marker is rejected and replaced too (#1352). Without `PI_COMPUTER_USE_ALLOW_BUILD=1` and with no prebuilt, setup cannot replace it: the error carries setup's `No Linux prebuilt helper found` and the rejection, `Linux helper lacks required features: ...` with the `PI_COMPUTER_USE_ALLOW_BUILD=1 node .../setup-helper.mjs --platform linux` rebuild command. Setup installs a `prebuilt/linux/<arch>/linux-bridge` before building from source even with `PI_COMPUTER_USE_ALLOW_BUILD=1`, so a stale prebuilt in a git checkout is reinstalled and fails validation again: remove it or rebuild it with `npm run build:linux`; the error names its path.
+The client also requires `release-journal` on every helper child, including respawns: protocol-11 helpers without it are rejected before physical commands. It requires `pixel-wheel-v1` likewise: an older helper reads each scroll pixel as a wheel click (#2082). Rebuild the helper with the updated package; remove or rebuild any stale prebuilt first so setup does not reinstall it. The `snapshot-deadline` marker ships with protocol `11`. It marks the per-snapshot AT-SPI deadline (#1349) and helpers built from merged `main` with the marker also include the interpreter `blockAliases` (#1359); earlier branch builds can report the marker without them. A protocol-11 helper missing the marker is rejected and replaced too (#1352). Without `PI_COMPUTER_USE_ALLOW_BUILD=1` and with no prebuilt, setup cannot replace it: the error carries setup's `No Linux prebuilt helper found` and the rejection, `Linux helper lacks required features: ...` with the `PI_COMPUTER_USE_ALLOW_BUILD=1 node .../setup-helper.mjs --platform linux` rebuild command. Setup installs a `prebuilt/linux/<arch>/linux-bridge` before building from source even with `PI_COMPUTER_USE_ALLOW_BUILD=1`, so a stale prebuilt in a git checkout is reinstalled and fails validation again: remove it or rebuild it with `npm run build:linux`; the error names its path.
 
 The source build needs `cargo` (Rust toolchain via [rustup](https://rustup.rs)) and a C linker (e.g. `build-essential`), and runs only when you opt in:
 
@@ -2188,6 +2235,8 @@ The shared cleanup contract above addresses [#167](https://github.com/nredd/pi-h
 | Open a URL | Yes | Yes | `xdg-open` |
 
 “Capability-gated” means the target must export the corresponding AT-SPI interface. X11 physical fallback reports an `unknown` outcome unless later observation or a postcondition verifies the result. Capture prefers XComposite so covered windows can still be read; the `GetImage` fallback explicitly warns that pixels may be stale or obscured.
+
+X11 scrolls take [`scrollX`/`scrollY`](#scroll-deltas). X11 has no pixel wheel unit: 100 pixels is one wheel click, rounded to nearest with halves away from zero and at least one click for a nonzero axis. A fully delivered scroll reports `evidence.postedWheel`, 120 per click, positive right and up.
 
 ## Background and headless guarantees
 
@@ -2796,7 +2845,7 @@ Pass dependent click/type steps together and use expect for observable completio
 | `keypress` | `ref`: `string` (optional); `keys`: array of `string` (required) minItems: `1`. |
 | `secondaryAction` | `ref`: `string` (required); `name`: `string` (required) |
 | `selectText` | `ref`: `string` (required); `start`: `integer` (required) minimum: `0`.; `length`: `integer` (optional) minimum: `0`. |
-| `scroll` | `ref`: `string` (optional); `scrollX`: `number` (optional); `scrollY`: `number` (optional) |
+| `scroll` | `ref`: `string` (optional); `x`: `number` (optional); `y`: `number` (optional); `scrollX`: `number` (optional); `scrollY`: `number` (optional); see [scroll deltas](#scroll-deltas) |
 | `drag` | `path`: array of object (x: `number`, y: `number`) (required) minItems: `2`. |
 | `moveMouse` | `x`: `number` (required); `y`: `number` (required) |
 
@@ -2917,8 +2966,8 @@ On macOS, a drag returns `invalid_args` before any mouse event is sent when a co
 | `y` | `number` | no | Global point y (negative above the main display is valid) |
 | `button` | `left` \| `right` \| `middle` | no | — |
 | `clickCount` | `integer` | no | — minimum: `1`, maximum: `3`. |
-| `scrollX` | `integer` | no | — |
-| `scrollY` | `integer` | no | — |
+| `scrollX` | `integer` | no | See [scroll deltas](#scroll-deltas) |
+| `scrollY` | `integer` | no | See [scroll deltas](#scroll-deltas) |
 | `path` | array of object (x: `number`, y: `number`) | no | — minItems: `2`. |
 | `text` | `string` | no | — |
 | `keys` | array of `string` | no | — minItems: `1`. |
