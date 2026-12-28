@@ -395,9 +395,11 @@ impl DrawnPopup {
     }
 }
 
-/// Whether pointer input at `point` may land on `at_point`: the window itself, or a popup
-/// the look's image showed there that `live` still reads as the same owned window in the
-/// same place. A popup that opened, moved or was replaced since was never seen there.
+/// Whether pointer input at `point` may land on `at_point`, the window there now. What the
+/// look's image showed at the point decides: the topmost popup it painted there, which
+/// `drawn` lists last, must be `at_point` and `live` must still read it as the same owned
+/// window in the same place. Only where it painted no popup is the window itself accepted,
+/// so a click aimed at a popup that has closed never reaches what was beneath it.
 pub fn pointer_lands_on_window(
     target: isize,
     at_point: isize,
@@ -405,13 +407,10 @@ pub fn pointer_lands_on_window(
     drawn: &[DrawnPopup],
     live: impl FnOnce(isize) -> Option<PopupPlace>,
 ) -> bool {
-    if at_point == target {
-        return true;
+    match drawn.iter().rev().find(|popup| popup.painted_at(point)) {
+        Some(popup) => at_point == popup.place.hwnd && live(at_point) == Some(popup.place),
+        None => at_point == target,
     }
-    drawn
-        .iter()
-        .find(|popup| popup.place.hwnd == at_point)
-        .is_some_and(|popup| popup.painted_at(point) && live(at_point) == Some(popup.place))
 }
 
 /// The drawn popups `action` may reach by screen point. Text never goes to a popup, so

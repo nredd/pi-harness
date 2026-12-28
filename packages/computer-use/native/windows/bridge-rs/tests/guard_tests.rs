@@ -995,6 +995,11 @@ fn pointer_input_lands_on_a_popup_only_where_the_look_drew_it() {
         pointer_lands_on_window(FRAME, at_point, point, &drawn, |_| live)
     };
     assert!(lands(FRAME, (0, 0), None));
+    // A popup over a point the image showed as the window.
+    assert!(lands(FRAME, (100, 50), None));
+    // The popup painted at the point closed: not what was beneath it either.
+    assert!(!lands(FRAME, (101, 50), None));
+    assert!(!lands(FRAME, (101, 50), Some(place)));
     assert!(lands(20, (101, 50), Some(place)));
     // Opened after the image, or left out of it.
     assert!(!lands(21, (101, 50), Some(place)));
@@ -1017,6 +1022,59 @@ fn pointer_input_lands_on_a_popup_only_where_the_look_drew_it() {
     for live in [None, Some(moved), Some(replaced)] {
         assert!(!lands(20, (101, 50), live), "{live:?}");
     }
+}
+
+#[test]
+fn the_topmost_painted_popup_decides_where_popups_overlap() {
+    // A submenu, handle 21, drawn over the middle pixel at (101, 50) of its menu, handle 20.
+    let mut submenu = drawn_popup();
+    submenu.place.hwnd = 21;
+    submenu.painted = vec![0b0010];
+    let drawn = [drawn_popup(), submenu];
+    let lands = |at_point, point, closed: Option<isize>| {
+        pointer_lands_on_window(FRAME, at_point, point, &drawn, |handle| {
+            let popup = drawn.iter().find(|popup| popup.place.hwnd == handle)?;
+            (closed != Some(handle)).then_some(popup.place)
+        })
+    };
+    assert!(lands(21, (101, 50), None));
+    // Once the submenu closed, the menu beneath it was never seen at that point.
+    assert!(!lands(20, (101, 50), Some(21)));
+    assert!(!lands(FRAME, (101, 50), Some(21)));
+    // Where the submenu painted nothing, the menu is still the topmost.
+    assert!(lands(20, (102, 50), Some(21)));
+    assert!(!lands(21, (102, 50), None));
+}
+
+#[test]
+fn nothing_is_posted_at_a_popup_that_closed_since_the_look() {
+    let drawn = [drawn_popup()];
+    let posted = Cell::new(false);
+    let error = deliver_path(
+        Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 200.0,
+        },
+        None,
+        &[(101.0, 50.0)],
+        // The window is what lies at the point now.
+        |x, y| {
+            if pointer_lands_on_window(FRAME, FRAME, (x as i32, y as i32), &drawn, |_| None) {
+                Ok(true)
+            } else {
+                Err(ProtocolError::new("covered", ErrorCode::OccludedTarget))
+            }
+        },
+        || {
+            posted.set(true);
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code, ErrorCode::OccludedTarget);
+    assert!(!posted.get());
 }
 
 #[test]

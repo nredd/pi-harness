@@ -210,8 +210,7 @@ install a helper, change accessibility settings or grant privileges. #673 remain
 - `act` keyboard input starts only when system keyboard focus is verified on the target or a descendant of it, inside
   the admitted window instance. Checked once, before the first unit: the window is foreground, the focused UIA
   element's ancestry reaches the window's own element through the target, every native handle on that path belongs
-  to that window (an owned dialog is a different window; for `keypress` only, a [popup of the window](#popups-of-the-window) is
-  not), and the focused element's process and its nearest
+  to that window (an owned dialog is a different window; [popups of the window](#popups-of-the-window) are covered below), and the focused element's process and its nearest
   native window's process are identified and outside `blockedApps` (`app_blocked`), because an app hosted in another
   process's frame is not that process. The focused window's process is pinned after this check and not compared with
   those two, which can legitimately differ for hosted content.
@@ -233,8 +232,8 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   `keypress` asks neither.
 - While a menu is open (classic Win32 menus take no focus but read the keys), `typeText` and the `setText` keyboard
   fallback refuse with `focus_not_acquired`. `keypress` while a menu is open is attempted under the same focus checks,
-  and is refused with `focus_not_acquired` if focus sits in a window that is not a
-  [popup of the window](#popups-of-the-window). `keypress` to an open context
+  and is refused with `focus_not_acquired` if focus sits in another window
+  ([popups of the window](#popups-of-the-window) are covered below). `keypress` to an open context
   menu, system menu or menu-bar drop-down is supported. `setText` through `ValuePattern` posts no keys and is
   unaffected.
 - <a id="popups-of-the-window"></a>A popup of the window, such as a XAML context flyout, is part of it (`#2081`). It is a top-level window with
@@ -244,10 +243,13 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   popup of another process over the window is still `occluded_target`, and `blockedApps` applies to a popup's
   executable as to any other. A dialog (`#32770` or `WS_EX_DLGMODALFRAME`) is not a popup, captioned or not. The
   window image draws each popup, clipped to the window's frame and without its black margin. Pointer input, and
-  `keypress` by ref, may land on a popup only where the image of the act's look drew it, and only while it is the same
-  window at the same place and size: one that opened, moved or was replaced since, failed to render, is outside the
-  margin or had no image (a semantic look) is `occluded_target`. Observe it again. `typeText` and `setText` never
-  reach a popup by point. `keypress` accepts UIA focus inside such a popup while Win32 foreground and
+  `keypress` by ref, follow what the image of the act's look showed at the point. Where it painted a popup, the topmost
+  one there must still be at the point, as the same window at the same place and size: if it closed, moved or was
+  replaced, neither the window nor a popup beneath may take the input (`occluded_target`), also for a later press of a
+  multi-click or a drag vertex. Where it painted none, the point must be the window: a popup that opened since, failed
+  to render or had no image (a semantic look) is `occluded_target`. Observe again in either case. `typeText` and
+  `setText` never reach a popup by point. One relaxation of the focus rule above: for `keypress` only, UIA focus may
+  lie in such a popup, of the same process or the content process and outside `blockedApps`, while Win32 foreground and
   keyboard focus stay in the window; a popup that takes them is refused. `typeText` and `setText` refuse focus whose
   UIA ancestry passes through the popup (a XAML flyout holding a text box was not exercised). A popup root owned by a UWP app cannot be observed or acted on by
   itself (`coordinate_blocked`: its thread's desktop cannot be read); use the owner window's observation. Drive an open

@@ -1563,6 +1563,7 @@ mod native {
 pub(crate) mod tests {
     use super::delivery::*;
     use super::*;
+    use crate::guard::{pointer_lands_on_window, DrawnPopup, PopupPlace};
     use std::collections::VecDeque;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1606,6 +1607,8 @@ pub(crate) mod tests {
         background_after: std::cell::Cell<Option<usize>>,
         /// The process of another window under this point, `None` when unreadable.
         other_owner_at: RefCell<Option<PointOwner>>,
+        /// The popup the look drew, and the recorded events after which it is closed.
+        popup: RefCell<Option<(DrawnPopup, usize)>>,
     }
 
     impl ScriptedSink {
@@ -1631,6 +1634,7 @@ pub(crate) mod tests {
                 moving_after: std::cell::Cell::new(None),
                 background_after: std::cell::Cell::new(None),
                 other_owner_at: RefCell::new(None),
+                popup: RefCell::new(None),
             }
         }
 
@@ -1673,6 +1677,16 @@ pub(crate) mod tests {
             point: (i32, i32),
         ) -> Result<(), ProtocolError> {
             self.ownership.borrow_mut().push(point);
+            if let Some((popup, closes_after)) = self.popup.borrow().as_ref() {
+                let open = self.events.borrow().len() < *closes_after;
+                // The bound target, handle 1, is what a closed popup leaves at the point.
+                let at_point = if open { popup.place.hwnd } else { 1 };
+                if !pointer_lands_on_window(1, at_point, point, std::slice::from_ref(popup), |_| {
+                    open.then_some(popup.place)
+                }) {
+                    return Err(ProtocolError::new("closed", ErrorCode::OccludedTarget));
+                }
+            }
             if self
                 .covered_after
                 .get()
@@ -2646,6 +2660,58 @@ pub(crate) mod tests {
             );
             assert_eq!(sink.events(), press_events(MouseButton::Left, presses));
             assert_eq!(sink.ownership.borrow().last(), Some(&(11, 21)));
+        }
+    }
+
+    /// A popup the look painted over the 100x100 pixels at the screen origin.
+    fn painted_popup() -> DrawnPopup {
+        DrawnPopup {
+            place: PopupPlace {
+                hwnd: 2,
+                instance: admitted(),
+                rect: (0, 0, 100, 100),
+            },
+            painted: vec![0xff; 100 * 100 / 8],
+        }
+    }
+
+    #[test]
+    fn a_popup_that_closes_under_a_gesture_takes_no_later_press_or_vertex() {
+        let click = pointer_args("click", json!({"clickCount":2}));
+        let mut drag = pointer_args("drag", json!({}));
+        drag["resolvedPath"] = json!([{"x":10,"y":20},{"x":30,"y":40},{"x":50,"y":20}]);
+        // The first press closes the popup, as choosing a flyout item does.
+        let sink = steady_sink();
+        sink.popup.replace(Some((painted_popup(), 3)));
+        let result = run_act(&sink, &click, "coordinates").unwrap();
+        assert_eq!(result["error"]["code"], "occluded_target");
+        assert_eq!(
+            result["evidence"],
+            json!({ "postedClicks": 1, "deliveredUnits": 3 })
+        );
+        assert_eq!(sink.events(), press_events(MouseButton::Left, 1));
+        let sink = steady_sink();
+        sink.popup.replace(Some((painted_popup(), 2)));
+        let result = run_act(&sink, &drag, "coordinates").unwrap();
+        assert_eq!(result["error"]["code"], "occluded_target");
+        assert_eq!(
+            result["evidence"],
+            json!({ "postedVertices": 1, "deliveredUnits": 3 })
+        );
+        // A popup that stays open takes the whole gesture.
+        for (args, evidence) in [
+            (&click, json!({ "postedClicks": 2 })),
+            (&drag, json!({ "postedVertices": 3 })),
+        ] {
+            let sink = steady_sink();
+            sink.popup.replace(Some((painted_popup(), usize::MAX)));
+            let result = run_act(&sink, args, "coordinates").unwrap();
+            assert_eq!(result["error"], Value::Null, "{result}");
+            assert_eq!(result["evidence"]["postedClicks"], evidence["postedClicks"]);
+            assert_eq!(
+                result["evidence"]["postedVertices"],
+                evidence["postedVertices"]
+            );
         }
     }
 

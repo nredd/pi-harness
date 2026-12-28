@@ -121,7 +121,7 @@ const REFUSAL_GUIDANCE = new Map<string | undefined, string>([
 	],
 	[
 		"coordinate_blocked",
-		"That root, point or input lease could not be verified. A popup that cannot be observed as its own root is shown in the observation of the window that opened it. Keyboard input takes a ref or no target, not a point.",
+		"That root, point or input lease could not be verified. A popup that cannot be observed as its own root may be shown in the observation of the window that opened it. Keyboard input takes a ref or no target, not a point.",
 	],
 	["target_not_editable", "That control takes no typed text; target or click an edit field."],
 	["root_stale", "Target window is no longer the admitted instance; rediscover it with find_roots."],
