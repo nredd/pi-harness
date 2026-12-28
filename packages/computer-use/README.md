@@ -2129,6 +2129,8 @@ The shared cleanup contract above addresses [#167](https://github.com/nredd/pi-h
 
 “Capability-gated” means the target must export the corresponding AT-SPI interface. X11 physical fallback reports an `unknown` outcome unless later observation or a postcondition verifies the result. Capture prefers XComposite so covered windows can still be read; the `GetImage` fallback explicitly warns that pixels may be stale or obscured.
 
+`scrollX`/`scrollY` are pixels, positive right and down, clamped to 10000. X11 has no pixel wheel unit: 100 pixels is one wheel click, rounded to nearest with halves away from zero and at least one click for a nonzero axis, and the target decides the distance. A fully delivered scroll reports `evidence.postedWheel`, 120 per click, positive right and up. The client requires the `pixel-wheel-v1` helper feature, since an older helper would read each pixel as a click; upgrade one like the other required features.
+
 ## Background and headless guarantees
 
 Linux always attempts AT-SPI semantics first. Semantic delivery does not request compositor focus or inject global input; background delivery is not invisible execution, because an application may still update its visible window.

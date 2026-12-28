@@ -1730,17 +1730,20 @@ impl<S: InputSink> Input<S> {
         }
         Ok(())
     }
-    pub fn scroll(&self, x: i32, y: i32, dx: f64, dy: f64) -> Result<(), ProtocolError> {
+    /// Scroll by `dx`/`dy` pixels, positive right and down, as one press per wheel click.
+    /// Returns the wheel data posted, 120 per click, positive right and up.
+    pub fn scroll(&self, x: i32, y: i32, dx: f64, dy: f64) -> Result<(i32, i32), ProtocolError> {
+        let (right, down) = (wheel_clicks(dx), wheel_clicks(dy));
         self.preflight_point(x, y)?;
         self.fake_at(MOTION_NOTIFY_EVENT, 0, x, y)?;
         let mut held = Held::new(self);
-        for _ in 0..dy.abs().ceil().clamp(0., 100.) as usize {
-            held.tap_at(if dy < 0. { 4 } else { 5 }, (x, y))?;
+        for _ in 0..down.unsigned_abs() {
+            held.tap_at(if down < 0 { 4 } else { 5 }, (x, y))?;
         }
-        for _ in 0..dx.abs().ceil().clamp(0., 100.) as usize {
-            held.tap_at(if dx < 0. { 6 } else { 7 }, (x, y))?;
+        for _ in 0..right.unsigned_abs() {
+            held.tap_at(if right < 0 { 6 } else { 7 }, (x, y))?;
         }
-        Ok(())
+        Ok((right * WHEEL_DATA_PER_CLICK, -down * WHEEL_DATA_PER_CLICK))
     }
     /// Validate the whole path up front, then recheck the start before the motion and
     /// the press, and each destination before its motion.
@@ -1909,6 +1912,25 @@ impl<S: InputSink> Input<S> {
         self.mark_held_unknown(owed);
         owed.after_post(&self.post_checked(owed.event, owed.detail, 0, 0))
     }
+}
+
+/// Screen pixels one wheel click stands for.
+const PIXELS_PER_WHEEL_CLICK: f64 = 100.0;
+/// The most pixels one scroll axis takes: 100 clicks.
+const MAX_SCROLL_PIXELS: f64 = 10_000.0;
+/// `WHEEL_DELTA`, the unit `evidence.postedWheel` shares with the Windows helper.
+const WHEEL_DATA_PER_CLICK: i32 = 120;
+
+/// Signed wheel clicks for a scroll delta in pixels: clamped, rounded to nearest with halves
+/// away from zero, and at least one for a nonzero delta. A non-finite delta is zero.
+fn wheel_clicks(pixels: f64) -> i32 {
+    if !pixels.is_finite() || pixels == 0.0 {
+        return 0;
+    }
+    let clicks = (pixels.abs().min(MAX_SCROLL_PIXELS) / PIXELS_PER_WHEEL_CLICK)
+        .round()
+        .max(1.0);
+    clicks.copysign(pixels) as i32
 }
 
 const SHIFT_KEYSYM: u32 = 0xffe1;
@@ -2983,7 +3005,7 @@ mod tests {
 
         // Scroll refused on the second notch release.
         let input = Input::with_sink(RecordingSink::default().refuse_admission_after(5));
-        input.scroll(0, 0, 0.0, 3.0).unwrap_err();
+        input.scroll(0, 0, 0.0, 300.0).unwrap_err();
         assert_eq!(
             trace(&input),
             [
@@ -5155,7 +5177,7 @@ mod tests {
         input.click(1, 1, "left", 1).unwrap_err();
         assert_eq!(trace(&input), [("move", 0, true)]);
         let input = Input::with_sink(RecordingSink::default().cover_points_after(3));
-        input.scroll(1, 1, 0.0, 3.0).unwrap_err();
+        input.scroll(1, 1, 0.0, 300.0).unwrap_err();
         assert_eq!(
             trace(&input),
             [
@@ -5164,6 +5186,47 @@ mod tests {
                 ("button-", 5, true)
             ]
         );
+    }
+
+    #[test]
+    fn scroll_reads_pixels_as_wheel_clicks() {
+        for (pixels, clicks) in [
+            (0.0, 0),
+            (-0.0, 0),
+            (1.0, 1),
+            (-1.0, -1),
+            (149.0, 1),
+            (150.0, 2),
+            (-150.0, -2),
+            (10_000.0, 100),
+            (50_000.0, 100),
+            (-50_000.0, -100),
+            (1e300, 100),
+            (-1e300, -100),
+            (f64::NAN, 0),
+            (f64::INFINITY, 0),
+            (f64::NEG_INFINITY, 0),
+        ] {
+            assert_eq!(wheel_clicks(pixels), clicks, "{pixels}");
+        }
+    }
+
+    #[test]
+    fn scroll_posts_the_buttons_and_reports_the_wheel_data() {
+        // Positive deltas are right and down; wheel data is positive right and up.
+        for (dx, dy, buttons, wheel) in [
+            (200.0, 300.0, [5, 5, 5, 7, 7], (240, -360)),
+            (-200.0, -300.0, [4, 4, 4, 6, 6], (-240, 360)),
+        ] {
+            let input = Input::with_sink(RecordingSink::default());
+            assert_eq!(input.scroll(1, 1, dx, dy).unwrap(), wheel);
+            let pressed = trace(&input)
+                .into_iter()
+                .filter(|(kind, ..)| *kind == "button+")
+                .map(|(_, button, _)| button)
+                .collect::<Vec<_>>();
+            assert_eq!(pressed, buttons);
+        }
     }
 
     #[test]
