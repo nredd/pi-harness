@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { AgentToolResult, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { scrollDelta } from "./actions.ts";
 import { effectiveBlockedBundleIds, getComputerUseConfig } from "./config.ts";
 import { renderedErrorCode } from "./platform/coerce.ts";
 import { HelperCommandError, macosHelper } from "./platform/macos/helper.ts";
@@ -276,7 +277,14 @@ export async function executeDesktopInput(
 			? { ...params, action: "type" }
 			: params.action === "keypress"
 				? { ...params, action: "key" }
-				: params;
+				: params.action === "scroll"
+					? {
+							...params,
+							// The `act_ui` limit: at most 10000 per action.
+							...(params.scrollX === undefined ? {} : { scrollX: scrollDelta(params.scrollX) }),
+							...(params.scrollY === undefined ? {} : { scrollY: scrollDelta(params.scrollY) }),
+						}
+					: params;
 	// The helper refuses (`app_blocked`) when keys go to, or the pointer lands on, a blocked app, and `activateApp` of one.
 	const blockedBundleIds = effectiveBlockedBundleIds();
 	const result = await withDesktopLock(

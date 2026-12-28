@@ -1,6 +1,6 @@
 import type { MouseButtonName, UiAction } from "./contract.ts";
 import { INCIDENTAL_ACTIONS, type OutlineNode } from "./outline.ts";
-import { renderedElementText, toFiniteNumber } from "./platform/coerce.ts";
+import { MAX_SCROLL_PIXELS, renderedElementText, toFiniteNumber } from "./platform/coerce.ts";
 import type { HelperActResult } from "./platform/types.ts";
 
 export type ActionTarget = { ref: string } | { x: number; y: number } | { focus: { x: number; y: number } };
@@ -109,8 +109,14 @@ function clickCount(value: unknown, fallback = 1): number {
 	return Math.max(1, Math.min(3, Math.round(toFiniteNumber(value, fallback))));
 }
 
-function scrollDelta(value: unknown): number {
-	return Math.max(-10_000, Math.min(10_000, Math.round(toFiniteNumber(value, 0))));
+/**
+ * One requested scroll axis in whole pixels, positive right and down.
+ *
+ * @param value The requested `scrollX` or `scrollY`.
+ * @returns The rounded delta, at most `MAX_SCROLL_PIXELS` either way; 0 for anything but a number.
+ */
+export function scrollDelta(value: unknown): number {
+	return Math.max(-MAX_SCROLL_PIXELS, Math.min(MAX_SCROLL_PIXELS, Math.round(toFiniteNumber(value, 0))));
 }
 
 function keys(value: unknown): string[] {

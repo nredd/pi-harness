@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test, vi } from "vitest";
 import { type ActionState, prepareAction } from "../src/actions.ts";
 import type { OutlineNode } from "../src/outline.ts";
-import { renderedElementText } from "../src/platform/coerce.ts";
+import { quotedText, renderedElementText } from "../src/platform/coerce.ts";
 import { browserSnapshot, observeBrowser } from "./support/fake-browser.mjs";
 import { desktopRoot, installFakeDesktop, lookPayload, wireButton, wireNode } from "./support/fake-desktop.mjs";
 import { COLLAPSED, FORGED, forgedLines, QUOTED } from "./support/forged-text.ts";
@@ -190,6 +190,32 @@ test("an element field is cut only far past the model text limit", () => {
 	assert.equal(renderedElementText("e".repeat(1024 * 1024 + 1)), "e".repeat(1024 * 1024));
 });
 
+test("quoted text is bounded, as a bare string and inside an array or object", () => {
+	assert.equal(quotedText("abcdef", 3), '"abc"');
+	assert.equal(quotedText(["abcdef", "gh"], 3), '["abc","gh"]');
+	assert.equal(quotedText({ key: ["abcdef"] }, 3), '{"key":["abc"]}');
+	const long = "e".repeat(1024 * 1024 + 1);
+	assert.equal(quotedText(long).length, 1024 * 1024 + 2);
+	assert.equal(quotedText([long]).length, 1024 * 1024 + 4);
+});
+
+test("a console level is cut at 240 characters, and only a cut text is marked", async ({ onTestFinished }) => {
+	const fake = await installFakeDesktop(onTestFinished);
+	fake.chromeApps.add("App1");
+	fake.tree = [wireButton("b1", "Go")];
+	const { stateId } = await fake.observe();
+	const entries = [
+		{ level: "l".repeat(241), text: "m".repeat(1024) },
+		{ level: "log", text: "n".repeat(1025) },
+	];
+	cdpMocks.cdpTabForWindow.mockResolvedValueOnce({ drainConsole: () => entries });
+
+	const text = await press(fake, stateId);
+
+	const block = [`[${"l".repeat(240)}] ${"m".repeat(1024)}`, `[log] ${"n".repeat(1024)}\u2026 (1 more characters)`];
+	assert.ok(text.includes(`since the last action:\n${block.join("\n")}\n\n`), text);
+});
+
 test("browser console entries take one bounded line each", async ({ onTestFinished }) => {
 	const fake = await installFakeDesktop(onTestFinished);
 	fake.chromeApps.add("App1");
@@ -213,7 +239,7 @@ test("browser console entries take one bounded line each", async ({ onTestFinish
 		`[log] ${COLLAPSED}`,
 		`[${COLLAPSED}] ok`,
 		"[exception] Error: boom     at f (a.js:1:1)",
-		`[error] ${"m".repeat(1024)}`,
+		`[error] ${"m".repeat(1024)}\u2026 (3976 more characters)`,
 	].join("\n");
 	assert.ok(text.includes(`\n\n${block}\n\n`), text);
 	assert.deepEqual(forgedLines(text), []);

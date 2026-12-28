@@ -14,6 +14,7 @@ import {
 	outcomeAfterObservedValues,
 	type PreparedAction,
 	prepareAction,
+	scrollDelta,
 	strictHeadlessRejection,
 	unsupportedActionRejection,
 } from "./actions.ts";
@@ -129,6 +130,7 @@ import {
 	renderedRootDelta,
 	renderedRootKind,
 	renderedText,
+	scrollReport,
 	toFiniteNumber,
 	toOptionalBoolean,
 } from "./platform/coerce.ts";
@@ -1763,7 +1765,9 @@ function helperActRequest(target: ResolvedTarget, action: PreparedAction, policy
 
 /** One console entry as one result line: the page chooses its text. `details` keeps it whole. */
 function consoleLine(entry: CdpConsoleEntry): string {
-	return `[${renderedText(entry.level)}] ${renderedText(entry.text, MAX_CONSOLE_CHARS)}`;
+	const dropped = entry.text.length - MAX_CONSOLE_CHARS;
+	const cut = dropped > 0 ? `\u2026 (${dropped} more characters)` : "";
+	return `[${renderedText(entry.level)}] ${renderedText(entry.text, MAX_CONSOLE_CHARS)}${cut}`;
 }
 
 /** The most characters of a follow-up observation's error message shown in result text. */
@@ -1790,6 +1794,19 @@ function rootDeltaLines(execution: ExecutionTrace): string[] {
 		if (delta.change === "focused") return `Root focused: ${delta.kind}${suffix}`;
 		return `Root changed: ${delta.kind}${suffix}`;
 	});
+}
+
+/** One line per scroll step that has something to report, in the fixed forms of `scrollReport`. */
+function scrollLines(actions: UiAction[], execution: ExecutionTrace): string {
+	return actions
+		.map((action, index) => {
+			const step = execution.steps?.[index];
+			if (action.action !== "scroll" || !step) return "";
+			const requested = { x: scrollDelta(action.scrollX), y: scrollDelta(action.scrollY) };
+			const report = scrollReport(requested, step, execution.stoppedAt === index);
+			return report ? `\nAction ${index + 1}: ${report}` : "";
+		})
+		.join("");
 }
 
 function windowDetails(
@@ -3506,6 +3523,7 @@ export async function terminalDesktopActionResult(
 	error: unknown,
 	condition?: ReturnType<typeof validateCondition>,
 	provisional?: ProvisionalAbsence,
+	scrollText = "",
 ): Promise<AgentToolResult<TerminalDesktopActionDetails>> {
 	await normalizeRootDeltaRefs(execution, target);
 	const unknownIndex = indeterminateStepIndex(execution);
@@ -3642,7 +3660,7 @@ export async function terminalDesktopActionResult(
 		: execution.outcome === "unknown"
 			? `Delivery of the action is unknown, and its ${rootLine}\nNo successor state was created. ${observeAgainGuidance({ retrySafe: false, check: "it" })}`
 			: `The action was delivered, ${targetClosed ? "and" : "but"} its ${rootLine}\nNo successor state was created. Call find_roots, then observe_ui to continue.`;
-	return { content: [{ type: "text", text: result }], details };
+	return { content: [{ type: "text", text: `${result}${scrollText}` }], details };
 }
 
 /** How a stopped transaction reads: its opening sentence and its one replay decision. */
@@ -3883,11 +3901,12 @@ async function performDesktopTransaction(
 					});
 				}
 				const stop = stopReport(execution);
+				const summary = stop
+					? `${stop.opening} ${successorGuidance(stop, capture.capture.stateId)}`
+					: `Executed ${executedActions.length} checked UI action${executedActions.length === 1 ? "" : "s"} in ${targetLabel(target)}. Returned state ${capture.capture.stateId}.`;
 				const built = await buildToolResult(
 					"act_ui",
-					stop
-						? `${stop.opening} ${successorGuidance(stop, capture.capture.stateId)}`
-						: `Executed ${executedActions.length} checked UI action${executedActions.length === 1 ? "" : "s"} in ${targetLabel(target)}. Returned state ${capture.capture.stateId}.`,
+					`${summary}${scrollLines(executedActions, execution)}`,
 					capture,
 					execution,
 					signal,
@@ -3911,13 +3930,21 @@ async function performDesktopTransaction(
 						throw Object.assign(
 							new ComputerUseError(
 								execution.error?.code ?? "aborted",
-								`${stop.opening} The follow-up observation was aborted. ${observeAgainGuidance(stop)}`,
+								`${stop.opening} The follow-up observation was aborted. ${observeAgainGuidance(stop)}${scrollLines(executedActions, execution)}`,
 							),
 							{ execution, cause: error },
 						);
 					throw error;
 				}
-				return await terminalDesktopActionResult(target, baseView.stateId, execution, error, condition, provisional);
+				return await terminalDesktopActionResult(
+					target,
+					baseView.stateId,
+					execution,
+					error,
+					condition,
+					provisional,
+					scrollLines(executedActions, execution),
+				);
 			}
 		}, signal),
 	);
@@ -4016,8 +4043,8 @@ async function performBrowserTransaction(
 			else if (action.action === "scroll")
 				worked = await cdpScrollForContext(
 					contextId,
-					toFiniteNumber(action.scrollX, 0),
-					toFiniteNumber(action.scrollY, 0),
+					scrollDelta(action.scrollX),
+					scrollDelta(action.scrollY),
 					target?.backendNodeId,
 				);
 			else if (action.action === "drag") worked = await cdpDragForContext(contextId, normalizeActionPath(action.path));
@@ -4080,7 +4107,7 @@ function validateActionTarget(action: UiAction): void {
 		throw new Error(`${action.action} requires exactly one target: ref or x/y coordinates.`);
 	}
 	if (action.action === "press" && !hasRef) throw new Error("press requires an actionable ref.");
-	if (action.action === "scroll" && toFiniteNumber(action.scrollX, 0) === 0 && toFiniteNumber(action.scrollY, 0) === 0)
+	if (action.action === "scroll" && scrollDelta(action.scrollX) === 0 && scrollDelta(action.scrollY) === 0)
 		throw new Error("scroll requires a non-zero scrollX or scrollY delta.");
 	if (
 		action.clickCount !== undefined &&
