@@ -224,6 +224,7 @@ export function scrollReport(
 	const pixels: { amount: number; way: string }[] = [];
 	const stepped: string[] = [];
 	const moved: string[] = [];
+	const still: string[] = [];
 	const unmoved: string[] = [];
 	// Vertical first: it is the common axis.
 	for (const axis of ["y", "x"] as const) {
@@ -240,8 +241,12 @@ export function scrollReport(
 		const position = fields(positions[axis]);
 		const before = percent(position.before);
 		const after = percent(position.after);
-		if (before !== undefined && after !== undefined)
-			moved.push(`${axis === "x" ? "horizontal" : "vertical"} position ${before}% to ${after}%`);
+		if (before !== undefined && after !== undefined) {
+			const name = `${axis === "x" ? "horizontal" : "vertical"} position`;
+			// A provider may queue the write, so an unchanged read-back does not show the view stayed.
+			if (step.outcome === "unknown" && before === after) still.push(`${name} ${before}%`);
+			else moved.push(`${name} ${before}% to ${after}%`);
+		}
 		const left = boundedInteger(
 			evidence[axis === "x" ? "unmovedScrollX" : "unmovedScrollY"],
 			MAX_SCROLL_PIXELS,
@@ -256,6 +261,7 @@ export function scrollReport(
 	}
 	if (stepped.length) sentences.push(`posted ${stepped.join(" and ")}; the app decides the distance.`);
 	if (moved.length) sentences.push(`${moved.join(", ")}.`);
+	if (still.length) sentences.push(`${still.join(", ")}; movement not confirmed.`);
 	if (unmoved.length) sentences.push(`${unmoved.join(" and ")} not scrolled.`);
 	if (sentences.length)
 		return sentences
@@ -270,6 +276,7 @@ export function scrollReport(
 		evidence.error !== undefined ||
 		evidence.deliveryUncertain === true ||
 		evidence.deliveryUnknown === true;
-	const sent = delivered === undefined ? !uncertain : delivered > 0;
+	// After a stop or a doubt, one unit is the pointer move alone.
+	const sent = delivered === undefined ? !uncertain : delivered > (uncertain ? 1 : 0);
 	return step.outcome === "unknown" && sent ? "scroll sent; movement not confirmed." : "";
 }

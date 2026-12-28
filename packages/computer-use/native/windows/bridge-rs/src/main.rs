@@ -1510,7 +1510,7 @@ fn raw_fallback(
     deliver()
 }
 
-/// Longest one request's ref scrolls keep stepping, together: well inside the
+/// Longest one request's ref scrolls keep scrolling, together: well inside the
 /// transport deadline, which a batch shares between its actions.
 const SCROLL_STEP_BUDGET: Duration = Duration::from_secs(5);
 
@@ -1535,11 +1535,12 @@ fn pattern_click(params: &Value) -> bool {
 
 /// Scroll a ref's `ScrollPattern` by `[x, y]` pixels: one absolute position write
 /// for a viewport or more, line steps otherwise. A requested axis the element cannot
-/// scroll is reported unmoved; with none it can, nothing is changed.
+/// scroll is reported unmoved; with none it can, nothing is changed. A position write
+/// once the request's scroll time is spent is not made and stops the transaction.
 fn scroll_ref(
     target: &impl ScrollTarget,
     requested: [f64; 2],
-    elapsed: impl FnMut() -> Duration,
+    mut elapsed: impl FnMut() -> Duration,
     closed: impl Fn() -> bool,
 ) -> Result<Value, ProtocolError> {
     let requested = requested.map(input::scroll_pixels);
@@ -1568,7 +1569,11 @@ fn scroll_ref(
     let mut response = match percent_plan(moving, axes) {
         Some(plan) => {
             open()?;
-            write_percent(target, moving, plan)?
+            if elapsed() >= SCROLL_STEP_BUDGET {
+                unwritten_response(moving)
+            } else {
+                write_percent(target, moving, plan)?
+            }
         }
         None => {
             let posted = step_scroll_pattern(moving[0], moving[1], elapsed, |x, y| {
@@ -1670,6 +1675,22 @@ fn write_percent(
     Ok(
         json!({ "outcome": outcome, "performed": { "grounding": "description", "delivery": "ax" }, "evidence": { "scrollPercent": positions } }),
     )
+}
+
+/// The reply of a position write of `pixels` that the request had no time left for:
+/// nothing was posted and all of it is left.
+fn unwritten_response(pixels: [f64; 2]) -> Value {
+    let mut response = input::stopped_early(
+        json!({ "outcome": "unknown", "performed": { "grounding": "description", "delivery": "ax" }, "evidence": {} }),
+        0,
+        "input_deadline_expired",
+        "Ref scroll wrote no position: its time limit was already spent",
+    );
+    for (field, pixels) in [("unmovedScrollX", pixels[0]), ("unmovedScrollY", pixels[1])] {
+        let pixels = input::unscrolled_pixels(pixels, 1, 1);
+        input::report_unmoved(&mut response, field, pixels);
+    }
+    response
 }
 
 /// Differences in scroll percent below this are rounding, not movement.
@@ -3297,6 +3318,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_position_write_after_the_scroll_time_is_spent_is_not_made() {
+        let mut target = FakeScroll::new(axis(10.0, 0.0), axis(10.0, 0.0));
+        target.after = [Some(100.0), Some(100.0)];
+        let run = |spent| scroll_ref(&target, [-1_000.0, 1_000.0], || spent, || false).unwrap();
+        let first = run(SCROLL_STEP_BUDGET - Duration::from_millis(1));
+        assert!(first.get("error").is_none());
+        assert_eq!(target.writes.borrow().len(), 1);
+        // An `Ok` reply with an error: certain, and it stops the batch.
+        let later = run(SCROLL_STEP_BUDGET);
+        assert_eq!(target.writes.borrow().len(), 1);
+        assert_eq!(later["outcome"], "unknown");
+        assert_eq!(later["error"]["code"], "input_deadline_expired");
+        assert_eq!(
+            later["evidence"],
+            json!({ "deliveredUnits": 0, "unmovedScrollX": -1000, "unmovedScrollY": 1000 })
+        );
+        assert!(stops_batch(&later));
+    }
+
     /// A check that fails once a step was posted makes the delivery uncertain.
     #[test]
     fn a_refusal_between_ref_scroll_steps_is_uncertain() {
@@ -3333,6 +3374,17 @@ mod tests {
         assert_eq!(
             percent.scroll_by(0.0, 10_000.0).unwrap(),
             fixture["percentWrite"]["reply"]
+        );
+        let mut queued = FakeScroll::new(Ok(None), axis(10.0, 0.0));
+        queued.after[1] = Some(0.0);
+        assert_eq!(
+            queued.scroll_by(0.0, 10_000.0).unwrap(),
+            fixture["percentUnconfirmed"]["reply"]
+        );
+        let late = FakeScroll::new(Ok(None), axis(10.0, 0.0));
+        assert_eq!(
+            scroll_ref(&late, [0.0, 10_000.0], || SCROLL_STEP_BUDGET, || false).unwrap(),
+            fixture["percentOutOfTime"]["reply"]
         );
         let slow = FakeScroll::new(Ok(None), axis(10.0, -1.0));
         assert_eq!(
