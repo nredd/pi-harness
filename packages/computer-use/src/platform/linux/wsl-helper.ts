@@ -333,7 +333,8 @@ export class WslHelperClient implements WindowsHelperTransport {
 			}
 			if (!readOnly && !this.hasEffectTimeBlocklist) throw new WslMutationUnavailableError();
 			this.check(signal);
-			// Only a `look` that captures an image restores or raises its window.
+			// Only a `look` that captures an image restores or raises its window. A menu is never captured, but the
+			// request does not carry the root kind, so it is treated like a window.
 			return (await send(id, cmd === "look" && args.includeImage !== false, frame)) as T;
 		} catch (error) {
 			if (checkingCompatibility) this.compatibilityRefused = true;

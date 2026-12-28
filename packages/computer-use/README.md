@@ -127,7 +127,7 @@ and does not protect against same-user replacement between verification and exec
 A refused host command surfaces as `WSL host helper command failed (<code>).`. The code is shown
 only when it is a plain identifier (lowercase letters, digits and `_`, at most 64 characters),
 otherwise as `unknown`; `app_blocked`, `foreground_required`, `root_stale`, `focus_not_acquired` and `target_not_editable` add fixed guidance,
-as does a `look` for an image that fails with `capture_failed`, `internal_error` or `target_not_found` (its window may have been restored or raised).
+as does a `look` for an image that fails with `capture_failed`, `internal_error` or `target_not_found` (its window may have been restored or raised; a menu never is, but gets the same text).
 Neither the refusal's message nor the helper's stderr is surfaced, with one exception: when the helper exits because an
 input outcome is uncertain, the lost-reply error names the command, the error code, the helper source position
 where the error was raised and the step that made the outcome uncertain (e.g. where input was posted), from a

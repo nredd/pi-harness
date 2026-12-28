@@ -4504,6 +4504,7 @@ mod tests {
 
     #[test]
     fn a_failed_closing_read_is_plain_only_when_no_step_ran() {
+        let _admission = ADMISSION_TEST_LOCK.lock().unwrap();
         let actions = [json!({}), json!({})];
         let failed = || {
             Err::<(), _>(ProtocolError::new(
@@ -4536,6 +4537,7 @@ mod tests {
 
     #[test]
     fn a_refused_first_step_replies_with_the_observed_state() {
+        let _admission = ADMISSION_TEST_LOCK.lock().unwrap();
         let actions = [json!({}), json!({})];
         let (response, observed) = run_batch(
             &actions,
