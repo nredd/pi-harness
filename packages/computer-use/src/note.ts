@@ -8,6 +8,7 @@ import {
 	PROTECTED_LABEL,
 	REDACTED_LABEL,
 } from "./outline.ts";
+import { renderedText } from "./platform/coerce.ts";
 
 interface NoteRegion {
 	key: string;
@@ -221,9 +222,10 @@ export function noteAfterAct(
 		}
 	}
 	for (const delta of refreshOutcome.rootDelta ?? []) {
+		const title = renderedText(delta.title);
 		note.regions.unshift({
 			key: `root:${delta.change}:${delta.ref ?? delta.kind}:${delta.title ?? ""}`,
-			label: `${delta.kind}${delta.title ? ` ${delta.title}` : ""}`,
+			label: `${delta.kind}${title ? ` ${title}` : ""}`,
 			status: delta.change === "closed" ? "changed" : "never-looked",
 			detail: `root ${delta.change}`,
 			source: "root",
@@ -252,13 +254,15 @@ export function noteRegionKeyForRef(outline: Outline, ref: string): string | und
 export function renderNote(note: WindowNote | undefined): string {
 	if (!note) return "";
 	const looked = note.lastLookId ? "looked just now" : "not looked";
+	// The pairing comes from helper metadata; anything but a known one reads as the fallback for a missing one.
+	const pairing = note.pairing === "exact" || note.pairing === "high" ? note.pairing : "low";
 	const lines = [
-		`note ${note.windowRef} ${JSON.stringify(note.title.slice(0, 512))} (pairing ${note.pairing}, ${looked})`,
+		`note ${note.windowRef} ${JSON.stringify(renderedText(note.title, 512))} (pairing ${pairing}, ${looked})`,
 	];
 	const visible = note.regions.slice(0, 64);
 	for (const region of visible) {
 		const detail = region.detail ? `   (${region.detail.slice(0, 256)})` : "";
-		lines.push(`  ${region.label.slice(0, 512).padEnd(14, " ")} ${region.status}${detail}`);
+		lines.push(`  ${renderedText(region.label, 512).padEnd(14, " ")} ${region.status}${detail}`);
 	}
 	if (note.regions.length > visible.length)
 		lines.push(`  … ${note.regions.length - visible.length} more note regions; use search_ui or expand_ui`);

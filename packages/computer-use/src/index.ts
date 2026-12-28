@@ -18,6 +18,7 @@ import {
 	shutdownComputerUseSession,
 } from "./bridge.ts";
 import { getComputerUseConfig, getLoadedComputerUseConfig, hostPlatform, loadComputerUseConfig } from "./config.ts";
+import { MAX_UI_ACTIONS } from "./contract.ts";
 import { executeDesktopInput, executeDesktopScreenshot } from "./desktop.ts";
 import { openInspector } from "./inspector-client.ts";
 import { platformNameForRuntime, wslHostConfigStatusForRuntime } from "./platform/index.ts";
@@ -238,7 +239,7 @@ const actTool = defineTool({
 	parameters: Type.Object({
 		stateId,
 		expect: Type.Optional(Type.Object(conditionProperties)),
-		actions: Type.Array(uiAction, { minItems: 1, maxItems: 20 }),
+		actions: Type.Array(uiAction, { minItems: 1, maxItems: MAX_UI_ACTIONS }),
 	}),
 	execute: executeAct,
 });
