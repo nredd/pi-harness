@@ -3321,6 +3321,31 @@ mod tests {
         }
     }
 
+    /// The replies `tests/scroll-contract.test.ts` renders are the ones these paths build.
+    #[test]
+    fn ref_scroll_replies_are_the_ones_the_result_text_is_tested_on() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/windows-scroll-replies.json"
+        ))
+        .unwrap();
+        let mut percent = FakeScroll::new(Ok(None), axis(10.0, 0.0));
+        percent.after[1] = Some(100.0);
+        assert_eq!(
+            percent.scroll_by(0.0, 10_000.0).unwrap(),
+            fixture["percentWrite"]["reply"]
+        );
+        let slow = FakeScroll::new(Ok(None), axis(10.0, -1.0));
+        assert_eq!(
+            scroll_ref(&slow, [0.0, 300.0], || SCROLL_STEP_BUDGET, || false).unwrap(),
+            fixture["lineStepPartial"]["reply"]
+        );
+        let one_axis = FakeScroll::new(Ok(None), axis(10.0, 0.0));
+        assert_eq!(
+            one_axis.scroll_by(500.0, 90.0).unwrap(),
+            fixture["unscrollableAxis"]["reply"]
+        );
+    }
+
     #[test]
     fn semantic_delivery_holds_the_same_lease_as_checked_keyboard_input() {
         let _admission = ADMISSION_TEST_LOCK.lock().unwrap();

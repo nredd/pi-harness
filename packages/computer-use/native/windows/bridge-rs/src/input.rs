@@ -2801,6 +2801,22 @@ pub(crate) mod tests {
         );
     }
 
+    /// The reply `tests/scroll-contract.test.ts` renders is the one this path builds.
+    #[test]
+    fn a_short_pointer_scroll_reply_is_the_one_the_result_text_is_tested_on() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/windows-scroll-replies.json"
+        ))
+        .unwrap();
+        let args = pointer_args("scroll", fixture["pointerShortStop"]["request"].clone());
+        let sink = steady_sink();
+        sink.covered_after.set(Some(3));
+        assert_eq!(
+            run_act(&sink, &args, "coordinates").unwrap(),
+            fixture["pointerShortStop"]["reply"]
+        );
+    }
+
     #[test]
     fn a_window_replaced_or_a_shutdown_mid_scroll_stays_uncertain() {
         let args = pointer_args("scroll", json!({"scrollY":300}));

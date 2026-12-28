@@ -7,6 +7,7 @@ import register, { DESKTOP_TOOLS } from "../src/index.ts";
 import { scrollReport } from "../src/platform/coerce.ts";
 import { macosHelper } from "../src/platform/macos/helper.ts";
 import type { HelperActResult } from "../src/platform/types.ts";
+import windowsReplies from "./fixtures/windows-scroll-replies.json" with { type: "json" };
 import { installFakeDesktop, wireButton } from "./support/fake-desktop.mjs";
 
 const SENTENCE =
@@ -168,6 +169,16 @@ test.for([false, true])("each form is one line per scroll action (batch %s)", as
 		/^Executed 12 checked UI actions in App1 — Main\. Returned state [^\n]+\.\nAction 1: posted 3 wheel/,
 	);
 });
+
+// The Windows helper's own tests build each of these replies, so both sides agree on their shape.
+test.for(Object.entries(windowsReplies))(
+	"a Windows %s reply renders its line",
+	async ([, { request, reply, line }], { onTestFinished }) => {
+		const action = scroll(request.scrollX, request.scrollY);
+		const text = await act(onTestFinished, false, [action], [reply as HelperActResult]);
+		assert.deepEqual(lines(text), [`Action 1: ${line}`]);
+	},
+);
 
 test("an action with nothing to report adds no line", async ({ onTestFinished }) => {
 	const worked: HelperActResult = { outcome: "worked", performed: { delivery: "ax" } };
