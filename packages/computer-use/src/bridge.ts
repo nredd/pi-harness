@@ -118,7 +118,9 @@ import {
 import type { PermissionStatus } from "./permissions.ts";
 import {
 	boundedInteger,
+	MAX_CONSOLE_CHARS,
 	refusalGuidance,
+	renderedElementText,
 	renderedErrorCode,
 	renderedPosted,
 	renderedReleases,
@@ -698,8 +700,9 @@ function currentCaptureOrThrow(): CurrentCapture {
 }
 
 function formatOutlineNodeLabel(node: OutlineNode): string {
-	const label = outlineNodeLabel(node) || "(unlabeled)";
-	const identifier = node.identifier ? ` id=${JSON.stringify(node.identifier)}` : "";
+	const label = renderedElementText(outlineNodeLabel(node)) || "(unlabeled)";
+	const identifier = node.identifier ? ` id=${JSON.stringify(renderedElementText(node.identifier))}` : "";
+	const subrole = renderedElementText(node.subrole);
 	const capabilities = [
 		node.canSetValue ? "setValue" : undefined,
 		node.canPress ? "press" : undefined,
@@ -708,7 +711,7 @@ function formatOutlineNodeLabel(node: OutlineNode): string {
 		node.canIncrement || node.canDecrement ? "adjust" : undefined,
 		node.pictureOnly ? "pictureOnly" : undefined,
 	].filter((item): item is string => Boolean(item));
-	return `${node.ref} ${node.role}${node.subrole ? `/${node.subrole}` : ""}${identifier} ${JSON.stringify(label)}${capabilities.length ? ` [${capabilities.join(",")}]` : ""}`;
+	return `${node.ref} ${renderedElementText(node.role)}${subrole ? `/${subrole}` : ""}${identifier} ${JSON.stringify(label)}${capabilities.length ? ` [${capabilities.join(",")}]` : ""}`;
 }
 
 function outlineNodeByRef(ref: string): OutlineNode {
@@ -1003,7 +1006,7 @@ function summarizeWindowCandidate(window: HelperWindow): string {
 	]
 		.filter(Boolean)
 		.join(",");
-	return `${window.title} [score=${scoreWindow(window)}${flags ? `, ${flags}` : ""}]`;
+	return `${renderedText(window.title)} [score=${scoreWindow(window)}${flags ? `, ${flags}` : ""}]`;
 }
 
 function summarizeWindowCandidates(windows: HelperWindow[], limit = 6): string {
@@ -1247,7 +1250,7 @@ async function resolveCurrentTarget(
 			match = chooseRankedWindowOrUndefined(exactTitleMatches);
 			if (!match) {
 				throw new Error(
-					`${CURRENT_TARGET_GONE_ERROR} Multiple windows now match '${current.windowTitle}': ${summarizeWindowCandidates(exactTitleMatches)}.`,
+					`${CURRENT_TARGET_GONE_ERROR} Multiple windows now match '${renderedText(current.windowTitle)}': ${summarizeWindowCandidates(exactTitleMatches)}.`,
 				);
 			}
 		}
@@ -1578,7 +1581,7 @@ async function buildToolResult(
 		const entries = tab?.drainConsole() ?? [];
 		if (entries.length > 0) {
 			details.console = entries;
-			consoleText = `\n\nBrowser console since the last action:\n${entries.map((entry) => `[${entry.level}] ${entry.text}`).join("\n")}`;
+			consoleText = `\n\nBrowser console since the last action:\n${entries.map(consoleLine).join("\n")}`;
 		}
 	}
 
@@ -1755,6 +1758,11 @@ function helperActRequest(target: ResolvedTarget, action: PreparedAction, policy
 				return { ...base, action: action.action, params: { delivery } };
 		}
 	})();
+}
+
+/** One console entry as one result line: the page chooses its text. `details` keeps it whole. */
+function consoleLine(entry: CdpConsoleEntry): string {
+	return `[${renderedText(entry.level)}] ${renderedText(entry.text, MAX_CONSOLE_CHARS)}`;
 }
 
 /** The most characters of a follow-up observation's error message shown in result text. */
@@ -3117,7 +3125,7 @@ async function performInspectUi(params: InspectUiParams): Promise<AgentToolResul
 		formatOutlineNodeLabel(target),
 		`path: ${outlineNodePath(target)}`,
 		`rect: ${JSON.stringify(target.rect)}`,
-		`actions: ${target.actions.join(",") || "none"}`,
+		`actions: ${target.actions.map(renderedElementText).join(",") || "none"}`,
 		`capabilities: ${
 			[
 				target.canPress ? "press" : undefined,

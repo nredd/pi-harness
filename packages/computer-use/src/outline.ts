@@ -1,4 +1,5 @@
 import { parseVerifiedNodeIdentity, type VerifiedNodeIdentity } from "./node-identity.ts";
+import { renderedElementText } from "./platform/coerce.ts";
 
 export interface OutlineRect {
 	x: number;
@@ -590,8 +591,9 @@ export function outlineNodeLabel(node: OutlineNode): string {
 }
 
 function displayName(node: OutlineNode): string {
-	const label = outlineNodeLabel(node);
-	return `${node.role || "AXUnknown"}${node.subrole ? `/${node.subrole}` : ""}${label ? ` ${JSON.stringify(label)}` : ""}`;
+	const label = renderedElementText(outlineNodeLabel(node));
+	const subrole = renderedElementText(node.subrole);
+	return `${renderedElementText(node.role) || "AXUnknown"}${subrole ? `/${subrole}` : ""}${label ? ` ${JSON.stringify(label)}` : ""}`;
 }
 
 export function outlineNodePath(node: OutlineNode): string {
@@ -622,7 +624,7 @@ function countDescendants(node: OutlineNode): { total: number; roles: Map<string
 }
 
 function roleName(role: string): string {
-	const stripped = role.replace(/^AX/, "").toLowerCase();
+	const stripped = renderedElementText(role).replace(/^AX/, "").toLowerCase();
 	return stripped || "node";
 }
 
@@ -653,7 +655,7 @@ function annotationText(node: OutlineNode): string {
 }
 
 function lineForNode(node: OutlineNode, depth: number, folded: boolean): string {
-	const actions = node.actions.length ? ` {${node.actions.join(",")}}` : "";
+	const actions = node.actions.length ? ` {${node.actions.map(renderedElementText).join(",")}}` : "";
 	return `${"  ".repeat(depth)}${node.ref} ${displayName(node)}${actions}${annotationText(node)}${folded ? foldedSummary(node) : ""}`;
 }
 
@@ -745,12 +747,13 @@ export function isInteractiveControl(node: OutlineNode): boolean {
 
 export function controlLine(node: OutlineNode): string {
 	const label = outlineNodeLabel(node);
+	const shownValue = renderedElementText(node.value);
 	const value =
 		node.value && node.value !== label
-			? ` = ${JSON.stringify(node.value.length > 40 ? `${node.value.slice(0, 40)}…` : node.value)}`
+			? ` = ${JSON.stringify(shownValue.length > 40 ? `${shownValue.slice(0, 40)}…` : shownValue)}`
 			: "";
 	const states = [node.focused ? "focused" : undefined, node.offscreen ? "offscreen" : undefined].filter(Boolean);
-	return `${node.ref} ${roleName(node.role)} ${JSON.stringify(label)}${value}${states.length ? ` [${states.join(", ")}]` : ""}`;
+	return `${node.ref} ${roleName(node.role)} ${JSON.stringify(renderedElementText(label))}${value}${states.length ? ` [${states.join(", ")}]` : ""}`;
 }
 
 function closestListedLabel(node: OutlineNode, listed: Set<OutlineNode>): string | undefined {

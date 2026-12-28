@@ -766,6 +766,24 @@ Current native bridge limits (all three remain conservative today):
   native helpers emit attested `nodeIdentity` (and, for exact-scope unread children,
   `childrenUnread: true` with `truncated: false`, or with `truncated` omitted only on macOS/Windows).
 
+## Text from apps, pages and helpers
+
+An app, a page or a helper chooses the result text listed here. In it each run of control characters (line breaks,
+U+2028 and U+2029 included) collapses to one space and the text is cut to a bound, so none of it can start a line of
+its own (#2057, #2080, #2070). Text without such characters and within its bound is shown as sent. `details` is not
+rewritten.
+
+| Text | Where | Bound (characters) |
+| --- | --- | --- |
+| App and window titles | `act_ui` summary, root-change lines, successor and modal notes, the ambiguous-window error of macOS and Linux | 240 |
+| Note header title and note labels, browser result line title | `observe_ui`, `act_ui`, `search_ui` | 512 |
+| Follow-up observation's error message | `act_ui` | 1024 |
+| Element role, subrole, actions, identifier, label and value | outline, control and diff lines of `observe_ui`, `act_ui` and `wait_for`; `search_ui`, `expand_ui`, `inspect_ui`; the unadvertised-action error | 1048576 |
+| Browser console level and text, one line per entry | `act_ui` and `observe_ui` of a desktop Chrome-family window | 240 (level), 1024 (text) |
+
+The element bound is past the model text limit: a longer result is cut there and the rest kept under an `@o` ref.
+`read_text` returns an element's text whole, line breaks included.
+
 ## Input delivery safety contract
 
 These rules apply to every OS and transport. They describe required behavior, not current parity.
@@ -1095,11 +1113,8 @@ or unconfirmed release, says `nothing was posted, so a retry is safe`; an errorl
 every other stop says not to replay the transaction (#1281). A helper's evidence reaches that text only in closed
 forms: an unconfirmed release is named only as `keycode N` or `button N` (`N` from 1 to 255), a posted count or stop
 index only as a bounded integer, a root change's words and ref only from their known sets; anything else reads
-`unknown` or is left out. Titles and error messages are not closed forms: they remain app or helper text, with each run
-of control characters and line breaks collapsed to a space and a length bound (240 characters for titles, 512 in the
-note header and a browser result line, 1024 for a follow-up observation's error message), so none can start a line of
-its own. Titles are quoted in root-change lines, successor and modal notes, the note header and a browser result line
-(#2057). On Windows, native or over WSL2, a stop also adds the
+`unknown` or is left out. Titles and error messages are not closed forms; they are
+[rendered on one line](#text-from-apps-pages-and-helpers) (#2057). On Windows, native or over WSL2, a stop also adds the
 [fixed guidance](#windows-host-control-from-wsl2) of a refusal code that has one. A successor result of an unstopped transaction reads
 `Executed N checked UI actions`. An abort during the follow-up observation of a stopped transaction throws the same stop
 text with its `execution` trace. The result is also:

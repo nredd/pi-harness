@@ -69,18 +69,35 @@ export function renderedPosted(count: number, noun: string): string {
 
 /** The default bound on app or window title text; a root change's note label stays within 512 characters. */
 const MAX_TITLE_CHARS = 240;
+/**
+ * The bound on one outline element field in result text: role, subrole, action name, identifier, label or value.
+ * Far past the model text limit on purpose: the output envelope cuts a result there and keeps the rest under an `@o`
+ * ref, so a tighter bound would drop honest page or document text that ref returns.
+ */
+const MAX_ELEMENT_CHARS = 1024 * 1024;
+/** The bound on one browser console entry in result text; the 20 buffered entries then stay within 20 KiB of ASCII. */
+export const MAX_CONSOLE_CHARS = 1024;
 // Lone surrogates (`Cs`) go too: `JSON.stringify` would widen each to six characters.
 const LINE_BREAKING = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]+/gu;
 
 /**
- * App or helper text, a title or an error message, as rendered inside an act result line. It stays, but bounded and
- * with control and line-break characters collapsed, so it cannot start a line of its own.
+ * App, page or helper text as rendered inside a result line. It stays, but bounded and with control and line-break
+ * characters collapsed, so it cannot start a line of its own.
  * @param text The text as received.
  * @param max The most characters kept; the default is the title bound.
  * @returns The text, or an empty string for anything but a string.
  */
 export function renderedText(text: unknown, max = MAX_TITLE_CHARS): string {
 	return typeof text === "string" ? text.slice(0, max).replace(LINE_BREAKING, " ") : "";
+}
+
+/**
+ * An outline element field as rendered.
+ * @param text The field as the helper or page sent it.
+ * @returns The text as `renderedText` gives it, under the element bound.
+ */
+export function renderedElementText(text: unknown): string {
+	return renderedText(text, MAX_ELEMENT_CHARS);
 }
 
 const ROOT_CHANGES = new Set(["appeared", "closed", "focused"]);
