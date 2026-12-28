@@ -452,9 +452,27 @@ pub fn stopped_early(mut response: Value, delivered: u64, code: &str, message: &
 
 /// Wheel notches for a `scrollX`/`scrollY` delta in pixels, the one scroll unit of
 /// ref and coordinate targets. A notch is nominally 100 pixels, what Chromium
-/// scrolls per notch at 100% display scale; the delta is clamped like TypeScript's.
+/// scrolls per notch at 100% display scale.
 pub fn scroll_notches(pixels: f64) -> f64 {
-    pixels.clamp(-10_000.0, 10_000.0) / 100.0
+    scroll_pixels(pixels) / 100.0
+}
+
+/// A `scrollX`/`scrollY` delta clamped like TypeScript's.
+pub fn scroll_pixels(pixels: f64) -> f64 {
+    pixels.clamp(-10_000.0, 10_000.0)
+}
+
+/// The pixels of a delta left unscrolled when `left` of its `total` units were not
+/// posted, whole and with the request's sign.
+pub fn unscrolled_pixels(pixels: f64, left: u32, total: u32) -> i64 {
+    (scroll_pixels(pixels) * f64::from(left) / f64::from(total.max(1))).round() as i64
+}
+
+/// Report a nonzero unscrolled amount of one axis of a reply.
+pub fn report_unmoved(response: &mut Value, field: &str, pixels: i64) {
+    if pixels != 0 {
+        response["evidence"][field] = json!(pixels);
+    }
 }
 
 pub fn response_with_delta(mut response: Value, source: &str, delta: Vec<Value>) -> Value {
@@ -585,6 +603,9 @@ mod delivery {
     /// Most one drag spends pausing, well under the helper's two-second shutdown
     /// grace so a held button is still released. Long paths pause less per vertex.
     const DRAG_PACE_BUDGET_MS: u64 = 1_000;
+
+    /// Longest one pointer scroll keeps posting wheel events.
+    const SCROLL_BUDGET_MS: u64 = 2_000;
 
     /// Pause before each later press of a multi-click, so a window the previous press
     /// opens is there for the ownership check. A slower one can still take the press.
@@ -761,6 +782,11 @@ mod delivery {
         "coordinate_blocked",
         "The pointer left the system double-click rectangle",
     );
+    const LATE_SCROLL: Short = (
+        "input_deadline_expired",
+        "The scroll reached its time limit",
+    );
+    const STRAY_SCROLL: Short = ("coordinate_blocked", "The pointer left the scroll point");
     const LOST_POINT: Short = (
         "occluded_target",
         "The point no longer belongs to the foreground target window",
@@ -980,30 +1006,75 @@ mod delivery {
         )
     }
 
-    /// Post one wheel event per nonzero axis at the point, returning the wheel data posted
-    /// and why it stopped before the last event.
+    /// The wheel events of one axis: whole notches, then the remainder.
+    fn wheel_events(data: i32) -> impl Iterator<Item = i32> {
+        let notch = data.signum() * WHEEL_DELTA_UNITS as i32;
+        (0..data.unsigned_abs().div_ceil(WHEEL_DELTA_UNITS as u32)).map(move |index| {
+            let left = data - notch * index as i32;
+            if left.abs() < notch.abs() {
+                left
+            } else {
+                notch
+            }
+        })
+    }
+
+    /// What one pointer scroll posted: wheel data `(horizontal, vertical)`, the events
+    /// carrying it and why it stopped before the last one.
+    struct Wheeled {
+        posted: (i32, i32),
+        wanted: (i32, i32),
+        events: u64,
+        short: Option<Short>,
+    }
+
+    /// Post the wheel data at the point one notch per event, vertical axis first. Each
+    /// event needs the target to still own the point; each later one also the pointer
+    /// still there, an open helper and time left.
     fn scroll(
         sink: &impl RawInputSink,
         x: i32,
         y: i32,
         dx: f64,
         dy: f64,
-    ) -> Result<((i32, i32), Option<Short>), ProtocolError> {
+    ) -> Result<Wheeled, ProtocolError> {
         move_cursor(sink, x, y)?;
-        let (horizontal, vertical) = (wheel_data(dx), wheel_data(-dy));
-        if vertical != 0 {
-            if let Some(lost) = lost_point(sink, (x, y))? {
-                return Ok(((0, 0), Some(lost)));
+        let wanted = (wheel_data(dx), wheel_data(-dy));
+        let mut done = Wheeled {
+            posted: (0, 0),
+            wanted,
+            events: 0,
+            short: None,
+        };
+        let vertical = wheel_events(wanted.1).map(|data| (true, data));
+        let horizontal = wheel_events(wanted.0).map(|data| (false, data));
+        let started = sink.ticks_ms();
+        for (is_vertical, data) in vertical.chain(horizontal) {
+            if done.events > 0 {
+                still_open(sink)?;
+                if sink.cursor_pos().map_err(uncertain_if_posted)? != (x, y) {
+                    done.short = Some(STRAY_SCROLL);
+                    break;
+                }
+                if sink.ticks_ms().saturating_sub(started) >= SCROLL_BUDGET_MS {
+                    done.short = Some(LATE_SCROLL);
+                    break;
+                }
             }
-            send(sink, &[RawUnit::Wheel(vertical as u32)])?;
-        }
-        if horizontal != 0 {
             if let Some(lost) = lost_point(sink, (x, y))? {
-                return Ok(((0, vertical), Some(lost)));
+                done.short = Some(lost);
+                break;
             }
-            send(sink, &[RawUnit::HWheel(horizontal as u32)])?;
+            let (unit, posted) = if is_vertical {
+                (RawUnit::Wheel(data as u32), &mut done.posted.1)
+            } else {
+                (RawUnit::HWheel(data as u32), &mut done.posted.0)
+            };
+            send(sink, &[unit])?;
+            *posted += data;
+            done.events += 1;
         }
-        Ok(((horizontal, vertical), None))
+        Ok(done)
     }
 
     fn send_text(sink: &impl RawInputSink, text: &str) -> Result<(), ProtocolError> {
@@ -1211,17 +1282,29 @@ mod delivery {
                     .get("scrollX")
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0);
-                let ((horizontal, vertical), short) = scroll(sink, x, y, dx, dy)?;
+                let done = scroll(sink, x, y, dx, dy)?;
+                let (horizontal, vertical) = done.posted;
                 let response = ok_posted(
                     grounding,
                     json!({ "postedWheel": { "x": horizontal, "y": vertical } }),
                 )?;
-                Ok(match short {
+                Ok(match done.short {
                     None => response,
-                    // The move, then one event per wheel axis posted.
+                    // The move, then each wheel event.
                     Some((code, message)) => {
-                        let posted = u64::from(horizontal != 0) + u64::from(vertical != 0);
-                        stopped_early(response, 1 + posted, code, message)
+                        let mut response = stopped_early(response, 1 + done.events, code, message);
+                        for (field, pixels, posted, wanted) in [
+                            ("unmovedScrollX", dx, horizontal, done.wanted.0),
+                            ("unmovedScrollY", dy, vertical, done.wanted.1),
+                        ] {
+                            let left = (wanted - posted).unsigned_abs();
+                            report_unmoved(
+                                &mut response,
+                                field,
+                                unscrolled_pixels(pixels, left, wanted.unsigned_abs()),
+                            );
+                        }
+                        response
                     }
                 })
             }
@@ -2159,9 +2242,12 @@ pub(crate) mod tests {
         assert!(err.outcome_uncertain());
         assert_eq!(pre_wheel.events(), vec![RecordedEvent::Move(15, 25)]);
 
-        // Replacement between Wheel and HWheel -> uncertain root_stale, HWheel refused.
+        // Replacement between the two vertical notches and the HWheel -> uncertain
+        // root_stale, HWheel refused.
         let pre_hwheel = ScriptedSink::new(
             [
+                Some(admitted()),
+                Some(admitted()),
                 Some(admitted()),
                 Some(admitted()),
                 Some(admitted()),
@@ -2177,7 +2263,8 @@ pub(crate) mod tests {
             pre_hwheel.events(),
             vec![
                 RecordedEvent::Move(15, 25),
-                RecordedEvent::Send(vec![RawUnit::Wheel((-240i32) as u32)]),
+                RecordedEvent::Send(vec![RawUnit::Wheel((-120i32) as u32)]),
+                RecordedEvent::Send(vec![RawUnit::Wheel((-120i32) as u32)]),
             ]
         );
     }
@@ -2613,33 +2700,140 @@ pub(crate) mod tests {
         assert_eq!(sink.events(), press_events(MouseButton::Left, 1));
     }
 
+    /// The wheel data of each sent event, vertical then horizontal.
+    fn wheel_sent(sink: &ScriptedSink) -> (Vec<i32>, Vec<i32>) {
+        let (mut vertical, mut horizontal) = (Vec::new(), Vec::new());
+        for event in sink.events() {
+            match event {
+                RecordedEvent::Send(units) => match units[..] {
+                    [RawUnit::Wheel(data)] => {
+                        assert!(horizontal.is_empty(), "the vertical axis goes first");
+                        vertical.push(data as i32);
+                    }
+                    [RawUnit::HWheel(data)] => horizontal.push(data as i32),
+                    _ => panic!("unexpected units {units:?}"),
+                },
+                RecordedEvent::Move(10, 20) => {}
+                event => panic!("unexpected event {event:?}"),
+            }
+        }
+        (vertical, horizontal)
+    }
+
     #[test]
-    fn scroll_converts_pixels_to_wheel_data_and_reports_what_was_posted() {
+    fn scroll_converts_pixels_to_one_wheel_event_per_notch() {
+        let hundred = |data| vec![data; 100];
         for (scroll_x, scroll_y, horizontal, vertical) in [
-            (0.0, 100.0, 0, -120),
-            (-300.0, 0.0, -360, 0),
-            (1.0, -3.0, 1, 4),
-            (50_000.0, -50_000.0, 12_000, 12_000),
-            (0.4, 0.0, 0, 0),
+            (0.0, 100.0, vec![], vec![-120]),
+            (0.0, 150.0, vec![], vec![-120, -60]),
+            (-300.0, 0.0, vec![-120; 3], vec![]),
+            (1.0, -3.0, vec![1], vec![4]),
+            (50_000.0, -50_000.0, hundred(120), hundred(120)),
+            (0.4, 0.0, vec![], vec![]),
         ] {
             let args = pointer_args("scroll", json!({"scrollX":scroll_x,"scrollY":scroll_y}));
-            let sink = steady_sink();
+            // Two reads per event and the move: 200 events at most.
+            let sink = ScriptedSink::new(std::iter::repeat_n(Some(admitted()), 402), []);
             let result = run_act(&sink, &args, "coordinates").unwrap();
-            let mut expected = vec![RecordedEvent::Move(10, 20)];
-            if vertical != 0 {
-                expected.push(RecordedEvent::Send(vec![RawUnit::Wheel(vertical as u32)]));
-            }
-            if horizontal != 0 {
-                expected.push(RecordedEvent::Send(vec![RawUnit::HWheel(
-                    horizontal as u32,
-                )]));
-            }
-            assert_eq!(sink.events(), expected);
+            assert_eq!(result["error"], Value::Null);
             assert_eq!(
                 result["evidence"],
-                json!({ "postedWheel": { "x": horizontal, "y": vertical } })
+                json!({ "postedWheel": {
+                    "x": horizontal.iter().sum::<i32>(),
+                    "y": vertical.iter().sum::<i32>(),
+                } })
             );
+            assert_eq!(wheel_sent(&sink), (vertical, horizontal));
         }
+    }
+
+    #[test]
+    fn a_scroll_stopped_between_notches_reports_what_it_posted_and_what_is_left() {
+        type Stop = fn(&ScriptedSink);
+        let stops: [(Stop, &str); 3] = [
+            // The move and two notches are recorded, then another window covers the point.
+            (|sink| sink.covered_after.set(Some(3)), "occluded_target"),
+            (
+                |sink| {
+                    sink.pointer_after_send.set(Some((11, 20)));
+                },
+                "coordinate_blocked",
+            ),
+            // The clock starts at 0; the budget is spent before the third notch.
+            (
+                |sink| drop(sink.ticks.replace(VecDeque::from([0, 1_999, 2_000]))),
+                "input_deadline_expired",
+            ),
+        ];
+        for (stop, code) in stops {
+            // A moved pointer is seen after the first notch, the others after the second.
+            let notches: i32 = if code == "coordinate_blocked" { 1 } else { 2 };
+            let args = pointer_args("scroll", json!({"scrollX":-200,"scrollY":450}));
+            let sink = steady_sink();
+            stop(&sink);
+            let result = run_act(&sink, &args, "coordinates").unwrap();
+            assert_eq!(result["outcome"], "unknown", "{code}");
+            assert_eq!(result["error"]["code"], code);
+            assert_eq!(
+                result["evidence"],
+                json!({
+                    "postedWheel": { "x": 0, "y": -120 * notches },
+                    "deliveredUnits": 1 + notches,
+                    "unmovedScrollX": -200,
+                    "unmovedScrollY": 450 - 100 * notches,
+                }),
+                "{code}"
+            );
+            assert_eq!(wheel_sent(&sink).0.len(), notches as usize);
+        }
+        // Stopped on the second axis: the first is whole and has nothing left.
+        let args = pointer_args("scroll", json!({"scrollX":150,"scrollY":-100}));
+        let sink = steady_sink();
+        sink.covered_after.set(Some(3));
+        let result = run_act(&sink, &args, "coordinates").unwrap();
+        assert_eq!(
+            result["evidence"],
+            json!({
+                "postedWheel": { "x": 120, "y": 120 },
+                "deliveredUnits": 3,
+                "unmovedScrollX": 50,
+            })
+        );
+    }
+
+    /// The reply `tests/scroll-contract.test.ts` renders is the one this path builds.
+    #[test]
+    fn a_short_pointer_scroll_reply_is_the_one_the_result_text_is_tested_on() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/windows-scroll-replies.json"
+        ))
+        .unwrap();
+        let args = pointer_args("scroll", fixture["pointerShortStop"]["request"].clone());
+        let sink = steady_sink();
+        sink.covered_after.set(Some(3));
+        assert_eq!(
+            run_act(&sink, &args, "coordinates").unwrap(),
+            fixture["pointerShortStop"]["reply"]
+        );
+    }
+
+    #[test]
+    fn a_window_replaced_or_a_shutdown_mid_scroll_stays_uncertain() {
+        let args = pointer_args("scroll", json!({"scrollY":300}));
+        let sink = ScriptedSink::new(
+            std::iter::repeat_n(Some(admitted()), 4).chain([Some(replaced())]),
+            [],
+        );
+        let error = run_act(&sink, &args, "coordinates").unwrap_err();
+        assert_eq!(error.code, ErrorCode::RootStale);
+        assert!(error.outcome_uncertain());
+        assert_eq!(wheel_sent(&sink).0, [-120]);
+
+        let sink = steady_sink();
+        sink.closes_after.set(Some(2));
+        let error = run_act(&sink, &args, "coordinates").unwrap_err();
+        assert!(error.outcome_uncertain());
+        assert_eq!(wheel_sent(&sink).0, [-120]);
     }
 
     #[test]
@@ -2763,7 +2957,12 @@ pub(crate) mod tests {
             (&drag, json!({ "postedVertices": 0, "deliveredUnits": 1 })),
             (
                 &scroll,
-                json!({ "postedWheel": { "x": 0, "y": 0 }, "deliveredUnits": 1 }),
+                json!({
+                    "postedWheel": { "x": 0, "y": 0 },
+                    "deliveredUnits": 1,
+                    "unmovedScrollX": 100,
+                    "unmovedScrollY": 200,
+                }),
             ),
         ] {
             let sink = steady_sink();
@@ -2774,14 +2973,19 @@ pub(crate) mod tests {
             assert_eq!(result["evidence"], evidence);
             assert_eq!(sink.events(), [RecordedEvent::Move(10, 20)]);
         }
-        // The first wheel event closes it: the second axis is refused.
+        // The first wheel event closes it: the second notch is refused.
         let sink = steady_sink();
         sink.popup.replace(Some((painted_popup(), 2)));
         let result = run_act(&sink, &scroll, "coordinates").unwrap();
         assert_eq!(result["error"]["code"], "occluded_target");
         assert_eq!(
             result["evidence"],
-            json!({ "postedWheel": { "x": 0, "y": -240 }, "deliveredUnits": 2 })
+            json!({
+                "postedWheel": { "x": 0, "y": -120 },
+                "deliveredUnits": 2,
+                "unmovedScrollX": 100,
+                "unmovedScrollY": 100,
+            })
         );
         // `setText` by point types nothing after a refused click.
         let set_text = pointer_args("setText", json!({"text":"hi"}));
