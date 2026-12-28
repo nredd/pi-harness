@@ -25,6 +25,11 @@ import { platformNameForRuntime, wslHostConfigStatusForRuntime } from "./platfor
 import { macosHelper, STALE_HELPER_REPAIR } from "./platform/macos/helper.ts";
 
 const stateId = Type.String({ description: "Required state id owning every @e ref used by this operation" });
+
+/** The one meaning of a scroll delta, shown on every `scrollX`/`scrollY` parameter. */
+const SCROLL_DELTA_DESCRIPTION =
+	"scrollX/scrollY are screen pixels (points on macOS, CSS pixels in a browser), not screenshot pixels; positive is right and down, at most 10000 per action. Outside a browser the distance is approximate: check the returned state.";
+
 const point = { x: Type.Number(), y: Type.Number() };
 const mouseButton = Type.Optional(Type.Union([Type.Literal("left"), Type.Literal("right"), Type.Literal("middle")]));
 const clickByRef = Type.Object({
@@ -84,8 +89,10 @@ const uiAction = Type.Union([
 	Type.Object({
 		action: Type.Literal("scroll"),
 		ref: Type.Optional(Type.String()),
-		scrollX: Type.Optional(Type.Number()),
-		scrollY: Type.Optional(Type.Number()),
+		x: Type.Optional(Type.Number()),
+		y: Type.Optional(Type.Number()),
+		scrollX: Type.Optional(Type.Number({ description: SCROLL_DELTA_DESCRIPTION })),
+		scrollY: Type.Optional(Type.Number({ description: SCROLL_DELTA_DESCRIPTION })),
 	}),
 	Type.Object({ action: Type.Literal("drag"), path: Type.Array(Type.Object(point), { minItems: 2 }) }),
 	Type.Object({ action: Type.Literal("moveMouse"), ...point }),
@@ -396,8 +403,8 @@ const desktopInputTool = defineTool({
 		y: Type.Optional(Type.Number({ description: "Global point y (negative above the main display is valid)" })),
 		button: mouseButton,
 		clickCount: Type.Optional(Type.Integer({ minimum: 1, maximum: 3 })),
-		scrollX: Type.Optional(Type.Integer()),
-		scrollY: Type.Optional(Type.Integer()),
+		scrollX: Type.Optional(Type.Integer({ description: SCROLL_DELTA_DESCRIPTION })),
+		scrollY: Type.Optional(Type.Integer({ description: SCROLL_DELTA_DESCRIPTION })),
 		path: Type.Optional(Type.Array(Type.Object(point), { minItems: 2 })),
 		text: Type.Optional(Type.String()),
 		keys: Type.Optional(Type.Array(Type.String(), { minItems: 1 })),
