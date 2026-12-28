@@ -607,6 +607,46 @@ for (const [code, expected] of [
 	});
 }
 
+/** A scripted `look`, refused with the code named by its window ref. */
+const refusingLookFixture = fixture.replace(
+	"if (r.cmd === 'wrongId') reply.id = 'foreign';",
+	`if (r.cmd === 'look') { reply.ok = false; delete reply.result; reply.error = { code: r.args.windowRef, message: 'private app title' }; }
+ if (r.cmd === 'wrongId') reply.id = 'foreign';`,
+);
+
+const LOOK_GUIDANCE = "The window may have been restored or brought to the front; observe again.";
+for (const [code, guidance] of [
+	["capture_failed", LOOK_GUIDANCE],
+	["internal_error", LOOK_GUIDANCE],
+	["target_not_found", LOOK_GUIDANCE],
+	["root_stale", GUIDANCE.root_stale],
+	["stale_look", undefined],
+]) {
+	test(`WSL look refusal (${code}) says what the code alone does not`, async () => {
+		await withClient(async (_client, _config, actual) => {
+			await assert.rejects(actual.command("look", { windowRef: code }), {
+				message: `${REFUSAL} (${code}).${guidance ? ` ${guidance}` : ""}`,
+			});
+		}, refusingLookFixture);
+	});
+}
+
+test("WSL look without an image never says the window may have moved", async () => {
+	await withClient(async (_client, _config, actual) => {
+		await assert.rejects(actual.command("look", { windowRef: "internal_error", includeImage: false }), {
+			message: `${REFUSAL} (internal_error).`,
+		});
+	}, refusingLookFixture);
+});
+
+test("WSL guidance for a failed look is not added to other commands", async () => {
+	await withClient(async (_client, _config, actual) => {
+		await assert.rejects(actual.command("act", { action: "typeText", params: { text: "capture_failed" } }), {
+			message: `${REFUSAL} (capture_failed).`,
+		});
+	}, refusingActFixture);
+});
+
 const BATCH = [
 	{ action: "click", ref: "@e2" },
 	{ action: "typeText", ref: "@e2", text: "foreground_required" },
