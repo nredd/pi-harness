@@ -354,6 +354,41 @@ try {
 		assert.equal(menuState.entry, "abcdehfg", menuText());
 		pass("keypress on an open menu-bar drop-down", "Down and Escape delivered, menu closed, typeText refused");
 
+		// A context menu opened by a right click is its own `menu` root.
+		const contextRecords = await runPi("context");
+		const contextState = await app.state();
+		const contextText = () =>
+			`${JSON.stringify(contextState)} ${JSON.stringify(contextRecords.map((r) => [r.tool, r.isError, r.text.slice(0, 600)]))}`;
+		assert.equal(contextRecords.length, 19, `expected 19 context records: ${contextText()}`);
+		assert.deepEqual(
+			contextRecords.flatMap((record, index) => (record.isError ? [index] : [])),
+			[6],
+			contextText(),
+		);
+		assert.match(contextRecords[6].text, /failed \(focus_not_acquired\)/, contextText());
+		for (const index of [4, 12]) assert.match(contextRecords[index].text, /"Alpha"[\s\S]*"Beta"/, contextText());
+		// `Down`+`Enter` chose Alpha, a ref press chose Beta, and `Escape` chose nothing.
+		const opened = ["enter", "popup"];
+		const closed = ["popup-closed", "exit"];
+		assert.deepEqual(
+			contextState.menu.slice(menuState.menu.length),
+			[
+				...opened,
+				"select:301",
+				...closed,
+				"command:301",
+				...opened,
+				"select:302",
+				...closed,
+				"command:302",
+				...opened,
+				...closed,
+			],
+			contextText(),
+		);
+		assert.equal(contextState.entry, "abcdehfg", contextText());
+		pass("context menu", "items observed, chosen by keyboard and by ref, dismissed, typeText refused");
+
 		// Current focus outside the observed window: ref-less keyboard input is refused.
 		const other = await launchSyntheticApp("Pi CU Other Window");
 		const outsideRecords = await runPi("outside");
@@ -368,6 +403,27 @@ try {
 			assert.match(outsideRecords[index].text, /failed \(focus_not_acquired\)/, outsideText());
 		// The entry field still holds exactly what the earlier cases typed: neither `qq` nor `q` arrived.
 		assert.match(outsideRecords[9].text, /abcdehfg(?!q)/, outsideText());
+		// An owned popup of the window takes a click; another process's popup over it does not.
+		const popupClicks = async (/** @type {typeof app} */ owner, /** @type {string} */ command) => {
+			owner.child.stdin.write(`${command}\n`);
+			await delay(300);
+			const records = await runPi("popup");
+			const clicks = (await app.state()).menu.filter((event) => event === "popup-click").length;
+			const foreignClicks = (await other.state()).menu.filter((event) => event === "popup-click").length;
+			owner.child.stdin.write("popup-close\n");
+			await delay(300);
+			assert.equal(records.length, 3, `expected 3 popup records: ${JSON.stringify(records)}`);
+			assert.equal(records[1].isError, false, records[1].text);
+			return { act: records[2], clicks, foreignClicks };
+		};
+		const own = await popupClicks(app, "popup");
+		assert.equal(own.act.isError, false, own.act.text);
+		assert.equal(own.clicks, 1, own.act.text);
+		const foreign = await popupClicks(other, `popup ${app.hwnd}`);
+		assert.equal(foreign.act.isError, true, foreign.act.text);
+		assert.match(foreign.act.text, /occluded_target/);
+		assert.deepEqual([foreign.clicks, foreign.foreignClicks], [1, 0], foreign.act.text);
+		pass("owned popup", "own popup clicked, another process's popup over the window refused");
 		other.child.stdin.end("close\n");
 		pass(
 			"keyboard outside the observed window",

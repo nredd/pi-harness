@@ -126,7 +126,8 @@ and does not protect against same-user replacement between verification and exec
 
 A refused host command surfaces as `WSL host helper command failed (<code>).`. The code is shown
 only when it is a plain identifier (lowercase letters, digits and `_`, at most 64 characters),
-otherwise as `unknown`; `app_blocked`, `foreground_required`, `root_stale`, `focus_not_acquired` and `target_not_editable` add fixed guidance,
+otherwise as `unknown`; `app_blocked`, `foreground_required`, `root_stale`, `focus_not_acquired`, `target_not_editable` and
+`coordinate_blocked` add fixed guidance,
 as does a `look` for an image that fails with `capture_failed`, `internal_error` or `target_not_found` (its window may have been restored or raised; a menu never is, but gets the same text).
 Neither the refusal's message nor the helper's stderr is surfaced, with one exception: when the helper exits because an
 input outcome is uncertain, the lost-reply error names the command, the error code, the helper source position
@@ -166,7 +167,11 @@ queueing, and retained-lease preservation. Keyboard cases (`#2046`) type into th
 the outline root ref and through current focus without a ref, before and after a click, and show that a
 refused `typeText` on a button keeps the helper and releases the lease. A menu-bar case (`#2068`) opens the `File`
 drop-down with `Alt+F`, shows from the fixture's own state that `Down` and `Escape` arrived and closed the menu without
-running a command, and that `typeText` is refused with nothing typed. Mixed-DPI negative-origin multi-monitor desktop
+running a command, and that `typeText` is refused with nothing typed. A context-menu case (`#2081`) opens a
+`TrackPopupMenu` menu by right click, reads its items on the `menu` root, chooses one with `Down` and `Enter` and one
+by ref, dismisses it with `Escape`, and refuses `typeText`. An owned-popup case clicks a popup of the fixture and is
+refused (`occluded_target`) on a second process's popup naming the fixture as owner. A XAML flyout is not built into the
+fixture. Mixed-DPI negative-origin multi-monitor desktop
 verification remains **NOT RUN**.
 
 The smoke needs a quiet desktop: its fixtures must be able to take and keep the foreground. It uses its own staged
@@ -208,7 +213,7 @@ install a helper, change accessibility settings or grant privileges. #673 remain
 - `act` keyboard input starts only when system keyboard focus is verified on the target or a descendant of it, inside
   the admitted window instance. Checked once, before the first unit: the window is foreground, the focused UIA
   element's ancestry reaches the window's own element through the target, every native handle on that path belongs
-  to that window (an owned dialog or popup is a different window), and the focused element's process and its nearest
+  to that window (an owned dialog is a different window; [popups of the window](#popups-of-the-window) are covered below), and the focused element's process and its nearest
   native window's process are identified and outside `blockedApps` (`app_blocked`), because an app hosted in another
   process's frame is not that process. The focused window's process is pinned after this check and not compared with
   those two, which can legitimately differ for hosted content.
@@ -230,9 +235,34 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   `keypress` asks neither.
 - While a menu is open (classic Win32 menus take no focus but read the keys), `typeText` and the `setText` keyboard
   fallback refuse with `focus_not_acquired`. `keypress` while a menu is open is attempted under the same focus checks,
-  and is refused with `focus_not_acquired` if focus sits in a separately owned popup. `keypress` to an open context
+  and is refused with `focus_not_acquired` if focus sits in another window
+  ([popups of the window](#popups-of-the-window) are covered below). `keypress` to an open context
   menu, system menu or menu-bar drop-down is supported. `setText` through `ValuePattern` posts no keys and is
   unaffected.
+- <a id="popups-of-the-window"></a>A popup of the window, such as a XAML context flyout, is part of it (`#2081`). It is a top-level window with
+  `WS_POPUP` and no title bar whose owner chain reaches the admitted window, where the popup and every popup between
+  belong to the window's process or to the process of the window holding keyboard focus inside it (a frame-hosted
+  app's content). All of that is read again at each check. Any process can name another's window as owner, so a
+  popup of another process over the window is still `occluded_target`, and `blockedApps` applies to a popup's
+  executable as to any other. A dialog (`#32770` or `WS_EX_DLGMODALFRAME`) is not a popup, captioned or not. The
+  window image draws each popup, clipped to the window's frame and without its black margin. Pointer input, and
+  `keypress` by ref, follow what the image of the act's look showed at the point. Where it painted a popup, the topmost
+  one there must still be at the point, as the same window at the same place and size: if it closed, moved or was
+  replaced, neither the window nor a popup beneath may take the input (`occluded_target`), also for a later press of a
+  multi-click or a drag vertex. Where it painted none, the point must be the window: a popup that opened since, failed
+  to render or had no image (a semantic look) is `occluded_target`. Observe again in either case. `typeText` and
+  `setText` never reach a popup by point. One relaxation of the focus rule above: for `keypress` only, UIA focus may
+  lie in such a popup, of the same process or the content process and outside `blockedApps`, while Win32 foreground and
+  keyboard focus stay in the window; a popup that takes them is refused. `typeText` and `setText` refuse focus whose
+  UIA ancestry passes through the popup (a XAML flyout holding a text box was not exercised). The `keypress` path is not
+  tied to the image (a popup that opened after the look, or was left out of the image, can receive keys), and popup
+  ownership is checked once before the first unit, while the Win32 receiver is still rechecked before each unit. A popup root owned by a UWP app cannot be observed or acted on by
+  itself (`coordinate_blocked`: its thread's desktop cannot be read); use the owner window's observation. Drive an open
+  flyout with `keypress` without a ref, or `press` an item's ref: `keypress` by ref to an item can refuse with
+  `focus_not_acquired`, because UIA may name a XAML popup item under the popup's handle at one read and under the
+  content window's at the next. A ref that reaches outside the window's frame has no pointer fallback. A classic
+  Win32 context menu (`#32768`) as `TrackPopupMenu` opens it has no owner and is not one: it is its own `menu` root, whose items are pressed by
+  ref, and `keypress` without a ref on the window drives it.
 - `keypress` takes `enter`/`return`, `escape`/`esc`, `tab`, `backspace`, `delete`, `space`, the arrows (`left` or
   `arrowleft`, and so on), `home`, `end`, `pageup`, `pagedown`, `f1`-`f24`, `ctrl`/`control`, `shift`, `alt`/`option`,
   `cmd`/`win`/`meta`, or one character; all keys of a call are held as one chord. An ASCII letter or digit presses its
@@ -285,7 +315,8 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   (near-)black render is treated as a failed compositor copy: a uniform light window is valid. A window that
   looks identical active and inactive is accepted after two matching renders at the 1.5 s deadline with a
   `capture_unchanged_after_transition` warning. Malformed or empty UIA RuntimeIds stop the look.
-  Window images use selected-window `PrintWindow` rendering, not an occluder's screen pixels. Capture
+  A scoped look renders no image. Window images use selected-window `PrintWindow` rendering, not an occluder's screen pixels; only the window's
+  [popups](#popups-of-the-window) are rendered the same way and drawn over it. Capture
   requires two matching completed renders, plus changed frame or rectangle evidence after activation
   or restoration, within 1.5 seconds. Missing freshness, moving windows, blank/failed renders and captures
   over 16 million pixels refuse explicitly. A static/background window whose freshness cannot be proved
@@ -361,7 +392,7 @@ owners refuse with `app_blocked` without posting the unit. Matching is case-inse
 basename; no path stripping or suffix synthesis is done to list entries. Cleanup releases owed after an
 attempted press bypass admission. A refusal after a previous physical post is uncertain: the helper stops
 without acknowledgement and must not be replayed. Windows can change focus or point ownership between the
-query and the OS input call; this is not atomic and does not guard against nonparticipating processes.
+query and the OS input call, including the point check before each press, drag start and wheel event; this is not atomic and does not guard against nonparticipating processes.
 
 Coordinate acts with `preserveFocus` require the target to already be foreground; the option never authorizes input into a background window.
 

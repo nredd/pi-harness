@@ -838,3 +838,284 @@ fn only_a_read_only_value_refuses_a_value_write() {
     assert_eq!(error.code, ErrorCode::TargetNotEditable);
     assert!(!error.outcome_uncertain());
 }
+
+use windows_bridge::guard::{
+    focus_ancestry, owned_popup, pointer_lands_on_window, popups_admitted, DrawnPopup, Keyboard,
+    PopupPlace, TopLevel, WS_CAPTION_STYLE, WS_POPUP_STYLE,
+};
+use windows_bridge::window::WindowInstance;
+
+/// The admitted frame window of a hosted app, as `ApplicationFrameHost` owns one.
+const FRAME: isize = 10;
+const FRAME_PID: u32 = 1;
+/// The process of the window with keyboard focus inside the frame.
+const CONTENT_PID: u32 = 2;
+
+fn top_level(owner: isize, pid: u32) -> Option<TopLevel> {
+    Some(TopLevel {
+        owner,
+        pid,
+        style: WS_POPUP_STYLE,
+        dialog: false,
+    })
+}
+
+/// `owned_popup` for `window` over scripted `windows`, `FRAME` among them.
+fn popup_of_frame(window: isize, windows: &[(isize, Option<TopLevel>)]) -> bool {
+    let frame = (
+        FRAME,
+        Some(TopLevel {
+            owner: 0,
+            pid: FRAME_PID,
+            style: WS_CAPTION_STYLE,
+            dialog: false,
+        }),
+    );
+    let read = |handle| {
+        windows
+            .iter()
+            .chain([&frame])
+            .find(|(known, _)| *known == handle)
+            .and_then(|(_, facts)| *facts)
+    };
+    owned_popup(FRAME, window, || Some(CONTENT_PID), read)
+}
+
+#[test]
+fn a_popup_of_the_window_or_its_content_process_is_part_of_it() {
+    assert!(popup_of_frame(20, &[(20, top_level(FRAME, CONTENT_PID))]));
+    assert!(popup_of_frame(20, &[(20, top_level(FRAME, FRAME_PID))]));
+    // A submenu is owned by the menu that opened it.
+    let submenu = [
+        (21, top_level(20, CONTENT_PID)),
+        (20, top_level(FRAME, CONTENT_PID)),
+    ];
+    assert!(popup_of_frame(21, &submenu));
+}
+
+#[test]
+fn a_window_that_only_names_the_window_as_owner_is_not_its_popup() {
+    const OTHER_PID: u32 = 3;
+    // Any process may name another process's window as its owner.
+    assert!(!popup_of_frame(20, &[(20, top_level(FRAME, OTHER_PID))]));
+    // Nor may a same-process popup come through another process's popup.
+    let through_other = [
+        (21, top_level(20, CONTENT_PID)),
+        (20, top_level(FRAME, OTHER_PID)),
+    ];
+    assert!(!popup_of_frame(21, &through_other));
+}
+
+#[test]
+fn an_owner_chain_that_never_reaches_the_window_is_not_its_popup() {
+    assert!(!popup_of_frame(20, &[(20, top_level(0, CONTENT_PID))]));
+    let elsewhere = [
+        (20, top_level(30, CONTENT_PID)),
+        (30, top_level(0, CONTENT_PID)),
+    ];
+    assert!(!popup_of_frame(20, &elsewhere));
+    let cycle = [
+        (20, top_level(21, CONTENT_PID)),
+        (21, top_level(20, CONTENT_PID)),
+    ];
+    assert!(!popup_of_frame(20, &cycle));
+    // Unread windows, the window itself and no window are never popups.
+    assert!(!popup_of_frame(20, &[(20, None)]));
+    assert!(!popup_of_frame(FRAME, &[]));
+    assert!(!popup_of_frame(0, &[]));
+    assert!(!owned_popup(
+        FRAME,
+        20,
+        || Some(CONTENT_PID),
+        |handle| (handle == 20)
+            .then(|| top_level(FRAME, CONTENT_PID))
+            .flatten(),
+    ));
+}
+
+#[test]
+fn a_dialog_or_a_child_window_is_not_a_popup() {
+    let styled = |style| {
+        Some(TopLevel {
+            owner: FRAME,
+            pid: CONTENT_PID,
+            style,
+            dialog: false,
+        })
+    };
+    for style in [WS_POPUP_STYLE | WS_CAPTION_STYLE, 0, 0x4000_0000] {
+        assert!(!popup_of_frame(20, &[(20, styled(style))]), "{style:#x}");
+    }
+    // A bordered popup, as a menu is drawn, has only one of the caption bits.
+    assert!(popup_of_frame(
+        20,
+        &[(20, styled(WS_POPUP_STYLE | 0x0080_0000))]
+    ));
+    // Nothing opened by a dialog is part of the window behind it.
+    let dialog = [
+        (21, top_level(20, CONTENT_PID)),
+        (20, styled(WS_POPUP_STYLE | WS_CAPTION_STYLE)),
+    ];
+    assert!(!popup_of_frame(21, &dialog));
+    // A dialog without a title bar is still a dialog.
+    let captionless = Some(TopLevel {
+        owner: FRAME,
+        pid: CONTENT_PID,
+        style: WS_POPUP_STYLE,
+        dialog: true,
+    });
+    assert!(!popup_of_frame(20, &[(20, captionless)]));
+    assert!(!popup_of_frame(
+        21,
+        &[(21, top_level(20, CONTENT_PID)), (20, captionless)]
+    ));
+}
+
+/// Popup 20 as drawn: 4x1 pixels at (100, 50), of which the middle two are painted.
+fn drawn_popup() -> DrawnPopup {
+    DrawnPopup {
+        place: PopupPlace {
+            hwnd: 20,
+            instance: WindowInstance {
+                pid: 2,
+                process_started: 3,
+                token: 4,
+            },
+            rect: (100, 50, 4, 1),
+        },
+        painted: vec![0b0110],
+    }
+}
+
+#[test]
+fn pointer_input_lands_on_a_popup_only_where_the_look_drew_it() {
+    let drawn = [drawn_popup()];
+    let place = drawn[0].place;
+    let lands = |at_point, point, live: Option<PopupPlace>| {
+        pointer_lands_on_window(FRAME, at_point, point, &drawn, |_| live)
+    };
+    assert!(lands(FRAME, (0, 0), None));
+    // A popup over a point the image showed as the window.
+    assert!(lands(FRAME, (100, 50), None));
+    // The popup painted at the point closed: not what was beneath it either.
+    assert!(!lands(FRAME, (101, 50), None));
+    assert!(!lands(FRAME, (101, 50), Some(place)));
+    assert!(lands(20, (101, 50), Some(place)));
+    // Opened after the image, or left out of it.
+    assert!(!lands(21, (101, 50), Some(place)));
+    // The margin the image left out, and points beside the popup.
+    for point in [
+        (100, 50),
+        (103, 50),
+        (99, 50),
+        (104, 50),
+        (101, 49),
+        (101, 51),
+    ] {
+        assert!(!lands(20, point, Some(place)), "{point:?}");
+    }
+    // Closed, moved, resized, or the handle reused for another window.
+    let mut moved = place;
+    moved.rect.0 += 1;
+    let mut replaced = place;
+    replaced.instance.token += 1;
+    for live in [None, Some(moved), Some(replaced)] {
+        assert!(!lands(20, (101, 50), live), "{live:?}");
+    }
+}
+
+#[test]
+fn the_topmost_painted_popup_decides_where_popups_overlap() {
+    // A submenu, handle 21, drawn over the middle pixel at (101, 50) of its menu, handle 20.
+    let mut submenu = drawn_popup();
+    submenu.place.hwnd = 21;
+    submenu.painted = vec![0b0010];
+    let drawn = [drawn_popup(), submenu];
+    let lands = |at_point, point, closed: Option<isize>| {
+        pointer_lands_on_window(FRAME, at_point, point, &drawn, |handle| {
+            let popup = drawn.iter().find(|popup| popup.place.hwnd == handle)?;
+            (closed != Some(handle)).then_some(popup.place)
+        })
+    };
+    assert!(lands(21, (101, 50), None));
+    // Once the submenu closed, the menu beneath it was never seen at that point.
+    assert!(!lands(20, (101, 50), Some(21)));
+    assert!(!lands(FRAME, (101, 50), Some(21)));
+    // Where the submenu painted nothing, the menu is still the topmost.
+    assert!(lands(20, (102, 50), Some(21)));
+    assert!(!lands(21, (102, 50), None));
+}
+
+#[test]
+fn nothing_is_posted_at_a_popup_that_closed_since_the_look() {
+    let drawn = [drawn_popup()];
+    let posted = Cell::new(false);
+    let error = deliver_path(
+        Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 200.0,
+        },
+        None,
+        &[(101.0, 50.0)],
+        // The window is what lies at the point now.
+        |x, y| {
+            if pointer_lands_on_window(FRAME, FRAME, (x as i32, y as i32), &drawn, |_| None) {
+                Ok(true)
+            } else {
+                Err(ProtocolError::new("covered", ErrorCode::OccludedTarget))
+            }
+        },
+        || {
+            posted.set(true);
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code, ErrorCode::OccludedTarget);
+    assert!(!posted.get());
+}
+
+#[test]
+fn typed_text_reaches_no_popup_by_point() {
+    let drawn = [drawn_popup()];
+    for action in ["click", "scroll", "drag", "keypress"] {
+        assert_eq!(popups_admitted(action, &drawn), drawn, "{action}");
+    }
+    for action in ["typeText", "setText"] {
+        assert!(popups_admitted(action, &drawn).is_empty(), "{action}");
+    }
+}
+
+#[test]
+fn a_hosted_app_without_a_focused_window_keeps_only_the_frame_process() {
+    let read = |handle| match handle {
+        FRAME => top_level(0, FRAME_PID),
+        20 => top_level(FRAME, CONTENT_PID),
+        _ => top_level(FRAME, FRAME_PID),
+    };
+    assert!(!owned_popup(FRAME, 20, || None, read));
+    assert!(owned_popup(FRAME, 21, || None, read));
+}
+
+/// The path UIA reports from a flyout item to the window: the popup's own native window
+/// sits between them, and `keypress` is admitted only while it is that window's popup.
+#[test]
+fn keyboard_focus_in_a_popup_counts_only_while_the_popup_is_owned() {
+    // Elements 3 (item) -> 2 (popup window) -> 1 (window root).
+    let admitted = |popup_pid| {
+        focus_ancestry(
+            &[1],
+            &[1],
+            3,
+            Keyboard::Keys,
+            |element| Ok(vec![*element]),
+            |element| Ok((*element > 1).then(|| element - 1)),
+            |element| Ok(*element != 2 || popup_of_frame(20, &[(20, top_level(FRAME, popup_pid))])),
+        )
+        .unwrap()
+    };
+    assert!(admitted(CONTENT_PID));
+    assert!(!admitted(3));
+}

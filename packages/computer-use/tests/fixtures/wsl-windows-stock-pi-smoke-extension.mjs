@@ -26,7 +26,9 @@ const call = (/** @type {string} */ name, /** @type {Record<string, unknown>} */
 });
 const detailsOf = (/** @type {ScriptMessage | undefined} */ result) =>
 	result?.details && typeof result.details === "object" ? /** @type {SmokeDetails} */ (result.details) : undefined;
-const rootOf = (/** @type {ScriptMessage[]} */ results) => /@r\d+/.exec(textOf(results[0]))?.[0];
+const rootAt = (/** @type {ScriptMessage[]} */ results, /** @type {number} */ index) =>
+	/@r\d+/.exec(textOf(results[index]))?.[0];
+const rootOf = (/** @type {ScriptMessage[]} */ results) => rootAt(results, 0);
 const stateOf = (/** @type {ScriptMessage | undefined} */ result) => detailsOf(result)?.capture?.stateId;
 
 /**
@@ -121,13 +123,76 @@ function nextCall(results) {
 				return undefined;
 		}
 	}
+	// A context menu (`TrackPopupMenu`): read it on its own root, choose by keyboard and by ref, dismiss it.
+	if (PHASE === "context") {
+		const observe = (/** @type {number} */ index = 0, /** @type {string} */ mode = "semantic") =>
+			call("observe_ui", { root: rootAt(results, index), mode, detail: "outline" });
+		const act = (/** @type {Record<string, unknown>[]} */ ...actions) =>
+			call("act_ui", { stateId: stateOf(last), actions });
+		const rightClick = () =>
+			act({
+				action: "click",
+				button: "right",
+				ref: refFor(text, "pane\\b", "(?:Unread message complete synthetic label|Awaiting assistive)"),
+			});
+		const findMenu = () => {
+			const [pid] = JSON.parse(/** @type {string} */ (process.env.PI_CU_SMOKE_OWN_PIDS));
+			return call("find_roots", { pid, kind: "menu" });
+		};
+		switch (results.length) {
+			case 0:
+				return call("find_roots", { text: "Pi WSL Windows Synthetic App" });
+			case 1:
+			case 9:
+			case 14:
+				return observe(0, "visual");
+			case 2:
+			case 10:
+			case 15:
+				return rightClick();
+			case 3:
+			case 11:
+				return findMenu();
+			case 4:
+				return observe(3);
+			case 12:
+				return observe(11);
+			case 6:
+				return act({ action: "typeText", text: "zz" });
+			case 8:
+				return act({ action: "keypress", keys: ["down"] }, { action: "keypress", keys: ["enter"] });
+			case 13:
+				return act({ action: "press", ref: refFor(text, "menuItem\\b", "Beta") });
+			case 17:
+				return act({ action: "keypress", keys: ["escape"] });
+			case 5:
+			case 7:
+			case 16:
+			case 18:
+				return observe();
+			default:
+				return undefined;
+		}
+	}
+	// A coordinate click on an owned popup drawn over the window, where the popup is.
+	if (PHASE === "popup") {
+		switch (results.length) {
+			case 0:
+				return call("find_roots", { text: "Pi WSL Windows Synthetic App" });
+			case 1:
+				return call("observe_ui", { root: rootOf(results), mode: "visual", detail: "outline" });
+			case 2:
+				return call("act_ui", { stateId: stateOf(last), actions: [{ action: "click", x: 140, y: 270 }] });
+			default:
+				return undefined;
+		}
+	}
 	if (PHASE === "outside") {
 		// Look at the entry window, raise another window, then type without a ref into the first window.
 		// Each act consumes its state, and looking raises a window: look at the first again, then the other.
 		const titles = ["Pi WSL Windows Synthetic App", "Pi CU Other Window"];
-		const rootAt = (/** @type {number} */ index) => /@r\d+/.exec(textOf(results[index]))?.[0];
 		const look = (/** @type {number} */ index) =>
-			call("observe_ui", { root: rootAt(index), mode: "visual", detail: "outline" });
+			call("observe_ui", { root: rootAt(results, index), mode: "visual", detail: "outline" });
 		const typed = (/** @type {number} */ index, /** @type {Record<string, unknown>} */ action) =>
 			call("act_ui", { stateId: stateOf(results[index]), actions: [action] });
 		switch (results.length) {

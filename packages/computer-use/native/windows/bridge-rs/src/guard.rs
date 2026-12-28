@@ -3,7 +3,9 @@
 //! UIA and Win32 are external dependencies. Callers supply their current results,
 //! never screenshot coordinates, and keep the physical-input lease throughout.
 
+use crate::window::WindowInstance;
 use crate::{ErrorCode, ProtocolError};
+use serde::{Deserialize, Serialize};
 use std::panic::Location;
 
 /// Mark `error` uncertain when input or a mutating call already ran.
@@ -330,6 +332,132 @@ pub fn focused_window(
             pid,
             in_menu: flags & GUI_MENU_FLAGS != 0,
         })
+}
+
+/// `WS_POPUP`: a window style of a top-level window that is not a framed window.
+pub const WS_POPUP_STYLE: u32 = 0x8000_0000;
+
+/// `WS_CAPTION`: both bits set means a title bar, as a dialog or tool window has.
+pub const WS_CAPTION_STYLE: u32 = 0x00C0_0000;
+
+/// Longest owner chain followed from a popup to its window: nested submenus.
+const MAX_POPUP_OWNERS: usize = 8;
+
+/// Live reads of one top-level window for `owned_popup`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TopLevel {
+    /// Its owner window (`GW_OWNER`), 0 without one.
+    pub owner: isize,
+    /// Owning process.
+    pub pid: u32,
+    /// `GWL_STYLE`.
+    pub style: u32,
+    /// A dialog by class (`#32770`) or `WS_EX_DLGMODALFRAME`, captioned or not.
+    pub dialog: bool,
+}
+
+/// Which popup a window is and where it lies, at one moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PopupPlace {
+    /// Its handle.
+    pub hwnd: isize,
+    /// Its instance: a handle reused for another window reads differently.
+    pub instance: WindowInstance,
+    /// Left, top, width and height in screen pixels.
+    pub rect: (i32, i32, i32, i32),
+}
+
+/// A popup as a look's image drew it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrawnPopup {
+    /// The popup when it was rendered.
+    pub place: PopupPlace,
+    /// One bit per popup pixel, rows top down, lowest bit first: set where the image shows it.
+    pub painted: Vec<u8>,
+}
+
+impl DrawnPopup {
+    /// Whether the image shows this popup at screen point `(x, y)`.
+    fn painted_at(&self, (x, y): (i32, i32)) -> bool {
+        let (left, top, width, height) = self.place.rect;
+        let (column, row) = (
+            i64::from(x) - i64::from(left),
+            i64::from(y) - i64::from(top),
+        );
+        if !(0..i64::from(width)).contains(&column) || !(0..i64::from(height)).contains(&row) {
+            return false;
+        }
+        usize::try_from(row * i64::from(width) + column).is_ok_and(|index| {
+            self.painted
+                .get(index / 8)
+                .is_some_and(|byte| byte & (1 << (index % 8)) != 0)
+        })
+    }
+}
+
+/// Whether pointer input at `point` may land on `at_point`, the window there now. What the
+/// look's image showed at the point decides: the topmost popup it painted there, which
+/// `drawn` lists last, must be `at_point` and `live` must still read it as the same owned
+/// window in the same place. Only where it painted no popup is the window itself accepted,
+/// so a click aimed at a popup that has closed never reaches what was beneath it.
+pub fn pointer_lands_on_window(
+    target: isize,
+    at_point: isize,
+    point: (i32, i32),
+    drawn: &[DrawnPopup],
+    live: impl FnOnce(isize) -> Option<PopupPlace>,
+) -> bool {
+    match drawn.iter().rev().find(|popup| popup.painted_at(point)) {
+        Some(popup) => at_point == popup.place.hwnd && live(at_point) == Some(popup.place),
+        None => at_point == target,
+    }
+}
+
+/// The drawn popups `action` may reach by screen point. Text never goes to a popup, so
+/// `typeText` and `setText` get none.
+pub fn popups_admitted<'a>(action: &str, drawn: &'a [DrawnPopup]) -> &'a [DrawnPopup] {
+    match Keyboard::parse(action) {
+        Some(Keyboard::Text | Keyboard::Replace) => &[],
+        Some(Keyboard::Keys) | None => drawn,
+    }
+}
+
+/// Whether the top-level `window` is a transient popup (context menu, flyout,
+/// drop-down) of the admitted `target`: every window from it up to `target` along the
+/// owner chain is a `WS_POPUP` without a title bar that is no dialog, and belongs to the process of
+/// `target` or to `content`, the process of the window holding keyboard focus inside
+/// `target` (a hosted app's frame is another process than its content). Any process can
+/// name another's window as its owner, so the chain alone proves nothing. An unread
+/// window is not a popup. The caller still applies the blocklist to the popup.
+pub fn owned_popup(
+    target: isize,
+    window: isize,
+    content: impl FnOnce() -> Option<u32>,
+    read: impl Fn(isize) -> Option<TopLevel>,
+) -> bool {
+    if window == 0 || window == target {
+        return false;
+    }
+    let Some(frame) = read(target) else {
+        return false;
+    };
+    let content = content();
+    let mut current = window;
+    for _ in 0..MAX_POPUP_OWNERS {
+        let Some(popup) = read(current) else {
+            return false;
+        };
+        let transient =
+            popup.style & WS_POPUP_STYLE != 0 && popup.style & WS_CAPTION_STYLE != WS_CAPTION_STYLE;
+        if !transient || popup.dialog || (popup.pid != frame.pid && Some(popup.pid) != content) {
+            return false;
+        }
+        if popup.owner == target {
+            return true;
+        }
+        current = popup.owner;
+    }
+    false
 }
 
 /// Admit one more input unit: focus must still be in a window of the process

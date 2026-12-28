@@ -844,8 +844,15 @@ mod delivery {
         send_mark_with(sink, units, false, attempted)
     }
 
+    /// One click, for an action that goes on to type: a refused press ends it.
     fn click(sink: &impl RawInputSink, x: i32, y: i32, button: &str) -> Result<(), ProtocolError> {
-        click_times(sink, x, y, button, 1).map(|_| ())
+        match click_times(sink, x, y, button, 1)? {
+            (0, _) => Err(uncertain_if_posted(ProtocolError::new(
+                LOST_POINT.1,
+                ErrorCode::OccludedTarget,
+            ))),
+            _ => Ok(()),
+        }
     }
 
     /// Press and release `count` times at one point, as one multi-click, returning
@@ -872,6 +879,8 @@ mod delivery {
                 sink.pause_ms(CLICK_PACE_MS);
             }
             still_open(sink)?;
+            // Where the next press would land: the point moved to, then the live pointer.
+            let mut at = (x, y);
             if let Some(previous) = pressed_at {
                 let (at_x, at_y) = sink.cursor_pos().map_err(uncertain_if_posted)?;
                 if at_x.abs_diff(x) > limits.width.unsigned_abs() / 2
@@ -882,9 +891,11 @@ mod delivery {
                 if sink.ticks_ms().saturating_sub(previous) > limits.time_ms {
                     return Ok((posted, Some(LATE_CLICK)));
                 }
-                if let Some(lost) = lost_point(sink, (at_x, at_y))? {
-                    return Ok((posted, Some(lost)));
-                }
+                at = (at_x, at_y);
+            }
+            // Asked before every press: a popup can close between the move and the first.
+            if let Some(lost) = lost_point(sink, at)? {
+                return Ok((posted, Some(lost)));
             }
             let attempted = Cell::new(false);
             let mut late = false;
@@ -930,6 +941,9 @@ mod delivery {
         };
         move_cursor(sink, points[0].0, points[0].1)?;
         still_open(sink)?;
+        if let Some(lost) = lost_point(sink, points[0])? {
+            return Ok((0, Some(lost)));
+        }
         let attempted = Cell::new(false);
         with_input_cleanup(
             || {
@@ -966,23 +980,30 @@ mod delivery {
         )
     }
 
-    /// Post one wheel event per nonzero axis at the point; returns the wheel data posted.
+    /// Post one wheel event per nonzero axis at the point, returning the wheel data posted
+    /// and why it stopped before the last event.
     fn scroll(
         sink: &impl RawInputSink,
         x: i32,
         y: i32,
         dx: f64,
         dy: f64,
-    ) -> Result<(i32, i32), ProtocolError> {
+    ) -> Result<((i32, i32), Option<Short>), ProtocolError> {
         move_cursor(sink, x, y)?;
         let (horizontal, vertical) = (wheel_data(dx), wheel_data(-dy));
         if vertical != 0 {
+            if let Some(lost) = lost_point(sink, (x, y))? {
+                return Ok(((0, 0), Some(lost)));
+            }
             send(sink, &[RawUnit::Wheel(vertical as u32)])?;
         }
         if horizontal != 0 {
+            if let Some(lost) = lost_point(sink, (x, y))? {
+                return Ok(((0, vertical), Some(lost)));
+            }
             send(sink, &[RawUnit::HWheel(horizontal as u32)])?;
         }
-        Ok((horizontal, vertical))
+        Ok(((horizontal, vertical), None))
     }
 
     fn send_text(sink: &impl RawInputSink, text: &str) -> Result<(), ProtocolError> {
@@ -1168,9 +1189,13 @@ mod delivery {
                 let response = ok_posted("coordinates", json!({ "postedVertices": posted }))?;
                 Ok(match short {
                     None => response,
-                    // The vertices, then one down and one up.
+                    // The vertices, then one down and one up; before the down, the move alone.
                     Some((code, message)) => {
-                        stopped_early(response, posted as u64 + 2, code, message)
+                        let delivered = match posted {
+                            0 => 1,
+                            posted => posted as u64 + 2,
+                        };
+                        stopped_early(response, delivered, code, message)
                     }
                 })
             }
@@ -1186,11 +1211,19 @@ mod delivery {
                     .get("scrollX")
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0);
-                let (horizontal, vertical) = scroll(sink, x, y, dx, dy)?;
-                ok_posted(
+                let ((horizontal, vertical), short) = scroll(sink, x, y, dx, dy)?;
+                let response = ok_posted(
                     grounding,
                     json!({ "postedWheel": { "x": horizontal, "y": vertical } }),
-                )
+                )?;
+                Ok(match short {
+                    None => response,
+                    // The move, then one event per wheel axis posted.
+                    Some((code, message)) => {
+                        let posted = u64::from(horizontal != 0) + u64::from(vertical != 0);
+                        stopped_early(response, 1 + posted, code, message)
+                    }
+                })
             }
             "typeText" => {
                 send_text(
@@ -1563,6 +1596,7 @@ mod native {
 pub(crate) mod tests {
     use super::delivery::*;
     use super::*;
+    use crate::guard::{pointer_lands_on_window, DrawnPopup, PopupPlace};
     use std::collections::VecDeque;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1606,6 +1640,8 @@ pub(crate) mod tests {
         background_after: std::cell::Cell<Option<usize>>,
         /// The process of another window under this point, `None` when unreadable.
         other_owner_at: RefCell<Option<PointOwner>>,
+        /// The popup the look drew, and the recorded events after which it is closed.
+        popup: RefCell<Option<(DrawnPopup, usize)>>,
     }
 
     impl ScriptedSink {
@@ -1631,6 +1667,7 @@ pub(crate) mod tests {
                 moving_after: std::cell::Cell::new(None),
                 background_after: std::cell::Cell::new(None),
                 other_owner_at: RefCell::new(None),
+                popup: RefCell::new(None),
             }
         }
 
@@ -1673,6 +1710,16 @@ pub(crate) mod tests {
             point: (i32, i32),
         ) -> Result<(), ProtocolError> {
             self.ownership.borrow_mut().push(point);
+            if let Some((popup, closes_after)) = self.popup.borrow().as_ref() {
+                let open = self.events.borrow().len() < *closes_after;
+                // The bound target, handle 1, is what a closed popup leaves at the point.
+                let at_point = if open { popup.place.hwnd } else { 1 };
+                if !pointer_lands_on_window(1, at_point, point, std::slice::from_ref(popup), |_| {
+                    open.then_some(popup.place)
+                }) {
+                    return Err(ProtocolError::new("closed", ErrorCode::OccludedTarget));
+                }
+            }
             if self
                 .covered_after
                 .get()
@@ -2475,11 +2522,11 @@ pub(crate) mod tests {
             assert_eq!(sink.events(), press_events(unit, count));
             assert_eq!(result["evidence"], json!({ "postedClicks": count }));
             // The move is admitted at its destination, each press at the pointer,
-            // and every press after the first is checked for ownership there.
+            // and every press is checked for ownership there.
             let mut admissions = vec![(Some((10, 20)), false)];
             admissions.extend((0..count).map(|_| (Some((10, 20)), true)));
             assert_eq!(*sink.admissions.borrow(), admissions);
-            assert_eq!(*sink.ownership.borrow(), vec![(10, 20); count - 1]);
+            assert_eq!(*sink.ownership.borrow(), vec![(10, 20); count]);
             assert_eq!(*sink.pauses.borrow(), vec![100; count - 1]);
         }
         let sink = steady_sink();
@@ -2625,7 +2672,10 @@ pub(crate) mod tests {
                 (Some((70, 40)), false),
             ]
         );
-        assert_eq!(*sink.ownership.borrow(), [(30, 40), (50, 20), (70, 40)]);
+        assert_eq!(
+            *sink.ownership.borrow(),
+            [(10, 20), (30, 40), (50, 20), (70, 40)]
+        );
     }
 
     #[test]
@@ -2647,6 +2697,100 @@ pub(crate) mod tests {
             assert_eq!(sink.events(), press_events(MouseButton::Left, presses));
             assert_eq!(sink.ownership.borrow().last(), Some(&(11, 21)));
         }
+    }
+
+    /// A popup the look painted over the 100x100 pixels at the screen origin.
+    fn painted_popup() -> DrawnPopup {
+        DrawnPopup {
+            place: PopupPlace {
+                hwnd: 2,
+                instance: admitted(),
+                rect: (0, 0, 100, 100),
+            },
+            painted: vec![0xff; 100 * 100 / 8],
+        }
+    }
+
+    #[test]
+    fn a_popup_that_closes_under_a_gesture_takes_no_later_press_or_vertex() {
+        let click = pointer_args("click", json!({"clickCount":2}));
+        let mut drag = pointer_args("drag", json!({}));
+        drag["resolvedPath"] = json!([{"x":10,"y":20},{"x":30,"y":40},{"x":50,"y":20}]);
+        // The first press closes the popup, as choosing a flyout item does.
+        let sink = steady_sink();
+        sink.popup.replace(Some((painted_popup(), 3)));
+        let result = run_act(&sink, &click, "coordinates").unwrap();
+        assert_eq!(result["error"]["code"], "occluded_target");
+        assert_eq!(
+            result["evidence"],
+            json!({ "postedClicks": 1, "deliveredUnits": 3 })
+        );
+        assert_eq!(sink.events(), press_events(MouseButton::Left, 1));
+        let sink = steady_sink();
+        sink.popup.replace(Some((painted_popup(), 2)));
+        let result = run_act(&sink, &drag, "coordinates").unwrap();
+        assert_eq!(result["error"]["code"], "occluded_target");
+        assert_eq!(
+            result["evidence"],
+            json!({ "postedVertices": 1, "deliveredUnits": 3 })
+        );
+        // A popup that stays open takes the whole gesture.
+        for (args, evidence) in [
+            (&click, json!({ "postedClicks": 2 })),
+            (&drag, json!({ "postedVertices": 3 })),
+        ] {
+            let sink = steady_sink();
+            sink.popup.replace(Some((painted_popup(), usize::MAX)));
+            let result = run_act(&sink, args, "coordinates").unwrap();
+            assert_eq!(result["error"], Value::Null, "{result}");
+            assert_eq!(result["evidence"]["postedClicks"], evidence["postedClicks"]);
+            assert_eq!(
+                result["evidence"]["postedVertices"],
+                evidence["postedVertices"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_popup_that_closes_under_the_move_takes_no_press_or_wheel() {
+        let click = pointer_args("click", json!({}));
+        let mut drag = pointer_args("drag", json!({}));
+        drag["resolvedPath"] = json!([{"x":10,"y":20},{"x":30,"y":40}]);
+        let scroll = pointer_args("scroll", json!({"scrollX":100,"scrollY":200}));
+        // The move is recorded; the popup is gone before anything else is posted.
+        for (args, evidence) in [
+            (&click, json!({ "postedClicks": 0, "deliveredUnits": 1 })),
+            (&drag, json!({ "postedVertices": 0, "deliveredUnits": 1 })),
+            (
+                &scroll,
+                json!({ "postedWheel": { "x": 0, "y": 0 }, "deliveredUnits": 1 }),
+            ),
+        ] {
+            let sink = steady_sink();
+            sink.popup.replace(Some((painted_popup(), 1)));
+            let result = run_act(&sink, args, "coordinates").unwrap();
+            assert_eq!(result["outcome"], "unknown");
+            assert_eq!(result["error"]["code"], "occluded_target");
+            assert_eq!(result["evidence"], evidence);
+            assert_eq!(sink.events(), [RecordedEvent::Move(10, 20)]);
+        }
+        // The first wheel event closes it: the second axis is refused.
+        let sink = steady_sink();
+        sink.popup.replace(Some((painted_popup(), 2)));
+        let result = run_act(&sink, &scroll, "coordinates").unwrap();
+        assert_eq!(result["error"]["code"], "occluded_target");
+        assert_eq!(
+            result["evidence"],
+            json!({ "postedWheel": { "x": 0, "y": -240 }, "deliveredUnits": 2 })
+        );
+        // `setText` by point types nothing after a refused click.
+        let set_text = pointer_args("setText", json!({"text":"hi"}));
+        let sink = steady_sink();
+        sink.covered_after.set(Some(1));
+        let error = run_act(&sink, &set_text, "coordinates").unwrap_err();
+        assert_eq!(error.code, ErrorCode::OccludedTarget);
+        assert!(error.outcome_uncertain());
+        assert_eq!(sink.events(), [RecordedEvent::Move(10, 20)]);
     }
 
     #[test]
@@ -2711,7 +2855,7 @@ pub(crate) mod tests {
         assert_eq!(result.get("error"), None);
         assert_eq!(
             *sink.ownership.borrow(),
-            [(30, 40)],
+            [(10, 20), (30, 40)],
             "checked until it moved"
         );
     }
