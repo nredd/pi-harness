@@ -14,6 +14,7 @@ import {
 	type SerializedOutline,
 	serializeOutline,
 } from "./outline.ts";
+import { renderedElementText } from "./platform/coerce.ts";
 
 export interface CdpConsoleEntry {
 	level: string;
@@ -114,7 +115,7 @@ export class CdpTab {
 		try {
 			await new Promise<void>((resolve, reject) => {
 				const timer = setTimeout(
-					() => reject(new Error(`Timed out connecting to CDP target at ${wsUrl}`)),
+					() => reject(new Error(`Timed out connecting to CDP target at ${renderedElementText(wsUrl)}`)),
 					COMMAND_TIMEOUT_MS,
 				);
 				ws.onopen = () => {
@@ -123,7 +124,7 @@ export class CdpTab {
 				};
 				ws.onerror = () => {
 					clearTimeout(timer);
-					reject(new Error(`Failed to connect to CDP target at ${wsUrl}`));
+					reject(new Error(`Failed to connect to CDP target at ${renderedElementText(wsUrl)}`));
 				};
 			});
 
@@ -359,7 +360,7 @@ export class CdpTab {
 			if (!pending) return;
 			this.pending.delete(message.id);
 			if (message.error) {
-				pending.reject(new Error(`CDP error: ${message.error.message ?? "unknown"}`));
+				pending.reject(new Error(`CDP error: ${renderedElementText(message.error.message) || "unknown"}`));
 			} else {
 				pending.resolve(message.result);
 			}
@@ -654,10 +655,17 @@ async function cdpPages(): Promise<CdpPageTarget[]> {
 	if (!cdpEnabled()) return [];
 	const port = process.env.PI_COMPUTER_USE_CDP_PORT;
 	const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2_000) });
-	const targets = (await response.json()) as CdpPageTarget[];
+	// A parse error quotes the body, so the endpoint chooses its text.
+	const targets = (await response.json().catch((error: unknown) => {
+		// Only the parse error quotes the body: a body timeout passes through as thrown. No `cause`: it holds the raw body.
+		if (!(error instanceof SyntaxError)) throw error;
+		throw new SyntaxError(renderedElementText(error.message));
+	})) as CdpPageTarget[];
+	// Errors name a page by its target id: one that could start a line is no browser's.
 	return targets.filter(
 		(target) =>
 			target.type === "page" &&
+			renderedElementText(String(target.id)) === String(target.id) &&
 			target.webSocketDebuggerUrl &&
 			isLocalDebuggerWebSocket(target.webSocketDebuggerUrl, port),
 	);

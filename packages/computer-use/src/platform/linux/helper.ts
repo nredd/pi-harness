@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertPlatformArchitecture } from "../architecture.ts";
+import { renderedCount, renderedElementText } from "../coerce.ts";
 import { REPLY_LOST, replyLost } from "../reply-lost.ts";
 import type { PlatformDiagnostics } from "../types.ts";
 
@@ -298,11 +299,12 @@ export class LinuxHelperClient {
 	private latchOwedInput(stderr: string): void {
 		const journal = /^linux-bridge: unresolved release journal: (.+)$/m.exec(stderr)?.[1];
 		if (journal !== undefined) {
-			this.inputUnsafe = journal;
+			this.inputUnsafe = renderedElementText(journal);
 			return;
 		}
 		const owed = owedInputs(stderr);
-		if (owed !== undefined || this.inputUnsafe === undefined) this.inputUnsafe = owedInputMessage(owed);
+		if (owed !== undefined || this.inputUnsafe === undefined)
+			this.inputUnsafe = owedInputMessage(owed && renderedElementText(owed));
 	}
 
 	/** Wait, bounded, until every discarded helper's exit status is known; one that never exits is refused. */
@@ -480,7 +482,7 @@ export class LinuxHelperClient {
 		);
 		if (diagnostics?.protocolVersion !== LINUX_HELPER_PROTOCOL_VERSION) {
 			throw new Error(
-				`protocol mismatch: expected ${LINUX_HELPER_PROTOCOL_VERSION}, got ${diagnostics?.protocolVersion ?? "unknown"}`,
+				`protocol mismatch: expected ${LINUX_HELPER_PROTOCOL_VERSION}, got ${renderedCount(diagnostics?.protocolVersion)}`,
 			);
 		}
 		assertPlatformArchitecture("Linux", diagnostics);
@@ -584,13 +586,14 @@ export class LinuxHelperClient {
 			if (parsed.protocolVersion !== LINUX_HELPER_PROTOCOL_VERSION) {
 				pending.reject(
 					new Error(
-						`Linux helper protocol mismatch: expected ${LINUX_HELPER_PROTOCOL_VERSION}, got ${parsed.protocolVersion ?? "unknown"}. ${RESTART_HINT}`,
+						`Linux helper protocol mismatch: expected ${LINUX_HELPER_PROTOCOL_VERSION}, got ${renderedCount(parsed.protocolVersion)}. ${RESTART_HINT}`,
 					),
 				);
 			} else if (parsed.ok === true) {
 				pending.resolve(parsed.result);
 			} else {
-				const error = new Error(parsed.error?.message ?? "Linux helper command failed.") as Error & { code?: string };
+				const message = renderedElementText(parsed.error?.message) || "Linux helper command failed.";
+				const error = new Error(message) as Error & { code?: string };
 				error.code = parsed.error?.code;
 				pending.reject(error);
 			}
