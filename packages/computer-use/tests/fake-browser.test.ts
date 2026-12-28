@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished, test, vi } from "vitest";
@@ -12,7 +14,12 @@ const { spawn } = require("node:child_process");
 const [fake, profile] = process.argv.slice(1);
 const browser = spawn(process.execPath, [fake, "--remote-debugging-port=0", "--user-data-dir=" + profile], {
 	stdio: "ignore",
-	env: { ...process.env, FAKE_BROWSER_OWNER_PID: String(process.pid), FAKE_BROWSER_ORPHAN_MS: "100" },
+	env: {
+		...process.env,
+		FAKE_BROWSER_LOG: profile + "/launch.json",
+		FAKE_BROWSER_OWNER_PID: String(process.pid),
+		FAKE_BROWSER_ORPHAN_MS: "100",
+	},
 });
 process.stdout.write(String(browser.pid));
 process.exit(0);
@@ -35,4 +42,5 @@ test.skipIf(process.platform === "win32")("the fake browser does not outlive the
 		if (running(pid)) process.kill(pid, "SIGKILL");
 	});
 	await vi.waitFor(() => assert.equal(running(pid), false), { timeout: 10_000, interval: 50 });
+	assert.ok(existsSync(path.join(scratch, "launch.json")), "the fake browser died before it started");
 });
