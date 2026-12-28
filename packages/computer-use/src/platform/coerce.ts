@@ -75,7 +75,7 @@ const MAX_TITLE_CHARS = 240;
  * ref, so a tighter bound would drop honest page or document text that ref returns.
  */
 const MAX_ELEMENT_CHARS = 1024 * 1024;
-/** The bound on one browser console entry in result text; the 20 buffered entries then stay within 20 KiB of ASCII. */
+/** The bound on one browser console entry's text in result text; the 20 buffered entries stay well under the model text limit. */
 export const MAX_CONSOLE_CHARS = 1024;
 // Lone surrogates (`Cs`) go too: `JSON.stringify` would widen each to six characters.
 const LINE_BREAKING = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]+/gu;

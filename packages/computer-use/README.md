@@ -771,7 +771,8 @@ Current native bridge limits (all three remain conservative today):
 An app, a page or a helper chooses the result text listed here. In it each run of control characters (line breaks,
 U+2028 and U+2029 included) collapses to one space and the text is cut to a bound, so none of it can start a line of
 its own (#2057, #2080, #2070). Text without such characters and within its bound is shown as sent. `details` is not
-rewritten.
+rewritten, except `details.matches[].path` of `search_ui`, which is the rendered path. An `@o` continuation page
+starts at a byte offset, so it can begin in the middle of one of these lines.
 
 | Text | Where | Bound (characters) |
 | --- | --- | --- |
@@ -781,7 +782,8 @@ rewritten.
 | Element role, subrole, actions, identifier, label and value | outline, control and diff lines of `observe_ui`, `act_ui` and `wait_for`; `search_ui`, `expand_ui`, `inspect_ui`; the unadvertised-action error | 1048576 |
 | Browser console level and text, one line per entry | `act_ui` and `observe_ui` of a desktop Chrome-family window | 240 (level), 1024 (text) |
 
-The element bound is past the model text limit: a longer result is cut there and the rest kept under an `@o` ref.
+`search_ui` and compact control lines also cut a `value` to 40 characters. The element bound is past the model text
+limit: a longer result is cut there and the rest kept under an `@o` ref.
 `read_text` returns an element's text whole, line breaks included.
 
 ## Input delivery safety contract
