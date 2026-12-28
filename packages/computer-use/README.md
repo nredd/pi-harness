@@ -396,7 +396,8 @@ over 1 or a right or middle `button`):
   - The line steps of one request's ref scrolls run for 5 s in all, counting each action's element lookups from the
     first one, its live-target check: a scroll cut short adds `evidence.deliveredUnits` and the error
     `input_deadline_expired`, which stops the transaction. A position write due after that time is not made and stops
-    it the same way, with `deliveredUnits: 0` and the whole request left.
+    it the same way, with `deliveredUnits: 0` and the whole request left. Each action still posts its
+    first line step, so a scroll of one step is never stopped by this limit.
   - A requested axis the element cannot scroll is reported as not scrolled. When it can scroll none of them, the act
     is refused with `invalid_request` and nothing changes: target the scrolling container.
   - The element is looked up once. Its identity, enabled and offscreen state, the window and shutdown are checked
