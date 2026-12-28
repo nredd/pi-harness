@@ -350,11 +350,25 @@ pub struct TopLevel {
     pub pid: u32,
     /// `GWL_STYLE`.
     pub style: u32,
+    /// A dialog by class (`#32770`) or `WS_EX_DLGMODALFRAME`, captioned or not.
+    pub dialog: bool,
+}
+
+/// Whether pointer input at a point may land on `at_point`: the window itself, or a
+/// popup the look's image drew that is still `owned`. A popup that opened after the
+/// image, or that it could not render, was never seen.
+pub fn pointer_lands_on_window(
+    target: isize,
+    at_point: isize,
+    drawn: &[isize],
+    owned: impl FnOnce(isize) -> bool,
+) -> bool {
+    at_point == target || (drawn.contains(&at_point) && owned(at_point))
 }
 
 /// Whether the top-level `window` is a transient popup (context menu, flyout,
 /// drop-down) of the admitted `target`: every window from it up to `target` along the
-/// owner chain is a `WS_POPUP` without a title bar, and belongs to the process of
+/// owner chain is a `WS_POPUP` without a title bar that is no dialog, and belongs to the process of
 /// `target` or to `content`, the process of the window holding keyboard focus inside
 /// `target` (a hosted app's frame is another process than its content). Any process can
 /// name another's window as its owner, so the chain alone proves nothing. An unread
@@ -379,7 +393,7 @@ pub fn owned_popup(
         };
         let transient =
             popup.style & WS_POPUP_STYLE != 0 && popup.style & WS_CAPTION_STYLE != WS_CAPTION_STYLE;
-        if !transient || (popup.pid != frame.pid && Some(popup.pid) != content) {
+        if !transient || popup.dialog || (popup.pid != frame.pid && Some(popup.pid) != content) {
             return false;
         }
         if popup.owner == target {

@@ -234,6 +234,35 @@ mod native {
         }
     }
 
+    /// Fill the `size` corner of `hwnd` with `color` for `WM_PAINT` or `WM_PRINTCLIENT`.
+    unsafe fn paint_fill(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        color: COLORREF,
+        size: (i32, i32),
+    ) -> LRESULT {
+        let mut paint = PAINTSTRUCT::default();
+        let dc = if message == WM_PAINT {
+            BeginPaint(hwnd, &mut paint)
+        } else {
+            HDC(wparam.0 as *mut _)
+        };
+        let fill = CreateSolidBrush(color);
+        let area = RECT {
+            left: 0,
+            top: 0,
+            right: size.0,
+            bottom: size.1,
+        };
+        FillRect(dc, &area, fill);
+        let _ = DeleteObject(HGDIOBJ(fill.0));
+        if message == WM_PAINT {
+            let _ = EndPaint(hwnd, &paint);
+        }
+        LRESULT(0)
+    }
+
     /// A popup that never takes focus, as a flyout does, and records its clicks.
     unsafe extern "system" fn popup_proc(
         hwnd: HWND,
@@ -248,28 +277,7 @@ mod native {
                 LRESULT(0)
             }
             WM_PAINT | WM_PRINTCLIENT => {
-                let mut paint = PAINTSTRUCT::default();
-                let dc = if message == WM_PAINT {
-                    BeginPaint(hwnd, &mut paint)
-                } else {
-                    HDC(wparam.0 as *mut _)
-                };
-                let fill = CreateSolidBrush(COLORREF(0x0000c000));
-                FillRect(
-                    dc,
-                    &RECT {
-                        left: 0,
-                        top: 0,
-                        right: 200,
-                        bottom: 40,
-                    },
-                    fill,
-                );
-                let _ = DeleteObject(HGDIOBJ(fill.0));
-                if message == WM_PAINT {
-                    let _ = EndPaint(hwnd, &paint);
-                }
-                LRESULT(0)
+                paint_fill(hwnd, message, wparam, COLORREF(0x0000c000), (200, 40))
             }
             _ => DefWindowProcW(hwnd, message, wparam, lparam),
         }
@@ -325,28 +333,7 @@ mod native {
             let _ = SetWindowTextW(hwnd, w!("Unread message complete synthetic label"));
         }
         if message == WM_PAINT || message == WM_PRINTCLIENT {
-            let mut paint = PAINTSTRUCT::default();
-            let dc = if message == WM_PAINT {
-                BeginPaint(hwnd, &mut paint)
-            } else {
-                HDC(wparam.0 as *mut _)
-            };
-            let accent = CreateSolidBrush(COLORREF(0x002266aa));
-            FillRect(
-                dc,
-                &RECT {
-                    left: 0,
-                    top: 0,
-                    right: 420,
-                    bottom: 44,
-                },
-                accent,
-            );
-            let _ = DeleteObject(HGDIOBJ(accent.0));
-            if message == WM_PAINT {
-                let _ = EndPaint(hwnd, &paint);
-            }
-            return LRESULT(0);
+            return paint_fill(hwnd, message, wparam, COLORREF(0x002266aa), (420, 44));
         }
         DefWindowProcW(hwnd, message, wparam, lparam)
     }

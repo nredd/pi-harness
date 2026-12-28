@@ -620,11 +620,9 @@ unsafe fn read_listed_window(
     }
 }
 
+/// Every top-level window, top-most first.
 #[cfg(windows)]
-fn list_windows_impl(
-    store: &mut RefStore,
-    filter_pid: Option<u64>,
-) -> Result<Value, ProtocolError> {
+fn top_level_windows() -> Result<Vec<HWND>, ProtocolError> {
     let mut hwnds: Vec<HWND> = Vec::new();
     // SAFETY: EnumWindows borrows the Vec pointer synchronously for this call only.
     unsafe {
@@ -636,6 +634,15 @@ fn list_windows_impl(
             ProtocolError::new(format!("EnumWindows failed: {e}"), ErrorCode::InternalError)
         })?;
     }
+    Ok(hwnds)
+}
+
+#[cfg(windows)]
+fn list_windows_impl(
+    store: &mut RefStore,
+    filter_pid: Option<u64>,
+) -> Result<Value, ProtocolError> {
+    let hwnds = top_level_windows()?;
 
     // SAFETY: GetForegroundWindow takes no pointers and returns a borrowed HWND.
     let foreground = unsafe { GetForegroundWindow() };
@@ -762,7 +769,16 @@ pub fn owned_popup(target: isize, popup: isize) -> bool {
                     GetWindowLongPtrW(window, GWL_STYLE) as u32,
                 )
             };
-            Some(crate::guard::TopLevel { owner, pid, style })
+            // SAFETY: as above.
+            let ex_style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
+            // SAFETY: as above.
+            let class = unsafe { get_window_class(window) };
+            Some(crate::guard::TopLevel {
+                owner,
+                pid,
+                style,
+                dialog: class == "#32770" || ex_style & WS_EX_DLGMODALFRAME.0 != 0,
+            })
         },
     )
 }
@@ -770,20 +786,11 @@ pub fn owned_popup(target: isize, popup: isize) -> bool {
 /// The visible transient popups of `target`, bottom-most first.
 #[cfg(windows)]
 pub fn owned_popups(target: isize) -> Vec<isize> {
-    let mut hwnds: Vec<HWND> = Vec::new();
-    // SAFETY: EnumWindows borrows the Vec pointer synchronously for this call only.
-    let listed = unsafe {
-        EnumWindows(
-            Some(enum_windows_proc),
-            LPARAM(&mut hwnds as *mut Vec<HWND> as isize),
-        )
-    };
-    if listed.is_err() {
-        return Vec::new();
-    }
-    // EnumWindows lists top-most first.
-    hwnds
+    // An unlisted popup is not drawn, so pointer input refuses it too.
+    top_level_windows()
+        .unwrap_or_default()
         .into_iter()
+        // EnumWindows lists top-most first.
         .rev()
         // SAFETY: enumerated HWNDs; both reads accept any handle.
         .filter(|&hwnd| unsafe { IsWindowVisible(hwnd).as_bool() && cloak_state(hwnd) == 0 })
@@ -1309,9 +1316,39 @@ pub fn ensure_point_owned(
             ),
         )
     };
-    // A popup of the window, such as its open context menu, is part of it.
-    let owned = foreground && (at_point == target || owned_popup(hwnd, at_point.0 as isize));
+    // A popup of the window that the look drew, such as its open flyout, is part of it.
+    let owned = foreground
+        && DRAWN_POPUPS.with(|drawn| {
+            crate::guard::pointer_lands_on_window(
+                hwnd,
+                at_point.0 as isize,
+                &drawn.borrow(),
+                |popup| owned_popup(hwnd, popup),
+            )
+        });
     ensure_instance(hwnd, instance, if owned { Ok(()) } else { Err(refused()) })
+}
+
+thread_local! {
+    /// The popups the image of the act's look drew, for `ensure_point_owned`.
+    static DRAWN_POPUPS: std::cell::RefCell<Vec<isize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// While held, pointer input of this thread may land on the drawn popups of the act's look.
+pub struct DrawnPopups;
+
+impl DrawnPopups {
+    /// Admit the `drawn` popups until the returned value is dropped.
+    pub fn admit(drawn: &[isize]) -> Self {
+        DRAWN_POPUPS.with(|slot| slot.replace(drawn.to_vec()));
+        Self
+    }
+}
+
+impl Drop for DrawnPopups {
+    fn drop(&mut self) {
+        DRAWN_POPUPS.with(|slot| slot.borrow_mut().clear());
+    }
 }
 
 /// Non-Windows builds cannot admit physical ownership.

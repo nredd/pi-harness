@@ -42,6 +42,8 @@ struct LookRecord {
     image_w: f64,
     image_h: f64,
     has_image: bool,
+    /// The popups drawn over the image; pointer input may land on these.
+    popups: Vec<isize>,
     elements: HashMap<String, ElementRecord>,
 }
 
@@ -640,6 +642,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
     let mut elements_complete = cfg!(not(windows));
     let mut image_w = fw;
     let mut image_h = fh;
+    let mut popups: Vec<isize> = Vec::new();
 
     let capture_started = Instant::now();
     if !is_outline_only {
@@ -656,6 +659,13 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
                 instance,
             )
         })?;
+        popups = shot
+            .get("popups")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|popup| popup.as_i64().and_then(|popup| isize::try_from(popup).ok()))
+            .collect();
         if let Some(capture) = shot.get("capture") {
             fx = number_at(capture, "x", fx);
             fy = number_at(capture, "y", fy);
@@ -772,6 +782,10 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
             .as_ref()
             .map(|look| look.has_image)
             .unwrap_or_else(|| image_payload.is_some()),
+        popups: base_look
+            .as_ref()
+            .map(|look| look.popups.clone())
+            .unwrap_or(popups),
         elements: element_records,
     };
     store_look_record(look_id.clone(), record)?;
@@ -1145,6 +1159,7 @@ fn handle_act(args: &Value) -> Result<Value, ProtocolError> {
         Some(snapshot_roots(target_pid)?)
     };
 
+    let _popups = window::DrawnPopups::admit(&record.popups);
     let mut response = deliver_act(|| {
         Ok(match &parsed.target {
             input::ActTarget::Ref(reference) => act_on_ref(args, &parsed, &record, reference)?,
@@ -3260,6 +3275,7 @@ mod tests {
             image_w: 100.0,
             image_h: 100.0,
             has_image: false,
+            popups: Vec::new(),
             elements: HashMap::from([(
                 "same-ref".to_owned(),
                 ElementRecord {

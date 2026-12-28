@@ -1831,18 +1831,6 @@ pub(crate) mod tests {
         })
     }
 
-    /// A popup is admitted by ownership alone; its executable still has to pass the
-    /// blocklist, as each popup capture and input unit checks it.
-    #[test]
-    fn a_blocked_apps_popup_is_refused_although_owned() {
-        let popup = [Some("secret.exe".to_owned())];
-        let error = with_blocklist(&json!({"blockedApps":["secret.exe"]}), || {
-            admit_focused(&popup)
-        })
-        .unwrap_err();
-        assert_eq!(error.code, ErrorCode::AppBlocked);
-    }
-
     #[test]
     fn a_refusal_after_a_post_names_the_step_that_posted() {
         let instance = admitted();

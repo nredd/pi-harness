@@ -840,7 +840,8 @@ fn only_a_read_only_value_refuses_a_value_write() {
 }
 
 use windows_bridge::guard::{
-    focus_ancestry, owned_popup, Keyboard, TopLevel, WS_CAPTION_STYLE, WS_POPUP_STYLE,
+    focus_ancestry, owned_popup, pointer_lands_on_window, Keyboard, TopLevel, WS_CAPTION_STYLE,
+    WS_POPUP_STYLE,
 };
 
 /// The admitted frame window of a hosted app, as `ApplicationFrameHost` owns one.
@@ -854,6 +855,7 @@ fn top_level(owner: isize, pid: u32) -> Option<TopLevel> {
         owner,
         pid,
         style: WS_POPUP_STYLE,
+        dialog: false,
     })
 }
 
@@ -865,6 +867,7 @@ fn popup_of_frame(window: isize, windows: &[(isize, Option<TopLevel>)]) -> bool 
             owner: 0,
             pid: FRAME_PID,
             style: WS_CAPTION_STYLE,
+            dialog: false,
         }),
     );
     let read = |handle| {
@@ -936,6 +939,7 @@ fn a_dialog_or_a_child_window_is_not_a_popup() {
             owner: FRAME,
             pid: CONTENT_PID,
             style,
+            dialog: false,
         })
     };
     for style in [WS_POPUP_STYLE | WS_CAPTION_STYLE, 0, 0x4000_0000] {
@@ -952,6 +956,29 @@ fn a_dialog_or_a_child_window_is_not_a_popup() {
         (20, styled(WS_POPUP_STYLE | WS_CAPTION_STYLE)),
     ];
     assert!(!popup_of_frame(21, &dialog));
+    // A dialog without a title bar is still a dialog.
+    let captionless = Some(TopLevel {
+        owner: FRAME,
+        pid: CONTENT_PID,
+        style: WS_POPUP_STYLE,
+        dialog: true,
+    });
+    assert!(!popup_of_frame(20, &[(20, captionless)]));
+    assert!(!popup_of_frame(
+        21,
+        &[(21, top_level(20, CONTENT_PID)), (20, captionless)]
+    ));
+}
+
+#[test]
+fn pointer_input_lands_only_on_a_popup_the_look_drew_and_still_owns() {
+    assert!(pointer_lands_on_window(FRAME, FRAME, &[], |_| false));
+    assert!(pointer_lands_on_window(FRAME, 20, &[20], |_| true));
+    // Opened after the image, or left out of it.
+    assert!(!pointer_lands_on_window(FRAME, 20, &[], |_| true));
+    assert!(!pointer_lands_on_window(FRAME, 21, &[20], |_| true));
+    // Drawn, but the handle no longer names a popup of the window.
+    assert!(!pointer_lands_on_window(FRAME, 20, &[20], |_| false));
 }
 
 #[test]

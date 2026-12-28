@@ -27,6 +27,8 @@ const call = (/** @type {string} */ name, /** @type {Record<string, unknown>} */
 const detailsOf = (/** @type {ScriptMessage | undefined} */ result) =>
 	result?.details && typeof result.details === "object" ? /** @type {SmokeDetails} */ (result.details) : undefined;
 const rootOf = (/** @type {ScriptMessage[]} */ results) => /@r\d+/.exec(textOf(results[0]))?.[0];
+const rootAt = (/** @type {ScriptMessage[]} */ results, /** @type {number} */ index) =>
+	/@r\d+/.exec(textOf(results[index]))?.[0];
 const stateOf = (/** @type {ScriptMessage | undefined} */ result) => detailsOf(result)?.capture?.stateId;
 
 /**
@@ -123,9 +125,8 @@ function nextCall(results) {
 	}
 	// A context menu (`TrackPopupMenu`): read it on its own root, choose by keyboard and by ref, dismiss it.
 	if (PHASE === "context") {
-		const rootAt = (/** @type {number} */ index) => /@r\d+/.exec(textOf(results[index]))?.[0];
 		const observe = (/** @type {number} */ index = 0, /** @type {string} */ mode = "semantic") =>
-			call("observe_ui", { root: rootAt(index), mode, detail: "outline" });
+			call("observe_ui", { root: rootAt(results, index), mode, detail: "outline" });
 		const act = (/** @type {Record<string, unknown>[]} */ ...actions) =>
 			call("act_ui", { stateId: stateOf(last), actions });
 		const rightClick = () =>
@@ -190,9 +191,8 @@ function nextCall(results) {
 		// Look at the entry window, raise another window, then type without a ref into the first window.
 		// Each act consumes its state, and looking raises a window: look at the first again, then the other.
 		const titles = ["Pi WSL Windows Synthetic App", "Pi CU Other Window"];
-		const rootAt = (/** @type {number} */ index) => /@r\d+/.exec(textOf(results[index]))?.[0];
 		const look = (/** @type {number} */ index) =>
-			call("observe_ui", { root: rootAt(index), mode: "visual", detail: "outline" });
+			call("observe_ui", { root: rootAt(results, index), mode: "visual", detail: "outline" });
 		const typed = (/** @type {number} */ index, /** @type {Record<string, unknown>} */ action) =>
 			call("act_ui", { stateId: stateOf(results[index]), actions: [action] });
 		switch (results.length) {

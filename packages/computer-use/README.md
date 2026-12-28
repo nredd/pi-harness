@@ -242,14 +242,17 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   belong to the window's process or to the process of the window holding keyboard focus inside it (a frame-hosted
   app's content). All of that is read again at each check. Any process can name another's window as owner, so a
   popup of another process over the window is still `occluded_target`, and `blockedApps` applies to a popup's
-  executable as to any other. `keypress` accepts keyboard focus in such a popup, `typeText` and `setText` do not;
-  pointer input may land on it, including a coordinate act from an observation made before it opened; and the window
-  image draws it, clipped to the window's frame. A popup root owned by a UWP app cannot be observed or acted on by
+  executable as to any other. A dialog (`#32770` or `WS_EX_DLGMODALFRAME`) is not a popup, captioned or not. The
+  window image draws each popup, clipped to the window's frame; pointer input may land only on a popup the image of
+  the act's look drew, so one that opened later, failed to render or had no image (a semantic look) is
+  `occluded_target`. Observe it again. `keypress` accepts UIA focus inside such a popup while Win32 foreground and
+  keyboard focus stay in the window; a popup that takes them is refused. `typeText` and `setText` refuse focus whose
+  UIA ancestry passes through the popup (a XAML flyout holding a text box was not exercised). A popup root owned by a UWP app cannot be observed or acted on by
   itself (`coordinate_blocked`: its thread's desktop cannot be read); use the owner window's observation. Drive an open
   flyout with `keypress` without a ref, or `press` an item's ref: `keypress` by ref to an item can refuse with
   `focus_not_acquired`, because UIA may name a XAML popup item under the popup's handle at one read and under the
   content window's at the next. A ref that reaches outside the window's frame has no pointer fallback. A classic
-  Win32 context menu (`#32768`) has no owner and is not one: it is its own `menu` root, whose items are pressed by
+  Win32 context menu (`#32768`) as `TrackPopupMenu` opens it has no owner and is not one: it is its own `menu` root, whose items are pressed by
   ref, and `keypress` without a ref on the window drives it.
 - `keypress` takes `enter`/`return`, `escape`/`esc`, `tab`, `backspace`, `delete`, `space`, the arrows (`left` or
   `arrowleft`, and so on), `home`, `end`, `pageup`, `pagedown`, `f1`-`f24`, `ctrl`/`control`, `shift`, `alt`/`option`,
