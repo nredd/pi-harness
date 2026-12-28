@@ -152,7 +152,11 @@ const REFUSAL_GUIDANCE = new Map<string | undefined, string>([
 	["foreground_required", "Explicit focus and fresh observation required."],
 	[
 		"focus_not_acquired",
-		"Keyboard focus is not on the target in the observed window; observe again, then click a control in it or target its ref.",
+		"Keyboard focus is not on the target in the observed window; observe again, then click a control in it or target its ref. An open menu or flyout takes keypress without a ref.",
+	],
+	[
+		"coordinate_blocked",
+		"That root, point or input lease could not be verified. A popup that cannot be observed as its own root may be shown in the observation of the window that opened it. Keyboard input takes a ref or no target, not a point.",
 	],
 	["target_not_editable", "That control takes no typed text; target or click an edit field."],
 	["root_stale", "Target window is no longer the admitted instance; rediscover it with find_roots."],

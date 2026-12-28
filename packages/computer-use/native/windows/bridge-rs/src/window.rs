@@ -110,7 +110,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetPropW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, SetPropW,
     EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_SYSTEM_FOREGROUND, GA_ROOT,
-    GUITHREADINFO, GWL_EXSTYLE, GW_OWNER, MSG, WINEVENT_OUTOFCONTEXT, WS_EX_DLGMODALFRAME,
+    GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, MSG, WINEVENT_OUTOFCONTEXT,
+    WS_EX_DLGMODALFRAME,
 };
 
 #[cfg(windows)]
@@ -268,6 +269,12 @@ unsafe extern "system" fn root_event_callback(
     }
 }
 
+/// Whether a window of this class and extended style is a dialog.
+#[cfg(windows)]
+fn is_dialog(class: &str, ex_style: u32) -> bool {
+    class == "#32770" || ex_style & WS_EX_DLGMODALFRAME.0 != 0
+}
+
 #[cfg(windows)]
 unsafe fn event_root_payload(hwnd: HWND, pid: u32) -> Value {
     let class_name = get_window_class(hwnd);
@@ -288,7 +295,7 @@ unsafe fn event_root_payload(hwnd: HWND, pid: u32) -> Value {
         "title": title,
         "pid": pid,
         "windowId": hwnd.0 as isize,
-        "isModal": class_name == "#32770" || (ex_style & WS_EX_DLGMODALFRAME.0) != 0,
+        "isModal": is_dialog(&class_name, ex_style),
         "metadata": { "className": class_name, "exStyle": ex_style }
     })
 }
@@ -585,7 +592,7 @@ unsafe fn read_listed_window(
     };
     let role = if kind == "menu" { "Menu" } else { "Window" };
     let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-    let is_modal = class_name == "#32770" || (ex_style & WS_EX_DLGMODALFRAME.0) != 0;
+    let is_modal = is_dialog(&class_name, ex_style);
 
     WindowRead::Entry {
         value: json!({
@@ -619,11 +626,30 @@ unsafe fn read_listed_window(
     }
 }
 
+/// Where the owned popup `popup` of `target` is right now, and which window it is.
 #[cfg(windows)]
-fn list_windows_impl(
-    store: &mut RefStore,
-    filter_pid: Option<u64>,
-) -> Result<Value, ProtocolError> {
+pub fn popup_place(target: isize, popup: isize) -> Option<crate::guard::PopupPlace> {
+    if !owned_popup(target, popup) {
+        return None;
+    }
+    let mut rect = RECT::default();
+    // SAFETY: borrowed HWND and a writable local RECT.
+    unsafe { GetWindowRect(HWND(popup as *mut _), &mut rect) }.ok()?;
+    Some(crate::guard::PopupPlace {
+        hwnd: popup,
+        instance: window_instance(popup)?,
+        rect: (
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+        ),
+    })
+}
+
+/// Every top-level window, top-most first.
+#[cfg(windows)]
+fn top_level_windows() -> Result<Vec<HWND>, ProtocolError> {
     let mut hwnds: Vec<HWND> = Vec::new();
     // SAFETY: EnumWindows borrows the Vec pointer synchronously for this call only.
     unsafe {
@@ -635,6 +661,15 @@ fn list_windows_impl(
             ProtocolError::new(format!("EnumWindows failed: {e}"), ErrorCode::InternalError)
         })?;
     }
+    Ok(hwnds)
+}
+
+#[cfg(windows)]
+fn list_windows_impl(
+    store: &mut RefStore,
+    filter_pid: Option<u64>,
+) -> Result<Value, ProtocolError> {
+    let hwnds = top_level_windows()?;
 
     // SAFETY: GetForegroundWindow takes no pointers and returns a borrowed HWND.
     let foreground = unsafe { GetForegroundWindow() };
@@ -743,6 +778,54 @@ pub fn focused_window(hwnd: isize) -> Option<crate::guard::FocusedWindow> {
     )
 }
 
+/// Whether the top-level `popup` is, right now, a transient popup of `target`
+/// (`guard::owned_popup`).
+#[cfg(windows)]
+pub fn owned_popup(target: isize, popup: isize) -> bool {
+    crate::guard::owned_popup(
+        target,
+        popup,
+        || focused_window(target).map(|focused| focused.pid),
+        |handle| {
+            let window = HWND(handle as *mut _);
+            let pid = owner_pid(handle).and_then(|pid| u32::try_from(pid).ok())?;
+            // SAFETY: plain Win32 reads of a borrowed HWND; a closed one reads as zero.
+            let (owner, style) = unsafe {
+                (
+                    GetWindow(window, GW_OWNER).map_or(0, |owner| owner.0 as isize),
+                    GetWindowLongPtrW(window, GWL_STYLE) as u32,
+                )
+            };
+            // SAFETY: as above.
+            let ex_style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
+            // SAFETY: as above.
+            let class = unsafe { get_window_class(window) };
+            Some(crate::guard::TopLevel {
+                owner,
+                pid,
+                style,
+                dialog: is_dialog(&class, ex_style),
+            })
+        },
+    )
+}
+
+/// The visible transient popups of `target`, bottom-most first.
+#[cfg(windows)]
+pub fn owned_popups(target: isize) -> Vec<isize> {
+    // An unlisted popup is not drawn, so pointer input refuses it too.
+    top_level_windows()
+        .unwrap_or_default()
+        .into_iter()
+        // EnumWindows lists top-most first.
+        .rev()
+        // SAFETY: enumerated HWNDs; both reads accept any handle.
+        .filter(|&hwnd| unsafe { IsWindowVisible(hwnd).as_bool() && cloak_state(hwnd) == 0 })
+        .map(|hwnd| hwnd.0 as isize)
+        .filter(|&hwnd| owned_popup(target, hwnd))
+        .collect()
+}
+
 /// Off Windows there is no focus to read.
 #[cfg(not(windows))]
 pub fn focused_window(_hwnd: isize) -> Option<crate::guard::FocusedWindow> {
@@ -766,7 +849,7 @@ pub const INSTANCE_PROPERTY: windows::core::PCWSTR =
 /// One live window instance: its owning PID, that process's creation time and the
 /// helper's instance tag. Equal HWND and PID values with a different tag or process
 /// creation time are a different window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WindowInstance {
     pub pid: u64,
     pub process_started: u64,
@@ -1248,17 +1331,52 @@ pub fn ensure_point_owned(
     }
     let target = HWND(hwnd as *mut _);
     // SAFETY: WindowFromPoint and GetAncestor accept borrowed handles/points.
-    let owned = unsafe {
-        GetForegroundWindow() == target
-            && GetAncestor(
+    let (foreground, at_point) = unsafe {
+        (
+            GetForegroundWindow() == target,
+            GetAncestor(
                 WindowFromPoint(POINT {
                     x: x.round() as i32,
                     y: y.round() as i32,
                 }),
                 GA_ROOT,
-            ) == target
+            ),
+        )
     };
+    // A popup of the window that the look drew, such as its open flyout, is part of it.
+    let owned = foreground
+        && DRAWN_POPUPS.with(|drawn| {
+            crate::guard::pointer_lands_on_window(
+                hwnd,
+                at_point.0 as isize,
+                (x.round() as i32, y.round() as i32),
+                &drawn.borrow(),
+                |popup| popup_place(hwnd, popup),
+            )
+        });
     ensure_instance(hwnd, instance, if owned { Ok(()) } else { Err(refused()) })
+}
+
+thread_local! {
+    /// The popups the image of the act's look drew, for `ensure_point_owned`.
+    static DRAWN_POPUPS: std::cell::RefCell<Vec<crate::guard::DrawnPopup>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// While held, pointer input of this thread may land on the drawn popups of the act's look.
+pub struct DrawnPopups;
+
+impl DrawnPopups {
+    /// Admit the `drawn` popups until the returned value is dropped.
+    pub fn admit(drawn: &[crate::guard::DrawnPopup]) -> Self {
+        DRAWN_POPUPS.with(|slot| slot.replace(drawn.to_vec()));
+        Self
+    }
+}
+
+impl Drop for DrawnPopups {
+    fn drop(&mut self) {
+        DRAWN_POPUPS.with(|slot| slot.borrow_mut().clear());
+    }
 }
 
 /// Non-Windows builds cannot admit physical ownership.
