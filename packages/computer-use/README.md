@@ -338,9 +338,8 @@ over 1 or a right or middle `button`):
   `occluded_target` as above. A menu gets no such exception: a press on a menu-bar item that opens its
   drop-down, then a drag to an entry, stops at the start with `occluded_target`, because the drop-down is its own
   window (one that opens late can still receive the drag).
-- `scrollX`/`scrollY` are pixels, positive right and down, as on macOS and in browsers, clamped to 10000.
-  Windows has no pixel wheel unit: 100 pixels is one wheel notch (`evidence.postedWheel` reports the wheel data) and
-  the target decides the distance.
+- [`scrollX`/`scrollY`](#scroll-deltas): Windows has no pixel wheel unit, so 100 pixels is one wheel notch
+  (`evidence.postedWheel` reports the wheel data).
 - A ref with a UIA `ScrollPattern` is stepped without moving the pointer: three line steps per 100 pixels, at least
   one. `evidence.postedScrollSteps` reports the steps posted. The element is looked up once for all the steps, and
   its identity rechecked before each. The ref scrolls of one request step for 5 s in all, counting that lookup but
@@ -444,6 +443,29 @@ On CDP browser states, `act_ui` `moveMouse` requires explicit `x`/`y` coordinate
 target fails with `invalid_args` rather than sending absent coordinates. Browser `keypress` requires
 a non-empty `keys` array (`invalid_args`). Both checks run before any batch step is delivered or
 the observation epoch advances. Desktop ref movement is unchanged.
+
+### Scroll deltas
+
+`scrollX`/`scrollY` are screen pixels (points on macOS, CSS pixels in a browser), not screenshot pixels; positive is
+right and down, at most 10000 per action. Outside a browser the distance is approximate: check the returned state.
+
+A larger delta is cut to 10000, and `act_ui` refuses a `scroll` that rounds to zero on both axes. `act_ui` `scroll`
+takes a `ref`, or `x`/`y` as a screenshot-pixel point. A browser page ignores `x`/`y` and scrolls its window without a
+`ref`; a browser ref that is not a scroll container does not scroll.
+
+After its summary, the `act_ui` result of a desktop root has one line per `scroll` action with something to report.
+Each is built from fixed wording and these `evidence` fields; a value of another type or out of range is ignored:
+
+| Line, after `Action N: ` | Evidence |
+| --- | --- |
+| `posted 3 wheel notches down (about 300 px; the app decides the distance).` | `postedWheel {x, y}`: 120 per notch, positive right and up, up to 12000 either way |
+| `posted 9 scroll steps down; the app decides the distance.` | `postedScrollSteps {x, y}`: 1 to 10000, in the requested direction |
+| `vertical position 12% to 57%.` | `scrollPercent {x, y}`, each `{before, written, after}`: `before` and `after` from 0 to 100 |
+| `400 px down not scrolled.` | `unmovedScrollX`, `unmovedScrollY`: whole pixels, positive right and down, up to 10000 either way |
+| `scroll sent; movement not confirmed.` | `outcome` `unknown` and none of the above |
+
+Sentences that apply to one action share its line. The last one also needs a step that did not stop, reported no error
+and no uncertain delivery, or else a positive `deliveredUnits` count; `deliveredUnits: 0` never shows it.
 
 ## In-process retained-state revocation
 
@@ -778,8 +800,8 @@ own (#2057, #2080, #2070, #2085):
   collapse), each run of control characters (U+2028 and U+2029 included) collapses to one space
 
 Text without such characters and within its bound is shown as before. `details` is not rewritten, except
-`details.matches[].path` of `search_ui`, which is the rendered path, and `details.renderedOutline`, which is the
-rendered outline. An `@o` continuation page starts at a byte
+`details.matches[].path` of `search_ui`, which is the rendered path, `details.renderedOutline`, which is the rendered
+outline, and `details.note.regions[].label`. An `@o` continuation page starts at a byte
 offset, so it can begin in the middle of one of these lines.
 
 | Text | Where | Bound (characters) |
@@ -793,7 +815,8 @@ offset, so it can begin in the middle of one of these lines.
 
 `search_ui` and compact control lines also cut a `value` to 40 characters. The element bound is past the model text
 limit: a longer result is cut there and the rest kept under an `@o` ref.
-`read_text` returns an element's text whole, line breaks included.
+A console entry cut at its bound ends `… (N more characters)`, with the count dropped. `read_text` returns an element's
+text in pages of 12288 characters, line breaks included.
 
 ## Input delivery safety contract
 
@@ -1252,7 +1275,7 @@ Non-pointer actions on the same tool:
   gated only by `desktop_control`.
 - `writeClipboard { text }`: replaces the clipboard with plain text.
 
-`scroll` follows macOS natural scrolling: `scrollY: -5` arrives as a positive delta. Prefer `act_ui` for controls reachable by ref. Helper commands:
+`scroll` takes [scroll deltas](#scroll-deltas) and follows macOS natural scrolling: `scrollY: -5` arrives as a positive delta. Prefer `act_ui` for controls reachable by ref. Helper commands:
 `captureDisplay`, `desktopInput` (wire actions `type`/`key`). Needs Screen Recording and Accessibility.
 
 ### Tests
@@ -2155,7 +2178,7 @@ The shared cleanup contract above addresses [#167](https://github.com/nredd/pi-h
 
 “Capability-gated” means the target must export the corresponding AT-SPI interface. X11 physical fallback reports an `unknown` outcome unless later observation or a postcondition verifies the result. Capture prefers XComposite so covered windows can still be read; the `GetImage` fallback explicitly warns that pixels may be stale or obscured.
 
-X11 scrolls take the same pixel `scrollX`/`scrollY` as [Windows](#windows-native-helper-safety), with the same signs and clamp. X11 has no pixel wheel unit: 100 pixels is one wheel click, rounded to nearest with halves away from zero and at least one click for a nonzero axis. A fully delivered scroll reports `evidence.postedWheel`, 120 per click, positive right and up.
+X11 scrolls take [`scrollX`/`scrollY`](#scroll-deltas). X11 has no pixel wheel unit: 100 pixels is one wheel click, rounded to nearest with halves away from zero and at least one click for a nonzero axis. A fully delivered scroll reports `evidence.postedWheel`, 120 per click, positive right and up.
 
 ## Background and headless guarantees
 
@@ -2764,7 +2787,7 @@ Pass dependent click/type steps together and use expect for observable completio
 | `keypress` | `ref`: `string` (optional); `keys`: array of `string` (required) minItems: `1`. |
 | `secondaryAction` | `ref`: `string` (required); `name`: `string` (required) |
 | `selectText` | `ref`: `string` (required); `start`: `integer` (required) minimum: `0`.; `length`: `integer` (optional) minimum: `0`. |
-| `scroll` | `ref`: `string` (optional); `scrollX`: `number` (optional); `scrollY`: `number` (optional) |
+| `scroll` | `ref`: `string` (optional); `x`: `number` (optional); `y`: `number` (optional); `scrollX`: `number` (optional); `scrollY`: `number` (optional); see [scroll deltas](#scroll-deltas) |
 | `drag` | `path`: array of object (x: `number`, y: `number`) (required) minItems: `2`. |
 | `moveMouse` | `x`: `number` (required); `y`: `number` (required) |
 
@@ -2885,8 +2908,8 @@ On macOS, a drag returns `invalid_args` before any mouse event is sent when a co
 | `y` | `number` | no | Global point y (negative above the main display is valid) |
 | `button` | `left` \| `right` \| `middle` | no | — |
 | `clickCount` | `integer` | no | — minimum: `1`, maximum: `3`. |
-| `scrollX` | `integer` | no | — |
-| `scrollY` | `integer` | no | — |
+| `scrollX` | `integer` | no | See [scroll deltas](#scroll-deltas) |
+| `scrollY` | `integer` | no | See [scroll deltas](#scroll-deltas) |
 | `path` | array of object (x: `number`, y: `number`) | no | — minItems: `2`. |
 | `text` | `string` | no | — |
 | `keys` | array of `string` | no | — minItems: `1`. |

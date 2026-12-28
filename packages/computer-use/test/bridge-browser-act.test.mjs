@@ -615,3 +615,18 @@ test("evaluate_browser validates its target and expression and reports a gone pa
 		/Browser context 'browser:page1' is no longer available\. Observe it again\./,
 	);
 });
+
+test("browser scroll refuses a delta that rounds to zero and cuts a large one to 10000", async ({ onTestFinished }) => {
+	const { act, stateId, paramsOf } = await observePage(onTestFinished);
+	const scrolled = () =>
+		paramsOf("Runtime.evaluate")
+			.map((params) => params.expression)
+			.filter((expression) => expression.startsWith("window.scrollBy"));
+	await assert.rejects(
+		() => act({ stateId, actions: [{ action: "scroll", scrollX: 0.4, scrollY: -0.4 }] }),
+		/scroll requires a non-zero scrollX or scrollY delta\./,
+	);
+	assert.deepEqual(scrolled(), []);
+	await act({ stateId, actions: [{ action: "scroll", scrollX: 50_000, scrollY: -50_000 }] });
+	assert.deepEqual(scrolled(), ["window.scrollBy(10000, -10000)"]);
+});

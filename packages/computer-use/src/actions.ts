@@ -109,7 +109,13 @@ function clickCount(value: unknown, fallback = 1): number {
 	return Math.max(1, Math.min(3, Math.round(toFiniteNumber(value, fallback))));
 }
 
-function scrollDelta(value: unknown): number {
+/**
+ * One requested scroll axis in whole pixels, positive right and down.
+ *
+ * @param value The requested `scrollX` or `scrollY`.
+ * @returns The rounded delta, at most 10000 either way; 0 for anything but a number.
+ */
+export function scrollDelta(value: unknown): number {
 	return Math.max(-10_000, Math.min(10_000, Math.round(toFiniteNumber(value, 0))));
 }
 

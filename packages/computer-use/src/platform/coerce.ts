@@ -166,3 +166,102 @@ const REFUSAL_GUIDANCE = new Map<string | undefined, string>([
 export function refusalGuidance(code: string | undefined): string | undefined {
 	return REFUSAL_GUIDANCE.get(code);
 }
+
+/** The most wheel data one action posts per axis: 10000 pixels at 120 per 100. */
+const MAX_WHEEL_DATA = 12_000;
+/** The most scroll steps, or unmoved pixels, one action reports per axis. */
+const MAX_SCROLL_AMOUNT = 10_000;
+
+function fields(value: unknown): Record<string, unknown> {
+	return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+}
+
+function integerWithin(value: unknown, min: number, max: number): number | undefined {
+	return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max ? value : undefined;
+}
+
+/** A scroll position in percent, to one decimal. */
+function percent(value: unknown): number | undefined {
+	return typeof value === "number" && value >= 0 && value <= 100 ? Math.round(value * 10) / 10 : undefined;
+}
+
+function counted(count: number, noun: string, plural = `${noun}s`): string {
+	return `${count} ${count === 1 ? noun : plural}`;
+}
+
+function direction(axis: "x" | "y", amount: number): string {
+	if (axis === "x") return amount > 0 ? "right" : "left";
+	return amount > 0 ? "down" : "up";
+}
+
+/**
+ * What one scroll step's evidence says it did, in fixed wording and bounded numbers only: a value of the wrong
+ * type or out of range is treated as absent.
+ * - `postedWheel {x, y}`: wheel data, 120 per notch, positive right and up
+ * - `postedScrollSteps {x, y}`: unsigned steps, in the requested direction
+ * - `scrollPercent {x?, y?}`: each `{before, written, after}`, 0 to 100
+ * - `unmovedScrollX`, `unmovedScrollY`: pixels, positive right and down
+ * - `deliveredUnits`: input events posted; 0 means nothing was sent
+ *
+ * @param requested The requested delta in pixels, positive right and down.
+ * @param step The step as the helper replied: `outcome`, `evidence` and `error`.
+ * @param stopped Whether the transaction stopped at this step.
+ * @returns The sentences to show after `Action N: `, or an empty string.
+ */
+export function scrollReport(
+	requested: { x: number; y: number },
+	step: { outcome?: unknown; evidence?: unknown; error?: unknown },
+	stopped: boolean,
+): string {
+	const evidence = fields(step.evidence);
+	const wheel = fields(evidence.postedWheel);
+	const steps = fields(evidence.postedScrollSteps);
+	const positions = fields(evidence.scrollPercent);
+	const notches: string[] = [];
+	const pixels: { amount: number; way: string }[] = [];
+	const stepped: string[] = [];
+	const moved: string[] = [];
+	const unmoved: string[] = [];
+	// Vertical first: it is the common axis.
+	for (const axis of ["y", "x"] as const) {
+		const data = integerWithin(wheel[axis], -MAX_WHEEL_DATA, MAX_WHEEL_DATA);
+		if (data) {
+			// Wheel data is positive up, unlike the pixel convention.
+			const way = direction(axis, axis === "y" ? -data : data);
+			const count = Math.round((Math.abs(data) / 120) * 100) / 100;
+			notches.push(`${counted(count, "wheel notch", "wheel notches")} ${way}`);
+			pixels.push({ amount: Math.round((Math.abs(data) * 100) / 120), way });
+		}
+		const count = integerWithin(steps[axis], 1, MAX_SCROLL_AMOUNT);
+		if (count && requested[axis]) stepped.push(`${counted(count, "scroll step")} ${direction(axis, requested[axis])}`);
+		const position = fields(positions[axis]);
+		const before = percent(position.before);
+		const after = percent(position.after);
+		if (before !== undefined && after !== undefined)
+			moved.push(`${axis === "x" ? "horizontal" : "vertical"} position ${before}% to ${after}%`);
+		const left = integerWithin(
+			evidence[axis === "x" ? "unmovedScrollX" : "unmovedScrollY"],
+			-MAX_SCROLL_AMOUNT,
+			MAX_SCROLL_AMOUNT,
+		);
+		if (left) unmoved.push(`${Math.abs(left)} px ${direction(axis, left)}`);
+	}
+	const sentences: string[] = [];
+	if (notches.length) {
+		const about = pixels.map(({ amount, way }) => (pixels.length > 1 ? `${amount} px ${way}` : `${amount} px`));
+		sentences.push(`posted ${notches.join(" and ")} (about ${about.join(" and ")}; the app decides the distance).`);
+	}
+	if (stepped.length) sentences.push(`posted ${stepped.join(" and ")}; the app decides the distance.`);
+	if (moved.length) sentences.push(`${moved.join(", ")}.`);
+	if (unmoved.length) sentences.push(`${unmoved.join(" and ")} not scrolled.`);
+	if (sentences.length)
+		return sentences
+			.map((sentence, index) => (index ? `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}` : sentence))
+			.join(" ");
+	// Without any amount, say it was sent only where that is known: a stop or an uncertain delivery says its own.
+	const delivered = boundedInteger(evidence.deliveredUnits, 999_999_999);
+	const uncertain =
+		stopped || step.error !== undefined || evidence.deliveryUncertain === true || evidence.deliveryUnknown === true;
+	const sent = delivered === undefined ? !uncertain : delivered > 0;
+	return step.outcome === "unknown" && sent ? "scroll sent; movement not confirmed." : "";
+}
