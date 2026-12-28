@@ -6,7 +6,7 @@ import {
 	type SerializedOutlineNode,
 	serializeOutlineNode,
 } from "./outline.ts";
-import { renderedElementText } from "./platform/coerce.ts";
+import { quotedText } from "./platform/coerce.ts";
 
 function numericRef(ref: string): number {
 	const match = /^@e(\d+)$/.exec(ref);
@@ -187,25 +187,20 @@ function label(node: SerializedOutlineNode): string {
 	);
 }
 
-/** `value` quoted for a change line, every string in it rendered first: `JSON.stringify` leaves U+2028 raw. */
-function quoted(value: unknown): string {
-	return JSON.stringify(value, (_key, item: unknown) => (typeof item === "string" ? renderedElementText(item) : item));
-}
-
 export function renderChanges(changes: OutlineChange[]): string {
 	return changes
 		.map((change) => {
 			if (change.type === "added")
-				return `+ ${change.ref}${change.parent ? ` under ${change.parent}` : ""} ${quoted(label(change.node))}`;
+				return `+ ${change.ref}${change.parent ? ` under ${change.parent}` : ""} ${quotedText(label(change.node))}`;
 			if (change.type === "removed") return `- ${change.ref}${change.parent ? ` from ${change.parent}` : ""}`;
 			const fields = Object.entries(change.fields)
 				.filter(([key]) => !["rect", "text", "actions"].includes(key))
 				.slice(0, 6)
-				.map(([key, value]) => `${key}=${quoted(value)}`)
+				.map(([key, value]) => `${key}=${quotedText(value)}`)
 				.join(", ");
 			const supplemental = [
-				change.fields.text ? `text=${quoted(change.fields.text.map((item) => item.string))}` : undefined,
-				change.fields.actions ? `actions=${quoted(change.fields.actions)}` : undefined,
+				change.fields.text ? `text=${quotedText(change.fields.text.map((item) => item.string))}` : undefined,
+				change.fields.actions ? `actions=${quotedText(change.fields.actions)}` : undefined,
 			]
 				.filter(Boolean)
 				.join(", ");

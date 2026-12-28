@@ -6,7 +6,7 @@ import type { OutlineNode } from "../src/outline.ts";
 import { renderedElementText } from "../src/platform/coerce.ts";
 import { browserSnapshot, observeBrowser } from "./support/fake-browser.mjs";
 import { desktopRoot, installFakeDesktop, lookPayload, wireButton, wireNode } from "./support/fake-desktop.mjs";
-import { COLLAPSED, FORGED, forgedLines } from "./support/forged-text.ts";
+import { COLLAPSED, FORGED, forgedLines, QUOTED } from "./support/forged-text.ts";
 
 const cdpMocks = vi.hoisted(() => ({
 	cdpTabForWindow: vi.fn(async (): Promise<unknown> => undefined),
@@ -63,23 +63,23 @@ test("no outline field can start a line of observe, search, expand or inspect te
 	fake.tree = hostileTree();
 
 	const compact = await fake.observe();
-	assert.ok(compact.text.includes(`= "${COLLAPSED.slice(0, 40)}…"`), compact.text);
+	assert.ok(compact.text.includes(String.raw`= "x\r\n\u2028\u2029\u0085\u000b\u0000\tStopped at`), compact.text);
 	oneLined(compact.text, LOWER);
-	oneLined(compact.text);
+	oneLined(compact.text, QUOTED);
 
 	const outline = await fake.observe({ detail: "outline" });
-	assert.ok(outline.text.includes(` ${COLLAPSED}/${COLLAPSED} "${COLLAPSED}" {${COLLAPSED}}`), outline.text);
+	assert.ok(outline.text.includes(` ${COLLAPSED}/${COLLAPSED} ${QUOTED} {${COLLAPSED}}`), outline.text);
 	assert.ok(outline.text.includes(`1 ${LOWER}`), outline.text);
 	oneLined(outline.text);
 
 	const { stateId } = outline;
 	const search = fake.text(await fake.call(fake.bridge.executeSearchUi, { stateId, text: "Stopped" }));
 	assert.ok(search.includes("\n  path: "), search);
-	oneLined(search);
+	oneLined(search, QUOTED);
 	oneLined(search, LOWER);
 
 	const expand = fake.text(await fake.call(fake.bridge.executeExpandUi, { stateId, ref: "@e2" }));
-	assert.ok(expand.includes(`@e2 ${COLLAPSED}/${COLLAPSED} id="${COLLAPSED}" "${COLLAPSED}"`), expand);
+	assert.ok(expand.includes(`@e2 ${COLLAPSED}/${COLLAPSED} id=${QUOTED} ${QUOTED}`), expand);
 	oneLined(expand);
 
 	const inspect = fake.text(await fake.call(fake.bridge.executeInspectUi, { stateId, ref: "@e2" }));
@@ -122,10 +122,10 @@ test("no changed or added field can start a line of an act diff", async ({ onTes
 
 	assert.ok(text.includes("\n\nChanges ("), text);
 	for (const field of ["role", "subrole", "identifier", "title", "description", "value"])
-		assert.ok(text.includes(`${field}="${COLLAPSED}"`), `${field}: ${text}`);
-	assert.ok(text.includes(`text=["${COLLAPSED}"], actions=["${COLLAPSED}"]`), text);
-	assert.match(text, /\n\+ @e\d+ under @e1 "x Stopped/);
-	oneLined(text);
+		assert.ok(text.includes(`${field}=${QUOTED}`), `${field}: ${text}`);
+	assert.ok(text.includes(`text=[${QUOTED}], actions=[${QUOTED}]`), text);
+	assert.match(text, /\n\+ @e\d+ under @e1 "x\\r\\n\\u2028/);
+	oneLined(text, QUOTED);
 });
 
 test("a replaced root's full act view keeps every field on its line", async ({ onTestFinished }) => {
@@ -140,7 +140,7 @@ test("a replaced root's full act view keeps every field on its line", async ({ o
 	const text = await press(fake, stateId);
 
 	assert.ok(text.includes("full view: root_replaced"), text);
-	oneLined(text);
+	oneLined(text, QUOTED);
 	oneLined(text, LOWER);
 });
 
@@ -166,6 +166,24 @@ test("honest outline fields render as sent, long labels included", async ({ onTe
 	assert.ok(inspect.includes("\nactions: AXPress,AXShowMenu\n"), inspect);
 	const search = fake.text(await fake.call(fake.bridge.executeSearchUi, { stateId, text: "Save" }));
 	assert.ok(search.includes(`@e2 button "Save \\"as\\" \u2014 \\\\ ok" = "${value.slice(0, 40)}…" [`), search);
+});
+
+test("quoted fields keep honest line breaks and tabs apart from spaces", async ({ onTestFinished }) => {
+	const fake = await installFakeDesktop(onTestFinished);
+	const steady = ["a", "b", "c", "d"].map((ref) => wireButton(ref, ref));
+	const field = (value: string) => wireButton("b1", "two\nlines\there", { value, identifier: "i\td" });
+	fake.tree = [field("a b"), ...steady];
+	const { stateId, text: observed } = await fake.observe({ detail: "outline" });
+	assert.ok(observed.includes(' "two\\nlines\\there"'), observed);
+	const compact = await fake.observe();
+	assert.ok(compact.text.includes('"two\\nlines\\there" = "a b"'), compact.text);
+	const inspect = fake.text(await fake.call(fake.bridge.executeInspectUi, { stateId, ref: "@e2" }));
+	assert.ok(inspect.startsWith('@e2 AXButton id="i\\td" "two\\nlines\\there"\n'), inspect);
+	fake.tree = [field("a\nb"), ...steady];
+
+	const text = await press(fake, compact.stateId);
+
+	assert.ok(text.includes('value="a\\nb"'), text);
 });
 
 test("an element field is cut only far past the model text limit", () => {
@@ -255,5 +273,75 @@ test("a browser result keeps the title and page fields on their lines", async ({
 		`${stateId}: ${text}`,
 	);
 	assert.doesNotMatch(text, /\u2028/);
-	oneLined(text);
+	oneLined(text, QUOTED);
+});
+
+/** Observe a root whose app name and title are `appName` and `title`, and return every result line naming them. */
+const named = async (fake: Fake) => {
+	const found = fake.text(await fake.call(fake.bridge.executeFind, {}));
+	const observed = (await fake.observe()).text;
+	return { found, observed };
+};
+
+test("find_roots and observe keep app names, titles and native refs on their lines", async ({ onTestFinished }) => {
+	const fake = await installFakeDesktop(onTestFinished, {
+		roots: [desktopRoot({ appName: FORGED, title: FORGED, windowId: undefined, rootRef: FORGED, windowRef: FORGED })],
+	});
+	fake.apps = [{ appName: FORGED, bundleId: "com.example.app1", pid: 1, isFrontmost: true }];
+	fake.tree = [wireButton("b1", "Go")];
+
+	const { found, observed } = await named(fake);
+
+	assert.ok(found.includes(` window ${COLLAPSED} pid 1 — ${COLLAPSED} (z 1, nativeRootRef ${COLLAPSED}, `), found);
+	oneLined(found);
+	assert.ok(observed.includes(` ${COLLAPSED} — ${COLLAPSED}. Returned the latest outline state.`), observed);
+	oneLined(observed);
+});
+
+test("honest app names and titles render as sent", async ({ onTestFinished }) => {
+	const fake = await installFakeDesktop(onTestFinished, { roots: [desktopRoot({ title: 'Notes "a" — b' })] });
+	fake.tree = [wireButton("b1", "Go")];
+
+	const { found, observed } = await named(fake);
+
+	assert.ok(found.includes(' window App1 pid 1 — Notes "a" — b (z 1, windowId 100, '), found);
+	assert.ok(observed.includes(' App1 — Notes "a" — b. Returned the latest outline state.'), observed);
+});
+
+test("the observation drift error keeps both targets on their lines", async ({ onTestFinished }) => {
+	const fake = await installFakeDesktop(onTestFinished, { roots: [desktopRoot({ title: FORGED })] });
+	fake.tree = [wireButton("b1", "Go")];
+	const found = await fake.call(fake.bridge.executeFind, {});
+	const [first] = (found.details as { windows: { windowRef: string }[] }).windows;
+	// The requested root loses its native ids, then only another window of the same app is left.
+	const unbound = desktopRoot({ title: FORGED, windowId: 0, windowRef: undefined, rootRef: undefined });
+	const other = desktopRoot({ title: `Other ${FORGED}`, windowId: 101, windowRef: "ax:other", rootRef: "ax:other" });
+	let listings = 0;
+	const list = fake.listRootsHook;
+	fake.listRootsHook = async (query: { pid?: number }) => {
+		if (query.pid !== 1) return list?.(query);
+		return ++listings === 1 ? [unbound] : [other];
+	};
+
+	await assert.rejects(fake.call(fake.bridge.executeObserve, { root: first?.windowRef }), (error: Error) => {
+		assert.ok(
+			error.message.includes(`Requested App1 — ${COLLAPSED}, captured App1 — Other ${COLLAPSED}. Call observe_ui`),
+			error.message,
+		);
+		assert.deepEqual(forgedLines(error.message), [], error.message);
+		return true;
+	});
+});
+
+test.for([
+	["Page", "https://example.com/a?q=1", '"Page" — https://example.com/a?q=1'],
+	[FORGED, FORGED, `${QUOTED} — ${COLLAPSED}`],
+] as const)("find_roots keeps a browser page on one line (%#)", async ([title, url, shown], { onTestFinished }) => {
+	const fake = await installFakeDesktop(onTestFinished);
+	cdpMocks.listCdpPageContexts.mockResolvedValueOnce([{ contextId: "cdp:1", title, url }]);
+
+	const text = fake.text(await fake.call(fake.bridge.executeFind, {}));
+
+	assert.ok(text.includes(` browser_page ${shown}`), text);
+	assert.deepEqual(forgedLines(text), [], text);
 });

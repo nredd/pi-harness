@@ -768,15 +768,22 @@ Current native bridge limits (all three remain conservative today):
 
 ## Text from apps, pages and helpers
 
-An app, a page or a helper chooses the result text listed here. In it each run of control characters (line breaks,
-U+2028 and U+2029 included) collapses to one space and the text is cut to a bound, so none of it can start a line of
-its own (#2057, #2080, #2070). Text without such characters and within its bound is shown as sent. `details` is not
-rewritten, except `details.matches[].path` of `search_ui`, which is the rendered path. An `@o` continuation page
-starts at a byte offset, so it can begin in the middle of one of these lines.
+An app, a page or a helper chooses the result text listed here. It is cut to a bound and cannot start a line of its
+own (#2057, #2080, #2070, #2085):
+
+- Quoted text (element labels, values and identifiers, change-line fields, the `find_roots` browser-page title) is a
+  JSON string literal, so a line break reads `\n`; U+0085, U+2028, U+2029 and the other C1 controls read `\uXXXX`
+- In unquoted text (roles, subroles, actions, titles, app names, URLs, console entries) and in the note header, note
+  labels and browser result title, each run of control characters (U+2028 and U+2029 included) collapses to one space
+
+Text without such characters and within its bound is shown as before. `details` is not rewritten, except
+`details.matches[].path` of `search_ui`, which is the rendered path. An `@o` continuation page starts at a byte
+offset, so it can begin in the middle of one of these lines.
 
 | Text | Where | Bound (characters) |
 | --- | --- | --- |
-| App and window titles | `act_ui` summary, root-change lines, successor and modal notes, the ambiguous-window error of macOS and Linux | 240 |
+| App and window titles | `observe_ui` summary and drift error; `act_ui` summary, root-change lines, successor and modal notes; the ambiguous-window error of macOS and Linux | 240 |
+| Root app name, title, kind and native ref; browser-page title and URL | `find_roots` lines | 1048576 |
 | Note header title and note labels, browser result line title | `observe_ui`, `act_ui`, `search_ui` | 512 |
 | Follow-up observation's error message | `act_ui` | 1024 |
 | Element role, subrole, actions, identifier, label and value | outline, control and diff lines of `observe_ui`, `act_ui` and `wait_for`; `search_ui`, `expand_ui`, `inspect_ui`; the unadvertised-action error | 1048576 |

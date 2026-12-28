@@ -96,6 +96,7 @@ import {
 	outlineNodePath,
 	PROTECTED_LABEL,
 	rankedTextMatch,
+	renderedRole,
 	renderInteractiveControls,
 	restoreOutline,
 	type SerializedOutline,
@@ -119,6 +120,7 @@ import type { PermissionStatus } from "./permissions.ts";
 import {
 	boundedInteger,
 	MAX_CONSOLE_CHARS,
+	quotedText,
 	refusalGuidance,
 	renderedElementText,
 	renderedErrorCode,
@@ -700,9 +702,8 @@ function currentCaptureOrThrow(): CurrentCapture {
 }
 
 function formatOutlineNodeLabel(node: OutlineNode): string {
-	const label = renderedElementText(outlineNodeLabel(node)) || "(unlabeled)";
-	const identifier = node.identifier ? ` id=${JSON.stringify(renderedElementText(node.identifier))}` : "";
-	const subrole = renderedElementText(node.subrole);
+	const label = outlineNodeLabel(node) || "(unlabeled)";
+	const identifier = node.identifier ? ` id=${quotedText(node.identifier)}` : "";
 	const capabilities = [
 		node.canSetValue ? "setValue" : undefined,
 		node.canPress ? "press" : undefined,
@@ -711,7 +712,7 @@ function formatOutlineNodeLabel(node: OutlineNode): string {
 		node.canIncrement || node.canDecrement ? "adjust" : undefined,
 		node.pictureOnly ? "pictureOnly" : undefined,
 	].filter((item): item is string => Boolean(item));
-	return `${node.ref} ${renderedElementText(node.role)}${subrole ? `/${subrole}` : ""}${identifier} ${JSON.stringify(label)}${capabilities.length ? ` [${capabilities.join(",")}]` : ""}`;
+	return `${node.ref} ${renderedRole(node)}${identifier} ${quotedText(label)}${capabilities.length ? ` [${capabilities.join(",")}]` : ""}`;
 }
 
 function outlineNodeByRef(ref: string): OutlineNode {
@@ -837,7 +838,7 @@ function platformRootPairing(
 
 function formatWindowLine(window: ListWindowsDetails["windows"][number]): string {
 	if (window.kind === "browser_page")
-		return `- ${window.windowRef} browser_page ${JSON.stringify(window.windowTitle)}${window.url ? ` — ${window.url}` : ""}`;
+		return `- ${window.windowRef} browser_page ${quotedText(window.windowTitle)}${window.url ? ` — ${renderedElementText(window.url)}` : ""}`;
 	const flags = [
 		window.isFocused ? "focused" : undefined,
 		window.isMain ? "main" : undefined,
@@ -856,10 +857,10 @@ function formatWindowLine(window: ListWindowsDetails["windows"][number]): string
 	const id = window.windowId
 		? `windowId ${window.windowId}`
 		: window.nativeWindowRef
-			? `nativeRootRef ${window.nativeWindowRef}`
+			? `nativeRootRef ${renderedElementText(window.nativeWindowRef)}`
 			: "unstable root id";
 	const pairing = window.pairing ? `, pairing ${window.pairing.confidence}/${Math.round(window.pairing.score)}` : "";
-	return `- ${window.windowRef} ${window.kind} ${window.app} pid ${window.pid} — ${window.windowTitle} (z ${window.zOrder}, ${id}, frame ${frame}${pairing}${flags ? `, ${flags}` : ""})`;
+	return `- ${window.windowRef} ${renderedElementText(window.kind)} ${renderedElementText(window.app)} pid ${window.pid} — ${renderedElementText(window.windowTitle)} (z ${window.zOrder}, ${id}, frame ${frame}${pairing}${flags ? `, ${flags}` : ""})`;
 }
 
 async function getFrontmost(signal?: AbortSignal): Promise<FrontmostResult> {
@@ -1768,7 +1769,7 @@ function consoleLine(entry: CdpConsoleEntry): string {
 /** The most characters of a follow-up observation's error message shown in result text. */
 const MAX_MESSAGE_CHARS = 1024;
 
-/** The acted app and window as an act result names them: app text, kept to one line. */
+/** An app and window as result and error text name them: app text, kept to one line. */
 function targetLabel(target: Pick<ResolvedTarget, "appName" | "windowTitle">): string {
 	return `${renderedText(target.appName)} — ${renderedText(target.windowTitle)}`;
 }
@@ -2842,10 +2843,10 @@ async function performObserve(
 		!sameRootIdentity(captureResult.target, requestedTarget)
 	) {
 		throw new Error(
-			`Observation target drifted from the requested selection. Requested ${requestedTarget.appName} — ${requestedTarget.windowTitle}, captured ${captureResult.target.appName} — ${captureResult.target.windowTitle}. Call observe_ui again or specify a more exact window title.`,
+			`Observation target drifted from the requested selection. Requested ${targetLabel(requestedTarget)}, captured ${targetLabel(captureResult.target)}. Call observe_ui again or specify a more exact window title.`,
 		);
 	}
-	const summary = `Observed ${mode} ${captureResult.target.windowRef} ${captureResult.target.appName} — ${captureResult.target.windowTitle}. Returned the latest outline state.`;
+	const summary = `Observed ${mode} ${captureResult.target.windowRef} ${targetLabel(captureResult.target)}. Returned the latest outline state.`;
 	return await buildToolResult(
 		"observe_ui",
 		summary,

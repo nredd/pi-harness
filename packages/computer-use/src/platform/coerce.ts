@@ -75,7 +75,10 @@ const MAX_TITLE_CHARS = 240;
  * ref, so a tighter bound would drop honest page or document text that ref returns.
  */
 const MAX_ELEMENT_CHARS = 1024 * 1024;
-/** The bound on one browser console entry's text in result text; the 20 buffered entries stay well under the model text limit. */
+/**
+ * The bound on one browser console entry's text in result text. The 20 buffered entries, levels included, then take
+ * about 25 KiB of ASCII, within the model text limit.
+ */
 export const MAX_CONSOLE_CHARS = 1024;
 // Lone surrogates (`Cs`) go too: `JSON.stringify` would widen each to six characters.
 const LINE_BREAKING = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]+/gu;
@@ -98,6 +101,21 @@ export function renderedText(text: unknown, max = MAX_TITLE_CHARS): string {
  */
 export function renderedElementText(text: unknown): string {
 	return renderedText(text, MAX_ELEMENT_CHARS);
+}
+
+// The line-breaking characters `JSON.stringify` leaves raw: the C1 controls, U+2028 and U+2029.
+const RAW_IN_JSON = /[\u0080-\u009f\u2028\u2029]/g;
+
+/**
+ * App, page or helper text as a quoted JSON literal on one line. Unlike `renderedText` nothing is lost: a line break
+ * or tab stays visible as its escape, so two different texts within the bound never read alike.
+ * @param value The value as received; strings inside an array or object are cut and escaped too.
+ * @param max The most characters kept of each string; the default is the element bound.
+ * @returns The literal, or `undefined` for a value JSON has no form for.
+ */
+export function quotedText(value: unknown, max = MAX_ELEMENT_CHARS): string {
+	const json = JSON.stringify(value, (_key, item: unknown) => (typeof item === "string" ? item.slice(0, max) : item));
+	return String(json).replace(RAW_IN_JSON, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
 const ROOT_CHANGES = new Set(["appeared", "closed", "focused"]);
