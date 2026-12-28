@@ -631,6 +631,14 @@ for (const [code, guidance] of [
 	});
 }
 
+test("WSL look without an image never says the window may have moved", async () => {
+	await withClient(async (_client, _config, actual) => {
+		await assert.rejects(actual.command("look", { windowRef: "internal_error", includeImage: false }), {
+			message: `${REFUSAL} (internal_error).`,
+		});
+	}, refusingLookFixture);
+});
+
 test("WSL guidance for a failed look is not added to other commands", async () => {
 	await withClient(async (_client, _config, actual) => {
 		await assert.rejects(actual.command("act", { action: "typeText", params: { text: "capture_failed" } }), {

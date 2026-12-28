@@ -45,17 +45,17 @@ const REFUSAL_GUIDANCE = new Map<string | undefined, string>([
 	["root_stale", "Target window is no longer the admitted instance; rediscover it with find_roots."],
 ]);
 
-/** Codes a `look` can fail with after it raised or restored the window, which the code alone does not tell. */
+/** Codes a capturing `look` can fail with after it raised or restored the window, which the code alone does not tell. */
 const LOOK_FAILURE_CODES = new Set<string | undefined>(["capture_failed", "internal_error", "target_not_found"]);
 
 /**
  * What to tell the model about a Windows helper refusal, for both a thrown refusal and a stopped transaction.
  * @param code The refusal code, if the stop has one.
- * @param command The refused helper command, for guidance that depends on it.
+ * @param mayHaveRaised Whether the refused command could have restored or raised the window (a capturing `look`).
  * @returns The fixed guidance, or undefined for a code without any.
  */
-export function refusalGuidance(code: string | undefined, command?: string): string | undefined {
-	if (command === "look" && LOOK_FAILURE_CODES.has(code))
+export function refusalGuidance(code: string | undefined, mayHaveRaised = false): string | undefined {
+	if (mayHaveRaised && LOOK_FAILURE_CODES.has(code))
 		return "The window may have been restored or brought to the front; observe again.";
 	return REFUSAL_GUIDANCE.get(code);
 }
