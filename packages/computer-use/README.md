@@ -774,10 +774,12 @@ own (#2057, #2080, #2070, #2085):
 - Quoted text (element labels, values and identifiers, change-line fields, the `find_roots` browser-page title) is a
   JSON string literal, so a line break reads `\n`; U+0085, U+2028, U+2029 and the other C1 controls read `\uXXXX`
 - In unquoted text (roles, subroles, actions, titles, app names, URLs, console entries) and in the note header, note
-  labels and browser result title, each run of control characters (U+2028 and U+2029 included) collapses to one space
+  labels, browser result title and the titles of root-change lines, successor and modal notes (quoted after the
+  collapse), each run of control characters (U+2028 and U+2029 included) collapses to one space
 
 Text without such characters and within its bound is shown as before. `details` is not rewritten, except
-`details.matches[].path` of `search_ui`, which is the rendered path. An `@o` continuation page starts at a byte
+`details.matches[].path` of `search_ui`, which is the rendered path, and `details.renderedOutline`, which is the
+rendered outline. An `@o` continuation page starts at a byte
 offset, so it can begin in the middle of one of these lines.
 
 | Text | Where | Bound (characters) |
